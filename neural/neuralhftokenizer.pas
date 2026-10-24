@@ -121,6 +121,9 @@ type
     Content: string;
     Id: integer;
     Special: boolean;
+    // Matched against the lowercased text (Content is lowercase), as HF
+    // normalized added tokens on a lowercasing normalizer (CLIP).
+    Normalized: boolean;
   end;
 
   // One emitted token's char span in the ORIGINAL input text. Start is the
@@ -172,6 +175,8 @@ type
       // same flag as) FAddedIdToIndex.
       FAddedFirstByte: array[byte] of boolean;
       FAddedIdIndexBuilt: boolean;
+      // Some added token is Normalized: Encode also scans a lowercased copy.
+      FHasNormalizedAddedTokens: boolean;
       // model flags
       FByteFallback, FFuseUnk, FIgnoreMerges: boolean;
       FUnkId, FBosId, FEosId: integer;
@@ -189,6 +194,10 @@ type
       FBertCleanText: boolean;    // BertNormalizer clean_text
       FBertHandleChinese: boolean;// BertNormalizer handle_chinese_chars
       FDecWordPieceCleanup: boolean; // WordPiece decoder cleanup flag
+      // CLIP (LoadCLIPVocabAndMerges, or the CLIP Split in a tokenizer.json):
+      // CLIP split, byte-level alphabet, FEndOfWordSuffix on the last symbol.
+      FClipPreTok: boolean;
+      FEndOfWordSuffix: string;
       // pre-tokenizer / normalizer
       FByteLevel: boolean;        // ByteLevel pre-tokenizer present
       FAddPrefixSpace: boolean;
@@ -296,6 +305,10 @@ type
       procedure EncodeSegment(const Segment: string; Ids: TIntegerList;
         IsFirstSegment: boolean);
       procedure ByteLevelPieces(const Segment: string; Pieces: TStringList);
+      procedure SplitClipPieces(const Segment: string; Pieces: TStringList);
+      // Fills FVocab / FIdToToken from a BPE vocab object (token -> id).
+      procedure LoadBPEVocabObject(VocabObj: TJSONObject;
+        ShieldedKeys: TStringList);
       procedure SplitCl100kPieces(const Segment: string;
         Pieces: TStringList);
       procedure SplitDeepSeekPieces(const Segment: string;
@@ -308,7 +321,8 @@ type
         Pieces: TStringList);
       procedure MapPieceToByteLevel(const Piece: string;
         Symbols: TStringList);
-      function FindAddedToken(const Text: string; Position: integer;
+      // Longest added token at Position; Normalized ones match in LowerText.
+      function FindAddedToken(const Text, LowerText: string; Position: integer;
         out TokenIndex: integer): boolean;
       function IsAddedTokenId(Id: integer; out TokenIndex: integer): boolean;
       procedure BuildAddedIdIndex();
@@ -335,6 +349,10 @@ type
       // parsed/applied here; a standard NFKC/NFKD normalizer declared in a
       // tokenizer.json IS applied in full (see UnicodeNormalize).
       procedure LoadSentencePieceModel(const FileName: string);
+
+      // Loads a CLIP tokenizer from its slow-tokenizer files (the tokenizer/
+      // folder of Stable Diffusion 1.x/2.x); LoadFromFile reads tokenizer.json.
+      procedure LoadCLIPVocabAndMerges(const VocabFile, MergesFile: string);
 
       // Loads the tokenizer straight from the tokenizer.ggml.* metadata of a
       // .gguf checkpoint, so a single .gguf file is self-contained for
@@ -437,6 +455,12 @@ type
       function IdToToken(Id: integer): string;
       function AddedTokenCount(): integer;
       function GetAddedToken(Index: integer): TNeuralAddedToken;
+      // Registers Content as a non-special added token (HF add_tokens) with the
+      // next free id, returned; a CLIP tokenizer stores and matches it lowercased.
+      function AddToken(const Content: string): integer;
+      // Registers vocab entry Content as a special token, split out of the text
+      // before BPE as HF special tokens are; returns its id (kept if added).
+      function AddSpecialToken(const Content: string): integer;
 
       property UnkId: integer read FUnkId; // -1 if none
       property BosId: integer read FBosId; // -1 if none
@@ -462,6 +486,35 @@ type
 //     so string values keep their raw UTF-8 bytes.
 function HFDecodeUnicodeEscapes(const S: string): string;
 function HFParseJSONRaw(const S: string): TJSONData;
+// Reads the 4 hex digits of a JSON \uXXXX escape at HexPos (1-based, just past
+// the 'u'), pairing a high surrogate with a directly following \uDC00-\uDFFF.
+// True: CP and ByteCount (4 or 10) are set. False: ByteCount is the offset of
+// the first missing or non-hex digit.
+function HFReadUnicodeEscape(const S: string; HexPos: integer;
+  out CP: cardinal; out ByteCount: integer): boolean;
+
+// Decodes the UTF-8 code point at byte Position (1-based) and advances past
+// it; invalid bytes come back as-is. CodePointCount uses the same rule.
+function NextCodePoint(const S: string; var Position: integer): cardinal;
+function CodePointCount(const S: string): integer;
+function CodePointToUTF8(CP: cardinal): string;
+// Writes CP as UTF-8 at P[OutPos] and advances OutPos (up to 4 bytes); the
+// same encoding as CodePointToUTF8 without its string allocation.
+procedure HFWriteCodePointUTF8(P: PAnsiChar; var OutPos: integer;
+  CP: cardinal); inline;
+
+// Unicode classes and case maps shared with neuralg2p. IsLetterCP is exact
+// \p{L}; the case maps cover ASCII, Latin-1 and Latin Extended-A only.
+function IsWhitespaceCP(CP: cardinal): boolean;
+function IsLetterCP(CP: cardinal): boolean;
+function LowercaseCP(CP: cardinal): cardinal;
+function UppercaseCP(CP: cardinal): cardinal;
+// Unaccented base letter over Latin-1 and Latin Extended-A; 0 = no canonical
+// decomposition (ł, ø, æ, ...), 1 = a bare combining mark (drop it).
+function StripAccentBaseCP(CP: cardinal): cardinal;
+// NFD/NFC (Compat=False) or NFKD/NFKC (Compat=True) of a UTF-8 string.
+function UnicodeNormalize(const S: string; Compose: boolean;
+  Compat: boolean = false): string;
 
 // fpjson's TJSONObject stores member names in a TFPHashObjectList whose
 // keys are SHORTSTRINGS: every object key is silently truncated to its
@@ -486,7 +539,7 @@ function HFUnshieldJSONKey(const Key: string;
 implementation
 
 uses
-  jsonparser, Math, StrUtils;
+  jsonparser, Math, StrUtils, neuralminhash;
 
 const
   csMergeSep = #1;
@@ -504,6 +557,11 @@ const
   csQwen35SplitPattern =
     '(?i:''s|''t|''re|''ve|''m|''ll|''d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|' +
     '\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+';
+  // CLIP (Removed, invert=true; SplitClipPieces). transformers prefixes it with
+  // the special-token alternatives csClipSpecialSplitPrefix.
+  csClipSplitPattern =
+    '''s|''t|''re|''ve|''m|''ll|''d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+';
+  csClipSpecialSplitPrefix = '<\|startoftext\|>|<\|endoftext\|>|';
   // Llama-3 / cl100k / GPT-4 style: digit runs capped at 3.
   csCl100kSplitPattern =
     '(?i:''s|''t|''re|''ve|''m|''ll|''d)|[^\r\n\p{L}\p{N}]?\p{L}+|' +
@@ -598,11 +656,8 @@ begin
       Chr($80 or ((CP shr 6) and $3F)) + Chr($80 or (CP and $3F));
 end;
 
-// Writes CP as UTF-8 into a preallocated buffer at the 0-based OutPos and
-// advances it. Same encoding as CodePointToUTF8, without that function's
-// per-codepoint string allocation.
 procedure HFWriteCodePointUTF8(P: PAnsiChar; var OutPos: integer;
-  CP: cardinal); inline;
+  CP: cardinal);
 begin
   if CP < $80 then
   begin
@@ -669,27 +724,42 @@ begin
   Result := 0;
 end;
 
-// One-step canonical decomposition of CP. Returns True and fills A (and B,
-// or 0 for a singleton) when CP has a tabled canonical decomposition.
-function NFCDecomposeStep(CP: cardinal; out A, B: cardinal): boolean;
+type
+  // One row of a 3-column decomposition table: the key CP, then two values.
+  TNFCDecompRow = array[0..2] of cardinal;
+
+// Binary search of a decomposition table sorted by its key column: the row
+// index of CP, or -1.
+function FindNFCDecompRow(const Table: array of TNFCDecompRow;
+  CP: cardinal): integer;
 var
   Lo, Hi, Mid: integer;
 begin
   Lo := 0;
-  Hi := cNFCDecompCount - 1;
+  Hi := High(Table);
   while Lo <= Hi do
   begin
     Mid := (Lo + Hi) div 2;
-    if cNFCDecomp[Mid][0] = CP then
-    begin
-      A := cNFCDecomp[Mid][1];
-      B := cNFCDecomp[Mid][2];
-      Exit(True);
-    end
-    else if cNFCDecomp[Mid][0] < CP then Lo := Mid + 1
+    if Table[Mid][0] = CP then Exit(Mid)
+    else if Table[Mid][0] < CP then Lo := Mid + 1
     else Hi := Mid - 1;
   end;
-  Result := False;
+  Result := -1;
+end;
+
+// One-step canonical decomposition of CP. Returns True and fills A (and B,
+// or 0 for a singleton) when CP has a tabled canonical decomposition.
+function NFCDecomposeStep(CP: cardinal; out A, B: cardinal): boolean;
+var
+  Row: integer;
+begin
+  Row := FindNFCDecompRow(cNFCDecomp, CP);
+  Result := Row >= 0;
+  if Result then
+  begin
+    A := cNFCDecomp[Row][1];
+    B := cNFCDecomp[Row][2];
+  end;
 end;
 
 // Canonical composition of a starter A with following char B. Returns the
@@ -739,23 +809,15 @@ end;
 // tabled compatibility decomposition. Binary search by CP.
 function NFKCDecomposeStep(CP: cardinal; out Offset, Count: integer): boolean;
 var
-  Lo, Hi, Mid: integer;
+  Row: integer;
 begin
-  Lo := 0;
-  Hi := cNFKCDecompCount - 1;
-  while Lo <= Hi do
+  Row := FindNFCDecompRow(cNFKCDecompIdx, CP);
+  Result := Row >= 0;
+  if Result then
   begin
-    Mid := (Lo + Hi) div 2;
-    if cNFKCDecompIdx[Mid][0] = CP then
-    begin
-      Offset := integer(cNFKCDecompIdx[Mid][1]);
-      Count := integer(cNFKCDecompIdx[Mid][2]);
-      Exit(True);
-    end
-    else if cNFKCDecompIdx[Mid][0] < CP then Lo := Mid + 1
-    else Hi := Mid - 1;
+    Offset := integer(cNFKCDecompIdx[Row][1]);
+    Count := integer(cNFKCDecompIdx[Row][2]);
   end;
-  Result := False;
 end;
 
 // Recursively decompose CP, appending resulting codepoints to Buf (1-based
@@ -1133,9 +1195,92 @@ begin
   if (CP >= $179) and (CP <= $17E) and ((CP and 1) = 1) then Exit(CP + 1);
 end;
 
+// LowercaseCP over every code point of UTF-8 S. Keeps the byte length, so
+// byte positions in the result are the positions in S.
+function LowercaseCodePoints(const S: string): string;
+var
+  Position, CPStart, OutPos, TextLen: integer;
+  CP, LowerCP: cardinal;
+begin
+  Result := S;
+  UniqueString(Result);
+  TextLen := Length(S);
+  Position := 1;
+  while Position <= TextLen do
+  begin
+    CPStart := Position;
+    CP := NextCodePoint(S, Position);
+    LowerCP := LowercaseCP(CP);
+    // LowercaseCP stays below U+0180: one byte for ASCII, else two.
+    if (LowerCP <> CP) and
+      ((Position - CPStart = 1) = (LowerCP < $80)) then
+    begin
+      OutPos := CPStart - 1;
+      HFWriteCodePointUTF8(PAnsiChar(Result), OutPos, LowerCP);
+    end;
+  end;
+end;
+
+// Inverse of LowercaseCP over the same blocks (ASCII, Latin-1, Latin
+// Extended-A); every other code point comes back unchanged.
+function UppercaseCP(CP: cardinal): cardinal;
+begin
+  Result := CP;
+  if (CP >= Ord('a')) and (CP <= Ord('z')) then Exit(CP - 32);
+  if (CP >= $E0) and (CP <= $FE) and (CP <> $F7) then Exit(CP - 32);
+  if CP = $FF then Exit($178);
+  if (CP >= $101) and (CP <= $17E) and (LowercaseCP(CP - 1) = CP) then
+    Exit(CP - 1);
+end;
+
 { ---------------------------------------------------------------- }
 { fpjson portability helpers                                        }
 { ---------------------------------------------------------------- }
+
+// The 4 hex digits at HexPos; on failure BadOffset is the offset of the first
+// missing or non-hex digit.
+function ReadHex4(const S: string; HexPos: integer; out Value: cardinal;
+  out BadOffset: integer): boolean;
+var
+  DigitOffset, DigitPos, TextLen: integer;
+  Digit: char;
+begin
+  Value := 0;
+  TextLen := Length(S);
+  for DigitOffset := 0 to 3 do
+  begin
+    DigitPos := HexPos + DigitOffset;
+    BadOffset := DigitOffset;
+    if DigitPos > TextLen then Exit(false);
+    Digit := S[DigitPos];
+    case Digit of
+      '0'..'9': Value := (Value shl 4) or cardinal(Ord(Digit) - Ord('0'));
+      'a'..'f': Value := (Value shl 4) or cardinal(Ord(Digit) - Ord('a') + 10);
+      'A'..'F': Value := (Value shl 4) or cardinal(Ord(Digit) - Ord('A') + 10);
+      else Exit(false);
+    end;
+  end;
+  Result := true;
+end;
+
+function HFReadUnicodeEscape(const S: string; HexPos: integer;
+  out CP: cardinal; out ByteCount: integer): boolean;
+var
+  LowCP: cardinal;
+  LowBadOffset: integer;
+begin
+  Result := ReadHex4(S, HexPos, CP, ByteCount);
+  if not Result then exit;
+  ByteCount := 4;
+  if (CP >= $D800) and (CP <= $DBFF) and (HexPos + 5 <= Length(S)) and
+    (S[HexPos + 4] = '\') and (S[HexPos + 5] = 'u') and
+    ReadHex4(S, HexPos + 6, LowCP, LowBadOffset) and (LowCP >= $DC00) and
+    (LowCP <= $DFFF) then
+  begin
+    CP := $10000 + ((CP - $D800) shl 10) + (LowCP - $DC00);
+    ByteCount := 10;
+  end;
+end;
 
 // fpjson converts \uXXXX escapes through the widestring manager; without
 // one installed (plain FPC programs that don't use LazUTF8/cwstring) every
@@ -1145,29 +1290,8 @@ end;
 // backslash) is never decoded.
 function DecodeUnicodeEscapes(const S: string): string;
 var
-  Position, Total: integer;
-  CP, LowCP: cardinal;
-
-  function HexAt(StartPos: integer; out Value: cardinal): boolean;
-  var
-    Cnt, EndPos: integer;
-    Digit: char;
-  begin
-    Value := 0;
-    Result := StartPos + 3 <= Length(S);
-    if not Result then exit;
-    EndPos := StartPos + 3;
-    for Cnt := StartPos to EndPos do
-    begin
-      Digit := S[Cnt];
-      case Digit of
-        '0'..'9': Value := (Value shl 4) or cardinal(Ord(Digit) - Ord('0'));
-        'a'..'f': Value := (Value shl 4) or cardinal(Ord(Digit) - Ord('a') + 10);
-        'A'..'F': Value := (Value shl 4) or cardinal(Ord(Digit) - Ord('A') + 10);
-        else Exit(false);
-      end;
-    end;
-  end;
+  Position, Total, EscapeLen: integer;
+  CP: cardinal;
 
 var
   OutPos: integer;
@@ -1196,17 +1320,10 @@ begin
   begin
     if (S[Position] = '\') and (Position < Total) then
     begin
-      if (S[Position + 1] = 'u') and HexAt(Position + 2, CP) then
+      if (S[Position + 1] = 'u') and
+        HFReadUnicodeEscape(S, Position + 2, CP, EscapeLen) then
       begin
-        Inc(Position, 6);
-        if (CP >= $D800) and (CP <= $DBFF) and (Position + 1 <= Total) and
-          (S[Position] = '\') and (S[Position + 1] = 'u') and
-          HexAt(Position + 2, LowCP) and (LowCP >= $DC00) and
-          (LowCP <= $DFFF) then
-        begin // surrogate pair
-          CP := $10000 + ((CP - $D800) shl 10) + (LowCP - $DC00);
-          Inc(Position, 6);
-        end;
+        Inc(Position, 2 + EscapeLen);
         // Encodes straight into the buffer: no intermediate string fragment.
         HFWriteCodePointUTF8(PBuf, OutPos, CP);
       end
@@ -1305,6 +1422,8 @@ begin
   FBertCleanText := false;
   FBertHandleChinese := false;
   FDecWordPieceCleanup := false;
+  FClipPreTok := false;
+  FEndOfWordSuffix := '';
   FNormPrepend := '';
   FNormUnicodeForm := '';
   FDecStripLeft := 0;
@@ -1349,6 +1468,20 @@ begin
     FByteToCP[B] := CP;
     FByteToStr[B] := CodePointToUTF8(CP);
     FCPToByte[CP] := B;
+  end;
+end;
+
+// The whole file as raw bytes.
+function HFReadFileBytes(const FileName: string): string;
+var
+  FS: TFileStream;
+begin
+  FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    SetLength(Result, FS.Size);
+    if FS.Size > 0 then FS.ReadBuffer(Result[1], FS.Size);
+  finally
+    FS.Free;
   end;
 end;
 
@@ -1593,33 +1726,12 @@ begin
   else Result := -1;
 end;
 
-// FNV-1a over a stored 'left'#1'right' merge key.
-function HFMergeKeyHash(P: PAnsiChar; Len: integer): cardinal;
-var
-  Cnt: integer;
-begin
-  {$PUSH}{$Q-}{$R-}
-  Result := 2166136261;
-  for Cnt := 0 to Len - 1 do
-    Result := (Result xor cardinal(byte(P[Cnt]))) * 16777619;
-  {$POP}
-end;
-
-// The same FNV-1a over the two symbols with the separator between them: the
-// hash of the concatenated key, computed WITHOUT concatenating.
+// FNV1a32 of the stored key A + csMergeSep + B, computed without concatenating.
 function HFMergePairHash(PA: PAnsiChar; LenA: integer;
   PB: PAnsiChar; LenB: integer): cardinal;
-var
-  Cnt: integer;
 begin
-  {$PUSH}{$Q-}{$R-}
-  Result := 2166136261;
-  for Cnt := 0 to LenA - 1 do
-    Result := (Result xor cardinal(byte(PA[Cnt]))) * 16777619;
-  Result := (Result xor cardinal(byte(csMergeSep))) * 16777619;
-  for Cnt := 0 to LenB - 1 do
-    Result := (Result xor cardinal(byte(PB[Cnt]))) * 16777619;
-  {$POP}
+  Result := FNV1a32Continue(FNV1a32Step(FNV1a32(PA, LenA), byte(csMergeSep)),
+    PB, LenB);
 end;
 
 // Indexes the finished merge table for pair lookup. Runs once per load, from
@@ -1647,7 +1759,7 @@ begin
     FMergeEntry[Cnt].Key := PAnsiChar(Key);
     FMergeEntry[Cnt].KeyLen := Length(Key);
     FMergeEntry[Cnt].Rank := integer(PtrInt(FMerges.Objects[Cnt]));
-    Slot := integer(HFMergeKeyHash(PAnsiChar(Key), Length(Key))) and
+    Slot := integer(FNV1a32(PAnsiChar(Key), Length(Key))) and
       FMergeHashMask;
     while FMergeHash[Slot] <> 0 do Slot := (Slot + 1) and FMergeHashMask;
     FMergeHash[Slot] := Cnt + 1;
@@ -1689,17 +1801,17 @@ procedure TNeuralHFTokenizer.LoadFromFile(const FileName: string);
 var
   Root: TJSONData;
   RootObj, ModelObj, Entry: TJSONObject;
-  VocabObj: TJSONObject;
   MergesArr, AddedArr, SubArr, VocabArr: TJSONArray;
-  FS: TFileStream;
-  Cnt, TokenId, MaxId, UniCPLen: integer;
-  VocabCnt, VocabObjCnt, MergesCnt, AddedCnt: integer;
-  VocabCntM1, VocabObjCntM1, AddedCntM1: integer;
+  Cnt, UniCPLen: integer;
+  VocabCnt, MergesCnt, AddedCnt: integer;
+  VocabCntM1, AddedCntM1: integer;
   Score: double;
-  Left, Right, MergeStr, NormType, Content, Restored: string;
+  Left, Right, MergeStr, NormType, Content: string;
   SpacePos: integer;
   Node: TJSONData;
   ShieldedKeys: TStringList;
+  // Normalizers only the CLIP splitter supports, checked after pre_tokenizer.
+  HasLowercaseNormalizer, HasWhitespaceCollapse: boolean;
 
   procedure AddNormalizer(NormObj: TJSONObject);
   var
@@ -1717,6 +1829,13 @@ var
     end
     else if Kind = 'Prepend' then
       FNormPrepend := NormObj.Get('prepend', '')
+    else if (Kind = 'Replace') and
+      (NormObj.Objects['pattern'].Get('Regex', '') = '\s+') and
+      (NormObj.Get('content', '') = ' ') then
+      // CLIP: whitespace only separates pieces in SplitClipPieces.
+      HasWhitespaceCollapse := true
+    else if Kind = 'Lowercase' then
+      HasLowercaseNormalizer := true
     else if Kind = 'Replace' then
     begin
       SetLength(FNormReplaceFrom, Length(FNormReplaceFrom) + 1);
@@ -1920,6 +2039,18 @@ var
         if Pattern = '' then
           Pattern := TJSONObject(SubNode).Get('String', '');
       end;
+      if (Pattern = csClipSplitPattern) or
+        (Pattern = csClipSpecialSplitPrefix + csClipSplitPattern) then
+      begin
+        // The special-token alternatives need no code: an uncased one splits
+        // into the same pieces, and ByteLevel's regex re-splits a cased one.
+        if (PreObj.Get('behavior', '') <> 'Removed') or
+          not PreObj.Get('invert', false) then
+          raise EHFTokenizerError.Create('Unsupported CLIP Split behavior "' +
+            PreObj.Get('behavior', '') + '" (only Removed, invert=true)');
+        FClipPreTok := true;
+        Exit;
+      end;
       if (PreObj.Get('behavior', '') <> 'Isolated') or
         PreObj.Get('invert', false) then
         raise EHFTokenizerError.Create(
@@ -2025,15 +2156,10 @@ begin
     LoadSentencePieceModel(FileName);
     Exit;
   end;
+  RaiseIfGitLfsPointer(FileName, EHFTokenizerError);
   ClearState();
   DetectKeyMangling();
-  FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
-  try
-    SetLength(RawJson, FS.Size);
-    if FS.Size > 0 then FS.ReadBuffer(RawJson[1], FS.Size);
-  finally
-    FS.Free;
-  end;
+  RawJson := HFReadFileBytes(FileName);
   // Sniff: a non-'{' first non-whitespace byte means this is a binary
   // ModelProto saved under a non-.model name (e.g. some tokenizer.model).
   if (Length(RawJson) > 0) and (RawJson[1] <> '{') and (RawJson[1] <> #$EF) then
@@ -2074,6 +2200,14 @@ begin
     begin
       FWPPrefix := ModelObj.Get('continuing_subword_prefix', '##');
       FWPMaxChars := ModelObj.Get('max_input_chars_per_word', 100);
+    end
+    else if not FUnigram then
+    begin
+      FEndOfWordSuffix := ModelObj.Get('end_of_word_suffix', '');
+      if ModelObj.Get('continuing_subword_prefix', '') <> '' then
+        raise EHFTokenizerError.Create('Unsupported BPE ' +
+          'continuing_subword_prefix "' +
+          ModelObj.Get('continuing_subword_prefix', '') + '"');
     end;
 
     // vocab. BPE/WordPiece: an object token -> id. Unigram: an ARRAY of
@@ -2106,31 +2240,7 @@ begin
       if (Node <> nil) and not Node.IsNull then FUnkId := Node.AsInteger;
     end
     else
-    begin
-      VocabObj := ModelObj.Objects['vocab'];
-      VocabObjCnt := VocabObj.Count;
-      MaxId := -1;
-      VocabObjCntM1 := VocabObjCnt - 1;
-      for Cnt := 0 to VocabObjCntM1 do
-        MaxId := Max(MaxId, VocabObj.Items[Cnt].AsInteger);
-      SetLength(FIdToToken, MaxId + 1);
-      FVocab.Sorted := false;
-      for Cnt := 0 to VocabObjCntM1 do
-      begin
-        TokenId := VocabObj.Items[Cnt].AsInteger;
-        Content := VocabObj.Names[Cnt];
-        Restored := HFUnshieldJSONKey(Content, ShieldedKeys);
-        if Restored <> Content then
-          // shielded long key: raw bytes captured before fpjson, so the
-          // widestring-manager mangling FixJSONKey inverts never happened
-          Content := Restored
-        else
-          Content := FixJSONKey(Content);
-        FVocab.AddObject(Content, TObject(PtrInt(TokenId)));
-        FIdToToken[TokenId] := Content;
-      end;
-      HFEndBulkFill(FVocab);
-    end;
+      LoadBPEVocabObject(ModelObj.Objects['vocab'], ShieldedKeys);
 
     // merges: ["a b", ...] (old) or [["a","b"], ...] (new).
     // WordPiece (greedy longest-match) and Unigram (Viterbi) have no merges.
@@ -2184,6 +2294,7 @@ begin
         FAddedTokens[Cnt].Content := Entry.Get('content', '');
         FAddedTokens[Cnt].Id := Entry.Get('id', -1);
         FAddedTokens[Cnt].Special := Entry.Get('special', false);
+        FAddedTokens[Cnt].Normalized := Entry.Get('normalized', false);
         Content := FAddedTokens[Cnt].Content;
         if FAddedTokens[Cnt].Special then
         begin
@@ -2201,6 +2312,8 @@ begin
     end;
 
     // ---- normalizer / pre_tokenizer / decoder -------------------
+    HasLowercaseNormalizer := false;
+    HasWhitespaceCollapse := false;
     Node := RootObj.Find('normalizer');
     if (Node <> nil) and (Node is TJSONObject) then
       AddNormalizer(TJSONObject(Node));
@@ -2213,6 +2326,27 @@ begin
     if FDigitsPreTok and (not FByteLevel) then
       raise EHFTokenizerError.Create(
         'Unsupported pre_tokenizer: Digits without ByteLevel');
+    if (HasLowercaseNormalizer or HasWhitespaceCollapse or
+      (FEndOfWordSuffix <> '')) and not FClipPreTok then
+      raise EHFTokenizerError.Create('Unsupported tokenizer.json: the ' +
+        'Lowercase / Replace(\s+) normalizers and end_of_word_suffix are ' +
+        'only supported with the CLIP Split pre_tokenizer');
+    if FClipPreTok and ((not FByteLevel) or FAddPrefixSpace) then
+      raise EHFTokenizerError.Create('Unsupported CLIP pre_tokenizer: the ' +
+        'Split must be followed by ByteLevel(add_prefix_space=false)');
+    if FClipPreTok then FBertLowercase := HasLowercaseNormalizer;
+    // HF matches a normalized added token in the normalized text; only the
+    // CLIP lowercase is modelled (see FindAddedToken).
+    HasLowercaseNormalizer := FClipPreTok and HasLowercaseNormalizer;
+    AddedCntM1 := High(FAddedTokens);
+    for Cnt := 0 to AddedCntM1 do
+      if FAddedTokens[Cnt].Normalized then
+      begin
+        FAddedTokens[Cnt].Normalized := HasLowercaseNormalizer;
+        if HasLowercaseNormalizer then
+          FAddedTokens[Cnt].Content :=
+            LowercaseCodePoints(FAddedTokens[Cnt].Content);
+      end;
     Node := RootObj.Find('decoder');
     if (Node <> nil) and (Node is TJSONObject) then
       AddDecoder(TJSONObject(Node));
@@ -2220,6 +2354,110 @@ begin
     Root.Free;
     ShieldedKeys.Free;
   end;
+end;
+
+procedure TNeuralHFTokenizer.LoadBPEVocabObject(VocabObj: TJSONObject;
+  ShieldedKeys: TStringList);
+var
+  Cnt, TokenId, MaxId, MaxVocabPos: integer;
+  Content, Restored: string;
+begin
+  MaxId := -1;
+  MaxVocabPos := VocabObj.Count - 1;
+  for Cnt := 0 to MaxVocabPos do
+    MaxId := Max(MaxId, VocabObj.Items[Cnt].AsInteger);
+  SetLength(FIdToToken, MaxId + 1);
+  FVocab.Sorted := false;
+  for Cnt := 0 to MaxVocabPos do
+  begin
+    TokenId := VocabObj.Items[Cnt].AsInteger;
+    Content := VocabObj.Names[Cnt];
+    Restored := HFUnshieldJSONKey(Content, ShieldedKeys);
+    if Restored <> Content then
+      // shielded long key: raw bytes captured before fpjson, so the
+      // widestring-manager mangling FixJSONKey inverts never happened
+      Content := Restored
+    else
+      Content := FixJSONKey(Content);
+    FVocab.AddObject(Content, TObject(PtrInt(TokenId)));
+    FIdToToken[TokenId] := Content;
+  end;
+  HFEndBulkFill(FVocab);
+end;
+
+procedure TNeuralHFTokenizer.LoadCLIPVocabAndMerges(const VocabFile,
+  MergesFile: string);
+const
+  csSpecialTokens: array[0..1] of string = ('<|startoftext|>',
+    '<|endoftext|>');
+var
+  Root: TJSONData;
+  ShieldedKeys, MergeLines: TStringList;
+  MergeLine: string;
+  LinePos, MaxLinePos, SpacePos, Rank, SpecialPos, TokenId: integer;
+begin
+  RaiseIfGitLfsPointer(VocabFile, EHFTokenizerError);
+  RaiseIfGitLfsPointer(MergesFile, EHFTokenizerError);
+  ClearState();
+  DetectKeyMangling();
+  ShieldedKeys := TStringList.Create();
+  MergeLines := TStringList.Create();
+  Root := nil;
+  try
+    Root := ParseJSONRaw(HFShieldLongJSONKeys(
+      DecodeUnicodeEscapes(HFReadFileBytes(VocabFile)), ShieldedKeys));
+    if not (Root is TJSONObject) then
+      raise EHFTokenizerError.Create(VocabFile + ': root is not an object');
+    LoadBPEVocabObject(TJSONObject(Root), ShieldedKeys);
+    // merges.txt: an optional '#version' header, then one 'left right' per
+    // line; the rank is the line's position among the merges.
+    MergeLines.LoadFromFile(MergesFile);
+    MaxLinePos := MergeLines.Count - 1;
+    Rank := 0;
+    FMerges.Sorted := false;
+    for LinePos := 0 to MaxLinePos do
+    begin
+      MergeLine := MergeLines[LinePos];
+      if (MergeLine = '') or ((LinePos = 0) and
+        (Copy(MergeLine, 1, 9) = '#version:')) then continue;
+      SpacePos := Pos(' ', MergeLine);
+      if SpacePos <= 1 then
+        raise EHFTokenizerError.Create(MergesFile + ': line ' +
+          IntToStr(LinePos + 1) + ' is not a "left right" merge.');
+      FMerges.AddObject(Copy(MergeLine, 1, SpacePos - 1) + csMergeSep +
+        Copy(MergeLine, SpacePos + 1, Length(MergeLine)),
+        TObject(PtrInt(Rank)));
+      Inc(Rank);
+    end;
+    HFEndBulkFill(FMerges);
+    FMergeHashBuilt := false;   // merge pair hash must be rebuilt
+  finally
+    Root.Free;
+    MergeLines.Free;
+    ShieldedKeys.Free;
+  end;
+  // transformers CLIPTokenizer: NFC + lowercase normalizer (whitespace only
+  // separates pieces), the CLIP Split regex, ByteLevel, BPE with '</w>'.
+  FClipPreTok := true;
+  FByteLevel := true;
+  FEndOfWordSuffix := '</w>';
+  FNormUnicodeForm := 'NFC';
+  FBertLowercase := true;
+  FAddedIdIndexBuilt := false;
+  for SpecialPos := 0 to High(csSpecialTokens) do
+  begin
+    TokenId := VocabFind(csSpecialTokens[SpecialPos]);
+    if TokenId < 0 then
+      raise EHFTokenizerError.Create(VocabFile + ' has no ' +
+        csSpecialTokens[SpecialPos] + ' token.');
+    SetLength(FAddedTokens, Length(FAddedTokens) + 1);
+    FAddedTokens[High(FAddedTokens)].Content := csSpecialTokens[SpecialPos];
+    FAddedTokens[High(FAddedTokens)].Id := TokenId;
+    FAddedTokens[High(FAddedTokens)].Special := true;
+  end;
+  FBosId := FAddedTokens[0].Id;
+  FEosId := FAddedTokens[1].Id;
+  FUnkId := FEosId;
 end;
 
 type
@@ -2621,6 +2859,7 @@ var
   end;
 
 begin
+  RaiseIfGitLfsPointer(FileName, EHFTokenizerError);
   ClearState();
   // NOTE: DetectKeyMangling() is intentionally NOT called -- the .model
   // reader handles raw bytes itself (no fpjson involved), so no key
@@ -2914,6 +3153,9 @@ begin
     raise EHFTokenizerError.Create('SaveTokenizerToGGUF: the WordPiece (BERT) ' +
       'path has no GGUF "bert" tokenizer.ggml.model yet (only byte-level BPE ' +
       '"gpt2" and Unigram-with-scores "llama").');
+  if FEndOfWordSuffix <> '' then
+    raise EHFTokenizerError.Create('SaveTokenizerToGGUF: GGUF has no field ' +
+      'for the CLIP end_of_word_suffix "' + FEndOfWordSuffix + '".');
 
   TokCount := Length(FIdToToken);
   if TokCount = 0 then
@@ -2994,11 +3236,12 @@ begin
     Writer.AddMetaUInt32('tokenizer.ggml.unknown_token_id', cardinal(FUnkId));
 end;
 
-function TNeuralHFTokenizer.FindAddedToken(const Text: string;
+function TNeuralHFTokenizer.FindAddedToken(const Text, LowerText: string;
   Position: integer; out TokenIndex: integer): boolean;
 var
   Cnt, BestLen, ContentLen, AddedHi, TextLen: integer;
   Content: string;
+  Source: PChar;
 begin
   Result := false;
   TokenIndex := -1;
@@ -3009,14 +3252,16 @@ begin
   begin
     Content := FAddedTokens[Cnt].Content;
     ContentLen := Length(Content);
-    // Match Content against Text at Position without a Copy() allocation.
-    // Bound + first-byte guards short-circuit before the CompareMem read
-    // (BestLen >= 0 => ContentLen >= 1 when the length test passes, so
-    // Text[Position] and Content[1] are in range).
+    if FAddedTokens[Cnt].Normalized then Source := @LowerText[Position]
+    else Source := @Text[Position];
+    // Match Content against the source at Position without a Copy()
+    // allocation. Bound + first-byte guards short-circuit before the
+    // CompareMem read (BestLen >= 0 => ContentLen >= 1 when the length test
+    // passes, so Source[0] and Content[1] are in range).
     if (ContentLen > BestLen) and
       (Position + ContentLen - 1 <= TextLen) and
-      (Text[Position] = Content[1]) and
-      CompareMem(@Text[Position], @Content[1], ContentLen) then
+      (Source^ = Content[1]) and
+      CompareMem(Source, @Content[1], ContentLen) then
     begin
       BestLen := ContentLen;
       TokenIndex := Cnt;
@@ -3035,11 +3280,25 @@ var
 begin
   AddedHi := High(FAddedTokens);
   FillChar(FAddedFirstByte, SizeOf(FAddedFirstByte), 0);
+  FHasNormalizedAddedTokens := false;
   for Cnt := 0 to AddedHi do
   begin
     // An empty added token can never match, so it must not pass the prefilter.
     Content := FAddedTokens[Cnt].Content;
-    if Content <> '' then FAddedFirstByte[byte(Content[1])] := true;
+    if Content = '' then continue;
+    FAddedFirstByte[byte(Content[1])] := true;
+    if FAddedTokens[Cnt].Normalized then
+    begin
+      FHasNormalizedAddedTokens := true;
+      FAddedFirstByte[byte(UpCase(Content[1]))] := true;
+      // Latin-1 / Latin Extended-A case pairs can differ in the lead byte.
+      if (Content[1] >= #$C3) and (Content[1] <= #$C5) then
+      begin
+        FAddedFirstByte[$C3] := true;
+        FAddedFirstByte[$C4] := true;
+        FAddedFirstByte[$C5] := true;
+      end;
+    end;
   end;
   MaxId := -1;
   for Cnt := 0 to AddedHi do
@@ -3085,14 +3344,109 @@ begin
     end;
 end;
 
+// Code points of a pre-tokenizer segment, and the 1-based byte offset where
+// each starts (plus a sentinel one past the last byte).
+type
+  TPieceCodePoints = array of cardinal;
+  TPieceByteOffsets = array of integer;
+
+// Decodes Segment into CPs and CPByte; returns the code point count.
+function DecodePieceCodePoints(const Segment: string;
+  var CPs: TPieceCodePoints; var CPByte: TPieceByteOffsets): integer;
+var
+  Position, SegLen: integer;
+begin
+  SegLen := Length(Segment);
+  SetLength(CPs, SegLen);
+  SetLength(CPByte, SegLen + 1);
+  Result := 0;
+  Position := 1;
+  while Position <= SegLen do
+  begin
+    CPByte[Result] := Position;
+    CPs[Result] := NextCodePoint(Segment, Position);
+    Inc(Result);
+  end;
+  CPByte[Result] := Position; // sentinel: one past the last byte
+  SetLength(CPs, Result);
+  SetLength(CPByte, Result + 1);
+end;
+
+// [\r\n]
+function IsNewlineCP(CP: cardinal): boolean; inline;
+begin
+  Result := (CP = 10) or (CP = 13);
+end;
+
+// 's|'t|'re|'ve|'m|'ll|'d at StartIdx (the (?i:...) form when IgnoreCase):
+// the match length, or 0.
+function MatchContractionAt(const CPs: TPieceCodePoints; StartIdx: integer;
+  IgnoreCase: boolean): integer;
+var
+  C1, C2: cardinal;
+  MaxCPPos: integer;
+begin
+  Result := 0;
+  MaxCPPos := High(CPs);
+  if StartIdx > MaxCPPos then Exit;
+  if CPs[StartIdx] <> Ord('''') then Exit;
+  if StartIdx + 1 > MaxCPPos then Exit;
+  C1 := CPs[StartIdx + 1];
+  if IgnoreCase and (C1 >= Ord('A')) and (C1 <= Ord('Z')) then Inc(C1, 32);
+  if (C1 = Ord('s')) or (C1 = Ord('t')) or (C1 = Ord('m')) or
+    (C1 = Ord('d')) then Exit(2);
+  if StartIdx + 2 > MaxCPPos then Exit;
+  C2 := CPs[StartIdx + 2];
+  if IgnoreCase and (C2 >= Ord('A')) and (C2 <= Ord('Z')) then Inc(C2, 32);
+  if ((C1 = Ord('r')) and (C2 = Ord('e'))) or
+    ((C1 = Ord('v')) and (C2 = Ord('e'))) or
+    ((C1 = Ord('l')) and (C2 = Ord('l'))) then Exit(3);
+end;
+
+// \p{N}{1,MaxCount} at the number Idx: the last index of the run.
+function NumberRunEnd(const CPs: TPieceCodePoints; Idx, Total,
+  MaxCount: integer): integer;
+var
+  DigitCnt: integer;
+begin
+  Result := Idx;
+  DigitCnt := 1;
+  while (Result + 1 < Total) and (DigitCnt < MaxCount) and
+    IsNumberCP(CPs[Result + 1]) do
+  begin
+    Inc(Result);
+    Inc(DigitCnt);
+  end;
+end;
+
+// \s*[\r\n]+ | \s+(?!\S) | \s+ at the whitespace Idx: the last index of the
+// piece. HasNewlineAlt=false drops \s*[\r\n]+ (the GPT-2 pattern).
+function WhitespacePieceEnd(const CPs: TPieceCodePoints; Idx, Total: integer;
+  HasNewlineAlt: boolean): integer;
+var
+  RunEnd, Position: integer;
+begin
+  RunEnd := Idx;
+  while (RunEnd + 1 < Total) and IsWhitespaceCP(CPs[RunEnd + 1]) do
+    Inc(RunEnd);
+  // \s*[\r\n]+ : up to (and including) the LAST newline in the run
+  if HasNewlineAlt then
+    for Position := RunEnd downto Idx do
+      if IsNewlineCP(CPs[Position]) then Exit(Position);
+  // \s+(?!\S) : a run before non-space leaves its last char to attach to
+  // what follows; a trailing run, or \s+ on a single char, takes it all
+  if (RunEnd + 1 < Total) and (RunEnd > Idx) then Result := RunEnd - 1
+  else Result := RunEnd;
+end;
+
 // Splits a byte-level segment with the GPT-2 pre-tokenization regex:
 // 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
 procedure TNeuralHFTokenizer.ByteLevelPieces(const Segment: string;
   Pieces: TStringList);
 var
-  CPs: array of cardinal;
-  CPByte: array of integer; // 1-based byte offset where each char starts (+sentinel)
-  Total, Position, Idx, RunStart, RunEnd, SegLen: integer;
+  CPs: TPieceCodePoints;
+  CPByte: TPieceByteOffsets;
+  Total, Idx, RunEnd: integer;
 
   // #12: slice the byte range in one Copy instead of concatenating per-codepoint
   // substrings (which is O(n^2) across a run).
@@ -3102,48 +3456,14 @@ var
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
   end;
 
-  function MatchContraction(StartIdx: integer): integer; // length or 0
-  begin
-    Result := 0;
-    if CPs[StartIdx] <> Ord('''') then Exit;
-    if StartIdx + 1 <= High(CPs) then
-    begin
-      if (CPs[StartIdx + 1] = Ord('s')) or (CPs[StartIdx + 1] = Ord('t')) or
-        (CPs[StartIdx + 1] = Ord('m')) or (CPs[StartIdx + 1] = Ord('d')) then
-        Exit(2);
-      if StartIdx + 2 <= High(CPs) then
-      begin
-        if ((CPs[StartIdx + 1] = Ord('r')) and (CPs[StartIdx + 2] = Ord('e')))
-          or ((CPs[StartIdx + 1] = Ord('v')) and (CPs[StartIdx + 2] = Ord('e')))
-          or ((CPs[StartIdx + 1] = Ord('l')) and (CPs[StartIdx + 2] = Ord('l')))
-        then Exit(3);
-      end;
-    end;
-  end;
-
 begin
-  // decode UTF-8 into codepoint arrays
-  SegLen := Length(Segment);
-  SetLength(CPs, SegLen);
-  SetLength(CPByte, SegLen + 1);
-  Total := 0;
-  Position := 1;
-  while Position <= SegLen do
-  begin
-    RunStart := Position;
-    CPByte[Total] := RunStart;
-    CPs[Total] := NextCodePoint(Segment, Position);
-    Inc(Total);
-  end;
-  CPByte[Total] := Position; // sentinel: one past the last byte
-  SetLength(CPs, Total);
-  SetLength(CPByte, Total + 1);
+  Total := DecodePieceCodePoints(Segment, CPs, CPByte);
 
   Idx := 0;
   while Idx < Total do
   begin
     // contractions
-    RunEnd := MatchContraction(Idx);
+    RunEnd := MatchContractionAt(CPs, Idx, false);
     if RunEnd > 0 then
     begin
       Pieces.Add(Collect(Idx, Idx + RunEnd - 1));
@@ -3202,22 +3522,48 @@ begin
     end
     else
     begin // whitespace run: \s+(?!\S) | \s+
-      RunEnd := Idx;
-      while (RunEnd + 1 < Total) and IsWhitespaceCP(CPs[RunEnd + 1]) do
-        Inc(RunEnd);
-      if (RunEnd + 1 < Total) and (RunEnd > Idx) then
-      begin
-        // leave the last whitespace char to (possibly) attach to the
-        // next piece via the " ?" prefixes
-        Pieces.Add(Collect(Idx, RunEnd - 1));
-        Idx := RunEnd;
-      end
-      else
-      begin
-        Pieces.Add(Collect(Idx, RunEnd));
-        Idx := RunEnd + 1;
-      end;
+      RunEnd := WhitespacePieceEnd(CPs, Idx, Total, false);
+      Pieces.Add(Collect(Idx, RunEnd));
+      Idx := RunEnd + 1;
     end;
+  end;
+end;
+
+// CLIP Split pattern 's|'t|'re|'ve|'m|'ll|'d|[\p{L}]+|[\p{N}]|[^\s\p{L}\p{N}]+
+// (behavior removed, inverted): whitespace only separates the matches.
+procedure TNeuralHFTokenizer.SplitClipPieces(const Segment: string;
+  Pieces: TStringList);
+var
+  CPs: TPieceCodePoints;
+  CPByte: TPieceByteOffsets;
+  Total, Idx, RunEnd: integer;
+begin
+  Total := DecodePieceCodePoints(Segment, CPs, CPByte);
+  Idx := 0;
+  while Idx < Total do
+  begin
+    RunEnd := MatchContractionAt(CPs, Idx, true);
+    if RunEnd > 0 then RunEnd := Idx + RunEnd - 1
+    else if IsLetterCP(CPs[Idx]) then
+    begin
+      RunEnd := Idx;
+      while (RunEnd + 1 < Total) and IsLetterCP(CPs[RunEnd + 1]) do
+        Inc(RunEnd);
+    end
+    else if IsNumberCP(CPs[Idx]) then RunEnd := Idx
+    else if IsWhitespaceCP(CPs[Idx]) then
+    begin
+      Inc(Idx);
+      continue;
+    end
+    else
+    begin
+      RunEnd := Idx;
+      while (RunEnd + 1 < Total) and IsOtherCP(CPs[RunEnd + 1]) do
+        Inc(RunEnd);
+    end;
+    Pieces.Add(Copy(Segment, CPByte[Idx], CPByte[RunEnd + 1] - CPByte[Idx]));
+    Idx := RunEnd + 1;
   end;
 end;
 
@@ -3403,10 +3749,9 @@ end;
 procedure TNeuralHFTokenizer.SplitCl100kPieces(const Segment: string;
   Pieces: TStringList);
 var
-  CPs: array of cardinal;
-  CPByte: array of integer; // 1-based byte offset where each char starts (+sentinel)
-  Total, Position, Idx, RunStart, RunEnd, LastNL, DigitCnt, DigitsMax,
-    SegLen: integer;
+  CPs: TPieceCodePoints;
+  CPByte: TPieceByteOffsets;
+  Total, Idx, RunEnd, DigitsMax: integer;
   MarksJoin, IdxIsRun: boolean;
 
   // the letter-run class: \p{L}, or [\p{L}\p{M}] in marks-join mode
@@ -3428,60 +3773,16 @@ var
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
   end;
 
-  function LowerAscii(CP: cardinal): cardinal;
-  begin
-    if (CP >= Ord('A')) and (CP <= Ord('Z')) then Result := CP + 32
-    else Result := CP;
-  end;
-
-  // (?i:'s|'t|'re|'ve|'m|'ll|'d) -- returns the match length or 0.
-  function MatchContractionCI(StartIdx: integer): integer;
-  var
-    C1, C2: cardinal;
-  begin
-    Result := 0;
-    if CPs[StartIdx] <> Ord('''') then Exit;
-    if StartIdx + 1 > High(CPs) then Exit;
-    C1 := LowerAscii(CPs[StartIdx + 1]);
-    if (C1 = Ord('s')) or (C1 = Ord('t')) or (C1 = Ord('m')) or
-      (C1 = Ord('d')) then Exit(2);
-    if StartIdx + 2 > High(CPs) then Exit;
-    C2 := LowerAscii(CPs[StartIdx + 2]);
-    if ((C1 = Ord('r')) and (C2 = Ord('e'))) or
-      ((C1 = Ord('v')) and (C2 = Ord('e'))) or
-      ((C1 = Ord('l')) and (C2 = Ord('l'))) then Exit(3);
-  end;
-
-  function IsNewlineCP(CP: cardinal): boolean;
-  begin
-    Result := (CP = 10) or (CP = 13);
-  end;
-
 begin
   MarksJoin := FSplitMarksJoin; // hoisted field read (hot loop)
   DigitsMax := FSplitDigitsMax; // #19: hoisted field read (inner digit loop)
-  // decode UTF-8 into codepoint arrays
-  SegLen := Length(Segment);
-  SetLength(CPs, SegLen);
-  SetLength(CPByte, SegLen + 1);
-  Total := 0;
-  Position := 1;
-  while Position <= SegLen do
-  begin
-    RunStart := Position;
-    CPByte[Total] := RunStart;
-    CPs[Total] := NextCodePoint(Segment, Position);
-    Inc(Total);
-  end;
-  CPByte[Total] := Position; // sentinel: one past the last byte
-  SetLength(CPs, Total);
-  SetLength(CPByte, Total + 1);
+  Total := DecodePieceCodePoints(Segment, CPs, CPByte);
 
   Idx := 0;
   while Idx < Total do
   begin
     // 1. case-insensitive contractions
-    RunEnd := MatchContractionCI(Idx);
+    RunEnd := MatchContractionAt(CPs, Idx, true);
     if RunEnd > 0 then
     begin
       Pieces.Add(Collect(Idx, Idx + RunEnd - 1));
@@ -3506,14 +3807,7 @@ begin
     // 3. \p{N}{1,DigitsMax}
     else if IsNumberCP(CPs[Idx]) then
     begin
-      RunEnd := Idx;
-      DigitCnt := 1;
-      while (RunEnd + 1 < Total) and (DigitCnt < DigitsMax) and
-        IsNumberCP(CPs[RunEnd + 1]) do
-      begin
-        Inc(RunEnd);
-        Inc(DigitCnt);
-      end;
+      RunEnd := NumberRunEnd(CPs, Idx, Total, DigitsMax);
       Pieces.Add(Collect(Idx, RunEnd));
       Idx := RunEnd + 1;
     end
@@ -3531,34 +3825,10 @@ begin
       Idx := RunEnd + 1;
     end
     else
-    begin // whitespace alternatives over the run [Idx..RunEnd]
-      RunEnd := Idx;
-      while (RunEnd + 1 < Total) and IsWhitespaceCP(CPs[RunEnd + 1]) do
-        Inc(RunEnd);
-      // 5. \s*[\r\n]+ : up to (and including) the LAST newline in the run
-      LastNL := -1;
-      for Position := Idx to RunEnd do
-        if IsNewlineCP(CPs[Position]) then LastNL := Position;
-      if LastNL >= 0 then
-      begin
-        Pieces.Add(Collect(Idx, LastNL));
-        Idx := LastNL + 1;
-      end
-      else if RunEnd + 1 >= Total then
-      begin // 6. \s+(?!\S) : trailing whitespace takes the whole run
-        Pieces.Add(Collect(Idx, RunEnd));
-        Idx := RunEnd + 1;
-      end
-      else if RunEnd > Idx then
-      begin // 6. \s+(?!\S) : leave the last char to attach to what follows
-        Pieces.Add(Collect(Idx, RunEnd - 1));
-        Idx := RunEnd;
-      end
-      else
-      begin // 7. \s+ : a single whitespace char before non-space
-        Pieces.Add(Collect(Idx, Idx));
-        Inc(Idx);
-      end;
+    begin // 5-7. \s*[\r\n]+ | \s+(?!\S) | \s+
+      RunEnd := WhitespacePieceEnd(CPs, Idx, Total, true);
+      Pieces.Add(Collect(Idx, RunEnd));
+      Idx := RunEnd + 1;
     end;
   end;
 end;
@@ -3585,20 +3855,15 @@ end;
 procedure TNeuralHFTokenizer.SplitDeepSeekPieces(const Segment: string;
   Pieces: TStringList);
 var
-  CPs: array of cardinal;
-  CPByte: array of integer; // 1-based byte offset where each char starts (+sentinel)
-  Total, Position, Idx, RunStart, RunEnd, SegLen: integer;
+  CPs: TPieceCodePoints;
+  CPByte: TPieceByteOffsets;
+  Total, Idx, RunEnd: integer;
 
   // #12: slice the byte range in one Copy instead of per-codepoint concat.
   function Collect(StartIdx, EndIdx: integer): string;
   begin
     Result := Copy(Segment, CPByte[StartIdx],
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
-  end;
-
-  function IsNL(CP: cardinal): boolean;
-  begin
-    Result := (CP = 10) or (CP = 13);
   end;
 
   // DeepSeek CJK class: U+0800..U+9FA5 and Hangul U+AC00..U+D7FF.
@@ -3617,39 +3882,24 @@ var
   // \s but NOT CR/LF (those are isolated by the [\r\n] stage first).
   function IsSpace(CP: cardinal): boolean;
   begin
-    Result := IsWhitespaceCP(CP) and (not IsNL(CP));
+    Result := IsWhitespaceCP(CP) and (not IsNewlineCP(CP));
   end;
 
   // punct class: everything that is not space, letter, digit, CJK, newline.
   function IsPunct(CP: cardinal): boolean;
   begin
-    Result := (not IsSpace(CP)) and (not IsNL(CP)) and
+    Result := (not IsSpace(CP)) and (not IsNewlineCP(CP)) and
       (not IsDSLetter(CP)) and (not IsNumberCP(CP)) and (not IsCJK(CP));
   end;
 
 begin
-  // decode UTF-8 into codepoint arrays
-  SegLen := Length(Segment);
-  SetLength(CPs, SegLen);
-  SetLength(CPByte, SegLen + 1);
-  Total := 0;
-  Position := 1;
-  while Position <= SegLen do
-  begin
-    RunStart := Position;
-    CPByte[Total] := RunStart;
-    CPs[Total] := NextCodePoint(Segment, Position);
-    Inc(Total);
-  end;
-  CPByte[Total] := Position; // sentinel: one past the last byte
-  SetLength(CPs, Total);
-  SetLength(CPByte, Total + 1);
+  Total := DecodePieceCodePoints(Segment, CPs, CPByte);
 
   Idx := 0;
   while Idx < Total do
   begin
     // 1. [\r\n] : each CR / LF isolated
-    if IsNL(CPs[Idx]) then
+    if IsNewlineCP(CPs[Idx]) then
     begin
       Pieces.Add(Collect(Idx, Idx));
       Inc(Idx);
@@ -3733,21 +3983,15 @@ end;
 procedure TNeuralHFTokenizer.SplitO200kPieces(const Segment: string;
   Pieces: TStringList);
 var
-  CPs: array of cardinal;
-  CPByte: array of integer; // 1-based byte offset where each char starts (+sentinel)
-  Total, Position, Idx, RunEnd, LastNL, SegLen: integer;
+  CPs: TPieceCodePoints;
+  CPByte: TPieceByteOffsets;
+  Total, Idx, RunEnd: integer;
 
   // #12: slice the byte range in one Copy instead of per-codepoint concat.
   function Collect(StartIdx, EndIdx: integer): string;
   begin
     Result := Copy(Segment, CPByte[StartIdx],
       CPByte[EndIdx + 1] - CPByte[StartIdx]);
-  end;
-
-  function LowerAscii(CP: cardinal): cardinal;
-  begin
-    if (CP >= Ord('A')) and (CP <= Ord('Z')) then Result := CP + 32
-    else Result := CP;
   end;
 
   // \p{Lu}\p{Lt}\p{Lm} approximated by ASCII A-Z.
@@ -3760,30 +4004,6 @@ var
   function IsLowerLetterCP(CP: cardinal): boolean;
   begin
     Result := IsLetterCP(CP) and (not IsUpperLetterCP(CP));
-  end;
-
-  function IsNewlineCP(CP: cardinal): boolean;
-  begin
-    Result := (CP = 10) or (CP = 13);
-  end;
-
-  // (?i:'s|'t|'re|'ve|'m|'ll|'d) at StartIdx -- match length or 0.
-  function MatchContractionCI(StartIdx: integer): integer;
-  var
-    C1, C2: cardinal;
-  begin
-    Result := 0;
-    if StartIdx > High(CPs) then Exit;
-    if CPs[StartIdx] <> Ord('''') then Exit;
-    if StartIdx + 1 > High(CPs) then Exit;
-    C1 := LowerAscii(CPs[StartIdx + 1]);
-    if (C1 = Ord('s')) or (C1 = Ord('t')) or (C1 = Ord('m')) or
-      (C1 = Ord('d')) then Exit(2);
-    if StartIdx + 2 > High(CPs) then Exit;
-    C2 := LowerAscii(CPs[StartIdx + 2]);
-    if ((C1 = Ord('r')) and (C2 = Ord('e'))) or
-      ((C1 = Ord('v')) and (C2 = Ord('e'))) or
-      ((C1 = Ord('l')) and (C2 = Ord('l'))) then Exit(3);
   end;
 
   // Tries the two letter alternations starting at Idx. Returns the index of
@@ -3825,7 +4045,7 @@ var
       // alt 1 matched (had at least one lowercase letter). End = LowerEnd
       // (+ optional contraction).
       Result := LowerEnd;
-      Inc(Result, MatchContractionCI(Result + 1));
+      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
       Exit;
     end;
     // alt 2: [\p{Lu}...]+[\p{Ll}...]* -- needs >=1 uppercase letter (no
@@ -3834,7 +4054,7 @@ var
     if UpperEnd >= Idx then
     begin
       Result := UpperEnd;
-      Inc(Result, MatchContractionCI(Result + 1));
+      Inc(Result, MatchContractionAt(CPs, Result + 1, true));
       Exit;
     end;
     // Neither letter alternation produced a letter. If the only thing
@@ -3844,22 +4064,7 @@ var
   end;
 
 begin
-  // decode UTF-8 into codepoint arrays
-  SegLen := Length(Segment);
-  SetLength(CPs, SegLen);
-  SetLength(CPByte, SegLen + 1);
-  Total := 0;
-  Position := 1;
-  while Position <= SegLen do
-  begin
-    LastNL := Position;
-    CPByte[Total] := LastNL;
-    CPs[Total] := NextCodePoint(Segment, Position);
-    Inc(Total);
-  end;
-  CPByte[Total] := Position; // sentinel: one past the last byte
-  SetLength(CPs, Total);
-  SetLength(CPByte, Total + 1);
+  Total := DecodePieceCodePoints(Segment, CPs, CPByte);
 
   Idx := 0;
   while Idx < Total do
@@ -3875,10 +4080,7 @@ begin
     // 3. \p{N}{1,3}
     if IsNumberCP(CPs[Idx]) then
     begin
-      RunEnd := Idx;
-      while (RunEnd + 1 < Total) and (RunEnd - Idx + 1 < 3) and
-        IsNumberCP(CPs[RunEnd + 1]) do
-        Inc(RunEnd);
+      RunEnd := NumberRunEnd(CPs, Idx, Total, 3);
       Pieces.Add(Collect(Idx, RunEnd));
       Idx := RunEnd + 1;
     end
@@ -3896,34 +4098,10 @@ begin
       Idx := RunEnd + 1;
     end
     else
-    begin // whitespace alternatives over the run [Idx..RunEnd]
-      RunEnd := Idx;
-      while (RunEnd + 1 < Total) and IsWhitespaceCP(CPs[RunEnd + 1]) do
-        Inc(RunEnd);
-      // 5. \s*[\r\n]+ : up to (and including) the LAST newline in the run
-      LastNL := -1;
-      for Position := Idx to RunEnd do
-        if IsNewlineCP(CPs[Position]) then LastNL := Position;
-      if LastNL >= 0 then
-      begin
-        Pieces.Add(Collect(Idx, LastNL));
-        Idx := LastNL + 1;
-      end
-      else if RunEnd + 1 >= Total then
-      begin // 6. \s+(?!\S) : trailing whitespace takes the whole run
-        Pieces.Add(Collect(Idx, RunEnd));
-        Idx := RunEnd + 1;
-      end
-      else if RunEnd > Idx then
-      begin // 6. \s+(?!\S) : leave the last char to attach to what follows
-        Pieces.Add(Collect(Idx, RunEnd - 1));
-        Idx := RunEnd;
-      end
-      else
-      begin // 7. \s+ : a single whitespace char before non-space
-        Pieces.Add(Collect(Idx, Idx));
-        Inc(Idx);
-      end;
+    begin // 5-7. \s*[\r\n]+ | \s+(?!\S) | \s+
+      RunEnd := WhitespacePieceEnd(CPs, Idx, Total, true);
+      Pieces.Add(Collect(Idx, RunEnd));
+      Idx := RunEnd + 1;
     end;
   end;
 end;
@@ -4411,7 +4589,7 @@ procedure TNeuralHFTokenizer.EncodeSegment(const Segment: string;
 var
   Pieces, DigitPieces: TStringList;
   Cnt, Position, RunStart, PieceStart, PiecesCnt, NormReplaceHi: integer;
-  PieceLen: integer;
+  PieceLen, LastSymbolPos: integer;
   MSLen, NormLen: integer;
   Normalized: string;
   Seg, Piece: string;
@@ -4461,6 +4639,25 @@ begin
       PiecesCnt := Pieces.Count - 1;
       for Cnt := 0 to PiecesCnt do
         WordPieceWord(Pieces[Cnt], Ids);
+    finally
+      Pieces.Free;
+    end;
+  end
+  else if FClipPreTok then
+  begin
+    // BertNormalize only lowercases here (the other Bert flags are off).
+    Pieces := TStringList.Create();
+    try
+      SplitClipPieces(BertNormalize(Seg), Pieces);
+      PiecesCnt := Pieces.Count - 1;
+      for Cnt := 0 to PiecesCnt do
+      begin
+        MapPieceToByteLevel(Pieces[Cnt], FSymbolBuf);
+        LastSymbolPos := FSymbolBuf.Count - 1;
+        FSymbolBuf[LastSymbolPos] := FSymbolBuf[LastSymbolPos] +
+          FEndOfWordSuffix;
+        BPEWord(FSymbolBuf, Ids);
+      end;
     finally
       Pieces.Free;
     end;
@@ -4653,6 +4850,7 @@ end;
 procedure TNeuralHFTokenizer.Encode(const Text: string; Ids: TIntegerList);
 var
   Position, SegStart, TokenIndex, TextLen: integer;
+  LowerText: string;
 begin
   if GetVocabSize() = 0 then
     raise EHFTokenizerError.Create('Encode called before LoadFromFile.');
@@ -4660,12 +4858,16 @@ begin
   SegStart := 1;
   TextLen := Length(Text); // #2/#5: Text is const, not mutated in loop
   if not FAddedIdIndexBuilt then BuildAddedIdIndex();
+  if FHasNormalizedAddedTokens then LowerText := LowercaseCodePoints(Text)
+  else LowerText := Text;
   while Position <= TextLen do
   begin
     // The gate is exact: FindAddedToken only ever matches a token whose first
-    // byte equals Text[Position], so a closed gate cannot hide a match.
+    // byte equals Text[Position] (or its lowercase for a Normalized token,
+    // whose uppercase first byte is gated too), so a closed gate cannot hide
+    // a match.
     if FAddedFirstByte[byte(Text[Position])] and
-      FindAddedToken(Text, Position, TokenIndex) then
+      FindAddedToken(Text, LowerText, Position, TokenIndex) then
     begin
       if Position > SegStart then
         EncodeSegment(Copy(Text, SegStart, Position - SegStart), Ids,
@@ -4932,7 +5134,8 @@ end;
 
 function TNeuralHFTokenizer.DecodeIsConcatenative(): boolean;
 begin
-  Result := (not FWordPiece) and (FDecStripLeft = 0);
+  Result := (not FWordPiece) and (FDecStripLeft = 0) and
+    (FEndOfWordSuffix = '');
 end;
 
 function TNeuralHFTokenizer.DecodeCount(const Ids: array of integer;
@@ -5020,6 +5223,9 @@ begin
     Result := StringReplace(Result, ' ''ve', '''ve', [rfReplaceAll]);
     Result := StringReplace(Result, ' ''re', '''re', [rfReplaceAll]);
   end;
+  // CLIPTokenizer decode: each end-of-word suffix becomes a space, then strip.
+  if FEndOfWordSuffix <> '' then
+    Result := Trim(StringReplace(Result, FEndOfWordSuffix, ' ', [rfReplaceAll]));
   // decoder Strip(' ', start, 0): drop up to N leading spaces
   Stripped := 0;
   while (Stripped < FDecStripLeft) and (Length(Result) > Stripped) and
@@ -5148,6 +5354,51 @@ end;
 function TNeuralHFTokenizer.GetAddedToken(Index: integer): TNeuralAddedToken;
 begin
   Result := FAddedTokens[Index];
+end;
+
+function TNeuralHFTokenizer.AddToken(const Content: string): integer;
+var
+  Stored: string;
+  TokenIndex, AddedHi: integer;
+begin
+  if Content = '' then
+    raise EHFTokenizerError.Create('AddToken: empty token.');
+  if FClipPreTok then Stored := LowercaseCodePoints(Content)
+  else Stored := Content;
+  if TokenToId(Stored) >= 0 then
+    raise EHFTokenizerError.Create('AddToken: "' + Content +
+      '" is already in the vocabulary.');
+  Result := GetVocabSize();
+  AddedHi := High(FAddedTokens);
+  for TokenIndex := 0 to AddedHi do
+    if FAddedTokens[TokenIndex].Id >= Result then
+      Result := FAddedTokens[TokenIndex].Id + 1;
+  SetLength(FAddedTokens, AddedHi + 2);
+  FAddedTokens[AddedHi + 1].Content := Stored;
+  FAddedTokens[AddedHi + 1].Id := Result;
+  FAddedTokens[AddedHi + 1].Special := false;
+  FAddedTokens[AddedHi + 1].Normalized := FClipPreTok;
+  FAddedIdIndexBuilt := false;
+end;
+
+function TNeuralHFTokenizer.AddSpecialToken(const Content: string): integer;
+var
+  TokenIndex, AddedHi: integer;
+begin
+  AddedHi := High(FAddedTokens);
+  for TokenIndex := 0 to AddedHi do
+    if FAddedTokens[TokenIndex].Content = Content then
+      exit(FAddedTokens[TokenIndex].Id);
+  Result := TokenToId(Content);
+  if Result < 0 then
+    raise EHFTokenizerError.Create('AddSpecialToken: "' + Content +
+      '" is not in the vocabulary.');
+  SetLength(FAddedTokens, AddedHi + 2);
+  FAddedTokens[AddedHi + 1].Content := Content;
+  FAddedTokens[AddedHi + 1].Id := Result;
+  FAddedTokens[AddedHi + 1].Special := true;
+  FAddedTokens[AddedHi + 1].Normalized := false;
+  FAddedIdIndexBuilt := false;
 end;
 
 end.

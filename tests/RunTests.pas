@@ -18,11 +18,13 @@ uses
   TestNeuralLengthGrouped,
   TestNeuralMaskedLM,
   TestNeuralHFTokenizer, TestNeuralHFHub, TestNeuralNumpy,
-  TestNeuralTokenizer, TestNeuralImagePreprocess,
+  TestNeuralTokenizer, TestNeuralImagePreprocess, TestNeuralGIF,
   TestNeuralDiffusion, TestNeuralImageMetrics, TestNeuralAudio,
   TestNeuralAugment, TestNeuralRegistry, TestNeuralCallbacks,
   TestNeuralSWA, TestNeuralFusedSDPA, TestNeuralABFun, TestNeuralReduction,
-  TestNeuralBytePrediction{$IFDEF OpenCL}, neuralopencl{$ENDIF};
+  TestNeuralBytePrediction, TestNeuralG2P, TestNeuralPlainOps,
+  TestNeuralDecision, TestNeuralAnyJev, TestNeuralDecisionHeads,
+  TestNeuralGaussianSplat, TestNeuralMesh{$IFDEF OpenCL}, neuralopencl{$ENDIF};
 
 type
   TMyTestRunner = class(TTestRunner)

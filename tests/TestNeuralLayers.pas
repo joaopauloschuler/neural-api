@@ -1,4 +1,4 @@
-unit TestNeuralLayers;
+﻿unit TestNeuralLayers;
 
 {$mode objfpc}{$H+}
 
@@ -14,7 +14,33 @@ const
   MAX_NAN_CHECK_ITERATIONS = 100;
 
 type
+  // Runs a deconvolution's out-channel ranges on an explicit thread pool,
+  // split as the scheduler splits wkChunk items. Coded by Claude (AI).
+  TDeconvChunkProbe = class(TNNetDeconvolution)
+  private
+    procedure ComputeRangeWorker(index, threadnum: integer);
+  public
+    procedure ComputeOnPool(pPool: TNeuralThreadList);
+  end;
+
+  // Builds round-trip net pKind; pTrainable=False adds every layer inference-only.
+  TRoundTripNetBuilder = function(pKind: integer;
+    pTrainable, pLowMemory: boolean): TNNet of object;
+
   TTestNeuralLayers = class(TTestCase)
+  private
+    function InferenceOnlyUnless(pLayer: TNNetLayer;
+      pTrainable, pLowMemory: boolean): TNNetLayer;
+    function BuildRoundTripNet(pKind: integer;
+      pTrainable, pLowMemory: boolean): TNNet;
+    function BuildScratchRoundTripNetA(pKind: integer;
+      pTrainable, pLowMemory: boolean): TNNet;
+    function BuildScratchRoundTripNetB(pKind: integer;
+      pTrainable, pLowMemory: boolean): TNNet;
+    // Every kind x 4 flip modes trains 3 SGD steps like a never-flipped twin
+    // (1e-6); kinds >= pFirstInputGradKind also compare the input gradient.
+    procedure CheckSetTrainableRoundTrip(const pKindName: array of string;
+      pBuild: TRoundTripNetBuilder; pFirstInputGradKind: integer);
   published
     procedure TestFullyConnectedForward;
     procedure TestFullConnectThreadingParity;
@@ -46,9 +72,13 @@ type
     procedure TestSinhScalarParity;
     procedure TestLnScalarParity;
     procedure TestSinScalarParity;
+    procedure TestSinWideRangeSweep;
+    procedure TestSnakeInferenceMatchesFormula;
+    procedure TestSnakeTrainingForwardMatchesFormula;
     procedure TestCosScalarParity;
     procedure TestSinCosMatchesSeparateSinAndCos;
     procedure TestArcSinhScalarParity;
+    procedure TestArcSinhLargeMagnitude;
     procedure TestPointwiseSoftMaxVectorizedParity;
     procedure TestNetworkSaveLoad;
     procedure TestSimpleXORLearning;
@@ -72,6 +102,19 @@ type
     procedure TestReLU6Activation;
     procedure TestReLULClampsAtInference;
     procedure TestSetTrainablePerBlockEqualsWholeNet;
+    // A net flipped inference-only and back (both pLowMemory settings), or
+    // built inference-only and made trainable, trains exactly like a twin
+    // that was never flipped. Coded by Claude (AI).
+    procedure TestSetTrainableRoundTripMatchesTwin;
+    // TestSetTrainableRoundTripMatchesTwin for the first half of the layers
+    // whose backprop scratch the inference-only flip frees. Coded by Claude (AI).
+    procedure TestSetTrainableRoundTripScratchLayersA;
+    // The second half, the channel transforms that sized their scratch only
+    // when trainable, the NoForward masks and EnableInputGradient. Coded by Claude (AI).
+    procedure TestSetTrainableRoundTripScratchLayersB;
+    // Quantized and weight-borrowing layers stay inference-only on
+    // SetTrainable(True); the FP32 layers of the same net train. Coded by Claude (AI).
+    procedure TestSetTrainableKeepsInferenceOnlyWeights;
     procedure TestLeakyReLUActivation;
     procedure TestSwishActivation;
     procedure TestHyperbolicTangent;
@@ -116,6 +159,7 @@ type
     procedure TestMaxChannelRectangular;
     procedure TestMinChannelRectangular;
     procedure TestMaxChannelSquareRegression;
+    procedure TestAvgChannelRectangular;
     procedure TestFlipXPaddedConvBackprop;
     procedure TestFlipYPaddedConvBackprop;
     // Int8 convolution input (quantized FInputCopy + byte im2col)
@@ -140,7 +184,9 @@ type
     procedure TestNetQuantizeWeightsInt4CountsConvertedLayers;
     procedure TestConvImportInt4QuantRowMatchesQuantizeRow;
     procedure TestBeginInt4QuantImportRefusesIneligibleLayers;
-    procedure TestDeconvolutionNeverChunkEligible;
+    procedure TestDeconvolutionChunkEligible;
+    procedure TestDeconvolutionChunkParity;
+    procedure TestDeconvolutionSkipsInterleavedWeights;
     // Int8 input arming at net level and on TNNetFullConnect
     procedure TestNetEnableInt8InputCountsQuantizedLayers;
     procedure TestDequantizeWeightsInt8DropsInt8Input;
@@ -148,6 +194,22 @@ type
   end;
 
 implementation
+
+procedure TDeconvChunkProbe.ComputeRangeWorker(index, threadnum: integer);
+var
+  WorkCount, FirstNeuron, LastNeuron: integer;
+begin
+  WorkCount := ChunkWorkCount();
+  FirstNeuron := (index * WorkCount) div threadnum;
+  LastNeuron := ((index + 1) * WorkCount) div threadnum - 1;
+  if LastNeuron >= FirstNeuron then ComputeRange(FirstNeuron, LastNeuron);
+end;
+
+procedure TDeconvChunkProbe.ComputeOnPool(pPool: TNeuralThreadList);
+begin
+  PrepareChunkedForward();
+  pPool.StartProc({$IFDEF FPC}@{$ENDIF}ComputeRangeWorker, true);
+end;
 
 procedure TTestNeuralLayers.TestFullyConnectedForward;
 var
@@ -1700,6 +1762,151 @@ begin
   end;
 end;
 
+procedure TTestNeuralLayers.TestSinWideRangeSweep;
+// Dense sweep of Sin vs pcr_sinf over |arg| <= 1000, the range Snake feeds it
+// (alpha * x for loud audio activations).
+const
+  N = 200003;
+  AbsTol = 5e-7;
+var
+  Src, Dst: TNNetVolume;
+  I: integer;
+  e, maxErr, maxArg: TNeuralFloat;
+begin
+  Src := TNNetVolume.Create(N, 1, 1);
+  Dst := TNNetVolume.Create(N, 1, 1);
+  try
+    for I := 0 to N - 1 do
+      Src.FData[I] := -1000.0 + 2000.0 * I / (N - 1);
+    TNNetVolume.Sin(Dst.DataPtr, Src.DataPtr, N);
+    maxErr := 0;
+    maxArg := 0;
+    for I := 0 to N - 1 do
+    begin
+      e := Abs(Dst.FData[I] - pcr_sinf(Src.FData[I]));
+      if e > maxErr then
+      begin
+        maxErr := e;
+        maxArg := Src.FData[I];
+      end;
+    end;
+    AssertTrue('Sin vs pcr_sinf on |x| <= 1000: max abs err ' + FloatToStr(maxErr) +
+      ' at x = ' + FloatToStr(maxArg), maxErr < AbsTol);
+  finally
+    Src.Free; Dst.Free;
+  end;
+end;
+
+procedure TTestNeuralLayers.TestSnakeInferenceMatchesFormula;
+// Inference Snake (both alpha modes) vs x + sin(a*x)^2 / a through pcr_sinf.
+// 1500 x 5 spans two blocks plus a partial one; depth 5000 exceeds one block.
+const
+  csScalarAlpha = 1.7;
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  Snake: TNNetLayer;
+  CasePos, ElementPos, Depth: integer;
+  x, Alpha, SinAx, Expected, Diff, MaxDiff: TNeuralFloat;
+begin
+  RandSeed := 20261022;
+  for CasePos := 0 to 1 do
+  begin
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create();
+    try
+      if CasePos = 0 then Input.ReSize(1500, 1, 5) else Input.ReSize(3, 1, 5000);
+      for ElementPos := 0 to Input.Size - 1 do
+        if ElementPos mod 3 = 0 then Input.FData[ElementPos] := 600 * (2 * Random - 1)
+        else Input.FData[ElementPos] := 3 * (2 * Random - 1);
+      NN.AddLayer(TNNetInput.Create(Input.SizeX, 1, Input.Depth));
+      Snake := NN.AddLayer(TNNetSnake.Create(csScalarAlpha, CasePos = 1));
+      Depth := Input.Depth;
+      if CasePos = 1 then
+        for ElementPos := 0 to Depth - 1 do
+          Snake.Neurons[0].Weights.FData[ElementPos] := 0.2 + 2.0 * ElementPos / Depth;
+      NN.SetTrainable(False, False);
+      NN.Compute(Input);
+      MaxDiff := 0;
+      for ElementPos := 0 to Input.Size - 1 do
+      begin
+        x := Input.FData[ElementPos];
+        if CasePos = 1 then Alpha := Snake.Neurons[0].Weights.FData[ElementPos mod Depth]
+        else Alpha := csScalarAlpha;
+        SinAx := pcr_sinf(Alpha * x);
+        Expected := x + SinAx * SinAx / Alpha;
+        // Absolute sin error over alpha, plus the rounding of the final x + term.
+        Diff := Abs(NN.GetLastLayer.Output.FData[ElementPos] - Expected) /
+          (1e-5 / Alpha + 2.4e-7 * Abs(x));
+        if Diff > MaxDiff then MaxDiff := Diff;
+      end;
+      AssertTrue('Snake case ' + IntToStr(CasePos) + ': max scaled diff ' +
+        FloatToStr(MaxDiff), MaxDiff < 1);
+    finally
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+end;
+
+procedure TTestNeuralLayers.TestSnakeTrainingForwardMatchesFormula;
+// Training Snake forward (both alpha modes): output and the cached derivative
+// 1 + 2*sin(ax)*cos(ax) vs pcr_sincosf, on shapes spanning several blocks.
+const
+  csScalarAlpha = 1.7;
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  Snake: TNNetLayer;
+  CasePos, ElementPos, Depth: integer;
+  x, Alpha, SinAx, CosAx, Expected, Diff, MaxDiff, MaxDerivDiff: TNeuralFloat;
+begin
+  RandSeed := 20261023;
+  for CasePos := 0 to 1 do
+  begin
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create();
+    try
+      if CasePos = 0 then Input.ReSize(1500, 1, 5) else Input.ReSize(3, 1, 2100);
+      for ElementPos := 0 to Input.Size - 1 do
+        if ElementPos mod 3 = 0 then Input.FData[ElementPos] := 600 * (2 * Random - 1)
+        else Input.FData[ElementPos] := 3 * (2 * Random - 1);
+      NN.AddLayer(TNNetInput.Create(Input.SizeX, 1, Input.Depth, 1));
+      Snake := NN.AddLayer(TNNetSnake.Create(csScalarAlpha, CasePos = 1));
+      Depth := Input.Depth;
+      if CasePos = 1 then
+        for ElementPos := 0 to Depth - 1 do
+          Snake.Neurons[0].Weights.FData[ElementPos] := 0.2 + 2.0 * ElementPos / Depth;
+      AssertEquals('derivative volume sized', Snake.Output.Size,
+        Snake.OutputErrorDeriv.Size);
+      NN.Compute(Input);
+      MaxDiff := 0;
+      MaxDerivDiff := 0;
+      for ElementPos := 0 to Input.Size - 1 do
+      begin
+        x := Input.FData[ElementPos];
+        if CasePos = 1 then Alpha := Snake.Neurons[0].Weights.FData[ElementPos mod Depth]
+        else Alpha := csScalarAlpha;
+        pcr_sincosf(Alpha * x, SinAx, CosAx);
+        Expected := x + SinAx * SinAx / Alpha;
+        Diff := Abs(Snake.Output.FData[ElementPos] - Expected) /
+          (1e-5 / Alpha + 2.4e-7 * Abs(x));
+        if Diff > MaxDiff then MaxDiff := Diff;
+        Diff := Abs(Snake.OutputErrorDeriv.FData[ElementPos] -
+          (1.0 + 2.0 * SinAx * CosAx));
+        if Diff > MaxDerivDiff then MaxDerivDiff := Diff;
+      end;
+      AssertTrue('Snake case ' + IntToStr(CasePos) + ': max scaled output diff ' +
+        FloatToStr(MaxDiff), MaxDiff < 1);
+      AssertTrue('Snake case ' + IntToStr(CasePos) + ': max derivative diff ' +
+        FloatToStr(MaxDerivDiff), MaxDerivDiff < 1e-5);
+    finally
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+end;
+
 procedure TTestNeuralLayers.TestSinScalarParity;
 // Sin (Cephes sinf with 3-part Cody-Waite reduction on the AVX2 build) must
 // match the scalar pcr_sinf reference within tolerance on every build. N=131
@@ -1897,6 +2104,44 @@ begin
       ' must be < ' + FloatToStr(AbsTol), maxErr < AbsTol);
   finally
     Src.Free; Dst.Free;
+  end;
+end;
+
+procedure TTestNeuralLayers.TestArcSinhLargeMagnitude;
+// TNNetArcSinh host forward and derivative where ln(x + sqrt(x^2 + 1)) cancels
+// (x << 0) or x^2 overflows single precision (|x| = 1e30), against double asinh.
+const
+  csInputs: array[0..6] of TNeuralFloat = (-1e4, -1000, -3000, -5000, 1e30, -1e30, -1e-3);
+  csExpected: array[0..6] of double = (-9.903487555036127, -7.600902709541988,
+    -8.699514775987968, -9.210340381976183, 69.77069997038132, -69.77069997038132,
+    -0.0009999998333334083);
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  ActLayer: TNNetLayer;
+  InputPos: integer;
+  X, ExpectedDeriv: double;
+begin
+  NN := TNNet.Create();
+  Input := TNNetVolume.Create(Length(csInputs), 1, 1);
+  try
+    NN.AddLayer(TNNetInput.Create(Length(csInputs)));
+    ActLayer := NN.AddLayer(TNNetArcSinh.Create());
+    for InputPos := 0 to High(csInputs) do
+      Input.FData[InputPos] := csInputs[InputPos];
+    NN.Compute(Input);
+    for InputPos := 0 to High(csInputs) do
+    begin
+      X := csInputs[InputPos];
+      AssertEquals('ArcSinh(' + FloatToStr(X) + ')', csExpected[InputPos],
+        ActLayer.Output.FData[InputPos], 1e-6 * Max(1.0, Abs(csExpected[InputPos])));
+      ExpectedDeriv := 1.0 / Sqrt(X * X + 1.0);
+      AssertEquals('ArcSinh derivative at ' + FloatToStr(X), ExpectedDeriv,
+        ActLayer.OutputErrorDeriv.FData[InputPos], 1e-6 * ExpectedDeriv);
+    end;
+  finally
+    Input.Free;
+    NN.Free;
   end;
 end;
 
@@ -2560,6 +2805,480 @@ begin
   finally
     NN.Free;
     Input.Free;
+  end;
+end;
+
+function TTestNeuralLayers.InferenceOnlyUnless(pLayer: TNNetLayer;
+  pTrainable, pLowMemory: boolean): TNNetLayer;
+begin
+  if pTrainable then Result := pLayer
+  else Result := pLayer.SetTrainable(false, pLowMemory);
+end;
+
+function TTestNeuralLayers.BuildRoundTripNet(pKind: integer;
+  pTrainable, pLowMemory: boolean): TNNet;
+  function T(pLayer: TNNetLayer): TNNetLayer;
+  begin
+    Result := InferenceOnlyUnless(pLayer, pTrainable, pLowMemory);
+  end;
+begin
+  Result := TNNet.Create();
+  case pKind of
+    0: begin
+         Result.AddLayer(TNNetInput.Create(5, 5, 2));
+         Result.AddLayer(T(TNNetConvolutionReLU.Create(3, 3, 1, 1)));
+         Result.AddLayer(T(TNNetConvolutionLinear.Create(2, 3, 1, 1)));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(3)));
+       end;
+    1: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(5)));
+         Result.AddLayer(T(TNNetLayerNorm.Create()));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+       end;
+    2: begin
+         Result.AddLayer(TNNetInput.Create(6));
+         Result.AddLayer(T(TNNetFullConnectReLU.Create(5)));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(2)));
+       end;
+    3: begin
+         Result.AddLayer(TNNetInput.Create(5, 1, 3));
+         Result.AddLayer(T(TNNetLSTMCell.Create(4)));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(2)));
+       end;
+    4: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(6)));
+         Result.AddLayer(T(TNNetTokenRMSNorm.Create(3)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+       end;
+    5: begin
+         // One K head, one V head, Dk = Dv = 4: input depth 2*4 + 2*4 + 2.
+         Result.AddLayer(TNNetInput.Create(4, 1, 5));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(18)));
+         Result.AddLayer(T(TNNetGatedDeltaNet.Create(1, 1, 4, 4)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+       end;
+    6: begin
+         Result.AddLayer(TNNetInput.Create(6, 1, 1, 1));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(3)));
+       end;
+    7: begin
+         Result.AddLayer(TNNetInput.Create(4, 4, 2, 1));
+         Result.AddLayer(T(TNNetConvolutionLinear.Create(3, 3, 1, 1)));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(2)));
+       end;
+  end;
+  if not pTrainable then Result.SetTrainable(false, pLowMemory);
+  Result.SetLearningRate(0.05, 0);
+end;
+
+function TTestNeuralLayers.BuildScratchRoundTripNetA(pKind: integer;
+  pTrainable, pLowMemory: boolean): TNNet;
+var
+  QueryLayer, KVLayer: TNNetLayer;
+  function T(pLayer: TNNetLayer): TNNetLayer;
+  begin
+    Result := InferenceOnlyUnless(pLayer, pTrainable, pLowMemory);
+  end;
+begin
+  Result := TNNet.Create();
+  // Every net takes an input gradient, so the check also covers the gradient
+  // the layer under test sends upstream.
+  case pKind of
+    0: begin
+         // Embedding depth 4 + label channel; ArcFace clamps the label to [0,K-1].
+         Result.AddLayer(TNNetInput.Create(2, 1, 4, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(5)));
+         Result.AddLayer(T(TNNetArcFace.Create(3, 0.5, 8.0)));
+       end;
+    1: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         // Last layer: its -1e9 mask cells carry no gradient, and a head
+         // after it would blow up on them.
+         Result.AddLayer(T(TNNetForgetGateBias.Create()));
+       end;
+    2: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetInducedSetAttention.Create(2, 3)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    3: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(4)));
+         Result.AddLayer(T(TNNetProductKeyMemory.Create(16, 3, 2, 1, 4)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    4: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetAttentionPooling.Create(2, 3)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    5: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(6)));
+         Result.AddLayer(T(TNNetRetention.Create(2, 0.9, {LearnGamma=}true)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    6: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         QueryLayer := Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+         KVLayer := Result.AddLayerAfter(T(TNNetPointwiseConvLinear.Create(4)), 0);
+         Result.AddLayerAfter(T(TNNetCrossAttention.Create(2, false, KVLayer)),
+           QueryLayer);
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    7: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(6)));
+         Result.AddLayer(T(TNNetT5RelPosBiasAttention.Create(2, true, 4, 8)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    8: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(6)));
+         Result.AddLayer(T(TNNetDifferentialAttention.Create(2, false, 0.8)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    9: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(6)));
+         Result.AddLayer(T(TNNetLinformerAttention.Create(2, 2)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    10: begin
+         Result.AddLayer(TNNetInput.Create(2, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetGatedResidual.Create(0.7)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    11: begin
+         Result.AddLayer(TNNetInput.Create(1, 1, 4, 1));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(6)));
+         Result.AddLayer(T(TNNetCapsuleRouting.Create(3, 2, 2, 2, 3)));
+         Result.AddLayer(T(TNNetFullConnectLinear.Create(2)));
+       end;
+    12: begin
+         Result.AddLayer(TNNetInput.Create(2, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetHardConcrete.Create()));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    13: begin
+         Result.AddLayer(TNNetInput.Create(2, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(4)));
+         Result.AddLayer(T(TNNetGRN.Create()));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    14: begin
+         Result.AddLayer(TNNetInput.Create(2, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetAPL.Create(2)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    15: begin
+         Result.AddLayer(TNNetInput.Create(2, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetSplineActivation.Create(4, 2.0)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    16: begin
+         Result.AddLayer(TNNetInput.Create(2, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetInvertible1x1Conv.Create(false)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    17: begin
+         Result.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+         Result.AddLayer(T(TNNetMLSTMCell.Create()));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+    18: begin
+         Result.AddLayer(TNNetInput.Create(3, 2, 3, 1));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(12)));
+         Result.AddLayer(T(TNNetTransposedChannelAttention.Create(2)));
+         Result.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+       end;
+  end;
+  if not pTrainable then Result.SetTrainable(false, pLowMemory);
+  // Retention has no softmax to bound its scores; 0.05 overflows it in 3 steps.
+  if pKind = 5 then Result.SetLearningRate(0.01, 0)
+  else Result.SetLearningRate(0.05, 0);
+end;
+
+function TTestNeuralLayers.BuildScratchRoundTripNetB(pKind: integer;
+  pTrainable, pLowMemory: boolean): TNNet;
+var
+  NN: TNNet;
+  ALayer, BLayer: TNNetLayer;
+  GraphLayer: TNNetGraphAttention;
+  Adjacency: TNNetVolume;
+  function T(pLayer: TNNetLayer): TNNetLayer;
+  begin
+    Result := InferenceOnlyUnless(pLayer, pTrainable, pLowMemory);
+  end;
+  // Input -> pointwise(pFirstDepth) -> pLayer -> pointwise(2).
+  procedure AddSequenceNet(pSizeX, pSizeY, pFirstDepth: integer; pLayer: TNNetLayer);
+  begin
+    NN.AddLayer(TNNetInput.Create(pSizeX, pSizeY, 3, 1));
+    NN.AddLayer(T(TNNetPointwiseConvLinear.Create(pFirstDepth)));
+    NN.AddLayer(T(pLayer));
+    NN.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+  end;
+  // Input -> FC(4) -> pLayer -> FC(2); pTanh keeps a hyperbolic input in the ball.
+  procedure AddVectorNet(pLayer: TNNetLayer; pTanh: boolean);
+  begin
+    NN.AddLayer(TNNetInput.Create(1, 1, 4, 1));
+    if pTanh then NN.AddLayer(T(TNNetFullConnect.Create(4)))
+    else NN.AddLayer(T(TNNetFullConnectLinear.Create(4)));
+    NN.AddLayer(T(pLayer));
+    NN.AddLayer(T(TNNetFullConnectLinear.Create(2)));
+  end;
+begin
+  NN := TNNet.Create();
+  case pKind of
+    0: AddSequenceNet(4, 1, 3, TNNetDeltaNet.Create());
+    1: begin
+         // One K head, one V head, Dk = Dv = 2: input depth 2*2 + 2*2 + 2.
+         AddSequenceNet(4, 1, 10, TNNetGatedDeltaNet.Create(1, 1, 2, 2));
+       end;
+    2: AddSequenceNet(4, 1, 3, TNNetGatedLinearAttention.Create());
+    3: AddSequenceNet(4, 1, 3, TNNetNTMMemory.Create(3, 2, 0.2));
+    4: AddSequenceNet(4, 1, 3, TNNetTestTimeTraining.Create(0, 0));
+    5: AddSequenceNet(4, 1, 3, TNNetTestTimeTraining.Create(1, 6));
+    6: AddSequenceNet(4, 1, 3, TNNetTitansMemory.Create(6));
+    7: AddSequenceNet(4, 1, 3, TNNetSpectralConv1D.Create(3, 2));
+    8: AddSequenceNet(8, 1, 3, TNNetDWT1D.Create(csDWT1DDaub4, true));
+    9: AddSequenceNet(4, 4, 2, TNNetSpectralConv2D.Create(3, 2, 2));
+    10: AddSequenceNet(4, 4, 2, TNNetCondConv.Create(2, 2, 3, 1, 1));
+    11: AddVectorNet(TNNetMonarchLinear.Create(), false);
+    12: AddVectorNet(TNNetKroneckerLinear.Create(), false);
+    13: AddVectorNet(TNNetSoftDecisionTree.Create(2, 3, 1.0), false);
+    14: AddVectorNet(TNNetHouseholderLinear.Create(4, 2, 1, 0), false);
+    15: AddVectorNet(TNNetHyperbolicLinear.Create(3, 0.1, 0, true), true);
+    16: AddVectorNet(TNNetHyperbolicDistance.Create(3, 0.01), true);
+    17: begin
+          GraphLayer := TNNetGraphAttention.Create(2, 0.0, 0);
+          AddSequenceNet(4, 1, 3, GraphLayer);
+          Adjacency := TNNetVolume.Create(4, 4, 1);
+          try
+            Adjacency.Fill(0);
+            Adjacency[0, 1, 0] := 1; Adjacency[1, 0, 0] := 1;
+            Adjacency[1, 2, 0] := 1; Adjacency[2, 1, 0] := 1;
+            Adjacency[2, 3, 0] := 1; Adjacency[3, 2, 0] := 1;
+            GraphLayer.SetAdjacency(Adjacency);
+          finally
+            Adjacency.Free;
+          end;
+        end;
+    18: AddSequenceNet(2, 2, 3, TNNetAconC.Create());
+    19: AddSequenceNet(2, 2, 3, TNNetMetaAconC.Create());
+    20: AddSequenceNet(2, 2, 3, TNNetDyT.Create());
+    21: AddSequenceNet(2, 2, 3, TNNetPReLUChannel.Create());
+    22: AddSequenceNet(2, 2, 3, TNNetSReLU.Create(0.5, 0.8, -0.5, 0.1));
+    23: begin
+          NN.AddLayer(TNNetInput.Create(4, 1, 3, 1));
+          ALayer := NN.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+          BLayer := NN.AddLayerAfter(T(TNNetPointwiseConvLinear.Create(3)), 0);
+          NN.AddLayer(T(TNNetDotProducts.Create(ALayer, BLayer, {NoForward=}true)));
+          NN.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+        end;
+    24: AddSequenceNet(4, 1, 4, TNNetPointwiseSoftMax.Create(
+          {SkipBackpropDerivative=}1, {NoForward=}1));
+    25: begin
+          // No pError: the input gradient comes from EnableInputGradient alone.
+          NN.AddLayer(TNNetInput.Create(4, 1, 3));
+          NN.AddLayer(T(TNNetPointwiseConvLinear.Create(3)));
+          NN.AddLayer(T(TNNetPointwiseConvLinear.Create(2)));
+          NN.EnableInputGradient();
+        end;
+  end;
+  if not pTrainable then NN.SetTrainable(false, pLowMemory);
+  // DeltaNet starts from a zero state, so its head sees a tiny read-out;
+  // HyperbolicDistance prototypes reach the ball boundary in 3 steps at 0.05.
+  if pKind = 0 then NN.SetLearningRate(0.2, 0)
+  else if pKind = 16 then NN.SetLearningRate(0.01, 0)
+  else NN.SetLearningRate(0.05, 0);
+  Result := NN;
+end;
+
+procedure TTestNeuralLayers.CheckSetTrainableRoundTrip(
+  const pKindName: array of string; pBuild: TRoundTripNetBuilder;
+  pFirstInputGradKind: integer);
+const
+  cModeCount = 4;
+  cSteps = 3;
+  cModeName: array[0..cModeCount - 1] of string = ('flip false->true',
+    'flip false(low memory)->true', 'built inference-only->true',
+    'built inference-only low memory->true');
+var
+  Kind, MaxKind, Mode, Step, LayerCnt, NeuronCnt: integer;
+  TwinA, TwinB, TwinInit: TNNet;
+  InputVol, TargetVol, OutputA, OutputB: TNNetVolume;
+  MaxDiff: TNeuralFloat;
+  Prefix: string;
+
+  function MaxAbsDiff(A, B: TNNetVolume): TNeuralFloat;
+  var
+    Pos: integer;
+  begin
+    AssertEquals(Prefix + ': volume size', A.Size, B.Size);
+    Result := 0;
+    for Pos := 0 to A.Size - 1 do
+      Result := Max(Result, Abs(A.FData[Pos] - B.FData[Pos]));
+  end;
+
+begin
+  MaxKind := High(pKindName);
+  for Kind := 0 to MaxKind do
+    for Mode := 0 to cModeCount - 1 do
+    begin
+      Prefix := pKindName[Kind] + ', ' + cModeName[Mode];
+      RandSeed := 20261018 + Kind;
+      TwinA := pBuild(Kind, true, false);
+      TwinB := pBuild(Kind, Mode < 2, Mode = 3);
+      TwinInit := pBuild(Kind, true, false);
+      InputVol := TNNetVolume.Create(TwinA.Layers[0].Output);
+      TargetVol := TNNetVolume.Create(TwinA.GetLastLayer().Output);
+      OutputA := TNNetVolume.Create();
+      OutputB := TNNetVolume.Create();
+      try
+        TwinB.CopyWeights(TwinA);
+        TwinInit.CopyWeights(TwinA);
+        if Mode < 2 then TwinB.SetTrainable(false, Mode = 1);
+        TwinB.SetTrainable(true, false);
+        for LayerCnt := 0 to TwinB.GetLastLayerIdx() do
+          AssertTrue(Prefix + ': layer ' + IntToStr(LayerCnt) + ' trainable',
+            TwinB.Layers[LayerCnt].IsTrainable);
+        for Step := 1 to cSteps do
+        begin
+          InputVol.RandomizeGaussian();
+          TargetVol.RandomizeGaussian();
+          TwinA.Compute(InputVol);
+          TwinB.Compute(InputVol);
+          TwinA.GetOutput(OutputA);
+          TwinB.GetOutput(OutputB);
+          MaxDiff := MaxAbsDiff(OutputA, OutputB);
+          AssertTrue(Prefix + Format(': step %d output differs by %g',
+            [Step, MaxDiff]), MaxDiff <= 1e-6);
+          TwinA.Backpropagate(TargetVol);
+          TwinB.Backpropagate(TargetVol);
+          if Kind >= pFirstInputGradKind then
+          begin
+            MaxDiff := MaxAbsDiff(TwinA.Layers[0].OutputError,
+              TwinB.Layers[0].OutputError);
+            AssertTrue(Prefix + Format(': step %d input gradient differs by %g',
+              [Step, MaxDiff]), MaxDiff <= 1e-6);
+            AssertTrue(Prefix + ': input gradient is not all zero',
+              TwinA.Layers[0].OutputError.GetSumAbs() > 0);
+          end;
+        end;
+        for LayerCnt := 1 to TwinA.GetLastLayerIdx() do
+          for NeuronCnt := 0 to TwinA.Layers[LayerCnt].Neurons.Count - 1 do
+          begin
+            MaxDiff := MaxAbsDiff(TwinA.Layers[LayerCnt].Neurons[NeuronCnt].Weights,
+              TwinB.Layers[LayerCnt].Neurons[NeuronCnt].Weights);
+            MaxDiff := Max(MaxDiff, Abs(
+              TwinA.Layers[LayerCnt].Neurons[NeuronCnt].BiasWeight -
+              TwinB.Layers[LayerCnt].Neurons[NeuronCnt].BiasWeight));
+            AssertTrue(Prefix + Format(': layer %d neuron %d weights differ by %g',
+              [LayerCnt, NeuronCnt, MaxDiff]), MaxDiff <= 1e-6);
+          end;
+        // Every weight layer of the flipped twin trained: equality above is
+        // not two untouched nets.
+        for LayerCnt := 1 to TwinA.GetLastLayerIdx() do
+          if TwinA.Layers[LayerCnt].Neurons.Count > 0 then
+          begin
+            MaxDiff := 0;
+            for NeuronCnt := 0 to TwinA.Layers[LayerCnt].Neurons.Count - 1 do
+              MaxDiff := Max(MaxDiff, MaxAbsDiff(
+                TwinB.Layers[LayerCnt].Neurons[NeuronCnt].Weights,
+                TwinInit.Layers[LayerCnt].Neurons[NeuronCnt].Weights));
+            AssertTrue(Prefix + Format(': layer %d did not train (max change %g)',
+              [LayerCnt, MaxDiff]), MaxDiff > 1e-5);
+          end;
+      finally
+        OutputA.Free;
+        OutputB.Free;
+        InputVol.Free;
+        TargetVol.Free;
+        TwinA.Free;
+        TwinB.Free;
+        TwinInit.Free;
+      end;
+    end;
+end;
+
+procedure TTestNeuralLayers.TestSetTrainableRoundTripMatchesTwin;
+begin
+  CheckSetTrainableRoundTrip(['conv 3x3 padded x2 + FC',
+    'pointwise + LayerNorm', 'FullConnect', 'LSTM + FC head',
+    'pointwise + TokenRMSNorm', 'pointwise + GatedDeltaNet',
+    'input gradient + FC', 'input gradient + padded conv'],
+    @BuildRoundTripNet, 6);
+end;
+
+procedure TTestNeuralLayers.TestSetTrainableRoundTripScratchLayersA;
+begin
+  CheckSetTrainableRoundTrip(['ArcFace', 'ForgetGateBias',
+    'InducedSetAttention', 'ProductKeyMemory', 'AttentionPooling',
+    'Retention (learned gamma)', 'CrossAttention', 'T5RelPosBiasAttention',
+    'DifferentialAttention', 'LinformerAttention', 'GatedResidual',
+    'CapsuleRouting', 'HardConcrete', 'GRN', 'APL', 'SplineActivation',
+    'Invertible1x1Conv', 'MLSTMCell', 'TransposedChannelAttention'],
+    @BuildScratchRoundTripNetA, 0);
+end;
+
+procedure TTestNeuralLayers.TestSetTrainableRoundTripScratchLayersB;
+begin
+  CheckSetTrainableRoundTrip(['DeltaNet', 'GatedDeltaNet',
+    'GatedLinearAttention', 'NTMMemory', 'TestTimeTraining (linear)',
+    'TestTimeTraining (MLP)', 'TitansMemory', 'SpectralConv1D',
+    'DWT1D (learnable)', 'SpectralConv2D', 'CondConv', 'MonarchLinear',
+    'KroneckerLinear', 'SoftDecisionTree', 'HouseholderLinear',
+    'HyperbolicLinear (learned curvature)', 'HyperbolicDistance',
+    'GraphAttention', 'AconC', 'MetaAconC', 'DyT', 'PReLUChannel', 'SReLU',
+    'DotProducts (NoForward)', 'PointwiseSoftMax (NoForward)',
+    'EnableInputGradient'], @BuildScratchRoundTripNetB, 0);
+end;
+
+procedure TTestNeuralLayers.TestSetTrainableKeepsInferenceOnlyWeights;
+var
+  NN, OwnerNN, BorrowerNN: TNNet;
+  Borrower: TNNetLayer;
+begin
+  NN := TNNet.Create();
+  OwnerNN := TNNet.Create();
+  BorrowerNN := TNNet.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(8));
+    NN.AddLayer(TNNetFullConnectLinear.Create(6));
+    NN.AddLayer(TNNetLayerNorm.Create());
+    NN.SetTrainable(false, false);
+    NN.QuantizeWeightsInt8();
+    AssertTrue('the FullConnect is quantized',
+      TNNetLayerConcatedWeights(NN.Layers[1]).WeightsQuantizedInt8);
+    NN.SetTrainable(true, false);
+    AssertFalse('a quantized layer stays inference-only', NN.Layers[1].IsTrainable);
+    AssertTrue('the FP32 LayerNorm trains', NN.Layers[2].IsTrainable);
+    AssertEquals('the LayerNorm error buffer is regrown',
+      NN.Layers[2].Output.Size, NN.Layers[2].OutputError.Size);
+
+    OwnerNN.AddLayer(TNNetInput.Create(8));
+    OwnerNN.AddLayer(TNNetFullConnectLinear.Create(6));
+    BorrowerNN.AddLayer(TNNetInput.Create(8));
+    Borrower := BorrowerNN.AddLayer(TNNetFullConnectLinear.Create(6));
+    AssertTrue('the borrower links', Borrower.LinkWeightsFrom(OwnerNN.Layers[1]));
+    BorrowerNN.SetTrainable(true, false);
+    AssertFalse('a weight borrower stays inference-only', Borrower.IsTrainable);
+  finally
+    BorrowerNN.Free;
+    OwnerNN.Free;
+    NN.Free;
   end;
 end;
 
@@ -3830,6 +4549,66 @@ begin
 end;
 
 // The SQUARE case must be unchanged by the rectangular fix.
+// TNNetAvgChannel on W<>H maps (both orientations) is the true global mean,
+// and its backward spreads dOut/(W*H) to every cell.
+procedure TTestNeuralLayers.TestAvgChannelRectangular;
+const
+  Shapes: array[0..1, 0..1] of integer = ((3, 5), (6, 2));
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  ChannelLayer: TNNetLayer;
+  ShapeCnt, CntX, CntY, W, H: integer;
+  Sum0, Sum1: TNeuralFloat;
+begin
+  for ShapeCnt := 0 to 1 do
+  begin
+    W := Shapes[ShapeCnt, 0];
+    H := Shapes[ShapeCnt, 1];
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(W, H, 2);
+    try
+      NN.AddLayer(TNNetInput.Create(W, H, 2, 1));
+      ChannelLayer := NN.AddLayer(TNNetAvgChannel.Create());
+      Sum0 := 0;
+      Sum1 := 0;
+      for CntY := 0 to H - 1 do
+        for CntX := 0 to W - 1 do
+        begin
+          Input[CntX, CntY, 0] := CntX + 10 * CntY;
+          Input[CntX, CntY, 1] := -0.5 * CntX * CntY + 1;
+          Sum0 := Sum0 + Input[CntX, CntY, 0];
+          Sum1 := Sum1 + Input[CntX, CntY, 1];
+        end;
+      NN.Compute(Input);
+      AssertEquals('Output SizeX must be 1', 1, ChannelLayer.Output.SizeX);
+      AssertEquals('Output SizeY must be 1', 1, ChannelLayer.Output.SizeY);
+      AssertEquals('Output Depth must be 2', 2, ChannelLayer.Output.Depth);
+      AssertEquals('Global mean of channel 0', Sum0 / (W * H),
+        ChannelLayer.Output.Raw[0], 0.0001);
+      AssertEquals('Global mean of channel 1', Sum1 / (W * H),
+        ChannelLayer.Output.Raw[1], 0.0001);
+
+      ChannelLayer.OutputError.Raw[0] := 1.0;
+      ChannelLayer.OutputError.Raw[1] := 3.0;
+      NN.GetFirstLayer.OutputError.Fill(0);
+      ChannelLayer.IncDepartingBranchesCnt();
+      ChannelLayer.Backpropagate();
+      for CntY := 0 to H - 1 do
+        for CntX := 0 to W - 1 do
+        begin
+          AssertEquals('Grad channel 0', 1.0 / (W * H),
+            NN.GetFirstLayer.OutputError[CntX, CntY, 0], 0.00001);
+          AssertEquals('Grad channel 1', 3.0 / (W * H),
+            NN.GetFirstLayer.OutputError[CntX, CntY, 1], 0.00001);
+        end;
+    finally
+      NN.Free;
+      Input.Free;
+    end;
+  end;
+end;
+
 procedure TTestNeuralLayers.TestMaxChannelSquareRegression;
 var
   NN: TNNet;
@@ -4982,23 +5761,182 @@ begin
   end;
 end;
 
-// A chunked TNNetDeconvolution would run the inherited forward-convolution
-// ComputeRange instead of its transposed scatter. Coded by Claude (AI).
-procedure TTestNeuralLayers.TestDeconvolutionNeverChunkEligible;
+// The deconvolution chunks over out-channels whenever intra-layer threading
+// is on and the forward stays on the CPU. Coded by Claude (AI).
+procedure TTestNeuralLayers.TestDeconvolutionChunkEligible;
 var
   NN: TNNet;
   Deconv: TNNetDeconvolution;
-  Conv: TNNetConvolution;
 begin
   NN := TNNet.Create();
   try
     NN.AddLayer(TNNetInput.Create(8, 8, 16));
-    Conv := TNNetConvolution(NN.AddLayer(TNNetConvolution.Create(16, 3, 1, 1)));
-    Deconv := TNNetDeconvolution(NN.AddLayer(TNNetDeconvolution.Create(16, 3, 2, 1)));
+    Deconv := TNNetDeconvolution(NN.AddLayer(TNNetDeconvolution.Create(13, 3, 2, 1)));
+    AssertFalse('no chunks without intra-layer threading', Deconv.ChunkEligible());
     NN.EnableIntraLayerThreading(true);
-    NN.SchedulerMinGain := 0;
-    AssertTrue('the plain convolution is chunk-eligible', Conv.ChunkEligible());
-    AssertFalse('the deconvolution must never chunk', Deconv.ChunkEligible());
+    AssertTrue('the deconvolution chunks', Deconv.ChunkEligible());
+    AssertEquals('one work item per out-channel', 13, Deconv.ChunkWorkCount());
+  finally
+    NN.Free;
+  end;
+end;
+
+// Out-channel ranges computed on 2, 3 and 4 real threads must reproduce the
+// serial forward (output and pre-activation) over dense, grouped, depthwise,
+// strided, padded and odd-channel shapes, on the GEMM and the direct path, in
+// inference, low-memory and trainable mode. Coded by Claude (AI).
+procedure TTestNeuralLayers.TestDeconvolutionChunkParity;
+const
+  csSentinel = -7777;
+  csTolerance = 1e-5;
+  // InX, InY, InC, OutC, K, Stride, Pad, OutPad, Groups, Activation (0 identity,
+  // 1 ReLU, 2 tanh), Mode (0 inference, 1 trainable, 2 low-memory), SuppressBias.
+  csCaseWidth = 12;
+  csCases: array[0..119] of integer = (
+    6, 5, 4, 5, 3, 2, 1, 1, 1, 1, 0, 0,
+    5, 4, 6, 7, 3, 2, 0, 0, 1, 2, 0, 0,
+    3, 3, 8, 6, 2, 2, 0, 0, 1, 1, 0, 1,
+    4, 3, 5, 9, 2, 3, 0, 0, 1, 0, 0, 0,
+    5, 4, 6, 4, 3, 2, 0, 0, 2, 1, 0, 0,
+    4, 4, 9, 9, 3, 2, 1, 1, 9, 0, 0, 1,
+    7, 6, 6, 9, 4, 2, 1, 0, 3, 2, 1, 0,
+    6, 5, 5, 7, 3, 1, 1, 0, 1, 0, 1, 0,
+    5, 5, 7, 11, 3, 2, 1, 1, 1, 2, 2, 0,
+    6, 4, 6, 3, 3, 2, 0, 1, 3, 1, 2, 0);
+  csThreadCounts: array[0..2] of integer = (2, 3, 4);
+var
+  NN: TNNet;
+  Deconv: TDeconvChunkProbe;
+  Input, SerialOutput, SerialRaw: TNNetVolume;
+  Pool: TNeuralThreadList;
+  CaseBase, CasePos, MaxCasePos, ThreadPos, NeuronPos, WeightPos: integer;
+  ElementPos, MaxElementPos, GemmCaseCnt, DirectCaseCnt: integer;
+  CaseName: string;
+begin
+  Input := TNNetVolume.Create();
+  SerialOutput := TNNetVolume.Create();
+  SerialRaw := TNNetVolume.Create();
+  GemmCaseCnt := 0;
+  DirectCaseCnt := 0;
+  try
+    MaxCasePos := Length(csCases) div csCaseWidth - 1;
+    for CasePos := 0 to MaxCasePos do
+    begin
+      CaseBase := CasePos * csCaseWidth;
+      CaseName := 'case ' + IntToStr(CasePos);
+      NN := TNNet.Create();
+      try
+        NN.AddLayer(TNNetInput.Create(csCases[CaseBase], csCases[CaseBase + 1],
+          csCases[CaseBase + 2]));
+        Deconv := TDeconvChunkProbe.Create(csCases[CaseBase + 3],
+          csCases[CaseBase + 4], csCases[CaseBase + 5], csCases[CaseBase + 6],
+          csCases[CaseBase + 7], csCases[CaseBase + 11]);
+        Deconv.FGroups := csCases[CaseBase + 8];
+        case csCases[CaseBase + 9] of
+          0: begin
+               Deconv.FActivationFn := @Identity;
+               Deconv.FActivationFnDerivative := @IdentityDerivative;
+             end;
+          1: begin
+               Deconv.FActivationFn := @RectifiedLinearUnit;
+               Deconv.FActivationFnDerivative := @RectifiedLinearUnitDerivative;
+             end;
+        else
+          begin
+            Deconv.FActivationFn := @HiperbolicTangent;
+            Deconv.FActivationFnDerivative := @HiperbolicTangentDerivative;
+          end;
+        end;
+        NN.AddLayer(Deconv);
+        if csCases[CaseBase + 10] <> 1 then
+          NN.SetTrainable(False, {pLowMemory=}csCases[CaseBase + 10] = 2);
+        for NeuronPos := 0 to Deconv.Neurons.Count - 1 do
+        begin
+          for WeightPos := 0 to Deconv.Neurons[NeuronPos].Weights.Size - 1 do
+            Deconv.Neurons[NeuronPos].Weights.Raw[WeightPos] :=
+              0.3 * Sin(NeuronPos * 0.71 + WeightPos * 0.13);
+          Deconv.Neurons[NeuronPos].BiasWeight := 0.1 * (NeuronPos mod 5) - 0.2;
+        end;
+        Deconv.FlushWeightCache();
+        if Deconv.CPUGemmEligible() then Inc(GemmCaseCnt) else Inc(DirectCaseCnt);
+        Input.ReSize(csCases[CaseBase], csCases[CaseBase + 1], csCases[CaseBase + 2]);
+        for ElementPos := 0 to Input.Size - 1 do
+          Input.Raw[ElementPos] := Sin(ElementPos * 0.37) - 0.1;
+
+        NN.Compute(Input);
+        SerialOutput.Copy(Deconv.Output);
+        SerialRaw.Copy(Deconv.FOutputRaw);
+        AssertTrue(CaseName + ' serial output is non-trivial',
+          SerialOutput.GetSumAbs() > 0);
+        MaxElementPos := SerialOutput.Size - 1;
+
+        for ThreadPos := 0 to High(csThreadCounts) do
+        begin
+          Deconv.Output.Fill(csSentinel);
+          Deconv.FOutputRaw.Fill(csSentinel);
+          Pool := TNeuralThreadList.Create(csThreadCounts[ThreadPos]);
+          try
+            Pool.StartEngine();
+            Deconv.ComputeOnPool(Pool);
+            Pool.StopEngine();
+          finally
+            Pool.Free;
+          end;
+          for ElementPos := 0 to MaxElementPos do
+          begin
+            AssertEquals(CaseName + ' output at ' + IntToStr(ElementPos) +
+              ' on ' + IntToStr(csThreadCounts[ThreadPos]) + ' threads',
+              SerialOutput.FData[ElementPos], Deconv.Output.FData[ElementPos],
+              csTolerance);
+            AssertEquals(CaseName + ' pre-activation at ' + IntToStr(ElementPos) +
+              ' on ' + IntToStr(csThreadCounts[ThreadPos]) + ' threads',
+              SerialRaw.FData[ElementPos], Deconv.FOutputRaw.FData[ElementPos],
+              csTolerance);
+          end;
+        end;
+
+        // The planner's chunk path (serial fallback on a one-core box).
+        NN.EnableIntraLayerThreading(true);
+        NN.SchedulerMinGain := 0;
+        AssertTrue(CaseName + ' is chunk-eligible', Deconv.ChunkEligible());
+        Deconv.Output.Fill(csSentinel);
+        NN.Compute(Input, 0, {Parallel=}true);
+        for ElementPos := 0 to MaxElementPos do
+          AssertEquals(CaseName + ' scheduled output at ' + IntToStr(ElementPos),
+            SerialOutput.FData[ElementPos], Deconv.Output.FData[ElementPos],
+            csTolerance);
+      finally
+        NN.Free;
+      end;
+    end;
+    AssertTrue('some cases run the CPU GEMM', GemmCaseCnt > 0);
+    AssertTrue('some cases run the direct scatter', DirectCaseCnt > 0);
+  finally
+    SerialRaw.Free;
+    SerialOutput.Free;
+    Input.Free;
+  end;
+end;
+
+// No deconvolution forward reads FConcatedWInter, so a 32-multiple channel
+// count must not build that weight copy. Coded by Claude (AI).
+procedure TTestNeuralLayers.TestDeconvolutionSkipsInterleavedWeights;
+var
+  NN: TNNet;
+  Deconv: TDeconvChunkProbe;
+  WeightCount: integer;
+begin
+  NN := TNNet.Create();
+  try
+    NN.AddLayer(TNNetInput.Create(8, 8, 32));
+    Deconv := TDeconvChunkProbe.Create(32, 3, 2, 1);
+    NN.AddLayer(Deconv);
+    NN.SetTrainable(False, {pLowMemory=}False);
+    Deconv.FlushWeightCache();
+    WeightCount := Deconv.Neurons.Count * Deconv.Neurons[0].Weights.Size;
+    AssertEquals('the GEMM bank is built', WeightCount,
+      Deconv.FConcatedWeights.Size);
+    AssertTrue('no interleaved copy', Deconv.FConcatedWInter.Size < WeightCount);
   finally
     NN.Free;
   end;
