@@ -5157,14 +5157,113 @@ type
     RowCount: integer;
   end;
 
+  /// OpenCL helper base for attention on cai_sdpa_flash (FP32 K/V) and
+  // cai_sdpa_flash_int8: one work-group per (KV plane, tile of packed query
+  // rows, key split, column chunk), then cai_sdpa_decode_merge over the key
+  // splits, plus cai_gather_copy for the descendants' layout moves. Every entry
+  // point runs on FKernel's in-order queue, so enqueue order synchronizes the
+  // passes. Descendants own the K/V buffers RunFlash reads. Forward-only.
+  // Coded by Claude (AI).
+  TNNetFlashAttentionCL = class(TNNetKernelCL)
+  protected
+    // Further entry points on FKernel's program and queue, released here.
+    FMergeKernel, FGatherCopyKernel: cl_kernel;
+    // cai_sdpa_flash and cai_sdpa_flash_int8 (nil if absent), indexed by
+    // Int8KV, with their static local memory and work-group limit.
+    FFlashKernels: array[boolean] of cl_kernel;
+    FFlashStaticLocalBytes, FFlashMaxWorkGroupSize: array[boolean] of integer;
+    // The row key ends of mask mode 2 in OpenCL memory (grow-only), and the
+    // version and count of the last upload.
+    FBufRowKeyEnds: cl_mem;
+    FCapRowKeyEnds: csize_t;
+    FRowKeyEndsVersion, FRowKeyEndCnt: integer;
+    // The buffer the last forward left its result in, and the kernel that
+    // wrote it; FOutputKernel is nil before the first forward.
+    FResultBuf: cl_mem;
+    FOutputKernel: TNeuralKernel;
+    // Persistent buffers (grow-only), reused every forward: the uploaded input,
+    // the per-(query head, token row, split) partial softmax states the merge
+    // reads (never moved to RAM), and the result.
+    FBufX, FBufPartials, FBufY: cl_mem;
+    FCapX, FCapPartials, FCapY: csize_t;
+    // Test-only local-memory budget in bytes and flash key split count,
+    // 0 = automatic.
+    FForcedLocalMemBytes, FForcedFlashSplits: integer;
+    // The last flash launch's tiles, key splits and column chunks, and the
+    // local scratch of the last launch.
+    FLastQueryTileRows, FLastKeyTileRows, FLastFlashSplits: integer;
+    FLastColChunks: integer;
+    FLastScratchBytes: csize_t;
+    // Scratch floats a work-group may ask for beside a kernel that declares
+    // StaticLocalBytes itself, less csFusedSDPALocalMemReserveBytes.
+    function LocalMemFloatsBeside(StaticLocalBytes: integer): integer;
+    // Key splits of a flash launch with RowGroups work-groups per split over
+    // SpanKeys keys: enough to fill the device, splits of at least MinSplitKeys.
+    procedure ChooseFlashSplits(RowGroups, SpanKeys: integer;
+      out KeySplits, SplitKeys: integer);
+    // Uploads RowKeyEnds unless (Version, count) match the last upload;
+    // Version 0 always uploads.
+    procedure EnsureRowKeyEndsOnOpenCL(const RowKeyEnds: array of integer;
+      Version: integer);
+    // The three score constants as single-precision args FirstArg.. of k.
+    procedure SetScoreArgs(k: cl_kernel; FirstArg: integer;
+      InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat);
+    // The partial-state buffer and the result, shared by both cache formats.
+    procedure PrepareResultBuffers(Y: TNNetVolume; QHeads, TokenCnt, Splits,
+      Dk: integer; out bufPartials, bufY: cl_mem);
+    // Pass 2 on FKernel's queue: merges the chunks of every (query head, token
+    // row) into Y, adding head h's sink logit to its normalizer when HasSinks.
+    procedure RunMerge(bufPartials, bufY: cl_mem; QHeads, TokenCnt, Splits, Dk,
+      YStride: integer; bufSinks: cl_mem; HasSinks: integer);
+    // Name the queue that produced Y, and read Y back unless the caller keeps it.
+    procedure FinishForward(bufY: cl_mem; Y: TNNetVolume;
+      pKeepResultOnOpenCL: boolean);
+    // cai_sdpa_flash(_int8) of X's rows over KVBuffers (K, V; int8: K codes, K
+    // scales, V codes, V scales); bufBiasPlaneBase replaces g*BiasHeadStride.
+    procedure RunFlash(X, Y: TNNetVolume; bufX: cl_mem; Int8KV: boolean;
+      QHeads, KVHeads, GroupSize, Dk, CacheMax, CacheSlot, Window: integer;
+      Causal: boolean; const RowKeyEnds: array of integer;
+      RowKeyEndsVersion: integer;
+      InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat;
+      const KVBuffers: array of cl_mem; pKeepResultOnOpenCL: boolean;
+      bufSinks: cl_mem; HasSinks: integer;
+      bufBias: cl_mem = nil; BiasBase: integer = 0;
+      BiasRowStride: integer = 0; BiasLen: integer = 0;
+      BiasHeadStride: integer = 0; BiasKeyWidth: integer = 0;
+      bufBiasPlaneBase: cl_mem = nil);
+  public
+    // pKernelName is FKernel's own entry point; the flash, merge and gather
+    // entry points bind on the same program and queue.
+    constructor Create(NN: TNNet; const pKernelName: string);
+    destructor Destroy(); override;
+    // The kernel that wrote the last forward's result (nil before the first).
+    function OutputKernel(): TNeuralKernel;
+    // The kernel every entry point runs on, for a source layer that has to
+    // wait on the right queue before its buffer is read.
+    function ForwardKernel(): TNeuralKernel;
+    // True when the flash kernel of the named cache format exists and its
+    // tiles for head dimension Dk fit the local memory and the work-group limit.
+    function FlashTilesFit(Dk: integer; Int8KV: boolean): boolean;
+    // cai_sdpa_flash (FP32) or cai_sdpa_flash_int8, nil if not in the program.
+    function FlashKernel(Int8KV: boolean): cl_kernel;
+    property ForcedLocalMemBytes: integer read FForcedLocalMemBytes
+      write FForcedLocalMemBytes;
+    property ForcedFlashSplits: integer read FForcedFlashSplits
+      write FForcedFlashSplits;
+    property LastScratchBytes: csize_t read FLastScratchBytes;
+    property LastQueryTileRows: integer read FLastQueryTileRows;
+    property LastKeyTileRows: integer read FLastKeyTileRows;
+    property LastFlashSplits: integer read FLastFlashSplits;
+    property LastColChunks: integer read FLastColChunks;
+  end;
+
   /// OpenCL forward helper for the cached decode step of the fused multi-head
   // attention (TNNetFusedSDPA). Binds its entry points against the SAME shared
   // program and therefore one in-order command queue: the FP32 and int8
   // appends, the FP32 and int8 split-row attention (pass 1, one work-group per
   // (KV head, token row, chunk of cache rows)), the merge (pass 2, one
   // work-group per (query head, token row), both formats) and the FP32 and
-  // int8 flash kernels (one work-group per (KV head, tile of packed query
-  // rows, key split)).
+  // int8 flash kernels it inherits.
   // Enqueue order on the in-order queue is the whole synchronization story;
   // no host wait sits between the launches. One cl_kernel handle per entry point, because
   // clSetKernelArg on a kernel with a launch still in flight is undefined.
@@ -5172,19 +5271,11 @@ type
   // steps without moving the cache. A step carries X.SizeX token rows (one
   // decode token or a prefill window). Forward-only; only one cache format is
   // resident at a time. Coded by Claude (AI).
-  TNNetFusedSDPACL = class(TNNetKernelCL)
+  TNNetFusedSDPACL = class(TNNetFlashAttentionCL)
   private
     // Further entry points on FKernel's program and queue (FKernel itself is
     // the FP32 pass 1). Owned here: clReleaseKernel in the destructor.
-    FAppendKernel, FAppendInt8Kernel, FSplitInt8Kernel, FMergeKernel: cl_kernel;
-    // cai_sdpa_flash (FP32 cache) and cai_sdpa_flash_int8 (nil if absent),
-    // indexed by Int8KV, with their static local memory and work-group limit.
-    FFlashKernels: array[boolean] of cl_kernel;
-    FFlashStaticLocalBytes, FFlashMaxWorkGroupSize: array[boolean] of integer;
-    // The row key ends of mask mode 2 in OpenCL memory (grow-only), and the
-    // version and count of the last upload.
-    FBufRowKeyEnds: cl_mem;
-    FCapRowKeyEnds: csize_t;
+    FAppendKernel, FAppendInt8Kernel, FSplitInt8Kernel: cl_kernel;
     // ComputeFlashPacked's additive score bias table (grow-only).
     FBufScoreBias: cl_mem;
     FCapScoreBias: csize_t;
@@ -5201,12 +5292,8 @@ type
     FDiffPackKernel, FDiffCombineKernel: cl_kernel;
     FBufDiffQ, FBufDiffY: cl_mem;
     FCapDiffQ, FCapDiffY: csize_t;
-    // The buffer the last forward left its result in (FBufY or FBufDiffY).
-    FResultBuf: cl_mem;
-    // cai_gather_copy on FKernel's queue, its plan of ComputeStepIdentityScores
-    // (grow-only) and the (TokenCnt, XStride, QHeads, GroupSize, Dk, VOffset)
-    // the uploaded plan was built for.
-    FGatherCopyKernel: cl_kernel;
+    // ComputeStepIdentityScores' cai_gather_copy plan (grow-only) and the
+    // (TokenCnt, XStride, QHeads, GroupSize, Dk, VOffset) it was built for.
     FIdentityTable, FIdentityPlanHost: TNeuralIntegerArray;
     FBufIdentityPlan: cl_mem;
     FCapIdentityPlan: csize_t;
@@ -5215,34 +5302,24 @@ type
     // last uploaded prefix; any other cache writer clears it.
     FPrefixRowsValid: boolean;
     FPrefixRowCnt: integer;
-    FRowKeyEndsVersion, FRowKeyEndCnt: integer;
-    // The last flash launch's tiles and key splits, test-only split count and
-    // flash row threshold (0 = automatic), and the path of the last forward.
-    FLastQueryTileRows, FLastKeyTileRows, FLastFlashSplits: integer;
-    FLastColChunks: integer;
-    FForcedFlashSplits, FForcedFlashMinTokens: integer;
+    // Test-only flash row threshold (0 = automatic), and the path of the last
+    // forward.
+    FForcedFlashMinTokens: integer;
     FLastPath: TFusedSDPAOpenCLPath;
-    // Persistent device buffers (grow-only), reused every forward. FBufK/FBufV
-    // are the resident cache, sized once at MaxContext and advanced in place;
-    // FBufPartials holds the per-(query head, token row, chunk) partial softmax
-    // states pass 1 writes and pass 2 reads, never moved to RAM.
-    FBufX, FBufK, FBufV, FBufPartials, FBufY: cl_mem;
-    FCapX, FCapK, FCapV, FCapPartials, FCapY: csize_t;
+    // The resident FP32 cache (grow-only), sized once at MaxContext and
+    // advanced in place.
+    FBufK, FBufV: cl_mem;
+    FCapK, FCapV: csize_t;
     // The int8 cache, code plane and scale plane apart, laid out exactly as
     // FKCacheQ/FVCacheQ are in RAM. Only one format is ever resident: the layer
     // may not switch formats with a non-empty cache.
     FBufKCodes, FBufKScales, FBufVCodes, FBufVScales: cl_mem;
     FCapKCodes, FCapKScales, FCapVCodes, FCapVScales: csize_t;
-    // The kernel of the last forward, so a layer that leaves its result in
-    // FBufY can name the queue that produced it. Nil before the first forward,
-    // which is what tells a consumer there is nothing to bind yet.
-    FOutputKernel: TNeuralKernel;
-    // Test-only overrides of the split sizing, 0 = automatic: the chunk count,
-    // the rows per chunk, and the local-memory budget in bytes.
-    FForcedSplits, FForcedChunkRows, FForcedLocalMemBytes: integer;
+    // Test-only overrides of the split sizing, 0 = automatic: the chunk count
+    // and the rows per chunk.
+    FForcedSplits, FForcedChunkRows: integer;
     // The pass-1 geometry of the last forward, for tests and profiles.
     FLastSplits, FLastChunkRows: integer;
-    FLastScratchBytes: csize_t;
     // CL_KERNEL_LOCAL_MEM_SIZE of the FP32 and the int8 pass-1 kernel, queried
     // once at Create: the local memory the kernel takes beside the scratch.
     FSplitStaticLocalBytes, FSplitInt8StaticLocalBytes: integer;
@@ -5256,28 +5333,17 @@ type
     // for: the device figure (or the forced one) less the kernel's own local
     // memory and csFusedSDPALocalMemReserveBytes.
     function LocalMemFloats(Int8KV: boolean): integer;
-    // The same budget beside a kernel that declares StaticLocalBytes itself.
-    function LocalMemFloatsBeside(StaticLocalBytes: integer): integer;
     // The step input's buffer: pExternalSrc when bound, else X uploaded.
     function StepSourceBuffer(X: TNNetVolume; pExternalSrc: cl_mem): cl_mem;
-    // Key splits of a flash launch with RowGroups work-groups per split over
-    // SpanKeys keys: enough to fill the device, splits of at least MinSplitKeys.
-    procedure ChooseFlashSplits(RowGroups, SpanKeys: integer;
-      out KeySplits, SplitKeys: integer);
-    // cai_sdpa_flash(_int8) after the append: the attention of X's rows over
-    // bufK/bufV (FP32) or the int8 cache buffers, as ComputeFlash states.
-    // bufBiasPlaneBase (one int per KV plane) replaces g*BiasHeadStride.
-    procedure RunFlash(X, Y: TNNetVolume; bufX: cl_mem; Int8KV: boolean;
+    // RunFlash after the append over the resident cache of the named format
+    // (bufK/bufV, or the int8 planes); records sdpaPathFlash.
+    procedure RunFlashOnCache(X, Y: TNNetVolume; bufX: cl_mem; Int8KV: boolean;
       QHeads, KVHeads, GroupSize, Dk, CacheMax, CacheSlot, Window: integer;
       Causal: boolean; const RowKeyEnds: array of integer;
       RowKeyEndsVersion: integer;
       InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat;
       bufK, bufV: cl_mem; pKeepResultOnOpenCL: boolean;
-      bufSinks: cl_mem; HasSinks: integer;
-      bufBias: cl_mem = nil; BiasBase: integer = 0;
-      BiasRowStride: integer = 0; BiasLen: integer = 0;
-      BiasHeadStride: integer = 0; BiasKeyWidth: integer = 0;
-      bufBiasPlaneBase: cl_mem = nil);
+      bufSinks: cl_mem; HasSinks: integer);
     // The sink buffer and flag of a launch: pSinkLogits (QHeads logits)
     // uploaded when Changed, or Fallback and 0 when nil.
     procedure SinkLogitsArgs(pSinkLogits: TNNetVolume; pChanged: boolean;
@@ -5287,10 +5353,6 @@ type
     // cache at slots CacheSlot..; layout as RunAppend.
     procedure RunAppendInt8(bufSrc: cl_mem; KVHeads, TokenCnt, Dk, CacheMax,
       CacheSlot, QW, KVOffset, SrcStride: integer);
-    // Uploads RowKeyEnds unless (Version, count) match the last upload;
-    // Version 0 always uploads.
-    procedure EnsureRowKeyEndsOnOpenCL(const RowKeyEnds: array of integer;
-      Version: integer);
     // The resident FP32 cache buffers, KVHeads planes of CacheMax rows (grow-only,
     // never written here, so an uploaded cache keeps its contents).
     procedure EnsureCacheBuffers(KVHeads, CacheMax, Dk: integer;
@@ -5307,9 +5369,6 @@ type
       InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat;
       bufK, bufV: cl_mem; pKeepResultOnOpenCL: boolean;
       bufSinks: cl_mem; HasSinks: integer);
-    // The three score constants as single-precision args FirstArg.. of k.
-    procedure SetScoreArgs(k: cl_kernel; FirstArg: integer;
-      InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat);
     // cai_sdpa_append_kv: TokenCnt source rows into cache slots CacheSlot..;
     // row t's K slice starts at t*SrcStride + QW and its V slice KVOffset on.
     procedure RunAppend(bufSrc, bufK, bufV: cl_mem; KVHeads, TokenCnt, Dk,
@@ -5318,40 +5377,21 @@ type
     // span SpanRows, sized to fill the device within the local-memory budget.
     procedure ChooseSplit(KVHeads, TokenCnt, GroupSize, Dk, SpanRows: integer;
       Int8KV: boolean; out Splits, ChunkRows: integer);
-    // The partial-state buffer and the result, shared by both cache formats.
-    procedure PrepareResultBuffers(Y: TNNetVolume; QHeads, TokenCnt, Splits,
-      Dk: integer; out bufPartials, bufY: cl_mem);
     // The pass-1 arguments both cache formats share (indices 0..14): the chunk
     // geometry, the masking constants, the score constants and the input.
     procedure SetSplitCommonArgs(kSplit: cl_kernel; KVHeads, TokenCnt, Splits,
       ChunkRows, ChunkBase, GroupSize, Dk, CacheMax, CacheSlot, Window,
       XStride: integer; InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat;
       bufX: cl_mem);
-    // Pass 2 on FKernel's queue: merges the chunks of every (query head, token
-    // row) into Y, adding head h's sink logit to its normalizer when HasSinks.
-    procedure RunMerge(bufPartials, bufY: cl_mem; QHeads, TokenCnt, Splits, Dk,
-      YStride: integer; bufSinks: cl_mem; HasSinks: integer);
-    // Name the queue that produced Y, and read Y back unless the caller keeps it.
-    procedure FinishForward(bufY: cl_mem; Y: TNNetVolume;
-      pKeepResultOnOpenCL: boolean);
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
-    // The buffer the last call wrote Y into, and the kernel that wrote it. Read
-    // per forward: EnsureOutputBuffer replaces the handle when Y grows.
+    // The buffer the last call wrote Y into (OutputKernel wrote it). Read per
+    // forward: EnsureOutputBuffer replaces the handle when Y grows.
     function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
-    // The kernel every entry point runs on, for a source layer that has to
-    // wait on the right queue before its buffer is read.
-    function ForwardKernel(): TNeuralKernel;
     // True when the query tile (GroupSize*Dk floats) plus one score row fits
     // the local-memory budget; otherwise the layer must keep the host path.
     function QueryTileFits(GroupSize, Dk: integer; Int8KV: boolean): boolean;
-    // True when the flash kernel of the named cache format exists and its
-    // tiles for head dimension Dk fit the local memory and the work-group limit.
-    function FlashTilesFit(Dk: integer; Int8KV: boolean): boolean;
-    // cai_sdpa_flash (FP32) or cai_sdpa_flash_int8, nil if not in the program.
-    function FlashKernel(Int8KV: boolean): cl_kernel;
     // The local memory the pass-1 kernel of the named cache format declares
     // itself, in bytes, as CL_KERNEL_LOCAL_MEM_SIZE reported it at Create.
     function StaticLocalMemBytes(Int8KV: boolean): integer;
@@ -5423,17 +5463,8 @@ type
     // the last forward's pass 1.
     property ForcedSplits: integer read FForcedSplits write FForcedSplits;
     property ForcedChunkRows: integer read FForcedChunkRows write FForcedChunkRows;
-    property ForcedLocalMemBytes: integer read FForcedLocalMemBytes
-      write FForcedLocalMemBytes;
     property LastSplits: integer read FLastSplits;
     property LastChunkRows: integer read FLastChunkRows;
-    property LastScratchBytes: csize_t read FLastScratchBytes;
-    property LastQueryTileRows: integer read FLastQueryTileRows;
-    property LastKeyTileRows: integer read FLastKeyTileRows;
-    property LastFlashSplits: integer read FLastFlashSplits;
-    property LastColChunks: integer read FLastColChunks;
-    property ForcedFlashSplits: integer read FForcedFlashSplits
-      write FForcedFlashSplits;
     property ForcedFlashMinTokens: integer read FForcedFlashMinTokens
       write FForcedFlashMinTokens;
     property LastPath: TFusedSDPAOpenCLPath read FLastPath;
@@ -5449,16 +5480,19 @@ type
   // projections on cai_row_dot_products, the window planes, the per-query
   // rel-pos tables, and one cai_sdpa_flash launch over every (window, head)
   // plane, all on FKernel's queue. Coded by Claude (AI).
-  TNNetSAMVisionAttentionCL = class(TNNetFusedSDPACL)
+  TNNetSAMVisionAttentionCL = class(TNNetFlashAttentionCL)
   private
     FRowDotsKernel, FPartitionKernel, FRelPosTablesKernel,
       FMergeWindowsKernel: cl_kernel;
     // Weight tables (uploaded on a change), then the grow-only intermediates:
-    // the token-major qkv, the flash query rows, the out projection, the output.
+    // the token-major qkv, the flash query, key and value planes, the per-query
+    // rel-pos bias tables, the out projection, the output.
     FBufQkvWeight, FBufQkvBias, FBufProjWeight, FBufProjBias, FBufRelPos: cl_mem;
     FCapQkvWeight, FCapQkvBias, FCapProjWeight, FCapProjBias, FCapRelPos: csize_t;
-    FBufQKV, FBufPlaneQ, FBufProj, FBufOut: cl_mem;
-    FCapQKV, FCapPlaneQ, FCapProj, FCapOut: csize_t;
+    FBufQKV, FBufPlaneQ, FBufPlaneK, FBufPlaneV, FBufRelPosBias, FBufProj,
+      FBufOut: cl_mem;
+    FCapQKV, FCapPlaneQ, FCapPlaneK, FCapPlaneV, FCapRelPosBias, FCapProj,
+      FCapOut: csize_t;
     // The flash query rows' and result's shape: (WinTokens, 1, Planes*HeadDim).
     FPlaneShape: TNNetVolume;
   public
@@ -5485,14 +5519,17 @@ type
   // cai_sdpa_flash launch attends every plane with its (shift-mask pattern,
   // head) bias table, and a last gather restores token order; all on FKernel's
   // queue. Coded by Claude (AI).
-  TNNetBatchedWindowAttentionCL = class(TNNetFusedSDPACL)
+  TNNetBatchedWindowAttentionCL = class(TNNetFlashAttentionCL)
   private
     // Plans of the Q, K and V partitions and of the token-order merge.
     FBufPlanQ, FBufPlanK, FBufPlanV, FBufPlanOut: cl_mem;
     FCapPlanQ, FCapPlanK, FCapPlanV, FCapPlanOut: csize_t;
-    // Flash query rows, the output, the bias tables and the per-plane table base.
-    FBufPlaneQ, FBufOut, FBufBiasTable, FBufPlaneBase: cl_mem;
-    FCapPlaneQ, FCapOut, FCapBiasTable, FCapPlaneBase: csize_t;
+    // Flash query, key and value planes, the output, the bias tables and the
+    // per-plane table base.
+    FBufPlaneQ, FBufPlaneK, FBufPlaneV, FBufOut, FBufBiasTable,
+      FBufPlaneBase: cl_mem;
+    FCapPlaneQ, FCapPlaneK, FCapPlaneV, FCapOut, FCapBiasTable,
+      FCapPlaneBase: csize_t;
     FBiasTableLen: integer;
     // The flash query rows' and result's shape: (WindowTokens, 1, SeqLen/WindowTokens*Dim).
     FPlaneShape: TNNetVolume;
@@ -45074,7 +45111,6 @@ var
 
 constructor TNNetFusedSDPACL.Create(NN: TNNet);
 var
-  Int8KV: boolean;
   DumpPath: string;
 begin
   inherited Create(NN, 'cai_sdpa_decode_split');
@@ -45083,23 +45119,11 @@ begin
   FAppendKernel := FKernel.CreateKernel('cai_sdpa_append_kv');
   FAppendInt8Kernel := FKernel.CreateKernel('cai_sdpa_append_kv_int8');
   FSplitInt8Kernel := FKernel.CreateKernel('cai_sdpa_decode_split_int8');
-  FMergeKernel := FKernel.CreateKernel('cai_sdpa_decode_merge');
   FQKNormKernel := FKernel.CreateKernel('cai_sdpa_qk_l2norm_packed');
   FDiffPackKernel := FKernel.CreateKernel('cai_sdpa_diff_pack_q');
   FDiffCombineKernel := FKernel.CreateKernel('cai_sdpa_diff_combine');
-  FGatherCopyKernel := FKernel.CreateKernel('cai_gather_copy');
   FSplitStaticLocalBytes := FKernel.KernelLocalMemSize(FKernel.Kernel);
   FSplitInt8StaticLocalBytes := FKernel.KernelLocalMemSize(FSplitInt8Kernel);
-  FFlashKernels[false] := FKernel.CreateKernel('cai_sdpa_flash');
-  FFlashKernels[true] := FKernel.CreateKernel('cai_sdpa_flash_int8');
-  for Int8KV := false to true do
-    if Assigned(FFlashKernels[Int8KV]) then
-    begin
-      FFlashStaticLocalBytes[Int8KV] :=
-        FKernel.KernelLocalMemSize(FFlashKernels[Int8KV]);
-      FFlashMaxWorkGroupSize[Int8KV] :=
-        FKernel.KernelMaxWorkGroupSize(FFlashKernels[Int8KV]);
-    end;
   DumpPath := GetEnvironmentVariable('NEURAL_SDPA_DUMP_PTX');
   if (DumpPath <> '') and (not vFusedSDPAProgramDumped) then
   begin
@@ -45111,32 +45135,21 @@ begin
 end;
 
 destructor TNNetFusedSDPACL.Destroy();
-var
-  Int8KV: boolean;
 begin
   if Assigned(FAppendKernel)     then clReleaseKernel(FAppendKernel);
   if Assigned(FAppendInt8Kernel) then clReleaseKernel(FAppendInt8Kernel);
   if Assigned(FSplitInt8Kernel)  then clReleaseKernel(FSplitInt8Kernel);
-  if Assigned(FMergeKernel)      then clReleaseKernel(FMergeKernel);
   if Assigned(FQKNormKernel)     then clReleaseKernel(FQKNormKernel);
   if Assigned(FDiffPackKernel)   then clReleaseKernel(FDiffPackKernel);
   if Assigned(FDiffCombineKernel) then clReleaseKernel(FDiffCombineKernel);
-  if Assigned(FGatherCopyKernel) then clReleaseKernel(FGatherCopyKernel);
   if Assigned(FBufIdentityPlan) then clReleaseMemObject(FBufIdentityPlan);
-  for Int8KV := false to true do
-    if Assigned(FFlashKernels[Int8KV]) then
-      clReleaseKernel(FFlashKernels[Int8KV]);
-  if Assigned(FBufRowKeyEnds) then clReleaseMemObject(FBufRowKeyEnds);
   if Assigned(FBufScoreBias) then clReleaseMemObject(FBufScoreBias);
   if Assigned(FBufSinkLogits) then clReleaseMemObject(FBufSinkLogits);
   if Assigned(FBufQKNorm) then clReleaseMemObject(FBufQKNorm);
   if Assigned(FBufDiffQ) then clReleaseMemObject(FBufDiffQ);
   if Assigned(FBufDiffY) then clReleaseMemObject(FBufDiffY);
-  if Assigned(FBufX)        then clReleaseMemObject(FBufX);
   if Assigned(FBufK)        then clReleaseMemObject(FBufK);
   if Assigned(FBufV)        then clReleaseMemObject(FBufV);
-  if Assigned(FBufPartials) then clReleaseMemObject(FBufPartials);
-  if Assigned(FBufY)        then clReleaseMemObject(FBufY);
   if Assigned(FBufKCodes)  then clReleaseMemObject(FBufKCodes);
   if Assigned(FBufKScales) then clReleaseMemObject(FBufKScales);
   if Assigned(FBufVCodes)  then clReleaseMemObject(FBufVCodes);
@@ -45147,16 +45160,6 @@ end;
 function TNNetFusedSDPACL.ResultBuffer(): cl_mem;
 begin
   Result := FResultBuf;
-end;
-
-function TNNetFusedSDPACL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FOutputKernel;
-end;
-
-function TNNetFusedSDPACL.ForwardKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
 end;
 
 procedure TNNetFusedSDPACL.EnsureCacheBuffersInt8(KVHeads, CacheMax, Dk: integer);
@@ -45181,18 +45184,6 @@ end;
 function TNNetFusedSDPACL.LocalMemFloats(Int8KV: boolean): integer;
 begin
   Result := LocalMemFloatsBeside(StaticLocalMemBytes(Int8KV));
-end;
-
-function TNNetFusedSDPACL.LocalMemFloatsBeside(
-  StaticLocalBytes: integer): integer;
-var
-  LocalMemBytes: integer;
-begin
-  if FForcedLocalMemBytes > 0
-    then LocalMemBytes := FForcedLocalMemBytes
-    else LocalMemBytes := FKernel.DeviceLocalMemSize();
-  Result := (LocalMemBytes - StaticLocalBytes
-    - csFusedSDPALocalMemReserveBytes) div csNeuralFloatSize;
 end;
 
 function TNNetFusedSDPACL.QueryTileFits(GroupSize, Dk: integer;
@@ -45242,15 +45233,6 @@ begin
   FLastChunkRows := ChunkRows;
 end;
 
-procedure TNNetFusedSDPACL.PrepareResultBuffers(Y: TNNetVolume;
-  QHeads, TokenCnt, Splits, Dk: integer; out bufPartials, bufY: cl_mem);
-begin
-  bufPartials := FKernel.EnsureBuffer(FBufPartials, FCapPartials,
-    CL_MEM_READ_WRITE,
-    csize_t(QHeads) * TokenCnt * Splits * (Dk + 2) * csNeuralFloatSize);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-end;
-
 procedure TNNetFusedSDPACL.SetSplitCommonArgs(kSplit: cl_kernel;
   KVHeads, TokenCnt, Splits, ChunkRows, ChunkBase, GroupSize, Dk, CacheMax,
   CacheSlot, Window, XStride: integer;
@@ -45269,43 +45251,6 @@ begin
   clSetKernelArg(kSplit, 10, csLongintSize, @XStride);
   SetScoreArgs(kSplit, 11, InvSqrtDk, ScoreSoftCap, InvScoreSoftCap);
   clSetKernelArg(kSplit, 14, csCLMemSize, @bufX);
-end;
-
-procedure TNNetFusedSDPACL.RunMerge(bufPartials, bufY: cl_mem;
-  QHeads, TokenCnt, Splits, Dk, YStride: integer; bufSinks: cl_mem;
-  HasSinks: integer);
-var
-  kMerge: cl_kernel;
-begin
-  kMerge := FMergeKernel;
-  clSetKernelArg(kMerge, 0, csLongintSize, @QHeads);
-  clSetKernelArg(kMerge, 1, csLongintSize, @TokenCnt);
-  clSetKernelArg(kMerge, 2, csLongintSize, @Splits);
-  clSetKernelArg(kMerge, 3, csLongintSize, @Dk);
-  clSetKernelArg(kMerge, 4, csLongintSize, @YStride);
-  clSetKernelArg(kMerge, 5, csCLMemSize, @bufPartials);
-  clSetKernelArg(kMerge, 6, csCLMemSize, @bufY);
-  clSetKernelArg(kMerge, 7, csCLMemSize, @bufSinks);
-  clSetKernelArg(kMerge, 8, csLongintSize, @HasSinks);
-  // Reduction scratch, then one weight per chunk.
-  clSetKernelArg(kMerge, 9, (csFusedSDPALocalSize + Splits) * csNeuralFloatSize,
-    nil);
-  // One work-group of csFusedSDPALocalSize lanes per (query head, token row).
-  FKernel.RunKernel2D(kMerge, csFusedSDPALocalSize, QHeads * TokenCnt,
-    csFusedSDPALocalSize, 1);
-end;
-
-procedure TNNetFusedSDPACL.FinishForward(bufY: cl_mem; Y: TNNetVolume;
-  pKeepResultOnOpenCL: boolean);
-begin
-  FOutputKernel := FKernel;
-  FResultBuf := bufY;
-  if not pKeepResultOnOpenCL then
-  begin
-    FKernel.Finish();
-    FKernel.ReadBuffer(bufY, Y, CL_TRUE);
-  end;
-  // Buffers are persistent (FBuf*), reused next forward - not released here.
 end;
 
 procedure TNNetFusedSDPACL.UploadCache(K, V: TNNetVolume;
@@ -45466,10 +45411,10 @@ begin
   AppendStep(bufX, Int8KV, KVHeads, X.SizeX, Dk, CacheMax, CacheSlot, QW, KW,
     X.Depth, bufK, bufV);
   if Path = sdpaPathFlash then
-    RunFlash(X, Y, bufX, Int8KV, QHeads, KVHeads, GroupSize, Dk, CacheMax,
-      CacheSlot, Window, Causal, RowKeyEnds, RowKeyEndsVersion, InvSqrtDk,
-      ScoreSoftCap, InvScoreSoftCap, bufK, bufV, pKeepResultOnOpenCL,
-      bufSinks, HasSinks)
+    RunFlashOnCache(X, Y, bufX, Int8KV, QHeads, KVHeads, GroupSize, Dk,
+      CacheMax, CacheSlot, Window, Causal, RowKeyEnds, RowKeyEndsVersion,
+      InvSqrtDk, ScoreSoftCap, InvScoreSoftCap, bufK, bufV,
+      pKeepResultOnOpenCL, bufSinks, HasSinks)
   else
     RunSplitDecode(X, Y, bufX, Int8KV, QHeads, KVHeads, GroupSize, Dk,
       CacheMax, CacheSlot, Window, InvSqrtDk, ScoreSoftCap, InvScoreSoftCap,
@@ -45582,19 +45527,6 @@ begin
   bufV := FKernel.EnsureBuffer(FBufV, FCapV, CL_MEM_READ_WRITE, CacheBytes);
 end;
 
-procedure TNNetFusedSDPACL.SetScoreArgs(k: cl_kernel; FirstArg: integer;
-  InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat);
-var
-  fInvSqrtDk, fSoftCap, fInvSoftCap: single;
-begin
-  fInvSqrtDk := InvSqrtDk;
-  fSoftCap := ScoreSoftCap;
-  fInvSoftCap := InvScoreSoftCap;
-  clSetKernelArg(k, FirstArg,     csNeuralFloatSize, @fInvSqrtDk);
-  clSetKernelArg(k, FirstArg + 1, csNeuralFloatSize, @fSoftCap);
-  clSetKernelArg(k, FirstArg + 2, csNeuralFloatSize, @fInvSoftCap);
-end;
-
 procedure TNNetFusedSDPACL.RunAppend(bufSrc, bufK, bufV: cl_mem; KVHeads,
   TokenCnt, Dk, CacheMax, CacheSlot, QW, KVOffset, SrcStride: integer);
 var
@@ -45684,70 +45616,11 @@ begin
   if Int8KV then Inc(ScratchFloats, 2 * KeyTileRows);
 end;
 
-function TNNetFusedSDPACL.FlashTilesFit(Dk: integer; Int8KV: boolean): boolean;
-var
-  QueryTileRows, KeyTileRows, ColChunk, ScratchFloats: integer;
-begin
-  Result := Assigned(FFlashKernels[Int8KV]) and
-    (FFlashMaxWorkGroupSize[Int8KV] >= csFusedSDPAFlashLanes);
-  if not Result then exit;
-  FusedSDPAFlashTiles(Dk, Int8KV, QueryTileRows, KeyTileRows, ColChunk,
-    ScratchFloats);
-  Result := (QueryTileRows > 0) and (ScratchFloats <=
-    LocalMemFloatsBeside(FFlashStaticLocalBytes[Int8KV]));
-end;
-
-function TNNetFusedSDPACL.FlashKernel(Int8KV: boolean): cl_kernel;
-begin
-  Result := FFlashKernels[Int8KV];
-end;
-
-procedure TNNetFusedSDPACL.EnsureRowKeyEndsOnOpenCL(
-  const RowKeyEnds: array of integer; Version: integer);
-var
-  RowCnt: integer;
-  Bytes: csize_t;
-begin
-  RowCnt := Length(RowKeyEnds);
-  if (Version <> 0) and (Version = FRowKeyEndsVersion) and
-    (RowCnt = FRowKeyEndCnt) then exit;
-  Bytes := csize_t(RowCnt) * csLongintSize;
-  FKernel.EnsureBuffer(FBufRowKeyEnds, FCapRowKeyEnds, CL_MEM_READ_ONLY, Bytes);
-  // Blocking: the caller owns RowKeyEnds and may change it once this returns.
-  FKernel.WriteBufferAt(FBufRowKeyEnds, 0, Bytes, @RowKeyEnds[0], CL_TRUE);
-  FRowKeyEndsVersion := Version;
-  FRowKeyEndCnt := RowCnt;
-end;
-
 function FusedSDPAFlashIndicesFit(QHeads, KVHeads, TokenCnt, CacheMax,
   Dk: integer): boolean;
 begin
   Result := (int64(KVHeads) * CacheMax * Dk < High(longint)) and
     (int64(QHeads) * TokenCnt * (Dk + 2) < High(longint));
-end;
-
-procedure TNNetFusedSDPACL.ChooseFlashSplits(RowGroups, SpanKeys: integer;
-  out KeySplits, SplitKeys: integer);
-var
-  GroupsPerUnit, MinChunkRows, MaxSplits, MaxChunkRows: integer;
-  MinTokens, MinSplitKeys, TargetGroups: integer;
-begin
-  if SpanKeys < 1 then SpanKeys := 1;
-  if FForcedFlashSplits > 0 then
-  begin
-    KeySplits := FForcedFlashSplits;
-    SplitKeys := (SpanKeys + KeySplits - 1) div KeySplits;
-    exit;
-  end;
-  FusedSDPASplitSizing(GroupsPerUnit, MinChunkRows, MaxSplits, MaxChunkRows);
-  FusedSDPAFlashSizing(MinTokens, MinSplitKeys);
-  TargetGroups := FKernel.DeviceMaxComputeUnits() * GroupsPerUnit;
-  KeySplits := (TargetGroups + RowGroups - 1) div RowGroups;
-  KeySplits := Min(KeySplits, (SpanKeys + MinSplitKeys - 1) div MinSplitKeys);
-  KeySplits := Max(1, Min(KeySplits, MaxSplits));
-  // Whole 64-key tiles per split, then as many splits as that takes.
-  SplitKeys := ((SpanKeys + KeySplits - 1) div KeySplits + 63) and (not 63);
-  KeySplits := (SpanKeys + SplitKeys - 1) div SplitKeys;
 end;
 
 // The keys some row of a flash step attends, [SpanBase, SpanBase + SpanKeys):
@@ -45783,128 +45656,26 @@ begin
   SpanKeys := SpanHi - SpanBase;
 end;
 
-procedure TNNetFusedSDPACL.RunFlash(X, Y: TNNetVolume; bufX: cl_mem;
+procedure TNNetFusedSDPACL.RunFlashOnCache(X, Y: TNNetVolume; bufX: cl_mem;
   Int8KV: boolean; QHeads, KVHeads, GroupSize, Dk, CacheMax, CacheSlot,
   Window: integer; Causal: boolean; const RowKeyEnds: array of integer;
   RowKeyEndsVersion: integer;
   InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat;
   bufK, bufV: cl_mem; pKeepResultOnOpenCL: boolean;
-  bufSinks: cl_mem; HasSinks: integer;
-  bufBias: cl_mem = nil; BiasBase: integer = 0;
-  BiasRowStride: integer = 0; BiasLen: integer = 0;
-  BiasHeadStride: integer = 0; BiasKeyWidth: integer = 0;
-  bufBiasPlaneBase: cl_mem = nil);
-var
-  bufPartials, bufY, bufEnds: cl_mem;
-  kFlash: cl_kernel;
-  TokenCnt, XStride, YStride, RowTiles, NextArg, HasBiasPlaneBase: integer;
-  QueryTileRows, KeyTileRows, ScratchFloats, ColChunks: integer;
-  MaskMode, KeySplits, SplitKeys, ColChunk, SpanBase, SpanKeys: integer;
-  MaxKeySplits: int64;
+  bufSinks: cl_mem; HasSinks: integer);
 begin
-  kFlash := FFlashKernels[Int8KV];
-  TokenCnt := X.SizeX;
-  XStride := X.Depth;
-  YStride := Y.Depth;
-  FusedSDPAFlashTiles(Dk, Int8KV, QueryTileRows, KeyTileRows, ColChunk,
-    ScratchFloats);
-  ColChunks := (Dk + ColChunk - 1) div ColChunk;
-  RowTiles := (TokenCnt * GroupSize + QueryTileRows - 1) div QueryTileRows;
-  bufEnds := nil;
-  if Length(RowKeyEnds) > 0 then
-  begin
-    MaskMode := 2;
-    EnsureRowKeyEndsOnOpenCL(RowKeyEnds, RowKeyEndsVersion);
-    bufEnds := FBufRowKeyEnds;
-  end
-  else if Causal then MaskMode := 1
-  else MaskMode := 0;
-  // Split s covers [SpanBase + s*SplitKeys, ...); the kernel takes SpanBase
-  // as an argument, so both sides cut the splits alike.
-  FusedSDPAFlashSpan(MaskMode, TokenCnt, CacheSlot, Window, RowKeyEnds,
-    SpanBase, SpanKeys);
-  ChooseFlashSplits(KVHeads * RowTiles * ColChunks, SpanKeys, KeySplits,
-    SplitKeys);
-  // The kernel indexes the partials in 32 bits.
-  MaxKeySplits := Max(1, High(longint) div (int64(QHeads) * TokenCnt * (Dk + 2)));
-  if KeySplits > MaxKeySplits then
-  begin
-    KeySplits := MaxKeySplits;
-    SplitKeys := (SpanKeys + KeySplits - 1) div KeySplits;
-  end;
-  FLastQueryTileRows := QueryTileRows;
-  FLastColChunks := ColChunks;
-  FLastKeyTileRows := KeyTileRows;
-  FLastFlashSplits := KeySplits;
-  FLastScratchBytes := csize_t(ScratchFloats) * csNeuralFloatSize;
-  if KeySplits > 1 then
-    PrepareResultBuffers(Y, QHeads, TokenCnt, KeySplits, Dk, bufPartials, bufY)
-  else
-  begin
-    bufPartials := nil;
-    bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-  end;
-  clSetKernelArg(kFlash,  0, csLongintSize, @KVHeads);
-  clSetKernelArg(kFlash,  1, csLongintSize, @GroupSize);
-  clSetKernelArg(kFlash,  2, csLongintSize, @TokenCnt);
-  clSetKernelArg(kFlash,  3, csLongintSize, @Dk);
-  clSetKernelArg(kFlash,  4, csLongintSize, @CacheMax);
-  clSetKernelArg(kFlash,  5, csLongintSize, @CacheSlot);
-  clSetKernelArg(kFlash,  6, csLongintSize, @MaskMode);
-  clSetKernelArg(kFlash,  7, csLongintSize, @Window);
-  clSetKernelArg(kFlash,  8, csLongintSize, @KeySplits);
-  clSetKernelArg(kFlash,  9, csLongintSize, @SplitKeys);
-  clSetKernelArg(kFlash, 10, csLongintSize, @SpanBase);
-  clSetKernelArg(kFlash, 11, csLongintSize, @ColChunk);
-  clSetKernelArg(kFlash, 12, csLongintSize, @XStride);
-  clSetKernelArg(kFlash, 13, csLongintSize, @YStride);
-  SetScoreArgs(kFlash, 14, InvSqrtDk, ScoreSoftCap, InvScoreSoftCap);
-  clSetKernelArg(kFlash, 17, csCLMemSize, @bufX);
-  clSetKernelArg(kFlash, 18, csCLMemSize, @bufEnds);
   if Int8KV then
-  begin
-    clSetKernelArg(kFlash, 19, csCLMemSize, @FBufKCodes);
-    clSetKernelArg(kFlash, 20, csCLMemSize, @FBufKScales);
-    clSetKernelArg(kFlash, 21, csCLMemSize, @FBufVCodes);
-    clSetKernelArg(kFlash, 22, csCLMemSize, @FBufVScales);
-    NextArg := 23;
-  end
+    RunFlash(X, Y, bufX, Int8KV, QHeads, KVHeads, GroupSize, Dk, CacheMax,
+      CacheSlot, Window, Causal, RowKeyEnds, RowKeyEndsVersion, InvSqrtDk,
+      ScoreSoftCap, InvScoreSoftCap,
+      [FBufKCodes, FBufKScales, FBufVCodes, FBufVScales],
+      pKeepResultOnOpenCL, bufSinks, HasSinks)
   else
-  begin
-    clSetKernelArg(kFlash, 19, csCLMemSize, @bufK);
-    clSetKernelArg(kFlash, 20, csCLMemSize, @bufV);
-    NextArg := 21;
-  end;
-  clSetKernelArg(kFlash, NextArg, csCLMemSize, @bufY);
-  clSetKernelArg(kFlash, NextArg + 1, csCLMemSize, @bufPartials);
-  clSetKernelArg(kFlash, NextArg + 2, FLastScratchBytes, nil);
-  // Without a bias the kernel still needs a valid buffer to address.
-  if (BiasLen <= 0) or (bufBias = nil) then
-  begin
-    bufBias := bufX;
-    BiasLen := 0;
-  end;
-  clSetKernelArg(kFlash, NextArg + 3, csCLMemSize, @bufBias);
-  clSetKernelArg(kFlash, NextArg + 4, csLongintSize, @BiasBase);
-  clSetKernelArg(kFlash, NextArg + 5, csLongintSize, @BiasRowStride);
-  clSetKernelArg(kFlash, NextArg + 6, csLongintSize, @BiasLen);
-  clSetKernelArg(kFlash, NextArg + 7, csLongintSize, @BiasHeadStride);
-  clSetKernelArg(kFlash, NextArg + 8, csLongintSize, @BiasKeyWidth);
-  // A split launch leaves the sinks to the merge, which adds each one once.
-  clSetKernelArg(kFlash, NextArg + 9, csCLMemSize, @bufSinks);
-  clSetKernelArg(kFlash, NextArg + 10, csLongintSize, @HasSinks);
-  HasBiasPlaneBase := 0;
-  if (bufBiasPlaneBase <> nil) and (BiasLen > 0) then HasBiasPlaneBase := 1
-  else bufBiasPlaneBase := bufBias;
-  clSetKernelArg(kFlash, NextArg + 11, csCLMemSize, @bufBiasPlaneBase);
-  clSetKernelArg(kFlash, NextArg + 12, csLongintSize, @HasBiasPlaneBase);
-  FKernel.RunKernel2D(kFlash, csFusedSDPAFlashLanes,
-    KVHeads * RowTiles * KeySplits * ColChunks, csFusedSDPAFlashLanes, 1);
-  if KeySplits > 1 then
-    RunMerge(bufPartials, bufY, QHeads, TokenCnt, KeySplits, Dk, YStride,
+    RunFlash(X, Y, bufX, Int8KV, QHeads, KVHeads, GroupSize, Dk, CacheMax,
+      CacheSlot, Window, Causal, RowKeyEnds, RowKeyEndsVersion, InvSqrtDk,
+      ScoreSoftCap, InvScoreSoftCap, [bufK, bufV], pKeepResultOnOpenCL,
       bufSinks, HasSinks);
   FLastPath := sdpaPathFlash;
-  FinishForward(bufY, Y, pKeepResultOnOpenCL);
 end;
 
 function TNNetFusedSDPACL.StepPath(TokenCnt, QHeads, KVHeads, GroupSize, Dk,
@@ -45984,9 +45755,10 @@ begin
     {CacheSlot=}PrefixRows, {QW=}Dk, {KVOffset=}Dk, X.Depth);
   RunFlash(X, Y, bufX, {Int8KV=}false, {QHeads=}1, {KVHeads=}1,
     {GroupSize=}1, Dk, CacheMax, {CacheSlot=}PrefixRows, Window, Causal,
-    [], 0, InvSqrtDk, ScoreSoftCap, InvScoreSoftCap, FBufK, FBufV,
+    [], 0, InvSqrtDk, ScoreSoftCap, InvScoreSoftCap, [FBufK, FBufV],
     pKeepResultOnOpenCL, bufSinks, HasSinks, bufBias, pScoreBiasBase,
     pScoreBiasRowStride, BiasLen);
+  FLastPath := sdpaPathFlash;
 end;
 
 procedure TNNetFusedSDPACL.ComputeDifferential(X, Y, Pair: TNNetVolume;
@@ -46013,7 +45785,7 @@ begin
     {QW=}Dk, {KW=}Dk, XStride, bufK, bufV);
   // Query heads [Q1,0] and [0,Q2] share the one KV head: both maps, one launch.
   if Path = sdpaPathFlash then
-    RunFlash(Pair, Pair, bufQ, Int8KV, {QHeads=}2, {KVHeads=}1,
+    RunFlashOnCache(Pair, Pair, bufQ, Int8KV, {QHeads=}2, {KVHeads=}1,
       {GroupSize=}2, Dk, CacheMax, CacheSlot, {Window=}0, Causal, [], 0,
       InvSqrtHalfDk, {ScoreSoftCap=}0, {InvScoreSoftCap=}0, bufK, bufV,
       {pKeepResultOnOpenCL=}true, {bufSinks=}bufX, {HasSinks=}0)
@@ -46170,11 +45942,305 @@ begin
   end;
 end;
 
+{ TNNetFlashAttentionCL }
+
+constructor TNNetFlashAttentionCL.Create(NN: TNNet; const pKernelName: string);
+var
+  Int8KV: boolean;
+begin
+  inherited Create(NN, pKernelName);
+  FMergeKernel := FKernel.CreateKernel('cai_sdpa_decode_merge');
+  FGatherCopyKernel := FKernel.CreateKernel('cai_gather_copy');
+  FFlashKernels[false] := FKernel.CreateKernel('cai_sdpa_flash');
+  FFlashKernels[true] := FKernel.CreateKernel('cai_sdpa_flash_int8');
+  for Int8KV := false to true do
+    if Assigned(FFlashKernels[Int8KV]) then
+    begin
+      FFlashStaticLocalBytes[Int8KV] :=
+        FKernel.KernelLocalMemSize(FFlashKernels[Int8KV]);
+      FFlashMaxWorkGroupSize[Int8KV] :=
+        FKernel.KernelMaxWorkGroupSize(FFlashKernels[Int8KV]);
+    end;
+end;
+
+destructor TNNetFlashAttentionCL.Destroy();
+var
+  Int8KV: boolean;
+begin
+  if Assigned(FMergeKernel)      then clReleaseKernel(FMergeKernel);
+  if Assigned(FGatherCopyKernel) then clReleaseKernel(FGatherCopyKernel);
+  for Int8KV := false to true do
+    if Assigned(FFlashKernels[Int8KV]) then
+      clReleaseKernel(FFlashKernels[Int8KV]);
+  if Assigned(FBufRowKeyEnds) then clReleaseMemObject(FBufRowKeyEnds);
+  if Assigned(FBufX)        then clReleaseMemObject(FBufX);
+  if Assigned(FBufPartials) then clReleaseMemObject(FBufPartials);
+  if Assigned(FBufY)        then clReleaseMemObject(FBufY);
+  inherited Destroy();
+end;
+
+function TNNetFlashAttentionCL.OutputKernel(): TNeuralKernel;
+begin
+  Result := FOutputKernel;
+end;
+
+function TNNetFlashAttentionCL.ForwardKernel(): TNeuralKernel;
+begin
+  Result := FKernel;
+end;
+
+function TNNetFlashAttentionCL.LocalMemFloatsBeside(
+  StaticLocalBytes: integer): integer;
+var
+  LocalMemBytes: integer;
+begin
+  if FForcedLocalMemBytes > 0
+    then LocalMemBytes := FForcedLocalMemBytes
+    else LocalMemBytes := FKernel.DeviceLocalMemSize();
+  Result := (LocalMemBytes - StaticLocalBytes
+    - csFusedSDPALocalMemReserveBytes) div csNeuralFloatSize;
+end;
+
+procedure TNNetFlashAttentionCL.PrepareResultBuffers(Y: TNNetVolume;
+  QHeads, TokenCnt, Splits, Dk: integer; out bufPartials, bufY: cl_mem);
+begin
+  bufPartials := FKernel.EnsureBuffer(FBufPartials, FCapPartials,
+    CL_MEM_READ_WRITE,
+    csize_t(QHeads) * TokenCnt * Splits * (Dk + 2) * csNeuralFloatSize);
+  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+end;
+
+procedure TNNetFlashAttentionCL.RunMerge(bufPartials, bufY: cl_mem;
+  QHeads, TokenCnt, Splits, Dk, YStride: integer; bufSinks: cl_mem;
+  HasSinks: integer);
+var
+  kMerge: cl_kernel;
+begin
+  kMerge := FMergeKernel;
+  clSetKernelArg(kMerge, 0, csLongintSize, @QHeads);
+  clSetKernelArg(kMerge, 1, csLongintSize, @TokenCnt);
+  clSetKernelArg(kMerge, 2, csLongintSize, @Splits);
+  clSetKernelArg(kMerge, 3, csLongintSize, @Dk);
+  clSetKernelArg(kMerge, 4, csLongintSize, @YStride);
+  clSetKernelArg(kMerge, 5, csCLMemSize, @bufPartials);
+  clSetKernelArg(kMerge, 6, csCLMemSize, @bufY);
+  clSetKernelArg(kMerge, 7, csCLMemSize, @bufSinks);
+  clSetKernelArg(kMerge, 8, csLongintSize, @HasSinks);
+  // Reduction scratch, then one weight per chunk.
+  clSetKernelArg(kMerge, 9, (csFusedSDPALocalSize + Splits) * csNeuralFloatSize,
+    nil);
+  // One work-group of csFusedSDPALocalSize lanes per (query head, token row).
+  FKernel.RunKernel2D(kMerge, csFusedSDPALocalSize, QHeads * TokenCnt,
+    csFusedSDPALocalSize, 1);
+end;
+
+procedure TNNetFlashAttentionCL.FinishForward(bufY: cl_mem; Y: TNNetVolume;
+  pKeepResultOnOpenCL: boolean);
+begin
+  FOutputKernel := FKernel;
+  FResultBuf := bufY;
+  if not pKeepResultOnOpenCL then
+  begin
+    FKernel.Finish();
+    FKernel.ReadBuffer(bufY, Y, CL_TRUE);
+  end;
+  // Buffers are persistent (FBuf*), reused next forward - not released here.
+end;
+
+procedure TNNetFlashAttentionCL.SetScoreArgs(k: cl_kernel; FirstArg: integer;
+  InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat);
+var
+  fInvSqrtDk, fSoftCap, fInvSoftCap: single;
+begin
+  fInvSqrtDk := InvSqrtDk;
+  fSoftCap := ScoreSoftCap;
+  fInvSoftCap := InvScoreSoftCap;
+  clSetKernelArg(k, FirstArg,     csNeuralFloatSize, @fInvSqrtDk);
+  clSetKernelArg(k, FirstArg + 1, csNeuralFloatSize, @fSoftCap);
+  clSetKernelArg(k, FirstArg + 2, csNeuralFloatSize, @fInvSoftCap);
+end;
+
+function TNNetFlashAttentionCL.FlashTilesFit(Dk: integer; Int8KV: boolean): boolean;
+var
+  QueryTileRows, KeyTileRows, ColChunk, ScratchFloats: integer;
+begin
+  Result := Assigned(FFlashKernels[Int8KV]) and
+    (FFlashMaxWorkGroupSize[Int8KV] >= csFusedSDPAFlashLanes);
+  if not Result then exit;
+  FusedSDPAFlashTiles(Dk, Int8KV, QueryTileRows, KeyTileRows, ColChunk,
+    ScratchFloats);
+  Result := (QueryTileRows > 0) and (ScratchFloats <=
+    LocalMemFloatsBeside(FFlashStaticLocalBytes[Int8KV]));
+end;
+
+function TNNetFlashAttentionCL.FlashKernel(Int8KV: boolean): cl_kernel;
+begin
+  Result := FFlashKernels[Int8KV];
+end;
+
+procedure TNNetFlashAttentionCL.EnsureRowKeyEndsOnOpenCL(
+  const RowKeyEnds: array of integer; Version: integer);
+var
+  RowCnt: integer;
+  Bytes: csize_t;
+begin
+  RowCnt := Length(RowKeyEnds);
+  if (Version <> 0) and (Version = FRowKeyEndsVersion) and
+    (RowCnt = FRowKeyEndCnt) then exit;
+  Bytes := csize_t(RowCnt) * csLongintSize;
+  FKernel.EnsureBuffer(FBufRowKeyEnds, FCapRowKeyEnds, CL_MEM_READ_ONLY, Bytes);
+  // Blocking: the caller owns RowKeyEnds and may change it once this returns.
+  FKernel.WriteBufferAt(FBufRowKeyEnds, 0, Bytes, @RowKeyEnds[0], CL_TRUE);
+  FRowKeyEndsVersion := Version;
+  FRowKeyEndCnt := RowCnt;
+end;
+
+procedure TNNetFlashAttentionCL.ChooseFlashSplits(RowGroups, SpanKeys: integer;
+  out KeySplits, SplitKeys: integer);
+var
+  GroupsPerUnit, MinChunkRows, MaxSplits, MaxChunkRows: integer;
+  MinTokens, MinSplitKeys, TargetGroups: integer;
+begin
+  if SpanKeys < 1 then SpanKeys := 1;
+  if FForcedFlashSplits > 0 then
+  begin
+    KeySplits := FForcedFlashSplits;
+    SplitKeys := (SpanKeys + KeySplits - 1) div KeySplits;
+    exit;
+  end;
+  FusedSDPASplitSizing(GroupsPerUnit, MinChunkRows, MaxSplits, MaxChunkRows);
+  FusedSDPAFlashSizing(MinTokens, MinSplitKeys);
+  TargetGroups := FKernel.DeviceMaxComputeUnits() * GroupsPerUnit;
+  KeySplits := (TargetGroups + RowGroups - 1) div RowGroups;
+  KeySplits := Min(KeySplits, (SpanKeys + MinSplitKeys - 1) div MinSplitKeys);
+  KeySplits := Max(1, Min(KeySplits, MaxSplits));
+  // Whole 64-key tiles per split, then as many splits as that takes.
+  SplitKeys := ((SpanKeys + KeySplits - 1) div KeySplits + 63) and (not 63);
+  KeySplits := (SpanKeys + SplitKeys - 1) div SplitKeys;
+end;
+
+procedure TNNetFlashAttentionCL.RunFlash(X, Y: TNNetVolume; bufX: cl_mem;
+  Int8KV: boolean; QHeads, KVHeads, GroupSize, Dk, CacheMax, CacheSlot,
+  Window: integer; Causal: boolean; const RowKeyEnds: array of integer;
+  RowKeyEndsVersion: integer;
+  InvSqrtDk, ScoreSoftCap, InvScoreSoftCap: TNeuralFloat;
+  const KVBuffers: array of cl_mem; pKeepResultOnOpenCL: boolean;
+  bufSinks: cl_mem; HasSinks: integer;
+  bufBias: cl_mem = nil; BiasBase: integer = 0;
+  BiasRowStride: integer = 0; BiasLen: integer = 0;
+  BiasHeadStride: integer = 0; BiasKeyWidth: integer = 0;
+  bufBiasPlaneBase: cl_mem = nil);
+var
+  bufPartials, bufY, bufEnds: cl_mem;
+  kFlash: cl_kernel;
+  TokenCnt, XStride, YStride, RowTiles, NextArg, HasBiasPlaneBase: integer;
+  QueryTileRows, KeyTileRows, ScratchFloats, ColChunks: integer;
+  BufferPos, MaxBufferPos: integer;
+  MaskMode, KeySplits, SplitKeys, ColChunk, SpanBase, SpanKeys: integer;
+  MaxKeySplits: int64;
+begin
+  kFlash := FFlashKernels[Int8KV];
+  TokenCnt := X.SizeX;
+  XStride := X.Depth;
+  YStride := Y.Depth;
+  FusedSDPAFlashTiles(Dk, Int8KV, QueryTileRows, KeyTileRows, ColChunk,
+    ScratchFloats);
+  ColChunks := (Dk + ColChunk - 1) div ColChunk;
+  RowTiles := (TokenCnt * GroupSize + QueryTileRows - 1) div QueryTileRows;
+  bufEnds := nil;
+  if Length(RowKeyEnds) > 0 then
+  begin
+    MaskMode := 2;
+    EnsureRowKeyEndsOnOpenCL(RowKeyEnds, RowKeyEndsVersion);
+    bufEnds := FBufRowKeyEnds;
+  end
+  else if Causal then MaskMode := 1
+  else MaskMode := 0;
+  // Split s covers [SpanBase + s*SplitKeys, ...); the kernel takes SpanBase
+  // as an argument, so both sides cut the splits alike.
+  FusedSDPAFlashSpan(MaskMode, TokenCnt, CacheSlot, Window, RowKeyEnds,
+    SpanBase, SpanKeys);
+  ChooseFlashSplits(KVHeads * RowTiles * ColChunks, SpanKeys, KeySplits,
+    SplitKeys);
+  // The kernel indexes the partials in 32 bits.
+  MaxKeySplits := Max(1, High(longint) div (int64(QHeads) * TokenCnt * (Dk + 2)));
+  if KeySplits > MaxKeySplits then
+  begin
+    KeySplits := MaxKeySplits;
+    SplitKeys := (SpanKeys + KeySplits - 1) div KeySplits;
+  end;
+  FLastQueryTileRows := QueryTileRows;
+  FLastColChunks := ColChunks;
+  FLastKeyTileRows := KeyTileRows;
+  FLastFlashSplits := KeySplits;
+  FLastScratchBytes := csize_t(ScratchFloats) * csNeuralFloatSize;
+  if KeySplits > 1 then
+    PrepareResultBuffers(Y, QHeads, TokenCnt, KeySplits, Dk, bufPartials, bufY)
+  else
+  begin
+    bufPartials := nil;
+    bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  end;
+  clSetKernelArg(kFlash,  0, csLongintSize, @KVHeads);
+  clSetKernelArg(kFlash,  1, csLongintSize, @GroupSize);
+  clSetKernelArg(kFlash,  2, csLongintSize, @TokenCnt);
+  clSetKernelArg(kFlash,  3, csLongintSize, @Dk);
+  clSetKernelArg(kFlash,  4, csLongintSize, @CacheMax);
+  clSetKernelArg(kFlash,  5, csLongintSize, @CacheSlot);
+  clSetKernelArg(kFlash,  6, csLongintSize, @MaskMode);
+  clSetKernelArg(kFlash,  7, csLongintSize, @Window);
+  clSetKernelArg(kFlash,  8, csLongintSize, @KeySplits);
+  clSetKernelArg(kFlash,  9, csLongintSize, @SplitKeys);
+  clSetKernelArg(kFlash, 10, csLongintSize, @SpanBase);
+  clSetKernelArg(kFlash, 11, csLongintSize, @ColChunk);
+  clSetKernelArg(kFlash, 12, csLongintSize, @XStride);
+  clSetKernelArg(kFlash, 13, csLongintSize, @YStride);
+  SetScoreArgs(kFlash, 14, InvSqrtDk, ScoreSoftCap, InvScoreSoftCap);
+  clSetKernelArg(kFlash, 17, csCLMemSize, @bufX);
+  clSetKernelArg(kFlash, 18, csCLMemSize, @bufEnds);
+  NextArg := 19;
+  MaxBufferPos := High(KVBuffers);
+  for BufferPos := 0 to MaxBufferPos do
+  begin
+    clSetKernelArg(kFlash, NextArg, csCLMemSize, @KVBuffers[BufferPos]);
+    Inc(NextArg);
+  end;
+  clSetKernelArg(kFlash, NextArg, csCLMemSize, @bufY);
+  clSetKernelArg(kFlash, NextArg + 1, csCLMemSize, @bufPartials);
+  clSetKernelArg(kFlash, NextArg + 2, FLastScratchBytes, nil);
+  // Without a bias the kernel still needs a valid buffer to address.
+  if (BiasLen <= 0) or (bufBias = nil) then
+  begin
+    bufBias := bufX;
+    BiasLen := 0;
+  end;
+  clSetKernelArg(kFlash, NextArg + 3, csCLMemSize, @bufBias);
+  clSetKernelArg(kFlash, NextArg + 4, csLongintSize, @BiasBase);
+  clSetKernelArg(kFlash, NextArg + 5, csLongintSize, @BiasRowStride);
+  clSetKernelArg(kFlash, NextArg + 6, csLongintSize, @BiasLen);
+  clSetKernelArg(kFlash, NextArg + 7, csLongintSize, @BiasHeadStride);
+  clSetKernelArg(kFlash, NextArg + 8, csLongintSize, @BiasKeyWidth);
+  // A split launch leaves the sinks to the merge, which adds each one once.
+  clSetKernelArg(kFlash, NextArg + 9, csCLMemSize, @bufSinks);
+  clSetKernelArg(kFlash, NextArg + 10, csLongintSize, @HasSinks);
+  HasBiasPlaneBase := 0;
+  if (bufBiasPlaneBase <> nil) and (BiasLen > 0) then HasBiasPlaneBase := 1
+  else bufBiasPlaneBase := bufBias;
+  clSetKernelArg(kFlash, NextArg + 11, csCLMemSize, @bufBiasPlaneBase);
+  clSetKernelArg(kFlash, NextArg + 12, csLongintSize, @HasBiasPlaneBase);
+  FKernel.RunKernel2D(kFlash, csFusedSDPAFlashLanes,
+    KVHeads * RowTiles * KeySplits * ColChunks, csFusedSDPAFlashLanes, 1);
+  if KeySplits > 1 then
+    RunMerge(bufPartials, bufY, QHeads, TokenCnt, KeySplits, Dk, YStride,
+      bufSinks, HasSinks);
+  FinishForward(bufY, Y, pKeepResultOnOpenCL);
+end;
+
 { TNNetSAMVisionAttentionCL }
 
 constructor TNNetSAMVisionAttentionCL.Create(NN: TNNet);
 begin
-  inherited Create(NN);
+  inherited Create(NN, 'cai_sdpa_flash');
   // On the flash kernels' TNeuralKernel: one in-order queue orders every pass.
   FRowDotsKernel := FKernel.CreateKernel('cai_row_dot_products');
   FPartitionKernel := FKernel.CreateKernel('cai_sam_window_partition');
@@ -46196,6 +46262,9 @@ begin
   if Assigned(FBufRelPos) then clReleaseMemObject(FBufRelPos);
   if Assigned(FBufQKV) then clReleaseMemObject(FBufQKV);
   if Assigned(FBufPlaneQ) then clReleaseMemObject(FBufPlaneQ);
+  if Assigned(FBufPlaneK) then clReleaseMemObject(FBufPlaneK);
+  if Assigned(FBufPlaneV) then clReleaseMemObject(FBufPlaneV);
+  if Assigned(FBufRelPosBias) then clReleaseMemObject(FBufRelPosBias);
   if Assigned(FBufProj) then clReleaseMemObject(FBufProj);
   if Assigned(FBufOut) then clReleaseMemObject(FBufOut);
   FPlaneShape.Free;
@@ -46252,9 +46321,9 @@ begin
   FKernel.EnsureBuffer(FBufQKV, FCapQKV, CL_MEM_READ_WRITE,
     csize_t(TokenCnt) * 3 * Channels * csNeuralFloatSize);
   FKernel.EnsureBuffer(FBufPlaneQ, FCapPlaneQ, CL_MEM_READ_WRITE, PlaneBytes);
-  FKernel.EnsureBuffer(FBufK, FCapK, CL_MEM_READ_WRITE, PlaneBytes);
-  FKernel.EnsureBuffer(FBufV, FCapV, CL_MEM_READ_WRITE, PlaneBytes);
-  bufBias := FKernel.EnsureBuffer(FBufScoreBias, FCapScoreBias,
+  FKernel.EnsureBuffer(FBufPlaneK, FCapPlaneK, CL_MEM_READ_WRITE, PlaneBytes);
+  FKernel.EnsureBuffer(FBufPlaneV, FCapPlaneV, CL_MEM_READ_WRITE, PlaneBytes);
+  bufBias := FKernel.EnsureBuffer(FBufRelPosBias, FCapRelPosBias,
     CL_MEM_READ_WRITE, csize_t(Planes) * WinTokens * TableCols *
     csNeuralFloatSize);
   FKernel.EnsureBuffer(FBufProj, FCapProj, CL_MEM_READ_WRITE,
@@ -46274,8 +46343,8 @@ begin
   clSetKernelArg(k,  8, csCLMemSize, @FBufQKV);
   clSetKernelArg(k,  9, csCLMemSize, @FBufQkvBias);
   clSetKernelArg(k, 10, csCLMemSize, @FBufPlaneQ);
-  clSetKernelArg(k, 11, csCLMemSize, @FBufK);
-  clSetKernelArg(k, 12, csCLMemSize, @FBufV);
+  clSetKernelArg(k, 11, csCLMemSize, @FBufPlaneK);
+  clSetKernelArg(k, 12, csCLMemSize, @FBufPlaneV);
   FKernel.RunKernel(k, Windows * WinTokens * 3 * Channels);
   k := FRelPosTablesKernel;
   clSetKernelArg(k, 0, csLongintSize, @WinH);
@@ -46292,8 +46361,9 @@ begin
   RunFlash(FPlaneShape, FPlaneShape, FBufPlaneQ, {Int8KV=}false,
     {QHeads=}Planes, {KVHeads=}Planes, {GroupSize=}1, HeadDim,
     {CacheMax=}WinTokens, {CacheSlot=}0, {Window=}0, {Causal=}false, [], 0,
-    InvSqrtHeadDim, {ScoreSoftCap=}0, {InvScoreSoftCap=}0, FBufK, FBufV,
-    {pKeepResultOnOpenCL=}true, {bufSinks=}FBufPlaneQ, {HasSinks=}0, bufBias,
+    InvSqrtHeadDim, {ScoreSoftCap=}0, {InvScoreSoftCap=}0,
+    [FBufPlaneK, FBufPlaneV], {pKeepResultOnOpenCL=}true,
+    {bufSinks=}FBufPlaneQ, {HasSinks=}0, bufBias,
     {BiasBase=}0, {BiasRowStride=}TableCols,
     {BiasLen=}Planes * WinTokens * TableCols,
     {BiasHeadStride=}WinTokens * TableCols, {BiasKeyWidth=}WinW);
@@ -46327,9 +46397,9 @@ end;
 
 function TNNetSAMVisionAttentionCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufK) +
-    OpenCLMemBytes(FBufV) + OpenCLMemBytes(FBufPartials) +
-    OpenCLMemBytes(FBufY) + OpenCLMemBytes(FBufScoreBias) +
+  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufPlaneK) +
+    OpenCLMemBytes(FBufPlaneV) + OpenCLMemBytes(FBufPartials) +
+    OpenCLMemBytes(FBufY) + OpenCLMemBytes(FBufRelPosBias) +
     OpenCLMemBytes(FBufQkvWeight) + OpenCLMemBytes(FBufQkvBias) +
     OpenCLMemBytes(FBufProjWeight) + OpenCLMemBytes(FBufProjBias) +
     OpenCLMemBytes(FBufRelPos) + OpenCLMemBytes(FBufQKV) +
@@ -46341,7 +46411,7 @@ end;
 
 constructor TNNetBatchedWindowAttentionCL.Create(NN: TNNet);
 begin
-  inherited Create(NN);
+  inherited Create(NN, 'cai_sdpa_flash');
   FPlaneShape := TNNetVolume.Create();
 end;
 
@@ -46352,6 +46422,8 @@ begin
   if Assigned(FBufPlanV) then clReleaseMemObject(FBufPlanV);
   if Assigned(FBufPlanOut) then clReleaseMemObject(FBufPlanOut);
   if Assigned(FBufPlaneQ) then clReleaseMemObject(FBufPlaneQ);
+  if Assigned(FBufPlaneK) then clReleaseMemObject(FBufPlaneK);
+  if Assigned(FBufPlaneV) then clReleaseMemObject(FBufPlaneV);
   if Assigned(FBufOut) then clReleaseMemObject(FBufOut);
   if Assigned(FBufBiasTable) then clReleaseMemObject(FBufBiasTable);
   if Assigned(FBufPlaneBase) then clReleaseMemObject(FBufPlaneBase);
@@ -46470,19 +46542,19 @@ begin
     else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X, true,
       {pBlocking=}true);
   FKernel.EnsureBuffer(FBufPlaneQ, FCapPlaneQ, CL_MEM_READ_WRITE, PlaneBytes);
-  FKernel.EnsureBuffer(FBufK, FCapK, CL_MEM_READ_WRITE, PlaneBytes);
-  FKernel.EnsureBuffer(FBufV, FCapV, CL_MEM_READ_WRITE, PlaneBytes);
+  FKernel.EnsureBuffer(FBufPlaneK, FCapPlaneK, CL_MEM_READ_WRITE, PlaneBytes);
+  FKernel.EnsureBuffer(FBufPlaneV, FCapPlaneV, CL_MEM_READ_WRITE, PlaneBytes);
   RunGather(FBufPlanQ, bufX, FBufPlaneQ, SeqLen * Dim);
-  RunGather(FBufPlanK, bufX, FBufK, SeqLen * Dim);
-  RunGather(FBufPlanV, bufX, FBufV, SeqLen * Dim);
+  RunGather(FBufPlanK, bufX, FBufPlaneK, SeqLen * Dim);
+  RunGather(FBufPlanV, bufX, FBufPlaneV, SeqLen * Dim);
   // Each plane is one unmasked "cache" of WindowTokens keys; FBufPlaneBase
   // points it at its (shift-mask pattern, head) table.
   RunFlash(FPlaneShape, FPlaneShape, FBufPlaneQ, {Int8KV=}false,
     {QHeads=}Planes, {KVHeads=}Planes, {GroupSize=}1, Dim div Heads,
     {CacheMax=}WindowTokens, {CacheSlot=}0, {Window=}0, {Causal=}false, [], 0,
-    InvSqrtHeadDim, {ScoreSoftCap=}0, {InvScoreSoftCap=}0, FBufK, FBufV,
-    {pKeepResultOnOpenCL=}true, {bufSinks=}FBufPlaneQ, {HasSinks=}0,
-    FBufBiasTable, {BiasBase=}0, {BiasRowStride=}WindowTokens,
+    InvSqrtHeadDim, {ScoreSoftCap=}0, {InvScoreSoftCap=}0,
+    [FBufPlaneK, FBufPlaneV], {pKeepResultOnOpenCL=}true,
+    {bufSinks=}FBufPlaneQ, {HasSinks=}0, FBufBiasTable, {BiasBase=}0, {BiasRowStride=}WindowTokens,
     {BiasLen=}FBiasTableLen, {BiasHeadStride=}0, {BiasKeyWidth=}0,
     FBufPlaneBase);
   RunGather(FBufPlanOut, FResultBuf, FBufOut, SeqLen * Dim);
@@ -46500,8 +46572,8 @@ end;
 
 function TNNetBatchedWindowAttentionCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufK) +
-    OpenCLMemBytes(FBufV) + OpenCLMemBytes(FBufPartials) +
+  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufPlaneK) +
+    OpenCLMemBytes(FBufPlaneV) + OpenCLMemBytes(FBufPartials) +
     OpenCLMemBytes(FBufY) + OpenCLMemBytes(FBufPlanQ) +
     OpenCLMemBytes(FBufPlanK) + OpenCLMemBytes(FBufPlanV) +
     OpenCLMemBytes(FBufPlanOut) + OpenCLMemBytes(FBufPlaneQ) +
