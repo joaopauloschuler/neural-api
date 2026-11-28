@@ -767,6 +767,9 @@ type
     // TNNetFiLM with a host-only conditioning vector: the feature map is bound,
     // the vector is uploaded per forward.
     procedure TestFiLMHostCondOpenCLParity;
+    // ShareOpenCLOutputsByLiveness with two TNNetFiLM layers: a FiLM writes into
+    // a shared buffer, outputs equal unshared and CPU, OpenCLBufferBytes counts it.
+    procedure TestFiLMShareOutputsByLiveness;
     // OpenCLLocalSizeCap: each chosen local size divides its global size, and a
     // forward on odd/composite shapes matches the driver-chosen local size.
     procedure TestOpenCLLocalSizeCapParity;
@@ -76599,6 +76602,109 @@ begin
     Expected.Free;
     Input.Free;
     NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestFiLMShareOutputsByLiveness;
+{$IFDEF OpenCL}
+const
+  csDepth = 8;
+  csFiLMPos: array[0..1] of integer = (4, 6);
+
+  function BuildNet(): TNNet;
+  var
+    ReLULayer, CondLayer: TNNetLayer;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(4, 4, csDepth));
+    ReLULayer := Result.AddLayer(TNNetReLU.Create());
+    Result.AddLayer(TNNetDeepConcat.Create([ReLULayer, ReLULayer]));
+    CondLayer := Result.AddLayer(TNNetAvgChannel.Create());
+    Result.AddLayer(TNNetFiLM.Create([ReLULayer, CondLayer]));
+    Result.AddLayer(TNNetReLU.Create());
+    Result.AddLayer(TNNetFiLM.Create([Result.GetLastLayer(), CondLayer]));
+    Result.AddLayer(TNNetReLU.Create());
+    Result.SetTrainable(False, False);
+  end;
+
+var
+  NetCPU, NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  FiLMOff, FiLMOn: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pos, MaxPos, FiLMCnt, SharedFiLMCount: integer;
+  Diff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NetCPU := BuildNet();
+  NetOff := BuildNet();
+  NetOn := BuildNet();
+  Input := TNNetVolume.Create(4, 4, csDepth);
+  try
+    MaxPos := Input.Size - 1;
+    for Pos := 0 to MaxPos do
+      Input.Raw[Pos] := Sin(Pos * 0.31) + 0.2;
+    NetCPU.Compute(Input);
+    NetOff.EnableOpenCL(PlatformId, DeviceId);
+    NetOn.ShareOpenCLOutputsByLiveness := true;
+    NetOn.EnableOpenCL(PlatformId, DeviceId);
+    SharedFiLMCount := 0;
+    for FiLMCnt := 0 to High(csFiLMPos) do
+    begin
+      FiLMOff := NetOff.Layers[csFiLMPos[FiLMCnt]];
+      FiLMOn := NetOn.Layers[csFiLMPos[FiLMCnt]];
+      AssertTrue('layer ' + IntToStr(csFiLMPos[FiLMCnt]) + ' is a TNNetFiLM',
+        FiLMOn is TNNetFiLM);
+      // The output buffer plus the 2*Depth conditioning upload.
+      AssertEquals('FiLM OpenCL bytes',
+        (FiLMOff.Output.Size + 2 * csDepth) * csNeuralFloatSize,
+        FiLMOff.OpenCLBufferBytes());
+      for Pos := 0 to NetOn.GetLastLayerIdx() do
+        if (Pos <> csFiLMPos[FiLMCnt]) and
+          (NetOn.Layers[Pos].OpenCLOutputBuffer() = FiLMOn.OpenCLOutputBuffer()) then
+        begin
+          Inc(SharedFiLMCount);
+          Break;
+        end;
+    end;
+    WriteLn('  FiLM ShareOutputsByLiveness: ', SharedFiLMCount,
+      ' FiLM layers share a buffer; ', NetOn.OpenCLSharedOutputLayerCount(),
+      ' layers share; net OpenCL bytes ', NetOff.OpenCLBufferBytes(), ' -> ',
+      NetOn.OpenCLBufferBytes());
+    AssertTrue('a FiLM writes into a buffer another layer also writes',
+      SharedFiLMCount > 0);
+    for Pos := 0 to 1 do
+    begin
+      NetOff.Compute(Input);
+      NetOn.Compute(Input);
+      AssertEquals('shared vs private, pass ' + IntToStr(Pos), 0,
+        MaxAbsDiffToOutput(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+      Diff := MaxAbsDiffToOutput(NetOn.GetLastLayer().Output,
+        NetCPU.GetLastLayer().Output);
+      AssertTrue('shared vs CPU, pass ' + IntToStr(Pos) + ': ' + FloatToStr(Diff),
+        Diff < 1e-5);
+    end;
+    for FiLMCnt := 0 to High(csFiLMPos) do
+      AssertEquals('FiLM ran both forwards on OpenCL', 2,
+        NetOn.Layers[csFiLMPos[FiLMCnt]].ForwardGPUCnt);
+    AssertTrue('the CPU reference is not degenerate',
+      NetCPU.GetLastLayer().Output.GetMaxAbs() > 0);
+  finally
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+    NetCPU.Free;
   end;
 end;
 {$ELSE}

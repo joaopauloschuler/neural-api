@@ -15608,33 +15608,30 @@ type
   //   dL/dgamma[c]      = sum_{x,y} input0[x,y,c]*dOut[x,y,c]  (-> input1[c])
   //   dL/dbeta[c]       = sum_{x,y} dOut[x,y,c]                (-> input1[Depth+c])
   // Coded by Claude (AI).
-  TNNetFiLM = class(TNNetConcatBase)
+  TNNetFiLM = class(TNNetConcatOpenCLBase)
   private
     FDepth: integer; // channel count of the modulated feature map (input0)
     {$IFDEF OpenCL}
-    // Net-wide cai_activation handle (opcode csActChannelAffine), borrowed from
-    // FNN in EnableOpenCL; the net owns and frees it.
-    FAffineKernel: TNeuralKernel;
-    // This layer's resident output, allocated in EnableOpenCL.
-    FAffineBuffer: cl_mem;
-    FAffineBufSize: integer; // element capacity of FAffineBuffer
     // Copy of a host-only conditioning vector (2*Depth floats).
     FCondUploadBuffer: cl_mem;
     FCondUploadCapBytes: csize_t;
-    // Frees both buffers and drops the kernel; called by DisableOpenCL and Destroy.
-    procedure ReleaseAffineOpenCL();
-    // Modulates the resident feature map into FAffineBuffer. The caller checks WillOpenCL().
+    // Modulates the resident feature map into FOutputBuffer. The caller checks WillOpenCL().
     procedure ComputeOpenCL();
+    {$ENDIF}
+  protected
+    {$IFDEF OpenCL}
+    // cai_activation (opcode csActChannelAffine): the kernel FOutputKernel is
+    // acquired and freed under.
+    function OutputKernelName(): string; override;
+    // Releases the conditioning upload, then the inherited output buffer and kernel.
+    procedure ReleaseOutputOpenCL(); override;
     {$ENDIF}
   public
     constructor Create(aL: array of TNNetLayer); reintroduce; overload;
-    destructor Destroy(); override;
     {$IFDEF OpenCL}
     procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
-    procedure DisableOpenCL(); override;
     function WillOpenCL(): boolean; override;
-    function OpenCLOutputBuffer(): cl_mem; override;
-    function OpenCLOutputKernel(): TNeuralKernel; override;
+    function OpenCLBufferBytes(): int64; override;
     {$ENDIF}
 
     procedure Compute(); override;
@@ -94129,71 +94126,38 @@ begin
   FActivationFn := @Identity;
   FActivationFnDerivative := @IdentityDerivative;
   {$IFDEF OpenCL}
-  FAffineKernel := nil;
-  FAffineBuffer := nil;
-  FAffineBufSize := 0;
   FCondUploadBuffer := nil;
   FCondUploadCapBytes := 0;
   {$ENDIF}
 end;
 
-destructor TNNetFiLM.Destroy();
+{$IFDEF OpenCL}
+function TNNetFiLM.OutputKernelName(): string;
 begin
-  {$IFDEF OpenCL} ReleaseAffineOpenCL(); {$ENDIF}
-  inherited Destroy();
+  Result := 'cai_activation';
 end;
 
-{$IFDEF OpenCL}
 procedure TNNetFiLM.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   inherited EnableOpenCL(DotProductKernel);
-  // Acquire once: a second call would leak a private handle.
-  if Assigned(FNN) and (not Assigned(FAffineKernel)) then
-    FAffineKernel := FNN.GetKernel('cai_activation');
-  if Assigned(FAffineBuffer) and (FAffineBufSize <> FOutput.Size) then
-  begin
-    clReleaseMemObject(FAffineBuffer);
-    FAffineBuffer := nil;
-    // The output this buffer held is gone with it; only the host copy is left.
-    FOutputOnOpenCL := false;
-  end;
-  if not Assigned(FAffineBuffer) then
-  begin
-    FAffineBufSize := FOutput.Size;
-    FAffineBuffer := DotProductKernel.CreateBuffer(
-      CL_MEM_READ_WRITE, FOutput.Size * csNeuralFloatSize);
-  end;
   DotProductKernel.EnsureBuffer(FCondUploadBuffer, FCondUploadCapBytes,
     CL_MEM_READ_ONLY, 2 * FDepth * csNeuralFloatSize);
 end;
 
-procedure TNNetFiLM.ReleaseAffineOpenCL();
+procedure TNNetFiLM.ReleaseOutputOpenCL();
 begin
-  if Assigned(FAffineBuffer) then
-  begin
-    clReleaseMemObject(FAffineBuffer);
-    FAffineBuffer := nil;
-    FAffineBufSize := 0;
-  end;
   if Assigned(FCondUploadBuffer) then
   begin
     clReleaseMemObject(FCondUploadBuffer);
     FCondUploadBuffer := nil;
     FCondUploadCapBytes := 0;
   end;
-  // With the buffer gone nothing of this layer's output is in OpenCL
-  // memory: leaving the flag set would hand a consumer a released buffer.
-  FOutputOnOpenCL := false;
-  if Assigned(FNN) then FNN.FreeKernelIfNotShared('cai_activation', FAffineKernel);
+  inherited ReleaseOutputOpenCL();
 end;
 
-procedure TNNetFiLM.DisableOpenCL();
+function TNNetFiLM.OpenCLBufferBytes(): int64;
 begin
-  // FAffineBuffer is read through FAffineKernel's queue, so the output has to
-  // come back to RAM while that handle is still alive.
-  ForceOutputOnRAM();
-  inherited DisableOpenCL();
-  ReleaseAffineOpenCL();
+  Result := inherited OpenCLBufferBytes() + OpenCLMemBytes(FCondUploadBuffer);
 end;
 
 function TNNetFiLM.WillOpenCL(): boolean;
@@ -94203,7 +94167,7 @@ begin
   Result := false;
   // Forward only: Backpropagate reads both source outputs on the host.
   if FIsTrainable or (not FHasOpenCL) then exit;
-  if (not Assigned(FAffineKernel)) or (not Assigned(FAffineBuffer)) then exit;
+  if (not Assigned(FOutputKernel)) or (not Assigned(FOutputBuffer)) then exit;
   if (FPrevLayerList.Count <> 2) or (FDepth < 1) then exit;
   FeatureLayer := FPrevLayerList[0];
   CondLayer := FPrevLayerList[1];
@@ -94211,21 +94175,11 @@ begin
   // prints and continues, so the sizes the kernel indexes with are checked here.
   if (FeatureLayer.Output.Size <> FOutput.Size) or
      (CondLayer.Output.Size <> 2 * FDepth) or
-     (FOutput.Size > FAffineBufSize) then exit;
+     (FOutput.Size > FOutputBufSize) then exit;
   // A host-only conditioning vector is uploaded into FCondUploadBuffer.
   Result := FeatureLayer.OutputBindableOnOpenCL() and
     (CondLayer.OutputBindableOnOpenCL() or (Assigned(FCondUploadBuffer) and
     (FCondUploadCapBytes >= csize_t(2 * FDepth) * csNeuralFloatSize)));
-end;
-
-function TNNetFiLM.OpenCLOutputBuffer(): cl_mem;
-begin
-  Result := FAffineBuffer;
-end;
-
-function TNNetFiLM.OpenCLOutputKernel(): TNeuralKernel;
-begin
-  Result := FAffineKernel;
 end;
 
 procedure TNNetFiLM.ComputeOpenCL();
@@ -94239,10 +94193,10 @@ begin
   FeatureLayer := FPrevLayerList[0];
   CondLayer := FPrevLayerList[1];
   // WillOpenCL admits only a bindable feature map, so it never uploads.
-  FeatureBuffer := BindOrUploadOpenCLOperand(FeatureLayer, FAffineKernel, nil);
-  CondBuffer := BindOrUploadOpenCLOperand(CondLayer, FAffineKernel,
+  FeatureBuffer := BindOrUploadOpenCLOperand(FeatureLayer, FOutputKernel, nil);
+  CondBuffer := BindOrUploadOpenCLOperand(CondLayer, FOutputKernel,
     FCondUploadBuffer);
-  Kern := FAffineKernel.Kernel;
+  Kern := FOutputKernel.Kernel;
   iSize := FOutput.Size;
   iOpcode := csActChannelAffine;
   iChannels := FDepth;
@@ -94253,10 +94207,10 @@ begin
   clSetKernelArg(Kern, 3, csNeuralFloatSize, @ParamUnused);
   clSetKernelArg(Kern, 4, csNeuralFloatSize, @ParamUnused);
   clSetKernelArg(Kern, 5, csCLMemSize, @FeatureBuffer);
-  clSetKernelArg(Kern, 6, csCLMemSize, @FAffineBuffer);
+  clSetKernelArg(Kern, 6, csCLMemSize, @FOutputBuffer);
   clSetKernelArg(Kern, 7, csLongintSize, @iChannels);
   clSetKernelArg(Kern, 8, csCLMemSize, @CondBuffer);
-  FAffineKernel.RunKernel(Kern, iSize);
+  FOutputKernel.RunKernel(Kern, iSize);
   // No read back here: the result stays on the device until a host reader
   // calls ForceOutputOnRAM.
   FOutputOnOpenCL := true;
@@ -114813,6 +114767,8 @@ begin
   begin
     clReleaseMemObject(FOutputBuffer);
     FOutputBuffer := nil;
+    // The output this buffer held is gone with it; only the host copy is left.
+    FOutputOnOpenCL := false;
   end;
   if not Assigned(FOutputBuffer) then
   begin
