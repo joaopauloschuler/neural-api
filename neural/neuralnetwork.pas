@@ -17260,10 +17260,15 @@ type
       procedure ResetExpertLoad();
   end;
 
-  /// Shared base of the two fused MoE expert banks: the OpenCL arming of the
-  /// resident weight block and the residency of the bank's output. Do not use it
-  /// directly. Coded by Claude (AI).
+  /// Shared base of the two fused MoE expert banks: the routing geometry, the
+  /// OpenCL arming of the resident weight block and the residency of the bank's
+  /// output. Do not use it directly. Coded by Claude (AI).
   TNNetMoEExpertBankBase = class(TNNetLayerConcatedWeights)
+    protected
+      // Expert count, per-expert intermediate width I, experts kept per token
+      // and tokens per pass. The down bank copies the last three from its
+      // gate|up bank in SetPrevLayer.
+      FNumExperts, FExpertWidth, FTopK, FTokenCnt: integer;
     {$IFDEF OpenCL}
     protected
       // Single-launch device forward helper; its entry point depends on the
@@ -17308,6 +17313,13 @@ type
       function OpenCLOutputKernel(): TNeuralKernel; override;
       function OpenCLBufferBytes(): int64; override;
     {$ENDIF}
+    public
+      // Raises: both banks are inference-only.
+      procedure Backpropagate(); override;
+      property NumExperts: integer read FNumExperts;
+      property ExpertWidth: integer read FExpertWidth;
+      // Experts kept per token: the router's TopCnt, clamped to [1,NumExperts].
+      property TopK: integer read FTopK;
   end;
 
   /// FUSED MIXTURE-OF-EXPERTS EXPERT BANK - the gate|up half.
@@ -17336,7 +17348,6 @@ type
     private
       FSourceIdx, FGateIdx: integer;
       FSourceLayer, FGateLayer: TNNetLayer;
-      FNumExperts, FExpertWidth, FTopK, FTokenCnt: integer;
       // Llama-4 routing (Config.MoEScaleInput): the gate weight scales the
       // expert INPUT, expert(g*x), instead of the expert OUTPUT. The gate|up
       // projection is LINEAR in x, so gateup(g*x) = g*gateup(x): the raw dot
@@ -17417,15 +17428,10 @@ type
         pSourceLayer, pGateLayer: TNNetLayer;
         pScaleInputByGate: boolean = false); reintroduce; overload;
       procedure Compute(); override;
-      procedure Backpropagate(); override;
       procedure AppendInputLayers(pList: TList); override;
-      property NumExperts: integer read FNumExperts;
-      property ExpertWidth: integer read FExpertWidth;
       // True when the gate weight scales the expert input (Llama-4) instead of
       // the expert output; the down bank reads it to drop its combine weight.
       property ScaleInputByGate: boolean read FScaleInputByGate;
-      // Experts kept per token: the router's TopCnt, clamped to [1,NumExperts].
-      property TopK: integer read FTopK;
   end;
 
   /// FUSED MIXTURE-OF-EXPERTS EXPERT BANK - the down half.
@@ -17441,7 +17447,7 @@ type
   TNNetMoEExpertBankDown = class(TNNetMoEExpertBankBase)
     private
       FBank: TNNetMoEExpertBankGateUp;
-      FNumExperts, FHiddenSize, FExpertWidth, FTopK, FTokenCnt: integer;
+      FHiddenSize: integer;
       // Mirrors the gate|up bank's ScaleInputByGate: when the gate already
       // scaled the expert input, the mixture combines the slots with weight 1.
       FUnitCombine: boolean;
@@ -17481,11 +17487,9 @@ type
       function ChunkWorkCount(): integer; override;
       constructor Create(pNumExperts, pHiddenSize: integer); reintroduce; overload;
       procedure Compute(); override;
-      procedure Backpropagate(); override;
       {$IFDEF OpenCL}
       function WillOpenCL(): boolean; override;
       {$ENDIF}
-      property NumExperts: integer read FNumExperts;
       property HiddenSize: integer read FHiddenSize;
   end;
 
@@ -121239,6 +121243,13 @@ begin
 end;
 {$ENDIF}
 
+procedure TNNetMoEExpertBankBase.Backpropagate();
+begin
+  raise Exception.Create(ClassName + '.Backpropagate: layer ' +
+    IntToStr(FLayerIdx) + ' is inference-only. Build the MoE block with ' +
+    'AddTopKMixtureOfExperts / AddDeepSeekMoE to train it.');
+end;
+
 { TNNetMoEExpertBankGateUp }
 constructor TNNetMoEExpertBankGateUp.Create(pNumExperts, pExpertWidth,
   pSourceLayerIdx, pGateLayerIdx: integer; pScaleInputByGate: boolean);
@@ -121677,13 +121688,6 @@ begin
 end;
 {$ENDIF}
 
-procedure TNNetMoEExpertBankGateUp.Backpropagate();
-begin
-  raise Exception.Create('TNNetMoEExpertBankGateUp.Backpropagate: layer ' +
-    IntToStr(FLayerIdx) + ' is inference-only. Build the MoE block with ' +
-    'AddTopKMixtureOfExperts / AddDeepSeekMoE to train it.');
-end;
-
 { TNNetMoEExpertBankDown }
 constructor TNNetMoEExpertBankDown.Create(pNumExperts, pHiddenSize: integer);
 begin
@@ -122007,13 +122011,6 @@ begin
   FOutputOnRAM := false;
 end;
 {$ENDIF}
-
-procedure TNNetMoEExpertBankDown.Backpropagate();
-begin
-  raise Exception.Create('TNNetMoEExpertBankDown.Backpropagate: layer ' +
-    IntToStr(FLayerIdx) + ' is inference-only. Build the MoE block with ' +
-    'AddTopKMixtureOfExperts / AddDeepSeekMoE to train it.');
-end;
 
 { TNNetConvolutionReLU }
 constructor TNNetConvolutionReLU.Create(pNumFeatures, pFeatureSize,
