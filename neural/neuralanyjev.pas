@@ -566,15 +566,16 @@ var
   procedure ScoreGroup(var Prompts: TAnyJevPrompts);
   var
     PrefixLen, MemberPos, MaxMemberPos: integer;
+    PromptIds: array of TNeuralIntegerArray;
   begin
     MaxMemberPos := High(Prompts);
     PrefixLen := 0;
     if FSharePrefix then
     begin
-      PrefixLen := Length(Prompts[0].Ids) - 1;
-      for MemberPos := 1 to MaxMemberPos do
-        PrefixLen := Min(PrefixLen, Min(Length(Prompts[MemberPos].Ids) - 1,
-          CommonPrefixLen(Prompts[0].Ids, Prompts[MemberPos].Ids)));
+      PromptIds := nil;
+      SetLength(PromptIds, Length(Prompts));
+      for MemberPos := 0 to MaxMemberPos do PromptIds[MemberPos] := Prompts[MemberPos].Ids;
+      PrefixLen := SharedDecisionPrefixLen(PromptIds);
     end;
     FEngine.PrefillDecisionPrefix(Copy(Prompts[0].Ids, 0, PrefixLen));
     InputTokens := InputTokens + PrefixLen;

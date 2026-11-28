@@ -52,6 +52,8 @@ type
     procedure TestUserMessagesMatchAnyJev;
     procedure TestQuestionPartsFromJev;
     procedure TestLabelTokenMapping;
+    // Common prefix of every prompt, at least one token of each left to feed.
+    procedure TestSharedDecisionPrefixLen;
     // Choice, score and noul end to end: sums, sharing on = off, raw level,
     // 422 cases, and the engine chats afterwards like a fresh one.
     procedure TestScorerOnPicoChatModel;
@@ -497,6 +499,21 @@ begin
     on EDecisionUnsupported do Raised := true;
   end;
   AssertTrue('two options with the same text are unsupported', Raised);
+end;
+
+procedure TTestNeuralAnyJev.TestSharedDecisionPrefixLen;
+begin
+  AssertEquals('no prompts', 0, SharedDecisionPrefixLen([]));
+  AssertEquals('one prompt keeps its last token', 2,
+    SharedDecisionPrefixLen([TNeuralIntegerArray.Create(1, 2, 3)]));
+  AssertEquals('common prefix', 2, SharedDecisionPrefixLen([
+    TNeuralIntegerArray.Create(1, 2, 3, 4), TNeuralIntegerArray.Create(1, 2, 5, 6),
+    TNeuralIntegerArray.Create(1, 2, 3, 7)]));
+  AssertEquals('a prompt that is the prefix of another keeps its last token', 2,
+    SharedDecisionPrefixLen([TNeuralIntegerArray.Create(1, 2, 3, 4),
+    TNeuralIntegerArray.Create(1, 2, 3)]));
+  AssertEquals('nothing in common', 0, SharedDecisionPrefixLen([
+    TNeuralIntegerArray.Create(1, 2), TNeuralIntegerArray.Create(3, 2)]));
 end;
 
 procedure TTestNeuralAnyJev.TestLabelTokenMapping;
