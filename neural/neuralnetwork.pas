@@ -6027,15 +6027,13 @@ type
     function BufferBytes(): int64;
   end;
 
-  /// OpenCL forward of TNNetRealFFT2D / TNNetInverseRealFFT2D: two direct-DFT
-  // launches through a complex (HalfW, H, 2C) intermediate. rfft2 runs
-  // cai_rfft2_rows_r2c then cai_rfft2_cols_c2c; irfft2 runs cai_rfft2_cols_c2c
-  // (inverse sign) then cai_irfft2_rows_c2r. Any W and H; O(N^2) per line.
+  /// Direct-DFT engine on the rfft2 kernels (cai_rfft2_rows_r2c,
+  // cai_rfft2_cols_c2c, cai_irfft2_rows_c2r): twiddle and bin-scale tables, the
+  // three launches and the source/result buffers. Any W and H; O(N^2) per line.
+  // Children fill FBinScaleHost and drive the launches for their layer.
   // Coded by Claude (AI).
   TNNetRealFFT2DCL = class(TNNetKernelCL)
   private
-    // W, H, C and HalfW the uploaded tables were built for (0 = none yet).
-    FPlanShape: array[0..3] of integer;
     procedure FillTwiddles(Twid: TNNetVolume; N: integer);
   protected
     // On FKernel's queue, so the launches of a forward stay ordered.
@@ -6062,12 +6060,24 @@ type
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
-    // Builds and uploads the twiddle and bin-scale tables when Consumer's
-    // transform shape differs from FPlanShape. Consumer is a TNNetRealFFT2DBase.
-    procedure EnsureTables(Consumer: TNNetLayer);
     function ResultBuffer(): cl_mem;
     function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
+  end;
+
+  /// OpenCL forward of TNNetRealFFT2D / TNNetInverseRealFFT2D through a complex
+  // (HalfW, H, 2C) intermediate. rfft2 runs cai_rfft2_rows_r2c then
+  // cai_rfft2_cols_c2c; irfft2 runs cai_rfft2_cols_c2c (inverse sign) then
+  // cai_irfft2_rows_c2r. Owned by a TNNetRealFFT2DBase.
+  // Coded by Claude (AI).
+  TNNetRealFFT2DTransformCL = class(TNNetRealFFT2DCL)
+  private
+    // W, H, C and HalfW the uploaded tables were built for (0 = none yet).
+    FPlanShape: array[0..3] of integer;
+  public
+    // Builds and uploads the twiddle and bin-scale tables when Consumer's
+    // transform shape differs from FPlanShape. Consumer is a TNNetRealFFT2DBase.
+    procedure EnsureTables(Consumer: TNNetLayer);
     // Consumer.Output := the transform of Consumer.PrevLayer's output: binds a
     // resident source and keeps the result in OpenCL memory unless trainable.
     procedure TransformFromPrevLayer(Consumer: TNNetLayer; Inverse: boolean);
@@ -18549,7 +18559,7 @@ type
     // True on TNNetInverseRealFFT2D: selects the irfft2 device launches.
     FIsInverse: boolean;
     {$IFDEF OpenCL}
-    FRealFFT2DCL: TNNetRealFFT2DCL;
+    FRealFFT2DCL: TNNetRealFFT2DTransformCL;
     {$ENDIF}
     // Scale of the unnormalised forward DFT sum for the current norm and H*W.
     function ForwardNormScale(): Double;
@@ -43010,25 +43020,6 @@ begin
   FKernel.EnsureWriteBuffer(FBufBinScale, FCapBinScale, FBinScaleHost, true, true);
 end;
 
-procedure TNNetRealFFT2DCL.EnsureTables(Consumer: TNNetLayer);
-var
-  Layer: TNNetRealFFT2DBase;
-  BinPos, MaxBinPos: integer;
-begin
-  Layer := TNNetRealFFT2DBase(Consumer);
-  if (FPlanShape[0] = Layer.FSpatialW) and (FPlanShape[1] = Layer.FSpatialH) and
-    (FPlanShape[2] = Layer.FChannels) and (FPlanShape[3] = Layer.FHalfW) then exit;
-  FBinScaleHost.ReSize(Layer.FHalfW, 1, 1);
-  MaxBinPos := Layer.FHalfW - 1;
-  for BinPos := 0 to MaxBinPos do
-    FBinScaleHost.FData[BinPos] := Layer.FBinScale[BinPos];
-  UploadTables(Layer.FSpatialW, Layer.FSpatialH);
-  FPlanShape[0] := Layer.FSpatialW;
-  FPlanShape[1] := Layer.FSpatialH;
-  FPlanShape[2] := Layer.FChannels;
-  FPlanShape[3] := Layer.FHalfW;
-end;
-
 function TNNetRealFFT2DCL.ResultBuffer(): cl_mem;
 begin
   Result := FBufDst;
@@ -43134,8 +43125,29 @@ begin
   FKernel.RunKernel(k, NumOut);
 end;
 
-procedure TNNetRealFFT2DCL.TransformFromPrevLayer(Consumer: TNNetLayer;
-  Inverse: boolean);
+{ TNNetRealFFT2DTransformCL }
+
+procedure TNNetRealFFT2DTransformCL.EnsureTables(Consumer: TNNetLayer);
+var
+  Layer: TNNetRealFFT2DBase;
+  BinPos, MaxBinPos: integer;
+begin
+  Layer := TNNetRealFFT2DBase(Consumer);
+  if (FPlanShape[0] = Layer.FSpatialW) and (FPlanShape[1] = Layer.FSpatialH) and
+    (FPlanShape[2] = Layer.FChannels) and (FPlanShape[3] = Layer.FHalfW) then exit;
+  FBinScaleHost.ReSize(Layer.FHalfW, 1, 1);
+  MaxBinPos := Layer.FHalfW - 1;
+  for BinPos := 0 to MaxBinPos do
+    FBinScaleHost.FData[BinPos] := Layer.FBinScale[BinPos];
+  UploadTables(Layer.FSpatialW, Layer.FSpatialH);
+  FPlanShape[0] := Layer.FSpatialW;
+  FPlanShape[1] := Layer.FSpatialH;
+  FPlanShape[2] := Layer.FChannels;
+  FPlanShape[3] := Layer.FHalfW;
+end;
+
+procedure TNNetRealFFT2DTransformCL.TransformFromPrevLayer(
+  Consumer: TNNetLayer; Inverse: boolean);
 var
   Layer: TNNetRealFFT2DBase;
   bufSrc, bufMid, bufDst: cl_mem;
@@ -102534,7 +102546,8 @@ procedure TNNetRealFFT2DBase.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   inherited EnableOpenCL(DotProductKernel);
   if not Assigned(FNN) then exit;
-  if not Assigned(FRealFFT2DCL) then FRealFFT2DCL := TNNetRealFFT2DCL.Create(FNN);
+  if not Assigned(FRealFFT2DCL) then
+    FRealFFT2DCL := TNNetRealFFT2DTransformCL.Create(FNN);
   // Tables uploaded here so the forward only binds and launches.
   if FSpatialW > 0 then FRealFFT2DCL.EnsureTables(Self);
 end;
