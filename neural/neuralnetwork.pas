@@ -11767,6 +11767,9 @@ type
       procedure DisableOpenCL(); override;
       {$ENDIF}
       procedure InitDefault(); override;
+      // CPU path: row-by-row K-tap conv, zero-padded outside 0..SizeX-1.
+      procedure Compute(); override;
+      procedure Backpropagate(); override;
   end;
 
   /// TNNetCausalConv1D: a learnable 1D convolution along the SizeX (time) axis
@@ -11796,9 +11799,6 @@ type
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       // Dilation*(K-1): the window trails t, so there is no right padding.
       function LeftPadding(): integer; override;
-    public
-      procedure Compute(); override;
-      procedure Backpropagate(); override;
   end;
 
   /// TNNetTDNNConv1D: a learnable, NON-CAUSAL (centred "SAME") 1-D convolution
@@ -11826,9 +11826,6 @@ type
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       // Dilation*(K div 2): the window is centred on t.
       function LeftPadding(): integer; override;
-    public
-      procedure Compute(); override;
-      procedure Backpropagate(); override;
   end;
 
   /// This is a base class. Do not use it directly.
@@ -73859,37 +73856,13 @@ begin
 end;
 {$ENDIF}
 
-{ TNNetCausalConv1D }
-function TNNetCausalConv1D.LeftPadding(): integer;
-begin
-  Result := FDilation * (FFeatureSize - 1);
-end;
-
-procedure TNNetCausalConv1D.SetPrevLayer(pPrevLayer: TNNetLayer);
-var
-  SeqLen, RowCount, InputDepth: integer;
-begin
-  inherited SetPrevLayer(pPrevLayer);
-  SeqLen := pPrevLayer.FOutput.SizeX;
-  RowCount := pPrevLayer.FOutput.SizeY;
-  InputDepth := pPrevLayer.FOutput.Depth;
-  // Causal/SAME along time: output length == input length, rows independent.
-  FOutput.ReSize(SeqLen, RowCount, FNeurons.Count);
-  SetOutputErrorSize(SeqLen, RowCount, FNeurons.Count);
-  // Each output channel reads a (Ksize, 1, InputDepth) window.
-  SetNumWeightsForAllNeurons(FFeatureSize, 1, InputDepth);
-  InitDefault();
-  AfterWeightUpdate();
-  {$IFDEF OpenCL} ArmConv1DOpenCL(); {$ENDIF}
-end;
-
-procedure TNNetCausalConv1D.Compute();
+procedure TNNetConv1DBase.Compute();
 var
   MaxNeuronPos: integer;
   StartTime: double;
   Prev: TNNetVolume;
   SeqLen, InputDepth, Ksize, Dil, t, f, k, srcT, srcPos: integer;
-  MaxT, MaxK, OutDepth, outPos, wOfs, DilSpan: integer;
+  MaxT, MaxK, OutDepth, outPos, wOfs, FirstTapT: integer;
   RowPos, MaxRowPos, TapStride, TimeTapBase, FirstTapOfs: integer;
   W: TNNetVolume;
   sum, biasInit: TNeuralFloat;
@@ -73920,8 +73893,8 @@ begin
   MaxNeuronPos := FNeurons.Count - 1;
   MaxRowPos := Prev.SizeY - 1;
   TapStride := Dil * InputDepth;
-  DilSpan := Dil * MaxK;             // #5: the left-padding span, once per call
-  FirstTapOfs := -DilSpan * InputDepth;
+  FirstTapT := -LeftPadding();       // #5: tap 0 reads t - LeftPadding, once per call
+  FirstTapOfs := FirstTapT * InputDepth;
   for f := 0 to MaxNeuronPos do
   begin
     localNeuron := FArrNeurons[f];
@@ -73937,17 +73910,18 @@ begin
       for t := 0 to MaxT do
       begin
         sum := biasInit;
-        // Left-only padding: tap k reads input position t-Dil*(Ksize-1-k) of
-        // this row. Positions < 0 are the (zero) left padding -> skipped. The
-        // depth axis is contiguous, so each tap is an AVX dot product.
+        // Tap k reads input position t - LeftPadding + Dil*k of this row; positions
+        // outside 0..MaxT are the zero padding and are skipped. Each tap is an AVX
+        // dot product over the contiguous depth axis.
         // #6: srcT steps by +Dil per tap, srcPos by +TapStride, the weights by +InputDepth.
-        srcT := t - DilSpan;
+        srcT := t + FirstTapT;
         srcPos := TimeTapBase;
         Inc(TimeTapBase, InputDepth);
         wOfs := 0;
         for k := 0 to MaxK do
         begin
-          if srcT >= 0 then // padded positions (< 0) are skipped, never reads srcT > t
+          // One unsigned compare tests 0 <= srcT <= MaxT.
+          if Cardinal(srcT) <= Cardinal(MaxT) then
             sum := sum + TNNetVolume.DotProduct(
               W.GetRawPtr(wOfs), Prev.GetRawPtr(srcPos), InputDepth);
           Inc(srcT, Dil);
@@ -73962,13 +73936,13 @@ begin
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
-procedure TNNetCausalConv1D.Backpropagate();
+procedure TNNetConv1DBase.Backpropagate();
 var
   MaxNeuronPos: integer;
   StartTime: double;
   Prev, PrevErr: TNNetVolume;
   SeqLen, InputDepth, Ksize, Dil, t, f, k, srcT, srcPos: integer;
-  MaxT, MaxK, OutDepth, outPos, wOfs, DilSpan: integer;
+  MaxT, MaxK, OutDepth, outPos, wOfs, FirstTapT: integer;
   RowPos, MaxRowPos, TapStride, TimeTapBase, FirstTapOfs: integer;
   W, GW: TNNetVolume;
   gy, negLRgy, negLR: TNeuralFloat;
@@ -73992,8 +73966,8 @@ begin
   if hasInputGrad then PrevErr := FPrevLayer.FOutputError;
   OutDepth := FOutput.Depth;
 
-  // Standard conv backward restricted to the causal window. For each output
-  // channel f, position t and tap k reading srcT = t-Dil*(Ksize-1-k) (>=0):
+  // Standard conv backward restricted to the in-range window. For each output
+  // channel f, position t and tap k reading srcT = t-LeftPadding+Dil*k (0..MaxT):
   //   dL/dW[f][k,c] += OutErr[t,f] * x[srcT,c]
   //   dL/dx[srcT,c] += OutErr[t,f] * W[f][k,c]
   //   dL/dbias[f]   += OutErr[t,f]
@@ -74004,8 +73978,8 @@ begin
   AddBias := FSuppressBias = 0;      // #20: a layer flag, not a per-t condition
   MaxRowPos := Prev.SizeY - 1;
   TapStride := Dil * InputDepth;
-  DilSpan := Dil * MaxK;             // #5: the left-padding span, once per call
-  FirstTapOfs := -DilSpan * InputDepth;
+  FirstTapT := -LeftPadding();       // #5: tap 0 reads t - LeftPadding, once per call
+  FirstTapOfs := FirstTapT * InputDepth;
   for f := 0 to MaxNeuronPos do
   begin
     localNeuron := FArrNeurons[f];
@@ -74029,11 +74003,12 @@ begin
         // Depth axis is contiguous: accumulate each tap with AVX MulAdd
         //   (PtrA[i] += PtrB[i] * Value) over InputDepth floats.
         // #6: srcT steps by +Dil per tap, srcPos by +TapStride, the weights by +InputDepth.
-        srcT := t - DilSpan;
+        srcT := t + FirstTapT;
         wOfs := 0;
         for k := 0 to MaxK do
         begin
-          if srcT >= 0 then
+          // One unsigned compare tests 0 <= srcT <= MaxT.
+          if Cardinal(srcT) <= Cardinal(MaxT) then
           begin
             TNNetVolume.MulAdd(GW.GetRawPtr(wOfs), Prev.GetRawPtr(srcPos),
               negLRgy, InputDepth);
@@ -74052,6 +74027,30 @@ begin
   if (not FBatchUpdate) then AfterWeightUpdate();
   FBackwardTime := FBackwardTime + (Now() - StartTime);
   if hasInputGrad then FPrevLayer.Backpropagate();
+end;
+
+{ TNNetCausalConv1D }
+function TNNetCausalConv1D.LeftPadding(): integer;
+begin
+  Result := FDilation * (FFeatureSize - 1);
+end;
+
+procedure TNNetCausalConv1D.SetPrevLayer(pPrevLayer: TNNetLayer);
+var
+  SeqLen, RowCount, InputDepth: integer;
+begin
+  inherited SetPrevLayer(pPrevLayer);
+  SeqLen := pPrevLayer.FOutput.SizeX;
+  RowCount := pPrevLayer.FOutput.SizeY;
+  InputDepth := pPrevLayer.FOutput.Depth;
+  // Causal/SAME along time: output length == input length, rows independent.
+  FOutput.ReSize(SeqLen, RowCount, FNeurons.Count);
+  SetOutputErrorSize(SeqLen, RowCount, FNeurons.Count);
+  // Each output channel reads a (Ksize, 1, InputDepth) window.
+  SetNumWeightsForAllNeurons(FFeatureSize, 1, InputDepth);
+  InitDefault();
+  AfterWeightUpdate();
+  {$IFDEF OpenCL} ArmConv1DOpenCL(); {$ENDIF}
 end;
 
 { TNNetTDNNConv1D }
@@ -74077,148 +74076,6 @@ begin
   InitDefault();
   AfterWeightUpdate();
   {$IFDEF OpenCL} ArmConv1DOpenCL(); {$ENDIF}
-end;
-
-procedure TNNetTDNNConv1D.Compute();
-var
-  MaxNeuronPos: integer;
-  StartTime: double;
-  Prev: TNNetVolume;
-  SeqLen, InputDepth, Ksize, Dil, Half, t, f, k, srcT: integer;
-  MaxT, MaxK, OutDepth, outPos, wOfs, DilHalf: integer;
-  W: TNNetVolume;
-  sum, biasInit: TNeuralFloat;
-  localNeuron: TNNetNeuron;
-begin
-  StartTime := Now();
-  {$IFDEF OpenCL}
-  if WillOpenCL() then
-  begin
-    Inc(FForwardGPUCnt);
-    ComputeOpenCL();
-    FForwardTime := FForwardTime + (Now() - StartTime);
-    exit;
-  end;
-  Inc(FForwardCPUCnt);
-  FPrevLayer.ForceOutputOnRAM();
-  FOutputOnOpenCL := false;
-  FOutputOnRAM := true;
-  {$ENDIF}
-  Prev := FPrevLayer.FOutput;
-  SeqLen := Prev.SizeX;
-  InputDepth := Prev.Depth;
-  Ksize := FFeatureSize;
-  Dil := FDilation;
-  Half := Ksize shr 1;
-  MaxT := SeqLen - 1;
-  MaxK := Ksize - 1;
-  OutDepth := FOutput.Depth;
-  MaxNeuronPos := FNeurons.Count - 1;
-  DilHalf := Dil * Half;             // #5: the left half-window, once per call
-  for f := 0 to MaxNeuronPos do
-  begin
-    localNeuron := FArrNeurons[f];
-    W := localNeuron.FWeights;
-    // #5: bias init is invariant per output channel - lift the branch out of t.
-    biasInit := 0;
-    if FSuppressBias = 0 then biasInit := localNeuron.FBiasWeight;
-    outPos := f;                     // #12: carried FOutput offset (stride OutDepth).
-    for t := 0 to MaxT do
-    begin
-      sum := biasInit;
-      // Centred padding: tap k reads input position t + Dil*(k - Half).
-      // Out-of-range positions on either side are the (zero) padding.
-      // #12: srcT steps by +Dil per tap; the weight row by +InputDepth. The
-      // carries advance unconditionally, so the range guard stays correct.
-      srcT := t - DilHalf;
-      wOfs := 0;
-      for k := 0 to MaxK do
-      begin
-        if (srcT >= 0) and (srcT <= MaxT) then
-          sum := sum + TNNetVolume.DotProduct(
-            W.GetRawPtr(wOfs), Prev.GetRawPtr(srcT, 0), InputDepth);
-        Inc(srcT, Dil);
-        Inc(wOfs, InputDepth);
-      end;
-      FOutput.FData[outPos] := sum;
-      Inc(outPos, OutDepth);
-    end;
-  end;
-  FForwardTime := FForwardTime + (Now() - StartTime);
-end;
-
-procedure TNNetTDNNConv1D.Backpropagate();
-var
-  MaxNeuronPos: integer;
-  StartTime: double;
-  Prev, PrevErr: TNNetVolume;
-  SeqLen, InputDepth, Ksize, Dil, Half, t, f, k, srcT: integer;
-  MaxT, MaxK, OutDepth, outPos, wOfs, DilHalf: integer;
-  W, GW: TNNetVolume;
-  gy, negLRgy, negLR: TNeuralFloat;
-  localNeuron: TNNetNeuron;
-  hasInputGrad, AddBias: boolean;
-begin
-  Inc(FBackPropCallCurrentCnt);
-  if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
-  TestBackPropCallCurrCnt();
-  StartTime := Now();
-  Prev := FPrevLayer.FOutput;
-  SeqLen := FOutput.SizeX;
-  InputDepth := Prev.Depth;
-  Ksize := FFeatureSize;
-  Dil := FDilation;
-  Half := Ksize shr 1;
-  MaxT := SeqLen - 1;
-  MaxK := Ksize - 1;
-  OutDepth := FOutput.Depth;
-  hasInputGrad := Assigned(FPrevLayer) and
-    (FPrevLayer.FOutputError.Size = Prev.Size);
-  PrevErr := nil;
-  if hasInputGrad then PrevErr := FPrevLayer.FOutputError;
-
-  // Standard conv backward restricted to the centred in-range window.
-  MaxNeuronPos := FNeurons.Count - 1;
-  negLR := -FLearningRate;           // #5
-  AddBias := FSuppressBias = 0;      // #20: a layer flag, not a per-t condition
-  DilHalf := Dil * Half;             // #5: the left half-window, once per call
-  for f := 0 to MaxNeuronPos do
-  begin
-    localNeuron := FArrNeurons[f];
-    W := localNeuron.FWeights;
-    GW := localNeuron.FDelta;
-    outPos := f;                     // #12: carried FOutputError offset.
-    for t := 0 to MaxT do
-    begin
-      gy := FOutputError.FData[outPos];
-      Inc(outPos, OutDepth);
-      if gy = 0 then continue;
-      negLRgy := negLR * gy;         // #4: the bias delta uses the same product
-      if AddBias then
-        localNeuron.FBiasDelta := localNeuron.FBiasDelta + negLRgy;
-      // #12: srcT steps by +Dil per tap; the weight rows by +InputDepth. The
-      // carries advance unconditionally, so the range guard stays correct.
-      srcT := t - DilHalf;
-      wOfs := 0;
-      for k := 0 to MaxK do
-      begin
-        if (srcT >= 0) and (srcT <= MaxT) then
-        begin
-          TNNetVolume.MulAdd(GW.GetRawPtr(wOfs), Prev.GetRawPtr(srcT, 0),
-            negLRgy, InputDepth);
-          if hasInputGrad then
-            TNNetVolume.MulAdd(PrevErr.GetRawPtr(srcT, 0), W.GetRawPtr(wOfs),
-              gy, InputDepth);
-        end;
-        Inc(srcT, Dil);
-        Inc(wOfs, InputDepth);
-      end;
-    end;
-    if (not FBatchUpdate) then localNeuron.UpdateWeights(FInertia);
-  end;
-  if (not FBatchUpdate) then AfterWeightUpdate();
-  FBackwardTime := FBackwardTime + (Now() - StartTime);
-  if hasInputGrad then FPrevLayer.Backpropagate();
 end;
 
 { TNNetDepthwiseConv1D }
