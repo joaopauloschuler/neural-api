@@ -287,7 +287,7 @@ procedure ResolveHFImageResize(const ProcessorType: string;
 implementation
 
 uses
-  SysUtils, Math, neuralnetwork;
+  SysUtils, Math;
 
 function PILResampleCodeToFilter(Code: integer): TImageResampleFilter;
 begin

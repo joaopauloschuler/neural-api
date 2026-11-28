@@ -26275,17 +26275,6 @@ type
     RowCount: integer; PairDst: TNeuralByteArrPtr;
     ScaleDst: TNeuralFloatArrPtr);
 
-  // OutPtr[0..D-1] := bilinear blend of Src's depth columns at source-pixel
-  // (sx, sy); BorderPad clamps corners, else out-of-range corners add 0.
-  // SrcDepthOffset selects the first source channel of the D-long column;
-  // SrcRowOffset is added to every source row (a W x H tile stacked along Y).
-  // Every weight is multiplied by Scale; Accumulate adds to OutPtr instead.
-  procedure NeuralBilinearGatherColumn(Src: TNNetVolume;
-    OutPtr: TNeuralFloatArrPtr; sx, sy: TNeuralFloat;
-    W, H, D: integer; BorderPad: boolean; SrcDepthOffset: integer = 0;
-    SrcRowOffset: integer = 0; Scale: TNeuralFloat = 1;
-    Accumulate: boolean = false);
-
   // Marks the pK largest of pValues^[pBase + i*pStride] (+ pBias^[i]) in the
   // zeroed pKept; pTopIdx/pTopVal (>= pK entries) end sorted, largest first.
   procedure NeuralMarkTopK(pValues, pBias: TNeuralFloatArrPtr;
@@ -47133,63 +47122,6 @@ begin
 end;
 
 {$ENDIF}
-
-// Shared depth-column bilinear-gather helper for the resampling layers
-// (TNNetAffineGridSample / TNNetGridSample / TNNetDeformableConv). Given a
-// source volume and a fractional sample position (sx, sy) in SOURCE PIXEL
-// space, it blends the four neighbouring Depth-long contiguous columns by the
-// bilinear weights straight into OutPtr (an existing Depth-long destination
-// run). The depth axis is contiguous, so each in-bounds corner is a single AVX
-// MulAdd accumulation. Padding:
-//   BorderPad = false (zeros) : out-of-range corners contribute 0 (skipped),
-//                               matching torch padding_mode='zeros'.
-//   BorderPad = true  (border): each neighbour index is clamped to the valid
-//                               range (edge replicate), matching 'border'.
-// This is the exact forward math the layers previously inlined; factoring it
-// here removes the duplicated MulAdd blend.
-procedure NeuralBilinearGatherColumn(Src: TNNetVolume;
-  OutPtr: TNeuralFloatArrPtr; sx, sy: TNeuralFloat;
-  W, H, D: integer; BorderPad: boolean; SrcDepthOffset: integer;
-  SrcRowOffset: integer; Scale: TNeuralFloat; Accumulate: boolean);
-var
-  x0, y0, x1, y1: integer;
-  fx, fy, w00, w01, w10, w11: TNeuralFloat;
-  inX0, inX1, inY0, inY1: boolean;
-begin
-  x0 := Floor(sx); y0 := Floor(sy);
-  x1 := x0 + 1;    y1 := y0 + 1;
-  fx := sx - x0;   fy := sy - y0;
-  w00 := (1 - fx) * (1 - fy) * Scale;
-  w10 := fx * (1 - fy) * Scale;
-  w01 := (1 - fx) * fy * Scale;
-  w11 := fx * fy * Scale;
-  if not Accumulate then FillDWord(OutPtr^, D, 0);
-  if BorderPad then
-  begin
-    // Clamp every neighbour to a valid column (edge replicate). All four taps
-    // are always in-bounds, so the blend is four unconditional MulAdds.
-    if x0 < 0 then x0 := 0 else if x0 > W - 1 then x0 := W - 1;
-    if x1 < 0 then x1 := 0 else if x1 > W - 1 then x1 := W - 1;
-    if y0 < 0 then y0 := 0 else if y0 > H - 1 then y0 := H - 1;
-    if y1 < 0 then y1 := 0 else if y1 > H - 1 then y1 := H - 1;
-    TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x0, y0 + SrcRowOffset, SrcDepthOffset), w00, D);
-    TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x1, y0 + SrcRowOffset, SrcDepthOffset), w10, D);
-    TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x0, y1 + SrcRowOffset, SrcDepthOffset), w01, D);
-    TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x1, y1 + SrcRowOffset, SrcDepthOffset), w11, D);
-  end
-  else
-  begin
-    // Zero-padding: skip out-of-range corners (they contribute 0).
-    inX0 := (x0 >= 0) and (x0 < W);
-    inX1 := (x1 >= 0) and (x1 < W);
-    inY0 := (y0 >= 0) and (y0 < H);
-    inY1 := (y1 >= 0) and (y1 < H);
-    if inX0 and inY0 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x0, y0 + SrcRowOffset, SrcDepthOffset), w00, D);
-    if inX1 and inY0 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x1, y0 + SrcRowOffset, SrcDepthOffset), w10, D);
-    if inX0 and inY1 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x0, y1 + SrcRowOffset, SrcDepthOffset), w01, D);
-    if inX1 and inY1 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x1, y1 + SrcRowOffset, SrcDepthOffset), w11, D);
-  end;
-end;
 
 // torch grid_sampler_unnormalize: normalized c in [-1, 1] -> pixel coordinate
 // along an axis of Dim pixels (align_corners maps to [0, Dim-1], else [-0.5, Dim-0.5]).
