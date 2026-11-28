@@ -6043,7 +6043,7 @@ begin
   w10 := fx * (1 - fy) * Scale;
   w01 := (1 - fx) * fy * Scale;
   w11 := fx * fy * Scale;
-  if not Accumulate then FillChar(OutPtr^, D * csNeuralFloatSize, 0);
+  if not Accumulate then {$IFDEF FPC}FillDWord(OutPtr^, D, 0){$ELSE}FillChar(OutPtr^, D * csNeuralFloatSize, 0){$ENDIF};
   if BorderPad then
   begin
     // Clamp every neighbour to a valid column (edge replicate). All four taps
