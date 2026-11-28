@@ -96388,6 +96388,11 @@ begin
         NN.Compute(Input);
         AssertTrue('ForceOutputOnRAM must report RoIAlign readable',
           RoI.ForceOutputOnRAM());
+        // The input layer's resident output is bound, so the helper owns only the result.
+        AssertTrue('RoIAlign OpenCLBufferBytes = ' +
+          IntToStr(RoI.OpenCLBufferBytes()) + ' must count the result buffer',
+          RoI.OpenCLBufferBytes() >=
+            int64(RoI.Output.Size) * SizeOf(TNeuralFloat));
         DiffA := 0;
         for i := 0 to OutCPUA.Size - 1 do
           DiffA := Max(DiffA, Abs(OutCPUA.Raw[i] - RoI.Output.Raw[i]));

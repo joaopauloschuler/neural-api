@@ -2709,6 +2709,39 @@ type
     class function ReductionLocalSize(SegmentSize: integer): csize_t;
   end;
 
+  /// Base of the CL helpers that write their forward result into one grow-only
+  // buffer they own (FBufY), always on FKernel's queue. Coded by Claude (AI).
+  TNNetResidentResultCL = class(TNNetKernelCL)
+  protected
+    FBufY: cl_mem;
+    FCapY: csize_t;
+  public
+    destructor Destroy(); override;
+    // Grows FBufY to hold Y (never shrinks it) and returns it.
+    function ReserveResult(Y: TNNetVolume): cl_mem;
+    function ResultBytes(): csize_t;
+    // FBufY and the queue that writes it: what a layer that keeps the result
+    // in OpenCL memory answers OpenCLOutputBuffer/OpenCLOutputKernel with.
+    function ResultBuffer(): cl_mem;
+    function OutputKernel(): TNeuralKernel;
+    function BufferBytes(): int64; override;
+  end;
+
+  /// Base of the CL helpers that read one source - a bound resident buffer, or
+  // a host volume uploaded into FBufX (grow-only) - into FBufY. Coded by Claude (AI).
+  TNNetOneSourceCL = class(TNNetResidentResultCL)
+  protected
+    FBufX: cl_mem;
+    FCapX: csize_t;
+    // pExternalSrc when assigned (borrowed, never released here), else X
+    // uploaded into FBufX; pBlocking returns only after the upload.
+    function BindOrUploadSource(X: TNNetVolume; pExternalSrc: cl_mem;
+      pBlocking: boolean = false): cl_mem;
+  public
+    destructor Destroy(); override;
+    function BufferBytes(): int64; override;
+  end;
+
   // OpenCL device forward for the GLU-family gated feed-forward activations
   // (TNNetGLU / TNNetSwiGLU / TNNetGEGLU / TNNetGEGLUErf). Binds the
   // cai_glu_gate entry point on the shared dot-product program's device:
@@ -2716,22 +2749,13 @@ type
   // computes A * act(B), act selected by an int flag (0=sigmoid, 1=swish,
   // 2=gelu-tanh, 3=gelu-erf). One work-item per (token, output-channel).
   // Coded by Claude (AI).
-  TNNetGLUGateCL = class(TNNetKernelCL)
-  private
-    // Persistent device output buffer (grow-only), reused every forward.
-    FBufY: cl_mem;
-    FCapY: csize_t;
+  TNNetGLUGateCL = class(TNNetResidentResultCL)
   public
     constructor Create(NN: TNNet);
-    destructor Destroy(); override;
     // Gates an ALREADY-resident source buffer laid out token-major as A|B
     // halves; the result stays in FBufY, sized for Y and left unread.
     procedure GateOnOpenCL(SourceBuffer: cl_mem; Y: TNNetVolume;
       NumTokens, HalfDepth, ActFlag: integer);
-    // FBufY and the queue that owns its contents - what a layer running
-    // GateOnOpenCL answers OpenCLOutputBuffer/OpenCLOutputKernel with.
-    function OutputBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
   end;
   {$ENDIF}
 
@@ -6266,72 +6290,49 @@ type
 
   /// OpenCL forward helper for TNNetRoIAlign (cai_roi_align): one work-item per
   // output cell averages its bilinear samples. Coded by Claude (AI).
-  TNNetRoIAlignCL = class(TNNetKernelCL)
-  private
-    // Persistent buffers (grow-only): the uploaded host source and the result.
-    FBufX, FBufY: cl_mem;
-    FCapX, FCapY: csize_t;
+  TNNetRoIAlignCL = class(TNNetOneSourceCL)
   public
     constructor Create(NN: TNNet);
-    destructor Destroy(); override;
     // Pools the box of X (InW x InH x Depth) into Y; pExternalSrc is bound
     // instead of uploading X. The result stays in ResultBuffer unless read back.
     procedure Align(X: TNNetVolume; Y: TNNetVolume; InW, InH, Depth,
       PooledW, PooledH, RatioX, RatioY: integer;
       RoiStartX, RoiStartY, BinW, BinH, CountInv: TNeuralFloat;
       pExternalSrc: cl_mem; pKeepResultOnOpenCL: boolean);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
   end;
 
   /// OpenCL forward helper for TNNetLocalResponseNorm2D / Depth (cai_local_response_norm).
   // Coded by Claude (AI).
-  TNNetLocalResponseNormCL = class(TNNetKernelCL)
-  private
-    // Persistent buffers (grow-only): the uploaded host source and the result.
-    FBufX, FBufY: cl_mem;
-    FCapX, FCapY: csize_t;
+  TNNetLocalResponseNormCL = class(TNNetOneSourceCL)
   public
     constructor Create(NN: TNNet);
-    destructor Destroy(); override;
     // Normalizes X into Y over a box of the given half-widths; pExternalSrc is
     // bound instead of uploading X. The result stays in ResultBuffer unless read back.
     procedure Normalize(X: TNNetVolume; Y: TNNetVolume;
       HalfX, HalfY, HalfD: integer; Scale, Beta: TNeuralFloat;
       pExternalSrc: cl_mem; pKeepResultOnOpenCL: boolean);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
-    function BufferBytes(): int64; override;
   end;
 
   /// OpenCL forward helper for TNNetFreeUFourierFilter (cai_freeu_fourier_filter,
   // one work-item per channel). Coded by Claude (AI).
-  TNNetFreeUFourierFilterCL = class(TNNetKernelCL)
-  private
-    // Persistent buffers (grow-only): the uploaded host source and the result.
-    FBufX, FBufY: cl_mem;
-    FCapX, FCapY: csize_t;
+  TNNetFreeUFourierFilterCL = class(TNNetOneSourceCL)
   public
     constructor Create(NN: TNNet);
-    destructor Destroy(); override;
     // Y := X with its low-frequency box scaled (Gain = (Scale - 1) / (SizeX * SizeY));
     // pExternalSrc is bound instead of uploading X. The result stays in ResultBuffer.
     procedure Filter(X: TNNetVolume; Y: TNNetVolume; Gain: TNeuralFloat;
       pExternalSrc: cl_mem);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
-    function BufferBytes(): int64; override;
   end;
 
   /// OpenCL forward helper for TNNetTransposedChannelAttention: cai_transposed_attn_dots,
   // _softmax and _apply, all on FKernel's queue. Coded by Claude (AI).
-  TNNetTransposedChannelAttentionCL = class(TNNetKernelCL)
+  TNNetTransposedChannelAttentionCL = class(TNNetOneSourceCL)
   private
     FDotsKernel, FSoftmaxKernel: cl_kernel;
-    // Persistent buffers (grow-only): the uploaded host source, the dot
-    // products, the attention map, the temperatures and the result.
-    FBufX, FBufDots, FBufAttn, FBufTemperature, FBufY: cl_mem;
-    FCapX, FCapDots, FCapAttn, FCapTemperature, FCapY: csize_t;
+    // Persistent buffers (grow-only): the dot products, the attention map and
+    // the temperatures.
+    FBufDots, FBufAttn, FBufTemperature: cl_mem;
+    FCapDots, FCapAttn, FCapTemperature: csize_t;
     // The temperatures FBufTemperature holds, so an unchanged weight is not re-uploaded.
     FUploadedTemperature: TNNetVolume;
     FTemperatureUploaded: boolean;
@@ -6342,27 +6343,20 @@ type
     // is bound instead of uploading X. The result stays in ResultBuffer.
     procedure Attend(X, Y, Temperature: TNNetVolume;
       Channels, HeadChannels: integer; Eps: TNeuralFloat; pExternalSrc: cl_mem);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
   end;
 
   /// Base of the OpenCL forward helpers that read two sources (A and B) into one
   // resident result buffer. Coded by Claude (AI).
-  TNNetTwoSourceCL = class(TNNetKernelCL)
+  TNNetTwoSourceCL = class(TNNetResidentResultCL)
   protected
-    // Persistent buffers: the result (sized by ReserveResult) and the grow-only
-    // uploads of a host-only A or B source.
-    FBufA, FBufB, FBufY: cl_mem;
-    FCapA, FCapB, FCapY: csize_t;
+    // The grow-only uploads of a host-only A or B source.
+    FBufA, FBufB: cl_mem;
+    FCapA, FCapB: csize_t;
   public
     destructor Destroy(); override;
-    procedure ReserveResult(Y: TNNetVolume);
     // Upload buffer for a host-only A (pIsB=false) or B source of Source's size.
     function UploadBuffer(Source: TNNetVolume; pIsB: boolean): cl_mem;
-    function ResultBytes(): csize_t;
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
   end;
 
@@ -6430,11 +6424,11 @@ type
 
   /// OpenCL forward helper for TNNetConvGRUCell: the two elementwise steps around
   // its gate convolutions (cai_conv_gru_reset_input, cai_conv_gru_blend). Coded by Claude (AI).
-  TNNetConvGRUCellCL = class(TNNetKernelCL)
+  TNNetConvGRUCellCL = class(TNNetResidentResultCL)
   private
-    // Persistent buffers (grow-only): the uploaded host source, [r*h ; x] and the result.
-    FBufSrc, FBufResetInput, FBufY: cl_mem;
-    FCapSrc, FCapResetInput, FCapY: csize_t;
+    // Persistent buffers (grow-only): the uploaded host source and [r*h ; x].
+    FBufSrc, FBufResetInput: cl_mem;
+    FCapSrc, FCapResetInput: csize_t;
     FResetKernel: TNeuralKernel;
   public
     constructor Create(NN: TNNet);
@@ -6447,9 +6441,7 @@ type
     // Writes Y = (1 - z) * h + z * q into ResultBuffer.
     procedure Blend(Gates, Src, Candidate: cl_mem; Y: TNNetVolume;
       HiddenC, InputC: integer);
-    function ResultBuffer(): cl_mem;
     function ResetKernel(): TNeuralKernel;
-    function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
   end;
 
@@ -6922,10 +6914,10 @@ type
   // load counter of the bias-balanced gate; the result stays in OpenCL memory
   // (ResultBuffer) for the next layer unless the caller asks for a read back.
   // Coded by Claude (AI).
-  TNNetTopKGateCL = class(TNNetKernelCL)
+  TNNetTopKGateCL = class(TNNetOneSourceCL)
   private
-    FBufSource, FBufOut, FBufBias, FBufLoad: cl_mem;
-    FCapSource, FCapOut, FCapBias, FCapLoad: csize_t;
+    FBufBias, FBufLoad: cl_mem;
+    FCapBias, FCapLoad: csize_t;
     FUseBias: integer;
   public
     constructor Create(NN: TNNet);
@@ -6944,27 +6936,18 @@ type
     procedure Compute(Source: TNNetVolume; pExternalSrc: cl_mem;
       OutVol: TNNetVolume; CellCnt, Depth, TopK: integer;
       Renormalize, CountLoad, KeepResultOnOpenCL: boolean);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
   end;
 
   /// OpenCL forward helper for TNNetTopKValues (cai_topk_values, one work-item
   // per cell). The result stays in OpenCL memory (ResultBuffer). Coded by Claude (AI).
-  TNNetTopKValuesCL = class(TNNetKernelCL)
-  private
-    FBufSource, FBufOut: cl_mem;
-    FCapSource, FCapOut: csize_t;
+  TNNetTopKValuesCL = class(TNNetOneSourceCL)
   public
     constructor Create(NN: TNNet);
-    destructor Destroy(); override;
     // OutVol := the TopK largest of each of CellCnt cells of Depth values in
     // Source; binds pExternalSrc, else uploads Source.
     procedure Compute(Source: TNNetVolume; pExternalSrc: cl_mem;
       OutVol: TNNetVolume; CellCnt, Depth, TopK: integer);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
-    function BufferBytes(): int64; override;
   end;
 
   // OpenCL forward helper shared by both fused MoE expert banks. pGateUp picks
@@ -6981,7 +6964,7 @@ type
   // the int8 quantization table uploads verbatim - no transpose, no interleave.
   // The result stays in OpenCL memory (ResultBuffer) for the next layer.
   // Coded by Claude (AI).
-  TNNetMoEExpertBankCL = class(TNNetKernelCL)
+  TNNetMoEExpertBankCL = class(TNNetOneSourceCL)
   private
     // Resident, uploaded once by the Arm* methods below.
     FBufW, FBufScales, FBufBias: cl_mem;
@@ -6989,8 +6972,6 @@ type
     // Per-forward (grow-only, reused).
     FBufSlotExpert, FBufSlotGate, FBufSlotCount: cl_mem;
     FCapSlotExpert, FCapSlotGate, FCapSlotCount: csize_t;
-    FBufSource, FBufOut: cl_mem;
-    FCapSource, FCapOut: csize_t;
     FGateUp, FInt8: boolean;
     FUseBias: integer;
     // cai_moe_build_slot_map on the same queue (gate|up role only).
@@ -7022,8 +7003,6 @@ type
     procedure Compute(SlotMapOwner: TNNetMoEExpertBankCL; Source: TNNetVolume;
       pExternalSrc: cl_mem; OutVol: TNNetVolume;
       TokenCnt, TopK, OutWidth, InWidth, Flag: integer);
-    function ResultBuffer(): cl_mem;
-    function OutputKernel(): TNeuralKernel;
     function BufferBytes(): int64; override;
   end;
   {$ENDIF}
@@ -19646,6 +19625,7 @@ type
     procedure DisableOpenCL(); override;
     function OpenCLOutputBuffer(): cl_mem; override;
     function OpenCLOutputKernel(): TNeuralKernel; override;
+    function OpenCLBufferBytes(): int64; override;
     {$ENDIF}
     procedure SetBox(pX1, pY1, pX2, pY2: TNeuralFloat);
     procedure Compute(); override;
@@ -29768,7 +29748,7 @@ end;
 
 function TNNetGLUGateBase.OpenCLOutputBuffer(): cl_mem;
 begin
-  if Assigned(FGLUGateCL) then Result := FGLUGateCL.OutputBuffer() else Result := nil;
+  if Assigned(FGLUGateCL) then Result := FGLUGateCL.ResultBuffer() else Result := nil;
 end;
 
 function TNNetGLUGateBase.OpenCLOutputKernel(): TNeuralKernel;
@@ -42556,6 +42536,61 @@ begin
       IntToStr(err));
 end;
 
+{ TNNetResidentResultCL }
+
+destructor TNNetResidentResultCL.Destroy();
+begin
+  if Assigned(FBufY) then clReleaseMemObject(FBufY);
+  inherited Destroy();
+end;
+
+function TNNetResidentResultCL.ReserveResult(Y: TNNetVolume): cl_mem;
+begin
+  Result := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+end;
+
+function TNNetResidentResultCL.ResultBytes(): csize_t;
+begin
+  Result := FCapY;
+end;
+
+function TNNetResidentResultCL.ResultBuffer(): cl_mem;
+begin
+  Result := FBufY;
+end;
+
+function TNNetResidentResultCL.OutputKernel(): TNeuralKernel;
+begin
+  Result := FKernel;
+end;
+
+function TNNetResidentResultCL.BufferBytes(): int64;
+begin
+  Result := OpenCLMemBytes(FBufY);
+end;
+
+{ TNNetOneSourceCL }
+
+destructor TNNetOneSourceCL.Destroy();
+begin
+  if Assigned(FBufX) then clReleaseMemObject(FBufX);
+  inherited Destroy();
+end;
+
+function TNNetOneSourceCL.BindOrUploadSource(X: TNNetVolume;
+  pExternalSrc: cl_mem; pBlocking: boolean): cl_mem;
+begin
+  if pExternalSrc <> nil
+    then Result := pExternalSrc
+    else Result := FKernel.EnsureWriteBuffer(FBufX, FCapX, X, {DoWrite=}true,
+      pBlocking);
+end;
+
+function TNNetOneSourceCL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufX);
+end;
+
 { TNNetBilinearGatherCL }
 
 constructor TNNetBilinearGatherCL.Create(NN: TNNet);
@@ -43709,23 +43744,6 @@ begin
   inherited Create(NN, 'cai_roi_align');
 end;
 
-destructor TNNetRoIAlignCL.Destroy();
-begin
-  if Assigned(FBufX) then clReleaseMemObject(FBufX);
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
-  inherited Destroy();
-end;
-
-function TNNetRoIAlignCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufY;
-end;
-
-function TNNetRoIAlignCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
 procedure TNNetRoIAlignCL.Align(X: TNNetVolume; Y: TNNetVolume;
   InW, InH, Depth, PooledW, PooledH, RatioX, RatioY: integer;
   RoiStartX, RoiStartY, BinW, BinH, CountInv: TNeuralFloat;
@@ -43741,10 +43759,8 @@ begin
   fBinW := BinW;
   fBinH := BinH;
   fCountInv := CountInv;
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  bufX := BindOrUploadSource(X, pExternalSrc);
+  bufY := ReserveResult(Y);
   clSetKernelArg(k, 0, csLongintSize, @InW);
   clSetKernelArg(k, 1, csLongintSize, @InH);
   clSetKernelArg(k, 2, csLongintSize, @Depth);
@@ -43774,28 +43790,6 @@ begin
   inherited Create(NN, 'cai_local_response_norm');
 end;
 
-destructor TNNetLocalResponseNormCL.Destroy();
-begin
-  if Assigned(FBufX) then clReleaseMemObject(FBufX);
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
-  inherited Destroy();
-end;
-
-function TNNetLocalResponseNormCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufY;
-end;
-
-function TNNetLocalResponseNormCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
-function TNNetLocalResponseNormCL.BufferBytes(): int64;
-begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufY);
-end;
-
 procedure TNNetLocalResponseNormCL.Normalize(X: TNNetVolume; Y: TNNetVolume;
   HalfX, HalfY, HalfD: integer; Scale, Beta: TNeuralFloat;
   pExternalSrc: cl_mem; pKeepResultOnOpenCL: boolean);
@@ -43811,10 +43805,8 @@ begin
   iDepth := X.Depth;
   fScale := Scale;
   fBeta := Beta;
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  bufX := BindOrUploadSource(X, pExternalSrc);
+  bufY := ReserveResult(Y);
   clSetKernelArg(k, 0, csLongintSize, @iSizeX);
   clSetKernelArg(k, 1, csLongintSize, @iSizeY);
   clSetKernelArg(k, 2, csLongintSize, @iDepth);
@@ -43840,28 +43832,6 @@ begin
   inherited Create(NN, 'cai_freeu_fourier_filter');
 end;
 
-destructor TNNetFreeUFourierFilterCL.Destroy();
-begin
-  if Assigned(FBufX) then clReleaseMemObject(FBufX);
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
-  inherited Destroy();
-end;
-
-function TNNetFreeUFourierFilterCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufY;
-end;
-
-function TNNetFreeUFourierFilterCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
-function TNNetFreeUFourierFilterCL.BufferBytes(): int64;
-begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufY);
-end;
-
 procedure TNNetFreeUFourierFilterCL.Filter(X: TNNetVolume; Y: TNNetVolume;
   Gain: TNeuralFloat; pExternalSrc: cl_mem);
 var
@@ -43875,10 +43845,8 @@ begin
   iSizeY := X.SizeY;
   iDepth := X.Depth;
   fGain := Gain;
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  bufX := BindOrUploadSource(X, pExternalSrc);
+  bufY := ReserveResult(Y);
   clSetKernelArg(k, 0, csLongintSize, @iSizeX);
   clSetKernelArg(k, 1, csLongintSize, @iSizeY);
   clSetKernelArg(k, 2, csLongintSize, @iDepth);
@@ -43903,30 +43871,17 @@ destructor TNNetTransposedChannelAttentionCL.Destroy();
 begin
   if Assigned(FDotsKernel) then clReleaseKernel(FDotsKernel);
   if Assigned(FSoftmaxKernel) then clReleaseKernel(FSoftmaxKernel);
-  if Assigned(FBufX) then clReleaseMemObject(FBufX);
   if Assigned(FBufDots) then clReleaseMemObject(FBufDots);
   if Assigned(FBufAttn) then clReleaseMemObject(FBufAttn);
   if Assigned(FBufTemperature) then clReleaseMemObject(FBufTemperature);
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
   FUploadedTemperature.Free;
   inherited Destroy();
 end;
 
-function TNNetTransposedChannelAttentionCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufY;
-end;
-
-function TNNetTransposedChannelAttentionCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
 function TNNetTransposedChannelAttentionCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufDots) +
-    OpenCLMemBytes(FBufAttn) + OpenCLMemBytes(FBufTemperature) +
-    OpenCLMemBytes(FBufY);
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufDots) +
+    OpenCLMemBytes(FBufAttn) + OpenCLMemBytes(FBufTemperature);
 end;
 
 procedure TNNetTransposedChannelAttentionCL.Attend(X, Y,
@@ -43947,10 +43902,8 @@ begin
   fEps := Eps;
   GramCount := Channels * HeadChannels;
   DotCount := GramCount + 2 * Channels;
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  bufX := BindOrUploadSource(X, pExternalSrc);
+  bufY := ReserveResult(Y);
   bufDots := FKernel.EnsureBuffer(FBufDots, FCapDots, CL_MEM_READ_WRITE,
     csize_t(DotCount) * csNeuralFloatSize);
   bufAttn := FKernel.EnsureBuffer(FBufAttn, FCapAttn, CL_MEM_READ_WRITE,
@@ -44001,13 +43954,7 @@ destructor TNNetTwoSourceCL.Destroy();
 begin
   if Assigned(FBufA) then clReleaseMemObject(FBufA);
   if Assigned(FBufB) then clReleaseMemObject(FBufB);
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
   inherited Destroy();
-end;
-
-procedure TNNetTwoSourceCL.ReserveResult(Y: TNNetVolume);
-begin
-  FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
 end;
 
 function TNNetTwoSourceCL.UploadBuffer(Source: TNNetVolume; pIsB: boolean): cl_mem;
@@ -44020,25 +43967,10 @@ begin
     else Result := FKernel.EnsureBuffer(FBufA, FCapA, CL_MEM_READ_WRITE, NeededBytes);
 end;
 
-function TNNetTwoSourceCL.ResultBytes(): csize_t;
-begin
-  Result := FCapY;
-end;
-
-function TNNetTwoSourceCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufY;
-end;
-
-function TNNetTwoSourceCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
 function TNNetTwoSourceCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufA) + OpenCLMemBytes(FBufB) +
-    OpenCLMemBytes(FBufY);
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufA) +
+    OpenCLMemBytes(FBufB);
 end;
 
 { TNNetDotProductsCL }
@@ -44275,14 +44207,8 @@ destructor TNNetConvGRUCellCL.Destroy();
 begin
   if Assigned(FBufSrc) then clReleaseMemObject(FBufSrc);
   if Assigned(FBufResetInput) then clReleaseMemObject(FBufResetInput);
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
   FNN.FreeKernelIfNotShared('cai_conv_gru_reset_input', FResetKernel);
   inherited Destroy();
-end;
-
-function TNNetConvGRUCellCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufY;
 end;
 
 function TNNetConvGRUCellCL.ResetKernel(): TNeuralKernel;
@@ -44290,15 +44216,10 @@ begin
   Result := FResetKernel;
 end;
 
-function TNNetConvGRUCellCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
 function TNNetConvGRUCellCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufSrc) + OpenCLMemBytes(FBufResetInput) +
-    OpenCLMemBytes(FBufY);
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufSrc) +
+    OpenCLMemBytes(FBufResetInput);
 end;
 
 function TNNetConvGRUCellCL.UploadSource(Src: TNNetVolume): cl_mem;
@@ -44335,7 +44256,7 @@ var
 begin
   k := FKernel.Kernel;
   PixelCount := Y.SizeX * Y.SizeY;
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  bufY := ReserveResult(Y);
   clSetKernelArg(k, 0, csLongintSize, @PixelCount);
   clSetKernelArg(k, 1, csLongintSize, @HiddenC);
   clSetKernelArg(k, 2, csLongintSize, @InputC);
@@ -46645,8 +46566,6 @@ end;
 
 destructor TNNetTopKGateCL.Destroy();
 begin
-  if Assigned(FBufSource) then clReleaseMemObject(FBufSource);
-  if Assigned(FBufOut)    then clReleaseMemObject(FBufOut);
   if Assigned(FBufBias)   then clReleaseMemObject(FBufBias);
   if Assigned(FBufLoad)   then clReleaseMemObject(FBufLoad);
   inherited Destroy();
@@ -46700,12 +46619,9 @@ var
   RenormFlag, CountLoadFlag: integer;
 begin
   k := FKernel.Kernel;
-  if pExternalSrc <> nil
-    then bufSrc := pExternalSrc
-    // Blocking: the host source may be rewritten before this queue drains.
-    else bufSrc := FKernel.EnsureWriteBuffer(FBufSource, FCapSource, Source,
-      {DoWrite=}true, {pBlocking=}true);
-  bufO := FKernel.EnsureOutputBuffer(FBufOut, FCapOut, OutVol);
+  // Blocking: the host source may be rewritten before this queue drains.
+  bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+  bufO := ReserveResult(OutVol);
   if Renormalize then RenormFlag := 1 else RenormFlag := 0;
   if CountLoad then CountLoadFlag := 1 else CountLoadFlag := 0;
   clSetKernelArg(k, 0, csLongintSize, @CellCnt);
@@ -46723,19 +46639,10 @@ begin
   if not KeepResultOnOpenCL then FKernel.ReadBuffer(bufO, OutVol, CL_TRUE);
 end;
 
-function TNNetTopKGateCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufOut;
-end;
-
-function TNNetTopKGateCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
 function TNNetTopKGateCL.BufferBytes(): int64;
 begin
-  Result := int64(FCapSource) + FCapOut + FCapBias + FCapLoad;
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufBias) +
+    OpenCLMemBytes(FBufLoad);
 end;
 
 { TNNetTopKValuesCL }
@@ -46745,13 +46652,6 @@ begin
   inherited Create(NN, 'cai_topk_values');
 end;
 
-destructor TNNetTopKValuesCL.Destroy();
-begin
-  if Assigned(FBufSource) then clReleaseMemObject(FBufSource);
-  if Assigned(FBufOut) then clReleaseMemObject(FBufOut);
-  inherited Destroy();
-end;
-
 procedure TNNetTopKValuesCL.Compute(Source: TNNetVolume; pExternalSrc: cl_mem;
   OutVol: TNNetVolume; CellCnt, Depth, TopK: integer);
 var
@@ -46759,12 +46659,9 @@ var
   k: cl_kernel;
 begin
   k := FKernel.Kernel;
-  if pExternalSrc <> nil
-    then bufSrc := pExternalSrc
-    // Blocking: the host source may be rewritten before this queue drains.
-    else bufSrc := FKernel.EnsureWriteBuffer(FBufSource, FCapSource, Source,
-      {DoWrite=}true, {pBlocking=}true);
-  bufO := FKernel.EnsureOutputBuffer(FBufOut, FCapOut, OutVol);
+  // Blocking: the host source may be rewritten before this queue drains.
+  bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+  bufO := ReserveResult(OutVol);
   clSetKernelArg(k, 0, csLongintSize, @CellCnt);
   clSetKernelArg(k, 1, csLongintSize, @Depth);
   clSetKernelArg(k, 2, csLongintSize, @TopK);
@@ -46773,20 +46670,6 @@ begin
   FKernel.RunKernel(k, CellCnt);
 end;
 
-function TNNetTopKValuesCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufOut;
-end;
-
-function TNNetTopKValuesCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
-
-function TNNetTopKValuesCL.BufferBytes(): int64;
-begin
-  Result := int64(FCapSource) + FCapOut;
-end;
 
 { TNNetMoEExpertBankCL }
 
@@ -46821,8 +46704,6 @@ begin
   if Assigned(FBufSlotExpert) then clReleaseMemObject(FBufSlotExpert);
   if Assigned(FBufSlotGate)   then clReleaseMemObject(FBufSlotGate);
   if Assigned(FBufSlotCount)  then clReleaseMemObject(FBufSlotCount);
-  if Assigned(FBufSource)     then clReleaseMemObject(FBufSource);
-  if Assigned(FBufOut)        then clReleaseMemObject(FBufOut);
   inherited Destroy();
 end;
 
@@ -46911,12 +46792,9 @@ var
   k: cl_kernel;
 begin
   k := FKernel.Kernel;
-  if pExternalSrc <> nil
-    then bufSrc := pExternalSrc
-    // Blocking: the host source may be rewritten before this queue drains.
-    else bufSrc := FKernel.EnsureWriteBuffer(FBufSource, FCapSource, Source,
-      {DoWrite=}true, {pBlocking=}true);
-  bufO := FKernel.EnsureOutputBuffer(FBufOut, FCapOut, OutVol);
+  // Blocking: the host source may be rewritten before this queue drains.
+  bufSrc := BindOrUploadSource(Source, pExternalSrc, {pBlocking=}true);
+  bufO := ReserveResult(OutVol);
   clSetKernelArg(k,  0, csLongintSize, @TokenCnt);
   clSetKernelArg(k,  1, csLongintSize, @TopK);
   clSetKernelArg(k,  2, csLongintSize, @OutWidth);
@@ -46938,24 +46816,14 @@ begin
   if FGateUp
     then FKernel.RunKernel2D(k, OutWidth, TokenCnt * TopK)
     else FKernel.RunKernel2D(k, OutWidth, TokenCnt);
-  // No read back: the result waits in FBufOut until the next layer binds it or
+  // No read back: the result waits in FBufY until the next layer binds it or
   // a host reader calls ForceOutputOnRAM.
-end;
-
-function TNNetMoEExpertBankCL.ResultBuffer(): cl_mem;
-begin
-  Result := FBufOut;
-end;
-
-function TNNetMoEExpertBankCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
 end;
 
 function TNNetMoEExpertBankCL.BufferBytes(): int64;
 begin
-  Result := int64(FCapW) + FCapScales + FCapBias + FCapSlotExpert +
-    FCapSlotGate + FCapSlotCount + FCapSource + FCapOut;
+  Result := inherited BufferBytes() + int64(FCapW) + FCapScales + FCapBias +
+    FCapSlotExpert + FCapSlotGate + FCapSlotCount;
 end;
 
 { TNNetRoPECL }
@@ -47233,12 +47101,6 @@ begin
   inherited Create(NN, 'cai_glu_gate');
 end;
 
-destructor TNNetGLUGateCL.Destroy();
-begin
-  if Assigned(FBufY) then clReleaseMemObject(FBufY);
-  inherited Destroy();
-end;
-
 procedure TNNetGLUGateCL.GateOnOpenCL(SourceBuffer: cl_mem; Y: TNNetVolume;
   NumTokens, HalfDepth, ActFlag: integer);
 var
@@ -47246,7 +47108,7 @@ var
   k: cl_kernel;
 begin
   k := FKernel.Kernel;
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  bufY := ReserveResult(Y);
   clSetKernelArg(k, 0, csLongintSize, @NumTokens);
   clSetKernelArg(k, 1, csLongintSize, @HalfDepth);
   clSetKernelArg(k, 2, csLongintSize, @ActFlag);
@@ -47258,15 +47120,6 @@ begin
   // result stays on the device until a host reader calls ForceOutputOnRAM.
 end;
 
-function TNNetGLUGateCL.OutputBuffer(): cl_mem;
-begin
-  Result := FBufY;
-end;
-
-function TNNetGLUGateCL.OutputKernel(): TNeuralKernel;
-begin
-  Result := FKernel;
-end;
 {$ENDIF}
 
 // Shared depth-column bilinear-gather helper for the resampling layers
@@ -107443,6 +107296,12 @@ function TNNetRoIAlign.OpenCLOutputKernel(): TNeuralKernel;
 begin
   if Assigned(FRoIAlignCL) then Result := FRoIAlignCL.OutputKernel()
   else Result := nil;
+end;
+
+function TNNetRoIAlign.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FRoIAlignCL) then Result := Result + FRoIAlignCL.BufferBytes();
 end;
 {$ENDIF}
 
