@@ -73862,7 +73862,7 @@ var
   StartTime: double;
   Prev: TNNetVolume;
   SeqLen, InputDepth, Ksize, Dil, t, f, k, srcT, srcPos: integer;
-  MaxT, MaxK, OutDepth, outPos, wOfs, FirstTapT: integer;
+  MaxT, MaxK, OutDepth, outPos, wOfs, FirstTapT, MaxFullWindowT: integer;
   RowPos, MaxRowPos, TapStride, TimeTapBase, FirstTapOfs: integer;
   W: TNNetVolume;
   sum, biasInit: TNeuralFloat;
@@ -73891,10 +73891,13 @@ begin
   MaxK := Ksize - 1;
   OutDepth := FOutput.Depth;
   MaxNeuronPos := FNeurons.Count - 1;
-  MaxRowPos := Prev.SizeY - 1;
+  MaxRowPos := FOutput.SizeY - 1;   // FOutput rows: TDNN sizes one row even after a SizeY<>1 error
   TapStride := Dil * InputDepth;
   FirstTapT := -LeftPadding();       // #5: tap 0 reads t - LeftPadding, once per call
   FirstTapOfs := FirstTapT * InputDepth;
+  // #20: for t in LeftPadding..MaxFullWindowT every tap is in range, so the
+  // per-tap guard is unswitched once per t.
+  MaxFullWindowT := MaxT - (FirstTapT + Dil * MaxK);
   for f := 0 to MaxNeuronPos do
   begin
     localNeuron := FArrNeurons[f];
@@ -73918,15 +73921,28 @@ begin
         srcPos := TimeTapBase;
         Inc(TimeTapBase, InputDepth);
         wOfs := 0;
-        for k := 0 to MaxK do
+        if (srcT >= 0) and (t <= MaxFullWindowT) then
         begin
-          // One unsigned compare tests 0 <= srcT <= MaxT.
-          if Cardinal(srcT) <= Cardinal(MaxT) then
+          for k := 0 to MaxK do
+          begin
             sum := sum + TNNetVolume.DotProduct(
               W.GetRawPtr(wOfs), Prev.GetRawPtr(srcPos), InputDepth);
-          Inc(srcT, Dil);
-          Inc(srcPos, TapStride);
-          Inc(wOfs, InputDepth);
+            Inc(srcPos, TapStride);
+            Inc(wOfs, InputDepth);
+          end;
+        end
+        else
+        begin
+          for k := 0 to MaxK do
+          begin
+            // One unsigned compare tests 0 <= srcT <= MaxT.
+            if Cardinal(srcT) <= Cardinal(MaxT) then
+              sum := sum + TNNetVolume.DotProduct(
+                W.GetRawPtr(wOfs), Prev.GetRawPtr(srcPos), InputDepth);
+            Inc(srcT, Dil);
+            Inc(srcPos, TapStride);
+            Inc(wOfs, InputDepth);
+          end;
         end;
         FOutput.FData[outPos] := sum;
         Inc(outPos, OutDepth);
@@ -73942,7 +73958,7 @@ var
   StartTime: double;
   Prev, PrevErr: TNNetVolume;
   SeqLen, InputDepth, Ksize, Dil, t, f, k, srcT, srcPos: integer;
-  MaxT, MaxK, OutDepth, outPos, wOfs, FirstTapT: integer;
+  MaxT, MaxK, OutDepth, outPos, wOfs, FirstTapT, MaxFullWindowT: integer;
   RowPos, MaxRowPos, TapStride, TimeTapBase, FirstTapOfs: integer;
   W, GW: TNNetVolume;
   gy, negLRgy, negLR: TNeuralFloat;
@@ -73976,10 +73992,13 @@ begin
   MaxNeuronPos := FNeurons.Count - 1;
   negLR := -FLearningRate;           // #5
   AddBias := FSuppressBias = 0;      // #20: a layer flag, not a per-t condition
-  MaxRowPos := Prev.SizeY - 1;
+  MaxRowPos := FOutput.SizeY - 1;   // FOutput rows: TDNN sizes one row even after a SizeY<>1 error
   TapStride := Dil * InputDepth;
   FirstTapT := -LeftPadding();       // #5: tap 0 reads t - LeftPadding, once per call
   FirstTapOfs := FirstTapT * InputDepth;
+  // #20: for t in LeftPadding..MaxFullWindowT every tap is in range, so the
+  // per-tap guard is unswitched once per t.
+  MaxFullWindowT := MaxT - (FirstTapT + Dil * MaxK);
   for f := 0 to MaxNeuronPos do
   begin
     localNeuron := FArrNeurons[f];
@@ -74005,20 +74024,36 @@ begin
         // #6: srcT steps by +Dil per tap, srcPos by +TapStride, the weights by +InputDepth.
         srcT := t + FirstTapT;
         wOfs := 0;
-        for k := 0 to MaxK do
+        if (srcT >= 0) and (t <= MaxFullWindowT) then
         begin
-          // One unsigned compare tests 0 <= srcT <= MaxT.
-          if Cardinal(srcT) <= Cardinal(MaxT) then
+          for k := 0 to MaxK do
           begin
             TNNetVolume.MulAdd(GW.GetRawPtr(wOfs), Prev.GetRawPtr(srcPos),
               negLRgy, InputDepth);
             if hasInputGrad then
               TNNetVolume.MulAdd(PrevErr.GetRawPtr(srcPos), W.GetRawPtr(wOfs),
                 gy, InputDepth);
+            Inc(srcPos, TapStride);
+            Inc(wOfs, InputDepth);
           end;
-          Inc(srcT, Dil);
-          Inc(srcPos, TapStride);
-          Inc(wOfs, InputDepth);
+        end
+        else
+        begin
+          for k := 0 to MaxK do
+          begin
+            // One unsigned compare tests 0 <= srcT <= MaxT.
+            if Cardinal(srcT) <= Cardinal(MaxT) then
+            begin
+              TNNetVolume.MulAdd(GW.GetRawPtr(wOfs), Prev.GetRawPtr(srcPos),
+                negLRgy, InputDepth);
+              if hasInputGrad then
+                TNNetVolume.MulAdd(PrevErr.GetRawPtr(srcPos), W.GetRawPtr(wOfs),
+                  gy, InputDepth);
+            end;
+            Inc(srcT, Dil);
+            Inc(srcPos, TapStride);
+            Inc(wOfs, InputDepth);
+          end;
         end;
       end;
     end;
