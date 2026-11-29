@@ -18049,8 +18049,8 @@ type
       // 3x3, stride-1 convolutions (any padding); otherwise the exact direct
       // path is used unchanged. Default OFF. Forward inference only - backward
       // always uses the exact direct path.
-      procedure EnableWinograd(pEnable: boolean = true);
-      function WinogradEnabled(): boolean;
+      procedure EnableWinograd(pEnable: boolean = true); virtual;
+      function WinogradEnabled(): boolean; virtual;
   end;
 
   TNNetConvolutionSharedWeights = class(TNNetConvolution)
@@ -19567,9 +19567,12 @@ type
     procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
     procedure DisableOpenCL(); override;
     function OpenCLBufferBytes(): int64; override;
-    // FStruct[7] is not the Winograd flag here; the output keeps its own buffer.
+    // The output keeps its own buffer.
     function CanShareOpenCLOutput(): boolean; override;
     {$ENDIF}
+    // FStruct[7] holds the packed settings here: Winograd never applies.
+    procedure EnableWinograd(pEnable: boolean = true); override;
+    function WinogradEnabled(): boolean; override;
     property InDepth: integer read FInDepth;
     property OutDepth: integer read FOutDepth;
     property Modulated: integer read FModulated;
@@ -105905,6 +105908,15 @@ begin
   Result := False;
 end;
 
+procedure TNNetDeformableConv.EnableWinograd(pEnable: boolean = true);
+begin
+end;
+
+function TNNetDeformableConv.WinogradEnabled(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetDeformableConv.Compute();
 var
   StartTime: double;
@@ -124067,7 +124079,7 @@ begin
   // stride 1. Padding is fine (handled by FInputCopy). Quant/low-memory/OpenCL
   // forwards keep the exact direct path.
   Result :=
-    (FStruct[7] = 1) and
+    WinogradEnabled() and
     (FFeatureSizeX = 3) and (FFeatureSizeY = 3) and
     (FStride = 1) and (FDilationX = 1) and (FDilationY = 1) and
     (not FQuantInt8) and

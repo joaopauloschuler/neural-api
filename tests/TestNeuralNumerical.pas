@@ -473,6 +473,9 @@ type
     procedure TestDeformableConvDilatedGroupedGradientCheck;
     procedure TestDeformableConvExternalSerializationRoundTrip;
     procedure TestDeformableConvDilatedGroupedSerializationRoundTrip;
+    // EnableWinograd leaves dilation, weight groups and mask intact through a
+    // save/load round trip, and the layer never reports Winograd.
+    procedure TestDeformableConvIgnoresWinograd;
     procedure TestDeformableConvExternalOpenCLParity;
     procedure TestDeformableConvOpenCLResidency;
     procedure TestDeformableConvOpenCLWeightGroups;
@@ -72990,6 +72993,54 @@ begin
       for i := 0 to DC.Output.Size - 1 do
         AssertEquals('dilated grouped DeformableConv Compute after round-trip pos ' +
           IntToStr(i), DC.Output.Raw[i], DC2.Output.Raw[i], 1e-5);
+    finally
+      NN2.Free;
+      NN.Free;
+    end;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestDeformableConvIgnoresWinograd;
+var
+  NN, NN2: TNNet;
+  ImgIn, OffIn, MaskIn: TNNetLayer;
+  DC, DC2: TNNetDeformableConv;
+  Saved, Saved2: string;
+  CaseInt, ExpDilation, ExpGroups: integer;
+begin
+  for CaseInt := 0 to 3 do
+  begin
+    NN := TNNet.Create();
+    NN2 := TNNet.Create();
+    try
+      if CaseInt < 2 then
+      begin
+        ExpDilation := 1;
+        ExpGroups := 1;
+        DC := BuildExternalDeformableNet(NN, 7, 6, 4, 6, 1, 1, true,
+          ImgIn, OffIn, MaskIn);
+      end
+      else
+      begin
+        ExpDilation := 2;
+        ExpGroups := 2;
+        ImgIn := NN.AddLayer(TNNetInput.Create(7, 6, 4));
+        DC := TNNetDeformableConv.Create(6, 3, 2, 1, 0, 1, 2, 2);
+        NN.AddLayer(DC);
+      end;
+      AssertFalse('Winograd reported before EnableWinograd', DC.WinogradEnabled());
+      DC.EnableWinograd(CaseInt mod 2 = 0);
+      AssertFalse('Winograd reported after EnableWinograd', DC.WinogradEnabled());
+      Saved := NN.SaveToString();
+      NN2.LoadFromString(Saved);
+      Saved2 := NN2.SaveToString();
+      AssertEquals('SaveToString round-trip', Saved, Saved2);
+      DC2 := NN2.Layers[DC.LayerIdx] as TNNetDeformableConv;
+      AssertEquals('dilation after load', ExpDilation, DC2.Dilation);
+      AssertEquals('weight groups after load', ExpGroups, DC2.WeightGroups);
+      AssertEquals('mask source after load', CaseInt < 2,
+        Assigned(DC2.MaskSource));
+      AssertFalse('Winograd reported after load', DC2.WinogradEnabled());
     finally
       NN2.Free;
       NN.Free;
