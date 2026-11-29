@@ -4995,6 +4995,7 @@ type
     // nets too: a few kernel handles) the flash helper. Coded by Claude (AI).
     procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
     procedure DisableOpenCL(); override;
+    function OpenCLBufferBytes(): int64; override;
     // Not trainable, no segment ids or prefix-LM, resident source or SeqLen >= 32,
     // then CachedStepWillOpenCL with the KV cache on, else the flash scope.
     function WillOpenCL(): boolean; override;
@@ -5260,6 +5261,7 @@ type
     // entry points bind on the same program and queue.
     constructor Create(NN: TNNet; const pKernelName: string);
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // The kernel that wrote the last forward's result (nil before the first).
     function OutputKernel(): TNeuralKernel;
     // The kernel every entry point runs on, for a source layer that has to
@@ -5410,6 +5412,8 @@ type
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
+    // Every buffer but the KV cache ones (see TNNetLayer.OpenCLBufferBytes).
+    function BufferBytes(): int64; override;
     // The buffer the last call wrote Y into (OutputKernel wrote it). Read per
     // forward: EnsureOutputBuffer replaces the handle when Y grows.
     function ResultBuffer(): cl_mem;
@@ -6577,6 +6581,7 @@ type
     procedure CopyStateFrom(Slot: cl_mem; State: TNNetVolume);
   public
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // The buffer the last forward wrote Y into, the kernel that wrote it, and
     // the kernel this helper runs on (for a source that must wait on the queue).
     function ResultBuffer(): cl_mem;
@@ -6611,6 +6616,7 @@ type
       SourceBuffer: cl_mem); virtual;
   public
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // Blocking upload of the kernel's per-channel tables (at most four, in its
     // argument order); they stay resident until the next upload.
     procedure UploadWeights(const W: array of TNNetVolume);
@@ -6635,6 +6641,7 @@ type
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // Upload buffers sized for a host-side [k | v] source X or receptance R
     // (no write), for TNNetLayer.BindOrUploadOpenCLOperand.
     function SourceUploadBuffer(X: TNNetVolume): cl_mem;
@@ -6661,6 +6668,7 @@ type
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // ALog / DtBias / NormW are Neurons[0..2]'s weights; X is the packed
     // [q|k|v|z|b|a] input and Y receives the gated read-out. S sizes the
     // resident state bank. The six channel offsets come from the layer so the
@@ -6701,6 +6709,7 @@ type
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // W[i] is neuron slot i's weights, except W[4], which is exp(min(A_raw,10)).
     // Blocking. Six volumes in the folded modes, ten in Jamba mode.
     procedure UploadWeights(const W: array of TNNetVolume);
@@ -6725,6 +6734,7 @@ type
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
+    function BufferBytes(): int64; override;
     // X is the packed [x | B | C | dt | gate] input, Y receives the gated-normed
     // read-out and State sizes the bank; ResetState and pExternalSrc as GatedDeltaNet.
     procedure Compute(ALog, D, DtBias, NormW, X, Y, State: TNNetVolume;
@@ -11714,6 +11724,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       {$ENDIF}
@@ -12255,6 +12266,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       {$ENDIF}
@@ -13278,6 +13290,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       // The inherited pair names FDotCL's buffer, which this layer never writes:
       // its results come out of cai_gated_delta_net.
       function OpenCLOutputBuffer(): cl_mem; override;
@@ -13450,6 +13463,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       {$ENDIF}
@@ -13561,6 +13575,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       {$ENDIF}
@@ -14342,6 +14357,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       // The inherited pair names FDotCL's buffer, which this layer never writes:
       // its results come out of cai_selective_ssm_scan.
       function OpenCLOutputBuffer(): cl_mem; override;
@@ -14452,6 +14468,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      function OpenCLBufferBytes(): int64; override;
       // The inherited pair names FDotCL's buffer, which this layer never writes:
       // its results come out of cai_mamba2_gated_norm.
       function OpenCLOutputBuffer(): cl_mem; override;
@@ -37861,6 +37878,12 @@ begin
   FreeAndNil(FFusedSDPACL);
 end;
 
+function TNNetScaledDotProductAttention.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FFusedSDPACL) then Result := Result + FFusedSDPACL.BufferBytes();
+end;
+
 function TNNetScaledDotProductAttention.WillOpenCL(): boolean;
 var
   SeqLen: integer;
@@ -44516,6 +44539,12 @@ begin
   inherited Destroy();
 end;
 
+function TNNetRecurrentScanCL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufX) +
+    OpenCLMemBytes(FBufY) + OpenCLMemBytes(FBufState);
+end;
+
 function TNNetRecurrentScanCL.ResultBuffer(): cl_mem;
 begin
   Result := FBufY;
@@ -44604,6 +44633,15 @@ begin
   inherited Destroy();
 end;
 
+function TNNetChannelScanCL.BufferBytes(): int64;
+var
+  WeightPos: integer;
+begin
+  Result := inherited BufferBytes();
+  for WeightPos := Low(FBufW) to High(FBufW) do
+    Result := Result + OpenCLMemBytes(FBufW[WeightPos]);
+end;
+
 procedure TNNetChannelScanCL.UploadWeights(const W: array of TNNetVolume);
 var
   SlotPos, MaxSlotPos: integer;
@@ -44672,6 +44710,11 @@ begin
   inherited Destroy();
 end;
 
+function TNNetWKVScanCL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufR);
+end;
+
 procedure TNNetWKVScanCL.BindTrailingArguments(k: cl_kernel; ArgPos: integer;
   SourceBuffer: cl_mem);
 var
@@ -44725,6 +44768,12 @@ begin
   if Assigned(FBufDtBias) then clReleaseMemObject(FBufDtBias);
   if Assigned(FBufNormW)  then clReleaseMemObject(FBufNormW);
   inherited Destroy();
+end;
+
+function TNNetGatedDeltaNetCL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufALog) +
+    OpenCLMemBytes(FBufDtBias) + OpenCLMemBytes(FBufNormW);
 end;
 
 procedure TNNetGatedDeltaNetCL.Compute(ALog, DtBias, NormW, X, Y, S: TNNetVolume;
@@ -44816,6 +44865,16 @@ begin
   if Assigned(FNormKernel) then clReleaseKernel(FNormKernel);
   if Assigned(FScanKernel) then clReleaseKernel(FScanKernel);
   inherited Destroy();
+end;
+
+function TNNetSelectiveSSMCL.BufferBytes(): int64;
+var
+  WeightPos: integer;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufProj) +
+    OpenCLMemBytes(FBufRaw);
+  for WeightPos := Low(FBufW) to High(FBufW) do
+    Result := Result + OpenCLMemBytes(FBufW[WeightPos]);
 end;
 
 procedure TNNetSelectiveSSMCL.UploadWeights(const W: array of TNNetVolume);
@@ -44967,6 +45026,13 @@ begin
   inherited Destroy();
 end;
 
+function TNNetMamba2CL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufALog) +
+    OpenCLMemBytes(FBufD) + OpenCLMemBytes(FBufDtBias) +
+    OpenCLMemBytes(FBufNormW);
+end;
+
 procedure TNNetMamba2CL.Compute(ALog, D, DtBias, NormW, X, Y,
   State: TNNetVolume; SeqLen, NumHeads, HeadDim, StateSize, NGroups: integer;
   ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
@@ -45090,6 +45156,14 @@ begin
   if Assigned(FBufVCodes)  then clReleaseMemObject(FBufVCodes);
   if Assigned(FBufVScales) then clReleaseMemObject(FBufVScales);
   inherited Destroy();
+end;
+
+function TNNetFusedSDPACL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufScoreBias) +
+    OpenCLMemBytes(FBufSinkLogits) + OpenCLMemBytes(FBufQKNorm) +
+    OpenCLMemBytes(FBufDiffQ) + OpenCLMemBytes(FBufDiffY) +
+    OpenCLMemBytes(FBufIdentityPlan);
 end;
 
 function TNNetFusedSDPACL.ResultBuffer(): cl_mem;
@@ -45914,6 +45988,13 @@ begin
   inherited Destroy();
 end;
 
+function TNNetFlashAttentionCL.BufferBytes(): int64;
+begin
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufRowKeyEnds) +
+    OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufPartials) +
+    OpenCLMemBytes(FBufY);
+end;
+
 function TNNetFlashAttentionCL.OutputKernel(): TNeuralKernel;
 begin
   Result := FOutputKernel;
@@ -46332,9 +46413,8 @@ end;
 
 function TNNetSAMVisionAttentionCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufPlaneK) +
-    OpenCLMemBytes(FBufPlaneV) + OpenCLMemBytes(FBufPartials) +
-    OpenCLMemBytes(FBufY) + OpenCLMemBytes(FBufRelPosBias) +
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufPlaneK) +
+    OpenCLMemBytes(FBufPlaneV) + OpenCLMemBytes(FBufRelPosBias) +
     OpenCLMemBytes(FBufQkvWeight) + OpenCLMemBytes(FBufQkvBias) +
     OpenCLMemBytes(FBufProjWeight) + OpenCLMemBytes(FBufProjBias) +
     OpenCLMemBytes(FBufRelPos) + OpenCLMemBytes(FBufQKV) +
@@ -46507,9 +46587,8 @@ end;
 
 function TNNetBatchedWindowAttentionCL.BufferBytes(): int64;
 begin
-  Result := OpenCLMemBytes(FBufX) + OpenCLMemBytes(FBufPlaneK) +
-    OpenCLMemBytes(FBufPlaneV) + OpenCLMemBytes(FBufPartials) +
-    OpenCLMemBytes(FBufY) + OpenCLMemBytes(FBufPlanQ) +
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufPlaneK) +
+    OpenCLMemBytes(FBufPlaneV) + OpenCLMemBytes(FBufPlanQ) +
     OpenCLMemBytes(FBufPlanK) + OpenCLMemBytes(FBufPlanV) +
     OpenCLMemBytes(FBufPlanOut) + OpenCLMemBytes(FBufPlaneQ) +
     OpenCLMemBytes(FBufOut) + OpenCLMemBytes(FBufBiasTable) +
@@ -73691,6 +73770,12 @@ begin
   FreeAndNil(FScanCL);
 end;
 
+function TNNetTokenShift.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FScanCL) then Result := Result + FScanCL.BufferBytes();
+end;
+
 function TNNetTokenShift.OpenCLOutputBuffer(): cl_mem;
 begin
   if Assigned(FScanCL) then Result := FScanCL.ResultBuffer()
@@ -75553,6 +75638,12 @@ begin
   FreeAndNil(FScanCL);
 end;
 
+function TNNetDiagonalSSM.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FScanCL) then Result := Result + FScanCL.BufferBytes();
+end;
+
 function TNNetDiagonalSSM.OpenCLOutputBuffer(): cl_mem;
 begin
   if Assigned(FScanCL) then Result := FScanCL.ResultBuffer()
@@ -76392,6 +76483,12 @@ begin
   if Assigned(FScanCL) then FScanCL.ForceStateOnRAM(FDecState);
   inherited DisableOpenCL();
   FreeAndNil(FScanCL);
+end;
+
+function TNNetWKV.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FScanCL) then Result := Result + FScanCL.BufferBytes();
 end;
 
 function TNNetWKV.OpenCLOutputBuffer(): cl_mem;
@@ -77676,6 +77773,12 @@ begin
   ForceOutputOnRAM();
   inherited DisableOpenCL();
   FreeAndNil(FScanCL);
+end;
+
+function TNNetCrossWKV.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FScanCL) then Result := Result + FScanCL.BufferBytes();
 end;
 
 function TNNetCrossWKV.OpenCLOutputBuffer(): cl_mem;
@@ -83851,6 +83954,13 @@ begin
   FreeAndNil(FGatedDeltaNetCL);
 end;
 
+function TNNetGatedDeltaNet.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FGatedDeltaNetCL) then
+    Result := Result + FGatedDeltaNetCL.BufferBytes();
+end;
+
 procedure TNNetGatedDeltaNet.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   // Bare TNNetLayer arming (FHasOpenCL + the shared dot-product kernel) plus the
@@ -86912,6 +87022,13 @@ begin
   FreeAndNil(FSelectiveSSMCL);
 end;
 
+function TNNetSelectiveSSM.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FSelectiveSSMCL) then
+    Result := Result + FSelectiveSSMCL.BufferBytes();
+end;
+
 procedure TNNetSelectiveSSM.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   // Bare TNNetLayer arming (FHasOpenCL + the shared dot-product kernel) plus the
@@ -87716,6 +87833,12 @@ begin
   ForceDecodeStateOnRAM();
   inherited DisableOpenCL();
   FreeAndNil(FMamba2CL);
+end;
+
+function TNNetMamba2.OpenCLBufferBytes(): int64;
+begin
+  Result := inherited OpenCLBufferBytes();
+  if Assigned(FMamba2CL) then Result := Result + FMamba2CL.BufferBytes();
 end;
 
 procedure TNNetMamba2.EnableOpenCL(DotProductKernel: TNeuralKernel);

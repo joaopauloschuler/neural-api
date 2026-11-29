@@ -89830,6 +89830,16 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF OpenCL}
+// L.OpenCLBufferBytes counts at least the result buffer its helper wrote.
+procedure AssertOpenCLBytesCountResult(const What: string; L: TNNetLayer);
+begin
+  TAssert.AssertTrue(What + ': OpenCLBufferBytes ' +
+    IntToStr(L.OpenCLBufferBytes()) + ' must count the result buffer',
+    L.OpenCLBufferBytes() >= int64(L.Output.Size) * SizeOf(TNeuralFloat));
+end;
+{$ENDIF}
+
 procedure TTestNeuralNumerical.GatedDeltaNetResidentChainUnforcedOpenCLParity;
 {$IFDEF OpenCL}
 const
@@ -89880,6 +89890,7 @@ begin
     NNGpu.EnableOpenCL(PlatformId, DeviceId);
     NNGpu.Compute(Input);
     Mixer.ForceOutputOnRAM();
+    AssertOpenCLBytesCountResult('GatedDeltaNet', Mixer);
     MaxDiff := 0;
     for T := 0 to SeqLen - 1 do
       for D := 0 to OutDepth - 1 do
@@ -90170,6 +90181,7 @@ begin
       for ElementPos := 0 to ActGpu.Output.Size - 1 do
         if ActGpu.Output.Raw[ElementPos] = csSentinel then Inc(SentinelSurvivors);
       LGpu.ForceOutputOnRAM();
+      AssertOpenCLBytesCountResult(SelectiveSSMModeName(Mode), LGpu);
       MaxDiff := 0;
       for T := 0 to SeqLen - 1 do
         for D := 0 to Depth - 1 do
@@ -90444,6 +90456,7 @@ begin
       for ElementPos := 0 to ActGpu.Output.Size - 1 do
         if ActGpu.Output.Raw[ElementPos] = csSentinel then Inc(SentinelSurvivors);
       LGpu.ForceOutputOnRAM();
+      AssertOpenCLBytesCountResult(ShapeName, LGpu);
       MaxDiff := 0;
       for ElementPos := 0 to CpuOut.Size - 1 do
       begin
@@ -90692,6 +90705,7 @@ begin
     for ElementPos := 0 to ActGpu.Output.Size - 1 do
       if ActGpu.Output.Raw[ElementPos] = csSentinel then Inc(SentinelSurvivors);
     LGpu.ForceOutputOnRAM();
+    AssertOpenCLBytesCountResult(AClass.ClassName, LGpu);
     MaxDiff := 0;
     for ElementPos := 0 to CpuOut.Size - 1 do
     begin
@@ -90992,6 +91006,8 @@ begin
     for PlacementPos := 0 to PlacementCnt - 1 do
     begin
       GpuCross[PlacementPos].ForceOutputOnRAM();
+      AssertOpenCLBytesCountResult(PlacementNames[PlacementPos],
+        GpuCross[PlacementPos]);
       MaxDiff := 0;
       for ElementPos := 0 to CpuCross[PlacementPos].Output.Size - 1 do
       begin
@@ -91831,6 +91847,12 @@ begin
       LGpu.ForwardGPUCnt);
     TAssert.AssertTrue(What + ': the output stays in OpenCL memory',
       LGpu.OutputBindableOnOpenCL());
+    // The helper counts its flash result buffer, and the layer counts the helper.
+    TAssert.AssertTrue(What + ': FusedSDPACL.BufferBytes counts the result',
+      LGpu.FusedSDPACL.BufferBytes() >=
+        int64(LGpu.Output.Size) * SizeOf(TNeuralFloat));
+    TAssert.AssertTrue(What + ': OpenCLBufferBytes counts FusedSDPACL',
+      LGpu.OpenCLBufferBytes() >= LGpu.FusedSDPACL.BufferBytes());
     TAssert.AssertEquals(What + ': the input source was ' +
       BoolToStr(HostSource, 'uploaded', 'bound'), not HostSource,
       LGpu.PrevOutputOnOpenCL());
