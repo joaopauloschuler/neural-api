@@ -10491,10 +10491,10 @@ type
       procedure Backpropagate(); override;
   end;
 
-  /// Parent of the four norm layers that run on the TNNetTokenNormCL helper:
-  // owns the helper, arms and releases it and answers the output accessors.
+  /// Base of the layer norms: TNNetLayerNorm, TNNetRMSNorm and their per-token forms.
+  // Holds their shared OpenCL path on TNNetTokenNormCL. Do not use it directly.
   // Coded by Claude (AI).
-  TNNetNormWithOpenCL = class(TNNetIdentityWithoutL2)
+  TNNetLayerNormBase = class(TNNetIdentityWithoutL2)
     {$IFDEF OpenCL}
     protected
       FTokenNormCL: TNNetTokenNormCL;
@@ -10503,7 +10503,8 @@ type
       function BindOrStageSourceOnOpenCL(): cl_mem;
     public
       destructor Destroy(); override;
-      // Per-token rule: inference also follows a bindable source of any size.
+      // When requested, or at inference after a source on OpenCL of any size.
+      // TNNetLayerNorm and TNNetRMSNorm replace this rule with their own.
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
@@ -10518,7 +10519,7 @@ type
   // and unit variance, then a learnable per-element scale (gamma) and bias
   // (beta) are applied. Output has the same shape as the input.
   // Coded by Claude (AI).
-  TNNetLayerNorm = class(TNNetNormWithOpenCL)
+  TNNetLayerNorm = class(TNNetLayerNormBase)
     private
       FLayerNormEpsilon: TNeuralFloat;
       FInvStdDev: TNeuralFloat;
@@ -10566,7 +10567,7 @@ type
   // pCenterOutput=false (FStruct[1]=1) keeps the variance around the mean but
   // drops it from the output: x_hat = x / sqrt(var + eps) (Restormer BiasFree).
   // Coded by Claude (AI).
-  TNNetTokenLayerNorm = class(TNNetNormWithOpenCL)
+  TNNetTokenLayerNorm = class(TNNetLayerNormBase)
     private
       FTokenLNEpsilon: TNeuralFloat;
       FElementwiseAffine: boolean;
@@ -10612,7 +10613,7 @@ type
   // per-element scale (gamma) is applied. Output has the same shape as the
   // input. This is a cheaper, transformer-friendly variant of TNNetLayerNorm.
   // Coded by Claude (AI).
-  TNNetRMSNorm = class(TNNetNormWithOpenCL)
+  TNNetRMSNorm = class(TNNetLayerNormBase)
     private
       FRMSNormEpsilon: TNeuralFloat;
       FInvRMS: TNeuralFloat;
@@ -10653,7 +10654,7 @@ type
   // exact per-token RMSNorm Jacobian and accumulates the gain gradient
   // over all tokens.
   // Coded by Claude (AI).
-  TNNetTokenRMSNorm = class(TNNetNormWithOpenCL)
+  TNNetTokenRMSNorm = class(TNNetLayerNormBase)
     private
       FTokenRMSEpsilon: TNeuralFloat;
       FNormalized: TNNetVolume;   // x_hat = x * invRMS, same shape as input
@@ -89947,29 +89948,29 @@ begin
   Result := inherited GetMaxAbsoluteDelta() * 0.01;
 end;
 
-{ TNNetNormWithOpenCL }
+{ TNNetLayerNormBase }
 {$IFDEF OpenCL}
-destructor TNNetNormWithOpenCL.Destroy();
+destructor TNNetLayerNormBase.Destroy();
 begin
   FreeAndNil(FTokenNormCL);
   inherited Destroy();
 end;
 
-function TNNetNormWithOpenCL.WillOpenCL(): boolean;
+function TNNetLayerNormBase.WillOpenCL(): boolean;
 begin
   Result := Assigned(FTokenNormCL) and FHasOpenCL
             and (FShouldOpenCL or FForceOpenCL
                  or ((not FIsTrainable) and PrevOutputOnOpenCL()));
 end;
 
-procedure TNNetNormWithOpenCL.EnableOpenCL(DotProductKernel: TNeuralKernel);
+procedure TNNetLayerNormBase.EnableOpenCL(DotProductKernel: TNeuralKernel);
 begin
   FHasOpenCL := true;
   if not Assigned(FTokenNormCL) then
     FTokenNormCL := TNNetTokenNormCL.Create(FNN);
 end;
 
-procedure TNNetNormWithOpenCL.DisableOpenCL();
+procedure TNNetLayerNormBase.DisableOpenCL();
 begin
   // FTokenNormCL owns the buffer a kept output lives in, so the host copy has
   // to be recovered before the helper goes.
@@ -89978,25 +89979,25 @@ begin
   FreeAndNil(FTokenNormCL);
 end;
 
-function TNNetNormWithOpenCL.OpenCLOutputBuffer(): cl_mem;
+function TNNetLayerNormBase.OpenCLOutputBuffer(): cl_mem;
 begin
   if Assigned(FTokenNormCL) then Result := FTokenNormCL.ResultBuffer()
   else Result := nil;
 end;
 
-function TNNetNormWithOpenCL.OpenCLBufferBytes(): int64;
+function TNNetLayerNormBase.OpenCLBufferBytes(): int64;
 begin
   Result := inherited OpenCLBufferBytes();
   if Assigned(FTokenNormCL) then Result := Result + FTokenNormCL.BufferBytes();
 end;
 
-function TNNetNormWithOpenCL.OpenCLOutputKernel(): TNeuralKernel;
+function TNNetLayerNormBase.OpenCLOutputKernel(): TNeuralKernel;
 begin
   if Assigned(FTokenNormCL) then Result := FTokenNormCL.OutputKernel()
   else Result := nil;
 end;
 
-function TNNetNormWithOpenCL.BindOrStageSourceOnOpenCL(): cl_mem;
+function TNNetLayerNormBase.BindOrStageSourceOnOpenCL(): cl_mem;
 begin
   if PrevOutputOnOpenCLSameSize() then
   begin
@@ -90650,7 +90651,7 @@ begin
   // The result stays on the device for the next layer to bind. WillOpenCL is
   // inference-only, so no host reader is left behind: anything that wants
   // FOutput calls ForceOutputOnRAM, which MoveOutputToRAM answers from the
-  // TNNetNormWithOpenCL output accessors.
+  // TNNetLayerNormBase output accessors.
   FTokenNormCL.Normalize(FOutput, FNeurons[0].FWeights, nil,
     FOutput, {NumSegments=}1, FOutput.Size, {UseMean=}false, FRMSNormEpsilon,
     {pWeightsDirty=}FAfterWeightUpdateHasBeenCalled, SourceBuffer,
