@@ -357,8 +357,8 @@ type
 
   TNeuralSaveBest = (SaveBestAccuracy, SaveBestLoss);
 
-  // Edits pOutputError in place. It arrives as pFoundOutput - pExpectedOutput, which
-  // is d(0.5*SSE)/dOutput, or dCE/dlogit for a SkipBackpropDerivative softmax.
+  // Edits pOutputError in place; it arrives as pFoundOutput - pExpectedOutput
+  // and goes to the last layer as described at TNNet.BackpropagateFromOutputError.
   TNNetOutputErrorProc = procedure(pInput, pExpectedOutput, pFoundOutput,
     pOutputError: TNNetVolume; ThreadId: integer) of object;
 
@@ -543,8 +543,8 @@ type
       property OnAfterStep: TNotifyEvent read FOnAfterStep write FOnAfterStep;
       property OnAfterEpoch: TNotifyEvent read FOnAfterEpoch write FOnAfterEpoch;
       property OnStart: TNotifyEvent read FOnStart write FOnStart;
-      // Backward-pass error hook; nil = default. Sample gating, the reported error,
-      // LossFn and last layers that compute their own error all ignore it.
+      // Backward-pass error hook; nil = default. Sample gating, the reported error and
+      // loss ignore it. How the last layer reads it: TNNet.BackpropagateFromOutputError.
       property OutputErrorFn: TNNetOutputErrorProc read FOutputErrorFn write FOutputErrorFn;
       property Optimizer: TNeuralOptimizer read FOptimizer write SetOptimizer;
       property SaveBest: TNeuralSaveBest read FSaveBest write FSaveBest;
