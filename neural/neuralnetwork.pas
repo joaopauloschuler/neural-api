@@ -1104,6 +1104,12 @@ type
       // True when the weights cannot be trained here: quantized (int8/int4) or
       // borrowed from another layer (LinkWeightsFrom). Coded by Claude (AI).
       function HasInferenceOnlyWeights(): boolean; virtual;
+      // True when optimizer steps, delta merges, delta clipping and weight
+      // decay reach this layer: trainable and not error-only.
+      function TakesOptimizerStep(): boolean; {$IFDEF Release} inline; {$ENDIF}
+      // True when this layer's neurons hold optimizer state of its own, which
+      // InitAdam, InitAdafactor and ClearInertia reset.
+      function OwnsOptimizerState(): boolean; {$IFDEF Release} inline; {$ENDIF}
       // Re-reads the size of FPrevLayer's error buffers into any cache this
       // layer derived from it at wiring time. Default: nothing cached.
       procedure RefreshPrevLayerErrorCaches(); virtual;
@@ -66129,6 +66135,7 @@ procedure TNNetByteProcessing.SumDeltasNoChecks(Origin: TNNetLayer);
 var
   s: string;
 begin
+  if not TakesOptimizerStep() then exit;
   inherited SumDeltasNoChecks(Origin);
   // The base summed TNNetNeuron deltas (this layer has none); fold the engine's
   // online-learned rules back from the clone by overwriting ours with its
@@ -92349,6 +92356,7 @@ var
   LocalInertia: TNeuralFloat;
   LocalCount: TNeuralFloat;
 begin
+  if not TakesOptimizerStep() then exit;
   LocalInertia := 0.9;
   LocalCount := FNeurons[0].FDelta.FData[2];
   if (LocalCount>0) then
@@ -128011,6 +128019,7 @@ begin
     CurrentLayer := FLayers[LayerCnt];
     if CurrentLayer is TNNetIdentityWithoutL2 then Continue;
     if (CurrentLayer.Neurons.Count = 0) or (CurrentLayer.L2Decay <= 0) then Continue;
+    if not CurrentLayer.TakesOptimizerStep() then Continue;
     Factor := 1 - (CurrentLayer.L2Decay * CurrentLayer.LearningRate);
     MaxLayerNeuronPos := CurrentLayer.Neurons.Count - 1;
     for NeuronCnt := 0 to MaxLayerNeuronPos do
@@ -150154,6 +150163,7 @@ begin
     if CurrentLayer is TNNetIdentityWithoutL2 then Continue;
     if CurrentLayer is TNNetChannelZeroCenter then Continue;
     if CurrentLayer.Neurons.Count = 0 then Continue;
+    if not CurrentLayer.TakesOptimizerStep() then Continue;
     MaxLayerNeuronPos := CurrentLayer.Neurons.Count - 1;
     for NeuronCnt := 0 to MaxLayerNeuronPos do
     begin
@@ -154147,7 +154157,7 @@ end;
 
 procedure TNNetLayer.ComputeL2Decay();
 begin
-  if ( (FNeurons.Count > 0) and (FL2Decay > 0) and (not FErrorOnly) ) then
+  if ( (FNeurons.Count > 0) and (FL2Decay > 0) and TakesOptimizerStep() ) then
   begin
     MulWeights( 1 - ( FL2Decay * FLearningRate) );
   end;
@@ -154476,7 +154486,7 @@ begin
   FBeta2Decay := 1;
 
   // Inference-only layers skip Adam optimizer-state allocation (training only).
-  if FIsTrainable then
+  if OwnsOptimizerState() then
   begin
     if (FNeurons.Count > 0) then
     begin
@@ -154609,6 +154619,18 @@ end;
 function TNNetLayer.HasInferenceOnlyWeights(): boolean;
 begin
   Result := Assigned(FWeightOwner);
+end;
+
+function TNNetLayer.TakesOptimizerStep(): boolean;
+begin
+  Result := FIsTrainable and not FErrorOnly;
+end;
+
+// An error-only layer that was not trainable before has freed, quantized or
+// borrowed neurons: no state of its own.
+function TNNetLayer.OwnsOptimizerState(): boolean;
+begin
+  Result := FIsTrainable and ((not FErrorOnly) or FErrorOnlyWasTrainable);
 end;
 
 procedure TNNetLayer.RefreshPrevLayerErrorCaches();
@@ -155116,6 +155138,7 @@ var
   MaxNeurons: integer;
 begin
   MaxNeurons := FNeurons.Count - 1;
+  if not TakesOptimizerStep() then MaxNeurons := -1;
   if MaxNeurons >= 0 then
   begin
     Result := FArrNeurons[0].Delta.GetMaxAbs();
@@ -155143,6 +155166,7 @@ var
   Neuron: TNNetNeuron;
 begin
   MaxNeurons := FNeurons.Count - 1;
+  if not TakesOptimizerStep() then MaxNeurons := -1;
   TotalNorm := 0;
   if MaxNeurons >= 0 then
   begin
@@ -155194,6 +155218,7 @@ var
   MaxNeurons: integer;
   D: TNNetVolume;
 begin
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons >= 0 then
   begin
@@ -155243,6 +155268,7 @@ var
   D: TNNetVolume;
 begin
   Result := 1;
+  if not TakesOptimizerStep() then exit;
   if FNeurons.Count > 0 then
   begin
     MaxNeuronPos := FNeurons.Count - 1;
@@ -155455,8 +155481,8 @@ var
   Cnt: integer;
   N: TNNetNeuron;
 begin
-  // Inference-only (SetTrainable(false)): the training volumes are freed.
-  if not FIsTrainable then exit;
+  // Inference-only layers have no deltas; error-only ones take no step.
+  if not TakesOptimizerStep() then exit;
   if FNeurons.Count > 0 then
   begin
     MaxNeuronPos := FNeurons.Count-1;
@@ -155477,8 +155503,8 @@ var
   D: TNNetVolume;
   Neuron: TNNetNeuron;
 begin
-  // Inference-only (SetTrainable(false)): the training volumes are freed.
-  if not FIsTrainable then exit;
+  // Inference-only layers have no deltas; error-only ones take no step.
+  if not TakesOptimizerStep() then exit;
   if MaxAbsValue <= 0 then exit;
   if FNeurons.Count > 0 then
   begin
@@ -155521,7 +155547,7 @@ var
   N: TNNetNeuron;
 begin
   // Inference-only (SetTrainable(false)): the training volumes are freed.
-  if not FIsTrainable then exit;
+  if not OwnsOptimizerState() then exit;
   if FNeurons.Count > 0 then
   begin
     MaxNeuronPos := FNeurons.Count-1;
@@ -155986,8 +156012,8 @@ var
   NeuronCount, NeuronCountM1: integer;
   N, O: TNNetNeuron;
 begin
-  // Inference-only (SetTrainable(false)): the training volumes are freed.
-  if not FIsTrainable then exit;
+  // Inference-only layers have no deltas; error-only ones take no step.
+  if not TakesOptimizerStep() then exit;
   if FLinkedNeurons then exit;
   NeuronCount := Neurons.Count;
   if NeuronCount > 0 then
@@ -156259,7 +156285,7 @@ procedure TNNetLayer.UpdateWeights();
 var
   Cnt, MaxNeurons: integer;
 begin
-  if FErrorOnly then exit;
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons >= 0 then
   begin
@@ -156285,6 +156311,7 @@ procedure TNNetLayer.CalcAdamDelta();
 var
   Cnt, MaxNeurons: integer;
 begin
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons >= 0 then
   begin
@@ -156303,6 +156330,7 @@ procedure TNNetLayer.UpdateWeightsAdam();
 var
   Cnt, MaxNeurons: integer;
 begin
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   (*
   if FLayerIdx = 55 then
@@ -156324,6 +156352,7 @@ procedure TNNetLayer.CalcLionDelta(pLearningRate, Beta1, Beta2: TNeuralFloat);
 var
   Cnt, MaxNeurons: integer;
 begin
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons >= 0 then
     for Cnt := 0 to MaxNeurons do
@@ -156334,7 +156363,7 @@ procedure TNNetLayer.InitAdafactor();
 var
   Cnt, MaxNeurons: integer;
 begin
-  if not FIsTrainable then exit;
+  if not OwnsOptimizerState() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons >= 0 then
   begin
@@ -156348,6 +156377,7 @@ procedure TNNetLayer.CalcAdafactorDelta(Beta2, Epsilon, Eps1: TNeuralFloat);
 var
   Cnt, MaxNeurons: integer;
 begin
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons >= 0 then
     for Cnt := 0 to MaxNeurons do
@@ -156445,6 +156475,7 @@ var
   Mmat, Omat: TNNetVolume;
   Neuron: TNNetNeuron;
 begin
+  if not TakesOptimizerStep() then exit;
   MaxNeurons := FNeurons.Count - 1;
   if MaxNeurons < 0 then exit;
   lr := FLearningRate;
@@ -156922,7 +156953,6 @@ begin
   // initialize - and per the SetTrainable contract, none are restored here.
   if FDelta = nil then exit;
   FBackInertia2.Resize(FBackInertia);
-  FDelta2.Resize(FDelta);
   FBackInertia.Fill(0);
   FBackInertia2.Fill(0);
   FDelta.Fill(0);
