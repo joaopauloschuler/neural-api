@@ -92320,9 +92320,7 @@ begin
   FNeurons[0].FDelta.Add(0,0,1, CurrentStdDev );
   if (not FBatchUpdate) then
   begin
-    FNeurons[0].UpdateWeights(0.99);
-    FNeurons[0].ClearDelta;
-    AfterWeightUpdate();
+    UpdateWeights();
   end;
   if StdDev > 1 then
   begin
