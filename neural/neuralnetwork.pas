@@ -67144,6 +67144,8 @@ begin
   LocalPrevOutput := FPrevLayer.Output;
   SizeM1 := LocalPrevOutput.Size - 1;
 
+  // Fused pass while training; at inference SetTrainable(False) shrinks the error
+  // volumes, so the else pass writes the output alone.
   if (FOutput.Size = FOutputError.Size) and (FOutputErrorDeriv.Size = FOutput.Size) then
   begin
     for OutputCnt := 0 to SizeM1 do
@@ -67167,7 +67169,15 @@ begin
         FOutputErrorDeriv.FData[OutputCnt] := 4;
       end;
     end;
-  end;
+  end
+  else
+    for OutputCnt := 0 to SizeM1 do
+    begin
+      Value := LocalPrevOutput.FData[OutputCnt];
+      if Value > 0 then FOutput.FData[OutputCnt] := Sqrt(Value)
+      else if Value < 0 then FOutput.FData[OutputCnt] := -Sqrt(-Value)
+      else FOutput.FData[OutputCnt] := 0;
+    end;
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
@@ -67185,6 +67195,8 @@ begin
   LocalPrevOutput := FPrevLayer.Output;
   SizeM1 := LocalPrevOutput.Size - 1;
 
+  // Fused pass while training; at inference SetTrainable(False) shrinks the error
+  // volumes, so the else pass writes the output alone.
   if (FOutput.Size = FOutputError.Size) and (FOutputErrorDeriv.Size = FOutput.Size) then
   begin
     for OutputCnt := 0 to SizeM1 do
@@ -67208,7 +67220,15 @@ begin
         FOutputErrorDeriv.FData[OutputCnt] := 1;
       end;
     end;
-  end;
+  end
+  else
+    for OutputCnt := 0 to SizeM1 do
+    begin
+      Value := LocalPrevOutput.FData[OutputCnt];
+      if Value > 1 then FOutput.FData[OutputCnt] := Sqrt(Value)
+      else if Value < -1 then FOutput.FData[OutputCnt] := -Sqrt(-Value)
+      else FOutput.FData[OutputCnt] := Value;
+    end;
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
@@ -67234,6 +67254,8 @@ begin
   LocalPrevOutput := FPrevLayer.Output;
   SizeM1 := LocalPrevOutput.Size - 1;
 
+  // Fused pass while training; at inference SetTrainable(False) shrinks the error
+  // volumes, so the else pass writes the output alone.
   if (FOutput.Size = FOutputError.Size) and (FOutputErrorDeriv.Size = FOutput.Size) then
   begin
     for OutputCnt := 0 to SizeM1 do
@@ -67257,7 +67279,15 @@ begin
         FOutputErrorDeriv.FData[OutputCnt] := 1;
       end;
     end;
-  end;
+  end
+  else
+    for OutputCnt := 0 to SizeM1 do
+    begin
+      Value := LocalPrevOutput.FData[OutputCnt];
+      if Value > FN then FOutput.FData[OutputCnt] := FN + (Sqrt( (Value-FN)+1 ) - 1)
+      else if Value < -FN then FOutput.FData[OutputCnt] := -FN - (Sqrt( (-Value-FN)+1 ) - 1)
+      else FOutput.FData[OutputCnt] := Value;
+    end;
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
