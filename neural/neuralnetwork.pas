@@ -665,8 +665,8 @@ type
       // cai_gather_copy helper of a layer whose HasGatherCopyPlan is True, made
       // by EnableOpenCL; nil on every other layer.
       FGatherCopyCL: TNNetGatherCopyCL;
-      // True when BuildGatherCopyPlan describes this layer's forward as one
-      // cai_gather_copy. False here.
+      // True when BuildGatherCopyPlan describes the forward as one cai_gather_copy
+      // (false here). A parent's own OpenCL path must then yield to FGatherCopyCL.
       function HasGatherCopyPlan(): boolean; virtual;
       // Describes the forward to Plan, one AddAxis per output axis; called again
       // whenever the source or output shape changed. Does nothing here.
@@ -20336,6 +20336,7 @@ type
       function WillOpenCL(): boolean; override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
+      // FPool2DCL's, else inherited: TNNetDeMaxPool arms FGatherCopyCL instead.
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
       {$ENDIF}
