@@ -6016,6 +6016,7 @@ type
   // selected token offsets into the gather plan's token table. Coded by Claude (AI).
   TNNetTopKTokensCL = class(TMObject)
   private
+    FGather: TNNetGatherCopyCL; // not owned; outlives this helper
     FKernel: TNeuralKernel; // the gather's, not owned
     FMaxScoreKernel, FRankKernel: cl_kernel;
     FBufTokenMax, FBufScores: cl_mem;
@@ -6023,11 +6024,10 @@ type
   public
     constructor Create(Gather: TNNetGatherCopyCL);
     destructor Destroy(); override;
-    // Points Gather's axis-0 table at the TopK tokens of ScoreLayer (score =
+    // Points the gather's axis-0 table at the TopK tokens of ScoreLayer (score =
     // max over Depth), largest first, ties lower index first; binds a resident
-    // ScoreLayer, else uploads it. Gather's plan must be uploaded already.
-    procedure Select(ScoreLayer: TNNetLayer; TopK, TokenStride: integer;
-      Gather: TNNetGatherCopyCL);
+    // ScoreLayer, else uploads it. The gather's plan must be uploaded already.
+    procedure Select(ScoreLayer: TNNetLayer; TopK, TokenStride: integer);
     function BufferBytes(): int64;
   end;
 
@@ -42944,6 +42944,7 @@ end;
 constructor TNNetTopKTokensCL.Create(Gather: TNNetGatherCopyCL);
 begin
   inherited Create();
+  FGather := Gather;
   FKernel := Gather.OutputKernel();
   FMaxScoreKernel := FKernel.CreateKernel('cai_token_max_score');
   FRankKernel := FKernel.CreateKernel('cai_topk_token_rank');
@@ -42959,7 +42960,7 @@ begin
 end;
 
 procedure TNNetTopKTokensCL.Select(ScoreLayer: TNNetLayer; TopK,
-  TokenStride: integer; Gather: TNNetGatherCopyCL);
+  TokenStride: integer);
 var
   bufScores, bufPlan: cl_mem;
   TokenCount, ScoreDepth, TableOffset: longint;
@@ -42985,8 +42986,8 @@ begin
   clSetKernelArg(FMaxScoreKernel, 2, csCLMemSize, @bufScores);
   clSetKernelArg(FMaxScoreKernel, 3, csCLMemSize, @FBufTokenMax);
   FKernel.RunKernel(FMaxScoreKernel, TokenCount);
-  bufPlan := Gather.PlanBuffer();
-  TableOffset := Gather.AxisTableOffset(0);
+  bufPlan := FGather.PlanBuffer();
+  TableOffset := FGather.AxisTableOffset(0);
   clSetKernelArg(FRankKernel, 0, csLongintSize, @TokenCount);
   clSetKernelArg(FRankKernel, 1, csLongintSize, @TopK);
   clSetKernelArg(FRankKernel, 2, csLongintSize, @TokenStride);
@@ -62567,7 +62568,7 @@ begin
     StartTime := Now();
     // The selection rewrites the uploaded token table, so the plan goes first.
     FGatherCopyCL.EnsurePlan(Self);
-    FTopKTokensCL.Select(FScoreLayer, FStruct[0], FOutput.Depth, FGatherCopyCL);
+    FTopKTokensCL.Select(FScoreLayer, FStruct[0], FOutput.Depth);
     FTokensOnOpenCL := true;
     FForwardTime := FForwardTime + (Now() - StartTime);
     inherited Compute();
