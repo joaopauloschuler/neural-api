@@ -12332,22 +12332,27 @@ type
   end;
 
   /// Base of the (SeqLen,1,Depth) recurrent cells whose input gates are
-  // Neurons[0..GateCount-1], each [Depth,1,InputDepth]: the recurrence-independent
-  // W_g x_t + b_g of every step is one packed GEMM before the steps. Weights
-  // written outside the training/loading paths need FlushWeightCache.
+  // Neurons[0..InputProjectionCount-1], each [Depth,1,InputDepth]: the
+  // recurrence-independent W_g x_t + b_g of every step is one packed GEMM before
+  // the steps. Weights written outside the training/loading paths need
+  // FlushWeightCache.
   TNNetInputProjectionCell = class(TNNetLayer)
     protected
-      // (SeqLen,1,GateCount*Depth): gate g of step t at (t*GateCount + g)*Depth.
+      // (SeqLen,1,InputProjectionCount*Depth): gate g of step t at
+      // (t*InputProjectionCount + g)*Depth.
       FInputProjection: TNNetVolume;
-      // Neurons[0..GateCount-1] in PackDotProductRows panels; rebuilt when stale.
+      // Neurons[0..InputProjectionCount-1] in PackDotProductRows panels; rebuilt
+      // when stale.
       FInputRowsPacked: TNNetVolume;
       FInputRowsPackedStale: boolean;
       procedure AfterWeightUpdate(); override;
+      // Input gates projected per step: Neurons[0..InputProjectionCount-1].
+      function InputProjectionCount(): integer; virtual; abstract;
       // Sizes both buffers for the current FOutput / FPrevLayer shapes.
-      procedure SizeInputProjection(GateCount: integer);
-      // FInputProjection := Neurons[0..GateCount-1] . FPrevLayer.FOutput rows +
-      // Neurons[FirstBiasPos + g]; repacks the rows first when they are stale.
-      procedure ComputeInputProjection(GateCount, FirstBiasPos: integer);
+      procedure SizeInputProjection();
+      // FInputProjection := Neurons[0..InputProjectionCount-1] . FPrevLayer.FOutput
+      // rows + Neurons[FirstBiasPos + g]; repacks the rows first when they are stale.
+      procedure ComputeInputProjection(FirstBiasPos: integer);
     public
       constructor Create(); override;
       destructor Destroy(); override;
@@ -12388,6 +12393,8 @@ type
   // the stabilized exp gates with m treated as a stop-gradient constant.
   // Coded by Claude (AI).
   TNNetSLSTMCell = class(TNNetInputProjectionCell)
+    protected
+      function InputProjectionCount(): integer; override;
     private
       FLi, FLf: TNNetVolume;      // cached log-gate args, (SeqLen,1,Depth)
       FIp, FFp: TNNetVolume;      // cached renormalized gates i'_t, f'_t
@@ -12499,6 +12506,8 @@ type
   // a parallel-prefix-scan forward is a future follow-up.
   // Coded by Claude (AI).
   TNNetMinGRU = class(TNNetInputProjectionCell)
+    protected
+      function InputProjectionCount(): integer; override;
     private
       FZ, FHc: TNNetVolume;       // cached z_t, candidate ht~, (SeqLen,1,Depth)
       FHt: TNNetVolume;           // cached h_t, (SeqLen,1,Depth)
@@ -12614,6 +12623,8 @@ type
   // (O(SeqLen*Depth^2)); backward is BPTT carrying only dL/dh_t.
   // Coded by Claude (AI).
   TNNetMinLSTM = class(TNNetInputProjectionCell)
+    protected
+      function InputProjectionCount(): integer; override;
     private
       FF, FI, FHc: TNNetVolume;   // cached f_t, i_t, candidate ht~, (SeqLen,1,Depth)
       FFp, FIp: TNNetVolume;      // cached normalized f'_t, i'_t, (SeqLen,1,Depth)
@@ -12670,6 +12681,8 @@ type
   // W_i* are then [Hidden,1,InputDepth] and the output is (SeqLen,1,Hidden).
   // Coded by Claude (AI).
   TNNetLSTMCell = class(TNNetInputProjectionCell)
+    protected
+      function InputProjectionCount(): integer; override;
     private
       FIg, FFg, FGg, FOg: TNNetVolume; // cached i_t,f_t,g_t,o_t, (SeqLen,1,Depth)
       FC: TNNetVolume;                 // cached c_t, (SeqLen,1,Depth)
@@ -12748,6 +12761,8 @@ type
   // row.
   // Coded by Claude (AI).
   TNNetGRUCell = class(TNNetInputProjectionCell)
+    protected
+      function InputProjectionCount(): integer; override;
     private
       FR, FZ, FN: TNNetVolume;     // cached r_t,z_t,n_t, (SeqLen,1,Depth)
       FWhn: TNNetVolume;           // cached (W_hn h_{t-1}+b_hn), (SeqLen,1,Depth)
@@ -80017,25 +80032,29 @@ begin
     VolumeBytes(FInputRowsPacked);
 end;
 
-procedure TNNetInputProjectionCell.SizeInputProjection(GateCount: integer);
+procedure TNNetInputProjectionCell.SizeInputProjection();
+var
+  ProjectionCount: integer;
 begin
-  FInputProjection.ReSize(FOutput.SizeX, 1, GateCount * FOutput.Depth);
-  FInputRowsPacked.ReSize(GateCount * TNNetVolume.PackedDotProductFloats(
+  ProjectionCount := InputProjectionCount();
+  FInputProjection.ReSize(FOutput.SizeX, 1, ProjectionCount * FOutput.Depth);
+  FInputRowsPacked.ReSize(ProjectionCount * TNNetVolume.PackedDotProductFloats(
     FOutput.Depth, FPrevLayer.FOutput.Depth), 1, 1);
   FInputRowsPackedStale := true;
 end;
 
-procedure TNNetInputProjectionCell.ComputeInputProjection(GateCount,
-  FirstBiasPos: integer);
+procedure TNNetInputProjectionCell.ComputeInputProjection(FirstBiasPos: integer);
 var
   Input: TNNetVolume;
-  GatePos, MaxGatePos, Depth, InputDepth, BlockFloats, ProjectionStride: integer;
+  ProjectionCount, GatePos, MaxGatePos, Depth, InputDepth, BlockFloats,
+  ProjectionStride: integer;
 begin
   Input := FPrevLayer.FOutput;
   Depth := FOutput.Depth;
   InputDepth := Input.Depth;
   BlockFloats := TNNetVolume.PackedDotProductFloats(Depth, InputDepth);
-  MaxGatePos := GateCount - 1;
+  ProjectionCount := InputProjectionCount();
+  MaxGatePos := ProjectionCount - 1;
   if FInputRowsPackedStale then
   begin
     for GatePos := 0 to MaxGatePos do
@@ -80043,7 +80062,7 @@ begin
         FNeurons[GatePos].FWeights.DataPtr, Depth, InputDepth);
     FInputRowsPackedStale := false;
   end;
-  ProjectionStride := GateCount * Depth;
+  ProjectionStride := ProjectionCount * Depth;
   for GatePos := 0 to MaxGatePos do
     TNNetVolume.DotProductsPacked(FInputProjection.GetRawPtr(GatePos * Depth),
       ProjectionStride, FInputRowsPacked.GetRawPtr(GatePos * BlockFloats), Depth,
@@ -80081,6 +80100,11 @@ begin
   inherited Destroy();
 end;
 
+function TNNetSLSTMCell.InputProjectionCount(): integer;
+begin
+  Result := 4;
+end;
+
 procedure TNNetSLSTMCell.SetPrevLayer(pPrevLayer: TNNetLayer);
 var
   Depth, ii: integer;
@@ -80115,7 +80139,7 @@ begin
   FGhNext.ReSize(1, 1, Depth);
   for ii := 0 to 7 do FGradW[ii].ReSize(Depth, 1, Depth);
   for ii := 0 to 3 do FGradB[ii].ReSize(1, 1, Depth);
-  SizeInputProjection(4);
+  SizeInputProjection();
   InitDefault();
 end;
 
@@ -80132,7 +80156,7 @@ begin
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   // b_z + W_z x_t, b_i + W_i x_t, b_f + W_f x_t, b_o + W_o x_t of every step.
-  ComputeInputProjection(4, 8);
+  ComputeInputProjection(8);
   RzPtr := FNeurons[4].FWeights.DataPtr; RiPtr := FNeurons[5].FWeights.DataPtr;
   RfPtr := FNeurons[6].FWeights.DataPtr; RoPtr := FNeurons[7].FWeights.DataPtr;
   SeqLen := FOutput.SizeX;
@@ -80897,6 +80921,11 @@ begin
   inherited Destroy();
 end;
 
+function TNNetMinGRU.InputProjectionCount(): integer;
+begin
+  Result := 2;
+end;
+
 procedure TNNetMinGRU.SetPrevLayer(pPrevLayer: TNNetLayer);
 var
   Depth, ii: integer;
@@ -80925,7 +80954,7 @@ begin
   FGh.ReSize(1, 1, Depth);
   for ii := 0 to 1 do FGradW[ii].ReSize(Depth, 1, Depth);
   for ii := 0 to 1 do FGradB[ii].ReSize(1, 1, Depth);
-  SizeInputProjection(2);
+  SizeInputProjection();
   InitDefault();
 end;
 
@@ -80940,7 +80969,7 @@ begin
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   // b_z + W_z x_t and b_h + W_h x_t of every step.
-  ComputeInputProjection(2, 2);
+  ComputeInputProjection(2);
   SeqLen := FOutput.SizeX;
   Depth := FOutput.Depth;
   SeqLenM1 := SeqLen - 1;
@@ -81508,6 +81537,11 @@ begin
   inherited Destroy();
 end;
 
+function TNNetMinLSTM.InputProjectionCount(): integer;
+begin
+  Result := 3;
+end;
+
 procedure TNNetMinLSTM.SetPrevLayer(pPrevLayer: TNNetLayer);
 var
   Depth, ii: integer;
@@ -81538,7 +81572,7 @@ begin
   FGh.ReSize(1, 1, Depth);
   for ii := 0 to 2 do FGradW[ii].ReSize(Depth, 1, Depth);
   for ii := 0 to 2 do FGradB[ii].ReSize(1, 1, Depth);
-  SizeInputProjection(3);
+  SizeInputProjection();
   InitDefault();
 end;
 
@@ -81553,7 +81587,7 @@ begin
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   // b_f + W_f x_t, b_i + W_i x_t and b_h + W_h x_t of every step.
-  ComputeInputProjection(3, 3);
+  ComputeInputProjection(3);
   SeqLen := FOutput.SizeX;
   Depth := FOutput.Depth;
   SeqLenM1 := SeqLen - 1;
@@ -81769,6 +81803,11 @@ begin
   inherited Destroy();
 end;
 
+function TNNetLSTMCell.InputProjectionCount(): integer;
+begin
+  Result := 4;
+end;
+
 procedure TNNetLSTMCell.SetPrevLayer(pPrevLayer: TNNetLayer);
 var Depth, InputDepth, ii: integer;
 begin
@@ -81836,7 +81875,7 @@ begin
   FGg.ReSize(CacheRows, 1, Depth); FOg.ReSize(CacheRows, 1, Depth);
   FC.ReSize(CacheRows, 1, Depth);  FTanhC.ReSize(CacheRows, 1, Depth);
   FHt.ReSize(CacheRows, 1, Depth);
-  SizeInputProjection(4);
+  SizeInputProjection();
   if FIsTrainable then
   begin
     FGc.ReSize(1, 1, Depth); FGh.ReSize(1, 1, Depth); FGhNext.ReSize(1, 1, Depth);
@@ -81873,7 +81912,7 @@ procedure TNNetLSTMCell.ComputeOpenCL();
 var
   StartTime: double;
   Prev, Wsrc: TNNetVolume;
-  Depth, DepthM1, GateCount, InputDepth, MaxInputPos: integer;
+  Depth, DepthM1, ProjectionStride, InputDepth, MaxInputPos: integer;
   StepPos, MaxStepPos, ProjectionBase: integer;
   g, outd, inn, m, srcBase: integer;
   BiasPtrs: array[0..3] of TNeuralFloatArrPtr;
@@ -81883,7 +81922,7 @@ begin
   Prev := FPrevLayer.FOutput;
   Depth := FOutput.Depth; DepthM1 := Depth - 1;
   InputDepth := Prev.Depth; MaxInputPos := InputDepth - 1;
-  GateCount := 4 * Depth;
+  ProjectionStride := 4 * Depth;
 
   // Pack the four input-weight matrices into one [4*Depth,1,InputDepth] slab in
   // the kernel's INTERLEAVED A layout As[m + in*FNumAs] (FNumAs=4*Depth,
@@ -81891,7 +81930,7 @@ begin
   // Repacked + re-uploaded only on a weight change (FGpuWeightsDirty).
   if FGpuWeightsDirty then
   begin
-    FWiPacked.ReSize(GateCount, 1, InputDepth);
+    FWiPacked.ReSize(ProjectionStride, 1, InputDepth);
     for g := 0 to 3 do
     begin
       Wsrc := FNeurons[g].FWeights;
@@ -81900,7 +81939,7 @@ begin
         m := g * Depth + outd;
         srcBase := outd * InputDepth;
         for inn := 0 to MaxInputPos do
-          FWiPacked.FData[m + inn * GateCount] := Wsrc.FData[srcBase + inn];
+          FWiPacked.FData[m + inn * ProjectionStride] := Wsrc.FData[srcBase + inn];
       end;
     end;
   end;
@@ -81920,7 +81959,7 @@ begin
     for g := 0 to 3 do
       TNNetVolume.Add(FInputProjection.GetRawPtr(ProjectionBase + g * Depth),
         BiasPtrs[g], Depth);
-    Inc(ProjectionBase, GateCount);
+    Inc(ProjectionBase, ProjectionStride);
   end;
   ComputeRecurrence();
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -81929,7 +81968,7 @@ end;
 
 procedure TNNetLSTMCell.ComputeRecurrence();
 var
-  Depth, Depth2, Depth3, GateCount, CacheRows, CacheBase, PrevCacheBase: integer;
+  Depth, Depth2, Depth3, ProjectionStride, CacheRows, CacheBase, PrevCacheBase: integer;
   StepPos, MaxStepPos, HiddenPos, MaxHiddenPos, ProjectionBase: integer;
   ProjI, ProjF, ProjG, ProjO, HPrevRow, CPrevRow, OutRow: TNeuralFloatArrPtr;
   IgRow, FgRow, GgRow, OgRow, CRow, TanhCRow, HtRow: TNeuralFloatArrPtr;
@@ -81940,7 +81979,7 @@ begin
   WhgPtr := FNeurons[6].FWeights.DataPtr; WhoPtr := FNeurons[7].FWeights.DataPtr;
   Depth := FOutput.Depth; MaxHiddenPos := Depth - 1;
   Depth2 := Depth + Depth; Depth3 := Depth2 + Depth;
-  GateCount := Depth3 + Depth;
+  ProjectionStride := Depth3 + Depth;
   MaxStepPos := FOutput.SizeX - 1;
   CacheRows := FC.SizeX;
   PrevCacheBase := 0;
@@ -81993,7 +82032,7 @@ begin
       OutRow^[HiddenPos] := HiddenValue;
     end;
     PrevCacheBase := CacheBase;
-    Inc(ProjectionBase, GateCount);
+    Inc(ProjectionBase, ProjectionStride);
   end;
 end;
 
@@ -82016,7 +82055,7 @@ begin
   end;
   {$ENDIF}
   StartTime := Now();
-  ComputeInputProjection(4, 8);
+  ComputeInputProjection(8);
   ComputeRecurrence();
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
@@ -82216,6 +82255,11 @@ begin
   inherited Destroy();
 end;
 
+function TNNetGRUCell.InputProjectionCount(): integer;
+begin
+  Result := 3;
+end;
+
 procedure TNNetGRUCell.SetPrevLayer(pPrevLayer: TNNetLayer);
 var Depth, ii: integer;
 begin
@@ -82245,7 +82289,7 @@ begin
   FR.ReSize(FOutput.SizeX, 1, Depth); FZ.ReSize(FOutput.SizeX, 1, Depth);
   FN.ReSize(FOutput.SizeX, 1, Depth); FWhn.ReSize(FOutput.SizeX, 1, Depth);
   FHt.ReSize(FOutput.SizeX, 1, Depth);
-  SizeInputProjection(3);
+  SizeInputProjection();
   FGh.ReSize(1, 1, Depth); FGhNext.ReSize(1, 1, Depth);
   for ii := 0 to 5 do FGradW[ii].ReSize(Depth, 1, Depth);
   for ii := 0 to 3 do FGradB[ii].ReSize(1, 1, Depth);
@@ -82273,7 +82317,7 @@ procedure TNNetGRUCell.ComputeOpenCL();
 var
   StartTime: double;
   Prev, Wsrc: TNNetVolume;
-  Depth, DepthM1, GateCount: integer;
+  Depth, DepthM1, ProjectionStride: integer;
   StepPos, MaxStepPos, ProjectionBase: integer;
   g, outd, inn, m, srcBase: integer;
   BiasPtrs: array[0..2] of TNeuralFloatArrPtr;
@@ -82282,7 +82326,7 @@ begin
   StartTime := Now();
   Prev := FPrevLayer.FOutput;
   Depth := FOutput.Depth; DepthM1 := Depth - 1;
-  GateCount := 3 * Depth;
+  ProjectionStride := 3 * Depth;
 
   // Pack W_ir/W_iz/W_in into one [3*Depth,1,Depth] slab in the kernel's
   // INTERLEAVED A layout As[m + in*FNumAs] (FNumAs=3*Depth, FSize=Depth):
@@ -82290,7 +82334,7 @@ begin
   // on a weight change (FGpuWeightsDirty).
   if FGpuWeightsDirty then
   begin
-    FWiPacked.ReSize(GateCount, 1, Depth);
+    FWiPacked.ReSize(ProjectionStride, 1, Depth);
     for g := 0 to 2 do
     begin
       Wsrc := FNeurons[g].FWeights;
@@ -82299,7 +82343,7 @@ begin
         m := g * Depth + outd;
         srcBase := outd * Depth;
         for inn := 0 to DepthM1 do
-          FWiPacked.FData[m + inn * GateCount] := Wsrc.FData[srcBase + inn];
+          FWiPacked.FData[m + inn * ProjectionStride] := Wsrc.FData[srcBase + inn];
       end;
     end;
   end;
@@ -82319,7 +82363,7 @@ begin
     for g := 0 to 2 do
       TNNetVolume.Add(FInputProjection.GetRawPtr(ProjectionBase + g * Depth),
         BiasPtrs[g], Depth);
-    Inc(ProjectionBase, GateCount);
+    Inc(ProjectionBase, ProjectionStride);
   end;
   ComputeRecurrence();
   FForwardTime := FForwardTime + (Now() - StartTime);
@@ -82328,7 +82372,7 @@ end;
 
 procedure TNNetGRUCell.ComputeRecurrence();
 var
-  Depth, Depth2, GateCount, StepBase: integer;
+  Depth, Depth2, ProjectionStride, StepBase: integer;
   StepPos, MaxStepPos, HiddenPos, MaxHiddenPos, ProjectionBase: integer;
   ProjR, ProjZ, ProjN, HPrevRow, OutRow: TNeuralFloatArrPtr;
   RRow, ZRow, NRow, WhnRow, HtRow: TNeuralFloatArrPtr;
@@ -82339,7 +82383,7 @@ begin
   WhnPtr := FNeurons[5].FWeights.DataPtr; BhnPtr := FNeurons[9].FWeights.DataPtr;
   Depth := FOutput.Depth; MaxHiddenPos := Depth - 1;
   Depth2 := Depth + Depth;
-  GateCount := Depth2 + Depth;
+  ProjectionStride := Depth2 + Depth;
   MaxStepPos := FOutput.SizeX - 1;
   StepBase := 0;
   ProjectionBase := 0;
@@ -82387,7 +82431,7 @@ begin
         OutRow^[HiddenPos] := HiddenValue;
       end;
     Inc(StepBase, Depth);
-    Inc(ProjectionBase, GateCount);
+    Inc(ProjectionBase, ProjectionStride);
   end;
 end;
 
@@ -82408,7 +82452,7 @@ begin
   end;
   {$ENDIF}
   StartTime := Now();
-  ComputeInputProjection(3, 6);
+  ComputeInputProjection(6);
   ComputeRecurrence();
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
