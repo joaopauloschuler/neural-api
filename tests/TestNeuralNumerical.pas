@@ -981,6 +981,9 @@ type
     // TNNetLeakyReLU, TNNetBilinearUpsample and TNNetTokenLayerNorm share their
     // host outputs when inference-only; identical to unshared.
     procedure TestShareHostOutputsUpsampleLeakyLayerNorm;
+    // HostOutputStorage is ignored on a layer whose CanShareHostOutput is false
+    // (TNNetInput) and taken by one whose is true; identical to unshared.
+    procedure TestHostOutputStorageNeedsCanShareHostOutput;
     // ShareHostOutputsByLiveness on OpenCL with host-computed layers and a host
     // reader in the pass: identical to unshared; off with per-layer queues.
     procedure TestOpenCLShareHostOutputsByLiveness;
@@ -85410,6 +85413,51 @@ begin
   finally
     Input.Free;
     NetTrainable.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestHostOutputStorageNeedsCanShareHostOutput;
+var
+  NetOff, NetOn: TNNet;
+  Input, InputStorage, SplitStorage: TNNetVolume;
+  Split: TNNetLayer;
+  PassPos, ElementPos, MaxElementPos: integer;
+begin
+  NetOff := BuildLivenessShareTestNet({pTrainable=}false);
+  NetOn := BuildLivenessShareTestNet({pTrainable=}false);
+  Input := TNNetVolume.Create(6, 5, 8);
+  InputStorage := TNNetVolume.Create(6, 5, 8);
+  SplitStorage := TNNetVolume.Create(6, 5, 8);
+  try
+    MaxElementPos := Input.Size - 1;
+    for ElementPos := 0 to MaxElementPos do
+      Input.Raw[ElementPos] := 0.6 * Sin(ElementPos * 0.051) + 0.02;
+    Split := NetOn.Layers[8];
+    AssertTrue('layer 8 is the split', Split is TNNetSplitChannels);
+    // TNNetInput's forward writes nothing: it keeps what Compute copied in.
+    NetOn.Layers[0].HostOutputStorage := InputStorage;
+    Split.HostOutputStorage := SplitStorage;
+    NetOn.ShareHostOutputsByLiveness := true;
+    for PassPos := 0 to 1 do
+    begin
+      NetOff.Compute(Input);
+      NetOn.Compute(Input);
+      AssertEquals('pass ' + IntToStr(PassPos) + ': as unshared', 0,
+        MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+    end;
+    AssertTrue('the input keeps its own storage',
+      Pointer(NetOn.Layers[0].Output.FData) <> Pointer(InputStorage.FData));
+    AssertTrue('the split writes into its HostOutputStorage',
+      Pointer(Split.Output.FData) = Pointer(SplitStorage.FData));
+    AssertEquals('the split output is in the storage', 0,
+      MaxAbsDiffOfVolumes(SplitStorage, NetOff.Layers[8].Output), 0);
+  finally
+    SplitStorage.Free;
+    InputStorage.Free;
+    Input.Free;
     NetOn.Free;
     NetOff.Free;
   end;

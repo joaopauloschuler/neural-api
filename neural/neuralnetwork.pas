@@ -1204,8 +1204,8 @@ type
       // An earlier layer of the net this layer runs after in every forward, a
       // scheduling edge without a read (not saved); liveness sharing follows it.
       property RunsAfter: TNNetLayer read FRunsAfter write SetRunsAfter;
-      // With TNNet.ShareHostOutputsByLiveness the forward writes this output into
-      // Value's storage (equal size; the caller keeps Value alive and unread meanwhile).
+      // With ShareHostOutputsByLiveness the forward writes into Value's storage (equal size and
+      // CanShareHostOutput, else ignored); the caller keeps Value alive and unread meanwhile.
       property HostOutputStorage: TNNetVolume read FHostOutputStorage
         write SetHostOutputStorage;
   end;
@@ -21508,8 +21508,8 @@ type
       // (Re)plans host FOutput sharing when ShareHostOutputsByLiveness and the
       // plan is stale; drops it when sharing is off or a layer is trainable.
       procedure PlanHostOutputSharing();
-      // The volume whose host storage an inference-only Layer holds instead of
-      // its own: its HostOutputStorage, else its alias source's (equal sizes).
+      // The volume whose host storage an inference-only Layer holds instead of its own: its
+      // HostOutputStorage (with CanShareHostOutput), else its alias source's (equal sizes).
       function PlannedHostStorage(Layer: TNNetLayer): TNNetVolume;
       // Drops the plan. KeepStorage: every layer gets its own FOutput storage
       // again; else the layers a plan manages lose theirs until the next plan.
@@ -151107,7 +151107,8 @@ begin
   if Layer.FIsTrainable then exit;
   if Assigned(Layer.FHostOutputStorage) then
   begin
-    if Layer.FHostOutputStorage.Size = Layer.FOutput.Size then
+    if Layer.CanShareHostOutput() and
+      (Layer.FHostOutputStorage.Size = Layer.FOutput.Size) then
       Result := Layer.FHostOutputStorage;
     exit;
   end;
