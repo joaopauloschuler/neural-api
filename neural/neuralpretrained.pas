@@ -13668,8 +13668,9 @@ type
   TStableDiffusionImageConditioner = class(TStableDiffusionConditioner)
   protected
     FSourceImage: TNNetVolume;
-    // EncodeImage's output: the VAE latents of the image, except IC-Light's
-    // start latents and the upscaler's noised low-res RGB image.
+    // EncodeImage's output: the image's VAE latents (not set by a 9-channel
+    // inpainter at strength 1), except IC-Light's start latents and the
+    // upscaler's noised low-res RGB image.
     FImageLatents: TNNetVolume;
     // latents | ExtraChannels, the input of a UNet wider than the latents.
     FUNetInput: TNNetVolume;
@@ -13677,8 +13678,8 @@ type
     FWindowExtraChannels: TNNetVolume;
     // VaeImage := the image in [-1, 1] at the latent grid times VaeScaleFactor.
     procedure ResizeSourceImage(Latents, VaeImage: TNNetVolume); virtual;
-    // From BeginDenoise: FImageLatents := this conditioner's encoding of
-    // VaeImage, the image ResizeSourceImage made.
+    // From BeginDenoise: encodes VaeImage, the image ResizeSourceImage made,
+    // into FImageLatents (see there) and any other per-run inputs.
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); virtual; abstract;
     // Noise := standard-normal (SizeX, SizeY, Depth) unless IsSupplied, when
     // it must already hold that many values.
@@ -13703,8 +13704,8 @@ type
 
   // An image conditioner whose image latents are a VAE latent sample
   // (latent_dist.sample) of the source image (img2img, GLIGEN inpainting).
-  // The exception is TStableDiffusionICLight, which zero-fills the sample noise
-  // and encodes the latent mode, so SetSampleNoise has no effect there.
+  // The exception is TStableDiffusionICLight, which encodes the latent mean
+  // (= the mode) without reading the sample noise: SetSampleNoise has no effect.
   TStableDiffusionSampledImageConditioner = class(TStableDiffusionImageConditioner)
   protected
     // The unit Gaussian noise of the image latent sample.
@@ -13878,8 +13879,8 @@ type
       Image: TNNetVolume; Width, Height: integer);
     function AcceptsUNetInChannels(InChannels,
       LatentChannels: integer): boolean; override;
-    // Zero-fills the inherited sample noise, which the latent mode does not
-    // use, so SetSampleNoise has no effect.
+    // Zero-fills the inherited sample noise so BeginDenoise draws none from the
+    // global RNG; EncodeImage never reads it, so SetSampleNoise has no effect.
     procedure BeginDenoise(Pipeline: TStableDiffusionPipeline;
       Latents: TNNetVolume; TextSeqLen: integer); override;
     // Strength (default 0.9) when StartsFromImage, else 1.
