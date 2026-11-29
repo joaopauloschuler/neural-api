@@ -935,7 +935,7 @@ type
       // weight rows and quantized tables: activations, error buffers, caches.
       function NonWeightBytes(): int64; virtual;
       // OpenCL buffer bytes this layer owns now: FDotCL, FGatherCopyCL and what each
-      // override adds for its class. Partial: embedding tables, KV caches not counted.
+      // override adds. Partial: e.g. embedding tables, KV caches, some helpers uncounted.
       function OpenCLBufferBytes(): int64; virtual;
       // Returns the number of neurons in the layer.
       function CountNeurons(): integer; {$IFDEF Release} inline; {$ENDIF}
@@ -23588,7 +23588,7 @@ type
       // Sum of every layer's NonWeightBytes.
       function NonWeightBytes(): int64;
       // Sum of every layer's OpenCLBufferBytes, each shared output slot counted once.
-      // Partial like the layer method: embedding tables, KV caches not counted.
+      // Partial like the layer method (see there for what is not counted).
       function OpenCLBufferBytes(): int64;
       function SummaryString(): string;
       procedure PrintSummary();
