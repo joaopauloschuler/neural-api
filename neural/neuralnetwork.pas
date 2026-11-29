@@ -23315,8 +23315,8 @@ type
       // for the previously called "compute" forward pass method.
       procedure Backpropagate(pOutput: array of TNeuralFloat); overload;
       procedure BackpropagateForIdx(pOutput: TNNetVolume; const aIdx: array of integer);
-      // Backward pass from a caller-computed last-layer error (dLoss/dOutput,
-      // same size as the output) instead of Output - pOutput: custom losses.
+      // Backward pass seeded with pOutputError as the last layer's error (output size).
+      // Skips ComputeOutputErrorWith; a last layer computing its own error ignores it.
       procedure BackpropagateFromOutputError(pOutputError: TNNetVolume);
       procedure BackpropagateFromLayerAndNeuron(LayerIdx, NeuronIdx: integer; Error: TNeuralFloat);
       // Returns the output.

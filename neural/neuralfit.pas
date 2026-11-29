@@ -357,8 +357,8 @@ type
 
   TNeuralSaveBest = (SaveBestAccuracy, SaveBestLoss);
 
-  // Training-step loss hook: pOutputError arrives holding the default error
-  // pFoundOutput - pExpectedOutput (dLoss/dOutput of 0.5*SSE); edit it in place.
+  // Edits pOutputError in place. It arrives as pFoundOutput - pExpectedOutput, which
+  // is d(0.5*SSE)/dOutput, or dCE/dlogit for a SkipBackpropDerivative softmax.
   TNNetOutputErrorProc = procedure(pInput, pExpectedOutput, pFoundOutput,
     pOutputError: TNNetVolume; ThreadId: integer) of object;
 
@@ -473,7 +473,7 @@ type
       // loops' call sites.
       function NaNGuardTripped(pNN: TNNet): boolean;
       // One training sample's backward pass: Backpropagate(pExpected), or with
-      // OutputErrorFn the hook-edited error held in the pOutputError scratch.
+      // OutputErrorFn, BackpropagateFromOutputError(hook's edit of pFound - pExpected).
       procedure BackpropagateSample(pNN: TNNet; pInput, pExpected, pFound,
         pOutputError: TNNetVolume; ThreadId: integer);
 
@@ -543,8 +543,8 @@ type
       property OnAfterStep: TNotifyEvent read FOnAfterStep write FOnAfterStep;
       property OnAfterEpoch: TNotifyEvent read FOnAfterEpoch write FOnAfterEpoch;
       property OnStart: TNotifyEvent read FOnStart write FOnStart;
-      // Custom training loss: when assigned, each training sample backpropagates
-      // the last-layer error this hook leaves in pOutputError. nil = default.
+      // Backward-pass error hook; nil = default. Sample gating, the reported error,
+      // LossFn and last layers that compute their own error all ignore it.
       property OutputErrorFn: TNNetOutputErrorProc read FOutputErrorFn write FOutputErrorFn;
       property Optimizer: TNeuralOptimizer read FOptimizer write SetOptimizer;
       property SaveBest: TNeuralSaveBest read FSaveBest write FSaveBest;
