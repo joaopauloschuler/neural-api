@@ -4656,8 +4656,8 @@ type
   // length-1 token in cached mode, so the CALLER must encode the token with
   // its ABSOLUTE position t = CacheLength (the running cache length BEFORE
   // the step), not with position 0 derived from the length-1 input SizeX.
-  // Note: subclass attention variants override Compute() and do not honor
-  // the cache; AttentionWeights is not updated by the cached path.
+  // Note: a subclass whose Compute() ignores the cache answers false to
+  // SupportsIncrementalDecode; AttentionWeights is not updated by the cached path.
   // Coded by Claude (AI).
   TNNetScaledDotProductAttention = class(TNNetLayer)
   private
@@ -5020,6 +5020,8 @@ type
     // return those pages to the OS.
     procedure BeginIncrementalDecode(MaxContext: integer;
       pInt8KV: boolean = false); virtual;
+    // False when Compute() ignores the KV cache; BeginIncrementalDecode then refuses.
+    function SupportsIncrementalDecode(): boolean; virtual;
     // Disable the cached path; the layer returns to the normal (training)
     // full-sequence forward.
     procedure EndIncrementalDecode();
@@ -8300,6 +8302,8 @@ type
     // Persistent, lazily-sized backprop gradient accumulators (rule #17).
     FgQn, FgKn: TNNetVolume; // grads w.r.t normalized query/key rows, [SeqLen,1,d_k]
     FQKNormStale: boolean; // the device forward left FQNorm/FKNorm unfilled
+    // [unused | Kn | V] row the cached path hands to AppendCacheToken.
+    FCachePackedRow: TNNetVolume;
     function CurrentScale(): TNeuralFloat;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     {$IFDEF OpenCL}
@@ -8310,6 +8314,9 @@ type
     // the CPU Compute() exactly. Coded by Claude (AI).
     procedure ComputeOpenCL();
     {$ENDIF}
+  protected
+    // The KV-cache forward with L2-normalized cached keys and the live scale.
+    procedure ComputeIncremental(); override;
   public
     constructor Create(d_k: integer; pCausalMask: boolean = false;
       pScale: TNeuralFloat = 1.0); overload;
@@ -8520,6 +8527,8 @@ type
       pAttSpan: integer = 256; pPosBuckets: integer = 256;
       pMaxRelPos: integer = 512); overload;
     procedure Compute(); override;
+    // The relative-position score has no cached form: arming is refused.
+    function SupportsIncrementalDecode(): boolean; override;
     {$IFDEF OpenCL}
     procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
     {$ENDIF}
@@ -8591,6 +8600,8 @@ type
       pLeftMax: integer = 64; pRightMax: integer = 8;
       pWindow: integer = 0); overload;
     procedure Compute(); override;
+    // The relative-position score has no cached form: arming is refused.
+    function SupportsIncrementalDecode(): boolean; override;
     {$IFDEF OpenCL}
     procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
     {$ENDIF}
@@ -8707,6 +8718,8 @@ type
   public
     constructor Create(d_k: integer; pSeqLen: integer); overload;
     procedure Compute(); override;
+    // The window bias matrix has no cached form: arming is refused.
+    function SupportsIncrementalDecode(): boolean; override;
     procedure Backpropagate(); override;
     procedure InitDefault(); override;
     // Copy a SeqLen x SeqLen bias matrix (row i = query, col j = key) into the
@@ -37093,6 +37106,12 @@ begin
       ' MaxContext >= 1. Got ' + IntToStr(MaxContext));
     exit;
   end;
+  if not SupportsIncrementalDecode() then
+  begin
+    FErrorProc(ClassName + '.BeginIncrementalDecode: this layer has no ' +
+      'KV-cache path; it stays on the full-sequence forward.');
+    exit;
+  end;
   if FBidirectionalWindow then
   begin
     FErrorProc('TNNetScaledDotProductAttention.BeginIncrementalDecode: the ' +
@@ -37138,6 +37157,11 @@ begin
   // int8 KV quantization starts OFF (bit-exact FP32 cache) unless requested
   // at Begin; EnableInt8KV can still switch an empty FP32 session over.
   FKVQuantInt8 := pInt8KV;
+end;
+
+function TNNetScaledDotProductAttention.SupportsIncrementalDecode(): boolean;
+begin
+  Result := true;
 end;
 
 procedure TNNetScaledDotProductAttention.EndIncrementalDecode();
@@ -52892,10 +52916,12 @@ begin
   FInvKNorm := TNNetVolume.Create();
   FgQn := TNNetVolume.Create();
   FgKn := TNNetVolume.Create();
+  FCachePackedRow := TNNetVolume.Create(1, 1, 3 * FDk);
 end;
 
 destructor TNNetCosineSimilarityAttention.Destroy();
 begin
+  FCachePackedRow.Free;
   FQNorm.Free;
   FKNorm.Free;
   FInvQNorm.Free;
@@ -52955,6 +52981,11 @@ var
   OutPtr, QnPtr, AttnRowPtr: TNeuralFloatArrPtr;
 begin
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
+  if FCacheEnabled then
+  begin
+    ComputeIncremental();
+    exit;
+  end;
   {$IFDEF OpenCL}
   // Prefill matmuls on the device when OpenCL is enabled and the sequence is
   // long enough to amortize the upload/dispatch (mirrors the parent's gate).
@@ -53027,6 +53058,49 @@ begin
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)
     end;
+  end;
+  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetCosineSimilarityAttention.ComputeIncremental();
+var
+  StartTime: double;
+  p, jStart, MaxTokenPos, RowBytesFP: integer;
+  posPrev, posOut, PrevRowStride, OutRowStride: integer;
+  MaxScore, SumExp, LiveScale: TNeuralFloat;
+  Prev: TNNetVolume;
+  OutPtr, ScoresPtr, PackedRowPtr: TNeuralFloatArrPtr;
+begin
+  Inc(FForwardCPUCnt);
+  StartTime := Now();
+  Prev := FPrevLayer.FOutput;
+  if CacheOverflows(Prev.SizeX) then exit;
+  LiveScale := CurrentScale();
+  // The cache holds normalized keys, so a cached score is a cosine as in Compute.
+  NormalizeQKRows(FQNorm, FKNorm, FInvQNorm, FInvKNorm, FEps);
+  PackedRowPtr := FCachePackedRow.GetRawPtr(0);
+  ScoresPtr := TNeuralFloatArrPtr(@FCacheScores[0]);
+  MaxTokenPos := Prev.SizeX - 1;
+  RowBytesFP := FDk * csNeuralFloatSize;
+  PrevRowStride := Prev.GetRawPos(1, 0);
+  OutRowStride := FOutput.GetRawPos(1, 0);
+  posPrev := 0;
+  posOut := 0;
+  for p := 0 to MaxTokenPos do
+  begin
+    Move(FKNorm.GetRawPtr(p, 0)^, PackedRowPtr^[FDk], RowBytesFP);
+    Move(Prev.GetRawPtr(posPrev + 2 * FDk)^, PackedRowPtr^[2 * FDk], RowBytesFP);
+    AppendCacheToken(PackedRowPtr);
+    jStart := CacheKeyStart();
+    MaxScore := ScoreCachedKeys(FQNorm.GetRawPtr(p, 0), 0, FDk, jStart,
+      LiveScale, -1e30, ScoresPtr);
+    SumExp := TNNetVolume.ExpShiftSum(TNeuralFloatArrPtr(@ScoresPtr^[jStart]),
+      TNeuralFloatArrPtr(@ScoresPtr^[jStart]), MaxScore, FCacheLen - jStart);
+    OutPtr := FOutput.GetRawPtr(posOut);
+    FillChar(OutPtr^, RowBytesFP, 0);
+    if SumExp > 0 then AddCachedValues(OutPtr, ScoresPtr, jStart, 1 / SumExp);
+    Inc(posPrev, PrevRowStride);
+    Inc(posOut, OutRowStride);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
@@ -53770,6 +53844,11 @@ begin
   end;
 end;
 
+function TNNetDisentangledAttention.SupportsIncrementalDecode(): boolean;
+begin
+  Result := false;
+end;
+
 procedure TNNetDisentangledAttention.Compute();
 const
   cMaskFloor = -1e8; // same all-masked-row floor as the parent
@@ -54181,6 +54260,11 @@ begin
     FNeurons[0].InitGaussian(0.02);
     AfterWeightUpdate();
   end;
+end;
+
+function TNNetConformerRelPosAttention.SupportsIncrementalDecode(): boolean;
+begin
+  Result := false;
 end;
 
 procedure TNNetConformerRelPosAttention.Compute();
@@ -54915,6 +54999,11 @@ begin
   Result := FNeurons[0].FWeights;
 end;
 {$ENDIF}
+
+function TNNetWindowAttention.SupportsIncrementalDecode(): boolean;
+begin
+  Result := false;
+end;
 
 procedure TNNetWindowAttention.Compute();
 const

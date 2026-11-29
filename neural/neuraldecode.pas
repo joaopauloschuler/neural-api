@@ -6222,6 +6222,10 @@ begin
     Layer := FNet.Layers[i];
     if Layer is TNNetScaledDotProductAttention then
     begin
+      // A head that ignores the cache would stream wrong tokens; refuse it.
+      if not TNNetScaledDotProductAttention(Layer).SupportsIncrementalDecode() then
+        raise EArgumentException.Create('TNNetStreamingDecoder.Create: layer ' +
+          IntToStr(i) + ' (' + Layer.ClassName + ') has no KV-cache path.');
       n := Length(FSDPAs);
       SetLength(FSDPAs, n + 1);
       FSDPAs[n] := TNNetScaledDotProductAttention(Layer);

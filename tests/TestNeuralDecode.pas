@@ -217,6 +217,10 @@ type
     procedure TestStreamingDecoderGQAMatchesFullForward;
     // TNNetSinkAttention / TNNetDifferentialAttention heads stream exactly.
     procedure TestStreamingDecoderSinkAndDifferentialMatchFullForward;
+    // Cosine and QK-Norm heads stream exactly, for one-token and wider windows.
+    procedure TestStreamingDecoderCosineAndQKNormMatchFullForward;
+    // A head with no KV-cache path refuses arming and the session raises.
+    procedure TestStreamingDecoderRefusesUncachedAttention;
     procedure TestStreamingDecoderLearnedPosMatchesFullForward;
     procedure TestStreamingDecoderSSMMatchesFullForward;
     // Whole recurrent BLOCKS through the session (TNNetRecurrentDecodeBase
@@ -3201,6 +3205,120 @@ begin
   RandSeed := 20261021;
   RunVariant(avSink, 'sink');
   RunVariant(avDifferential, 'differential');
+end;
+
+procedure TTestNeuralDecode.TestStreamingDecoderCosineAndQKNormMatchFullForward;
+const
+  SeqLen = 6;
+  WindowLen = 3;
+  Toks: array[0..5] of integer = (3, 7, 1, 9, 4, 11);
+
+  procedure RunVariant(Variant: TNNetAttentionVariant; const Tag: string);
+  var
+    Full, Twin, WideTwin: TNNet;
+    Session, WideSession: TNNetStreamingDecoder;
+    FullIn, FullOut, WindowIn: TNNetVolume;
+    WindowStart, T, D: integer;
+  begin
+    Full := BuildTinyAttentionVariantLM(SeqLen, Variant);
+    Twin := BuildTinyAttentionVariantLM(1, Variant);
+    WideTwin := BuildTinyAttentionVariantLM(WindowLen, Variant);
+    Session := nil;
+    WideSession := nil;
+    FullIn := TNNetVolume.Create(SeqLen, 1, 1);
+    FullOut := TNNetVolume.Create();
+    WindowIn := TNNetVolume.Create(WindowLen, 1, 1);
+    try
+      Twin.CopyWeights(Full);
+      WideTwin.CopyWeights(Full);
+      Session := TNNetStreamingDecoder.Create(Twin, SeqLen);
+      Session.Reset();
+      AssertStreamMatchesFull(Full, Session, Toks, Tag);
+      // Windows wider than one token (prefill, speculative verify) too.
+      for T := 0 to SeqLen - 1 do FullIn.FData[T] := Toks[T];
+      Full.Compute(FullIn);
+      Full.GetOutput(FullOut);
+      WideSession := TNNetStreamingDecoder.Create(WideTwin, SeqLen);
+      WideSession.Reset();
+      WindowStart := 0;
+      while WindowStart < SeqLen do
+      begin
+        for T := 0 to WindowLen - 1 do
+          WindowIn.FData[T] := Toks[WindowStart + T];
+        WideSession.StepForward(WindowIn, WindowStart);
+        for T := 0 to WindowLen - 1 do
+          for D := 0 to FullOut.Depth - 1 do
+            AssertEquals(Tag + ' window pos ' + IntToStr(WindowStart + T) +
+              ' dim ' + IntToStr(D), FullOut[WindowStart + T, 0, D],
+              WideSession.Output()[T, 0, D], 1e-5);
+        Inc(WindowStart, WindowLen);
+      end;
+    finally
+      WindowIn.Free;
+      FullOut.Free;
+      FullIn.Free;
+      WideSession.Free;
+      Session.Free;
+      WideTwin.Free;
+      Twin.Free;
+      Full.Free;
+    end;
+  end;
+
+begin
+  RandSeed := 20261129;
+  RunVariant(avCosineSimilarity, 'cosine');
+  RunVariant(avQKNorm, 'qknorm');
+end;
+
+procedure TTestNeuralDecode.TestStreamingDecoderRefusesUncachedAttention;
+const
+  SeqLen = 6;
+  Dk = 4;
+var
+  NN: TNNet;
+  Attn: TNNetDisentangledAttention;
+  X, Before: TNNetVolume;
+  Session: TNNetStreamingDecoder;
+  Raised: boolean;
+begin
+  RandSeed := 20261130;
+  NN := TNNet.Create();
+  X := TNNetVolume.Create(SeqLen, 1, 3 * Dk);
+  Before := TNNetVolume.Create();
+  Session := nil;
+  try
+    NN.AddLayer(TNNetInput.Create(SeqLen, 1, 3 * Dk));
+    Attn := TNNetDisentangledAttention.Create(Dk, true);
+    NN.AddLayer(Attn);
+    X.RandomizeGaussian();
+    NN.Compute(X);
+    NN.GetOutput(Before);
+    AssertFalse('disentangled attention has no KV-cache path',
+      Attn.SupportsIncrementalDecode());
+    // Arming directly is refused: the full-width forward keeps working.
+    Attn.BeginIncrementalDecode(16);
+    AssertFalse('cache stays off', Attn.CacheEnabled);
+    AssertEquals('attention map keeps its keys', SeqLen,
+      Attn.AttentionWeights.SizeX);
+    AssertEquals('attention map keeps its queries', SeqLen,
+      Attn.AttentionWeights.SizeY);
+    NN.Compute(X);
+    AssertEquals('forward unchanged', 0, NN.GetLastLayer().Output.SumDiff(Before), 0);
+    Raised := false;
+    try
+      Session := TNNetStreamingDecoder.Create(NN, 16);
+    except
+      on EArgumentException do Raised := true;
+    end;
+    AssertTrue('streaming session over it raises', Raised);
+    AssertFalse('cache still off after the refused session', Attn.CacheEnabled);
+  finally
+    Session.Free;
+    Before.Free;
+    X.Free;
+    NN.Free;
+  end;
 end;
 
 // Grouped-Query Attention nets must stream exactly through the same KV-cache
