@@ -21469,7 +21469,9 @@ type
     protected
       // ClearOverwrittenOutputFlags, and ends the half source copies of the pass.
       procedure FinishForwardPass(FromLayerIdx, EndLayerIdx: integer); override;
-      // Waits for the net's shared queue (FDotProductKernel).
+    public
+      // Waits for the net's shared queue (FDotProductKernel) when a non-blocking
+      // upload may still read host memory; a caller of ComputeSerial ends with it.
       procedure DrainOpenCLQueue(); override;
     private
       {$ENDIF}
@@ -114757,8 +114759,8 @@ begin
   else if OwnerPos < SourcePos then Result := FUploadBuffers[OwnerPos]
   else
   begin
-    // Blocking: a forward whose last layer ends on the host does not drain
-    // this queue, and the next forward rewrites the source on the host.
+    // Blocking: a layer loop run outside a TNNet forward drains no queue and
+    // may rewrite the source on the host at once.
     Source.ForceOutputOnRAM();
     Result := FOutputKernel.EnsureWriteBuffer(FUploadBuffers[SourcePos],
       FUploadBufBytes[SourcePos], FPrevOutput[SourcePos], true, true);
@@ -118911,8 +118913,8 @@ begin
       end
       else
       begin
-        // Blocking: a forward whose last layer ends on the host does not drain
-        // this queue, and the next forward rewrites the source on the host.
+        // Blocking: a layer loop run outside a TNNet forward drains no queue and
+        // may rewrite the source on the host at once.
         Source.ForceOutputOnRAM();
         FOutputKernel.WriteBufferAt(FOutputBuffer, DestOffsetBytes, SourceBytes,
           FPrevOutput[SourcePos].GetRawPtr(0), CL_TRUE);
@@ -148750,14 +148752,17 @@ begin
     else ComputeSerial(FromLayerIdx, EndLayerIdx);
   {$IFDEF OpenCL}
   StartOpenCLQueueTime := Now();
-  // A full forward settles the logits on the host. A forward cut short, or
-  // one whose caller keeps the last output in OpenCL memory, has no host
-  // reader, so it only drains the queue: the upload of the next input must
-  // not overtake a non-blocking write still reading the host buffers of
-  // this pass.
-  if (EndLayerIdx = GetLastLayerIdx()) and not FKeepLastOutputOnOpenCL
-    then GetLastLayer().ForceOutputOnRAM()
-    else if Assigned(FDotProductKernel) then FDotProductKernel.Finish();
+  // No non-blocking upload of this pass may outlive it: the next forward
+  // rewrites host buffers. A full forward settles the logits on the host, and
+  // that blocking read already drains the queue unless the last layer ran on
+  // the host; a forward cut short, or one whose caller keeps the last output
+  // in OpenCL memory, has no host reader and drains the queue.
+  if (EndLayerIdx = GetLastLayerIdx()) and not FKeepLastOutputOnOpenCL then
+  begin
+    GetLastLayer().ForceOutputOnRAM();
+    DrainOpenCLQueue();
+  end
+  else if Assigned(FDotProductKernel) then FDotProductKernel.Finish();
   FNNetForwardTimeQueueOpenCL := FNNetForwardTimeQueueOpenCL +
     (Now() - StartOpenCLQueueTime);
   {$ENDIF}
@@ -153548,8 +153553,8 @@ begin
   end
   else
   begin
-    // Blocking: a forward whose last layer ends on the host does not drain
-    // this queue, and the next forward rewrites pSource.Output on the host.
+    // Blocking: a layer loop run outside a TNNet forward drains no queue and
+    // may rewrite pSource.Output on the host at once.
     pSource.ForceOutputOnRAM();
     pConsumerKernel.WriteBuffer(pUploadBuffer, pSource.Output, CL_TRUE);
     Result := pUploadBuffer;

@@ -70639,6 +70639,7 @@ begin
     NN.ComputeSerial(FirstRoIAlignIdx);
     {$IFDEF OpenCL}
     NN.GetLastLayer().ForceOutputOnRAM();
+    NN.DrainOpenCLQueue();
     {$ENDIF}
   end
   else NN.Compute(LevelFeats);
@@ -121300,6 +121301,7 @@ begin
     end;
     FNet.ComputeSerial(FTailEndIdx + 1);
     FNet.GetLastLayer().ForceOutputOnRAM();
+    {$IFDEF OpenCL} FNet.DrainOpenCLQueue(); {$ENDIF}
   end;
   Eps.Copy(FNet.GetLastLayer().Output);
 end;

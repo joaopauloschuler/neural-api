@@ -307,7 +307,8 @@ type
       // DoWrite=false skips the upload (reuse the resident contents) - safe when
       // V is unchanged since the last write: a reallocation (first call or any
       // growth) uploads regardless, because the fresh handle holds nothing.
-      // pBlocking=true returns only after the upload, so V may change at once.
+      // pBlocking=true: V may change at once. Otherwise only after the queue
+      // drains, which every TNNet forward does before it returns.
       function EnsureWriteBuffer(var buf: cl_mem; var capBytes: csize_t;
         V: TNNetVolume; DoWrite: boolean = true;
         pBlocking: boolean = false): cl_mem;

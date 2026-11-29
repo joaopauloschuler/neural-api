@@ -1242,6 +1242,8 @@ type
     // TNNetBoxFilter OpenCL forward vs CPU, and in a resident chain.
     procedure BoxFilterOpenCLParity;
     procedure BoxFilterResidentChainOpenCL;
+    // A resident side branch fed by a non-blocking upload, last layer on the host.
+    procedure BoxFilterSideBranchUploadDrainedOpenCL;
     // TNNetConvGRUCell OpenCL forward vs CPU, and in a resident chain with
     // ForceOpenCL off.
     procedure ConvGRUCellOpenCLParity;
@@ -98018,6 +98020,69 @@ begin
     WriteLn('  box filter resident chain: max|diff|=', MaxDiff:0:9);
     AssertTrue('box filter resident chain vs CPU max |diff| = ' +
       FloatToStr(MaxDiff), MaxDiff < 1e-4);
+  finally
+    OutCPU.Free; Input.Free; NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// TNNetInput -> TNNetBoxFilter (resident, no host reader) and TNNetInput ->
+// TNNetCrop on the host as the last layer: no forward may return while the
+// filter's non-blocking upload still reads the input on the host. Without the
+// drain PoCL corrupted about half of these results. Coded by Claude (AI).
+procedure TTestNeuralNumerical.BoxFilterSideBranchUploadDrainedOpenCL;
+{$IFDEF OpenCL}
+const
+  InW = 512;
+  InH = 512;
+  InDepth = 4;
+  RoundCount = 8;
+var
+  NN: TNNet;
+  Input, OutCPU: TNNetVolume;
+  Filter, Last: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  RoundPos: integer;
+  MaxDiff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  RandSeed := 4345;
+  NN := TNNet.Create();
+  Input := TNNetVolume.Create(InW, InH, InDepth);
+  OutCPU := TNNetVolume.Create();
+  try
+    Input.RandomizeGaussian();
+    NN.AddLayer(TNNetInput.Create(InW, InH, InDepth));
+    Filter := NN.AddLayer(TNNetBoxFilter.Create(1));
+    Last := NN.AddLayerAfter(TNNetCrop.Create(0, 0, 1, 1), NN.Layers[0]);
+    NN.SetTrainable(False, False);
+    NN.Compute(Input);
+    OutCPU.Copy(Filter.Output);
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Last.DisableOpenCL();
+    for RoundPos := 1 to RoundCount do
+    begin
+      NN.Compute(Input);
+      AssertFalse('a forward returned with an upload still pending',
+        Filter.OpenCLOutputKernel().HasPendingUploads());
+      // What the next forward does first: rewrite the input on the host.
+      NN.Layers[0].Output.Fill(1e6);
+      AssertTrue('the filter output must be readable', Filter.ForceOutputOnRAM());
+      MaxDiff := MaxAbsDiffOfVolumes(OutCPU, Filter.Output);
+      AssertTrue('round ' + IntToStr(RoundPos) + ' filter vs CPU max |diff| = ' +
+        FloatToStr(MaxDiff), MaxDiff < 1e-4);
+    end;
+    AssertEquals('the filter must run in OpenCL', RoundCount, Filter.ForwardGPUCnt);
+    AssertEquals('the last layer must run on the host', 0, Last.ForwardGPUCnt);
   finally
     OutCPU.Free; Input.Free; NN.Free;
   end;
