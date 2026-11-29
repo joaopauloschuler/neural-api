@@ -14619,10 +14619,16 @@ type
       procedure InitDefault(); override;
   end;
 
-  /// Parent of the two-source multiplies that run on cai_cell_mul: owns the
-  // kernel handle and the OpenCL buffers, and launches the product.
+  /// Parent of the two-source multiplies: wires the sources A and B, and on
+  // OpenCL owns the cai_cell_mul handle and buffers and launches the product.
   // Coded by Claude (AI).
-  TNNetMulBySourceBase = class(TNNetChannelTransformBase)
+  TNNetMulBySourceBase = class(TNNetIdentityWithoutL2)
+    private
+      procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
+    protected
+      // A is the previous layer, whose shape the output takes; B multiplies it.
+      FLayerAIdx, FLayerBIdx: integer;
+      FLayerA, FLayerB: TNNetLayer;
     {$IFDEF OpenCL}
     protected
       // Net-wide cai_cell_mul handle, borrowed from FNN in EnableOpenCL; the net
@@ -14642,7 +14648,12 @@ type
       // FMulBuffer := BufferA * BufferB, B broadcast with period BSize; the
       // product stays in OpenCL memory.
       procedure RunCellMulOpenCL(BufferA, BufferB: cl_mem; BSize: longint);
+    {$ENDIF}
     public
+      constructor Create(LayerA, LayerB: TNNetLayer); reintroduce; overload;
+      constructor Create(LayerAIdx, LayerBIdx: integer); reintroduce; overload;
+      procedure AppendInputLayers(pList: TList); override;
+    {$IFDEF OpenCL}
       destructor Destroy(); override;
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       procedure DisableOpenCL(); override;
@@ -14652,10 +14663,12 @@ type
   end;
 
   // This is an experimental class. Do not use it.
+  // A is the layer with channels; B holds one multiplier per channel of A.
   TNNetChannelMulByLayer = class(TNNetMulBySourceBase)
     private
-      FLayerWithChannelsIdx, FLayerMulIdx: integer;
-      FLayerWithChannels, FLayerMul: TNNetLayer;
+      // Depth-long error for B: the per-channel mean of OutputError * A.
+      FLayerBError: TNNetVolume;
+      FOutputChannelSize: TNeuralFloat;
       {$IFDEF OpenCL}
       // Multiplies the resident per-token source by the per-channel operand
       // (bound or uploaded) into FMulBuffer. The caller checks WillOpenCL().
@@ -14665,21 +14678,19 @@ type
     public
       constructor Create(LayerWithChannels, LayerMul: TNNetLayer); reintroduce; overload;
       constructor Create(LayerWithChannelsIdx, LayerMulIdx: integer); reintroduce; overload;
+      destructor Destroy(); override;
       {$IFDEF OpenCL}
       procedure EnableOpenCL(DotProductKernel: TNeuralKernel); override;
       function WillOpenCL(): boolean; override;
       {$ENDIF}
       procedure Compute(); override;
       procedure Backpropagate(); override;
-      procedure AppendInputLayers(pList: TList); override;
   end;
 
   /// This layer multiplies each cell from one branch to each cell from another
   // branch.
   TNNetCellMulByCell = class(TNNetMulBySourceBase)
     private
-      FLayerAIdx, FLayerBIdx: integer;
-      FLayerA, FLayerB: TNNetLayer;
       {$IFDEF OpenCL}
       // Multiplies the two already-resident source outputs into FMulBuffer and
       // leaves the product there. The caller checks WillOpenCL().
@@ -14687,15 +14698,12 @@ type
       {$ENDIF}
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     public
-      constructor Create(LayerA, LayerB: TNNetLayer); reintroduce; overload;
-      constructor Create(LayerAIdx, LayerBIdx: integer); reintroduce; overload;
       {$IFDEF OpenCL}
       function WillOpenCL(): boolean; override;
       {$ENDIF}
       procedure Compute(); override;
       function CanShareHostOutput(): boolean; override;
       procedure Backpropagate(); override;
-      procedure AppendInputLayers(pList: TList); override;
   end;
 
   /// TNNetAdaIN: Adaptive Instance Normalization (Huang & Belongie 2017).
@@ -65047,12 +65055,7 @@ end;
 
 procedure TNNetCellMulByCell.SetPrevLayer(pPrevLayer: TNNetLayer);
 begin
-  FLayerA := pPrevLayer.NN.Layers[FLayerAIdx];
-  FLayerB := pPrevLayer.NN.Layers[FLayerBIdx];
-  FLayerA.IncDepartingBranchesCnt();
-  FLayerB.IncDepartingBranchesCnt();
-  inherited SetPrevLayer(FLayerA);
-  SetNumWeightsForAllNeurons(1, 1, 1);
+  inherited SetPrevLayer(pPrevLayer);
   if FLayerA.Output.Size <> FLayerB.Output.Size then
   begin
     FErrorProc('TNNetCellMulByLayer - A size is ' +
@@ -65062,12 +65065,22 @@ begin
   end;
 end;
 
-constructor TNNetCellMulByCell.Create(LayerA, LayerB: TNNetLayer);
+{ TNNetMulBySourceBase }
+procedure TNNetMulBySourceBase.SetPrevLayer(pPrevLayer: TNNetLayer);
+begin
+  FLayerA := pPrevLayer.NN.Layers[FLayerAIdx];
+  FLayerB := pPrevLayer.NN.Layers[FLayerBIdx];
+  FLayerA.IncDepartingBranchesCnt();
+  FLayerB.IncDepartingBranchesCnt();
+  inherited SetPrevLayer(FLayerA);
+end;
+
+constructor TNNetMulBySourceBase.Create(LayerA, LayerB: TNNetLayer);
 begin
   Self.Create(LayerA.LayerIdx, LayerB.LayerIdx);
 end;
 
-constructor TNNetCellMulByCell.Create(LayerAIdx, LayerBIdx: integer);
+constructor TNNetMulBySourceBase.Create(LayerAIdx, LayerBIdx: integer);
 begin
   inherited Create();
   FLayerAIdx := LayerAIdx;
@@ -65078,11 +65091,19 @@ begin
   FMulKernel := nil;
   FMulBuffer := nil;
   FMulBufSize := 0;
+  FMulUploadBuffer := nil;
+  FMulUploadCapBytes := 0;
   {$ENDIF}
 end;
 
+procedure TNNetMulBySourceBase.AppendInputLayers(pList: TList);
+begin
+  inherited AppendInputLayers(pList);
+  if Assigned(FLayerA) then pList.Add(FLayerA);
+  if Assigned(FLayerB) then pList.Add(FLayerB);
+end;
+
 {$IFDEF OpenCL}
-{ TNNetMulBySourceBase }
 destructor TNNetMulBySourceBase.Destroy();
 begin
   ReleaseMulOpenCL();
@@ -88893,17 +88914,14 @@ end;
 
 procedure TNNetChannelMulByLayer.SetPrevLayer(pPrevLayer: TNNetLayer);
 begin
-  FLayerWithChannels := pPrevLayer.NN.Layers[FLayerWithChannelsIdx];
-  FLayerMul := pPrevLayer.NN.Layers[FLayerMulIdx];
-  FLayerWithChannels.IncDepartingBranchesCnt();
-  FLayerMul.IncDepartingBranchesCnt();
-  inherited SetPrevLayer(FLayerWithChannels);
-  SetNumWeightsForAllNeurons(1, 1, 1);
-  if FLayerWithChannels.Output.Depth <> FLayerMul.Output.Size then
+  inherited SetPrevLayer(pPrevLayer);
+  FLayerBError.ReSize(1,1,FOutput.Depth);
+  FOutputChannelSize := FOutput.SizeX * FOutput.SizeY;
+  if FLayerA.Output.Depth <> FLayerB.Output.Size then
   begin
     FErrorProc('TNNetChannelMulByLayer - Channels in origin ' +
-      IntToStr(FLayerWithChannels.Output.Depth) +
-      ' do not match operand size ' + IntToStr(FLayerMul.Output.Size)
+      IntToStr(FLayerA.Output.Depth) +
+      ' do not match operand size ' + IntToStr(FLayerB.Output.Size)
     );
   end;
 end;
@@ -88915,18 +88933,15 @@ end;
 
 constructor TNNetChannelMulByLayer.Create(LayerWithChannelsIdx, LayerMulIdx: integer);
 begin
-  inherited Create();
-  FLayerWithChannelsIdx := LayerWithChannelsIdx;
-  FLayerMulIdx := LayerMulIdx;
-  FStruct[0] := LayerWithChannelsIdx;
-  FStruct[1] := LayerMulIdx;
-  {$IFDEF OpenCL}
-  FMulKernel := nil;
-  FMulBuffer := nil;
-  FMulBufSize := 0;
-  FMulUploadBuffer := nil;
-  FMulUploadCapBytes := 0;
-  {$ENDIF}
+  inherited Create(LayerWithChannelsIdx, LayerMulIdx);
+  FLayerBError := TNNetVolume.Create();
+  FOutputChannelSize := 1;
+end;
+
+destructor TNNetChannelMulByLayer.Destroy();
+begin
+  FLayerBError.Free;
+  inherited Destroy();
 end;
 
 {$IFDEF OpenCL}
@@ -88944,15 +88959,15 @@ begin
   // reads both source outputs on the host.
   if FIsTrainable or (not FHasOpenCL) then exit;
   if (not Assigned(FMulKernel)) or (not Assigned(FMulBuffer)) then exit;
-  if (not Assigned(FLayerWithChannels)) or (not Assigned(FLayerMul)) then exit;
+  if (not Assigned(FLayerA)) or (not Assigned(FLayerB)) then exit;
   // MulChannels RAISES on a size mismatch, so the device path answers False on
   // the shapes that would raise rather than indexing past a buffer.
-  if (FLayerWithChannels.Output.Size <> FOutput.Size) or
-     (FLayerMul.Output.Size <> FOutput.Depth) or
+  if (FLayerA.Output.Size <> FOutput.Size) or
+     (FLayerB.Output.Size <> FOutput.Depth) or
      (FOutput.Size > FMulBufSize) then exit;
   // A host-only operand is uploaded into FMulUploadBuffer by ComputeOpenCL.
-  Result := FLayerWithChannels.OutputBindableOnOpenCL() and
-    (FLayerMul.OutputBindableOnOpenCL() or (Assigned(FMulUploadBuffer) and
+  Result := FLayerA.OutputBindableOnOpenCL() and
+    (FLayerB.OutputBindableOnOpenCL() or (Assigned(FMulUploadBuffer) and
     (FMulUploadCapBytes >= csize_t(FOutput.Depth) * csNeuralFloatSize)));
 end;
 
@@ -88960,10 +88975,9 @@ procedure TNNetChannelMulByLayer.ComputeOpenCL();
 var
   BufferWithChannels, BufferMul: cl_mem;
 begin
-  // WillOpenCL admits only a bindable FLayerWithChannels, so it never uploads.
-  BufferWithChannels := BindOrUploadOpenCLOperand(FLayerWithChannels,
-    FMulKernel, nil);
-  BufferMul := BindOrUploadOpenCLOperand(FLayerMul, FMulKernel,
+  // WillOpenCL admits only a bindable FLayerA, so it never uploads.
+  BufferWithChannels := BindOrUploadOpenCLOperand(FLayerA, FMulKernel, nil);
+  BufferMul := BindOrUploadOpenCLOperand(FLayerB, FMulKernel,
     FMulUploadBuffer);
   // One operand per channel: cai_cell_mul broadcasts it over the positions.
   RunCellMulOpenCL(BufferWithChannels, BufferMul, FOutput.Depth);
@@ -88984,23 +88998,23 @@ begin
     exit;
   end;
   Inc(FForwardCPUCnt);
-  // FLayerWithChannels is the previous layer, which inherited Compute brings
-  // back; FLayerMul is the second input edge, read on the host by MulChannels.
-  if Assigned(FLayerMul) then FLayerMul.ForceOutputOnRAM();
+  // FLayerA is the previous layer, which inherited Compute brings back;
+  // FLayerB is the second input edge, read on the host by MulChannels.
+  if Assigned(FLayerB) then FLayerB.ForceOutputOnRAM();
   FOutputOnOpenCL := false;
   FOutputOnRAM := true;
   {$ENDIF}
   inherited Compute;
   {$IFDEF Debug}
-  if FLayerWithChannels.Output.Depth <> FLayerMul.Output.Size then
+  if FLayerA.Output.Depth <> FLayerB.Output.Size then
   begin
     FErrorProc('TNNetChannelMulByLayer - Channels in origin ' +
-      IntToStr(FLayerWithChannels.Output.Depth) +
-      ' does not match operand size ' + IntToStr(FLayerMul.Output.Size)
+      IntToStr(FLayerA.Output.Depth) +
+      ' does not match operand size ' + IntToStr(FLayerB.Output.Size)
     );
   end;
   {$ENDIF}
-  FOutput.MulChannels(FLayerMul.Output);
+  FOutput.MulChannels(FLayerB.Output);
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
@@ -89012,20 +89026,20 @@ begin
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
   StartTime := Now();
-  // Calculates the FLayerWithChannels Error
+  // Calculates the FLayerA Error
   FOutputErrorDeriv.Copy(FOutputError);
-  FOutputErrorDeriv.MulChannels(FLayerMul.Output);
-  FLayerWithChannels.OutputError.Add(FOutputErrorDeriv);
-  // Calculates the FLayerMul Error
+  FOutputErrorDeriv.MulChannels(FLayerB.Output);
+  FLayerA.OutputError.Add(FOutputErrorDeriv);
+  // Calculates the FLayerB Error
   FOutputErrorDeriv.Copy(FOutputError);
-  FOutputErrorDeriv.Mul(FLayerWithChannels.Output);
-  FAuxDepth.Fill(0);
-  FAuxDepth.AddSumChannel(FOutputErrorDeriv);
-  FAuxDepth.Divi(FOutputChannelSize);
-  FLayerMul.OutputError.Add(FAuxDepth);
+  FOutputErrorDeriv.Mul(FLayerA.Output);
+  FLayerBError.Fill(0);
+  FLayerBError.AddSumChannel(FOutputErrorDeriv);
+  FLayerBError.Divi(FOutputChannelSize);
+  FLayerB.OutputError.Add(FLayerBError);
   FBackwardTime := FBackwardTime + (Now() - StartTime);
-  FLayerWithChannels.Backpropagate();
-  FLayerMul.Backpropagate();
+  FLayerA.Backpropagate();
+  FLayerB.Backpropagate();
 end;
 
 constructor TNNetCellBias.Create();
@@ -146996,8 +147010,7 @@ function TNNet.ShouldIncDepartingBranchesCnt(pLayer: TNNetLayer):boolean;
 begin
   Result := Not(
     (pLayer is TNNetConcatBase) or
-    (pLayer is TNNetChannelMulByLayer) or
-    (pLayer is TNNetCellMulByCell) or
+    (pLayer is TNNetMulBySourceBase) or
     (pLayer is TNNetDotProducts)
   );
 end;
@@ -154402,20 +154415,6 @@ procedure TNNetCrossWKV.AppendInputLayers(pList: TList);
 begin
   inherited AppendInputLayers(pList);
   if Assigned(FKVLayer) then pList.Add(FKVLayer);
-end;
-
-procedure TNNetChannelMulByLayer.AppendInputLayers(pList: TList);
-begin
-  inherited AppendInputLayers(pList);
-  if Assigned(FLayerWithChannels) then pList.Add(FLayerWithChannels);
-  if Assigned(FLayerMul) then pList.Add(FLayerMul);
-end;
-
-procedure TNNetCellMulByCell.AppendInputLayers(pList: TList);
-begin
-  inherited AppendInputLayers(pList);
-  if Assigned(FLayerA) then pList.Add(FLayerA);
-  if Assigned(FLayerB) then pList.Add(FLayerB);
 end;
 
 procedure TNNetMoEExpertBankGateUp.AppendInputLayers(pList: TList);
