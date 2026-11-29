@@ -17065,19 +17065,26 @@ type
       procedure Backpropagate(); override;
   end;
 
-  /// Keep only the top-K activations per spatial cell along the depth axis,
-  /// zeroing the rest. Ties are broken by index order (first occurrence wins).
-  /// K is stored in FStruct[0]. Gradient passes through only at kept positions.
-  // Coded by Claude (AI).
-  TNNetTopK = class(TNNetIdentity)
-    private
-      FKeptBuf: array of boolean;
+  /// Common base of the layers that select the K largest values along the
+  // depth axis of every spatial cell: K in FStruct[0] and the NeuralMarkTopK
+  // scratch, sized to the source depth. Coded by Claude (AI).
+  TNNetTopKBase = class(TNNetIdentity)
+    protected
+      FKeptBuf: array of boolean;     // NeuralMarkTopK marks, source depth
       FTopIdx: array of integer;      // top-k selection scratch (NeuralMarkTopK)
       FTopVal: array of TNeuralFloat;
     public
       constructor Create(K: integer); reintroduce; overload;
       destructor Destroy(); override;
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
+  end;
+
+  /// Keep only the top-K activations per spatial cell along the depth axis,
+  /// zeroing the rest. Ties are broken by index order (first occurrence wins).
+  /// K is stored in FStruct[0]. Gradient passes through only at kept positions.
+  // Coded by Claude (AI).
+  TNNetTopK = class(TNNetTopKBase)
+    public
       procedure Compute(); override;
       procedure Backpropagate(); override;
   end;
@@ -17086,7 +17093,7 @@ type
   // first (a tie keeps the lower index first): output (SizeX, SizeY, K).
   // K is stored in FStruct[0]. Gradient flows back to the selected positions.
   // Coded by Claude (AI).
-  TNNetTopKValues = class(TNNetTopK)
+  TNNetTopKValues = class(TNNetTopKBase)
     private
       FSelectedDepth: array of integer; // source depth of every output element
       {$IFDEF OpenCL}
@@ -120222,27 +120229,30 @@ begin
   FPrevLayer.Backpropagate();
 end;
 
-{ TNNetTopK }
+{ TNNetTopKBase }
 
-constructor TNNetTopK.Create(K: integer);
+constructor TNNetTopKBase.Create(K: integer);
 begin
   inherited Create();
   FStruct[0] := K;
 end;
 
-destructor TNNetTopK.Destroy();
+destructor TNNetTopKBase.Destroy();
 begin
   SetLength(FKeptBuf, 0);
   inherited Destroy();
 end;
 
-procedure TNNetTopK.SetPrevLayer(pPrevLayer: TNNetLayer);
+// Sized after TNNetIdentity.SetPrevLayer, so FOutput.Depth is the source depth.
+procedure TNNetTopKBase.SetPrevLayer(pPrevLayer: TNNetLayer);
 begin
   inherited SetPrevLayer(pPrevLayer);
   SetLength(FKeptBuf, FOutput.Depth);
   SetLength(FTopIdx, FOutput.Depth);
   SetLength(FTopVal, FOutput.Depth);
 end;
+
+{ TNNetTopK }
 
 procedure TNNetTopK.Compute;
 var
@@ -120432,7 +120442,7 @@ begin
   MaxCellPos := FOutput.SizeX * FOutput.SizeY - 1;
   SourceBase := 0;
   OutputBase := 0;
-  // NeuralMarkTopK only sets FKeptBuf entries, which nothing here reads.
+  // NeuralMarkTopK writes FKeptBuf (source depth); nothing here reads it.
   for CellPos := 0 to MaxCellPos do
   begin
     NeuralMarkTopK(Source.DataPtr, nil, SourceBase, 1, SourceDepth, ValueCount,
