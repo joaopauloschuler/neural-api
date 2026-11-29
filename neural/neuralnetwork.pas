@@ -47762,10 +47762,10 @@ var
   sx, sy, fx, fy, w00, w01, w10, w11: TNeuralFloat;
   gOut, dSdx, dSdy, dLdx, dLdy: TNeuralFloat;
   v00, v01, v10, v11: TNeuralFloat;
+  g00, g01, g10, g11: TNeuralFloat;
   dsxdNorm, dsydNorm: TNeuralFloat;
   HasSrcErr, HasGridErr, Nearest: boolean;
   inX0, inX1, inY0, inY1: boolean;
-  SrcPtr, SrcErrPtr: TNeuralFloatArrPtr;
 begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
@@ -47780,9 +47780,6 @@ begin
   HasSrcErr := (SrcErr.Size = Src.Size);
   HasGridErr := (GridErr.Size = Grid.Size);
   Nearest := (FStruct[0] = Ord(gsiNearest));
-  // Vector branch: a nil pointer skips that half of NeuralBilinearBackwardColumn.
-  if HasGridErr then SrcPtr := Src.GetRawPtr(0) else SrcPtr := nil;
-  if HasSrcErr then SrcErrPtr := SrcErr.GetRawPtr(0) else SrcErrPtr := nil;
   for oy := 0 to HM1 do
   for ox := 0 to WM1 do
   begin
@@ -47806,6 +47803,10 @@ begin
     x0 := Floor(sx); y0 := Floor(sy);
     x1 := x0 + 1;    y1 := y0 + 1;
     fx := sx - x0;   fy := sy - y0;
+    w00 := (1 - fx) * (1 - fy);
+    w10 := fx * (1 - fy);
+    w01 := (1 - fx) * fy;
+    w11 := fx * fy;
     inX0 := (x0 >= 0) and (x0 < W);
     inX1 := (x1 >= 0) and (x1 < W);
     inY0 := (y0 >= 0) and (y0 < H);
@@ -47817,40 +47818,52 @@ begin
     p10 := Src.GetRawPos(x1, y0);
     p01 := Src.GetRawPos(x0, y1);
     p11 := Src.GetRawPos(x1, y1);
+    dLdx := 0; dLdy := 0;
     if D >= csWarpBackVectorMinDepth then
-      NeuralBilinearBackwardColumn(FOutputError.GetRawPtr(gOutBase), SrcPtr,
-        SrcErrPtr, p00, p10, p01, p11, inX0, inX1, inY0, inY1, fx, fy, D,
-        dLdx, dLdy)
-    else
     begin
-      w00 := (1 - fx) * (1 - fy);
-      w10 := fx * (1 - fy);
-      w01 := (1 - fx) * fy;
-      w11 := fx * fy;
-      dLdx := 0; dLdy := 0;
-      for dd := 0 to DM1 do
+      // The bilinear weights and the in-bounds flags are invariant across the
+      // depth loop, so it is linear in the four neighbour columns. An
+      // out-of-bounds corner reads as zero, so its column is simply skipped.
+      if HasSrcErr then
       begin
-        gOut := FOutputError.FData[gOutBase + dd];
-        if gOut = 0 then continue;
-        // (a) dL/d(features): scatter to the 4 neighbours by the bilinear weights.
-        if HasSrcErr then
-        begin
-          if inX0 and inY0 then SrcErr.FData[p00 + dd] := SrcErr.FData[p00 + dd] + w00 * gOut;
-          if inX1 and inY0 then SrcErr.FData[p10 + dd] := SrcErr.FData[p10 + dd] + w10 * gOut;
-          if inX0 and inY1 then SrcErr.FData[p01 + dd] := SrcErr.FData[p01 + dd] + w01 * gOut;
-          if inX1 and inY1 then SrcErr.FData[p11 + dd] := SrcErr.FData[p11 + dd] + w11 * gOut;
-        end;
-        // (b) dL/d(grid): sampler partials; out-of-range corners read 0.
-        if inX0 and inY0 then v00 := Src.FData[p00 + dd] else v00 := 0;
-        if inX1 and inY0 then v10 := Src.FData[p10 + dd] else v10 := 0;
-        if inX0 and inY1 then v01 := Src.FData[p01 + dd] else v01 := 0;
-        if inX1 and inY1 then v11 := Src.FData[p11 + dd] else v11 := 0;
-        //   sampled = (1-fy)*[(1-fx)*v00 + fx*v10] + fy*[(1-fx)*v01 + fx*v11]
-        dSdx := (1 - fy) * (v10 - v00) + fy * (v11 - v01);
-        dSdy := (1 - fx) * (v01 - v00) + fx * (v11 - v10);
-        dLdx := dLdx + gOut * dSdx;
-        dLdy := dLdy + gOut * dSdy;
+        if inX0 and inY0 then TNNetVolume.MulAdd(@SrcErr.FData[p00], @FOutputError.FData[gOutBase], w00, D);
+        if inX1 and inY0 then TNNetVolume.MulAdd(@SrcErr.FData[p10], @FOutputError.FData[gOutBase], w10, D);
+        if inX0 and inY1 then TNNetVolume.MulAdd(@SrcErr.FData[p01], @FOutputError.FData[gOutBase], w01, D);
+        if inX1 and inY1 then TNNetVolume.MulAdd(@SrcErr.FData[p11], @FOutputError.FData[gOutBase], w11, D);
       end;
+      if HasGridErr then
+      begin
+        if inX0 and inY0 then g00 := TNNetVolume.DotProduct(@FOutputError.FData[gOutBase], @Src.FData[p00], D) else g00 := 0;
+        if inX1 and inY0 then g10 := TNNetVolume.DotProduct(@FOutputError.FData[gOutBase], @Src.FData[p10], D) else g10 := 0;
+        if inX0 and inY1 then g01 := TNNetVolume.DotProduct(@FOutputError.FData[gOutBase], @Src.FData[p01], D) else g01 := 0;
+        if inX1 and inY1 then g11 := TNNetVolume.DotProduct(@FOutputError.FData[gOutBase], @Src.FData[p11], D) else g11 := 0;
+        dLdx := (1 - fy) * (g10 - g00) + fy * (g11 - g01);
+        dLdy := (1 - fx) * (g01 - g00) + fx * (g11 - g10);
+      end;
+    end
+    else
+    for dd := 0 to DM1 do
+    begin
+      gOut := FOutputError.FData[gOutBase + dd];
+      if gOut = 0 then continue;
+      // (a) dL/d(features): scatter to the 4 neighbours by the bilinear weights.
+      if HasSrcErr then
+      begin
+        if inX0 and inY0 then SrcErr.FData[p00 + dd] := SrcErr.FData[p00 + dd] + w00 * gOut;
+        if inX1 and inY0 then SrcErr.FData[p10 + dd] := SrcErr.FData[p10 + dd] + w10 * gOut;
+        if inX0 and inY1 then SrcErr.FData[p01 + dd] := SrcErr.FData[p01 + dd] + w01 * gOut;
+        if inX1 and inY1 then SrcErr.FData[p11 + dd] := SrcErr.FData[p11 + dd] + w11 * gOut;
+      end;
+      // (b) dL/d(grid): sampler partials; out-of-range corners read 0.
+      if inX0 and inY0 then v00 := Src.FData[p00 + dd] else v00 := 0;
+      if inX1 and inY0 then v10 := Src.FData[p10 + dd] else v10 := 0;
+      if inX0 and inY1 then v01 := Src.FData[p01 + dd] else v01 := 0;
+      if inX1 and inY1 then v11 := Src.FData[p11 + dd] else v11 := 0;
+      //   sampled = (1-fy)*[(1-fx)*v00 + fx*v10] + fy*[(1-fx)*v01 + fx*v11]
+      dSdx := (1 - fy) * (v10 - v00) + fy * (v11 - v01);
+      dSdy := (1 - fx) * (v01 - v00) + fx * (v11 - v10);
+      dLdx := dLdx + gOut * dSdx;
+      dLdy := dLdy + gOut * dSdy;
     end;
     if HasGridErr then
     begin
@@ -47996,8 +48009,9 @@ var
   Planes, PlanesErr, Points, PointsErr: TNNetVolume;
   PointPos, MaxPointPos, Plane, PointBase, GradPos, RowOffset: integer;
   x0, y0, x1, y1, p00, p10, p01, p11: integer;
-  sx, sy, dsxdCoord, dsydCoord, fx, fy, dLdsx, dLdsy: TNeuralFloat;
-  PlanesPtr, PlanesErrPtr: TNeuralFloatArrPtr;
+  sx, sy, dsxdCoord, dsydCoord, fx, fy: TNeuralFloat;
+  g00, g10, g01, g11, dLdsx, dLdsy: TNeuralFloat;
+  GradPtr: TNeuralFloatArrPtr;
   InX0, InX1, InY0, InY1, HasPlanesErr, HasPointsErr: boolean;
 begin
   Inc(FBackPropCallCurrentCnt);
@@ -48010,8 +48024,6 @@ begin
   PointsErr := FPointsLayer.FOutputError;
   HasPlanesErr := (PlanesErr.Size = Planes.Size);
   HasPointsErr := (PointsErr.Size = Points.Size);
-  if HasPointsErr then PlanesPtr := Planes.GetRawPtr(0) else PlanesPtr := nil;
-  if HasPlanesErr then PlanesErrPtr := PlanesErr.GetRawPtr(0) else PlanesErrPtr := nil;
   MaxPointPos := Points.SizeX * Points.SizeY - 1;
   PointBase := 0;
   GradPos := 0;
@@ -48035,11 +48047,22 @@ begin
         p10 := p00 + FChannels;
         p01 := Planes.GetRawPos(x0, y1 + RowOffset);
         p11 := p01 + FChannels;
-        NeuralBilinearBackwardColumn(FOutputError.GetRawPtr(GradPos), PlanesPtr,
-          PlanesErrPtr, p00, p10, p01, p11, InX0, InX1, InY0, InY1, fx, fy,
-          FChannels, dLdsx, dLdsy);
+        GradPtr := @FOutputError.FData[GradPos];
+        if HasPlanesErr then
+        begin
+          if InX0 and InY0 then TNNetVolume.MulAdd(@PlanesErr.FData[p00], GradPtr, (1 - fx) * (1 - fy), FChannels);
+          if InX1 and InY0 then TNNetVolume.MulAdd(@PlanesErr.FData[p10], GradPtr, fx * (1 - fy), FChannels);
+          if InX0 and InY1 then TNNetVolume.MulAdd(@PlanesErr.FData[p01], GradPtr, (1 - fx) * fy, FChannels);
+          if InX1 and InY1 then TNNetVolume.MulAdd(@PlanesErr.FData[p11], GradPtr, fx * fy, FChannels);
+        end;
         if HasPointsErr then
         begin
+          if InX0 and InY0 then g00 := TNNetVolume.DotProduct(GradPtr, @Planes.FData[p00], FChannels) else g00 := 0;
+          if InX1 and InY0 then g10 := TNNetVolume.DotProduct(GradPtr, @Planes.FData[p10], FChannels) else g10 := 0;
+          if InX0 and InY1 then g01 := TNNetVolume.DotProduct(GradPtr, @Planes.FData[p01], FChannels) else g01 := 0;
+          if InX1 and InY1 then g11 := TNNetVolume.DotProduct(GradPtr, @Planes.FData[p11], FChannels) else g11 := 0;
+          dLdsx := (1 - fy) * (g10 - g00) + fy * (g11 - g01);
+          dLdsy := (1 - fx) * (g01 - g00) + fx * (g11 - g10);
           PointsErr.FData[PointBase + csTriplaneWidthAxis[Plane]] :=
             PointsErr.FData[PointBase + csTriplaneWidthAxis[Plane]] + dLdsx * dsxdCoord;
           PointsErr.FData[PointBase + csTriplaneHeightAxis[Plane]] :=

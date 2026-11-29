@@ -1940,12 +1940,6 @@ type
     SrcRowOffset: integer = 0; Scale: TNeuralFloat = 1;
     Accumulate: boolean = false);
 
-  // Adjoint of the bilinear gather: SrcErr[corner] += weight * OutErr[0..D-1]; dLdx, dLdy from the
-  // dots OutErr . Src[corner]. nil SrcErr or Src skips that part. Not inline: inlining measured slower.
-  procedure NeuralBilinearBackwardColumn(OutErr, Src, SrcErr: TNeuralFloatArrPtr;
-    p00, p10, p01, p11: integer; InX0, InX1, InY0, InY1: boolean;
-    fx, fy: TNeuralFloat; D: integer; out dLdx, dLdy: TNeuralFloat);
-
 type
   { Caller-owned scratch for NeuralLinearSumAssignment. The solver grows it on
     demand and never shrinks it; keep one per caller (not thread-safe). }
@@ -6074,35 +6068,6 @@ begin
     if inX1 and inY0 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x1, y0 + SrcRowOffset, SrcDepthOffset), w10, D);
     if inX0 and inY1 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x0, y1 + SrcRowOffset, SrcDepthOffset), w01, D);
     if inX1 and inY1 then TNNetVolume.MulAdd(OutPtr, Src.GetRawPtr(x1, y1 + SrcRowOffset, SrcDepthOffset), w11, D);
-  end;
-end;
-
-procedure NeuralBilinearBackwardColumn(OutErr, Src, SrcErr: TNeuralFloatArrPtr;
-  p00, p10, p01, p11: integer; InX0, InX1, InY0, InY1: boolean;
-  fx, fy: TNeuralFloat; D: integer; out dLdx, dLdy: TNeuralFloat);
-var
-  g00, g10, g01, g11: TNeuralFloat;
-begin
-  if SrcErr <> nil then
-  begin
-    if InX0 and InY0 then TNNetVolume.MulAdd(@SrcErr^[p00], OutErr, (1 - fx) * (1 - fy), D);
-    if InX1 and InY0 then TNNetVolume.MulAdd(@SrcErr^[p10], OutErr, fx * (1 - fy), D);
-    if InX0 and InY1 then TNNetVolume.MulAdd(@SrcErr^[p01], OutErr, (1 - fx) * fy, D);
-    if InX1 and InY1 then TNNetVolume.MulAdd(@SrcErr^[p11], OutErr, fx * fy, D);
-  end;
-  if Src <> nil then
-  begin
-    if InX0 and InY0 then g00 := TNNetVolume.DotProduct(OutErr, @Src^[p00], D) else g00 := 0;
-    if InX1 and InY0 then g10 := TNNetVolume.DotProduct(OutErr, @Src^[p10], D) else g10 := 0;
-    if InX0 and InY1 then g01 := TNNetVolume.DotProduct(OutErr, @Src^[p01], D) else g01 := 0;
-    if InX1 and InY1 then g11 := TNNetVolume.DotProduct(OutErr, @Src^[p11], D) else g11 := 0;
-    dLdx := (1 - fy) * (g10 - g00) + fy * (g11 - g01);
-    dLdy := (1 - fx) * (g01 - g00) + fx * (g11 - g10);
-  end
-  else
-  begin
-    dLdx := 0;
-    dLdy := 0;
   end;
 end;
 
