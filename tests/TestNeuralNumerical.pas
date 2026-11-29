@@ -1705,6 +1705,8 @@ type
     procedure TestHarmonicSourceRandomNoise;
     procedure TestAttentiveStatsPoolingFeatureGradientCheck;
     procedure TestAttentiveStatsPoolingLogitGradientCheck;
+    // SaveToString/LoadFromString and Clone reconnect the logit source and keep eps.
+    procedure TestAttentiveStatsPoolingSaveLoadAndClone;
     procedure TestCausalConv1DCausality;
     procedure TestCausalConv1DSerializationRoundTrip;
     // SizeY>1: rows are independent sequences (forward vs a SizeY=1 net per
@@ -50163,6 +50165,56 @@ begin
     end;
   finally
     NN.Free; FeatInput.Free; LogitInput.Free; InputPlus.Free; Desired.Free;
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestAttentiveStatsPoolingSaveLoadAndClone;
+var
+  NN, Loaded, Cloned: TNNet;
+  FeatInput, LogitInput: TNNetVolume;
+  FeatIn, Logits: TNNetLayer;
+  i, T, Ch: integer;
+
+  procedure CheckSameOutput(const Caption: string; Net: TNNet);
+  var
+    k: integer;
+  begin
+    AssertEquals(Caption + ' layer count', NN.CountLayers(), Net.CountLayers());
+    AssertTrue(Caption + ' last layer class',
+      Net.GetLastLayer is TNNetAttentiveStatsPooling);
+    Net.Compute([FeatInput, LogitInput]);
+    AssertEquals(Caption + ' output size', NN.GetLastLayer.Output.Size,
+      Net.GetLastLayer.Output.Size);
+    for k := 0 to NN.GetLastLayer.Output.Size - 1 do
+      AssertEquals(Caption + ' output ' + IntToStr(k),
+        NN.GetLastLayer.Output.Raw[k], Net.GetLastLayer.Output.Raw[k], 1e-6);
+  end;
+
+begin
+  RandSeed := 424242;
+  T := 5; Ch := 3;
+  NN := TNNet.Create();
+  Loaded := TNNet.Create();
+  Cloned := nil;
+  FeatInput := TNNetVolume.Create(T, 1, Ch);
+  LogitInput := TNNetVolume.Create(T, 1, Ch);
+  try
+    FeatIn := NN.AddLayer(TNNetInput.Create(T, 1, Ch, 1));
+    Logits := NN.AddLayerAfter(TNNetInput.Create(T, 1, Ch, 1), FeatIn);
+    Logits := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Ch), Logits);
+    // A large eps so that losing it on reload changes the output.
+    NN.AddLayerAfter(TNNetAttentiveStatsPooling.Create(Logits, 0.5), FeatIn);
+    for i := 0 to FeatInput.Size - 1 do
+      FeatInput.Raw[i] := Sin(i * 0.6) * 1.1 + 0.2;
+    for i := 0 to LogitInput.Size - 1 do
+      LogitInput.Raw[i] := Cos(i * 0.5) * 0.8;
+    NN.Compute([FeatInput, LogitInput]);
+    Loaded.LoadFromString(NN.SaveToString());
+    CheckSameOutput('LoadFromString', Loaded);
+    Cloned := NN.Clone();
+    CheckSameOutput('Clone', Cloned);
+  finally
+    Cloned.Free; Loaded.Free; NN.Free; FeatInput.Free; LogitInput.Free;
   end;
 end;
 
