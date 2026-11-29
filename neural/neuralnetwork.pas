@@ -6552,8 +6552,8 @@ type
       pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
   end;
 
-  /// Shared parent of the OpenCL helpers whose scan reads and rewrites a
-  // resident state bank in place (GatedDeltaNet, SelectiveSSM, Mamba-2).
+  /// Shared parent of the OpenCL forward helpers whose scan kernel advances a resident
+  // state bank in place; it owns the X, Y and bank buffers and the decode-state moves.
   // Coded by Claude (AI).
   TNNetRecurrentScanCL = class(TNNetKernelCL)
   protected
