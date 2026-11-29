@@ -219,6 +219,9 @@ type
     procedure TestStreamingDecoderSinkAndDifferentialMatchFullForward;
     // Cosine and QK-Norm heads stream exactly, for one-token and wider windows.
     procedure TestStreamingDecoderCosineAndQKNormMatchFullForward;
+    // T5 and ALiBi heads: FP32 cache exact, int8 KV within quantization
+    // drift, eviction attends the kept slots at cache-slot distances.
+    procedure TestStreamingDecoderT5AndALiBiCacheModes;
     // A head with no KV-cache path refuses arming and the session raises.
     procedure TestStreamingDecoderRefusesUncachedAttention;
     procedure TestStreamingDecoderLearnedPosMatchesFullForward;
@@ -3269,6 +3272,185 @@ begin
   RandSeed := 20261129;
   RunVariant(avCosineSimilarity, 'cosine');
   RunVariant(avQKNorm, 'qknorm');
+end;
+
+procedure TTestNeuralDecode.TestStreamingDecoderT5AndALiBiCacheModes;
+const
+  Vocab = 20;
+  Dim = 32;
+  SeqLen = 24;
+  DiscardPos = 12;
+  Sinks = 2;
+  Window = 8;
+  EvictCap = Sinks + Window;
+  Int8Tolerance = 1e-2;
+var
+  Toks: array[0..SeqLen - 1] of integer;
+
+  function BuildLM(ContextLen, Blocks: integer;
+    Variant: TNNetAttentionVariant): TNNet;
+  var
+    BlockPos, LayerPos, WeightPos: integer;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(ContextLen, 1, 1));
+    Result.AddLayer(TNNetEmbedding.Create(Vocab, Dim, 0, 0.5));
+    for BlockPos := 1 to Blocks do
+    begin
+      Result.AddLayer(TNNetPointwiseConvLinear.Create(3 * Dim));
+      Result.AddMultiHeadSelfAttention({Heads=}4, {CausalMask=}true,
+        {UseRoPE=}false, Variant);
+    end;
+    Result.AddLayer(TNNetPointwiseConvLinear.Create(Vocab));
+    // T5 bias tables start at zero, which would hide the bias term.
+    for LayerPos := 0 to Result.CountLayers() - 1 do
+      if Result.Layers[LayerPos] is TNNetT5RelPosBiasAttention then
+        for WeightPos := 0 to Result.Layers[LayerPos].Neurons[0].Weights.Size - 1 do
+          Result.Layers[LayerPos].Neurons[0].Weights.FData[WeightPos] :=
+            2 * Random() - 1;
+  end;
+
+  // Max |A - B| over the first RowCnt rows; a NaN anywhere makes it NaN.
+  function MaxAbsDiff(A, B: TNNetVolume; RowCnt: integer): TNeuralFloat;
+  var
+    T, D: integer;
+    Diff: TNeuralFloat;
+  begin
+    Result := 0;
+    for T := 0 to RowCnt - 1 do
+      for D := 0 to A.Depth - 1 do
+      begin
+        Diff := Abs(A[T, 0, D] - B[T, 0, D]);
+        if IsNan(Diff) or (Diff > Result) then Result := Diff;
+      end;
+  end;
+
+  // Streams Toks through a twin of Full, Width tokens per step, into StreamOut.
+  // Mode 1 snapshots and restores around a discarded step; Mode 2 truncates it.
+  procedure Stream(Full: TNNet; Blocks, Width, MaxCache: integer;
+    Variant: TNNetAttentionVariant; Int8, Evict: boolean; Mode: integer;
+    StreamOut: TNNetVolume);
+  var
+    Twin: TNNet;
+    Session: TNNetStreamingDecoder;
+    Snap: TNNetDecoderSessionSnapshot;
+    StepIn: TNNetVolume;
+    StepStart, T, D: integer;
+  begin
+    Twin := BuildLM(Width, Blocks, Variant);
+    Twin.CopyWeights(Full);
+    Session := TNNetStreamingDecoder.Create(Twin, MaxCache, Int8);
+    StepIn := TNNetVolume.Create(Width, 1, 1);
+    Snap := nil;
+    try
+      if Evict then Session.EnableEviction(Sinks, Window);
+      StreamOut.ReSize(SeqLen, 1, Vocab);
+      StepStart := 0;
+      while StepStart < SeqLen do
+      begin
+        if (Mode > 0) and (StepStart = DiscardPos) then
+        begin
+          if Mode = 1 then Snap := Session.Snapshot();
+          for T := 0 to Width - 1 do
+            StepIn.FData[T] := (Toks[StepStart + T] + 5) mod Vocab;
+          Session.StepForward(StepIn, StepStart);
+          if Mode = 1 then Session.RestoreSnapshot(Snap)
+          else Session.TruncateTo(StepStart);
+        end;
+        for T := 0 to Width - 1 do StepIn.FData[T] := Toks[StepStart + T];
+        Session.StepForward(StepIn, StepStart);
+        for T := 0 to Width - 1 do
+          for D := 0 to Vocab - 1 do
+            StreamOut[StepStart + T, 0, D] := Session.Output()[T, 0, D];
+        Inc(StepStart, Width);
+      end;
+      if Evict then
+        AssertEquals('evicted cache length', EvictCap, Session.SDPACacheLength(0));
+    finally
+      Snap.Free;
+      StepIn.Free;
+      Session.Free;
+      Twin.Free;
+    end;
+  end;
+
+  procedure RunVariant(Variant: TNNetAttentionVariant; const Tag: string);
+  var
+    Full, Compact: TNNet;
+    FullIn, FullOut, CompactIn, CompactOut, StreamOut, Int8Out: TNNetVolume;
+    T, KeptPos, D: integer;
+  begin
+    FullIn := TNNetVolume.Create(SeqLen, 1, 1);
+    FullOut := TNNetVolume.Create();
+    CompactIn := TNNetVolume.Create(EvictCap, 1, 1);
+    CompactOut := TNNetVolume.Create();
+    StreamOut := TNNetVolume.Create();
+    Int8Out := TNNetVolume.Create();
+    Full := BuildLM(SeqLen, {Blocks=}2, Variant);
+    Compact := nil;
+    try
+      for T := 0 to SeqLen - 1 do FullIn.FData[T] := Toks[T];
+      Full.Compute(FullIn);
+      Full.GetOutput(FullOut);
+      // FP32 cache: bit-exact against the full forward.
+      Stream(Full, 2, 1, SeqLen, Variant, false, false, 0, StreamOut);
+      AssertEquals(Tag + ' FP32 width 1', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
+      Stream(Full, 2, 4, SeqLen, Variant, false, false, 0, StreamOut);
+      AssertEquals(Tag + ' FP32 width 4', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
+      Stream(Full, 2, 1, SeqLen, Variant, false, false, 1, StreamOut);
+      AssertEquals(Tag + ' FP32 snapshot', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
+      Stream(Full, 2, 1, SeqLen, Variant, false, false, 2, StreamOut);
+      AssertEquals(Tag + ' FP32 truncate', 0, MaxAbsDiff(FullOut, StreamOut, SeqLen), 0);
+      // int8 cache: quantization drift only; a restored snapshot is exact.
+      Stream(Full, 2, 1, SeqLen, Variant, true, false, 0, Int8Out);
+      AssertTrue(Tag + ' int8 width 1 drift',
+        MaxAbsDiff(FullOut, Int8Out, SeqLen) <= Int8Tolerance);
+      Stream(Full, 2, 4, SeqLen, Variant, true, false, 0, StreamOut);
+      AssertTrue(Tag + ' int8 width 4 drift',
+        MaxAbsDiff(FullOut, StreamOut, SeqLen) <= Int8Tolerance);
+      Stream(Full, 2, 1, SeqLen, Variant, true, false, 1, StreamOut);
+      AssertEquals(Tag + ' int8 snapshot', 0, MaxAbsDiff(Int8Out, StreamOut, SeqLen), 0);
+      // Eviction: one block without RoPE caches each token's K and V from the
+      // token alone, so a kept slot equals that token at its compacted position.
+      Full.Free;
+      Full := BuildLM(SeqLen, {Blocks=}1, Variant);
+      Compact := BuildLM(EvictCap, {Blocks=}1, Variant);
+      Compact.CopyWeights(Full);
+      Full.Compute(FullIn);
+      Full.GetOutput(FullOut);
+      Stream(Full, 1, 1, EvictCap, Variant, false, true, 0, StreamOut);
+      AssertEquals(Tag + ' before eviction', 0, MaxAbsDiff(FullOut, StreamOut, EvictCap), 1e-5);
+      for T := EvictCap to SeqLen - 1 do
+      begin
+        for KeptPos := 0 to Sinks - 1 do CompactIn.FData[KeptPos] := Toks[KeptPos];
+        for KeptPos := Sinks to EvictCap - 1 do
+          CompactIn.FData[KeptPos] := Toks[T - EvictCap + 1 + KeptPos];
+        Compact.Compute(CompactIn);
+        Compact.GetOutput(CompactOut);
+        for D := 0 to Vocab - 1 do
+          AssertEquals(Tag + ' evicted pos ' + IntToStr(T) + ' dim ' + IntToStr(D),
+            CompactOut[EvictCap - 1, 0, D], StreamOut[T, 0, D], 1e-5);
+      end;
+    finally
+      Compact.Free;
+      Full.Free;
+      Int8Out.Free;
+      StreamOut.Free;
+      CompactOut.Free;
+      CompactIn.Free;
+      FullOut.Free;
+      FullIn.Free;
+    end;
+  end;
+
+var
+  T: integer;
+begin
+  RandSeed := 20261201;
+  for T := 0 to SeqLen - 1 do Toks[T] := Random(Vocab);
+  RunVariant(avSDPA, 'SDPA control');
+  RunVariant(avT5RelPosBias, 'T5');
+  RunVariant(avALiBi, 'ALiBi');
 end;
 
 procedure TTestNeuralDecode.TestStreamingDecoderRefusesUncachedAttention;

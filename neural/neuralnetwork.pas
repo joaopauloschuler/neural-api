@@ -53533,36 +53533,22 @@ begin
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
-// Cached incremental decode WITH the relative position bias. The bias only
-// depends on the relative distance j - t (t = the query token's absolute
-// position = its cache slot), so the cached path stays token-exact vs the
-// full forward: b[bucket(j - t)] is added to each scaled cached-key score.
+// Cached decode with the relative position bias b[bucket(j - t)], t = the
+// query's cache slot; under eviction the distance counts cache slots.
 procedure TNNetT5RelPosBiasAttention.ComputeIncrementalT5();
 var
   StartTime: double;
-  SeqLen, p, j, d, jStart, QPos: integer;
-  SeqLenM1, DkM1, CacheLenM1: integer;
-  RowBytesFP, TwoFDk, jDk: integer;
-  Score, MaxScore, SumExp, InvSumExp: TNeuralFloat;
+  p, j, d, jStart, QPos, MaxTokenPos, RowBytesFP: integer;
+  posPrev, posOut, PrevRowStride, OutRowStride: integer;
+  Score, MaxScore, SumExp: TNeuralFloat;
   Prev: TNNetVolume;
-  OutPtr, QueryPtr: TNeuralFloatArrPtr;
-  Bias: TNeuralFloatArrPtr;
+  OutPtr, QueryPtr, ScoresPtr, Bias: TNeuralFloatArrPtr;
 begin
+  Inc(FForwardCPUCnt);
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   Prev := FPrevLayer.FOutput;
-  SeqLen := Prev.SizeX;
-  SeqLenM1 := SeqLen - 1;
-  DkM1 := FDk - 1;
-  RowBytesFP := FDk * csNeuralFloatSize;
-  TwoFDk := 2 * FDk;
-  if FCacheLen + SeqLen > FCacheMax then
-  begin
-    FErrorProc('TNNetT5RelPosBiasAttention KV cache overflow: ' +
-      IntToStr(FCacheLen) + ' cached + ' + IntToStr(SeqLen) + ' new > MaxContext=' +
-      IntToStr(FCacheMax) + '. Call ResetCache or raise MaxContext.');
-    exit;
-  end;
+  if CacheOverflows(Prev.SizeX) then exit;
   Bias := FNeurons[0].FWeights.GetRawPtr(0, 0);
   // Bucket-per-distance decode table, filled once when the cache size is known
   // (rule #17 lazy amortized resize; refills only if FCacheMax changes). The
@@ -53576,54 +53562,36 @@ begin
       FDecBucketOfs[d] :=
         RelativePositionBucket(-d, not FCausal, FNumBuckets, FMaxDistance);
   end;
-  for p := 0 to SeqLenM1 do
+  ScoresPtr := TNeuralFloatArrPtr(@FCacheScores[0]);
+  MaxTokenPos := Prev.SizeX - 1;
+  RowBytesFP := FDk * csNeuralFloatSize;
+  PrevRowStride := Prev.GetRawPos(1, 0);
+  OutRowStride := FOutput.GetRawPos(1, 0);
+  posPrev := 0;
+  posOut := 0;
+  for p := 0 to MaxTokenPos do
   begin
-    Move(Prev.GetRawPtr(p, 0, FDk)^, FKCache.GetRawPtr(FCacheLen, 0)^,
-      RowBytesFP);
-    Move(Prev.GetRawPtr(p, 0, TwoFDk)^, FVCache.GetRawPtr(FCacheLen, 0)^,
-      RowBytesFP);
-    Inc(FCacheLen);
-    QPos := FCacheLen - 1; // this token's absolute position
-    CacheLenM1 := QPos;                    // #4
-    if (FWindow > 0) and (FCacheLen > FWindow) then
-      jStart := FCacheLen - FWindow
-    else
-      jStart := 0;
-    // Query row pointer is fixed for this p - invariant across the key loop (#11).
-    QueryPtr := Prev.GetRawPtr(p, 0);
-    jDk := jStart * FDk;                  // carried cache-row offset (#12)
+    QueryPtr := Prev.GetRawPtr(posPrev);
+    AppendCacheToken(QueryPtr);
+    jStart := CacheKeyStart();
+    QPos := FCacheLen - 1;
+    ScoreCachedKeys(QueryPtr, 0, FDk, jStart, FInvSqrtDk, -1e30, ScoresPtr);
+    // Cached keys are all at or before the query (j <= QPos), exactly the
+    // pairs the full forward leaves unmasked.
     MaxScore := -1e30;
-    for j := jStart to CacheLenM1 do
+    for j := jStart to QPos do
     begin
-      // Cached keys are all at or before the query (j <= QPos), exactly the
-      // pairs the full forward leaves unmasked; same bucketing mode as the
-      // full path (causal layer => unidirectional buckets).
-      Score := TNNetVolume.DotProduct(
-        QueryPtr, FKCache.GetRawPtr(jDk), FDk) * FInvSqrtDk
-        + Bias^[FDecBucketOfs[QPos - j]];
-      FCacheScores[j] := Score;
+      Score := ScoresPtr^[j] + Bias^[FDecBucketOfs[QPos - j]];
+      ScoresPtr^[j] := Score;
       if Score > MaxScore then MaxScore := Score;
-      Inc(jDk, FDk);
     end;
-    // The live prefix is a contiguous FCacheScores run, so the shift, the exp
-    // and the normalizer are one fused vectorized pass (#19).
-    SumExp := TNNetVolume.ExpShiftSum(
-      TNeuralFloatArrPtr(@FCacheScores[jStart]),
-      TNeuralFloatArrPtr(@FCacheScores[jStart]), MaxScore,
-      CacheLenM1 - jStart + 1);
-    OutPtr := FOutput.GetRawPtr(p, 0);
+    SumExp := TNNetVolume.ExpShiftSum(TNeuralFloatArrPtr(@ScoresPtr^[jStart]),
+      TNeuralFloatArrPtr(@ScoresPtr^[jStart]), MaxScore, FCacheLen - jStart);
+    OutPtr := FOutput.GetRawPtr(posOut);
     FillChar(OutPtr^, RowBytesFP, 0);
-    if SumExp > 0 then
-    begin
-      InvSumExp := 1 / SumExp;
-      jDk := jStart * FDk;
-      for j := jStart to CacheLenM1 do
-      begin
-        TNNetVolume.MulAdd(OutPtr, FVCache.GetRawPtr(jDk),
-          FCacheScores[j] * InvSumExp, FDk);
-        Inc(jDk, FDk);
-      end;
-    end;
+    if SumExp > 0 then AddCachedValues(OutPtr, ScoresPtr, jStart, 1 / SumExp);
+    Inc(posPrev, PrevRowStride);
+    Inc(posOut, OutRowStride);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
@@ -54834,85 +54802,53 @@ begin
 end;
 {$ENDIF}
 
-// Cached incremental decode WITH the linear position bias. The bias depends
-// only on the relative distance j - t (t = the query token's absolute
-// position = its cache slot), so the cached path stays token-exact vs the
-// full causal forward: Slope*(j - t) <= 0 is added to each cached-key score.
+// Cached decode with the linear bias Slope*(j - t), t = the query's cache
+// slot; under eviction the distance counts cache slots (StreamingLLM's rule).
 procedure TNNetALiBiAttention.ComputeIncrementalALiBi();
 var
   StartTime: double;
-  SeqLen, p, j, d, jStart, QPos: integer;
-  SeqLenM1, FDkM1, CacheLenM1: integer;
-  RowBytesFP, TwoFDk, jDk: integer;
-  Score, MaxScore, SumExp, InvSumExp, bias: TNeuralFloat;
+  p, j, jStart, QPos, MaxTokenPos, RowBytesFP: integer;
+  posPrev, posOut, PrevRowStride, OutRowStride: integer;
+  Score, MaxScore, SumExp, bias: TNeuralFloat;
   Prev: TNNetVolume;
-  OutPtr, QueryPtr: TNeuralFloatArrPtr;
+  OutPtr, QueryPtr, ScoresPtr: TNeuralFloatArrPtr;
 begin
+  Inc(FForwardCPUCnt);
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   Prev := FPrevLayer.FOutput;
-  SeqLen := Prev.SizeX;
-  SeqLenM1 := SeqLen - 1;
-  FDkM1 := FDk - 1;
+  if CacheOverflows(Prev.SizeX) then exit;
+  ScoresPtr := TNeuralFloatArrPtr(@FCacheScores[0]);
+  MaxTokenPos := Prev.SizeX - 1;
   RowBytesFP := FDk * csNeuralFloatSize;
-  TwoFDk := 2 * FDk;
-  if FCacheLen + SeqLen > FCacheMax then
+  PrevRowStride := Prev.GetRawPos(1, 0);
+  OutRowStride := FOutput.GetRawPos(1, 0);
+  posPrev := 0;
+  posOut := 0;
+  for p := 0 to MaxTokenPos do
   begin
-    FErrorProc('TNNetALiBiAttention KV cache overflow: ' +
-      IntToStr(FCacheLen) + ' cached + ' + IntToStr(SeqLen) + ' new > MaxContext=' +
-      IntToStr(FCacheMax) + '. Call ResetCache or raise MaxContext.');
-    exit;
-  end;
-  for p := 0 to SeqLenM1 do
-  begin
-    Move(Prev.GetRawPtr(p, 0, FDk)^, FKCache.GetRawPtr(FCacheLen, 0)^,
-      RowBytesFP);
-    Move(Prev.GetRawPtr(p, 0, TwoFDk)^, FVCache.GetRawPtr(FCacheLen, 0)^,
-      RowBytesFP);
-    Inc(FCacheLen);
-    QPos := FCacheLen - 1; // this token's absolute position
-    if (FWindow > 0) and (FCacheLen > FWindow) then
-      jStart := FCacheLen - FWindow
-    else
-      jStart := 0;
-    CacheLenM1 := QPos;                    // #4 (= FCacheLen - 1)
-    // Query row pointer is fixed for this p - invariant across the key loop (#11).
-    QueryPtr := Prev.GetRawPtr(p, 0);
-    jDk := jStart * FDk;                  // carried cache-row offset (#12)
+    QueryPtr := Prev.GetRawPtr(posPrev);
+    AppendCacheToken(QueryPtr);
+    jStart := CacheKeyStart();
+    QPos := FCacheLen - 1;
+    ScoreCachedKeys(QueryPtr, 0, FDk, jStart, FInvSqrtDk, -1e30, ScoresPtr);
     // ALiBi bias advances by the constant FSlope per j (seed at jStart) (#6).
     bias := FSlope * (jStart - QPos);
     MaxScore := -1e30;
-    for j := jStart to CacheLenM1 do
+    for j := jStart to QPos do
     begin
-      // Cached keys are all at or before the query (j <= QPos), exactly the
-      // pairs the full forward leaves unmasked.
-      Score := TNNetVolume.DotProduct(
-        QueryPtr, FKCache.GetRawPtr(jDk), FDk) * FInvSqrtDk
-        + bias;
-      FCacheScores[j] := Score;
+      Score := ScoresPtr^[j] + bias;
+      ScoresPtr^[j] := Score;
       if Score > MaxScore then MaxScore := Score;
-      Inc(jDk, FDk);
       bias := bias + FSlope;
     end;
-    // The live prefix is a contiguous FCacheScores run, so the shift, the exp
-    // and the normalizer are one fused vectorized pass (#19).
-    SumExp := TNNetVolume.ExpShiftSum(
-      TNeuralFloatArrPtr(@FCacheScores[jStart]),
-      TNeuralFloatArrPtr(@FCacheScores[jStart]), MaxScore,
-      CacheLenM1 - jStart + 1);
-    OutPtr := FOutput.GetRawPtr(p, 0);
+    SumExp := TNNetVolume.ExpShiftSum(TNeuralFloatArrPtr(@ScoresPtr^[jStart]),
+      TNeuralFloatArrPtr(@ScoresPtr^[jStart]), MaxScore, FCacheLen - jStart);
+    OutPtr := FOutput.GetRawPtr(posOut);
     FillChar(OutPtr^, RowBytesFP, 0);
-    if SumExp > 0 then
-    begin
-      InvSumExp := 1 / SumExp;
-      jDk := jStart * FDk;
-      for j := jStart to CacheLenM1 do
-      begin
-        TNNetVolume.MulAdd(OutPtr, FVCache.GetRawPtr(jDk),
-          FCacheScores[j] * InvSumExp, FDk);
-        Inc(jDk, FDk);
-      end;
-    end;
+    if SumExp > 0 then AddCachedValues(OutPtr, ScoresPtr, jStart, 1 / SumExp);
+    Inc(posPrev, PrevRowStride);
+    Inc(posOut, OutRowStride);
   end;
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
