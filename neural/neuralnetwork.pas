@@ -2742,13 +2742,8 @@ type
     function BufferBytes(): int64; override;
   end;
 
-  // OpenCL device forward for the GLU-family gated feed-forward activations
-  // (TNNetGLU / TNNetSwiGLU / TNNetGEGLU / TNNetGEGLUErf). Binds the
-  // cai_glu_gate entry point on the shared dot-product program's device:
-  // splits each token's input depth into the two contiguous halves A|B and
-  // computes A * act(B), act selected by an int flag (0=sigmoid, 1=swish,
-  // 2=gelu-tanh, 3=gelu-erf). One work-item per (token, output-channel).
-  // Coded by Claude (AI).
+  // OpenCL forward of every TNNetGLUGateBase descendant: runs cai_glu_gate (flags at
+  // TNNetGLUGateBase.FGateActFlag), one work-item per (token, output channel). Coded by Claude (AI).
   TNNetGLUGateCL = class(TNNetResidentResultCL)
   public
     constructor Create(NN: TNNet);
