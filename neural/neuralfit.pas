@@ -359,7 +359,7 @@ type
 
   // Edits pOutputError in place; it arrives as pFoundOutput - pExpectedOutput
   // and goes to the last layer as described at TNNet.BackpropagateFromOutputError.
-  TNNetOutputErrorProc = procedure(pInput, pExpectedOutput, pFoundOutput,
+  TNNetOutputErrorFn = procedure(pInput, pExpectedOutput, pFoundOutput,
     pOutputError: TNNetVolume; ThreadId: integer) of object;
 
   /// This is a base class. Do not use it directly.
@@ -410,7 +410,7 @@ type
       FNaNGuard: boolean;
       FTargetAccuracy: single;
       FOnAfterStep, FOnAfterEpoch, FOnStart: TNotifyEvent;
-      FOutputErrorFn: TNNetOutputErrorProc;
+      FOutputErrorFn: TNNetOutputErrorFn;
       FRunning, FShouldQuit: boolean;
       FSaveBest: TNeuralSaveBest;
       FTrainingAccuracy, FValidationAccuracy, FTestAccuracy: TNeuralFloat;
@@ -545,7 +545,7 @@ type
       property OnStart: TNotifyEvent read FOnStart write FOnStart;
       // Backward-pass error hook; nil = default. Sample gating, the reported error and
       // loss ignore it. How the last layer reads it: TNNet.BackpropagateFromOutputError.
-      property OutputErrorFn: TNNetOutputErrorProc read FOutputErrorFn write FOutputErrorFn;
+      property OutputErrorFn: TNNetOutputErrorFn read FOutputErrorFn write FOutputErrorFn;
       property Optimizer: TNeuralOptimizer read FOptimizer write SetOptimizer;
       property SaveBest: TNeuralSaveBest read FSaveBest write FSaveBest;
       // Optional learning-rate scheduler (neuralscheduler.pas). Defaults to nil.
