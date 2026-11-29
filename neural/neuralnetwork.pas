@@ -14965,7 +14965,8 @@ type
       procedure BuildGatherCopyPlan(Plan: TNNetGatherCopyCL); override;
       {$ENDIF}
     protected
-      // The ';'-separated layer-index segment SaveStructureToString writes.
+      // The ';'-separated index segment SaveStructureToString writes: the token indices
+      // here, the score layer's LayerIdx in TNNetTopKGatherTokens. CreateLayer reads both.
       function IndexSegment(): string; virtual;
       function GetTokens(): TNeuralIntegerArray; virtual;
     public
