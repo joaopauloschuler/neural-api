@@ -115,6 +115,8 @@ type
     procedure TestSchedulerDefaultsNil;
     procedure TestConstantSchedulerMatchesFixedLR;
     procedure TestMultiThreadedFitReducesLoss;
+    procedure TestPlateauKeepsLRWhileValidationImproves;
+    procedure TestPlateauKeepsLRWithoutValidation;
 
     // AdamW optimizer (decoupled weight decay) tests
     procedure TestAdamWOptimizerCreation;
@@ -616,6 +618,74 @@ begin
     Fit.Free;
     Pairs.Free;
   end;
+end;
+
+// Trains a linear regression for 6 epochs under TReduceLROnPlateau (patience 2,
+// cooldown 0) and returns the final learning rate. Validation uses the training set.
+function RunPlateauFit(UseValidation: boolean): TNeuralFloat;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  Pair: TNNetVolumePair;
+  Sched: TReduceLROnPlateau;
+  ValidationPairs: TNNetVolumePairList;
+  I: integer;
+  X0, X1: TNeuralFloat;
+begin
+  RandSeed := 7;
+  Pairs := TNNetVolumePairList.Create();
+  for I := 0 to 255 do
+  begin
+    X0 := Random;
+    X1 := Random;
+    Pair := TNNetVolumePair.Create();
+    Pair.A.ReSize(2, 1, 1);
+    Pair.B.ReSize(1, 1, 1);
+    Pair.A.Raw[0] := X0;
+    Pair.A.Raw[1] := X1;
+    Pair.B.Raw[0] := 0.5 * X0 - 0.3 * X1 + 0.1;
+    Pairs.Add(Pair);
+  end;
+  if UseValidation then ValidationPairs := Pairs else ValidationPairs := nil;
+  Net := TNNet.Create();
+  Sched := TReduceLROnPlateau.Create(0.001, pmMin, 0.5, 2, 1e-4, ptRel, 0, 0);
+  Fit := TNeuralFit.Create;
+  try
+    Net.AddLayer([
+      TNNetInput.Create(2),
+      TNNetFullConnectReLU.Create(16),
+      TNNetFullConnectLinear.Create(1)
+    ]);
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.InitialLearningRate := 0.001;
+    Fit.LearningRateDecay := 0;
+    Fit.StaircaseEpochs := 1;
+    Fit.LoadBestAtEnd := False;
+    Fit.EnableMonopolarHitComparison();
+    Fit.Scheduler := Sched;
+    Fit.Fit(Net, Pairs, ValidationPairs, nil, 16, 6);
+    Result := Fit.CurrentLearningRate;
+  finally
+    Fit.Free;
+    Sched.Free;
+    Net.Free;
+    Pairs.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestPlateauKeepsLRWhileValidationImproves;
+begin
+  AssertEquals('Plateau scheduler must keep the LR while validation improves',
+    0.001, RunPlateauFit(True), 1e-7);
+end;
+
+procedure TTestNeuralFit.TestPlateauKeepsLRWithoutValidation;
+begin
+  AssertEquals('Plateau scheduler must keep the LR when no metric is reported',
+    0.001, RunPlateauFit(False), 1e-7);
 end;
 
 // Exercises the cross-thread delta reduction in RunNNThread: workers publish
