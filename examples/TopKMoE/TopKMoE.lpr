@@ -14,7 +14,7 @@ THE COLLAPSE PROBLEM. With nothing stopping it, the router happily learns to
 send (almost) every token to the SAME one or two experts: those experts get all
 the gradient, improve fastest, attract even more tokens, and the rest of the
 capacity is wasted. The fix is a LOAD-BALANCING auxiliary loss
-(TNNetLoadBalanceLoss) added as a second output head on the gate distribution:
+(TNNetLoadBalanceLoss) placed inline on the gate distribution:
 
     L_aux = coeff * E * sum_i ( f_i * P_i )
 
@@ -35,7 +35,7 @@ loss can push tokens onto the idle experts (which it MUST, to fit the other
 groups).
 
 THE COMPARISON. Two IDENTICAL networks are trained on the IDENTICAL data with
-the IDENTICAL hand-rolled SGD loop, differing ONLY in the aux-loss weight:
+the IDENTICAL SGD loop, differing ONLY in the aux-loss weight:
 
   (A) WITHOUT aux loss  (coeff = 0)   -> router free to collapse
   (B) WITH    aux loss  (coeff > 0)   -> router pushed toward balance
@@ -145,14 +145,14 @@ begin
   for i := 0 to NN.CountLayers - 1 do
     if NN.Layers[i] is TNNetTopKGate then GateTopK := NN.Layers[i];
   // Seed a router that STARTS collapsed: bias the gate-logit projection
-  // (TopKGate <- SoftMax <- gate conv) toward expert 0, so at init most tokens
-  // route to E0. Because the shared task is solvable by E0 ALONE, an
+  // (TopKGate <- aux head <- SoftMax <- gate conv) toward expert 0, so at init
+  // most tokens route to E0. Because the shared task is solvable by E0 ALONE, an
   // unregularized router (model A) is happy to leave the load there; the aux
   // loss (model B) must actively pull tokens onto the idle experts. This makes
   // collapse-vs-balance the visible difference between the two runs.
   // Keep the random input weights (so the gate CAN learn to route by the
   // group signal in channel 0); only add a bias toward E0 to start collapsed.
-  GateConv := GateTopK.PrevLayer.PrevLayer;   // SoftMax.PrevLayer = gate conv
+  GateConv := GateTopK.PrevLayer.PrevLayer.PrevLayer; // the gate conv
   if (GateConv <> nil) and (GateConv.Neurons.Count = cExperts) then
     for i := 0 to cExperts - 1 do
       if i = 0 then GateConv.Neurons[i].BiasWeight := 3.0   // favour E0 at init
@@ -160,12 +160,6 @@ begin
   NN.SetLearningRate(cLR, {Momentum=}cMomentum);
   NN.SetL2Decay(0.0);
   NN.SetBatchUpdate(True);          // accumulate grads; UpdateWeights per batch
-  // We hand-roll the two-leaf backward, so set BOTH leaves' departing-branch
-  // counts once. Neither is reached as a normal child of a later layer, so the
-  // framework would leave them at 0 and TestBackPropCallCurrCnt would mis-fire
-  // ("Too many backprop calls ... Should be:0, Got:1").
-  MainLeaf.IncDepartingBranchesCnt();
-  AuxHead.IncDepartingBranchesCnt();
 end;
 
 // ---------------------------------------------------------------------------
@@ -225,8 +219,8 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
-// Train one model and report. Hand-rolled two-leaf backward inline (kept in a
-// local procedure that closes over the concrete TNNet for clarity).
+// Train one model and report. The aux head sits inline on the gate path, so a
+// plain NN.Backpropagate trains the experts, the gate and the aux loss together.
 // ---------------------------------------------------------------------------
 procedure RunModel(UseAux: boolean; const Tag: string);
 var
@@ -258,12 +252,7 @@ begin
         for i := 0 to Outp.Size - 1 do
           Pseudo.FData[i] := Outp.FData[i] -
             (1.0 / cBatch) * (Outp.FData[i] - Target.FData[i]);
-
-        // ---- two-leaf backward ----
-        NN.ResetBackpropCallCurrCnt();
-        MainLeaf.ComputeOutputErrorWith(Pseudo);
-        MainLeaf.Backpropagate();   // gate receives 1 of its 2 branch calls
-        AuxHead.Backpropagate();    // gate receives the 2nd -> propagates up
+        NN.Backpropagate(Pseudo);
       end;
       NN.UpdateWeights();
     end;

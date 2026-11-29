@@ -3764,8 +3764,10 @@ type
   /// P_i is differentiated. Hence
   ///     dL_aux/dg_t[i] = coeff * E * f_i / T
   /// written into FOutputError at every token t and expert channel i (identical
-  /// across tokens for a given i). Forward is an identity passthrough. No
-  /// trainable parameters; output shape equals input shape.
+  /// across tokens for a given i), ADDED to the error arriving from downstream
+  /// layers so the head can sit inline. As the last layer it ignores the target
+  /// (ComputeOutputErrorWith zeroes the error). Forward is an identity
+  /// passthrough. No trainable parameters; output shape equals input shape.
   // Coded by Claude (AI).
   TNNetLoadBalanceLoss = class(TNNetIdentity)
   private
@@ -3780,6 +3782,8 @@ type
     constructor Create(); overload; override;
     constructor Create(TopCnt: integer; Coeff: TNeuralFloat); reintroduce; overload;
     destructor Destroy(); override;
+    // Self-contained head: the target is ignored, so the error starts at zero.
+    procedure ComputeOutputErrorWith(pOutput: TNNetVolume); override;
     procedure Backpropagate(); override;
   end;
 
@@ -21828,13 +21832,13 @@ type
       // SoftMax). Experts whose gate weight was zeroed contribute exactly 0 (and,
       // in batch mode, get no gradient), giving the sparse dispatch.
       //
-      // LOAD BALANCING: a TNNetLoadBalanceLoss(TopCnt, AuxCoeff) head is attached
-      // to the gSoft distribution as a SECOND output branch (the network becomes
-      // multi-output: [block output, aux-loss head]). The aux head's gradient
-      // (coeff*E*f_i/T per token, see its doc) flows back into the gate logits
-      // and spreads the load across experts. AuxCoeff=0 disables it (then the
-      // router can collapse -- see examples/TopKMoE). The aux head is an identity
-      // passthrough so it does not alter the gSoft tensor used for routing.
+      // LOAD BALANCING: a TNNetLoadBalanceLoss(TopCnt, AuxCoeff) head sits
+      // inline between gSoft and the top-k gate (gSoft -> aux head -> TopKGate),
+      // so a plain NN.Backpropagate trains the gate and every layer below the
+      // block. The aux head adds its gradient (coeff*E*f_i/T per token, see its
+      // doc) to the task gradient, spreading the load across experts. AuxCoeff=0
+      // disables it (then the router can collapse -- see examples/TopKMoE). The
+      // aux head is an identity passthrough, so routing reads gSoft unchanged.
       //
       // InputLayer defaults to GetLastLayer() when nil. NumExperts/ExpertHiddenDim
       // are clamped to >= 1; TopCnt is clamped to 1..NumExperts. Returns the block
@@ -33140,12 +33144,16 @@ begin
   inherited Destroy();
 end;
 
+procedure TNNetLoadBalanceLoss.ComputeOutputErrorWith(pOutput: TNNetVolume);
+begin
+  FOutputError.Fill(0);
+end;
+
 procedure TNNetLoadBalanceLoss.Backpropagate();
 var
   StartTime: double;
   Coeff, InvT, kScale: TNeuralFloat;
-  E, EM1, T, TopCnt, MaxX, MaxY, X, Y, D, baseOut0, baseErr0,
-  RowBytes: integer;
+  E, EM1, T, TopCnt, MaxX, MaxY, X, Y, D, baseOut0, baseErr0: integer;
 begin
   StartTime := Now();
   Inc(FBackPropCallCurrentCnt);
@@ -33178,17 +33186,16 @@ begin
     end;
   TNNetVolume.Mul(@FFBuf[0], InvT, E);
   // dL_aux/dg_t[i] = coeff * E * f_i / T  (f_i is stop-gradient), the same row
-  // for every token. kScale is invariant across the nest, so fold it into FFBuf
-  // once and leave the per-token body a pure Move. FFBuf is re-zeroed at the top
-  // of every call and read nowhere after this nest, so scaling in place is safe.
+  // for every token, ADDED to the downstream error. kScale is invariant across
+  // the nest, so fold it into FFBuf once. FFBuf is re-zeroed at the top of
+  // every call and read nowhere after this nest, so scaling in place is safe.
   kScale := Coeff * E * InvT;
   TNNetVolume.Mul(@FFBuf[0], kScale, E);
-  RowBytes := E * csNeuralFloatSize;
   for X := 0 to MaxX do
     for Y := 0 to MaxY do
     begin
       baseErr0 := FOutputError.GetRawPos(X, Y);
-      Move(FFBuf[0], FOutputError.FData[baseErr0], RowBytes);
+      TNNetVolume.Add(@FOutputError.FData[baseErr0], @FFBuf[0], E);
     end;
   FBackwardTime := FBackwardTime + (Now() - StartTime);
   inherited BackpropagateNoTest();
@@ -148041,13 +148048,13 @@ begin
   AddLayerAfter( TNNetPointwiseConvLinear.Create(NumExperts), InputLayer );
   GateSoft := AddLayer( TNNetSoftMax.Create() );
 
-  // Load-balancing auxiliary loss head reads the DENSE gSoft distribution (a
-  // second output branch; identity passthrough so routing is unaffected).
+  // Load-balancing aux head sits inline on gSoft (identity passthrough): its
+  // gradient is added to the task gradient arriving from the top-k gate.
   AuxLossHead := AddLayerAfter(
     TNNetLoadBalanceLoss.Create(TopCnt, AuxCoeff), GateSoft );
 
   // Hard top-k mask + survivor renorm on the gate (the sparse-dispatch step).
-  GateTopK := AddLayerAfter( TNNetTopKGate.Create(TopCnt), GateSoft );
+  GateTopK := AddLayerAfter( TNNetTopKGate.Create(TopCnt), AuxLossHead );
 
   // --- EXPERTS + GATE-WEIGHTED COMBINE -------------------------------------
   SetLength(WeightedExperts, NumExperts);

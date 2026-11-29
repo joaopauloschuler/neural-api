@@ -10,7 +10,7 @@ the `k` highest-gated experts contribute per token.
 ## What it shows
 
 Two **identical** networks are trained on **identical** data with the
-**identical** hand-rolled SGD loop, differing only in the load-balancing weight:
+**identical** SGD loop, differing only in the load-balancing weight:
 
 | model | aux-loss coeff | router behaviour |
 |-------|----------------|------------------|
@@ -77,15 +77,13 @@ balanced. A collapsed router (everything through one expert) can only fit one
 group. This makes "did the load balance?" the visible difference between the two
 runs.
 
-## Two-leaf backward (implementation note)
+## Backward pass (implementation note)
 
-The network is multi-output: the block output and the aux-loss head are two
-leaves that **share** the gate sub-graph. The example hand-rolls the backward
-pass so both leaves are visited within one `ResetBackpropCallCurrCnt` cycle (the
-shared gate accumulates both gradients before propagating upstream). Because
-neither leaf is the child of a later layer, each leaf's departing-branch counter
-is bumped once at build time (otherwise `TestBackPropCallCurrCnt` mis-fires with
-*"Too many backprop calls … Should be:0, Got:1"*).
+The aux-loss head sits inline on the gate path (`SoftMax -> TNNetLoadBalanceLoss
+-> TNNetTopKGate`), so the network has a single output and a plain
+`NN.Backpropagate(Target)` trains the experts, the gate and everything below
+the block. The aux head adds its load-balancing gradient to the task gradient
+that arrives from the top-k gate.
 
 ## Build & run
 

@@ -1843,6 +1843,7 @@ type
     procedure TestLoadBalanceLossCollapsedVsBalanced;
     procedure TestLoadBalanceLossLoadFromString;
     procedure TestTopKMoEOnlyKExpertsActive;
+    procedure TestTopKMoEBackpropTrainsGateAndBelow;
     procedure TestExpertChoiceGateForward;
     procedure TestExpertChoiceGateGradientCheck;
     procedure TestExpertChoiceGateLoadFromString;
@@ -103325,6 +103326,101 @@ begin
     NN.Free;
     Input.Free;
   end;
+end;
+
+procedure TTestNeuralNumerical.TestTopKMoEBackpropTrainsGateAndBelow;
+const
+  cTokens = 8;
+  cD = 4;
+  cExperts = 4;
+  cHidden = 3;
+  cTopCnt = 2;
+
+  function WeightChange(L: TNNetLayer; const W0: array of TNeuralFloat): TNeuralFloat;
+  var
+    n, i, k: integer;
+  begin
+    Result := 0;
+    k := 0;
+    for n := 0 to L.Neurons.Count - 1 do
+    begin
+      for i := 0 to L.Neurons[n].Weights.Size - 1 do
+      begin
+        Result := Result + Abs(L.Neurons[n].Weights.Raw[i] - W0[k]);
+        Inc(k);
+      end;
+      Result := Result + Abs(L.Neurons[n].BiasWeight - W0[k]);
+      Inc(k);
+    end;
+  end;
+
+  procedure SnapshotWeights(L: TNNetLayer; out W0: TNeuralFloatDynArr);
+  var
+    n, i, k: integer;
+  begin
+    SetLength(W0, L.CountWeights() + L.Neurons.Count);
+    k := 0;
+    for n := 0 to L.Neurons.Count - 1 do
+    begin
+      for i := 0 to L.Neurons[n].Weights.Size - 1 do
+      begin
+        W0[k] := L.Neurons[n].Weights.Raw[i];
+        Inc(k);
+      end;
+      W0[k] := L.Neurons[n].BiasWeight;
+      Inc(k);
+    end;
+  end;
+
+  procedure CheckCoeff(AuxCoeff: TNeuralFloat);
+  var
+    NN: TNNet;
+    Input, Target: TNNetVolume;
+    Below, GateConv, AuxHead: TNNetLayer;
+    BelowW0, GateW0: TNeuralFloatDynArr;
+    Step: integer;
+    Tag: string;
+  begin
+    RandSeed := 1234;
+    Tag := ' (AuxCoeff=' + FloatToStr(AuxCoeff) + ')';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(cTokens, 1, cD);
+    Target := TNNetVolume.Create(cTokens, 1, cD);
+    try
+      NN.AddLayer(TNNetInput.Create(cTokens, 1, cD));
+      Below := NN.AddLayer(TNNetPointwiseConvLinear.Create(cD));
+      NN.AddTopKMixtureOfExperts(nil, cExperts, cHidden, cTopCnt, AuxHead,
+        AuxCoeff);
+      GateConv := NN.Layers[2];
+      AssertTrue('Gate conv feeds the gate SoftMax' + Tag,
+        NN.Layers[3] is TNNetSoftMax);
+      NN.SetLearningRate(0.05, 0.0);
+      NN.SetL2Decay(0.0);
+      SnapshotWeights(Below, BelowW0);
+      SnapshotWeights(GateConv, GateW0);
+      for Step := 1 to 5 do
+      begin
+        Input.RandomizeGaussian();
+        Target.RandomizeGaussian();
+        NN.Compute(Input);
+        NN.Backpropagate(Target);
+      end;
+      AssertTrue('Layer below the MoE block trains' + Tag,
+        WeightChange(Below, BelowW0) > 1e-4);
+      AssertTrue('Gate conv trains' + Tag,
+        WeightChange(GateConv, GateW0) > 1e-4);
+    finally
+      NN.Free;
+      Input.Free;
+      Target.Free;
+    end;
+  end;
+
+begin
+  // A plain NN.Backpropagate must reach the gate and every layer below the
+  // block; AuxCoeff=0 checks that the aux head passes the task gradient on.
+  CheckCoeff(0.01);
+  CheckCoeff(0.0);
 end;
 
 // ===========================================================================
