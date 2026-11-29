@@ -18467,6 +18467,9 @@ type
     procedure LoadTensorPackedRowsQ4_0(const pName: string;
       FirstRow, RowCount, RowSize: integer;
       Dest: TNNetVolumeQuant4); override;
+    // The base's bytes for a tensor without a delta; raises for an adapted one.
+    procedure LoadTensorRawBytes(const pName: string;
+      out Dest: TBytes); override;
     property AdaptedTensorCount: integer read GetAdaptedTensorCount;
   end;
 
@@ -18493,6 +18496,9 @@ type
       Dest: TNNetVolume); override;
     // False: the merged tensors are built whole.
     function CanStreamTensorRows(const pName: string): boolean; override;
+    // Raises: every tensor is base + offset, with no bytes on disk.
+    procedure LoadTensorRawBytes(const pName: string;
+      out Dest: TBytes); override;
   end;
 
 const
@@ -22527,6 +22533,18 @@ begin
     RowSize, Dest);
 end;
 
+procedure TNNetLoRAMergeReader.LoadTensorRawBytes(const pName: string;
+  out Dest: TBytes);
+var
+  SourceIdx: integer;
+begin
+  SourceIdx := SourceOf(pName);
+  if FModuleOfSource[SourceIdx] >= 0 then
+    raise ESafeTensorsError.CreateFmt('LoRA merge: "%s" carries a LoRA ' +
+      'delta and has no raw on-disk bytes: %s', [pName, FFileName]);
+  FBase.LoadTensorRawBytes(FSourceNames[SourceIdx], Dest);
+end;
+
 function CreateLoRAMergeChain(Base: TNNetSafeTensorsReader;
   const AdapterFiles: array of string; const Scales: array of TNeuralFloat;
   const StripPrefixes: array of string): TNNetSafeTensorsReader;
@@ -22665,6 +22683,14 @@ function TNNetOffsetMergeReader.CanStreamTensorRows(
   const pName: string): boolean;
 begin
   Result := false;
+end;
+
+procedure TNNetOffsetMergeReader.LoadTensorRawBytes(const pName: string;
+  out Dest: TBytes);
+begin
+  SourceOf(pName);
+  raise ESafeTensorsError.CreateFmt('Offset merge: "%s" is base + offset ' +
+    'and has no raw on-disk bytes: %s', [pName, FFileName]);
 end;
 
 procedure SplitLoRASpec(const Spec: string; out FileName: string;

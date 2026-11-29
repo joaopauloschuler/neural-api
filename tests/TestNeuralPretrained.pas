@@ -1902,6 +1902,7 @@ type
     procedure TestLoRAMergeImageAdapterLayouts;
     procedure TestLoRAMergeImageAdapterStack;
     procedure TestLoRAMergeImageAdapterRejects;
+    procedure TestMergeReadersRawBytes;
     procedure TestQwenImage21TransformerLoRA;
     procedure TestLoRAMergeSDUNetLayouts;
     procedure TestLoRAMergeSDTextEncoder;
@@ -68133,6 +68134,104 @@ begin
   finally
     Factor.Free;
     DeleteImageLoRAFixtures(Dir);
+  end;
+end;
+
+// LoadTensorRawBytes through the merge readers: the base's bytes for a tensor
+// the merge leaves alone, ESafeTensorsError for a merged one. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestMergeReadersRawBytes;
+var
+  Dir: string;
+  Writer: TNNetSafeTensorsWriter;
+  Values: TNNetVolume;
+  Base, Merged, OffsetMerged: TNNetSafeTensorsReader;
+  Expected, Actual: TBytes;
+
+  procedure WriteTensors(const FileName: string; const Names: array of string;
+    const Shapes: array of Int64; DType: TSafeTensorsWriteDType);
+  var
+    TensorCnt: integer;
+  begin
+    Writer := TNNetSafeTensorsWriter.Create(Dir + FileName);
+    try
+      for TensorCnt := 0 to High(Names) do
+      begin
+        Values.ReSize(Shapes[2 * TensorCnt] * Shapes[2 * TensorCnt + 1], 1, 1);
+        Values.FillForDebug();
+        Writer.AddTensorFlat(Names[TensorCnt],
+          [Shapes[2 * TensorCnt], Shapes[2 * TensorCnt + 1]], Values, DType);
+      end;
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+  end;
+
+  procedure ExpectNoRawBytes(Reader: TNNetSafeTensorsReader;
+    const TensorName, Expected: string);
+  var
+    Raised: boolean;
+  begin
+    Raised := false;
+    try
+      Reader.LoadTensorRawBytes(TensorName, Actual);
+    except
+      on E: ESafeTensorsError do
+      begin
+        Raised := true;
+        AssertTrue('message names "' + Expected + '": ' + E.Message,
+          Pos(Expected, E.Message) > 0);
+      end;
+    end;
+    AssertTrue(TensorName + ' must have no raw bytes', Raised);
+  end;
+
+begin
+  Dir := GetTempDir(false) + 'cai_merge_rawbytes_' +
+    IntToStr(Random(1000000)) + PathDelim;
+  ForceDirectories(Dir);
+  Values := TNNetVolume.Create;
+  Base := nil;
+  Merged := nil;
+  try
+    WriteTensors('base.safetensors', ['a.weight', 'b.weight'], [4, 3, 2, 5],
+      stwF16);
+    WriteTensors('lora.safetensors', ['a.lora_A.weight', 'a.lora_B.weight'],
+      [1, 3, 4, 1], stwF32);
+    WriteTensors('offset.safetensors', ['a.weight', 'b.weight'], [4, 3, 2, 5],
+      stwF32);
+    Base := TNNetSafeTensorsReader.Create(Dir + 'base.safetensors');
+    Base.LoadTensorRawBytes('b.weight', Expected);
+    AssertEquals('F16 raw bytes of b.weight', 2 * 5 * 2, Length(Expected));
+    Merged := TNNetLoRAMergeReader.CreateFromFile(
+      TNNetSafeTensorsReader.Create(Dir + 'base.safetensors'),
+      Dir + 'lora.safetensors', []);
+    Merged.RenameTensor('b.weight', 'renamed.b.weight');
+    Merged.LoadTensorRawBytes('renamed.b.weight', Actual);
+    AssertEquals('pass-through byte count', Length(Expected), Length(Actual));
+    AssertTrue('pass-through bytes are the base bytes',
+      CompareMem(@Expected[0], @Actual[0], Length(Expected)));
+    ExpectNoRawBytes(Merged, 'a.weight', 'carries a LoRA delta');
+    FreeAndNil(Merged);
+    Merged := TNNetOffsetMergeReader.Create(
+      TNNetSafeTensorsReader.Create(Dir + 'base.safetensors'),
+      Dir + 'offset.safetensors');
+    ExpectNoRawBytes(Merged, 'a.weight', 'is base + offset');
+    ExpectNoRawBytes(Merged, 'b.weight', 'is base + offset');
+    // A LoRA pass-through over the offset reader asks the offset reader.
+    OffsetMerged := Merged;
+    Merged := nil; // CreateFromFile owns OffsetMerged, also when it raises
+    Merged := TNNetLoRAMergeReader.CreateFromFile(OffsetMerged,
+      Dir + 'lora.safetensors', []);
+    ExpectNoRawBytes(Merged, 'b.weight', 'is base + offset');
+  finally
+    Merged.Free;
+    Base.Free;
+    Values.Free;
+    DeleteFile(Dir + 'base.safetensors');
+    DeleteFile(Dir + 'lora.safetensors');
+    DeleteFile(Dir + 'offset.safetensors');
+    RemoveDir(Dir);
   end;
 end;
 
