@@ -6360,23 +6360,23 @@ type
     function BufferBytes(): int64; override;
   end;
 
-  /// Base of the OpenCL forward helpers that read two sources (A and B) into one
+  /// Base of the OpenCL forward helpers that read two or three sources into one
   // resident result buffer. Coded by Claude (AI).
-  TNNetTwoSourceCL = class(TNNetResidentResultCL)
+  TNNetMultiSourceCL = class(TNNetResidentResultCL)
   protected
-    // The grow-only uploads of a host-only A or B source.
-    FBufA, FBufB: cl_mem;
-    FCapA, FCapB: csize_t;
+    // The grow-only uploads of host-only sources, one slot per source position.
+    FBufSource: array[0..2] of cl_mem;
+    FCapSource: array[0..2] of csize_t;
   public
     destructor Destroy(); override;
-    // Upload buffer for a host-only A (pIsB=false) or B source of Source's size.
-    function UploadBuffer(Source: TNNetVolume; pIsB: boolean): cl_mem;
+    // The upload buffer of source slot SourcePos, grown for Source; nothing is written.
+    function SourceUploadBuffer(SourcePos: integer; Source: TNNetVolume): cl_mem;
     function BufferBytes(): int64; override;
   end;
 
   /// OpenCL forward helper for TNNetDotProducts: cai_row_dot_products contracts
   // two row-major sources into one resident result. Coded by Claude (AI).
-  TNNetDotProductsCL = class(TNNetTwoSourceCL)
+  TNNetDotProductsCL = class(TNNetMultiSourceCL)
   public
     constructor Create(NN: TNNet);
     // ResultBuffer[b*NumAs + a] := A row a . B row b; zero where a > b when NoForward.
@@ -6385,8 +6385,8 @@ type
   end;
 
   /// OpenCL forward helper for TNNetAttentiveStatsPooling: cai_attentive_stats_pooling,
-  // one work-group per channel. Source A is the features, B the logits. Coded by Claude (AI).
-  TNNetAttentiveStatsPoolingCL = class(TNNetTwoSourceCL)
+  // one work-group per channel. Source 0 is the features, 1 the logits. Coded by Claude (AI).
+  TNNetAttentiveStatsPoolingCL = class(TNNetMultiSourceCL)
   public
     constructor Create(NN: TNNet);
     // ResultBuffer := [mu (Channels) | sigma (Channels)] over SeqLen frames.
@@ -6395,19 +6395,18 @@ type
   end;
 
   /// OpenCL forward helper for TNNetMultiScaleDeformableAttention:
-  // cai_ms_deformable_attn. Source A is the offsets|logits, B the value maps.
-  TNNetMultiScaleDeformableAttentionCL = class(TNNetTwoSourceCL)
+  // cai_ms_deformable_attn. Source 0 is the offsets|logits, 1 the value maps, 2 the references.
+  TNNetMultiScaleDeformableAttentionCL = class(TNNetMultiSourceCL)
   private
-    // The (H, W, first token, points) level table and the upload of a host-only reference.
-    FBufLevels, FBufReference: cl_mem;
-    FCapLevels, FCapReference: csize_t;
+    // The (H, W, first token, points) level table.
+    FBufLevels: cl_mem;
+    FCapLevels: csize_t;
     FLevelCount: integer;
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
     // Uploads the per-level (H, W, first token, points) rows (blocking).
     procedure UploadLevels(const LevelTable: TNeuralIntegerArray);
-    function ReferenceUploadBuffer(Source: TNNetVolume): cl_mem;
     // ResultBuffer (Queries, Heads*HeadDim) := the deformable attention output.
     procedure Sample(BufOffsets, BufValue, BufReference: cl_mem;
       QueryCount, Heads, SampleCount, HeadDim, ReferenceDepth: integer;
@@ -6416,8 +6415,8 @@ type
   end;
 
   /// OpenCL forward helper for TNNetTriplaneSample: cai_triplane_sample, one
-  // work-item per output float. Source A is the triplane, B the points.
-  TNNetTriplaneSampleCL = class(TNNetTwoSourceCL)
+  // work-item per output float. Source 0 is the triplane, 1 the points.
+  TNNetTriplaneSampleCL = class(TNNetMultiSourceCL)
   public
     constructor Create(NN: TNNet);
     // ResultBuffer (Points, 3*Channels) := the concatenated plane samples.
@@ -6427,8 +6426,8 @@ type
   end;
 
   /// OpenCL forward helper for TNNetGridSample3D: cai_grid_sample_3d, one
-  // work-item per output float. Source A is the feature volume, B the grid.
-  TNNetGridSample3DCL = class(TNNetTwoSourceCL)
+  // work-item per output float. Source 0 is the feature volume, 1 the grid.
+  TNNetGridSample3DCL = class(TNNetMultiSourceCL)
   public
     constructor Create(NN: TNNet);
     // ResultBuffer (Points, Channels) := the trilinear (or nearest) samples.
@@ -43994,29 +43993,31 @@ begin
   FKernel.RunKernel(k, Y.Size);
 end;
 
-{ TNNetTwoSourceCL }
+{ TNNetMultiSourceCL }
 
-destructor TNNetTwoSourceCL.Destroy();
+destructor TNNetMultiSourceCL.Destroy();
+var
+  SourcePos: integer;
 begin
-  if Assigned(FBufA) then clReleaseMemObject(FBufA);
-  if Assigned(FBufB) then clReleaseMemObject(FBufB);
+  for SourcePos := Low(FBufSource) to High(FBufSource) do
+    if Assigned(FBufSource[SourcePos]) then clReleaseMemObject(FBufSource[SourcePos]);
   inherited Destroy();
 end;
 
-function TNNetTwoSourceCL.UploadBuffer(Source: TNNetVolume; pIsB: boolean): cl_mem;
-var
-  NeededBytes: csize_t;
+function TNNetMultiSourceCL.SourceUploadBuffer(SourcePos: integer;
+  Source: TNNetVolume): cl_mem;
 begin
-  NeededBytes := csize_t(Source.Size) * csNeuralFloatSize;
-  if pIsB
-    then Result := FKernel.EnsureBuffer(FBufB, FCapB, CL_MEM_READ_WRITE, NeededBytes)
-    else Result := FKernel.EnsureBuffer(FBufA, FCapA, CL_MEM_READ_WRITE, NeededBytes);
+  Result := FKernel.EnsureBuffer(FBufSource[SourcePos], FCapSource[SourcePos],
+    CL_MEM_READ_WRITE, csize_t(Source.Size) * csNeuralFloatSize);
 end;
 
-function TNNetTwoSourceCL.BufferBytes(): int64;
+function TNNetMultiSourceCL.BufferBytes(): int64;
+var
+  SourcePos: integer;
 begin
-  Result := inherited BufferBytes() + OpenCLMemBytes(FBufA) +
-    OpenCLMemBytes(FBufB);
+  Result := inherited BufferBytes();
+  for SourcePos := Low(FBufSource) to High(FBufSource) do
+    Result := Result + OpenCLMemBytes(FBufSource[SourcePos]);
 end;
 
 { TNNetDotProductsCL }
@@ -44102,7 +44103,6 @@ end;
 destructor TNNetMultiScaleDeformableAttentionCL.Destroy();
 begin
   if Assigned(FBufLevels) then clReleaseMemObject(FBufLevels);
-  if Assigned(FBufReference) then clReleaseMemObject(FBufReference);
   inherited Destroy();
 end;
 
@@ -44115,13 +44115,6 @@ begin
   TableBytes := csize_t(Length(LevelTable)) * csLongintSize;
   FKernel.EnsureBuffer(FBufLevels, FCapLevels, CL_MEM_READ_ONLY, TableBytes);
   FKernel.WriteBuffer(FBufLevels, TableBytes, @LevelTable[0], CL_TRUE);
-end;
-
-function TNNetMultiScaleDeformableAttentionCL.ReferenceUploadBuffer(
-  Source: TNNetVolume): cl_mem;
-begin
-  Result := FKernel.EnsureBuffer(FBufReference, FCapReference,
-    CL_MEM_READ_WRITE, csize_t(Source.Size) * csNeuralFloatSize);
 end;
 
 procedure TNNetMultiScaleDeformableAttentionCL.Sample(BufOffsets, BufValue,
@@ -44162,8 +44155,7 @@ end;
 
 function TNNetMultiScaleDeformableAttentionCL.BufferBytes(): int64;
 begin
-  Result := inherited BufferBytes() + OpenCLMemBytes(FBufLevels) +
-    OpenCLMemBytes(FBufReference);
+  Result := inherited BufferBytes() + OpenCLMemBytes(FBufLevels);
 end;
 
 { TNNetTriplaneSampleCL }
@@ -48117,9 +48109,9 @@ begin
   UploadPlanes := nil;
   UploadPoints := nil;
   if not FPrevLayer.OutputBindableOnOpenCL() then
-    UploadPlanes := FTriplaneCL.UploadBuffer(FPrevLayer.FOutput, {pIsB=}false);
+    UploadPlanes := FTriplaneCL.SourceUploadBuffer(0, FPrevLayer.FOutput);
   if not FPointsLayer.OutputBindableOnOpenCL() then
-    UploadPoints := FTriplaneCL.UploadBuffer(FPointsLayer.FOutput, {pIsB=}true);
+    UploadPoints := FTriplaneCL.SourceUploadBuffer(1, FPointsLayer.FOutput);
   BufferPlanes := BindOrUploadOpenCLOperand(FPrevLayer, OutputKernel, UploadPlanes);
   BufferPoints := BindOrUploadOpenCLOperand(FPointsLayer, OutputKernel, UploadPoints);
   FTriplaneCL.Sample(BufferPlanes, BufferPoints, FPointsLayer.FOutput.Size div 3,
@@ -48460,9 +48452,9 @@ begin
   UploadFeatures := nil;
   UploadGrid := nil;
   if not FPrevLayer.OutputBindableOnOpenCL() then
-    UploadFeatures := FGridSample3DCL.UploadBuffer(FPrevLayer.FOutput, {pIsB=}false);
+    UploadFeatures := FGridSample3DCL.SourceUploadBuffer(0, FPrevLayer.FOutput);
   if not FGridLayer.OutputBindableOnOpenCL() then
-    UploadGrid := FGridSample3DCL.UploadBuffer(FGridLayer.FOutput, {pIsB=}true);
+    UploadGrid := FGridSample3DCL.SourceUploadBuffer(1, FGridLayer.FOutput);
   BufferFeatures := BindOrUploadOpenCLOperand(FPrevLayer, OutputKernel, UploadFeatures);
   BufferGrid := BindOrUploadOpenCLOperand(FGridLayer, OutputKernel, UploadGrid);
   FGridSample3DCL.Sample(BufferFeatures, BufferGrid, FOutputPoints, FInputWidth,
@@ -49070,11 +49062,11 @@ begin
   UploadValue := nil;
   UploadReference := nil;
   if not FPrevLayer.OutputBindableOnOpenCL() then
-    UploadOffsets := FDeformableCL.UploadBuffer(FPrevLayer.FOutput, {pIsB=}false);
+    UploadOffsets := FDeformableCL.SourceUploadBuffer(0, FPrevLayer.FOutput);
   if not FValueLayer.OutputBindableOnOpenCL() then
-    UploadValue := FDeformableCL.UploadBuffer(FValueLayer.FOutput, {pIsB=}true);
+    UploadValue := FDeformableCL.SourceUploadBuffer(1, FValueLayer.FOutput);
   if not FReferenceLayer.OutputBindableOnOpenCL() then
-    UploadReference := FDeformableCL.ReferenceUploadBuffer(FReferenceLayer.FOutput);
+    UploadReference := FDeformableCL.SourceUploadBuffer(2, FReferenceLayer.FOutput);
   BufferOffsets := BindOrUploadOpenCLOperand(FPrevLayer, OutputKernel, UploadOffsets);
   BufferValue := BindOrUploadOpenCLOperand(FValueLayer, OutputKernel, UploadValue);
   BufferReference := BindOrUploadOpenCLOperand(FReferenceLayer, OutputKernel,
@@ -154517,9 +154509,9 @@ begin
   UploadFeatures := nil;
   UploadLogits := nil;
   if not FPrevLayer.OutputBindableOnOpenCL() then
-    UploadFeatures := FPoolingCL.UploadBuffer(FPrevLayer.FOutput, {pIsB=}false);
+    UploadFeatures := FPoolingCL.SourceUploadBuffer(0, FPrevLayer.FOutput);
   if not FLogitLayer.OutputBindableOnOpenCL() then
-    UploadLogits := FPoolingCL.UploadBuffer(FLogitLayer.FOutput, {pIsB=}true);
+    UploadLogits := FPoolingCL.SourceUploadBuffer(1, FLogitLayer.FOutput);
   BufferFeatures := BindOrUploadOpenCLOperand(FPrevLayer, OutputKernel, UploadFeatures);
   BufferLogits := BindOrUploadOpenCLOperand(FLogitLayer, OutputKernel, UploadLogits);
   FPoolingCL.Pool(BufferFeatures, BufferLogits, FPrevLayer.FOutput.SizeX,
@@ -155480,9 +155472,9 @@ begin
   UploadA := nil;
   UploadB := nil;
   if not FA.OutputBindableOnOpenCL() then
-    UploadA := FDotProductsCL.UploadBuffer(FA.Output, {pIsB=}false);
+    UploadA := FDotProductsCL.SourceUploadBuffer(0, FA.Output);
   if not FB.OutputBindableOnOpenCL() then
-    UploadB := FDotProductsCL.UploadBuffer(FB.Output, {pIsB=}true);
+    UploadB := FDotProductsCL.SourceUploadBuffer(1, FB.Output);
   BufferA := BindOrUploadOpenCLOperand(FA, OutputKernel, UploadA);
   BufferB := BindOrUploadOpenCLOperand(FB, OutputKernel, UploadB);
   FDotProductsCL.Contract(BufferA, BufferB,

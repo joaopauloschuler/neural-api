@@ -718,6 +718,9 @@ type
     // TNNetMultiScaleDeformableAttention on OpenCL vs the CPU, box (cxcywh) and
     // point (xy) references, bilinear and discrete, two inputs, all sources bound.
     procedure TestMultiScaleDeformableAttentionOpenCLParity;
+    // The same layer with its three sources on the host: each source is uploaded
+    // into its own slot of TNNetMultiSourceCL. Coded by Claude (AI).
+    procedure TestMultiScaleDeformableAttentionOpenCLHostSources;
     // TNNetTriplaneSample on OpenCL vs the CPU for both paddings and both
     // align_corners values; triplane and points are bound, not downloaded.
     procedure TestTriplaneSampleOpenCLParity;
@@ -75260,6 +75263,99 @@ begin
       OutCPU[InputPos].Free;
       Inputs[InputPos].Free;
     end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestMultiScaleDeformableAttentionOpenCLHostSources;
+{$IFDEF OpenCL}
+const
+  csHeads = 2;
+  csPoints = 3;
+  csHeadDim = 6;
+  csInputDepth = 8;
+  csLevelShapes: array[0..3] of integer = (3, 4, 2, 2);
+  csTokens = 3 * 4 + 2 * 2;
+  csQueryTokens: array[0..4] of integer = (0, 3, 7, 11, 15);
+var
+  NN: TNNet;
+  Inputs: array[0..1] of TNNetVolume;
+  OutCPU: array[0..1] of TNNetVolume;
+  InputLayer, Queries, Values, References, Offsets: TNNetLayer;
+  Deformable: TNNetMultiScaleDeformableAttention;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  InputPos, Pos, MaxPos: integer;
+  MaxDiff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  RandSeed := 20261129;
+  NN := TNNet.Create();
+  for InputPos := 0 to 1 do
+  begin
+    Inputs[InputPos] := TNNetVolume.Create(csTokens, 1, csInputDepth);
+    OutCPU[InputPos] := TNNetVolume.Create();
+  end;
+  try
+    InputLayer := NN.AddLayer(TNNetInput.Create(csTokens, 1, csInputDepth));
+    Values := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(
+      csHeads * csHeadDim), InputLayer);
+    Queries := NN.AddLayerAfter(TNNetGatherTokens.Create(csQueryTokens),
+      InputLayer);
+    NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(4), Queries);
+    References := NN.AddLayer(TNNetSigmoid.Create());
+    Offsets := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(
+      csHeads * 2 * csPoints * 3), Queries);
+    Deformable := TNNetMultiScaleDeformableAttention.Create(csHeads, csPoints,
+      csLevelShapes, Values, References);
+    NN.AddLayerAfter(Deformable, Offsets);
+    NN.SetTrainable(False, False);
+    for InputPos := 0 to 1 do
+    begin
+      Inputs[InputPos].RandomizeGaussian();
+      Inputs[InputPos].Mul(3);
+      NN.Compute(Inputs[InputPos]);
+      OutCPU[InputPos].Copy(NN.GetLastLayer.Output);
+    end;
+
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    // Host-only sources of three different sizes: a shared slot would mix them.
+    Values.DisableOpenCL();
+    Offsets.DisableOpenCL();
+    References.DisableOpenCL();
+    Deformable.ForceOpenCL(True);
+    MaxDiff := 0;
+    for InputPos := 0 to 1 do
+    begin
+      NN.Compute(Inputs[InputPos]);
+      AssertEquals('output size match', OutCPU[InputPos].Size,
+        NN.GetLastLayer.Output.Size);
+      MaxPos := OutCPU[InputPos].Size - 1;
+      for Pos := 0 to MaxPos do
+        MaxDiff := Max(MaxDiff, Abs(OutCPU[InputPos].Raw[Pos] -
+          NN.GetLastLayer.Output.Raw[Pos]));
+    end;
+    WriteLn('  MultiScaleDeformableAttention OpenCL host sources: max|diff|=',
+      MaxDiff:0:9, ' gpu forwards=', Deformable.ForwardGPUCnt);
+    AssertEquals('deformable attention must reach OpenCL on both forwards', 2,
+      Deformable.ForwardGPUCnt);
+    AssertTrue('deformable attention host-source parity: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    for InputPos := 0 to 1 do
+    begin
+      OutCPU[InputPos].Free;
+      Inputs[InputPos].Free;
+    end;
+    NN.Free;
   end;
 end;
 {$ELSE}
