@@ -346,7 +346,7 @@ type
     procedure TestSpectralConv1DGradientCheckAboveNyquist;
     procedure TestSpectralConv1DModesTruncation;
     procedure TestSpectralConv1DSerializationRoundTrip;
-    // FNO mode (torch SpectralConv1d): rfft -> mix -> irfft vs a naive Double
+    // torch convention (SpectralConv1d): rfft -> mix -> irfft vs a naive Double
     // DFT reference in torch layout; gradients, guard and round-trip.
     procedure TestSpectralConv1DFNOMatchesNaiveIrfft;
     procedure TestSpectralConv1DFNOGradientCheck;
@@ -366,7 +366,7 @@ type
     procedure TestSpectralConv2DShapeAndTruncation;
     procedure TestSpectralConv2DSerializationRoundTrip;
     procedure TestSpectralConvInferenceOnlyWeightPlanes;
-    // FNO mode (torch SpectralConv2d): two Y corners + irfft2 vs a naive Double
+    // torch convention (SpectralConv2d): two Y corners + irfft2 vs a naive Double
     // DFT reference in torch layout; gradients, guards and round-trip.
     procedure TestSpectralConv2DFNOMatchesNaiveIrfft2;
     procedure TestSpectralConv2DFNOGradientCheck;
@@ -65202,7 +65202,7 @@ begin
 end;
 
 procedure SpectralConv1DGradCheck(ATestCase: TTestCase; SeqLen: integer;
-  Modes: integer = 3; FNOMode: boolean = False);
+  Modes: integer = 3; TorchConvention: boolean = False);
 var
   NN: TNNet;
   Input, InputPlus, Desired: TNNetVolume;
@@ -65243,7 +65243,7 @@ begin
   maxErr := 0;
   try
     NN.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1)); // 1 = collect input error
-    SC := TNNetSpectralConv1D.Create(OutDepth, Modes, FNOMode);
+    SC := TNNetSpectralConv1D.Create(OutDepth, Modes, TorchConvention);
     NN.AddLayer(SC);
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
@@ -65596,11 +65596,11 @@ begin
     SC := TNNetSpectralConv1D.Create(2, 5, True);
     SC.ErrorProc := {$IFDEF FPC}@{$ENDIF}Capture.Capture;
     NN.AddLayer(SC);
-    AssertTrue('FNO Modes > SeqLen div 2 + 1 must fire FErrorProc',
+    AssertTrue('torch-convention Modes > SeqLen div 2 + 1 must fire FErrorProc',
       Capture.Triggered);
-    AssertTrue('FNO Modes message names the limit',
+    AssertTrue('torch-convention Modes message names the limit',
       Pos('SeqLen div 2 + 1', Capture.Message) > 0);
-    AssertEquals('FNO Modes clamps to SeqLen div 2 + 1', 4, SC.Modes);
+    AssertEquals('torch-convention Modes clamps to SeqLen div 2 + 1', 4, SC.Modes);
     AssertEquals('FNO weights sized for the clamped Modes', 2 * 4 * 2 * 2,
       SC.Neurons[0].Weights.Size);
   finally
@@ -65641,8 +65641,8 @@ begin
     NN.AddLayer(TNNetInput.Create(9, 1, 2));
     NN.AddFourierNeuralOperator1D(3, 5, nil, True);
     NN.AddLayer(TNNetSpectralConv1D.Create(2, 3));
-    AssertTrue('builder makes an FNO-mode spectral branch',
-      (NN.Layers[1] as TNNetSpectralConv1D).FNOMode);
+    AssertTrue('builder makes a torch-convention spectral branch',
+      (NN.Layers[1] as TNNetSpectralConv1D).TorchConvention);
     for i := 0 to Input.Size - 1 do
       Input.Raw[i] := Sin(i * 0.9) * 1.3 - 0.2;
     NN.Compute(Input);
@@ -65653,12 +65653,12 @@ begin
       NN2.Compute(Input);
       Saved2 := NN2.SaveToString();
       AssertEquals('FNO 1D SaveToString round-trip byte-identical', Saved, Saved2);
-      AssertTrue('FNO 1D mode round-trips',
-        (NN2.Layers[1] as TNNetSpectralConv1D).FNOMode);
+      AssertTrue('torch convention 1D round-trips',
+        (NN2.Layers[1] as TNNetSpectralConv1D).TorchConvention);
       AssertEquals('FNO 1D Modes round-trips', 5,
         (NN2.Layers[1] as TNNetSpectralConv1D).Modes);
       AssertFalse('legacy 1D layer stays legacy',
-        (NN2.Layers[4] as TNNetSpectralConv1D).FNOMode);
+        (NN2.Layers[4] as TNNetSpectralConv1D).TorchConvention);
       for i := 0 to NN.GetLastLayer.Output.Size - 1 do
         AssertEquals('FNO 1D Compute matches after round-trip pos ' + IntToStr(i),
           NN.GetLastLayer.Output.Raw[i], NN2.GetLastLayer.Output.Raw[i], 1e-5);
@@ -67626,7 +67626,7 @@ begin
 end;
 
 procedure SpectralConv2DGradCheck(ATestCase: TTestCase; SizeX, SizeY: integer;
-  ModesX: integer = 2; ModesY: integer = 3; FNOMode: boolean = False);
+  ModesX: integer = 2; ModesY: integer = 3; TorchConvention: boolean = False);
 var
   NN: TNNet;
   Input, InputPlus, Desired: TNNetVolume;
@@ -67665,7 +67665,7 @@ begin
   maxErr := 0;
   try
     NN.AddLayer(TNNetInput.Create(SizeX, SizeY, InDepth, 1)); // 1 = collect input error
-    SC := TNNetSpectralConv2D.Create(OutDepth, ModesX, ModesY, FNOMode);
+    SC := TNNetSpectralConv2D.Create(OutDepth, ModesX, ModesY, TorchConvention);
     NN.AddLayer(SC);
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
@@ -68201,9 +68201,9 @@ begin
     SC := TNNetSpectralConv2D.Create(2, 5, 2, True);
     SC.ErrorProc := {$IFDEF FPC}@{$ENDIF}Capture.Capture;
     NN.AddLayer(SC);
-    AssertTrue('FNO ModesX > SizeX div 2 + 1 must fire FErrorProc',
+    AssertTrue('torch-convention ModesX > SizeX div 2 + 1 must fire FErrorProc',
       Capture.Triggered);
-    AssertEquals('FNO ModesX clamps to SizeX div 2 + 1', 4, SC.ModesX);
+    AssertEquals('torch-convention ModesX clamps to SizeX div 2 + 1', 4, SC.ModesX);
   finally
     NN.Free;
     Capture.Free;
@@ -68236,10 +68236,10 @@ begin
       NN2.Compute(Input);
       Saved2 := NN2.SaveToString();
       AssertEquals('FNO SaveToString round-trip byte-identical', Saved, Saved2);
-      AssertTrue('FNO mode round-trips',
-        (NN2.Layers[1] as TNNetSpectralConv2D).FNOMode);
+      AssertTrue('torch convention round-trips',
+        (NN2.Layers[1] as TNNetSpectralConv2D).TorchConvention);
       AssertFalse('one-corner layer stays one-corner',
-        (NN2.Layers[2] as TNNetSpectralConv2D).FNOMode);
+        (NN2.Layers[2] as TNNetSpectralConv2D).TorchConvention);
       AssertEquals('FNO kept rows round-trip', 4,
         (NN2.Layers[1] as TNNetSpectralConv2D).KeptRowsY);
       for i := 0 to NN.GetLastLayer.Output.Size - 1 do
@@ -79699,7 +79699,7 @@ begin
 end;
 {$ENDIF}
 
-// FNO-mode SpectralConv2D (two Y corners, irfft2 bin weights) on OpenCL vs a host
+// torch-convention SpectralConv2D (two Y corners, irfft2 bin weights) on OpenCL vs a host
 // twin: odd/even sizes, the Nyquist bin, and touching corners.
 procedure TTestNeuralNumerical.TestSpectralConv2DFNOOpenCLParity;
 {$IFDEF OpenCL}

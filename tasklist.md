@@ -3069,7 +3069,7 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       `TNNetTitansMemory` (token-shift + per-token k/v/q projections + the neural
       memory leaf + residual/out-projection), the drop-in Memory-as-Context block,
       mirroring `AddGatedLinearAttention` / `AddRWKVTimeMix`.
-- [ ] FNO checkpoint loader: the FNO mode of `TNNetSpectralConv1D` /
+- [ ] FNO checkpoint loader: the torch convention of `TNNetSpectralConv1D` /
       `TNNetSpectralConv2D` and `ImportTorchFNOWeights` exist; no loader reads a
       safetensors FNO checkpoint yet.
 - [ ] Segment-mask MHA-builder test: `AddMultiHeadSDPAConcat` /

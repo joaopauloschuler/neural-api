@@ -6084,8 +6084,8 @@ type
 
   /// OpenCL forward of TNNetSpectralConv2D on the rfft2 kernels: the kept-mode
   // spectrum (cai_rfft2_rows_r2c, cai_rfft2_cols_c2c), cai_spectral_mode_mix,
-  // then Re of the inverse 2-D DFT (irfft2 in FNO mode) through cai_rfft2_cols_c2c
-  // and cai_irfft2_rows_c2r.
+  // then Re of the inverse 2-D DFT (irfft2 under the torch convention) through
+  // cai_rfft2_cols_c2c and cai_irfft2_rows_c2r.
   // Coded by Claude (AI).
   TNNetSpectralConv2DCL = class(TNNetRealFFT2DCL)
   private
@@ -18402,14 +18402,14 @@ type
   /// reals (real then imag for each (mode, in, out)), indexed
   ///   base = ((m*InDepth + ci)*OutDepth + co)*2;  [base]=Re R, [base+1]=Im R.
   ///
-  /// FNO mode (Create(..., True)) is torch's SpectralConv1d on an NCL tensor
-  /// stored as (SizeX=L, 1, Depth=C): rfft along L, out_ft[:, :, :modes] =
+  /// The torch convention (Create(..., True)) is torch's SpectralConv1d on an NCL
+  /// tensor stored as (SizeX=L, 1, Depth=C): rfft along L, out_ft[:, :, :modes] =
   /// einsum(x_ft[:, :, :modes], weights1), irfft(n=L). Modes <= SeqLen div 2 + 1
   /// is required, and kept bins other than DC and an even SeqLen's Nyquist count
   /// twice in the inverse (the Im of those two is dropped).
-  /// Constructor: Create(OutDepth, Modes, FNOMode). OutDepth round-trips via
-  /// FStruct[0], Modes via FStruct[5], FNOMode via FStruct[1] (older saved
-  /// structures load as 0); dispatch is Create(St[0], St[5], St[1] <> 0).
+  /// Constructor: Create(OutDepth, Modes, TorchConvention). OutDepth round-trips
+  /// via FStruct[0], Modes via FStruct[5], TorchConvention via FStruct[1] (older
+  /// saved structures load as 0); dispatch is Create(St[0], St[5], St[1] <> 0).
   /// Backward is the exact real adjoint of the linear FFT -> complex-matmul ->
   /// Hermitian-IFFT pipeline (the imag-part path is where a silent sign bug would
   /// hide, so both the input AND complex-weight gradients are numerically tested).
@@ -18418,7 +18418,7 @@ type
   private
     FOutDepth: integer;     // requested output Depth
     FModes: integer;        // number of kept low-frequency modes
-    FFNOMode: boolean;      // irfft inverse (torch FNO SpectralConv1d)
+    FTorchConvention: boolean; // irfft inverse (torch FNO SpectralConv1d)
     FBinWeight: array of Double; // per kept mode count in the inverse: 1, or 2 (FNO irfft)
     FSeqLen: integer;       // SeqLen (= prev SizeX), any length >= 1
     FInDepth: integer;      // input Depth
@@ -18452,11 +18452,11 @@ type
     procedure RebuildWeightPlanes();
   public
     constructor Create(pOutDepth, pModes: integer;
-      pFNOMode: boolean = False); reintroduce; overload;
+      pTorchConvention: boolean = False); reintroduce; overload;
     destructor Destroy(); override;
     function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-    // FNO mode: loads torch weights1 (in, out, Modes) complex as view_as_real
+    // torch convention: loads torch weights1 (in, out, Modes) complex as view_as_real
     // (trailing Re, Im) row-major reals; call after SetPrevLayer.
     procedure ImportTorchFNOWeights(const Weights1: array of TNeuralFloat);
     procedure InitDefault(); override;
@@ -18464,7 +18464,7 @@ type
     procedure Compute(); override;
     procedure Backpropagate(); override;
     property Modes: integer read FModes;
-    property FNOMode: boolean read FFNOMode;
+    property TorchConvention: boolean read FTorchConvention;
     property SeqLen: integer read FSeqLen;
     property InDepth: integer read FInDepth;
   end;
@@ -18486,8 +18486,8 @@ type
   ///      domain; the real part is the output, taken as the real inverse FFT
   ///      along X of the spectrum's Hermitian part.
   ///
-  /// FNO mode (Create(..., True)) is torch's SpectralConv2d on an NCHW tensor
-  /// stored as (SizeX=W, SizeY=H, Depth=C): torch modes1 = ModesY (full-FFT axis
+  /// The torch convention (Create(..., True)) is torch's SpectralConv2d on an NCHW
+  /// tensor stored as (SizeX=W, SizeY=H, Depth=C): torch modes1 = ModesY (full-FFT axis
   /// H), modes2 = ModesX (half axis W, ModesX <= SizeX div 2 + 1). Y bins
   /// [0..ModesY-1] use weights1 and [SizeY-ModesY..SizeY-1] use weights2
   /// (2*ModesY <= SizeY is required; torch would let weights2 overwrite the
@@ -18496,12 +18496,13 @@ type
   ///
   /// Weight layout: a single weight neuron holding
   ///   2 * FModesX * FKeptRowsY * InDepth * OutDepth reals (real then imag for
-  ///   each (mx,my,in,out)), FKeptRowsY = ModesY (2*ModesY in FNO mode), indexed
+  ///   each (mx,my,in,out)), FKeptRowsY = ModesY (2*ModesY under the torch
+  ///   convention), indexed
   ///   base = (((mx*FKeptRowsY + my)*InDepth + ci)*OutDepth + co)*2;
   ///   [base]=Re R, [base+1]=Im R.
-  /// Constructor: Create(OutDepth, ModesX, ModesY, FNOMode); the four round-trip
-  /// via FStruct[0..3] (FStruct[3] = 1 in FNO mode; older saved structures load
-  /// as 0) through Create(St[0], St[1], St[2], St[3] <> 0).
+  /// Constructor: Create(OutDepth, ModesX, ModesY, TorchConvention); the four
+  /// round-trip via FStruct[0..3] (FStruct[3] = 1 under the torch convention;
+  /// older saved structures load as 0) through Create(St[0], St[1], St[2], St[3] <> 0).
   /// Backward is the exact real adjoint of the linear 2-D FFT -> complex-matmul
   /// -> 2-D IFFT pipeline; both the input AND complex-weight gradients are
   /// numerically tested.
@@ -18511,8 +18512,8 @@ type
     FOutDepth: integer;     // requested output Depth
     FModesX: integer;       // number of kept low-frequency modes along X
     FModesY: integer;       // number of kept low-frequency modes along Y
-    FFNOMode: boolean;      // two Y corners and irfft2 inverse (torch FNO)
-    FKeptRowsY: integer;    // kept Y bins: FModesY, or 2*FModesY in FNO mode
+    FTorchConvention: boolean; // two Y corners and irfft2 inverse (torch FNO)
+    FKeptRowsY: integer;    // kept Y bins: FModesY, or 2*FModesY (torch convention)
     FKeptBinY: array of integer;  // Y frequency bin of each kept row
     FBinWeightX: array of Double; // X-bin count in the inverse: 1, or 2 (FNO irfft2)
     FSizeX: integer;        // input SizeX, any size >= 1
@@ -18558,11 +18559,11 @@ type
     procedure SizeBackpropScratch();
   public
     constructor Create(pOutDepth, pModesX, pModesY: integer;
-      pFNOMode: boolean = False); reintroduce; overload;
+      pTorchConvention: boolean = False); reintroduce; overload;
     destructor Destroy(); override;
     function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
-    // FNO mode: loads torch weights1/weights2 (in, out, ModesY, ModesX) complex,
+    // torch convention: loads torch weights1/weights2 (in, out, ModesY, ModesX) complex,
     // each view_as_real (trailing Re, Im) row-major; call after SetPrevLayer.
     procedure ImportTorchFNOWeights(const Weights1, Weights2: array of TNeuralFloat);
     procedure InitDefault(); override;
@@ -18581,7 +18582,7 @@ type
     {$ENDIF}
     property ModesX: integer read FModesX;
     property ModesY: integer read FModesY;
-    property FNOMode: boolean read FFNOMode;
+    property TorchConvention: boolean read FTorchConvention;
     property KeptRowsY: integer read FKeptRowsY;
     property SizeX: integer read FSizeX;
     property SizeY: integer read FSizeY;
@@ -22445,17 +22446,17 @@ type
       // (TNNetPointwiseConvLinear) in grid space, then an optional activation.
       // Both branches map Depth -> pOutDepth so their (SeqLen,1,pOutDepth)
       // shapes match for the sum. pActFn = nil means no activation.
-      // pFNOMode builds the spectral branch as torch's SpectralConv1d.
+      // pTorchConvention builds the spectral branch as torch's SpectralConv1d.
       function AddFourierNeuralOperator1D(pOutDepth, pModes: integer;
         pActFn: TNNetActivationFunctionClass = nil;
-        pFNOMode: boolean = False): TNNetLayer;
+        pTorchConvention: boolean = False): TNNetLayer;
       // 2-D Fourier Neural Operator Fourier layer over a (SizeX,SizeY,Depth)
       // grid: y = Activation( SpectralConv2D(x) + W_1x1(x) ). 2-D sibling of
       // AddFourierNeuralOperator1D; the pointwise residual works per-pixel.
-      // pFNOMode builds the spectral branch as torch's SpectralConv2d.
+      // pTorchConvention builds the spectral branch as torch's SpectralConv2d.
       function AddFourierNeuralOperator2D(pOutDepth, pModesX, pModesY: integer;
         pActFn: TNNetActivationFunctionClass = nil;
-        pFNOMode: boolean = False): TNNetLayer;
+        pTorchConvention: boolean = False): TNNetLayer;
       // MLP-Mixer block (Tolstikhin et al. 2021,
       // https://arxiv.org/abs/2105.01601) over a (Tokens,1,Channels) sequence.
       // Replaces self-attention with two pre-LayerNorm residual MLP sub-blocks:
@@ -43318,7 +43319,7 @@ begin
   clSetKernelArg(k, 7, csCLMemSize, @bufMid);
   FKernel.RunKernel(k, MixCount);
   // Inverse DFT along SizeY over the KeptRowsY nonzero rows, then Re of the
-  // inverse along SizeX with BinWeightX/(SizeX*SizeY) (irfft2 in FNO mode).
+  // inverse along SizeX with BinWeightX/(SizeX*SizeY) (irfft2 under the torch convention).
   RunColsC2C(Layer.FSizeY * Layer.FModesX * Layer.FOutDepth, Layer.FSizeY,
     Layer.FKeptRowsY, Layer.FModesX, Layer.FOutDepth, 1, 0, bufMid, bufSpec,
     0, 0, Layer.FModesY, GapRows);
@@ -96480,7 +96481,7 @@ begin
 end;
 
 function TNNet.AddFourierNeuralOperator1D(pOutDepth, pModes: integer;
-  pActFn: TNNetActivationFunctionClass; pFNOMode: boolean): TNNetLayer;
+  pActFn: TNNetActivationFunctionClass; pTorchConvention: boolean): TNNetLayer;
 var
   Origin, SpectralBranch, PointwiseBranch: TNNetLayer;
 begin
@@ -96493,7 +96494,7 @@ begin
   Origin := GetLastLayer();
   // Spectral branch: low-pass mode mix in Fourier space (Depth -> pOutDepth).
   SpectralBranch :=
-    AddLayerAfter( TNNetSpectralConv1D.Create(pOutDepth, pModes, pFNOMode),
+    AddLayerAfter( TNNetSpectralConv1D.Create(pOutDepth, pModes, pTorchConvention),
       Origin );
   // Local pointwise 1x1 residual branch from the SAME origin (Depth->pOutDepth).
   PointwiseBranch :=
@@ -96505,7 +96506,7 @@ begin
 end;
 
 function TNNet.AddFourierNeuralOperator2D(pOutDepth, pModesX, pModesY: integer;
-  pActFn: TNNetActivationFunctionClass; pFNOMode: boolean): TNNetLayer;
+  pActFn: TNNetActivationFunctionClass; pTorchConvention: boolean): TNNetLayer;
 var
   Origin, SpectralBranch, PointwiseBranch: TNNetLayer;
 begin
@@ -96519,7 +96520,7 @@ begin
   // Spectral branch: separable 2-D low-pass mode mix (Depth -> pOutDepth).
   SpectralBranch :=
     AddLayerAfter( TNNetSpectralConv2D.Create(pOutDepth, pModesX, pModesY,
-      pFNOMode), Origin );
+      pTorchConvention), Origin );
   // Local per-pixel 1x1 residual branch from the SAME origin (Depth->pOutDepth).
   PointwiseBranch :=
     AddLayerAfter( TNNetPointwiseConvLinear.Create(pOutDepth), Origin );
@@ -100533,7 +100534,7 @@ end;
 // hand-roll a second FFT.
 
 constructor TNNetSpectralConv1D.Create(pOutDepth, pModes: integer;
-  pFNOMode: boolean);
+  pTorchConvention: boolean);
 begin
   inherited Create();
   if pOutDepth <= 0 then
@@ -100542,9 +100543,9 @@ begin
     FErrorProc('TNNetSpectralConv1D requires Modes >= 1. Got ' + IntToStr(pModes));
   FOutDepth := pOutDepth;
   FModes := pModes;
-  FFNOMode := pFNOMode;
+  FTorchConvention := pTorchConvention;
   FStruct[0] := pOutDepth;
-  FStruct[1] := Ord(pFNOMode);
+  FStruct[1] := Ord(pTorchConvention);
   FStruct[5] := pModes;
   // One weight neuron (complex spectral weights); sized in SetPrevLayer.
   while FNeurons.Count > 1 do
@@ -100603,9 +100604,9 @@ var
   ModeCnt, MaxModePos, WeightCount: integer;
 begin
   WeightCount := 2 * FInDepth * FOutDepth * FModes;
-  if (not FFNOMode) or (FInDepth <= 0) or (Length(Weights1) <> WeightCount) then
+  if (not FTorchConvention) or (FInDepth <= 0) or (Length(Weights1) <> WeightCount) then
   begin
-    FErrorProc('TNNetSpectralConv1D.ImportTorchFNOWeights needs FNO mode, a ' +
+    FErrorProc('TNNetSpectralConv1D.ImportTorchFNOWeights needs the torch convention, a ' +
       'previous layer and ' + IntToStr(WeightCount) + ' reals.');
     exit;
   end;
@@ -100628,12 +100629,12 @@ begin
       IntToStr(pPrevLayer.Output.SizeY) + '.');
   FSeqLen := pPrevLayer.Output.SizeX;
   FInDepth := pPrevLayer.Output.Depth;
-  if FFNOMode then
+  if FTorchConvention then
   begin
     // torch's x_ft[:, :, :modes] slice of the half spectrum would not match weights1.
     if FModes > FSeqLen div 2 + 1 then
     begin
-      FErrorProc('TNNetSpectralConv1D FNO mode: Modes (' + IntToStr(FModes) +
+      FErrorProc('TNNetSpectralConv1D torch convention: Modes (' + IntToStr(FModes) +
         ') must be <= SeqLen div 2 + 1 (' + IntToStr(FSeqLen div 2 + 1) + ').');
       FModes := FSeqLen div 2 + 1;
     end;
@@ -100642,7 +100643,7 @@ begin
     FErrorProc('TNNetSpectralConv1D: Modes (' + IntToStr(FModes) +
       ') must be <= SeqLen (' + IntToStr(FSeqLen) + ').');
   SetLength(FBinWeight, FModes);
-  FillIrfftBinWeights(FBinWeight, FSeqLen, FFNOMode);
+  FillIrfftBinWeights(FBinWeight, FSeqLen, FTorchConvention);
 
   FOutput.ReSize(FSeqLen, 1, FOutDepth);
   SetOutputErrorSize(FSeqLen, 1, FOutDepth);
@@ -101654,7 +101655,7 @@ end;
 // shared TFFTPlan applied per axis -- we do NOT hand-roll a second FFT.
 
 constructor TNNetSpectralConv2D.Create(pOutDepth, pModesX, pModesY: integer;
-  pFNOMode: boolean);
+  pTorchConvention: boolean);
 begin
   inherited Create();
   if pOutDepth <= 0 then
@@ -101666,11 +101667,11 @@ begin
   FOutDepth := pOutDepth;
   FModesX := pModesX;
   FModesY := pModesY;
-  FFNOMode := pFNOMode;
+  FTorchConvention := pTorchConvention;
   FStruct[0] := pOutDepth;
   FStruct[1] := pModesX;
   FStruct[2] := pModesY;
-  FStruct[3] := Ord(pFNOMode);
+  FStruct[3] := Ord(pTorchConvention);
   // One weight neuron (complex spectral weights); sized in SetPrevLayer.
   while FNeurons.Count > 1 do
     FNeurons.Delete(FNeurons.Count - 1);
@@ -101726,10 +101727,10 @@ var
   m1, m2, CornerCount, MaxModeYPos, MaxModeXPos: integer;
 begin
   CornerCount := 2 * FInDepth * FOutDepth * FModesY * FModesX;
-  if (not FFNOMode) or (FInDepth <= 0) or (Length(Weights1) <> CornerCount) or
+  if (not FTorchConvention) or (FInDepth <= 0) or (Length(Weights1) <> CornerCount) or
     (Length(Weights2) <> CornerCount) then
   begin
-    FErrorProc('TNNetSpectralConv2D.ImportTorchFNOWeights needs FNO mode, a ' +
+    FErrorProc('TNNetSpectralConv2D.ImportTorchFNOWeights needs the torch convention, a ' +
       'previous layer and ' + IntToStr(CornerCount) + ' reals per corner.');
     exit;
   end;
@@ -101831,19 +101832,19 @@ begin
   if FModesY > FSizeY then
     FErrorProc('TNNetSpectralConv2D: ModesY (' + IntToStr(FModesY) +
       ') must be <= SizeY (' + IntToStr(FSizeY) + ').');
-  if FFNOMode then
+  if FTorchConvention then
   begin
     // torch's x_ft[..., :modes2] slice of the half spectrum would not match weights.
     if FModesX > FSizeX div 2 + 1 then
     begin
-      FErrorProc('TNNetSpectralConv2D FNO mode: ModesX (' + IntToStr(FModesX) +
+      FErrorProc('TNNetSpectralConv2D torch convention: ModesX (' + IntToStr(FModesX) +
         ') must be <= SizeX div 2 + 1 (' + IntToStr(FSizeX div 2 + 1) + ').');
       FModesX := FSizeX div 2 + 1;
     end;
     // Overlapping corners: torch's second assignment would overwrite weights1's rows.
     if 2 * FModesY > FSizeY then
     begin
-      FErrorProc('TNNetSpectralConv2D FNO mode: 2*ModesY (' +
+      FErrorProc('TNNetSpectralConv2D torch convention: 2*ModesY (' +
         IntToStr(2 * FModesY) + ') must be <= SizeY (' + IntToStr(FSizeY) +
         '); the two Y corners would overlap.');
       FModesY := FSizeY div 2;
@@ -101858,7 +101859,7 @@ begin
     if KeptRow < FModesY then FKeptBinY[KeptRow] := KeptRow
     else FKeptBinY[KeptRow] := KeptRow + FSizeY - FKeptRowsY;
   SetLength(FBinWeightX, FModesX);
-  FillIrfftBinWeights(FBinWeightX, FSizeX, FFNOMode);
+  FillIrfftBinWeights(FBinWeightX, FSizeX, FTorchConvention);
 
   FOutput.ReSize(FSizeX, FSizeY, FOutDepth);
   SetOutputErrorSize(FSizeX, FSizeY, FOutDepth);
