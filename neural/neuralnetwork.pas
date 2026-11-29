@@ -21444,6 +21444,9 @@ type
       // FDotProductKernel's program and freed in Destroy. Per-layer state stays
       // on each layer's *CL helper. Coded by Claude (AI).
       FSharedKernels: TStringList;
+      // The helper kernels CreateKernel gave a queue of their own (no shared
+      // kernel); DrainOpenCLQueue waits for their uploads too.
+      FPrivateQueueKernels: TThreadList;
       // Every OpenCL-owned helper object alive on this net: each TNNetKernelCL
       // and each TDotProductSharedKernel registers itself on create and drops out
       // on destroy. DisableOpenCL audits what is left. Coded by Claude (AI).
@@ -21470,8 +21473,8 @@ type
       // ClearOverwrittenOutputFlags, and ends the half source copies of the pass.
       procedure FinishForwardPass(FromLayerIdx, EndLayerIdx: integer); override;
     public
-      // Waits for the net's shared queue (FDotProductKernel) when a non-blocking
-      // upload may still read host memory; a caller of ComputeSerial ends with it.
+      // Waits for every queue of the net on which a non-blocking upload may still
+      // read host memory; a caller of ComputeSerial or ComputeParallel ends with it.
       procedure DrainOpenCLQueue(); override;
     private
       {$ENDIF}
@@ -127934,6 +127937,7 @@ begin
   FDotProductKernel := nil;
   FSharedKernels := nil;
   FOpenCLOwned := nil;
+  FPrivateQueueKernels := TThreadList.Create;
   FShareOpenCLHalfSourceCopies := true;
   {$ENDIF}
 end;
@@ -127962,6 +127966,7 @@ begin
   ReleaseBorrowedOpenCLContext();
   // The list tracks helper objects it does not own; FLayers freed them above.
   if Assigned(FOpenCLOwned) then FOpenCLOwned.Free;
+  FPrivateQueueKernels.Free;
   {$ENDIF}
   FErrorOnlyRowScratch.Free;
   inherited Destroy();
@@ -148752,17 +148757,12 @@ begin
     else ComputeSerial(FromLayerIdx, EndLayerIdx);
   {$IFDEF OpenCL}
   StartOpenCLQueueTime := Now();
-  // No non-blocking upload of this pass may outlive it: the next forward
-  // rewrites host buffers. A full forward settles the logits on the host, and
-  // that blocking read already drains the queue unless the last layer ran on
-  // the host; a forward cut short, or one whose caller keeps the last output
-  // in OpenCL memory, has no host reader and drains the queue.
-  if (EndLayerIdx = GetLastLayerIdx()) and not FKeepLastOutputOnOpenCL then
-  begin
-    GetLastLayer().ForceOutputOnRAM();
-    DrainOpenCLQueue();
-  end
-  else if Assigned(FDotProductKernel) then FDotProductKernel.Finish();
+  // A full forward settles the logits on the host. No non-blocking upload of
+  // the pass may outlive it: the next forward rewrites host buffers.
+  if (EndLayerIdx = GetLastLayerIdx()) and not FKeepLastOutputOnOpenCL
+    then GetLastLayer().ForceOutputOnRAM()
+    else if Assigned(FDotProductKernel) then FDotProductKernel.Finish();
+  DrainOpenCLQueue();
   FNNetForwardTimeQueueOpenCL := FNNetForwardTimeQueueOpenCL +
     (Now() - StartOpenCLQueueTime);
   {$ENDIF}
@@ -150488,6 +150488,7 @@ begin
         ' survived - the layer holding it needs a DisableOpenCL override that ' +
         'frees it.');
   end;
+  FPrivateQueueKernels.Clear;
   ReleaseOpenCLOutputSlots();
   if Assigned(FSharedKernels) then
   begin
@@ -150616,6 +150617,7 @@ begin
   // OpenCLWaitOutputIfAnotherQueue see a queue of its own and actually wait.
   Result := TNeuralKernel.CreateFromProgram(FDotProductKernel, kernelname,
     {pHideMessages=}true, {pSharedQueue=}FHasSharedKernel);
+  if not FHasSharedKernel then FPrivateQueueKernels.Add(Result);
 end;
 
 function TNNet.GetKernel(const kernelname: string): TNeuralKernel;
@@ -150644,9 +150646,12 @@ begin
     ShouldFree := (idx < 0) or
       (TNeuralKernel(FSharedKernels.Objects[idx]) <> KernelObject);
   end;
-  if ShouldFree
-    then FreeAndNil(KernelObject)
-    else KernelObject := nil;
+  if ShouldFree then
+  begin
+    FPrivateQueueKernels.Remove(KernelObject);
+    FreeAndNil(KernelObject);
+  end
+  else KernelObject := nil;
 end;
 
 procedure TNNet.RegisterOpenCLOwned(pOwned: TObject);
@@ -150769,9 +150774,25 @@ end;
 
 // Only a non-blocking upload can still read host storage a layer reuses.
 procedure TNNet.DrainOpenCLQueue();
+var
+  Kernels: TList;
+  KernelPos, MaxKernelPos: integer;
+  Kernel: TNeuralKernel;
 begin
-  if Assigned(FDotProductKernel) and FDotProductKernel.HasPendingUploads() then
-    FDotProductKernel.Finish();
+  if not Assigned(FDotProductKernel) then exit;
+  if FDotProductKernel.HasPendingUploads() then FDotProductKernel.Finish();
+  if FHasSharedKernel then exit;
+  Kernels := FPrivateQueueKernels.LockList;
+  try
+    MaxKernelPos := Kernels.Count - 1;
+    for KernelPos := 0 to MaxKernelPos do
+    begin
+      Kernel := TNeuralKernel(Kernels[KernelPos]);
+      if Kernel.HasPendingUploads() then Kernel.Finish();
+    end;
+  finally
+    FPrivateQueueKernels.UnlockList;
+  end;
 end;
 
 function TNNet.OpenCLSharedOutputLayerCount(): integer;

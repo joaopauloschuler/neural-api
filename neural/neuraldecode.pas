@@ -8072,7 +8072,10 @@ begin
         ExitSnap.Copy(NN.Layers[ResolvedExit].Output);
         NN.Layers[HeadInIdx].Output.CopyNoChecks(ExitSnap);
         for I := HeadIdx to LastLayer do NN.Layers[I].Compute();
-        {$IFDEF OpenCL} NN.GetLastLayer().ForceOutputOnRAM(); {$ENDIF}
+        {$IFDEF OpenCL}
+        NN.GetLastLayer().ForceOutputOnRAM();
+        NN.DrainOpenCLQueue();
+        {$ENDIF}
         ExitOut := NN.GetLastLayer().Output;  // invariant across the scan (#8)
         Total := ExitOut.GetSum();
         if Total <= 0 then Total := 1.0;
@@ -8304,7 +8307,10 @@ begin
           CandSnap.Copy(NN.Layers[L].Output);
           NN.Layers[HeadInIdx].Output.CopyNoChecks(CandSnap);
           for I := HeadIdx to LastLayer do NN.Layers[I].Compute();
-          {$IFDEF OpenCL} NN.GetLastLayer().ForceOutputOnRAM(); {$ENDIF}
+          {$IFDEF OpenCL}
+          NN.GetLastLayer().ForceOutputOnRAM();
+          NN.DrainOpenCLQueue();
+          {$ENDIF}
           LensOut := NN.GetLastLayer().Output;  // invariant across the loop (#8)
           Total := LensOut.GetSum();
           if Total <= 0 then Total := 1.0;
