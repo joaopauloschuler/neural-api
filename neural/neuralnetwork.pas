@@ -6578,6 +6578,13 @@ type
     // helper's queue. CopyStateFrom sizes the bank for State.
     procedure CopyStateTo(Slot: cl_mem; Bytes: csize_t);
     procedure CopyStateFrom(Slot: cl_mem; State: TNNetVolume);
+    // Sizes FBufY for Y and the bank for State, and returns the scan's source:
+    // pExternalSrc BORROWED (never released here) if not nil, else X uploaded.
+    function BindScanBuffers(X, Y, State: TNNetVolume;
+      pExternalSrc: cl_mem): cl_mem;
+    // Ends a forward: pKeepResultOnOpenCL leaves Y in ResultBuffer for the next
+    // layer, else the queue drains and Y is read back (blocking).
+    procedure FinishScan(Y: TNNetVolume; pKeepResultOnOpenCL: boolean);
   public
     destructor Destroy(); override;
     function BufferBytes(): int64; override;
@@ -6620,7 +6627,7 @@ type
     // argument order); they stay resident until the next upload.
     procedure UploadWeights(const W: array of TNNetVolume);
     // ResetState starts from the fresh-sequence state, else the bank carries in;
-    // pExternalSrc / pKeepResultOnOpenCL as TNNetGatedDeltaNetCL.Compute.
+    // pExternalSrc / pKeepResultOnOpenCL as BindScanBuffers / FinishScan.
     procedure Compute(X, Y, State: TNNetVolume; SeqLen, Channels: integer;
       ResetState: boolean; pExternalSrc: cl_mem = nil;
       pKeepResultOnOpenCL: boolean = false);
@@ -6674,10 +6681,7 @@ type
     // input layout is stated in one place only. ResetState starts the scan from
     // S = 0 (full-sequence forward); false carries the resident bank in.
     // NewW=false keeps the resident weight buffers (weights unchanged).
-    // pExternalSrc BORROWS an already-resident input in place of uploading X,
-    // which is then unread; the borrowed buffer is never released here.
-    // pKeepResultOnOpenCL leaves the result in ResultBuffer for the next layer
-    // instead of reading it back into Y.
+    // pExternalSrc / pKeepResultOnOpenCL as BindScanBuffers / FinishScan.
     procedure Compute(ALog, DtBias, NormW, X, Y, S: TNNetVolume;
       SeqLen, NumVHeads, HeadDimK, HeadDimV, Rep, InDepth: integer;
       QOff, KOff, VOff, ZOff, BOff, AOff: integer; ResetState: boolean;
@@ -6712,8 +6716,8 @@ type
     // W[i] is neuron slot i's weights, except W[4], which is exp(min(A_raw,10)).
     // Blocking. Six volumes in the folded modes, ten in Jamba mode.
     procedure UploadWeights(const W: array of TNNetVolume);
-    // ResetState starts from h = 0 (else the resident bank carries in); a non-nil
-    // pExternalSrc is read in place of uploading X. Same contract as GatedDeltaNet.
+    // ResetState starts from h = 0 (else the resident bank carries in);
+    // pExternalSrc / pKeepResultOnOpenCL as BindScanBuffers / FinishScan.
     procedure Compute(X, Y, H: TNNetVolume; SeqLen, Depth, NS, DtRank: integer;
       JambaInner, ResetState: boolean; Eps: TNeuralFloat;
       pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
@@ -6735,7 +6739,8 @@ type
     destructor Destroy(); override;
     function BufferBytes(): int64; override;
     // X is the packed [x | B | C | dt | gate] input, Y receives the gated-normed
-    // read-out and State sizes the bank; ResetState and pExternalSrc as GatedDeltaNet.
+    // read-out and State sizes the bank; ResetState as GatedDeltaNet, the
+    // last two as BindScanBuffers / FinishScan.
     procedure Compute(ALog, D, DtBias, NormW, X, Y, State: TNNetVolume;
       SeqLen, NumHeads, HeadDim, StateSize, NGroups: integer;
       ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
@@ -44558,6 +44563,29 @@ begin
   Result := FKernel;
 end;
 
+function TNNetRecurrentScanCL.BindScanBuffers(X, Y, State: TNNetVolume;
+  pExternalSrc: cl_mem): cl_mem;
+begin
+  if pExternalSrc <> nil
+    then Result := pExternalSrc
+    else Result := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
+  FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
+  // Grow-only and never written here, so a bank uploaded by UploadState keeps
+  // its contents across every forward of the session.
+  FKernel.EnsureOutputBuffer(FBufState, FCapState, State);
+end;
+
+procedure TNNetRecurrentScanCL.FinishScan(Y: TNNetVolume;
+  pKeepResultOnOpenCL: boolean);
+begin
+  FOutputKernel := FKernel;
+  if not pKeepResultOnOpenCL then
+  begin
+    FKernel.Finish();
+    FKernel.ReadBuffer(FBufY, Y, CL_TRUE);
+  end;
+end;
+
 procedure TNNetRecurrentScanCL.UploadState(State: TNNetVolume);
 begin
   FKernel.EnsureOutputBuffer(FBufState, FCapState, State);
@@ -44655,19 +44683,13 @@ procedure TNNetChannelScanCL.Compute(X, Y, State: TNNetVolume;
   SeqLen, Channels: integer; ResetState: boolean; pExternalSrc: cl_mem = nil;
   pKeepResultOnOpenCL: boolean = false);
 var
-  bufX, bufY, bufState: cl_mem;
+  bufX: cl_mem;
   k: cl_kernel;
   iReset: longint;
   WeightPos, MaxWeightPos, ArgPos: integer;
 begin
   if ResetState then iReset := 1 else iReset := 0;
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-  // Grow-only and never written here, so a bank uploaded by UploadState keeps
-  // its contents across every forward of the session.
-  bufState := FKernel.EnsureOutputBuffer(FBufState, FCapState, State);
+  bufX := BindScanBuffers(X, Y, State, pExternalSrc);
   k := FKernel.Kernel;
   clSetKernelArg(k, 0, csLongintSize, @SeqLen);
   clSetKernelArg(k, 1, csLongintSize, @Channels);
@@ -44677,16 +44699,11 @@ begin
     clSetKernelArg(k, 3 + WeightPos, csCLMemSize, @FBufW[WeightPos]);
   ArgPos := 3 + FWeightCount;
   clSetKernelArg(k, ArgPos,     csCLMemSize, @bufX);
-  clSetKernelArg(k, ArgPos + 1, csCLMemSize, @bufState);
-  clSetKernelArg(k, ArgPos + 2, csCLMemSize, @bufY);
+  clSetKernelArg(k, ArgPos + 1, csCLMemSize, @FBufState);
+  clSetKernelArg(k, ArgPos + 2, csCLMemSize, @FBufY);
   BindTrailingArguments(k, ArgPos + 3, bufX);
   FKernel.RunKernel(k, Channels);
-  FOutputKernel := FKernel;
-  if not pKeepResultOnOpenCL then
-  begin
-    FKernel.Finish();
-    FKernel.ReadBuffer(bufY, Y, CL_TRUE);
-  end;
+  FinishScan(Y, pKeepResultOnOpenCL);
 end;
 
 procedure TNNetChannelScanCL.BindTrailingArguments(k: cl_kernel;
@@ -44784,7 +44801,7 @@ const
   // every device's max work-group size (T4 = 1024, PoCL CPU larger).
   cLocalSize = 256;
 var
-  bufALog, bufDtBias, bufNormW, bufX, bufY, bufS: cl_mem;
+  bufALog, bufDtBias, bufNormW, bufX: cl_mem;
   k: cl_kernel;
   iReset: longint;
   fEps, fScale: single;
@@ -44799,13 +44816,7 @@ begin
   bufALog   := FKernel.EnsureWriteBuffer(FBufALog, FCapALog, ALog, NewW);
   bufDtBias := FKernel.EnsureWriteBuffer(FBufDtBias, FCapDtBias, DtBias, NewW);
   bufNormW  := FKernel.EnsureWriteBuffer(FBufNormW, FCapNormW, NormW, NewW);
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-  // Grow-only and never written here, so a bank uploaded by UploadState keeps
-  // its contents across every forward of the session.
-  bufS := FKernel.EnsureOutputBuffer(FBufState, FCapState, S);
+  bufX := BindScanBuffers(X, Y, S, pExternalSrc);
   clSetKernelArg(k,  0, csLongintSize, @SeqLen);
   clSetKernelArg(k,  1, csLongintSize, @NumVHeads);
   clSetKernelArg(k,  2, csLongintSize, @HeadDimK);
@@ -44825,19 +44836,14 @@ begin
   clSetKernelArg(k, 16, csCLMemSize, @bufDtBias);
   clSetKernelArg(k, 17, csCLMemSize, @bufNormW);
   clSetKernelArg(k, 18, csCLMemSize, @bufX);
-  clSetKernelArg(k, 19, csCLMemSize, @bufS);
-  clSetKernelArg(k, 20, csCLMemSize, @bufY);
+  clSetKernelArg(k, 19, csCLMemSize, @FBufState);
+  clSetKernelArg(k, 20, csCLMemSize, @FBufY);
   // Reduction scratch, then the head's kn, qn and read-out rows.
   clSetKernelArg(k, 21,
     (cLocalSize + 2 * HeadDimK + HeadDimV) * csNeuralFloatSize, nil);
   // One work-group of cLocalSize lanes per value head.
   FKernel.RunKernel2D(k, cLocalSize, NumVHeads, cLocalSize, 1);
-  FOutputKernel := FKernel;
-  if not pKeepResultOnOpenCL then
-  begin
-    FKernel.Finish();
-    FKernel.ReadBuffer(bufY, Y, CL_TRUE);
-  end;
+  FinishScan(Y, pKeepResultOnOpenCL);
   // Buffers are persistent (FBuf*), reused next forward - not released here.
 end;
 
@@ -44915,19 +44921,13 @@ procedure TNNetSelectiveSSMCL.Compute(X, Y, H: TNNetVolume;
   Eps: TNeuralFloat; pExternalSrc: cl_mem = nil;
   pKeepResultOnOpenCL: boolean = false);
 var
-  bufX, bufY, bufH, bufProj, bufRaw, bufDeltaSrc, bufBC: cl_mem;
+  bufX, bufProj, bufRaw, bufDeltaSrc, bufBC: cl_mem;
   k: cl_kernel;
   BCRows, ProjStride, RawStride, DeltaStride, BCStride, BOff, COff: integer;
   BCPerChannel, iReset: longint;
   fEps: single;
 begin
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-  // Grow-only and never written here, so a bank uploaded by UploadState keeps
-  // its contents across every forward of the session.
-  bufH := FKernel.EnsureOutputBuffer(FBufState, FCapState, H);
+  bufX := BindScanBuffers(X, Y, H, pExternalSrc);
   if JambaInner then
   begin
     // [ts | B | C] = [x_proj_dt; W_B; W_C] . x, normalized in place, then
@@ -44994,15 +44994,10 @@ begin
   clSetKernelArg(k, 11, csCLMemSize, @bufDeltaSrc);
   clSetKernelArg(k, 12, csCLMemSize, @bufBC);
   clSetKernelArg(k, 13, csCLMemSize, @bufX);
-  clSetKernelArg(k, 14, csCLMemSize, @bufH);
-  clSetKernelArg(k, 15, csCLMemSize, @bufY);
+  clSetKernelArg(k, 14, csCLMemSize, @FBufState);
+  clSetKernelArg(k, 15, csCLMemSize, @FBufY);
   FKernel.RunKernel(k, Depth);
-  FOutputKernel := FKernel;
-  if not pKeepResultOnOpenCL then
-  begin
-    FKernel.Finish();
-    FKernel.ReadBuffer(bufY, Y, CL_TRUE);
-  end;
+  FinishScan(Y, pKeepResultOnOpenCL);
 end;
 
 { TNNetMamba2CL }
@@ -45036,7 +45031,7 @@ procedure TNNetMamba2CL.Compute(ALog, D, DtBias, NormW, X, Y,
   ResetState: boolean; Eps: TNeuralFloat; NewW: boolean = true;
   pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
 var
-  bufALog, bufD, bufDtBias, bufNormW, bufX, bufY, bufState: cl_mem;
+  bufALog, bufD, bufDtBias, bufNormW, bufX: cl_mem;
   k: cl_kernel;
   DInner, HeadsPerGroup, InDepth, BOff, COff, DtOff, GateOff: integer;
   iReset: longint;
@@ -45057,13 +45052,7 @@ begin
   bufD      := FKernel.EnsureWriteBuffer(FBufD, FCapD, D, NewW);
   bufDtBias := FKernel.EnsureWriteBuffer(FBufDtBias, FCapDtBias, DtBias, NewW);
   bufNormW  := FKernel.EnsureWriteBuffer(FBufNormW, FCapNormW, NormW, NewW);
-  if pExternalSrc <> nil
-    then bufX := pExternalSrc
-    else bufX := FKernel.EnsureWriteBuffer(FBufX, FCapX, X);
-  bufY := FKernel.EnsureOutputBuffer(FBufY, FCapY, Y);
-  // Grow-only and never written here, so a bank uploaded by UploadState keeps
-  // its contents across every forward of the session.
-  bufState := FKernel.EnsureOutputBuffer(FBufState, FCapState, State);
+  bufX := BindScanBuffers(X, Y, State, pExternalSrc);
   k := FKernel.Kernel;
   clSetKernelArg(k,  0, csLongintSize, @SeqLen);
   clSetKernelArg(k,  1, csLongintSize, @DInner);
@@ -45079,8 +45068,8 @@ begin
   clSetKernelArg(k, 11, csCLMemSize, @bufD);
   clSetKernelArg(k, 12, csCLMemSize, @bufDtBias);
   clSetKernelArg(k, 13, csCLMemSize, @bufX);
-  clSetKernelArg(k, 14, csCLMemSize, @bufState);
-  clSetKernelArg(k, 15, csCLMemSize, @bufY);
+  clSetKernelArg(k, 14, csCLMemSize, @FBufState);
+  clSetKernelArg(k, 15, csCLMemSize, @FBufY);
   FKernel.RunKernel(k, DInner);
   k := FNormKernel;
   NormLocalSize := ReductionLocalSize(DInner);
@@ -45090,16 +45079,11 @@ begin
   clSetKernelArg(k, 3, csNeuralFloatSize, @fEps);
   clSetKernelArg(k, 4, csCLMemSize, @bufNormW);
   clSetKernelArg(k, 5, csCLMemSize, @bufX);
-  clSetKernelArg(k, 6, csCLMemSize, @bufY);
+  clSetKernelArg(k, 6, csCLMemSize, @FBufY);
   clSetKernelArg(k, 7, NormLocalSize * csNeuralFloatSize, nil);
   // One work-group of NormLocalSize lanes per token.
   FKernel.RunKernel2D(k, NormLocalSize, SeqLen, NormLocalSize, 1);
-  FOutputKernel := FKernel;
-  if not pKeepResultOnOpenCL then
-  begin
-    FKernel.Finish();
-    FKernel.ReadBuffer(bufY, Y, CL_TRUE);
-  end;
+  FinishScan(Y, pKeepResultOnOpenCL);
 end;
 
 { TNNetFusedSDPACL }
