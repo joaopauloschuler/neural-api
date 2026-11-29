@@ -15977,6 +15977,8 @@ type
     destructor Destroy(); override;
 
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -16009,6 +16011,8 @@ type
     constructor Create(pSize: integer; pEpsilon: TNeuralFloat = 1e-5; pSuppressBias: integer = 0); overload;
     destructor Destroy(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -16051,6 +16055,8 @@ type
     constructor Create(pSize: integer; pEpsilon: TNeuralFloat = 1e-5; pSuppressBias: integer = 0); overload;
     destructor Destroy(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -16109,6 +16115,8 @@ type
     procedure ComputePreviousLayerErrorCPU(); override;
   public
     procedure ComputeCPU(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     constructor Create(pSizeX, pSizeY, pDepth: integer; pSuppressBias: integer = 0); override;
     constructor Create(pSize: integer; pSuppressBias: integer = 0); overload;
     constructor Create(pSizeX, pSizeY, pDepth, pSuppressBias, pQuantizeActivation: integer); overload;
@@ -16151,6 +16159,8 @@ type
     procedure ComputePreviousLayerErrorCPU(); override;
   public
     procedure ComputeCPU(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     constructor Create(pSizeX, pSizeY, pDepth: integer; pSuppressBias: integer = 0); override;
     constructor Create(pSizeX, pSizeY, pDepth, pSuppressBias, pIters: integer); overload;
     constructor Create(pSize: integer; pSuppressBias: integer = 0); overload;
@@ -16226,6 +16236,8 @@ type
   public
     destructor Destroy(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16302,6 +16314,8 @@ type
     constructor Create(pSize: integer; pSuppressBias: integer = 0); overload;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16341,6 +16355,8 @@ type
     constructor Create(pSize: integer; pSuppressBias: integer = 0); overload;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16463,6 +16479,8 @@ type
     function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16568,6 +16586,8 @@ type
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure InitDefault(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16636,6 +16656,8 @@ type
     function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16711,6 +16733,8 @@ type
     destructor Destroy(); override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16775,6 +16799,8 @@ type
     procedure SetAdjacency(A: TNNetVolume);
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16855,6 +16881,8 @@ type
     procedure SetAdjacency(A: TNNetVolume);
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -16912,6 +16940,8 @@ type
     procedure ComputePreviousLayerErrorCPU(); override;
   public
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -18039,6 +18069,8 @@ type
   TNNetDeepEquilibriumSharedConv = class(TNNetConvolutionSharedWeights)
     public
       procedure Compute(); override;
+      // Refreshes the weight cache as Compute does, then runs the parent's chunk prep.
+      procedure PrepareChunkedForward(); override;
   end;
 
   /// Convolutional layer without activation function.
@@ -18129,6 +18161,8 @@ type
     constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride: integer; pSuppressBias: integer = 0); override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     procedure InitDefault(); override;
     property InQuaternions: integer read FInQuaternions;
@@ -18171,6 +18205,8 @@ type
     constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride: integer; pSuppressBias: integer = 0); override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     procedure InitDefault(); override;
     property InOctonions: integer read FInOctonions;
@@ -18214,6 +18250,8 @@ type
     constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride: integer; pSuppressBias: integer = 0); override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     procedure InitDefault(); override;
     property InComplex: integer read FInComplex;
@@ -18327,6 +18365,8 @@ type
     destructor Destroy(); override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     procedure InitDefault(); override;
     {$IFDEF OpenCL}
@@ -18370,6 +18410,8 @@ type
     constructor Create(pSize: integer; pSuppressBias: integer = 0); overload;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure ComputeCPU(); override;
     procedure Backpropagate(); override;
     procedure BackpropagateCPU(); override;
@@ -18925,6 +18967,8 @@ type
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure InitDefault(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     property InDepth: integer read FInDepth;
     property OutDepth: integer read FOutDepth;
@@ -19306,6 +19350,8 @@ type
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure InitDefault(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     property InDepth: integer read FInDepth;
     property OutDepth: integer read FOutDepth;
@@ -19507,6 +19553,8 @@ type
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure InitDefault(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     {$IFDEF OpenCL}
     function WillOpenCL(): boolean; override;
@@ -19584,6 +19632,8 @@ type
     constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride: integer; pSuppressBias: integer = 0); override;
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
     procedure InitDefault(); override;
     {$IFDEF OpenCL}
@@ -20019,6 +20069,8 @@ type
     constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride, pSuppressBias: integer; pEpsilon: TNeuralFloat); overload;
     destructor Destroy(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -20072,6 +20124,8 @@ type
     constructor Create(pNumFeatures, pFeatureSize, pInputPadding, pStride, pSuppressBias, pIters: integer); overload;
     destructor Destroy(); override;
     procedure Compute(); override;
+    // Own forward with no ranged kernel: never takes the parent's chunk path.
+    function ChunkEligible(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -66624,6 +66678,12 @@ begin
   inherited Compute();
 end;
 
+procedure TNNetDeepEquilibriumSharedConv.PrepareChunkedForward();
+begin
+  AfterWeightUpdate();
+  inherited PrepareChunkedForward();
+end;
+
 { TNNetPad }
 
 procedure TNNetPad.SetPrevLayer(pPrevLayer: TNNetLayer);
@@ -98737,6 +98797,11 @@ begin
   FBankValid := true;
 end;
 
+function TNNetBitLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 // Forward against the effective (ternarized) weight bank. When the
 // activation-quant flag is ON the dot-product runs against the absmax-int8
 // quantized input (EffectiveInput) instead of the raw input.
@@ -98885,6 +98950,11 @@ begin
     Inc(SnapPos, WSize);
   end;
   FSigmaValid := true;
+end;
+
+function TNNetSpectralNorm.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 // Forward: estimate sigma_1(W) with power iteration (shared scalar over all
@@ -99057,6 +99127,11 @@ begin
   SetLength(FcSpecRe, 0); SetLength(FcSpecIm, 0);
   SetLength(FcSpecW, 0);
   inherited Destroy();
+end;
+
+function TNNetCirculantLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 // Compute / Backpropagate are overridden (rather than inherited from
@@ -99452,6 +99527,11 @@ begin
       W.FData[base + 3] := scale * (Random - 0.5) * 2 * 0.25; // z
     end;
   end;
+end;
+
+function TNNetQuaternionLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetQuaternionLinear.Compute();
@@ -99949,6 +100029,11 @@ begin
   end;
 end;
 
+function TNNetComplexLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetComplexLinear.Compute();
 var
   StartTime: double;
@@ -100251,6 +100336,11 @@ begin
         W.FData[base + c] := scale * (Random - 0.5) * 2 * 0.25; // imaginary parts
     end;
   end;
+end;
+
+function TNNetOctonionLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetOctonionLinear.Compute();
@@ -104719,6 +104809,11 @@ begin
     W.FData[i] := 0.1 * (Random - 0.5) * 2;
 end;
 
+function TNNetTropicalConv.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetTropicalConv.Compute();
 var
   StartTime: double;
@@ -105015,6 +105110,11 @@ begin
   for i := 0 to MaxRouterWeightPos do
     W.FData[i] := 0.05 * (Random - 0.5) * 2;
   FArrNeurons[FNumExperts + 1].FWeights.Fill(0);
+end;
+
+function TNNetCondConv.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetCondConv.Compute();
@@ -105760,6 +105860,11 @@ begin
     Inc(MaskPos, FNumTaps);
     Inc(GroupOfs, FGroupDepth);
   end;
+end;
+
+function TNNetDeformableConv.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetDeformableConv.Compute();
@@ -106690,6 +106795,11 @@ begin
     for i := 0 to MaxWeightPos do
       W.FData[i] := Range * (Random - 0.5) * 2;
   end;
+end;
+
+function TNNetGroupConvP4.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetGroupConvP4.Compute();
@@ -109267,6 +109377,11 @@ begin
   end;
 end;
 
+function TNNetHouseholderLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetHouseholderLinear.Compute();
 var
   StartTime: double;
@@ -109671,6 +109786,11 @@ begin
     dbeta := ( t * (1.0 - th * th) - th ) / (t * t);
     Result := dbeta * n / (2.0 * s);
   end;
+end;
+
+function TNNetHyperbolicLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetHyperbolicLinear.Compute();
@@ -110092,6 +110212,11 @@ begin
   if FIsTrainable then SizeBackpropScratch();
 end;
 
+function TNNetHyperbolicDistance.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetHyperbolicDistance.Compute();
 var
   StartTime: double;
@@ -110443,6 +110568,11 @@ begin
       W.FData[base + 3] := scale * (Random - 0.5) * 2 * 0.25; // z
     end;
   end;
+end;
+
+function TNNetQuaternionConv.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetQuaternionConv.Compute();
@@ -110825,6 +110955,11 @@ begin
   end;
 end;
 
+function TNNetComplexConv.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetComplexConv.Compute();
 var
   StartTime: double;
@@ -111177,6 +111312,11 @@ begin
   end;
 end;
 
+function TNNetOctonionConv.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetOctonionConv.Compute();
 var
   StartTime: double;
@@ -111527,6 +111667,11 @@ begin
     end;
   end;
   AfterWeightUpdate();
+end;
+
+function TNNetKANLayer.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetKANLayer.Compute();
@@ -111956,6 +112101,11 @@ begin
     end;
   end;
   AfterWeightUpdate();
+end;
+
+function TNNetKANConv.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetKANConv.Compute();
@@ -112502,6 +112652,11 @@ begin
   AfterWeightUpdate();
 end;
 
+function TNNetGraphConvolution.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetGraphConvolution.Compute();
 var
   StartTime: double;
@@ -112853,6 +113008,11 @@ begin
   InitDefault();
   BuildArrNeurons();
   AfterWeightUpdate();
+end;
+
+function TNNetGraphAttention.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetGraphAttention.Compute();
@@ -113310,6 +113470,11 @@ begin
   end;
 end;
 
+function TNNetHighway.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 // Compute / Backpropagate are overridden (not inherited from TNNetFullConnect)
 // because the inherited versions guard on FNeurons.Count = FOutput.Size; this
 // layer keeps 2*N neurons regardless of the N-sized output.
@@ -113492,6 +113657,11 @@ begin
   FRawWeights.Free;
   FStdWeights.Free;
   inherited Destroy();
+end;
+
+function TNNetWeightStandardization.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetWeightStandardization.Compute();
@@ -113707,6 +113877,11 @@ begin
     FArrNeurons[NeuronCnt].FWeights.Copy(FRawFilters[NeuronCnt]);
   RefreshNeuronWeightList();
   AfterWeightUpdate();
+end;
+
+function TNNetWeightStandardizationConv.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetWeightStandardizationConv.Compute();
@@ -113934,6 +114109,11 @@ begin
   AfterWeightUpdate();
 end;
 
+function TNNetSpectralNormConv.ChunkEligible(): boolean;
+begin
+  Result := False;
+end;
+
 procedure TNNetSpectralNormConv.Compute();
 begin
   if High(FArrNeurons) < FNeurons.Count - 1 then BuildArrNeurons();
@@ -114050,6 +114230,11 @@ begin
   FRawWeights.Free;
   FStdWeights.Free;
   inherited Destroy();
+end;
+
+function TNNetWeightNormLinear.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetWeightNormLinear.Compute();
@@ -114398,6 +114583,11 @@ destructor TNNetFullConnectDiff.Destroy();
 begin
   FAuxVolume.Free;
   inherited Destroy();
+end;
+
+function TNNetFullConnectDiff.ChunkEligible(): boolean;
+begin
+  Result := False;
 end;
 
 procedure TNNetFullConnectDiff.Compute();
