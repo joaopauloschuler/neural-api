@@ -346,7 +346,7 @@ type
     procedure TestSpectralConv1DGradientCheckAboveNyquist;
     procedure TestSpectralConv1DModesTruncation;
     procedure TestSpectralConv1DSerializationRoundTrip;
-    // FNO mode (torch SpectralConv1d): rfft -> mix -> irfft vs a naive Double
+    // torch convention (SpectralConv1d): rfft -> mix -> irfft vs a naive Double
     // DFT reference in torch layout; gradients, guard and round-trip.
     procedure TestSpectralConv1DFNOMatchesNaiveIrfft;
     procedure TestSpectralConv1DFNOGradientCheck;
@@ -366,7 +366,7 @@ type
     procedure TestSpectralConv2DShapeAndTruncation;
     procedure TestSpectralConv2DSerializationRoundTrip;
     procedure TestSpectralConvInferenceOnlyWeightPlanes;
-    // FNO mode (torch SpectralConv2d): two Y corners + irfft2 vs a naive Double
+    // torch convention (SpectralConv2d): two Y corners + irfft2 vs a naive Double
     // DFT reference in torch layout; gradients, guards and round-trip.
     procedure TestSpectralConv2DFNOMatchesNaiveIrfft2;
     procedure TestSpectralConv2DFNOGradientCheck;
@@ -473,6 +473,9 @@ type
     procedure TestDeformableConvDilatedGroupedGradientCheck;
     procedure TestDeformableConvExternalSerializationRoundTrip;
     procedure TestDeformableConvDilatedGroupedSerializationRoundTrip;
+    // EnableWinograd leaves dilation, weight groups and mask intact through a
+    // save/load round trip, and the layer never reports Winograd.
+    procedure TestDeformableConvIgnoresWinograd;
     procedure TestDeformableConvExternalOpenCLParity;
     procedure TestDeformableConvOpenCLResidency;
     procedure TestDeformableConvOpenCLWeightGroups;
@@ -718,6 +721,9 @@ type
     // TNNetMultiScaleDeformableAttention on OpenCL vs the CPU, box (cxcywh) and
     // point (xy) references, bilinear and discrete, two inputs, all sources bound.
     procedure TestMultiScaleDeformableAttentionOpenCLParity;
+    // The same layer with its three sources on the host: each source is uploaded
+    // into its own slot of TNNetMultiSourceCL. Coded by Claude (AI).
+    procedure TestMultiScaleDeformableAttentionOpenCLHostSources;
     // TNNetTriplaneSample on OpenCL vs the CPU for both paddings and both
     // align_corners values; triplane and points are bound, not downloaded.
     procedure TestTriplaneSampleOpenCLParity;
@@ -767,6 +773,9 @@ type
     // TNNetFiLM with a host-only conditioning vector: the feature map is bound,
     // the vector is uploaded per forward.
     procedure TestFiLMHostCondOpenCLParity;
+    // ShareOpenCLOutputsByLiveness with two TNNetFiLM layers: a FiLM writes into
+    // a shared buffer, outputs equal unshared and CPU, OpenCLBufferBytes counts it.
+    procedure TestFiLMShareOutputsByLiveness;
     // OpenCLLocalSizeCap: each chosen local size divides its global size, and a
     // forward on odd/composite shapes matches the driver-chosen local size.
     procedure TestOpenCLLocalSizeCapParity;
@@ -975,6 +984,9 @@ type
     // TNNetLeakyReLU, TNNetBilinearUpsample and TNNetTokenLayerNorm share their
     // host outputs when inference-only; identical to unshared.
     procedure TestShareHostOutputsUpsampleLeakyLayerNorm;
+    // HostOutputStorage is ignored on a layer whose CanShareHostOutput is false
+    // (TNNetInput) and taken by one whose is true; identical to unshared.
+    procedure TestHostOutputStorageNeedsCanShareHostOutput;
     // ShareHostOutputsByLiveness on OpenCL with host-computed layers and a host
     // reader in the pass: identical to unshared; off with per-layer queues.
     procedure TestOpenCLShareHostOutputsByLiveness;
@@ -1239,6 +1251,9 @@ type
     // TNNetBoxFilter OpenCL forward vs CPU, and in a resident chain.
     procedure BoxFilterOpenCLParity;
     procedure BoxFilterResidentChainOpenCL;
+    // A resident side branch fed by a non-blocking upload, last layer on the host,
+    // with the shared queue and with one queue per helper.
+    procedure BoxFilterSideBranchUploadDrainedOpenCL;
     // TNNetConvGRUCell OpenCL forward vs CPU, and in a resident chain with
     // ForceOpenCL off.
     procedure ConvGRUCellOpenCLParity;
@@ -1693,6 +1708,8 @@ type
     procedure TestHarmonicSourceRandomNoise;
     procedure TestAttentiveStatsPoolingFeatureGradientCheck;
     procedure TestAttentiveStatsPoolingLogitGradientCheck;
+    // SaveToString/LoadFromString and Clone reconnect the logit source and keep eps.
+    procedure TestAttentiveStatsPoolingSaveLoadAndClone;
     procedure TestCausalConv1DCausality;
     procedure TestCausalConv1DSerializationRoundTrip;
     // SizeY>1: rows are independent sequences (forward vs a SizeY=1 net per
@@ -1826,6 +1843,7 @@ type
     procedure TestLoadBalanceLossCollapsedVsBalanced;
     procedure TestLoadBalanceLossLoadFromString;
     procedure TestTopKMoEOnlyKExpertsActive;
+    procedure TestTopKMoEBackpropTrainsGateAndBelow;
     procedure TestExpertChoiceGateForward;
     procedure TestExpertChoiceGateGradientCheck;
     procedure TestExpertChoiceGateLoadFromString;
@@ -50154,6 +50172,56 @@ begin
   end;
 end;
 
+procedure TTestNeuralNumerical.TestAttentiveStatsPoolingSaveLoadAndClone;
+var
+  NN, Loaded, Cloned: TNNet;
+  FeatInput, LogitInput: TNNetVolume;
+  FeatIn, Logits: TNNetLayer;
+  i, T, Ch: integer;
+
+  procedure CheckSameOutput(const Caption: string; Net: TNNet);
+  var
+    k: integer;
+  begin
+    AssertEquals(Caption + ' layer count', NN.CountLayers(), Net.CountLayers());
+    AssertTrue(Caption + ' last layer class',
+      Net.GetLastLayer is TNNetAttentiveStatsPooling);
+    Net.Compute([FeatInput, LogitInput]);
+    AssertEquals(Caption + ' output size', NN.GetLastLayer.Output.Size,
+      Net.GetLastLayer.Output.Size);
+    for k := 0 to NN.GetLastLayer.Output.Size - 1 do
+      AssertEquals(Caption + ' output ' + IntToStr(k),
+        NN.GetLastLayer.Output.Raw[k], Net.GetLastLayer.Output.Raw[k], 1e-6);
+  end;
+
+begin
+  RandSeed := 424242;
+  T := 5; Ch := 3;
+  NN := TNNet.Create();
+  Loaded := TNNet.Create();
+  Cloned := nil;
+  FeatInput := TNNetVolume.Create(T, 1, Ch);
+  LogitInput := TNNetVolume.Create(T, 1, Ch);
+  try
+    FeatIn := NN.AddLayer(TNNetInput.Create(T, 1, Ch, 1));
+    Logits := NN.AddLayerAfter(TNNetInput.Create(T, 1, Ch, 1), FeatIn);
+    Logits := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(Ch), Logits);
+    // A large eps so that losing it on reload changes the output.
+    NN.AddLayerAfter(TNNetAttentiveStatsPooling.Create(Logits, 0.5), FeatIn);
+    for i := 0 to FeatInput.Size - 1 do
+      FeatInput.Raw[i] := Sin(i * 0.6) * 1.1 + 0.2;
+    for i := 0 to LogitInput.Size - 1 do
+      LogitInput.Raw[i] := Cos(i * 0.5) * 0.8;
+    NN.Compute([FeatInput, LogitInput]);
+    Loaded.LoadFromString(NN.SaveToString());
+    CheckSameOutput('LoadFromString', Loaded);
+    Cloned := NN.Clone();
+    CheckSameOutput('Clone', Cloned);
+  finally
+    Cloned.Free; Loaded.Free; NN.Free; FeatInput.Free; LogitInput.Free;
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestCausalConv1DCausality;
 var
   NN: TNNet;
@@ -65190,7 +65258,7 @@ begin
 end;
 
 procedure SpectralConv1DGradCheck(ATestCase: TTestCase; SeqLen: integer;
-  Modes: integer = 3; FNOMode: boolean = False);
+  Modes: integer = 3; TorchConvention: boolean = False);
 var
   NN: TNNet;
   Input, InputPlus, Desired: TNNetVolume;
@@ -65231,7 +65299,7 @@ begin
   maxErr := 0;
   try
     NN.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1)); // 1 = collect input error
-    SC := TNNetSpectralConv1D.Create(OutDepth, Modes, FNOMode);
+    SC := TNNetSpectralConv1D.Create(OutDepth, Modes, TorchConvention);
     NN.AddLayer(SC);
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
@@ -65584,11 +65652,11 @@ begin
     SC := TNNetSpectralConv1D.Create(2, 5, True);
     SC.ErrorProc := {$IFDEF FPC}@{$ENDIF}Capture.Capture;
     NN.AddLayer(SC);
-    AssertTrue('FNO Modes > SeqLen div 2 + 1 must fire FErrorProc',
+    AssertTrue('torch-convention Modes > SeqLen div 2 + 1 must fire FErrorProc',
       Capture.Triggered);
-    AssertTrue('FNO Modes message names the limit',
+    AssertTrue('torch-convention Modes message names the limit',
       Pos('SeqLen div 2 + 1', Capture.Message) > 0);
-    AssertEquals('FNO Modes clamps to SeqLen div 2 + 1', 4, SC.Modes);
+    AssertEquals('torch-convention Modes clamps to SeqLen div 2 + 1', 4, SC.Modes);
     AssertEquals('FNO weights sized for the clamped Modes', 2 * 4 * 2 * 2,
       SC.Neurons[0].Weights.Size);
   finally
@@ -65629,8 +65697,8 @@ begin
     NN.AddLayer(TNNetInput.Create(9, 1, 2));
     NN.AddFourierNeuralOperator1D(3, 5, nil, True);
     NN.AddLayer(TNNetSpectralConv1D.Create(2, 3));
-    AssertTrue('builder makes an FNO-mode spectral branch',
-      (NN.Layers[1] as TNNetSpectralConv1D).FNOMode);
+    AssertTrue('builder makes a torch-convention spectral branch',
+      (NN.Layers[1] as TNNetSpectralConv1D).TorchConvention);
     for i := 0 to Input.Size - 1 do
       Input.Raw[i] := Sin(i * 0.9) * 1.3 - 0.2;
     NN.Compute(Input);
@@ -65641,12 +65709,12 @@ begin
       NN2.Compute(Input);
       Saved2 := NN2.SaveToString();
       AssertEquals('FNO 1D SaveToString round-trip byte-identical', Saved, Saved2);
-      AssertTrue('FNO 1D mode round-trips',
-        (NN2.Layers[1] as TNNetSpectralConv1D).FNOMode);
+      AssertTrue('torch convention 1D round-trips',
+        (NN2.Layers[1] as TNNetSpectralConv1D).TorchConvention);
       AssertEquals('FNO 1D Modes round-trips', 5,
         (NN2.Layers[1] as TNNetSpectralConv1D).Modes);
       AssertFalse('legacy 1D layer stays legacy',
-        (NN2.Layers[4] as TNNetSpectralConv1D).FNOMode);
+        (NN2.Layers[4] as TNNetSpectralConv1D).TorchConvention);
       for i := 0 to NN.GetLastLayer.Output.Size - 1 do
         AssertEquals('FNO 1D Compute matches after round-trip pos ' + IntToStr(i),
           NN.GetLastLayer.Output.Raw[i], NN2.GetLastLayer.Output.Raw[i], 1e-5);
@@ -67614,7 +67682,7 @@ begin
 end;
 
 procedure SpectralConv2DGradCheck(ATestCase: TTestCase; SizeX, SizeY: integer;
-  ModesX: integer = 2; ModesY: integer = 3; FNOMode: boolean = False);
+  ModesX: integer = 2; ModesY: integer = 3; TorchConvention: boolean = False);
 var
   NN: TNNet;
   Input, InputPlus, Desired: TNNetVolume;
@@ -67653,7 +67721,7 @@ begin
   maxErr := 0;
   try
     NN.AddLayer(TNNetInput.Create(SizeX, SizeY, InDepth, 1)); // 1 = collect input error
-    SC := TNNetSpectralConv2D.Create(OutDepth, ModesX, ModesY, FNOMode);
+    SC := TNNetSpectralConv2D.Create(OutDepth, ModesX, ModesY, TorchConvention);
     NN.AddLayer(SC);
     NN.SetLearningRate(1.0, 0.0);
     NN.SetBatchUpdate(true);
@@ -68189,9 +68257,9 @@ begin
     SC := TNNetSpectralConv2D.Create(2, 5, 2, True);
     SC.ErrorProc := {$IFDEF FPC}@{$ENDIF}Capture.Capture;
     NN.AddLayer(SC);
-    AssertTrue('FNO ModesX > SizeX div 2 + 1 must fire FErrorProc',
+    AssertTrue('torch-convention ModesX > SizeX div 2 + 1 must fire FErrorProc',
       Capture.Triggered);
-    AssertEquals('FNO ModesX clamps to SizeX div 2 + 1', 4, SC.ModesX);
+    AssertEquals('torch-convention ModesX clamps to SizeX div 2 + 1', 4, SC.ModesX);
   finally
     NN.Free;
     Capture.Free;
@@ -68224,10 +68292,10 @@ begin
       NN2.Compute(Input);
       Saved2 := NN2.SaveToString();
       AssertEquals('FNO SaveToString round-trip byte-identical', Saved, Saved2);
-      AssertTrue('FNO mode round-trips',
-        (NN2.Layers[1] as TNNetSpectralConv2D).FNOMode);
+      AssertTrue('torch convention round-trips',
+        (NN2.Layers[1] as TNNetSpectralConv2D).TorchConvention);
       AssertFalse('one-corner layer stays one-corner',
-        (NN2.Layers[2] as TNNetSpectralConv2D).FNOMode);
+        (NN2.Layers[2] as TNNetSpectralConv2D).TorchConvention);
       AssertEquals('FNO kept rows round-trip', 4,
         (NN2.Layers[1] as TNNetSpectralConv2D).KeptRowsY);
       for i := 0 to NN.GetLastLayer.Output.Size - 1 do
@@ -72933,6 +73001,54 @@ begin
   end;
 end;
 
+procedure TTestNeuralNumerical.TestDeformableConvIgnoresWinograd;
+var
+  NN, NN2: TNNet;
+  ImgIn, OffIn, MaskIn: TNNetLayer;
+  DC, DC2: TNNetDeformableConv;
+  Saved, Saved2: string;
+  CaseInt, ExpDilation, ExpGroups: integer;
+begin
+  for CaseInt := 0 to 3 do
+  begin
+    NN := TNNet.Create();
+    NN2 := TNNet.Create();
+    try
+      if CaseInt < 2 then
+      begin
+        ExpDilation := 1;
+        ExpGroups := 1;
+        DC := BuildExternalDeformableNet(NN, 7, 6, 4, 6, 1, 1, true,
+          ImgIn, OffIn, MaskIn);
+      end
+      else
+      begin
+        ExpDilation := 2;
+        ExpGroups := 2;
+        ImgIn := NN.AddLayer(TNNetInput.Create(7, 6, 4));
+        DC := TNNetDeformableConv.Create(6, 3, 2, 1, 0, 1, 2, 2);
+        NN.AddLayer(DC);
+      end;
+      AssertFalse('Winograd reported before EnableWinograd', DC.WinogradEnabled());
+      DC.EnableWinograd(CaseInt mod 2 = 0);
+      AssertFalse('Winograd reported after EnableWinograd', DC.WinogradEnabled());
+      Saved := NN.SaveToString();
+      NN2.LoadFromString(Saved);
+      Saved2 := NN2.SaveToString();
+      AssertEquals('SaveToString round-trip', Saved, Saved2);
+      DC2 := NN2.Layers[DC.LayerIdx] as TNNetDeformableConv;
+      AssertEquals('dilation after load', ExpDilation, DC2.Dilation);
+      AssertEquals('weight groups after load', ExpGroups, DC2.WeightGroups);
+      AssertEquals('mask source after load', CaseInt < 2,
+        Assigned(DC2.MaskSource));
+      AssertFalse('Winograd reported after load', DC2.WinogradEnabled());
+    finally
+      NN2.Free;
+      NN.Free;
+    end;
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestDeformableConvExternalOpenCLParity;
 {$IFDEF OpenCL}
 const
@@ -75262,6 +75378,99 @@ begin
 end;
 {$ENDIF}
 
+procedure TTestNeuralNumerical.TestMultiScaleDeformableAttentionOpenCLHostSources;
+{$IFDEF OpenCL}
+const
+  csHeads = 2;
+  csPoints = 3;
+  csHeadDim = 6;
+  csInputDepth = 8;
+  csLevelShapes: array[0..3] of integer = (3, 4, 2, 2);
+  csTokens = 3 * 4 + 2 * 2;
+  csQueryTokens: array[0..4] of integer = (0, 3, 7, 11, 15);
+var
+  NN: TNNet;
+  Inputs: array[0..1] of TNNetVolume;
+  OutCPU: array[0..1] of TNNetVolume;
+  InputLayer, Queries, Values, References, Offsets: TNNetLayer;
+  Deformable: TNNetMultiScaleDeformableAttention;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  InputPos, Pos, MaxPos: integer;
+  MaxDiff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  RandSeed := 20261129;
+  NN := TNNet.Create();
+  for InputPos := 0 to 1 do
+  begin
+    Inputs[InputPos] := TNNetVolume.Create(csTokens, 1, csInputDepth);
+    OutCPU[InputPos] := TNNetVolume.Create();
+  end;
+  try
+    InputLayer := NN.AddLayer(TNNetInput.Create(csTokens, 1, csInputDepth));
+    Values := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(
+      csHeads * csHeadDim), InputLayer);
+    Queries := NN.AddLayerAfter(TNNetGatherTokens.Create(csQueryTokens),
+      InputLayer);
+    NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(4), Queries);
+    References := NN.AddLayer(TNNetSigmoid.Create());
+    Offsets := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(
+      csHeads * 2 * csPoints * 3), Queries);
+    Deformable := TNNetMultiScaleDeformableAttention.Create(csHeads, csPoints,
+      csLevelShapes, Values, References);
+    NN.AddLayerAfter(Deformable, Offsets);
+    NN.SetTrainable(False, False);
+    for InputPos := 0 to 1 do
+    begin
+      Inputs[InputPos].RandomizeGaussian();
+      Inputs[InputPos].Mul(3);
+      NN.Compute(Inputs[InputPos]);
+      OutCPU[InputPos].Copy(NN.GetLastLayer.Output);
+    end;
+
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    // Host-only sources of three different sizes: a shared slot would mix them.
+    Values.DisableOpenCL();
+    Offsets.DisableOpenCL();
+    References.DisableOpenCL();
+    Deformable.ForceOpenCL(True);
+    MaxDiff := 0;
+    for InputPos := 0 to 1 do
+    begin
+      NN.Compute(Inputs[InputPos]);
+      AssertEquals('output size match', OutCPU[InputPos].Size,
+        NN.GetLastLayer.Output.Size);
+      MaxPos := OutCPU[InputPos].Size - 1;
+      for Pos := 0 to MaxPos do
+        MaxDiff := Max(MaxDiff, Abs(OutCPU[InputPos].Raw[Pos] -
+          NN.GetLastLayer.Output.Raw[Pos]));
+    end;
+    WriteLn('  MultiScaleDeformableAttention OpenCL host sources: max|diff|=',
+      MaxDiff:0:9, ' gpu forwards=', Deformable.ForwardGPUCnt);
+    AssertEquals('deformable attention must reach OpenCL on both forwards', 2,
+      Deformable.ForwardGPUCnt);
+    AssertTrue('deformable attention host-source parity: max |diff| = ' +
+      FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    for InputPos := 0 to 1 do
+    begin
+      OutCPU[InputPos].Free;
+      Inputs[InputPos].Free;
+    end;
+    NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 procedure TTestNeuralNumerical.TestTriplaneSampleOpenCLParity;
 {$IFDEF OpenCL}
 const
@@ -76599,6 +76808,109 @@ begin
     Expected.Free;
     Input.Free;
     NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestFiLMShareOutputsByLiveness;
+{$IFDEF OpenCL}
+const
+  csDepth = 8;
+  csFiLMPos: array[0..1] of integer = (4, 6);
+
+  function BuildNet(): TNNet;
+  var
+    ReLULayer, CondLayer: TNNetLayer;
+  begin
+    Result := TNNet.Create();
+    Result.AddLayer(TNNetInput.Create(4, 4, csDepth));
+    ReLULayer := Result.AddLayer(TNNetReLU.Create());
+    Result.AddLayer(TNNetDeepConcat.Create([ReLULayer, ReLULayer]));
+    CondLayer := Result.AddLayer(TNNetAvgChannel.Create());
+    Result.AddLayer(TNNetFiLM.Create([ReLULayer, CondLayer]));
+    Result.AddLayer(TNNetReLU.Create());
+    Result.AddLayer(TNNetFiLM.Create([Result.GetLastLayer(), CondLayer]));
+    Result.AddLayer(TNNetReLU.Create());
+    Result.SetTrainable(False, False);
+  end;
+
+var
+  NetCPU, NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  FiLMOff, FiLMOn: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pos, MaxPos, FiLMCnt, SharedFiLMCount: integer;
+  Diff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  NetCPU := BuildNet();
+  NetOff := BuildNet();
+  NetOn := BuildNet();
+  Input := TNNetVolume.Create(4, 4, csDepth);
+  try
+    MaxPos := Input.Size - 1;
+    for Pos := 0 to MaxPos do
+      Input.Raw[Pos] := Sin(Pos * 0.31) + 0.2;
+    NetCPU.Compute(Input);
+    NetOff.EnableOpenCL(PlatformId, DeviceId);
+    NetOn.ShareOpenCLOutputsByLiveness := true;
+    NetOn.EnableOpenCL(PlatformId, DeviceId);
+    SharedFiLMCount := 0;
+    for FiLMCnt := 0 to High(csFiLMPos) do
+    begin
+      FiLMOff := NetOff.Layers[csFiLMPos[FiLMCnt]];
+      FiLMOn := NetOn.Layers[csFiLMPos[FiLMCnt]];
+      AssertTrue('layer ' + IntToStr(csFiLMPos[FiLMCnt]) + ' is a TNNetFiLM',
+        FiLMOn is TNNetFiLM);
+      // The output buffer plus the 2*Depth conditioning upload.
+      AssertEquals('FiLM OpenCL bytes',
+        (FiLMOff.Output.Size + 2 * csDepth) * csNeuralFloatSize,
+        FiLMOff.OpenCLBufferBytes());
+      for Pos := 0 to NetOn.GetLastLayerIdx() do
+        if (Pos <> csFiLMPos[FiLMCnt]) and
+          (NetOn.Layers[Pos].OpenCLOutputBuffer() = FiLMOn.OpenCLOutputBuffer()) then
+        begin
+          Inc(SharedFiLMCount);
+          Break;
+        end;
+    end;
+    WriteLn('  FiLM ShareOutputsByLiveness: ', SharedFiLMCount,
+      ' FiLM layers share a buffer; ', NetOn.OpenCLSharedOutputLayerCount(),
+      ' layers share; net OpenCL bytes ', NetOff.OpenCLBufferBytes(), ' -> ',
+      NetOn.OpenCLBufferBytes());
+    AssertTrue('a FiLM writes into a buffer another layer also writes',
+      SharedFiLMCount > 0);
+    for Pos := 0 to 1 do
+    begin
+      NetOff.Compute(Input);
+      NetOn.Compute(Input);
+      AssertEquals('shared vs private, pass ' + IntToStr(Pos), 0,
+        MaxAbsDiffToOutput(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+      Diff := MaxAbsDiffToOutput(NetOn.GetLastLayer().Output,
+        NetCPU.GetLastLayer().Output);
+      AssertTrue('shared vs CPU, pass ' + IntToStr(Pos) + ': ' + FloatToStr(Diff),
+        Diff < 1e-5);
+    end;
+    for FiLMCnt := 0 to High(csFiLMPos) do
+      AssertEquals('FiLM ran both forwards on OpenCL', 2,
+        NetOn.Layers[csFiLMPos[FiLMCnt]].ForwardGPUCnt);
+    AssertTrue('the CPU reference is not degenerate',
+      NetCPU.GetLastLayer().Output.GetMaxAbs() > 0);
+  finally
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+    NetCPU.Free;
   end;
 end;
 {$ELSE}
@@ -79491,7 +79803,7 @@ begin
 end;
 {$ENDIF}
 
-// FNO-mode SpectralConv2D (two Y corners, irfft2 bin weights) on OpenCL vs a host
+// torch-convention SpectralConv2D (two Y corners, irfft2 bin weights) on OpenCL vs a host
 // twin: odd/even sizes, the Nyquist bin, and touching corners.
 procedure TTestNeuralNumerical.TestSpectralConv2DFNOOpenCLParity;
 {$IFDEF OpenCL}
@@ -85210,6 +85522,51 @@ begin
   end;
 end;
 
+procedure TTestNeuralNumerical.TestHostOutputStorageNeedsCanShareHostOutput;
+var
+  NetOff, NetOn: TNNet;
+  Input, InputStorage, SplitStorage: TNNetVolume;
+  Split: TNNetLayer;
+  PassPos, ElementPos, MaxElementPos: integer;
+begin
+  NetOff := BuildLivenessShareTestNet({pTrainable=}false);
+  NetOn := BuildLivenessShareTestNet({pTrainable=}false);
+  Input := TNNetVolume.Create(6, 5, 8);
+  InputStorage := TNNetVolume.Create(6, 5, 8);
+  SplitStorage := TNNetVolume.Create(6, 5, 8);
+  try
+    MaxElementPos := Input.Size - 1;
+    for ElementPos := 0 to MaxElementPos do
+      Input.Raw[ElementPos] := 0.6 * Sin(ElementPos * 0.051) + 0.02;
+    Split := NetOn.Layers[8];
+    AssertTrue('layer 8 is the split', Split is TNNetSplitChannels);
+    // TNNetInput's forward writes nothing: it keeps what Compute copied in.
+    NetOn.Layers[0].HostOutputStorage := InputStorage;
+    Split.HostOutputStorage := SplitStorage;
+    NetOn.ShareHostOutputsByLiveness := true;
+    for PassPos := 0 to 1 do
+    begin
+      NetOff.Compute(Input);
+      NetOn.Compute(Input);
+      AssertEquals('pass ' + IntToStr(PassPos) + ': as unshared', 0,
+        MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+    end;
+    AssertTrue('the input keeps its own storage',
+      Pointer(NetOn.Layers[0].Output.FData) <> Pointer(InputStorage.FData));
+    AssertTrue('the split writes into its HostOutputStorage',
+      Pointer(Split.Output.FData) = Pointer(SplitStorage.FData));
+    AssertEquals('the split output is in the storage', 0,
+      MaxAbsDiffOfVolumes(SplitStorage, NetOff.Layers[8].Output), 0);
+  finally
+    SplitStorage.Free;
+    InputStorage.Free;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
+
 procedure TTestNeuralNumerical.TestOpenCLShareHostOutputsByLiveness;
 {$IFDEF OpenCL}
 const
@@ -89724,6 +90081,16 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF OpenCL}
+// L.OpenCLBufferBytes counts at least the result buffer its helper wrote.
+procedure AssertOpenCLBytesCountResult(const What: string; L: TNNetLayer);
+begin
+  TAssert.AssertTrue(What + ': OpenCLBufferBytes ' +
+    IntToStr(L.OpenCLBufferBytes()) + ' must count the result buffer',
+    L.OpenCLBufferBytes() >= int64(L.Output.Size) * SizeOf(TNeuralFloat));
+end;
+{$ENDIF}
+
 procedure TTestNeuralNumerical.GatedDeltaNetResidentChainUnforcedOpenCLParity;
 {$IFDEF OpenCL}
 const
@@ -89774,6 +90141,7 @@ begin
     NNGpu.EnableOpenCL(PlatformId, DeviceId);
     NNGpu.Compute(Input);
     Mixer.ForceOutputOnRAM();
+    AssertOpenCLBytesCountResult('GatedDeltaNet', Mixer);
     MaxDiff := 0;
     for T := 0 to SeqLen - 1 do
       for D := 0 to OutDepth - 1 do
@@ -90064,6 +90432,7 @@ begin
       for ElementPos := 0 to ActGpu.Output.Size - 1 do
         if ActGpu.Output.Raw[ElementPos] = csSentinel then Inc(SentinelSurvivors);
       LGpu.ForceOutputOnRAM();
+      AssertOpenCLBytesCountResult(SelectiveSSMModeName(Mode), LGpu);
       MaxDiff := 0;
       for T := 0 to SeqLen - 1 do
         for D := 0 to Depth - 1 do
@@ -90338,6 +90707,7 @@ begin
       for ElementPos := 0 to ActGpu.Output.Size - 1 do
         if ActGpu.Output.Raw[ElementPos] = csSentinel then Inc(SentinelSurvivors);
       LGpu.ForceOutputOnRAM();
+      AssertOpenCLBytesCountResult(ShapeName, LGpu);
       MaxDiff := 0;
       for ElementPos := 0 to CpuOut.Size - 1 do
       begin
@@ -90586,6 +90956,7 @@ begin
     for ElementPos := 0 to ActGpu.Output.Size - 1 do
       if ActGpu.Output.Raw[ElementPos] = csSentinel then Inc(SentinelSurvivors);
     LGpu.ForceOutputOnRAM();
+    AssertOpenCLBytesCountResult(AClass.ClassName, LGpu);
     MaxDiff := 0;
     for ElementPos := 0 to CpuOut.Size - 1 do
     begin
@@ -90886,6 +91257,8 @@ begin
     for PlacementPos := 0 to PlacementCnt - 1 do
     begin
       GpuCross[PlacementPos].ForceOutputOnRAM();
+      AssertOpenCLBytesCountResult(PlacementNames[PlacementPos],
+        GpuCross[PlacementPos]);
       MaxDiff := 0;
       for ElementPos := 0 to CpuCross[PlacementPos].Output.Size - 1 do
       begin
@@ -91725,6 +92098,12 @@ begin
       LGpu.ForwardGPUCnt);
     TAssert.AssertTrue(What + ': the output stays in OpenCL memory',
       LGpu.OutputBindableOnOpenCL());
+    // The helper counts its flash result buffer, and the layer counts the helper.
+    TAssert.AssertTrue(What + ': FusedSDPACL.BufferBytes counts the result',
+      LGpu.FusedSDPACL.BufferBytes() >=
+        int64(LGpu.Output.Size) * SizeOf(TNeuralFloat));
+    TAssert.AssertTrue(What + ': OpenCLBufferBytes counts FusedSDPACL',
+      LGpu.OpenCLBufferBytes() >= LGpu.FusedSDPACL.BufferBytes());
     TAssert.AssertEquals(What + ': the input source was ' +
       BoolToStr(HostSource, 'uploaded', 'bound'), not HostSource,
       LGpu.PrevOutputOnOpenCL());
@@ -96282,6 +96661,11 @@ begin
         NN.Compute(Input);
         AssertTrue('ForceOutputOnRAM must report RoIAlign readable',
           RoI.ForceOutputOnRAM());
+        // The input layer's resident output is bound, so the helper owns only the result.
+        AssertTrue('RoIAlign OpenCLBufferBytes = ' +
+          IntToStr(RoI.OpenCLBufferBytes()) + ' must count the result buffer',
+          RoI.OpenCLBufferBytes() >=
+            int64(RoI.Output.Size) * SizeOf(TNeuralFloat));
         DiffA := 0;
         for i := 0 to OutCPUA.Size - 1 do
           DiffA := Max(DiffA, Abs(OutCPUA.Raw[i] - RoI.Output.Raw[i]));
@@ -97887,6 +98271,74 @@ begin
       FloatToStr(MaxDiff), MaxDiff < 1e-4);
   finally
     OutCPU.Free; Input.Free; NN.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Input -> host TNNetIdentity -> resident TNNetBoxFilter, Input -> host TNNetCrop
+// (last): no forward, shared queue or not, returns with the filter's upload pending.
+procedure TTestNeuralNumerical.BoxFilterSideBranchUploadDrainedOpenCL;
+{$IFDEF OpenCL}
+const
+  InW = 512;
+  InH = 512;
+  InDepth = 4;
+  RoundCount = 8;
+var
+  NN: TNNet;
+  Input, OutCPU: TNNetVolume;
+  HostSource, Filter, Last: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  RoundPos: integer;
+  HasSharedKernel: boolean;
+  MaxDiff: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for HasSharedKernel := false to true do
+  begin
+    RandSeed := 4345;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(InW, InH, InDepth);
+    OutCPU := TNNetVolume.Create();
+    try
+      Input.RandomizeGaussian();
+      NN.AddLayer(TNNetInput.Create(InW, InH, InDepth));
+      HostSource := NN.AddLayer(TNNetIdentity.Create());
+      Filter := NN.AddLayer(TNNetBoxFilter.Create(1));
+      Last := NN.AddLayerAfter(TNNetCrop.Create(0, 0, 1, 1), NN.Layers[0]);
+      NN.SetTrainable(False, False);
+      NN.Compute(Input);
+      OutCPU.Copy(Filter.Output);
+      NN.EnableOpenCL(PlatformId, DeviceId, HasSharedKernel);
+      HostSource.DisableOpenCL();
+      Last.DisableOpenCL();
+      for RoundPos := 1 to RoundCount do
+      begin
+        NN.Compute(Input);
+        AssertFalse('shared kernel ' + BoolToStr(HasSharedKernel, true) +
+          ': a forward returned with an upload still pending',
+          Filter.OpenCLOutputKernel().HasPendingUploads());
+        // What the next forward does: rewrite the filter's source on the host.
+        HostSource.Output.Fill(1e6);
+        AssertTrue('the filter output must be readable', Filter.ForceOutputOnRAM());
+        MaxDiff := MaxAbsDiffOfVolumes(OutCPU, Filter.Output);
+        AssertTrue('round ' + IntToStr(RoundPos) + ' filter vs CPU max |diff| = ' +
+          FloatToStr(MaxDiff), MaxDiff < 1e-4);
+      end;
+      AssertEquals('the filter must run in OpenCL', RoundCount, Filter.ForwardGPUCnt);
+      AssertEquals('the last layer must run on the host', 0, Last.ForwardGPUCnt);
+    finally
+      OutCPU.Free; Input.Free; NN.Free;
+    end;
   end;
 end;
 {$ELSE}
@@ -102874,6 +103326,101 @@ begin
     NN.Free;
     Input.Free;
   end;
+end;
+
+procedure TTestNeuralNumerical.TestTopKMoEBackpropTrainsGateAndBelow;
+const
+  cTokens = 8;
+  cD = 4;
+  cExperts = 4;
+  cHidden = 3;
+  cTopCnt = 2;
+
+  function WeightChange(L: TNNetLayer; const W0: array of TNeuralFloat): TNeuralFloat;
+  var
+    n, i, k: integer;
+  begin
+    Result := 0;
+    k := 0;
+    for n := 0 to L.Neurons.Count - 1 do
+    begin
+      for i := 0 to L.Neurons[n].Weights.Size - 1 do
+      begin
+        Result := Result + Abs(L.Neurons[n].Weights.Raw[i] - W0[k]);
+        Inc(k);
+      end;
+      Result := Result + Abs(L.Neurons[n].BiasWeight - W0[k]);
+      Inc(k);
+    end;
+  end;
+
+  procedure SnapshotWeights(L: TNNetLayer; out W0: TNeuralFloatDynArr);
+  var
+    n, i, k: integer;
+  begin
+    SetLength(W0, L.CountWeights() + L.Neurons.Count);
+    k := 0;
+    for n := 0 to L.Neurons.Count - 1 do
+    begin
+      for i := 0 to L.Neurons[n].Weights.Size - 1 do
+      begin
+        W0[k] := L.Neurons[n].Weights.Raw[i];
+        Inc(k);
+      end;
+      W0[k] := L.Neurons[n].BiasWeight;
+      Inc(k);
+    end;
+  end;
+
+  procedure CheckCoeff(AuxCoeff: TNeuralFloat);
+  var
+    NN: TNNet;
+    Input, Target: TNNetVolume;
+    Below, GateConv, AuxHead: TNNetLayer;
+    BelowW0, GateW0: TNeuralFloatDynArr;
+    Step: integer;
+    Tag: string;
+  begin
+    RandSeed := 1234;
+    Tag := ' (AuxCoeff=' + FloatToStr(AuxCoeff) + ')';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(cTokens, 1, cD);
+    Target := TNNetVolume.Create(cTokens, 1, cD);
+    try
+      NN.AddLayer(TNNetInput.Create(cTokens, 1, cD));
+      Below := NN.AddLayer(TNNetPointwiseConvLinear.Create(cD));
+      NN.AddTopKMixtureOfExperts(nil, cExperts, cHidden, cTopCnt, AuxHead,
+        AuxCoeff);
+      GateConv := NN.Layers[2];
+      AssertTrue('Gate conv feeds the gate SoftMax' + Tag,
+        NN.Layers[3] is TNNetSoftMax);
+      NN.SetLearningRate(0.05, 0.0);
+      NN.SetL2Decay(0.0);
+      SnapshotWeights(Below, BelowW0);
+      SnapshotWeights(GateConv, GateW0);
+      for Step := 1 to 5 do
+      begin
+        Input.RandomizeGaussian();
+        Target.RandomizeGaussian();
+        NN.Compute(Input);
+        NN.Backpropagate(Target);
+      end;
+      AssertTrue('Layer below the MoE block trains' + Tag,
+        WeightChange(Below, BelowW0) > 1e-4);
+      AssertTrue('Gate conv trains' + Tag,
+        WeightChange(GateConv, GateW0) > 1e-4);
+    finally
+      NN.Free;
+      Input.Free;
+      Target.Free;
+    end;
+  end;
+
+begin
+  // A plain NN.Backpropagate must reach the gate and every layer below the
+  // block; AuxCoeff=0 checks that the aux head passes the task gradient on.
+  CheckCoeff(0.01);
+  CheckCoeff(0.0);
 end;
 
 // ===========================================================================

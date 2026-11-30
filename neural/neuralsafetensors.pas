@@ -192,7 +192,8 @@ type
     // packed-nibble "*_blocks" and E8M0 "*_scales" tensors ship as U8 and must
     // be read byte-for-byte. Dest is set to Length(Dest) = the tensor's byte
     // length. Coded by Claude (AI).
-    procedure LoadTensorRawBytes(const pName: string; out Dest: TBytes);
+    procedure LoadTensorRawBytes(const pName: string;
+      out Dest: TBytes); virtual;
     // Renames a tensor in place (the on-disk file is untouched; only this
     // reader's name table changes). Used by composite importers that load a
     // sub-net through a builder expecting a different name prefix - e.g. the

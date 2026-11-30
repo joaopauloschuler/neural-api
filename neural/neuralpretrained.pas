@@ -13662,11 +13662,15 @@ type
     property Config: TT2IAdapterConfig read FConfig;
   end;
 
-  // A conditioner over one source image, which BeginDenoise VAE-encodes at
-  // the output size (img2img, inpainting, InstructPix2Pix, depth2img).
+  // A conditioner over one source image, which BeginDenoise resizes
+  // (ResizeSourceImage) and turns into FImageLatents (EncodeImage): img2img,
+  // inpainting, InstructPix2Pix, depth2img, IC-Light, the x4 upscaler.
   TStableDiffusionImageConditioner = class(TStableDiffusionConditioner)
   protected
     FSourceImage: TNNetVolume;
+    // EncodeImage's output: the image's VAE latents (not set by a 9-channel
+    // inpainter at strength 1), except IC-Light's start latents and the
+    // upscaler's noised low-res RGB image.
     FImageLatents: TNNetVolume;
     // latents | ExtraChannels, the input of a UNet wider than the latents.
     FUNetInput: TNNetVolume;
@@ -13674,7 +13678,8 @@ type
     FWindowExtraChannels: TNNetVolume;
     // VaeImage := the image in [-1, 1] at the latent grid times VaeScaleFactor.
     procedure ResizeSourceImage(Latents, VaeImage: TNNetVolume); virtual;
-    // From BeginDenoise: VaeImage is the image ResizeSourceImage made.
+    // From BeginDenoise: encodes VaeImage, the image ResizeSourceImage made,
+    // into FImageLatents (see there) and any other per-run inputs.
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); virtual; abstract;
     // Noise := standard-normal (SizeX, SizeY, Depth) unless IsSupplied, when
     // it must already hold that many values.
@@ -13697,15 +13702,32 @@ type
       Latents: TNNetVolume; TextSeqLen: integer); override;
   end;
 
-  // diffusers StableDiffusionImg2ImgPipeline: the strength-truncated schedule
-  // runs from the sampled VAE latents of the image noised to its first step.
-  TStableDiffusionImg2Img = class(TStableDiffusionImageConditioner)
+  // An image conditioner whose image latents are a VAE latent sample
+  // (latent_dist.sample) of the source image (img2img, GLIGEN inpainting).
+  // The exception is TStableDiffusionICLight, which encodes the latent mean
+  // (= the mode) without reading the sample noise: SetSampleNoise has no effect.
+  TStableDiffusionSampledImageConditioner = class(TStableDiffusionImageConditioner)
   protected
-    // The unit noise the run started from.
-    FNoise: TNNetVolume;
     // The unit Gaussian noise of the image latent sample.
     FImageSampleNoise: TNNetVolume;
     FHasSampleNoise: boolean;
+    procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+  public
+    constructor Create();
+    destructor Destroy(); override;
+    // The unit noise of the VAE latent sample (zeros: the latent mean); until
+    // set, BeginDenoise draws it from the global RNG.
+    procedure SetSampleNoise(ImageNoise: TNNetVolume); overload;
+    procedure BeginDenoise(Pipeline: TStableDiffusionPipeline;
+      Latents: TNNetVolume; TextSeqLen: integer); override;
+  end;
+
+  // diffusers StableDiffusionImg2ImgPipeline: the strength-truncated schedule
+  // runs from the sampled VAE latents of the image noised to its first step.
+  TStableDiffusionImg2Img = class(TStableDiffusionSampledImageConditioner)
+  protected
+    // The unit noise the run started from.
+    FNoise: TNNetVolume;
     FStrength: double;
     // Scratch: the image latents at one step's noise level.
     FNoisedImageLatents: TNNetVolume;
@@ -13718,9 +13740,6 @@ type
   public
     constructor Create();
     destructor Destroy(); override;
-    // The unit noise of the VAE latent sample (zeros: the latent mean); until
-    // set, BeginDenoise draws it from the global RNG.
-    procedure SetSampleNoise(ImageNoise: TNNetVolume); overload;
     procedure BeginDenoise(Pipeline: TStableDiffusionPipeline;
       Latents: TNNetVolume; TextSeqLen: integer); override;
     function DenoiseStrength(): double; override;
@@ -13860,6 +13879,8 @@ type
       Image: TNNetVolume; Width, Height: integer);
     function AcceptsUNetInChannels(InChannels,
       LatentChannels: integer): boolean; override;
+    // Zero-fills the inherited sample noise so BeginDenoise draws none from the
+    // global RNG; EncodeImage never reads it, so SetSampleNoise has no effect.
     procedure BeginDenoise(Pipeline: TStableDiffusionPipeline;
       Latents: TNNetVolume; TextSeqLen: integer); override;
     // Strength (default 0.9) when StartsFromImage, else 1.
@@ -14212,13 +14233,15 @@ type
   // every step the kept region takes the image latents noised to the step's
   // timestep. Starts from noise; add the GLIGEN conditioner beside it in a
   // TStableDiffusionMultiConditioner.
-  TStableDiffusionGLIGENInpainter = class(TStableDiffusionImg2Img)
+  TStableDiffusionGLIGENInpainter = class(TStableDiffusionSampledImageConditioner)
   private
     FGLIGEN: TStableDiffusionGLIGEN;
     // (GridX, GridY, 1) keep mask; per latent channel, 1 - keep (InpaintBlend's).
     FKeepMask, FRegenerateMask: TNNetVolume;
     // masked image latents | keep mask, the UNet's extra input channels.
     FExtraChannels: TNNetVolume;
+    // Scratch: the image latents at one step's timestep.
+    FNoisedImageLatents: TNNetVolume;
     FStepNoise: TNNetVolume;
     FOnStepNoise: TStableDiffusionNoiseEvent;
   protected
@@ -14232,7 +14255,6 @@ type
     destructor Destroy(); override;
     function AcceptsUNetInChannels(InChannels,
       LatentChannels: integer): boolean; override;
-    function StartsFromImage(): boolean; override;
     function AcceptsSigmaSchedule(): boolean; override;
     procedure PredictGuidedNoise(UNet: TNNet; const Config: TSDUNetConfig;
       Latents, PromptEmbeds: TNNetVolume; Timestep: TNeuralFloat;
@@ -18467,6 +18489,9 @@ type
     procedure LoadTensorPackedRowsQ4_0(const pName: string;
       FirstRow, RowCount, RowSize: integer;
       Dest: TNNetVolumeQuant4); override;
+    // The base's bytes for a tensor without a delta; raises for an adapted one.
+    procedure LoadTensorRawBytes(const pName: string;
+      out Dest: TBytes); override;
     property AdaptedTensorCount: integer read GetAdaptedTensorCount;
   end;
 
@@ -18493,6 +18518,9 @@ type
       Dest: TNNetVolume); override;
     // False: the merged tensors are built whole.
     function CanStreamTensorRows(const pName: string): boolean; override;
+    // Raises: every tensor is base + offset, with no bytes on disk.
+    procedure LoadTensorRawBytes(const pName: string;
+      out Dest: TBytes); override;
   end;
 
 const
@@ -22527,6 +22555,18 @@ begin
     RowSize, Dest);
 end;
 
+procedure TNNetLoRAMergeReader.LoadTensorRawBytes(const pName: string;
+  out Dest: TBytes);
+var
+  SourceIdx: integer;
+begin
+  SourceIdx := SourceOf(pName);
+  if FModuleOfSource[SourceIdx] >= 0 then
+    raise ESafeTensorsError.CreateFmt('LoRA merge: "%s" carries a LoRA ' +
+      'delta and has no raw on-disk bytes: %s', [pName, FFileName]);
+  FBase.LoadTensorRawBytes(FSourceNames[SourceIdx], Dest);
+end;
+
 function CreateLoRAMergeChain(Base: TNNetSafeTensorsReader;
   const AdapterFiles: array of string; const Scales: array of TNeuralFloat;
   const StripPrefixes: array of string): TNNetSafeTensorsReader;
@@ -22665,6 +22705,14 @@ function TNNetOffsetMergeReader.CanStreamTensorRows(
   const pName: string): boolean;
 begin
   Result := false;
+end;
+
+procedure TNNetOffsetMergeReader.LoadTensorRawBytes(const pName: string;
+  out Dest: TBytes);
+begin
+  SourceOf(pName);
+  raise ESafeTensorsError.CreateFmt('Offset merge: "%s" is base + offset ' +
+    'and has no raw on-disk bytes: %s', [pName, FFileName]);
 end;
 
 procedure SplitLoRASpec(const Spec: string; out FileName: string;
@@ -70591,6 +70639,7 @@ begin
     NN.ComputeSerial(FirstRoIAlignIdx);
     {$IFDEF OpenCL}
     NN.GetLastLayer().ForceOutputOnRAM();
+    NN.DrainOpenCLQueue();
     {$ENDIF}
   end
   else NN.Compute(LevelFeats);
@@ -112765,16 +112814,17 @@ constructor TStableDiffusionGLIGENInpainter.Create(
 begin
   inherited Create();
   FGLIGEN := GLIGEN;
-  FStrength := 1;
   FKeepMask := TNNetVolume.Create();
   FRegenerateMask := TNNetVolume.Create();
   FExtraChannels := TNNetVolume.Create();
+  FNoisedImageLatents := TNNetVolume.Create();
   FStepNoise := TNNetVolume.Create();
 end;
 
 destructor TStableDiffusionGLIGENInpainter.Destroy();
 begin
   FStepNoise.Free;
+  FNoisedImageLatents.Free;
   FExtraChannels.Free;
   FRegenerateMask.Free;
   FKeepMask.Free;
@@ -112853,11 +112903,6 @@ function TStableDiffusionGLIGENInpainter.AcceptsUNetInChannels(InChannels,
   LatentChannels: integer): boolean;
 begin
   Result := InChannels = 2 * LatentChannels + 1;
-end;
-
-function TStableDiffusionGLIGENInpainter.StartsFromImage(): boolean;
-begin
-  Result := false;
 end;
 
 function TStableDiffusionGLIGENInpainter.AcceptsSigmaSchedule(): boolean;
@@ -113155,11 +113200,45 @@ begin
   end;
 end;
 
+constructor TStableDiffusionSampledImageConditioner.Create();
+begin
+  inherited Create();
+  FImageSampleNoise := TNNetVolume.Create();
+end;
+
+destructor TStableDiffusionSampledImageConditioner.Destroy();
+begin
+  FImageSampleNoise.Free;
+  inherited Destroy();
+end;
+
+procedure TStableDiffusionSampledImageConditioner.SetSampleNoise(
+  ImageNoise: TNNetVolume);
+begin
+  FImageSampleNoise.ReSize(ImageNoise);
+  FImageSampleNoise.Copy(ImageNoise);
+  FHasSampleNoise := true;
+end;
+
+procedure TStableDiffusionSampledImageConditioner.BeginDenoise(
+  Pipeline: TStableDiffusionPipeline; Latents: TNNetVolume;
+  TextSeqLen: integer);
+begin
+  PrepareUnitNoise(FImageSampleNoise, FHasSampleNoise, Latents.SizeX,
+    Latents.SizeY, Latents.Depth);
+  inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+end;
+
+procedure TStableDiffusionSampledImageConditioner.EncodeImage(VaeImage,
+  Latents: TNNetVolume);
+begin
+  FPipeline.EncodeVaeImage(VaeImage, FImageLatents, FImageSampleNoise);
+end;
+
 constructor TStableDiffusionImg2Img.Create();
 begin
   inherited Create();
   FNoise := TNNetVolume.Create();
-  FImageSampleNoise := TNNetVolume.Create();
   FNoisedImageLatents := TNNetVolume.Create();
   FStrength := 0.8;
 end;
@@ -113167,7 +113246,6 @@ end;
 destructor TStableDiffusionImg2Img.Destroy();
 begin
   FNoisedImageLatents.Free;
-  FImageSampleNoise.Free;
   FNoise.Free;
   inherited Destroy();
 end;
@@ -113180,19 +113258,10 @@ begin
   FStrength := Value;
 end;
 
-procedure TStableDiffusionImg2Img.SetSampleNoise(ImageNoise: TNNetVolume);
-begin
-  FImageSampleNoise.ReSize(ImageNoise);
-  FImageSampleNoise.Copy(ImageNoise);
-  FHasSampleNoise := true;
-end;
-
 procedure TStableDiffusionImg2Img.BeginDenoise(
   Pipeline: TStableDiffusionPipeline; Latents: TNNetVolume;
   TextSeqLen: integer);
 begin
-  PrepareUnitNoise(FImageSampleNoise, FHasSampleNoise, Latents.SizeX,
-    Latents.SizeY, Latents.Depth);
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
   FNoise.ReSize(Latents);
   FNoise.Copy(Latents);
@@ -113200,7 +113269,7 @@ end;
 
 procedure TStableDiffusionImg2Img.EncodeImage(VaeImage, Latents: TNNetVolume);
 begin
-  FPipeline.EncodeVaeImage(VaeImage, FImageLatents, FImageSampleNoise);
+  inherited EncodeImage(VaeImage, Latents);
   FNoisedImageLatents.ReSize(FImageLatents);
 end;
 
@@ -121232,6 +121301,7 @@ begin
     end;
     FNet.ComputeSerial(FTailEndIdx + 1);
     FNet.GetLastLayer().ForceOutputOnRAM();
+    {$IFDEF OpenCL} FNet.DrainOpenCLQueue(); {$ENDIF}
   end;
   Eps.Copy(FNet.GetLastLayer().Output);
 end;

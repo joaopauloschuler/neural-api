@@ -36,6 +36,7 @@ type
     procedure TestCallbackDefaultsEmpty;
     procedure TestAddCallbackCount;
     procedure TestCountingCallbackFiresPerEpoch;
+    procedure TestImageFitCallbackFiresPerEpoch;
     procedure TestEarlyStoppingDefaultsAndReset;
     procedure TestEarlyStoppingHaltsOnNoImprovement;
     procedure TestEarlyStoppingNoHaltWhenImproving;
@@ -197,6 +198,61 @@ begin
     Cb.Free;
     Pairs.Free;
     ValPairs.Free;
+    Net.Free;
+  end;
+end;
+
+procedure TTestNeuralCallbacks.TestImageFitCallbackFiresPerEpoch;
+var
+  Net: TNNet;
+  Images: TNNetVolumeList;
+  Image: TNNetVolume;
+  Fit: TNeuralImageFit;
+  Cb: TCountingCallback;
+  I: integer;
+const
+  cEpochs = 3;
+begin
+  RandSeed := 77;
+  Images := TNNetVolumeList.Create();
+  for I := 0 to 15 do
+  begin
+    Image := TNNetVolume.Create(8, 8, 3);
+    Image.RandomizeGaussian();
+    Image.Tag := I mod 2;
+    Images.Add(Image);
+  end;
+  RandSeed := 424242;
+  Net := TNNet.Create();
+  Net.AddLayer([TNNetInput.Create(8, 8, 3), TNNetFullConnectReLU.Create(8),
+    TNNetFullConnectLinear.Create(2), TNNetSoftMax.Create()]);
+  Fit := TNeuralImageFit.Create;
+  Cb := TCountingCallback.Create(Fit);
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.HasFlipX := False;
+    Fit.HasMakeGray := False;
+    Fit.HasResizing := False;
+    Fit.MaxCropSize := 0;
+    Fit.LearningRateDecay := 0;
+    Fit.LoadBestAtEnd := False;
+    Fit.AddCallback(Cb);
+    Fit.Fit(Net, Images, Images, nil, 2, 4, cEpochs);
+
+    AssertEquals('Image fit: OnEpochBegin must fire once per epoch',
+      cEpochs, Cb.EpochBeginCount);
+    AssertEquals('Image fit: OnEpochEnd must fire once per epoch',
+      cEpochs, Cb.EpochEndCount);
+    AssertEquals('Image fit: last end epoch matches final CurrentEpoch',
+      cEpochs, Cb.LastEndEpoch);
+    AssertTrue('Sender must be the originating fit object on every hook',
+      Cb.SenderMatched);
+  finally
+    Fit.Free;
+    Cb.Free;
+    Images.Free;
     Net.Free;
   end;
 end;

@@ -777,6 +777,9 @@ type
     procedure TestChatKVSlotSingleSlot;
     procedure TestChatKVSlotGrowingAndEviction;
     procedure TestChatKVSlotFlag;
+    // Each chat format's reply stops at the format's end-of-turn token
+    // (finish reason 'stop', one completion token) on the tiny_llama net.
+    procedure TestChatEndOfTurnMarkerStops;
     procedure TestQwen35ChatPrefillTailWindowErrors;
     procedure TestQwen35BorrowedTwinBuild;
     procedure TestQwen35BorrowedTwinInferenceMemory;
@@ -1902,6 +1905,7 @@ type
     procedure TestLoRAMergeImageAdapterLayouts;
     procedure TestLoRAMergeImageAdapterStack;
     procedure TestLoRAMergeImageAdapterRejects;
+    procedure TestMergeReadersRawBytes;
     procedure TestQwenImage21TransformerLoRA;
     procedure TestLoRAMergeSDUNetLayouts;
     procedure TestLoRAMergeSDTextEncoder;
@@ -15441,6 +15445,104 @@ end;
 
 // --kv-slots parsing, the not-given default (DefaultKVSlots), the notice, and
 // the refusal under --no-cache-reuse. Coded by Claude (AI).
+// tokenizer.json for the 11-id tiny_llama vocab: 'a'..'k' at ids 0..10, with
+// EndToken (an added special token) at EndTokenId when EndToken is not ''.
+procedure WriteEndOfTurnTokenizer(const FileName, EndToken: string;
+  EndTokenId: integer);
+var
+  Json: string;
+  TokenId: integer;
+  JsonFile: TStringList;
+begin
+  Json := '{"version":"1.0","truncation":null,"padding":null,"added_tokens":[';
+  if EndToken <> '' then
+    Json := Json + Format('{"id":%d,"content":"%s","single_word":false,' +
+      '"lstrip":false,"rstrip":false,"normalized":false,"special":true}',
+      [EndTokenId, EndToken]);
+  Json := Json + '],"normalizer":null,"pre_tokenizer":{"type":"ByteLevel",' +
+    '"add_prefix_space":false,"trim_offsets":true,"use_regex":false},' +
+    '"post_processor":null,"decoder":{"type":"ByteLevel",' +
+    '"add_prefix_space":true,"trim_offsets":true,"use_regex":true},' +
+    '"model":{"type":"BPE","dropout":null,"unk_token":null,' +
+    '"continuing_subword_prefix":null,"end_of_word_suffix":null,' +
+    '"fuse_unk":false,"byte_fallback":false,"ignore_merges":false,"vocab":{';
+  for TokenId := 0 to 10 do
+  begin
+    if TokenId > 0 then Json := Json + ',';
+    if (EndToken <> '') and (TokenId = EndTokenId) then
+      Json := Json + Format('"%s":%d', [EndToken, TokenId])
+    else Json := Json + Format('"%s":%d', [Chr(Ord('a') + TokenId), TokenId]);
+  end;
+  Json := Json + '},"merges":[]}}';
+  JsonFile := TStringList.Create();
+  try
+    JsonFile.Text := Json;
+    JsonFile.SaveToFile(FileName);
+  finally
+    JsonFile.Free;
+  end;
+end;
+
+// The greedy net's first reply id after prompt [1 2 3] is made the format's
+// end-of-turn token; the reply must stop there instead of at the 6-token cap.
+procedure TTestNeuralPretrained.TestChatEndOfTurnMarkerStops;
+const
+  FormatNames: array[0..3] of string = ('chatml', 'phi3', 'phi4mini',
+    'deepseek');
+var
+  EndTokens: array[0..3] of string;
+  Dir: string;
+  Prompt: TNeuralIntegerArray;
+  FirstReplyId, FormatPos: integer;
+
+  function RunTurn(const FormatName: string): TChatEngine;
+  begin
+    Result := NewChatSlotEngine(Dir, 16, 0,
+      ['--max-new-tokens', '6', '--format', FormatName]);
+    Result.GenerateFromIds(Prompt, Result.Opt);
+  end;
+
+var
+  Engine: TChatEngine;
+begin
+  EndTokens[0] := '<|im_end|>';
+  EndTokens[1] := '<|end|>';
+  EndTokens[2] := '<|end|>';
+  EndTokens[3] := DeepSeekEndOfSentence();
+  Prompt := nil;
+  SetLength(Prompt, 3);
+  Prompt[0] := 1; Prompt[1] := 2; Prompt[2] := 3;
+  Dir := MakeChatModelDir('llama');
+  try
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    Engine := RunTurn('chatml');
+    try
+      AssertEquals('probe runs to the cap', 6, Engine.LastCompletionTokens);
+      FirstReplyId := Engine.CachedTokens[3];
+    finally
+      Engine.Free;
+    end;
+    for FormatPos := 0 to High(FormatNames) do
+    begin
+      WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', EndTokens[FormatPos],
+        FirstReplyId);
+      Engine := RunTurn(FormatNames[FormatPos]);
+      try
+        AssertEquals(FormatNames[FormatPos] + ' finish reason', 'stop',
+          Engine.LastFinishReason);
+        AssertEquals(FormatNames[FormatPos] + ' completion tokens', 1,
+          Engine.LastCompletionTokens);
+        AssertEquals(FormatNames[FormatPos] + ' marker is one id', 1,
+          Length(Engine.MarkerIds));
+      finally
+        Engine.Free;
+      end;
+    end;
+  finally
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
 procedure TTestNeuralPretrained.TestChatKVSlotFlag;
 var
   Args: TStringList;
@@ -68133,6 +68235,104 @@ begin
   finally
     Factor.Free;
     DeleteImageLoRAFixtures(Dir);
+  end;
+end;
+
+// LoadTensorRawBytes through the merge readers: the base's bytes for a tensor
+// the merge leaves alone, ESafeTensorsError for a merged one. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestMergeReadersRawBytes;
+var
+  Dir: string;
+  Writer: TNNetSafeTensorsWriter;
+  Values: TNNetVolume;
+  Base, Merged, OffsetMerged: TNNetSafeTensorsReader;
+  Expected, Actual: TBytes;
+
+  procedure WriteTensors(const FileName: string; const Names: array of string;
+    const Shapes: array of Int64; DType: TSafeTensorsWriteDType);
+  var
+    TensorCnt: integer;
+  begin
+    Writer := TNNetSafeTensorsWriter.Create(Dir + FileName);
+    try
+      for TensorCnt := 0 to High(Names) do
+      begin
+        Values.ReSize(Shapes[2 * TensorCnt] * Shapes[2 * TensorCnt + 1], 1, 1);
+        Values.FillForDebug();
+        Writer.AddTensorFlat(Names[TensorCnt],
+          [Shapes[2 * TensorCnt], Shapes[2 * TensorCnt + 1]], Values, DType);
+      end;
+      Writer.SaveToFile;
+    finally
+      Writer.Free;
+    end;
+  end;
+
+  procedure ExpectNoRawBytes(Reader: TNNetSafeTensorsReader;
+    const TensorName, Expected: string);
+  var
+    Raised: boolean;
+  begin
+    Raised := false;
+    try
+      Reader.LoadTensorRawBytes(TensorName, Actual);
+    except
+      on E: ESafeTensorsError do
+      begin
+        Raised := true;
+        AssertTrue('message names "' + Expected + '": ' + E.Message,
+          Pos(Expected, E.Message) > 0);
+      end;
+    end;
+    AssertTrue(TensorName + ' must have no raw bytes', Raised);
+  end;
+
+begin
+  Dir := GetTempDir(false) + 'cai_merge_rawbytes_' +
+    IntToStr(Random(1000000)) + PathDelim;
+  ForceDirectories(Dir);
+  Values := TNNetVolume.Create;
+  Base := nil;
+  Merged := nil;
+  try
+    WriteTensors('base.safetensors', ['a.weight', 'b.weight'], [4, 3, 2, 5],
+      stwF16);
+    WriteTensors('lora.safetensors', ['a.lora_A.weight', 'a.lora_B.weight'],
+      [1, 3, 4, 1], stwF32);
+    WriteTensors('offset.safetensors', ['a.weight', 'b.weight'], [4, 3, 2, 5],
+      stwF32);
+    Base := TNNetSafeTensorsReader.Create(Dir + 'base.safetensors');
+    Base.LoadTensorRawBytes('b.weight', Expected);
+    AssertEquals('F16 raw bytes of b.weight', 2 * 5 * 2, Length(Expected));
+    Merged := TNNetLoRAMergeReader.CreateFromFile(
+      TNNetSafeTensorsReader.Create(Dir + 'base.safetensors'),
+      Dir + 'lora.safetensors', []);
+    Merged.RenameTensor('b.weight', 'renamed.b.weight');
+    Merged.LoadTensorRawBytes('renamed.b.weight', Actual);
+    AssertEquals('pass-through byte count', Length(Expected), Length(Actual));
+    AssertTrue('pass-through bytes are the base bytes',
+      CompareMem(@Expected[0], @Actual[0], Length(Expected)));
+    ExpectNoRawBytes(Merged, 'a.weight', 'carries a LoRA delta');
+    FreeAndNil(Merged);
+    Merged := TNNetOffsetMergeReader.Create(
+      TNNetSafeTensorsReader.Create(Dir + 'base.safetensors'),
+      Dir + 'offset.safetensors');
+    ExpectNoRawBytes(Merged, 'a.weight', 'is base + offset');
+    ExpectNoRawBytes(Merged, 'b.weight', 'is base + offset');
+    // A LoRA pass-through over the offset reader asks the offset reader.
+    OffsetMerged := Merged;
+    Merged := nil; // CreateFromFile owns OffsetMerged, also when it raises
+    Merged := TNNetLoRAMergeReader.CreateFromFile(OffsetMerged,
+      Dir + 'lora.safetensors', []);
+    ExpectNoRawBytes(Merged, 'b.weight', 'is base + offset');
+  finally
+    Merged.Free;
+    Base.Free;
+    Values.Free;
+    DeleteFile(Dir + 'base.safetensors');
+    DeleteFile(Dir + 'lora.safetensors');
+    DeleteFile(Dir + 'offset.safetensors');
+    RemoveDir(Dir);
   end;
 end;
 

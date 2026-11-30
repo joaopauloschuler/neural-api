@@ -748,6 +748,7 @@ var
   Candidates: TStringArray;
   Question: TDecisionQuestion;
   HiddenPositions: TNeuralIntegerArray;
+  PromptIds: array of TNeuralIntegerArray;
   Hidden: TNNetVolume;
   P: TDecisionProbabilities;
 begin
@@ -789,10 +790,10 @@ begin
   PrefixLen := 0;
   if FSharePrefix then
   begin
-    PrefixLen := Length(FLastPrompts[0].Ids) - 1;
-    for PromptPos := 1 to MaxPromptPos do
-      PrefixLen := Min(PrefixLen, Min(Length(FLastPrompts[PromptPos].Ids) - 1,
-        CommonPrefixLen(FLastPrompts[0].Ids, FLastPrompts[PromptPos].Ids)));
+    PromptIds := nil;
+    SetLength(PromptIds, PromptCount);
+    for PromptPos := 0 to MaxPromptPos do PromptIds[PromptPos] := FLastPrompts[PromptPos].Ids;
+    PrefixLen := SharedDecisionPrefixLen(PromptIds);
   end;
   FLastSharedPrefixLen := PrefixLen;
   SetLength(FLastScores, PromptCount);

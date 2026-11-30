@@ -307,7 +307,8 @@ type
       // DoWrite=false skips the upload (reuse the resident contents) - safe when
       // V is unchanged since the last write: a reallocation (first call or any
       // growth) uploads regardless, because the fresh handle holds nothing.
-      // pBlocking=true returns only after the upload, so V may change at once.
+      // pBlocking=true: V may change at once. Otherwise only after the queue
+      // drains, which every TNNet forward does before it returns.
       function EnsureWriteBuffer(var buf: cl_mem; var capBytes: csize_t;
         V: TNNetVolume; DoWrite: boolean = true;
         pBlocking: boolean = false): cl_mem;
@@ -3943,6 +3944,7 @@ var
   errorlogstr: TNeuralStrBuffer;
   loglen: csize_t;
   CacheIdx: integer;
+  SavedExMask: TFPUExceptionMask;
 begin
   err := 0;
   FreeContext();
@@ -3997,8 +3999,16 @@ begin
     localCompilerOptions := {$IFDEF FPC}StrAlloc{$ELSE}AnsiStrAlloc{$ENDIF}(length(FCompilerOptions)+1);
     {$IFDEF FPC}StrPCopy{$ELSE}AnsiStrings.StrPCopy{$ENDIF}(localCompilerOptions,FCompilerOptions);
 
-    // Build the program executable
-    err := clBuildProgram(FProg, 0, nil, localCompilerOptions, nil, nil);
+    // Build the program executable. NVIDIA's PTX JIT compares against NaN while
+    // compiling; with FPC's unmasked invalid-op trap that is an EInvalidOp.
+    SavedExMask := GetExceptionMask();
+    SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
+      exUnderflow, exPrecision]);
+    try
+      err := clBuildProgram(FProg, 0, nil, localCompilerOptions, nil, nil);
+    finally
+      SetExceptionMask(SavedExMask);
+    end;
     Inc(vOpenCLProgramBuilds);
 
     {$IFDEF FPC}StrDispose{$ELSE}AnsiStrings.StrDispose{$ENDIF}(localCompilerOptions);

@@ -73,7 +73,9 @@ rather than acted on.
 
 ## Bugs
 
-- [ ] Latent trap (not changed, awaits user decision): `TNNetDeformableConv`
+- [x] Done in 8ae769da (`TNNetDeformableConv` overrides `WinogradEnabled` to
+      false and ignores `EnableWinograd`; saved format unchanged) and b0f22446
+      (it refuses the chunk path). Latent trap: `TNNetDeformableConv`
       packs has-mask (bit 0), Dilation-1 and WeightGroups-1 into `FStruct[7]`,
       but the inherited `TNNetConvolution.WinogradEligible` reads
       `FStruct[7] = 1` as "Winograd on", so a 3x3 / stride 1 / dilation 1
@@ -3069,7 +3071,7 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       `TNNetTitansMemory` (token-shift + per-token k/v/q projections + the neural
       memory leaf + residual/out-projection), the drop-in Memory-as-Context block,
       mirroring `AddGatedLinearAttention` / `AddRWKVTimeMix`.
-- [ ] FNO checkpoint loader: the FNO mode of `TNNetSpectralConv1D` /
+- [ ] FNO checkpoint loader: the torch convention of `TNNetSpectralConv1D` /
       `TNNetSpectralConv2D` and `ImportTorchFNOWeights` exist; no loader reads a
       safetensors FNO checkpoint yet.
 - [ ] Segment-mask MHA-builder test: `AddMultiHeadSDPAConcat` /

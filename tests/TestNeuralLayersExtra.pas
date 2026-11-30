@@ -1358,30 +1358,50 @@ begin
 end;
 
 procedure TTestNeuralLayersExtra.TestSignedSquareRoot;
+const
+  // Per variant: inputs, expected outputs and derivatives (N = 2 for the last).
+  Inputs: array[0..2, 0..3] of TNeuralFloat =
+    ((4, 9, -4, 0), (4, 0.5, -9, -1), (5, 1, -10, -2));
+  Outputs: array[0..2, 0..3] of TNeuralFloat =
+    ((2, 3, -2, 0), (2, 0.5, -3, -1), (3, 1, -4, -2));
+  Derivs: array[0..2, 0..3] of TNeuralFloat =
+    ((0.25, 1/6, 0.25, 4), (0.25, 1, 1/6, 1), (0.25, 1, 1/6, 1));
 var
   NN: TNNet;
   Input: TNNetVolume;
+  Layer: TNNetLayer;
+  Variant, Pass, I: integer;
+  Msg: string;
 begin
-  NN := TNNet.Create();
-  Input := TNNetVolume.Create(4, 1, 1);
-  try
-    NN.AddLayer(TNNetInput.Create(4));
-    NN.AddLayer(TNNetSignedSquareRoot.Create());
-
-    Input.Raw[0] := 4.0;
-    Input.Raw[1] := 9.0;
-    Input.Raw[2] := -4.0;
-    Input.Raw[3] := 0.0;
-
-    NN.Compute(Input);
-
-    // SignedSquareRoot: Sign(x) * Sqrt(Abs(x))
-    // The actual behavior may differ based on implementation details
-    AssertEquals('Output size should match input', 4, NN.GetLastLayer.Output.Size);
-  finally
-    NN.Free;
-    Input.Free;
-  end;
+  for Variant := 0 to 2 do
+    for Pass := 0 to 1 do
+    begin
+      NN := TNNet.Create();
+      Input := TNNetVolume.Create(4, 1, 1);
+      try
+        NN.AddLayer(TNNetInput.Create(4));
+        case Variant of
+          0: Layer := NN.AddLayer(TNNetSignedSquareRoot.Create());
+          1: Layer := NN.AddLayer(TNNetSignedSquareRoot1.Create());
+          else Layer := NN.AddLayer(TNNetSignedSquareRootN.Create(2));
+        end;
+        if Pass = 1 then Layer.SetTrainable(False);
+        for I := 0 to 3 do Input.Raw[I] := Inputs[Variant, I];
+        NN.Compute(Input);
+        for I := 0 to 3 do
+        begin
+          Msg := 'variant ' + IntToStr(Variant) + ' pass ' + IntToStr(Pass) +
+            ' element ' + IntToStr(I);
+          AssertEquals('output ' + Msg, Outputs[Variant, I], Layer.Output.Raw[I], 1e-6);
+          if Pass = 0 then
+            AssertEquals('derivative ' + Msg, Derivs[Variant, I],
+              Layer.OutputErrorDeriv.Raw[I], 1e-6);
+        end;
+      finally
+        NN.Free;
+        Input.Free;
+      end;
+    end;
 end;
 
 procedure TTestNeuralLayersExtra.TestReLUL;

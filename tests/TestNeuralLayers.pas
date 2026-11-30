@@ -132,6 +132,7 @@ type
     procedure TestLayerMaxNormalization;
     procedure TestLayerStdNormalization;
     procedure TestMovingStdNormalization;
+    procedure TestMovingStdNormalizationNonBatchUpdate;
     procedure TestChannelBias;
     procedure TestChannelMul;
     procedure TestCellBias;
@@ -3910,6 +3911,57 @@ begin
   finally
     NN.Free;
     Input.Free;
+  end;
+end;
+
+// Outside batch mode each backward applies the running-statistics rule the
+// batch path applies once per sample: both nets end with the same statistics.
+procedure TTestNeuralLayers.TestMovingStdNormalizationNonBatchUpdate;
+var
+  NNSingle, NNBatch: TNNet;
+  Input, Desired: TNNetVolume;
+  Step: integer;
+  WSingle, WBatch: TNNetVolume;
+begin
+  NNSingle := TNNet.Create();
+  NNBatch := TNNet.Create();
+  Input := TNNetVolume.Create(8, 1, 1);
+  Desired := TNNetVolume.Create(8, 1, 1);
+  try
+    NNSingle.AddLayer(TNNetInput.Create(8));
+    NNSingle.AddLayer(TNNetMovingStdNormalization.Create());
+    NNBatch.AddLayer(TNNetInput.Create(8));
+    NNBatch.AddLayer(TNNetMovingStdNormalization.Create());
+    NNSingle.SetBatchUpdate(false);
+    NNBatch.SetBatchUpdate(true);
+    RandSeed := 20261129;
+    for Step := 1 to 200 do
+    begin
+      Input.RandomizeGaussian(5.0);
+      Input.Add(10.0);
+      NNSingle.Compute(Input);
+      NNSingle.Backpropagate(Desired);
+      NNBatch.Compute(Input);
+      NNBatch.Backpropagate(Desired);
+      NNBatch.UpdateWeights();
+    end;
+    WSingle := NNSingle.GetLastLayer.Neurons[0].Weights;
+    WBatch := NNBatch.GetLastLayer.Neurons[0].Weights;
+    AssertTrue('non-batch mean/rms/count ' +
+      FloatToStr(WSingle.FData[0]) + ' ' + FloatToStr(WSingle.FData[1]) + ' ' +
+      FloatToStr(WSingle.FData[2]) + ' differ from batch ' +
+      FloatToStr(WBatch.FData[0]) + ' ' + FloatToStr(WBatch.FData[1]) + ' ' +
+      FloatToStr(WBatch.FData[2]),
+      (WSingle.FData[0] = WBatch.FData[0]) and
+      (WSingle.FData[1] = WBatch.FData[1]) and
+      (WSingle.FData[2] = WBatch.FData[2]));
+    AssertEquals('running mean', 10.0, WBatch.FData[0], 1.5);
+    AssertEquals('running rms', Sqrt(125.0), WBatch.FData[1], 1.5);
+  finally
+    NNSingle.Free;
+    NNBatch.Free;
+    Input.Free;
+    Desired.Free;
   end;
 end;
 
