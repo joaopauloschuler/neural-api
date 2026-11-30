@@ -570,6 +570,9 @@ function ArgMaxRow(Row: TNNetVolume): integer;
 function TailMatches(const Tokens: TNeuralIntegerArray; Len: integer;
   const Marker: TNeuralIntegerArray): boolean;
 function CommonPrefixLen(const A, B: TNeuralIntegerArray): integer;
+// The decision prefix PromptIds share: their common token prefix, capped so
+// at least one token of every prompt is left for its branch. 0 when empty.
+function SharedDecisionPrefixLen(const PromptIds: array of TNeuralIntegerArray): integer;
 // Length(BoundaryIds) when they are a proper prefix of PromptIds, else 0 (the
 // messages tokenized alone merged differently, or nothing follows).
 function MessageBoundaryPrefixLen(const BoundaryIds,
@@ -1122,6 +1125,8 @@ begin
     cfGemma:   Result := '<end_of_turn>';
     cfPhi3:    Result := '<|end|>';
     cfMistral: Result := '</s>';
+    cfDeepSeek: Result := DeepSeekEndOfSentence();
+    cfPhi4Mini: Result := '<|end|>';
   else
     Result := '';
   end;
@@ -1190,6 +1195,18 @@ begin
   N := Length(A);
   if Length(B) < N then N := Length(B);
   while (Result < N) and (A[Result] = B[Result]) do Inc(Result);
+end;
+
+function SharedDecisionPrefixLen(const PromptIds: array of TNeuralIntegerArray): integer;
+var
+  PromptPos, MaxPromptPos: integer;
+begin
+  if Length(PromptIds) = 0 then Exit(0);
+  MaxPromptPos := High(PromptIds);
+  Result := Length(PromptIds[0]) - 1;
+  for PromptPos := 1 to MaxPromptPos do
+    Result := Min(Result, Min(Length(PromptIds[PromptPos]) - 1,
+      CommonPrefixLen(PromptIds[0], PromptIds[PromptPos])));
 end;
 
 function MessageBoundaryPrefixLen(const BoundaryIds,

@@ -638,6 +638,9 @@ begin
     Check(EndOfTurnMarker(cfLlama3) = '<|eot_id|>', 'Llama-3 end marker');
     Check(EndOfTurnMarker(cfGemma) = '<end_of_turn>', 'Gemma end marker');
     Check(EndOfTurnMarker(cfPhi3) = '<|end|>', 'Phi-3 end marker');
+    Check(EndOfTurnMarker(cfPhi4Mini) = '<|end|>', 'Phi-4-mini end marker');
+    Check(EndOfTurnMarker(cfDeepSeek) = DeepSeekEndOfSentence(),
+      'DeepSeek end marker');
 
     // REPL command parsing.
     Check(ParseReplCommand('/exit', Cmd, Arg) and (Cmd = 'exit') and
