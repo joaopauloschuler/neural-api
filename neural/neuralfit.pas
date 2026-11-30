@@ -249,7 +249,8 @@ type
   //   m_t = beta2 * m_{t-1} + (1 - beta2) * g
   // Lion keeps a SINGLE momentum buffer m (half of Adam's optimizer state,
   // which needs both a first and a second moment). Because the step is a pure
-  // sign, the effective per-coordinate update is +-lr; Lion therefore usually
+  // sign, the per-coordinate update is +-lr before the fit's ClipNorm (default
+  // 1.0) or ClipDelta limits the step per layer; Lion therefore usually
   // wants a smaller learning rate and a larger weight decay than Adam.
   // Weight decay is decoupled (applied directly to the weights via
   // TNNet.ApplyDecoupledWeightDecay, so biases and normalization layers are
@@ -287,7 +288,8 @@ type
   // PRAGMATIC v1 - the following optional Adafactor knobs are DELIBERATELY
   // OMITTED and documented here: (1) the optional first-moment beta1 EMA
   // (this implementation has no momentum on the update direction), and (2) the
-  // update RMS clipping (clip-by-RMS of the step). The relative-step learning
+  // update RMS clipping (clip-by-RMS of the step); the fit's ClipNorm (default
+  // 1.0) or ClipDelta still limits the step per layer. The relative-step learning
   // rate is taken from the host fit's schedule rather than Adafactor's internal
   // rule. The result is a correct, well-documented optimizer that trains.
   // Coded by Claude (AI).
@@ -505,12 +507,14 @@ type
 
       property AvgWeightEpochCount: integer read FAvgWeightEpochCount write FAvgWeightEpochCount;
       property AvgNN: TNNet read FAvgWeight;
-      /// ClipDelta is a per neuron absolute max normalization.
-      // This is useful for This is useful for making SGD numerically stable.
+      /// ClipDelta: per-layer max-abs limit of the pending weight change; setting it zeroes ClipNorm.
+      // With ClipNorm and ClipDelta both 0, a whole-network max-abs limit of 0.1 applies instead.
       property ClipDelta: single read FClipDelta write SetClipDelta;
+      /// ClipNorm (default 1.0): per-layer L2-norm limit of the pending weight change after the
+      // optimizer computed it (for SGD, the LR-scaled summed gradient); setting it zeroes ClipDelta.
       property ClipNorm: single read FClipNorm write SetClipNorm;
-      /// ClipValue clamps every weight gradient element-wise to [-ClipValue, +ClipValue]
-      // before the optimizer step. 0 (default) disables it. Independent of ClipNorm.
+      /// ClipValue clamps each element of the pending weight change to [-ClipValue, +ClipValue]
+      // after the optimizer computed it. 0 (default) disables it. Independent of ClipNorm and ClipDelta.
       property ClipValue: single read FClipValue write FClipValue;
       property CurrentEpoch: integer read FCurrentEpoch;
       property CurrentStep: integer read FCurrentStep;
@@ -3177,7 +3181,6 @@ procedure TNeuralFitBase.SetClipDelta(Value: TNeuralFloat);
 begin
   FClipDelta := Value;
   FClipNorm  := 0.0;
-  FClipValue := 0.0;
 end;
 
 procedure TNeuralFitBase.SetClipNorm(Value: TNeuralFloat);

@@ -94,6 +94,7 @@ type
     procedure TestFitBaseDefaultProperties;
     procedure TestFitBaseLearningRateProperties;
     procedure TestFitBaseClipProperties;
+    procedure TestClipDeltaKeepsClipValue;
     
     // TNeuralImageFit tests
     procedure TestImageFitCreation;
@@ -295,6 +296,24 @@ begin
 
     Fit.L2Decay := 0.0001;
     AssertEquals('L2Decay should be 0.0001', 0.0001, Fit.L2Decay, 0.00001);
+  finally
+    Fit.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestClipDeltaKeepsClipValue;
+var
+  Fit: TNeuralFit;
+begin
+  Fit := TNeuralFit.Create;
+  try
+    Fit.ClipValue := 0.5;
+    Fit.ClipDelta := 1.0;
+    AssertEquals('ClipDelta must not reset ClipValue', 0.5, Fit.ClipValue, 0.0001);
+    AssertEquals('ClipDelta must zero ClipNorm', 0.0, Fit.ClipNorm, 0.0);
+    Fit.ClipNorm := 1.0;
+    AssertEquals('ClipNorm must not reset ClipValue', 0.5, Fit.ClipValue, 0.0001);
+    AssertEquals('ClipNorm must zero ClipDelta', 0.0, Fit.ClipDelta, 0.0);
   finally
     Fit.Free;
   end;

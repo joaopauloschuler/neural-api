@@ -943,7 +943,7 @@ type
       function MulWeights(V:TNeuralFloat): TNNetLayer;
       procedure MulInertia(V:TNeuralFloat); {$IFDEF Release} inline; {$ENDIF}
       procedure MulDeltas(V:TNeuralFloat); {$IFDEF Release} inline; {$ENDIF}
-      // Clamps every weight (and bias) gradient element to [-MaxAbsValue, MaxAbsValue].
+      // Clamps every pending weight (and bias) delta element to [-MaxAbsValue, MaxAbsValue].
       procedure ClipDeltasToValue(MaxAbsValue: TNeuralFloat);
       // Clear all biases from all neurons in the layer.
       procedure ClearBias(); {$IFDEF Release} inline; {$ENDIF}
