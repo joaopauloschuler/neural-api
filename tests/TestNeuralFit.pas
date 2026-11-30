@@ -73,6 +73,13 @@ type
       pOutputError: TNNetVolume; ThreadId: integer);
   end;
 
+  // Requests an early stop once the fit has run StopStep optimizer steps.
+  TStopAtStepCallback = class(TNeuralFitCallback)
+  public
+    StopStep: integer;
+    procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
+  end;
+
   TTestNeuralFit = class(TTestCase)
   private
     function RunAccumFit(MicroBatch, AccumSteps, Epochs: integer;
@@ -134,6 +141,8 @@ type
     procedure TestAccumulationStepsDefaultsToOne;
     procedure TestAccumulationStepsClampsBelowOne;
     procedure TestAccumulationEqualsBigBatch;
+    procedure TestImageFitAccumulationEqualsBigBatch;
+    procedure TestChannelShiftRateBoundsMultiplier;
 
     // EMA shadow-weights tests
     procedure TestEMADefaultsOff;
@@ -2113,6 +2122,150 @@ begin
     WRef.Free;
     WInitHook.Free;
     WInitRef.Free;
+  end;
+end;
+
+procedure TStopAtStepCallback.OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer);
+begin
+  if GlobalStep >= StopStep then Sender.ShouldQuit := True;
+end;
+
+// One epoch of an 8x8x3 two-class net on 32 fixed Gaussian images, augmentation
+// off, one thread, stopped after StopStep steps; the caller frees the result.
+function RunImageAccumFit(BatchSize, AccumSteps, StopStep: integer): TNNet;
+var
+  Training: TNNetVolumeList;
+  V: TNNetVolume;
+  Fit: TNeuralImageFit;
+  Stopper: TStopAtStepCallback;
+  I: integer;
+begin
+  RandSeed := 77;
+  Training := TNNetVolumeList.Create();
+  for I := 0 to 31 do
+  begin
+    V := TNNetVolume.Create(8, 8, 3);
+    V.RandomizeGaussian();
+    V.Tag := I mod 2;
+    if V.Tag = 1 then V.Add(0.5);
+    Training.Add(V);
+  end;
+  RandSeed := 4242;
+  Result := TNNet.Create();
+  Result.AddLayer([TNNetInput.Create(8, 8, 3), TNNetFullConnectReLU.Create(8),
+    TNNetFullConnectLinear.Create(2), TNNetSoftMax.Create()]);
+  Fit := TNeuralImageFit.Create;
+  Stopper := TStopAtStepCallback.Create;
+  try
+    Stopper.StopStep := StopStep;
+    Fit.AddCallback(Stopper);
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.HasFlipX := False;
+    Fit.HasMakeGray := False;
+    Fit.HasResizing := False;
+    Fit.MaxCropSize := 0;
+    Fit.InitialLearningRate := 0.05;
+    Fit.LearningRateDecay := 0;
+    Fit.Inertia := 0.0;               // pure SGD, as in RunAccumFit
+    Fit.L2Decay := 0;
+    Fit.ClipNorm := 0;
+    Fit.ClipDelta := 0;
+    Fit.MinBackpropagationError := 0;
+    Fit.MinBackpropagationErrorProportion := 0;
+    Fit.LoadBestAtEnd := False;
+    Fit.AvgWeightEpochCount := 1;     // final weights = live weights
+    Fit.AccumulationSteps := AccumSteps;
+    RandSeed := 9;
+    Fit.Fit(Result, Training, nil, nil, 2, BatchSize, 1);
+  finally
+    Fit.Free;
+    Stopper.Free;
+    Training.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestImageFitAccumulationEqualsBigBatch;
+var
+  NetAccum, NetBig: TNNet;
+  L, N, W: integer;
+begin
+  // Both runs take 4 optimizer steps over the same 32 random draws: 4 x 2
+  // micro-batches of 2 per step vs the full epoch of 4 batches of 8.
+  NetAccum := RunImageAccumFit(2, 4, 4);
+  NetBig := RunImageAccumFit(8, 1, 4);
+  try
+    for L := 0 to NetBig.GetLastLayerIdx() do
+      for N := 0 to NetBig.Layers[L].Neurons.Count - 1 do
+        for W := 0 to NetBig.Layers[L].Neurons[N].Weights.Size - 1 do
+          AssertEquals('Accumulated image-fit weights must match big-batch weights',
+            NetBig.Layers[L].Neurons[N].Weights.FData[W],
+            NetAccum.Layers[L].Neurons[N].Weights.FData[W], 1e-5);
+  finally
+    NetAccum.Free;
+    NetBig.Free;
+  end;
+end;
+
+// FitLoading on the deterministic TAccumDataSource pool with the given
+// ChannelShiftRate; returns the last-layer weights (owned by the caller).
+function RunChannelShiftFit(ChannelShiftRate: TNeuralFloat): TNNetVolume;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Source: TAccumDataSource;
+begin
+  RandSeed := 424242;
+  Net := TNNet.Create();
+  Net.AddLayer([
+    TNNetInput.Create(3),
+    TNNetFullConnectLinear.Create(4),
+    TNNetFullConnectLinear.Create(2)
+  ]);
+  Source := TAccumDataSource.Create(4, 4, 3, 2);
+  Fit := TNeuralFit.Create;
+  try
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.InitialLearningRate := 0.01;
+    Fit.LearningRateDecay := 0;
+    Fit.LoadBestAtEnd := False;
+    Fit.ChannelShiftRate := ChannelShiftRate;
+    Source.FFit := Fit;
+    RandSeed := 9;
+    Fit.FitLoading(Net, 4, 0, 0, 4, 32,
+      {$IFDEF FPC}@{$ENDIF}Source.GetPair, nil, nil);
+    Result := TNNetVolume.Create();
+    Result.Copy(Net.GetLastLayer.Neurons[0].Weights);
+  finally
+    Fit.Free;
+    Source.Free;
+    Net.Free;
+  end;
+end;
+
+procedure TTestNeuralFit.TestChannelShiftRateBoundsMultiplier;
+var
+  WOff, WTiny, WLarge: TNNetVolume;
+  I: integer;
+begin
+  WOff := RunChannelShiftFit(0);
+  WTiny := RunChannelShiftFit(1e-6);
+  WLarge := RunChannelShiftFit(0.9);
+  try
+    // A multiplier in [1-rate, 1+rate] with rate 1e-6 leaves the inputs, and so
+    // the trained weights, all but unchanged.
+    for I := 0 to WOff.Size - 1 do
+      AssertEquals('ChannelShiftRate=1e-6 must train like ChannelShiftRate=0',
+        WOff.FData[I], WTiny.FData[I], 1e-6);
+    AssertTrue('ChannelShiftRate=0.9 must change the trained weights',
+      WLarge.GetDistanceSqr(WTiny) > 1e-8);
+  finally
+    WOff.Free;
+    WTiny.Free;
+    WLarge.Free;
   end;
 end;
 

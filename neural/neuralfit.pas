@@ -452,6 +452,9 @@ type
       // Re-arms every FFinishedThread slot to "not finished". Runs on the main
       // thread before the workers are started, so it needs no barrier of its own.
       procedure ClearFinishedThread();
+      // Runs pRunThread AccumulationSteps times, summing the deltas and the
+      // hit/loss/error counters, then calls Optimize() once.
+      procedure RunAccumulatedTrainingBatch(pRunThread: TNeuralProc);
       procedure SetAccumulationSteps(Value: integer);
       procedure CheckLearningRate(iEpochCount: integer);
       procedure Optimize();
@@ -1955,7 +1958,7 @@ begin
         for DepthCnt := 0 to DepthM1 do
         begin
           LocalChannelShiftRate := ((random(10000) - 5000) / 5000);
-          LocalChannelShiftRate := 1 + (LocalChannelShiftRate * LocalChannelShiftRate);
+          LocalChannelShiftRate := 1 + (LocalChannelShiftRate * FChannelShiftRate);
           vInput.MulAtDepth(DepthCnt, LocalChannelShiftRate);
         end;
       end;
@@ -2290,38 +2293,8 @@ begin
 end;
 
 procedure TNeuralDataLoadingFit.RunTrainingBatch();
-var
-  MaxDelta: TNeuralFloat;
-  AccStep, FAccumulationStepsM1: integer;
 begin
-  // Reset the global hit/loss/error accumulators ONCE per optimizer step. When
-  // FAccumulationSteps = N > 1 they keep accumulating across all N micro-batches
-  // so the reported loss/accuracy match a true N*BatchSize batch.
-  FGlobalHit       := 0;
-  FGlobalMiss      := 0;
-  FGlobalTotalLoss := 0;
-  FGlobalErrorSum  := 0;
-  // FNN's per-neuron deltas are zero on entry (the previous Optimize() cleared
-  // them via UpdateWeights). Each micro-batch's threads SUM their deltas into
-  // FNN without clearing it, so deltas accumulate across the whole group; the
-  // single Optimize() below applies the summed delta exactly once.
-  FAccumulationStepsM1 := FAccumulationSteps - 1;
-  for AccStep := 0 to FAccumulationStepsM1 do
-  begin
-    FCurrentAccumulationStep := AccStep;
-    if FShouldQuit then break;
-    ClearFinishedThread();
-    FNN.ClearTime();
-    FNN.RefreshDropoutMask();
-    {$IFDEF HASTHREADS}
-    //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-    FProcs.StartProc({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
-    {$ELSE}
-    RunNNThread(0, 1);
-    {$ENDIF}
-  end;
-  FCurrentAccumulationStep := 0;
-  Optimize();
+  RunAccumulatedTrainingBatch({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
 end;
 
 procedure TNeuralDataLoadingFit.RunValidationBatch(ValidationSize: integer);
@@ -2667,6 +2640,40 @@ var
 begin
   HighSlot := Length(FFinishedThread) - 1;
   for I := 0 to HighSlot do FFinishedThread[I] := 0;
+end;
+
+procedure TNeuralFitBase.RunAccumulatedTrainingBatch(pRunThread: TNeuralProc);
+var
+  AccStep, MaxAccStep: integer;
+begin
+  // Reset the global hit/loss/error accumulators ONCE per optimizer step. When
+  // FAccumulationSteps = N > 1 they keep accumulating across all N micro-batches
+  // so the reported loss/accuracy match a true N*BatchSize batch.
+  FGlobalHit       := 0;
+  FGlobalMiss      := 0;
+  FGlobalTotalLoss := 0;
+  FGlobalErrorSum  := 0;
+  // FNN's per-neuron deltas are zero on entry (the previous Optimize() cleared
+  // them via UpdateWeights). Each micro-batch's threads SUM their deltas into
+  // FNN without clearing it, so deltas accumulate across the whole group; the
+  // single Optimize() below applies the summed delta exactly once.
+  MaxAccStep := FAccumulationSteps - 1;
+  for AccStep := 0 to MaxAccStep do
+  begin
+    FCurrentAccumulationStep := AccStep;
+    if FShouldQuit then break;
+    ClearFinishedThread();
+    FNN.ClearTime();
+    FNN.RefreshDropoutMask();
+    {$IFDEF HASTHREADS}
+    //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
+    FProcs.StartProc(pRunThread);
+    {$ELSE}
+    pRunThread(0, 1);
+    {$ENDIF}
+  end;
+  FCurrentAccumulationStep := 0;
+  Optimize();
 end;
 
 constructor TNeuralFitBase.Create();
@@ -3381,20 +3388,7 @@ begin
     for I := 1 to MaxIterCnt do
     begin
       if (FShouldQuit) then break;
-      FGlobalHit       := 0;
-      FGlobalMiss      := 0;
-      FGlobalTotalLoss := 0;
-      FGlobalErrorSum  := 0;
-      ClearFinishedThread();
-      FNN.ClearTime();
-      FNN.RefreshDropoutMask();
-      {$IFDEF HASTHREADS}
-      //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-      FProcs.StartProc({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
-      {$ELSE}
-      RunNNThread(0, 1);
-      {$ENDIF}
-      Optimize();
+      RunAccumulatedTrainingBatch({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
       FGlobalTotal := (FGlobalHit + FGlobalMiss);
       if (FGlobalTotal > 0) then
       begin
@@ -3609,6 +3603,7 @@ begin
         'Epochs: '+IntToStr(FCurrentEpoch)+
         '. Working time: '+FloatToStrF(Round((Now() - globalStartTime)*2400)/100,ffFixed,4,2)+' hours.');
     end;
+    DispatchEpochEnd(FCurrentEpoch);
   end;
 
   if TestBestAtEnd and Assigned(FImgTestVolumes) and Not(FShouldQuit) then
