@@ -291,8 +291,9 @@ flag > `generation_config.json` > fallback resolution above (the startup
 banner prints what was resolved), and `--greedy` forces plain argmax.
 Generation stops on the tokenizer's EOS id, on the chat
 format's end-of-turn marker (`<|im_end|>`, `<|eot_id|>`, `<end_of_turn>`,
-`<|end|>`, `</s>` — matched as a token-id stop sequence in the generated
-region and trimmed from the reply), or at `--max-new-tokens`.
+`<|end|>`, `</s>`, `<｜end▁of▁sentence｜>` — matched as a token-id stop
+sequence in the generated region and trimmed from the reply), or at
+`--max-new-tokens`.
 
 **KV-cache reuse across turns.** Each turn (a REPL turn, or an HTTP request
 that re-sends the conversation) re-renders the whole history, but

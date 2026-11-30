@@ -1125,6 +1125,8 @@ begin
     cfGemma:   Result := '<end_of_turn>';
     cfPhi3:    Result := '<|end|>';
     cfMistral: Result := '</s>';
+    cfDeepSeek: Result := DeepSeekEndOfSentence();
+    cfPhi4Mini: Result := '<|end|>';
   else
     Result := '';
   end;
