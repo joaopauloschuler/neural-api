@@ -1281,15 +1281,17 @@ type
   //     persisted-state path (no preallocation budget - the entire past is a
   //     fixed-size state). This is what lets a whole Mamba block (causal
   //     conv + selective SSM) or an RWKV block (token-shift + WKV) stream;
-  //   - every TNNetRotaryEmbedding: kept so PositionOffset can be advanced
+  //   - every absolute-position layer (TNNetRotaryEmbedding,
+  //     TNNetLearnedPositionalEmbedding, TNNetSinusoidalPositionalEmbedding,
+  //     TNNetLlama4AttnTemperature): kept so PositionOffset can be advanced
   //     before each forward (below).
   // A net may contain any mix (attention-only, SSM-only, hybrid); the counts
   // are exposed for diagnostics.
   //
-  // RoPE EXACTNESS CONTRACT. A streamed window has SizeX = window width, so a
-  // rope layer would otherwise always rotate it starting at position 0.
+  // POSITION EXACTNESS CONTRACT. A streamed window has SizeX = window width, so
+  // a position layer would otherwise always see it starting at position 0.
   // StepForward therefore sets PositionOffset := AbsPos on EVERY collected
-  // rope layer before EVERY pNet.Compute, where AbsPos is the ABSOLUTE
+  // position layer before EVERY pNet.Compute, where AbsPos is the ABSOLUTE
   // position of the FIRST token in the window (the running committed length).
   // This single rule makes width-1 decode steps and width-K speculative
   // verify windows rotate exactly as the full forward would; skip it and the
@@ -1331,8 +1333,10 @@ type
     FSSMs: array of TNNetLayer;
     FRopes: array of TNNetRotaryEmbedding;
     FLearnedPos: array of TNNetLearnedPositionalEmbedding; // GPT-2-style wpe
+    FSinusoidalPos: array of TNNetSinusoidalPositionalEmbedding;
+    FAttnTemps: array of TNNetLlama4AttnTemperature;
     FHiddenLayer: TNNetLayer;        // lazily resolved last-hidden-state layer
-    // Writes AbsPos to every rope / learned-position layer before a forward.
+    // Writes AbsPos to every collected position layer before a forward.
     procedure SetWindowPosition(AbsPos: integer);
     function GetSDPACount(): integer;
     function GetSSMCount(): integer;
@@ -1376,9 +1380,9 @@ type
     // on every SSM layer. Call before the first prefill token of a sequence.
     procedure Reset();
     // One streamed forward of the window in InV. AbsPos is the absolute
-    // position of the FIRST token in the window; it is written to every rope
-    // layer's PositionOffset before pNet.Compute (see the exactness contract
-    // above).
+    // position of the FIRST token in the window; it is written to every
+    // position layer's PositionOffset before pNet.Compute (see the exactness
+    // contract above).
     procedure StepForward(InV: TNNetVolume; AbsPos: integer);
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
@@ -6213,6 +6217,8 @@ begin
   SetLength(FSSMs, 0);
   SetLength(FRopes, 0);
   SetLength(FLearnedPos, 0);
+  SetLength(FSinusoidalPos, 0);
+  SetLength(FAttnTemps, 0);
   // One class-based scan collects every streamable state holder; the scan is
   // builder-agnostic, so any mix of attention/SSM/hybrid models works.
   LayerCnt := FNet.Layers.Count;
@@ -6252,27 +6258,45 @@ begin
       SetLength(FLearnedPos, n + 1);
       FLearnedPos[n] := TNNetLearnedPositionalEmbedding(Layer);
     end;
+    if Layer is TNNetSinusoidalPositionalEmbedding then
+    begin
+      n := Length(FSinusoidalPos);
+      SetLength(FSinusoidalPos, n + 1);
+      FSinusoidalPos[n] := TNNetSinusoidalPositionalEmbedding(Layer);
+    end;
+    if Layer is TNNetLlama4AttnTemperature then
+    begin
+      n := Length(FAttnTemps);
+      SetLength(FAttnTemps, n + 1);
+      FAttnTemps[n] := TNNetLlama4AttnTemperature(Layer);
+    end;
   end;
 end;
 
 destructor TNNetStreamingDecoder.Destroy();
 var
-  i, HiSDPA, HiSSM, HiRope, HiLearned: integer;
+  i, HiSDPA, HiSSM, HiRope, HiLearned, HiSinusoidal, HiAttnTemp: integer;
 begin
   // Switch the collected layers back onto the normal full-sequence path and
-  // restore the default rope offset; the net itself is NOT owned/freed.
+  // restore the default position offsets; the net itself is NOT owned/freed.
   HiSDPA := High(FSDPAs);
   HiSSM := High(FSSMs);
   HiRope := High(FRopes);
   HiLearned := High(FLearnedPos);
+  HiSinusoidal := High(FSinusoidalPos);
+  HiAttnTemp := High(FAttnTemps);
   for i := 0 to HiSDPA do FSDPAs[i].EndIncrementalDecode();
   for i := 0 to HiSSM do StateEndDecode(FSSMs[i]);
   for i := 0 to HiRope do FRopes[i].PositionOffset := 0;
   for i := 0 to HiLearned do FLearnedPos[i].PositionOffset := 0;
+  for i := 0 to HiSinusoidal do FSinusoidalPos[i].PositionOffset := 0;
+  for i := 0 to HiAttnTemp do FAttnTemps[i].PositionOffset := 0;
   SetLength(FSDPAs, 0);
   SetLength(FSSMs, 0);
   SetLength(FRopes, 0);
   SetLength(FLearnedPos, 0);
+  SetLength(FSinusoidalPos, 0);
+  SetLength(FAttnTemps, 0);
   inherited Destroy();
 end;
 
@@ -6288,19 +6312,18 @@ end;
 
 procedure TNNetStreamingDecoder.SetWindowPosition(AbsPos: integer);
 var
-  i, HiRope, HiLearned: integer;
+  i, HiRope, HiLearned, HiSinusoidal, HiAttnTemp: integer;
 begin
-  // The exactness contract: every rope layer is shifted to the window's
-  // ABSOLUTE start position before every forward, so a width-1 step and a
-  // width-K speculative verify window both rotate exactly like the full
-  // forward.
+  // Every position layer starts at the window's ABSOLUTE position, so a width-1
+  // step and a width-K verify window see the positions of the full forward.
   HiRope := High(FRopes);
   HiLearned := High(FLearnedPos);
+  HiSinusoidal := High(FSinusoidalPos);
+  HiAttnTemp := High(FAttnTemps);
   for i := 0 to HiRope do FRopes[i].PositionOffset := AbsPos;
-  // Learned absolute positions are shifted the same way RoPE is: a width-1
-  // step at absolute position p reads wpe[p] (and a width-K verify window
-  // reads wpe[p..p+K-1]).
   for i := 0 to HiLearned do FLearnedPos[i].PositionOffset := AbsPos;
+  for i := 0 to HiSinusoidal do FSinusoidalPos[i].PositionOffset := AbsPos;
+  for i := 0 to HiAttnTemp do FAttnTemps[i].PositionOffset := AbsPos;
 end;
 
 procedure TNNetStreamingDecoder.StepForward(InV: TNNetVolume; AbsPos: integer);

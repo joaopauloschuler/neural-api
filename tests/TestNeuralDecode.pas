@@ -30,6 +30,10 @@ type
       Variant: TNNetAttentionVariant): TNNet;
     function BuildTinyGQALM(ContextLen: integer): TNNet;      // grouped-query
     function BuildTinyLearnedPosLM(ContextLen: integer): TNNet; // GPT-2 wpe
+    // Sinusoidal positions, or a Llama-4 attention temperature (floor 2) on
+    // the token stream; causal NoPE attention.
+    function BuildTinyFixedPosLM(ContextLen: integer;
+      UseAttnTemperature: boolean): TNNet;
     function BuildTinyMambaLM(ContextLen: integer): TNNet;    // conv+SelectiveSSM
     function BuildTinyRWKVLM(ContextLen: integer): TNNet;     // TokenShift+WKV
     // Qwen3.5-shaped hybrid: a GatedDeltaNet "linear_attention" branch (with
@@ -225,6 +229,9 @@ type
     // A head with no KV-cache path refuses arming and the session raises.
     procedure TestStreamingDecoderRefusesUncachedAttention;
     procedure TestStreamingDecoderLearnedPosMatchesFullForward;
+    // Sinusoidal and Llama-4 temperature layers get absolute positions in
+    // one-token and wider windows.
+    procedure TestStreamingDecoderFixedPosMatchesFullForward;
     procedure TestStreamingDecoderSSMMatchesFullForward;
     // Whole recurrent BLOCKS through the session (TNNetRecurrentDecodeBase
     // collection): a Mamba-style block (causal depthwise conv + selective
@@ -3004,6 +3011,20 @@ begin
   Result.AddLayer(TNNetPointwiseConvLinear.Create(csStreamVocab));
 end;
 
+function TTestNeuralDecode.BuildTinyFixedPosLM(ContextLen: integer;
+  UseAttnTemperature: boolean): TNNet;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(ContextLen, 1, 1));
+  Result.AddLayer(TNNetEmbedding.Create(csStreamVocab, csStreamDim, 0, 0.02));
+  if UseAttnTemperature
+  then Result.AddLayer(TNNetLlama4AttnTemperature.Create({FloorScale=}2, 0.5))
+  else Result.AddLayer(TNNetSinusoidalPositionalEmbedding.Create());
+  Result.AddTransformerEncoderBlock({Heads=}2, {d_ff=}8,
+    {PreNorm=}true, {CausalMask=}true, {UseRoPE=}false, {NormClass=}TNNetDyT);
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(csStreamVocab));
+end;
+
 function TTestNeuralDecode.BuildTinySSMLM(ContextLen: integer): TNNet;
 begin
   // No RoPE and no positional embedding: the left-to-right recurrence carries
@@ -3566,6 +3587,70 @@ begin
     Twin.Free;
     Full.Free;
   end;
+end;
+
+procedure TTestNeuralDecode.TestStreamingDecoderFixedPosMatchesFullForward;
+const
+  SeqLen = 8;
+  WindowLen = 4;
+  Toks: array[0..7] of integer = (4, 1, 9, 2, 11, 3, 8, 6);
+
+  procedure RunVariant(UseAttnTemperature: boolean; const Tag: string);
+  var
+    Full, Twin, WideTwin: TNNet;
+    Session, WideSession: TNNetStreamingDecoder;
+    FullIn, FullOut, WindowIn: TNNetVolume;
+    WindowStart, T, D: integer;
+  begin
+    Full := BuildTinyFixedPosLM(SeqLen, UseAttnTemperature);
+    Twin := BuildTinyFixedPosLM(1, UseAttnTemperature);
+    WideTwin := BuildTinyFixedPosLM(WindowLen, UseAttnTemperature);
+    Session := nil;
+    WideSession := nil;
+    FullIn := TNNetVolume.Create(SeqLen, 1, 1);
+    FullOut := TNNetVolume.Create();
+    WindowIn := TNNetVolume.Create(WindowLen, 1, 1);
+    try
+      Twin.CopyWeights(Full);
+      WideTwin.CopyWeights(Full);
+      Session := TNNetStreamingDecoder.Create(Twin, SeqLen);
+      AssertEquals(Tag + ': no RoPE layers', 0, Session.RopeCount);
+      Session.Reset();
+      AssertStreamMatchesFull(Full, Session, Toks, Tag);
+      for T := 0 to SeqLen - 1 do FullIn.FData[T] := Toks[T];
+      Full.Compute(FullIn);
+      Full.GetOutput(FullOut);
+      WideSession := TNNetStreamingDecoder.Create(WideTwin, SeqLen);
+      WideSession.Reset();
+      WindowStart := 0;
+      while WindowStart < SeqLen do
+      begin
+        for T := 0 to WindowLen - 1 do
+          WindowIn.FData[T] := Toks[WindowStart + T];
+        WideSession.StepForward(WindowIn, WindowStart);
+        for T := 0 to WindowLen - 1 do
+          for D := 0 to FullOut.Depth - 1 do
+            AssertEquals(Tag + ' window pos ' + IntToStr(WindowStart + T) +
+              ' dim ' + IntToStr(D), FullOut[WindowStart + T, 0, D],
+              WideSession.Output()[T, 0, D], 1e-5);
+        Inc(WindowStart, WindowLen);
+      end;
+    finally
+      WindowIn.Free;
+      FullOut.Free;
+      FullIn.Free;
+      WideSession.Free;
+      Session.Free;
+      WideTwin.Free;
+      Twin.Free;
+      Full.Free;
+    end;
+  end;
+
+begin
+  RandSeed := 424242;
+  RunVariant(false, 'sinusoidal');
+  RunVariant(true, 'llama4 temperature');
 end;
 
 // Same exactness gate for the recurrent family: a width-1 DiagonalSSM twin
