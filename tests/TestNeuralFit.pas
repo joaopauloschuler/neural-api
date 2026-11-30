@@ -80,6 +80,16 @@ type
     procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
   end;
 
+  // Records the checkpoint written by epoch 1, makes later validations miss so
+  // no new record is saved, and requests a stop inside epoch 3.
+  TQuitAfterBestCallback = class(TNeuralFitCallback)
+  public
+    FileName, BestFile: string;
+    BestWeights: TNNetVolume;
+    procedure OnEpochEnd(Sender: TNeuralFitBase; Epoch: integer); override;
+    procedure OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer); override;
+  end;
+
   TTestNeuralFit = class(TTestCase)
   private
     function RunAccumFit(MicroBatch, AccumSteps, Epochs: integer;
@@ -168,6 +178,7 @@ type
 
     // Custom output-error hook (OutputErrorFn)
     procedure TestOutputErrorFnDrivesTheStep;
+    procedure TestStopKeepsBestCheckpoint;
   end;
 
 implementation
@@ -2147,6 +2158,89 @@ end;
 procedure TStopAtStepCallback.OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer);
 begin
   if GlobalStep >= StopStep then Sender.ShouldQuit := True;
+end;
+
+var
+  GQuitTestHits: boolean;
+
+function QuitTestHit(A, B: TNNetVolume; ThreadId: integer): boolean;
+begin
+  Result := GQuitTestHits;
+end;
+
+function ReadTextFile(const FileName: string): string;
+var
+  Lines: TStringList;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.LoadFromFile(FileName);
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure TQuitAfterBestCallback.OnEpochEnd(Sender: TNeuralFitBase; Epoch: integer);
+begin
+  if Epoch <> 1 then Exit;
+  GQuitTestHits := False;
+  BestFile := ReadTextFile(FileName);
+  BestWeights.Copy(Sender.AvgNN.GetLastLayer.Neurons[0].Weights);
+end;
+
+procedure TQuitAfterBestCallback.OnStepEnd(Sender: TNeuralFitBase; GlobalStep: integer);
+begin
+  if Sender.CurrentEpoch = 2 then Sender.ShouldQuit := True;
+end;
+
+// Epoch 1 sets the validation record, epoch 2 misses, epoch 3 is stopped after
+// one of its two steps: the checkpoint and the final net must stay from epoch 1.
+procedure TTestNeuralFit.TestStopKeepsBestCheckpoint;
+var
+  Net: TNNet;
+  Fit: TNeuralFit;
+  Pairs: TNNetVolumePairList;
+  Quitter: TQuitAfterBestCallback;
+  Base: string;
+begin
+  Base := GetTempDir(False) + 'testneuralfit-stop-best';
+  Pairs := BuildFitPairs();
+  RandSeed := 100;
+  Net := TNNet.Create();
+  Net.AddLayer([TNNetInput.Create(2), TNNetFullConnectReLU.Create(4),
+    TNNetFullConnectLinear.Create(1)]);
+  Fit := TNeuralFit.Create;
+  Quitter := TQuitAfterBestCallback.Create;
+  Quitter.BestWeights := TNNetVolume.Create();
+  try
+    Quitter.FileName := Base + '.nn';
+    Fit.AddCallback(Quitter);
+    Fit.HideMessages;
+    Fit.Verbose := False;
+    Fit.MaxThreadNum := 1;
+    Fit.FileNameBase := Base;
+    Fit.InitialLearningRate := 0.1;
+    Fit.LearningRateDecay := 0;
+    Fit.TargetAccuracy := 2;
+    Fit.LoadBestAtEnd := True;
+    Fit.InferHitFn := @QuitTestHit;
+    GQuitTestHits := True;
+    Fit.Fit(Net, Pairs, Pairs, nil, 2, 10);
+    AssertEquals('Fit must stop in epoch 3', 3, Fit.CurrentEpoch);
+    AssertTrue('A stop must not overwrite the best checkpoint',
+      ReadTextFile(Quitter.FileName) = Quitter.BestFile);
+    AssertTrue('LoadBestAtEnd must load the epoch 1 weights',
+      Net.GetLastLayer.Neurons[0].Weights.GetDistanceSqr(Quitter.BestWeights) < 1e-8);
+  finally
+    Fit.Free;
+    Quitter.BestWeights.Free;
+    Quitter.Free;
+    Net.Free;
+    Pairs.Free;
+    DeleteFile(Base + '.nn');
+    DeleteFile(Base + '.csv');
+  end;
 end;
 
 // One epoch of an 8x8x3 two-class net on 32 fixed Gaussian images, augmentation

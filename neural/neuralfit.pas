@@ -1684,7 +1684,7 @@ begin
         end;
       end;
     end
-    else
+    else if Not(FShouldQuit) then
     begin
       FMessageProc('Skipping Validation. Saving NN at '+fileName);
       FAvgWeight.SaveToFile(fileName);
