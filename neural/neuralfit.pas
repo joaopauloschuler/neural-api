@@ -249,7 +249,8 @@ type
   //   m_t = beta2 * m_{t-1} + (1 - beta2) * g
   // Lion keeps a SINGLE momentum buffer m (half of Adam's optimizer state,
   // which needs both a first and a second moment). Because the step is a pure
-  // sign, the effective per-coordinate update is +-lr; Lion therefore usually
+  // sign, the per-coordinate update is +-lr before the fit's ClipNorm (default
+  // 1.0) or ClipDelta limits the step per layer; Lion therefore usually
   // wants a smaller learning rate and a larger weight decay than Adam.
   // Weight decay is decoupled (applied directly to the weights via
   // TNNet.ApplyDecoupledWeightDecay, so biases and normalization layers are
@@ -287,7 +288,8 @@ type
   // PRAGMATIC v1 - the following optional Adafactor knobs are DELIBERATELY
   // OMITTED and documented here: (1) the optional first-moment beta1 EMA
   // (this implementation has no momentum on the update direction), and (2) the
-  // update RMS clipping (clip-by-RMS of the step). The relative-step learning
+  // update RMS clipping (clip-by-RMS of the step); the fit's ClipNorm (default
+  // 1.0) or ClipDelta still limits the step per layer. The relative-step learning
   // rate is taken from the host fit's schedule rather than Adafactor's internal
   // rule. The result is a correct, well-documented optimizer that trains.
   // Coded by Claude (AI).
@@ -357,6 +359,11 @@ type
 
   TNeuralSaveBest = (SaveBestAccuracy, SaveBestLoss);
 
+  // Edits pOutputError in place; it arrives as pFoundOutput - pExpectedOutput
+  // and goes to the last layer as described at TNNet.BackpropagateFromOutputError.
+  TNNetOutputErrorFn = procedure(pInput, pExpectedOutput, pFoundOutput,
+    pOutputError: TNNetVolume; ThreadId: integer) of object;
+
   /// This is a base class. Do not use it directly.
   TNeuralFitBase = class(TMObject)
     protected
@@ -405,6 +412,7 @@ type
       FNaNGuard: boolean;
       FTargetAccuracy: single;
       FOnAfterStep, FOnAfterEpoch, FOnStart: TNotifyEvent;
+      FOutputErrorFn: TNNetOutputErrorFn;
       FRunning, FShouldQuit: boolean;
       FSaveBest: TNeuralSaveBest;
       FTrainingAccuracy, FValidationAccuracy, FTestAccuracy: TNeuralFloat;
@@ -446,6 +454,9 @@ type
       // Re-arms every FFinishedThread slot to "not finished". Runs on the main
       // thread before the workers are started, so it needs no barrier of its own.
       procedure ClearFinishedThread();
+      // Runs pRunThread AccumulationSteps times, summing the deltas and the
+      // hit/loss/error counters, then calls Optimize() once.
+      procedure RunAccumulatedTrainingBatch(pRunThread: TNeuralProc);
       procedure SetAccumulationSteps(Value: integer);
       procedure CheckLearningRate(iEpochCount: integer);
       procedure Optimize();
@@ -466,6 +477,10 @@ type
       // pass and must not run per sample - see the tripwire at the training
       // loops' call sites.
       function NaNGuardTripped(pNN: TNNet): boolean;
+      // One training sample's backward pass: Backpropagate(pExpected), or with
+      // OutputErrorFn, BackpropagateFromOutputError(hook's edit of pFound - pExpected).
+      procedure BackpropagateSample(pNN: TNNet; pInput, pExpected, pFound,
+        pOutputError: TNNetVolume; ThreadId: integer);
 
       // Merges every worker's deltas into FThreadNN[0] over a binary tree, so
       // the reduction costs log2(FThreadNum) sequential full-parameter adds
@@ -492,12 +507,14 @@ type
 
       property AvgWeightEpochCount: integer read FAvgWeightEpochCount write FAvgWeightEpochCount;
       property AvgNN: TNNet read FAvgWeight;
-      /// ClipDelta is a per neuron absolute max normalization.
-      // This is useful for This is useful for making SGD numerically stable.
+      /// ClipDelta: per-layer max-abs limit of the pending weight change; setting it zeroes ClipNorm.
+      // With ClipNorm and ClipDelta both 0, a whole-network max-abs limit of 0.1 applies instead.
       property ClipDelta: single read FClipDelta write SetClipDelta;
+      /// ClipNorm (default 1.0): per-layer L2-norm limit of the pending weight change after the
+      // optimizer computed it (for SGD, the LR-scaled summed gradient); setting it zeroes ClipDelta.
       property ClipNorm: single read FClipNorm write SetClipNorm;
-      /// ClipValue clamps every weight gradient element-wise to [-ClipValue, +ClipValue]
-      // before the optimizer step. 0 (default) disables it. Independent of ClipNorm.
+      /// ClipValue clamps each element of the pending weight change to [-ClipValue, +ClipValue]
+      // after the optimizer computed it. 0 (default) disables it. Independent of ClipNorm and ClipDelta.
       property ClipValue: single read FClipValue write FClipValue;
       property CurrentEpoch: integer read FCurrentEpoch;
       property CurrentStep: integer read FCurrentStep;
@@ -533,6 +550,9 @@ type
       property OnAfterStep: TNotifyEvent read FOnAfterStep write FOnAfterStep;
       property OnAfterEpoch: TNotifyEvent read FOnAfterEpoch write FOnAfterEpoch;
       property OnStart: TNotifyEvent read FOnStart write FOnStart;
+      // Backward-pass error hook; nil = default. Sample gating, the reported error and
+      // loss ignore it. How the last layer reads it: TNNet.BackpropagateFromOutputError.
+      property OutputErrorFn: TNNetOutputErrorFn read FOutputErrorFn write FOutputErrorFn;
       property Optimizer: TNeuralOptimizer read FOptimizer write SetOptimizer;
       property SaveBest: TNeuralSaveBest read FSaveBest write FSaveBest;
       // Optional learning-rate scheduler (neuralscheduler.pas). Defaults to nil.
@@ -1600,6 +1620,7 @@ begin
           FValidationLoss  := FGlobalTotalLoss / FGlobalTotal;
           FValidationError := FGlobalErrorSum / FGlobalTotal;
           FValidationAccuracy := ValidationRate;
+          if Assigned(FScheduler) then FScheduler.ReportMetric(FValidationError);
         end;
         DispatchEvaluate(FCurrentEpoch, FValidationLoss, FValidationAccuracy);
 
@@ -1663,7 +1684,7 @@ begin
         end;
       end;
     end
-    else
+    else if Not(FShouldQuit) then
     begin
       FMessageProc('Skipping Validation. Saving NN at '+fileName);
       FAvgWeight.SaveToFile(fileName);
@@ -1860,7 +1881,7 @@ var
   LocalNN: TNNet;
   vInput: TNNetVolume;
   vInputCopy: TNNetVolume;
-  pOutput, vOutput: TNNetVolume;
+  pOutput, vOutput, vOutputError: TNNetVolume;
   I: integer;
   CurrentLoss, CurrentError: TNeuralFloat;
   LocalHit, LocalMiss: integer;
@@ -1878,6 +1899,7 @@ begin
   pOutput    := TNNetVolume.Create();
   vOutput    := TNNetVolume.Create();
   vInputCopy := TNNetVolume.Create();
+  vOutputError := TNNetVolume.Create();
 
   LocalHit := 0;
   LocalMiss := 0;
@@ -1940,7 +1962,7 @@ begin
         for DepthCnt := 0 to DepthM1 do
         begin
           LocalChannelShiftRate := ((random(10000) - 5000) / 5000);
-          LocalChannelShiftRate := 1 + (LocalChannelShiftRate * LocalChannelShiftRate);
+          LocalChannelShiftRate := 1 + (LocalChannelShiftRate * FChannelShiftRate);
           vInput.MulAtDepth(DepthCnt, LocalChannelShiftRate);
         end;
       end;
@@ -1977,7 +1999,7 @@ begin
       )
       then
     begin
-      LocalNN.Backpropagate( vOutput );
+      BackpropagateSample(LocalNN, vInput, vOutput, pOutput, vOutputError, Index);
     end;
 
     // Per-sample tripwire. A non-finite activation or gradient reaches the
@@ -2051,6 +2073,7 @@ begin
   vInputCopy.Free;
   vInput.Free;
   vOutput.Free;
+  vOutputError.Free;
   pOutput.Free;
 end;
 
@@ -2274,38 +2297,8 @@ begin
 end;
 
 procedure TNeuralDataLoadingFit.RunTrainingBatch();
-var
-  MaxDelta: TNeuralFloat;
-  AccStep, FAccumulationStepsM1: integer;
 begin
-  // Reset the global hit/loss/error accumulators ONCE per optimizer step. When
-  // FAccumulationSteps = N > 1 they keep accumulating across all N micro-batches
-  // so the reported loss/accuracy match a true N*BatchSize batch.
-  FGlobalHit       := 0;
-  FGlobalMiss      := 0;
-  FGlobalTotalLoss := 0;
-  FGlobalErrorSum  := 0;
-  // FNN's per-neuron deltas are zero on entry (the previous Optimize() cleared
-  // them via UpdateWeights). Each micro-batch's threads SUM their deltas into
-  // FNN without clearing it, so deltas accumulate across the whole group; the
-  // single Optimize() below applies the summed delta exactly once.
-  FAccumulationStepsM1 := FAccumulationSteps - 1;
-  for AccStep := 0 to FAccumulationStepsM1 do
-  begin
-    FCurrentAccumulationStep := AccStep;
-    if FShouldQuit then break;
-    ClearFinishedThread();
-    FNN.ClearTime();
-    FNN.RefreshDropoutMask();
-    {$IFDEF HASTHREADS}
-    //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-    FProcs.StartProc({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
-    {$ELSE}
-    RunNNThread(0, 1);
-    {$ENDIF}
-  end;
-  FCurrentAccumulationStep := 0;
-  Optimize();
+  RunAccumulatedTrainingBatch({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
 end;
 
 procedure TNeuralDataLoadingFit.RunValidationBatch(ValidationSize: integer);
@@ -2653,6 +2646,40 @@ begin
   for I := 0 to HighSlot do FFinishedThread[I] := 0;
 end;
 
+procedure TNeuralFitBase.RunAccumulatedTrainingBatch(pRunThread: TNeuralProc);
+var
+  AccStep, MaxAccStep: integer;
+begin
+  // Reset the global hit/loss/error accumulators ONCE per optimizer step. When
+  // FAccumulationSteps = N > 1 they keep accumulating across all N micro-batches
+  // so the reported loss/accuracy match a true N*BatchSize batch.
+  FGlobalHit       := 0;
+  FGlobalMiss      := 0;
+  FGlobalTotalLoss := 0;
+  FGlobalErrorSum  := 0;
+  // FNN's per-neuron deltas are zero on entry (the previous Optimize() cleared
+  // them via UpdateWeights). Each micro-batch's threads SUM their deltas into
+  // FNN without clearing it, so deltas accumulate across the whole group; the
+  // single Optimize() below applies the summed delta exactly once.
+  MaxAccStep := FAccumulationSteps - 1;
+  for AccStep := 0 to MaxAccStep do
+  begin
+    FCurrentAccumulationStep := AccStep;
+    if FShouldQuit then break;
+    ClearFinishedThread();
+    FNN.ClearTime();
+    FNN.RefreshDropoutMask();
+    {$IFDEF HASTHREADS}
+    //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
+    FProcs.StartProc(pRunThread);
+    {$ELSE}
+    pRunThread(0, 1);
+    {$ENDIF}
+  end;
+  FCurrentAccumulationStep := 0;
+  Optimize();
+end;
+
 constructor TNeuralFitBase.Create();
 begin
   inherited Create();
@@ -2696,6 +2723,7 @@ begin
   FCustomLearningRateScheduleFn := nil;
   FCustomLearningRateScheduleObjFn := nil;
   FOnAfterStep := nil;
+  FOutputErrorFn := nil;
   FOnAfterEpoch := nil;
   FOnStart := nil;
   FTrainingAccuracy := 0;
@@ -2821,6 +2849,19 @@ begin
     Inc(Level);
     Stride := Stride * 2;
   end;
+end;
+
+procedure TNeuralFitBase.BackpropagateSample(pNN: TNNet; pInput, pExpected,
+  pFound, pOutputError: TNNetVolume; ThreadId: integer);
+begin
+  if Assigned(FOutputErrorFn) then
+  begin
+    pOutputError.Copy(pFound);
+    pOutputError.Sub(pExpected);
+    FOutputErrorFn(pInput, pExpected, pFound, pOutputError, ThreadId);
+    pNN.BackpropagateFromOutputError(pOutputError);
+  end
+  else pNN.Backpropagate(pExpected);
 end;
 
 function TNeuralFitBase.NaNGuardTripped(pNN: TNNet): boolean;
@@ -3085,14 +3126,8 @@ begin
     // Scheduler overrides the built-in fixed/decay/cyclical/custom LR logic.
     // It keys on the global step counter (see neuralscheduler.pas); Epoch is
     // passed for interface compatibility. iEpochCount already reflects any
-    // cyclical wrap applied above.
-    //
-    // Plateau hook: CheckLearningRate runs at the START of each epoch, so
-    // FValidationError already holds the previous epoch's validation metric.
-    // Feed it to the scheduler so metric-driven schedulers
-    // (TReduceLROnPlateau) can decide whether to reduce the LR. Stateless
-    // schedulers ignore this (base ReportMetric is a no-op).
-    FScheduler.ReportMetric(FValidationError);
+    // cyclical wrap applied above. The epoch loops report the validation
+    // metric to the scheduler right after validation computes it.
     fNewLearningRate := FScheduler.NextLR(iEpochCount, FCurrentStep);
   end
   else if Assigned(FCustomLearningRateScheduleFn) then
@@ -3146,7 +3181,6 @@ procedure TNeuralFitBase.SetClipDelta(Value: TNeuralFloat);
 begin
   FClipDelta := Value;
   FClipNorm  := 0.0;
-  FClipValue := 0.0;
 end;
 
 procedure TNeuralFitBase.SetClipNorm(Value: TNeuralFloat);
@@ -3357,20 +3391,7 @@ begin
     for I := 1 to MaxIterCnt do
     begin
       if (FShouldQuit) then break;
-      FGlobalHit       := 0;
-      FGlobalMiss      := 0;
-      FGlobalTotalLoss := 0;
-      FGlobalErrorSum  := 0;
-      ClearFinishedThread();
-      FNN.ClearTime();
-      FNN.RefreshDropoutMask();
-      {$IFDEF HASTHREADS}
-      //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-      FProcs.StartProc({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
-      {$ELSE}
-      RunNNThread(0, 1);
-      {$ENDIF}
-      Optimize();
+      RunAccumulatedTrainingBatch({$IFDEF FPC}@RunNNThread{$ELSE}RunNNThread{$ENDIF});
       FGlobalTotal := (FGlobalHit + FGlobalMiss);
       if (FGlobalTotal > 0) then
       begin
@@ -3466,6 +3487,7 @@ begin
           FValidationLoss  := FGlobalTotalLoss / FGlobalTotal;
           FValidationError := FGlobalErrorSum / FGlobalTotal;
           FValidationAccuracy := ValidationRate;
+          if Assigned(FScheduler) then FScheduler.ReportMetric(FValidationError);
         end;
         DispatchEvaluate(FCurrentEpoch, FValidationLoss, FValidationAccuracy);
 
@@ -3584,6 +3606,7 @@ begin
         'Epochs: '+IntToStr(FCurrentEpoch)+
         '. Working time: '+FloatToStrF(Round((Now() - globalStartTime)*2400)/100,ffFixed,4,2)+' hours.');
     end;
+    DispatchEpochEnd(FCurrentEpoch);
   end;
 
   if TestBestAtEnd and Assigned(FImgTestVolumes) and Not(FShouldQuit) then
@@ -3656,7 +3679,7 @@ var
   LocalNN: TNNet;
   ImgInput, ImgInputCp: TNNetVolume;
   LocalImg, LocalPartner: TNNetVolume;
-  pOutput, vOutput: TNNetVolume;
+  pOutput, vOutput, vOutputError: TNNetVolume;
   I, ImgIdx, PartnerIdx, PartnerTag: integer;
   OutputValue, CurrentLoss: TNeuralFloat;
   LocalHit, LocalMiss: integer;
@@ -3672,6 +3695,7 @@ begin
   ImgInputCp := TNNetVolume.Create();
   pOutput := TNNetVolume.Create(FNumClasses,1,1);
   vOutput := TNNetVolume.Create(FNumClasses,1,1);
+  vOutputError := TNNetVolume.Create(FNumClasses,1,1);
 
   LocalHit := 0;
   LocalMiss := 0;
@@ -3853,7 +3877,7 @@ begin
         (CurrentError > FCurrentTrainingError*FMinBackpropagationErrorProportion)
       ) then
     begin
-      LocalNN.Backpropagate(vOutput);
+      BackpropagateSample(LocalNN, ImgInput, vOutput, pOutput, vOutputError, Index);
     end
     else
     begin
@@ -3924,6 +3948,7 @@ begin
   ImgInputCp.Free;
   ImgInput.Free;
   vOutput.Free;
+  vOutputError.Free;
   pOutput.Free;
 end;
 

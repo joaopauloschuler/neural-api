@@ -1281,15 +1281,17 @@ type
   //     persisted-state path (no preallocation budget - the entire past is a
   //     fixed-size state). This is what lets a whole Mamba block (causal
   //     conv + selective SSM) or an RWKV block (token-shift + WKV) stream;
-  //   - every TNNetRotaryEmbedding: kept so PositionOffset can be advanced
+  //   - every absolute-position layer (TNNetRotaryEmbedding,
+  //     TNNetLearnedPositionalEmbedding, TNNetSinusoidalPositionalEmbedding,
+  //     TNNetLlama4AttnTemperature): kept so PositionOffset can be advanced
   //     before each forward (below).
   // A net may contain any mix (attention-only, SSM-only, hybrid); the counts
   // are exposed for diagnostics.
   //
-  // RoPE EXACTNESS CONTRACT. A streamed window has SizeX = window width, so a
-  // rope layer would otherwise always rotate it starting at position 0.
+  // POSITION EXACTNESS CONTRACT. A streamed window has SizeX = window width, so
+  // a position layer would otherwise always see it starting at position 0.
   // StepForward therefore sets PositionOffset := AbsPos on EVERY collected
-  // rope layer before EVERY pNet.Compute, where AbsPos is the ABSOLUTE
+  // position layer before EVERY pNet.Compute, where AbsPos is the ABSOLUTE
   // position of the FIRST token in the window (the running committed length).
   // This single rule makes width-1 decode steps and width-K speculative
   // verify windows rotate exactly as the full forward would; skip it and the
@@ -1331,12 +1333,18 @@ type
     FSSMs: array of TNNetLayer;
     FRopes: array of TNNetRotaryEmbedding;
     FLearnedPos: array of TNNetLearnedPositionalEmbedding; // GPT-2-style wpe
+    FSinusoidalPos: array of TNNetSinusoidalPositionalEmbedding;
+    FAttnTemps: array of TNNetLlama4AttnTemperature;
     FHiddenLayer: TNNetLayer;        // lazily resolved last-hidden-state layer
-    // Writes AbsPos to every rope / learned-position layer before a forward.
+    // Writes AbsPos to every collected position layer before a forward.
     procedure SetWindowPosition(AbsPos: integer);
     function GetSDPACount(): integer;
     function GetSSMCount(): integer;
     function GetRopeCount(): integer;
+    // Raises unless Chk was sized for this session's recurrent layer roster.
+    procedure CheckStateCheckpointFits(Chk: TNNetDecoderStateCheckpoint;
+      const Caller: string);
+  public
     // Uniform dispatch over the recurrent-state class families (same contract,
     // no common ancestor - see TNNetRecurrentDecodeBase's migration note).
     class function IsRecurrentStateLayer(L: TNNetLayer): boolean;
@@ -1347,10 +1355,18 @@ type
       out Steps: integer);
     class procedure StateRestore(L: TNNetLayer; Src: TNNetVolume;
       Steps: integer);
-    // Raises unless Chk was sized for this session's recurrent layer roster.
-    procedure CheckStateCheckpointFits(Chk: TNNetDecoderStateCheckpoint;
-      const Caller: string);
-  public
+    {$IFDEF OpenCL}
+    // The OpenCL-slot counterparts of StateCapture / StateRestore and the slot
+    // size; StateNewSlotOnOpenCL is nil for a layer without an OpenCL path.
+    class function StateNewSlotOnOpenCL(L: TNNetLayer): cl_mem;
+    class function StateSlotBytes(L: TNNetLayer): int64;
+    class procedure StateCaptureToOpenCL(L: TNNetLayer; Slot: cl_mem;
+      out Steps: integer);
+    class procedure StateRestoreFromOpenCL(L: TNNetLayer; Slot: cl_mem;
+      Steps: integer);
+    {$ENDIF}
+    // True while L keeps its live decode state in OpenCL memory.
+    class function StateOnOpenCL(L: TNNetLayer): boolean;
     // pInt8KV = true arms the int8-quantized KV cache at construction: the
     // attention layers allocate the int8 code/scale storage directly and the
     // full-size FP32 K/V buffers are never allocated (the post-Create
@@ -1364,9 +1380,9 @@ type
     // on every SSM layer. Call before the first prefill token of a sequence.
     procedure Reset();
     // One streamed forward of the window in InV. AbsPos is the absolute
-    // position of the FIRST token in the window; it is written to every rope
-    // layer's PositionOffset before pNet.Compute (see the exactness contract
-    // above).
+    // position of the FIRST token in the window; it is written to every
+    // position layer's PositionOffset before pNet.Compute (see the exactness
+    // contract above).
     procedure StepForward(InV: TNNetVolume; AbsPos: integer);
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
@@ -6135,6 +6151,59 @@ begin
   else TNNetTokenShift(L).RestoreState(Src, Steps);
 end;
 
+class function TNNetStreamingDecoder.StateOnOpenCL(L: TNNetLayer): boolean;
+begin
+  if L is TNNetRecurrentDecodeBase then
+    Result := TNNetRecurrentDecodeBase(L).StateOnOpenCL()
+  else if L is TNNetDiagonalSSM then
+    Result := TNNetDiagonalSSM(L).StateOnOpenCL()
+  else if L is TNNetTokenShift then
+    Result := TNNetTokenShift(L).StateOnOpenCL()
+  else Result := false;
+end;
+
+{$IFDEF OpenCL}
+class function TNNetStreamingDecoder.StateNewSlotOnOpenCL(L: TNNetLayer): cl_mem;
+begin
+  if L is TNNetRecurrentDecodeBase then
+    Result := TNNetRecurrentDecodeBase(L).NewStateSlotOnOpenCL()
+  else if L is TNNetDiagonalSSM then
+    Result := TNNetDiagonalSSM(L).NewStateSlotOnOpenCL()
+  else if L is TNNetTokenShift then
+    Result := TNNetTokenShift(L).NewStateSlotOnOpenCL()
+  else Result := nil;
+end;
+
+class function TNNetStreamingDecoder.StateSlotBytes(L: TNNetLayer): int64;
+begin
+  if L is TNNetRecurrentDecodeBase then
+    Result := TNNetRecurrentDecodeBase(L).StateBytes()
+  else if L is TNNetDiagonalSSM then
+    Result := TNNetDiagonalSSM(L).StateBytes()
+  else Result := TNNetTokenShift(L).StateBytes();
+end;
+
+class procedure TNNetStreamingDecoder.StateCaptureToOpenCL(L: TNNetLayer;
+  Slot: cl_mem; out Steps: integer);
+begin
+  if L is TNNetRecurrentDecodeBase then
+    TNNetRecurrentDecodeBase(L).CaptureStateToOpenCL(Slot, Steps)
+  else if L is TNNetDiagonalSSM then
+    TNNetDiagonalSSM(L).CaptureStateToOpenCL(Slot, Steps)
+  else TNNetTokenShift(L).CaptureStateToOpenCL(Slot, Steps);
+end;
+
+class procedure TNNetStreamingDecoder.StateRestoreFromOpenCL(L: TNNetLayer;
+  Slot: cl_mem; Steps: integer);
+begin
+  if L is TNNetRecurrentDecodeBase then
+    TNNetRecurrentDecodeBase(L).RestoreStateFromOpenCL(Slot, Steps)
+  else if L is TNNetDiagonalSSM then
+    TNNetDiagonalSSM(L).RestoreStateFromOpenCL(Slot, Steps)
+  else TNNetTokenShift(L).RestoreStateFromOpenCL(Slot, Steps);
+end;
+{$ENDIF}
+
 constructor TNNetStreamingDecoder.Create(pNet: TNNet; pMaxCacheLen: integer;
   pInt8KV: boolean);
 var
@@ -6148,6 +6217,8 @@ begin
   SetLength(FSSMs, 0);
   SetLength(FRopes, 0);
   SetLength(FLearnedPos, 0);
+  SetLength(FSinusoidalPos, 0);
+  SetLength(FAttnTemps, 0);
   // One class-based scan collects every streamable state holder; the scan is
   // builder-agnostic, so any mix of attention/SSM/hybrid models works.
   LayerCnt := FNet.Layers.Count;
@@ -6157,6 +6228,10 @@ begin
     Layer := FNet.Layers[i];
     if Layer is TNNetScaledDotProductAttention then
     begin
+      // A head that ignores the cache would stream wrong tokens; refuse it.
+      if not TNNetScaledDotProductAttention(Layer).SupportsIncrementalDecode() then
+        raise EArgumentException.Create('TNNetStreamingDecoder.Create: layer ' +
+          IntToStr(i) + ' (' + Layer.ClassName + ') has no KV-cache path.');
       n := Length(FSDPAs);
       SetLength(FSDPAs, n + 1);
       FSDPAs[n] := TNNetScaledDotProductAttention(Layer);
@@ -6183,27 +6258,45 @@ begin
       SetLength(FLearnedPos, n + 1);
       FLearnedPos[n] := TNNetLearnedPositionalEmbedding(Layer);
     end;
+    if Layer is TNNetSinusoidalPositionalEmbedding then
+    begin
+      n := Length(FSinusoidalPos);
+      SetLength(FSinusoidalPos, n + 1);
+      FSinusoidalPos[n] := TNNetSinusoidalPositionalEmbedding(Layer);
+    end;
+    if Layer is TNNetLlama4AttnTemperature then
+    begin
+      n := Length(FAttnTemps);
+      SetLength(FAttnTemps, n + 1);
+      FAttnTemps[n] := TNNetLlama4AttnTemperature(Layer);
+    end;
   end;
 end;
 
 destructor TNNetStreamingDecoder.Destroy();
 var
-  i, HiSDPA, HiSSM, HiRope, HiLearned: integer;
+  i, HiSDPA, HiSSM, HiRope, HiLearned, HiSinusoidal, HiAttnTemp: integer;
 begin
   // Switch the collected layers back onto the normal full-sequence path and
-  // restore the default rope offset; the net itself is NOT owned/freed.
+  // restore the default position offsets; the net itself is NOT owned/freed.
   HiSDPA := High(FSDPAs);
   HiSSM := High(FSSMs);
   HiRope := High(FRopes);
   HiLearned := High(FLearnedPos);
+  HiSinusoidal := High(FSinusoidalPos);
+  HiAttnTemp := High(FAttnTemps);
   for i := 0 to HiSDPA do FSDPAs[i].EndIncrementalDecode();
   for i := 0 to HiSSM do StateEndDecode(FSSMs[i]);
   for i := 0 to HiRope do FRopes[i].PositionOffset := 0;
   for i := 0 to HiLearned do FLearnedPos[i].PositionOffset := 0;
+  for i := 0 to HiSinusoidal do FSinusoidalPos[i].PositionOffset := 0;
+  for i := 0 to HiAttnTemp do FAttnTemps[i].PositionOffset := 0;
   SetLength(FSDPAs, 0);
   SetLength(FSSMs, 0);
   SetLength(FRopes, 0);
   SetLength(FLearnedPos, 0);
+  SetLength(FSinusoidalPos, 0);
+  SetLength(FAttnTemps, 0);
   inherited Destroy();
 end;
 
@@ -6219,19 +6312,18 @@ end;
 
 procedure TNNetStreamingDecoder.SetWindowPosition(AbsPos: integer);
 var
-  i, HiRope, HiLearned: integer;
+  i, HiRope, HiLearned, HiSinusoidal, HiAttnTemp: integer;
 begin
-  // The exactness contract: every rope layer is shifted to the window's
-  // ABSOLUTE start position before every forward, so a width-1 step and a
-  // width-K speculative verify window both rotate exactly like the full
-  // forward.
+  // Every position layer starts at the window's ABSOLUTE position, so a width-1
+  // step and a width-K verify window see the positions of the full forward.
   HiRope := High(FRopes);
   HiLearned := High(FLearnedPos);
+  HiSinusoidal := High(FSinusoidalPos);
+  HiAttnTemp := High(FAttnTemps);
   for i := 0 to HiRope do FRopes[i].PositionOffset := AbsPos;
-  // Learned absolute positions are shifted the same way RoPE is: a width-1
-  // step at absolute position p reads wpe[p] (and a width-K verify window
-  // reads wpe[p..p+K-1]).
   for i := 0 to HiLearned do FLearnedPos[i].PositionOffset := AbsPos;
+  for i := 0 to HiSinusoidal do FSinusoidalPos[i].PositionOffset := AbsPos;
+  for i := 0 to HiAttnTemp do FAttnTemps[i].PositionOffset := AbsPos;
 end;
 
 procedure TNNetStreamingDecoder.StepForward(InV: TNNetVolume; AbsPos: integer);
@@ -6449,15 +6541,11 @@ begin
     Chk.FSteps[i] := 0;
     Chk.FSlotBytes[i] := 0;
     {$IFDEF OpenCL}
-    Chk.FSlots[i] := nil;
-    if Layer is TNNetRecurrentDecodeBase then
+    Chk.FSlots[i] := StateNewSlotOnOpenCL(Layer);
+    if Assigned(Chk.FSlots[i]) then
     begin
-      Chk.FSlots[i] := TNNetRecurrentDecodeBase(Layer).NewStateSlotOnOpenCL();
-      if Assigned(Chk.FSlots[i]) then
-      begin
-        Chk.FSlotBytes[i] := TNNetRecurrentDecodeBase(Layer).StateBytes();
-        continue;
-      end;
+      Chk.FSlotBytes[i] := StateSlotBytes(Layer);
+      continue;
     end;
     {$ENDIF}
     // Host route: the volume takes the state's shape now, so no later capture
@@ -6520,8 +6608,7 @@ begin
     {$IFDEF OpenCL}
     if Assigned(Chk.FSlots[i]) then
     begin
-      TNNetRecurrentDecodeBase(FSSMs[i]).CaptureStateToOpenCL(Chk.FSlots[i],
-        Chk.FSteps[i]);
+      StateCaptureToOpenCL(FSSMs[i], Chk.FSlots[i], Chk.FSteps[i]);
       continue;
     end;
     {$ENDIF}
@@ -6541,8 +6628,7 @@ begin
     {$IFDEF OpenCL}
     if Assigned(Chk.FSlots[i]) then
     begin
-      TNNetRecurrentDecodeBase(FSSMs[i]).RestoreStateFromOpenCL(Chk.FSlots[i],
-        Chk.FSteps[i]);
+      StateRestoreFromOpenCL(FSSMs[i], Chk.FSlots[i], Chk.FSteps[i]);
       continue;
     end;
     {$ENDIF}
@@ -8013,7 +8099,10 @@ begin
         ExitSnap.Copy(NN.Layers[ResolvedExit].Output);
         NN.Layers[HeadInIdx].Output.CopyNoChecks(ExitSnap);
         for I := HeadIdx to LastLayer do NN.Layers[I].Compute();
-        {$IFDEF OpenCL} NN.GetLastLayer().ForceOutputOnRAM(); {$ENDIF}
+        {$IFDEF OpenCL}
+        NN.GetLastLayer().ForceOutputOnRAM();
+        NN.DrainOpenCLQueue();
+        {$ENDIF}
         ExitOut := NN.GetLastLayer().Output;  // invariant across the scan (#8)
         Total := ExitOut.GetSum();
         if Total <= 0 then Total := 1.0;
@@ -8245,7 +8334,10 @@ begin
           CandSnap.Copy(NN.Layers[L].Output);
           NN.Layers[HeadInIdx].Output.CopyNoChecks(CandSnap);
           for I := HeadIdx to LastLayer do NN.Layers[I].Compute();
-          {$IFDEF OpenCL} NN.GetLastLayer().ForceOutputOnRAM(); {$ENDIF}
+          {$IFDEF OpenCL}
+          NN.GetLastLayer().ForceOutputOnRAM();
+          NN.DrainOpenCLQueue();
+          {$ENDIF}
           LensOut := NN.GetLastLayer().Output;  // invariant across the loop (#8)
           Total := LensOut.GetSum();
           if Total <= 0 then Total := 1.0;

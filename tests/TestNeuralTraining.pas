@@ -36,6 +36,7 @@ type
     procedure TestReluErrorDerivIsGated;
     procedure TestMuonOptimizer;
     procedure TestMuonOrthogonalizesUpdate;
+    procedure TestOptimizersSkipFrozenAndErrorOnlyLayers;
     
     // Gradient checking
     procedure TestGradientNotZero;
@@ -1231,6 +1232,91 @@ begin
     Input.Free;
     Desired.Free;
     O.Free;
+  end;
+end;
+
+// Steps each optimizer as the fit does (worker deltas summed in, clipping,
+// decay); the frozen and the error-only layer (trained first) must not move.
+procedure TTestNeuralTraining.TestOptimizersSkipFrozenAndErrorOnlyLayers;
+const
+  LR = 0.01;
+  OptimizerNames: array[0..4] of string = ('SGD', 'Adam', 'Lion', 'Adafactor', 'Muon');
+var
+  NN, Worker: TNNet;
+  Frozen, ErrorOnly, Head: TNNetLayer;
+  Input, Desired: TNNetVolume;
+  OptIdx, StepIdx, LayerIdx: integer;
+  FrozenBefore, ErrorOnlyBefore, HeadBefore: string;
+
+  procedure OptimizerStep();
+  begin
+    Worker.CopyWeights(NN);
+    Worker.ClearDeltas();
+    Worker.Compute(Input);
+    Worker.Backpropagate(Desired);
+    NN.ClearDeltas();
+    NN.SumDeltas(Worker);
+    case OptIdx of
+      1: NN.CalcAdamDelta();
+      2: NN.CalcLionDelta(LR, 0.9, 0.99);
+      3: NN.CalcAdafactorDelta(0.999, 1e-8, 1e-8);
+      4: NN.CalcMuonDelta(0.95, 5);
+    end;
+    NN.NormalizeNormPerLayer(1.0);
+    NN.NormalizeMaxAbsoluteDelta(1.0);
+    if OptIdx = 0 then NN.UpdateWeights() else NN.UpdateWeightsAdam();
+    NN.ApplyDecoupledWeightDecay(LR * 0.1);
+    NN.ComputeL2Decay();
+  end;
+
+begin
+  Input := TNNetVolume.Create(4, 1, 1);
+  Desired := TNNetVolume.Create(2, 1, 1);
+  try
+    Input.Fill(0.5);
+    Input.Raw[1] := -0.3;
+    Desired.Fill(0.8);
+    for OptIdx := 0 to High(OptimizerNames) do
+    begin
+      NN := TNNet.Create();
+      Worker := nil;
+      try
+        NN.AddLayer(TNNetInput.Create(4));
+        Frozen := NN.AddLayer(TNNetFullConnectLinear.Create(6));
+        ErrorOnly := NN.AddLayer(TNNetFullConnectReLU.Create(6));
+        Head := NN.AddLayer(TNNetFullConnectLinear.Create(2));
+        NN.SetLearningRate(LR, 0.9);
+        NN.SetL2Decay(0.01);
+        Worker := NN.Clone();
+        NN.SetBatchUpdate(true);
+        Worker.SetBatchUpdate(true);
+        Frozen.SetTrainable(false);
+        FrozenBefore := Frozen.SaveDataToString();
+        case OptIdx of
+          0, 2, 4: NN.ClearInertia();
+          1: for LayerIdx := 0 to NN.GetLastLayerIdx() do
+               NN.Layers[LayerIdx].InitAdam(0.9, 0.98, 1e-7);
+          3: NN.InitAdafactor();
+        end;
+        for StepIdx := 1 to 3 do OptimizerStep();
+        ErrorOnly.SetErrorOnlyBackprop(true, nil);
+        ErrorOnlyBefore := ErrorOnly.SaveDataToString();
+        HeadBefore := Head.SaveDataToString();
+        for StepIdx := 1 to 3 do OptimizerStep();
+        AssertEquals(OptimizerNames[OptIdx] + ': frozen layer unchanged',
+          FrozenBefore, Frozen.SaveDataToString());
+        AssertEquals(OptimizerNames[OptIdx] + ': error-only layer unchanged',
+          ErrorOnlyBefore, ErrorOnly.SaveDataToString());
+        AssertTrue(OptimizerNames[OptIdx] + ': trainable head moved',
+          HeadBefore <> Head.SaveDataToString());
+      finally
+        Worker.Free;
+        NN.Free;
+      end;
+    end;
+  finally
+    Input.Free;
+    Desired.Free;
   end;
 end;
 
