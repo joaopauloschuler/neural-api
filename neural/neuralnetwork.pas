@@ -8409,8 +8409,8 @@ type
   // matching T5's per-head bias), which strictly GENERALIZES the T5 sharing.
   // KV-cache incremental decode IS supported: the bias depends only on the
   // relative distance, so the cached path adds b[bucket(j - t)] for the
-  // current absolute position t while attending over the cached keys —
-  // cached decode is token-exact vs the full causal forward.
+  // query's cache slot t (its position unless eviction dropped keys) —
+  // cached decode without eviction is token-exact vs the full causal forward.
   // Coded by Claude (AI).
   TNNetT5RelPosBiasAttention = class(TNNetScaledDotProductAttention)
   private
@@ -8637,8 +8637,8 @@ type
   // cached post-softmax weights (the attention-logit soft-cap is NOT exposed
   // here precisely so the parent's backward stays exact).
   // KV-cache incremental decode IS supported: the cached path adds
-  // Slope*(j - t) for the current absolute position t, token-exact vs the
-  // full causal forward.
+  // Slope*(j - t) for the query's cache slot t (its position unless eviction
+  // dropped keys), token-exact vs the full causal forward without eviction.
   // Input layout (same as SDPA): SizeY = 1, SizeX = sequence length,
   // Depth = 3 * d_k (depth axis = concatenation Q | K | V). Output shape:
   // SizeX x 1 x d_k. The slope is persisted in FFloatSt[1] (FFloatSt[0] is
@@ -53538,7 +53538,7 @@ end;
 procedure TNNetT5RelPosBiasAttention.ComputeIncrementalT5();
 var
   StartTime: double;
-  p, j, d, jStart, QPos, MaxTokenPos, RowBytesFP: integer;
+  p, j, d, jStart, QPos, MaxTokenPos, RowBytesFP, jDk: integer;
   posPrev, posOut, PrevRowStride, OutRowStride: integer;
   Score, MaxScore, SumExp: TNeuralFloat;
   Prev: TNNetVolume;
@@ -53575,15 +53575,29 @@ begin
     AppendCacheToken(QueryPtr);
     jStart := CacheKeyStart();
     QPos := FCacheLen - 1;
-    ScoreCachedKeys(QueryPtr, 0, FDk, jStart, FInvSqrtDk, -1e30, ScoresPtr);
-    // Cached keys are all at or before the query (j <= QPos), exactly the
-    // pairs the full forward leaves unmasked.
     MaxScore := -1e30;
-    for j := jStart to QPos do
+    if FKVQuantInt8 then
     begin
-      Score := ScoresPtr^[j] + Bias^[FDecBucketOfs[QPos - j]];
-      ScoresPtr^[j] := Score;
-      if Score > MaxScore then MaxScore := Score;
+      ScoreCachedKeys(QueryPtr, 0, FDk, jStart, FInvSqrtDk, -1e30, ScoresPtr);
+      for j := jStart to QPos do
+      begin
+        Score := ScoresPtr^[j] + Bias^[FDecBucketOfs[QPos - j]];
+        ScoresPtr^[j] := Score;
+        if Score > MaxScore then MaxScore := Score;
+      end;
+    end
+    else
+    begin
+      // FP32 fuses score and bias in one pass (no soft cap on this class).
+      jDk := jStart * FDk;
+      for j := jStart to QPos do
+      begin
+        Score := TNNetVolume.DotProduct(QueryPtr, FKCache.GetRawPtr(jDk), FDk) *
+          FInvSqrtDk + Bias^[FDecBucketOfs[QPos - j]];
+        ScoresPtr^[j] := Score;
+        if Score > MaxScore then MaxScore := Score;
+        Inc(jDk, FDk);
+      end;
     end;
     SumExp := TNNetVolume.ExpShiftSum(TNeuralFloatArrPtr(@ScoresPtr^[jStart]),
       TNeuralFloatArrPtr(@ScoresPtr^[jStart]), MaxScore, FCacheLen - jStart);
