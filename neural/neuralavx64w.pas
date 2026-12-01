@@ -1149,6 +1149,9 @@ asm
   mov ecx, r8d                // ecx = N (32-bit)
 
   vxorps ymm0, ymm0, ymm0     // ymm0 = main accumulator (8 lanes)
+  vxorps xmm5, xmm5, xmm5     // xmm5 = 4-wide loop accumulator (zeroed;
+                              // NOT xmm2/3 - the bulk loop uses ymm2/ymm3
+                              // as temps, which would clobber them)
 
   // ---- Main loop: process 32 elements per iteration (4 YMM blocks) ----
 @Loop32:
@@ -1192,13 +1195,16 @@ asm
   cmp ecx, 4
   jl @Tail
 
-  // Process 4 elements using XMM
+  // Process 4 elements using XMM. Accumulate into the SEPARATE xmm5
+  // accumulator: a VEX.128 instruction with an xmm destination ZEROS the
+  // upper 128 bits of the corresponding ymm register, so writing xmm0 here
+  // would silently discard lanes 4-7 of ymm0 (visible for N >= 32 with
+  // N mod 32 not a multiple of 4). xmm5 is folded in at @Done.
   vmovups xmm2, [rax]
   vmovups xmm3, [rdx]
   vsubps  xmm2, xmm2, xmm3
   vmulps  xmm2, xmm2, xmm2
-  vaddps  xmm0, xmm0, xmm2   // xmm0 is part of ymm0; accumulating here is fine,
-                               // but ymm0 high part remains unchanged, we'll handle later.
+  vaddps  xmm5, xmm5, xmm2
 
   add rax, 16
   add rdx, 16
@@ -1223,9 +1229,10 @@ asm
   jl @ScalarLoop
 
 @Done:
-  // ---- Horizontal sum of ymm0 (8 lanes) into xmm0 ----
+  // ---- Horizontal sum of ymm0 (8 lanes) + xmm5 (4 lanes) into xmm0 ----
   vextractf128 xmm2, ymm0, 1  // high 4 lanes
   vaddps xmm0, xmm0, xmm2     // sum low+high
+  vaddps xmm0, xmm0, xmm5     // fold in the 4-wide loop accumulator
   vhaddps xmm0, xmm0, xmm0    // pairwise horizontal add (4->2)
   vhaddps xmm0, xmm0, xmm0    // 2->1 (now xmm0[0] = sum of all 8 lanes)
 
@@ -1354,6 +1361,7 @@ asm
   mov ecx, edx                // ecx = N (32-bit)
 
   vxorps ymm0, ymm0, ymm0     // ymm0 = main accumulator (8 lanes)
+  vxorps xmm2, xmm2, xmm2     // xmm2 = 4-wide loop accumulator (zeroed)
 
   // ---- Main loop: process 32 elements per iteration (4 YMM loads) ----
 @Loop32:
@@ -1373,8 +1381,13 @@ asm
   cmp ecx, 4
   jl @Tail
 
-  // Process 4 elements using XMM
-  vaddps xmm0, xmm0, [rax]    // accumulate into low 128 bits
+  // Process 4 elements using a SEPARATE XMM accumulator. Never write xmm0
+  // here: a VEX.128 instruction with an xmm destination ZEROS the upper 128
+  // bits of the corresponding ymm register, which would silently discard
+  // lanes 4-7 of the main accumulator (visible for N >= 32 with N mod 32
+  // not a multiple of 4). Accumulating in xmm2 keeps ymm0 intact; xmm2's
+  // four lanes are merged into the horizontal reduction at @Done.
+  vaddps xmm2, xmm2, [rax]    // accumulate into temp low-128 accumulator
   add rax, 16
   sub ecx, 4
   jmp @Loop4
@@ -1393,11 +1406,12 @@ asm
   jl @ScalarLoop
 
 @Done:
-  // ---- Horizontal sum of ymm0 (8 lanes) into xmm0 ----
-  vextractf128 xmm2, ymm0, 1  // high 4 lanes
-  vaddps xmm0, xmm0, xmm2     // sum low+high
+  // ---- Horizontal sum of ymm0 (8 lanes) + xmm2 (4 lanes) into xmm0 ----
+  vextractf128 xmm3, ymm0, 1  // high 4 lanes
+  vaddps xmm0, xmm0, xmm3     // sum main-accumulator low+high
+  vaddps xmm0, xmm0, xmm2     // fold in the 4-wide loop accumulator
   vhaddps xmm0, xmm0, xmm0    // pairwise horizontal add (4->2)
-  vhaddps xmm0, xmm0, xmm0    // 2->1 (now xmm0[0] = sum of all 8 lanes)
+  vhaddps xmm0, xmm0, xmm0    // 2->1 (now xmm0[0] = sum of all 12 lanes)
 
   // ---- Add tail sum (in xmm1[0]) ----
   vaddss xmm0, xmm0, xmm1
@@ -1659,7 +1673,7 @@ asm
   mov r8d, ecx                // r8d = N
   and r8d, 31                 // tail = N & 31
   sub ecx, r8d                // ecx = bulk (multiple of 32)
-  jz @Tail
+  jz @TailZero
 
   // Bulk: process 32 elements at a time (4 YMM blocks)
   vxorps ymm0, ymm0, ymm0     // accumulator for blocks 0..7
@@ -1669,7 +1683,7 @@ asm
 
   mov r9d, ecx
   shr r9d, 5                  // r9d = number of 32-element chunks
-  jz @Tail
+  jz @TailZero
 
 @BulkLoop:
   vmovups ymm4, [rax]
@@ -1694,6 +1708,12 @@ asm
   vaddps xmm0, xmm0, xmm4          // xmm0 holds partial sum
 
   vzeroupper
+  jmp @Tail
+
+@TailZero:
+  // Bulk was skipped (N < 32): xmm0 must be zeroed here. It is NOT zeroed at
+  // function entry because the bulk path builds its partial sum in xmm0.
+  vxorps xmm0, xmm0, xmm0
 
 @Tail:
   // r8d = tail count (0..31)
@@ -1779,7 +1799,7 @@ asm
   mov r8d, ecx                // r8d = N
   and r8d, 31                 // tail = N & 31
   sub ecx, r8d                // ecx = bulk (multiple of 32)
-  jz @Tail
+  jz @TailZero
 
   // Initialize accumulators
   vxorps ymm0, ymm0, ymm0     // blocks 0..7
@@ -1789,7 +1809,7 @@ asm
 
   mov r9d, ecx
   shr r9d, 5                  // number of 32-element chunks
-  jz @Tail
+  jz @TailZero
 
 @BulkLoop:
   // Load 8 int8 values and sign-extend to int32
@@ -1822,6 +1842,12 @@ asm
   vextractf128 xmm2, ymm0, 1
   vaddps xmm0, xmm0, xmm2
   vzeroupper
+  jmp @Tail
+
+@TailZero:
+  // Bulk was skipped (N < 32): xmm0 must be zeroed here. It is NOT zeroed at
+  // function entry because the bulk path builds its partial sum in xmm0.
+  vxorps xmm0, xmm0, xmm0
 
 @Tail:
   // r8d = tail count (0..31)
@@ -2129,11 +2155,11 @@ asm
   mov r8d, ecx                // r8d = N
   and r8d, 7                  // tail = N & 7
   sub ecx, r8d                // ecx = bulk (multiple of 8)
-  jz @Tail
+  jz @TailZero
 
   mov r9d, ecx
   shr r9d, 3                  // number of 8-element blocks
-  jz @Tail
+  jz @TailZero
 
   vxorps ymm4, ymm4, ymm4     // accumulator = 0
 
@@ -2157,6 +2183,13 @@ asm
   vpshufd xmm1, xmm0, $FF
   vmaxss xmm0, xmm0, xmm1
   vzeroupper
+  jmp @Tail
+
+@TailZero:
+  // Bulk was skipped (N < 8): xmm0 must be zeroed here. Zero is the correct
+  // identity because the kernel only accumulates |x| values (always >= 0)
+  // and non-finite inputs are masked to 0.
+  vxorps xmm0, xmm0, xmm0
 
 @Tail:
   // r8d = tail count (0..7)
@@ -2220,6 +2253,17 @@ asm
 
   test eax, eax
   jle @Exit
+
+  // ---- Guard: MaxAbs must be finite and > 0 ----
+  // The Pascal reference (TNNetVolume.QuantizeInt8) exits without touching
+  // dst when MaxAbs <= 0. Without this guard, factor = 127/MaxAbs becomes
+  // +Inf and every zero element turns into 0*Inf = NaN, which the min/max
+  // clamp then maps onto +127 - an all-zero row would quantize to full-scale
+  // garbage. vcomiss with an unordered operand (NaN) also sets CF, so a
+  // single jbe covers both MaxAbs = NaN and MaxAbs <= 0.
+  vxorps xmm1, xmm1, xmm1
+  vcomiss xmm3, xmm1
+  jbe @Exit
 
   // ---- Compute factor = 127 / MaxAbs (XMM3 = MaxAbs) ----
   mov ecx, 127
@@ -2706,11 +2750,11 @@ asm
   mov r8d, r11d
   and r8d, 15                  // tail = N & 15
   sub r11d, r8d                // bulk = N - tail
-  jz @Tail
+  jz @TailZero
 
   mov r9d, r11d
   shr r9d, 4                   // number of 16-element blocks
-  jz @Tail
+  jz @TailZero
 
   // ---- Bulk accumulators ----
   vxorps ymm0, ymm0, ymm0      // accumulator for block 0
@@ -2738,6 +2782,12 @@ asm
   vhaddps xmm0, xmm0, xmm0
   vhaddps xmm0, xmm0, xmm0     // xmm0[0] = sum of bulk
   vzeroupper
+  jmp @Tail
+
+@TailZero:
+  // Bulk was skipped (N < 16): xmm0 must be zeroed here. It is NOT zeroed at
+  // function entry because the bulk path builds its partial sum in xmm0.
+  vxorps xmm0, xmm0, xmm0
 
 @Tail:
   // ---- Handle remaining 0..15 elements ----
@@ -4387,12 +4437,16 @@ asm
   xor ecx, ecx
   mov r8d, edx
 
+@TailLoop:
+  // NOTE: the four scalar constants MUST be reloaded every iteration.
+  // The polynomial/selection code below clobbers xmm4 (CosQ1 load) and
+  // xmm5 (selection moves), so keeping the constants in xmm4-xmm7 across
+  // iterations produced wrong results from the second tail element on.
   vbroadcastss xmm4, [rip + cAVXSinCosInvPi2]
   vbroadcastss xmm5, [rip + cAVXSinCosPi2]
   vbroadcastss xmm6, [rip + cAVXSinCosPi4]
   vbroadcastss xmm7, [rip + cAVX8SSOne]
 
-@TailLoop:
   vmovss xmm0, [r11 + rcx*4]
   vmulss xmm1, xmm0, xmm4
   vroundss xmm1, xmm1, xmm1, 0
