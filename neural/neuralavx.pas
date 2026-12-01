@@ -65,6 +65,9 @@ function _AVXQ4BlockExtremeIdx( src : PSingle ) : Integer; inline;
 procedure _AVXDotProductsPacked6x16( PtrPanel, PtrB0, PtrB1, PtrB2, PtrB3,
   PtrB4, PtrB5, PtrC, PtrBias : PSingle; VectorSize, CStrideBytes : Int64 ); inline;
 
+procedure _AVXAddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3, PtrB: pointer; BodyElements: int64); inline;
+procedure _AVXAddScaledDifference(PtrDst, PtrA, PtrB, PtrC: pointer; Scale: Single; NumElements: integer); inline; // zwj
+
 implementation
 
 uses
@@ -669,6 +672,29 @@ begin
   {$ELSE}
   _AVX2DotProductsPacked6x16(PtrPanel, PtrB0, PtrB1, PtrB2, PtrB3, PtrB4,
     PtrB5, PtrC, PtrBias, VectorSize, CStrideBytes);
+  {$ENDIF}
+end;
+
+// PtrC[0..3] += row r . PtrB for the four rows; each 8-float load of PtrB feeds
+// four FMAs. BodyElements is a positive multiple of 8.
+procedure _AVXAddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3, PtrB: pointer; BodyElements: int64); inline;
+begin
+  {$IFDEF AVX64}
+  _AVX512AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3, PtrB, BodyElements); // zwj: forward to neuralavx64w (was self-recursive)
+  {$ELSE}
+  _AVX2AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3, PtrB, BodyElements); // zwj: forward to neuralavx32w (was self-recursive)
+  {$ENDIF}
+end;
+
+// PtrDst[i] := PtrA[i] + Scale * (PtrB[i] - PtrC[i]) for whole 8-element
+// blocks; any (N mod 8) remainder is the caller's scalar tail, exactly like
+// the FPC original in neuralvolume.pas. Coded by zwj.
+procedure _AVXAddScaledDifference(PtrDst, PtrA, PtrB, PtrC: pointer; Scale: Single; NumElements: integer); inline;
+begin
+  {$IFDEF AVX64}
+  _AVX512AddScaledDifference(PtrDst, PtrA, PtrB, PtrC, Scale, NumElements); // zwj: forward to neuralavx64w
+  {$ELSE}
+  _AVX2AddScaledDifference(PtrDst, PtrA, PtrB, PtrC, Scale, NumElements); // zwj: forward to neuralavx32w
   {$ENDIF}
 end;
 

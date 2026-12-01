@@ -230,6 +230,10 @@ function ApplyChatTemplateString(const ChatTemplate: string;
 function ChatFormatName(ChatFormat: TNeuralChatFormat): string;
 function ChatFormatFromName(const Name: string): TNeuralChatFormat;
 
+// DeepSeek's end-of-sentence token, which closes every assistant turn (a
+// function: other units would see an exported constant re-encoded).
+function DeepSeekEndOfSentence(): string;
+
 // 'off' | 'low' | 'medium' | 'xhigh' <-> TChatReasoningEffort.
 // ReasoningEffortFromName returns false and leaves Effort untouched when the
 // name is none of the four.
@@ -1083,6 +1087,11 @@ begin
   end;
   if AddGenerationPrompt then
     Result := Result + 'Assistant:';
+end;
+
+function DeepSeekEndOfSentence(): string;
+begin
+  Result := csDeepSeekEos;
 end;
 
 function RenderPhi4Mini(const Messages: array of TChatMessage;

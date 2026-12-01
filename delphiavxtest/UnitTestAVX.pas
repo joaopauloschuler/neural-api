@@ -86,6 +86,9 @@ type
     procedure TestSinCosBoth;
     procedure TestQ4BlockCodes;
     procedure TestQ4BlockExtremeIdx;
+    // Coded by zwj: Delphi-ported kernels
+    procedure TestAddDotProductRows4;
+    procedure TestAddScaledDifference;
     //
     procedure TestMulAddF_ParamProbe;
     procedure TestMulAddF_BoundaryN;
@@ -2235,6 +2238,147 @@ begin
     Check(CompareMem(@RefCodes[0], @ActCodes[0], 16),
       Format('Q4BlockCodes case %d mismatch', [CaseIdx]));
   end;
+end;
+
+{ Coded by zwj: Delphi-ported kernel. PtrC[0..3] += dot(RowI, PtrB) for
+  I = 0..3, with BodyElements a multiple of 8 (kernel contract).
+  Sizes cover the Win64 kernel's paths: tail-only (8), whole 16-blocks
+  (16/80) and blocks+tail (24/88). C starts non-zero to verify the += 
+  semantics, and canaries on both sides must remain untouched. }
+procedure TTestAVX.TestAddDotProductRows4;
+const
+  CANARY: Single = 12345.0;
+  Sizes: array[0..5] of Integer = (8, 16, 24, 80, 88, 128);
+var
+  N, I, K, CaseIdx: Integer;
+  Rows: array[0..3] of array[0..127] of Single;
+  B: array[0..127] of Single;
+  CBuf: array[-8..11] of Single; // 8 canaries | C[0..3] | canaries
+  C: array[0..3] of Single;
+  Ref: Double;
+  Ok: Boolean;
+begin
+  for CaseIdx := 0 to High(Sizes) do
+  begin
+    N := Sizes[CaseIdx];
+    RandomSingleArray(B);
+    for I := 0 to 3 do
+      RandomSingleArray(Rows[I]);
+    for I := 0 to 3 do
+      C[I] := (Random(2001) - 1000) / 1000.0;
+    Ok := True;
+
+    // Poison canaries around C
+    for K := -8 to -1 do CBuf[K] := CANARY;
+    for K := 4 to 11 do CBuf[K] := CANARY;
+    for I := 0 to 3 do CBuf[I] := C[I];
+
+    _AVXAddDotProductRows4(@CBuf[0], @Rows[0][0], @Rows[1][0], @Rows[2][0],
+      @Rows[3][0], @B[0], N);
+
+    for I := 0 to 3 do
+    begin
+      // Double-precision scalar reference (+= over the pre-existing C value)
+      Ref := C[I];
+      for K := 0 to N - 1 do
+        Ref := Ref + Double(Rows[I][K]) * Double(B[K]);
+      if Abs(CBuf[I] - Ref) > 1e-4 * (1 + Abs(Ref)) then
+      begin
+        Ok := False;
+        Writeln(Format('AddDotProductRows4 N=%d row=%d: got %.9g expected %.9g',
+          [N, I, Double(CBuf[I]), Ref]));
+      end;
+    end;
+    for K := -8 to -1 do
+      if CBuf[K] <> CANARY then Ok := False;
+    for K := 4 to 11 do
+      if CBuf[K] <> CANARY then Ok := False;
+
+    Check(Ok, Format('AddDotProductRows4 N=%d failed', [N]));
+  end;
+end;
+
+{ Coded by zwj: Delphi-ported kernel. PtrDst[i] := PtrA[i] + Scale *
+  (PtrB[i] - PtrC[i]) for whole 8-element blocks; the (N mod 8) remainder is
+  the caller's scalar tail (documented contract, verified below). }
+procedure TTestAVX.TestAddScaledDifference;
+const
+  CANARY: Single = 12345.0;
+  Sizes: array[0..4] of Integer = (8, 16, 24, 64, 96);
+  Scales: array[0..3] of Single = (0.0, 1.0, -1.37, 0.5);
+var
+  N, I, K, CaseIdx, ScaleIdx: Integer;
+  A, B, C, Dst, RefDst: array[0..95] of Single;
+  Scale: Single;
+  Ref: Double;
+  Ok: Boolean;
+  Buf: array[-8..103] of Single; // canaries | Dst[0..95] | canaries
+begin
+  for CaseIdx := 0 to High(Sizes) do
+  begin
+    N := Sizes[CaseIdx];
+    for ScaleIdx := 0 to High(Scales) do
+    begin
+      Scale := Scales[ScaleIdx];
+      RandomSingleArray(A);
+      RandomSingleArray(B);
+      RandomSingleArray(C);
+      // Dst starts non-zero: the kernel OVERWRITES it (not accumulate)
+      RandomSingleArray(Dst);
+      RefDst := Dst;
+
+      // Poison canaries around Dst
+      for K := -8 to -1 do Buf[K] := CANARY;
+      for K := N to 103 do Buf[K] := CANARY;
+      for I := 0 to N - 1 do Buf[I] := Dst[I];
+
+      _AVXAddScaledDifference(@Buf[0], @A[0], @B[0], @C[0], Scale, N);
+
+      Ok := True;
+      for I := 0 to N - 1 do
+      begin
+        Ref := Double(A[I]) + Double(Scale) * (Double(B[I]) - Double(C[I]));
+        if Abs(Buf[I] - Ref) > 1e-4 * (1 + Abs(Ref)) then
+        begin
+          Ok := False;
+          Writeln(Format('AddScaledDifference N=%d Scale=%g i=%d: got %.9g expected %.9g',
+            [N, Double(Scale), I, Double(Buf[I]), Ref]));
+        end;
+      end;
+      for K := -8 to -1 do
+        if Buf[K] <> CANARY then Ok := False;
+      for K := N to 103 do
+        if Buf[K] <> CANARY then Ok := False;
+
+      Check(Ok, Format('AddScaledDifference N=%d Scale=%g failed',
+        [N, Double(Scale)]));
+    end;
+  end;
+
+  // Contract check: for a non-multiple-of-8 size the kernel processes only
+  // whole 8-element blocks and MUST leave the remainder untouched.
+  N := 12;
+  RandomSingleArray(A);
+  RandomSingleArray(B);
+  RandomSingleArray(C);
+  RandomSingleArray(Dst);
+  for K := -8 to -1 do Buf[K] := CANARY;
+  for K := N to 103 do Buf[K] := CANARY;
+  for I := 0 to N - 1 do Buf[I] := Dst[I];
+  _AVXAddScaledDifference(@Buf[0], @A[0], @B[0], @C[0], 2.5, N);
+  Ok := True;
+  for I := 0 to 7 do
+  begin
+    Ref := Double(A[I]) + 2.5 * (Double(B[I]) - Double(C[I]));
+    if Abs(Buf[I] - Ref) > 1e-4 * (1 + Abs(Ref)) then Ok := False;
+  end;
+  for I := 8 to N - 1 do
+    if Buf[I] <> Dst[I] then Ok := False;
+  for K := -8 to -1 do
+    if Buf[K] <> CANARY then Ok := False;
+  for K := N to 103 do
+    if Buf[K] <> CANARY then Ok := False;
+  Check(Ok, 'AddScaledDifference remainder-untouched (N=12) failed');
 end;
 
 initialization

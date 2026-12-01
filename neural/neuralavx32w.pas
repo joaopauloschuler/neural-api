@@ -1,4 +1,4 @@
-unit neuralavx32w;
+﻿unit neuralavx32w;
 
 interface
 
@@ -211,12 +211,12 @@ procedure _AVX512ReluGrad(PtrDst, PtrErr, PtrRaw: Pointer; NumElements: integer)
 procedure _AVX2SinCosBoth(pDstSin, pDstCos, pSrc: PSingle; NumElements: integer); register; assembler;
 procedure _AVX512SinCosBoth(pDstSin, pDstCos, pSrc: PSingle; NumElements: integer); inline;
 
-// Coded by Claude (AI)
+// Coded by DeepSeek (AI)
 // Q4 block helpers: process exactly 32 floats (one quantization block).
 procedure _AVX2Q4BlockCodes(src: PSingle; dst: PByte; InvScale: Single); register; assembler;
 procedure _AVX512Q4BlockCodes(src: PSingle; dst: PByte; InvScale: Single); inline;
 
-// Coded by Claude (AI)
+// Coded by DeepSeek (AI)
 function _AVX2Q4BlockExtremeIdx(src: PSingle): Integer; register; assembler;
 function _AVX512Q4BlockExtremeIdx(src: PSingle): Integer; inline;
 
@@ -232,6 +232,22 @@ procedure _AVX2DotProductsPacked6x16(PtrPanel, PtrB0, PtrB1, PtrB2, PtrB3,
   PtrB4, PtrB5, PtrC, PtrBias: PSingle; VectorSize, CStrideBytes: Int64); register; assembler;
 procedure _AVX512DotProductsPacked6x16(PtrPanel, PtrB0, PtrB1, PtrB2, PtrB3,
   PtrB4, PtrB5, PtrC, PtrBias: PSingle; VectorSize, CStrideBytes: Int64); inline;
+
+// Coded by zwj: Win32 port of the AVXAddDotProductRows4 kernel from
+// neuralvolume.pas: PtrC[0..3] += dot(RowR, PtrB) for R = 0..3.
+// BodyElements must be a positive multiple of 8.
+procedure _AVX2AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3,
+  PtrB: pointer; BodyElements: int64); register; assembler;
+procedure _AVX512AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3,
+  PtrB: pointer; BodyElements: int64); inline;
+
+// Coded by zwj: Win32 port of the AVXAddScaledDifference kernel from
+// neuralvolume.pas: PtrDst[i] := PtrA[i] + Scale * (PtrB[i] - PtrC[i]) for
+// whole 8-element blocks. Any (N mod 8) remainder is the caller's scalar tail.
+procedure _AVX2AddScaledDifference(PtrDst, PtrA, PtrB, PtrC: pointer;
+  Scale: Single; NumElements: Integer); register; assembler;
+procedure _AVX512AddScaledDifference(PtrDst, PtrA, PtrB, PtrC: pointer;
+  Scale: Single; NumElements: Integer); inline;
 
 implementation
 
@@ -5235,9 +5251,181 @@ asm
   pop ebx
 end;
 
+// Coded by zwj: AVX512 dispatches to the AVX2 kernel, exactly like
+// _AVX512DotProductsPacked6x16 delegates to _AVX2DotProductsPacked6x16.
+procedure _AVX512AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3,
+  PtrB: pointer; BodyElements: int64); inline;
+begin
+  _AVX2AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3, PtrB,
+    BodyElements);
+end;
+
+{-----------------------------------------------------------------------------
+  AVX2 AddScaledDifference (Win32 port of the AVXAddScaledDifference kernel in
+  neuralvolume.pas, coded by zwj): PtrDst[i] := PtrA[i] + Scale * (PtrB[i] -
+  PtrC[i]) for whole 8-element blocks; any (N mod 8) remainder is left to the
+  caller's scalar tail, exactly like the FPC original.
+  Win32 parameters (Delphi register convention; stack parameters are pushed
+  LEFT to RIGHT, so the LAST declared parameter sits at the lowest offset):
+    EAX = PtrDst, EDX = PtrA, ECX = PtrB,
+    [EBP+16] = PtrC, [EBP+12] = Scale (Single), [EBP+8] = NumElements.
+  No callee-saved YMM convention exists on Win32, so YMM7 needs no saving.
+-----------------------------------------------------------------------------}
+procedure _AVX2AddScaledDifference(PtrDst, PtrA, PtrB, PtrC: pointer;
+  Scale: Single; NumElements: Integer);
+asm
+  push ebx
+  push esi
+  push edi
+
+  mov edi, eax                  // edi = PtrDst
+  mov esi, edx                  // esi = PtrA
+  mov ebx, ecx                  // ebx = PtrB
+  mov edx, [ebp+16]             // edx = PtrC
+  vbroadcastss ymm7, [ebp+12]   // ymm7 = Scale
+  mov ecx, [ebp+8]              // ecx = NumElements
+  and ecx, -8                   // whole 8-element blocks only
+  jz @Done
+
+  mov eax, ecx
+  and eax, 31                   // small-loop element count (multiple of 8)
+  shr ecx, 5                    // large iterations = 32-element blocks
+  jz @Small
+
+@LargeASDLoop:
+  vmovups ymm0, [ebx]
+  vmovups ymm1, [ebx+32]
+  vmovups ymm2, [ebx+64]
+  vmovups ymm3, [ebx+96]
+  vsubps   ymm0, ymm0, [edx]
+  vsubps   ymm1, ymm1, [edx+32]
+  vsubps   ymm2, ymm2, [edx+64]
+  vsubps   ymm3, ymm3, [edx+96]
+  vfmadd213ps ymm0, ymm7, [esi] // ymm0 := Scale * (b - c) + a
+  vfmadd213ps ymm1, ymm7, [esi+32]
+  vfmadd213ps ymm2, ymm7, [esi+64]
+  vfmadd213ps ymm3, ymm7, [esi+96]
+  vmovups [edi], ymm0
+  vmovups [edi+32], ymm1
+  vmovups [edi+64], ymm2
+  vmovups [edi+96], ymm3
+  add edi, 128
+  add esi, 128
+  add ebx, 128
+  add edx, 128
+  dec ecx
+  jnz @LargeASDLoop
+
+@Small:
+  test eax, eax
+  jz @Done
+  shr eax, 3                    // iterations of 8 elements
+@SmallASDLoop:
+  vmovups ymm0, [ebx]
+  vsubps   ymm0, ymm0, [edx]
+  vfmadd213ps ymm0, ymm7, [esi]
+  vmovups [edi], ymm0
+  add edi, 32
+  add esi, 32
+  add ebx, 32
+  add edx, 32
+  dec eax
+  jnz @SmallASDLoop
+
+@Done:
+  vzeroupper
+  pop edi
+  pop esi
+  pop ebx
+end;
+
+procedure _AVX512AddScaledDifference(PtrDst, PtrA, PtrB, PtrC: pointer;
+  Scale: Single; NumElements: Integer); inline;
+begin
+  _AVX2AddScaledDifference(PtrDst, PtrA, PtrB, PtrC, Scale, NumElements);
+end;
+
 procedure _AVX512SinCosBoth(pDstSin, pDstCos, pSrc: PSingle; NumElements: integer); inline;
 begin
   _AVX2SinCosBoth(pDstSin, pDstCos, pSrc, NumElements);
+end;
+
+{-----------------------------------------------------------------------------
+  AVX2 AddDotProductRows4 (Win32 port of the AVXAddDotProductRows4 kernel in
+  neuralvolume.pas, coded by zwj): PtrC[0..3] += dot(RowR, PtrB) for R = 0..3.
+  BodyElements must be a positive multiple of 8 (16-element main loop +
+  8-element tail, no scalar remainder).
+  Win32 parameters (Delphi register convention; stack parameters are pushed
+  LEFT to RIGHT, so the LAST declared parameter sits at the lowest offset):
+    EAX = PtrC, EDX = PtrRow0, ECX = PtrRow1,
+    [EBP+24] = PtrRow2, [EBP+20] = PtrRow3, [EBP+16] = PtrB,
+    [EBP+8]  = BodyElements (Int64, low dword; the count fits 32 bits).
+  Instead of a byte cursor, all five pointers advance by 32 bytes per
+  iteration, keeping every addressable register in play. dcc32's 32-bit BASM
+  only knows YMM0-YMM7, so only volatile low-bank registers are used (no
+  callee-saved YMM convention exists on Win32 anyway).
+-----------------------------------------------------------------------------}
+procedure _AVX2AddDotProductRows4(PtrC, PtrRow0, PtrRow1, PtrRow2, PtrRow3,
+  PtrB: pointer; BodyElements: int64);
+asm
+  push ebx
+  push esi
+  push edi
+  push eax                    // save PtrC (needed again at the write-back)
+
+  mov esi, edx                // esi = PtrRow0
+  mov edi, ecx                // edi = PtrRow1
+  mov ebx, [ebp+24]           // ebx = PtrRow2
+  mov edx, [ebp+20]           // edx = PtrRow3
+  mov eax, [ebp+16]           // eax = PtrB
+  mov ecx, [ebp+8]            // ecx = BodyElements (low dword)
+
+  // dcc32's 32-bit BASM only knows YMM0-YMM7 (YMM8-YMM15 exist only in the
+  // Win64 assembler), so the Win64 kernel's dual-accumulator scheme does not
+  // fit here. A single accumulator group with the B block in YMM4 is used
+  // instead, and the 8-element tail folds into the main loop because
+  // BodyElements is guaranteed to be a multiple of 8.
+  vxorps ymm0, ymm0, ymm0
+  vxorps ymm1, ymm1, ymm1
+  vxorps ymm2, ymm2, ymm2
+  vxorps ymm3, ymm3, ymm3
+
+  shr ecx, 3                  // number of 8-element iterations
+  jz @Reduce
+
+@Loop8:
+  vmovups ymm4, [eax]             // B[0..7] (loaded once, feeds all four rows)
+  vfmadd231ps ymm0, ymm4, [esi]   // Row0
+  vfmadd231ps ymm1, ymm4, [edi]   // Row1
+  vfmadd231ps ymm2, ymm4, [ebx]   // Row2
+  vfmadd231ps ymm3, ymm4, [edx]   // Row3
+  add esi, 32
+  add edi, 32
+  add ebx, 32
+  add edx, 32
+  add eax, 32
+  dec ecx
+  jnz @Loop8
+
+@Reduce:
+  // Single accumulator group: no ymm4..7 merge needed (the Win64 kernel's
+  // second accumulator group does not exist in this YMM0-YMM7-only port).
+  // Horizontal reduction: per 128-bit lane (r0, r1, r2, r3), fold the lanes.
+  vhaddps ymm0, ymm0, ymm1
+  vhaddps ymm2, ymm2, ymm3
+  vhaddps ymm0, ymm0, ymm2
+  vextractf128 xmm1, ymm0, 1
+  vaddps xmm0, xmm0, xmm1     // xmm0 = [s0, s1, s2, s3]
+
+  pop ecx                     // ecx = PtrC
+  vmovups xmm1, [ecx]
+  vaddps xmm0, xmm0, xmm1     // += : accumulate into the existing values
+  vmovups [ecx], xmm0
+  vzeroupper
+
+  pop edi
+  pop esi
+  pop ebx
 end;
 
 {-----------------------------------------------------------------------------
