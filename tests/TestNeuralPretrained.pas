@@ -16032,6 +16032,10 @@ begin
     AssertEquals('one prefill window fed', 1, Engine.LastPrefillWindows);
     AssertEquals('linears of the net', LinearCount,
       CheckInt4Linears(Engine.NN, 'net', true));
+    // The chat engine arms FuseOpenCLResidualSums: 'QG9 residual fusion' below
+    // compares a fusing net with one that does not.
+    AssertTrue('residual fusions planned on the net',
+      Engine.NN.OpenCLResidualFusionCount() > 0);
     // StepForwardToHidden: a prefill window stops before the LM head.
     AssertEquals('linears of the window twin', LinearCount,
       CheckInt4Linears(Engine.WindowNN, 'window twin', false));

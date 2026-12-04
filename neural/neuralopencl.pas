@@ -955,7 +955,8 @@ procedure SetGatedDeltaNetSlabs(pValue: integer);
 /// Whether an int4 linear whose only reader is a two-source TNNetSum adds the
 /// residual in its split-K reduce and writes the sum's buffer (the sum then
 /// launches nothing): true unless NEURAL_OPENCL_FUSE_RESIDUAL=0 (read once) or
-/// SetOpenCLFuseResidual(false). Read at every forward of such a linear.
+/// SetOpenCLFuseResidual(false). Read at every forward of such a linear on a
+/// net with TNNet.FuseOpenCLResidualSums.
 function OpenCLFuseResidual(): boolean;
 procedure SetOpenCLFuseResidual(pValue: boolean);
 

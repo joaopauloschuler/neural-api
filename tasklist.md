@@ -4555,6 +4555,48 @@ tools under `tools/` need no approval when they help the Pascal coding.
         on the 0.8B, about 1.03 x, at the keep line and inside the run-to-run
         noise; on the 4B (bound by the GPU) the removed exec is about 0.2 ms of
         14.6 ms (P1 rows), about 1.01 x.
+        Changed 2026-12-04, after the review of commit 1af0cf3c. (1) Wrong
+        result fixed: `TNNetSum.AppendInputLayers` also lists the sum's
+        `FPrevLayer` (the layer added before it, possibly an unrelated branch
+        M), so with `ShareOpenCLOutputsByLiveness` the liveness plan could give
+        the sum the slot of a layer H read only by M; the fused write landed
+        there when the linear ran and H overwrote it. `PlanOpenCLResidualFusion`
+        now fuses only when every input the sum lists is the linear or an
+        ancestor of it (the residual among them). New case of
+        `TestInt4GemvResidualFusionOpenCLParity` (the reviewer's net: Input; R,
+        L linears; H after Input; M; S = Sum([L, R]); Sum([S, M]); sharing on):
+        0 fusions planned and the result equal to the unfused one (max|diff| 0,
+        max|off| 1.88). With the new check removed it fails: 1 fusion planned,
+        max|diff| 2.32. (2) The fusion is opt-in per net: property
+        `TNNet.FuseOpenCLResidualSums` (default false, read by the plan at
+        `EnableOpenCL`; `NEURAL_OPENCL_FUSE_RESIDUAL=0` still turns it off). Its
+        contract: no caller reads the output of a fused linear unless that layer
+        is `OutputPinned` before `EnableOpenCL`, and no layer between the linear
+        and its sum reads the sum's previous-pass output. Reason: callers that
+        read an arbitrary layer (early-exit drafting and DoLa in
+        neuraldecode.pas, `ComputeFromLayerOutput`, a partial `Compute`) would
+        get the `FErrorProc` error. `TChatEngine.LoadModel` sets it on the main
+        net only (the window and tail twins run the tiled grid, which never
+        fuses). Checked in the chat path: `TChatEngine` and
+        `TNNetStreamingDecoder` read only the last layer and `HiddenLayer`
+        (the LM head's input, the final norm; the last layer with
+        `--omit-lm-head`), and `StepForwardToHidden` stops at that layer; no
+        chat code calls the early-exit or DoLa decoders; `--profile-sync` sets
+        `LayerProfiling`, which turns the fusion off. So no fused linear is read
+        there. (3) `TNNet.RegisterLayer` (every `AddLayer` / `AddLayerAfter`)
+        drops the plan of a net that has one; no re-plan. Tests: the QG9 test
+        sets the property; `TestQwen35ChatInt4OpenCLAgreement` asserts
+        `OpenCLResidualFusionCount` > 0 on the chat net.
+        Measured (Colab L4, qg-l4c, one binary, on = default against off =
+        `NEURAL_OPENCL_FUSE_RESIDUAL=0`, interleaved, `--int4 --gpu --greedy`,
+        18-token prompt, 256 tokens), decode tok/s min / median / max: 0.8B, 10
+        runs per side: on 192.6 / 195.6 / 198.0, off 182.9 / 184.7 / 187.0,
+        1.059 x (step 5.08 against 5.41 ms); 4B, 3 runs: on 67.5 / 67.6 / 67.6,
+        off 67.1 / 67.2 / 67.2, 1.006 x. 0.8B reply of 96 tokens identical on
+        and off, no error text. 'QG9 residual fusion': MaxRelDrift 0, 4/4,
+        16/16. `lazbuild -B ChatTerminal.lpi` exit 0. Suites: cpu 4105 tests 0
+        failures 140 s; avx2 4105 / 1 133 s; opencl 4105 / 6 169 s; the same 7
+        known tests.
   - [ ] QG10. The same mechanism for two more pairs. (a)
         `TNNetDepthwiseConv1D` + `TNNetSiLU` of the GDN branch:
         `cai_depthwise_conv1d_decode` (neural.cl:5337) takes an `ActFN`

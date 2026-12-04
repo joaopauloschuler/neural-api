@@ -2597,6 +2597,9 @@ begin
     // half kernel, so it must be assigned before the call below: that is
     // what sizes the half B buffer, and a later write does nothing.
     NN.OpenCLFP16 := Opt.ExperimentalFP16;
+    // No chat code reads a linear's output: the hidden state is the final
+    // norm's. The twins are not armed: their tiled grid never fuses.
+    NN.FuseOpenCLResidualSums := true;
     NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
       GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
     if Assigned(WindowNN) then

@@ -947,7 +947,8 @@ type
     // linear -> sum with the input -> int4 linear -> sum. On: no cai_volume_sum
     // launch, the output within 1e-6 of the switch-off output, a host read of a
     // fused linear reports the error; a second reader of a linear keeps its
-    // sum. Coded by Claude (AI).
+    // sum; so does a sum whose FPrevLayer is no ancestor of the linear
+    // (shared outputs on, result equal to unfused). Coded by Claude (AI).
     procedure TestInt4GemvResidualFusionOpenCLParity;
     // Tiled int8 / int4 GEMM for a window of columns (cai_dot_product_int8_tiled,
     // _tiled_h, _int4_tiled) vs the existing kernels over the same resident
@@ -82878,6 +82879,7 @@ var
         (Lin1 as TNNetConvolutionBase).WeightsQuantizedInt4 and
         (Lin2 as TNNetConvolutionBase).WeightsQuantizedInt4);
       NN.ForceOpenCL(True);
+      NN.FuseOpenCLResidualSums := true;
       NN.EnableOpenCL(PlatformId, DeviceId);
       try
         AssertEquals(Mode + 'planned fusions', Fusions,
@@ -82922,12 +82924,79 @@ var
             Lin1.ForceOutputOnRAM());
           AssertTrue(Mode + 'the host read is reported', Capture.Triggered and
             (Pos('NEURAL_OPENCL_FUSE_RESIDUAL', Capture.Message) > 0));
+          // A new layer may read a fused linear: AddLayer drops the plan.
+          NN.AddLayerAfter(TNNetIdentity.Create(), Lin1);
+          AssertEquals(Mode + 'no fusion after AddLayer', 0,
+            NN.OpenCLResidualFusionCount());
         end;
       finally
         NN.ForceOpenCL(False);
       end;
     finally
       Capture.Free;
+      OutOff.Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+
+  // ShareOpenCLOutputsByLiveness on. S = Sum([L, R]) lists M, the layer added
+  // before it, as FPrevLayer; M is no ancestor of L, so the liveness plan may
+  // give S the slot of H (read by M alone), which H writes after L ran.
+  procedure RunUnrelatedPrevLayerCase();
+  var
+    NN: TNNet;
+    Input, OutOff: TNNetVolume;
+    InputLayer, R, L, M, S: TNNetLayer;
+    PassCnt, i: integer;
+    Diff, MaxDiff, MaxAbs: TNeuralFloat;
+  begin
+    RandSeed := 20261204;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(1, 1, cWidth);
+    OutOff := TNNetVolume.Create();
+    try
+      InputLayer := NN.AddLayer(TNNetInput.Create(1, 1, cWidth, 1));
+      R := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      L := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(cWidth), InputLayer);
+      M := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      S := NN.AddLayer(TNNetSum.Create([L, R]));
+      NN.AddLayer(TNNetSum.Create([S, M]));
+      AssertTrue('unrelated FPrevLayer: the sum follows M', S.PrevLayer = M);
+      for i := 0 to Input.Size - 1 do Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+      NN.SetTrainable(False, False);
+      NN.QuantizeWeightsInt4();
+      NN.ShareOpenCLOutputsByLiveness := true;
+      NN.FuseOpenCLResidualSums := true;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        AssertTrue('unrelated FPrevLayer: outputs shared',
+          NN.OpenCLSharedOutputLayerCount() > 0);
+        AssertEquals('unrelated FPrevLayer: planned fusions', 0,
+          NN.OpenCLResidualFusionCount());
+        SetOpenCLFuseResidual(false);
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        OutOff.Copy(NN.GetLastLayer.Output);
+        SetOpenCLFuseResidual(true);
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        MaxDiff := 0;
+        MaxAbs := 0;
+        for i := 0 to OutOff.Size - 1 do
+        begin
+          Diff := Abs(OutOff.Raw[i] - NN.GetLastLayer.Output.Raw[i]);
+          if Diff > MaxDiff then MaxDiff := Diff;
+          if Abs(OutOff.Raw[i]) > MaxAbs then MaxAbs := Abs(OutOff.Raw[i]);
+        end;
+        WriteLn('  Int4 residual fusion unrelated FPrevLayer: max|on - off| = ',
+          MaxDiff:0:9, ' max|off| = ', MaxAbs:0:6);
+        AssertTrue('unrelated FPrevLayer: on against off: max |diff| = ' +
+          FloatToStr(MaxDiff) + ' must be <= 1e-6', MaxDiff <= 1e-6);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
       OutOff.Free;
       Input.Free;
       NN.Free;
@@ -82947,6 +83016,7 @@ begin
     SetOpenCLEventProfiling(true);
     RunCase({pSecondReader=}false);
     RunCase({pSecondReader=}true);
+    RunUnrelatedPrevLayerCase();
   finally
     SetOpenCLFuseResidual(FuseWas);
     SetOpenCLEventProfiling(ProfilingWas);

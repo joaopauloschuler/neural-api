@@ -21582,6 +21582,9 @@ type
       FOpenCLOwned: TList;
       FForceOpenCL: boolean;
       FShareOpenCLOutputsByLiveness: boolean;
+      FFuseOpenCLResidualSums: boolean;
+      // PlanOpenCLResidualFusion linked at least one linear to a sum.
+      FHasOpenCLResidualFusionPlan: boolean;
       // PlanOpenCLOutputSharing's result and the net's reference to each
       // shared output buffer.
       FOpenCLOutputPlan: TNNetOutputSlotPlan;
@@ -21593,10 +21596,11 @@ type
       // Gives each layer that CanShareOpenCLOutput a net-owned buffer reused by
       // liveness when ShareOpenCLOutputsByLiveness; the arming routines call it.
       procedure PlanOpenCLOutputSharing();
-      // Clears every residual fusion link; with pPlan, links each two-source
-      // TNNetSum of an inference net to its later source (by layer index, in
-      // either position) when that source is a TNNetConvolution read by the
-      // sum alone and the other source is an ancestor of it. The link only allows the fusion: whether it runs is
+      // Clears every residual fusion link; with pPlan and FuseOpenCLResidualSums,
+      // links each two-source TNNetSum of an inference net to its later source
+      // (by layer index, in either position) when that source is a
+      // TNNetConvolution read by the sum alone and every other input the sum
+      // lists (FPrevLayer too) is an ancestor of it. The link only allows the fusion: whether it runs is
       // decided per forward (int4 split-K pair, OpenCLFuseResidual, residency).
       procedure PlanOpenCLResidualFusion(pPlan: boolean);
       // Drops the plan and the net's references; DisableOpenCL and Destroy call it.
@@ -23676,6 +23680,14 @@ type
       // queue only). Caller requirements: see TNNet.PlanOutputSlotsByLiveness.
       property ShareOpenCLOutputsByLiveness: boolean
         read FShareOpenCLOutputsByLiveness write FShareOpenCLOutputsByLiveness;
+      // Read when armed (default false): an int4 linear read only by a TNNetSum
+      // writes the sum's output and its own stays unwritten (PlanOpenCLResidualFusion;
+      // NEURAL_OPENCL_FUSE_RESIDUAL=0 still turns it off). Caller requirements: no
+      // caller reads the output of a fused linear unless that layer is OutputPinned
+      // before EnableOpenCL, and no layer between the linear and its sum reads the
+      // sum's output of the previous forward. AddLayer drops the plan.
+      property FuseOpenCLResidualSums: boolean
+        read FFuseOpenCLResidualSums write FFuseOpenCLResidualSums;
       // True (default): the int8 FP16 consumers of one resident source bind one
       // half copy per forward instead of each casting it (one shared queue only).
       property ShareOpenCLHalfSourceCopies: boolean
@@ -147633,6 +147645,9 @@ begin
   {$IFDEF OpenCL}
   // Reads the layer's sources, so they must be set before RegisterLayer.
   if FLayerProfiling then pLayer.BuildResidencySources();
+  // The plan counted the readers of an older graph: the new layer may read a
+  // fused linear.
+  if FHasOpenCLResidualFusionPlan then PlanOpenCLResidualFusion({pPlan=}false);
   {$ENDIF}
 end;
 
@@ -151183,8 +151198,8 @@ end;
 
 // The linear's reduce writes the sum's buffer when the linear runs, so the
 // sum's buffer must be free then: every layer that held it before is an
-// ancestor of the sum (liveness plan), and with the residual an ancestor of the
-// linear every ancestor of the sum is an ancestor of the linear or the linear.
+// ancestor of the sum (liveness plan), and with every input of the sum the
+// linear or an ancestor of it every ancestor of the sum is one of those too.
 // Coded by Claude (AI).
 procedure TNNet.PlanOpenCLResidualFusion(pPlan: boolean);
 var
@@ -151195,7 +151210,7 @@ var
   Deps: TList;
   Layer, Dep, Lin, Residual: TNNetLayer;
   Sum: TNNetSum;
-  IsAncestor: boolean;
+  SumInputsFusable: boolean;
 
   // A layer of this net, by its own index; -1 otherwise.
   function IndexInNet(pLayer: TNNetLayer): integer;
@@ -151214,7 +151229,8 @@ begin
     Layer.FOutputFusedAway := false;
     Layer.FFusedResidualPending := false;
   end;
-  if (not pPlan) or (LastLayerIdx < 2) then exit;
+  FHasOpenCLResidualFusionPlan := false;
+  if (not pPlan) or (not FFuseOpenCLResidualSums) or (LastLayerIdx < 2) then exit;
   SetLength(ReaderCount, LastLayerIdx + 1);
   SetLength(Visited, LastLayerIdx + 1);
   SetLength(Stack, LastLayerIdx + 1);
@@ -151263,14 +151279,13 @@ begin
       if (LinIdx < 0) or (ResIdx < 0) or (ResIdx >= LinIdx) or
         (LinIdx >= LayerCnt) or (LinIdx = LastLayerIdx) or
         (ReaderCount[LinIdx] <> 1) then continue;
-      // Is the residual an ancestor of the linear? Reads of earlier layers only
+      // Visited: the linear and its ancestors. Reads of earlier layers only
       // (a read of a later one is a previous-pass read).
       for DepIdx := 0 to LastLayerIdx do Visited[DepIdx] := false;
-      IsAncestor := false;
       StackPos := 0;
       Stack[0] := LinIdx;
       Visited[LinIdx] := true;
-      while (StackPos >= 0) and not IsAncestor do
+      while StackPos >= 0 do
       begin
         Layer := FLayers[Stack[StackPos]];
         Dec(StackPos);
@@ -151281,15 +151296,29 @@ begin
         begin
           Dep := TNNetLayer(Deps[DepPos]);
           DepIdx := IndexInNet(Dep);
-          if (DepIdx < ResIdx) or (DepIdx >= Layer.LayerIdx) or Visited[DepIdx]
+          if (DepIdx < 0) or (DepIdx >= Layer.LayerIdx) or Visited[DepIdx]
             then continue;
-          if DepIdx = ResIdx then IsAncestor := true;
           Visited[DepIdx] := true;
           Inc(StackPos);
           Stack[StackPos] := DepIdx;
         end;
       end;
-      if IsAncestor then Lin.FFusedResidualSum := Sum;
+      // Every input the sum lists, its FPrevLayer too (the liveness plan counts
+      // it), is the linear or one of its ancestors; the residual is one of them.
+      SumInputsFusable := Visited[ResIdx];
+      Deps.Clear();
+      Sum.AppendInputLayers(Deps);
+      MaxDepPos := Deps.Count - 1;
+      for DepPos := 0 to MaxDepPos do
+      begin
+        DepIdx := IndexInNet(TNNetLayer(Deps[DepPos]));
+        if (DepIdx < 0) or not Visited[DepIdx] then SumInputsFusable := false;
+      end;
+      if SumInputsFusable then
+      begin
+        Lin.FFusedResidualSum := Sum;
+        FHasOpenCLResidualFusionPlan := true;
+      end;
     end;
   finally
     Deps.Free;
