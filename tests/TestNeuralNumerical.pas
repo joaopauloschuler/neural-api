@@ -950,6 +950,8 @@ type
     // axis; the launch counter proves the tiled path ran. Coded by Claude (AI).
     procedure TestTiledGemmInt8OpenCLParity;
     procedure TestTiledGemmInt4OpenCLParity;
+    // Int4 block scales as half (QG13): only when every scale is exact in
+    // half, then bit-equal to FP32 scales; else FP32. Coded by Claude (AI).
     procedure TestInt4HalfScalesOpenCLParity;
     // AutoTiledGemmCodesGrid: block for big column windows, else large; never
     // block below 128 columns or with over 20% padded columns. Coded by Claude (AI).
@@ -83289,21 +83291,40 @@ end;
 
 // --- Int4 block scales stored as half (QG13) ----------------------------------
 //
-// Two identical int4 pointwise nets, one armed with FP32 block scales and one
-// with TNNet.OpenCLFP16 (half block scales), run the same device paths: the split-K pair
-// (and, from 16 columns, the large tiled grid, the block grid, a forced tiled
-// K-split, then the split-K pair over the same codes). Each half-scale output
-// stays within 1e-3 x max|reference| of the FP32-scale output of the same
-// path, and the half net takes the same kernels (tiled launch counts and
-// lanes). Row 1 holds weights of about 1e-7, a block scale of about 1.25e-8
-// that half rounds to 0, so under identity or ReLU that row is exactly the
-// bias on the half path.
+// BlockScalesExactInHalf on single bit patterns, then two identical int4
+// pointwise nets, one armed with Int4HalfBlockScales off and one with it on,
+// run the same device paths: the split-K pair (and, from 16 columns, the large
+// tiled grid, the block grid, a forced tiled K-split, then the split-K pair
+// over the same codes). The weights are bf16 values, so every block scale
+// (the block's extreme / -8) is exact in half: the on side reports half
+// scales, takes the same kernels (tiled launch counts and lanes) and its
+// outputs EQUAL the FP32-scale outputs (the _hs kernels do the same float
+// operations on the same scale values). Row 1 is all zero (scale 0, exact),
+// so under identity or ReLU it is exactly the bias. Then row 1 alone gets a
+// scale a half cannot store exactly - about 1.25e-6 (half subnormal range),
+// 1.25e-8 (below the smallest half) or 1.25e5 (above 65504): the on side
+// reports FP32 scales and equals the off side.
 procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
 {$IFDEF OpenCL}
+const
+  skExact = 0;     // bf16 weights, row 1 zero: every scale exact in half
+  skSubnormal = 1; // row 1 weights about 1e-5: scale in the subnormal range
+  skTiny = 2;      // row 1 weights about 1e-7: scale under 6e-8
+  skHuge = 3;      // row 1 weights about 1e6: scale above 65504
+var
+  SwitchWas: boolean;
+  Patterns: array[0..2] of LongWord;
+
+  // BlockScalesExactInHalf of the single with bits pBits.
+  function ExactBits(pBits: LongWord): boolean;
+  begin
+    Result := BlockScalesExactInHalf(@pBits, 1);
+  end;
+
   procedure RunPointwise(const aName: string; pColumns, pInputs, pNeurons: integer;
     ActFn: TNeuralActivationFunction; ActDeriv: TNeuralActivationFunction;
-    pSuppressBias: integer; ExpectTiled, ExactTinyRow: boolean;
-    pSplit: integer = 0);
+    pSuppressBias: integer; ExpectTiled, ZeroRowIsBias: boolean;
+    pSplit: integer = 0; pKind: integer = skExact);
   const
     cPaths = 4; // large grid, block grid, forced split, split-K pair
   var
@@ -83316,10 +83337,13 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
     PlatformId: cl_platform_id;
     DeviceId: cl_device_id;
     Side, PathPos, i, Col: integer;
-    Diff, MaxDiff, MaxAbs, Tol, Expected, TinyDiff: TNeuralFloat;
+    Diff, MaxDiff, MaxAbs, Expected, ZeroRowDiff: TNeuralFloat;
+    ExpectHalf: boolean;
     procedure BuildNet(var pNN: TNNet; var pConv: TNNetConvolution);
     var
       NeuronCnt, WeightPos: integer;
+      Weights: TNNetVolume;
+      RowMagnitude: TNeuralFloat;
     begin
       RandSeed := 20261204;
       pNN := TNNet.Create();
@@ -83328,10 +83352,25 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
       pConv.ActivationFn := ActFn;
       pConv.ActivationFnDerivative := ActDeriv;
       pNN.AddLayer(pConv);
+      case pKind of
+        skSubnormal: RowMagnitude := 1e-5;
+        skTiny: RowMagnitude := 1e-7;
+        skHuge: RowMagnitude := 1e6;
+        else RowMagnitude := 0;
+      end;
       for NeuronCnt := 0 to pConv.Neurons.Count - 1 do
+      begin
         pConv.Neurons[NeuronCnt].BiasWeight := 0.25 * Sin(NeuronCnt * 0.3);
-      for WeightPos := 0 to pConv.Neurons[1].Weights.Size - 1 do
-        pConv.Neurons[1].Weights.Raw[WeightPos] := 1e-7 * Sin(WeightPos + 1);
+        Weights := pConv.Neurons[NeuronCnt].Weights;
+        for WeightPos := 0 to Weights.Size - 1 do
+        begin
+          if NeuronCnt = 1 then
+            Weights.Raw[WeightPos] := RowMagnitude * Sin(WeightPos + 1);
+          // A bf16 value: the 16 low bits of the single cleared.
+          PLongWord(@Weights.FData[WeightPos])^ :=
+            PLongWord(@Weights.FData[WeightPos])^ and $FFFF0000;
+        end;
+      end;
       pNN.UpdateWeights();
     end;
     procedure RunPath(pSide, pPath: integer);
@@ -83346,6 +83385,7 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
       AssertTrue('no OpenCL device: SKIP', true);
       Exit;
     end;
+    ExpectHalf := (pKind = skExact);
     Input := TNNetVolume.Create(pColumns, 1, pInputs);
     for i := 0 to Input.Size - 1 do
       Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
@@ -83362,7 +83402,7 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
         Convs[Side].SetTrainable(False, False);
         NNs[Side].QuantizeWeightsInt4();
         // Read when EnableOpenCL arms the codes.
-        NNs[Side].OpenCLFP16 := (Side = 1);
+        SetInt4HalfBlockScales(Side = 1);
         try
           NNs[Side].ForceOpenCL(True);
           NNs[Side].EnableOpenCL(PlatformId, DeviceId);
@@ -83387,7 +83427,8 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
           SetTiledGemmMinColumns(0);
           RunPath(Side, 3);
           AssertTrue('Int4HalfScales ' + aName + ' side ' + IntToStr(Side) +
-            ' scale format', Convs[Side].OpenCLHalfBlockScales() = (Side = 1));
+            ' scale format', Convs[Side].OpenCLHalfBlockScales() =
+            ((Side = 1) and ExpectHalf));
         finally
           SetTiledGemmMinColumns(csTiledGemmMinColumns);
           SetTiledGemmCodesGrid(tgcAuto);
@@ -83417,7 +83458,7 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
             Outs[0, PathPos].Size, Outs[1, PathPos].Size);
           MaxDiff := 0;
           MaxAbs := 0;
-          TinyDiff := 0;
+          ZeroRowDiff := 0;
           for i := 0 to Outs[0, PathPos].Size - 1 do
           begin
             Diff := Abs(Outs[0, PathPos].Raw[i] - Outs[1, PathPos].Raw[i]);
@@ -83429,19 +83470,19 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
           for Col := 0 to pColumns - 1 do
           begin
             Diff := Abs(Outs[1, PathPos][Col, 0, 1] - Expected);
-            if Diff > TinyDiff then TinyDiff := Diff;
+            if Diff > ZeroRowDiff then ZeroRowDiff := Diff;
           end;
-          Tol := 1e-3 * MaxAbs;
           WriteLn('  Int4HalfScales ', aName, ' path ', PathPos,
-            ': half vs FP32 scales max|diff|=', MaxDiff:0:9, ' max|ref|=',
-            MaxAbs:0:6, ' tiny row vs bias=', TinyDiff:0:9);
+            ': on vs off max|diff|=', MaxDiff:0:9, ' max|ref|=',
+            MaxAbs:0:6, ' row 1 vs bias=', ZeroRowDiff:0:9);
+          // Half scales equal to the FP32 ones give the same float operations.
           AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
-            ': max |diff| = ' + FloatToStr(MaxDiff) + ' must be <= ' +
-            FloatToStr(Tol), MaxDiff <= Tol);
-          if ExactTinyRow then
+            ': on and off must be equal, max |diff| = ' + FloatToStr(MaxDiff),
+            MaxDiff = 0);
+          if ExpectHalf and ZeroRowIsBias then
             AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
-              ': the row of scale 1.25e-8 must be the bias, |diff| = ' +
-              FloatToStr(TinyDiff), TinyDiff < 1e-6);
+              ': the zero row must be the bias, |diff| = ' +
+              FloatToStr(ZeroRowDiff), ZeroRowDiff < 1e-6);
         end;
     finally
       for Side := 0 to 1 do
@@ -83453,31 +83494,74 @@ procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
     end;
   end;
 begin
-  // GEMV shapes of TestInt4OpenCLParity / TestTiledGemmInt4OpenCLParity
-  // (split-K pair only): 64 blocks over 16 slabs; 3 blocks, KSplits = 1.
-  RunPointwise('1 col 2048x512 identity bias', 1, 2048, 512,
-    @Identity, @IdentityDerivative, 0, false, true);
-  RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
-    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
-  RunPointwise('1 col 96x64 relu bias', 1, 96, 64,
-    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
-  RunPointwise('7 col 96x64 identity nobias', 7, 96, 64,
-    @Identity, @IdentityDerivative, 1, false, true);
-  // Tiled shapes of TestTiledGemmInt4OpenCLParity.
-  RunPointwise('16 col 96x200 relu bias', 16, 96, 200,
-    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, true, 2);
-  RunPointwise('64 col 2080x130 identity nobias', 64, 2080, 130,
-    @Identity, @IdentityDerivative, 1, true, true, 4);
-  RunPointwise('130 col 160x257 swish bias', 130, 160, 257,
-    @Swish, @SwishDerivative, 0, true, false, 2);
-  RunPointwise('17 col 64x5 identity nobias', 17, 64, 5,
-    @Identity, @IdentityDerivative, 1, true, true);
-  RunPointwise('17 col 64x515 identity nobias', 17, 64, 515,
-    @Identity, @IdentityDerivative, 1, true, true, 2);
-  RunPointwise('136 col 96x262 swish bias', 136, 96, 262,
-    @Swish, @SwishDerivative, 0, true, false);
-  RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
-    @Identity, @IdentityDerivative, 1, true, true);
+  AssertTrue('exact: +0', ExactBits($00000000));
+  AssertTrue('exact: -0', ExactBits($80000000));
+  AssertTrue('exact: 1.0', ExactBits($3F800000));
+  AssertTrue('exact: -65504 (largest half)', ExactBits($C77FE000));
+  AssertTrue('exact: 2^-14 (smallest normal half)', ExactBits($38800000));
+  AssertTrue('exact: bf16 0.1 / -8', ExactBits($BC4C0000));
+  AssertFalse('not exact: 0.1 (23 mantissa bits)', ExactBits($3DCCCCCD));
+  AssertFalse('not exact: 1 + 2^-11 (11 mantissa bits)', ExactBits($3F801000));
+  AssertFalse('not exact: 65520 (rounds to inf)', ExactBits($477FF000));
+  AssertFalse('not exact: 2^-15 (half subnormal)', ExactBits($38000000));
+  AssertFalse('not exact: 1.25e-8 (rounds to 0)', ExactBits($3256BF95));
+  AssertFalse('not exact: inf', ExactBits($7F800000));
+  AssertFalse('not exact: NaN', ExactBits($7FC00000));
+  Patterns[0] := $3F800000;
+  Patterns[1] := $00000000;
+  Patterns[2] := $38000000;
+  AssertTrue('exact: the first 2 of [1.0, 0, 2^-15]',
+    BlockScalesExactInHalf(@Patterns[0], 2));
+  AssertFalse('not exact: [1.0, 0, 2^-15]',
+    BlockScalesExactInHalf(@Patterns[0], 3));
+  SwitchWas := Int4HalfBlockScales();
+  try
+    // GEMV shapes of TestInt4OpenCLParity / TestTiledGemmInt4OpenCLParity
+    // (split-K pair only): 64 blocks over 16 slabs; 3 blocks, KSplits = 1.
+    RunPointwise('1 col 2048x512 identity bias', 1, 2048, 512,
+      @Identity, @IdentityDerivative, 0, false, true);
+    RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+    RunPointwise('1 col 96x64 relu bias', 1, 96, 64,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+    RunPointwise('7 col 96x64 identity nobias', 7, 96, 64,
+      @Identity, @IdentityDerivative, 1, false, true);
+    // Tiled shapes of TestTiledGemmInt4OpenCLParity.
+    RunPointwise('16 col 96x200 relu bias', 16, 96, 200,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, true, 2);
+    RunPointwise('64 col 2080x130 identity nobias', 64, 2080, 130,
+      @Identity, @IdentityDerivative, 1, true, true, 4);
+    RunPointwise('130 col 160x257 swish bias', 130, 160, 257,
+      @Swish, @SwishDerivative, 0, true, false, 2);
+    RunPointwise('17 col 64x5 identity nobias', 17, 64, 5,
+      @Identity, @IdentityDerivative, 1, true, true);
+    RunPointwise('17 col 64x515 identity nobias', 17, 64, 515,
+      @Identity, @IdentityDerivative, 1, true, true, 2);
+    RunPointwise('136 col 96x262 swish bias', 136, 96, 262,
+      @Swish, @SwishDerivative, 0, true, false);
+    RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
+      @Identity, @IdentityDerivative, 1, true, true);
+    // One scale a half cannot store exactly keeps the layer on FP32 scales:
+    // the split-K pair and the tiled kernels.
+    RunPointwise('1 col 2048x96 relu bias subnormal', 1, 2048, 96,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
+      0, skSubnormal);
+    RunPointwise('16 col 96x200 relu bias subnormal', 16, 96, 200,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
+      2, skSubnormal);
+    RunPointwise('1 col 2048x96 relu bias tiny', 1, 2048, 96,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
+      0, skTiny);
+    RunPointwise('16 col 96x200 relu bias tiny', 16, 96, 200,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
+      2, skTiny);
+    RunPointwise('1 col 2048x96 identity bias huge', 1, 2048, 96,
+      @Identity, @IdentityDerivative, 0, false, false, 0, skHuge);
+    RunPointwise('16 col 96x200 identity bias huge', 16, 96, 200,
+      @Identity, @IdentityDerivative, 0, true, false, 2, skHuge);
+  finally
+    SetInt4HalfBlockScales(SwitchWas);
+  end;
 end;
 {$ELSE}
 begin

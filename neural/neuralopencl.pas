@@ -457,8 +457,9 @@ type
       FCapBlockScales: csize_t;
       FSplitKInt4Kernel: cl_kernel;
       /// FBlockScalesBuffer holds one half per block instead of one float
-      /// (pHalfScales of PrepareForComputeInt4; a borrower takes the
-      /// owner's), so the int4 kernels are the _hs twins. Coded by Claude (AI).
+      /// (pHalfScales of PrepareForComputeInt4 and every scale exact in
+      /// half; a borrower takes the owner's), so the int4 kernels are the _hs
+      /// twins. Coded by Claude (AI).
       FHalfBlockScales: boolean;
       /// FP16 ACTIVATION MODE (cai_dot_product_int8_h and its split-K twin).
       /// The A operand is unchanged - int8 codes and FP32 scales; only B, the
@@ -788,7 +789,9 @@ type
       /// scale[a + blk*NumAs]. pSize must be a multiple of 32. Blocking
       /// uploads, as PrepareForComputeInt8. pHalfScales stores the block
       /// scales as half in OpenCL memory (narrowed once by cai_f32_to_half),
-      /// read by the _hs kernels. Coded by Claude (AI).
+      /// read by the _hs kernels, when BlockScalesExactInHalf holds for all of
+      /// them; otherwise they stay FP32, so the result never changes.
+      /// Coded by Claude (AI).
       function PrepareForComputeInt4(pPacked, pBlockScales: Pointer;
         NumAs, pSize: longint; VBs: TNNetVolume;
         pHalfScales: boolean = false): integer;
@@ -957,6 +960,18 @@ function TiledGemmStepsPerSplit(pSize, pSplits: integer): integer;
 /// true unless NEURAL_OPENCL_IMPLICIT_CONV=0 or SetOpenCLImplicitConv(false).
 function OpenCLImplicitConvEnabled(): boolean;
 procedure SetOpenCLImplicitConv(pValue: boolean);
+
+/// Whether int4 layers armed on OpenCL may keep their block scales as half
+/// (PrepareForComputeInt4 still keeps FP32 when a scale is not exact in half):
+/// true unless NEURAL_INT4_HALF_SCALES=0 (read once) or
+/// SetInt4HalfBlockScales(false). Read when a layer arms its codes.
+function Int4HalfBlockScales(): boolean;
+procedure SetInt4HalfBlockScales(pValue: boolean);
+/// True when each of the pCount FP32 values at pScales is zero or a normal
+/// half exactly (bit tests, no rounding), so narrowing them to half and
+/// reading them back gives the same bits. Half subnormals count as not
+/// exact: their round trip would rest on the device's denormal handling.
+function BlockScalesExactInHalf(pScales: Pointer; pCount: longint): boolean;
 
 /// Event timing of every kernel launch: false unless NEURAL_OPENCL_EVENT_PROFILE=1
 /// (read once) or SetOpenCLEventProfiling(true); only queues created after see it.
@@ -1670,8 +1685,9 @@ begin
   // cai_dot_product_int4_splitk reads FP32 activations only.
   FFP16Activations := false;
 
-  FHalfBlockScales := pHalfScales;
   BlockCount := FNumAs * (FSize div 32);
+  FHalfBlockScales := pHalfScales and
+    BlockScalesExactInHalf(pBlockScales, BlockCount);
   NeededPacked := csize_t(FNumAs) * (FSize div 2);
   NeededBlockScales := csize_t(BlockCount) * csNeuralFloatSize;
   NeededScales := FNumAs * csNeuralFloatSize;
@@ -2243,6 +2259,50 @@ procedure SetOpenCLImplicitConv(pValue: boolean);
 begin
   vOpenCLImplicitConvLoaded := true;
   vOpenCLImplicitConv := pValue;
+end;
+
+var
+  vInt4HalfBlockScalesLoaded: boolean = false;
+  vInt4HalfBlockScales: boolean = true;
+
+function Int4HalfBlockScales(): boolean;
+begin
+  if not vInt4HalfBlockScalesLoaded then
+  begin
+    vInt4HalfBlockScalesLoaded := true;
+    vInt4HalfBlockScales :=
+      GetEnvironmentVariable('NEURAL_INT4_HALF_SCALES') <> '0';
+  end;
+  Result := vInt4HalfBlockScales;
+end;
+
+procedure SetInt4HalfBlockScales(pValue: boolean);
+begin
+  vInt4HalfBlockScalesLoaded := true;
+  vInt4HalfBlockScales := pValue;
+end;
+
+// Half normals: FP32 biased exponent 113..142 (2^-14 .. 2^15) and the 13
+// mantissa bits a half lacks all zero. Coded by Claude (AI).
+function BlockScalesExactInHalf(pScales: Pointer; pCount: longint): boolean;
+var
+  Bits: PLongWord;
+  Magnitude, Exponent: LongWord;
+  ScalePos: longint;
+begin
+  Result := false;
+  Bits := PLongWord(pScales);
+  for ScalePos := 0 to pCount - 1 do
+  begin
+    Magnitude := Bits[ScalePos] and $7FFFFFFF;
+    if Magnitude <> 0 then
+    begin
+      Exponent := Magnitude shr 23;
+      if (Exponent < 113) or (Exponent > 142) or
+        ((Magnitude and $1FFF) <> 0) then exit;
+    end;
+  end;
+  Result := true;
 end;
 
 const

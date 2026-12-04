@@ -15887,7 +15887,8 @@ begin
 end;
 {$ENDIF}
 
-// tiny_qwen3_5_w32, --int4 --gpu: linears int4 on OpenCL, exact against itself, --prefill-window 4 agrees. A later
+// tiny_qwen3_5_w32 with its weights rounded to bf16 (so QG13's half block scales apply to every linear), --int4 --gpu:
+// linears int4 on OpenCL, exact against itself, --prefill-window 4 agrees. A later
 // subtask adds its switch as one line: AssertAgreement('QGn name', [], [], @Getter, @Setter). Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35ChatInt4OpenCLAgreement;
 {$IFDEF OpenCL}
@@ -15900,8 +15901,6 @@ const
   // 1 attention block x {q, k, v, o, gate|up, down} + the LM head.
   LinearCount = 22;
   MaxSwitchDrift = 1e-4;
-  // QG13 rounds every block scale to half (at most 4.9e-4 relative).
-  MaxHalfScalesDrift = 2e-3;
 var
   Dir, ErrorMsg: string;
   Prompt: TNeuralIntegerArray;
@@ -15910,6 +15909,32 @@ var
   Opt: TChatOptions;
   TokenPos, ArgmaxAgree, FirstFreeRunDiff: integer;
   MaxRelDrift: double;
+  HalfScalesWas: boolean;
+
+  // Clears the 16 low bits of every F32 value of the safetensors file
+  // FileName (all of this fixture's tensors are F32): each weight becomes a
+  // bf16 value, as in the real checkpoints, so every int4 block scale (the
+  // block's extreme / -8) is exact in half and QG13 keeps half scales.
+  procedure RoundSafetensorsToBf16(const FileName: string);
+  var
+    Stream: TMemoryStream;
+    HeaderLen: QWord;
+    Bits: PLongWord;
+    WordPos, WordCount: int64;
+  begin
+    Stream := TMemoryStream.Create();
+    try
+      Stream.LoadFromFile(FileName);
+      HeaderLen := LEtoN(PQWord(Stream.Memory)^);
+      Bits := PLongWord(PByte(Stream.Memory) + 8 + HeaderLen);
+      WordCount := (Stream.Size - 8 - int64(HeaderLen)) div 4;
+      for WordPos := 0 to WordCount - 1 do
+        Bits[WordPos] := NtoLE(LEtoN(Bits[WordPos]) and $FFFF0000);
+      Stream.SaveToFile(FileName);
+    finally
+      Stream.Free;
+    end;
+  end;
 
   // --int4 --ctx Ctx, then Device, then Extra.
   function Int4Flags(const Device: string;
@@ -15948,8 +15973,13 @@ var
         AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) + ' is int4',
           TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4);
         if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
+        begin
           AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
             ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+          // QG13 on, bf16 weights: every scale is exact in half.
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' has half block scales', Layer.OpenCLHalfBlockScales());
+        end;
       end;
     end;
     AssertEquals(NetName + ': int4 layers = linears', Result, Int4Count);
@@ -15957,12 +15987,9 @@ var
 
   // The rule of the entry for a switch or a flag: CandExtra (switch on)
   // against RefExtra (switch off) under --int4 --gpu.
-  // MaxDrift and CheckReply: a subtask that states its own tolerance (QG13:
-  // drift and argmax only, the greedy reply is printed, not checked).
   procedure AssertAgreement(const CaseName: string;
     const RefExtra, CandExtra: array of string;
-    SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter;
-    MaxDrift: double = MaxSwitchDrift; CheckReply: boolean = true);
+    SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter);
   begin
     RunChatLogitAgreement(Dir, Int4Flags('--gpu', RefExtra),
       Int4Flags('--gpu', CandExtra), '', Prompt, PositionCount, TokenCount,
@@ -15971,15 +15998,17 @@ var
       'FirstFreeRunDiff=%d/%d', [CaseName, MaxRelDrift, ArgmaxAgree,
       PositionCount, FirstFreeRunDiff, TokenCount]));
     AssertTrue(CaseName + ': MaxRelDrift ' + FloatToStr(MaxRelDrift) +
-      ' above ' + FloatToStr(MaxDrift), MaxRelDrift <= MaxDrift);
+      ' above ' + FloatToStr(MaxSwitchDrift), MaxRelDrift <= MaxSwitchDrift);
     AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
-    if CheckReply then
-      AssertEquals(CaseName + ': greedy replies agree', TokenCount,
-        FirstFreeRunDiff);
+    AssertEquals(CaseName + ': greedy replies agree', TokenCount,
+      FirstFreeRunDiff);
   end;
 
 begin
   Dir := MakeChatModelDir('qwen3_5_w32');
+  RoundSafetensorsToBf16(Dir + 'model.safetensors');
+  HalfScalesWas := Int4HalfBlockScales();
+  SetInt4HalfBlockScales(true);
   SetLength(Prompt, PromptLen);
   // Ids 0 and 1 are the tokenizer's <|endoftext|> and <|im_end|>.
   for TokenPos := 0 to PromptLen - 1 do
@@ -16014,8 +16043,8 @@ begin
       nil, nil);
     AssertAgreement('QG12 GDN slabs', [], [], @GatedDeltaNetSlabsOn,
       @SetGatedDeltaNetSlabsOn);
-    AssertAgreement('QG13 int4 half scales', [], ['--experimental-fp16'], nil,
-      nil, MaxHalfScalesDrift, false);
+    AssertAgreement('QG13 int4 half scales', [], [], @Int4HalfBlockScales,
+      @SetInt4HalfBlockScales);
 
     // The CPU int4 forward multiplies int8 input codes, the OpenCL one FP32
     // inputs: the drift is printed, not limited.
@@ -16026,6 +16055,7 @@ begin
       'ArgmaxAgree=%d/%d FirstFreeRunDiff=%d/%d', [MaxRelDrift, ArgmaxAgree,
       PositionCount, FirstFreeRunDiff, TokenCount]));
   finally
+    SetInt4HalfBlockScales(HalfScalesWas);
     Args.Free;
     Engine.Free;
     RemoveChatModelDir(Dir);

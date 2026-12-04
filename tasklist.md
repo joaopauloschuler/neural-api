@@ -4683,7 +4683,10 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Results change: a Q4_0 tensor of a `.gguf` checkpoint stores its
         scales as half already and stays exact; a row the loader
         quantized gets each block scale rounded by at most 4.9e-4
-        relative, and a block scale under 6e-8 becomes 0. Tolerance,
+        relative while the half is normal (scale 6.1e-5 to 65504); below
+        that a subnormal half keeps fewer bits (about 2% near 1e-6), a
+        block scale under 6e-8 becomes 0 and one above 65504 becomes inf
+        (see "Changed 2026-12-04" below: such a layer now keeps FP32). Tolerance,
         stated instead of the general rule: kernel tests within 1e-3 x
         max|reference| of the FP32-scale path; `TestChatReducedPrecisionRealCheckpoint`
         (RP1) on the 0.8B, switch on against off, argmax equal at 32 of
@@ -4766,6 +4769,58 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Suites on the final tree (session, `run_suite_nocg.sh`): cpu 4104
         tests 0 failures 141 s; avx2 4104 / 1 133 s; opencl 4104 / 6 168 s;
         the same 7 known tests. `lazbuild -B ChatTerminal.lpi` exit 0.
+        Changed 2026-12-04 (after review): half scales are on by default
+        under `--int4 --gpu` and apply to a layer only when every block
+        scale is exact in half, so results equal the FP32 scales.
+        Review defects removed: (1) `--experimental-fp16` under `--int4` had
+        set `TNNet.OpenCLFP16`, which turned on half activations in every
+        layer left int8; (2) a scale outside the half normal range was
+        narrowed silently. Built: `BlockScalesExactInHalf` (neuralopencl.pas;
+        zero, or FP32 exponent 113..142 with the 13 low mantissa bits zero;
+        half subnormals count as not exact, so the result does not depend
+        on the device's denormal handling); `PrepareForComputeInt4` keeps
+        FP32 scales unless it holds for all scales of the layer. Switch
+        `NEURAL_INT4_HALF_SCALES` (0 = off) with `Int4HalfBlockScales` /
+        `SetInt4HalfBlockScales`; `PrepareInt4DotCL` passes the switch, not
+        `OpenCLFP16`. The chat engine code and texts of `--experimental-fp16`
+        are as before 303d5f43 (ignored under `--int4`); a startup notice
+        "[--int4 with --gpu: block scales stored as half in N of M int4
+        layers ...]"; one sentence in the `--int4` row of the ChatTerminal
+        README. Tool `tools/qg13_scale_check.py` lists the tensors with a
+        block scale outside the half normal range.
+        Counts (notice): 4B 169 of 169 layers half; 0.8B 126 of 127 (the
+        one left FP32 is layer 0 `in_proj_qkv`: 448 of 196608 blocks have a
+        scale under 2^-14, down to 1.5e-38). On the 4B only the visual
+        tower's `linear_fc1` tensors have such blocks, and chat does not
+        load them.
+        Measured (one binary, interleaved, `tools/qg3_runs.py`, `--int4
+        --gpu --greedy`, 256 tokens, on = default against
+        `NEURAL_INT4_HALF_SCALES=0`; logs `/content/qg13b/`), decode tok/s
+        min / median / max: 4B, 3 runs: off 63.5 / 63.6 / 63.7, on 68.0 /
+        68.2 / 68.3, 1.072 x. 0.8B, 10 runs: off 178.7 / 180.3 / 185.1, on
+        180.0 / 181.6 / 185.1, 1.007 x. Keep rule passed. The greedy reply
+        (256 tokens) is identical in all 6 runs on the 4B and all 20 on the
+        0.8B.
+        Tests. `TestInt4HalfScalesOpenCLParity`: `BlockScalesExactInHalf` on
+        15 bit patterns; the 11 shapes with bf16 weights and an all-zero row
+        1: on reports half scales, off FP32, the same tiled launches and
+        lanes, outputs equal (max |diff| = 0 required; the `_hs` kernels do
+        the same float operations on the same values), the zero row equals
+        the bias; then row 1 with a scale of about 1.25e-6 (subnormal
+        range), 1.25e-8 and 1.25e5, on the split-K pair and the tiled
+        kernels: on reports FP32 scales and equals off. QG2 case
+        'QG13 int4 half scales' in the standard form
+        (`@Int4HalfBlockScales`, `@SetInt4HalfBlockScales`, drift <= 1e-4,
+        reply checked); the fixture's random FP32 weights give no exact
+        scale, so the test rounds its copy of `tiny_qwen3_5_w32` to bf16
+        (16 low bits cleared) and asserts through `OpenCLHalfBlockScales`
+        that every linear of the net and the window twin has half scales;
+        `AssertAgreement` lost `MaxDrift` / `CheckReply`. Results: the
+        parity test max |diff| 0 on all 44 path comparisons; QG13 case
+        MaxRelDrift 0, argmax 4/4, reply 16/16.
+        Suites (session, `run_suite_nocg.sh`): opencl 4104 tests 6 failures
+        168 s; cpu 4104 / 0 140 s; avx2 4104 / 1 133 s; the same 7 known
+        tests. `lazbuild -B ChatTerminal.lpi` exit 0 (22.0 s).
         Group (d), prefill default.
   - [x] QG14. Default prefill window under `--gpu`. Today a prompt is
         prefilled one token per forward unless the user passes
