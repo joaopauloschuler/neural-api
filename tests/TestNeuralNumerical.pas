@@ -835,6 +835,9 @@ type
     // output with a sentinel and asserts nothing overwrote it. Coded by Claude (AI).
     procedure TestPointwiseConvResidentInputOpenCLParity;
     procedure TestLayerProfilingOpenCLCounts;
+    // SetOpenCLEventProfiling on: each kernel name counts PassCount times its
+    // launches of one forward; off: no profiling flag and an empty report.
+    procedure TestOpenCLEventProfileCounts;
     // TNNet.ComputeFromLayerOutput feeds the last layer back into the input
     // inside OpenCL memory: one upload, one download, host round-trip parity.
     procedure TestComputeFromLayerOutputOpenCL;
@@ -77353,6 +77356,131 @@ begin
       Input.Free;
       NN.Free;
     end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Per-kernel event timing (neuralopencl.pas) on a two-linear net, with shared
+// and with private kernels. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestOpenCLEventProfileCounts;
+{$IFDEF OpenCL}
+const
+  PassCount = 3;
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  PointwiseConv: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  PassCnt, KernelModeCnt, ProfilingCnt, NamePos, OnePassPos: integer;
+  OnePass, Passes: TOpenCLKernelProfileArray;
+  ExecutionNsTotal: Int64;
+  ProfilingWas, ProfilingOn: boolean;
+  Mode: string;
+
+  // The queue of a cai_dot_product kernel of NN (the net's queue when the
+  // kernels are shared, a private one otherwise).
+  function QueueIsProfiled(): boolean;
+  var
+    QueueProperties: cl_command_queue_properties;
+    SizeRet: csize_t;
+    Kernel: TNeuralKernel;
+  begin
+    QueueProperties := 0;
+    SizeRet := 0;
+    Kernel := NN.GetKernel('cai_dot_product');
+    try
+      AssertEquals(Mode + 'clGetCommandQueueInfo', CL_SUCCESS,
+        clGetCommandQueueInfo(Kernel.Commands, CL_QUEUE_PROPERTIES,
+        SizeOf(QueueProperties), @QueueProperties, SizeRet));
+    finally
+      NN.FreeKernelIfNotShared('cai_dot_product', Kernel);
+    end;
+    Result := (QueueProperties and CL_QUEUE_PROFILING_ENABLE) <> 0;
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  ProfilingWas := OpenCLEventProfiling();
+  try
+    for KernelModeCnt := 0 to 1 do
+      for ProfilingCnt := 0 to 1 do
+      begin
+        ProfilingOn := ProfilingCnt = 1;
+        Mode := Format('shared %s, profiling %s: ',
+          [BoolToStr(KernelModeCnt = 0, true), BoolToStr(ProfilingOn, true)]);
+        SetOpenCLEventProfiling(ProfilingOn);
+        ClearOpenCLKernelProfile();
+        NN := TNNet.Create();
+        Input := TNNetVolume.Create(6, 6, 8);
+        try
+          NN.AddLayer(TNNetInput.Create(6, 6, 8, 1));
+          NN.AddLayer(TNNetPointwiseConvLinear.Create(16));
+          PointwiseConv := NN.AddLayer(TNNetPointwiseConvLinear.Create(4));
+          NN.SetTrainable(False, False);
+          Input.FillForDebug();
+          NN.ForceOpenCL(True);
+          NN.EnableOpenCL(PlatformId, DeviceId,
+            {pHasSharedKernel=}KernelModeCnt = 0);
+          AssertEquals(Mode + 'queue profiling flag', ProfilingOn,
+            QueueIsProfiled());
+          // The first forward uploads the weights; the next ones repeat.
+          NN.Compute(Input);
+          ClearOpenCLKernelProfile();
+          NN.Compute(Input);
+          OnePass := OpenCLKernelProfileTable();
+          ClearOpenCLKernelProfile();
+          for PassCnt := 1 to PassCount do NN.Compute(Input);
+          Passes := OpenCLKernelProfileTable();
+          AssertTrue(Mode + 'pointwise conv on OpenCL',
+            PointwiseConv.ForwardGPUCnt > 0);
+          if not ProfilingOn then
+          begin
+            AssertEquals(Mode + 'no kernel timed', 0, Length(Passes));
+            AssertEquals(Mode + 'empty report', '',
+              OpenCLKernelProfileReport(PassCount));
+            continue;
+          end;
+          AssertTrue(Mode + 'one forward timed a launch', Length(OnePass) > 0);
+          AssertEquals(Mode + 'same kernel names', Length(OnePass),
+            Length(Passes));
+          ExecutionNsTotal := 0;
+          for NamePos := 0 to High(Passes) do
+          begin
+            OnePassPos := 0;
+            while (OnePassPos <= High(OnePass)) and
+              (OnePass[OnePassPos].KernelName <> Passes[NamePos].KernelName) do
+              Inc(OnePassPos);
+            AssertTrue(Mode + Passes[NamePos].KernelName + ' in one forward',
+              OnePassPos <= High(OnePass));
+            AssertEquals(Mode + Passes[NamePos].KernelName + ' launches',
+              PassCount * OnePass[OnePassPos].LaunchCount,
+              Passes[NamePos].LaunchCount);
+            AssertTrue(Mode + Passes[NamePos].KernelName + ' times >= 0',
+              (Passes[NamePos].ExecutionNs >= 0) and
+              (Passes[NamePos].WaitNs >= 0));
+            Inc(ExecutionNsTotal, Passes[NamePos].ExecutionNs);
+          end;
+          AssertTrue(Mode + 'positive execution time', ExecutionNsTotal > 0);
+          AssertTrue(Mode + 'report names the kernels',
+            Pos(Passes[0].KernelName, OpenCLKernelProfileReport(PassCount)) > 0);
+        finally
+          NN.ForceOpenCL(False);
+          Input.Free;
+          NN.Free;
+        end;
+      end;
+  finally
+    SetOpenCLEventProfiling(ProfilingWas);
+    ClearOpenCLKernelProfile();
   end;
 end;
 {$ELSE}

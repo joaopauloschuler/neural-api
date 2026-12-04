@@ -116,6 +116,13 @@ type
     UploadCount, UploadBytes, DownloadCount, DownloadBytes: Int64;
   end;
 
+  // Event timing of one kernel name: launches, END - START and START - QUEUED.
+  TOpenCLKernelProfile = record
+    KernelName: string;
+    LaunchCount, ExecutionNs, WaitNs: Int64;
+  end;
+  TOpenCLKernelProfileArray = array of TOpenCLKernelProfile;
+
   { TEasyOpenCL }
   TEasyOpenCL = class(TMObject)
   private
@@ -157,6 +164,11 @@ type
     FQueueScratch: cl_mem;
     FQueueScratchBytes: csize_t;
     FQueueScratchGeneration: integer;
+    // Queue owner only, allocated with a queue created under
+    // OpenCLEventProfiling: the launches not yet read, with their kernels.
+    FProfiledEvents: array of cl_event;
+    FProfiledKernels: array of cl_kernel;
+    FProfiledEventCount: integer;
     {$IFDEF FPC}
     FCompilerOptions: string[255];
     {$ELSE}
@@ -173,6 +185,16 @@ type
     // OpenCLLocalSizeCap lowered to pKernel's CL_KERNEL_WORK_GROUP_SIZE. Not
     // checked: per-dimension CL_DEVICE_MAX_WORK_ITEM_SIZES (64+ in z on GPUs).
     function LocalSizeCapFor(pKernel: cl_kernel): csize_t;
+    // clEnqueueNDRangeKernel on FCommands; the queue owner keeps the event
+    // when its queue was created under OpenCLEventProfiling.
+    function EnqueueKernel(pKernel: cl_kernel; WorkDim: cl_uint;
+      GlobalSizes, LocalSizes: Pcsize_t): cl_int;
+    procedure StoreProfiledLaunch(pKernel: cl_kernel; pEvent: cl_event);
+    // Waits for the stored events, adds them to the kernel table and releases
+    // them. Caller holds vOpenCLKernelProfileLock.
+    procedure HarvestProfiledEvents();
+    // Reads the stored events and frees the ring; no-op without one.
+    procedure ReleaseProfiledEventRing();
 
   public
     constructor Create(); override;
@@ -921,6 +943,19 @@ function TiledGemmStepsPerSplit(pSize, pSplits: integer): integer;
 /// true unless NEURAL_OPENCL_IMPLICIT_CONV=0 or SetOpenCLImplicitConv(false).
 function OpenCLImplicitConvEnabled(): boolean;
 procedure SetOpenCLImplicitConv(pValue: boolean);
+
+/// Event timing of every kernel launch: false unless NEURAL_OPENCL_EVENT_PROFILE=1
+/// (read once) or SetOpenCLEventProfiling(true); only queues created after see it.
+function OpenCLEventProfiling(): boolean;
+procedure SetOpenCLEventProfiling(pValue: boolean);
+/// The timed launches since ClearOpenCLKernelProfile, one row per kernel name,
+/// largest ExecutionNs first; reads the events still waiting in every queue.
+function OpenCLKernelProfileTable(): TOpenCLKernelProfileArray;
+/// OpenCLKernelProfileTable as a text table (PassCount >= 1 gives per-pass
+/// columns); '' when no launch was timed.
+function OpenCLKernelProfileReport(PassCount: integer = 1): string;
+/// Discards the events waiting in every queue and zeroes the kernel table.
+procedure ClearOpenCLKernelProfile();
 
 /// Split-row SDPA decode sizing (TNNetFusedSDPACL): csFusedSDPA* defaults
 /// unless NEURAL_SDPA_GROUPS_PER_UNIT / _MIN_CHUNK_ROWS / _MAX_SPLITS /
@@ -2127,6 +2162,167 @@ procedure SetOpenCLImplicitConv(pValue: boolean);
 begin
   vOpenCLImplicitConvLoaded := true;
   vOpenCLImplicitConv := pValue;
+end;
+
+const
+  // Launches a queue owner keeps before it waits for them and reads them.
+  csOpenCLProfiledEventRing = 4096;
+  csOpenCLKernelProfileMaxNames = 512;
+
+var
+  vOpenCLEventProfilingLoaded: boolean = false;
+  vOpenCLEventProfiling: boolean = false;
+  // Guards the kernel table, every queue owner's stored events and
+  // vOpenCLProfiledQueueOwners.
+  vOpenCLKernelProfileLock: TRTLCriticalSection;
+  vOpenCLKernelProfile: array[0..csOpenCLKernelProfileMaxNames - 1] of
+    TOpenCLKernelProfile;
+  vOpenCLKernelProfileCount: integer = 0;
+  // The TEasyOpenCL instances that hold a ring of stored events.
+  vOpenCLProfiledQueueOwners: TList = nil;
+
+function OpenCLEventProfiling(): boolean;
+begin
+  if not vOpenCLEventProfilingLoaded then
+  begin
+    vOpenCLEventProfilingLoaded := true;
+    vOpenCLEventProfiling :=
+      GetEnvironmentVariable('NEURAL_OPENCL_EVENT_PROFILE') = '1';
+  end;
+  Result := vOpenCLEventProfiling;
+end;
+
+procedure SetOpenCLEventProfiling(pValue: boolean);
+begin
+  vOpenCLEventProfilingLoaded := true;
+  vOpenCLEventProfiling := pValue;
+end;
+
+// Caller holds vOpenCLKernelProfileLock.
+procedure AddOpenCLKernelProfile(const KernelName: string;
+  ExecutionNs, WaitNs: Int64);
+var
+  NamePos: integer;
+begin
+  NamePos := 0;
+  while (NamePos < vOpenCLKernelProfileCount) and
+    (vOpenCLKernelProfile[NamePos].KernelName <> KernelName) do Inc(NamePos);
+  if NamePos = vOpenCLKernelProfileCount then
+  begin
+    if NamePos >= csOpenCLKernelProfileMaxNames then exit;
+    vOpenCLKernelProfile[NamePos].KernelName := KernelName;
+    vOpenCLKernelProfile[NamePos].LaunchCount := 0;
+    vOpenCLKernelProfile[NamePos].ExecutionNs := 0;
+    vOpenCLKernelProfile[NamePos].WaitNs := 0;
+    Inc(vOpenCLKernelProfileCount);
+  end;
+  Inc(vOpenCLKernelProfile[NamePos].LaunchCount);
+  Inc(vOpenCLKernelProfile[NamePos].ExecutionNs, ExecutionNs);
+  Inc(vOpenCLKernelProfile[NamePos].WaitNs, WaitNs);
+end;
+
+// Caller holds vOpenCLKernelProfileLock.
+procedure HarvestAllProfiledEvents();
+var
+  OwnerPos: integer;
+begin
+  for OwnerPos := 0 to vOpenCLProfiledQueueOwners.Count - 1 do
+    TEasyOpenCL(vOpenCLProfiledQueueOwners[OwnerPos]).HarvestProfiledEvents();
+end;
+
+function OpenCLKernelProfileTable(): TOpenCLKernelProfileArray;
+var
+  NamePos, SortPos: integer;
+  Swap: TOpenCLKernelProfile;
+begin
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    HarvestAllProfiledEvents();
+    SetLength(Result, vOpenCLKernelProfileCount);
+    for NamePos := 0 to vOpenCLKernelProfileCount - 1 do
+      Result[NamePos] := vOpenCLKernelProfile[NamePos];
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+  for NamePos := 1 to High(Result) do
+  begin
+    SortPos := NamePos;
+    while (SortPos > 0) and
+      (Result[SortPos - 1].ExecutionNs < Result[SortPos].ExecutionNs) do
+    begin
+      Swap := Result[SortPos - 1];
+      Result[SortPos - 1] := Result[SortPos];
+      Result[SortPos] := Swap;
+      Dec(SortPos);
+    end;
+  end;
+end;
+
+function OpenCLKernelProfileReport(PassCount: integer): string;
+var
+  Table: TOpenCLKernelProfileArray;
+  Lines: TStringList;
+  NamePos, NameWidth: integer;
+  LaunchTotal, ExecutionNsTotal, WaitNsTotal: Int64;
+  Row: string;
+  Pct: double;
+begin
+  Result := '';
+  Table := OpenCLKernelProfileTable();
+  if Length(Table) = 0 then exit;
+  if PassCount < 1 then PassCount := 1;
+  NameWidth := 6;
+  LaunchTotal := 0;
+  ExecutionNsTotal := 0;
+  WaitNsTotal := 0;
+  for NamePos := 0 to High(Table) do
+  begin
+    NameWidth := Max(NameWidth, Length(Table[NamePos].KernelName));
+    Inc(LaunchTotal, Table[NamePos].LaunchCount);
+    Inc(ExecutionNsTotal, Table[NamePos].ExecutionNs);
+    Inc(WaitNsTotal, Table[NamePos].WaitNs);
+  end;
+  Lines := TStringList.Create;
+  try
+    Lines.Add(Format('OpenCL kernels, event timing over %d pass(es): exec = ' +
+      'END - START, wait = START - QUEUED.', [PassCount]));
+    Row := Format('%-*s %9s %9s %11s %10s %11s %6s', [NameWidth, 'Kernel',
+      'launches', 'per pass', 'exec ms', 'exec us/l', 'wait ms', 'exec %']);
+    Lines.Add(Row);
+    Lines.Add(StringOfChar('-', Length(Row)));
+    for NamePos := 0 to High(Table) do
+      with Table[NamePos] do
+      begin
+        Pct := 0;
+        if ExecutionNsTotal > 0 then
+          Pct := 100.0 * ExecutionNs / ExecutionNsTotal;
+        Lines.Add(Format('%-*s %9d %9.1f %11.3f %10.2f %11.3f %6.1f',
+          [NameWidth, KernelName, LaunchCount, LaunchCount / PassCount,
+           ExecutionNs / 1e6, ExecutionNs / 1e3 / Max(1, LaunchCount),
+           WaitNs / 1e6, Pct]));
+      end;
+    Lines.Add(StringOfChar('-', Length(Row)));
+    Lines.Add(Format('%-*s %9d %9.1f %11.3f %10.2f %11.3f %6.1f',
+      [NameWidth, 'TOTAL', LaunchTotal, LaunchTotal / PassCount,
+       ExecutionNsTotal / 1e6, ExecutionNsTotal / 1e3 / Max(1, LaunchTotal),
+       WaitNsTotal / 1e6, 100.0]));
+    Lines.Add(Format('Kernel execution per pass: %.3f ms.',
+      [ExecutionNsTotal / 1e6 / PassCount]));
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure ClearOpenCLKernelProfile();
+begin
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    HarvestAllProfiledEvents();
+    vOpenCLKernelProfileCount := 0;
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
 end;
 
 function TDotProductSharedKernel.ShouldUseTiledGemm(): boolean;
@@ -3842,6 +4038,7 @@ begin
     clReleaseMemObject(FQueueScratch);
   FQueueScratch := nil;
   FQueueScratchBytes := 0;
+  ReleaseProfiledEventRing();
   if (not FBorrowedQueue) and Assigned(FCommands) then
     clReleaseCommandQueue(FCommands);
   FCommands := nil;
@@ -4242,13 +4439,27 @@ end;
 function TEasyOpenCL.CreateCommandQueue(): cl_command_queue;
 var
   err: integer; // error code returned from api calls
+  QueueProperties: cl_command_queue_properties;
 begin
+  QueueProperties := 0;
+  ReleaseProfiledEventRing();
+  if OpenCLEventProfiling() then
+  begin
+    QueueProperties := CL_QUEUE_PROFILING_ENABLE;
+    SetLength(FProfiledEvents, csOpenCLProfiledEventRing);
+    SetLength(FProfiledKernels, csOpenCLProfiledEventRing);
+    FProfiledEventCount := 0;
+    EnterCriticalSection(vOpenCLKernelProfileLock);
+    vOpenCLProfiledQueueOwners.Add(Self);
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
   // FPC's cl.pp mistypes clCreateCommandQueue's errcode_ret as a by-value
   // cl_int instead of a pointer, so whatever err holds is passed to the driver
   // as the address it writes the status to. Zero means "no status wanted": any
   // other value makes the driver write to a wild pointer and segfault.
   err := 0;
-  Result := clCreateCommandQueue(context, FCurrentDevice, 0,  {$IFDEF FPC}err{$ELSE}@err{$ENDIF});
+  Result := clCreateCommandQueue(context, FCurrentDevice, QueueProperties,
+    {$IFDEF FPC}err{$ELSE}@err{$ENDIF});
   if Result = nil then
   begin
     FErrorProc('Error: Failed to create a command queue.');
@@ -4674,6 +4885,96 @@ begin
     Result := KernelGroupSize;
 end;
 
+function TEasyOpenCL.EnqueueKernel(pKernel: cl_kernel; WorkDim: cl_uint;
+  GlobalSizes, LocalSizes: Pcsize_t): cl_int;
+var
+  LaunchEvent: cl_event;
+begin
+  if Length(FQueueOwner.FProfiledEvents) = 0 then
+    Result := clEnqueueNDRangeKernel(FCommands, pKernel, WorkDim, nil,
+      GlobalSizes, LocalSizes, 0, nil, nil)
+  else
+  begin
+    LaunchEvent := nil;
+    Result := clEnqueueNDRangeKernel(FCommands, pKernel, WorkDim, nil,
+      GlobalSizes, LocalSizes, 0, nil, @LaunchEvent);
+    if (Result = CL_SUCCESS) and Assigned(LaunchEvent) then
+      FQueueOwner.StoreProfiledLaunch(pKernel, LaunchEvent);
+  end;
+end;
+
+// The kernel is retained with its event: a layer may release its kernel
+// before the event is read.
+procedure TEasyOpenCL.StoreProfiledLaunch(pKernel: cl_kernel;
+  pEvent: cl_event);
+begin
+  clRetainKernel(pKernel);
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    if FProfiledEventCount >= Length(FProfiledEvents) then
+      HarvestProfiledEvents();
+    FProfiledEvents[FProfiledEventCount] := pEvent;
+    FProfiledKernels[FProfiledEventCount] := pKernel;
+    Inc(FProfiledEventCount);
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+end;
+
+procedure TEasyOpenCL.HarvestProfiledEvents();
+var
+  EventPos: integer;
+  Queued, Started, Ended: cl_ulong;
+  SizeRet: csize_t;
+  KernelName: array[0..255] of AnsiChar;
+  LaunchEvent: cl_event;
+begin
+  if FProfiledEventCount = 0 then exit;
+  clWaitForEvents(FProfiledEventCount,
+    {$IFDEF FPC}cl_event(@FProfiledEvents[0]){$ELSE}@FProfiledEvents[0]{$ENDIF});
+  for EventPos := 0 to FProfiledEventCount - 1 do
+  begin
+    LaunchEvent := FProfiledEvents[EventPos];
+    Queued := 0; Started := 0; Ended := 0;
+    SizeRet := 0;
+    KernelName[0] := #0;
+    if (clGetEventProfilingInfo(LaunchEvent, CL_PROFILING_COMMAND_QUEUED,
+      SizeOf(cl_ulong), @Queued, {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) =
+      CL_SUCCESS) and
+      (clGetEventProfilingInfo(LaunchEvent, CL_PROFILING_COMMAND_START,
+      SizeOf(cl_ulong), @Started, {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) =
+      CL_SUCCESS) and
+      (clGetEventProfilingInfo(LaunchEvent, CL_PROFILING_COMMAND_END,
+      SizeOf(cl_ulong), @Ended, {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) =
+      CL_SUCCESS) and
+      (clGetKernelInfo(FProfiledKernels[EventPos], CL_KERNEL_FUNCTION_NAME,
+      SizeOf(KernelName) - 1, @KernelName[0],
+      {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) = CL_SUCCESS) then
+    begin
+      KernelName[High(KernelName)] := #0;
+      AddOpenCLKernelProfile(string(PAnsiChar(@KernelName[0])),
+        Int64(Ended) - Int64(Started), Int64(Started) - Int64(Queued));
+    end;
+    clReleaseEvent(LaunchEvent);
+    clReleaseKernel(FProfiledKernels[EventPos]);
+  end;
+  FProfiledEventCount := 0;
+end;
+
+procedure TEasyOpenCL.ReleaseProfiledEventRing();
+begin
+  if Length(FProfiledEvents) = 0 then exit;
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    HarvestProfiledEvents();
+    vOpenCLProfiledQueueOwners.Remove(Self);
+    SetLength(FProfiledEvents, 0);
+    SetLength(FProfiledKernels, 0);
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+end;
+
 function TEasyOpenCL.RunKernel(pkernel: cl_kernel; ThreadCount: integer): integer;
 var
   GlobalThreadCount: array[0..0] of csize_t;
@@ -4689,7 +4990,7 @@ begin
     CappedPowerOfTwoLocalSizes(GlobalThreadCount, LocalThreadCount, LocalSizeCapFor(pkernel));
     LocalSizesArg := @LocalThreadCount[0];
   end;
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @GlobalThreadCount[0], LocalSizesArg, 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @GlobalThreadCount[0], LocalSizesArg);
   if (Result <> CL_SUCCESS) then
   begin
     if (Result = CL_INVALID_WORK_GROUP_SIZE)
@@ -4715,7 +5016,7 @@ begin
     LocalSizesArg := @group_sizes[0];
   end;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], LocalSizesArg, 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], LocalSizesArg);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4738,7 +5039,7 @@ begin
   group_sizes[0] := d1groupsize;
   group_sizes[1] := d2groupsize;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], @group_sizes[0], 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], @group_sizes[0]);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4769,7 +5070,7 @@ begin
     LocalSizesArg := @group_sizes[0];
   end;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], LocalSizesArg, 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], LocalSizesArg);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4794,7 +5095,7 @@ begin
   group_sizes[1] := d2groupsize;
   group_sizes[2] := d3groupsize;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], @group_sizes[0], 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], @group_sizes[0]);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4874,6 +5175,15 @@ begin
   UploadCount := UploadsEnqueuedNow();
   Result := clFinish(FCommands);
   if Result = CL_SUCCESS then MarkUploadsCompleted(UploadCount);
+  if FQueueOwner.FProfiledEventCount > 0 then
+  begin
+    EnterCriticalSection(vOpenCLKernelProfileLock);
+    try
+      FQueueOwner.HarvestProfiledEvents();
+    finally
+      LeaveCriticalSection(vOpenCLKernelProfileLock);
+    end;
+  end;
 
   if (Result = CL_SUCCESS) then
     FMessageProc('clFinish OK!')
@@ -4917,6 +5227,7 @@ begin
   FQueueScratch := nil;
   FQueueScratchBytes := 0;
   FQueueScratchGeneration := 0;
+  FProfiledEventCount := 0;
 end;
 
 destructor TEasyOpenCL.Destroy();
@@ -4932,6 +5243,8 @@ end;
 
 initialization
 NeuralInitCriticalSection(vOpenCLProgramCacheLock);
+NeuralInitCriticalSection(vOpenCLKernelProfileLock);
+vOpenCLProfiledQueueOwners := TList.Create;
 ReadPositiveIntOverride('NEURAL_OPENCL_LOCAL_SIZE_CAP', OpenCLLocalSizeCap);
 {$IFNDEF FPC}
 InitOpenCL;
@@ -4940,5 +5253,7 @@ InitOpenCL;
 finalization
 ClearOpenCLProgramCache();
 NeuralDoneCriticalSection(vOpenCLProgramCacheLock);
+FreeAndNil(vOpenCLProfiledQueueOwners);
+NeuralDoneCriticalSection(vOpenCLKernelProfileLock);
 
 end.

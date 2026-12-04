@@ -221,7 +221,10 @@ type
     Profile: boolean;            // per-layer-class forward timing to stderr after
                                  // each turn, prefill and decode reported apart;
                                  // for picking the next layer class to optimize
-    NoCacheReuse: boolean;       // force full re-prefill every turn (A/B + debug)
+    ProfileSync: boolean;        // --profile-sync: --profile with LayerProfiling
+                                 // on (the queue drained after every layer) and
+                                 // the per-group report (linears by shape)
+    NoCacheReuse: boolean;      // force full re-prefill every turn (A/B + debug)
     CacheCheckpoints: integer;   // --cache-checkpoints N: hybrid/recurrent nets
                                  // keep up to N recurrent-state checkpoints to
                                  // resume a prompt from. -1 = not given
@@ -420,6 +423,10 @@ type
                                  // WindowSession (0 without --prefill-window)
     LastPrefillTailWindows: integer; // whole windows the last call fed
                                  // through TailSession (0 without a tail twin)
+    LastProfileReport: string;   // the --profile text the last call printed
+    // --profile-sync: the group of each layer of NN / WindowNN / TailNN for
+    // LayerGroupTimingReport (LinearShapeGroupNames), set by LoadModel.
+    NNGroupNames, WindowGroupNames, TailGroupNames: TStringArray;
     // Lifetime totals over every GenerateFromIds call of this engine, for a
     // host that reports usage for as long as it runs (the [stats] totals
     // lines). Input = prompt tokens and the prefill time; cached = the part
@@ -567,6 +574,9 @@ function EndOfTurnMarker(ChatFormat: TNeuralChatFormat): string;
 function AssembleMessages(const SystemPrompt: string;
   const History: TChatMessages): TChatMessages;
 function ArgMaxRow(Row: TNNetVolume): integer;
+// LayerGroupTimingReport group of each layer of NN: 'linear <neurons>x<input
+// depth>' for a TNNetPointwiseConvLinear, '' (its class name) for the rest.
+function LinearShapeGroupNames(NN: TNNet): TStringArray;
 function TailMatches(const Tokens: TNeuralIntegerArray; Len: integer;
   const Marker: TNeuralIntegerArray): boolean;
 function CommonPrefixLen(const A, B: TNeuralIntegerArray): integer;
@@ -688,6 +698,14 @@ begin
   WriteLn('                        decode steps; ranks classes to optimize.');
   WriteLn('                        Also prints [sched]: layer-graph parallelism (graph');
   WriteLn('                        width, parallel vs serial passes, peak in-flight)');
+  WriteLn('                        With NEURAL_OPENCL_EVENT_PROFILE=1 it also prints');
+  WriteLn('                        the OpenCL kernel table: launches, execution and');
+  WriteLn('                        wait time per kernel name, from the queue events');
+  WriteLn('  --profile-sync        --profile, but the queue is drained after every');
+  WriteLn('                        layer (TNNet.LayerProfiling) and the report groups');
+  WriteLn('                        the layers: a linear by its shape ("linear');
+  WriteLn('                        <neurons>x<input depth>"), others by class, with');
+  WriteLn('                        transfers and OpenCL residency. Slower decode');
   WriteLn('  --no-cache-reuse      re-prefill the whole prompt each turn (default:');
   WriteLn('                        reuse the shared KV-cache prefix from last turn)');
   WriteLn('  --cache-checkpoints N  hybrid/recurrent nets (qwen3_5, mamba, ...): keep');
@@ -815,6 +833,7 @@ begin
   Result.ShowHelp := false;
   Result.Stats := false;
   Result.Profile := false;
+  Result.ProfileSync := false;
   Result.NoCacheReuse := false;
   Result.CacheCheckpoints := -1; // not given: LoadModel picks 16/8 (OpenCL/CPU)
   Result.KVSlots := -1; // not given: LoadModel uses DefaultKVSlots
@@ -905,6 +924,11 @@ begin
     else if Arg = '--max-fast-memory' then Opt.LowMemory := false
     else if Arg = '--stats' then Opt.Stats := true
     else if Arg = '--profile' then Opt.Profile := true
+    else if Arg = '--profile-sync' then
+    begin
+      Opt.Profile := true;
+      Opt.ProfileSync := true;
+    end
     else if Arg = '--no-cache-reuse' then Opt.NoCacheReuse := true
     else if Arg = '--cache-checkpoints' then
     begin
@@ -1166,6 +1190,26 @@ begin
       Best := Row.FData[Cnt];
       Result := Cnt;
     end;
+end;
+
+function LinearShapeGroupNames(NN: TNNet): TStringArray;
+var
+  Layer: TNNetLayer;
+  LayerPos, MaxLayerPos: integer;
+begin
+  Result := nil;
+  if NN = nil then exit;
+  MaxLayerPos := NN.GetLastLayerIdx();
+  SetLength(Result, MaxLayerPos + 1);
+  for LayerPos := 0 to MaxLayerPos do
+  begin
+    Layer := NN.Layers[LayerPos];
+    if (Layer is TNNetPointwiseConvLinear) and Assigned(Layer.PrevLayer) then
+      Result[LayerPos] := Format('linear %dx%d', [Layer.Output.Depth,
+        Layer.PrevLayer.Output.Depth])
+    else
+      Result[LayerPos] := '';
+  end;
 end;
 
 // True when the tail of Tokens[0..Len-1] equals Marker.
@@ -2519,6 +2563,23 @@ begin
   end;
   {$ENDIF}
 
+  // After EnableOpenCL: SetLayerProfiling caches each layer's OpenCL sources.
+  if Opt.ProfileSync then
+  begin
+    NN.LayerProfiling := true;
+    NNGroupNames := LinearShapeGroupNames(NN);
+    if Assigned(WindowNN) then
+    begin
+      WindowNN.LayerProfiling := true;
+      WindowGroupNames := LinearShapeGroupNames(WindowNN);
+    end;
+    if Assigned(TailNN) then
+    begin
+      TailNN.LayerProfiling := true;
+      TailGroupNames := LinearShapeGroupNames(TailNN);
+    end;
+  end;
+
   // After BuildQuantInt8/QuantizeWeightsInt8 (an FP32 layer is skipped) and
   // after EnableOpenCL (the CPU verdict is what routes to the int8 x int8
   // kernel). The armed count is the user's confirmation that ordering held.
@@ -3109,6 +3170,37 @@ var
     Result := (NowMark - PhaseMark) * MSecsPerDay;
     PhaseMark := NowMark;
   end;
+  // --profile output: to stderr and into LastProfileReport.
+  procedure ProfileWrite(const Text: string);
+  begin
+    Write(StdErr, Text);
+    LastProfileReport := LastProfileReport + Text;
+  end;
+  // Net's layer report over PassCount forwards (per group under
+  // --profile-sync, per class otherwise) and its [sched] line.
+  procedure ProfileWriteNet(Net: TNNet; const GroupNames: TStringArray;
+    PassCount: integer);
+  begin
+    if GenOpt.ProfileSync
+      then ProfileWrite(TNNet.LayerGroupTimingReport(Net, GroupNames,
+        PassCount))
+      else ProfileWrite(TNNet.LayerClassTimingReport(Net));
+    ProfileWrite('[sched] ' + Net.SchedulerStatsReport() + LineEnding);
+  end;
+  // The OpenCL kernel table since ClearOpenCLKernelProfile; nothing when no
+  // launch was timed (NEURAL_OPENCL_EVENT_PROFILE off, or no OpenCL).
+  procedure ProfileWriteKernels(PassCount: integer);
+  {$IFDEF OpenCL}
+  var
+    KernelReport: string;
+  begin
+    KernelReport := OpenCLKernelProfileReport(PassCount);
+    if KernelReport <> '' then ProfileWrite(KernelReport);
+  end;
+  {$ELSE}
+  begin
+  end;
+  {$ENDIF}
   // Folds Tokens into CaptureHash up to FedPos; the captures and points of
   // one call come at increasing positions.
   procedure AdvanceCaptureHash(FedPos: integer);
@@ -3303,8 +3395,12 @@ begin
   // --profile: the prefill gets its own layer-class report, so both nets
   // start this call with clean timers (the twin runs the windows, NN the
   // tail).
+  LastProfileReport := '';
   if GenOpt.Profile then
   begin
+    {$IFDEF OpenCL}
+    ClearOpenCLKernelProfile();
+    {$ENDIF}
     NN.ClearTime();
     NN.ResetSchedulerStats();
     if Assigned(WindowNN) then
@@ -3488,43 +3584,45 @@ begin
     begin
       if PrefillTokens > 0 then
       begin
-        WriteLn(StdErr);
-        Write(StdErr, Format('[profile] prefill: %d tokens in %d ms',
+        ProfileWrite(LineEnding);
+        ProfileWrite(Format('[profile] prefill: %d tokens in %d ms',
           [PrefillTokens, TPrefillEnd - TStart]));
         if WindowLen > 0 then
         begin
-          Write(StdErr, Format(' (%d windows of %d', [LastPrefillWindows,
+          ProfileWrite(Format(' (%d windows of %d', [LastPrefillWindows,
             WindowLen]));
           if TailLen > 0 then
-            Write(StdErr, Format(', %d tail windows of %d',
+            ProfileWrite(Format(', %d tail windows of %d',
               [LastPrefillTailWindows, TailLen]));
-          Write(StdErr, Format(', %d single steps)', [SingleSteps]));
+          ProfileWrite(Format(', %d single steps)', [SingleSteps]));
         end;
-        WriteLn(StdErr);
+        ProfileWrite(LineEnding);
         if LastPrefillWindows > 0 then
         begin
-          WriteLn(StdErr, Format('[profile] width-%d twin: %d windows',
-            [WindowLen, LastPrefillWindows]));
-          Write(StdErr, TNNet.LayerClassTimingReport(WindowNN));
-          WriteLn(StdErr, '[sched] ', WindowNN.SchedulerStatsReport());
+          ProfileWrite(Format('[profile] width-%d twin: %d windows',
+            [WindowLen, LastPrefillWindows]) + LineEnding);
+          ProfileWriteNet(WindowNN, WindowGroupNames, LastPrefillWindows);
         end;
         if LastPrefillTailWindows > 0 then
         begin
-          WriteLn(StdErr, Format('[profile] width-%d tail twin: %d windows',
-            [TailLen, LastPrefillTailWindows]));
-          Write(StdErr, TNNet.LayerClassTimingReport(TailNN));
-          WriteLn(StdErr, '[sched] ', TailNN.SchedulerStatsReport());
+          ProfileWrite(Format('[profile] width-%d tail twin: %d windows',
+            [TailLen, LastPrefillTailWindows]) + LineEnding);
+          ProfileWriteNet(TailNN, TailGroupNames, LastPrefillTailWindows);
         end;
         if SingleSteps > 0 then
         begin
           if WindowLen > 0 then
-            WriteLn(StdErr, Format('[profile] width-1 net: %d single steps',
-              [SingleSteps]));
-          Write(StdErr, TNNet.LayerClassTimingReport(NN));
-          WriteLn(StdErr, '[sched] ', NN.SchedulerStatsReport());
+            ProfileWrite(Format('[profile] width-1 net: %d single steps',
+              [SingleSteps]) + LineEnding);
+          ProfileWriteNet(NN, NNGroupNames, SingleSteps);
         end;
+        // One kernel table for every net of the prefill; a pass = a token.
+        ProfileWriteKernels(PrefillTokens);
         Flush(StdErr);
       end;
+      {$IFDEF OpenCL}
+      ClearOpenCLKernelProfile();
+      {$ENDIF}
       NN.ClearTime();
       NN.ResetSchedulerStats();
     end;
@@ -3777,13 +3875,12 @@ begin
     // the actionable signal for picking the next class to optimize (e.g. OpenCL).
     if GenOpt.Profile and (Produced > 0) then
     begin
-      WriteLn(StdErr);
-      Write(StdErr, TNNet.LayerClassTimingReport(NN));
-      // Layer-graph scheduler parallelism for this call's decode steps: how
-      // wide the graph is, how often the parallel path ran vs the serial
-      // fallback, and how much overlap it actually achieved (peak in-flight,
+      ProfileWrite(LineEnding);
+      // The [sched] line: layer-graph scheduler parallelism for this call's
+      // decode steps (graph width, parallel vs serial passes, peak in-flight,
       // share of layers computed off the primary worker).
-      WriteLn(StdErr, '[sched] ', NN.SchedulerStatsReport());
+      ProfileWriteNet(NN, NNGroupNames, Produced);
+      ProfileWriteKernels(Produced);
       Flush(StdErr);
     end;
   finally
