@@ -4597,7 +4597,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         16/16. `lazbuild -B ChatTerminal.lpi` exit 0. Suites: cpu 4105 tests 0
         failures 140 s; avx2 4105 / 1 133 s; opencl 4105 / 6 169 s; the same 7
         known tests.
-  - [ ] QG10. The same mechanism for two more pairs. (a)
+  - [x] QG10. The same mechanism for two more pairs. (a)
         `TNNetDepthwiseConv1D` + `TNNetSiLU` of the GDN branch:
         `cai_depthwise_conv1d_decode` (neural.cl:5337) takes an `ActFN`
         argument applied through `cai_fused_act` (opcode 4, the one
@@ -4619,6 +4619,49 @@ tools under `tools/` need no approval when they help the Pascal coding.
         and off, and a launch count assert through the event profile.
         Measurement: decode tok/s. Depends on QG9.
         QG3 2026-12-03: build (the three rows together 3.6% / 1.7%).
+        Done 2026-12-04: (a) built, measured, failed the keep rule, reverted;
+        (b) not built. Launch counts first (Colab L4, qg-l4c, 0.8B `--int4
+        --gpu --greedy`, 256 tokens, `--profile` with
+        NEURAL_OPENCL_EVENT_PROFILE=1): per decode step 472 launches;
+        `cai_activation` 24 (18 SiLU after the GDN conv, 6 gate sigmoids,
+        4.37 us exec each), `cai_split_channels` 12 (6 gate splits, 6 query
+        slices, 6.02 us), `cai_depthwise_conv1d_decode` 18, `cai_cell_mul` 6.
+        So (a) removes 18 launches and (b) 12 (6 split + 6 sigmoid), as the
+        QG9 note derived. Neither producer is an int4 linear: (a) fuses into
+        the conv decode kernel, and (b)'s q linear has a second reader (the
+        query slice), so the split-K reduce cannot take either.
+        Built for (a): `cai_depthwise_conv1d_decode` argument 10 `FActFN`
+        (`cai_fused_act` on the output); `TNNetDepthwiseConv1DCL.ComputeDecode`
+        takes the opcode and a target buffer; the plan (QG9's, renamed
+        `PlanOpenCLOutputFusion`, under `FuseOpenCLResidualSums`) links a
+        `TNNetSwish` to its `FPrevLayer` when that is a `TNNetDepthwiseConv1D`
+        read by it alone, not pinned, no previous-pass reader of the SiLU, every
+        SiLU input the conv or an ancestor of it; the SiLU keeps its own buffer
+        under `ShareOpenCLOutputsByLiveness` (otherwise the liveness plan gives
+        it the conv's source slot, and the decode kernel's history work-items
+        read FX rows the fused write overwrites); per forward: switch
+        `NEURAL_OPENCL_FUSE_ACTIVATION`, no `LayerProfiling`, one queue, target
+        not the source; the SiLU's `WillOpenCL` true when written.
+        Tests (Colab L4): new `TestDepthwiseConv1DSiLUFusionOpenCLParity` OK
+        (37 s): decode on against full CPU forward max|diff| 6.0e-8, on against
+        off 0; switch off / LayerProfiling steps fall back (3 of 9
+        `cai_activation` launches), host read of the fused conv reported, a
+        second reader plans 0 fusions, shared outputs case on against off 0
+        with 0 `cai_activation` launches. Event profile on the 0.8B: 472 -> 454
+        launches per step, 0 SiLU launches; replies identical on and off.
+        Speed (`tools/qg3_runs.py`, one binary, on against
+        NEURAL_OPENCL_FUSE_ACTIVATION=0, interleaved, 18-token prompt, 256
+        tokens), decode tok/s min / median / max: 0.8B, 10 runs: on 181.0 /
+        195.6 / 200.3, off 172.9 / 192.4 / 196.5, 1.017 x (about 4.7 us per
+        removed launch); 4B, 3 runs: on 68.4 / 68.5 / 68.5, off 68.2 / 68.4 /
+        68.6, 1.001 x. Keep rule failed (1.017 x and 1.001 x); every code and
+        test change reverted, the tree is at 7ab803ad again plus this note.
+        (b) not built: at 4.7 us per launch its 12 launches add about 0.06 ms
+        of 5.2 ms, so (a) + (b) is about 1.028 x on the 0.8B and about 1.00 x
+        on the 4B, under the keep line on both; and it needs a three-layer
+        plan (the split and the sigmoid skip, the q linear's buffer kept live
+        until the product).
+        Suites not run: the change was reverted to the committed tree.
   - [x] QG11. Private kernel handles with cached arguments for the helper
         kernels. A helper takes the net-wide handle of its kernel name,
         so it sets every argument on every launch; `TNNetKernelCL`
