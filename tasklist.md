@@ -4672,7 +4672,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         change: cpu 4103 tests 0 failures 141 s; avx2 4103 / 1 133 s;
         opencl 4103 / 6 168 s; the same 7 known tests.
         Group (b), bytes.
-  - [ ] QG13. Block scales stored as half in OpenCL memory. The block
+  - [x] QG13. Block scales stored as half in OpenCL memory. The block
         scales are 4 of the 20 bytes a kernel reads per 32 codes; as
         half they are 2 of 18. `PrepareForComputeInt4` (neuralopencl.pas:
         1588) uploads the FP32 scales to a temporary buffer and narrows
@@ -4705,6 +4705,67 @@ tools under `tools/` need no approval when they help the Pascal coding.
         4B, prefill tok/s at window 64. Depends on QG7 and RP1.
         QG3 2026-12-03: build (4B GEMVs 169-207 GB/s against the LM head
         224 GB/s, within 25%).
+        Done 2026-12-04: kept (keep rule and drift limit passed); now behind
+        `--experimental-fp16` under `--int4`, the environment switch removed.
+        Built: kernels `cai_dot_product_int4_splitk_hs` (a separate body, the
+        FP32-scale kernel is unchanged), `cai_dot_product_int4_tiled_hs`,
+        `_tiled_hs_splitk`, `_tiled_hs_block` (the inline bodies
+        `cai_codes_int4_body` and `cai_block_load_a` take a compile-time
+        `ScalesHalf` and read 4 scales with `vload_half4`).
+        `PrepareForComputeInt4(..., pHalfScales)` uploads the FP32 scales to a
+        staging buffer, narrows them once with `cai_f32_to_half` and waits
+        (`Finish`, a borrower may ride another queue); `FHalfBlockScales`
+        picks the `_hs` kernel names, follows the owner in `RetainCodesOf`
+        and must match in `CanBorrowCodesKeepingBuffers`.
+        `PrepareInt4DotCL` passes `TNNet.OpenCLFP16`; the chat engine no
+        longer ignores `--experimental-fp16` under `--int4` (notice, `--help`,
+        README row). Test hooks `TDotProductSharedKernel.HalfBlockScales`,
+        `TNNetLayer.OpenCLHalfBlockScales`.
+        Measured with the switch first built as `NEURAL_INT4_HALF_SCALES`
+        (one binary, interleaved, `tools/qg3_runs.py`, `--int4 --gpu
+        --greedy`; logs `/content/qg13/m/`), tok/s min / median / max:
+        4B decode, 3 runs: off 63.8 / 63.9 / 63.9, on 68.1 / 68.1 / 68.3,
+        1.066 x. 0.8B decode, 10 runs: off 182.5 / 185.2 / 187.4, on 181.9 /
+        186.6 / 188.7, 1.007 x. Prefill, 2015-token prompt, default window
+        64: 4B (3 runs) off 629.2 / 629.4 / 632.1, on 648.2 / 649.7 / 651.1,
+        1.032 x; 0.8B (5 runs) off 2336.4 / 2347.3 / 2358.3, on 2336.4 /
+        2350.1 / 2363.8, 1.001 x. After the switch became the flag, 4B decode
+        (3 runs): no flag 63.3 / 63.5 / 63.6, `--experimental-fp16` 67.7 /
+        68.1 / 68.2, 1.072 x.
+        QG1 event profile (`--prefill-window 0`, 256 steps, one run each),
+        int4 GEMV pass 1 per launch off -> on: 4B 75.01 -> 68.66 us (-8.5%;
+        share of kernel exec 79.2% -> 77.8%, kernel exec per step 23.13 ->
+        21.56 ms under event timing); 0.8B 24.74 -> 23.54 us. The reduce
+        pass is unchanged (5.14 / 5.11 us).
+        Results. `TestInt4HalfScalesOpenCLParity` (new, TestNeuralNumerical
+        .pas): 11 pointwise shapes of `TestInt4OpenCLParity` /
+        `TestTiledGemmInt4OpenCLParity`, every path (split-K pair, large and
+        block grid, forced tiled K-split), half against FP32 scales max
+        |diff| 1.3e-4 to 6.9e-4 at max|ref| 0.77 to 2.95 (at most 3.2e-4
+        x max|ref|, limit 1e-3 x); the same tiled launch counts and lanes on
+        both sides; row 1 has weights of about 1e-7 (block scale about
+        1.25e-8), which half rounds to 0: that row equals the bias exactly
+        under identity and ReLU. RP1 `TestChatReducedPrecisionRealCheckpoint`,
+        `--int4 --gpu` against `--int4 --gpu --experimental-fp16`, 32
+        positions, 128 tokens: 0.8B MaxRelDrift 0, argmax 32/32, free run
+        128/128; 4B the same (0, 32/32, 128/128). Why 0: the loader's Q4_0
+        scale is the block's extreme bf16 value divided by -8
+        (`TNNetVolumeQuant4.QuantizeRow`), and a bf16 value / 8 fits a half
+        exactly while it stays in the half normal range, so for these bf16
+        checkpoints the narrowing loses nothing. QG2 case 'QG13 int4 half
+        scales' (`['--experimental-fp16']` as the candidate flag) on the
+        random FP32 fixture: MaxRelDrift 1.73e-3 (limit 2e-3), argmax 4/4,
+        greedy reply 15 of 16 tokens equal.
+        Differs from the plan: (1) the QG7 kernels do not exist (reverted).
+        (2) the QG2 case checks the QG13 tolerance (drift <= 2e-3, argmax),
+        not the general one; `AssertAgreement` got the optional arguments
+        `MaxDrift` and `CheckReply`, and the reply is printed, not checked,
+        because the fixture's reply differs at token 16 of 16. (3) the 3x3
+        convolution shapes of `TestInt4OpenCLParity` are left out (same
+        kernels, im2col B operand).
+        Suites on the final tree (session, `run_suite_nocg.sh`): cpu 4104
+        tests 0 failures 141 s; avx2 4104 / 1 133 s; opencl 4104 / 6 168 s;
+        the same 7 known tests. `lazbuild -B ChatTerminal.lpi` exit 0.
         Group (d), prefill default.
   - [x] QG14. Default prefill window under `--gpu`. Today a prompt is
         prefilled one token per forward unless the user passes

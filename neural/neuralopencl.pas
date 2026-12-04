@@ -456,6 +456,10 @@ type
       FBlockScalesBuffer: cl_mem;
       FCapBlockScales: csize_t;
       FSplitKInt4Kernel: cl_kernel;
+      /// FBlockScalesBuffer holds one half per block instead of one float
+      /// (pHalfScales of PrepareForComputeInt4; a borrower takes the
+      /// owner's), so the int4 kernels are the _hs twins. Coded by Claude (AI).
+      FHalfBlockScales: boolean;
       /// FP16 ACTIVATION MODE (cai_dot_product_int8_h and its split-K twin).
       /// The A operand is unchanged - int8 codes and FP32 scales; only B, the
       /// column matrix every one of the FNumAs output rows re-reads, narrows to
@@ -782,9 +786,12 @@ type
       /// layout packed[a + p*NumAs] (p = k/2, low nibble = code k, high = code
       /// k+1, biased +8); pBlockScales is NumAs*pSize/32 floats in the layout
       /// scale[a + blk*NumAs]. pSize must be a multiple of 32. Blocking
-      /// uploads, as PrepareForComputeInt8. Coded by Claude (AI).
+      /// uploads, as PrepareForComputeInt8. pHalfScales stores the block
+      /// scales as half in OpenCL memory (narrowed once by cai_f32_to_half),
+      /// read by the _hs kernels. Coded by Claude (AI).
       function PrepareForComputeInt4(pPacked, pBlockScales: Pointer;
-        NumAs, pSize: longint; VBs: TNNetVolume): integer;
+        NumAs, pSize: longint; VBs: TNNetVolume;
+        pHalfScales: boolean = false): integer;
       /// Arms Owner's weight mode (int8 or int4) by retaining its resident
       /// code/scale buffers - no second upload - and allocating only this
       /// instance's B/result buffers for VBs (any column count). Owner must be
@@ -833,6 +840,8 @@ type
       /// True after a successful PrepareForComputeInt4 (cleared by
       /// UnprepareForCompute); the int4 layers gate their device route on it.
       property Int4Ready: boolean read FInt4Ready;
+      /// True when the armed int4 block scales are stored as half (test hook).
+      property HalfBlockScales: boolean read FHalfBlockScales;
       /// The resolved FP16 activation verdict, the half B buffer the last
       /// narrowing wrote, and the cai_f32_to_half launches so far (test hook).
       property FP16Activations: boolean read FFP16Activations;
@@ -1211,6 +1220,7 @@ begin
   FMainArgsBound := false;
   FSinglePassArgsBound := false;
   FSplitKInt4Kernel := nil;
+  FHalfBlockScales := false;
   FBlockScalesBuffer := nil;
   FCapBlockScales := 0;
   FInt4Ready := false;
@@ -1626,11 +1636,15 @@ begin
 end;
 
 function TDotProductSharedKernel.PrepareForComputeInt4(pPacked,
-  pBlockScales: Pointer; NumAs, pSize: longint; VBs: TNNetVolume): integer;
+  pBlockScales: Pointer; NumAs, pSize: longint; VBs: TNNetVolume;
+  pHalfScales: boolean): integer;
 var
   NeededPacked, NeededBlockScales, NeededScales, NeededResult: csize_t;
   UnitScales: TNNetVolume;
   err: integer;
+  BlockCount: longint;
+  StagingScales: cl_mem;
+  NarrowKernel: cl_kernel;
 begin
   UnprepareForCompute();
   if not Assigned(FInt8Kernel) then
@@ -1656,13 +1670,26 @@ begin
   // cai_dot_product_int4_splitk reads FP32 activations only.
   FFP16Activations := false;
 
+  FHalfBlockScales := pHalfScales;
+  BlockCount := FNumAs * (FSize div 32);
   NeededPacked := csize_t(FNumAs) * (FSize div 2);
-  NeededBlockScales := csize_t(FNumAs) * (FSize div 32) * csNeuralFloatSize;
+  NeededBlockScales := csize_t(BlockCount) * csNeuralFloatSize;
   NeededScales := FNumAs * csNeuralFloatSize;
   NeededResult := FNumAs * FNumBs * csNeuralFloatSize;
 
   FCodesBuffer := FDotProductKernel.CreateInputBuffer(NeededPacked);
-  FBlockScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededBlockScales);
+  if FHalfBlockScales then
+  begin
+    // FP32 staging copy; cai_f32_to_half writes the resident half buffer.
+    StagingScales := FDotProductKernel.CreateInputBuffer(NeededBlockScales);
+    NeededBlockScales := csize_t(BlockCount) * csHalfSize;
+    FBlockScalesBuffer := FDotProductKernel.CreateBuffer(NeededBlockScales);
+  end
+  else
+  begin
+    StagingScales := nil;
+    FBlockScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededBlockScales);
+  end;
   FScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededScales);
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(NeededResult);
   FInputBufferBs := FDotProductKernel.CreateInputBuffer(VBs);
@@ -1676,8 +1703,30 @@ begin
   // scale the shared reduce pass applies is 1.
   UnitScales := TNNetVolume.Create(FNumAs, 1, 1, 1);
   err := FDotProductKernel.WriteBuffer(FCodesBuffer, NeededPacked, pPacked, CL_TRUE);
-  err := err or FDotProductKernel.WriteBuffer(FBlockScalesBuffer,
-    NeededBlockScales, pBlockScales, CL_TRUE);
+  if FHalfBlockScales then
+  begin
+    err := err or FDotProductKernel.WriteBuffer(StagingScales,
+      csize_t(BlockCount) * csNeuralFloatSize, pBlockScales, CL_TRUE);
+    NarrowKernel := FInt8Kernel.CreateKernel('cai_f32_to_half');
+    if Assigned(NarrowKernel) then
+    begin
+      err := err or clSetKernelArg(NarrowKernel, 0, csLongintSize, @BlockCount);
+      err := err or clSetKernelArg(NarrowKernel, 1, csCLMemSize, @StagingScales);
+      err := err or clSetKernelArg(NarrowKernel, 2, csCLMemSize,
+        @FBlockScalesBuffer);
+      if err = CL_SUCCESS then
+        err := FDotProductKernel.RunKernel(NarrowKernel, BlockCount);
+      // A borrower may ride another queue, so the narrowing completes here,
+      // as the blocking writes do.
+      err := err or FDotProductKernel.Finish();
+      clReleaseKernel(NarrowKernel);
+    end
+    else err := CL_INVALID_KERNEL;
+    clReleaseMemObject(StagingScales);
+  end
+  else
+    err := err or FDotProductKernel.WriteBuffer(FBlockScalesBuffer,
+      NeededBlockScales, pBlockScales, CL_TRUE);
   err := err or FDotProductKernel.WriteBuffer(FScalesBuffer, NeededScales,
     UnitScales.DataPtr, CL_TRUE);
   UnitScales.Free;
@@ -1802,6 +1851,7 @@ begin
     (Owner.FNumAs = FNumAs) and (Owner.FSize = FSize) and
     Assigned(Owner.FCodesBuffer) and Assigned(Owner.FScalesBuffer) and
     ((not FInt4Ready) or Assigned(Owner.FBlockScalesBuffer)) and
+    (Owner.FHalfBlockScales = FHalfBlockScales) and
     (Owner.FDotProductKernel.Context = FDotProductKernel.Context);
 end;
 
@@ -1848,6 +1898,7 @@ begin
   end
   else FCapBlockScales := 0;
   FBlockScalesBuffer := Owner.FBlockScalesBuffer;
+  FHalfBlockScales := Owner.FHalfBlockScales;
   FCodesBorrowed := true;
 end;
 
@@ -2449,7 +2500,9 @@ function TDotProductSharedKernel.TiledCodesKernelName(
   out pCodesKernel: TNeuralKernel): string;
 begin
   pCodesKernel := FInt8Kernel;
-  if FInt4Ready then Result := 'cai_dot_product_int4_tiled'
+  if FInt4Ready and FHalfBlockScales then
+    Result := 'cai_dot_product_int4_tiled_hs'
+  else if FInt4Ready then Result := 'cai_dot_product_int4_tiled'
   else if FFP16Activations then
   begin
     Result := 'cai_dot_product_int8_tiled_h';
@@ -3066,7 +3119,13 @@ begin
   begin
     // Pass 1 reads the packed nibbles; pass 2 is the shared FP32 reduce.
     if not Assigned(FSplitKInt4Kernel) then
-      FSplitKInt4Kernel := FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk');
+    begin
+      if FHalfBlockScales
+        then FSplitKInt4Kernel :=
+          FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk_hs')
+        else FSplitKInt4Kernel :=
+          FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk');
+    end;
     if not Assigned(FSplitKInt4Kernel) then exit;
     if not Assigned(FSplitKReduceKernel) then
       FSplitKReduceKernel :=

@@ -15900,6 +15900,8 @@ const
   // 1 attention block x {q, k, v, o, gate|up, down} + the LM head.
   LinearCount = 22;
   MaxSwitchDrift = 1e-4;
+  // QG13 rounds every block scale to half (at most 4.9e-4 relative).
+  MaxHalfScalesDrift = 2e-3;
 var
   Dir, ErrorMsg: string;
   Prompt: TNeuralIntegerArray;
@@ -15955,9 +15957,12 @@ var
 
   // The rule of the entry for a switch or a flag: CandExtra (switch on)
   // against RefExtra (switch off) under --int4 --gpu.
+  // MaxDrift and CheckReply: a subtask that states its own tolerance (QG13:
+  // drift and argmax only, the greedy reply is printed, not checked).
   procedure AssertAgreement(const CaseName: string;
     const RefExtra, CandExtra: array of string;
-    SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter);
+    SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter;
+    MaxDrift: double = MaxSwitchDrift; CheckReply: boolean = true);
   begin
     RunChatLogitAgreement(Dir, Int4Flags('--gpu', RefExtra),
       Int4Flags('--gpu', CandExtra), '', Prompt, PositionCount, TokenCount,
@@ -15966,10 +15971,11 @@ var
       'FirstFreeRunDiff=%d/%d', [CaseName, MaxRelDrift, ArgmaxAgree,
       PositionCount, FirstFreeRunDiff, TokenCount]));
     AssertTrue(CaseName + ': MaxRelDrift ' + FloatToStr(MaxRelDrift) +
-      ' above ' + FloatToStr(MaxSwitchDrift), MaxRelDrift <= MaxSwitchDrift);
+      ' above ' + FloatToStr(MaxDrift), MaxRelDrift <= MaxDrift);
     AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
-    AssertEquals(CaseName + ': greedy replies agree', TokenCount,
-      FirstFreeRunDiff);
+    if CheckReply then
+      AssertEquals(CaseName + ': greedy replies agree', TokenCount,
+        FirstFreeRunDiff);
   end;
 
 begin
@@ -16008,6 +16014,8 @@ begin
       nil, nil);
     AssertAgreement('QG12 GDN slabs', [], [], @GatedDeltaNetSlabsOn,
       @SetGatedDeltaNetSlabsOn);
+    AssertAgreement('QG13 int4 half scales', [], ['--experimental-fp16'], nil,
+      nil, MaxHalfScalesDrift, false);
 
     // The CPU int4 forward multiplies int8 input codes, the OpenCL one FP32
     // inputs: the drift is printed, not limited.

@@ -846,6 +846,9 @@ type
       function OpenCLLastTiledGemmLanes(): integer;
       // K-splits of this layer's last tiled-GEMM launch (1 = none, 0 before the first).
       function OpenCLLastTiledGemmSplits(): integer;
+      // True when this layer's FDotCL holds int4 block scales as half
+      // (TNNet.OpenCLFP16 at arming); false without one.
+      function OpenCLHalfBlockScales(): boolean;
       // Implicit-GEMM convolution launches of this layer's FDotCL (0 without one).
       function OpenCLImplicitConvLaunchCount(): integer;
       // Of those, the nearest-2x upsample folds (TNNetConvolution.WillFoldUpsampleOnOpenCL).
@@ -21535,7 +21538,8 @@ type
       // OpenCL memory narrows. Read by TNNetLayerConcatedWeights.EnableOpenCL,
       // so it must be set BEFORE TNNet.EnableOpenCL: that is what allocates the
       // B buffer, and setting the flag afterwards does nothing. Runtime device
-      // choice, not model structure - never saved with the network.
+      // choice, not model structure - never saved with the network. It also
+      // stores the block scales of int4 layers as half (PrepareInt4DotCL).
       // Coded by Claude (AI).
       FOpenCLFP16: boolean;
       FDotProductKernel: TNeuralKernel;
@@ -23496,7 +23500,8 @@ type
       // Returns every layer to the FP32 input path. Coded by Claude (AI).
       procedure DisableInt8Input();
       {$IFDEF OpenCL}
-      // FP16 activation mode for int8 convolutions (see FOpenCLFP16). Set it
+      // FP16 activation mode for int8 convolutions and half block scales for
+      // int4 ones (see FOpenCLFP16). Set it
       // BEFORE EnableOpenCL; afterwards it has no effect.
       property OpenCLFP16: boolean
         read FOpenCLFP16 write FOpenCLFP16; // Coded by Claude (AI).
@@ -93692,8 +93697,9 @@ begin
   SetLength(BlockScales, NumAs * FQuantTableInt4.BlocksPerRow);
   CopyQuant4RowsAsPairedTransposed(FQuantTableInt4, NumAs, @PackedCodes[0],
     @BlockScales[0]);
+  // TNNet.OpenCLFP16 (--experimental-fp16) also stores the block scales as half.
   FDotCL.PrepareForComputeInt4(@PackedCodes[0], @BlockScales[0], NumAs,
-    FQuantVectorSize, VBs);
+    FQuantVectorSize, VBs, Assigned(FNN) and FNN.OpenCLFP16);
 end;
 
 // A borrower uploads its own copy unless the owner is armed in its context
@@ -154002,6 +154008,11 @@ end;
 function TNNetLayer.OpenCLLastTiledGemmSplits(): integer;
 begin
   if Assigned(FDotCL) then Result := FDotCL.LastTiledGemmSplits else Result := 0;
+end;
+
+function TNNetLayer.OpenCLHalfBlockScales(): boolean;
+begin
+  Result := Assigned(FDotCL) and FDotCL.HalfBlockScales;
 end;
 
 function TNNetLayer.OpenCLImplicitConvLaunchCount(): integer;

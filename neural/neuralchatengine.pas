@@ -270,9 +270,10 @@ type
     ExperimentalFP16: boolean;   // --experimental-fp16: half-precision B operand for the
                                  // int8 OpenCL matmuls (TNNet.OpenCLFP16).
                                  // Weights stay int8 and the logits are not
-                                 // bit-exact. Needs OpenCL AND int8 weights:
-                                 // TNNetConvolutionBase.ShouldOpenCLFP16 tests
-                                 // FQuantInt8, so --fp32 and --int4 ignore it
+                                 // bit-exact. Under --int4 it stores the int4
+                                 // block scales as half instead (PrepareInt4DotCL).
+                                 // Needs OpenCL and int8 or int4 weights; --fp32
+                                 // ignores it
     ExperimentalInt8Input: boolean; // --experimental-int8-input: TNNet.EnableInt8Input
                                  // after the weights are int8. Today only a
                                  // TNNetConvolution has an int8 x int8 kernel;
@@ -680,9 +681,10 @@ begin
   WriteLn('  --gpu-platform N      OpenCL platform index (default 0)');
   WriteLn('  --gpu-device N        OpenCL device index within the platform (default 0)');
   WriteLn('  --experimental-fp16   under construction: half-precision activations for');
-  WriteLn('                        the int8 OpenCL matmuls (weights stay int8; logits');
-  WriteLn('                        not bit-exact). Needs --gpu and int8 weights;');
-  WriteLn('                        ignored otherwise (--fp32, --int4)');
+  WriteLn('                        the int8 OpenCL matmuls (weights stay int8), or');
+  WriteLn('                        half int4 block scales in OpenCL memory under');
+  WriteLn('                        --int4; logits not bit-exact. Needs --gpu and');
+  WriteLn('                        int8 or int4 weights; ignored otherwise (--fp32)');
   WriteLn('  --experimental-int8-input  under construction: int8-quantized activations');
   WriteLn('                        (one scale per tensor) feeding the int8 weights on the');
   WriteLn('                        CPU convolution path; other layers arm the copy but');
@@ -2382,18 +2384,20 @@ begin
     Opt.LowMemory := false;
   end;
   {$ENDIF}
-  // The half B operand exists only inside the int8 OpenCL matmuls, so both
-  // conditions must hold. Reported and cleared here rather than left to do
-  // nothing silently at EnableOpenCL.
+  // The half B operand exists only inside the int8 OpenCL matmuls and the
+  // half block scales only inside the int4 ones, so both conditions must
+  // hold. Reported and cleared here rather than left to do nothing silently
+  // at EnableOpenCL.
   if Opt.ExperimentalFP16 and (not Opt.Gpu) then
   begin
     Notice('[--experimental-fp16 ignored: OpenCL offload is off]');
     Opt.ExperimentalFP16 := false;
   end;
-  if Opt.ExperimentalFP16 and (Opt.WeightMode <> cwmInt8) then
+  if Opt.ExperimentalFP16 and
+    not (Opt.WeightMode in [cwmInt8, cwmInt4]) then
   begin
-    Notice('[--experimental-fp16 ignored: the half activations are wired for int8' +
-      ' weights only, and --' + ChatWeightModeName(Opt.WeightMode) +
+    Notice('[--experimental-fp16 ignored: the half storage is wired for int8' +
+      ' and int4 weights only, and --' + ChatWeightModeName(Opt.WeightMode) +
       ' was requested]');
     Opt.ExperimentalFP16 := false;
   end;
@@ -2585,7 +2589,11 @@ begin
     if Opt.WeightMode = cwmInt4 then
       Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
         ' packed codes at half the int8 traffic; activations stay FP32]');
-    if Opt.ExperimentalFP16 then
+    if Opt.ExperimentalFP16 and (Opt.WeightMode = cwmInt4) then
+      Notice('[--experimental-fp16: under construction - the int4 block' +
+        ' scales are stored as half in OpenCL memory (18 instead of 20 bytes' +
+        ' per 32 weights); activations stay FP32, logits are not bit-exact]')
+    else if Opt.ExperimentalFP16 then
       Notice('[--experimental-fp16: under construction -' +
         ' half-precision activations in the int8 matmuls; weights stay' +
         ' int8, logits are not bit-exact. A device that rejects' +

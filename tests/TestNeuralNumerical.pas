@@ -950,6 +950,7 @@ type
     // axis; the launch counter proves the tiled path ran. Coded by Claude (AI).
     procedure TestTiledGemmInt8OpenCLParity;
     procedure TestTiledGemmInt4OpenCLParity;
+    procedure TestInt4HalfScalesOpenCLParity;
     // AutoTiledGemmCodesGrid: block for big column windows, else large; never
     // block below 128 columns or with over 20% padded columns. Coded by Claude (AI).
     procedure TestTiledGemmCodesAutoGrid;
@@ -83279,6 +83280,204 @@ begin
     @Swish, @SwishDerivative, 0, true);
   RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
     @Identity, @IdentityDerivative, 1, true);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// --- Int4 block scales stored as half (QG13) ----------------------------------
+//
+// Two identical int4 pointwise nets, one armed with FP32 block scales and one
+// with TNNet.OpenCLFP16 (half block scales), run the same device paths: the split-K pair
+// (and, from 16 columns, the large tiled grid, the block grid, a forced tiled
+// K-split, then the split-K pair over the same codes). Each half-scale output
+// stays within 1e-3 x max|reference| of the FP32-scale output of the same
+// path, and the half net takes the same kernels (tiled launch counts and
+// lanes). Row 1 holds weights of about 1e-7, a block scale of about 1.25e-8
+// that half rounds to 0, so under identity or ReLU that row is exactly the
+// bias on the half path.
+procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
+{$IFDEF OpenCL}
+  procedure RunPointwise(const aName: string; pColumns, pInputs, pNeurons: integer;
+    ActFn: TNeuralActivationFunction; ActDeriv: TNeuralActivationFunction;
+    pSuppressBias: integer; ExpectTiled, ExactTinyRow: boolean;
+    pSplit: integer = 0);
+  const
+    cPaths = 4; // large grid, block grid, forced split, split-K pair
+  var
+    NNs: array[0..1] of TNNet;
+    Convs: array[0..1] of TNNetConvolution;
+    Outs: array[0..1, 0..cPaths - 1] of TNNetVolume;
+    Ran: array[0..cPaths - 1] of boolean;
+    TiledLaunches, LargeLanes, BlockLanes: array[0..1] of integer;
+    Input: TNNetVolume;
+    PlatformId: cl_platform_id;
+    DeviceId: cl_device_id;
+    Side, PathPos, i, Col: integer;
+    Diff, MaxDiff, MaxAbs, Tol, Expected, TinyDiff: TNeuralFloat;
+    procedure BuildNet(var pNN: TNNet; var pConv: TNNetConvolution);
+    var
+      NeuronCnt, WeightPos: integer;
+    begin
+      RandSeed := 20261204;
+      pNN := TNNet.Create();
+      pNN.AddLayer(TNNetInput.Create(pColumns, 1, pInputs, 1));
+      pConv := TNNetConvolution.Create(pNeurons, 1, 0, 1, pSuppressBias);
+      pConv.ActivationFn := ActFn;
+      pConv.ActivationFnDerivative := ActDeriv;
+      pNN.AddLayer(pConv);
+      for NeuronCnt := 0 to pConv.Neurons.Count - 1 do
+        pConv.Neurons[NeuronCnt].BiasWeight := 0.25 * Sin(NeuronCnt * 0.3);
+      for WeightPos := 0 to pConv.Neurons[1].Weights.Size - 1 do
+        pConv.Neurons[1].Weights.Raw[WeightPos] := 1e-7 * Sin(WeightPos + 1);
+      pNN.UpdateWeights();
+    end;
+    procedure RunPath(pSide, pPath: integer);
+    begin
+      NNs[pSide].Compute(Input);
+      Outs[pSide, pPath].Copy(NNs[pSide].GetLastLayer.Output);
+      Ran[pPath] := true;
+    end;
+  begin
+    if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+    begin
+      AssertTrue('no OpenCL device: SKIP', true);
+      Exit;
+    end;
+    Input := TNNetVolume.Create(pColumns, 1, pInputs);
+    for i := 0 to Input.Size - 1 do
+      Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+    for PathPos := 0 to cPaths - 1 do Ran[PathPos] := false;
+    for Side := 0 to 1 do
+    begin
+      BuildNet(NNs[Side], Convs[Side]);
+      for PathPos := 0 to cPaths - 1 do
+        Outs[Side, PathPos] := TNNetVolume.Create();
+    end;
+    try
+      for Side := 0 to 1 do
+      begin
+        Convs[Side].SetTrainable(False, False);
+        NNs[Side].QuantizeWeightsInt4();
+        // Read when EnableOpenCL arms the codes.
+        NNs[Side].OpenCLFP16 := (Side = 1);
+        try
+          NNs[Side].ForceOpenCL(True);
+          NNs[Side].EnableOpenCL(PlatformId, DeviceId);
+          SetTiledGemmMinColumns(csTiledGemmMinColumns);
+          SetTiledGemmSplitK(0);
+          SetTiledGemmCodesGrid(tgcLarge);
+          if ExpectTiled then
+          begin
+            RunPath(Side, 0);
+            LargeLanes[Side] := Convs[Side].OpenCLLastTiledGemmLanes();
+            SetTiledGemmCodesGrid(tgcBlock);
+            RunPath(Side, 1);
+            BlockLanes[Side] := Convs[Side].OpenCLLastTiledGemmLanes();
+            SetTiledGemmCodesGrid(tgcLarge);
+            if pSplit > 0 then
+            begin
+              SetTiledGemmSplitK(pSplit);
+              RunPath(Side, 2);
+            end;
+          end;
+          TiledLaunches[Side] := Convs[Side].OpenCLTiledGemmLaunchCount();
+          SetTiledGemmMinColumns(0);
+          RunPath(Side, 3);
+          AssertTrue('Int4HalfScales ' + aName + ' side ' + IntToStr(Side) +
+            ' scale format', Convs[Side].OpenCLHalfBlockScales() = (Side = 1));
+        finally
+          SetTiledGemmMinColumns(csTiledGemmMinColumns);
+          SetTiledGemmCodesGrid(tgcAuto);
+          SetTiledGemmSplitK(csTiledGemmSplitKAuto);
+          NNs[Side].ForceOpenCL(False);
+        end;
+      end;
+      if ExpectTiled then
+      begin
+        AssertEquals('Int4HalfScales ' + aName + ' tiled launches, half side',
+          TiledLaunches[0], TiledLaunches[1]);
+        AssertEquals('Int4HalfScales ' + aName + ' tiled launches, FP32 side',
+          2 + Ord(pSplit > 0), TiledLaunches[0]);
+        AssertEquals('Int4HalfScales ' + aName + ' large grid lanes',
+          LargeLanes[0], LargeLanes[1]);
+        AssertEquals('Int4HalfScales ' + aName + ' block grid lanes',
+          BlockLanes[0], BlockLanes[1]);
+      end
+      else
+        AssertEquals('Int4HalfScales ' + aName + ' no tile', 0, TiledLaunches[1]);
+      if pSuppressBias = 1 then Expected := 0
+      else Expected := 0.25 * Sin(0.3);
+      for PathPos := 0 to cPaths - 1 do
+        if Ran[PathPos] then
+        begin
+          AssertEquals('Int4HalfScales ' + aName + ' output size',
+            Outs[0, PathPos].Size, Outs[1, PathPos].Size);
+          MaxDiff := 0;
+          MaxAbs := 0;
+          TinyDiff := 0;
+          for i := 0 to Outs[0, PathPos].Size - 1 do
+          begin
+            Diff := Abs(Outs[0, PathPos].Raw[i] - Outs[1, PathPos].Raw[i]);
+            if Diff > MaxDiff then MaxDiff := Diff;
+            if Abs(Outs[0, PathPos].Raw[i]) > MaxAbs then
+              MaxAbs := Abs(Outs[0, PathPos].Raw[i]);
+          end;
+          // Output [column, 0, neuron]: row 1 of every column.
+          for Col := 0 to pColumns - 1 do
+          begin
+            Diff := Abs(Outs[1, PathPos][Col, 0, 1] - Expected);
+            if Diff > TinyDiff then TinyDiff := Diff;
+          end;
+          Tol := 1e-3 * MaxAbs;
+          WriteLn('  Int4HalfScales ', aName, ' path ', PathPos,
+            ': half vs FP32 scales max|diff|=', MaxDiff:0:9, ' max|ref|=',
+            MaxAbs:0:6, ' tiny row vs bias=', TinyDiff:0:9);
+          AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
+            ': max |diff| = ' + FloatToStr(MaxDiff) + ' must be <= ' +
+            FloatToStr(Tol), MaxDiff <= Tol);
+          if ExactTinyRow then
+            AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
+              ': the row of scale 1.25e-8 must be the bias, |diff| = ' +
+              FloatToStr(TinyDiff), TinyDiff < 1e-6);
+        end;
+    finally
+      for Side := 0 to 1 do
+      begin
+        for PathPos := 0 to cPaths - 1 do Outs[Side, PathPos].Free;
+        NNs[Side].Free;
+      end;
+      Input.Free;
+    end;
+  end;
+begin
+  // GEMV shapes of TestInt4OpenCLParity / TestTiledGemmInt4OpenCLParity
+  // (split-K pair only): 64 blocks over 16 slabs; 3 blocks, KSplits = 1.
+  RunPointwise('1 col 2048x512 identity bias', 1, 2048, 512,
+    @Identity, @IdentityDerivative, 0, false, true);
+  RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+  RunPointwise('1 col 96x64 relu bias', 1, 96, 64,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+  RunPointwise('7 col 96x64 identity nobias', 7, 96, 64,
+    @Identity, @IdentityDerivative, 1, false, true);
+  // Tiled shapes of TestTiledGemmInt4OpenCLParity.
+  RunPointwise('16 col 96x200 relu bias', 16, 96, 200,
+    @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, true, 2);
+  RunPointwise('64 col 2080x130 identity nobias', 64, 2080, 130,
+    @Identity, @IdentityDerivative, 1, true, true, 4);
+  RunPointwise('130 col 160x257 swish bias', 130, 160, 257,
+    @Swish, @SwishDerivative, 0, true, false, 2);
+  RunPointwise('17 col 64x5 identity nobias', 17, 64, 5,
+    @Identity, @IdentityDerivative, 1, true, true);
+  RunPointwise('17 col 64x515 identity nobias', 17, 64, 515,
+    @Identity, @IdentityDerivative, 1, true, true, 2);
+  RunPointwise('136 col 96x262 swish bias', 136, 96, 262,
+    @Swish, @SwishDerivative, 0, true, false);
+  RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
+    @Identity, @IdentityDerivative, 1, true, true);
 end;
 {$ELSE}
 begin
