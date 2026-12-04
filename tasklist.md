@@ -3601,7 +3601,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         this checkpoint. Write all numbers and `schu-colab cost` into this
         entry and the README row. Depends on DV6.
 
-- [ ] qwen3_5 checkpoints under `--int4 --gpu`: faster decode and prefill
+- [x] qwen3_5 checkpoints under `--int4 --gpu`: faster decode and prefill
       inside the OpenCL backend (plan written 2026-11-30; inference only,
       ChatTerminal / ChatServer through `TChatEngine`). Scope:
       `neural/neuralopencl.pas`, `neural/neural.cl` and the OpenCL paths of
@@ -4329,7 +4329,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         with its kernel (P1 `cai_rope` 1.0% / 0.4%); P2 shows no layer
         pulled, uploaded or stale?.
         Group (c), launch count, first part.
-  - [ ] QG6. `clFlush` cadence. No code calls `clFlush`; the first
+  - [x] QG6. `clFlush` cadence. No code calls `clFlush`; the first
         blocking call of a step is the logits download, so whether the
         driver starts kernels while the host still enqueues is the
         driver's choice. This rests on general OpenCL knowledge, not on
@@ -4346,6 +4346,36 @@ tools under `tools/` need no approval when they help the Pascal coding.
         QG3 2026-12-03: build (host enqueue 72% / 35% of the step). The 6
         us launch wait on the 0.8B says the driver already runs kernels
         while the host enqueues.
+        Done 2026-12-04: built, measured, failed the keep rule, removed (no
+        QG6 code stays in the tree; no test written). What was built:
+        `TEasyOpenCL.EnqueueKernel` counted the launches on the queue owner
+        and called `clFlush(FCommands)` every N (`NEURAL_OPENCL_FLUSH_EVERY`
+        / `OpenCLFlushEvery` / `SetOpenCLFlushEvery`, 0 = never). Measured
+        (Colab L4, qg-l4c, one binary on tree 24391155 + this change,
+        `tools/qg3_runs.py`, sides interleaved, `--int4 --gpu --greedy`;
+        logs `/content/qg6/`), tok/s min / median / max, ratio of medians
+        against N = 0:
+        0.8B decode, 18-token prompt, 256 tokens, 5 runs per side: N = 0
+        147.7 / 186.3 / 195.6; N = 1 155.3 / 169.7 / 175.1 (0.911 x); N = 4
+        175.6 / 183.6 / 186.3 (0.986 x); N = 16 156.0 / 193.5 / 196.6
+        (1.039 x, the N = 0 side had one run at 147.7). N = 16 again, 10
+        runs per side: N = 0 188.6 / 195.6 / 202.4, N = 16 184.1 / 191.4 /
+        198.6 (0.979 x; N = 16 lower in 9 of 10 rounds).
+        0.8B prefill, 2015-token prompt, default window 64, 16 new tokens, 5
+        runs: N = 0 2377.8 / 2397.6 / 2406.2; N = 1 2309.6 / 2355.6 /
+        2366.6 (0.982 x); N = 4 2363.8 / 2383.4 / 2386.3 (0.994 x); N = 16
+        2333.7 / 2394.8 / 2403.3 (0.999 x).
+        4B (3 runs per side, run although no N passed on the 0.8B, to see
+        whether the 4B alone reaches 1.03 x): decode N = 0 68.7 / 68.9 /
+        69.2, N = 4 68.7 / 68.7 / 69.0 (0.997 x), N = 16 68.4 / 68.7 / 68.9
+        (0.997 x); prefill N = 0 653.0 / 653.5 / 656.9, N = 4 654.7 / 655.8
+        / 656.0 (1.004 x), N = 16 655.0 / 656.5 / 660.5 (1.005 x).
+        Keep rule failed for every N on decode and on prefill (best: 1.005 x
+        on the 4B prefill). The flushes cost on the 0.8B (N = 1: 0.911 x),
+        which agrees with the QG3 P1 wait column: the NVIDIA driver already
+        submits the launches while the host enqueues. Suites not run: the
+        tree is the committed tree again (`git status` clean);
+        `lazbuild -B ChatTerminal.lpi` of it exit 0 on the session.
         Group (b), the int4 kernels.
   - [x] QG7. One launch per int4 GEMV. New kernel
         `cai_dot_product_int4_gemv` in neural.cl beside
@@ -5088,6 +5118,47 @@ tools under `tools/` need no approval when they help the Pascal coding.
         5826 reused, checkpoint resume) 1.181 against 1.747 s, peak RSS
         6832 against 5866 MB, OpenCL 5776 against 4336 MiB. The default
         stays faster on the second turn on both checkpoints.
+      Result of the entry, measured 2026-12-04 (Colab L4, session qg-l4c;
+      tree of commit 24391155, QG6 removed, so the tree equals that commit;
+      `lazbuild -B ChatTerminal.lpi`; `tools/qg3_runs.py`, the two sides
+      interleaved round by round in the same hour; logs
+      `/content/qg6/close/`). Flags of both sides: `--int4 --gpu --greedy`.
+      Side "all on": the defaults (prefill window 64, QG12 GDN slabs, QG13
+      half block scales, QG9 residual fusion). Side "all off":
+      `--prefill-window 0` and `NEURAL_GDN_SLABS=1`
+      `NEURAL_INT4_HALF_SCALES=0` `NEURAL_OPENCL_FUSE_RESIDUAL=0` (checked in
+      the code: an explicit 0 keeps one token per forward and no twin is
+      built; slabs 1 = the old kernel; the notice printed "half in 0 of 127 /
+      169 int4 layers"; the fusion switch tests `<> '0'`). QG6 left no
+      switch. Decode: the 18-token prompt, 256 new tokens; prefill and TTFT:
+      the 2015-token prompt of `tools/qg3_prompt.py`, 16 new tokens. Values
+      min / median / max; ratio = median on / median off (for TTFT, off / on).
+
+      | 0.8B | runs per side | all on | all off | ratio |
+      | --- | --- | --- | --- | --- |
+      | decode tok/s | 10 | 183.5 / 188.4 / 197.8 | 171.5 / 181.8 / 185.1 | 1.036 x |
+      | prefill tok/s, 2015 tokens | 5 | 2341.9 / 2363.8 / 2391.9 | 213.8 / 230.7 / 233.7 | 10.25 x |
+      | TTFT s, 2015 tokens | 5 | 0.848 / 0.858 / 0.866 | 8.623 / 8.737 / 9.429 | 10.18 x |
+      | TTFT s, 18 tokens (decode runs) | 10 | 0.108 / 0.113 / 0.118 | 0.166 / 0.169 / 0.179 | 1.50 x |
+      | peak host RSS MB, 2015 tokens | 1 | 2322.8 | 1588.5 | +734.3 MB |
+      | peak GPU memory MiB, 2015 tokens | 1 | 1688 | 1188 | +500 MiB |
+
+      | 4B | runs per side | all on | all off | ratio |
+      | --- | --- | --- | --- | --- |
+      | decode tok/s | 3 | 68.3 / 68.5 / 68.7 | 63.7 / 63.7 / 63.8 | 1.075 x |
+      | prefill tok/s, 2015 tokens | 3 | 650.9 / 653.3 / 653.5 | 73.0 / 73.1 / 73.3 | 8.94 x |
+      | TTFT s, 2015 tokens | 3 | 3.097 / 3.098 / 3.109 | 27.509 / 27.566 / 27.594 | 8.90 x |
+      | TTFT s, 18 tokens (decode runs) | 3 | 0.281 / 0.283 / 0.283 | 0.432 / 0.432 / 0.439 | 1.53 x |
+      | peak host RSS MB, 2015 tokens | 1 | 6673.9 | 5728.3 | +945.6 MB |
+      | peak GPU memory MiB, 2015 tokens | 1 | 5412 | 4232 | +1180 MiB |
+
+      Memory: one extra run per side per checkpoint (2015-token prompt, 16
+      tokens); host RSS = `ru_maxrss` of the child process, GPU = the largest
+      `nvidia-smi` "memory used" of the whole device, sampled every 0.2 s.
+      The extra memory of "all on" is the width-64 twin (QG14). Reply text
+      (the stdout lines after the `[sampling:` notice): identical in all
+      runs of both sides, per checkpoint and prompt (0.8B: 20 of 20 decode
+      runs, 10 of 10 prefill runs; 4B: 6 of 6 and 6 of 6).
       Considered and left out:
       - Half B operand for the int4 kernels: FH4 and FH5 of the entry
         "`--experimental-fp16` finished". By bytes it should matter less
