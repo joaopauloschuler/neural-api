@@ -4602,7 +4602,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         QG3 2026-12-03: build (4B GEMVs 169-207 GB/s against the LM head
         224 GB/s, within 25%).
         Group (d), prefill default.
-  - [ ] QG14. Default prefill window under `--gpu`. Today a prompt is
+  - [x] QG14. Default prefill window under `--gpu`. Today a prompt is
         prefilled one token per forward unless the user passes
         `--prefill-window` (neuralchatengine.pas:822); the recorded gain
         of a window on a 27B is 23.1 -> 79.5 tok/s at 64 (5957427b).
@@ -4624,6 +4624,72 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Measurement: prefill tok/s of the 2000-token prompt without the
         flag, against QG3. Depends on QG3 (after QG12 if QG12 was built).
         QG3 2026-12-03: build (window 64 / window 0 = 9.15x / 8.19x).
+        Done 2026-12-03: `DefaultChatOptions` sets `PrefillWindow` -1
+        (not given). `LoadModel` now picks the OpenCL device before the
+        build (it needs to know whether OpenCL is on; `EnableOpenCL` still
+        runs after the build) and reads `model_type` there; with the flag
+        not given, OpenCL on, `PretrainedModelTypeCanBorrowWeights` true
+        and 64 below the context it sets `csDefaultPrefillWindowOpenCL` =
+        64 and, unless `--prefill-tail-window T` was given, no tail twin
+        (T = 1); otherwise 0. A notice states the default (or why there
+        is none). `--prefill-window 0` keeps the single steps; an explicit
+        N is unchanged. `--help` (`PrintChatOptionsHelp`, shared by
+        ChatTerminal and ChatServer) and the two README rows
+        (examples/ChatTerminal/README.md `--prefill-window`,
+        `--prefill-tail-window`) state it; ChatServer sets nothing of its
+        own. `tools/qg3_runs.py` now keeps stdout (`.out`) and reports
+        TTFT.
+        Differs from the plan: (1) no tail twin under the default. The
+        first build kept the auto tail twin (16); the 18-token prompt then
+        got slower on the 0.8B, TTFT 0.230 s against 0.169 s at
+        `--prefill-window 0` (5 runs each; 17 tokens = 1 tail window + 1
+        step, the tail twin's first forward costs about 60 ms), while
+        `--prefill-window 64 --prefill-tail-window 1` took 0.113 s. On the
+        2015-token prompt the tail twin gained nothing on the 0.8B (3 runs:
+        2129.0 tok/s without, 2115.5 with) and cost 2.5 s of twin build,
+        296 MiB of OpenCL memory and 349 MB of host memory. (2) no test
+        added (owner's instruction). Test run: `RunTestsCL` with a
+        temporary line (session copy only, removed) that printed each
+        default-window hit: 0 hits in 4102 tests, so no existing test
+        builds a twin because of the default (the GPU engine tests use
+        `--ctx` 32 or below 64, or `--cpu`).
+        Suites on the final tree (session, `run_suite_nocg.sh`): cpu 4102
+        tests 0 failures 141 s; avx2 4102 / 1 (the known
+        `TestStreamingDecoderT5AndALiBiCacheModes`) 133 s; opencl 4102 / 6
+        (the 6 known) 168 s. `lazbuild -B ChatTerminal.lpi` exit 0.
+        Measurements, final binary, `--int4 --gpu --greedy`, interleaved
+        (`tools/qg3_runs.py`, logs `/content/qg14/b/`); 2015-token prompt,
+        16 new tokens; median (min-max):
+
+        | Checkpoint, side | runs | prefill tok/s | TTFT s |
+        | --- | --- | --- | --- |
+        | 0.8B no flag (default) | 5 | 2126.7 (2117.8-2133.5) | 0.953 (0.950-0.957) |
+        | 0.8B `--prefill-window 0` | 5 | 237.8 (233.3-238.1) | 8.477 (8.466-8.640) |
+        | 0.8B `--prefill-window 64` (tail 16) | 5 | 2120.0 (2100.1-2126.7) | 0.955 (0.953-0.965) |
+        | 4B no flag (default) | 3 | 587.5 (582.4-592.2) | 3.444 (3.418-3.474) |
+        | 4B `--prefill-window 0` | 3 | 73.0 (72.3-73.1) | 27.620 (27.549-27.865) |
+        | 4B `--prefill-window 64` (tail 16) | 3 | 598.2 (597.6-605.5) | 3.383 (3.342-3.386) |
+
+        Default against window 0: 8.94 x (0.8B), 8.05 x (4B) prefill
+        tok/s; TTFT 8.48 -> 0.95 s and 27.62 -> 3.44 s. Default against
+        explicit 64: 1.003 x (0.8B), 0.982 x (4B: the 31-token leftover
+        goes as 31 single steps instead of 1 tail window + 15, +61 ms).
+        18-token prompt, 256 new tokens: 0.8B TTFT 0.114 s (0.111-0.118)
+        default against 0.168 s (0.167-0.172) window 0, decode 183.7
+        against 181.1 tok/s (5 runs); 4B 0.299 s against 0.433 s, decode
+        63.0 against 62.9 tok/s (3 runs). Both sides feed the 17 tokens as
+        single steps on the width-1 net, so the faster default is not
+        explained here (not traced). Greedy reply text: identical, default
+        against window 0, on both checkpoints, in every run of the
+        2015-token prompt (16 tokens), one run of 128 tokens, and every
+        run of the 18-token prompt (256 tokens).
+        Cost of the twin (read from the notices and `nvidia-smi` peak of
+        the whole device, one run each): build 2.3 s (0.8B; model load
+        3.4 s, GPU upload 1.5 s) and 5.4-5.8 s (4B; load 13.7 s, upload
+        3.9 s), so the 4B load grows by about 5.5 s; host memory of the
+        twin 618.7 MB (0.8B), 1536.2 MB (4B); OpenCL peak 1756 against
+        1188 MiB (0.8B, +568) and 5722 against 4232 MiB (4B, +1490), far
+        under the L4's 22.03 GiB.
       Considered and left out:
       - Half B operand for the int4 kernels: FH4 and FH5 of the entry
         "`--experimental-fp16` finished". By bytes it should matter less

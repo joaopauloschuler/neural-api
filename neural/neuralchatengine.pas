@@ -106,6 +106,9 @@ const
   // single steps, the twin costs its activations only, and a 16-wide window
   // is still a full launch of every kernel on the device.
   csDefaultPrefillTailWindow = 16;
+  // --prefill-window N when the flag is not given, OpenCL is on and the twin
+  // borrows the weights (QG3 on an L4: 9.15 x / 8.19 x the single steps).
+  csDefaultPrefillWindowOpenCL = 64;
   // --cache-checkpoints N: the store's size when the flag is not given, and
   // its cap.
   csDefaultCacheCheckpointsOpenCL = 16;
@@ -280,7 +283,9 @@ type
                                  // the net that borrows its weights (the
                                  // twin costs its activations; a non-Llama
                                  // family falls back to a full second
-                                 // build); 0 = one token per forward
+                                 // build); 0 = one token per forward;
+                                 // -1 = not given, LoadModel resolves it
+                                 // (csDefaultPrefillWindowOpenCL or 0)
     PrefillTailWindow: integer;  // --prefill-tail-window T: a second, width-T
                                  // twin feeds the leftover of the width-N
                                  // windows T tokens per forward. 0 = auto
@@ -736,9 +741,14 @@ begin
   WriteLn('                        user message, in OpenCL memory under --gpu');
   WriteLn('                        (default 0 = off, ChatServer 4; N is 0 to 64)');
   WriteLn('  --prefill-window N    prefill the prompt N tokens per forward on a width-N');
-  WriteLn('                        twin of the net (default 0 = one token per forward;');
-  WriteLn('                        N is 0 or at least 2 and below the context, else');
-  WriteLn('                        the program stops with an error before loading).');
+  WriteLn('                        twin of the net (default ' +
+    IntToStr(csDefaultPrefillWindowOpenCL) + ' under --gpu when the twin');
+  WriteLn('                        shares the weights and ' +
+    IntToStr(csDefaultPrefillWindowOpenCL) + ' is below the context, else');
+  WriteLn('                        0; the default builds no tail twin; 0 = one token');
+  WriteLn('                        per forward; N is 0 or at least 2');
+  WriteLn('                        and below the context, else the program stops');
+  WriteLn('                        with an error before loading).');
   WriteLn('                        The twin shares the loaded weights (in RAM and on');
   WriteLn('                        the device) and the checkpoint is read once: it');
   WriteLn('                        costs its activations only. Model families outside');
@@ -751,9 +761,10 @@ begin
   WriteLn('                        of the width-N windows T tokens per forward, so at');
   WriteLn('                        most T-1 tokens go one at a time (default 0 = auto,');
   WriteLn('                        ' + IntToStr(csDefaultPrefillTailWindow) +
-    ' when that is below N; 1 = no tail twin). T must be');
-  WriteLn('                        below N and needs --prefill-window, else the program');
-  WriteLn('                        stops with an error. Shares the weights like the width-N twin;');
+    ' when that is below N and N was given, 1 = no tail twin). T must be');
+  WriteLn('                        below N and needs a window (--prefill-window or the');
+  WriteLn('                        --gpu default), else the program stops with an');
+  WriteLn('                        error. Shares the weights like the width-N twin;');
   WriteLn('                        not built on the full-second-build fallback');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
@@ -838,7 +849,7 @@ begin
   Result.CacheCheckpoints := -1; // not given: LoadModel picks 16/8 (OpenCL/CPU)
   Result.KVSlots := -1; // not given: LoadModel uses DefaultKVSlots
   Result.DefaultKVSlots := 0; // no conversation slots unless asked for
-  Result.PrefillWindow := 0; // one token per prefill forward (--prefill-window N)
+  Result.PrefillWindow := -1; // not given: LoadModel picks 64 (OpenCL, borrowing twin) or 0
   Result.PrefillTailWindow := 0; // auto (--prefill-tail-window T)
   Result.KVInt8 := false;    // resolved after parsing: follows the weight mode
   Result.KVInt8Set := false; // unless --kv-int8/--kv-fp32 picked explicitly
@@ -2239,6 +2250,53 @@ begin
       [Opt.CtxLen]));
   end;
 
+  // The OpenCL device is picked before the build: the default prefill window
+  // below depends on whether OpenCL is on. EnableOpenCL runs after the build.
+  {$IFDEF OpenCL}
+  GpuCL := nil;
+  if Opt.Gpu then
+  begin
+    GpuCL := TEasyOpenCL.Create();
+    if not GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
+      OpenCLProblem) then
+    begin
+      Notice('[--gpu: ' + OpenCLProblem + ' - falling back to CPU]');
+      FreeAndNil(GpuCL);
+    end
+    else
+      Notice('[--gpu: OpenCL on ' + GpuCL.PlatformNames[Opt.GpuPlatform] +
+        ' / ' + GpuCL.DeviceNames[Opt.GpuDevice] + ']');
+  end;
+  {$ENDIF}
+  OpenCLOn := {$IFDEF OpenCL}Assigned(GpuCL){$ELSE}false{$ENDIF};
+  ModelType := ReadModelType(IncludeTrailingPathDelimiter(Opt.ModelDir) +
+    'config.json');
+  if ModelType = '' then ModelType := 'unknown';
+  // --prefill-window not given: a borrowing twin under OpenCL costs its
+  // activations only, so the prompt goes csDefaultPrefillWindowOpenCL tokens
+  // per forward; elsewhere one token per forward. No auto tail twin: its first
+  // forward made an 18-token prompt slower than the single steps.
+  if Opt.PrefillWindow < 0 then
+  begin
+    Opt.PrefillWindow := 0;
+    if OpenCLOn and PretrainedModelTypeCanBorrowWeights(ModelType) then
+    begin
+      if csDefaultPrefillWindowOpenCL < Opt.CtxLen then
+      begin
+        Opt.PrefillWindow := csDefaultPrefillWindowOpenCL;
+        if Opt.PrefillTailWindow = 0 then Opt.PrefillTailWindow := 1;
+        Notice(Format('[--prefill-window not given: %d by default under' +
+          ' --gpu, no tail twin unless --prefill-tail-window T asks for one' +
+          ' (--prefill-window 0 keeps one token per forward)]',
+          [Opt.PrefillWindow]));
+      end
+      else
+        Notice(Format('[--prefill-window not given: no default window, the' +
+          ' default width %d is not below the context of %d tokens]',
+          [csDefaultPrefillWindowOpenCL, Opt.CtxLen]));
+    end;
+  end;
+
   // A window must leave room in the cache for at least one more token: the
   // prompt is at most CtxLen-1 tokens and the last one is never prefilled.
   // A value the user typed that cannot be honoured is an error, not a
@@ -2305,7 +2363,6 @@ begin
   end;
 
   {$IFDEF OpenCL}
-  GpuCL := nil;
   if Opt.Gpu and Opt.LowMemory then
   begin
     Notice('[--low-memory ignored: incompatible with --gpu]');
@@ -2374,9 +2431,6 @@ begin
 
     Notice('Loading ' + Opt.ModelDir + ' ...');
     LoadStart := GetTickCount64();
-    ModelType := ReadModelType(IncludeTrailingPathDelimiter(Opt.ModelDir) +
-      'config.json');
-    if ModelType = '' then ModelType := 'unknown';
     // Built at INPUT WIDTH 1 (pSeqLen=1): streamed decode feeds one token per
     // forward and the KV cache (budget = CtxLen, set on the session below) holds
     // the context. SeqLen is the cache budget, NOT the built input width.
@@ -2509,57 +2563,45 @@ begin
   // overrides --low-memory on those layers. With --int8 the layers instead
   // arm the resident int8 device mode (cai_dot_product_int8): the quantized
   // codes + per-row scales are uploaded once and stay on the device.
-  if Opt.Gpu then
+  if Assigned(GpuCL) then
   begin
-    GpuCL := TEasyOpenCL.Create();
-    if not GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
-      OpenCLProblem) then
+    if not Opt.GpuSharedKernel then
+      Notice('[--no-gpu-shared-kernel: per-layer kernels and command queues - ' +
+        'each layer waits for its sources, so --profile charges GPU time to ' +
+        'layers instead of the queue drain; slower than shared]');
+    if Opt.WeightMode = cwmInt4 then
+      Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
+        ' packed codes at half the int8 traffic; activations stay FP32]');
+    if Opt.ExperimentalFP16 then
+      Notice('[--experimental-fp16: under construction -' +
+        ' half-precision activations in the int8 matmuls; weights stay' +
+        ' int8, logits are not bit-exact. A device that rejects' +
+        ' cai_dot_product_int8_h keeps the FP32 activations]');
+    LoadStart := GetTickCount64();
+    // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
+    // half kernel, so it must be assigned before the call below: that is
+    // what sizes the half B buffer, and a later write does nothing.
+    NN.OpenCLFP16 := Opt.ExperimentalFP16;
+    NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+      GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+    if Assigned(WindowNN) then
     begin
-      Notice('[--gpu: ' + OpenCLProblem + ' - falling back to CPU]');
-      FreeAndNil(GpuCL);
-    end
-    else
-    begin
-      Notice('[--gpu: OpenCL on ' + GpuCL.PlatformNames[Opt.GpuPlatform] +
-        ' / ' + GpuCL.DeviceNames[Opt.GpuDevice] + ']');
-      if not Opt.GpuSharedKernel then
-        Notice('[--no-gpu-shared-kernel: per-layer kernels and command queues - ' +
-          'each layer waits for its sources, so --profile charges GPU time to ' +
-          'layers instead of the queue drain; slower than shared]');
-      if Opt.WeightMode = cwmInt4 then
-        Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
-          ' packed codes at half the int8 traffic; activations stay FP32]');
-      if Opt.ExperimentalFP16 then
-        Notice('[--experimental-fp16: under construction -' +
-          ' half-precision activations in the int8 matmuls; weights stay' +
-          ' int8, logits are not bit-exact. A device that rejects' +
-          ' cai_dot_product_int8_h keeps the FP32 activations]');
-      LoadStart := GetTickCount64();
-      // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
-      // half kernel, so it must be assigned before the call below: that is
-      // what sizes the half B buffer, and a later write does nothing.
-      NN.OpenCLFP16 := Opt.ExperimentalFP16;
-      NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-        GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
-      if Assigned(WindowNN) then
-      begin
-        WindowNN.OpenCLFP16 := Opt.ExperimentalFP16;
-        // A borrowing twin must live in NN's OpenCL context to retain
-        // NN's resident codes (a context of its own cannot share cl_mem).
-        if WindowBorrowsWeights then
-          WindowNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel)
-        else
-          WindowNN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-            GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
-      end;
-      if Assigned(TailNN) then // only built when it borrows
-      begin
-        TailNN.OpenCLFP16 := Opt.ExperimentalFP16;
-        TailNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
-      end;
-      Notice(Format('GPU weights uploaded in %.1fs.',
-        [(GetTickCount64() - LoadStart) / 1000]));
+      WindowNN.OpenCLFP16 := Opt.ExperimentalFP16;
+      // A borrowing twin must live in NN's OpenCL context to retain
+      // NN's resident codes (a context of its own cannot share cl_mem).
+      if WindowBorrowsWeights then
+        WindowNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel)
+      else
+        WindowNN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+          GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
     end;
+    if Assigned(TailNN) then // only built when it borrows
+    begin
+      TailNN.OpenCLFP16 := Opt.ExperimentalFP16;
+      TailNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
+    end;
+    Notice(Format('GPU weights uploaded in %.1fs.',
+      [(GetTickCount64() - LoadStart) / 1000]));
   end;
   {$ENDIF}
 
@@ -2682,7 +2724,6 @@ begin
   SetLength(CachedTokens, 0);
   // --cache-checkpoints: resolved here because the default follows the
   // OpenCL decision above (a fallen-back --gpu counts as CPU).
-  OpenCLOn := {$IFDEF OpenCL}Assigned(GpuCL){$ELSE}false{$ENDIF};
   if Opt.CacheCheckpoints < 0 then
   begin
     if OpenCLOn then Opt.CacheCheckpoints := csDefaultCacheCheckpointsOpenCL

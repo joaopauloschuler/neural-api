@@ -24,6 +24,7 @@ import sys
 
 DECODE_RE = re.compile(r"^\[stats\] output: .*?, decode ([0-9.]+) tok/s", re.M)
 PREFILL_RE = re.compile(r"^\[stats\] input: prompt (\d+) tokens.*?, prefill ([0-9.]+) tok/s", re.M)
+TTFT_RE = re.compile(r"^\[stats\] input: .*?TTFT (\d+) ms", re.M)
 STEP_RE = re.compile(r"^\[stats\] per decode step \(ms\): (.*)$", re.M)
 
 
@@ -63,6 +64,7 @@ def main():
     sides = [parse_side(s) for s in args.side]
     decode = {s[0]: [] for s in sides}
     prefill = {s[0]: [] for s in sides}
+    ttft = {s[0]: [] for s in sides}
     for round_pos in range(1, args.runs + 1):
         for label, flags, extra_env in sides:
             cmd = [args.binary, args.model, "-p", prompt, "--max-new-tokens",
@@ -74,6 +76,8 @@ def main():
             log = os.path.join(args.outdir, "%s_r%d.err" % (label, round_pos))
             with open(log, "w") as handle:
                 handle.write(proc.stderr)
+            with open(log[:-4] + ".out", "w") as handle:
+                handle.write(proc.stdout)
             dm = DECODE_RE.search(proc.stderr)
             pm = PREFILL_RE.search(proc.stderr)
             sm = STEP_RE.search(proc.stderr)
@@ -83,9 +87,12 @@ def main():
                 continue
             decode[label].append(float(dm.group(1)))
             prefill[label].append(float(pm.group(2)) if pm else None)
-            print("run %d [%s]: decode %s tok/s, prefill %s tok/s (%s tokens), step %s" % (
+            tm = TTFT_RE.search(proc.stderr)
+            ttft[label].append(float(tm.group(1)) / 1000.0 if tm else None)
+            print("run %d [%s]: decode %s tok/s, prefill %s tok/s (%s tokens), TTFT %s s, step %s" % (
                 round_pos, label, dm.group(1), pm.group(2) if pm else "-",
-                pm.group(1) if pm else "-", sm.group(1) if sm else "-"), flush=True)
+                pm.group(1) if pm else "-", "%.3f" % (float(tm.group(1)) / 1000.0) if tm else "-",
+                sm.group(1) if sm else "-"), flush=True)
     print()
     base = None
     for label, _, _ in sides:
@@ -93,8 +100,9 @@ def main():
         if base is None:
             base = med
         ratio = "%.3f x" % (med / base) if med and base else "-"
-        print("[%s] decode: %s, %s of first; prefill: %s" % (
-            label, summary(decode[label]), ratio, summary(prefill[label])))
+        print("[%s] decode: %s, %s of first; prefill: %s; TTFT: %s" % (
+            label, summary(decode[label]), ratio, summary(prefill[label]),
+            summary([t * 1000.0 for t in ttft[label] if t is not None]) + " (ms)"))
     return 0
 
 
