@@ -44895,6 +44895,9 @@ const
   // and the slab size the auto T aims at.
   csGatedDeltaNetMaxSlabRows = 64;
   csGatedDeltaNetAutoSlabRows = 64;
+  // Largest T a request may ask for; a larger one falls back to T = 1 before
+  // L0 x T can overflow.
+  csGatedDeltaNetMaxSlabs = 64;
   // Lanes per head of the one-lane-per-column shape (power of two).
   csGatedDeltaNetColumnLanes = 256;
 
@@ -44922,6 +44925,7 @@ begin
   Result := 1;
   Requested := GatedDeltaNetSlabs();
   if (Requested = 1) or not Assigned(FSlabKernel) then exit;
+  if (Requested < 0) or (Requested > csGatedDeltaNetMaxSlabs) then exit;
   if Requested = 0 then
   begin
     Requested := 2;

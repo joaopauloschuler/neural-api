@@ -4513,7 +4513,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         and off, and a launch count assert through the event profile.
         Measurement: decode tok/s. Depends on QG9.
         QG3 2026-12-03: build (the three rows together 3.6% / 1.7%).
-  - [ ] QG11. Private kernel handles with cached arguments for the helper
+  - [x] QG11. Private kernel handles with cached arguments for the helper
         kernels. A helper takes the net-wide handle of its kernel name,
         so it sets every argument on every launch; `TNNetKernelCL`
         (neuralnetwork.pas:42631) gets an option to clone a private
@@ -4532,6 +4532,28 @@ tools under `tools/` need no approval when they help the Pascal coding.
         tests unchanged. Measurement: decode tok/s and the P3 enqueue
         time. Depends on QG3.
         QG3 2026-12-03: build (host enqueue 72% / 35% of the step).
+        Not built 2026-12-04: the skip rule says build (QG12 changed only
+        the GDN kernel, not the host enqueue), but a measurement of the
+        mechanism itself bounds its gain under 1%, far below the 1.03 x of
+        the keep rule. Microbenchmark on the session (C program
+        `/content/qg11/argbench.c`, NVIDIA L4 driver, one kernel with the 9
+        arguments of `cai_activation`, 20000 launches of 1024 work-items,
+        3 runs): `clSetKernelArg` 7.9 to 9.4 ns per call;
+        `clEnqueueNDRangeKernel` with no argument set 4.30 to 4.42 us per
+        launch; 9 arguments set to the same values, then the launch, 4.41
+        to 4.48 us; 9 arguments with changing values (two buffers
+        alternated, as a shared handle sees them), then the launch, 4.49 to
+        4.55 us. So setting every argument costs at most 0.19 us per launch
+        (largest difference to a no-argument run of the same process).
+        Helper launches per decode step (every launch but the int4 pairs,
+        which already cache their arguments, QG3 P1): 266 on the 0.8B, 354
+        on the 4B. Upper bound of the saving (derived): 266 x 0.19 = 51 us
+        of the 5.35 ms step (0.9%); 354 x 0.19 = 67 us of 15.86 ms (0.4%),
+        and on the 4B the host runs about 2 ms ahead of the GPU (QG3 P1
+        wait), so a host saving does not shorten its step. The launch call
+        itself, about 4.4 us x 520 = 2.3 ms of the 3.86 ms host enqueue on
+        the 0.8B (derived), goes down only with fewer launches (QG9, QG10).
+        No code of QG11 is in the tree.
         Group (e), the GDN, which is also the prefill subtask.
   - [x] QG12. Shorter dependent chain in `cai_gated_delta_net`
         (neural.cl:5406). The work-group is 256 lanes per value head
@@ -4640,6 +4662,15 @@ tools under `tools/` need no approval when they help the Pascal coding.
         Not tried: splitting a head's columns over several work-groups
         (more work-groups than the 16 / 32 heads on 58 compute units),
         which needs the gated RMSNorm in a second launch.
+        Changed 2026-12-04 (review of QG12): `TNNetGatedDeltaNetCL.SlabCount`
+        returns T = 1 (the old kernel) for a requested T below 0 or above
+        `csGatedDeltaNetMaxSlabs` = 64 before it multiplies; before,
+        `NEURAL_GDN_SLABS=1073741824` made `Lanes` and `LocalFloats` wrap and
+        the launch failed. 0 stays auto. No new test. Session check, 0.8B,
+        `--int4 --gpu --greedy`, 24 tokens, `NEURAL_GDN_SLABS=1073741824`:
+        runs, no error, decode 175.6 tok/s (auto: 174.2). Suites after the
+        change: cpu 4103 tests 0 failures 141 s; avx2 4103 / 1 133 s;
+        opencl 4103 / 6 168 s; the same 7 known tests.
         Group (b), bytes.
   - [ ] QG13. Block scales stored as half in OpenCL memory. The block
         scales are 4 of the 20 bytes a kernel reads per 32 codes; as
