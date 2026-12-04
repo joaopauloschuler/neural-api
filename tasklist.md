@@ -4690,6 +4690,35 @@ tools under `tools/` need no approval when they help the Pascal coding.
         twin 618.7 MB (0.8B), 1536.2 MB (4B); OpenCL peak 1756 against
         1188 MiB (0.8B, +568) and 5722 against 4232 MiB (4B, +1490), far
         under the L4's 22.03 GiB.
+        Review 2026-12-03: fixed (1) the load notice, `--help` and the two
+        README rows no longer say the twin "costs its activations only":
+        they name its activations, its second KV cache for the whole
+        context and the `SwitchTo` copy; (2) `--prefill-tail-window T` with
+        T >= 64 under the default window now says 64 is the default under
+        `--gpu` and to pass `--prefill-window N` above T (checked on the
+        session); (3) the `csDefaultPrefillWindowOpenCL` comment lost its
+        numbers; (4) tools/qg3_profile.sh: `--prefill-window 0` on the
+        `dec_*` runs, `NEURAL_QG3=1` removed; (5)
+        `TestChatReducedPrecisionRealCheckpoint` puts `--prefill-window 0`
+        after `--ctx 512` on both sides. Suites (session): cpu 4102 / 0
+        143 s, avx2 4102 / 1 133 s, opencl 4102 / 6 167 s (the 7 known);
+        `lazbuild -B ChatTerminal.lpi` exit 0.
+        Measured, `--int4 --gpu --greedy --stats`, default against
+        `--prefill-window 0`, interleaved, 3 runs per side, all runs within
+        1% of each other (medians):
+        Qwen2.5-1.5B-Instruct (pure attention, 28 KV layers, default
+        context 32768): host peak RSS 3602 against 2236 MB (+1366); twins
+        899.5 MB (notice); OpenCL peak (`nvidia-smi`) 2906 against 1928 MiB
+        (+978); load 5.8 s + twin 3.3 s + upload 2.0 s against 5.8 + 1.9 s;
+        2018-token prompt prefill 1332.2 against 140.5 tok/s, TTFT 1.522
+        against 14.363 s.
+        Second turn of 118 new tokens after a first turn of 6056 prompt
+        tokens + 16 reply tokens (ChatTerminal REPL fed on stdin): 1.5B
+        TTFT 0.692 against 0.961 s (live-cache resume, 6071 reused; peak
+        OpenCL 3022 against 1932 MiB); Qwen3.5-4B (5811-token first turn,
+        5826 reused, checkpoint resume) 1.181 against 1.747 s, peak RSS
+        6832 against 5866 MB, OpenCL 5776 against 4336 MiB. The default
+        stays faster on the second turn on both checkpoints.
       Considered and left out:
       - Half B operand for the int4 kernels: FH4 and FH5 of the entry
         "`--experimental-fp16` finished". By bytes it should matter less

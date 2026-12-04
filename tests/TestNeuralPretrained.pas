@@ -15703,7 +15703,8 @@ var
   end;
 
   // The space-separated flags of environment variable Name (Default when
-  // unset), after a --ctx that fits the prompt and TokenCount.
+  // unset), after a --ctx that fits the prompt and TokenCount and after
+  // --prefill-window 0, so a --gpu side does not score through the window twin.
   function EnvFlags(const Name, Default: string): TStringArray;
   var
     Words: TStringList;
@@ -15715,9 +15716,11 @@ var
       Words.StrictDelimiter := true;
       Words.DelimitedText := Trim(EnvOrDefault(Name, Default));
       Result := nil;
-      SetLength(Result, 2);
+      SetLength(Result, 4);
       Result[0] := '--ctx';
       Result[1] := '512';
+      Result[2] := '--prefill-window';
+      Result[3] := '0';
       for WordPos := 0 to Words.Count - 1 do
         if Words[WordPos] <> '' then
         begin
