@@ -2518,6 +2518,9 @@ type
     // cai_gated_delta_net with the b/a/z gate channels at +-1e3 and +-1e30:
     // finite and matching the CPU; no PoCL trap in sigmoid, softplus or SiLU.
     procedure TestGatedDeltaNetOpenCLExtremeGates;
+    // cai_gated_delta_net_slabs at T = 2 and 4 (64 x 32 heads, 9-token scan, 6
+    // decode steps): within 1e-5 x max|ref| of T = 1 and 1e-4 of the CPU.
+    procedure TestGatedDeltaNetOpenCLSlabParity;
     // Split-row decode (FP32, int8) and flash over a cache whose scores span
     // ~2000: matches the CPU, with and without the soft-cap; no PoCL trap.
     procedure TestFusedSDPAOpenCLExtremeScores;
@@ -92650,6 +92653,158 @@ begin
     finally
       CpuOut.Free; Input.Free; NNGpu.Free; NNCpu.Free;
     end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestGatedDeltaNetOpenCLSlabParity;
+{$IFDEF OpenCL}
+const
+  Hk = 2; Hv = 4; Dk = 64; Dv = 32; SeqLen = 9; DecodeSteps = 6;
+  InDepth = 2 * Hk * Dk + 2 * Hv * Dv + 2 * Hv;
+  OutDepth = Hv * Dv;
+  MaxCasePos = 2;
+  CaseSlabs: array[0..MaxCasePos] of integer = (1, 2, 4);
+var
+  NNCpu: TNNet;
+  LCpu: TNNetGatedDeltaNet;
+  FullIn, CpuOut: TNNetVolume;
+  ScanOut, StepOut: array[0..MaxCasePos] of TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  SavedSlabs, CasePos, T, D: integer;
+  MaxRef, MaxDiffRef, MaxDiffCpu: TNeuralFloat;
+
+  procedure RunCase(Slabs: integer; ScanResult, StepResult: TNNetVolume);
+  var
+    NNScan, NNStep: TNNet;
+    LScan, LStep: TNNetGatedDeltaNet;
+    StepIn: TNNetVolume;
+    N, StepPos, DepthPos: integer;
+  begin
+    SetGatedDeltaNetSlabs(Slabs);
+    NNScan := TNNet.Create();
+    NNStep := TNNet.Create();
+    StepIn := TNNetVolume.Create(1, 1, InDepth);
+    try
+      NNScan.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+      LScan := TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv);
+      NNScan.AddLayer(LScan);
+      NNScan.SetTrainable(False, False);
+      NNStep.AddLayer(TNNetInput.Create(1, 1, InDepth, 1));
+      LStep := TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv);
+      NNStep.AddLayer(LStep);
+      NNStep.SetTrainable(False, False);
+      for N := 0 to 2 do
+      begin
+        LScan.Neurons[N].Weights.Copy(LCpu.Neurons[N].Weights);
+        LStep.Neurons[N].Weights.Copy(LCpu.Neurons[N].Weights);
+      end;
+      NNScan.EnableOpenCL(PlatformId, DeviceId);
+      AssertEquals('scan slab count, T = ' + IntToStr(Slabs), Slabs,
+        LScan.OpenCLScanSlabCount());
+      NNScan.Compute(FullIn);
+      AssertEquals('the scan runs on OpenCL, T = ' + IntToStr(Slabs), 1,
+        LScan.ForwardGPUCnt);
+      LScan.ForceOutputOnRAM();
+      ScanResult.Copy(LScan.Output);
+      NNStep.EnableOpenCL(PlatformId, DeviceId);
+      LStep.BeginIncrementalDecode();
+      StepResult.ReSize(DecodeSteps, 1, OutDepth);
+      for StepPos := 0 to DecodeSteps - 1 do
+      begin
+        for DepthPos := 0 to InDepth - 1 do
+          StepIn[0, 0, DepthPos] := FullIn[StepPos, 0, DepthPos];
+        NNStep.Compute(StepIn);
+        LStep.ForceOutputOnRAM();
+        for DepthPos := 0 to OutDepth - 1 do
+          StepResult[StepPos, 0, DepthPos] := LStep.Output[0, 0, DepthPos];
+      end;
+      LStep.EndIncrementalDecode();
+      AssertEquals('every decode step runs on OpenCL, T = ' + IntToStr(Slabs),
+        DecodeSteps, LStep.ForwardGPUCnt);
+    finally
+      StepIn.Free; NNStep.Free; NNScan.Free;
+    end;
+  end;
+
+  procedure TrackDiff(Value, Reference: TNeuralFloat; var MaxAbsDiff,
+    MaxRelDiff: TNeuralFloat);
+  begin
+    MaxAbsDiff := Max(MaxAbsDiff, Abs(Value - Reference));
+    MaxRelDiff := Max(MaxRelDiff, Abs(Value - Reference) / Max(1, Abs(Reference)));
+  end;
+
+var
+  Unused: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  RandSeed := 20261203;
+  SavedSlabs := GatedDeltaNetSlabs();
+  NNCpu := TNNet.Create();
+  FullIn := TNNetVolume.Create(SeqLen, 1, InDepth);
+  CpuOut := TNNetVolume.Create();
+  for CasePos := 0 to MaxCasePos do
+  begin
+    ScanOut[CasePos] := TNNetVolume.Create();
+    StepOut[CasePos] := TNNetVolume.Create();
+  end;
+  try
+    NNCpu.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+    LCpu := TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv);
+    NNCpu.AddLayer(LCpu);
+    NNCpu.SetTrainable(False, False);
+    SeedGatedDeltaNet(LCpu);
+    for T := 0 to SeqLen - 1 do
+      for D := 0 to InDepth - 1 do
+        FullIn[T, 0, D] := 1.5 * (Random - 0.5);
+    NNCpu.Compute(FullIn);
+    CpuOut.Copy(LCpu.Output);
+    for CasePos := 0 to MaxCasePos do
+      RunCase(CaseSlabs[CasePos], ScanOut[CasePos], StepOut[CasePos]);
+    MaxRef := Max(ScanOut[0].GetMaxAbs(), StepOut[0].GetMaxAbs());
+    for CasePos := 0 to MaxCasePos do
+    begin
+      MaxDiffRef := 0;
+      MaxDiffCpu := 0;
+      Unused := 0;
+      for T := 0 to SeqLen - 1 do
+        for D := 0 to OutDepth - 1 do
+        begin
+          TrackDiff(ScanOut[CasePos][T, 0, D], ScanOut[0][T, 0, D], MaxDiffRef, Unused);
+          TrackDiff(ScanOut[CasePos][T, 0, D], CpuOut[T, 0, D], Unused, MaxDiffCpu);
+        end;
+      for T := 0 to DecodeSteps - 1 do
+        for D := 0 to OutDepth - 1 do
+        begin
+          TrackDiff(StepOut[CasePos][T, 0, D], StepOut[0][T, 0, D], MaxDiffRef, Unused);
+          TrackDiff(StepOut[CasePos][T, 0, D], CpuOut[T, 0, D], Unused, MaxDiffCpu);
+        end;
+      WriteLn('  GatedDeltaNet OpenCL slabs T=', CaseSlabs[CasePos],
+        ': max|diff| vs T=1 ', MaxDiffRef:0:9, ' (max|ref| ', MaxRef:0:6,
+        '), max rel diff vs CPU ', MaxDiffCpu:0:9);
+      AssertTrue('T = ' + IntToStr(CaseSlabs[CasePos]) + ' vs T = 1: max |diff| ' +
+        FloatToStr(MaxDiffRef) + ' must be <= 1e-5 x max|ref|',
+        MaxDiffRef <= 1e-5 * MaxRef);
+      AssertTrue('T = ' + IntToStr(CaseSlabs[CasePos]) + ' vs CPU: max rel diff ' +
+        FloatToStr(MaxDiffCpu) + ' must be < 1e-4', MaxDiffCpu < 1e-4);
+    end;
+  finally
+    SetGatedDeltaNetSlabs(SavedSlabs);
+    for CasePos := 0 to MaxCasePos do
+    begin
+      StepOut[CasePos].Free;
+      ScanOut[CasePos].Free;
+    end;
+    CpuOut.Free; FullIn.Free; NNCpu.Free;
   end;
 end;
 {$ELSE}

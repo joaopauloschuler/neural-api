@@ -917,6 +917,11 @@ type
 function TiledGemmMinColumns(): integer;
 procedure SetTiledGemmMinColumns(pValue: integer);
 
+/// Slab count T of the gated delta-rule scan: 0 = auto (from the head size),
+/// 1 = one lane per state column; NEURAL_GDN_SLABS (read once) or the setter.
+function GatedDeltaNetSlabs(): integer;
+procedure SetGatedDeltaNetSlabs(pValue: integer);
+
 /// Grid of the tiled code kernels: tgcAuto unless NEURAL_TILED_GEMM_GRID is
 /// large or block (read once, at first use; other values mean tgcAuto) or
 /// SetTiledGemmCodesGrid was called.
@@ -2023,6 +2028,31 @@ procedure SetTiledGemmMinColumns(pValue: integer);
 begin
   vTiledGemmMinColumnsLoaded := true;
   vTiledGemmMinColumns := pValue;
+end;
+
+var
+  vGatedDeltaNetSlabsLoaded: boolean = false;
+  vGatedDeltaNetSlabs: integer = 0;
+
+function GatedDeltaNetSlabs(): integer;
+var
+  EnvValue: string;
+  Parsed: integer;
+begin
+  if not vGatedDeltaNetSlabsLoaded then
+  begin
+    vGatedDeltaNetSlabsLoaded := true;
+    EnvValue := GetEnvironmentVariable('NEURAL_GDN_SLABS');
+    if (EnvValue <> '') and TryStrToInt(EnvValue, Parsed) and (Parsed >= 0) then
+      vGatedDeltaNetSlabs := Parsed;
+  end;
+  Result := vGatedDeltaNetSlabs;
+end;
+
+procedure SetGatedDeltaNetSlabs(pValue: integer);
+begin
+  vGatedDeltaNetSlabsLoaded := true;
+  vGatedDeltaNetSlabs := pValue;
 end;
 
 var

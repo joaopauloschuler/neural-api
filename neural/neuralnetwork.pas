@@ -6678,10 +6678,16 @@ type
     // Resident parameter buffers (grow-only), re-uploaded only when NewW.
     FBufALog, FBufDtBias, FBufNormW: cl_mem;
     FCapALog, FCapDtBias, FCapNormW: csize_t;
+    // cai_gated_delta_net_slabs and its CL_KERNEL_WORK_GROUP_SIZE.
+    FSlabKernel: cl_kernel;
+    FSlabKernelMaxLanes: integer;
   public
     constructor Create(NN: TNNet);
     destructor Destroy(); override;
     function BufferBytes(): int64; override;
+    // Slab count T that Compute launches for these head dimensions: 1 is the
+    // one-lane-per-column shape, also whenever the device refuses (L0 x T).
+    function SlabCount(HeadDimK, HeadDimV: integer): integer;
     // ALog / DtBias / NormW are Neurons[0..2]'s weights; X is the packed
     // [q|k|v|z|b|a] input and Y receives the gated read-out. S sizes the
     // resident state bank. The six channel offsets come from the layer so the
@@ -13333,6 +13339,9 @@ type
       // its results come out of cai_gated_delta_net.
       function OpenCLOutputBuffer(): cl_mem; override;
       function OpenCLOutputKernel(): TNeuralKernel; override;
+      // Slab count T the OpenCL scan launches (TNNetGatedDeltaNetCL.SlabCount);
+      // 0 before EnableOpenCL.
+      function OpenCLScanSlabCount(): integer;
       {$ENDIF}
   end;
 
@@ -44881,13 +44890,57 @@ end;
 
 { TNNetGatedDeltaNetCL }
 
+const
+  // Rows of one slab: the kernel's CAI_GDN_MAX_SLAB_ROWS (its register array)
+  // and the slab size the auto T aims at.
+  csGatedDeltaNetMaxSlabRows = 64;
+  csGatedDeltaNetAutoSlabRows = 64;
+  // Lanes per head of the one-lane-per-column shape (power of two).
+  csGatedDeltaNetColumnLanes = 256;
+
+// Lanes along the state columns of the slab shape: the power of two that
+// covers the larger head dimension.
+function GatedDeltaNetSlabColumnLanes(HeadDimK, HeadDimV: integer): integer;
+begin
+  Result := 1;
+  while (Result < HeadDimK) or (Result < HeadDimV) do Result := Result * 2;
+end;
+
 constructor TNNetGatedDeltaNetCL.Create(NN: TNNet);
 begin
   inherited Create(NN, 'cai_gated_delta_net');
+  FSlabKernel := FKernel.CreateKernel('cai_gated_delta_net_slabs');
+  if Assigned(FSlabKernel)
+    then FSlabKernelMaxLanes := FKernel.KernelMaxWorkGroupSize(FSlabKernel)
+    else FSlabKernelMaxLanes := 0;
+end;
+
+function TNNetGatedDeltaNetCL.SlabCount(HeadDimK, HeadDimV: integer): integer;
+var
+  Requested, Lanes, LocalFloats: integer;
+begin
+  Result := 1;
+  Requested := GatedDeltaNetSlabs();
+  if (Requested = 1) or not Assigned(FSlabKernel) then exit;
+  if Requested = 0 then
+  begin
+    Requested := 2;
+    while (HeadDimK + Requested - 1) div Requested > csGatedDeltaNetAutoSlabRows do
+      Requested := Requested * 2;
+  end;
+  // T must be a power of two (the tree reductions halve L0 x T).
+  if (Requested and (Requested - 1)) <> 0 then exit;
+  if (HeadDimK + Requested - 1) div Requested > csGatedDeltaNetMaxSlabRows then exit;
+  Lanes := GatedDeltaNetSlabColumnLanes(HeadDimK, HeadDimV) * Requested;
+  LocalFloats := Lanes + 2 * HeadDimK + Requested * HeadDimV;
+  if (Lanes > FSlabKernelMaxLanes) or (Lanes > FKernel.DeviceMaxWorkGroupSize())
+    or (LocalFloats * csNeuralFloatSize > FKernel.DeviceLocalMemSize()) then exit;
+  Result := Requested;
 end;
 
 destructor TNNetGatedDeltaNetCL.Destroy();
 begin
+  if Assigned(FSlabKernel) then clReleaseKernel(FSlabKernel);
   if Assigned(FBufALog)   then clReleaseMemObject(FBufALog);
   if Assigned(FBufDtBias) then clReleaseMemObject(FBufDtBias);
   if Assigned(FBufNormW)  then clReleaseMemObject(FBufNormW);
@@ -44905,17 +44958,24 @@ procedure TNNetGatedDeltaNetCL.Compute(ALog, DtBias, NormW, X, Y, S: TNNetVolume
   QOff, KOff, VOff, ZOff, BOff, AOff: integer; ResetState: boolean;
   Eps, Scale: TNeuralFloat; NewW: boolean = true;
   pExternalSrc: cl_mem = nil; pKeepResultOnOpenCL: boolean = false);
-const
-  // Lanes per head. Power-of-two (the tree reductions halve it) and within
-  // every device's max work-group size (T4 = 1024, PoCL CPU larger).
-  cLocalSize = 256;
 var
   bufALog, bufDtBias, bufNormW, bufX: cl_mem;
   k: cl_kernel;
   iReset: longint;
   fEps, fScale: single;
+  Slabs, ColumnLanes: integer;
 begin
-  k := FKernel.Kernel;
+  Slabs := SlabCount(HeadDimK, HeadDimV);
+  if Slabs > 1 then
+  begin
+    k := FSlabKernel;
+    ColumnLanes := GatedDeltaNetSlabColumnLanes(HeadDimK, HeadDimV);
+  end
+  else
+  begin
+    k := FKernel.Kernel;
+    ColumnLanes := csGatedDeltaNetColumnLanes;
+  end;
   if ResetState then iReset := 1 else iReset := 0;
   fEps := Eps;
   fScale := Scale;
@@ -44947,11 +45007,11 @@ begin
   clSetKernelArg(k, 18, csCLMemSize, @bufX);
   clSetKernelArg(k, 19, csCLMemSize, @FBufState);
   clSetKernelArg(k, 20, csCLMemSize, @FBufY);
-  // Reduction scratch, then the head's kn, qn and read-out rows.
-  clSetKernelArg(k, 21,
-    (cLocalSize + 2 * HeadDimK + HeadDimV) * csNeuralFloatSize, nil);
-  // One work-group of cLocalSize lanes per value head.
-  FKernel.RunKernel2D(k, cLocalSize, NumVHeads, cLocalSize, 1);
+  // Reduction scratch, then the head's kn, qn and Slabs read-out rows.
+  clSetKernelArg(k, 21, (ColumnLanes * Slabs + 2 * HeadDimK + Slabs * HeadDimV) *
+    csNeuralFloatSize, nil);
+  // One work-group of (ColumnLanes, Slabs) lanes per value head.
+  FKernel.RunKernel2D(k, ColumnLanes, Slabs * NumVHeads, ColumnLanes, Slabs);
   FinishScan(Y, pKeepResultOnOpenCL);
   // Buffers are persistent (FBuf*), reused next forward - not released here.
 end;
@@ -84183,6 +84243,13 @@ function TNNetGatedDeltaNet.OpenCLOutputKernel(): TNeuralKernel;
 begin
   if Assigned(FGatedDeltaNetCL) then Result := FGatedDeltaNetCL.OutputKernel()
   else Result := nil;
+end;
+
+function TNNetGatedDeltaNet.OpenCLScanSlabCount(): integer;
+begin
+  if Assigned(FGatedDeltaNetCL)
+    then Result := FGatedDeltaNetCL.SlabCount(FHeadDimK, FHeadDimV)
+    else Result := 0;
 end;
 
 // cai_gated_delta_net reads its input as SeqLen contiguous [q|k|v|z|b|a] rows,

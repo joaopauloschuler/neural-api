@@ -4533,7 +4533,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         time. Depends on QG3.
         QG3 2026-12-03: build (host enqueue 72% / 35% of the step).
         Group (e), the GDN, which is also the prefill subtask.
-  - [ ] QG12. Shorter dependent chain in `cai_gated_delta_net`
+  - [x] QG12. Shorter dependent chain in `cai_gated_delta_net`
         (neural.cl:5406). The work-group is 256 lanes per value head
         (`cLocalSize`, neuralnetwork.pas:44911); with 128 value columns
         half of the lanes idle in the delta rule, and each active lane
@@ -4567,6 +4567,79 @@ tools under `tools/` need no approval when they help the Pascal coding.
         at window 64 and decode tok/s. Depends on QG3.
         QG3 2026-12-03: build (decode 6.1% / 3.0%, window-64 prefill
         42.8% / 17.6%).
+        Done 2026-12-04: kept (keep rule passed). New kernel
+        `cai_gated_delta_net_slabs` in neural.cl beside
+        `cai_gated_delta_net` (unchanged): local (L0, T), L0 the power of
+        two >= the larger head dimension, global (L0, T x value heads).
+        Lane (e, s) keeps rows [s*R, s*R+R) of state column e in a private
+        array (R = ceil(Dk/T) <= `CAI_GDN_MAX_SLAB_ROWS` = 64) for the
+        whole scan, so the state is read and written once per launch
+        instead of twice per token; the T partials of S^T kn and of the
+        read-out add up in local memory. Host: `TNNetGatedDeltaNetCL`
+        creates a second handle, `SlabCount` picks T (auto: the fewest
+        slabs of at most 64 rows, at least 2; falls back to T = 1, the old
+        kernel, when the T is not a power of two, R > 64, L0 x T exceeds
+        `KernelMaxWorkGroupSize` or the device limit, or the local memory
+        does not fit), `Compute` launches the chosen shape. Switch
+        `NEURAL_GDN_SLABS` / `GatedDeltaNetSlabs` / `SetGatedDeltaNetSlabs`
+        (neuralopencl.pas; 0 = auto, 1 = old shape, n = ask for T = n); test
+        hook `TNNetGatedDeltaNet.OpenCLScanSlabCount`.
+        Differences from the plan. (1) The NVIDIA driver on the L4 gives
+        both kernels `KernelMaxWorkGroupSize` 256 (the old one too), so at
+        L0 = 128 only T = 2 runs; T = 4, 8, 16 fall back to T = 1. Hence a
+        slab of 64 rows (not 32) and T = 2 (not 8) on both checkpoints. (2)
+        The state stays in registers across all tokens of the launch (the
+        plan reread it per token); the private array spills nothing
+        (`KernelPrivateMemSize` 0). (3) A first build shared one inline body
+        between both kernels: `cai_gated_delta_net` then took 651 instead of
+        268 us per window launch (0.8B), so the old kernel is restored
+        byte for byte and the slab kernel is a separate body (the q/k
+        norm, gates and read-out are repeated). (4) The QG2 case uses a
+        boolean pair local to the test (`GatedDeltaNetSlabsOn` /
+        `SetGatedDeltaNetSlabsOn`: on = auto, off = 1).
+        Tests (Colab L4, qg-l4b): `TestGatedDeltaNetOpenCLSlabParity` (2
+        key heads, 4 value heads, 64 x 32, 9-token scan, 6 decode steps):
+        T = 2 max|diff| vs T = 1 2.9e-7, T = 4 3.9e-7 (max|ref| 1.14, limit
+        1.1e-5); max rel diff vs CPU <= 5.0e-7 (limit 1e-4).
+        `TestQwen35ChatInt4OpenCLAgreement` case 'QG12 GDN slabs':
+        MaxRelDrift 9.29e-7, 4/4, 16/16; the fixture's 8 x 8 heads take
+        T = 2 (L0 = 8, 16 lanes), so the chat case runs the slab kernel
+        (the drift is not 0). `TestQwen35WindowedPrefillOpenCLParity`,
+        `TestGatedDeltaNetOpenCLExtremeGates`,
+        `GatedDeltaNetDecodeResidentOpenCLParity`,
+        `GatedDeltaNetWideHeadOpenCLParity` pass (they now run the slab
+        kernel by default). `TestQwen35ChatProfileSyncReport` counted the
+        row `cai_gated_delta_net`; it now sets the switch to auto and
+        counts `cai_gated_delta_net_slabs` (before that change the opencl
+        suite had 7 failures, this test the seventh). Suites: cpu 4103
+        tests 0 failures 141 s; avx2 4103 / 1 135 s; opencl 4103 / 6 167 s;
+        the same 7 known tests. `lazbuild -B ChatTerminal.lpi` exit 0.
+        Speed (`tools/qg3_runs.py`, one binary, on = default against off =
+        `NEURAL_GDN_SLABS=1`, interleaved, `--int4 --gpu --greedy`), tok/s
+        min / median / max:
+        0.8B prefill, 2015-token prompt, default window 64, 10 runs per
+        side: on 2309.6 / 2326.9 / 2341.9, off 2122.2 / 2139.2 / 2147.1,
+        1.088 x (TTFT 0.872 against 0.948 s).
+        0.8B decode, 18-token prompt, 256 tokens, 10 runs: on 178.3 /
+        182.5 / 185.5, off 181.2 / 183.7 / 187.0, 0.993 x.
+        4B prefill, 3 runs: on 613.7 / 614.6 / 615.7, off 595.9 / 596.2 /
+        596.6, 1.031 x (TTFT 3.293 against 3.394 s).
+        4B decode, 3 runs: on 63.4 / 63.5 / 63.5, off 63.6 / 63.7 / 63.7,
+        0.997 x.
+        Keep rule on the prefill metric: 1.088 x and 1.031 x; decode at or
+        above 0.99 x on both.
+        GDN row of the QG1 event profile (`--profile`,
+        `NEURAL_OPENCL_EVENT_PROFILE=1`, one run each), off -> on:
+        0.8B window-64 prefill, 1098 launches: 294.9 -> 209.0 ms, 268.6 ->
+        190.3 us per launch, share of kernel exec 39.4% -> 31.4%; 0.8B
+        decode (`--prefill-window 0`, 256 steps, 18 launches per step):
+        18.44 -> 15.77 us per launch, 6.0% -> 5.2%. 4B window-64 prefill,
+        1464 launches: 464.7 -> 339.0 ms, 317.4 -> 231.6 us per launch,
+        16.4% -> 12.4%; 4B decode (24 per step): 19.62 -> 20.17 us per
+        launch, 2.9% -> 3.0% (slower by 0.55 us x 24 = 13 us per step).
+        Not tried: splitting a head's columns over several work-groups
+        (more work-groups than the 16 / 32 heads on 58 compute units),
+        which needs the gated RMSNorm in a second launch.
         Group (b), bytes.
   - [ ] QG13. Block scales stored as half in OpenCL memory. The block
         scales are 4 of the 20 bytes a kernel reads per 32 codes; as

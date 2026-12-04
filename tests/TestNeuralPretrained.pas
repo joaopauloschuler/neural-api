@@ -15756,8 +15756,8 @@ end;
 
 // --gpu --profile-sync --greedy on tiny_qwen3_5 with event timing on: the
 // decode part of LastProfileReport has one row per linear shape in the group
-// table and in the residency table, and cai_gated_delta_net launched once per
-// TNNetGatedDeltaNet per decode step. Coded by Claude (AI).
+// table and in the residency table, and cai_gated_delta_net_slabs (the default
+// GDN shape) launched once per TNNetGatedDeltaNet per decode step. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestQwen35ChatProfileSyncReport;
 {$IFDEF OpenCL}
 const
@@ -15765,7 +15765,7 @@ const
   PromptLen = 7;
   MaxNew = 4;
   Vocab = 13;
-  GDNKernelName = 'cai_gated_delta_net';
+  GDNKernelName = 'cai_gated_delta_net_slabs';
 var
   Dir, ErrorMsg, Report, DecodeReport, Line, Rest: string;
   Engine: TChatEngine;
@@ -15777,9 +15777,12 @@ var
     SyncPos, SpacePos: integer;
   GDNLaunches: Int64;
   ProfilingWas: boolean;
+  GDNSlabsWas: integer;
 begin
   ProfilingWas := OpenCLEventProfiling();
   SetOpenCLEventProfiling(true);
+  GDNSlabsWas := GatedDeltaNetSlabs();
+  SetGatedDeltaNetSlabs(0);
   Dir := MakeQwen35ChatModelDir();
   Engine := TChatEngine.Create();
   Args := TStringList.Create();
@@ -15855,6 +15858,7 @@ begin
     AssertEquals(GDNKernelName + ' launches = GDN layers x decode steps',
       Int64(GDNLayerCount) * Steps, GDNLaunches);
   finally
+    SetGatedDeltaNetSlabs(GDNSlabsWas);
     SetOpenCLEventProfiling(ProfilingWas);
     LinearNames.Free;
     DecodeLines.Free;
@@ -15866,6 +15870,20 @@ end;
 {$ELSE}
 begin
   AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+{$IFDEF OpenCL}
+// GatedDeltaNetSlabs as a boolean switch: on = the auto slab count (0), off =
+// one lane per state column (1).
+function GatedDeltaNetSlabsOn(): boolean;
+begin
+  Result := GatedDeltaNetSlabs() <> 1;
+end;
+
+procedure SetGatedDeltaNetSlabsOn(pValue: boolean);
+begin
+  if pValue then SetGatedDeltaNetSlabs(0) else SetGatedDeltaNetSlabs(1);
 end;
 {$ENDIF}
 
@@ -15988,6 +16006,8 @@ begin
     AssertEquals('int4 gpu against itself: drift', 0.0, MaxRelDrift, 0.0);
     AssertAgreement('prefill window 4', [], ['--prefill-window', '4'],
       nil, nil);
+    AssertAgreement('QG12 GDN slabs', [], [], @GatedDeltaNetSlabsOn,
+      @SetGatedDeltaNetSlabsOn);
 
     // The CPU int4 forward multiplies int8 input codes, the OpenCL one FP32
     // inputs: the drift is printed, not limited.

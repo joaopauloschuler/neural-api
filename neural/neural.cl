@@ -5547,6 +5547,203 @@ __kernel void cai_gated_delta_net
   }
 }
 
+// cai_gated_delta_net in the slab shape: same arguments and results. Launch
+// with global (L0, T*FNumVHeads), local (L0, T), L0 a power of two >= Dv, T a
+// power of two. Lane (e, s) keeps rows [s*R, s*R+R) of state column e in
+// registers for the whole scan, R = ceil(Dk/T) <= CAI_GDN_MAX_SLAB_ROWS, so S
+// is read and written once per launch instead of twice per token; the T
+// partials of S^T kn and of the read-out are added in local memory. FScratch
+// is L0*T + 2*FHeadDimK + T*FHeadDimV floats. A separate kernel because one
+// body shared with cai_gated_delta_net made that kernel 2.4x slower on an L4.
+// Coded by Claude (AI).
+#define CAI_GDN_MAX_SLAB_ROWS 64
+__kernel void cai_gated_delta_net_slabs
+(
+  const int FSeqLen,
+  const int FNumVHeads,
+  const int FHeadDimK,
+  const int FHeadDimV,
+  const int FRep,
+  const int FInDepth,
+  const int FQOff,
+  const int FKOff,
+  const int FVOff,
+  const int FZOff,
+  const int FBOff,
+  const int FAOff,
+  const int FResetState,
+  const float FEps,
+  const float FScale,
+  __global const float* FALog,
+  __global const float* FDtBias,
+  __global const float* FNormW,
+  __global const float* FX,
+  __global float* FS,
+  __global float* FY,
+  __local float* FScratch
+)
+{
+  const int h = get_group_id(1);
+  const int e = get_local_id(0);
+  const int slab = get_local_id(1);
+  const int columnLanes = get_local_size(0);
+  const int slabCount = get_local_size(1);
+  const int lid = slab * columnLanes + e;
+  const int lsize = columnLanes * slabCount;
+  const int Dk = FHeadDimK;
+  const int Dv = FHeadDimV;
+  const int kh = h / FRep;
+  const int slabRows = (Dk + slabCount - 1) / slabCount;
+  const int slabStart = slab * slabRows;
+  const int ownsColumn = (e < Dv);
+  int s, d, i, t;
+  float kept[CAI_GDN_MAX_SLAB_ROWS];
+
+  __local float* kn = FScratch + lsize;
+  __local float* qn = kn + Dk;
+  __local float* oloc = qn + Dk;
+
+  __global float* S = FS + (h * Dk) * Dv;
+  const float ea = cai_exp_floored(fmin(FALog[h], 30.0f));
+  const int qBase = FQOff + kh * Dk;
+  const int kBase = FKOff + kh * Dk;
+  const int vBase = FVOff + h * Dv;
+  const int zBase = FZOff + h * Dv;
+  const int yHead = h * Dv;
+  const int yStride = FNumVHeads * Dv;
+
+  #pragma unroll
+  for (i = 0; i < CAI_GDN_MAX_SLAB_ROWS; i++)
+  {
+    d = slabStart + i;
+    kept[i] = 0.0f;
+    if (ownsColumn && (i < slabRows) && (d < Dk) && (FResetState == 0))
+      kept[i] = S[d * Dv + e];
+  }
+
+  for (t = 0; t < FSeqLen; t++)
+  {
+    const int xRow = t * FInDepth;
+    float partial;
+
+    // ---- q/k per-head L2 norm, as in cai_gated_delta_net ----
+    partial = 0.0f;
+    for (i = lid; i < Dk; i += lsize)
+    {
+      const float qv = FX[xRow + qBase + i];
+      partial = mad(qv, qv, partial);
+    }
+    FScratch[lid] = partial;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (s = lsize >> 1; s > 0; s >>= 1)
+    {
+      if (lid < s) FScratch[lid] += FScratch[lid + s];
+      barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float qinv = 1.0f / sqrt(FScratch[0] + FEps);
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    partial = 0.0f;
+    for (i = lid; i < Dk; i += lsize)
+    {
+      const float kv = FX[xRow + kBase + i];
+      partial = mad(kv, kv, partial);
+    }
+    FScratch[lid] = partial;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (s = lsize >> 1; s > 0; s >>= 1)
+    {
+      if (lid < s) FScratch[lid] += FScratch[lid + s];
+      barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float kinv = 1.0f / sqrt(FScratch[0] + FEps);
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    for (i = lid; i < Dk; i += lsize)
+    {
+      qn[i] = FX[xRow + qBase + i] * qinv * FScale;
+      kn[i] = FX[xRow + kBase + i] * kinv;
+    }
+
+    const float beta = cai_fused_act(FX[xRow + FBOff + h], 2);
+    const float pre = FX[xRow + FAOff + h] + FDtBias[h];
+    const float ep = cai_exp_floored(fmin(pre, 30.0f));
+    const float sp = (pre > 30.0f) ? pre : ((pre < -30.0f) ? ep : log(1.0f + ep));
+    const float decay = cai_exp_floored(-ea * fmin(sp, 1e20f));
+    const int hasPrev = (t > 0) || (FResetState == 0);
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    // ---- the delta rule: slab partials of S^T kn, then the column total ----
+    if (ownsColumn)
+    {
+      float acc = 0.0f;
+      #pragma unroll
+      for (i = 0; i < CAI_GDN_MAX_SLAB_ROWS; i++)
+      {
+        d = slabStart + i;
+        if ((i < slabRows) && (d < Dk)) acc = mad(kept[i], kn[d], acc);
+      }
+      FScratch[slab * Dv + e] = acc;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (ownsColumn)
+    {
+      float acc = 0.0f;
+      for (i = 0; i < slabCount; i++) acc += FScratch[i * Dv + e];
+      const float bk = beta * (FX[xRow + vBase + e] - decay * acc);
+      float o = 0.0f;
+      #pragma unroll
+      for (i = 0; i < CAI_GDN_MAX_SLAB_ROWS; i++)
+      {
+        d = slabStart + i;
+        if ((i < slabRows) && (d < Dk))
+        {
+          kept[i] = hasPrev ? mad(decay, kept[i], kn[d] * bk) : (kn[d] * bk);
+          o = mad(qn[d], kept[i], o);
+        }
+      }
+      oloc[slab * Dv + e] = o;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (ownsColumn && (slab == 0))
+    {
+      float o = oloc[e];
+      for (i = 1; i < slabCount; i++) o += oloc[i * Dv + e];
+      oloc[e] = o;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    // ---- gated RMSNorm read-out over the head's Dv columns ----
+    partial = 0.0f;
+    for (i = lid; i < Dv; i += lsize) partial = mad(oloc[i], oloc[i], partial);
+    FScratch[lid] = partial;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (s = lsize >> 1; s > 0; s >>= 1)
+    {
+      if (lid < s) FScratch[lid] += FScratch[lid + s];
+      barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    const float rinv = 1.0f / sqrt(FScratch[0] / (float)Dv + FEps);
+    const int yRow = t * yStride + yHead;
+    for (i = lid; i < Dv; i += lsize)
+    {
+      const float zv = FX[xRow + zBase + i];
+      FY[yRow + i] = oloc[i] * rinv * FNormW[i] * cai_fused_act(zv, 4);
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+  }
+
+  if (FSeqLen > 0)
+  {
+    #pragma unroll
+    for (i = 0; i < CAI_GDN_MAX_SLAB_ROWS; i++)
+    {
+      d = slabStart + i;
+      if (ownsColumn && (i < slabRows) && (d < Dk)) S[d * Dv + e] = kept[i];
+    }
+  }
+}
+
 // SELECTIVE-SCAN PROJECTIONS (TNNetSelectiveSSM). ONE WORK-GROUP PER (ROW,
 // TOKEN): group (r, t) reduces row r of the stacked [FW0 | FW1 | FW2] matrices
 // (FRows0, FRows1, then the rest of dimension 0) against token row t of FX, the
