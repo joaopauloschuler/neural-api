@@ -779,7 +779,10 @@ __kernel void cai_dot_product_int4_splitk_hs
 // SPLIT-K PASS 2. Sums the KSplits raw partials of one (a_id, b_id), then
 // applies the deferred per-row scale, the fused bias and the fused activation
 // in cai_dot_product_int8's order, and writes the final result. One work-item
-// per output element. Coded by Claude (AI).
+// per output element. With UseResidual != 0 it adds FResidual (same layout as
+// the result) after the activation, which is the TNNetSum of the residual
+// stream and this linear (cai_volume_sum adds the same two floats).
+// Coded by Claude (AI).
 __kernel void cai_dot_product_int8_splitk_reduce
 (
   const int FNumAs,
@@ -790,7 +793,9 @@ __kernel void cai_dot_product_int8_splitk_reduce
   __global float* FResultBuffer,
   const int UseBias,
   __global const float* FRowBias,
-  __global const float* FScales
+  __global const float* FScales,
+  const int UseResidual,
+  __global const float* FResidual
 )
 {
   const int a_id = get_global_id(0);
@@ -812,7 +817,9 @@ __kernel void cai_dot_product_int8_splitk_reduce
     DotProductResult *= FScales[a_id];
     if (UseBias != 0) DotProductResult += FRowBias[a_id];
 
-    FResultBuffer[BasePos] = cai_fused_act(DotProductResult, ActFN);
+    float Activated = cai_fused_act(DotProductResult, ActFN);
+    if (UseResidual != 0) Activated += FResidual[BasePos];
+    FResultBuffer[BasePos] = Activated;
   }
 } // end of kernel
 

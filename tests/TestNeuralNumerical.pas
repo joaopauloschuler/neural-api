@@ -943,6 +943,12 @@ type
     // reduce) vs an FP32 forward over the same dequantized weights, on the
     // pointwise, spatial (device im2col) and one-slab shapes. Coded by Claude (AI).
     procedure TestInt4OpenCLParity;
+    // Residual fusion (NEURAL_OPENCL_FUSE_RESIDUAL): input -> RMSNorm -> int4
+    // linear -> sum with the input -> int4 linear -> sum. On: no cai_volume_sum
+    // launch, the output within 1e-6 of the switch-off output, a host read of a
+    // fused linear reports the error; a second reader of a linear keeps its
+    // sum. Coded by Claude (AI).
+    procedure TestInt4GemvResidualFusionOpenCLParity;
     // Tiled int8 / int4 GEMM for a window of columns (cai_dot_product_int8_tiled,
     // _tiled_h, _int4_tiled) vs the existing kernels over the same resident
     // codes and vs the CPU / dequantized-FP32 reference, on shapes on both
@@ -82801,6 +82807,151 @@ begin
   // FSize 576 = 18 blocks over 4 slabs - a slab count that does not divide.
   RunConv('3x3 pad1 d64 n16 relu', 4, 64, 16, 3, 1, true);
   RunConv('3x3 pad0 d32 n16 linear', 6, 32, 16, 3, 0, false);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// QG9 of the qwen3_5 int4 OpenCL entry. 256 inputs = 8 blocks: a GEMV on the
+// split-K pair with two slabs. The same net runs with the switch off (the
+// reference: two cai_volume_sum launches per pass) and on. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestInt4GemvResidualFusionOpenCLParity;
+{$IFDEF OpenCL}
+const
+  cWidth = 256;
+  cPasses = 3;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  ProfilingWas, FuseWas: boolean;
+
+  function Launches(const pKernelName: string): Int64;
+  var
+    Table: TOpenCLKernelProfileArray;
+    RowPos: integer;
+  begin
+    Result := 0;
+    Table := OpenCLKernelProfileTable();
+    for RowPos := 0 to High(Table) do
+      if Table[RowPos].KernelName = pKernelName then
+        Result := Result + Table[RowPos].LaunchCount;
+  end;
+
+  procedure RunCase(pSecondReader: boolean);
+  var
+    NN: TNNet;
+    Input, OutOff: TNNetVolume;
+    InputLayer, Lin1, Lin2, Sum1: TNNetLayer;
+    Capture: TErrorCapture;
+    PassCnt, i, NeuronCnt, Fusions: integer;
+    Diff, MaxDiff, MaxAbs: TNeuralFloat;
+    Mode: string;
+  begin
+    if pSecondReader then Mode := 'second reader: ' else Mode := 'one reader: ';
+    if pSecondReader then Fusions := 1 else Fusions := 2;
+    RandSeed := 20261204;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(1, 1, cWidth);
+    OutOff := TNNetVolume.Create();
+    Capture := TErrorCapture.Create();
+    try
+      InputLayer := NN.AddLayer(TNNetInput.Create(1, 1, cWidth, 1));
+      NN.AddLayer(TNNetTokenRMSNorm.Create(1e-6));
+      Lin1 := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      Sum1 := NN.AddLayer(TNNetSum.Create([Lin1, InputLayer]));
+      // An unread layer: the last one stays the second sum.
+      if pSecondReader then NN.AddLayerAfter(TNNetIdentity.Create(), Lin1);
+      Lin2 := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(cWidth), Sum1);
+      NN.AddLayer(TNNetSum.Create([Lin2, Sum1]));
+      for NeuronCnt := 0 to cWidth - 1 do
+      begin
+        Lin1.Neurons[NeuronCnt].BiasWeight := 0.1 * Sin(NeuronCnt * 0.3);
+        Lin2.Neurons[NeuronCnt].BiasWeight := 0.1 * Cos(NeuronCnt * 0.2);
+      end;
+      NN.UpdateWeights();
+      for i := 0 to Input.Size - 1 do Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+      NN.SetTrainable(False, False);
+      NN.QuantizeWeightsInt4();
+      AssertTrue(Mode + 'linears are int4',
+        (Lin1 as TNNetConvolutionBase).WeightsQuantizedInt4 and
+        (Lin2 as TNNetConvolutionBase).WeightsQuantizedInt4);
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        AssertEquals(Mode + 'planned fusions', Fusions,
+          NN.OpenCLResidualFusionCount());
+        SetOpenCLFuseResidual(false);
+        NN.Compute(Input);
+        ClearOpenCLKernelProfile();
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        AssertEquals(Mode + 'off: cai_volume_sum launches', 2 * cPasses,
+          Launches('cai_volume_sum'));
+        OutOff.Copy(NN.GetLastLayer.Output);
+
+        SetOpenCLFuseResidual(true);
+        NN.Compute(Input);
+        ClearOpenCLKernelProfile();
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        AssertEquals(Mode + 'on: cai_volume_sum launches',
+          (2 - Fusions) * cPasses, Launches('cai_volume_sum'));
+        AssertEquals(Mode + 'on: reduce launches', 2 * cPasses,
+          Launches('cai_dot_product_int8_splitk_reduce'));
+        AssertTrue(Mode + 'the first sum counts OpenCL forwards',
+          Sum1.ForwardGPUCnt = 2 * (cPasses + 1));
+        MaxDiff := 0;
+        MaxAbs := 0;
+        for i := 0 to OutOff.Size - 1 do
+        begin
+          Diff := Abs(OutOff.Raw[i] - NN.GetLastLayer.Output.Raw[i]);
+          if Diff > MaxDiff then MaxDiff := Diff;
+          if Abs(OutOff.Raw[i]) > MaxAbs then MaxAbs := Abs(OutOff.Raw[i]);
+        end;
+        WriteLn('  Int4 residual fusion ', Mode, 'max|on - off| = ', MaxDiff:0:9,
+          ' max|off| = ', MaxAbs:0:6);
+        AssertTrue(Mode + 'on against off: max |diff| = ' + FloatToStr(MaxDiff) +
+          ' must be <= 1e-6', MaxDiff <= 1e-6);
+        Lin1.ErrorProc := {$IFDEF FPC}@{$ENDIF}Capture.Capture;
+        if pSecondReader then
+          AssertTrue(Mode + 'an unfused linear reads back',
+            Lin1.ForceOutputOnRAM() and not Capture.Triggered)
+        else
+        begin
+          AssertFalse(Mode + 'a host read of a fused linear fails',
+            Lin1.ForceOutputOnRAM());
+          AssertTrue(Mode + 'the host read is reported', Capture.Triggered and
+            (Pos('NEURAL_OPENCL_FUSE_RESIDUAL', Capture.Message) > 0));
+        end;
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      Capture.Free;
+      OutOff.Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  ProfilingWas := OpenCLEventProfiling();
+  FuseWas := OpenCLFuseResidual();
+  try
+    // Queues created from here on time their launches.
+    SetOpenCLEventProfiling(true);
+    RunCase({pSecondReader=}false);
+    RunCase({pSecondReader=}true);
+  finally
+    SetOpenCLFuseResidual(FuseWas);
+    SetOpenCLEventProfiling(ProfilingWas);
+    ClearOpenCLKernelProfile();
+  end;
 end;
 {$ELSE}
 begin

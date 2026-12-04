@@ -4452,7 +4452,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         QG3 2026-12-03: build (0.8B block linears at 0.44 of the LM head
         GB/s; five of seven groups under half).
         Group (c), launch count, second part.
-  - [ ] QG9. Changed 2026-12-03, because QG7 was reverted: the residual
+  - [x] QG9. Changed 2026-12-03, because QG7 was reverted: the residual
         add goes into `cai_dot_product_int8_splitk_reduce` (pass 2 of the
         present pair, which already adds the bias and applies
         `cai_fused_act`), not into the QG7 kernel; wherever the text
@@ -4491,6 +4491,70 @@ tools under `tools/` need no approval when they help the Pascal coding.
         linear reports the error. QG2 test on and off. Measurement:
         decode tok/s. Depends on QG7.
         QG3 2026-12-03: build (`cai_volume_sum` 3.5% / 1.5%).
+        Done 2026-12-04: kept (keep rule passed). Bound first (derived): the
+        fusion removes every `cai_volume_sum` of a decode step, 48 on the 0.8B
+        (24 blocks x 2) and 64 on the 4B; 48 x (4.4 us host launch + 4.0 us
+        exec) = 0.40 ms of the 5.35 ms step (up to 1.08 x) if host and device
+        add, 0.21 ms (1.04 x) if they overlap; on the 4B 64 x 3.7 us exec =
+        0.24 ms of 15.86 (1.5%). Built: `cai_dot_product_int8_splitk_reduce`
+        takes `UseResidual` and `FResidual` (arguments 9, 10) and adds the
+        residual after `cai_fused_act`; the tiled merge binds 0 / NULL once;
+        the `_h` twin is unchanged. `TDotProductSharedKernel.ComputeInt4Residual`
+        runs `ComputeResidentCodes` with a residual and a target buffer; only the
+        FP32 split-K pair uses them (arguments 5, 9, 10 set only when they
+        change), so a window on a tiled grid returns False and writes its own
+        output. `TNNet.PlanOpenCLResidualFusion` (EnableOpenCL, both variants,
+        before `PlanOpenCLOutputSharing`; cleared by DisableOpenCL) links a
+        two-source `TNNetSum` of an inference net to the later source (by layer
+        index, either position: the qwen builder lists the linear first) when it
+        is a `TNNetConvolution`, not `OutputPinned`, read by the sum alone
+        (readers counted once each), and the other source is an ancestor of it.
+        Per forward `TNNetLayer.FusedResidualOperands` also requires the switch,
+        no `LayerProfiling`, the sum's `WillOpenCL` conditions, the residual
+        bindable, and one queue for the three. The fused linear sets no
+        residency flag; `ForceOutputOnRAM` on it reports through `FErrorProc`.
+        The sum then launches nothing (`FusedResidualWritten`). Switch
+        `NEURAL_OPENCL_FUSE_RESIDUAL` / `OpenCLFuseResidual` /
+        `SetOpenCLFuseResidual` (neuralopencl.pas; default on); test hook
+        `TNNet.OpenCLResidualFusionCount`.
+        Differences from the plan. (1) The residual goes into the reduce of the
+        present pair, as the "Changed" note says; it works at any column count
+        on that pair, not only `FNumBs` = 1. (2) The sum's own `FOutputBuffer`
+        is the target, so `PlanOutputSlotsByLiveness` is unchanged; the comment
+        on `PlanOpenCLResidualFusion` gives why that buffer is free when the
+        linear runs. (3) A first build left `TNNetSum.WillOpenCL` false for a
+        fused sum, so the parallel scheduler gave it to a CPU worker: 0.8B
+        decode 119.7 against 183.4 tok/s (0.65 x; `TNNetSum` 62 us per forward
+        in the `--profile` rows). `WillOpenCL` now returns true for it, so it
+        stays on worker 0.
+        Tests (Colab L4, qg-l4b): `TestInt4GemvResidualFusionOpenCLParity`
+        (TestNeuralNumerical.pas; 256 wide, input -> RMSNorm -> int4 linear ->
+        sum with the input -> int4 linear -> sum, 3 timed passes): switch off 6
+        `cai_volume_sum` launches, on 0, 6 reduce launches, max|on - off| 0
+        (max|off| 4.97), the host read of a fused linear returns false and is
+        reported; with a second reader of the first linear 1 fusion planned and 3
+        `cai_volume_sum` launches, max|on - off| 0.
+        `TestQwen35ChatInt4OpenCLAgreement` case 'QG9 residual fusion':
+        MaxRelDrift 0, 4/4, 16/16. Suites: cpu 4105 tests 0 failures 141 s;
+        avx2 4105 / 1 134 s; opencl 4105 / 6 170 s; the same 7 known tests.
+        `lazbuild -B ChatTerminal.lpi` exit 0. Real check, 0.8B `--int4 --gpu
+        --greedy`, event profile: 520 -> 472 launches per decode step, 0
+        `cai_volume_sum`, reduce exec 4.74 -> 4.89 us per launch.
+        Speed (`tools/qg3_runs.py`, one binary, on = default against off =
+        `NEURAL_OPENCL_FUSE_RESIDUAL=0`, interleaved, `--int4 --gpu --greedy`,
+        18-token prompt, 256 tokens), decode tok/s min / median / max:
+        0.8B, 10 runs per side: on 192.0 / 193.9 / 197.1, off 183.1 / 184.3 /
+        188.2, 1.052 x (step 5.14 against 5.41 ms).
+        4B, 3 runs: on 68.3 / 68.3 / 68.3, off 67.6 / 67.6 / 67.7, 1.010 x.
+        Keep rule: 1.052 x and 1.010 x.
+        For QG10 (derived, unverified): QG9 saved 0.27 ms for 48 launches on
+        the 0.8B, 5.6 us per launch. QG10 removes per step (a) one
+        `cai_activation` (SiLU) per GDN block and (b) one `cai_split_channels`
+        and one `cai_activation` (sigmoid) per attention block: 18 + 12 = 30 on
+        the 0.8B, 24 + 16 = 40 on the 4B. At 5.6 us that is 0.17 ms of 5.14 ms
+        on the 0.8B, about 1.03 x, at the keep line and inside the run-to-run
+        noise; on the 4B (bound by the GPU) the removed exec is about 0.2 ms of
+        14.6 ms (P1 rows), about 1.01 x.
   - [ ] QG10. The same mechanism for two more pairs. (a)
         `TNNetDepthwiseConv1D` + `TNNetSiLU` of the GDN branch:
         `cai_depthwise_conv1d_decode` (neural.cl:5337) takes an `ActFN`

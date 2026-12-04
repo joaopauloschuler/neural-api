@@ -16045,6 +16045,8 @@ begin
       @SetGatedDeltaNetSlabsOn);
     AssertAgreement('QG13 int4 half scales', [], [], @Int4HalfBlockScales,
       @SetInt4HalfBlockScales);
+    AssertAgreement('QG9 residual fusion', [], [], @OpenCLFuseResidual,
+      @SetOpenCLFuseResidual);
 
     // The CPU int4 forward multiplies int8 input codes, the OpenCL one FP32
     // inputs: the drift is printed, not limited.

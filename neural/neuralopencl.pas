@@ -497,6 +497,12 @@ type
       FBoundSplits, FBoundNumAs, FBoundNumBs, FBoundSize: longint;
       FBoundPartialBuffer, FBoundCodesBuffer: cl_mem;
       FBoundResultBuffer, FBoundScalesBuffer, FBoundBlockScalesBuffer: cl_mem;
+      /// Last result buffer, residual flag and residual buffer bound into
+      /// FSplitKReduceKernel (arguments 5, 9, 10); valid while FSplitKArgsBound.
+      FBoundReduceTarget, FBoundReduceResidual: cl_mem;
+      FBoundReduceUseResidual: longint;
+      /// True when the last ComputeInt4Residual launch wrote the sum. Coded by Claude (AI).
+      FLastResidualFused: boolean;
       /// Private clones of the single-launch entry points, created lazily on
       /// first use (the split-K recipe). The injected FDotProductKernel /
       /// FInt8Kernel / FFP16Kernel handles are net-wide in the default
@@ -678,10 +684,14 @@ type
       function PrepareGatherSource(SrcVol: TNNetVolume; NewSrc: boolean;
         pExternalSrc: cl_mem; var err: integer): cl_mem;
       /// The shared body of ComputeInt8 and ComputeInt4: B operand, bias,
-      /// tiled, split-K or single-pass launch against the resident codes. Coded by Claude (AI).
+      /// tiled, split-K or single-pass launch against the resident codes.
+      /// pResidual and pTarget (both or neither): the FP32 split-K pair adds
+      /// pResidual and writes pTarget, and sets FLastResidualFused; every other
+      /// launch ignores them. Coded by Claude (AI).
       procedure ComputeResidentCodes(VBs: TNNetVolume; pActFN: longint;
         NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
-        pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean);
+        pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean;
+        pResidual: cl_mem = nil; pTarget: cl_mem = nil);
 
     public
       constructor Create(DotProductKernel: TNeuralKernel;
@@ -824,6 +834,14 @@ type
       procedure ComputeInt4(VBs: TNNetVolume; pActFN: longint;
         NewVBs: boolean = true; VBias: TNNetVolume = nil;
         NewVBias: boolean = true; pExternalVBs: cl_mem = nil);
+      /// ComputeInt4 that, when it takes the split-K pair, adds pResidual
+      /// (FNumAs x FNumBs floats) after the activation and writes pTarget
+      /// instead of the result buffer; True then. False: it ran ComputeInt4
+      /// (the tiled grids get no residual) and the result buffer holds the
+      /// linear alone. Coded by Claude (AI).
+      function ComputeInt4Residual(VBs: TNNetVolume; pActFN: longint;
+        NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
+        pExternalVBs: cl_mem; pResidual, pTarget: cl_mem): boolean;
       procedure FinishAndLoadResult(Results: TNNetVolume; SaveCPU: TNeuralFloat = 0); overload;
       /// Bytes of the OpenCL buffers this instance holds now; retained
       /// (borrowed) codes and scales are left to their owner.
@@ -933,6 +951,13 @@ procedure SetTiledGemmMinColumns(pValue: integer);
 /// 1 = one lane per state column; NEURAL_GDN_SLABS (read once) or the setter.
 function GatedDeltaNetSlabs(): integer;
 procedure SetGatedDeltaNetSlabs(pValue: integer);
+
+/// Whether an int4 linear whose only reader is a two-source TNNetSum adds the
+/// residual in its split-K reduce and writes the sum's buffer (the sum then
+/// launches nothing): true unless NEURAL_OPENCL_FUSE_RESIDUAL=0 (read once) or
+/// SetOpenCLFuseResidual(false). Read at every forward of such a linear.
+function OpenCLFuseResidual(): boolean;
+procedure SetOpenCLFuseResidual(pValue: boolean);
 
 /// Grid of the tiled code kernels: tgcAuto unless NEURAL_TILED_GEMM_GRID is
 /// large or block (read once, at first use; other values mean tgcAuto) or
@@ -2123,6 +2148,27 @@ begin
 end;
 
 var
+  vOpenCLFuseResidualLoaded: boolean = false;
+  vOpenCLFuseResidual: boolean = true;
+
+function OpenCLFuseResidual(): boolean;
+begin
+  if not vOpenCLFuseResidualLoaded then
+  begin
+    vOpenCLFuseResidualLoaded := true;
+    vOpenCLFuseResidual :=
+      GetEnvironmentVariable('NEURAL_OPENCL_FUSE_RESIDUAL') <> '0';
+  end;
+  Result := vOpenCLFuseResidual;
+end;
+
+procedure SetOpenCLFuseResidual(pValue: boolean);
+begin
+  vOpenCLFuseResidualLoaded := true;
+  vOpenCLFuseResidual := pValue;
+end;
+
+var
   vTiledGemmCodesGridLoaded: boolean = false;
   vTiledGemmCodesGrid: TTiledGemmCodesGrid = tgcAuto;
 
@@ -2595,6 +2641,8 @@ var
   Scratch: cl_mem;
   Generation: integer;
   BindPartial: boolean;
+  NoResidual: longint;
+  NilBuffer: cl_mem;
 
   // FTiledKernel and FTiledBlockKernel stay: the unsplit grids still run.
   procedure ReleaseSplitPair();
@@ -2607,6 +2655,8 @@ var
 
 begin
   Result := false;
+  NoResidual := 0;
+  NilBuffer := nil;
   // The kernels index the partials in int32.
   if FTiledSplitKRejected or (pSplits < 2) or (not Assigned(FTiledKernel)) or
     (int64(FNumAs) * FNumBs * pSplits >= High(longint)) then exit;
@@ -2630,6 +2680,9 @@ begin
     err := err or clSetKernelArg(FTiledMergeKernel, 0, csLongintSize, @FNumAs);
     err := err or clSetKernelArg(FTiledMergeKernel, 1, csLongintSize, @FNumBs);
     err := err or clSetKernelArg(FTiledMergeKernel, 5, csCLMemSize, @FResultBuffer);
+    // The tiled merge never adds a residual.
+    err := err or clSetKernelArg(FTiledMergeKernel, 9, csLongintSize, @NoResidual);
+    err := err or clSetKernelArg(FTiledMergeKernel, 10, csCLMemSize, @NilBuffer);
     err := err or BindTiledCodesArgs();
     if err <> CL_SUCCESS then
     begin
@@ -3340,6 +3393,10 @@ begin
   FBoundResultBuffer := FResultBuffer;
   FBoundScalesBuffer := FScalesBuffer;
   FBoundBlockScalesBuffer := FBlockScalesBuffer;
+  // Argument 5 holds FResultBuffer again; -1 makes the caller set 9 and 10.
+  FBoundReduceTarget := FResultBuffer;
+  FBoundReduceUseResidual := -1;
+  FBoundReduceResidual := nil;
   FSplitKArgsBound := true;
 end;
 
@@ -3440,6 +3497,22 @@ begin
     {pExternalVBsIsHalf=}false);
 end;
 
+function TDotProductSharedKernel.ComputeInt4Residual(VBs: TNNetVolume;
+  pActFN: longint; NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
+  pExternalVBs: cl_mem; pResidual, pTarget: cl_mem): boolean;
+begin
+  Result := false;
+  if not FInt4Ready then
+  begin
+    ErrorProc('Error: TDotProductSharedKernel.ComputeInt4Residual without ' +
+      'PrepareForComputeInt4.');
+    exit;
+  end;
+  ComputeResidentCodes(VBs, pActFN, NewVBs, VBias, NewVBias, pExternalVBs,
+    {pExternalVBsIsHalf=}false, pResidual, pTarget);
+  Result := FLastResidualFused;
+end;
+
 function TDotProductSharedKernel.PrepareBiasOperand(VBias: TNNetVolume;
   NewVBias: boolean; var err: integer): longint;
 var
@@ -3471,15 +3544,17 @@ end;
 
 procedure TDotProductSharedKernel.ComputeResidentCodes(VBs: TNNetVolume;
   pActFN: longint; NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
-  pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean);
+  pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean; pResidual: cl_mem;
+  pTarget: cl_mem);
 var
   err: integer;
-  UseBias: longint;
+  UseBias, UseResidual: longint;
   K, KReduce: cl_kernel;
-  BufferBs: cl_mem;
+  BufferBs, ReduceTarget, ReduceResidual: cl_mem;
   Splits, Lanes, RowsPerTile, ColsPerTile, StepsPerSplit: longint;
   Grid: TTiledGemmCodesGrid;
 begin
+  FLastResidualFused := false;
   if (VBs.Size <> FSize * FNumBs) then
   begin
     ErrorProc('Error: TDotProductSharedKernel.ComputeResidentCodes - VB size: ' +
@@ -3581,11 +3656,45 @@ begin
     err := err or clSetKernelArg(KReduce, 3, csLongintSize, @FActFun);
     err := err or clSetKernelArg(KReduce, 6, csLongintSize, @UseBias);
     err := err or clSetKernelArg(KReduce, 7, csCLMemSize, @FBiasBuffer);
+    // The FP32 reduce takes the residual add (arguments 5, 9, 10, set only when
+    // they change); the half-partial twin has neither argument.
+    if (KReduce = FSplitKReduceKernel) and (err = CL_SUCCESS) then
+    begin
+      if Assigned(pResidual) and Assigned(pTarget) then
+      begin
+        UseResidual := 1;
+        ReduceResidual := pResidual;
+        ReduceTarget := pTarget;
+      end
+      else
+      begin
+        UseResidual := 0;
+        ReduceResidual := nil;
+        ReduceTarget := FResultBuffer;
+      end;
+      if ReduceTarget <> FBoundReduceTarget then
+      begin
+        err := err or clSetKernelArg(KReduce, 5, csCLMemSize, @ReduceTarget);
+        FBoundReduceTarget := ReduceTarget;
+      end;
+      if (UseResidual <> FBoundReduceUseResidual) or
+        (ReduceResidual <> FBoundReduceResidual) then
+      begin
+        err := err or clSetKernelArg(KReduce, 9, csLongintSize, @UseResidual);
+        err := err or clSetKernelArg(KReduce, 10, csCLMemSize, @ReduceResidual);
+        FBoundReduceUseResidual := UseResidual;
+        FBoundReduceResidual := ReduceResidual;
+      end;
+      // A failed set leaves the bound tuple unknown: bind it all again next time.
+      if err <> CL_SUCCESS then FSplitKArgsBound := false;
+    end
+    else UseResidual := 0;
 
     if err = CL_SUCCESS then
     begin
       FDotProductKernel.RunKernel3D(K, FNumAs, FNumBs, Splits);
       FDotProductKernel.RunKernel2D(KReduce, FNumAs, FNumBs);
+      FLastResidualFused := UseResidual <> 0;
     end
     else
     begin
