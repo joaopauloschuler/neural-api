@@ -116,6 +116,13 @@ type
     UploadCount, UploadBytes, DownloadCount, DownloadBytes: Int64;
   end;
 
+  // Event timing of one kernel name: launches, END - START and START - QUEUED.
+  TOpenCLKernelProfile = record
+    KernelName: string;
+    LaunchCount, ExecutionNs, WaitNs: Int64;
+  end;
+  TOpenCLKernelProfileArray = array of TOpenCLKernelProfile;
+
   { TEasyOpenCL }
   TEasyOpenCL = class(TMObject)
   private
@@ -157,6 +164,11 @@ type
     FQueueScratch: cl_mem;
     FQueueScratchBytes: csize_t;
     FQueueScratchGeneration: integer;
+    // Queue owner only, allocated with a queue created under
+    // OpenCLEventProfiling: the launches not yet read, with their kernels.
+    FProfiledEvents: array of cl_event;
+    FProfiledKernels: array of cl_kernel;
+    FProfiledEventCount: integer;
     {$IFDEF FPC}
     FCompilerOptions: string[255];
     {$ELSE}
@@ -173,6 +185,16 @@ type
     // OpenCLLocalSizeCap lowered to pKernel's CL_KERNEL_WORK_GROUP_SIZE. Not
     // checked: per-dimension CL_DEVICE_MAX_WORK_ITEM_SIZES (64+ in z on GPUs).
     function LocalSizeCapFor(pKernel: cl_kernel): csize_t;
+    // clEnqueueNDRangeKernel on FCommands; the queue owner keeps the event
+    // when its queue was created under OpenCLEventProfiling.
+    function EnqueueKernel(pKernel: cl_kernel; WorkDim: cl_uint;
+      GlobalSizes, LocalSizes: Pcsize_t): cl_int;
+    procedure StoreProfiledLaunch(pKernel: cl_kernel; pEvent: cl_event);
+    // Waits for the stored events, adds them to the kernel table and releases
+    // them. Caller holds vOpenCLKernelProfileLock.
+    procedure HarvestProfiledEvents();
+    // Reads the stored events and frees the ring; no-op without one.
+    procedure ReleaseProfiledEventRing();
 
   public
     constructor Create(); override;
@@ -434,6 +456,11 @@ type
       FBlockScalesBuffer: cl_mem;
       FCapBlockScales: csize_t;
       FSplitKInt4Kernel: cl_kernel;
+      /// FBlockScalesBuffer holds one half per block instead of one float
+      /// (pHalfScales of PrepareForComputeInt4 and every scale exact in
+      /// half; a borrower takes the owner's), so the int4 kernels are the _hs
+      /// twins. Coded by Claude (AI).
+      FHalfBlockScales: boolean;
       /// FP16 ACTIVATION MODE (cai_dot_product_int8_h and its split-K twin).
       /// The A operand is unchanged - int8 codes and FP32 scales; only B, the
       /// column matrix every one of the FNumAs output rows re-reads, narrows to
@@ -470,6 +497,12 @@ type
       FBoundSplits, FBoundNumAs, FBoundNumBs, FBoundSize: longint;
       FBoundPartialBuffer, FBoundCodesBuffer: cl_mem;
       FBoundResultBuffer, FBoundScalesBuffer, FBoundBlockScalesBuffer: cl_mem;
+      /// Last result buffer, residual flag and residual buffer bound into
+      /// FSplitKReduceKernel (arguments 5, 9, 10); valid while FSplitKArgsBound.
+      FBoundReduceTarget, FBoundReduceResidual: cl_mem;
+      FBoundReduceUseResidual: longint;
+      /// True when the last ComputeInt4Residual launch wrote the sum. Coded by Claude (AI).
+      FLastResidualFused: boolean;
       /// Private clones of the single-launch entry points, created lazily on
       /// first use (the split-K recipe). The injected FDotProductKernel /
       /// FInt8Kernel / FFP16Kernel handles are net-wide in the default
@@ -651,10 +684,14 @@ type
       function PrepareGatherSource(SrcVol: TNNetVolume; NewSrc: boolean;
         pExternalSrc: cl_mem; var err: integer): cl_mem;
       /// The shared body of ComputeInt8 and ComputeInt4: B operand, bias,
-      /// tiled, split-K or single-pass launch against the resident codes. Coded by Claude (AI).
+      /// tiled, split-K or single-pass launch against the resident codes.
+      /// pResidual and pTarget (both or neither): the FP32 split-K pair adds
+      /// pResidual and writes pTarget, and sets FLastResidualFused; every other
+      /// launch ignores them. Coded by Claude (AI).
       procedure ComputeResidentCodes(VBs: TNNetVolume; pActFN: longint;
         NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
-        pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean);
+        pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean;
+        pResidual: cl_mem = nil; pTarget: cl_mem = nil);
 
     public
       constructor Create(DotProductKernel: TNeuralKernel;
@@ -760,9 +797,14 @@ type
       /// layout packed[a + p*NumAs] (p = k/2, low nibble = code k, high = code
       /// k+1, biased +8); pBlockScales is NumAs*pSize/32 floats in the layout
       /// scale[a + blk*NumAs]. pSize must be a multiple of 32. Blocking
-      /// uploads, as PrepareForComputeInt8. Coded by Claude (AI).
+      /// uploads, as PrepareForComputeInt8. pHalfScales stores the block
+      /// scales as half in OpenCL memory (narrowed once by cai_f32_to_half),
+      /// read by the _hs kernels, when BlockScalesExactInHalf holds for all of
+      /// them; otherwise they stay FP32, so the result never changes.
+      /// Coded by Claude (AI).
       function PrepareForComputeInt4(pPacked, pBlockScales: Pointer;
-        NumAs, pSize: longint; VBs: TNNetVolume): integer;
+        NumAs, pSize: longint; VBs: TNNetVolume;
+        pHalfScales: boolean = false): integer;
       /// Arms Owner's weight mode (int8 or int4) by retaining its resident
       /// code/scale buffers - no second upload - and allocating only this
       /// instance's B/result buffers for VBs (any column count). Owner must be
@@ -792,6 +834,14 @@ type
       procedure ComputeInt4(VBs: TNNetVolume; pActFN: longint;
         NewVBs: boolean = true; VBias: TNNetVolume = nil;
         NewVBias: boolean = true; pExternalVBs: cl_mem = nil);
+      /// ComputeInt4 that, when it takes the split-K pair, adds pResidual
+      /// (FNumAs x FNumBs floats) after the activation and writes pTarget
+      /// instead of the result buffer; True then. False: it ran ComputeInt4
+      /// (the tiled grids get no residual) and the result buffer holds the
+      /// linear alone. Coded by Claude (AI).
+      function ComputeInt4Residual(VBs: TNNetVolume; pActFN: longint;
+        NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
+        pExternalVBs: cl_mem; pResidual, pTarget: cl_mem): boolean;
       procedure FinishAndLoadResult(Results: TNNetVolume; SaveCPU: TNeuralFloat = 0); overload;
       /// Bytes of the OpenCL buffers this instance holds now; retained
       /// (borrowed) codes and scales are left to their owner.
@@ -811,6 +861,8 @@ type
       /// True after a successful PrepareForComputeInt4 (cleared by
       /// UnprepareForCompute); the int4 layers gate their device route on it.
       property Int4Ready: boolean read FInt4Ready;
+      /// True when the armed int4 block scales are stored as half (test hook).
+      property HalfBlockScales: boolean read FHalfBlockScales;
       /// The resolved FP16 activation verdict, the half B buffer the last
       /// narrowing wrote, and the cai_f32_to_half launches so far (test hook).
       property FP16Activations: boolean read FFP16Activations;
@@ -895,6 +947,19 @@ type
 function TiledGemmMinColumns(): integer;
 procedure SetTiledGemmMinColumns(pValue: integer);
 
+/// Slab count T of the gated delta-rule scan: 0 = auto (from the head size),
+/// 1 = one lane per state column; NEURAL_GDN_SLABS (read once) or the setter.
+function GatedDeltaNetSlabs(): integer;
+procedure SetGatedDeltaNetSlabs(pValue: integer);
+
+/// Whether an int4 linear whose only reader is a two-source TNNetSum adds the
+/// residual in its split-K reduce and writes the sum's buffer (the sum then
+/// launches nothing): true unless NEURAL_OPENCL_FUSE_RESIDUAL=0 (read once) or
+/// SetOpenCLFuseResidual(false). Read at every forward of such a linear on a
+/// net with TNNet.FuseOpenCLResidualSums.
+function OpenCLFuseResidual(): boolean;
+procedure SetOpenCLFuseResidual(pValue: boolean);
+
 /// Grid of the tiled code kernels: tgcAuto unless NEURAL_TILED_GEMM_GRID is
 /// large or block (read once, at first use; other values mean tgcAuto) or
 /// SetTiledGemmCodesGrid was called.
@@ -921,6 +986,31 @@ function TiledGemmStepsPerSplit(pSize, pSplits: integer): integer;
 /// true unless NEURAL_OPENCL_IMPLICIT_CONV=0 or SetOpenCLImplicitConv(false).
 function OpenCLImplicitConvEnabled(): boolean;
 procedure SetOpenCLImplicitConv(pValue: boolean);
+
+/// Whether int4 layers armed on OpenCL may keep their block scales as half
+/// (PrepareForComputeInt4 still keeps FP32 when a scale is not exact in half):
+/// true unless NEURAL_INT4_HALF_SCALES=0 (read once) or
+/// SetInt4HalfBlockScales(false). Read when a layer arms its codes.
+function Int4HalfBlockScales(): boolean;
+procedure SetInt4HalfBlockScales(pValue: boolean);
+/// True when each of the pCount FP32 values at pScales is zero or a normal
+/// half exactly (bit tests, no rounding), so narrowing them to half and
+/// reading them back gives the same bits. Half subnormals count as not
+/// exact: their round trip would rest on the device's denormal handling.
+function BlockScalesExactInHalf(pScales: Pointer; pCount: longint): boolean;
+
+/// Event timing of every kernel launch: false unless NEURAL_OPENCL_EVENT_PROFILE=1
+/// (read once) or SetOpenCLEventProfiling(true); only queues created after see it.
+function OpenCLEventProfiling(): boolean;
+procedure SetOpenCLEventProfiling(pValue: boolean);
+/// The timed launches since ClearOpenCLKernelProfile, one row per kernel name,
+/// largest ExecutionNs first; reads the events still waiting in every queue.
+function OpenCLKernelProfileTable(): TOpenCLKernelProfileArray;
+/// OpenCLKernelProfileTable as a text table (PassCount >= 1 gives per-pass
+/// columns); '' when no launch was timed.
+function OpenCLKernelProfileReport(PassCount: integer = 1): string;
+/// Discards the events waiting in every queue and zeroes the kernel table.
+procedure ClearOpenCLKernelProfile();
 
 /// Split-row SDPA decode sizing (TNNetFusedSDPACL): csFusedSDPA* defaults
 /// unless NEURAL_SDPA_GROUPS_PER_UNIT / _MIN_CHUNK_ROWS / _MAX_SPLITS /
@@ -1171,6 +1261,7 @@ begin
   FMainArgsBound := false;
   FSinglePassArgsBound := false;
   FSplitKInt4Kernel := nil;
+  FHalfBlockScales := false;
   FBlockScalesBuffer := nil;
   FCapBlockScales := 0;
   FInt4Ready := false;
@@ -1586,11 +1677,15 @@ begin
 end;
 
 function TDotProductSharedKernel.PrepareForComputeInt4(pPacked,
-  pBlockScales: Pointer; NumAs, pSize: longint; VBs: TNNetVolume): integer;
+  pBlockScales: Pointer; NumAs, pSize: longint; VBs: TNNetVolume;
+  pHalfScales: boolean): integer;
 var
   NeededPacked, NeededBlockScales, NeededScales, NeededResult: csize_t;
   UnitScales: TNNetVolume;
   err: integer;
+  BlockCount: longint;
+  StagingScales: cl_mem;
+  NarrowKernel: cl_kernel;
 begin
   UnprepareForCompute();
   if not Assigned(FInt8Kernel) then
@@ -1616,13 +1711,27 @@ begin
   // cai_dot_product_int4_splitk reads FP32 activations only.
   FFP16Activations := false;
 
+  BlockCount := FNumAs * (FSize div 32);
+  FHalfBlockScales := pHalfScales and
+    BlockScalesExactInHalf(pBlockScales, BlockCount);
   NeededPacked := csize_t(FNumAs) * (FSize div 2);
-  NeededBlockScales := csize_t(FNumAs) * (FSize div 32) * csNeuralFloatSize;
+  NeededBlockScales := csize_t(BlockCount) * csNeuralFloatSize;
   NeededScales := FNumAs * csNeuralFloatSize;
   NeededResult := FNumAs * FNumBs * csNeuralFloatSize;
 
   FCodesBuffer := FDotProductKernel.CreateInputBuffer(NeededPacked);
-  FBlockScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededBlockScales);
+  if FHalfBlockScales then
+  begin
+    // FP32 staging copy; cai_f32_to_half writes the resident half buffer.
+    StagingScales := FDotProductKernel.CreateInputBuffer(NeededBlockScales);
+    NeededBlockScales := csize_t(BlockCount) * csHalfSize;
+    FBlockScalesBuffer := FDotProductKernel.CreateBuffer(NeededBlockScales);
+  end
+  else
+  begin
+    StagingScales := nil;
+    FBlockScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededBlockScales);
+  end;
   FScalesBuffer := FDotProductKernel.CreateInputBuffer(NeededScales);
   FResultBuffer := FDotProductKernel.CreateOutputBuffer(NeededResult);
   FInputBufferBs := FDotProductKernel.CreateInputBuffer(VBs);
@@ -1636,8 +1745,30 @@ begin
   // scale the shared reduce pass applies is 1.
   UnitScales := TNNetVolume.Create(FNumAs, 1, 1, 1);
   err := FDotProductKernel.WriteBuffer(FCodesBuffer, NeededPacked, pPacked, CL_TRUE);
-  err := err or FDotProductKernel.WriteBuffer(FBlockScalesBuffer,
-    NeededBlockScales, pBlockScales, CL_TRUE);
+  if FHalfBlockScales then
+  begin
+    err := err or FDotProductKernel.WriteBuffer(StagingScales,
+      csize_t(BlockCount) * csNeuralFloatSize, pBlockScales, CL_TRUE);
+    NarrowKernel := FInt8Kernel.CreateKernel('cai_f32_to_half');
+    if Assigned(NarrowKernel) then
+    begin
+      err := err or clSetKernelArg(NarrowKernel, 0, csLongintSize, @BlockCount);
+      err := err or clSetKernelArg(NarrowKernel, 1, csCLMemSize, @StagingScales);
+      err := err or clSetKernelArg(NarrowKernel, 2, csCLMemSize,
+        @FBlockScalesBuffer);
+      if err = CL_SUCCESS then
+        err := FDotProductKernel.RunKernel(NarrowKernel, BlockCount);
+      // A borrower may ride another queue, so the narrowing completes here,
+      // as the blocking writes do.
+      err := err or FDotProductKernel.Finish();
+      clReleaseKernel(NarrowKernel);
+    end
+    else err := CL_INVALID_KERNEL;
+    clReleaseMemObject(StagingScales);
+  end
+  else
+    err := err or FDotProductKernel.WriteBuffer(FBlockScalesBuffer,
+      NeededBlockScales, pBlockScales, CL_TRUE);
   err := err or FDotProductKernel.WriteBuffer(FScalesBuffer, NeededScales,
     UnitScales.DataPtr, CL_TRUE);
   UnitScales.Free;
@@ -1762,6 +1893,7 @@ begin
     (Owner.FNumAs = FNumAs) and (Owner.FSize = FSize) and
     Assigned(Owner.FCodesBuffer) and Assigned(Owner.FScalesBuffer) and
     ((not FInt4Ready) or Assigned(Owner.FBlockScalesBuffer)) and
+    (Owner.FHalfBlockScales = FHalfBlockScales) and
     (Owner.FDotProductKernel.Context = FDotProductKernel.Context);
 end;
 
@@ -1808,6 +1940,7 @@ begin
   end
   else FCapBlockScales := 0;
   FBlockScalesBuffer := Owner.FBlockScalesBuffer;
+  FHalfBlockScales := Owner.FHalfBlockScales;
   FCodesBorrowed := true;
 end;
 
@@ -1991,6 +2124,52 @@ begin
 end;
 
 var
+  vGatedDeltaNetSlabsLoaded: boolean = false;
+  vGatedDeltaNetSlabs: integer = 0;
+
+function GatedDeltaNetSlabs(): integer;
+var
+  EnvValue: string;
+  Parsed: integer;
+begin
+  if not vGatedDeltaNetSlabsLoaded then
+  begin
+    vGatedDeltaNetSlabsLoaded := true;
+    EnvValue := GetEnvironmentVariable('NEURAL_GDN_SLABS');
+    if (EnvValue <> '') and TryStrToInt(EnvValue, Parsed) and (Parsed >= 0) then
+      vGatedDeltaNetSlabs := Parsed;
+  end;
+  Result := vGatedDeltaNetSlabs;
+end;
+
+procedure SetGatedDeltaNetSlabs(pValue: integer);
+begin
+  vGatedDeltaNetSlabsLoaded := true;
+  vGatedDeltaNetSlabs := pValue;
+end;
+
+var
+  vOpenCLFuseResidualLoaded: boolean = false;
+  vOpenCLFuseResidual: boolean = true;
+
+function OpenCLFuseResidual(): boolean;
+begin
+  if not vOpenCLFuseResidualLoaded then
+  begin
+    vOpenCLFuseResidualLoaded := true;
+    vOpenCLFuseResidual :=
+      GetEnvironmentVariable('NEURAL_OPENCL_FUSE_RESIDUAL') <> '0';
+  end;
+  Result := vOpenCLFuseResidual;
+end;
+
+procedure SetOpenCLFuseResidual(pValue: boolean);
+begin
+  vOpenCLFuseResidualLoaded := true;
+  vOpenCLFuseResidual := pValue;
+end;
+
+var
   vTiledGemmCodesGridLoaded: boolean = false;
   vTiledGemmCodesGrid: TTiledGemmCodesGrid = tgcAuto;
 
@@ -2129,6 +2308,211 @@ begin
   vOpenCLImplicitConv := pValue;
 end;
 
+var
+  vInt4HalfBlockScalesLoaded: boolean = false;
+  vInt4HalfBlockScales: boolean = true;
+
+function Int4HalfBlockScales(): boolean;
+begin
+  if not vInt4HalfBlockScalesLoaded then
+  begin
+    vInt4HalfBlockScalesLoaded := true;
+    vInt4HalfBlockScales :=
+      GetEnvironmentVariable('NEURAL_INT4_HALF_SCALES') <> '0';
+  end;
+  Result := vInt4HalfBlockScales;
+end;
+
+procedure SetInt4HalfBlockScales(pValue: boolean);
+begin
+  vInt4HalfBlockScalesLoaded := true;
+  vInt4HalfBlockScales := pValue;
+end;
+
+// Half normals: FP32 biased exponent 113..142 (2^-14 .. 2^15) and the 13
+// mantissa bits a half lacks all zero. Coded by Claude (AI).
+function BlockScalesExactInHalf(pScales: Pointer; pCount: longint): boolean;
+var
+  Bits: PLongWord;
+  Magnitude, Exponent: LongWord;
+  ScalePos: longint;
+begin
+  Result := false;
+  Bits := PLongWord(pScales);
+  for ScalePos := 0 to pCount - 1 do
+  begin
+    Magnitude := Bits[ScalePos] and $7FFFFFFF;
+    if Magnitude <> 0 then
+    begin
+      Exponent := Magnitude shr 23;
+      if (Exponent < 113) or (Exponent > 142) or
+        ((Magnitude and $1FFF) <> 0) then exit;
+    end;
+  end;
+  Result := true;
+end;
+
+const
+  // Launches a queue owner keeps before it waits for them and reads them.
+  csOpenCLProfiledEventRing = 4096;
+  csOpenCLKernelProfileMaxNames = 512;
+
+var
+  vOpenCLEventProfilingLoaded: boolean = false;
+  vOpenCLEventProfiling: boolean = false;
+  // Guards the kernel table, every queue owner's stored events and
+  // vOpenCLProfiledQueueOwners.
+  vOpenCLKernelProfileLock: TRTLCriticalSection;
+  vOpenCLKernelProfile: array[0..csOpenCLKernelProfileMaxNames - 1] of
+    TOpenCLKernelProfile;
+  vOpenCLKernelProfileCount: integer = 0;
+  // The TEasyOpenCL instances that hold a ring of stored events.
+  vOpenCLProfiledQueueOwners: TList = nil;
+
+function OpenCLEventProfiling(): boolean;
+begin
+  if not vOpenCLEventProfilingLoaded then
+  begin
+    vOpenCLEventProfilingLoaded := true;
+    vOpenCLEventProfiling :=
+      GetEnvironmentVariable('NEURAL_OPENCL_EVENT_PROFILE') = '1';
+  end;
+  Result := vOpenCLEventProfiling;
+end;
+
+procedure SetOpenCLEventProfiling(pValue: boolean);
+begin
+  vOpenCLEventProfilingLoaded := true;
+  vOpenCLEventProfiling := pValue;
+end;
+
+// Caller holds vOpenCLKernelProfileLock.
+procedure AddOpenCLKernelProfile(const KernelName: string;
+  ExecutionNs, WaitNs: Int64);
+var
+  NamePos: integer;
+begin
+  NamePos := 0;
+  while (NamePos < vOpenCLKernelProfileCount) and
+    (vOpenCLKernelProfile[NamePos].KernelName <> KernelName) do Inc(NamePos);
+  if NamePos = vOpenCLKernelProfileCount then
+  begin
+    if NamePos >= csOpenCLKernelProfileMaxNames then exit;
+    vOpenCLKernelProfile[NamePos].KernelName := KernelName;
+    vOpenCLKernelProfile[NamePos].LaunchCount := 0;
+    vOpenCLKernelProfile[NamePos].ExecutionNs := 0;
+    vOpenCLKernelProfile[NamePos].WaitNs := 0;
+    Inc(vOpenCLKernelProfileCount);
+  end;
+  Inc(vOpenCLKernelProfile[NamePos].LaunchCount);
+  Inc(vOpenCLKernelProfile[NamePos].ExecutionNs, ExecutionNs);
+  Inc(vOpenCLKernelProfile[NamePos].WaitNs, WaitNs);
+end;
+
+// Caller holds vOpenCLKernelProfileLock.
+procedure HarvestAllProfiledEvents();
+var
+  OwnerPos: integer;
+begin
+  for OwnerPos := 0 to vOpenCLProfiledQueueOwners.Count - 1 do
+    TEasyOpenCL(vOpenCLProfiledQueueOwners[OwnerPos]).HarvestProfiledEvents();
+end;
+
+function OpenCLKernelProfileTable(): TOpenCLKernelProfileArray;
+var
+  NamePos, SortPos: integer;
+  Swap: TOpenCLKernelProfile;
+begin
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    HarvestAllProfiledEvents();
+    SetLength(Result, vOpenCLKernelProfileCount);
+    for NamePos := 0 to vOpenCLKernelProfileCount - 1 do
+      Result[NamePos] := vOpenCLKernelProfile[NamePos];
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+  for NamePos := 1 to High(Result) do
+  begin
+    SortPos := NamePos;
+    while (SortPos > 0) and
+      (Result[SortPos - 1].ExecutionNs < Result[SortPos].ExecutionNs) do
+    begin
+      Swap := Result[SortPos - 1];
+      Result[SortPos - 1] := Result[SortPos];
+      Result[SortPos] := Swap;
+      Dec(SortPos);
+    end;
+  end;
+end;
+
+function OpenCLKernelProfileReport(PassCount: integer): string;
+var
+  Table: TOpenCLKernelProfileArray;
+  Lines: TStringList;
+  NamePos, NameWidth: integer;
+  LaunchTotal, ExecutionNsTotal, WaitNsTotal: Int64;
+  Row: string;
+  Pct: double;
+begin
+  Result := '';
+  Table := OpenCLKernelProfileTable();
+  if Length(Table) = 0 then exit;
+  if PassCount < 1 then PassCount := 1;
+  NameWidth := 6;
+  LaunchTotal := 0;
+  ExecutionNsTotal := 0;
+  WaitNsTotal := 0;
+  for NamePos := 0 to High(Table) do
+  begin
+    NameWidth := Max(NameWidth, Length(Table[NamePos].KernelName));
+    Inc(LaunchTotal, Table[NamePos].LaunchCount);
+    Inc(ExecutionNsTotal, Table[NamePos].ExecutionNs);
+    Inc(WaitNsTotal, Table[NamePos].WaitNs);
+  end;
+  Lines := TStringList.Create;
+  try
+    Lines.Add(Format('OpenCL kernels, event timing over %d pass(es): exec = ' +
+      'END - START, wait = START - QUEUED.', [PassCount]));
+    Row := Format('%-*s %9s %9s %11s %10s %11s %6s', [NameWidth, 'Kernel',
+      'launches', 'per pass', 'exec ms', 'exec us/l', 'wait ms', 'exec %']);
+    Lines.Add(Row);
+    Lines.Add(StringOfChar('-', Length(Row)));
+    for NamePos := 0 to High(Table) do
+      with Table[NamePos] do
+      begin
+        Pct := 0;
+        if ExecutionNsTotal > 0 then
+          Pct := 100.0 * ExecutionNs / ExecutionNsTotal;
+        Lines.Add(Format('%-*s %9d %9.1f %11.3f %10.2f %11.3f %6.1f',
+          [NameWidth, KernelName, LaunchCount, LaunchCount / PassCount,
+           ExecutionNs / 1e6, ExecutionNs / 1e3 / Max(1, LaunchCount),
+           WaitNs / 1e6, Pct]));
+      end;
+    Lines.Add(StringOfChar('-', Length(Row)));
+    Lines.Add(Format('%-*s %9d %9.1f %11.3f %10.2f %11.3f %6.1f',
+      [NameWidth, 'TOTAL', LaunchTotal, LaunchTotal / PassCount,
+       ExecutionNsTotal / 1e6, ExecutionNsTotal / 1e3 / Max(1, LaunchTotal),
+       WaitNsTotal / 1e6, 100.0]));
+    Lines.Add(Format('Kernel execution per pass: %.3f ms.',
+      [ExecutionNsTotal / 1e6 / PassCount]));
+    Result := Lines.Text;
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure ClearOpenCLKernelProfile();
+begin
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    HarvestAllProfiledEvents();
+    vOpenCLKernelProfileCount := 0;
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+end;
+
 function TDotProductSharedKernel.ShouldUseTiledGemm(): boolean;
 var
   MinColumns, MinLanes: integer;
@@ -2223,7 +2607,9 @@ function TDotProductSharedKernel.TiledCodesKernelName(
   out pCodesKernel: TNeuralKernel): string;
 begin
   pCodesKernel := FInt8Kernel;
-  if FInt4Ready then Result := 'cai_dot_product_int4_tiled'
+  if FInt4Ready and FHalfBlockScales then
+    Result := 'cai_dot_product_int4_tiled_hs'
+  else if FInt4Ready then Result := 'cai_dot_product_int4_tiled'
   else if FFP16Activations then
   begin
     Result := 'cai_dot_product_int8_tiled_h';
@@ -2256,6 +2642,8 @@ var
   Scratch: cl_mem;
   Generation: integer;
   BindPartial: boolean;
+  NoResidual: longint;
+  NilBuffer: cl_mem;
 
   // FTiledKernel and FTiledBlockKernel stay: the unsplit grids still run.
   procedure ReleaseSplitPair();
@@ -2268,6 +2656,8 @@ var
 
 begin
   Result := false;
+  NoResidual := 0;
+  NilBuffer := nil;
   // The kernels index the partials in int32.
   if FTiledSplitKRejected or (pSplits < 2) or (not Assigned(FTiledKernel)) or
     (int64(FNumAs) * FNumBs * pSplits >= High(longint)) then exit;
@@ -2291,6 +2681,9 @@ begin
     err := err or clSetKernelArg(FTiledMergeKernel, 0, csLongintSize, @FNumAs);
     err := err or clSetKernelArg(FTiledMergeKernel, 1, csLongintSize, @FNumBs);
     err := err or clSetKernelArg(FTiledMergeKernel, 5, csCLMemSize, @FResultBuffer);
+    // The tiled merge never adds a residual.
+    err := err or clSetKernelArg(FTiledMergeKernel, 9, csLongintSize, @NoResidual);
+    err := err or clSetKernelArg(FTiledMergeKernel, 10, csCLMemSize, @NilBuffer);
     err := err or BindTiledCodesArgs();
     if err <> CL_SUCCESS then
     begin
@@ -2840,7 +3233,13 @@ begin
   begin
     // Pass 1 reads the packed nibbles; pass 2 is the shared FP32 reduce.
     if not Assigned(FSplitKInt4Kernel) then
-      FSplitKInt4Kernel := FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk');
+    begin
+      if FHalfBlockScales
+        then FSplitKInt4Kernel :=
+          FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk_hs')
+        else FSplitKInt4Kernel :=
+          FInt8Kernel.CreateKernel('cai_dot_product_int4_splitk');
+    end;
     if not Assigned(FSplitKInt4Kernel) then exit;
     if not Assigned(FSplitKReduceKernel) then
       FSplitKReduceKernel :=
@@ -2995,6 +3394,10 @@ begin
   FBoundResultBuffer := FResultBuffer;
   FBoundScalesBuffer := FScalesBuffer;
   FBoundBlockScalesBuffer := FBlockScalesBuffer;
+  // Argument 5 holds FResultBuffer again; -1 makes the caller set 9 and 10.
+  FBoundReduceTarget := FResultBuffer;
+  FBoundReduceUseResidual := -1;
+  FBoundReduceResidual := nil;
   FSplitKArgsBound := true;
 end;
 
@@ -3095,6 +3498,22 @@ begin
     {pExternalVBsIsHalf=}false);
 end;
 
+function TDotProductSharedKernel.ComputeInt4Residual(VBs: TNNetVolume;
+  pActFN: longint; NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
+  pExternalVBs: cl_mem; pResidual, pTarget: cl_mem): boolean;
+begin
+  Result := false;
+  if not FInt4Ready then
+  begin
+    ErrorProc('Error: TDotProductSharedKernel.ComputeInt4Residual without ' +
+      'PrepareForComputeInt4.');
+    exit;
+  end;
+  ComputeResidentCodes(VBs, pActFN, NewVBs, VBias, NewVBias, pExternalVBs,
+    {pExternalVBsIsHalf=}false, pResidual, pTarget);
+  Result := FLastResidualFused;
+end;
+
 function TDotProductSharedKernel.PrepareBiasOperand(VBias: TNNetVolume;
   NewVBias: boolean; var err: integer): longint;
 var
@@ -3126,15 +3545,17 @@ end;
 
 procedure TDotProductSharedKernel.ComputeResidentCodes(VBs: TNNetVolume;
   pActFN: longint; NewVBs: boolean; VBias: TNNetVolume; NewVBias: boolean;
-  pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean);
+  pExternalVBs: cl_mem; pExternalVBsIsHalf: boolean; pResidual: cl_mem;
+  pTarget: cl_mem);
 var
   err: integer;
-  UseBias: longint;
+  UseBias, UseResidual: longint;
   K, KReduce: cl_kernel;
-  BufferBs: cl_mem;
+  BufferBs, ReduceTarget, ReduceResidual: cl_mem;
   Splits, Lanes, RowsPerTile, ColsPerTile, StepsPerSplit: longint;
   Grid: TTiledGemmCodesGrid;
 begin
+  FLastResidualFused := false;
   if (VBs.Size <> FSize * FNumBs) then
   begin
     ErrorProc('Error: TDotProductSharedKernel.ComputeResidentCodes - VB size: ' +
@@ -3236,11 +3657,45 @@ begin
     err := err or clSetKernelArg(KReduce, 3, csLongintSize, @FActFun);
     err := err or clSetKernelArg(KReduce, 6, csLongintSize, @UseBias);
     err := err or clSetKernelArg(KReduce, 7, csCLMemSize, @FBiasBuffer);
+    // The FP32 reduce takes the residual add (arguments 5, 9, 10, set only when
+    // they change); the half-partial twin has neither argument.
+    if (KReduce = FSplitKReduceKernel) and (err = CL_SUCCESS) then
+    begin
+      if Assigned(pResidual) and Assigned(pTarget) then
+      begin
+        UseResidual := 1;
+        ReduceResidual := pResidual;
+        ReduceTarget := pTarget;
+      end
+      else
+      begin
+        UseResidual := 0;
+        ReduceResidual := nil;
+        ReduceTarget := FResultBuffer;
+      end;
+      if ReduceTarget <> FBoundReduceTarget then
+      begin
+        err := err or clSetKernelArg(KReduce, 5, csCLMemSize, @ReduceTarget);
+        FBoundReduceTarget := ReduceTarget;
+      end;
+      if (UseResidual <> FBoundReduceUseResidual) or
+        (ReduceResidual <> FBoundReduceResidual) then
+      begin
+        err := err or clSetKernelArg(KReduce, 9, csLongintSize, @UseResidual);
+        err := err or clSetKernelArg(KReduce, 10, csCLMemSize, @ReduceResidual);
+        FBoundReduceUseResidual := UseResidual;
+        FBoundReduceResidual := ReduceResidual;
+      end;
+      // A failed set leaves the bound tuple unknown: bind it all again next time.
+      if err <> CL_SUCCESS then FSplitKArgsBound := false;
+    end
+    else UseResidual := 0;
 
     if err = CL_SUCCESS then
     begin
       FDotProductKernel.RunKernel3D(K, FNumAs, FNumBs, Splits);
       FDotProductKernel.RunKernel2D(KReduce, FNumAs, FNumBs);
+      FLastResidualFused := UseResidual <> 0;
     end
     else
     begin
@@ -3842,6 +4297,7 @@ begin
     clReleaseMemObject(FQueueScratch);
   FQueueScratch := nil;
   FQueueScratchBytes := 0;
+  ReleaseProfiledEventRing();
   if (not FBorrowedQueue) and Assigned(FCommands) then
     clReleaseCommandQueue(FCommands);
   FCommands := nil;
@@ -4242,13 +4698,27 @@ end;
 function TEasyOpenCL.CreateCommandQueue(): cl_command_queue;
 var
   err: integer; // error code returned from api calls
+  QueueProperties: cl_command_queue_properties;
 begin
+  QueueProperties := 0;
+  ReleaseProfiledEventRing();
+  if OpenCLEventProfiling() then
+  begin
+    QueueProperties := CL_QUEUE_PROFILING_ENABLE;
+    SetLength(FProfiledEvents, csOpenCLProfiledEventRing);
+    SetLength(FProfiledKernels, csOpenCLProfiledEventRing);
+    FProfiledEventCount := 0;
+    EnterCriticalSection(vOpenCLKernelProfileLock);
+    vOpenCLProfiledQueueOwners.Add(Self);
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
   // FPC's cl.pp mistypes clCreateCommandQueue's errcode_ret as a by-value
   // cl_int instead of a pointer, so whatever err holds is passed to the driver
   // as the address it writes the status to. Zero means "no status wanted": any
   // other value makes the driver write to a wild pointer and segfault.
   err := 0;
-  Result := clCreateCommandQueue(context, FCurrentDevice, 0,  {$IFDEF FPC}err{$ELSE}@err{$ENDIF});
+  Result := clCreateCommandQueue(context, FCurrentDevice, QueueProperties,
+    {$IFDEF FPC}err{$ELSE}@err{$ENDIF});
   if Result = nil then
   begin
     FErrorProc('Error: Failed to create a command queue.');
@@ -4674,6 +5144,96 @@ begin
     Result := KernelGroupSize;
 end;
 
+function TEasyOpenCL.EnqueueKernel(pKernel: cl_kernel; WorkDim: cl_uint;
+  GlobalSizes, LocalSizes: Pcsize_t): cl_int;
+var
+  LaunchEvent: cl_event;
+begin
+  if Length(FQueueOwner.FProfiledEvents) = 0 then
+    Result := clEnqueueNDRangeKernel(FCommands, pKernel, WorkDim, nil,
+      GlobalSizes, LocalSizes, 0, nil, nil)
+  else
+  begin
+    LaunchEvent := nil;
+    Result := clEnqueueNDRangeKernel(FCommands, pKernel, WorkDim, nil,
+      GlobalSizes, LocalSizes, 0, nil, @LaunchEvent);
+    if (Result = CL_SUCCESS) and Assigned(LaunchEvent) then
+      FQueueOwner.StoreProfiledLaunch(pKernel, LaunchEvent);
+  end;
+end;
+
+// The kernel is retained with its event: a layer may release its kernel
+// before the event is read.
+procedure TEasyOpenCL.StoreProfiledLaunch(pKernel: cl_kernel;
+  pEvent: cl_event);
+begin
+  clRetainKernel(pKernel);
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    if FProfiledEventCount >= Length(FProfiledEvents) then
+      HarvestProfiledEvents();
+    FProfiledEvents[FProfiledEventCount] := pEvent;
+    FProfiledKernels[FProfiledEventCount] := pKernel;
+    Inc(FProfiledEventCount);
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+end;
+
+procedure TEasyOpenCL.HarvestProfiledEvents();
+var
+  EventPos: integer;
+  Queued, Started, Ended: cl_ulong;
+  SizeRet: csize_t;
+  KernelName: array[0..255] of AnsiChar;
+  LaunchEvent: cl_event;
+begin
+  if FProfiledEventCount = 0 then exit;
+  clWaitForEvents(FProfiledEventCount,
+    {$IFDEF FPC}cl_event(@FProfiledEvents[0]){$ELSE}@FProfiledEvents[0]{$ENDIF});
+  for EventPos := 0 to FProfiledEventCount - 1 do
+  begin
+    LaunchEvent := FProfiledEvents[EventPos];
+    Queued := 0; Started := 0; Ended := 0;
+    SizeRet := 0;
+    KernelName[0] := #0;
+    if (clGetEventProfilingInfo(LaunchEvent, CL_PROFILING_COMMAND_QUEUED,
+      SizeOf(cl_ulong), @Queued, {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) =
+      CL_SUCCESS) and
+      (clGetEventProfilingInfo(LaunchEvent, CL_PROFILING_COMMAND_START,
+      SizeOf(cl_ulong), @Started, {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) =
+      CL_SUCCESS) and
+      (clGetEventProfilingInfo(LaunchEvent, CL_PROFILING_COMMAND_END,
+      SizeOf(cl_ulong), @Ended, {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) =
+      CL_SUCCESS) and
+      (clGetKernelInfo(FProfiledKernels[EventPos], CL_KERNEL_FUNCTION_NAME,
+      SizeOf(KernelName) - 1, @KernelName[0],
+      {$IFDEF FPC}SizeRet{$ELSE}@SizeRet{$ENDIF}) = CL_SUCCESS) then
+    begin
+      KernelName[High(KernelName)] := #0;
+      AddOpenCLKernelProfile(string(PAnsiChar(@KernelName[0])),
+        Int64(Ended) - Int64(Started), Int64(Started) - Int64(Queued));
+    end;
+    clReleaseEvent(LaunchEvent);
+    clReleaseKernel(FProfiledKernels[EventPos]);
+  end;
+  FProfiledEventCount := 0;
+end;
+
+procedure TEasyOpenCL.ReleaseProfiledEventRing();
+begin
+  if Length(FProfiledEvents) = 0 then exit;
+  EnterCriticalSection(vOpenCLKernelProfileLock);
+  try
+    HarvestProfiledEvents();
+    vOpenCLProfiledQueueOwners.Remove(Self);
+    SetLength(FProfiledEvents, 0);
+    SetLength(FProfiledKernels, 0);
+  finally
+    LeaveCriticalSection(vOpenCLKernelProfileLock);
+  end;
+end;
+
 function TEasyOpenCL.RunKernel(pkernel: cl_kernel; ThreadCount: integer): integer;
 var
   GlobalThreadCount: array[0..0] of csize_t;
@@ -4689,7 +5249,7 @@ begin
     CappedPowerOfTwoLocalSizes(GlobalThreadCount, LocalThreadCount, LocalSizeCapFor(pkernel));
     LocalSizesArg := @LocalThreadCount[0];
   end;
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @GlobalThreadCount[0], LocalSizesArg, 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @GlobalThreadCount[0], LocalSizesArg);
   if (Result <> CL_SUCCESS) then
   begin
     if (Result = CL_INVALID_WORK_GROUP_SIZE)
@@ -4715,7 +5275,7 @@ begin
     LocalSizesArg := @group_sizes[0];
   end;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], LocalSizesArg, 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], LocalSizesArg);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4738,7 +5298,7 @@ begin
   group_sizes[0] := d1groupsize;
   group_sizes[1] := d2groupsize;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], @group_sizes[0], 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], @group_sizes[0]);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4769,7 +5329,7 @@ begin
     LocalSizesArg := @group_sizes[0];
   end;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], LocalSizesArg, 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], LocalSizesArg);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4794,7 +5354,7 @@ begin
   group_sizes[1] := d2groupsize;
   group_sizes[2] := d3groupsize;
 
-  Result := clEnqueueNDRangeKernel(FCommands, pkernel, work_dim, nil, @dim_sizes[0], @group_sizes[0], 0, nil, nil);
+  Result := EnqueueKernel(pkernel, work_dim, @dim_sizes[0], @group_sizes[0]);
 
   if (Result <> CL_SUCCESS) then
   begin
@@ -4874,6 +5434,15 @@ begin
   UploadCount := UploadsEnqueuedNow();
   Result := clFinish(FCommands);
   if Result = CL_SUCCESS then MarkUploadsCompleted(UploadCount);
+  if FQueueOwner.FProfiledEventCount > 0 then
+  begin
+    EnterCriticalSection(vOpenCLKernelProfileLock);
+    try
+      FQueueOwner.HarvestProfiledEvents();
+    finally
+      LeaveCriticalSection(vOpenCLKernelProfileLock);
+    end;
+  end;
 
   if (Result = CL_SUCCESS) then
     FMessageProc('clFinish OK!')
@@ -4917,6 +5486,7 @@ begin
   FQueueScratch := nil;
   FQueueScratchBytes := 0;
   FQueueScratchGeneration := 0;
+  FProfiledEventCount := 0;
 end;
 
 destructor TEasyOpenCL.Destroy();
@@ -4932,6 +5502,8 @@ end;
 
 initialization
 NeuralInitCriticalSection(vOpenCLProgramCacheLock);
+NeuralInitCriticalSection(vOpenCLKernelProfileLock);
+vOpenCLProfiledQueueOwners := TList.Create;
 ReadPositiveIntOverride('NEURAL_OPENCL_LOCAL_SIZE_CAP', OpenCLLocalSizeCap);
 {$IFNDEF FPC}
 InitOpenCL;
@@ -4940,5 +5512,7 @@ InitOpenCL;
 finalization
 ClearOpenCLProgramCache();
 NeuralDoneCriticalSection(vOpenCLProgramCacheLock);
+FreeAndNil(vOpenCLProfiledQueueOwners);
+NeuralDoneCriticalSection(vOpenCLKernelProfileLock);
 
 end.

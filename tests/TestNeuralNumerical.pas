@@ -835,6 +835,9 @@ type
     // output with a sentinel and asserts nothing overwrote it. Coded by Claude (AI).
     procedure TestPointwiseConvResidentInputOpenCLParity;
     procedure TestLayerProfilingOpenCLCounts;
+    // SetOpenCLEventProfiling on: each kernel name counts PassCount times its
+    // launches of one forward; off: no profiling flag and an empty report.
+    procedure TestOpenCLEventProfileCounts;
     // TNNet.ComputeFromLayerOutput feeds the last layer back into the input
     // inside OpenCL memory: one upload, one download, host round-trip parity.
     procedure TestComputeFromLayerOutputOpenCL;
@@ -940,6 +943,13 @@ type
     // reduce) vs an FP32 forward over the same dequantized weights, on the
     // pointwise, spatial (device im2col) and one-slab shapes. Coded by Claude (AI).
     procedure TestInt4OpenCLParity;
+    // Residual fusion (NEURAL_OPENCL_FUSE_RESIDUAL): input -> RMSNorm -> int4
+    // linear -> sum with the input -> int4 linear -> sum. On: no cai_volume_sum
+    // launch, the output within 1e-6 of the switch-off output, a host read of a
+    // fused linear reports the error; a second reader of a linear keeps its
+    // sum; so does a sum whose FPrevLayer is no ancestor of the linear
+    // (shared outputs on, result equal to unfused). Coded by Claude (AI).
+    procedure TestInt4GemvResidualFusionOpenCLParity;
     // Tiled int8 / int4 GEMM for a window of columns (cai_dot_product_int8_tiled,
     // _tiled_h, _int4_tiled) vs the existing kernels over the same resident
     // codes and vs the CPU / dequantized-FP32 reference, on shapes on both
@@ -947,6 +957,9 @@ type
     // axis; the launch counter proves the tiled path ran. Coded by Claude (AI).
     procedure TestTiledGemmInt8OpenCLParity;
     procedure TestTiledGemmInt4OpenCLParity;
+    // Int4 block scales as half (QG13): only when every scale is exact in
+    // half, then bit-equal to FP32 scales; else FP32. Coded by Claude (AI).
+    procedure TestInt4HalfScalesOpenCLParity;
     // AutoTiledGemmCodesGrid: block for big column windows, else large; never
     // block below 128 columns or with over 20% padded columns. Coded by Claude (AI).
     procedure TestTiledGemmCodesAutoGrid;
@@ -2515,6 +2528,9 @@ type
     // cai_gated_delta_net with the b/a/z gate channels at +-1e3 and +-1e30:
     // finite and matching the CPU; no PoCL trap in sigmoid, softplus or SiLU.
     procedure TestGatedDeltaNetOpenCLExtremeGates;
+    // cai_gated_delta_net_slabs at T = 2 and 4 (64 x 32 heads, 9-token scan, 6
+    // decode steps): within 1e-5 x max|ref| of T = 1 and 1e-4 of the CPU.
+    procedure TestGatedDeltaNetOpenCLSlabParity;
     // Split-row decode (FP32, int8) and flash over a cache whose scores span
     // ~2000: matches the CPU, with and without the soft-cap; no PoCL trap.
     procedure TestFusedSDPAOpenCLExtremeScores;
@@ -77361,6 +77377,131 @@ begin
 end;
 {$ENDIF}
 
+// Per-kernel event timing (neuralopencl.pas) on a two-linear net, with shared
+// and with private kernels. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestOpenCLEventProfileCounts;
+{$IFDEF OpenCL}
+const
+  PassCount = 3;
+var
+  NN: TNNet;
+  Input: TNNetVolume;
+  PointwiseConv: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  PassCnt, KernelModeCnt, ProfilingCnt, NamePos, OnePassPos: integer;
+  OnePass, Passes: TOpenCLKernelProfileArray;
+  ExecutionNsTotal: Int64;
+  ProfilingWas, ProfilingOn: boolean;
+  Mode: string;
+
+  // The queue of a cai_dot_product kernel of NN (the net's queue when the
+  // kernels are shared, a private one otherwise).
+  function QueueIsProfiled(): boolean;
+  var
+    QueueProperties: cl_command_queue_properties;
+    SizeRet: csize_t;
+    Kernel: TNeuralKernel;
+  begin
+    QueueProperties := 0;
+    SizeRet := 0;
+    Kernel := NN.GetKernel('cai_dot_product');
+    try
+      AssertEquals(Mode + 'clGetCommandQueueInfo', CL_SUCCESS,
+        clGetCommandQueueInfo(Kernel.Commands, CL_QUEUE_PROPERTIES,
+        SizeOf(QueueProperties), @QueueProperties, SizeRet));
+    finally
+      NN.FreeKernelIfNotShared('cai_dot_product', Kernel);
+    end;
+    Result := (QueueProperties and CL_QUEUE_PROFILING_ENABLE) <> 0;
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  ProfilingWas := OpenCLEventProfiling();
+  try
+    for KernelModeCnt := 0 to 1 do
+      for ProfilingCnt := 0 to 1 do
+      begin
+        ProfilingOn := ProfilingCnt = 1;
+        Mode := Format('shared %s, profiling %s: ',
+          [BoolToStr(KernelModeCnt = 0, true), BoolToStr(ProfilingOn, true)]);
+        SetOpenCLEventProfiling(ProfilingOn);
+        ClearOpenCLKernelProfile();
+        NN := TNNet.Create();
+        Input := TNNetVolume.Create(6, 6, 8);
+        try
+          NN.AddLayer(TNNetInput.Create(6, 6, 8, 1));
+          NN.AddLayer(TNNetPointwiseConvLinear.Create(16));
+          PointwiseConv := NN.AddLayer(TNNetPointwiseConvLinear.Create(4));
+          NN.SetTrainable(False, False);
+          Input.FillForDebug();
+          NN.ForceOpenCL(True);
+          NN.EnableOpenCL(PlatformId, DeviceId,
+            {pHasSharedKernel=}KernelModeCnt = 0);
+          AssertEquals(Mode + 'queue profiling flag', ProfilingOn,
+            QueueIsProfiled());
+          // The first forward uploads the weights; the next ones repeat.
+          NN.Compute(Input);
+          ClearOpenCLKernelProfile();
+          NN.Compute(Input);
+          OnePass := OpenCLKernelProfileTable();
+          ClearOpenCLKernelProfile();
+          for PassCnt := 1 to PassCount do NN.Compute(Input);
+          Passes := OpenCLKernelProfileTable();
+          AssertTrue(Mode + 'pointwise conv on OpenCL',
+            PointwiseConv.ForwardGPUCnt > 0);
+          if not ProfilingOn then
+          begin
+            AssertEquals(Mode + 'no kernel timed', 0, Length(Passes));
+            AssertEquals(Mode + 'empty report', '',
+              OpenCLKernelProfileReport(PassCount));
+            continue;
+          end;
+          AssertTrue(Mode + 'one forward timed a launch', Length(OnePass) > 0);
+          AssertEquals(Mode + 'same kernel names', Length(OnePass),
+            Length(Passes));
+          ExecutionNsTotal := 0;
+          for NamePos := 0 to High(Passes) do
+          begin
+            OnePassPos := 0;
+            while (OnePassPos <= High(OnePass)) and
+              (OnePass[OnePassPos].KernelName <> Passes[NamePos].KernelName) do
+              Inc(OnePassPos);
+            AssertTrue(Mode + Passes[NamePos].KernelName + ' in one forward',
+              OnePassPos <= High(OnePass));
+            AssertEquals(Mode + Passes[NamePos].KernelName + ' launches',
+              PassCount * OnePass[OnePassPos].LaunchCount,
+              Passes[NamePos].LaunchCount);
+            AssertTrue(Mode + Passes[NamePos].KernelName + ' times >= 0',
+              (Passes[NamePos].ExecutionNs >= 0) and
+              (Passes[NamePos].WaitNs >= 0));
+            Inc(ExecutionNsTotal, Passes[NamePos].ExecutionNs);
+          end;
+          AssertTrue(Mode + 'positive execution time', ExecutionNsTotal > 0);
+          AssertTrue(Mode + 'report names the kernels',
+            Pos(Passes[0].KernelName, OpenCLKernelProfileReport(PassCount)) > 0);
+        finally
+          NN.ForceOpenCL(False);
+          Input.Free;
+          NN.Free;
+        end;
+      end;
+  finally
+    SetOpenCLEventProfiling(ProfilingWas);
+    ClearOpenCLKernelProfile();
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 procedure TTestNeuralNumerical.TestComputeFromLayerOutputOpenCL;
 {$IFDEF OpenCL}
 const
@@ -82674,6 +82815,220 @@ begin
 end;
 {$ENDIF}
 
+// QG9 of the qwen3_5 int4 OpenCL entry. 256 inputs = 8 blocks: a GEMV on the
+// split-K pair with two slabs. The same net runs with the switch off (the
+// reference: two cai_volume_sum launches per pass) and on. Coded by Claude (AI).
+procedure TTestNeuralNumerical.TestInt4GemvResidualFusionOpenCLParity;
+{$IFDEF OpenCL}
+const
+  cWidth = 256;
+  cPasses = 3;
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  ProfilingWas, FuseWas: boolean;
+
+  function Launches(const pKernelName: string): Int64;
+  var
+    Table: TOpenCLKernelProfileArray;
+    RowPos: integer;
+  begin
+    Result := 0;
+    Table := OpenCLKernelProfileTable();
+    for RowPos := 0 to High(Table) do
+      if Table[RowPos].KernelName = pKernelName then
+        Result := Result + Table[RowPos].LaunchCount;
+  end;
+
+  procedure RunCase(pSecondReader: boolean);
+  var
+    NN: TNNet;
+    Input, OutOff: TNNetVolume;
+    InputLayer, Lin1, Lin2, Sum1: TNNetLayer;
+    Capture: TErrorCapture;
+    PassCnt, i, NeuronCnt, Fusions: integer;
+    Diff, MaxDiff, MaxAbs: TNeuralFloat;
+    Mode: string;
+  begin
+    if pSecondReader then Mode := 'second reader: ' else Mode := 'one reader: ';
+    if pSecondReader then Fusions := 1 else Fusions := 2;
+    RandSeed := 20261204;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(1, 1, cWidth);
+    OutOff := TNNetVolume.Create();
+    Capture := TErrorCapture.Create();
+    try
+      InputLayer := NN.AddLayer(TNNetInput.Create(1, 1, cWidth, 1));
+      NN.AddLayer(TNNetTokenRMSNorm.Create(1e-6));
+      Lin1 := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      Sum1 := NN.AddLayer(TNNetSum.Create([Lin1, InputLayer]));
+      // An unread layer: the last one stays the second sum.
+      if pSecondReader then NN.AddLayerAfter(TNNetIdentity.Create(), Lin1);
+      Lin2 := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(cWidth), Sum1);
+      NN.AddLayer(TNNetSum.Create([Lin2, Sum1]));
+      for NeuronCnt := 0 to cWidth - 1 do
+      begin
+        Lin1.Neurons[NeuronCnt].BiasWeight := 0.1 * Sin(NeuronCnt * 0.3);
+        Lin2.Neurons[NeuronCnt].BiasWeight := 0.1 * Cos(NeuronCnt * 0.2);
+      end;
+      NN.UpdateWeights();
+      for i := 0 to Input.Size - 1 do Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+      NN.SetTrainable(False, False);
+      NN.QuantizeWeightsInt4();
+      AssertTrue(Mode + 'linears are int4',
+        (Lin1 as TNNetConvolutionBase).WeightsQuantizedInt4 and
+        (Lin2 as TNNetConvolutionBase).WeightsQuantizedInt4);
+      NN.ForceOpenCL(True);
+      NN.FuseOpenCLResidualSums := true;
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        AssertEquals(Mode + 'planned fusions', Fusions,
+          NN.OpenCLResidualFusionCount());
+        SetOpenCLFuseResidual(false);
+        NN.Compute(Input);
+        ClearOpenCLKernelProfile();
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        AssertEquals(Mode + 'off: cai_volume_sum launches', 2 * cPasses,
+          Launches('cai_volume_sum'));
+        OutOff.Copy(NN.GetLastLayer.Output);
+
+        SetOpenCLFuseResidual(true);
+        NN.Compute(Input);
+        ClearOpenCLKernelProfile();
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        AssertEquals(Mode + 'on: cai_volume_sum launches',
+          (2 - Fusions) * cPasses, Launches('cai_volume_sum'));
+        AssertEquals(Mode + 'on: reduce launches', 2 * cPasses,
+          Launches('cai_dot_product_int8_splitk_reduce'));
+        AssertTrue(Mode + 'the first sum counts OpenCL forwards',
+          Sum1.ForwardGPUCnt = 2 * (cPasses + 1));
+        MaxDiff := 0;
+        MaxAbs := 0;
+        for i := 0 to OutOff.Size - 1 do
+        begin
+          Diff := Abs(OutOff.Raw[i] - NN.GetLastLayer.Output.Raw[i]);
+          if Diff > MaxDiff then MaxDiff := Diff;
+          if Abs(OutOff.Raw[i]) > MaxAbs then MaxAbs := Abs(OutOff.Raw[i]);
+        end;
+        WriteLn('  Int4 residual fusion ', Mode, 'max|on - off| = ', MaxDiff:0:9,
+          ' max|off| = ', MaxAbs:0:6);
+        AssertTrue(Mode + 'on against off: max |diff| = ' + FloatToStr(MaxDiff) +
+          ' must be <= 1e-6', MaxDiff <= 1e-6);
+        Lin1.ErrorProc := {$IFDEF FPC}@{$ENDIF}Capture.Capture;
+        if pSecondReader then
+          AssertTrue(Mode + 'an unfused linear reads back',
+            Lin1.ForceOutputOnRAM() and not Capture.Triggered)
+        else
+        begin
+          AssertFalse(Mode + 'a host read of a fused linear fails',
+            Lin1.ForceOutputOnRAM());
+          AssertTrue(Mode + 'the host read is reported', Capture.Triggered and
+            (Pos('NEURAL_OPENCL_FUSE_RESIDUAL', Capture.Message) > 0));
+          // A new layer may read a fused linear: AddLayer drops the plan.
+          NN.AddLayerAfter(TNNetIdentity.Create(), Lin1);
+          AssertEquals(Mode + 'no fusion after AddLayer', 0,
+            NN.OpenCLResidualFusionCount());
+        end;
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      Capture.Free;
+      OutOff.Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+
+  // ShareOpenCLOutputsByLiveness on. S = Sum([L, R]) lists M, the layer added
+  // before it, as FPrevLayer; M is no ancestor of L, so the liveness plan may
+  // give S the slot of H (read by M alone), which H writes after L ran.
+  procedure RunUnrelatedPrevLayerCase();
+  var
+    NN: TNNet;
+    Input, OutOff: TNNetVolume;
+    InputLayer, R, L, M, S: TNNetLayer;
+    PassCnt, i: integer;
+    Diff, MaxDiff, MaxAbs: TNeuralFloat;
+  begin
+    RandSeed := 20261204;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(1, 1, cWidth);
+    OutOff := TNNetVolume.Create();
+    try
+      InputLayer := NN.AddLayer(TNNetInput.Create(1, 1, cWidth, 1));
+      R := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      L := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(cWidth), InputLayer);
+      M := NN.AddLayer(TNNetPointwiseConvLinear.Create(cWidth));
+      S := NN.AddLayer(TNNetSum.Create([L, R]));
+      NN.AddLayer(TNNetSum.Create([S, M]));
+      AssertTrue('unrelated FPrevLayer: the sum follows M', S.PrevLayer = M);
+      for i := 0 to Input.Size - 1 do Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+      NN.SetTrainable(False, False);
+      NN.QuantizeWeightsInt4();
+      NN.ShareOpenCLOutputsByLiveness := true;
+      NN.FuseOpenCLResidualSums := true;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        AssertTrue('unrelated FPrevLayer: outputs shared',
+          NN.OpenCLSharedOutputLayerCount() > 0);
+        AssertEquals('unrelated FPrevLayer: planned fusions', 0,
+          NN.OpenCLResidualFusionCount());
+        SetOpenCLFuseResidual(false);
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        OutOff.Copy(NN.GetLastLayer.Output);
+        SetOpenCLFuseResidual(true);
+        for PassCnt := 1 to cPasses do NN.Compute(Input);
+        MaxDiff := 0;
+        MaxAbs := 0;
+        for i := 0 to OutOff.Size - 1 do
+        begin
+          Diff := Abs(OutOff.Raw[i] - NN.GetLastLayer.Output.Raw[i]);
+          if Diff > MaxDiff then MaxDiff := Diff;
+          if Abs(OutOff.Raw[i]) > MaxAbs then MaxAbs := Abs(OutOff.Raw[i]);
+        end;
+        WriteLn('  Int4 residual fusion unrelated FPrevLayer: max|on - off| = ',
+          MaxDiff:0:9, ' max|off| = ', MaxAbs:0:6);
+        AssertTrue('unrelated FPrevLayer: on against off: max |diff| = ' +
+          FloatToStr(MaxDiff) + ' must be <= 1e-6', MaxDiff <= 1e-6);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutOff.Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  ProfilingWas := OpenCLEventProfiling();
+  FuseWas := OpenCLFuseResidual();
+  try
+    // Queues created from here on time their launches.
+    SetOpenCLEventProfiling(true);
+    RunCase({pSecondReader=}false);
+    RunCase({pSecondReader=}true);
+    RunUnrelatedPrevLayerCase();
+  finally
+    SetOpenCLFuseResidual(FuseWas);
+    SetOpenCLEventProfiling(ProfilingWas);
+    ClearOpenCLKernelProfile();
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // --- Tiled GEMM for a window of columns ---------------------------------------
 //
 // cai_dot_product_int8_tiled / _tiled_h / _int4_tiled take over from the
@@ -83148,6 +83503,286 @@ begin
     @Swish, @SwishDerivative, 0, true);
   RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
     @Identity, @IdentityDerivative, 1, true);
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// --- Int4 block scales stored as half (QG13) ----------------------------------
+//
+// BlockScalesExactInHalf on single bit patterns, then two identical int4
+// pointwise nets, one armed with Int4HalfBlockScales off and one with it on,
+// run the same device paths: the split-K pair (and, from 16 columns, the large
+// tiled grid, the block grid, a forced tiled K-split, then the split-K pair
+// over the same codes). The weights are bf16 values, so every block scale
+// (the block's extreme / -8) is exact in half: the on side reports half
+// scales, takes the same kernels (tiled launch counts and lanes) and its
+// outputs EQUAL the FP32-scale outputs (the _hs kernels do the same float
+// operations on the same scale values). Row 1 is all zero (scale 0, exact),
+// so under identity or ReLU it is exactly the bias. Then row 1 alone gets a
+// scale a half cannot store exactly - about 1.25e-6 (half subnormal range),
+// 1.25e-8 (below the smallest half) or 1.25e5 (above 65504): the on side
+// reports FP32 scales and equals the off side.
+procedure TTestNeuralNumerical.TestInt4HalfScalesOpenCLParity;
+{$IFDEF OpenCL}
+const
+  skExact = 0;     // bf16 weights, row 1 zero: every scale exact in half
+  skSubnormal = 1; // row 1 weights about 1e-5: scale in the subnormal range
+  skTiny = 2;      // row 1 weights about 1e-7: scale under 6e-8
+  skHuge = 3;      // row 1 weights about 1e6: scale above 65504
+var
+  SwitchWas: boolean;
+  Patterns: array[0..2] of LongWord;
+
+  // BlockScalesExactInHalf of the single with bits pBits.
+  function ExactBits(pBits: LongWord): boolean;
+  begin
+    Result := BlockScalesExactInHalf(@pBits, 1);
+  end;
+
+  procedure RunPointwise(const aName: string; pColumns, pInputs, pNeurons: integer;
+    ActFn: TNeuralActivationFunction; ActDeriv: TNeuralActivationFunction;
+    pSuppressBias: integer; ExpectTiled, ZeroRowIsBias: boolean;
+    pSplit: integer = 0; pKind: integer = skExact);
+  const
+    cPaths = 4; // large grid, block grid, forced split, split-K pair
+  var
+    NNs: array[0..1] of TNNet;
+    Convs: array[0..1] of TNNetConvolution;
+    Outs: array[0..1, 0..cPaths - 1] of TNNetVolume;
+    Ran: array[0..cPaths - 1] of boolean;
+    TiledLaunches, LargeLanes, BlockLanes: array[0..1] of integer;
+    Input: TNNetVolume;
+    PlatformId: cl_platform_id;
+    DeviceId: cl_device_id;
+    Side, PathPos, i, Col: integer;
+    Diff, MaxDiff, MaxAbs, Expected, ZeroRowDiff: TNeuralFloat;
+    ExpectHalf: boolean;
+    procedure BuildNet(var pNN: TNNet; var pConv: TNNetConvolution);
+    var
+      NeuronCnt, WeightPos: integer;
+      Weights: TNNetVolume;
+      RowMagnitude: TNeuralFloat;
+    begin
+      RandSeed := 20261204;
+      pNN := TNNet.Create();
+      pNN.AddLayer(TNNetInput.Create(pColumns, 1, pInputs, 1));
+      pConv := TNNetConvolution.Create(pNeurons, 1, 0, 1, pSuppressBias);
+      pConv.ActivationFn := ActFn;
+      pConv.ActivationFnDerivative := ActDeriv;
+      pNN.AddLayer(pConv);
+      case pKind of
+        skSubnormal: RowMagnitude := 1e-5;
+        skTiny: RowMagnitude := 1e-7;
+        skHuge: RowMagnitude := 1e6;
+        else RowMagnitude := 0;
+      end;
+      for NeuronCnt := 0 to pConv.Neurons.Count - 1 do
+      begin
+        pConv.Neurons[NeuronCnt].BiasWeight := 0.25 * Sin(NeuronCnt * 0.3);
+        Weights := pConv.Neurons[NeuronCnt].Weights;
+        for WeightPos := 0 to Weights.Size - 1 do
+        begin
+          if NeuronCnt = 1 then
+            Weights.Raw[WeightPos] := RowMagnitude * Sin(WeightPos + 1);
+          // A bf16 value: the 16 low bits of the single cleared.
+          PLongWord(@Weights.FData[WeightPos])^ :=
+            PLongWord(@Weights.FData[WeightPos])^ and $FFFF0000;
+        end;
+      end;
+      pNN.UpdateWeights();
+    end;
+    procedure RunPath(pSide, pPath: integer);
+    begin
+      NNs[pSide].Compute(Input);
+      Outs[pSide, pPath].Copy(NNs[pSide].GetLastLayer.Output);
+      Ran[pPath] := true;
+    end;
+  begin
+    if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+    begin
+      AssertTrue('no OpenCL device: SKIP', true);
+      Exit;
+    end;
+    ExpectHalf := (pKind = skExact);
+    Input := TNNetVolume.Create(pColumns, 1, pInputs);
+    for i := 0 to Input.Size - 1 do
+      Input.Raw[i] := 0.7 * Sin(i * 0.013) - 0.2;
+    for PathPos := 0 to cPaths - 1 do Ran[PathPos] := false;
+    for Side := 0 to 1 do
+    begin
+      BuildNet(NNs[Side], Convs[Side]);
+      for PathPos := 0 to cPaths - 1 do
+        Outs[Side, PathPos] := TNNetVolume.Create();
+    end;
+    try
+      for Side := 0 to 1 do
+      begin
+        Convs[Side].SetTrainable(False, False);
+        NNs[Side].QuantizeWeightsInt4();
+        // Read when EnableOpenCL arms the codes.
+        SetInt4HalfBlockScales(Side = 1);
+        try
+          NNs[Side].ForceOpenCL(True);
+          NNs[Side].EnableOpenCL(PlatformId, DeviceId);
+          SetTiledGemmMinColumns(csTiledGemmMinColumns);
+          SetTiledGemmSplitK(0);
+          SetTiledGemmCodesGrid(tgcLarge);
+          if ExpectTiled then
+          begin
+            RunPath(Side, 0);
+            LargeLanes[Side] := Convs[Side].OpenCLLastTiledGemmLanes();
+            SetTiledGemmCodesGrid(tgcBlock);
+            RunPath(Side, 1);
+            BlockLanes[Side] := Convs[Side].OpenCLLastTiledGemmLanes();
+            SetTiledGemmCodesGrid(tgcLarge);
+            if pSplit > 0 then
+            begin
+              SetTiledGemmSplitK(pSplit);
+              RunPath(Side, 2);
+            end;
+          end;
+          TiledLaunches[Side] := Convs[Side].OpenCLTiledGemmLaunchCount();
+          SetTiledGemmMinColumns(0);
+          RunPath(Side, 3);
+          AssertTrue('Int4HalfScales ' + aName + ' side ' + IntToStr(Side) +
+            ' scale format', Convs[Side].OpenCLHalfBlockScales() =
+            ((Side = 1) and ExpectHalf));
+        finally
+          SetTiledGemmMinColumns(csTiledGemmMinColumns);
+          SetTiledGemmCodesGrid(tgcAuto);
+          SetTiledGemmSplitK(csTiledGemmSplitKAuto);
+          NNs[Side].ForceOpenCL(False);
+        end;
+      end;
+      if ExpectTiled then
+      begin
+        AssertEquals('Int4HalfScales ' + aName + ' tiled launches, half side',
+          TiledLaunches[0], TiledLaunches[1]);
+        AssertEquals('Int4HalfScales ' + aName + ' tiled launches, FP32 side',
+          2 + Ord(pSplit > 0), TiledLaunches[0]);
+        AssertEquals('Int4HalfScales ' + aName + ' large grid lanes',
+          LargeLanes[0], LargeLanes[1]);
+        AssertEquals('Int4HalfScales ' + aName + ' block grid lanes',
+          BlockLanes[0], BlockLanes[1]);
+      end
+      else
+        AssertEquals('Int4HalfScales ' + aName + ' no tile', 0, TiledLaunches[1]);
+      if pSuppressBias = 1 then Expected := 0
+      else Expected := 0.25 * Sin(0.3);
+      for PathPos := 0 to cPaths - 1 do
+        if Ran[PathPos] then
+        begin
+          AssertEquals('Int4HalfScales ' + aName + ' output size',
+            Outs[0, PathPos].Size, Outs[1, PathPos].Size);
+          MaxDiff := 0;
+          MaxAbs := 0;
+          ZeroRowDiff := 0;
+          for i := 0 to Outs[0, PathPos].Size - 1 do
+          begin
+            Diff := Abs(Outs[0, PathPos].Raw[i] - Outs[1, PathPos].Raw[i]);
+            if Diff > MaxDiff then MaxDiff := Diff;
+            if Abs(Outs[0, PathPos].Raw[i]) > MaxAbs then
+              MaxAbs := Abs(Outs[0, PathPos].Raw[i]);
+          end;
+          // Output [column, 0, neuron]: row 1 of every column.
+          for Col := 0 to pColumns - 1 do
+          begin
+            Diff := Abs(Outs[1, PathPos][Col, 0, 1] - Expected);
+            if Diff > ZeroRowDiff then ZeroRowDiff := Diff;
+          end;
+          WriteLn('  Int4HalfScales ', aName, ' path ', PathPos,
+            ': on vs off max|diff|=', MaxDiff:0:9, ' max|ref|=',
+            MaxAbs:0:6, ' row 1 vs bias=', ZeroRowDiff:0:9);
+          // Half scales equal to the FP32 ones give the same float operations.
+          AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
+            ': on and off must be equal, max |diff| = ' + FloatToStr(MaxDiff),
+            MaxDiff = 0);
+          if ExpectHalf and ZeroRowIsBias then
+            AssertTrue('Int4HalfScales ' + aName + ' path ' + IntToStr(PathPos) +
+              ': the zero row must be the bias, |diff| = ' +
+              FloatToStr(ZeroRowDiff), ZeroRowDiff < 1e-6);
+        end;
+    finally
+      for Side := 0 to 1 do
+      begin
+        for PathPos := 0 to cPaths - 1 do Outs[Side, PathPos].Free;
+        NNs[Side].Free;
+      end;
+      Input.Free;
+    end;
+  end;
+begin
+  AssertTrue('exact: +0', ExactBits($00000000));
+  AssertTrue('exact: -0', ExactBits($80000000));
+  AssertTrue('exact: 1.0', ExactBits($3F800000));
+  AssertTrue('exact: -65504 (largest half)', ExactBits($C77FE000));
+  AssertTrue('exact: 2^-14 (smallest normal half)', ExactBits($38800000));
+  AssertTrue('exact: bf16 0.1 / -8', ExactBits($BC4C0000));
+  AssertFalse('not exact: 0.1 (23 mantissa bits)', ExactBits($3DCCCCCD));
+  AssertFalse('not exact: 1 + 2^-11 (11 mantissa bits)', ExactBits($3F801000));
+  AssertFalse('not exact: 65520 (rounds to inf)', ExactBits($477FF000));
+  AssertFalse('not exact: 2^-15 (half subnormal)', ExactBits($38000000));
+  AssertFalse('not exact: 1.25e-8 (rounds to 0)', ExactBits($3256BF95));
+  AssertFalse('not exact: inf', ExactBits($7F800000));
+  AssertFalse('not exact: NaN', ExactBits($7FC00000));
+  Patterns[0] := $3F800000;
+  Patterns[1] := $00000000;
+  Patterns[2] := $38000000;
+  AssertTrue('exact: the first 2 of [1.0, 0, 2^-15]',
+    BlockScalesExactInHalf(@Patterns[0], 2));
+  AssertFalse('not exact: [1.0, 0, 2^-15]',
+    BlockScalesExactInHalf(@Patterns[0], 3));
+  SwitchWas := Int4HalfBlockScales();
+  try
+    // GEMV shapes of TestInt4OpenCLParity / TestTiledGemmInt4OpenCLParity
+    // (split-K pair only): 64 blocks over 16 slabs; 3 blocks, KSplits = 1.
+    RunPointwise('1 col 2048x512 identity bias', 1, 2048, 512,
+      @Identity, @IdentityDerivative, 0, false, true);
+    RunPointwise('1 col 2048x96 relu bias', 1, 2048, 96,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+    RunPointwise('1 col 96x64 relu bias', 1, 96, 64,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, true);
+    RunPointwise('7 col 96x64 identity nobias', 7, 96, 64,
+      @Identity, @IdentityDerivative, 1, false, true);
+    // Tiled shapes of TestTiledGemmInt4OpenCLParity.
+    RunPointwise('16 col 96x200 relu bias', 16, 96, 200,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, true, 2);
+    RunPointwise('64 col 2080x130 identity nobias', 64, 2080, 130,
+      @Identity, @IdentityDerivative, 1, true, true, 4);
+    RunPointwise('130 col 160x257 swish bias', 130, 160, 257,
+      @Swish, @SwishDerivative, 0, true, false, 2);
+    RunPointwise('17 col 64x5 identity nobias', 17, 64, 5,
+      @Identity, @IdentityDerivative, 1, true, true);
+    RunPointwise('17 col 64x515 identity nobias', 17, 64, 515,
+      @Identity, @IdentityDerivative, 1, true, true, 2);
+    RunPointwise('136 col 96x262 swish bias', 136, 96, 262,
+      @Swish, @SwishDerivative, 0, true, false);
+    RunPointwise('131 col 64x260 identity nobias', 131, 64, 260,
+      @Identity, @IdentityDerivative, 1, true, true);
+    // One scale a half cannot store exactly keeps the layer on FP32 scales:
+    // the split-K pair and the tiled kernels.
+    RunPointwise('1 col 2048x96 relu bias subnormal', 1, 2048, 96,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
+      0, skSubnormal);
+    RunPointwise('16 col 96x200 relu bias subnormal', 16, 96, 200,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
+      2, skSubnormal);
+    RunPointwise('1 col 2048x96 relu bias tiny', 1, 2048, 96,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, false, false,
+      0, skTiny);
+    RunPointwise('16 col 96x200 relu bias tiny', 16, 96, 200,
+      @RectifiedLinearUnit, @RectifiedLinearUnitDerivative, 0, true, false,
+      2, skTiny);
+    RunPointwise('1 col 2048x96 identity bias huge', 1, 2048, 96,
+      @Identity, @IdentityDerivative, 0, false, false, 0, skHuge);
+    RunPointwise('16 col 96x200 identity bias huge', 16, 96, 200,
+      @Identity, @IdentityDerivative, 0, true, false, 2, skHuge);
+  finally
+    SetInt4HalfBlockScales(SwitchWas);
+  end;
 end;
 {$ELSE}
 begin
@@ -92522,6 +93157,158 @@ begin
     finally
       CpuOut.Free; Input.Free; NNGpu.Free; NNCpu.Free;
     end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.TestGatedDeltaNetOpenCLSlabParity;
+{$IFDEF OpenCL}
+const
+  Hk = 2; Hv = 4; Dk = 64; Dv = 32; SeqLen = 9; DecodeSteps = 6;
+  InDepth = 2 * Hk * Dk + 2 * Hv * Dv + 2 * Hv;
+  OutDepth = Hv * Dv;
+  MaxCasePos = 2;
+  CaseSlabs: array[0..MaxCasePos] of integer = (1, 2, 4);
+var
+  NNCpu: TNNet;
+  LCpu: TNNetGatedDeltaNet;
+  FullIn, CpuOut: TNNetVolume;
+  ScanOut, StepOut: array[0..MaxCasePos] of TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  SavedSlabs, CasePos, T, D: integer;
+  MaxRef, MaxDiffRef, MaxDiffCpu: TNeuralFloat;
+
+  procedure RunCase(Slabs: integer; ScanResult, StepResult: TNNetVolume);
+  var
+    NNScan, NNStep: TNNet;
+    LScan, LStep: TNNetGatedDeltaNet;
+    StepIn: TNNetVolume;
+    N, StepPos, DepthPos: integer;
+  begin
+    SetGatedDeltaNetSlabs(Slabs);
+    NNScan := TNNet.Create();
+    NNStep := TNNet.Create();
+    StepIn := TNNetVolume.Create(1, 1, InDepth);
+    try
+      NNScan.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+      LScan := TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv);
+      NNScan.AddLayer(LScan);
+      NNScan.SetTrainable(False, False);
+      NNStep.AddLayer(TNNetInput.Create(1, 1, InDepth, 1));
+      LStep := TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv);
+      NNStep.AddLayer(LStep);
+      NNStep.SetTrainable(False, False);
+      for N := 0 to 2 do
+      begin
+        LScan.Neurons[N].Weights.Copy(LCpu.Neurons[N].Weights);
+        LStep.Neurons[N].Weights.Copy(LCpu.Neurons[N].Weights);
+      end;
+      NNScan.EnableOpenCL(PlatformId, DeviceId);
+      AssertEquals('scan slab count, T = ' + IntToStr(Slabs), Slabs,
+        LScan.OpenCLScanSlabCount());
+      NNScan.Compute(FullIn);
+      AssertEquals('the scan runs on OpenCL, T = ' + IntToStr(Slabs), 1,
+        LScan.ForwardGPUCnt);
+      LScan.ForceOutputOnRAM();
+      ScanResult.Copy(LScan.Output);
+      NNStep.EnableOpenCL(PlatformId, DeviceId);
+      LStep.BeginIncrementalDecode();
+      StepResult.ReSize(DecodeSteps, 1, OutDepth);
+      for StepPos := 0 to DecodeSteps - 1 do
+      begin
+        for DepthPos := 0 to InDepth - 1 do
+          StepIn[0, 0, DepthPos] := FullIn[StepPos, 0, DepthPos];
+        NNStep.Compute(StepIn);
+        LStep.ForceOutputOnRAM();
+        for DepthPos := 0 to OutDepth - 1 do
+          StepResult[StepPos, 0, DepthPos] := LStep.Output[0, 0, DepthPos];
+      end;
+      LStep.EndIncrementalDecode();
+      AssertEquals('every decode step runs on OpenCL, T = ' + IntToStr(Slabs),
+        DecodeSteps, LStep.ForwardGPUCnt);
+    finally
+      StepIn.Free; NNStep.Free; NNScan.Free;
+    end;
+  end;
+
+  procedure TrackDiff(Value, Reference: TNeuralFloat; var MaxAbsDiff,
+    MaxRelDiff: TNeuralFloat);
+  begin
+    MaxAbsDiff := Max(MaxAbsDiff, Abs(Value - Reference));
+    MaxRelDiff := Max(MaxRelDiff, Abs(Value - Reference) / Max(1, Abs(Reference)));
+  end;
+
+var
+  Unused: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  RandSeed := 20261203;
+  SavedSlabs := GatedDeltaNetSlabs();
+  NNCpu := TNNet.Create();
+  FullIn := TNNetVolume.Create(SeqLen, 1, InDepth);
+  CpuOut := TNNetVolume.Create();
+  for CasePos := 0 to MaxCasePos do
+  begin
+    ScanOut[CasePos] := TNNetVolume.Create();
+    StepOut[CasePos] := TNNetVolume.Create();
+  end;
+  try
+    NNCpu.AddLayer(TNNetInput.Create(SeqLen, 1, InDepth, 1));
+    LCpu := TNNetGatedDeltaNet.Create(Hk, Hv, Dk, Dv);
+    NNCpu.AddLayer(LCpu);
+    NNCpu.SetTrainable(False, False);
+    SeedGatedDeltaNet(LCpu);
+    for T := 0 to SeqLen - 1 do
+      for D := 0 to InDepth - 1 do
+        FullIn[T, 0, D] := 1.5 * (Random - 0.5);
+    NNCpu.Compute(FullIn);
+    CpuOut.Copy(LCpu.Output);
+    for CasePos := 0 to MaxCasePos do
+      RunCase(CaseSlabs[CasePos], ScanOut[CasePos], StepOut[CasePos]);
+    MaxRef := Max(ScanOut[0].GetMaxAbs(), StepOut[0].GetMaxAbs());
+    for CasePos := 0 to MaxCasePos do
+    begin
+      MaxDiffRef := 0;
+      MaxDiffCpu := 0;
+      Unused := 0;
+      for T := 0 to SeqLen - 1 do
+        for D := 0 to OutDepth - 1 do
+        begin
+          TrackDiff(ScanOut[CasePos][T, 0, D], ScanOut[0][T, 0, D], MaxDiffRef, Unused);
+          TrackDiff(ScanOut[CasePos][T, 0, D], CpuOut[T, 0, D], Unused, MaxDiffCpu);
+        end;
+      for T := 0 to DecodeSteps - 1 do
+        for D := 0 to OutDepth - 1 do
+        begin
+          TrackDiff(StepOut[CasePos][T, 0, D], StepOut[0][T, 0, D], MaxDiffRef, Unused);
+          TrackDiff(StepOut[CasePos][T, 0, D], CpuOut[T, 0, D], Unused, MaxDiffCpu);
+        end;
+      WriteLn('  GatedDeltaNet OpenCL slabs T=', CaseSlabs[CasePos],
+        ': max|diff| vs T=1 ', MaxDiffRef:0:9, ' (max|ref| ', MaxRef:0:6,
+        '), max rel diff vs CPU ', MaxDiffCpu:0:9);
+      AssertTrue('T = ' + IntToStr(CaseSlabs[CasePos]) + ' vs T = 1: max |diff| ' +
+        FloatToStr(MaxDiffRef) + ' must be <= 1e-5 x max|ref|',
+        MaxDiffRef <= 1e-5 * MaxRef);
+      AssertTrue('T = ' + IntToStr(CaseSlabs[CasePos]) + ' vs CPU: max rel diff ' +
+        FloatToStr(MaxDiffCpu) + ' must be < 1e-4', MaxDiffCpu < 1e-4);
+    end;
+  finally
+    SetGatedDeltaNetSlabs(SavedSlabs);
+    for CasePos := 0 to MaxCasePos do
+    begin
+      StepOut[CasePos].Free;
+      ScanOut[CasePos].Free;
+    end;
+    CpuOut.Free; FullIn.Free; NNCpu.Free;
   end;
 end;
 {$ELSE}

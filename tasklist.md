@@ -71,6 +71,5246 @@ references these removed layers is obsolete and should be ignored
 rather than acted on.
 
 
+## High priority tasks
+
+Entries the owner selected on 2026-11-30, in the owner's order of value to
+users (human developers and AI agents). Each subtask is sized for one Opus
+agent in one session: it compiles on its own and ends with a named test or a
+named Colab measurement passing. Work that needs a GPU, more than 3 GB of RAM
+or a real checkpoint runs on Google Colab through `../schu-colab`; the
+"Colab procedure" paragraph of GGUF Feature A gives the commands. Python
+tools under `tools/` need no approval when they help the Pascal coding.
+
+- [ ] GGUF Feature A — ChatTerminal / ChatServer load a `.gguf` checkpoint
+      (plan written 2026-11-30; replaces the old "GGUF import beyond Llama"
+      entry together with Feature B below). In this entry "checkpoint file"
+      means the `.gguf` on disk and "net" means the loaded `TNNet`; "llama"
+      in quotes is a metadata string, Llama builder is
+      `BuildLlamaFromTensorReaderWithConfig` (neuralpretrained.pas:24006).
+      State of the code, read on branch a20:
+      - `TNNetGGUFReader` (neuralgguf.pas:168) decodes F32, F16, Q4_0, Q4_1,
+        Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K. It does not decode BF16.
+      - `BuildFromGGUFEx` (neuralpretrained.pas:25590) builds `general.
+        architecture` "llama", "qwen2", "gemma2". Its only callers are in
+        `tests/TestNeuralPretrained.pas`. It has no `pWeightOwner`,
+        `pLoRAAdapterDir` or `pOmitLMHead` parameter, and it repeats the
+        metadata read and the rename loop of `BuildLlamaFromGGUFEx` (25428).
+      - `BuildFromPretrained` (118629) raises without a `config.json`;
+        `CreatePretrainedTensorReader` (19064) opens a `.gguf` with
+        `TNNetSafeTensorsReader`.
+      - `TChatEngine.LoadModel` (neuralchatengine.pas:2099) reads five files
+        from `Opt.ModelDir`: `tokenizer.json` (2123, required),
+        `tokenizer_config.json` (2164, chat template through
+        `DetectChatFormatFromConfigFile`), `config.json` (2189
+        `max_position_embeddings`, 2333 `model_type`), `generation_config.json`
+        (2755). It calls `BuildFromPretrained` four times (2351, 2376, 2430,
+        2439); the last two pass `pWeightOwner` for the prefill twins. EOS is
+        `Tokenizer.EosId` (3581); the end-of-turn stop is
+        `Tokenizer.Encode(EndOfTurnMarker(ChatFormat))` (2782).
+      - GGUF carries the same facts as metadata: `tokenizer.ggml.*`,
+        `tokenizer.chat_template`, `<arch>.context_length`,
+        `general.architecture`, `general.sampling.{temp,top_k,top_p,min_p,
+        penalty_repeat}` (newer files only).
+      - Weight modes need no new code path: with `pQuantizeInt8` the Llama
+        builder asks the reader for FP32 rows (`LoadTensorRowsFlat`) and
+        quantizes each row to int8, whatever the ggml dtype; under `--int4`
+        `LoadLlamaLinearWeights` copies Q4_0 tensors as they are
+        (`NeuralImportInt4FromQ4_0`) and quantizes the rows of every other
+        dtype (`NeuralImportInt4FromRows`). `--kv-int8` acts on the KV cache
+        only. So a Q4_K_M checkpoint file under the default `--int8` is
+        quantized twice (Q4_K, then int8 per row); GA8 measures what that costs.
+      - Never run against a file llama.cpp wrote: every GGUF test reads a file
+        from `TNNetGGUFWriter` or from `tools/make_pico_gguf_fixture.py`.
+        Suspected defect to settle in GA5: `BuildFromGGUFEx` (25797) calls
+        `RegisterRowDeinterleave` on the q/k rows and biases of "qwen2", and
+        `SaveLlamaToGGUFEx` permutes them on write, so
+        `TestBuildFromGGUFQwen2RoundTrip` passes either way. llama.cpp's
+        converter permutes q/k rows only for its `LlamaModel` class
+        ("llama"); if that holds for "qwen2", a real Qwen2.5 `.gguf` loads
+        with scrambled q/k rows.
+      Colab procedure for GA5, GA8, GA9 and every GB subtask (the local box
+      has a 3 GB cap and a nearly full disk, so real checkpoints are not
+      downloaded to it; `schu-colab guide` prints the rules):
+      `schu-colab new NAME --gpu CPU --high-mem` (GA9: `--gpu L4`);
+      `schu-colab setup NAME --preset lazarus RECIPE.yaml`, where the subtask
+      writes RECIPE.yaml with one `hf:` item per file, e.g. `{repo:
+      Qwen/Qwen2.5-0.5B-Instruct-GGUF, file: qwen2.5-0.5b-instruct-q4_0.gguf,
+      dest: /content/models/}` (ungated repos only; if a file name below is
+      wrong, list the repo and take the same quant type);
+      `schu-colab push NAME /home/bpsa/app/neural-api /content/neural-api`;
+      build with `schu-colab run NAME --cwd /content/neural-api -- lazbuild -B
+      examples/ChatTerminal/ChatTerminal.lpi` and the lazbuild line of
+      `tests/run_suite_capped.sh`; long runs through `schu-colab job start` /
+      `job wait`; `schu-colab pull` the logs; `schu-colab stop NAME`;
+      `schu-colab cost NAME` goes in the report. Subtasks run in this order;
+      each ends with lazbuild -B and the default and -dAVX2 suites passing.
+  - [ ] GA1. One GGUF-to-Llama-config routine, and the GGUF builders take the
+        twin, LoRA and no-head parameters. Build
+        `CreateLlamaGGUFReader(FileName; out Config: TLlamaConfig):
+        TNNetGGUFReader` in neuralpretrained.pas: it opens the checkpoint
+        file, fills `Config` from `<arch>.*`, renames the ggml tensor names to
+        the HF names and registers the q/k de-interleave. Move into it the
+        bodies of `BuildLlamaFromGGUFEx` (25461-25570) and `BuildFromGGUFEx`
+        (25647-25813), which are near copies; "llama" becomes one more
+        `Arch` case (default `rms_norm_eps` 1e-5, `rope.scaling.type`
+        handling kept). Both builders then call it and
+        `BuildLlamaFromTensorReaderWithConfig`. Add `pWeightOwner`,
+        `pLoRAAdapterDir`, `pOmitLMHead` to `BuildFromGGUFEx`, with the
+        meaning they have in `BuildFromPretrained` (118901-118908): a
+        borrowing build passes a nil reader, a LoRA build wraps the reader in
+        `TNNetLoRAMergeReader`. Tests in TestNeuralPretrained.pas: the
+        existing GGUF tests unchanged; new `TestBuildFromGGUFWeightOwnerTwin`
+        (width-4 net borrowing from a width-1 net of `tiny_llama_q8.gguf`
+        gives logits bit-equal to a width-4 net built alone, and
+        `CountWeights` of the twin is what the safetensors twin test expects)
+        and `TestBuildFromGGUFOmitLMHead` (output depth = hidden size, equal
+        to the final-norm output of the full net). Depends on: nothing.
+  - [ ] GA2. `BuildFromPretrained` and `CreatePretrainedTensorReader` accept a
+        `.gguf`. Add `ResolvePretrainedGGUFFile(const Path: string; out
+        GGUFFile: string): boolean` (true for a `.gguf` file, and for a
+        directory that holds no `config.json` and exactly one `*.gguf`; a
+        directory with several raises `EPretrainedImportError` listing them).
+        `BuildFromPretrained` (118667) calls it before the `config.json`
+        check and returns `BuildFromGGUFEx(GGUFFile, ...)` with all its
+        parameters; `ConfigFileName` given with a `.gguf` raises.
+        `CreatePretrainedTensorReader` (19064) returns a `TNNetGGUFReader` for
+        the `.gguf` extension (ggml tensor names, no renaming). Update the
+        `BuildFromPretrained` declaration comment (18460). Tests:
+        `TestBuildFromPretrainedGGUFRoute` (file path and one-file directory
+        give logits bit-equal to `BuildFromGGUFEx`; `pWeightOwner` reaches the
+        GGUF builder) and `TestBuildFromPretrainedGGUFAmbiguousDir`. Depends
+        on GA1.
+  - [ ] GA3. `LoadFromGGUF` "gpt2" path reads `tokenizer.ggml.pre`.
+        neuralhftokenizer.pas:3130-3172 sets `FSplitPreTok` with
+        `FSplitDigitsMax := 3` for every file. Map the string onto the
+        fields the `tokenizer.json` loader already sets (1980-2125):
+        "qwen2" -> Split with `FSplitDigitsMax := 1`; "llama-bpe" (also
+        "llama3", "llama-v3") -> Split with 3; "smollm" -> `FDigitsPreTok` +
+        `FDigitsIndividual` + ByteLevel regex; "default" and "gpt-2" ->
+        ByteLevel regex only; absent key -> today's behaviour; any other
+        value raises EHFTokenizerError naming it. Token types: 3 (CONTROL)
+        stays `Special := true`; 4 (USER_DEFINED) becomes an added token with
+        `Special := false`, because `GenerateFromIds` decodes with
+        `SkipSpecialTokens=true` (3601) and would drop e.g. Qwen3's `<think>`.
+        `SaveTokenizerToGGUF` (3183) writes the matching `tokenizer.ggml.pre`.
+        Tests in TestNeuralHFTokenizer.pas: `TestLoadFromGGUFGpt2PreTokNames`
+        writes `tiny_bpe_split_qwen2_tokenizer.json`,
+        `tiny_bpe_split_cl100k_tokenizer.json` and
+        `tiny_bpe_digits_bytelevel_tokenizer.json` through
+        `WriteTokenizerGGUFFromJSON` (1791, extended with the `pre` string)
+        and asserts ids equal to `LoadFromFile` on the texts of
+        `hf_tokenizer_cases.json`; `TestLoadFromGGUFUnknownPreTokRaises`.
+        Depends on: nothing.
+  - [ ] GA4. `LoadFromGGUF` "llama" path tokenizes as SentencePiece BPE.
+        neuralhftokenizer.pas:3083 sets `FUnigram := true` for every "llama"
+        file. llama.cpp writes "llama" for SentencePiece vocabularies and
+        tokenizes them by merging the highest-score adjacent pair; TinyLlama,
+        Mistral and Gemma `.model` files are BPE-type. llama.cpp names Unigram
+        vocabularies "t5". Change: "llama" calls `ReconstructBPEMerges` (the
+        routine `LoadSentencePieceModel` uses for `model_type = 2`, line
+        2984) and keeps metaspace + byte fallback; "t5" takes today's Unigram
+        code; `SaveTokenizerToGGUF` writes "t5" for a Unigram tokenizer. Read
+        `tokenizer.ggml.add_space_prefix` (false -> `FMSPrependScheme` not
+        'always'). Tests: `TestLoadFromGGUFLlamaRoundTrip` (1905) moves to
+        "t5"; new `TestLoadFromGGUFLlamaSentencePieceBPE` writes
+        `tiny_bpe_metaspace_tokenizer.json` as "llama" with scores and asserts
+        ids equal to `LoadFromFile` on the `metaspace` group of
+        `hf_tokenizer_cases.json`.
+        Open question the Colab run of GA5 answers: whether the
+        `ReconstructBPEMerges` order equals llama.cpp's score order on a real
+        vocabulary. The "t5" branch made here does not apply a charsmap;
+        PC7 of the "SentencePiece `precompiled_charsmap`" entry (under
+        Bugs) adds that. Depends on: nothing.
+  - [ ] GA5. Real checkpoint files against their safetensors original (Colab,
+        CPU High-RAM). Add to TestNeuralPretrained.pas one opt-in test,
+        `TestGGUFRealCheckpointAgainstSafeTensors`, skipped unless
+        `NEURAL_GGUF_FILE` and `NEURAL_GGUF_REFERENCE_DIR` are set (the
+        `NEURAL_KOKORO82M_DIR` pattern, line 26464). It asserts: (a) every
+        field of the `TLlamaConfig` from `CreateLlamaGGUFReader` equals the one
+        from `ReadLlamaConfigFromJSONFile`, except `MaxPositions` when the
+        file states another context; (b) `LoadFromGGUF` ids equal
+        `LoadFromFile(tokenizer.json)` ids on every text of
+        `hf_tokenizer_cases.json`; (c) `BuildFromPretrained` on both, FP32,
+        64 fixed ids: for an F32/F16 file the argmax is equal at all 64
+        positions and max |logit difference| < 0.05; for a quantized file the
+        argmax is equal at >= 58 of 64 positions. Run it on: Qwen/Qwen2.5-
+        0.5B-Instruct-GGUF `qwen2.5-0.5b-instruct-{fp16,q8_0,q4_0,q4_k_m}.gguf`
+        vs Qwen/Qwen2.5-0.5B-Instruct; bartowski/SmolLM2-135M-Instruct-GGUF
+        `SmolLM2-135M-Instruct-{f16,Q4_K_M}.gguf` vs HuggingFaceTB/SmolLM2-
+        135M-Instruct ("llama" architecture, "smollm" pre-tokenizer);
+        TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF
+        `tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf` vs TinyLlama/TinyLlama-1.1B-
+        Chat-v1.0 (SentencePiece "llama" tokenizer); bartowski/gemma-2-2b-it-
+        GGUF `gemma-2-2b-it-Q4_K_M.gguf` vs unsloth/gemma-2-2b-it (closes the
+        old "cross-tool gemma2 parity" item). Fix what fails, in this order
+        of likelihood: the "qwen2" de-interleave (remove it in
+        `CreateLlamaGGUFReader` and the permutation in `SaveLlamaToGGUFEx`'s
+        `WriteQKMatrix`/`WriteQKBias` for "qwen2" together, so
+        `TestBuildFromGGUFQwen2RoundTrip` still passes); metadata keys the
+        gemma2 branch guesses (`attention.query_pre_attn_scalar`, 25734); a
+        BF16 tensor (add `GGML_TYPE_BF16 = 30` to `DecodeGGMLSpan` through
+        `TNNetVolume.DecodeBF16`). The subtask ends when all eight files pass
+        (a)-(c). Depends on GA1-GA4.
+  - [ ] GA6. `TChatEngine.LoadModel` loads a `.gguf`. Add to
+        neuralchatengine.pas `ReadGGUFChatSettings(const GGUFFile: string):
+        TGGUFChatSettings` (architecture, context length, chat template text,
+        `TGenConfigDefaults`), one `TNNetGGUFReader` open. In `LoadModel`
+        call `ResolvePretrainedGGUFFile(Opt.ModelDir, ...)` first; when it
+        returns true: `Tokenizer.LoadFromGGUF` replaces the `tokenizer.json`
+        requirement (2123-2134); `ChatFormat := DetectChatFormat(template)`
+        (neuralchat.pas:467) replaces `DetectChatFormatFromConfigFile`;
+        `<arch>.context_length` replaces `ReadConfigInt` (2189); `ModelType`
+        comes from the `Config.ModelType` the builder returns, so
+        `PretrainedModelTypeCanBorrowWeights(ModelType)` (2362) stays true and
+        the prefill twins borrow. The four `BuildFromPretrained` calls stay as
+        they are (GA2 routes them). `ReadModelType` and `ReadConfigInt` keep
+        their JSON-only job; do not add a second code path inside them. Also
+        ChatServer.lpr:1178 reads `config.json` for the decision-adapter width
+        check: use `CreateLlamaGGUFReader` there for a `.gguf`. Fixture:
+        extend `tools/make_pico_gguf_fixture.py` to write
+        `tests/fixtures/tiny_llama_chat.gguf` (the `tiny_llama_q8` weights as
+        Q8_0, a "gpt2" tokenizer block from
+        `tiny_bpe_split_qwen2_tokenizer.json`, a ChatML
+        `tokenizer.chat_template`, `llama.context_length` 64). Test
+        `TestChatEngineLoadsGGUF` (next to `TestLlamaChatInt4RowImport`,
+        8749): `LoadModel` succeeds with the file path as `ModelDir`;
+        `ChatFormat = cfChatML`; `Opt.CtxLen = 64`; `--greedy --fp32` ids
+        equal those of the same weights loaded from a `MakeChatModelDir`
+        directory; `--prefill-window 4` gives the same ids and the notice
+        "sharing the loaded weights"; `--int4` on a Q4_0 copy of the fixture
+        reports direct-loaded layers. Depends on GA1-GA4.
+  - [ ] GA7. Sampling defaults, notices and docs for a `.gguf`. `GenCfg` (2755)
+        comes from `ReadGGUFChatSettings`: `general.sampling.temp`, `top_k`,
+        `top_p`, `penalty_repeat` fill `TGenConfigDefaults`; a file without
+        them leaves `Found = false` and `ApplySamplingDefaults` uses the
+        built-in fallback; the sampling notice (2774-2777) names
+        "GGUF metadata" instead of `generation_config.json`. One notice per
+        load states the ggml dtype counts of the weight tensors and what the
+        chosen weight mode does to them (e.g. "Q4_K x 168: dequantized, then
+        int8 per row"). Rewrite examples/ChatTerminal/README.md:28-41 (move
+        `.gguf` out of "planned (coded)", list the three architectures and
+        the tested files of GA5), the `--int4` row (README.md:165), and the
+        ChatTerminal.md / ChatServer.md model-path text; `PrintChatOptionsHelp`
+        (617) says `<model-dir>` may be a `.gguf` file. Tests:
+        `TestChatEngineGGUFSamplingDefaults` (fixture variant with
+        `general.sampling.top_k = 7`: `Opt.TopK = 7` without a flag, flag
+        wins when given) and the dtype notice text in
+        `TestChatEngineLoadsGGUF`. Depends on GA6.
+  - [ ] GA8. ChatTerminal against llama.cpp on the same checkpoint file
+        (Colab, CPU High-RAM). On the VM `pip install llama-cpp-python`; a
+        short Python script (new, `tools/gguf_llamacpp_reference.py`) loads
+        the `.gguf`, renders one fixed two-message chat with the file's own
+        template, and writes prompt ids and 32 greedy ids as JSON. New opt-in
+        test `TestGGUFChatAgainstLlamaCpp` (`NEURAL_GGUF_FILE`,
+        `NEURAL_GGUF_LLAMACPP_REF`): `TChatEngine` with `--greedy --fp32`
+        produces the same prompt ids, and the same first 16 generated ids.
+        Files: the Q4_K_M files of GA5 for Qwen2.5-0.5B, SmolLM2-135M,
+        TinyLlama-1.1B, gemma-2-2b-it. Then measure with `ChatTerminal
+        FILE.gguf --greedy --stats -p "..." --max-new-tokens 128` on
+        `qwen2.5-0.5b-instruct-q4_k_m.gguf` and `-q4_0.gguf` under `--fp32`,
+        `--int8`, `--int4`: decode tok/s, peak RSS (`/usr/bin/time -v`), and
+        how many of the 128 ids equal the `--fp32` ids. Acceptance: the id
+        test passes on all four files; the README gets the 3x2 table; the
+        `--int4` run on the Q4_0 file reports every projection layer as
+        loaded directly from the Q4_0 blocks. Record llama.cpp's tok/s on the
+        same VM next to it. Depends on GA5-GA7.
+  - [ ] GA9. `--gpu` with a `.gguf` (Colab, L4). `ChatTerminal
+        qwen2.5-0.5b-instruct-q4_k_m.gguf --gpu --greedy --stats`, default
+        `--int8` and `--int4`, against the same flags with `--cpu`.
+        Acceptance: the first 32 generated ids are equal between `--gpu` and
+        `--cpu` in each weight mode, and decode tok/s for the four runs is in
+        the README table of GA8. No code change is expected; a difference is
+        a defect to fix in this subtask. Depends on GA8.
+
+- [ ] GGUF Feature B — more `general.architecture` values in the GGUF builder
+      (plan written 2026-11-30). `BuildFromGGUFEx` (neuralpretrained.pas:
+      25639) raises for everything except "llama", "qwen2", "gemma2". Rule
+      for this list: an architecture gets a subtask when
+      `ReadLlamaConfigFromJSONFile` (20171) and the Llama builder already
+      build it from safetensors, so the work is a metadata-to-`TLlamaConfig`
+      mapping and a tensor rename inside `CreateLlamaGGUFReader` (GA1).
+      Feature B therefore starts after GA1 and uses the opt-in test of GA5;
+      it does not need GA6-GA9. Every subtask has the same three parts.
+      (1) Pico: extend `tools/make_pico_gguf_fixture.py` to convert the
+      existing `tests/fixtures/tiny_<family>.safetensors` into
+      `tiny_<family>_f32.gguf` with llama.cpp's tensor names and metadata
+      keys; new test `TestBuildFromGGUF<Family>LogitParity`: logits within
+      1e-4 of the safetensors build of the same fixture. (2) The mapping.
+      Take the family flags from the `ReadLlamaConfigFromJSONFile` branch of
+      that family; where the same flag block is needed twice, move it into a
+      routine both call instead of copying it. (3) Colab, CPU High-RAM
+      (procedure in Feature A): `pip install gguf` and `gguf-dump` on the
+      real file first, to confirm key and tensor names before coding against
+      them; then `TestGGUFRealCheckpointAgainstSafeTensors` (a)-(c) on the
+      named file, which is the number that ends the subtask. Add the
+      architecture to the error text at 25640 and to the README list.
+      `SaveLlamaToGGUFEx` is not extended here. Whether llama.cpp permutes
+      q/k rows for an architecture follows from GA5: its converter permutes
+      for "llama" only, as far as this plan could establish.
+  - [ ] GB1. "qwen3". Flags: `QKNorm`, `QKVBias` false, `HeadDim` from
+        `qwen3.attention.key_length` (Qwen3-0.6B: 128 with hidden 1024).
+        Renames: `blk.N.attn_q_norm.weight` / `attn_k_norm.weight` ->
+        `self_attn.q_norm.weight` / `k_norm.weight` (read at 24978-25002).
+        Fixture `tiny_qwen3`. Real file: unsloth/Qwen3-0.6B-GGUF
+        `Qwen3-0.6B-Q4_K_M.gguf` and the F16 file vs unsloth/Qwen3-0.6B.
+        Chat format detection is already `cfQwen` / `cfChatML`. Depends on
+        GA1, GA5.
+  - [ ] GB2. "gemma" (Gemma 1). The "gemma2" branch without `SandwichNorm`,
+        `AltSlidingWindow`, the query scalar and the soft-caps: `GegluFFN`,
+        `RMSNormAddOne`, `EmbedScale = sqrt(hidden)`. Fixture `tiny_gemma`.
+        Real file: a `gemma-1.1-2b-it` Q4_K_M from an ungated mirror (e.g.
+        bartowski or lmstudio-community; confirm the repo exists) vs the
+        matching ungated safetensors mirror. Depends on GA1, GA5.
+  - [ ] GB3. "gemma3" (text weights; HF model_type `gemma3_text`). The
+        "gemma2" flags with the soft-caps off, plus `QKNorm` (same renames as
+        GB1), `SlidingWindowPattern` from `gemma3.attention.
+        sliding_window_pattern` (default 6), `RopeLocalTheta` from
+        `gemma3.rope.freq_base_swa` (default 10000), `RopeTheta` default 1e6.
+        Set `Config.ModelType := 'gemma3_text'` so
+        `PretrainedModelTypeCanBorrowWeights` accepts it. Fixture
+        `tiny_gemma3`. Real file: unsloth/gemma-3-1b-it-GGUF
+        `gemma-3-1b-it-Q4_K_M.gguf` vs unsloth/gemma-3-1b-it. The 4B and
+        larger files keep the vision tower in a separate mmproj file, which
+        this subtask ignores. Depends on GB1.
+  - [ ] GB4. "phi3". Flags: `FusedQKVGateUp`, `PartialRotaryFactor` from
+        `phi3.rope.dimension_count / head_dim`, `SlidingWindow` from
+        `phi3.attention.sliding_window`, `rms_norm_eps` default 1e-5.
+        Renames: `blk.N.attn_qkv.weight` -> `self_attn.qkv_proj.weight`
+        (24880) and `blk.N.ffn_up.weight` -> `mlp.gate_up_proj.weight`
+        (25332; llama.cpp stores the fused gate|up under `ffn_up` and writes
+        no `ffn_gate`). A file with `phi3.rope.scaling.attn_factor` or
+        `rope_factors_long` tensors (the 128k checkpoints) follows whatever
+        `ReadLlamaConfigFromJSONFile` does for "longrope" today. Fixture
+        `tiny_phi3`. Real file: microsoft/Phi-3-mini-4k-instruct-gguf
+        `Phi-3-mini-4k-instruct-q4.gguf` (2.2 GB) vs microsoft/Phi-3-mini-4k-
+        instruct. Depends on GA1, GA5.
+  - [ ] GB5. "olmo2". Flags: `PostNormReordered`, `QKNormFullWidth`.
+        Renames: `blk.N.post_attention_norm.weight` ->
+        `post_attention_layernorm.weight`, `blk.N.post_ffw_norm.weight` ->
+        `post_feedforward_layernorm.weight`, q/k norms as GB1; no
+        `attn_norm` / `ffn_norm`. Fixture `tiny_olmo2`. Real file: a Q4_K_M
+        of allenai/OLMo-2-0425-1B from an ungated GGUF repo (confirm its
+        name) vs allenai/OLMo-2-0425-1B. Depends on GB1.
+  - [ ] GB6. "granite" (dense). The "llama" mapping plus four scalars:
+        `granite.attention.scale` -> `AttentionMultiplier`,
+        `granite.embedding_scale` -> `EmbeddingMultiplier`,
+        `granite.residual_scale` -> `ResidualMultiplier`,
+        `granite.logit_scale` -> `LogitsScaling`. Fixture `tiny_granite`.
+        Real file: ibm-granite/granite-3.3-2b-instruct-GGUF Q4_K_M vs
+        ibm-granite/granite-3.3-2b-instruct. Depends on GA1, GA5.
+  - [ ] GB7. Chat formats for the new architectures (Colab, CPU High-RAM).
+        `TestGGUFChatAgainstLlamaCpp` (GA8) on the real files of GB1, GB3,
+        GB4: same prompt ids, same first 16 greedy ids. Fixes land in
+        `DetectChatFormat` or the renderer of that format in neuralchat.pas.
+        Depends on GA8, GB1, GB3, GB4.
+  - Out of scope here, with the reason:
+    - Qwen2 sliding-window attention: `ReadLlamaConfigFromJSONFile` rejects
+      `use_sliding_window` for safetensors too, so no builder exists.
+    - MoE files ("llama" with `blk.N.ffn_gate_inp` / `ffn_*_exps` slabs for
+      Mixtral, "qwen3moe", "granitemoe", "olmoe"): the builders exist, but
+      llama.cpp stacks the experts into 3-D slabs under other names and the
+      smallest real Mixtral file is about 26 GB. Open one subtask per
+      architecture after GB1-GB6, starting with the smallest real file.
+    - "qwen35" / "qwen35moe" (the Qwen3.5/3.6 hybrid, HF `qwen3_5`):
+      llama.cpp lists both names; this plan did not establish its tensor
+      names for the gated-DeltaNet layers. Open question: run `gguf-dump` on
+      one real file in the GB1 Colab session and record the names here.
+      Image input for these checkpoints is planned from the safetensors
+      directory only (entry "Image input for ChatTerminal / ChatServer",
+      VI1-VI14); llama.cpp keeps the tower in a separate mmproj file.
+    - "starcoder2", "gpt2", "phi2", "falcon", "mamba", "rwkv6",
+      "deepseek2", "command-r", "t5", "bert": their safetensors builders
+      take a file name and build outside the Llama builder
+      (`BuildStarCoder2FromSafeTensorsWithConfig` 29637 etc.), so each first
+      needs a builder that accepts an open reader. Not planned. For
+      "deepseek2" the safetensors side is the entry "DeepSeek-V3-family
+      import" (DV1-DV8) below; it adds no GGUF path.
+    - "bitnet": the real files use ggml dtype I2_S, which `TNNetGGUFReader`
+      does not decode (see the BitNet entry below).
+    - "glm4", "minicpm", "smollm3", "gemma3n", "lfm2": not examined.
+
+- [ ] Image input for ChatTerminal / ChatServer on the multimodal Qwen3.5 /
+      Qwen3.6 / Qwen3.8 checkpoints (`Qwen3_5ForConditionalGeneration`,
+      model_type `qwen3_5`; plan rewritten 2026-11-30, it replaces the five
+      unnumbered pieces this entry held). Terms used here: "checkpoint" is the
+      model directory on disk and "cache checkpoint" is a
+      `TNNetDecoderStateCheckpoint` of `TChatEngine`; "text net" is the loaded
+      language `TNNet`; "tower" is a `TQwen3VLVisionTower`; a "row" is one
+      position of the prompt sequence, either a token id or one merged image
+      embedding (an "image row"); "rope position" is the value an M-RoPE
+      layer rotates a row by. Reference: transformers 5.17
+      `models/qwen3_5/modeling_qwen3_5.py`, `models/qwen3_vl/
+      processing_qwen3_vl.py`, `models/qwen2_vl/image_processing_pil_qwen2_vl.py`
+      (installed in the `~/x` venv; line numbers below are of that copy).
+      State of the code, read on branch a20:
+      - Tower. `TQwen3VLVisionTower` (neuralpretrained.pas:9291, body 115639)
+        holds FP32 weights in a one-merge-group net and builds a grid-sized
+        net per image size (`PrepareNet` 115736). `Qwen3_5VisionModel`
+        (modeling_qwen3_5.py:1124) is the same graph without DeepStack
+        mergers, and `LoadQwen3VLVisionTowerWeights` (115558) already counts
+        tensors for an empty DeepStack list. Two things stop it loading a
+        qwen3_5 checkpoint: `ReadQwen3VLConfigFromJSONFile` (108555) raises
+        unless model_type is `qwen3_vl`, and `ReadQwen3VLVisionConfig`
+        (108502) fills `DeepStackIndexes` with (8, 16, 24) when the key is
+        absent, which is the qwen3_5 case. The tower runs on the CPU only:
+        `TQwenImage21Pipeline` (117868-117891) never arms it in an OpenCL
+        context, so no OpenCL path for the tower exists to reuse.
+      - Preprocessing. `Qwen3VLSmartResize` (115123), `Qwen3VLPreprocessImage`
+        (115180) and `ReadQwen3VLImageProcessorConfig` (115044) implement
+        `Qwen2VLImageProcessorPil`, except that `Qwen3VLPreprocessImage`
+        raises when the image is not already at the resized size.
+        `ResizeImagePIL` (neuralimageresize.pas:25, `irfBicubic`,
+        `RoundToBytes`) is PIL's 8-bit bicubic resize, the processor's
+        `resample`. Image rows of an H x W image: `Qwen3VLSmartResize(H, W,
+        PatchSize * MergeSize, MinPixels, MaxPixels)` gives H' x W', the
+        patch grid is (H' / PatchSize) x (W' / PatchSize), and
+        `Qwen3VLImageSlotCount` (108697) returns grid area / MergeSize^2 (with
+        the config defaults 16 and 2: H' * W' / 1024 rows).
+      - Image decoding. `LoadImageFromFileIntoVolume` (neuraldatasets.pas:2974)
+        decodes BMP, PCX, JPEG, PNG, GIF, PNM, PSD, TGA and TIFF through
+        FPImage, from a file name only. No routine decodes from a stream, and
+        there is no WebP reader.
+      - Text net. `BuildLlamaFromTensorReaderWithConfig` skips `model.visual.*`
+        and `mtp.*` in its unexpected-tensor check (25387-25393; line 22500 is
+        the LoRA merge reader refusing an adapter that targets them). The
+        qwen3_5 branch of `ReadLlamaConfigFromJSONFile` (20569-20630) reads
+        neither `mrope_section` nor `mrope_interleaved` and leaves
+        `MRoPEEnabled` false. If a caller set `MRoPEEnabled` today, the raise
+        "M-RoPE has no partial rotary" (`CreateRoPELayerForConfig`, 20153)
+        would not fire: `LlamaAttnHoistPlan` (23953) sends M-RoPE with
+        partial rotary to the per-head split/concat path (24465-24610), which
+        builds a depth-64 M-RoPE layer per head and gives up
+        `TNNetFusedSDPA`. `TNNetMRotaryEmbedding` (neuralnetwork.pas:9681)
+        takes no `pRotaryTileDims`, raises when no positions are set
+        (58816), and its OpenCL forward writes a host-built angle table on
+        every position change (58636).
+      - Rope positions (`get_rope_index`, modeling_qwen3_5.py:1378). Text
+        rows advance one position each, equal on the three axes. An image
+        whose merged grid is h x w and whose first row falls at position p
+        gives its row (r, c) the triple (p, p + r, p + c); the row after the
+        image is at p + max(h, w). `BuildQwen2VLMRoPEPositionIds`
+        (neuralpretrained.pas:108368, the N-image overload) computes exactly
+        this. A text row after the images therefore sits at its row index
+        plus the sum of (max(h, w) - h * w) over the images before it; HF
+        keeps that sum as `rope_deltas` for the decode steps (1544).
+        `TNNetStreamingDecoder.StepForward` (neuraldecode.pas:6329) writes
+        its `AbsPos` argument to the position layers only (the KV cache
+        length is separate), so a caller may pass a rope position there.
+      - Splice. `LlavaAssembleEmbeddings` (107384) copies rows out of the
+        FP32 embedding table for one whole sequence and one image, and its
+        callers then run `Layers[i].Compute` in a loop; it does not fit a
+        streamed window. The code to reuse is the Qwen3-VL one:
+        `Qwen3VLExpandImagePads` (108707) and the sequence inside
+        `Qwen3VLEncodeHiddenStatesWithImages` (108883-108895): `Compute` to
+        layer 1, overwrite the image rows of the embedding output,
+        `MarkOutputWrittenOnRAM`, `ComputeFromFilledInput(2, ...)`.
+      - `TChatEngine` (neuralchatengine.pas:316) identifies a prompt by its
+        integer ids everywhere: `CachedTokens`, `CommonPrefixLen`,
+        `TokenPrefixHash` (1250), `TTokenPrefixGuard`, the cache checkpoints
+        (`CheckpointInfo`) and the conversation slots (`TCacheResumePoint`).
+        `FeedPrefillLadder` (2029) writes ids into the window volumes and
+        passes the row index as `AbsPos`; the decode loop does the same
+        (3544-3546). `ChatReply` (2790) and `RenderMessagePrefix` (2857) both
+        encode through `EncodeChat`. qwen3_5 is a hybrid (recurrent
+        gated-DeltaNet layers), so it resumes from cache checkpoints and
+        slots, not from an arbitrary prefix, and re-feeds image rows often.
+      - Chat template (tests/fixtures/qwen3_5_chat_template.jinja:8-18, same
+        in the qwen3_8 file): an image content part renders as
+        `<|vision_start|><|image_pad|><|vision_end|>` with no separator
+        before the next part; `Qwen3VLProcessor.replace_image_token` then
+        repeats `<|image_pad|>` once per image row. `RenderChatMLCore`
+        (neuralchat.pas:761) takes `TChatMessage.Content` as one string.
+      - ChatServer. `ContentNodeToText` (ChatServer.lpr:196) rejects every
+        part that is not `text`, and `--selftest` asserts it (1746-1752). The
+        program links `fphttpserver` only; `neuralhfhub.pas:116` shows
+        `fphttpclient` + `opensslsockets` already work in this repository.
+      Design decisions the subtasks share:
+      - An image row enters the engine's id arrays as a negative row key
+        derived from a hash of the image, so `CachedTokens`, the prefix hash,
+        the guard, the cache checkpoints and the slots keep working on
+        integers without change, and two different images never compare
+        equal.
+      - The text net of a vision-enabled engine is built with
+        `TNNetInterleavedMRotaryEmbedding` layers in place of
+        `TNNetRotaryEmbedding`. With no 3-D positions set, the M-RoPE layer
+        rotates by row index + `PositionOffset`, which is the parent's
+        result bit for bit, so text windows keep using `StepForward`.
+      - `TChatEngine` creates the tower on the first image, not in
+        `LoadModel`.
+      - Until VI12, `--gpu` leaves vision off (plain RoPE build, a notice,
+        images refused), so the CPU path is complete before any OpenCL work.
+      Colab subtasks (VI10, VI11, VI13) follow the "Colab procedure"
+      paragraph of GGUF Feature A above. What differs: the `hf:` items fetch
+      the whole `Qwen/Qwen3.5-0.8B` repository into `/content/models/
+      Qwen3.5-0.8B/`; the VM also needs `pip install -U transformers torch
+      pillow` for the reference (transformers >= 5.17, the first with
+      `qwen3_5`); test images are PNG files written by the reference script
+      (FPImage's JPEG decoder is not bit-equal to libjpeg, and PNG is
+      lossless). Subtasks run in this order; each ends with lazbuild -B and
+      the default and -dAVX2 suites passing, plus the PoCL suite when the
+      subtask touches OpenCL code.
+  - [ ] VI1. qwen3_5 multimodal config and tower from a pico checkpoint.
+        (a) `ReadQwen3VLVisionConfig` (108502) takes the family's default
+        DeepStack list as a parameter, and `ReadQwen3VLConfigFromJSONFile`
+        (108555) accepts `qwen3_5` and `qwen3_5_moe` beside `qwen3_vl`,
+        passing an empty default for the two new types. (b) Move the
+        `mrope_section` read of the qwen3_vl branch (20450-20496) into one
+        routine and call it from the qwen3_5 branch (20569) too: sections
+        from `rope_parameters.mrope_section` (transformers default
+        [11, 11, 10]), `MRoPEInterleaved` from `mrope_interleaved`, and the
+        check becomes 2 * section sum = rotary dims (`Trunc(HeadDim *
+        PartialRotaryFactor)`), not head_dim. `MRoPEEnabled` stays false, so
+        no existing build changes. (c) New `tools/qwen3_5_vl_tiny_fixture.py`
+        (the pattern of `tools/qwen3_5_tiny_fixture.py` and
+        `tools/make_pico_qwen3vl_image_text_fixture.py`; run under `ulimit -v
+        2097152` in the `~/x` venv): a random
+        `Qwen3_5ForConditionalGeneration` with a real tower (depth 2, hidden
+        16, 2 heads, patch 16, merge 2, `out_hidden_size` = text hidden) and
+        a text decoder whose rotary dims hold at least 4 pairs (e.g.
+        head_dim 32, factor 0.25, `mrope_section` [2, 1, 1]); vocabulary =
+        the 400 entries of `tiny_bpe_split_qwen35_tokenizer.json` plus
+        `<|vision_start|>`, `<|image_pad|>`, `<|vision_end|>`. It writes
+        `tests/fixtures/tiny_qwen3_5_vl.safetensors`, `_config.json`,
+        `_preprocessor_config.json`, `_tokenizer.json`, and
+        `tiny_qwen3_5_vl_io.json` holding, in float64, for the cases "one
+        image", "two images" and "text only": the expanded ids,
+        `image_grid_thw`, the (3, L) positions, each image's
+        `pooler_output`, the (L, vocab) logits, and 8 greedy ids from
+        `generate`. Tests in TestNeuralPretrained.pas (next to
+        `TestQwen3VLVisionConfig`, 1274): `TestQwen35VLConfig` (sections,
+        `ImageTokenId`, `Vision` fields, `Length(DeepStackIndexes) = 0`; the
+        `tiny_qwenimage21` config still yields its DeepStack list) and
+        `TestQwen35VLVisionTowerParity` (`TQwen3VLVisionTower.
+        CreateFromReader` on the pico, prefix `model.visual.`: `Merged`
+        within 1e-4 of `pooler_output` for every fixture image). Depends on:
+        nothing.
+  - [ ] VI2. The image processor resizes. Add to neuralpretrained.pas
+        `Qwen3VLResizeImageForProcessor(Image: TNNetVolume; const Processor:
+        TQwen3VLImageProcessorConfig; Resized: TNNetVolume)`: a (W, H, 3)
+        image in 0..255 to the `Qwen3VLSmartResize` size through
+        `ResizeImagePIL(..., irfBicubic, {RoundToBytes=}true)`, a copy when
+        the size already fits. `Qwen3VLPreprocessImage` keeps raising on a
+        size mismatch (`TQwenImage21Pipeline` resizes on its own and relies
+        on it); add `TQwen3VLVisionTower.EncodeResized(Image, Merged)` that
+        calls the new routine and then `Encode`. Extend the VI1 tool with
+        three images that need a resize (one below `min_pixels`, one above a
+        `max_pixels` the fixture preprocessor config sets low, one whose
+        sides are not multiples of 32) and their `Qwen2VLImageProcessorPil`
+        `pixel_values` and `image_grid_thw`. Test
+        `TestQwen3VLPreprocessResizeParity` (next to
+        `TestQwen3VLVisionPreprocessParity`, 39634): grids equal and patch
+        rows within 1e-5 of `pixel_values`. Depends on VI1.
+  - [ ] VI3. `TNNetMRotaryEmbedding` takes partial rotary and runs without
+        3-D positions. In neuralnetwork.pas: (a) `Create` (9716, body 58552)
+        gains `pRotaryTileDims: integer = 0`, passed to the inherited
+        constructor, which already zeroes the pass-through thetas
+        (`BuildThetaCache`, 58300); it requires `pRotaryHeadDim > 0`, and the
+        section-sum check (58566) compares against `pRotaryTileDims` when it
+        is set. `BuildPairSections` (58741 and the interleaved override
+        58756) sizes `FPairSection` to the tile's pair count and gives the
+        pass-through pairs section 0; the `Compute` check at 58823 follows.
+        The two layer factories (146684-146685, 147147-147148) pass
+        `St[7]`. (b) New `ClearPositions()`; with no positions set,
+        `Compute` (58853), `Backpropagate` (58906) and `ComputeOpenCL`
+        (58683) use the row index on all three axes instead of raising. A
+        non-empty position set of the wrong length still raises. Tests in
+        tests/TestNeuralNumerical.pas next to `TestMRoPETiledMatchesPerHead`
+        (2075): `TestMRoPEPartialRotaryMatchesPerHead` (one tiled layer with
+        head dim 16, rotary dims 8, distinct T/H/W positions, equals bit for
+        bit the per-head [M-RoPE over the 8-wide slice | pass-through]
+        wiring, for the contiguous and the interleaved class, forward and
+        backward) and `TestMRoPEWithoutPositionsEqualsRoPE` (same
+        constructor arguments, no positions, `PositionOffset` 5: output
+        bit-equal to `TNNetRotaryEmbedding`, full and partial rotary).
+        Depends on: nothing.
+  - [ ] VI4. The Llama builder builds qwen3_5 with M-RoPE on the fused path.
+        `CreateRoPELayerForConfig` (20142): delete the raise at 20152-20153
+        and pass `pRotaryTileDims` to both M-RoPE constructors.
+        `LlamaAttnHoistPlan` (23942): `PerHeadOnly` no longer includes
+        `Config.MRoPEEnabled and not FullRotary`. `BuildFromPretrained`
+        (declaration 18505, body 118629) gains `pImageInput: boolean =
+        false` with the meaning it has in
+        `BuildQwen3VLTextEncoderFromSafeTensors` (108594-108601): in the
+        Llama branch (118898) it sets `MRoPEEnabled` and raises when the
+        config has no M-RoPE sections; every other branch raises when it is
+        true; a borrowing build (`pWeightOwner`) must match its owner. Tests
+        in TestNeuralPretrained.pas next to `TestQwen35LogitParity` (697):
+        `TestQwen35TextOnlyMRoPEEqualsRoPE` (the `tiny_qwen3_5_vl` text
+        case built with and without `pImageInput`: logits bit-equal, and
+        both nets hold the same number of `TNNetFusedSDPA` layers) and
+        `TestQwen35VLLogitParity` (a full-width `pImageInput` build, images
+        through the VI1 tower, rows through
+        `Qwen3VLEncodeHiddenStatesWithImages` with `DropCount` 0: positions
+        equal to the fixture's and logits within 1e-4, cases "one image" and
+        "two images"). That routine returns the last layer's rows, which are
+        logits on a net built with its LM head; if its name then claims the
+        wrong thing, rename it in this subtask. Depends on VI1, VI3.
+  - [ ] VI5. Streamed windows that hold image rows. (a) neuralnetwork.pas:
+        one `TNNet` routine for the sequence at 108883-108895 (embedding
+        lookup to layer 1, replace the marked rows of its output from a
+        (rows, 1, hidden) volume, continue from layer 2 to an end layer);
+        `Qwen3VLEncodeHiddenStatesWithImages` calls it for its `Merged`
+        rows. `LlavaRunLogits` and `Qwen2VLRunLogits` stay as they are (they
+        inject a whole assembled sequence). (b) neuraldecode.pas:
+        `TNNetStreamingDecoder` (1325) gains one step that takes the window
+        ids, the per-row (T, H, W) rope positions, the replacement rows and
+        which rows they replace, and a stop-at-hidden flag: it calls
+        `SetPositions` with `PositionOffset` 0 on every collected rope that
+        is a `TNNetMRotaryEmbedding`, raises if the net has any other
+        position layer, runs the routine of (a), then `ClearPositions`, so
+        the next `StepForward` is a text step again. Test
+        `TestQwen35VLStreamedDecodeParity` (next to
+        `TestQwen35StreamedDecodeParity`, 699), on the "two images" case:
+        the prompt fed one row per step on a width-1 net, and again in
+        windows of 4 on a width-4 borrowing twin (windows that start and end
+        inside an image) with a snapshot handoff to the width-1 net; the
+        LM-head input of every row within 1e-4 of the VI4 full forward; then
+        8 greedy `StepForward` steps at rope position = row index + the
+        position delta, ids equal to the fixture's `generate` ids. Depends
+        on VI4.
+  - [ ] VI6. `TChatEngine` takes images (CPU). neuralchatengine.pas and
+        neuralchat.pas. (a) `TChatOptions` (175) gains `NoVision`
+        (`--no-vision`, `ParseArgs` 845, `PrintChatOptionsHelp` 617).
+        `LoadModel` (2099) sets a public `VisionEnabled` when the config
+        read by `ReadQwen3VLConfigFromJSONFile` has a tower and an
+        `image_token_id`, the model_type is `qwen3_5` or `qwen3_5_moe`,
+        and none of `NoVision`, `Gpu`, `OmitLMHead`, raw mode holds; one
+        notice states the outcome and the reason. The four
+        `BuildFromPretrained` calls (2351, 2376, 2430, 2439) pass
+        `pImageInput = VisionEnabled`. (b) neuralchat.pas: a constant for
+        the placeholder `<|vision_start|><|image_pad|><|vision_end|>` and a
+        predicate for the formats that render it (`cfQwen3_5`,
+        `cfQwen3_8`); a front end puts the placeholder in
+        `TChatMessage.Content` where the image belongs. (c) A `ChatReply`
+        overload takes the images as (W, H, 3) volumes in 0..255, the k-th
+        image for the k-th placeholder. One private routine, used by
+        `ChatReply` (2790) and `RenderMessagePrefix` (2857) alike, encodes
+        the messages, expands each `<|image_pad|>` with
+        `Qwen3VLExpandImagePads` to the row count of its image, and
+        replaces the image rows by row keys: negative integers from
+        `SplitMix64` over a 64-bit hash of the image's pixels, size and
+        processor pixel limits, a different key per row. A placeholder
+        count that differs from the image count raises `ENeuralChatError`;
+        a prompt with no images is encoded exactly as today. (d) The engine
+        creates the tower on the first image (`CreateFromReader` on the
+        checkpoint's weights file, `ReadQwen3VLImageProcessorConfig` on
+        `preprocessor_config.json` or `processor_config.json` in the model
+        directory), runs `EncodeResized` for an image whose rows the
+        prefill has to feed, and calls `ReleaseNet` after the last image of
+        the call. (e) `GenerateFromIds` (3044): `Chain.Reset` (3330)
+        receives the prompt with the image rows removed (a negative id
+        would index outside the penalty tables). `FeedPrefillLadder` (2029)
+        and the decode step (3546) take the rope position of a row from
+        `BuildQwen2VLMRoPEPositionIds` over the expanded ids: a window
+        without image rows goes through `StepForwardToHidden` at the rope
+        position of its first row, a window with image rows through the VI5
+        step with `<|image_pad|>` as the id of those rows. A prompt without
+        images runs the code path of today. Tests in TestNeuralPretrained.pas
+        next to `TestQwen35ChatPrefillWindowParity` (746), on a model
+        directory made from the `tiny_qwen3_5_vl` files:
+        `TestQwen35VLChatReplyParity` (`--fp32 --greedy`, the "one image"
+        and "two images" prompts given as ids and images: generated ids
+        equal the fixture's; the same with `--prefill-window 4
+        --prefill-tail-window 2`), `TestQwen35VLChatTextOnlyUnchanged` (a
+        text prompt gives the same ids with and without `--no-vision`),
+        `TestQwen35VLChatImageKeys` (the same text with a second image of
+        the same size: `LastReusedTokens` does not pass the first image row
+        and the ids equal a fresh engine's; a repetition penalty of 1.1
+        raises nothing), and `TestQwen35VLChatRefusals` (`--no-vision`,
+        `--gpu`, a count mismatch, a text-only fixture: each raises with
+        its reason). Depends on VI2, VI5.
+  - [ ] VI7. Image embeddings survive across calls, and every resume route
+        is covered. The engine keeps the `Merged` volume of the last images
+        by image hash (capacity 8 images; the oldest unused one is freed
+        first), so a re-prefill of rows the cache checkpoint or slot route
+        did not cover does not run the tower again; a public counter
+        `VisionTowerEncodes` counts tower forwards. Tests:
+        `TestQwen35VLChatEmbeddingReuse` (turn 2 of a conversation whose
+        turn 1 held the image: ids equal a fresh engine's and
+        `VisionTowerEncodes` stays 1, with and without `--no-cache-reuse`),
+        `TestQwen35VLChatCheckpointResume` (`--cache-checkpoints 8`: an
+        image in the first user message, three turns; the cache-checkpoint
+        resume lands after the image rows and the ids equal a fresh
+        engine's), `TestQwen35VLChatSlots` (`--kv-slots 2`, two
+        conversations with different images of the same size, alternated
+        twice: `LastResumeRoute = crrSlot` on the returns and ids equal
+        fresh engines'). A defect any of these shows in the row-key or
+        position code of VI6 is fixed here. Depends on VI6.
+  - [ ] VI8. ChatTerminal attaches images. examples/ChatTerminal/
+        ChatTerminal.lpr: `/image FILE` (`ParseReplCommand`, 169) loads the
+        file with `LoadImageFromFileIntoVolume` (3 channels, alpha dropped
+        as PIL `convert("RGB")` does) and queues it for the next user
+        message, whose content then starts with one placeholder per queued
+        image followed by the typed text; `--image FILE` (repeatable) does
+        the same for `-p`. The REPL keeps each conversation image for the
+        prompts of later turns and frees them on `/reset`. A load error, or
+        `/image` on an engine with `VisionEnabled` false, prints the
+        reason and queues nothing. `--image-max-pixels N` (a `TChatOptions`
+        field) lowers the processor's `MaxPixels` so a large image costs
+        fewer rows on the CPU; the value is part of the image hash. Update
+        `PrintChatOptionsHelp`, examples/ChatTerminal/README.md (line 39
+        calls the tower out of scope) and ChatTerminal.md. Tests:
+        `ChatTerminal --selftest` gains the `/image` parse checks (next to
+        the checks at 632-650); `TestChatVisionFlagParsing` in
+        TestNeuralPretrained.pas (next to
+        `TestQwen35ChatCheckpointFlagErrors`, 765: `--no-vision`,
+        `--image-max-pixels` with a non-number and with a value below one
+        merge group both fail with a message); `TestQwen35VLChatMaxPixels`
+        (a lower limit gives fewer prompt rows, and the row count equals
+        `Qwen3VLImageSlotCount` of the resized grid). Depends on VI6.
+  - [ ] VI9. ChatServer accepts `image_url` parts. ChatServer.lpr:
+        `ContentNodeToText` (196) becomes a routine that returns the text
+        and the image sources of a content array (rename it to say so): an
+        `image_url` part (`{"url": ...}` object or a bare string) appends
+        the placeholder with no separator around it, as the template does,
+        and records its URL; `text` parts keep today's newline join; other
+        types stay rejected. A `data:image/...;base64,` URL is decoded with
+        the FCL `base64` unit and a new
+        `LoadImageFromStreamIntoVolume` in neuraldatasets.pas (beside 2974,
+        reusing `LoadImageIntoVolume`). An `http://` or `https://` URL is
+        fetched with `TFPHTTPClient` only when the new `--image-fetch` flag
+        is given (off by default: the server would otherwise fetch any
+        address a client names), with a 20 MB body limit and a 30 s
+        timeout. `image_url.detail` is ignored. The handlers at 680 and 773
+        answer 400 with the reason when the engine has `VisionEnabled`
+        false, when decoding fails, or when a system message carries an
+        image; `/v1/completions` and `/v1/systemone` take no images. Update
+        the header comment, `PrintUsage` and ChatServer.md. Tests:
+        `--selftest` replaces the rejection check at 1746-1752 with: a PNG
+        data URL parses to one image and a content that starts with the
+        placeholder; two images and a text part keep their order; a
+        malformed base64 payload, an `http` URL without `--image-fetch` and
+        an `input_audio` part are each rejected by name.
+        `TestLoadImageFromStreamIntoVolume` in
+        tests/TestNeuralImagePreprocess.pas (a PNG fixture read through a
+        `TMemoryStream` equals `LoadImageFromFileIntoVolume`, value for
+        value). Depends on VI6.
+  - [ ] VI10. Real checkpoint against transformers (Colab, CPU High-RAM,
+        `Qwen/Qwen3.5-0.8B`). New `tools/qwen3_5_vl_reference.py`: writes
+        two PNG files (448x448 colour blocks; 1600x1200, above the default
+        pixel limit, with drawn digits), loads the checkpoint in float32
+        with `Qwen2VLImageProcessorPil`, and stores as JSON + `.npy`, per
+        image and for one two-image prompt: `pixel_values`,
+        `image_grid_thw`, `pooler_output`, the expanded prompt ids, the
+        (3, L) positions, the logits of the last prompt row, and 32 greedy
+        ids (`do_sample=False`, thinking off). New opt-in test
+        `TestQwen35VLRealCheckpointAgainstTransformers`, skipped unless
+        `NEURAL_QWEN35_VL_DIR` and `NEURAL_QWEN35_VL_REF` are set (the
+        `NEURAL_KOKORO82M_DIR` pattern). Acceptance, per image: grid equal
+        and patch rows within 1e-5; `Merged` against `pooler_output`: max
+        |difference| below 1e-3 of the reference's max |value| and row
+        cosine above 0.9999; `TChatEngine` `--fp32 --greedy --reasoning
+        off`: prompt row count and row positions equal, last-row logits
+        with the same argmax and max |difference| < 0.1, and the first 16
+        generated ids equal. The run also records what this plan could not
+        read locally and corrects VI1-VI9 code that assumed otherwise: the
+        checkpoint's `vision_config` (depth, hidden, `out_hidden_size`),
+        its `mrope_section`, which processor file it ships and that file's
+        pixel limits and mean/std, and the ids of the three vision tokens.
+        Depends on VI7.
+  - [ ] VI11. Front ends on the real checkpoint, cost, and docs (Colab, CPU
+        High-RAM, same VM class and checkpoint). Runs: `ChatTerminal DIR
+        --image a.png -p "..." --greedy --stats` under `--fp32`, default
+        `--int8` and `--int4`; ChatServer with one `curl` request carrying
+        the PNG as a data URL, and one carrying an `https` URL of a public
+        PNG with `--image-fetch`. Measurements for the README: tower load
+        time, tower time per image at 448x448 and at the default pixel
+        limit, prompt rows per image, peak RSS (`/usr/bin/time -v`) before
+        and after the first image, how many of 32 ids under `--int8` and
+        `--int4` equal the `--fp32` ids, and text-only prefill and decode
+        tok/s of a 2000-token prompt with vision on against `--no-vision`.
+        Acceptance: the ChatServer reply text for the data URL equals
+        ChatTerminal's for the same image and prompt under `--greedy`; the
+        fetched-URL request answers 200; text-only prefill and decode tok/s
+        with vision on are within 3% of `--no-vision`. If the prefill is
+        slower, this subtask gives `TNNetMRotaryEmbedding` a `ComputeRange`
+        (its `ChunkEligible` returns false today, 58545, while the parent
+        layer splits across threads) and measures again. Then the README
+        table gains the image rows, and the Qwen3.5 row leaves "planned
+        (coded)" for image input. Depends on VI8, VI9, VI10.
+  - [ ] VI12. Images with `--gpu`: the text net on OpenCL, the tower on the
+        CPU. `TNNetMRotaryEmbedding` with no positions set must cost what
+        `TNNetRotaryEmbedding` costs in OpenCL: today `ComputeOpenCL`
+        (58636) rebuilds and writes its angle table whenever
+        `PositionOffset` changes, which is every decode step (the B1d3
+        follow-up of the Qwen-Image entry describes the same write). Give
+        the layer the parent's `cai_rope` route (`TNNetRoPECL`, theta
+        table resident, offset as a kernel argument) for the no-positions
+        case and keep the angle-table route for windows with 3-D positions;
+        `OpenCLOutputBuffer` / `OpenCLOutputKernel` answer for whichever
+        route ran last. Then `LoadModel` drops `Gpu` from the
+        `VisionEnabled` conditions, and the VI5 step reads the embedding
+        output back with `ForceOutputOnRAM` before it replaces rows. Tests
+        (PoCL): `TestQwen35VLChatOpenCLParity` (the VI6 reply test under
+        `--gpu`: ids equal the CPU ids, with and without `--prefill-window
+        4`), `TestMRoPEWithoutPositionsOpenCLEqualsRoPE` (output within
+        1e-6 of `TNNetRotaryEmbedding` on OpenCL, and the layer's OpenCL
+        write count over 8 width-1 steps equals the parent's). Depends on
+        VI7.
+  - [ ] VI13. `--gpu` on the real checkpoint (Colab, L4, `Qwen/Qwen3.5-
+        0.8B`). `ChatTerminal DIR --gpu --greedy --stats`, default `--int8`
+        and `--int4`, with `--image a.png` and text-only. Acceptance: with
+        the image, the first 32 generated ids under `--gpu` equal those
+        under `--cpu` in each weight mode; text-only decode tok/s with
+        vision on is within 3% of `--gpu --no-vision`. The README gains the
+        L4 numbers (tower time on the CPU of that VM, prefill tok/s over
+        the image rows, decode tok/s). Depends on VI11, VI12.
+  - [ ] VI14. The tower on OpenCL. `TQwen3VLVisionTower` gets the arming
+        the Qwen-Image nets use (`CreateOpenCLContextNet` 108917,
+        `ArmWeightOwnerInOpenCLContext` 108929, then
+        `EnableOpenCLInContextOf` on each grid-sized net in `PrepareNet`),
+        sharing the engine's context under `--gpu`. Its layers are
+        `TNNetPointwiseConvLinear`, `TNNetFusedSDPA`,
+        `TNNetAxialRotaryEmbedding`, LayerNorm and GELU; a layer class with
+        no OpenCL forward stays on the host and is listed in the report.
+        Test (PoCL) `TestQwen35VLVisionTowerOpenCLParity`: `Merged` within
+        1e-4 of the CPU tower on the VI1 images. Then on Colab L4, same
+        checkpoint: tower time per image at the default pixel limit, CPU
+        against OpenCL, and device memory held by the tower. Acceptance:
+        the OpenCL tower is faster than the CPU tower of the same VM and
+        the 16 greedy ids of VI10 are unchanged; otherwise the engine keeps
+        the CPU tower and the README says why. Depends on VI13.
+  - Other chat checkpoints, with the reason for each:
+    - `qwen3_5_moe` (Qwen3.6-35B-A3B): comes with VI1-VI9. It shares the
+      tower class (`Qwen3_5MoeVisionModel` is the same module text), the
+      M-RoPE code and the template. No VI subtask runs a real MoE
+      checkpoint: the smallest one needs an A100 High-RAM VM. Open one
+      Colab subtask after VI13 if the owner wants that row tested.
+    - Qwen3.8-27B (`qwen3_5`, format `cfQwen3_8`): same code; VI10-VI13
+      measure the 0.8B checkpoint only.
+    - `qwen3_vl` (Qwen3-VL chat checkpoints): `BuildFromPretrained` loads
+      their text decoder, but images also need the DeepStack rows added
+      after the first decoder blocks (`pDeepStackInputs`, 24727), per
+      streamed window. Not in this plan; VI5's step is where it would go.
+    - `qwen2_vl` / `qwen2_5_vl`, LLaVA, PaliGemma, Gemma-3 multimodal,
+      Llama-4: `TChatEngine` does not load these model types
+      (`BuildFromPretrained` dispatch, 118765-118908). Out of scope. The
+      Qwen2-VL tower still lacks window attention (see the Qwen2-VL
+      follow-ups entry).
+  - Out of scope here, with the reason:
+    - Video parts (`<|video_pad|>`, timestamps, two-frame patches):
+      `Qwen3VLCheckTokenIds` (108609) refuses video ids and no frame
+      decoder exists.
+    - `.gguf` checkpoints: llama.cpp keeps the tower in a separate mmproj
+      file (GGUF Feature B lists "qwen35" as not examined).
+    - EXIF orientation: transformers' `load_image` applies
+      `exif_transpose`; FPImage's JPEG reader ignores EXIF, so a rotated
+      phone photo is encoded unrotated. WebP: no FPImage reader.
+    - `add_vision_id` ("Picture N: " labels): the template leaves it off by
+      default and no front end sets it.
+    - An int8 tower: VI11 measures the FP32 tower's RSS first.
+  - Open questions (VI10 answers the first three on the VM):
+    - The real `Qwen/Qwen3.5-0.8B` `vision_config`, `mrope_section` and
+      processor file were not read on this box (no download, no cached
+      copy). The plan assumes the transformers defaults: tower depth 27,
+      hidden 1152, about 410 M parameters (1.6 GB FP32), `mrope_section`
+      [11, 11, 10], `max_pixels` 1003520 (980 image rows at the limit).
+    - Whether the repository ships `preprocessor_config.json` or only
+      `processor_config.json`; `ReadQwen3VLImageProcessorConfig` reads
+      both shapes.
+    - Whether FP32 greedy ids stay equal to transformers' for 16 tokens on
+      both images; a near-tie in the logits would need the comparison to
+      stop at the first position whose top-2 margin is below 0.1.
+    - Whether the engine should also free the tower's FP32 weights after
+      an idle period; nothing in this plan frees them once loaded.
+
+- [ ] SDXL text-to-image in `TStableDiffusionPipeline` (diffusers
+      `StableDiffusionXLPipeline`; plan written 2026-11-30, it replaces
+      the three-line item this entry held). Terms used here: a "slot"
+      is one tokenizer plus its text encoder: slot 0 is `tokenizer/` +
+      `text_encoder/` (`CLIPTextModel`, CLIP ViT-L), slot 1 is
+      `tokenizer_2/` + `text_encoder_2/` (`CLIPTextModelWithProjection`,
+      OpenCLIP bigG); "hidden state k" is HF `hidden_states[k]` of a
+      text encoder with N blocks (0 = the embedding output, N = the
+      output of the last block, before `final_layer_norm`); "prompt
+      embeds" is the (tokens, 1, width) volume the UNet cross-attends
+      to; the "pooled vector" is diffusers `text_embeds`; "time ids"
+      is the 6-vector (original height, original width, crop top, crop
+      left, target height, target width); "added conditioning" is the
+      pooled vector plus the time ids; an "SDXL folder" is a diffusers
+      directory whose `model_index.json` names
+      `StableDiffusionXLPipeline`; "pico folder" is
+      `tests/fixtures/tiny_sdxl` (XL1). Reference: diffusers
+      0.41.0.dev0 installed in the `~/x` venv, `pipelines/
+      stable_diffusion_xl/pipeline_stable_diffusion_xl.py` and
+      `schedulers/scheduling_euler_discrete.py` (the "ref" line
+      numbers below are of that copy). Everything marked "recalled"
+      was written from memory, with no download on the local box; XL10
+      starts by checking those facts on the downloaded files.
+      State of the code, read on branch a20 (neuralpretrained.pas
+      unless another file is named):
+      - Pipeline class. `IsStableDiffusionPipelineClass` (110054)
+        lists the `model_index.json` classes the constructor accepts;
+        no SDXL class is in it. `TStableDiffusionPipeline.Create`
+        (110069) then reads `scheduler/`, `text_encoder/config.json`,
+        `tokenizer/`, `unet/config.json`, `vae/config.json`, raises
+        "SDXL is not supported yet" when the UNet config has
+        `UseAddEmbedding` (110165), and raises unless the text hidden
+        size equals `cross_attention_dim` (110181). The pipeline loads
+        diffusers folders only; it has no single-file loader for SD
+        1.5 either.
+      - UNet. `ReadSDUNetConfigFromJSONText` reads
+        `addition_embed_type` "text_time" (80593-80621) and computes
+        `AdditionEmbedTextDim` as `projection_class_embeddings_
+        input_dim` - 6 x `addition_time_embed_dim`, so it assumes six
+        time ids. `BuildSDUNet` builds the add-embeds `TNNetInput`
+        and the `add_embedding` MLP (81437-81452, weights at 81698);
+        `SDUNetFillAddEmbeds` (81971) writes pooled vector |
+        sinusoidal time ids into that input, which is input number
+        `SDUNetSkipInputBase(Config) - 1`; `SDUNetDenoiseSDXL` (82958)
+        is one forward with it. `TSDUNetConditioningInputs` (12546)
+        has no field for that input, and `SDUNetDenoiseSDXL` has no
+        caller outside `TestSDUNetSDXLParity`
+        (TestNeuralPretrained.pas:47169). That test compares against
+        a numpy oracle (tools/sd_unet_sdxl_tiny_fixture.py) on a
+        two-block config without `use_linear_projection` and with
+        one transformer layer per block. No test runs the SDXL
+        combination (text_time + linear projection + a
+        `transformer_layers_per_block` list + `DownBlock2D` first)
+        and none compares the add-embeds path with diffusers.
+      - Text encoder. `BuildClipTextTower` (67243) builds token and
+        position embeddings, `Config.Text.NumLayers` blocks
+        (`AddClipEncoderBlock`, 66700, each ending in a `TNNetSum`),
+        `final_layer_norm`, and `text_projection` when
+        `ProjectionTensorName` is given, applied to every token. It
+        returns the net only: no caller can name the layer that
+        holds a hidden state. `ReadClipConfigFromJSONFile` (67382)
+        reads `model_type` "clip_text_model" with `projection_dim`
+        and `hidden_act` "gelu"; `ClipTextEosPosition` (67518) gives
+        the pooling position (the first highest id when
+        `eos_token_id` is 2). `ClipExtractEmbedding` copies one token
+        row and L2-normalizes it; SDXL needs the row without the
+        normalization.
+      - What SDXL takes from the text encoders (ref 398-420): from
+        each slot hidden state N - 1 (`hidden_states[-2]`; with
+        `clip_skip` c, hidden state N - 1 - c), without
+        `final_layer_norm`, concatenated along the width (768 + 1280
+        = 2048, recalled); and the pooled vector of slot 1, which is
+        `text_projection(final_layer_norm(hidden state N))` at the
+        EOS position, whatever `clip_skip` is. The pipeline's
+        `ClipSkip` does something else: `AcquireTextEncoder` (110353)
+        builds N - `ClipSkip` blocks and keeps `final_layer_norm`,
+        which is the SD 1.x rule.
+      - Tokenizers. `EnsureTokenizer` (110948), `PromptTextIds`
+        (111399), `LayoutPromptChunks` (111468) and `EncodePromptList`
+        (111566) use one `FTokenizer`, one `FPadToken` and one
+        `FMaxTokenCount`. diffusers tokenizes the prompt once per
+        slot with that slot's tokenizer (ref 380-391). Recalled: the
+        two SDXL vocabularies are equal and `tokenizer_2` pads with
+        "!" (id 0) where `tokenizer` pads with `<|endoftext|>`.
+      - Negative prompt (ref 424-427). With no negative prompt and
+        `force_zeros_for_empty_prompt` true in `model_index.json`,
+        diffusers uses all-zero negative prompt embeds and an
+        all-zero negative pooled vector; otherwise it encodes the
+        negative prompt through both slots. `EnsureNegativePromptEmbeds`
+        (111824) always encodes `FNegativePrompt`.
+      - Denoise loop. Every UNet pass of every conditioner goes
+        through `TStableDiffusionConditioner.PredictPass` (112605),
+        which calls `TStableDiffusionPipeline.FillUNetInputs` (112459)
+        with the pass's `TStableDiffusionPassInputs` before
+        `PredictNoise`. That is the one place where the added
+        conditioning has to be written, and `sdpiPrompt in Inputs`
+        tells the prompt pass from the negative pass. One caller
+        skips it: `NullTextInversion` calls `SDUNetDenoise` directly
+        (111894).
+      - VAE. `ParseVaeDecoderConfigObject` reads `scaling_factor`
+        from `vae/config.json` (78031); `BuildVaeDecoder` divides by
+        it (78390), `BuildVaeEncoder` multiplies by it (85141) and
+        `EncodeVaeImage` uses `FVaeConfig.ScalingFactor` (110603). An
+        SDXL folder's 0.13025 therefore needs no code. The reader
+        ignores `latents_mean` / `latents_std` (ref 1276-1285;
+        recalled: null in the SDXL VAE). The fp16 overflow of the
+        SDXL VAE does not concern this library: `TNNet` computes in
+        FP32 on the CPU and in OpenCL, and diffusers itself decodes
+        that VAE in float32 (`force_upcast`, ref 1264).
+      - Scheduler. Recalled: `scheduler/scheduler_config.json` is
+        `EulerDiscreteScheduler`, scaled_linear betas 0.00085 to
+        0.012, `timestep_spacing` "leading", `steps_offset` 1,
+        epsilon prediction. `TNNetDiffusionScheduler.
+        CreateFromDiffusersConfig` (neuraldiffusion.pas:1010-1021)
+        reads the spacing and the offset, `DiffusersSchedulerSampler`
+        (3597) maps the class to `smEuler`, `InitialNoiseScale`
+        (2081) follows diffusers `init_noise_sigma` (ref
+        scheduling_euler_discrete.py:288), and
+        `TestStableDiffusionPipelineSamplers` (48504) has diffusers
+        parity for Euler on a leading, offset-1 config. No scheduler
+        work is planned.
+      - Memory (parameter counts recalled; x 4 bytes for FP32): UNet
+        2.57 B = 10.3 GB, slot 1 text encoder 695 M = 2.78 GB, slot 0
+        123 M = 0.49 GB, VAE 84 M = 0.33 GB; 13.9 GB of weights. The
+        pipeline builds each component when its stage starts and
+        frees it when the stage ends unless `LoadComponents` keeps
+        them, so the unkept peak is the UNet stage. Options that
+        exist and apply: `UNetInt8` / `TextEncoderInt8`
+        (`TNNet.QuantizeWeightsInt8` after an FP32 build, about 2.6
+        GB of UNet codes), `VaeTileSize` (`TiledVaeDecode` /
+        `TiledVaeEncode`), the weight owners of `LoadComponents`
+        (a size change reads no file), and MultiDiffusion windows
+        (`PanoramaWindowWidth`), which bound the UNet grid. The
+        pipeline has no attention slicing. Activation sizes at
+        1024x1024 that XL11 measures: one 128-channel VAE decoder
+        output is 0.5 GB and the VAE mid-block attention over 128 x
+        128 latent cells scores 16384 x 16384 pairs (1.07 GB); a
+        UNet self-attention head at the 64 x 64 grid scores 4096 x
+        4096 pairs (67 MB per head, 10 heads).
+      - OpenCL. After `EnableOpenCL[Device]`, `PrepareComponent`
+        (110246) calls `Net.EnableOpenCL` on each net the pipeline
+        builds (text encoder, UNet, VAE decoder and encoder, FP32 or
+        int8); the pipeline's own code writes the extra inputs into
+        `TNNetInput.Output` on the host and reads results with
+        `GetOutput` or after `ForceOutputOnRAM`. SDXL needs three
+        things there: slot 1 through the same `PrepareComponent`,
+        `ForceOutputOnRAM` on a hidden-state layer before the host
+        reads it (as `EncodeVaeImage` does at 110640), and the
+        add-embeds input written on the host as
+        `SDUNetFillGuidanceScale` writes its input. The CPU path is
+        complete in XL5 before any OpenCL test (XL6).
+      - Example. examples/StableDiffusion/StableDiffusion.lpr parses
+        its flags at 801-933, creates the pipeline at 1228 and
+        generates at 1791-1843 (`Generate` for one image;
+        `EncodePrompts` + `GenerateFromEmbeds` for `--repeat`,
+        inversion, edits and IC-Light). README.md:542 says SDXL is
+        not supported.
+      Design decisions the subtasks share:
+      - The pooled vector does not travel inside the prompt embeds
+        volume. It is pipeline state next to the negative prompt
+        embeds the pipeline already holds (`FNegativePromptEmbeds`):
+        one pooled vector for the prompt, one for the negative
+        prompt, and the time ids of each. `FillUNetInputs` writes
+        them. Every routine that takes `PromptEmbeds` keeps its
+        parameters, so the conditioners need no change.
+      - Slot 0 on an SDXL folder builds N - 1 - `ClipSkip` blocks and
+        the pipeline reads the input of `final_layer_norm`; slot 1
+        always builds all N blocks plus `text_projection` and the
+        pipeline reads hidden state N - 1 - `ClipSkip` and the
+        projected row at `ClipTextEosPosition`.
+      - One chunk of 77 tokens with no weights is the diffusers
+        result. Long prompts and A1111 weights keep working the way
+        they do for SD 1.x: each slot lays out and weights its own
+        chunks (`ApplyPromptWeights` per slot, before the
+        concatenation), and the pooled vector comes from the first
+        chunk. Open question: the installed diffusers package has no
+        SDXL long-prompt pipeline to compare with; "first chunk" is
+        the A1111 rule as recalled.
+      - An empty `NegativePrompt` with `ForceZerosForEmptyPrompt`
+        gives zero negative embeds. diffusers tells "no negative
+        prompt" from "" and encodes ""; this pipeline holds a string,
+        so a caller who wants "" encoded sets
+        `ForceZerosForEmptyPrompt := false`.
+      Colab subtasks (XL10-XL13) follow the "Colab procedure"
+      paragraph of the entry "GGUF Feature A", with these
+      differences: the recipe has one `hf:` item per file of the
+      SDXL folder, each with the `dest` of its own subfolder
+      (`/content/models/sdxl-base/unet/`, ...), because two items
+      with one file name in one `dest` are an error; `pip:` adds
+      `diffusers`, `transformers`, `safetensors`, `torch`; the
+      program to build is `examples/StableDiffusion/
+      StableDiffusion.lpi`; the first command on a new VM is
+      `schu-colab run NAME -- sh -c "free -g; nproc; df -h /content"`
+      (recalled: CPU High-RAM has about 51 GB of RAM). Local
+      subtasks (XL1-XL9) run under the 3 GB cap and each ends with
+      lazbuild -B and the default and -dAVX2 suites passing; XL5 and
+      XL6 also run the PoCL suite. Subtasks run in this order.
+  - [ ] XL1. Pico folder, diffusers oracle, and the UNet against
+        diffusers. New `tools/make_pico_sdxl_pipeline_fixture.py`,
+        importing `train_clip_bpe`, `write_tokenizer`, `perturb`,
+        `chw` and `rounded` from make_pico_sd_pipeline_fixture.py
+        the way make_pico_sd2_pipeline_fixture.py does. It saves a
+        real `StableDiffusionXLPipeline` of random-weight components
+        to `tests/fixtures/tiny_sdxl/` (target size below 1 MB, as
+        `tiny_sd15`): `text_encoder` = `CLIPTextModel`, 3 blocks,
+        hidden 16, quick_gelu; `text_encoder_2` =
+        `CLIPTextModelWithProjection`, 3 blocks, hidden 24, gelu,
+        `projection_dim` 20 (different from its hidden size on
+        purpose); `tokenizer_2` with pad token "!"; UNet with
+        `down_block_types` (`DownBlock2D`, `CrossAttnDownBlock2D`),
+        `use_linear_projection`, `transformer_layers_per_block`
+        [1, 2], `attention_head_dim` [2, 4], `cross_attention_dim`
+        40, `addition_embed_type` "text_time",
+        `addition_time_embed_dim` 8, `projection_class_embeddings_
+        input_dim` 68; VAE of two blocks with `scaling_factor`
+        0.13025; `EulerDiscreteScheduler` with the recalled SDXL
+        values; `force_zeros_for_empty_prompt` true. It writes
+        `tests/fixtures/tiny_sdxl_pipeline_io.json` from a float64
+        run: per slot the padded `input_ids` of three prompts (one
+        holding "!"), hidden state N - 1, hidden state N - 2 and,
+        for slot 1, `text_embeds`; `prompt_embeds`,
+        `pooled_prompt_embeds`, the encoded "" pair; `unet_check`
+        (sample, timestep, encoder_hidden_states, text_embeds,
+        time_ids, output of one `unet(...)` call); the unit-noise
+        `latents`, `timesteps`, `noise_pred_0`, `latents_after` each
+        step (divided by sqrt(sigma_next^2 + 1), the convention of
+        `tiny_sd15_samplers_io.json`) and `image`, at guidance 5.0
+        with the zero negative; the same run with `negative_prompt`
+        "blurry"; one run with `original_size` (24, 40),
+        `crops_coords_top_left` (2, 4), `target_size` (16, 16) and
+        `negative_original_size` (8, 8) + `negative_target_size`
+        (16, 16); one with `clip_skip` 1; and one at 32x16. Test in
+        TestNeuralPretrained.pas: `TestSDUNetSDXLDiffusersParity`
+        builds `tiny_sdxl/unet` with `BuildSDUNetFromSafeTensors`
+        and asserts `SDUNetDenoiseSDXL` on `unet_check` is within
+        1e-4 of the diffusers output. A failure here is a defect of
+        `BuildSDUNet` on the SDXL combination and is fixed in this
+        subtask. Depends on: nothing.
+  - [ ] XL2. `BuildClipTextTower` reports its hidden-state layers.
+        Add an overload with `out HiddenStateLayers:
+        TNNetLayerRefArr` (index k = the layer whose output is
+        hidden state k: the position-embedding layer, then
+        `NN.GetLastLayer()` after each `AddClipEncoderBlock`, 67288);
+        the existing signature calls it and drops the array. Add
+        `ClipCopyTokenRow(NetOutput: TNNetVolume; TokenPos: integer;
+        Row: TNNetVolume)` (the copy inside `ClipExtractEmbedding`,
+        which then calls it and normalizes; `EncodePooledPhrases`
+        111756 calls it instead of its own `Move`). Test
+        `TestClipTextTowerHiddenStates` on `tiny_sdxl/text_encoder_2`
+        and `tiny_sdxl/text_encoder` with the io file's `input_ids`:
+        `Length(HiddenStateLayers)` = N + 1; hidden states N - 1 and
+        N - 2 within 1e-4 of the oracle for both slots; for slot 1
+        the row of the projected output at `ClipTextEosPosition`
+        within 1e-4 of `text_embeds`. `TestClipParity` and
+        `TestStableDiffusionGLIGENPositionNetParity` unchanged.
+        Depends on XL1.
+  - [ ] XL3. Text encoder slots in `TStableDiffusionPipeline`, no
+        change of behaviour. Introduce `TSDTextEncoderSlot` (record:
+        tokenizer folder name, text encoder folder name, `Config:
+        TClipConfig`, `PadToken`, `Tokenizer`, the kept `Net`, its
+        `NetSeqLen` and `NetClipSkip`) and `FTextEncoderSlots:
+        array[0..1]` with `FTextEncoderCount` = 1. Move into slot 0
+        the fields `FTextConfig`, `FPadToken`, `FTokenizer`,
+        `FTextEncoder`, `FTextEncoderSeqLen`, `FTextEncoderClipSkip`
+        (13023-13061). The constructor's text block (110127-110154)
+        becomes one routine that fills a slot. `EnsureTokenizer`,
+        `AcquireTextEncoder`, `EncodeTokenIdLists`, `PromptTextIds`,
+        `LayoutPromptChunks` and `TokenizePrompt` take a `SlotPos`
+        (the public `TokenizePrompt` defaults it to 0);
+        `SetTextEncoderInt8`, `FreeKeptComponents`, `LoadComponents`
+        and `LoRAsChanged` loop over the slots. Textual inversion
+        (`FInversionTokens`, `RegisterInversionTokens`) stays on
+        slot 0. `FMaxTokenCount` stays one field. Properties
+        `TextConfig` (slot 0) kept; new `TextEncoderCount`. Tests:
+        no new one; `TestStableDiffusionPipelineTokens`,
+        `...FastTokenizer`, `...Embeds`, `...Parity`,
+        `...KeepLoaded`, `...Int8`, `TestStableDiffusion2Tokens`,
+        `TestStableDiffusionTextualInversionEmbeds`,
+        `TestStableDiffusionLongPromptEmbeds`,
+        `TestStableDiffusionClipSkipParity` and
+        `TestStableDiffusionGLIGENPipelineParity` pass with their
+        assertions untouched. Depends on: nothing (XL2 first keeps
+        the order simple).
+  - [ ] XL4. The pipeline opens an SDXL folder and encodes prompts.
+        `IsStableDiffusionPipelineClass` accepts
+        `StableDiffusionXLPipeline`. For a UNet config with
+        `UseAddEmbedding` the constructor fills slot 1 from
+        `tokenizer_2/` and `text_encoder_2/`, sets
+        `FTextEncoderCount` 2, and raises unless: both slots have
+        the same `model_max_length`; slot 0 hidden + slot 1 hidden =
+        `CrossAttentionDim` (replacing the check at 110181 for this
+        case); slot 1 `ProjectionDim` = `AdditionEmbedTextDim`;
+        `text_encoder` is not null in `model_index.json` (the
+        refiner layout); `vae/config.json` has null `latents_mean`.
+        It reads `force_zeros_for_empty_prompt` (default true) into
+        the new property `ForceZerosForEmptyPrompt` and sets
+        `GuidanceScale` 5.0 (ref 835). The "SDXL is not supported
+        yet" raise moves from the constructor to `RunSteps`, where
+        XL5 removes it. `AcquireTextEncoder` on an SDXL folder
+        builds per the design decision above, through the XL2
+        overload, and keeps the hidden-state layer and the
+        projection layer in the slot. `EncodeTokenIdLists` returns
+        the hidden state (after `ForceOutputOnRAM`) and, when asked,
+        the pooled row (`ClipTextEosPosition` with the slot's
+        `EosTokenId`, `ClipCopyTokenRow`). `EncodePromptList` gets
+        `const PooledEmbeds: array of TNNetVolume` (empty: none
+        wanted): it runs `PromptTextIds` / `LayoutPromptChunks` per
+        slot, raises when the slots disagree on a prompt's chunk
+        count, weights each slot's rows, and concatenates the two
+        slots' rows along the depth, slot 0 first. New public
+        overloads `EncodePrompt(Prompt, PromptEmbeds,
+        PooledEmbeds)` and `EncodePrompts(Prompts, Embeds,
+        PooledEmbeds)`. `SetClipSkip` (111673) bounds the value by
+        the smaller slot. `LoadTextualInversion` raises on an SDXL
+        folder (two embedding tables; see the follow-ups). Tests
+        (helper `CreateSDPipeline('tiny_sdxl')`):
+        `TestStableDiffusionXLConfig` (two slots, `DefaultImageSize`
+        16, `GuidanceScale` 5.0, `Sampler` = `smEuler`,
+        `ForceZerosForEmptyPrompt`, a copy of the folder with
+        `text_encoder` null raises); `TestStableDiffusionXLTokens`
+        (`TokenizePrompt` of both slots equals the oracle ids, pads
+        included); `TestStableDiffusionXLEmbeds` (prompt embeds and
+        pooled vector of the prompt and of "" within 1e-4);
+        `TestStableDiffusionXLClipSkipParity` (the `clip_skip` 1
+        case, prompt embeds within 1e-4 and the pooled vector equal
+        to the `clip_skip` 0 one). Depends on XL1-XL3.
+  - [ ] XL5. Added conditioning in the denoise loop; `Generate` on an
+        SDXL folder. `TSDUNetConditioningInputs` gets `AddEmbeds:
+        TNNetLayer`, set by `SDUNetConditioningInputs` (82073) to
+        input `SDUNetSkipInputBase(Config) - 1` when
+        `UseAddEmbedding`. `SDUNetFillAddEmbeds` gets an overload
+        that takes that layer instead of the net; the existing one
+        calls it. New pipeline state: `FPooledPromptEmbeds`,
+        `FNegativePooledEmbeds`, and a record `TSDXLSizeConditioning`
+        (original width and height, crop left and top, target width
+        and height; 0 = the image size) as properties
+        `SizeConditioning` and `NegativeSizeConditioning` (unset:
+        equal to `SizeConditioning`, ref 1140-1148). New
+        `SetPooledPromptEmbeds(Pooled)`; `SetNegativePromptEmbeds`
+        gets `Pooled: TNNetVolume = nil`. `FillUNetInputs` (112459)
+        calls the overload with the prompt's pooled vector and time
+        ids when `sdpiPrompt in Inputs`, else the negative ones;
+        `RunSteps` computes both time-id vectors from `Width`,
+        `Height` once and raises when the UNet has `UseAddEmbedding`
+        and no pooled vector was set. `EnsureNegativePromptEmbeds`
+        (111824): empty `NegativePrompt` with
+        `ForceZerosForEmptyPrompt` gives zero embeds of the
+        prompt's size and a zero pooled vector, otherwise it encodes
+        with `PooledEmbeds`. `Generate` (112543) encodes with the
+        pooled overload and sets the state. On an SDXL folder
+        `NullTextInversion` and `DenoiseEdit` raise (the first
+        bypasses `FillUNetInputs`, the second needs a second pooled
+        vector), and `ReadControlNetConfigFromJSONFile` (83623)
+        raises for a ControlNet config with `addition_embed_type`
+        (`BuildControlNet` builds no `add_embedding`).
+        `SDUNetDenoiseSDXL` stays for the two builder tests. Tests:
+        `TestSDUNetConditioningInputsLayout` (49611) extended with an
+        add-embeds UNet;
+        `TestStableDiffusionXLGuidedNoise` (`noise_pred_0` within
+        1e-4); `TestStableDiffusionXLParity` through
+        `CheckSDPipelineParity` (48451), which sets the pooled
+        vector when `UNetConfig.UseAddEmbedding`: latents after each
+        step and the image within 1e-4 for the zero-negative run,
+        the "blurry" run and the 32x16 run;
+        `TestStableDiffusionXLSizeConditioning` (the non-default
+        size run within 1e-4); `TestStableDiffusionXLRefusals`
+        (the four raises above and `GenerateFromEmbeds` with no
+        pooled vector). Depends on XL4.
+  - [ ] XL6. Kept components, int8 and OpenCL on the pico folder. No
+        new routine is expected; a failing assertion is a defect to
+        fix here. `TestStableDiffusionXLKeepLoaded`: after
+        `LoadComponents(16, 16)` `WeightFileLoadCount` is 4 (two
+        text encoders, UNet, VAE), two `Generate` calls equal the
+        unkept image bit for bit and read no file, and a change to
+        32x16 reads no file (the `CheckSD15KeptSizeChange` 52372
+        assertions on the pico folder). `TestStableDiffusionXLInt8`
+        (the `TestStableDiffusionPipelineInt8` 52607 sequence: both
+        slots and the UNet rebuilt once, image max |diff| to FP32
+        above 0 and below 0.05). `TestStableDiffusionXLOpenCL`
+        (-dOpenCL, PoCL): prompt embeds, pooled vector and image of
+        `Generate` against the CPU run, with the tolerance
+        `TestStableDiffusionPipelineFreeUOpenCL` (48901) uses, FP32
+        and int8, kept and unkept. Depends on XL5.
+  - [ ] XL7. img2img on an SDXL folder. `TStableDiffusionImg2Img`
+        runs unchanged: `EncodeVaeImage` scales by the config's
+        0.13025 and `RunSteps` truncates the Euler schedule
+        (`BuildImg2ImgSchedule`). The tool of XL1 gets
+        `--img2img-only`: `StableDiffusionXLImg2ImgPipeline` on the
+        pico folder (`requires_aesthetics_score` false, so its time
+        ids are the six of text-to-image, ref
+        pipeline_stable_diffusion_xl_img2img.py:845-861), strength
+        0.6, with the VAE sample noise and the initial noise
+        injected the way `tiny_sd15_img2img_io.json` is produced;
+        output `tests/fixtures/tiny_sdxl_img2img_io.json`. Test
+        `TestStableDiffusionXLImg2ImgParity`: latents after each
+        step and the image within 1e-4. Depends on XL5.
+  - [ ] XL8. LoRA files on an SDXL folder. `AcquireTextEncoder`
+        passes `SDTextEncoderLoRAStripPrefixes` (18687:
+        `text_encoder.`, `lora_te_`, `lora_te1_`) for every slot;
+        slot 1 needs `text_encoder_2.` and `lora_te2_`. Put the
+        prefix list in `TSDTextEncoderSlot`. The UNet side
+        (`SDUNetLoRAStripPrefixes`, skip prefixes `text_encoder`,
+        `lora_te`) already skips both slots' keys. The tool of XL1
+        gets `--lora-only`, following the `tiny_sd15_lora` section
+        of make_pico_sd_conditioning_fixtures.py (peft 0.21.1 is in
+        the venv): `tests/fixtures/tiny_sdxl_lora/peft.safetensors`
+        from `StableDiffusionXLPipeline.save_lora_weights` with UNet
+        and both text encoder layers, `kohya.safetensors` with
+        `lora_unet_` / `lora_te1_` / `lora_te2_` keys in diffusers
+        module names, and `tiny_sdxl_lora_io.json` from
+        `load_lora_weights` + `fuse_lora`. Test
+        `TestStableDiffusionXLLoRAParity`: prompt embeds, pooled
+        vector and image within 1e-4 for both files, and a count
+        assertion that no LoRA key of either file was left
+        unmerged. Depends on XL5.
+  - [ ] XL9. examples/StableDiffusion drives an SDXL folder. New
+        flags `--original-size WxH`, `--target-size WxH`, `--crop
+        TOP,LEFT`, the three with a `--negative-` prefix, and
+        `--encode-empty-negative` (`ForceZerosForEmptyPrompt :=
+        false`); each raises on a folder with one slot. The
+        `--guidance` default comes from the pipeline (5.0 on SDXL).
+        Every `EncodePrompts` + `GenerateFromEmbeds` path of
+        1791-1843 that stays legal on SDXL (`--repeat`,
+        `--invert-image` without `--null-text`) uses the pooled
+        overload and `SetPooledPromptEmbeds`. `--freeu sdxl` preset
+        (0.6, 0.4, 1.1, 1.2; this closes the FreeU `sdxl` item
+        below). The start-up lines print both text encoders.
+        README.md: a "## SDXL" section (what the pipeline reads
+        from the folder, the size-conditioning flags, the zero
+        negative, what is refused), the Checkpoints row (542) and
+        the Limits list. Acceptance, each under `ulimit -v 3145728`:
+        `StableDiffusion --model tests/fixtures/tiny_sdxl --steps 2`
+        writes a PNG and exits 0; the same with `--repeat 2
+        --stats`, with `--negative blurry`, with `--init-image`,
+        with `--original-size 32x32 --crop 2,4`, and with
+        `--int8`; `--embedding`, `--edit-prompt`, `--null-text` and
+        `--controlnet` each exit non-zero with the pipeline's
+        message; the three test suites pass. Depends on XL5-XL8.
+  - [ ] XL10. Real checkpoint against diffusers (Colab, CPU
+        High-RAM). Checkpoint (repository and file names recalled):
+        `stabilityai/stable-diffusion-xl-base-1.0`, the F32 files
+        `unet/diffusion_pytorch_model.safetensors` (10.3 GB),
+        `text_encoder/model.safetensors`,
+        `text_encoder_2/model.safetensors`,
+        `vae/diffusion_pytorch_model.safetensors`, the six config
+        files and the two tokenizer folders; not the `fp16` variant
+        files and not `sd_xl_base_1.0.safetensors`. First, on the
+        downloaded files, check every recalled fact of this entry
+        and correct the entry where it is wrong: file names and
+        sizes; `text_encoder_2/config.json` (`eos_token_id`,
+        `hidden_act`, `projection_dim`, 32 blocks); the pad tokens
+        and whether the tokenizer folders hold a `tokenizer.json`;
+        the scheduler config; `vae/config.json` (`scaling_factor`
+        0.13025, `latents_mean`); `force_zeros_for_empty_prompt`;
+        the UNet config keys `ReadSDUNetConfigFromJSONText` raises
+        on. New `tools/sdxl_diffusers_reference.py --model DIR
+        --out DIR --prompt P [--negative N] --width W --height H
+        --steps S --guidance G --seed K`: `StableDiffusionXLPipeline.
+        from_pretrained(DIR, torch_dtype=torch.float32,
+        add_watermarker=False)` on the CPU; writes `reference.json`
+        (the arguments, the scheduler class and config) and `.npy`
+        files: both slots' ids, prompt embeds, pooled vector, the
+        negative pair, the unit-noise latents, the guided noise
+        prediction of step 0, the latents after each step in the
+        scale of XL1, the image. New opt-in test
+        `TestStableDiffusionXLRealCheckpointAgainstDiffusers`,
+        skipped unless `NEURAL_SDXL_DIR` and
+        `NEURAL_SDXL_REFERENCE_DIR` are set (the
+        `NEURAL_KOKORO82M_DIR` pattern, TestNeuralPretrained.pas:
+        26464; `LoadVolumeFromNpy`, neuralnumpy.pas:76;
+        `ComputePSNR`, neuralimagemetrics.pas:189). It reads
+        `reference.json` and asserts: (a) both slots' ids equal;
+        (b) prompt embeds and pooled vector: max |diff| below 1e-3 x
+        max |reference|; (c) the guided noise prediction of step 0
+        from the reference latents: max |diff| below 2e-3 x max
+        |reference|; (d) the image after all steps from the
+        reference latents: PSNR above 35 dB. Reference run: "a
+        photo of an astronaut riding a horse on mars", no negative
+        prompt, 1024x1024, 10 steps, guidance 5.0. If one Pascal
+        UNet pass at 1024x1024 takes more than 15 minutes, (d) runs
+        at 512x512 and the report says so. The subtask ends when
+        (a)-(d) pass in FP32; report seconds per UNet pass, peak
+        RSS (`/usr/bin/time -v`) and the cost. Depends on XL9.
+  - [ ] XL11. Memory and time at 1024x1024 (Colab, CPU High-RAM, the
+        VM of XL10). `/usr/bin/time -v StableDiffusion --model
+        /content/models/sdxl-base --size 1024 --steps 4 --stats`
+        for three rows: FP32; `--int8`; `--int8 --vae-tile 512`.
+        Per row: peak RSS, seconds per UNet pass, seconds of the
+        VAE decode, and which stage held the peak (`VmHWM` of
+        `/proc/PID/status` read at each `--stats` stage line; add
+        that read to the example's phase reporter if it is not
+        there). Then 20 steps FP32 and `--int8` from one seed: PSNR
+        of the int8 image against the FP32 image. Acceptance: the
+        `--int8` peak is at least 5 GB below the FP32 peak (a
+        smaller gap means `QuantizeWeightsInt8` or the pipeline
+        keeps FP32 UNet weights alive; find and fix it here); the
+        `--vae-tile 512` peak is not above the `--int8` peak; the
+        table and the PSNR are in README.md "## SDXL". If the third
+        row's peak is above 16 GB, name the stage and the layers
+        that hold it and add a follow-up item here (attention
+        slicing in `TNNetScaledDotProductAttention`, or freeing
+        layer outputs during the UNet forward); do not build it in
+        this subtask. Depends on XL10.
+  - [ ] XL12. `--gpu` on a real checkpoint (Colab, L4). No SD UNet or
+        VAE of real size has run under OpenCL yet (pico tests on
+        PoCL only), so defects found here may not be SDXL-specific;
+        fix them here. First `nvidia-smi` for the device memory
+        (recalled: about 22.5 GB; the FP32 UNet weights are 10.3
+        GB). Runs at 1024x1024, 10 steps, the prompt and seed of
+        XL10, each with and without `--gpu` (the example has no
+        `--cpu` flag): FP32, then `--int8`. Acceptance: PSNR of the
+        `--gpu` image against the image of the same run without
+        `--gpu` above 35 dB in FP32 and in int8; seconds per
+        UNet pass and peak device memory (`nvidia-smi
+        --query-gpu=memory.used` polled once a second) for both
+        `--gpu` rows in the README table of XL11. A `--gpu` FP32
+        run that exceeds device memory is reported as that result
+        and the int8 row decides the subtask. Depends on XL11.
+  - [ ] XL13. SDXL-Turbo (Colab, CPU High-RAM). Recalled:
+        `stabilityai/sdxl-turbo` is an SDXL folder with the base
+        architecture, `EulerAncestralDiscreteScheduler` with
+        `timestep_spacing` "trailing", meant for 1 to 4 steps at
+        512x512 with guidance 0.0; check that the repository is
+        ungated and has F32 files before anything else, and stop
+        with that finding if not. No code change is expected:
+        `DiffusersSchedulerSampler` maps the class to
+        `smEulerAncestral`, `InitialNoiseScale` covers trailing
+        spacing, and guidance 0 runs no negative pass. The tool of
+        XL10 gets `--step-noise`, which records the noise each
+        Euler a step draws (patch `randn_tensor` as
+        make_pico_sd_pipeline_fixture.py does for its Euler a
+        case); the opt-in test replays it through
+        `OnAncestralNoise`. Acceptance with the test of XL10 on two
+        reference folders: 1 step, guidance 0, 512x512: (a)-(c) and
+        image PSNR above 35 dB; 4 steps with replayed noise: PSNR
+        above 30 dB. README.md gets the row. Depends on XL10.
+  - What the other pipeline features do on an SDXL folder after
+    XL5 (none has a subtask; each is one open item):
+    - Same code path as SD 1.x, not tested on SDXL: the other
+      samplers (DDIM, PNDM, Euler a, DPM++ 2M, Karras sigmas, LCM
+      with an LCM-LoRA), PAG, SAG, DeepCache, FreeU, MultiDiffusion
+      windows, tiled VAE encode, DDIM inversion (`InvertLatents`),
+      `TStableDiffusionDifferentialImg2Img`, and the 4-channel
+      blend of `TStableDiffusionInpainter` (diffusers
+      `StableDiffusionXLInpaintPipeline` is the reference for a
+      pico parity test). A 9-channel SDXL inpainting UNet goes
+      through `AcceptsUNetInChannels` as on SD 1.x; untested.
+    - Few-step UNets shipped as a file to put in `unet/`
+      (SDXL-Lightning, recalled: `ByteDance/SDXL-Lightning`, Euler
+      with trailing spacing) or as a LoRA: no code is expected
+      after XL8 and XL13; not measured.
+    - Refused on SDXL, with what each needs: textual inversion
+      (recalled: SDXL embedding files hold one table per slot,
+      `clip_l` and `clip_g`; `FInversionVectors` is per pipeline);
+      Prompt-to-Prompt (a pooled vector for the edit prompt);
+      null-text inversion (`NullTextInversion` must fill the
+      add-embeds input); ControlNet (`BuildControlNet` must build
+      `add_embedding` and the conditioner must pass the added
+      conditioning); T2I-Adapter XL, IP-Adapter SDXL and
+      `StableDiffusionXLInstructPix2PixPipeline` (not examined).
+    - kohya SDXL LoRA files that name UNet modules by the original
+      block names (`lora_unet_input_blocks_...`, recalled):
+      diffusers maps them in `loaders/lora_conversion_utils.py`
+      (in the venv); port that mapping and run one real community
+      file on Colab.
+  - Out of scope, with the reason:
+    - The SDXL refiner (`StableDiffusionXLImg2ImgPipeline` with
+      `requires_aesthetics_score`): its UNet takes five time ids
+      (original size, crop, aesthetic score), which
+      `ReadSDUNetConfigFromJSONText` and `SDUNetFillAddEmbeds`
+      cannot express (both fix six); it has slot 1 only; and base
+      plus refiner needs `denoising_end` / `denoising_start`. XL4
+      makes the constructor refuse that folder.
+    - Single-file `.safetensors` checkpoints
+      (`sd_xl_base_1.0.safetensors`, Civitai files): the pipeline
+      reads a diffusers folder for SD 1.5 too; a single-file reader
+      is a separate entry covering SD 1.5 and SDXL together.
+    - `*.fp16.safetensors` variant files: see the F16 item below;
+      XL10 uses the F32 files.
+    - Attention slicing: the pipeline has none for SD 1.5; XL11
+      decides whether SDXL needs it.
+
+- [ ] bitsandbytes 4-bit checkpoints as `save_pretrained` writes them (NF4
+      and FP4, with and without double quantization) load through
+      `BuildFromPretrained`, ChatTerminal and ChatServer (plan written
+      2026-11-30; replaces the old "NF4 double-quantized absmax" item). In
+      this entry "bnb 4-bit file" means a safetensors file that a
+      bitsandbytes 4-bit `save_pretrained` wrote, "quantized linear" means
+      one `nn.Linear` weight that bitsandbytes stored as 4-bit codes,
+      "sibling tensors" means the extra tensors bitsandbytes stores next to
+      it, and "decode" means turning the 4-bit codes into FP32 values.
+      State of the code, read on branch a20:
+      - `DequantizeNF4` (neuralnf4.pas:101) decodes a whole tensor from packed
+        codes and an FP32 absmax array with the built-in NF4 codebook
+        `cNF4Code`. It has no FP4 codebook and no way to start at an element
+        other than 0.
+      - `IsNF4QuantizedTensor` (neuralpretrained.pas:21284) and
+        `LoadNF4QuantizedTensorFlat` (21308) are called from two places only:
+        `LoadLlamaLinearWeights` (21647, 21704, 21718, 21830, 21845) and
+        `StageTensorSlabFlat` (21522). So the builders that load every linear
+        through `LoadLlamaLinearWeights` accept the form the fixture
+        `pico_nf4_linear.safetensors` has (U8 `weight` + F32 `weight.absmax`,
+        nothing else); every other importer raises 'unsupported dtype "U8"'
+        from `TNNetSafeTensorsReader.LoadTensorFlat` (neuralsafetensors.pas:
+        1195) or fails its `[out, in]` shape check. The route is in the
+        Llama linear loader, not in the tensor reader.
+      - `LoadNF4QuantizedTensorFlat` raises (21318-21328) when
+        `.nested_absmax`, `.nested_quant_map`, `.quant_state.bitsandbytes__nf4`
+        or `.quant_state.bitsandbytes__fp4` exists, or `.absmax` is not F32.
+        It takes the block size as the constant 64 and never reads
+        `.quant_map`.
+      - A quantized linear answers `CanStreamTensorRows` false, so
+        `LoadLlamaLinearWeights` switches off the direct int8 route (21704)
+        and the row-stream route (21830), decodes the whole `[SrcRows,
+        InDim]` tensor to FP32 per call, and takes the FP32 route
+        (`EnsureWritableImportWeights`, 21730).
+      - `TNNetLoRAMergeReader.ReadAdapterModules` (22508-22514) refuses a
+        base tensor whose dtype is not F32/F16/BF16, so a LoRA adapter over
+        a bnb 4-bit file raises.
+      - Nothing reads `quantization_config` from `config.json`, and nothing
+        handles the bitsandbytes 8-bit form (`grep` for `SCB`, `load_in_8bit`
+        in `neural/` finds nothing): an 8-bit file raises 'unsupported dtype
+        "I8"'.
+      - Tensors bitsandbytes leaves unquantized (embeddings, LM head, norms,
+        biases) need no code: `ReadElementsInto` (neuralsafetensors.pas:1155)
+        decodes F32, F16 and BF16 per tensor, so mixed dtypes in one file
+        already load.
+      What a bnb 4-bit file holds. Read in the local transformers 5.17.0
+      source (`quantizers/quantizer_bnb_4bit.py`, `get_weight_conversions`):
+      the loader collects seven keys per quantized linear: `weight`,
+      `weight.absmax`, `weight.quant_map`, `weight.nested_absmax`,
+      `weight.nested_quant_map`, `weight.quant_state.bitsandbytes__nf4`,
+      `weight.quant_state.bitsandbytes__fp4`. bitsandbytes itself is not
+      installed in `~/x`, so everything in the next list is RECALLED from
+      `bitsandbytes/functional.py` (`QuantState.as_dict`, `quantize_4bit`,
+      `dequantize_4bit`) and BN1 checks each line against the real library
+      before any Pascal changes:
+      - `weight`: U8, shape `[ceil(n/2), 1]`, two codes per byte, high
+        nibble = even element, over the matrix flattened row-major.
+      - `weight.quant_map`: F32 `[16]`, the codebook (NF4 or FP4 values).
+      - `weight.quant_state.bitsandbytes__<type>`: U8 `[len]`, the UTF-8
+        bytes of a JSON object with `quant_type`, `blocksize` (64), `dtype`
+        (dtype of the original weight, e.g. "float16"), `shape` (`[out,
+        in]`), and for double quantization `nested_blocksize` (256),
+        `nested_dtype`, `nested_offset`. bitsandbytes writes it for EVERY
+        quantized linear, single or double.
+      - Single quantization: `weight.absmax` is F32 `[ceil(n/64)]`. Decode:
+        `quant_map[code] * absmax[element div 64]`.
+      - Double quantization (`bnb_4bit_use_double_quant`): `weight.absmax` is
+        U8 `[ceil(n/64)]`, `weight.nested_absmax` F32 `[ceil(blocks/256)]`,
+        `weight.nested_quant_map` F32 `[256]`. Decode of block b:
+        `absmax[b] = nested_quant_map[code_b] * nested_absmax[b div 256] +
+        nested_offset`.
+      - Open question for BN1: whether `weight.quant_map` of an FP4 file
+        holds the values the bitsandbytes FP4 kernel multiplies by, in the
+        kernel's code order. If not, the FP4 codebook is a constant taken
+        from the kernel instead of from the file.
+      Consequence, if the recalled list holds: the present guard refuses
+      every real bnb 4-bit file, not only the double-quantized ones, because
+      `quant_state.bitsandbytes__nf4` is always there. The form the fixture
+      `pico_nf4_linear.safetensors` has is a form bitsandbytes never writes.
+      Design decisions for the subtasks:
+      - The decode moves into a tensor reader, `TNNetBnb4bitReader`, built
+        the way `TNNetGGUFReader` (neuralgguf.pas:168) serves its quantized
+        dtypes: logical `[out, in]` shape, FP32 from `LoadTensorFlat`, FP32
+        row ranges from `LoadTensorRowsFlat`. `CreatePretrainedTensorReader`
+        (19064, 170 call sites) returns it, so every builder that opens its
+        checkpoint there accepts a bnb 4-bit file without a change, the
+        direct int8 and int4 row routes work, and the Llama loader keeps no
+        NF4 branch. The three places that call
+        `TNNetSafeTensorsReader.Create` directly (neuralpretrained.pas:79790,
+        79931, 115848) and `.bin` files (`TNNetTorchBinReader`) stay as they
+        are.
+      - Int4 weights: `TNNetVolumeQuant4` (neuralvolume.pas:1117) is the
+        Q4_0 layout: codes `(q - 8) * scale`, 16 evenly spaced levels, one
+        scale per block of 32 inside a row. NF4 and FP4 have 16 unevenly
+        spaced levels and one absmax per block of 64 over the flattened
+        matrix, so no scale makes a Q4_0 block equal to an NF4 block and the
+        copy that `NeuralImportInt4FromQ4_0` does for GGUF Q4_0 is not
+        possible. Under `--int4` the route is: the reader decodes rows to
+        FP32, `NeuralImportInt4FromRows` quantizes each row to Q4_0. The
+        weights are quantized twice; BN6 measures the cost. With row
+        streaming the FP32 held during load is one chunk of about 4 MB of
+        rows (`ChunkRows`, 21748), not the tensor. Keeping the NF4 codes in
+        the loaded `TNNet` would need a new weight row format with its own
+        kernels; this entry does not plan it.
+      - `quantization_config` in `config.json`: the reader does not read it.
+        `quant_state` states type, block size, shape and nesting per tensor;
+        `bnb_4bit_compute_dtype` only sets the dtype bitsandbytes computes
+        in. The reference tool of BN6 reads it to configure transformers.
+      - bitsandbytes 8-bit files (`load_in_8bit`; keys `weight` I8, `SCB`,
+        `weight_format`, read in `quantizer_bnb_8bit.py:173`): decoding is
+        not in this entry. BN4 makes the reader factory raise an error that
+        names the format. For a later entry: transformers decodes it as
+        `weight * SCB[row] / 127` (`integrations/bitsandbytes.py`,
+        `dequantize_bnb_weight`).
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies
+      to BN1 and BN6 with these differences: machine `schu-colab new NAME
+      --gpu T4` (bitsandbytes needs CUDA on the versions where its CPU 4-bit
+      kernels are missing; T4 is the cheapest CUDA machine); the recipe adds
+      `pip: [bitsandbytes, accelerate, peft]`. Repository names below are
+      RECALLED: `unsloth/SmolLM2-135M-Instruct-bnb-4bit`,
+      `unsloth/Qwen2.5-0.5B-Instruct-bnb-4bit`,
+      `unsloth/gemma-2-2b-it-bnb-4bit`; BN1 checks that each exists and is
+      ungated, and replaces a missing one with another `*-bnb-4bit`
+      repository of the same base model. Subtasks run in this order; each
+      local one ends with lazbuild -B and the default and -dAVX2 suites
+      passing under the 3 GB cap.
+  - [ ] BN1. The format, settled with real bitsandbytes, and pico fixtures
+        from it (Colab, T4). New `tools/make_pico_bnb_fixture.py` (replaces
+        `tools/make_pico_nf4_fixture.py`'s safetensors output; the
+        `pico_nf4.json` part stays). It builds one random `LlamaForCausalLM`
+        (hidden 64, intermediate 272, 1 layer, 4 heads, 2 KV heads, vocab
+        64, 32 positions; `gate_proj` then has 272 absmax blocks, which is
+        two nested blocks), and writes under `tests/fixtures/pico_bnb/`
+        five folders through `BitsAndBytesConfig` + `save_pretrained`:
+        `nf4`, `nf4_dq`, `fp4`, `fp4_dq` quantized from the float32 net and
+        `nf4_dq_f16` quantized from the float16 net. Per folder:
+        `model.safetensors`, `config.json`, `dequant.safetensors` (F32, same
+        names, `bnb.functional.dequantize_4bit` of every quantized linear),
+        `logits.json` (transformers logits for three fixed id sequences,
+        `bnb_4bit_compute_dtype` float32), `listing.json` (name, dtype,
+        shape of every tensor and the decoded `quant_state` text). It also
+        writes `pico_bnb/int8_keys.safetensors` (three tensors
+        `model.layers.0.self_attn.q_proj.weight` I8, `.SCB`,
+        `.weight_format`, made with numpy). The tool carries its own numpy
+        decode following the recalled list above and prints, per folder, max
+        |numpy decode - `dequant.safetensors`|. Also on the VM: download the
+        three recalled repositories and print the listing of one quantized
+        linear of each. Acceptance: the numpy decode is within 1e-6 of
+        bitsandbytes in the four float32 folders, and the measured max
+        relative difference of `nf4_dq_f16` is written into this entry
+        (bitsandbytes decodes into the `dtype` of `quant_state`, so that
+        reference is FP16); every recalled line above and the FP4 open
+        question is marked confirmed or corrected in this entry; the
+        committed files total under 1 MB; the three repository names are
+        confirmed or replaced here. If a line was wrong, correct BN2-BN6 in
+        this entry before closing BN1. Depends on: nothing.
+  - [ ] BN2. Decode of an element range with a given codebook, and the
+        absmax of double quantization. In neuralnf4.pas add
+        `DequantizeBnb4bit(Codes: PByte; Codebook, Absmax: PSingle;
+        FirstElement, NumElements: Int64; Dest: PSingle; BlockSize: Int64)`:
+        `Codes` and `Absmax` point at the byte and the block scale that hold
+        element `FirstElement`. It is the loop of `DequantizeNF4` (101-153)
+        with the codebook as a parameter and a start inside a block and
+        inside a byte; that loop already handles a block that starts on a
+        low nibble. `DequantizeNF4` becomes a call to it with `cNF4Code` and
+        `FirstElement` 0, so the three `TestNF4Dequant*` tests stay
+        unchanged. Add `DecodeBnbNestedAbsmax(AbsmaxCodes: PByte;
+        NestedQuantMap, NestedAbsmax: PSingle; FirstBlock, NumBlocks,
+        NestedBlockSize: Int64; NestedOffset: single; Dest: PSingle)` with
+        the formula BN1 confirmed. Correct the unit header (19-25), which
+        says double quantization is unsupported. Tests in
+        TestNeuralPretrained.pas: `TestBnb4bitDequantElementRange` (n = 200,
+        block sizes 64 and 7: every `(FirstElement, NumElements)` range is
+        bit-equal to the same span of the whole decode) and
+        `TestBnbNestedAbsmaxAgainstBitsandbytes` (for `gate_proj` of
+        `pico_bnb/nf4_dq`: `DecodeBnbNestedAbsmax` then `DequantizeBnb4bit`
+        on the raw tensors gives `dequant.safetensors` within 1e-6).
+        Depends on BN1.
+  - [ ] BN3. `TNNetBnb4bitReader = class(TNNetSafeTensorsReader)` in
+        neuralnf4.pas (the unit gains `neuralsafetensors`, `neuralvolume`,
+        `fpjson`; `TNNetGGUFReader` is the model for a format unit that owns
+        its reader). `Create(pFileName)` calls the inherited constructor,
+        so single files and `model.safetensors.index.json` shards both
+        open, then for every tensor named `X.quant_state.bitsandbytes__nf4`
+        or `__fp4`: parses the JSON; checks `X` is U8 with `ceil(n/2)` bytes
+        and that the sibling tensors the JSON implies exist with the
+        expected dtype and element count (a missing one, or a `weight`
+        stored in another `bnb_4bit_quant_storage` dtype, raises
+        `ENF4Error` naming the tensor); keeps per quantized linear the
+        codebook, the block size, and for double quantization
+        `nested_quant_map`, `nested_absmax` and the offset; sets the
+        `FTensors` entry of `X` to the logical shape and to dtype 'NF4' or
+        'FP4'; removes the sibling tensors from the name table (the
+        compaction `RemoveTensorsWithPrefix`, neuralsafetensors.pas:965,
+        does for a prefix). It does not hold a whole absmax array per
+        tensor: a 7B checkpoint has about 1e8 blocks. Overrides:
+        `CanStreamTensorRows` (true for a quantized linear, inherited
+        otherwise), `LoadTensorRowsFlat` (reads the code bytes and the
+        absmax span of the requested elements through a staging buffer of
+        `NeuralLoaderStageBytes`, then BN2's two routines), `LoadTensorFlat`
+        (the same over all rows). Public `QuantizedTensorCount`,
+        `QuantType(const pName)`, `IsDoubleQuantized(const pName)`. Tests:
+        `TestBnb4bitReaderAgainstBitsandbytes` (five folders: every tensor
+        of `dequant.safetensors` equals `LoadTensorFlat` within 1e-6, for
+        `nf4_dq_f16` within the relative number BN1 recorded; `DimSize`
+        gives `[out, in]`; `HasTensor` is false for each sibling tensor; an
+        F16 embedding of `nf4_dq_f16` loads through the inherited path) and
+        `TestBnb4bitReaderRowRanges` (rows 0..0, a middle range with an odd
+        first row, and the last row of `gate_proj` are bit-equal to the same
+        rows of `LoadTensorFlat`). Depends on BN2.
+  - [ ] BN4. `CreatePretrainedTensorReader` returns the reader, and the old
+        route goes. In neuralpretrained.pas:19064, after the safetensors
+        reader opens: if any tensor name ends in
+        `.quant_state.bitsandbytes__nf4` / `__fp4`, free it and return
+        `TNNetBnb4bitReader.Create(FileName)`; if any name ends in `.SCB`
+        beside an I8 `weight`, raise `EPretrainedImportError` saying the
+        file is a bitsandbytes 8-bit (LLM.int8) checkpoint and that the
+        4-bit form or the original loads. Add the unit variable
+        `NeuralPretrainedBnb4bitTensorCount` beside
+        `NeuralImportInt4LayerCount` (19005, same zero-before, read-after
+        use); the factory adds `QuantizedTensorCount` to it. Delete
+        `IsNF4QuantizedTensor`, `LoadNF4QuantizedTensorFlat` (declarations
+        566-571, bodies 21278-21355) and their five uses in
+        `LoadLlamaLinearWeights`; `StageTensorSlabFlat` (21522) keeps only
+        `Reader.LoadTensorFlat`; correct the comments that list packed NF4
+        among the readers with no row view (21574, 21826, 24916, 76405).
+        Delete `TestNF4ImporterLinearParity`,
+        `TestNF4ImporterRejectsDoubleQuant` and the fixtures
+        `pico_nf4_linear.*`, `pico_nf4_doublequant.safetensors`. In
+        `TChatEngine.LoadModel` (neuralchatengine.pas:2341-2354) zero the
+        counter before the build and, when it is above 0, print one
+        `Notice` after it: the count, and that under `--int8` / `--int4`
+        the rows are quantized a second time. Tests:
+        `TestBuildFromPretrainedBnb4bitLogitParity` (`BuildFromPretrained`
+        on each of the five folders, FP32: logits within 1e-4 of
+        `logits.json`, and for `nf4_dq_f16` equal argmax with max |logit
+        difference| < 0.05; the counter reads 7; with `pQuantizeInt8` the
+        argmax equals the FP32 argmax at every position and no projection
+        layer holds FP32 weights; with `NeuralImportInt4FromRows` set,
+        `NeuralImportInt4FromRowsLayerCount` is above 0 and
+        `NeuralImportInt4LayerCount` stays 0) and
+        `TestBnb8bitCheckpointRaises`
+        (`int8_keys.safetensors`). Depends on BN3.
+  - [ ] BN5. A LoRA adapter over a bnb 4-bit file (the usual pairing: QLoRA
+        adapters name a `*-bnb-4bit` repository as their base).
+        `TNNetLoRAMergeReader.ReadAdapterModules` (22508-22514) tests the
+        base dtype against F32/F16/BF16; replace that test with
+        `FBase.CanStreamTensorRows(BaseName)`, which is the same condition
+        for `TNNetSafeTensorsReader` (neuralsafetensors.pas:1228) and is
+        also true for a quantized linear of `TNNetBnb4bitReader`. Check
+        first that `TNNetGGUFReader` bases still behave as
+        `TestLoRAMergeRejectsUnsupportedAdapters` expects, and keep the
+        refusal for them if that test needs it. Test
+        `TestLoRAMergeOverBnb4bitBase`: the test writes a rank-2 adapter for
+        `q_proj` and `v_proj` of `pico_bnb/nf4_dq` with
+        `TNNetSafeTensorsWriter` plus an `adapter_config.json`; the merged
+        `LoadTensorFlat` and a middle `LoadTensorRowsFlat` range equal the
+        reader's rows plus `(alpha / r) * B @ A` computed in the test,
+        within 1e-6; `BuildFromPretrained(..., pLoRAAdapterDir)` builds and
+        its logits differ from the adapter-free build. Depends on BN4.
+  - [ ] BN6. Real bnb 4-bit files against bitsandbytes and transformers
+        (Colab, T4). New `tools/bnb_reference.py`, run on the VM per
+        repository: loads it with transformers + bitsandbytes on CUDA with
+        the file's `quantization_config` but `bnb_4bit_compute_dtype`
+        float32; saves `dequantize_4bit` of the seven quantized linears of
+        the first and the last block as F32 safetensors, with
+        `quant_state.dtype` set to float32 first so that the reference is
+        FP32 (RECALLED that `dequantize_4bit` picks its kernel from that
+        field; if it does not, keep the file's dtype and use the relative
+        number of BN1); saves logits for 64 fixed ids, the ids of one fixed
+        two-message chat rendered with the repository's template, and 32
+        greedy ids. New opt-in test
+        `TestBnb4bitRealCheckpointAgainstBitsandbytes` (`NEURAL_BNB_DIR`,
+        `NEURAL_BNB_REFERENCE`; the `NEURAL_KOKORO82M_DIR` pattern,
+        TestNeuralPretrained.pas:26464). Acceptance on the three
+        repositories BN1 confirmed: (a) every saved tensor equals
+        `TNNetBnb4bitReader.LoadTensorFlat` within 1e-6; (b)
+        `BuildFromPretrained` FP32 has the transformers argmax at all 64
+        positions and max |logit difference| < 0.05; (c) `TChatEngine` with
+        `--greedy --fp32` produces the same prompt ids and the same first
+        16 generated ids. Then measure `ChatTerminal DIR --greedy --stats -p
+        "..." --max-new-tokens 128` on the Qwen2.5-0.5B repository under
+        `--fp32`, `--int8`, `--int4`, and under the same three flags on the
+        original `Qwen/Qwen2.5-0.5B-Instruct`: load seconds, peak RSS
+        (`/usr/bin/time -v`), decode tok/s, and how many of the 128 ids
+        equal that directory's `--fp32` ids. The 2x3 table and the
+        `Notice` text go into `examples/ChatTerminal/README.md`; start
+        ChatServer once on the bnb directory and record that it answers one
+        request. A failed (a)-(c) is a defect to fix in this subtask.
+        `--gpu` is not measured: after the load the `TNNet` holds FP32,
+        int8 or int4 rows like any other checkpoint. Depends on BN4.
+
+- [ ] SentencePiece `precompiled_charsmap`: `TNeuralHFTokenizer` applies it
+      from a `tokenizer.json` (`"Precompiled"` normalizer) and from a raw
+      `.model` (`normalizer_spec`), and loads the normalizer / pre-tokenizer
+      entries that real files put next to it (plan written 2026-11-30;
+      replaces the old one-paragraph item). In this entry "charsmap" means
+      the `precompiled_charsmap` byte string, "tokenizers procedure" means
+      the way the `tokenizers` crate applies a charsmap, "SentencePiece
+      procedure" means the way SentencePiece applies it; the two give
+      different text and each file format needs its own. Line numbers are
+      neural/neuralhftokenizer.pas unless a file is named.
+      State of the code, read on branch a20:
+      - `AddNormalizer` (1830-1890) accepts Sequence, Prepend, Replace,
+        Lowercase, BertNormalizer, NFC/NFD/NFKC/NFKD and raises 'Unsupported
+        normalizer type' for the rest (1889). It does not keep the order of
+        a Sequence: it writes `FNormUnicodeForm`, `FNormPrepend`,
+        `FNormReplaceFrom/To`, and `EncodeSegment` applies the Unicode form
+        first for every path (4676-4685), then Prepend, then the Replace
+        list, in the metaspace-family branch only (4850-4854).
+      - Defect: a `Replace` whose pattern is `{"Regex": ...}` other than
+        `\s+` falls into the literal branch (1853-1859), which reads
+        `pattern.String` = '' and so replaces nothing, without an error.
+        The unit has no regex engine (2050); it matches known patterns
+        verbatim. `Lowercase` and `Replace(\s+)` raise unless the CLIP Split
+        is present (2375).
+      - `AddPreTokenizer` (1964-2138) has no `WhitespaceSplit` and no
+        `Punctuation`: both raise 'Unsupported pre_tokenizer type' (2136).
+      - `LoadSentencePieceModel` (2732) skips `normalizer_spec` (ModelProto
+        field 3; comment 2728, 2861) and hard-wires prepend 'always' and
+        space -> U+2581 (2992-3003). It never removes extra whitespace, so
+        "a  b" gives a lone U+2581 piece where SentencePiece gives none. Its
+        declaration comment (357-362) still says a BPE `.model` raises;
+        the header (76-85) is right about BPE.
+      - No grapheme segmentation exists in neural/. Unicode tables that
+        exist: `cUnicodeLetterRanges/NumberRanges/MarkRanges`
+        (neuralunicodeclasses.inc, Unicode 15.0, from
+        tools/gen_unicode_class_tables.py), `CPInRanges` (1034),
+        `IsWhitespaceCP` (1014, equal to Unicode White_Space),
+        `NextCodePoint` (621), `HFWriteCodePointUTF8` (671),
+        `UnicodeNormalize` (930).
+      - `EncodeWithOffsets` (4999) aligns each token by matching its decoded
+        bytes against the source text; a token whose text a normalizer
+        changed keeps Start=0/Length=0. That already holds for NFKC and
+        stays so for the charsmap; this entry adds no offset map.
+      - No test of a SentencePiece-family importer loads a tokenizer; all
+        feed ids from fixtures. Text reaches a charsmap tokenizer in three
+        places today: examples/MusicGenText/MusicGenText.lpr:186 prefers
+        `spiece.model` of `t5-base` and loads it at 346 (charsmap skipped,
+        ids wrong on any text the charsmap changes or that has repeated
+        spaces); examples/DebertaReranker/DebertaReranker.lpr:194 and
+        examples/Rerank (bge-reranker, XLM-R vocabulary) load
+        `tokenizer.json` and are expected to raise on it. Importers whose
+        checkpoints ship a charsmap tokenizer and have no text path yet:
+        `BuildT5FromSafeTensors` (also the text encoder for PixArt,
+        CogVideoX, MusicGen, Parler, BLIP-2), `BuildXLMRobertaFromSafeTensors`,
+        `BuildDebertaV2FromSafeTensors`, `BuildMBartFromSafeTensors`,
+        `BuildPegasusFromSafeTensors`, `BuildM2M100FromSafeTensors` (NLLB),
+        `BuildMarianFromSafeTensors`, `BuildSeamlessM4TFromSafeTensors`,
+        `BuildSigLIPFromSafeTensors`, `BuildTrOCRFromSafeTensors`
+        (trocr-small). ALBERT, XLNet, RemBERT, CamemBERT, BigBird have no
+        importer.
+      What the files hold, from ~/x (transformers 5.17.0
+      `convert_slow_tokenizer.py` and `models/*/tokenization_*.py`):
+      - Normalizer: T5, XLM-R, CamemBERT classes: `Precompiled` alone.
+        NLLB, Pegasus classes: `Sequence[Precompiled, Replace(Regex " {2,}",
+        " ")]`. `SpmConverter.normalizer` (774; used by mBART, mBART-50,
+        SeamlessM4T, BigBird, XGLM, Reformer): `Sequence[Precompiled,
+        Strip(left=false, right=true), Replace(Regex " {2,}", "▁")]`.
+        `DebertaV2Converter` (931): `[Lowercase,] Strip, Precompiled,
+        Replace(Regex " {2,}", " ")`. ALBERT, XLNet, RemBERT: `Replace`
+        literals, `NFKD`, `StripAccents`, `Lowercase`, `Precompiled`,
+        `Replace(Regex " {2,}", " ")`. Gemma and Llama converters emit no
+        `Precompiled`. No converter emits `Nmt` or the `ByteLevel`
+        normalizer. RECALLED, for PC6 to check: files published with
+        transformers 4.x (t5-small, xlm-roberta-base) hold
+        `Sequence[Precompiled, Replace(Regex " {2,}", " ")]`.
+      - Pre-tokenizer: T5, XLM-R, ALBERT, XLNet, CamemBERT, mBART classes:
+        `Sequence[WhitespaceSplit, Metaspace]`. NLLB, Pegasus, the generic
+        converter: `Metaspace`. DeBERTa-v2: `Sequence[Metaspace]`, with
+        `Punctuation` first only under `split_by_punct`.
+      - `normalizer_spec` fields (read from `sentencepiece_model_pb2_new.py`):
+        1 `name`, 2 `precompiled_charsmap`, 3 `add_dummy_prefix`, 4
+        `remove_extra_whitespaces`, 5 `escape_whitespaces` (all three
+        default true), 6 `normalization_rule_tsv`; `trainer_spec` 24
+        `treat_whitespace_as_suffix`.
+      Local oracles (no network needed): `tokenizers` 0.23.2 in ~/x has
+      `normalizers.Precompiled` (compiled, no source). `sentencepiece` is
+      NOT installed in ~/x, so tools/make_pico_spm_fixture.py cannot run
+      there; `curated_tokenizers.SentencePieceProcessor` (in ~/x) is a
+      compiled SentencePiece that encodes but cannot train. Its test file
+      `~/x/lib/python3.12/site-packages/curated_tokenizers/tests/toy.model`
+      (253,270 bytes, Unigram, 1000 pieces, all three flags true) carries a
+      real `nmt_nfkc` charsmap of 237,539 bytes. No `tokenizer.json` or
+      `.model` with a charsmap is in tests/fixtures or ~/.cache/huggingface.
+      Charsmap layout and both procedures were RECALLED and then checked on
+      2026-11-30 with a Python re-implementation against both oracles on
+      that charsmap (20,000 random strings each, 0 differences). The
+      planning agent ran that check once, with throwaway scripts that are
+      not in the repository; the PC1 and PC2 tests are the proof that
+      counts, and a difference there overrides this text:
+      - Layout: uint32 LE `TrieBytes` (177,152 here); `TrieBytes div 4`
+        uint32 LE units; the rest is NUL-terminated UTF-8 replacement
+        strings. Unit `U`: has-leaf = bit 8; label = `U and $800000FF`;
+        offset = `(U shr 10) shl ((U and $200) shr 6)`; value = `U and
+        $7FFFFFFF`, a byte index into the replacement strings.
+      - Prefix search over key bytes: `Pos := 0; Pos := Pos xor
+        offset(Unit[0])`; per byte B (stop at a NUL): `Pos := Pos xor B`;
+        stop if `label(Unit[Pos]) <> B`; `Pos := Pos xor offset(Unit[Pos])`;
+        if that unit has a leaf, `value(Unit[Pos])` is the match for the
+        prefix read so far.
+      - SentencePiece procedure: at each position take the LONGEST matching
+        prefix and emit its replacement; with no match copy one UTF-8
+        character (an invalid byte becomes U+FFFD). Around it: with
+        `remove_extra_whitespaces` skip leading replacements equal to ' ',
+        drop a leading ' ' of a replacement that follows a space, strip
+        trailing spaces; `add_dummy_prefix` puts one space first unless the
+        text is empty; `escape_whitespaces` writes each ' ' as U+2581.
+      - tokenizers procedure: split the text into extended grapheme
+        clusters; for a cluster shorter than 6 bytes take the SHORTEST
+        matching prefix and replace the WHOLE cluster with it (so 'a' +
+        U+0303 + U+0301 loses the U+0301); otherwise, and when the cluster
+        has no match, do the same per code point, copying a code point with
+        no match. Because only clusters under 6 bytes differ from the
+        per-code-point result, rules GB3, GB4, GB5, GB9, GB9a, GB9b with the
+        classes CR, LF, Control, Extend, ZWJ, SpacingMark, Prepend are
+        enough: a Python version with only these, classes taken from the
+        `regex` module (Unicode 15.0), matched `tokenizers` on 60,000 random
+        strings over U+0020..U+2FFFF. Hangul, regional-indicator and emoji
+        rules are not needed.
+      Not planned here, they keep raising with the type in the message:
+      `Lowercase` and `StripAccents` outside the paths that have them
+      (`LowercaseCP` covers Latin only; their users ALBERT, XLNet, RemBERT
+      have no importer), `Nmt`, the `ByteLevel` normalizer, `Punctuation`,
+      any `Replace` regex other than `\s+` and ` {2,}`.
+      Ordering with "GGUF Feature A": GA3 and GA4 change `LoadFromGGUF`
+      only; PC1-PC6 change `AddNormalizer`, `AddPreTokenizer`, the
+      metaspace-family branch of `EncodeSegment` and
+      `LoadSentencePieceModel`, so either group can go first. PC7 needs GA4.
+      Subtasks run in this order; each local one ends with lazbuild -B and
+      the default and -dAVX2 suites passing under the 3 GB cap.
+  - [ ] PC1. Charsmap reader, SentencePiece procedure, and the fixtures.
+        New `tools/make_precompiled_charsmap_fixture.py` (run with
+        /home/bpsa/x/bin/python; imports `tokenizers`, `curated_tokenizers`,
+        `transformers.utils.sentencepiece_model_pb2_new`). It copies
+        toy.model to `tests/fixtures/toy_spm_nmt_nfkc.model`; builds with
+        `tokenizers` a Unigram tokenizer from its pieces with normalizer
+        `Sequence[Precompiled, Replace(Regex " {2,}", " ")]` and
+        pre-tokenizer `Sequence[WhitespaceSplit, Metaspace]` and saves
+        `toy_unigram_precompiled_tokenizer.json`; writes
+        `precompiled_charsmap_cases.json` with, for a fixed text set, the
+        `Precompiled.normalize_str` output, the joined `encode_as_pieces`
+        output for the four flag settings {all true; no dummy prefix; no
+        whitespace removal; no escape} (variants made in memory by editing
+        `normalizer_spec` and `from_protobuf`), the `tokenizers` ids and the
+        SentencePiece ids. Text set: full-width and half-width forms (with
+        dakuten), ligatures, combining sequences including 'a' U+0303
+        U+0301, Thai, Devanagari, CR LF, tab, U+0007, U+200B, U+00AD,
+        U+FEFF, U+00A0, U+3000, CJK compatibility (U+337F, U+2460, U+3314),
+        Hangul jamo, an emoji ZWJ sequence, leading / trailing / repeated
+        spaces, an invalid UTF-8 byte (SentencePiece cases only), plus 300
+        seeded random strings. Pascal: new class
+        `TNeuralPrecompiledCharsMap` in neuralhftokenizer.pas (interface
+        section): `LoadFromBytes`, `LoadFromBase64` (FPC `base64` unit),
+        `FindPrefix(P: PAnsiChar; ByteCount: integer; Longest: boolean; out
+        MatchedBytes: integer; out Replacement: string): boolean`, and
+        `NormalizeSentencePiece(const Text: string; AddDummyPrefix,
+        RemoveExtraWhitespaces, EscapeWhitespaces: boolean): string`, which
+        also works with an empty charsmap. Reuse `NextCodePoint`. A unit
+        index outside the array raises EHFTokenizerError. Test in
+        tests/TestNeuralHFTokenizer.pas: `TestPrecompiledCharsMapSentencePiece`
+        reads the base64 charsmap out of the tokenizer.json fixture and
+        asserts `NormalizeSentencePiece` equals the pinned string for every
+        text and all four flag settings. Committed files stay under 1 MB.
+        Depends on: nothing.
+  - [ ] PC2. tokenizers procedure. Extend tools/gen_unicode_class_tables.py
+        to emit `cGraphemeExtendRanges`, `cGraphemeSpacingMarkRanges`,
+        `cGraphemePrependRanges`, `cGraphemeControlRanges` into
+        neuralunicodeclasses.inc from `regex` `\p{GCB=...}` (the existing
+        three tables must come out unchanged). Add
+        `TNeuralPrecompiledCharsMap.NormalizeGraphemes(const Text: string):
+        string` with a nested cluster-end routine for the six rules above,
+        using `CPInRanges` and `FindPrefix(Longest = false)`. Test
+        `TestPrecompiledCharsMapGraphemes`: equal to the pinned
+        `normalize_str` output on every text of the fixture. If a random
+        text differs, the first suspect is a Unicode-version difference
+        between `regex` and the crate; state it in this entry. Depends on
+        PC1.
+  - [ ] PC3. `AddNormalizer` keeps the order of a Sequence and accepts
+        `Precompiled`, `Strip` and `Replace(Regex " {2,}")`. Replace
+        `FNormPrepend` and `FNormReplaceFrom/To` (used only at 1402, 1441,
+        1845-1858, 4850-4854) by one ordered list `FNormSteps` of
+        `TNeuralHFNormStep` (kind: Unicode form, Prepend, literal Replace,
+        space-run Replace, Strip left/right, Precompiled; text arguments),
+        filled in file order, and one method `ApplyNormSteps(const Segment:
+        string): string` that the metaspace-family branch calls in place of
+        4850-4854. In that branch the Unicode form runs as a step, so the
+        block at 4676-4685 skips it there; the other branches (WordPiece,
+        CLIP, ByteLevel, Split) keep the block. `Strip` uses
+        `IsWhitespaceCP`. The tokenizer owns one
+        `TNeuralPrecompiledCharsMap` (freed in `ClearState` and the
+        destructor). A `Replace` Regex that is neither `\s+` nor ` {2,}`
+        raises EHFTokenizerError with the pattern (fixes the silent no-op).
+        Tests: `TestNormalizerSequenceOrder` (inline JSON, as line 1151
+        does: a toy Unigram vocabulary with `Sequence[Replace("``", "\""),
+        NFKD]` against the reverse order on U+FF40 U+FF40, with expected
+        ids worked out by hand in the test; `Strip` left/right; space-run
+        Replace to " " and to "▁"); `TestUnsupportedReplaceRegexRaises`;
+        every existing tokenizer test unchanged. The charsmap fixture still
+        raises here, on `WhitespaceSplit`. Depends on PC2.
+  - [ ] PC4. `WhitespaceSplit` pre-tokenizer. `AddPreTokenizer` accepts it
+        only as `Sequence[WhitespaceSplit, Metaspace]` and sets
+        `FWhitespaceSplitPreTok`; alone or in another Sequence it raises. In
+        the metaspace-family branch, with the flag set, cut the normalized
+        segment at runs of `IsWhitespaceCP` and give each word to the
+        existing Metaspace code (prepend per `FMSPrependScheme`: 'always'
+        on every word, 'first' on the first word of the first segment;
+        `FMSSplit`); a segment of whitespace only emits nothing. Test
+        `TestUnigramPrecompiledParityWithHF`: `LoadFromFile` of
+        `toy_unigram_precompiled_tokenizer.json`, ids equal to the pinned
+        `tokenizers` ids on every text; `EncodeWithOffsets` on the
+        full-width text returns as many entries as `Encode` gives ids.
+        Depends on PC3.
+  - [ ] PC5. `LoadSentencePieceModel` reads `normalizer_spec`. Add
+        `ParseNormalizerSpec` next to `ParseTrainerSpec` (fields 2-5; a
+        non-empty charsmap goes to `LoadFromBytes`), read `trainer_spec`
+        field 24 and raise when it is true. `EncodeSegment` calls
+        `NormalizeSentencePiece` with the three flags for a `.model`
+        tokenizer (new field `FSpmNormalize`) and then cuts at U+2581 with
+        the existing `FMSSplit` code, without the space replacement and
+        prepend of 2992-3003. First check in the code which piece types
+        `LoadSentencePieceModel` turns into added tokens: `Encode` cuts
+        those out before `EncodeSegment`, which stands in for
+        SentencePiece's rule that a user-defined symbol is not normalized
+        (RECALLED). Tests: `TestSentencePieceModelCharsMapParity`
+        (`toy_spm_nmt_nfkc.model`, ids equal to the pinned SentencePiece
+        ids on every text); the three existing `.model` tests unchanged.
+        Correct the stale comments: 76-85, 357-362, 2728, 2861;
+        neuralpretrained.pas 2378-2380, 3033-3036, 3137-3141, 7766-7767;
+        the docstring of tools/make_pico_spm_fixture.py;
+        examples/LlamaImport/README.md:39-40. Depends on PC1.
+  - [ ] PC6. Real tokenizer files (Colab, CPU). The "Colab procedure"
+        paragraph of "GGUF Feature A" applies with these differences: a
+        plain `--gpu CPU` machine without `--high-mem`; the recipe adds
+        `pip: [tokenizers, sentencepiece, transformers, protobuf]` and
+        downloads tokenizer files only (`tokenizer.json`, `*.model`,
+        `*.spm`, `tokenizer_config.json`); build tests/RunTests only.
+        Repository names are RECALLED; replace a missing or gated one with
+        another of the same family: google-t5/t5-small, google/flan-t5-small,
+        google/mt5-small, FacebookAI/xlm-roberta-base,
+        BAAI/bge-reranker-base, microsoft/deberta-v3-small,
+        facebook/mbart-large-50, google/pegasus-xsum,
+        facebook/nllb-200-distilled-600M, Helsinki-NLP/opus-mt-en-de,
+        google/siglip-base-patch16-224, microsoft/trocr-small-printed. New
+        `tools/tokenizer_parity_reference.py` writes per repository
+        `reference_ids.json`: for each `tokenizer.json` the
+        `Tokenizer.from_file(...).encode(text, add_special_tokens=False)`
+        ids, for each `.model` / `.spm` the `SentencePieceProcessor.encode`
+        ids, the `normalizer_spec` name and flags, and the normalizer and
+        pre-tokenizer JSON without the charsmap; when a repository has no
+        `tokenizer.json` it saves the one `AutoTokenizer` builds. Texts: the
+        PC1 set plus 2,000 seeded random strings. New opt-in test
+        `TestRealTokenizerAgainstReference`, skipped unless
+        `NEURAL_TOKENIZER_PARITY_DIR` is set (the `NEURAL_KOKORO82M_DIR`
+        pattern). Acceptance: ids equal on every text for every file of the
+        twelve repositories. Fix what fails when the cause is in PC1-PC5
+        code; when a file holds a type listed under "Not planned", write
+        the type and the repository into this entry and leave that file
+        out of the count. Also write into this entry: the normalizer /
+        pre-tokenizer layout of each file (settles the RECALLED 4.x line)
+        and the `normalizer_spec` name of each `.model`. Closes the
+        tokenizer half of the "M2M100/NLLB translate demo" item and the
+        "Tokenizer:" line under DocumentOCR when their files pass. Depends
+        on PC4, PC5.
+  - [ ] PC7. `LoadFromGGUF` "t5" path applies the charsmap. RECALLED keys,
+        to check first against a real T5 `.gguf` or the llama.cpp
+        converter source on the PC6 machine:
+        `tokenizer.ggml.precompiled_charsmap` (uint8 array),
+        `tokenizer.ggml.remove_extra_whitespaces`,
+        `tokenizer.ggml.add_space_prefix`. The "t5" branch that GA4 creates
+        loads them into the same fields PC5 sets; `SaveTokenizerToGGUF`
+        writes them. Test `TestLoadFromGGUFT5CharsMapRoundTrip`:
+        `toy_spm_nmt_nfkc.model` saved to GGUF and reloaded gives the PC1
+        SentencePiece ids on every text. Depends on GA4, PC5.
+
+- [ ] Reduced-precision activations, shared part: one chat-level accuracy
+      and speed harness for the two entries below (plan written 2026-11-30).
+      The two entries are separate features: `--experimental-fp16` changes
+      OpenCL kernels only (`neural/neural.cl`, `neural/neuralopencl.pas`) and
+      `--experimental-int8-input` changes CPU code only
+      (`neural/neuralvolume.pas`, `neural/neuralnetwork.pas`). They share no
+      kernel and no buffer. In one layer they exclude each other at run time:
+      `TNNetConvolution.ShouldComputeInt8Int8CPU` (neuralnetwork.pas:123736)
+      requires `not WillOpenCL()`. The only code they share is RP1.
+      In the three entries "linear" means a `TNNetPointwiseConvLinear` layer
+      (the class every `nn.Linear` of the Llama, GPT-2 and Mamba builders
+      becomes, LM head included: neuralpretrained.pas:24748, 19408-19677,
+      60010-60416), "bank" means `TNNetMoEExpertBankGateUp` or
+      `TNNetMoEExpertBankDown` (the FFN of qwen3_moe and olmoe,
+      neuralpretrained.pas:23158), "weight mode" means `--int8`, `--int4` or
+      `--fp32`, and "B operand" means the activation matrix of a GEMM
+      (`FNumBs` columns of `FSize` elements); the A operand is the weights.
+  - [x] RP1. Chat-level agreement test and A/B speed tool. In
+        tests/TestNeuralPretrained.pas add `RunChatLogitAgreement(const
+        ModelDir: string; const RefFlags, CandFlags: array of string;
+        PositionCount, TokenCount: integer; out MaxRelDrift: double; out
+        ArgmaxAgree, FirstFreeRunDiff: integer)`. It loads one `TChatEngine`
+        per flag set, one after the other (the `RunEngine` pattern of
+        `TestLlamaChatInt4RowImport`, line 8750). Reference engine:
+        `GenerateFromIds` with `--greedy --max-new-tokens TokenCount` gives the
+        reference ids; then `PrefillDecisionPrefix(PromptIds)` once and
+        `ScoreDecisionBranch` (neuralchatengine.pas:481-485) on the first k
+        reference ids for `PositionCount` evenly spaced k give one logit row
+        per position. Candidate engine: the same calls on the same ids
+        (teacher forcing), and its own greedy reply. Results: `MaxRelDrift` =
+        largest |logit difference| over all positions divided by the largest
+        |reference logit| (the measure `AssertInt8DriftPair` uses, line 6403);
+        `ArgmaxAgree` = positions where both argmax ids are equal;
+        `FirstFreeRunDiff` = index of the first id where the two greedy
+        replies differ (TokenCount when none). A non-finite candidate logit
+        fails the test. Two tests use it: `TestChatLogitAgreementPico`
+        (`MakeChatModelDir('tiny_llama')`, line 13431; `--fp32 --cpu` against
+        itself gives drift 0 and full agreement; `--int8 --cpu` against
+        `--fp32 --cpu` gives 0 < drift < 5e-2) and the opt-in
+        `TestChatReducedPrecisionRealCheckpoint`, skipped unless
+        `NEURAL_CHAT_CHECK_DIR` is set (the `NEURAL_KOKORO82M_DIR` pattern,
+        line 26464); it reads `NEURAL_CHAT_CHECK_REF_FLAGS`,
+        `NEURAL_CHAT_CHECK_FLAGS`, `NEURAL_CHAT_CHECK_MAX_DRIFT` and
+        `NEURAL_CHAT_CHECK_MIN_AGREE`, runs 32 positions over 128 tokens,
+        prints the three results and asserts the two limits. New
+        `tools/chat_ab_speed.py`: runs a ChatTerminal binary `-p PROMPT
+        --greedy --max-new-tokens 256 --stats` three times per flag set,
+        reads the decode tok/s from the `--stats` lines on stderr, prints the
+        median per flag set and the ratio. Its first real use is FH8 and IA4.
+        Subtask QG1 of the entry "qwen3_5 checkpoints under `--int4 --gpu`"
+        below adds environment variables per flag set and the prefill tok/s.
+        Depends on: nothing.
+        Done 2026-12-03: `RunChatLogitAgreement`, `TestChatLogitAgreementPico`,
+        `TestChatReducedPrecisionRealCheckpoint` in
+        tests/TestNeuralPretrained.pas; `tools/chat_ab_speed.py`. Differences
+        from the plan: (1) the routine has two more parameters, `PromptText`
+        (one user message, rendered with `EncodeChat` through the reference
+        engine's tokenizer and chat format; the real-checkpoint test uses
+        it) and `PromptIds` (used when `PromptText` is ''; the pico test).
+        (2) Each engine runs `--max-new-tokens TokenCount + 1` and takes the
+        reply ids from `CachedTokens`, because `GenerateFromIds` returns
+        text and never feeds (never caches) its last id; no engine change.
+        (3) The fixture call is `MakeChatModelDir('llama')` (the routine adds
+        `tiny_`), and the pico test writes the EOS-free 11-id tokenizer
+        (`WriteEndOfTurnTokenizer(.., '', 0)`): with the fixture tokenizer
+        the greedy reply stopped after 2 ids. Pico: prompt 4 ids, 10 tokens,
+        4 positions, `--ctx 16`. (4) The real test prepends `--ctx 512` to
+        both flag sets; defaults: REF `--fp32 --cpu`, FLAGS `--int8 --cpu`,
+        MAX_DRIFT 5e-2, MIN_AGREE 32; positions k = 1 + i*(N-1)/31 over the
+        N <= 128 reference ids. Tests on Colab L4 (session qg-l4b; the
+        suites run without the cgroup cap, see below): cpu 4099 tests,
+        0 failures, 141 s; avx2 4099, 1 failure, 134 s; opencl 4099,
+        6 failures, 167 s; the failures are the same 7 tests as on the
+        unchanged tree (TestStreamingDecoderT5AndALiBiCacheModes on avx2;
+        TestBicubicUpsampleBackwardOpenCLParity,
+        FusedSDPANonCausalOpenCLParity, FusedSDPAFlashCausalOpenCLParity,
+        TestActivationOpenCLExtremeInputs, TestTiledGemmInt8OpenCLParity,
+        TestRoPEOpenCLExtremeInputs on the L4). Real checkpoint, 0.8B,
+        RunTestsCL, 32 positions over 128 tokens: `--int4 --gpu` against
+        itself MaxRelDrift 0, ArgmaxAgree 32/32, FirstFreeRunDiff 128/128
+        (38 s); `--int4 --gpu` against `--fp32 --cpu` MaxRelDrift 0.269,
+        ArgmaxAgree 25/32, FirstFreeRunDiff 13/128 (139 s).
+        `chat_ab_speed.py` on the 0.8B, default prompt, 256 tokens, 3 runs:
+        `--int4 --gpu` 188.9/186.3/187.2, median 187.2 tok/s decode;
+        `--int8 --gpu` median 161.5 tok/s (0.863 x).
+
+- [ ] `--experimental-fp16` finished: half-precision activations in every
+      GEMM a chat decode step runs on OpenCL (plan written 2026-11-30;
+      replaces the old "FP16 (half-precision) OpenCL compute path" item). In
+      this entry "half B" means a B operand stored as OpenCL `half` (2 bytes
+      per element) and "half path" means a kernel that reads a half B.
+      Corrections to the old item and to the survey that preceded this plan:
+      - The old item said the FP32 kernels "still read FP32 weights". The
+        open work is the B operand, not the weights.
+      - `simpleGEMMT` (neural.cl:2264), `myGEMM5` (2367), `myGEMM6` (2435),
+        `cai_dot_product2` and `cai_dot_product_simple` are in the program
+        text, but no Pascal unit, example or test binds them (`grep` over
+        `*.pas`, `*.lpr`, `*.inc` finds no use). They are not on any path
+        and this entry does not touch them.
+      - The half path needs no `cl_khr_fp16`. Every kernel reads `half`
+        through `vload_half` / `vloada_half4` and writes it through
+        `vstore_half`; these are core OpenCL and return or take `float`. No
+        Pascal code queries the extension. A half-arithmetic variant is not
+        planned.
+      State of the code, read on branch a20.
+      Where the flag is read: `ParseArgs` sets `Opt.ExperimentalFP16`
+      (neuralchatengine.pas:987). `TChatEngine.LoadModel` clears it without
+      `--gpu` (2274) and for every weight mode other than `--int8` (2279),
+      prints the notice (2488) and assigns `TNNet.OpenCLFP16` on `NN`,
+      `WindowNN` and `TailNN` before each `EnableOpenCL` (2497, 2502, 2513).
+      `TNNet.FOpenCLFP16` (neuralnetwork.pas:21531) has two readers:
+      `TNNetConvolutionBase.ShouldOpenCLFP16` (93360: `FQuantInt8 and
+      FNN.FOpenCLFP16`) and `TNNet.PrepareForwardPass` (151562, the pass id of
+      the shared half copy). examples/GemmBench has its own switch (`--b
+      fp16`). No other program reads it.
+      How a layer selects the kernel: `TNNetLayerConcatedWeights.EnableOpenCL`
+      (93494) asks `ShouldOpenCLFP16`, fetches `cai_dot_product_int8_h` from
+      the net's kernel list (`TNNet.GetKernel`, 150930) and sets
+      `FFP16Active` only when that kernel exists. `PrepareInt8DotCL` (93589)
+      passes `FFP16Active` to `TDotProductSharedKernel.PrepareForComputeInt8`
+      (neuralopencl.pas:1519), which sets `FFP16Activations` (1542) and
+      creates `FInputBufferBsFP16` (1560). From then on
+      `TiledCodesKernelName` (2222), `PrepareSplitK` (2851) and the
+      single-pass clone (3260) pick the `_h` entry point, and
+      `TNNetConvolutionBase.EnableOpenCL` picks `cai_im2col_h` (93405).
+      `TEasyOpenCL` compiles one program from neural.cl; a kernel the OpenCL
+      device rejects comes back unassigned and the layer keeps the FP32 B
+      operand.
+      Where FP32 becomes half: only in OpenCL memory. The host has no half
+      type (`csHalfSize`, neuralopencl.pas:66) and uploads FP32.
+      `cai_f32_to_half` (neural.cl:4081) casts a bound source or an uploaded
+      B operand (`PrepareInt8BOperand`, neuralopencl.pas:2910);
+      `cai_im2col_h` (4050) writes half while it gathers. Buffers that hold
+      half: `FInputBufferBsFP16` of each `TDotProductSharedKernel`;
+      `FPartialBuffer` of the untiled split-K when `FFP16Activations` is set
+      (2861); `TNNetLayer.FOpenCLHalfCopy` (neuralnetwork.pas:153895), which
+      is a reference to the `FInputBufferBsFP16` of the first consumer of a
+      source in the forward pass (commit 7b9b7a3e).
+      What stays FP32, and why that matters: every kernel accumulates in
+      `float`; the result buffer, the row scales, the bias, the output of
+      every layer (so the residual stream that `TNNetSum` carries) and the
+      FP32 KV cache stay FP32 (`--kv-int8`, the default with int8 weights,
+      stores int8 codes with one scale per row). A half B is a copy made per
+      GEMM from FP32 data. So the rounding of half (about 5e-4 relative per
+      element, neural.cl:391) enters once per GEMM input and is not stored
+      back; the residual stream is never limited to the half range of 65504.
+      Prefill and decode take different kernels. A decode step has `FNumBs =
+      1`: `ComputeResidentCodes` (neuralopencl.pas:3127) runs the untiled
+      split-K pair `cai_dot_product_int8_splitk_h` +
+      `cai_dot_product_int8_splitk_reduce_h` when `FNumAs` is below the
+      thread target (`Int8SplitCount`, 2799) and the single pass
+      `cai_dot_product_int8_h` otherwise (the LM head). A prefill window of
+      16 or more columns runs `cai_dot_product_int8_tiled_h`, its `_block`
+      grid or `cai_dot_product_int8_tiled_h_splitk`.
+      Suspected defect, not verified by a run (FH2 settles it):
+      `cai_dot_product_int8_splitk_h` (neural.cl:580) stores each raw slab
+      sum as half. A slab of L codes sums to at most L * 127 * max|b|; with
+      the smallest slab (`csInt8SplitKMinSlab` = 128) that passes 65504 at
+      |b| = 4.1 when all terms have one sign, and at an RMS of about 45 for
+      random signs. `vstore_half` then writes infinity and the output row is
+      not finite. The kernel comment (neural.cl:761) names the ceiling; no
+      test feeds a large B. The tiled twin keeps FP32 partials (1356).
+      Map of the GEMMs a chat decode step can run on OpenCL:
+
+      | Layer / kernel | Half path | Where |
+      | --- | --- | --- |
+      | linear, int8 weights: `cai_dot_product_int8_h`, `_splitk_h` + `_splitk_reduce_h`, `_tiled_h`, `_tiled_h_splitk`, `_tiled_h_block` | yes | neural.cl:393, 580, 764, 1335, 1358, 2082 |
+      | spatial convolution, int8 weights: `cai_im2col_h` + the kernels above | yes (not on the chat path) | neural.cl:4050 |
+      | linear, int4 weights: `cai_dot_product_int4_splitk`, `_int4_tiled`, `_int4_tiled_splitk`, `_int4_tiled_block` | no; `PrepareForComputeInt4` sets `FFP16Activations := false` | neuralopencl.pas:1617; neural.cl:654, 1740, 1764, 2105 |
+      | linear, FP32 weights: `cai_dot_product`, `cai_dot_product_tiled` | no | neuralopencl.pas:1399; neural.cl:140, 1105 |
+      | bank, int8 or FP32 weights: `cai_moe_expert_gateup[_int8]`, `cai_moe_expert_down[_int8]` | no | neuralnetwork.pas:46974; neural.cl:7495, 7554, 7379, 7431 |
+      | `TNNetFullConnect`, int8 weights | no (`ShouldOpenCLFP16` is false, 93467); no chat builder creates one | neuralnetwork.pas:126551 |
+      | attention: `cai_sdpa_decode_split[_int8]` | not applicable: it reads the KV cache, not weights | neural.cl:6133, 7181 |
+      | `TNNetEmbedding` gather | not applicable: no B operand | neural.cl:3891 |
+
+      Ranking of the three missing consumers by decode time. No per-layer
+      decode timing is recorded in `docs/` or in this file, so the ranking is
+      by multiply-accumulate count from the layer shapes and is unverified:
+      (1) int4 linears: all linears of every block, and `--int4 --gpu` is the
+      mode the tested Open-Jev-2B row uses; an int4 code is half a byte, so
+      the 4-byte B element is the larger part of the bytes one
+      multiply-accumulate reads. (2) banks: in a qwen3_moe or olmoe block the
+      banks do more multiply-accumulates than the four attention linears
+      (which already have the half path); the bank kernels are one scalar
+      loop per work-item and their throughput is itself unmeasured (item
+      "Follow-ups of the `TNNetTopKGate`" below). (3) FP32 linears: all
+      linears, but `--fp32` is not the default and the 4-byte weight halves
+      the share of B.
+      Recorded measurement: the owner measured +10.2% decode speed on a 27B
+      checkpoint with int8 weights. Nothing else is measured.
+      CPU: fp16 has no CPU meaning in this library and this entry gives it
+      none. `LoadModel` reports the flag as ignored without `--gpu`.
+      PoCL: the half path runs on the PoCL device of the local box
+      (`TestInt8ConvFP16OpenCLParity`, `TestTiledGemmInt8OpenCLParity`,
+      `TestFP16HalfSourceCopyShared` in tests/TestNeuralNumerical.pas), run
+      with `tests/run_suite_capped.sh opencl`. PoCL proves parity; it gives
+      no speed number.
+      "Finished" means: with `--gpu --experimental-fp16`, every linear and
+      every bank of a chat decode step reads a half B in all three weight
+      modes; the accuracy criterion below holds; the help text, the notice
+      and the README row no longer say "under construction".
+      Accuracy criterion (FH8): `TestChatReducedPrecisionRealCheckpoint` on
+      `Qwen/Qwen2.5-0.5B-Instruct`, candidate = reference flags plus
+      `--experimental-fp16`, per weight mode: argmax equal at 31 or more of
+      32 positions, `MaxRelDrift` <= 1e-2, no non-finite logit. The 1e-2
+      limit was fixed on 2026-11-30, by delegation from the owner (the layer tests accept 1e-2
+      absolute); FH8 reports the measured value against it.
+      Speed criterion (FH8): decode tok/s with the flag >= 1.05 x the same
+      run without it (`tools/chat_ab_speed.py`), per weight mode.
+      Decision rule, decided 2026-11-30 by delegation from the owner (the 1.05 x is
+      fixed, above the 1.03 x keep rule of the qwen3_5 entry because this
+      flag also costs accuracy): the flag stays, and
+      keeps "experimental" in its name. A weight mode that passes both
+      criteria loses "under construction". For a weight mode below 1.05 x,
+      FH8 reports the number and FH9 removes that mode's half kernels and
+      keeps the "ignored" notice for it.
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
+      FH8 with these differences: machine `schu-colab new NAME --gpu L4`;
+      the recipe fetches safetensors model folders, not `.gguf` files; the
+      build is `lazbuild -B examples/ChatTerminal/ChatTerminal.lpi` and
+      `examples/GemmBench`. Whether the NVIDIA OpenCL driver of a Colab GPU
+      builds every `_h` kernel is not recorded in this repository; FH8
+      checks it first. Local subtasks run in this order; each ends with
+      lazbuild -B, the default and -dAVX2 suites and the PoCL suite passing.
+      Subtasks QG7, QG8, QG9 and QG13 of the entry "qwen3_5 checkpoints
+      under `--int4 --gpu`" below edit the int4 kernels FH3 and FH4 edit;
+      that entry states the order.
+  - [ ] FH1. `LoadModel` reports how many layers took the half path, and a
+        chat-level PoCL test covers it. Add `TNNet.CountOpenCLFP16Layers():
+        integer` (layers whose `FP16Active` is true, neuralnetwork.pas:1463)
+        beside `TNNet.EnableInt8Input` (152117), and print the count in the
+        notice at neuralchatengine.pas:2488 after `EnableOpenCL`, the way the
+        int8-input notice prints its count (2527). New test
+        `TestLlamaChatFP16OpenCLParity` in TestNeuralPretrained.pas, built
+        like `TestQwen35ChatPrefillWindowInt8WeightsOpenCLParity` (16429):
+        `tiny_llama` chat directory, `--gpu --int8 --experimental-fp16`
+        against `--gpu --int8` through `RunChatLogitAgreement`, once with
+        width-1 decode and once with `--prefill-window 4`. It asserts: the
+        count equals the number of linears that have an OpenCL kernel, on
+        `NN` and on the window twin; full argmax agreement; `MaxRelDrift` <
+        1e-2; and with `--int4` or `--fp32` the count is 0 and the "ignored"
+        notice appears (FH5 and FH6 change those two asserts). Depends on
+        RP1.
+  - [ ] FH2. Range of the untiled split-K partials. First step: new test
+        `TestInt8SplitKFP16PartialRange` in TestNeuralNumerical.pas, the
+        'splitk 3x3 d64' case of `TestInt8ConvFP16OpenCLParity` (82329) with
+        every weight positive and every input element 40; it asserts a
+        finite output within 1e-2 relative of the CPU output. If it passes
+        unchanged, the analysis above is wrong: keep the test, correct this
+        entry, stop. If it fails: `cai_dot_product_int8_splitk_h`
+        (neural.cl:580) writes `float` partials, `PrepareSplitK`
+        (neuralopencl.pas:2851-2861) sizes `FPartialBuffer` in FP32 for both
+        modes and binds the FP32 `cai_dot_product_int8_splitk_reduce`;
+        remove `cai_dot_product_int8_splitk_reduce_h` (764) and
+        `FSplitKReduceFP16Kernel`. This is what the tiled twin
+        `cai_dot_product_int8_tiled_h_splitk` already does. Cost by
+        arithmetic, unmeasured: the partials are `Splits * FNumAs` elements
+        against `FNumAs * FSize` weight bytes, under 1% of the bytes at 8
+        splits and `FSize` 5120; FH8 measures the decode speed after this
+        change. Existing `TestInt8ConvFP16OpenCLParity` and
+        `TestInt8SplitKOpenCLParity` stay green. Depends on: nothing.
+  - [ ] FH3. Preparation with no change of behaviour: the B-operand code
+        stops being int8-only. In neuralopencl.pas rename
+        `PrepareInt8BOperand` (2910) to `PrepareBOperand` (FH4 and FH6 call
+        it for int4 and FP32 weights); move the lines that resolve
+        `FFP16Activations` and create `FInputBufferBsFP16`, repeated in
+        `PrepareForComputeInt8` (1540-1561) and
+        `PrepareForComputeBorrowingCodes` (1678-1689), into one routine
+        `PrepareFP16BOperandBuffer(pFP16: boolean)`; move the launch of
+        `cai_f32_to_half` (`CastBOperandToFP16`, 2885-2907) into a routine a
+        caller outside `TDotProductSharedKernel` can use with its own
+        destination buffer (FH7 needs it). In neural.cl give
+        `cai_codes_int4_body` (1660), `cai_codes_int4_launch` (1715) and the
+        FP32 tiled body behind `cai_dot_product_tiled` (1105) the `Bh`,
+        `BIsHalf` parameters that `cai_codes_int8_body` has; they pass them
+        to `cai_tiled_stage_b` (851), which already accepts them; every
+        existing entry point passes `0, 0`. Proof: the existing
+        `TestInt4OpenCLParity`, `TestTiledGemmInt4OpenCLParity`,
+        `TestTiledGemmFP32OpenCLParity`, `TestTiledGemmInt8OpenCLParity`,
+        `TestInt8ConvFP16OpenCLParity` and `TestFP16HalfSourceCopyShared`
+        pass unchanged on PoCL. Depends on FH2.
+  - [ ] FH4. Half path for int4 weights in `TDotProductSharedKernel`. New
+        entry points in neural.cl: `cai_dot_product_int4_splitk_h` (the
+        decode kernel; twin of 654 that reads B through `vload_half`, FP32
+        partials, the shared FP32 reduce), `cai_dot_product_int4_tiled_h`,
+        `cai_dot_product_int4_tiled_h_splitk` and
+        `cai_dot_product_int4_tiled_h_block` (wrappers over the bodies of
+        FH3 and over `cai_block_launch`, which already takes `AIsInt4` and
+        `BIsHalf`, 2042). neuralopencl.pas: `PrepareForComputeInt4` (1588)
+        takes `pFP16` and calls `PrepareFP16BOperandBuffer`;
+        `TiledCodesKernelName` (2222) and `PrepareSplitK` (2843) pick the
+        int4 `_h` names; `ComputeInt4` (3084) takes `pExternalVBsIsHalf`.
+        neuralnetwork.pas: `ShouldOpenCLFP16` (93360) accepts `FQuantInt4`;
+        `PrepareInt4DotCL` (93612) passes `FFP16Active`;
+        `ComputeOpenCLQuantized` (123680) gives the int4 branch the shared
+        half copy the int8 branch has. A device that rejects an int4 `_h`
+        kernel keeps the FP32 B operand, as for int8. Tests in
+        TestNeuralNumerical.pas: `TestInt4FP16OpenCLParity` (the shapes of
+        `TestInt4OpenCLParity`, 82556: `FP16Active` true, max |difference|
+        to the CPU int4 forward < 1e-2) and
+        `TestTiledGemmInt4FP16OpenCLParity` (the shapes of
+        `TestTiledGemmInt4OpenCLParity`, 82939, large grid, block grid and
+        split-K). Depends on FH3.
+  - [ ] FH5. `--int4 --gpu --experimental-fp16` in the chat engine and in
+        GemmBench. neuralchatengine.pas:2279 clears the flag only for
+        `--fp32`; help text (667-670), the field comment (264-269), the
+        notice and the README row (examples/ChatTerminal/README.md:174)
+        say int8 and int4. examples/GemmBench/GemmBench.lpr: `--b fp16`
+        runs the int4 rows (remove the two "int4 has no FP16-B kernel"
+        messages, 609-612). Test: `TestLlamaChatFP16OpenCLParity` gains the
+        `--int4` case (count > 0, full argmax agreement, `MaxRelDrift` <
+        1e-2 against `--int4 --gpu`); `TestLlamaBorrowedTwinInt4OpenCLParity`
+        (16814) repeated with `OpenCLFP16` proves the borrowing twin.
+        Depends on FH4, FH1.
+  - [ ] FH6. Half path for FP32-weight linears. New entry points
+        `cai_dot_product_h` (twin of neural.cl:140 that reads B through
+        `vload_half`) and `cai_dot_product_tiled_h` (wrapper over the body
+        of FH3). `TDotProductSharedKernel.PrepareForCompute` (1272, 1279)
+        takes `pFP16`; `Compute` (1399) gets its B operand from
+        `PrepareBOperand` and picks the `_h` name for `FMainKernel` and
+        `FTiledKernel`. `ShouldOpenCLFP16` (93360) also accepts a layer with
+        FP32 weights when `FPointwise` and `not FIsTrainable`: the OpenCL
+        backward reads the FP32 host input, and a spatial FP32 convolution
+        takes the implicit GEMM, which has no B buffer. `FFP16Active` is
+        resolved against the kernel the layer's weight mode launches.
+        `LoadModel` stops clearing the flag for `--fp32`; texts as in FH5.
+        Tests: `TestPointwiseFP32FP16OpenCLParity` in
+        TestNeuralNumerical.pas (untiled and tiled shapes of
+        `TestTiledGemmFP32OpenCLParity`, 83355; max |difference| to the CPU
+        < 1e-2 and `FP16Active` true; a trainable layer and a 3x3 layer keep
+        `FP16Active` false); the `--fp32` case of
+        `TestLlamaChatFP16OpenCLParity`. Depends on FH3, FH1.
+  - [ ] FH7. Half path for the banks. `TNNetMoEExpertBankCL`
+        (neuralnetwork.pas:6998) is not a `TDotProductSharedKernel`, so it
+        gets its own `_h` twins: `cai_moe_expert_gateup_h`,
+        `cai_moe_expert_gateup_int8_h`, `cai_moe_expert_down_h`,
+        `cai_moe_expert_down_int8_h` (the loops of neural.cl:7495, 7554,
+        7379, 7431 with `vload_half` on the source). The gate|up bank reads
+        the block's normed source, which the router linear also reads: it
+        binds `FSourceLayer.OpenCLHalfOutputCopy` (153895) when a consumer
+        published one in this pass, else it casts with the routine FH3
+        exposed and publishes. The down bank casts the gate|up output (one
+        consumer, so no sharing). `TNNetMoEExpertBankBase` overrides
+        `ShouldOpenCLFP16` and picks the entry point in
+        `TNNetMoEExpertBankCL.Create` (121596, 121645) the way it picks the
+        int8 one. First step: read `TNNetMoEExpertBankBase.EnableOpenCL`
+        (121636) and `TNNetMoEExpertBankCL.Compute` (46974) and confirm that
+        a bank can reach the net's `cai_f32_to_half` kernel without a
+        `TDotProductSharedKernel`; this plan did not verify it. Tests:
+        `TestMoEExpertBankFP16OpenCLParity` in tests/TestNeuralLayersExtra.pas
+        beside `TestMoEExpertBankInt8Parity` (203): int8 and FP32 banks,
+        decode and 4 tokens, max |difference| to the CPU < 1e-2, cast count
+        through `OpenCLCastFP16LaunchCount`; `TestQwen3MoeLogitParity`
+        fixture (`tiny_qwen3_moe`) run with `OpenCLFP16`: logits within
+        1e-2 relative of the OpenCL run without it. Depends on FH3, FH1.
+  - [ ] FH8. Real checkpoints on a GPU (Colab, L4). First step: load
+        `Qwen/Qwen2.5-0.5B-Instruct` with `--gpu --experimental-fp16` and
+        read the FH1 count for each weight mode; a count of 0 means the
+        NVIDIA driver rejected an `_h` kernel: record the build log and
+        stop. Then, per weight mode (`--int8`, `--int4`, `--fp32`):
+        accuracy with `TestChatReducedPrecisionRealCheckpoint` on
+        `Qwen/Qwen2.5-0.5B-Instruct` (criterion above); speed with
+        `tools/chat_ab_speed.py` on `Qwen/Qwen2.5-7B-Instruct` for `--int8`
+        and `--int4` and on `Qwen/Qwen2.5-3B-Instruct` for `--fp32`
+        (12 GB of FP32 weights; that it fits the 24 GB of the L4 beside the
+        KV cache is unverified); the banks on
+        `allenai/OLMoE-1B-7B-0125-Instruct` with `--int8`. Also one
+        `--prefill-window 64` prompt of 2000 tokens per weight mode
+        (prefill tok/s from `--stats`), and `examples/GemmBench --b both`
+        for the kernel-level table. This subtask also closes the item "GPU-
+        box check of `TNNet.ShareOpenCLHalfSourceCopies`" below: the
+        `--int8` run repeated on a build of the parent of 7b9b7a3e. Record
+        in this entry and in examples/ChatTerminal/README.md: tok/s with
+        and without the flag, the ratio, `MaxRelDrift`, argmax agreement,
+        `schu-colab cost`. Ends when every weight mode has both numbers and
+        a pass or fail against the two criteria. The owner's 27B number
+        needs more than the 24 GB of an L4 for the int8 codes; repeating it
+        on `--gpu A100` is not part of FH8 (decided 2026-11-30). Depends on FH1,
+        FH2, FH5, FH6, FH7.
+  - [ ] FH9. Texts follow the measurements. For each weight mode that
+        passed FH8, remove "under construction" from the help text
+        (neuralchatengine.pas:667), the startup notice (2488), the field
+        comment (264) and the README row; state the measured ratio and
+        drift there. For each weight mode that failed the speed criterion,
+        apply the decision rule above; it is already decided. Test:
+        `TestLlamaChatFP16OpenCLParity` asserts the new notice text;
+        ChatTerminal `--selftest` passes. Depends on FH8.
+
+- [ ] `--experimental-int8-input` finished: int8 activations into the
+      int8 and int4 weight kernels on the CPU (plan written 2026-11-30). In
+      this entry "int8 input copy" means `FInputCopyInt8` of a layer, "row"
+      means one (x, y) position of a volume (one token in a chat net), and
+      "int8-input path" means a forward that multiplies weight codes by the
+      codes of the int8 input copy.
+      Survey findings that the code contradicts:
+      - "Only `TNNetConvolution` reads the copy, so the flag changes nothing
+        on chat checkpoints" (help text, neuralchatengine.pas:671; README
+        row, examples/ChatTerminal/README.md:175; field comment, 270;
+        notice, 2527; commit aeedf515). A linear IS a `TNNetConvolution`
+        descendant, so every linear of a chat net takes the int8-input path
+        under `--cpu --int8 --experimental-int8-input`. Commit 371ac134
+        records it: "on Qwen3.5-4B (--cpu --low-memory) that was 169
+        TNNetPointwiseConvLinear layers". Not confirmed by a run in this
+        plan; IA1 pins it with a test.
+      - `--int4 --cpu` always runs the int8-input path, with or without
+        the flag: the int4 conversion enables the copy (92770; a link to
+        an int4 owner does too, 93162) and
+        `RaiseWhenInt4WithoutInt8Input` (123805) refuses an int4 layer
+        without it. So the accuracy cost of int8 activations is already
+        part of `--int4` on the CPU.
+      - There is no AVX-512 VNNI kernel. `grep -i 'vpdpbusd\|vnni'` over
+        `neural/*.pas` finds nothing.
+      State of the code, read on branch a20.
+      Where the flag is read: `ParseArgs` (neuralchatengine.pas:988);
+      `LoadModel` clears it for `--fp32` (2286) and, after the weights are
+      quantized and after `EnableOpenCL`, calls `TNNet.EnableInt8Input` on
+      `NN`, `WindowNN` and `TailNN` (2525-2533). examples/QwenImage has its
+      own `--int8-input` (`TQwenImage21Pipeline.Int8Input`,
+      neuralpretrained.pas:116238, 116333).
+      Who owns the copy: each `TNNetLayerConcatedWeights` owns its
+      `FInputCopyInt8: TNNetVolumeQuant8` (neuralnetwork.pas:1285).
+      `EnableInt8Input` (92927) allocates it once, sized as the previous
+      layer's output (a convolution adds its padding, 126186). A pointwise
+      convolution uses the same object as its int8 column matrix
+      `FInputPreparedInt8` (123900); a spatial convolution owns a second
+      one and fills it with `PrepareInputForConvolutionInt8` (123987).
+      `DisableInt8Input`, `DequantizeWeightsInt8` (92648) and a link from an
+      int4 layer to an int8 owner (93135) free it.
+      When it is refreshed: on every forward.
+      `TNNetConvolution.PrepareQuantInt8Input` (123775) calls
+      `QuantizeInputInt8`; `Compute` reaches it through
+      `ComputeQuantInt8InputCPU` (124756) and the chunk scheduler through
+      `PrepareChunkedForward` (124727), once, before any chunk runs.
+      How it is quantized: `QuantizeInputInt8` (92938) takes ONE maximum
+      over the whole input volume (`TNNetVolume.MaxAbsFinite`, all rows,
+      all channels), scale = max / 127, symmetric, round to nearest, codes
+      in [-127, 127], NaN -> 0, +/-Inf -> +/-127
+      (`TNNetVolume.QuantizeInt8`, neuralvolume.pas:15709). The scale lives
+      in `FInputScaleInt8` and is copied into every element of
+      `FInputCopyInt8.ScaleData`, which has one slot per row
+      (neuralvolume.pas:21656). The kernels do not read that plane: they
+      take the scale as the `BScale` parameter.
+      What the code does about range: nothing more than the maximum. No
+      clipping, no percentile, no scale per row, no scale per channel.
+      For a transformer that has two costs a convolution does not have.
+      (a) Across tokens: in a prefill window of N tokens one large token
+      sets the scale of all N, so the codes of a token depend on which
+      other tokens share its window, and a width-N forward differs from N
+      width-1 forwards. (b) Inside a token: the inputs of q/k/v and
+      gate/up are RMSNorm outputs, but the input of `o_proj` (attention
+      output) and of `down_proj` (the SwiGLU product) are not normalized,
+      and a channel 127 times larger than the others leaves the others at
+      code 0. Neither cost is measured on a chat checkpoint. Recorded
+      numbers: Qwen-Image transformer velocity drift 0.19% int8 weights,
+      0.45% with the int8-input path, 3.1% int4
+      (`TestQwenImage21TransformerQuantizedDrift`,
+      TestNeuralPretrained.pas:34152).
+      Kernels on `TNNetVolume`: `DotProductInt8Int8`
+      (neuralvolume.pas:15556; AVX2 `AVXDotProductInt8Int8`, 2547,
+      `vpmaddubsw` + `vpmaddwd`, 32 codes per iteration, exact int32;
+      plain-Pascal fallback in the same method) and `DotProductInt4Int8`
+      (15577; AVX2 `AVXDotProductInt4Int8`, 2611; fallback in the same
+      method; reads the two int4 input planes that
+      `TNNetVolumeQuant8.ComputeInt4InputPlanes` builds, 21703). The tile
+      loops are `DotProductsTiledInt8Int8` (16005) and
+      `DotProductsTiledInt4Int8` (16072), plain Pascal around those two
+      kernels. The int8 x FP32 kernel the path replaces is
+      `DotProductInt8` (15535; AVX2 2439). No subtask below needs a new
+      inner kernel; a subtask that adds one must add the AVX path and the
+      plain-Pascal fallback (OPTIMIZATION-GUIDE "Authoring a new
+      TNNetVolume method").
+      Map of the CPU forwards over int8 or int4 weights:
+
+      | Layer | int8-input path | Where |
+      | --- | --- | --- |
+      | `TNNetConvolution` and descendants, int8 weights (every linear) | yes: `DotProductsTiledInt8Int8`, serial and chunked | neuralnetwork.pas:123763, 123281, 123363, 124756 |
+      | the same, int4 weights | yes, and it is the only int4 forward: `DotProductsTiledInt4Int8` | neuralnetwork.pas:123767 |
+      | bank (`ComputeExpertsQuantizedInt8`, `ComputeMixtureQuantizedInt8`) | no: `DotProductInt8`, FP32 source; `EnableInt8Input` allocates a copy nothing reads | neuralnetwork.pas:122014, 122353 |
+      | `TNNetFullConnect` family (`ComputeQuantizedInt8Range`) | no; copy allocated and unread; no chat builder creates one | neuralnetwork.pas:126517 |
+      | `TNNetGroupedConvolutionLinear`, `TNNetDepthwiseConv` | no; copy allocated and unread; not on the chat path | neuralnetwork.pas:64765, 70596 |
+      | `TNNetEmbedding` | not applicable: a gather | neuralnetwork.pas:127597 |
+      | any layer that runs on OpenCL | no: `ShouldComputeInt8Int8CPU` requires `not WillOpenCL()`; the copy is allocated and unread | neuralnetwork.pas:123741 |
+
+      Ranking of the missing consumers for a chat decode step: the banks
+      are the only one on the path of a tested checkpoint
+      (`Qwen/Qwen3-30B-A3B-Thinking-2507`, `allenai/OLMoE-1B-7B-0125-
+      Instruct`), and there they are the FFN of every block, more
+      multiply-accumulates than the attention linears (from the layer
+      shapes; unverified, no timing recorded). `TNNetFullConnect`, grouped
+      and depthwise convolutions are on no chat path and get no subtask.
+      Recorded speed numbers: one linear 4096 -> 4096 on the 1-core local
+      VM, 64 / 256 tokens: int8 x FP32 43 / 263 ms, int8-input path 21 /
+      163 ms, int4 22 / 94 ms (item B0 of the Qwen-Image entry); a
+      16-linear 2048-wide stack 27.85 -> 14.45 ms per forward (commit
+      371ac134). No decode tok/s with the flag is recorded.
+      OpenCL consumer: not in scope. The OpenCL code kernels read an FP32
+      or a half B operand; under `--gpu` the reduced-precision choice is
+      `--experimental-fp16`. The CPU path stands alone.
+      "Finished" means: the help text, the notice and the README state
+      what the code does; every linear and every bank of a chat decode step
+      takes the int8-input path under `--cpu`; a token's codes do not
+      depend on the other tokens of its window; the two criteria below are
+      measured on a real checkpoint; the "under construction" label is
+      gone or the flag is.
+      Accuracy criterion (IA4): `TestChatReducedPrecisionRealCheckpoint` on
+      `Qwen/Qwen2.5-0.5B-Instruct`, reference `--cpu --int8`, candidate
+      `--cpu --int8 --experimental-int8-input`: argmax equal at 30 or more
+      of 32 positions and `MaxRelDrift` <= 5e-2 (the limit every
+      `AssertInt8DriftPair` call uses for int8 weights). Both numbers are
+      also reported against `--cpu --fp32`, and for `--cpu --int4`.
+      Speed criterion (IA4): decode tok/s on `Qwen/Qwen2.5-1.5B-Instruct`,
+      `--cpu --int8` with the flag >= 1.3 x without it
+      (`tools/chat_ab_speed.py`). Fixed at 1.3 x and 5e-2 on 2026-11-30,
+      by delegation from the owner: the flag costs more accuracy than fp16 does, so it must
+      return more speed to stay.
+      Decision rule, decided 2026-11-30 by delegation from the owner: if either
+      criterion fails, IA4 reports the numbers and IA5 removes
+      `--experimental-int8-input` from the chat engine (option, help,
+      notice, README row). `TNNet.EnableInt8Input` and the int8-input path
+      stay in both cases: `--int4` on the CPU and QwenImage `--int8-input`
+      need them. If both pass, the flag stays, keeps "experimental" in its
+      name and loses "under construction".
+      Not planned, with the reason: one shared int8 copy per source (the
+      q, k and v linears each quantize the same input; that is `FSize`
+      elements of work per layer against `FNumAs * FSize` for the GEMM); a
+      VNNI kernel (open question below); clipping the range (IA4 measures
+      first).
+      Decided 2026-11-30: no `vpdpbusd` (AVX-512 VNNI / AVX-VNNI) twin of
+      `AVXDotProductInt8Int8` is planned. It would be a third kernel path
+      to keep beside AVX2 and the plain-Pascal fallback, and neither the
+      FPC assembler's support for the instruction nor its presence on the
+      local or the Colab CPU is verified. Reopen it only if IA4 shows the
+      integer dot product at half or more of the decode step on a CPU
+      that has the instruction.
+      Open question: Item "B0 step
+      2" of the Qwen-Image entry (awaiting approval) wraps the same tile
+      loops IA2 changes; whichever is done second rebases on the first.
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
+      IA4 with these differences: machine `schu-colab new NAME --gpu CPU
+      --high-mem`; the recipe fetches safetensors model folders; the first
+      command records `lscpu` (core count and AVX2), because the speed
+      numbers mean nothing without it. Local subtasks run in this order;
+      each ends with lazbuild -B and the default and -dAVX2 suites passing
+      under the 3 GB cap.
+  - [ ] IA1. The texts say what the code does, and only a layer with an
+        int8-input path gets a copy. Add `function SupportsInt8Input():
+        boolean; virtual` to `TNNetLayerConcatedWeights` beside
+        `SupportsInt4Weights` (neuralnetwork.pas:1356): false there, true
+        on `TNNetConvolution` (beside 123731). `TNNet.EnableInt8Input`
+        (152117) calls the layer only when it answers true, so the count
+        it returns is the number of layers that can run the path. The
+        layer-level `EnableInt8Input` is unchanged (int4 conversion and
+        tests call it directly). Move `ShouldComputeQuantInt8InputCPU`
+        (17976) to the public section; it changes no state. Rewrite the
+        help text (neuralchatengine.pas:671-675), the field comment
+        (270-274), the notice (2527-2531) and the README row: every linear
+        runs int8 x int8 under `--cpu`; banks run int8 x FP32 (until IA3);
+        a layer that runs on OpenCL ignores the flag, and `LoadModel` says
+        so when `Opt.Gpu` is set; `--int4` on the CPU runs the int8-input
+        path without the flag. Keep "under construction" until IA5. Tests:
+        `TestNetEnableInt8InputCountsQuantizedLayers`
+        (TestNeuralLayers.pas:6064) expects 1 and a nil copy on the
+        `TNNetFullConnectLinear`; new `TestLlamaChatInt8InputTakesInt8Path`
+        in TestNeuralPretrained.pas: `tiny_llama` chat directory, `--cpu
+        --int8 --experimental-int8-input`; after one turn every linear of
+        `NN` answers `ShouldComputeQuantInt8InputCPU` true, the notice
+        count equals the number of linears, and `RunChatLogitAgreement`
+        against `--cpu --int8` gives 0 < `MaxRelDrift` < 5e-2. Depends on
+        RP1.
+  - [ ] IA2. One scale per row for pointwise layers.
+        `DotProductsTiledInt8Int8` (neuralvolume.pas:16005) and
+        `DotProductsTiledInt4Int8` (16072) read the scale of B column
+        `CntB` from `VBs.ScalePtr` instead of the `BScale` parameter, and
+        the parameter goes (callers: neuralnetwork.pas:123767-123771 and
+        the tests). Both layers already fill that plane on every forward
+        (92974, 123987), so a spatial convolution keeps one scale for the
+        whole input with no other change: its column matrix copies codes of
+        several pixels into one row, so those codes must share a scale.
+        Add `function Int8InputScalePerRow(): boolean; virtual` to
+        `TNNetLayerConcatedWeights` (false; `TNNetConvolutionBase` answers
+        `FPointwise`). When true, `QuantizeInputInt8` (92938) quantizes
+        each row of `Int8InputSource` with `QuantizeInt8RowTolerant`
+        (92557, the routine the weight rows use: row maximum, codes, zero-
+        row convention) and stores that row's scale in `ScaleData`;
+        `FInputScaleInt8` then holds the largest row scale. No allocation
+        (rule #17): the loop writes into the existing copy. The inner
+        kernels do not change, so no AVX work. Effect: a token's codes
+        depend on that token only, so a prefill window and width-1 decode
+        produce the same codes. Tests: `TestConvolutionInt8InputPerRowScale`
+        in TestNeuralLayers.pas (pointwise, 4 rows, row 0 multiplied by
+        1000: rows 1..3 of the output are bit-equal to a 1-row net with
+        linked weights fed that row alone; a 3x3 layer keeps one scale);
+        the same for int4 weights; `TestLlamaChatInt8InputPrefillWindowParity`
+        in TestNeuralPretrained.pas (`--cpu --int8 --experimental-int8-input`
+        and `--cpu --int4`, each with and without `--prefill-window 4`: the
+        greedy reply ids are equal, compared as `TChatTurnRecord`, line
+        30); `TestQwenImage21TransformerQuantizedDrift` still passes, and
+        its comment records the new int8-input and int4 drift. Depends on
+        IA1.
+  - [ ] IA3. The banks take the int8-input path. `SupportsInt8Input` and
+        `Int8InputScalePerRow` answer true on `TNNetMoEExpertBankBase`
+        (17367). `PrepareForward` of each bank (called by `Compute` and by
+        `PrepareChunkedForward`, 121917-121935, before any chunk) calls
+        `QuantizeInputInt8` when the copy exists. In
+        `TNNetMoEExpertBankGateUp.ComputeExpertsQuantizedInt8` (122014) and
+        `TNNetMoEExpertBankDown.ComputeMixtureQuantizedInt8` (122353) the
+        dot becomes `TNNetVolume.DotProductInt8Int8` over the row of
+        `FInputCopyInt8` times `ScalePtr[row] * (the row's input scale)`
+        when the copy exists, else today's `DotProductInt8`; hoist the
+        test out of the row loops (rule #20). First step: confirm that
+        `Int8InputSource` (92920, `FPrevLayer.Output`) is `FSourceLayer`'s
+        output for the gate|up bank (`inherited SetPrevLayer(FSourceLayer)`,
+        121748) and the gate|up output for the down bank; override it if
+        not. Int4 banks are not planned (`SupportsInt4Weights` stays
+        false), so under `--int4` a bank keeps int8 weights. Tests in
+        tests/TestNeuralLayersExtra.pas beside `TestMoEExpertBankInt8Parity`
+        (203): `TestMoEExpertBankInt8InputParity` (output within the
+        half-step input bound of the int8 x FP32 output, the bound
+        `AssertInt8Int8ConvMatches` computes, TestNeuralLayers.pas:5059;
+        dense and top-k routing, `FScaleInputByGate` on and off) and
+        `TestMoEExpertBankInt8InputChunkedParity` (chunked equals serial
+        bit for bit, decode and 4 tokens); in TestNeuralPretrained.pas the
+        `tiny_qwen3_moe` and `tiny_olmoe` nets with `EnableInt8Input`
+        against the same int8 net without it: relative logit drift < 5e-2
+        and a count equal to linears + banks. Depends on IA2.
+  - [ ] IA4. Real checkpoints on a CPU (Colab, CPU High-RAM). Run the
+        accuracy criterion on `Qwen/Qwen2.5-0.5B-Instruct` and the speed
+        criterion on `Qwen/Qwen2.5-1.5B-Instruct` as stated above; repeat
+        the accuracy run on `allenai/OLMoE-1B-7B-0125-Instruct` (banks) if
+        it fits the machine's RAM in int8 (about 7 GB of codes; unverified).
+        `TestChatReducedPrecisionRealCheckpoint` also prints, per linear
+        role (q/k/v, o, gate/up, down, LM head; by position in the block),
+        the largest max|x| / RMS(x) over the rows of `Int8InputSource`
+        seen in the run, computed in the test from the public volumes, so
+        a failed accuracy criterion names the layers that lose range. Also
+        measured: prefill tok/s with `--prefill-window 16`, and `--serial`
+        against the default scheduler. Record in this entry and in
+        examples/ChatTerminal/README.md: `lscpu` line, tok/s with and
+        without the flag, the ratio, `MaxRelDrift` and argmax agreement
+        against `--int8` and against `--fp32`, the per-role range table,
+        `schu-colab cost`. Ends when both criteria have a number and a pass
+        or fail. Depends on IA2 (IA3 for the OLMoE run).
+  - [ ] IA5. Texts follow the measurements. Both criteria passed: remove
+        "under construction" from the help text, the notice, the field
+        comment and the README row, and state the measured ratio and
+        drift. One failed: apply the decision rule above (already
+        decided); `ParseArgs` then rejects the removed flag with its
+        ordinary unknown-option error, and
+        `TestLlamaChatInt8InputTakesInt8Path` moves to
+        `TNNet.EnableInt8Input` called directly. Test: ChatTerminal
+        `--selftest` passes and the notice assert of IA1 matches the new
+        text. Depends on IA4.
+
+- [ ] WhisperTranscribe cached decode — examples/WhisperTranscribe decodes
+      through `DecodeSeq2SeqForcedPrefixCached` (plan written 2026-11-30;
+      replaces the old item "Refactor examples/WhisperTranscribe to USE the
+      landed cached forced-prefix seq2seq decode helper"). In this entry
+      "full-width decoder" is a Whisper decoder net built with DecSeqLen > 1,
+      "width-1 decoder" is one built with DecSeqLen = 1, "forced prefix" is
+      the token list the example calls `Prologue`, "chunk" is one 30-second
+      window, "encoder-states input" is the decoder's second `TNNetInput`,
+      and "K/V branch" is the set of decoder layers whose only source is the
+      encoder-states input (per block: the cross-attention `KProj`, `VProj`,
+      their `TNNetSplitChannels` and the `TNNetDeepConcat` `KVPack`,
+      neuralpretrained.pas:45917-45934).
+      State of the code, read on branch a20:
+      - The example (examples/WhisperTranscribe/WhisperTranscribe.lpr, 289
+        lines) does much less than the old item assumed. It builds the forced
+        prefix `<|startoftranscript|><|en|><|transcribe|><|notimestamps|>`
+        (155-161), builds a full-width decoder of DecSeqLen = prefix +
+        MaxNewTokens = 36 by default (166-173), runs the encoder once (189),
+        and runs `Dec.Compute(DecToks)` plus an inline argmax per token
+        (216-239). With `--word-timestamps` it runs one more full-width
+        forward (266) and calls `WhisperWordTimestamps` (272). It has no
+        language detection, no `suppress_tokens` / `begin_suppress_tokens`,
+        no timestamp tokens, no temperature fallback, no compression-ratio or
+        no-speech check, no beam search, no chunking (audio past 30 s is cut)
+        and no conditioning on previous text. Of these, this entry adds only
+        the two suppression lists (WT5), because `transformers` applies them
+        in every greedy `generate` (`generation_whisper.py:1790-1808`) and
+        the token ids cannot equal the reference without them.
+      - `DecodeSeq2SeqForcedPrefixCached(DecoderNet, EncoderStates,
+        ForcedPrefix, EOSTokenId, MaxNewTokens)` (neuraldecode.pas:2325,
+        body 9983): copies `EncoderStates` into the encoder-states input,
+        raises unless the token input has width 1, creates a
+        `TNNetStreamingDecoder` (1325) with cache length prefix +
+        MaxNewTokens, feeds the forced prefix one token per `StepForward`,
+        then takes the argmax of each step. It has no per-step parameter of
+        any kind. Callers: `DecodeTrOCRGreedy` (neuralpretrained.pas:68984)
+        and the three `TestForcedPrefixCached*` tests
+        (TestNeuralDecode.pas:9588-9720). `DecodeMoonshineGreedyCached`
+        (neuraldecode.pas:9911; caller examples/MoonshineTranscribe) is a
+        near copy with a one-token prefix.
+      - The same loop exists a third time, with the hooks this task needs:
+        `GenerateTokensStreamedWithProcessors` (neuraldecode.pas:2105, body
+        6802) prefills a prompt into a session, then per step calls
+        `Processors.ProcessRow`, the sampler or the argmax, and
+        `Processors.Commit`, and stops on `EOSTokens`. It expects a
+        probability row (the causal nets end in a SoftMax); a seq2seq decoder
+        ends in logits. `TNNetSequenceBiasProcessor.AddBadWord`
+        (neuraldecode.pas:1055, 1083) already bans a token always (one-token
+        entry) or only after a given token (two-token entry).
+      - The Whisper builder cannot build a width-1 decoder that streams.
+        `BuildWhisperFromSafeTensorsWithConfig` (neuralpretrained.pas:46137)
+        creates `TNNetLearnedPositionalEmbedding.Create(DecSeqLen)` (46259)
+        and loads `DecSeqLen` rows (46314), so a width-1 decoder holds
+        position row 0 only and `StepForward` at position p > 0 reads past
+        the table (the range check is `{$IFDEF Debug}` only,
+        neuralnetwork.pas:127817). The TrOCR builder already does it right:
+        it creates the table with `Config.MaxPositions` rows (68817-68819).
+        The builder has no `pWeightOwner` and no `pQuantizeInt8` parameter;
+        this entry needs neither (after WT4 the example holds one decoder).
+      - Each cached step recomputes the K/V branch. `StepForward`
+        (neuraldecode.pas:6329) calls `TNNet.Compute` from layer 0, and
+        `ComputeSerial` (neuralnetwork.pas:149130) runs every layer that is
+        not `ForwardSkipped`. The K/V branch is two `[1500, d_model]` x
+        `[d_model, d_model]` products per block and does not depend on the
+        token. Arithmetic for whisper-tiny (d_model 384, 4 blocks, 6 heads,
+        vocabulary 51865; multiply-adds, UNVERIFIED by any run): K/V branch
+        1.77e9 per forward; everything else 3.3e7 per token position (2.0e7
+        of it the LM head). The present loop at DecSeqLen 36 therefore costs
+        about 2.95e9 per token, a cached step with the K/V branch recomputed
+        1.80e9 (1.6 times less), a cached step without it 3.3e7 (about 90
+        times less). The cached routine alone is not the fix; WT2 is. The
+        same waste is in the Moonshine and TrOCR cached decodes today.
+      - The encoder runs once per chunk (189), not per token.
+      - Word timestamps. `WhisperCollectCrossAttention` (46536) reads
+        `TNNetCrossAttention.AttentionWeights` of the alignment heads after a
+        full-width forward, sums the heads, filters and renormalizes each
+        row; `WhisperWordTimestamps` (46727) runs `WhisperDTW` on the rows
+        from `TextStart` on. Row i is the attention when token i is the
+        decoder input. A width-1 step computes exactly that row for the
+        token it feeds, and `TNNetCrossAttention` already offers
+        `OnAttentionProbabilities` (neuralnetwork.pas:5851; called at 42340,
+        after which `AttentionValueSum` redoes the value sum with the same
+        `MulAdd` sequence). So collecting the rows during the cached steps
+        costs one row copy per alignment head per token and needs no
+        full-width decoder; a full-width pass at the end would need a second
+        decoder net with its own K/V branch at 1500 frames. WT4 plans the
+        row collection. `transformers` does the same
+        (`_extract_token_timestamps`, `generation_whisper.py:241-334`: rows
+        of the generation steps, prefix rows dropped). One row is missing
+        when the decode stops on MaxNewTokens: the last token was never
+        fed; WT4 feeds it.
+      - Memory. The decoder is not where the memory goes: its width is 36,
+        not 448. Arithmetic for whisper-tiny, FP32, UNVERIFIED: weights 151
+        MB plus an 80 MB copy of the embedding in the LM head (46301-46306);
+        encoder layer outputs 49 x d_model floats per frame per block = 113
+        MB x 4 blocks = 452 MB; encoder self-attention maps
+        (`TNNetScaledDotProductAttention.FAttn`, 1500 x 1500 floats = 9 MB
+        per head, neuralnetwork.pas:37819) x 24 heads = 216 MB; decoder
+        about 80 MB, 55 MB of it the K/V branch. That sums to about 1.0 GB;
+        the README states 2.5 GB resident and `ulimit -v 4000000`, so about
+        1.5 GB is not explained by reading the code, and WT7 measures it.
+        The cached decode removes almost none of this. What removes the
+        452 MB is `TNNet.ShareHostOutputsByLiveness` (neuralnetwork.pas:
+        23652), which other inference builders set (neuralpretrained.pas:
+        98434) and the Whisper builder does not; of the classes in a Whisper
+        stack only `TNNetConvolution` descendants, `TNNetTokenLayerNorm`,
+        `TNNetSum`, `TNNetDeepConcat` and `TNNetSplitChannels` answer
+        `CanShareHostOutput` true today, which covers 28 of the 49 x d_model
+        floats (WT6 adds the rest). Expected after WT6, same arithmetic,
+        UNVERIFIED (parameter counts RECALLED: tiny 39 M, base 74 M, small
+        244 M, medium 769 M, large-v3 1550 M): tiny about 0.6 GB and base
+        about 1.0 GB, both under the 3 GB cap; small about 2.6 GB (0.97 GB
+        weights, 1.3 GB `FAttn` of 144 heads), so the cap decides on the
+        allocator's overhead; medium (3.1 GB of FP32 weights) and large-v3
+        (6.2 GB) do not fit in FP32.
+      - Int8 and OpenCL do not apply to this example today: the builder
+        takes no `pQuantizeInt8`, the example never calls `EnableOpenCL`,
+        and `TNNetCrossAttention.Compute` offloads only at a query length of
+        32 or more (42262), so a width-1 step stays on the CPU.
+      - Tests today (TestNeuralPretrained.pas): `TestWhisperParity` (23796:
+        encoder states and full-width logits against the float64
+        transformers oracle of `tools/whisper_tiny_fixture.py`, fixture
+        `tests/fixtures/tiny_whisper.*`: 2+2 layers, d_model 12, vocabulary
+        31, 13 encoder frames, 12 target positions),
+        `TestWhisperWordTimestamps` (23937: score matrix and DTW path
+        against the same tool), `TestWhisperLogMelFrontend` (1868). No test
+        decodes a token with a Whisper net.
+      Other decode loops. With no new code beyond WT1 and WT2:
+      examples/MoonshineTranscribe (`DecodeMoonshineGreedyCached`) and
+      examples/OCRTranscribe / DocumentOCR (`DecodeTrOCRGreedy` at width 1)
+      take the WT2 saving through the shared routine. Out of scope here:
+      examples/Wav2Vec2Transcribe (CTC, no decoder loop); `TMusicGenModel`
+      and `TParlerTTSModel` (neuralpretrained.pas:41578, 42344), which arm
+      the caches with an inline scan instead of `TNNetStreamingDecoder` and
+      also recompute their K/V branch per step; the full-width loops over
+      token-id encoders (`DecodeSeq2SeqSampled`, `DecodeSeq2SeqBeamSearchAll`,
+      `DecodeBlipCaptionGreedy`, the full-width half of `DecodeTrOCRGreedy`).
+      Not planned in this entry, each a later entry of its own: language
+      detection, timestamp tokens, temperature fallback, beam search
+      (`DecodeBeamSearchCached` takes a session, neuraldecode.pas:1622),
+      conditioning on previous text; chunking is item (b) of "Whisper
+      word-timestamp follow-ups"; int8 Whisper weights; OpenCL; freeing the
+      encoder `FAttn` maps (`EnableTiledForward`, neuralnetwork.pas:5130,
+      does not build them but is equal only to 1e-5 and does not free
+      them); the encoder's seconds per chunk, which become most of the run
+      time after WT2.
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
+      WT7 with the differences WT7 states. WT1-WT6 are local, run in this
+      order, and each ends with lazbuild -B and the default and -dAVX2
+      suites passing under the 3 GB cap.
+  - [ ] WT1. One streamed forced-prefix loop, with logits processors. In
+        neuraldecode.pas, `GenerateTokensStreamedWithProcessors` (6802)
+        gains a last parameter `RowHoldsLogits: boolean = false`; when it is
+        true and `Processors` or `Sampler` is assigned, the routine turns
+        the row into probabilities (`TNNetVolume.SoftMax`) before
+        `ProcessRow`; with neither assigned it takes the argmax of the
+        logits as now. `DecodeSeq2SeqForcedPrefixCached` (9983) gains a last
+        parameter `Processors: TNNetLogitsProcessor = nil` and keeps only
+        its checks, the copy into the encoder-states input and the session;
+        the prefill and the token loop (10036-10061) become one call of
+        `GenerateTokensStreamedWithProcessors` with `EOSTokens =
+        [EOSTokenId]`. `DecodeMoonshineGreedyCached` (9911) keeps its
+        encoder run and its size check and calls
+        `DecodeSeq2SeqForcedPrefixCached` with `[StartTokenId]`, as
+        `DecodeTrOCRGreedy` does. Known limit to state in the declaration
+        comment: after the SoftMax, a token more than about 87 below the top
+        logit has probability 0, so a ban of every token above it leaves no
+        choice (the processors then leave the row as it was). Tests:
+        `TestForcedPrefixCachedMatchesFullReDecode`,
+        `TestForcedPrefixSteersGreedyContinuation`,
+        `TestForcedPrefixCachedRejectsInvalidArguments`,
+        `TestMoonshineKVCacheDecodeParity` and
+        `TestTrOCRCachedDecodeAndRegion` pass unchanged; new
+        `TestForcedPrefixCachedAppliesProcessors` in TestNeuralDecode.pas:
+        with a `TNNetSequenceBiasProcessor` that bans the first token of the
+        plain run, the cached ids equal those of
+        `ForcedPrefixFullReDecode` (9542) extended with a banned-id list
+        that it sets to -1e30 in the logits row, and the first id differs
+        from the plain run. Depends on: nothing.
+  - [ ] WT2. The session computes the K/V branch once per chunk. Add to
+        `TNNet` a function that returns the layers all of whose sources
+        (`AppendInputLayers`, neuralnetwork.pas:1128) lead back to one given
+        layer and to no other `TNNetInput` (name it after what it returns,
+        e.g. `LayersFedOnlyBy(Source: TNNetLayer): TNNetLayerRefArr`). Add
+        to `TNNetStreamingDecoder` (neuraldecode.pas:1325)
+        `HoldLayersFedOnlyBy(Source: TNNetLayer): integer`: the next
+        `StepForward` computes those layers, every later one skips them
+        (`TNNetLayer.ForwardSkipped`, neuralnetwork.pas:1209) and their
+        consumers read the outputs of that first step; a second call starts
+        over (new encoder states); `Destroy` clears the flags.
+        `DecodeSeq2SeqForcedPrefixCached` calls it with
+        `Seq2SeqEncoderStatesInput(DecoderNet)` after the copy. Three things
+        the code needs: (1) the held layers that a not-held layer reads
+        (`KVPack`) get `OutputPinned := true` (1206) while held, or a
+        liveness plan gives their storage to a later layer; (2) the comment
+        of `ForwardSkipped` says nothing may read a skipped output, and a
+        `TNNetSum` counts a skipped source as zero (94041), so the routine
+        refuses a held layer that feeds a `TNNetSum` and the comment is
+        corrected; (3) a net with OpenCL enabled holds nothing (the function
+        returns 0) — the CPU path stands alone and an OpenCL form is a later
+        entry. Tests in TestNeuralDecode.pas on `BuildCrossAttnSeq2SeqPair`
+        (9500): the three `TestForcedPrefixCached*` tests pass unchanged;
+        new `TestStreamingDecoderHoldsEncoderFedLayers`: (a) the count
+        returned is the K/V branch of the pair's one decoder block; (b)
+        after the encoder-states input is overwritten with other values and
+        no new hold, the next step's logits are bit-equal to a session that
+        kept the old values (the branch was skipped); (c) after a new hold
+        they are bit-equal to a fresh session on the new values; (d) with
+        `ShareHostOutputsByLiveness := true` on the width-1 decoder the ids
+        still equal `ForcedPrefixFullReDecode`. Depends on WT1.
+  - [ ] WT3. A width-1 Whisper decoder that streams, and
+        `DecodeWhisperGreedy`. In `BuildWhisperFromSafeTensorsWithConfig`
+        create the decoder position table with `Config.MaxTargetPositions`
+        rows (46259) and load the whole tensor (46314), as the TrOCR builder
+        does (68817); full-width nets read the same first rows as before.
+        Add next to `DecodeTrOCRGreedy` (68964), which is the model,
+        `DecodeWhisperGreedy(EncoderNet, DecoderNet: TNNet; Mel:
+        TNNetVolume; const Config: TWhisperConfig; const ForcedPrefix: array
+        of integer; MaxNewTokens: integer; Processors: TNNetLogitsProcessor
+        = nil): TNeuralIntegerArray`: it runs the encoder on `Mel` and calls
+        `DecodeSeq2SeqForcedPrefixCached` with `Config.EosTokenId` and
+        `Min(MaxNewTokens, Config.MaxTargetPositions - Length(ForcedPrefix))`.
+        It has no full-width branch. Correct the declaration comment at
+        3892-3905 ("Run the pair with RunT5"). Tests in
+        TestNeuralPretrained.pas: `TestWhisperParity` and
+        `TestWhisperWordTimestamps` pass unchanged; new
+        `TestWhisperCachedDecodeMatchesFullWidth`: for both `mel_inputs` of
+        `tiny_whisper_logits.json` and the forced prefix [2, 5, 7, 9],
+        `DecodeWhisperGreedy` on a width-1 decoder built with `pTrainable =
+        false` returns the ids of a full-width loop written in the test
+        (DecSeqLen 12, argmax of row CurLen - 1, the loop
+        `TestMoonshineKVCacheDecodeParity` has from 25203 on), at least two
+        ids long; and the width-1 decoder's
+        `TNNetLearnedPositionalEmbedding.MaxPosition` is 12. Depends on WT2.
+  - [ ] WT4. Word timestamps from the rows of the cached steps. In
+        neuralpretrained.pas split `WhisperCollectCrossAttention` (46536)
+        into the leaf enumeration (46549-46566), the head sum, and a routine
+        that averages, median-filters and renormalizes a summed matrix
+        (46611-46643); split `WhisperWordTimestamps` (46727) into the
+        collection and a routine that takes the normalized matrix (46779 to
+        the end). Both keep their present signatures and results. Add
+        `TWhisperCrossAttentionCollector`: `Create(DecoderNet, Config,
+        AlignmentHeads, MaxTokens)` sets `OnAttentionProbabilities` of the
+        alignment-head leaves to its own method, which adds each row it is
+        given to the row of the token being fed (row index = calls so far
+        div number of alignment heads); `Destroy` clears the events; a
+        function returns the summed matrix for the first N tokens.
+        `DecodeSeq2SeqForcedPrefixCached` gains `FeedLastToken: boolean =
+        false`: when the decode stops without EOS, it feeds the last
+        returned token through `StepForwardToHidden` (neuraldecode.pas:6335)
+        so every returned token has been a decoder input.
+        `DecodeWhisperGreedy` gains `Collector:
+        TWhisperCrossAttentionCollector = nil` and passes `FeedLastToken`
+        when it is assigned. Test, new
+        `TestWhisperWordTimestampsFromCachedDecode` in
+        TestNeuralPretrained.pas, on the WT3 setup with the alignment heads
+        of `tiny_whisper_alignment.json`, once ending on EOS or on the
+        position limit and once on MaxNewTokens = 3: (a) the ids with a
+        collector equal the ids without; (b) the collector's normalized
+        matrix equals `WhisperCollectCrossAttention` on a full-width decoder
+        that ran prefix + ids, max difference 1e-6 (the heads are summed in
+        another order; expected about 1e-7); (c) the word list from the
+        collector equals the list of `WhisperWordTimestamps` on that
+        full-width decoder: same words, start and end within 0.02 s (one
+        encoder frame; expected equal). Depends on WT3.
+  - [ ] WT5. `generation_config.json`: the two suppression lists and the
+        alignment heads. First step, before any Pascal: read
+        `generation_whisper.py` (1783-1808, 1155-1163) and
+        `generation/logits_process.py` in `~/x` for the exact rule of
+        `SuppressTokensLogitsProcessor` and
+        `SuppressTokensAtBeginLogitsProcessor` (RECALLED: the first sets the
+        listed logits to -inf at every step, the second only at the step
+        whose input length is `begin_index` = the forced prefix length), and
+        try `WhisperForConditionalGeneration.generate` on the pico model of
+        `tools/whisper_tiny_fixture.py`; whether `generate` accepts a
+        31-token vocabulary without language and task tables is UNVERIFIED,
+        and if it does not, the tool runs its own greedy loop over the model
+        logits with those two transformers classes. Extend the tool to
+        write `tests/fixtures/tiny_whisper_generation_config.json`
+        (`suppress_tokens`, `begin_suppress_tokens`, `alignment_heads`) and
+        `tiny_whisper_generate.json` (float64 greedy ids for the WT3 prefix,
+        with and without the lists; the tool asserts a top-2 logit margin
+        above 1e-3 at every step and that the lists change the ids). Add to
+        neuralpretrained.pas `TWhisperGenerationConfig` (`SuppressTokens`,
+        `BeginSuppressTokens`, `AlignmentHeads: TWhisperAlignmentHeads`,
+        `Found`), `ReadWhisperGenerationConfigFromJSONFile` (a missing file
+        or key gives empty lists), and
+        `CreateWhisperSuppressProcessor(const GenerationConfig; const
+        ForcedPrefix: array of integer): TNNetSequenceBiasProcessor`: one
+        `AddBadWord([id])` per suppressed id and one
+        `AddBadWord([last forced token, id])` per begin-suppressed id. It
+        raises when the last forced token is not itself in `SuppressTokens`,
+        because the two-token rule would then also act later in the text
+        (RECALLED: `<|notimestamps|>` is in the list of the openai
+        checkpoints; WT7 confirms). Tests, new in TestNeuralPretrained.pas:
+        `TestWhisperGenerationConfigFromJSONFile` (the three lists of the
+        fixture; a missing file gives `Found = false`) and
+        `TestWhisperSuppressTokensMatchTransformers` (`DecodeWhisperGreedy`
+        with the processor returns the `tiny_whisper_generate.json` ids
+        with the lists, and without the processor the ids without). This
+        closes item (c rest) of "Whisper word-timestamp follow-ups". Depends
+        on WT3.
+  - [ ] WT6. Inference memory of the two Whisper nets. First step: for each
+        class of a Whisper stack that answers `CanShareHostOutput` false
+        (`TNNetMulByConstant`, `TNNetErf`, `TNNetAddConstant`, `TNNetReGLU`,
+        `TNNetScaledDotProductAttention`, `TNNetCrossAttention`,
+        `TNNetLearnedPositionalEmbedding`, `TNNetEmbedding`, `TNNetPadXY`)
+        read `Compute` and every path it can take (KV cache, OpenCL) and add
+        the override `Result := not FIsTrainable`, as `TNNetSwish` has it
+        (neuralnetwork.pas:28634), only where every forward writes the whole
+        `FOutput` without reading what it held (the rule at 868-870); leave a
+        class out and say why when one path does not. Then
+        `BuildWhisperFromSafeTensorsWithConfig` sets
+        `ShareHostOutputsByLiveness := true` on both nets when `pTrainable`
+        is false (the line at neuralpretrained.pas:98434 is the model). Tests:
+        the WT3, WT4 and WT5 tests pass unchanged (their width-1 decoder is
+        built with `pTrainable = false`, so they now run on shared outputs,
+        with a collector attached and a held K/V branch); new
+        `TestWhisperInferenceBuildSharesHostOutputs` in
+        TestNeuralPretrained.pas: encoder states and full-width logits of a
+        `pTrainable = false` build are bit-equal to the same build with
+        sharing switched off afterwards, `HostSharedOutputLayerCount` is
+        above 0 on both nets, and `NonWeightBytes` of the encoder is under
+        half of its value with sharing off. One test per class that gained
+        the override goes in TestNeuralLayers.pas next to the existing
+        sharing tests if that unit has them for `TNNetSwish`; otherwise the
+        Whisper test is the proof. Depends on WT4 (WT5 may come before or
+        after).
+  - [ ] WT7. The example on the cached path, and the measurement (Colab,
+        CPU). Before editing, record `git rev-parse HEAD` of the commit
+        before WT1 in this entry and export that tree's `examples/
+        WhisperTranscribe` and `neural` with `git archive` to a scratch
+        directory: it is the baseline program. Then rewrite
+        WhisperTranscribe.lpr 166-280: one width-1 decoder
+        (`BuildWhisperFromSafeTensorsWithConfig(..., {DecSeqLen=}1,
+        {pTrainable=}false)`); `ReadWhisperGenerationConfigFromJSONFile`;
+        `CreateWhisperSuppressProcessor` unless `--no-suppress`;
+        `DecodeWhisperGreedy`; with `--word-timestamps` a
+        `TWhisperCrossAttentionCollector` (heads from the generation config,
+        else `WhisperDefaultAlignmentHeads`) and the WT4 routines. The
+        inline loop, the padding of `DecToks` and the second full-width
+        forward go. MaxNewTokens defaults to `MaxTargetPositions` minus the
+        forced prefix length (it no longer sizes a net). The example prints
+        the ids on one `Tokens:` line as now, seconds for build, log-mel,
+        encoder and decode, and `CountWeights`, `NonWeightBytes` and
+        `HostSharedOutputBytes` of each net. Update README.md (usage,
+        resources paragraph, the "no KV cache" sentence) and the header
+        comment. New `tools/whisper_reference.py`: transformers float32 on
+        the CPU, `WhisperFeatureExtractor` + `generate(language="en",
+        task="transcribe", return_timestamps=False, num_beams=1,
+        do_sample=False, max_new_tokens=N)`, prints the ids and the top-2
+        logit margin of every step; `--no-suppress` passes empty
+        `suppress_tokens` and `begin_suppress_tokens` (first check in
+        `generation_whisper.py:1790-1808` that an empty list switches the
+        rule off; UNVERIFIED). Colab differences from the "Colab procedure":
+        machine `schu-colab new NAME --gpu CPU --high-mem`; first command
+        `lscpu; free -g`; recipe `apt: [ffmpeg]`, `pip: [transformers,
+        torch, safetensors]`, `hf:` items for `model.safetensors`,
+        `config.json`, `tokenizer.json`, `generation_config.json` of
+        `openai/whisper-tiny`, `openai/whisper-base` and
+        `openai/whisper-small`, each repository with its own `dest`
+        (repository and file names RECALLED; if `model.safetensors` is
+        missing take `pytorch_model.bin`, which the example also reads), and
+        a `url:` item for `jfk.wav` of whisper.cpp (RECALLED:
+        `https://github.com/ggerganov/whisper.cpp/raw/master/samples/jfk.wav`,
+        11 s, 16 kHz mono 16-bit; the README quotes its transcript); a
+        `run:` line makes `jfk30.wav` (`ffmpeg -stream_loop 2 -i jfk.wav -t
+        30 -ar 16000 -ac 1 jfk30.wav`); push the baseline directory too and
+        build both `WhisperTranscribe.lpi`. Runs, each under `/usr/bin/time
+        -v` and once more under `ulimit -v 3145728`: the baseline program on
+        tiny with `jfk.wav` and `jfk30.wav` (MaxNewTokens 100, with and
+        without `--word-timestamps`) and on base with `jfk.wav`; the new
+        program on tiny, base and small with both files, with and without
+        `--no-suppress`, and with `--word-timestamps`;
+        `tools/whisper_reference.py` for the same checkpoints and files in
+        both modes. Acceptance: (1) on tiny, both files, and base,
+        `jfk.wav`: new ids with `--no-suppress` = baseline ids = reference
+        ids with `--no-suppress`; (2) on tiny, base and small, both files:
+        new ids = reference ids; a difference at a step where the reference
+        margin is under 1e-3 is recorded with the margin and does not fail
+        the subtask, any other difference does; (3) word start and end times
+        of the new program within 0.02 s of the baseline on tiny, both
+        files; (4) decode seconds on tiny `jfk30.wav`: new at most one tenth
+        of baseline (the arithmetic above expects about one ninetieth); (5)
+        the new program completes under `ulimit -v 3145728` on tiny and
+        base. Write into this entry: seconds per 30-second chunk (log-mel +
+        encoder + decode) and peak resident memory, baseline and new, per
+        checkpoint; whether small completes under the cap; the printed byte
+        counts against the memory arithmetic above, naming the largest term
+        the arithmetic missed; whether `<|notimestamps|>` is in
+        `suppress_tokens`; `schu-colab cost NAME`. Fix what fails when the
+        cause is in WT1-WT6. Depends on WT5 and WT6.
+
+- [ ] DeepSeek-V3-family import (model_type "deepseek_v3") on top of the
+      DeepSeek-V2 importer (plan written 2026-11-30). In this entry
+      "checkpoint" means the files on disk, "net" the loaded `TNNet`,
+      "routing gate" a layer of the `TNNetTopKGate` family, "DeepSeek
+      builder" `BuildDeepSeekV2FromSafeTensorsWithConfig`
+      (neuralpretrained.pas:66096). "Reference" is the installed
+      transformers 5.17.0 source, cited as `v3:N` =
+      ~/x/lib/python3.12/site-packages/transformers/models/deepseek_v3/
+      modeling_deepseek_v3.py line N, `v3cfg:N` = configuration_deepseek_v3.py
+      in the same folder, `v2:N` / `v2cfg:N` = the two files of
+      models/deepseek_v2/. RECALLED marks a fact written from memory and
+      not read in any file.
+      State of the code, read on branch a20:
+      - `ReadDeepSeekV2ConfigFromJSONFile` (65899) raises for a model_type
+        other than "deepseek_v2" (65947), a non-null `q_lora_rank` (65997),
+        `topk_method` other than "greedy" (66013), `scoring_func` other
+        than "softmax" (66018), `moe_layer_freq` other than 1,
+        `attention_bias`, `mlp_bias`, `v_head_dim <> qk_nope_head_dim`.
+        `BuildFromPretrained` has the one branch 'deepseek_v2' (119016).
+      - The DeepSeek builder wires MLA as one `TNNetSplitChannels` /
+        `TNNetRotaryEmbedding` / `TNNetScaledDotProductAttention` group per
+        head (66277-66307). It builds every routed expert as its own layer
+        chain and multiplies each chain by its routing weight (66349-66366):
+        every token pays for all `n_routed_experts` experts. It does not
+        use `TNNetMoEExpertBankGateUp` / `TNNetMoEExpertBankDown`
+        (neuralnetwork.pas:17448, 17548), which the Llama builder uses
+        (`BuildMixtralMoEBranch`, neuralpretrained.pas:23107). So the
+        reduced-precision subtasks FH7 and IA3 (they change the banks) do
+        not reach a DeepSeek net today.
+      - It has no `pWeightOwner`, `pLoRAAdapterDir`, `pOmitLMHead`;
+        `BuildFromPretrained` raises for these three on a model_type outside
+        `PretrainedModelTypeCanBorrowWeights` (118746-118762).
+      - Tests: `TestDeepSeekV2LogitParity` (TestNeuralPretrained.pas:18761),
+        `TestDeepSeekV2YarnMScaleLogitParity` (18923),
+        `TestInt8QuantizedDeepSeekV2LogitDrift` (6802, relative drift <
+        5e-2). Fixtures `tests/fixtures/tiny_deepseek_v2*.{safetensors,
+        _config.json,_logits.json}` come from
+        `tools/deepseek_v2_tiny_fixture.py` and
+        `tools/deepseek_v2_yarn_tiny_fixture.py`: a random pico
+        `DeepseekV2ForCausalLM` run in float64, weights saved under the hub
+        tensor names (per-expert `mlp.experts.N.*`), logits compared at <
+        1e-4 by `AssertLogitParityWithFixture` (498). No test or document
+        records a run on the real DeepSeek-V2-Lite checkpoint: the importer
+        is proven on pico fixtures only.
+      - Routing gates. `TNNetTopKGate` (neuralnetwork.pas:17229): top-k per
+        cell through `NeuralMarkTopK` (26509), survivors renormalized, or
+        kept raw when `FStruct[1] = 1`. `TNNetBiasBalancedTopKGate` (17328):
+        selects by score + bias (bias in neuron 0, 121409-121417), combines
+        with the unbiased scores, always renormalized (121474). Both train:
+        `TNNetTopKGate.Backpropagate` (121137) finds the survivors as the
+        non-zero outputs, so it needs no change for any selection rule.
+        The scoring function is not part of these layers: the builder puts
+        `TNNetPointwiseSoftMax` or `TNNetSigmoid` before them. The Nemotron-H
+        importer already builds sigmoid -> `TNNetBiasBalancedTopKGate` and
+        loads `gate.e_score_correction_bias` into neuron 0 (63111-63124,
+        63242-63272). No layer selects by groups.
+      - `TNNetStreamingDecoder.Create` (neuraldecode.pas:6206) collects
+        every `TNNetScaledDotProductAttention` and `TNNetRotaryEmbedding`
+        of a net, whatever builder made it, so the per-head MLA wiring
+        decodes with a KV cache. Each head caches its expanded K and V
+        (2 x (qk_nope_head_dim + qk_rope_head_dim) values per head, token
+        and layer), not the MLA latent.
+      - `TChatEngine.LoadModel` passes any model_type to
+        `BuildFromPretrained` (neuralchatengine.pas:2351). It requires
+        `tokenizer.json` (2123-2129). With `--prefill-window` and a
+        model_type outside `PretrainedModelTypeCanBorrowWeights` it builds
+        the whole net a second time (2364-2380). `cfDeepSeek` exists
+        (neuralchat.pas:138); a template that no fixed format matches goes
+        to the mini-Jinja interpreter (neuralchat.pas:2312).
+      Suspected defects found while reading (both unconfirmed, nothing was
+      run):
+      - DV1: the reference multiplies the attention score scale by
+        `yarn_get_mscale(factor, mscale_all_dim)^2` (`yarn_apply_mscale`,
+        v2:289-296 used at v2:355; v3:279-286 used at v3:417). The DeepSeek
+        builder creates the attention with the plain 1/sqrt(dn+dr) (66300)
+        and nothing else applies that factor. The committed YaRN fixture
+        dates from 2026-06-13; the installed transformers from 2026-09-23.
+        For DeepSeek-V2-Lite (RECALLED: factor 40, mscale_all_dim 0.707)
+        the factor is 1.59.
+      - DV2: `TNNet.CreateLayer` rebuilds the routing gate with
+        `TNNetTopKGate.Create(St[0])` (neuralnetwork.pas:146792, 147257)
+        and does not pass `St[1]`, so a net saved with `norm_topk_prob =
+        false` (every DeepSeek-V2 net) reloads with renormalizing routing
+        gates. `TestTopKGateLoadFromString` (TestNeuralNumerical.pas:102823)
+        covers the default only.
+      What a "deepseek_v3" checkpoint needs beyond what the DeepSeek
+      builder builds:
+      - Config keys. V2-Lite values are RECALLED; V3 values are the
+        defaults of `DeepseekV3Config` (v3cfg:83-117); Moonlight values are
+        RECALLED and DV8 reads them first.
+        | key | V2-Lite | deepseek_v3 default | Moonlight-16B-A3B |
+        | --- | --- | --- | --- |
+        | `q_lora_rank` | null | 1536 | 1536 |
+        | `scoring_func` (hub key) | "softmax" | no such key; always sigmoid (v3:147) | "sigmoid" |
+        | `topk_method` (hub key) | "greedy" | no such key; always group-limited (v3:149-163) | "noaux_tc" |
+        | `n_group` / `topk_group` | 1 / 1 | 8 / 4 | 1 / 1 |
+        | `norm_topk_prob` | false | true | true |
+        | `routed_scaling_factor` | 1.0 | 2.5 | 2.446 |
+        | `first_k_dense_replace` | 1 | 3 | 1 |
+        | `n_shared_experts` | 2 | 1 | 2 |
+        | `n_routed_experts` / `num_experts_per_tok` | 64 / 6 | 256 / 8 | 64 / 6 |
+        | `rope_interleave` | absent | true | absent |
+        | `num_nextn_predict_layers` | absent | 1 | absent |
+        | `rope_scaling` | yarn, factor 40 | none in the class; DeepSeek-V3 hub file RECALLED yarn, factor 40, mscale 1.0 | not recalled |
+        The reference has no `moe_layer_freq`: a layer is MoE when its index
+        is >= `first_k_dense_replace` (v3:504), which is what the DeepSeek
+        builder does (66229).
+      - Tensor names. Same as V2 (`model.layers.N.mlp.gate.weight`,
+        `mlp.experts.E.{gate_proj,up_proj,down_proj}.weight`,
+        `mlp.shared_experts.*`, `self_attn.kv_a_proj_with_mqa.weight`,
+        `kv_a_layernorm.weight`, `kv_b_proj.weight`, `o_proj.weight`) plus
+        `mlp.gate.e_score_correction_bias` [n_routed_experts] (a buffer,
+        v3:142) and, in place of `self_attn.q_proj.weight`,
+        `self_attn.q_a_proj.weight` [q_lora_rank, hidden],
+        `self_attn.q_a_layernorm.weight` [q_lora_rank],
+        `self_attn.q_b_proj.weight` [heads x (dn + dr), q_lora_rank]
+        (v3:382-397). The reference class itself stores the experts stacked
+        (`mlp.experts.gate_up_proj`, v3:181); the per-expert hub names are
+        the source side of the "qwen2_moe" conversion
+        (transformers/conversion_mapping.py:49, 1036-1044).
+      - Forward. Router: `scores = sigmoid(logits)` (v3:147); selection on
+        `scores + e_score_correction_bias` (v3:148); group score = sum of
+        the 2 largest biased scores of the group (v3:149-153); keep
+        `topk_group` groups (v3:154); top-k among the experts of the kept
+        groups (v3:162-163); weights = unbiased `scores` of the selected
+        experts (v3:164), divided by their sum + 1e-20 when `norm_topk_prob`
+        (v3:165-167), times `routed_scaling_factor` (v3:168). The shared
+        expert is one SwiGLU MLP of width `moe_intermediate_size x
+        n_shared_experts`, added without a weight (v3:222-232). Query:
+        `q_b_proj(q_a_layernorm(q_a_proj(x)))` (v3:452), the norm with the
+        class default eps 1e-6 (v3:38, 392), like `kv_a_layernorm` (v3:404).
+        Rotary: with `rope_interleave` the stored rows are consecutive pairs
+        (v3:353-357), the layout the DeepSeek builder already loads without
+        a permutation; the output order differs from V2's but is the same
+        for q and k, so the scores are equal.
+      - The V2 reference selects by groups too, with other rules
+        (`topk_method = "group_limited_greedy"`, v2:104-113): softmax
+        scores, group score = the largest score of the group, no bias,
+        weights not renormalized. One layer parameter covers both: how many
+        of a group's largest scores are summed (1 for V2, 2 for V3 and
+        Nemotron-H).
+      Decisions:
+      - Group-limited selection is three parameters on `TNNetTopKGate`
+        (group count, kept-group count, scores summed per group), not a new
+        class: the selection call is the only line that differs (121109 and
+        121416), the backward, the bias and the load counters are
+        unchanged, and one group gives today's call. They sit on the parent
+        because both the raw `TNNetTopKGate` (V2 rule; Nemotron-H with
+        `norm_topk_prob = false`) and `TNNetBiasBalancedTopKGate` (V3 rule)
+        need them. The Nemotron-H refusal of `n_group > 1`
+        (neuralpretrained.pas:62769) becomes a caller of the same
+        constructor arguments: subtask DV7.
+      - The routed experts move to the expert banks, as in the Llama
+        builder. The banks raise in `Backpropagate`, so a net from the
+        DeepSeek builder no longer trains; no caller trains one (callers:
+        `BuildFromPretrained` and four test sites). The routing gate itself
+        still trains, in nets made by `TNNet.AddDeepSeekMoE`
+        (neuralnetwork.pas:148207).
+      - `TDeepSeekV2Config` and the `BuildDeepSeekV2*` / `ReadDeepSeekV2*`
+        routines hold V3 data after this entry, so DV5 renames them to
+        `TDeepSeekConfig`, `ReadDeepSeekConfigFromJSONFile`,
+        `BuildDeepSeekFromSafeTensors[WithConfig|Ex]` without aliases
+        (guide rule 2). Rename decided 2026-11-30, by delegation from
+        the owner:
+        callers reach the builder through `BuildFromPretrained`, whose
+        signature does not change, and an alias would keep the wrong
+        name alive.
+      - `routed_scaling_factor` stays folded into the down rows of the
+        routed experts, as today (66543).
+      Reachable checkpoints, and the limit of this entry's value:
+      - DeepSeek-V3 (671B parameters) fits no Colab machine.
+      - moonshotai/Moonlight-16B-A3B-Instruct (RECALLED name; 16e9
+        parameters by its name). Arithmetic: 64 GB as FP32, 32 GB as the
+        BF16 download, about 17 GB as int8, about 9 GB as int4 (embedding
+        and LM head stay int8). RECALLED and unverified: CPU High-RAM has
+        about 51 GB of RAM, A100 High-RAM about 83 GB; the schu-colab
+        documents name the classes (`--gpu L4|G4|T4|A100|H100|CPU`,
+        `--high-mem`) and give no RAM or disk size. So int8 and int4 fit
+        CPU High-RAM; FP32, and a float32 transformers run, need the 83 GB
+        machine.
+      - Not verified by any local file: that Moonlight's config says
+        "deepseek_v3" (the installed `Kimi_K25Config` uses "deepseek_v3"
+        for its text model, kimi_k25/configuration_kimi_k25.py:83-92, which
+        is no proof for Moonlight). RECALLED: Moonlight ships a tiktoken
+        tokenizer through its own Python class and has no `tokenizer.json`;
+        if so, `TChatEngine` cannot load it and DV8 measures through an
+        opt-in test fed with token ids.
+      - If DV8 finds that Moonlight is not "deepseek_v3", does not fit, or
+        differs in a way DV1-DV6 do not cover, this entry ends at pico
+        parity (DV6, DV7) plus the tiny hub checkpoint of DV8 step 1, and
+        that is then the whole value of the task. Selection with more than
+        one group is used by no reachable real checkpoint in any case
+        (Moonlight: RECALLED one group); it is proven at pico size only.
+      Not planned, with the reason:
+      - A borrowing twin, LoRA merge and `pOmitLMHead` for the DeepSeek
+        builder: one predicate serves all three checks (118746-118762), so
+        opening one opens all. `--prefill-window` therefore builds a second
+        full net; DV8 runs without it.
+      - An OpenCL kernel for group-limited selection: `cai_topk_gate`
+        (neural.cl:7626) takes no group arguments; a routing gate with more
+        than one group computes on the host (DV2).
+      - A fused MLA layer that caches the latent: the per-head wiring is
+        kept; DV8 records its tokens/s and KV-cache bytes.
+      - `rope_interleave = false`, `num_key_value_heads <>
+        num_attention_heads`, `attention_bias = true`, the multi-token
+        prediction layers of DeepSeek-V3 (`model.layers.61.*`, v3:561): the
+        reader or the unexpected-tensor check (66590) raises with the key
+        in the message.
+      - The DeepSeek-V3 pre-tokenizer of `tokenizer.json` (item (ii) of
+        "neuralhftokenizer.pas pre_tokenizer leftovers" below) and a loader
+        for a tiktoken `.model` file.
+      Open questions, each written into the subtask that settles it: the
+      five Moonlight facts (DV8 step 2); whether `DeepseekV3Config` accepts
+      Moonlight's `config.json` (DV8 step 3); RAM and disk of the two
+      machine classes (DV8 step 1); whether `NN.QuantizeWeightsInt4`
+      converts a bank (DV3 first step); DeepSeek-V2 with `norm_topk_prob =
+      true`: the reference does not renormalize at all (v2:101-116), the
+      DeepSeek builder does (66346-66348), and no known V2 checkpoint sets
+      it (RECALLED), so DV5 makes the reader raise for that combination.
+      Ordering with other entries: FH7 and IA3 change the inside of the
+      banks and DV3 only creates them, so either order works; the int8 rows
+      of DV8 are measured again after IA3 only if the owner asks. "GGUF
+      Feature B" keeps "deepseek2" out of scope; nothing here changes that.
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies to
+      DV8 with the differences stated there. Local subtasks DV1-DV7 run in
+      this order; each ends with lazbuild -B and the default and -dAVX2
+      suites passing under the 3 GB cap (DV2 also the PoCL suite). Fixture
+      tools run with /home/bpsa/x/bin/python.
+  - [ ] DV1. YaRN `mscale_all_dim` score scale in the DeepSeek builder.
+        First step, to confirm the suspected defect: run
+        `tools/deepseek_v2_yarn_tiny_fixture.py` with the installed
+        transformers and compare the new `tiny_deepseek_v2_yarn_logits.json`
+        with the committed one (`git diff --stat`, then the largest
+        absolute difference). Equal within 1e-6: there is no defect; restore
+        the file, write that here and close DV1. Different:
+        `TestDeepSeekV2YarnMScaleLogitParity` fails on the new file, and the
+        fix is: add `YarnMScaleAllDim: TNeuralFloat` (0 = absent) to
+        `TRoPEScalingConfig` (neuralpretrained.pas:673), set where
+        `ReadRoPEScalingFromJSONObject` reads the key (20079); move the
+        nested `YarnGetMScale` (19928) to unit level; in the DeepSeek
+        builder compute `Sqr(YarnGetMScale(Factor, YarnMScaleAllDim))` when
+        the mode is YaRN and the field is non-zero (the condition of
+        v2:290-293) and multiply the rows of `QContent` and `QRope` by it
+        through a new `Scale` parameter of the nested `LoadRows` (66145).
+        The fold is exact because the score is linear in q, and
+        `TNNetScaledDotProductAttention.Create` (neuralnetwork.pas:4989)
+        takes no scale. No other importer reads the new field. Extend the
+        tool's own check (it asserts `attention_scaling` only) to assert
+        that `model.model.layers[0].self_attn.scaling` differs from
+        `qk_head_dim ** -0.5`. Test: `TestDeepSeekV2YarnMScaleLogitParity`
+        passes on the regenerated fixture (mscale_all_dim 0.5, factor 4:
+        scale 1.143) and asserts the scale value; `TestDeepSeekV2LogitParity`
+        unchanged. Depends on: nothing.
+  - [ ] DV2. Group-limited selection on the routing gate, and `CreateLayer`
+        keeps the routing-gate parameters. `TNNetTopKGate.Create(TopCnt;
+        pRenormalize = true; pGroupCnt = 1; pKeptGroupCnt = 1;
+        pGroupScoreTopCnt = 1)` and `TNNetBiasBalancedTopKGate.Create(
+        TopCnt; BiasSpeed; pGroupCnt = 1; pKeptGroupCnt = 1;
+        pGroupScoreTopCnt = 2)` store them in `FStruct[2..4]` (0 and 1 both
+        mean one group, so strings saved before this change load as
+        today). New protected `TNNetTopKGate.MarkSurvivors(StartPos:
+        integer; pBias: TNeuralFloatArrPtr)` replaces the two
+        `NeuralMarkTopK` calls (121109, 121416): with one group it makes
+        today's call; otherwise, per cell, it writes score + bias into a
+        scratch array sized in `SetPrevLayer`, sums the `pGroupScoreTopCnt`
+        largest of each group (`NeuralMarkTopK` on the group's slice),
+        marks the `pKeptGroupCnt` best groups (`NeuralMarkTopK` on the
+        group scores), sets the scratch entries of the other groups to
+        `-MaxSingle`, and takes the top `TopCnt` of the scratch. No other
+        line of `Compute` or `Backpropagate` changes. `SetPrevLayer`
+        reports through `FErrorProc` (as 121749 does) a depth not divisible
+        by the group count, fewer experts per group than
+        `pGroupScoreTopCnt`, a kept-group count outside 1..group count, and
+        `TopCnt` above kept groups x experts per group (the reference would
+        select masked experts there, v3:162-164). `WillOpenCL` (120979)
+        answers false with more than one group. `CreateLayer` (146792-146793
+        and 147257-147258) passes `St[1] <> 1`, `St[2]`, `St[3]`, `St[4]`,
+        which also fixes the lost raw flag. Rewrite the two class comments
+        (17206-17227, 17302-17327) to state the parameters. Tests in
+        TestNeuralNumerical.pas:
+        `TestTopKGateGroupLimitedSelection` (one token, 8 scores in 4
+        groups of 2: [0.9, 0.0 | 0.8, 0.0 | 0.6, 0.6 | 0.5, 0.55], keep 2
+        groups, top 3. Plain top-3 is {0, 2, 4}. Summing 2 per group keeps
+        groups 2 and 3 and selects {4, 5, 7} with weights 0.6 / 1.75, 0.6 /
+        1.75, 0.55 / 1.75. Summing 1 per group keeps groups 0 and 1 and
+        selects {0, 1, 2}. A second case on `TNNetBiasBalancedTopKGate`
+        where a bias on expert 1 changes which groups are kept while the
+        weights stay unbiased);
+        `TestTopKGateGroupLimitedGradientCheck` (the body of
+        `TestTopKGateGradientCheck`, 102728, with groups, raw and
+        renormalized);
+        `TestTopKGateLoadFromStringKeepsRawAndGroups` (both classes:
+        `SaveToString` / `LoadFromString` gives the same structure string
+        and the same output for a raw routing gate and for one with
+        groups); in the OpenCL parity family (86744-86832) one case where a
+        routing gate with groups under OpenCL gives the CPU output and
+        counts a host forward (120994). Depends on: nothing.
+  - [ ] DV3. The DeepSeek builder puts the routed experts on the expert
+        banks. First step: read `SupportsInt4Weights` (neuralnetwork.pas:
+        1356, 17967, 92652) and `TNNetLayerConcatedWeights.
+        QuantizeWeightsInt4` (92657) and write here whether a bank converts
+        to int4 or stays int8 under `--int4`. Then replace the per-expert
+        loop (66349-66366) and the `ExpertGateUp` / `ExpertDown` arrays of
+        `TDeepSeekV2BlockLayers` (66092) by the two statements of
+        `BuildMixtralMoEBranch` (23157-23163): `TNNetMoEExpertBankGateUp.
+        Create(NRoutedExperts, MoEIntermediateSize, MoESource, GateTopK,
+        false).SetTrainable(pTrainable)` after `MoESource`, then
+        `TNNetMoEExpertBankDown.Create(NRoutedExperts, HiddenSize)`;
+        `SetTrainable` at construction is what lets an int8 build stream
+        rows straight into codes (comment at 23153-23156). The sum becomes
+        bank output + shared branch. Loading (66522-66545) becomes the
+        row-block calls the Llama builder makes for the same tensor names
+        (25252-25272): `up_proj` at neuron base E x 2I, `gate_proj` at E x
+        2I + I, `down_proj` at E x H with `Scale = RoutedScalingFactor`.
+        State in the builder's declaration comment (7921-7928) that the net
+        is inference-only (decided 2026-11-30 by delegation from the owner: the Llama
+        builder is inference-only for the same reason, and no caller
+        trains a net from this builder). Tests: `TestDeepSeekV2LogitParity` and
+        `TestDeepSeekV2YarnMScaleLogitParity` pass at 1e-4 with their
+        structure assertions adapted and one added (exactly one bank pair,
+        `TopK = 2`); `TestInt8QuantizedDeepSeekV2LogitDrift` passes with
+        `MinQuantLayers` recounted and its comment corrected; new
+        `TestDeepSeekV2StreamedDecodeMatchesFullForward`: a width-1 build
+        driven by `TNNetStreamingDecoder` (the pattern at
+        TestNeuralPretrained.pas:11234) gives, token by token, the rows of
+        the full-width forward within 1e-4 on the fixture sequences.
+        Depends on: nothing.
+  - [ ] DV4. Low-rank query path, and "group_limited_greedy" for
+        "deepseek_v2". Fixture: `tools/deepseek_v2_tiny_fixture.py` writes a
+        second set `tiny_deepseek_v2_full.*` from the same code (its
+        constants become arguments of `main`): `q_lora_rank` 6,
+        `n_routed_experts` 8, `n_group` 4, `topk_group` 2,
+        `num_experts_per_tok` 3, `topk_method` "group_limited_greedy". The
+        tool asserts a gap > 1e-3 between the last kept and the first
+        dropped group score and between the last selected and the first
+        unselected expert, and at least 4 tokens whose expert set differs
+        from plain top-k. Reader: `q_lora_rank` non-null sets
+        `Config.QLoraRank` (65997-66002); `topk_method`
+        "group_limited_greedy" sets `NGroup`, `TopKGroup` and one score
+        summed per group (66013-66017). Builder: with `QLoraRank > 0` add
+        `TNNetPointwiseConvLinear(QLoraRank)` after `NormedSource`, then
+        `TNNetTokenRMSNorm(1e-6)` (the norm takes the class default eps,
+        v2:330), and create `QContent` and `QRope` (66239-66244) after that
+        norm; load `q_a_proj.weight` with `LoadLlamaLinearWeights`,
+        `q_a_layernorm.weight` with `LoadLlamaRMSNormWeights`, and split
+        `q_b_proj.weight` with the existing `LoadRows` calls (66443-66449)
+        at input width `QLoraRank`; the DV1 scale applies to these rows.
+        The routing gate gets the group arguments of DV2. The KV cache is
+        not affected: the three new layers act per token on the query side,
+        and the attention layers cache K and V only. Tests:
+        `TestDeepSeekV2FullVariantLogitParity` (< 1e-4; one width-6
+        `TNNetTokenRMSNorm` per block; the routing gate reports 4 groups;
+        for at least 4 fixture tokens the non-zero outputs of the routing
+        gate differ from the plain top-3 of its input, computed in the
+        test); the DV3 streamed-decode body run on this fixture. Depends on
+        DV2, DV3 (and DV1 when it changed code).
+  - [ ] DV5. Version-neutral names, the "deepseek_v3" config reader, and
+        the pico fixture. Rename as decided above (callers:
+        TestNeuralPretrained.pas:6808, 6811, 18773, 18932,
+        neuralpretrained.pas:119025, README.md:1477). New
+        `tools/deepseek_v3_tiny_fixture.py` on the pattern of the V2 tool
+        (it imports `hub_state_dict` from it): a random
+        `DeepseekV3ForCausalLM` in float64 with eager attention and eager
+        experts, 2 layers, `first_k_dense_replace` 1, `q_lora_rank` 6,
+        `kv_lora_rank` 5, dn 6, dr 4, dv 6, 8 routed experts in 4 groups,
+        `topk_group` 2, top 3, 2 shared experts, `norm_topk_prob` true,
+        `routed_scaling_factor` 2.5, `e_score_correction_bias` set to
+        seeded values of size about 0.3, `rope_scaling` null, config written
+        by hand with the hub keys (`scoring_func`, `topk_method`
+        "noaux_tc", `rope_theta`). The tool asserts: the hub-layout file
+        loads back into the reference with equal logits (as the V2 tool
+        does); the two gaps of DV4 on the biased scores; at least 4 tokens
+        whose expert set differs from plain top-k of the biased scores; and
+        that the logits move by more than 1e-3 when, one at a time, the bias
+        is zeroed, `n_group` is set to 1, and `norm_topk_prob` is set to
+        false. Reader: model_type "deepseek_v3" selects sigmoid scoring and
+        two scores summed per group, with the defaults of v3cfg:90-102
+        (`n_group` 8, `topk_group` 4, `norm_topk_prob` true,
+        `routed_scaling_factor` 2.5, `first_k_dense_replace` 3,
+        `n_shared_experts` 1); `scoring_func` and `topk_method`, when
+        present, must be "sigmoid" and "noaux_tc" (RECALLED hub values;
+        DV8 step 2 checks them); an absent `q_lora_rank` key is resolved by
+        the builder from the presence of `q_a_proj.weight`. One routine
+        `CheckMoEGroupConfig(NumExperts, TopK, NGroup, TopKGroup,
+        ScoresPerGroup, ErrPrefix)` raises on the four conditions DV2
+        lists. The reader raises for `rope_interleave = false`,
+        `num_key_value_heads <> num_attention_heads`, and "deepseek_v2"
+        with `norm_topk_prob = true`. Until DV6 the builder raises for
+        `SigmoidScoring`. Tests: `TestDeepSeekV3ConfigFromJSONFile` (every
+        field of the fixture config; the defaults from a config holding the
+        required keys only; one assertion per refusal, on the message);
+        all DeepSeek-V2 tests pass under the new names. Depends on DV4.
+  - [ ] DV6. Build "deepseek_v3" and dispatch it. Builder: with
+        `SigmoidScoring`, `TNNetSigmoid` replaces `TNNetPointwiseSoftMax`
+        (66345); the routing gate is `TNNetBiasBalancedTopKGate.Create(
+        NumExpertsPerTok, 0, NGroup, TopKGroup, 2)` when `NormTopKProb`,
+        else the raw `TNNetTopKGate` with the same group arguments. Move
+        the Nemotron-H block that loads `gate.e_score_correction_bias`
+        (63242-63272: size check, copy into neuron 0, refusal of a non-zero
+        bias on a raw routing gate) into `LoadMoESelectionBias(Reader,
+        GateLayer, TensorName, NumExperts, ErrPrefix)`; the Nemotron-H
+        importer and the DeepSeek builder both call it. An absent bias
+        tensor leaves the zero bias. `BuildFromPretrained`: branch
+        'deepseek_v3' beside 119016, the supported-types text
+        (119164-119168), the declaration comment (18470-18475). Rewrite the
+        interface header (7821-7873) and the comment at 119017-119024 to
+        what the code then does (the second still calls YaRN with mscale
+        unsupported). Lists: README.md:1477,
+        examples/ChatTerminal/README.md:37, ChatTerminal.lpr:6. Tests:
+        `TestDeepSeekV3LogitParity` (< 1e-4 against
+        `tiny_deepseek_v3_logits.json`; one `TNNetBiasBalancedTopKGate`
+        reporting 4 groups, a non-zero bias in neuron 0, one width-6 norm
+        per block; for at least 4 fixture tokens the non-zero outputs of
+        the routing gate differ from the plain top-3 of input + bias,
+        computed in the test; the `BuildFromPretrained` route gives
+        bit-equal logits); `TestInt8QuantizedDeepSeekV3LogitDrift`
+        (`AssertInt8DriftPair`, 5e-2); the streamed-decode body on this
+        fixture; `TestNemotronHMoELogitParity` and
+        `TestNemotronHMoEPerBlockRoutingBias` unchanged. Depends on DV5.
+  - [ ] DV7. Nemotron-H accepts `n_group > 1`. Same router code in the
+        reference (models/nemotron_h/modeling_nemotron_h.py:723-747;
+        defaults 1 / 1, configuration_nemotron_h.py:130-131). The reader
+        replaces the refusal (62769-62771) by `n_group`, `topk_group` and
+        `CheckMoEGroupConfig`; the builder passes them, with two scores per
+        group, to both routing-gate constructors (63119-63124).
+        `moe_latent_size` keeps raising. This `n_group` is the MoE key, not
+        the Mamba `n_groups` of the open item under "OpenCL forward
+        coverage". Fixture: `tools/make_pico_nemotronh_moe_fixture.py`
+        writes a third set `tiny_nemotronh_moe_group.*` (8 routed experts,
+        `n_group` 4, `topk_group` 2, top 3, non-zero bias) with the DV5
+        assertions on gaps and differing expert sets. Test
+        `TestNemotronHMoEGroupedRoutingLogitParity` (< 1e-4, and the
+        differing-set assertion of DV6). Update the header comment
+        (7215-7225). Depends on DV2, DV6.
+  - [ ] DV8. Real checkpoint (Colab). Differences from the "Colab
+        procedure": two machines, `schu-colab new NAME --gpu CPU
+        --high-mem` for steps 1-3 and 5, `--gpu A100 --high-mem` for step 4
+        (the GPU is not used; the class is chosen for its RAM); `pip:
+        [torch, transformers, safetensors, tiktoken]`; build tests/RunTests
+        only. Step 1: `free -g; nproc; lscpu; df -h /content` on both
+        machines, numbers written here. Rehearsal on
+        `bzantium/tiny-deepseek-v3` (named at v3cfg:25; size and tensor
+        layout unverified): `BuildFromPretrained` loads it and its logits
+        match the reference within 1e-4 on one sequence; if its file holds
+        stacked expert tensors, record that and skip the rehearsal. Step 2:
+        list the files of moonshotai/Moonlight-16B-A3B-Instruct and read
+        `config.json` and `tokenizer_config.json` before the weights; write
+        here model_type, `n_group`, `topk_group`, `rope_scaling`,
+        `scoring_func`, `topk_method`, any key the reader does not know,
+        the tokenizer files and the chat template. A value the reader
+        refuses ends DV8 at this step with the value recorded, unless it
+        is one of the keys DV5 reads. Step 3: new
+        `tools/deepseek_v3_reference.py` loads the checkpoint with
+        `DeepseekV3ForCausalLM` (if the class rejects the config, with the
+        repository's own code and `trust_remote_code`, and records which),
+        renders the user message "What is the capital of France?" with the
+        checkpoint's chat template, and writes `reference.json`: prompt
+        ids, 16 greedy ids (`do_sample=False`, `max_new_tokens=16`), the 5
+        largest logits of the first generated position, dtype. On CPU
+        High-RAM it runs in bfloat16. Step 4, the measurement that ends the
+        subtask: on the A100 High-RAM machine the tool runs in float32, and
+        the new opt-in test `TestDeepSeekV3RealCheckpointAgainstReference`
+        (skipped unless `NEURAL_DEEPSEEKV3_DIR` is set, the
+        `NEURAL_KOKORO82M_DIR` pattern; mode from
+        `NEURAL_DEEPSEEKV3_MODE` = fp32 | int8 | int4, int4 set up as
+        neuralchatengine.pas:2341-2342 and 2408 do) builds at width 1,
+        feeds the prompt ids through `TNNetStreamingDecoder` with a cache
+        of 2048 tokens and decodes 16 tokens by argmax. Acceptance: in fp32
+        the 16 ids equal the float32 reference ids. The test prints load
+        seconds, prefill and decode tokens/s, peak RSS (`ProcessStatusKB`,
+        TestNeuralPretrained.pas:27096) and the KV-cache bytes. If `free
+        -g` shows less than 75 GB on that machine, write the number here:
+        the fp32 comparison is then not done and the entry states that
+        parity on a real checkpoint is unproven. Step 5, recorded without
+        an acceptance number: on CPU High-RAM the same test in int8 and in
+        int4 against the bfloat16 reference - how many of the 16 ids are
+        equal, tokens/s, peak RSS (expected from the arithmetic above:
+        about 17 GB and 9 GB plus the cache). If step 2 found a
+        `tokenizer.json`, also run `ChatTerminal DIR --greedy
+        --max-new-tokens 16 --stats` in int8 and record the detected chat
+        format and the reply; if not, record that `TChatEngine` cannot load
+        this checkpoint. Write all numbers and `schu-colab cost` into this
+        entry and the README row. Depends on DV6.
+
+- [x] qwen3_5 checkpoints under `--int4 --gpu`: faster decode and prefill
+      inside the OpenCL backend (plan written 2026-11-30; inference only,
+      ChatTerminal / ChatServer through `TChatEngine`). Scope:
+      `neural/neuralopencl.pas`, `neural/neural.cl` and the OpenCL paths of
+      the layers; no CUDA, Vulkan, Metal or vendor library. No subtask
+      changes or removes a CPU path.
+      Terms of this entry. "kernel" = an OpenCL kernel of neural.cl (never a
+      convolution kernel or a SIMD path). "launch" = one
+      `clEnqueueNDRangeKernel`. "device" = a `cl_device_id`; data is "in
+      OpenCL memory" or "in RAM". "checkpoint" = the files on disk, "net" =
+      the loaded `TNNet`. "layer" = one `TNNetLayer`; "block" = one decoder
+      layer of the checkpoint (14 to 22 layers). "LM head" = the last
+      linear; "value head" = a head of `TNNetGatedDeltaNet`. "linear" = a
+      `TNNetPointwiseConvLinear`. "codes" = the packed int4 weights in
+      OpenCL memory; "block scale" = the FP32 scale of 32 codes (a Q4_0
+      block, not a decoder block). "GEMV" = a linear at one token (`FNumBs`
+      = 1), "GEMM" = a linear at a prefill window. "GDN" =
+      `TNNetGatedDeltaNet`. "4B" = `Qwen/Qwen3.5-4B`, "0.8B" =
+      `Qwen/Qwen3.5-0.8B`. "step" = one decoded token.
+      State of the code, read on branch a20. This plan ran no program; every
+      number below is either recorded in the repository (source given) or
+      arithmetic from shapes (marked "derived").
+      What the builder builds. `BuildLlamaFromTensorReaderWithConfig`
+      (neuralpretrained.pas:24006) picks the token mixer per block with
+      `LlamaLayerIsLinearAttn` (23746) from the config `layer_types`; the
+      pattern is three "linear_attention" blocks, then one "full_attention"
+      block. A linear-attention block is `BuildQwen35DeltaNetBranch` (23771):
+      RMSNorm -> linear in_proj_qkv -> `TNNetDepthwiseConv1D` (causal, 4
+      taps) -> `TNNetSiLU`; linear in_proj_zba from the same RMSNorm;
+      `TNNetDeepConcat` -> `TNNetGatedDeltaNet` -> linear out_proj ->
+      `TNNetSum`. A full-attention block (24352-24662) is RMSNorm -> linears
+      q (double width, [query|gate]), k, v -> `TNNetSplitChannels` (query
+      half) -> `TNNetHeadRMSNorm` on q and k -> `TNNetRotaryEmbedding` on q
+      and k (partial rotary) -> `TNNetDeepConcat` + `TNNetFusedSDPA`
+      (`AddGQAAttentionFromSources`) -> `TNNetSplitChannels` (gate half) ->
+      `TNNetSigmoid` -> `TNNetCellMulByCell` -> linear o -> `TNNetSum`. Both
+      block types end with RMSNorm -> linear gate|up -> `TNNetSwiGLU` ->
+      linear down -> `TNNetSum` (24686-24726). The net ends with RMSNorm and
+      the LM head (24743-24749). Config defaults for the GDN: 16 key heads,
+      32 value heads, head dimensions 128 x 128, conv kernel 4
+      (20632-20636).
+      The 4B has 169 linears (commit 371ac134), which is 24 GDN blocks x 5 +
+      8 attention blocks x 6 + the LM head, so 32 blocks. Derived from the
+      recorded 4.84B parameters (commit 303403ba) and the shapes of commit
+      39e37080: hidden size 2560, FFN width 9728, vocabulary 248320. QG3
+      reads the real `config.json` of both checkpoints and corrects this.
+      Corrected by QG3 (P6, read from both `config.json` on 2026-12-03):
+      4B hidden size 2560, FFN width 9216 (not 9728), 32 blocks (24
+      linear-attention + 8 full-attention), 169 linears, 508 layers; 0.8B
+      hidden size 1024, FFN width 3584, 24 blocks (18 + 6), 127 linears,
+      382 layers. Vocabulary 248320 and tied embeddings on both.
+      Weight modes under `--int4`: `TNNet.QuantizeWeightsInt4`
+      (neuralnetwork.pas:151991) converts every linear, LM head included
+      (the tied-head route of `LoadEmbeddingAndLMHead`,
+      neuralpretrained.pas:23372, writes Q4_0 rows too); `TNNetEmbedding`
+      keeps its int8 table (152003).
+      Decode path of one step, by reading. Every layer class of the path has
+      an OpenCL forward and binds its source in OpenCL memory; the classes
+      whose `FShouldOpenCL` is pinned false (RMSNorm, embedding, GLU,
+      activation) take it because their source is already there
+      (`PrevOutputOnOpenCL`). By reading, no layer of the path runs on the
+      host; QG3 confirms it or lists the exceptions. Launch counts are for
+      the 4B (derived):
+
+      | Layer class (instances) | In OpenCL? | Kernel (neural.cl line) | Launches per step | Host<->OpenCL transfers per step | Where |
+      | --- | --- | --- | --- | --- | --- |
+      | `TNNetInput` (1) | no kernel | - | 0 | 1 upload, 4 bytes, non-blocking | neuralnetwork.pas:127126 |
+      | `TNNetEmbedding` (1, int8 table) | yes | `cai_embedding_gather_int8` (3919) | 1 | 1 upload of the token rows, 4 bytes, blocking | 127353, 47210 |
+      | `TNNetTokenRMSNorm` (65) and `TNNetHeadRMSNorm` (16) | yes | `cai_volume_norm` (2994) | 81 | none (gain uploaded when changed) | 91061, 43584 |
+      | linear, int4 (169) | yes | `cai_dot_product_int4_splitk` (654) + `cai_dot_product_int8_splitk_reduce` (719) | 338 | none (B bound, codes resident) | 123656; neuralopencl.pas:3214-3251 |
+      | `TNNetDepthwiseConv1D` (24) | yes | `cai_depthwise_conv1d_decode` (5337) | 24 | none (history resident, two buffers swapped) | 74939, 44562 |
+      | `TNNetSiLU` (24), `TNNetSigmoid` (8) | yes | `cai_activation` (4253) | 32 | none | 119700 |
+      | `TNNetDeepConcat` (32) | yes | `cai_deep_concat2` / `3` (5139, 5160) | 32 | none | 115092 |
+      | `TNNetGatedDeltaNet` (24) | yes | `cai_gated_delta_net` (5406) | 24 | none (state resident) | 84207, 44903 |
+      | `TNNetSum` (64) | yes | `cai_volume_sum` (4648) | 64 | none | 93964 |
+      | `TNNetSwiGLU` (32) | yes | `cai_glu_gate` (3113) | 32 | none | 30444, 47291 |
+      | `TNNetSplitChannels` (16) | yes | `cai_split_channels` (5079) | 16 | none | 115525 |
+      | `TNNetRotaryEmbedding` (16) | yes | `cai_rope` (4102) | 16 | 16 uploads of the theta table (half the head width in floats each), every call | 57970, 47058-47065 |
+      | `TNNetFusedSDPA` (8) | yes | `cai_sdpa_append_kv[_int8]` (5958, 7103), `cai_sdpa_decode_split[_int8]` (6133, 7181), `cai_sdpa_decode_merge` (6314) | 24 | none (KV cache resident) | 39816, 45497 |
+      | `TNNetCellMulByCell` (8) | yes | `cai_cell_mul` (4679) | 8 | none | 65403 |
+      | end of `TNNet.Compute` | - | - | 0 | 1 blocking download of the logits, vocabulary x 4 bytes (0.99 MB derived); the only queue drain of the step | 149068-149071 |
+
+      About 690 launches, 18 small uploads and one download per step
+      (measured by QG3: 692 launches on the 4B, 520 on the 0.8B; 18 uploads
+      on the 4B, 14 on the 0.8B: RoPE theta x 16 / 12, input, embedding
+      rows; one 0.95 MB logits download; every decode forward of every
+      layer on OpenCL, none pulled, uploaded or stale?). After
+      the forward the host runs `ArgMaxRow` over the logits (`--greedy`) or
+      a copy, `RowSoftMax`, the processors and the sampler over the whole
+      vocabulary (neuralchatengine.pas:3549-3563). The layer loop is the
+      parallel scheduler unless `--serial` is given (2594), although every
+      OpenCL layer of a shared queue runs on worker 0. Every helper kernel
+      handle comes from `TNNet.GetKernel` (42636, 150930) and is shared by
+      all layers of the class, so every launch sets all its arguments (8 for
+      a norm, 22 for the GDN); only `TDotProductSharedKernel` keeps private
+      handles with cached arguments (`BindSplitKInvariantArgs`,
+      neuralopencl.pas:2957). The queue is created without
+      `CL_QUEUE_PROFILING_ENABLE` (4251) and no code calls `clFlush`.
+      The int4 path in OpenCL memory. `PrepareInt4DotCL`
+      (neuralnetwork.pas:93610) uploads once: codes column-major,
+      `packed[a + p*FNumAs]` (two codes per byte, low nibble first, biased by
+      8), and one FP32 block scale per (row, 32 codes),
+      `scales[a + blk*FNumAs]`; the block scales are 20% of the bytes a
+      kernel reads. `ComputeResidentCodes` (neuralopencl.pas:3127) picks: a
+      tiled GEMM from 16 columns on (`cai_dot_product_int4_tiled`, its
+      `_splitk` twin, or `_tiled_block`: neural.cl:1740, 1764, 2105);
+      otherwise the pair `cai_dot_product_int4_splitk` +
+      `cai_dot_product_int8_splitk_reduce`. Pass 1 is one work-item per
+      (row, slab): per 8 codes it issues 4 one-byte loads `FNumAs` apart and
+      one `vload8` of B from global memory, accumulates in `float`,
+      multiplies each block sum by its block scale; pass 2 sums the slabs
+      and applies bias and `cai_fused_act`. `Int8SplitCount` (2799) sizes
+      the slabs from `csInt4SplitK*` (1881-1883: 1024 threads per compute
+      unit, slab >= 128 codes, <= 64 splits); the values are the int8 ones
+      and no sweep of `NEURAL_INT4_SPLITK_*` (1928) is recorded.
+      What the int8 path has and the int4 path lacks: (1) half B operands:
+      subtasks FH4 and FH5 of the entry "`--experimental-fp16` finished"
+      above, not planned again here; (2) a single-pass kernel
+      (`cai_dot_product_int8`): int4 always launches two kernels, also at
+      one slab (the LM head). Split-K, the tiled grids, fused bias and
+      activation, resident codes and borrowed codes exist for both.
+      Prefill. The default is `--prefill-window 0` (neuralchatengine.pas:
+      822): one width-1 forward per prompt token, i.e. a step without the
+      LM head. With `--prefill-window N` the width-N twin runs the tiled
+      GEMMs, but `cai_gated_delta_net` runs its token loop inside one
+      work-group per value head, so the GDN cost per token is the same at
+      every window width.
+      Recorded numbers (nothing else for this configuration was found in
+      `docs/`, this file or `git log`):
+      - L4, `--int4`, qwen3_5 (checkpoint not named; the L4 runs of that
+        week used the 4.84B one): 21.2 ms per step, of which about 14.5 ms
+        net forward (commit b25aa846); `TNNetSamplerTopP.GetToken` was
+        3.8-4.2 ms of it, since rewritten, 13.6-15.4 -> 0.6-0.8 ms on the
+        dev box (7dc7b1fe); no L4 number after the rewrite.
+      - L4, 4.84B, int8, before split-K: about 84% of the forward GPU time
+        in the linears (303403ba). The split-K commits (303403ba, 0142cfed)
+        carry no speed number.
+      - L4, 58 compute units, one tiled GEMM, int8 / int4 ms: 1024 x 2560 x
+        16 columns 0.204 / 0.252; 1024 x 2560 x 64 0.204 / 0.252; 2560 x
+        2560 x 64 0.201 / 0.248, "flat ~0.2 ms against a ~10 us weight-read
+        floor" (076c1d0a, 39e37080). The tiled split-K and the block grid:
+        "Not timed on a GPU yet" (39e37080, 451a6b5f).
+      - Qwen3.8-27B, `--int4 --gpu`, RTX PRO 6000: decode 32.7 tok/s at a
+        54-token context, 13.8 tok/s at 7880; prefill 46 ms per token
+        without a window (docs/BATCHED-PREFILL-DESIGN.md section 1);
+        prefill 23.1 tok/s at window 0, 79.5 at 64, 89.3 at 256, before
+        the tiled GEMM (5957427b); decode forward 26.8 ms at 24 tokens of
+        context and 65 ms at 7.9k before the split-row attention kernels,
+        nothing after (docs/SDPA-DECODE-SPLIT-DESIGN.md section 1, which
+        also gives "about 300 ns" per dependent loop iteration with a
+        global load).
+      - `--experimental-fp16`, int8 weights, a 27B checkpoint: +10.2%
+        decode (owner's measurement, entry "`--experimental-fp16`
+        finished").
+      Tried and rejected here, not to be repeated: the 32-lane grid of the
+      tiled GEMM (lost at every shape, 076c1d0a); a host-source OpenCL
+      forward for RMSNorm, embedding, GLU and softmax (0.22x-0.77x of the
+      CPU, the `FShouldOpenCL := false` comments, e.g. neuralnetwork.pas:
+      90945); splitting the reduction of the column-major codes across the
+      lanes of one row (each lane would stride `FNumAs` bytes: 303403ba);
+      half arithmetic through `cl_khr_fp16` (the `--experimental-fp16`
+      entry). PoCL miscompiles
+      an integer division of the local id by a run-time value (48bf2f53):
+      new kernels use shifts, masks or a second local dimension.
+      Arithmetic that orders the candidates (derived, unverified). (1)
+      Weight bytes per step on the 4B: about 3.6e9 codes in the blocks and
+      0.64e9 in the LM head, at 0.5 byte plus 0.125 byte of block scale
+      each: 2.6 GB, of which the LM head 0.4 GB. 2.6 GB in 14.5 ms is 180
+      GB/s. The memory bandwidth of the L4 is not recorded here; if it is
+      near its data-sheet figure (general GPU knowledge), the step on the
+      4B is within a factor of two of the bandwidth floor and launch
+      overhead is the smaller part. (2) On the 0.8B the weight bytes are
+      about six times smaller and the launch count per block is the same,
+      so launches and kernel latency are the larger part there. (3) The
+      GDN kernel: with the default dimensions one lane walks 128 state
+      rows twice per token, a dependent chain of 256 loads; at the 300 ns
+      recorded for another kernel that is about 77 us per GDN layer per
+      token, 1.8 ms per step over 24 layers, and the same per prefill
+      token. Against the recorded 0.25 ms per tiled int4 GEMM, a 64-token
+      window on the 4B spends about 42 ms in 168 GEMMs and about 118 ms in
+      24 GDN scans. So for prefill the GDN is the first candidate, for
+      decode on the 4B the bytes and the launches, on the 0.8B the
+      launches.
+      Rules for every subtask from QG4 on.
+      Results: a subtask that only reorders a sum keeps each changed
+      kernel within 1e-5 x max|reference| of the path it replaces, tested
+      on PoCL with the new path switched off as the reference, and keeps
+      the existing CPU-reference tests at their present tolerances
+      (`TestInt4OpenCLParity`, `TestTiledGemmInt4OpenCLParity`,
+      `TestInt8SplitKOpenCLParity`, `TestDepthwiseConv1DOpenCLParity`,
+      `TestGatedDeltaNetOpenCLExtremeGates` in tests/TestNeuralNumerical.pas;
+      `TestQwen35StreamedDecodeOpenCLParity`,
+      `TestQwen35WindowedPrefillOpenCLParity`,
+      `TestLlamaBorrowedTwinInt4OpenCLParity` in
+      tests/TestNeuralPretrained.pas). At chat level the QG2 test, with the
+      subtask's switch on against off, gives full argmax agreement,
+      `MaxRelDrift` <= 1e-4 and an unchanged greedy reply. QG13 states its
+      own tolerance. The OpenCL tests run on the PoCL device of the local
+      box through `tests/run_suite_capped.sh opencl`; PoCL proves results,
+      never speed. Each coding subtask ends with lazbuild -B and the cpu,
+      avx2 and opencl suites passing.
+      Switch: every new path has an environment override read once and an
+      in-process setter (the pattern of `NEURAL_TILED_GEMM_MINCOLS` /
+      `SetTiledGemmMinColumns`, neuralopencl.pas:895), so one binary runs
+      both sides of an A/B.
+      Speed: `tools/chat_ab_speed.py` (subtask RP1), median of three runs,
+      on the 0.8B and the 4B, against the QG3 baseline and against the
+      switch off. Metric: decode tok/s (`--greedy`) for decode subtasks,
+      prefill tok/s for prefill subtasks.
+      Skip rule: a subtask names the lines of the QG3 tables that justify
+      it; when those lines are under 3% of the step (or of the prefill
+      time) on both checkpoints, the subtask is not built and the entry
+      records the share.
+      Keep rule: the change stays when it measures >= 1.03 x on one
+      checkpoint and >= 0.99 x on the other; otherwise the agent reverts it
+      and records both numbers here.
+      Colab: the "Colab procedure" paragraph of "GGUF Feature A" applies
+      with these differences: machine `schu-colab new NAME --gpu L4` for
+      every measurement of this entry (the GPU class of the recorded
+      numbers above and of FH8); the recipe fetches the safetensors model
+      folders `Qwen/Qwen3.5-0.8B` and `Qwen/Qwen3.5-4B`; the builds are
+      `lazbuild -B examples/ChatTerminal/ChatTerminal.lpi` and
+      `examples/GemmBench`.
+      Order with the entry "`--experimental-fp16` finished": QG7, QG8, QG9
+      and QG13 edit the int4 kernels, `PrepareForComputeInt4` and
+      `ComputeResidentCodes`, which FH3 and FH4 edit too (FH3 renames
+      `PrepareInt8BOperand`); the other subtasks touch no code of FH1-FH9.
+      Whichever of QG7 and FH4 lands second adds the half-B variant of the
+      other's kernel, and FH8 measures `--int4` on the kernel that is the
+      default then.
+  - [x] QG1. The profile instruments reach the chat engine. (a) New flag
+        `--profile-sync` (`TChatOptions`, `ParseArgs`
+        neuralchatengine.pas:907, help text 686): `LoadModel` sets
+        `TNNet.LayerProfiling` (neuralnetwork.pas:25775) on `NN`,
+        `WindowNN` and `TailNN` after `EnableOpenCL` (2498-2515), and
+        `GenerateFromIds` prints `TNNet.LayerGroupTimingReport`
+        (129898) where it prints `LayerClassTimingReport` today (prefill
+        3483-3525, decode 3778-3781). The group names come from a new
+        routine built once per net, the pattern of
+        examples/StyleGAN2Generate/StyleGAN2Generate.lpr:170-187: a linear
+        is named `linear <neurons>x<input depth>` (the shapes separate
+        in_proj_qkv, in_proj_zba, out_proj, gate|up, down, q, k, v, o and
+        the LM head), every other layer keeps its class name. That report
+        already drains the queue after each layer and prints time,
+        uploads, downloads and the residency columns bound / pulled /
+        uploaded / stale? / kept (`TNNetLayer.RunProfiled`, 155642). (b)
+        Per-kernel event timing in neuralopencl.pas, off by default:
+        `NEURAL_OPENCL_EVENT_PROFILE=1` / `SetOpenCLEventProfiling`.
+        `TEasyOpenCL.CreateCommandQueue` (4242) then passes
+        `CL_QUEUE_PROFILING_ENABLE`; the six `RunKernel*` routines
+        (4677-4809) ask for the event and store it with its `cl_kernel` in
+        a ring of the queue owner, allocated once with the queue (a full
+        ring forces a `Finish`); `TEasyOpenCL.Finish` (4870) reads
+        `clGetEventProfilingInfo` (QUEUED, START, END) of each stored
+        event, adds them to a fixed per-kernel-name table
+        (`clGetKernelInfo`, `CL_KERNEL_FUNCTION_NAME`) and releases the
+        event. `OpenCLKernelProfileReport()` returns the table: kernel,
+        launches, execution time (END - START), wait (START - QUEUED);
+        `ClearOpenCLKernelProfile()` zeroes it. `--profile` prints it
+        under the decode and the prefill report when it is not empty. (c)
+        `TChatEngine.LastProfileReport` holds the printed text, so a test
+        can read it. (d) `tools/chat_ab_speed.py` takes environment
+        variables per flag set and also reports the prefill tok/s of the
+        `[stats] input:` line. Tests: `TestOpenCLEventProfileCounts` in
+        TestNeuralNumerical.pas beside `TestLayerProfilingOpenCLCounts`
+        (77293): N forwards of a two-linear net give N launches per
+        kernel name and a positive execution time; with the switch off
+        the report is empty and the queue has no profiling flag.
+        `TestQwen35ChatProfileSyncReport` in TestNeuralPretrained.pas
+        (`MakeQwen35ChatModelDir`, 13444; `--gpu --profile-sync
+        --greedy`): `LastProfileReport` has one `linear` group per shape,
+        the residency table, and `cai_gated_delta_net` with 6 x steps
+        launches. Depends on RP1.
+        Done 2026-12-03: (a) `--profile-sync`, `LinearShapeGroupNames`
+        (neuralchatengine.pas), `NNGroupNames` / `WindowGroupNames` /
+        `TailGroupNames`; (b) `OpenCLEventProfiling`,
+        `SetOpenCLEventProfiling`, `OpenCLKernelProfileTable`,
+        `OpenCLKernelProfileReport(PassCount)`, `ClearOpenCLKernelProfile`
+        and `TEasyOpenCL.EnqueueKernel` (neuralopencl.pas); (c)
+        `LastProfileReport`; (d) `chat_ab_speed.py --env` (n-th --env goes
+        with the n-th --flags) and the prefill tok/s. Differences from the
+        plan: (1) `--profile-sync` implies `--profile`; under it the group
+        report replaces the class report (prefill and decode). (2) The six
+        `RunKernel*` call one `EnqueueKernel`; with event timing off it is
+        the old call plus one `Length` test. (3) A full ring (4096 events
+        per queue owner) waits for its events (`clWaitForEvents`) instead of
+        a `Finish`; `Finish` reads the ring as planned. (4) The table and
+        `ClearOpenCLKernelProfile` read the events still waiting in every
+        ring (a list of profiled queue owners), so a report misses no
+        launch; each stored event retains its `cl_kernel`. (5) The kernel
+        table is process-wide: the prefill prints one table for all its nets
+        ("per pass" = per prompt token). (6) The unit test compares N
+        forwards against N x the launches of one forward (two linears can
+        share a kernel name). Tests on Colab L4 (session qg-l4b):
+        `TestOpenCLEventProfileCounts` and `TestQwen35ChatProfileSyncReport`
+        pass; cpu 4101 tests, 0 failures, 143 s; avx2 4101, 1 failure,
+        135 s; opencl 4101, 6 failures, 170 s; the same 7 tests as before
+        QG1. Real check, 0.8B, `--int4 --gpu --greedy --stats`, default
+        prompt of chat_ab_speed.py (18 tokens), 256 tokens: with `--profile`
+        and `NEURAL_OPENCL_EVENT_PROFILE=1` the per-kernel table prints:
+        520 launches per decode step (518 per prefill token), kernel
+        execution 5.56 ms per step; `cai_dot_product_int4_splitk` 127.0
+        launches per step, 56.8% of execution, 24.9 us per launch;
+        `cai_dot_product_int8_splitk_reduce` 127.0, 11.0%;
+        `cai_volume_norm` 61.0, 7.0%; `cai_gated_delta_net` 18.0, 6.0%,
+        18.6 us per launch. Decode under event timing 82.6 tok/s (events
+        serialize the queue). With `--profile-sync` the group table and
+        the residency table print: 382 layers, 97792 decode forwards all on
+        OpenCL, 9.53 ms per step (102.1 tok/s), 256 downloads 242.5 MB
+        outside the layer rows (the logits); the prefill uploaded 553 / 267.1
+        MB inside the layer rows (not looked into; QG3). Event timing off:
+        `chat_ab_speed.py` 5 runs 167.4 / 175.0 / 182.9 / 180.0 / 185.3,
+        median 180.0 tok/s, under the 187.2 of RP1; the binary built from
+        the HEAD sources, interleaved on the same session (3 x 2 runs per
+        side): HEAD 175.9 / 173.6 / 180.5, QG1 178.2 / 178.1 / 178.8, so
+        the instruments cost nothing when off and the session ran about 4%
+        slower than at RP1. Observed, not looked into: most group totals
+        print as whole milliseconds (19.00, 214.00, 38.99 ms), so the layer
+        timer seems millisecond-grained and the ms per pass of a small group
+        is coarse.
+  - [x] QG2. A qwen3_5 fixture that int4 accepts, and the chat-level
+        test every later subtask extends. The rows of `tiny_qwen3_5` are 8
+        wide and `QuantizeWeightsInt4` refuses a row that is not a
+        multiple of 32 (neuralnetwork.pas:92686), so no test runs a
+        qwen3_5 net with int4 linears today. Extend
+        `tools/qwen3_5_tiny_fixture.py` with a second output
+        `tiny_qwen3_5_w32.*`: hidden 32, FFN 64, 2 heads of 16 (1 KV
+        head), 2 key heads and 4 value heads of 8 x 8, 4 blocks
+        (L L L F), a vocabulary that covers every id of
+        `tiny_bpe_split_qwen35_tokenizer.json`; every linear input is then
+        a multiple of 32. Test `TestQwen35ChatInt4OpenCLAgreement` in
+        TestNeuralPretrained.pas (`MakeChatModelDir('qwen3_5_w32')`,
+        `RunChatLogitAgreement` of RP1): `--int4 --gpu` against itself
+        (drift 0); `--int4 --gpu --prefill-window 4` against `--int4
+        --gpu` (`MaxRelDrift` < 1e-4, full argmax agreement); the int4
+        layer count equals the number of linears and every linear reports
+        `ForwardGPUCnt` > 0; `--int4 --gpu` against `--int4 --cpu` prints
+        its drift without a limit (the CPU int4 forward multiplies int8
+        input codes, the OpenCL one FP32 inputs: entry
+        "`--experimental-int8-input` finished"). Depends on RP1.
+        Done 2026-12-03: `tools/qwen3_5_tiny_fixture.py` is now one routine
+        `write_fixture` called twice; the session (transformers 5.24.0,
+        torch 2.14.1) wrote `tiny_qwen3_5.safetensors` and its config byte
+        for byte as committed. Its logits json differed by md5, so the
+        committed copy stays. New `tests/fixtures/tiny_qwen3_5_w32.safetensors`
+        (280648 bytes, 58 tensors) and `_config.json` (905 bytes): 4 blocks
+        (L L L F), hidden 32, FFN 64, 2 heads of 16 (1 KV head), GDN 2 key
+        heads and 4 value heads of 8 x 8, vocabulary 400, max positions 64.
+        Projections have std 0.1, so each linear has the same gain as the
+        8-wide fixture at 0.2. HF float32 against the float64 oracle: drift
+        7.5e-6. No logits json is written (no test reads one).
+        `TestQwen35ChatInt4OpenCLAgreement` (TestNeuralPretrained.pas): an
+        `--int4 --gpu --prefill-window 4` engine fed 1 window. The net has
+        22 linears and the window twin 22; every linear is int4 and has
+        `ForwardGPUCnt` > 0 (the twin's LM head excepted:
+        `StepForwardToHidden` stops before it). Results over 7 prompt ids,
+        16 tokens, 4 positions, `--ctx 32`: `--int4 --gpu` against itself
+        MaxRelDrift 0, 4/4, FirstFreeRunDiff 16/16; `--prefill-window 4`
+        against no window MaxRelDrift 0, 4/4, 16/16; `--int4 --gpu` against
+        `--int4 --cpu` MaxRelDrift 1.37e-1, 4/4, 12/16 (printed, not
+        limited). A later subtask adds its switch as one line in the
+        test, `AssertAgreement('QGn name', [], [], @Getter, @Setter)`. The
+        nested `AssertAgreement` asserts MaxRelDrift <= 1e-4, full argmax
+        agreement and the unchanged greedy reply. Differences from the plan:
+        `RunChatLogitAgreement` has two optional parameters,
+        `SwitchGetter: TChatSwitchGetter` and `SwitchSetter:
+        TChatSwitchSetter` (procedure types `function(): boolean` and
+        `procedure(pValue: boolean)`). It loads the reference with the
+        switch off and the candidate with it on, then restores the switch.
+        The window case also asserts the unchanged greedy reply. Tests on
+        Colab L4 (qg-l4b): the new test passes alone (opencl). cpu 4102
+        tests, 0 failures, 143 s; avx2 4102, 1 failure, 136 s; opencl 4102,
+        6 failures, 170 s. The failures are the same 7 tests as before QG1.
+  - [x] QG3. Baseline and profile on an L4 (Colab measurement, no code).
+        For the 0.8B and the 4B, `ChatTerminal MODEL -p PROMPT --int4
+        --gpu --max-new-tokens 256 --stats`, median of three: decode tok/s
+        with `--greedy` and with the checkpoint's default sampler; prefill
+        tok/s of one 2000-token prompt at `--prefill-window` 0, 16, 64 and
+        256. Then the tables this entry is ordered by, per checkpoint, for
+        decode and for the window-64 prefill. P1, per kernel
+        (`--profile` with `NEURAL_OPENCL_EVENT_PROFILE=1`): launches per
+        step, execution us, wait us, share of the step. P2, per group
+        (`--profile-sync`): ms per step, share, uploads and downloads
+        (count and bytes), bound / pulled / uploaded / stale? / kept. P3,
+        host: the `--stats` phase line (forward, softmax, processors,
+        sampler, emit, other), the sum of the unsynchronized `--profile`
+        rows (host time spent enqueuing) and its "OpenCL queue drain"
+        line. P4, per linear group: bytes of codes and block scales
+        (from the shapes) divided by the execution time of its kernels, in
+        GB/s; the LM head row is the bandwidth reference. P5, A/B without
+        code: `--serial`; `NEURAL_INT4_SPLITK_THREADS` 256, 512, 2048,
+        4096, `_MINSLAB` 32, 64, 256, `_MAXSPLITS` 16, 32; for the prefill
+        `NEURAL_TILED_GEMM_SPLITK=0` and `NEURAL_TILED_GEMM_GRID=large`,
+        `block`. P6, facts: `layer_types`, hidden size, FFN width, GDN
+        head counts and dimensions, vocabulary of both `config.json`
+        files; `CL_DEVICE_MAX_COMPUTE_UNITS`; the build log if a kernel
+        did not build. Ends when the tables stand in this entry, the P1
+        execution plus wait times add up to the "forward" of P3 within
+        10%, every later subtask is marked "build" or "skipped: share x%"
+        by the skip rule, and `schu-colab cost` is recorded. Depends on
+        QG1.
+        Done 2026-12-03 (Colab L4 session qg-l4b, binary
+        `lazbuild -B examples/ChatTerminal/ChatTerminal.lpi` of the a20 tree
+        with QG1 and QG2; no source change). Scripts kept for repeats:
+        `tools/qg3_runs.py` (interleaved runs, every stderr log kept, min /
+        median / max / spread), `tools/qg3_prompt.py` (the long prompt:
+        2007 tokens of text, 2015 with the template, same count on both
+        tokenizers), `tools/qg3_profile.sh MODEL OUTDIR PROMPT_FILE` (the
+        six profile runs of P1 to P3). Logs on the session under
+        `/content/qg3/`. Prompt of every decode run: the 18-token default
+        of `chat_ab_speed.py`, 256 new tokens. Prefill runs: the long
+        prompt, `--max-new-tokens 16` (the prefill tok/s does not depend
+        on it). The checkpoint folders have no `generation_config.json`,
+        so "default sampler" is top-p 0.2 + repetition penalty 1.05.
+        Run-to-run spread (7 runs each, `--int4 --gpu`, greedy and sampler
+        interleaved, one process per run), decode tok/s:
+
+        | Checkpoint, flags | runs | min | median | max | spread |
+        | --- | --- | --- | --- | --- | --- |
+        | 0.8B `--greedy` | 169.0 171.9 177.5 177.7 173.8 174.7 174.3 | 169.0 | 174.3 | 177.7 | 5.0% |
+        | 0.8B default sampler | 158.6 155.0 155.1 156.9 154.8 154.0 151.1 | 151.1 | 155.0 | 158.6 | 4.8% |
+        | 4B `--greedy` | 63.5 63.2 63.4 63.4 63.3 63.2 63.3 | 63.2 | 63.3 | 63.5 | 0.5% |
+        | 4B default sampler | 7 runs | 60.7 | 60.8 | 60.9 | 0.3% |
+
+        Noise against the keep rule (derived from the 7 runs, normal
+        approximation): one 0.8B run has a standard deviation of 1.75%; a
+        ratio of two medians of 3 then has about 1.8%, so 1.03x on the
+        0.8B can NOT be told from noise with a median of three (a true
+        1.00x reads >= 1.03x in about 5% of A/Bs, a true 1.03x reads below
+        it in half). A 3% difference is 2 standard deviations at 5
+        interleaved runs per side and 3 standard deviations at 10. On the
+        4B one run has 0.17%, so a median of three suffices there. The
+        keep rule is unchanged; the owner decides the run count. Across
+        the day (same session, earlier agents) the 0.8B moved from 187.2
+        to 167 tok/s, so only interleaved runs of the same hour compare.
+        Baseline (median of the runs listed; prefill: 3 runs, interleaved
+        over the four windows, 2015-token prompt):
+
+        | | 0.8B | 4B |
+        | --- | --- | --- |
+        | decode `--greedy`, tok/s (7 runs) | 174.3 | 63.3 |
+        | decode default sampler, tok/s (7 runs) | 155.0 | 60.8 |
+        | prefill window 0, tok/s | 228.9 (228.6-233.8) | 72.6 (72.5-72.7) |
+        | prefill window 16, tok/s | 1692.4 (1691.0-1698.1) | 539.2 (536.5-541.0) |
+        | prefill window 64, tok/s | 2093.6 (2087.0-2113.3) | 594.5 (591.8-599.2) |
+        | prefill window 256, tok/s | 2142.6 (2135.7-2158.6) | 664.7 (664.2-668.4) |
+        | window 64 / window 0 | 9.15 x | 8.19 x |
+
+        P1, decode, per kernel, one run each (`--profile`,
+        `NEURAL_OPENCL_EVENT_PROFILE=1`, `--greedy`, 256 steps). "exec" =
+        END - START per step; "wait/launch" = mean START - QUEUED of one
+        launch (the waits of queued launches overlap, so a per-step sum of
+        waits is no time share: 5.5 ms per step on the 0.8B, 1443 ms on the
+        4B); share = of the summed exec. Kernel exec per step 5.49 ms
+        (0.8B) and 15.98 ms (4B); decode under event timing 89.0 and 48.8
+        tok/s.
+
+        | Kernel | 0.8B launches/step | 0.8B exec us/step | 0.8B wait/launch us | 0.8B share | 4B launches/step | 4B exec us/step | 4B wait/launch us | 4B share |
+        | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+        | `cai_dot_product_int4_splitk` | 127 | 3141 | 7.2 | 57.2% | 169 | 12680 | 2062 | 79.4% |
+        | `cai_dot_product_int8_splitk_reduce` | 127 | 601 | 20.4 | 10.9% | 169 | 853 | 2124 | 5.3% |
+        | `cai_volume_norm` | 61 | 381 | 5.8 | 6.9% | 81 | 640 | 2086 | 4.0% |
+        | `cai_gated_delta_net` | 18 | 333 | 5.8 | 6.1% | 24 | 475 | 1959 | 3.0% |
+        | `cai_sdpa_decode_split_int8` | 6 | 215 | 5.8 | 3.9% | 8 | 297 | 2144 | 1.9% |
+        | `cai_volume_sum` | 48 | 194 | 6.6 | 3.5% | 64 | 239 | 2090 | 1.5% |
+        | `cai_activation` | 24 | 103 | 5.8 | 1.9% | 32 | 123 | 2044 | 0.8% |
+        | `cai_depthwise_conv1d_decode` | 18 | 97 | 6.0 | 1.8% | 24 | 121 | 1991 | 0.8% |
+        | `cai_glu_gate` | 24 | 91 | 14.3 | 1.7% | 32 | 123 | 2117 | 0.8% |
+        | `cai_deep_concat2` | 18 | 81 | 5.8 | 1.5% | 24 | 90 | 1973 | 0.6% |
+        | `cai_split_channels` | 12 | 73 | 5.8 | 1.3% | 16 | 113 | 2262 | 0.7% |
+        | `cai_rope` | 12 | 55 | 5.8 | 1.0% | 16 | 62 | 2197 | 0.4% |
+        | `cai_sdpa_append_kv_int8` | 6 | 38 | 5.8 | 0.7% | 8 | 45 | 2162 | 0.3% |
+        | `cai_sdpa_decode_merge` | 6 | 34 | 29.4 | 0.6% | 8 | 47 | 2166 | 0.3% |
+        | `cai_deep_concat3` | 6 | 26 | 5.8 | 0.5% | 8 | 30 | 2177 | 0.2% |
+        | `cai_cell_mul` | 6 | 22 | 21.9 | 0.4% | 8 | 30 | 2158 | 0.2% |
+        | `cai_embedding_gather_int8` | 1 | 8 | 6.0 | 0.1% | 1 | 10 | 6.1 | 0.1% |
+        | TOTAL | 520 | 5492 | | 100% | 692 | 15977 | | 100% |
+
+        The waits say: on the 4B the host runs about 2 ms ahead of the
+        OpenCL device (GPU-bound); on the 0.8B a launch waits 6 us, so the
+        device runs nearly as soon as the host enqueues.
+        P1, prefill at `--prefill-window 64`, the whole 2015-token prompt
+        (31 windows of 64, 1 tail window of 16, 14 single steps), exec ms
+        in total, one run each; summed exec 686.5 ms (0.8B), 2719.9 ms
+        (4B); prefill under event timing 1793.4 and 568.0 tok/s:
+
+        | Kernel | 0.8B launches | 0.8B exec ms | 0.8B share | 4B launches | 4B exec ms | 4B share |
+        | --- | --- | --- | --- | --- | --- | --- |
+        | `cai_gated_delta_net` | 828 | 294.1 | 42.8% | 1104 | 478.5 | 17.6% |
+        | `cai_dot_product_int4_tiled_splitk` | 4032 | 219.2 | 31.9% | 4384 | 950.8 | 35.0% |
+        | `cai_dot_product_int4_tiled` | 0 | 0 | 0% | 992 | 875.1 | 32.2% |
+        | `cai_dot_product_int8_splitk_reduce` | 5796 | 35.7 | 5.2% | 6736 | 55.8 | 2.1% |
+        | `cai_dot_product_int4_splitk` | 1764 | 34.6 | 5.0% | 2352 | 153.6 | 5.6% |
+        | `cai_sdpa_flash_int8` | 192 | 28.9 | 4.2% | 256 | 73.8 | 2.7% |
+        | `cai_volume_norm` | 2806 | 17.8 | 2.6% | 3726 | 35.3 | 1.3% |
+        | `cai_volume_sum` | 2208 | 9.2 | 1.3% | 2944 | 17.8 | 0.7% |
+        | `cai_deep_concat2` | 828 | 9.1 | 1.3% | 1104 | 9.1 | 0.3% |
+        | `cai_depthwise_conv1d_decode` | 828 | 6.8 | 1.0% | 1104 | 11.5 | 0.4% |
+        | the 10 other kernels | 4522 | 31.2 | 4.5% | 6014 | 58.4 | 2.1% |
+
+        The 992 `cai_dot_product_int4_tiled` launches of the 4B are the
+        gate|up linear (32 x 31 windows): 882 us per launch.
+        P2 (`--profile-sync`), decode, ms per step of each group with the
+        queue drained after every layer (forward 9.32 ms per step on the
+        0.8B, 21.70 on the 4B, against 5.14 and 15.68 unsynchronized):
+        0.8B: linear 7168x1024 (gate|up) 0.96 ms, 11.4%; linear 1024x2048
+        (out_proj + o) 0.80, 9.5%; linear 1024x3584 (down) 0.75, 8.9%;
+        LM head 248320x1024 0.73, 8.7%; `TNNetTokenRMSNorm` 0.58, 7.0%;
+        linear 6144x1024 (in_proj_qkv) 0.56, 6.7%; `TNNetSum` 0.49, 5.8%;
+        linear 2080x1024 (in_proj_zba) 0.48, 5.7%; GDN 0.46, 5.5%;
+        `TNNetFusedSDPA` 0.39, 4.6%; concat 0.31; split 0.30; linear
+        512x1024 (k, v) 0.25; conv 0.23; SwiGLU 0.21; RoPE 0.21; linear
+        4096x1024 (q) 0.20; SiLU 0.15; head norm 0.12; sigmoid 0.07;
+        embedding 0.06; cell mul 0.04; input 0.02. 4B: linear 18432x2560
+        (gate|up) 4.56 ms, 22.4%; linear 2560x9216 (down) 2.79, 13.7%;
+        linear 8192x2560 (in_proj_qkv and q, one shape) 2.30, 11.3%; LM
+        head 248320x2560 1.77, 8.7%; linear 2560x4096 (out_proj + o) 1.44,
+        7.1%; `TNNetTokenRMSNorm` 1.23, 6.0%; linear 4160x2560
+        (in_proj_zba) 1.12, 5.5%; `TNNetSum` 0.87, 4.3%; GDN 0.64, 3.2%;
+        `TNNetFusedSDPA` 0.48, 2.4%; conv 0.45; linear 1024x2560 (k, v)
+        0.43; split 0.39; concat 0.37; RoPE 0.36; SwiGLU 0.34; SiLU 0.29;
+        head norm 0.21; cell mul 0.10; sigmoid 0.10; embedding 0.07;
+        input 0.04. Transfers per decode step: 14 uploads (0.8B; RoPE 12
+        x 2.5 KB average, input, embedding rows) and 18 (4B; RoPE 16 x 5 KB
+        average); one 0.95 MB logits download outside the layer rows.
+        Residency (both checkpoints, decode and prefill): every forward
+        bound and kept, except `TNNetInput` (no source); pulled 0,
+        uploaded 0, stale? 0. P2, window-64 twin (31 windows): 0.8B GDN
+        9.42 ms per window, 39.1%; linears together 36.9%; SDPA 5.1%;
+        conv 4.0%. 4B linear 18432x2560 28.45 ms per window, 32.7%; GDN
+        15.55, 17.9%; down 13.2%; 8192x2560 12.2%; 2560x4096 6.2%;
+        4160x2560 5.1%; SDPA 4.2%. During the windowed prefill the
+        twins also moved data outside the layer rows (callers and other
+        nets): 0.8B up 932 / 70.4 MB, down 168 / 62.2 MB; 4B up 1360 /
+        182.4 MB, down 352 / 163.7 MB. Not traced here; QG5 reads it.
+        The P2 timer: `TNNetLayer.RunProfiled` (neuralnetwork.pas:155642)
+        and the 560 `Compute` bodies time with `Now()`, whose FPC Unix
+        clock has millisecond resolution, so each forward is charged 0,
+        1, 2 ... whole ms and a group total is a whole number of ms. Over
+        thousands of forwards the totals are unbiased but noisy (derived: a
+        group of 6144 forwards at 0.03 ms has about 7% error), so the shares of
+        this entry come from P1; P2 serves for the transfers, the
+        residency and a rough per-group split. Not fixed: a high
+        resolution clock needs a per-platform routine (not a few lines),
+        and the 560 `Compute` bodies would keep the coarse clock.
+        The 553 uploads / 267.1 MB that QG1 saw in the layer rows of the
+        18-token prefill (0.8B; 4B 725 / 667.5 MB): `TNNetEmbedding` 19 /
+        243.4 MB (4B 607.2 MB) is the int8 embedding table, uploaded once
+        by `TNNetEmbeddingCL.EnsureTableResident` (neuralnetwork.pas:47204)
+        at the first forward of the process, plus one token-row upload per
+        forward; GDN 72 / 18.0 MB (4B 96 / 48.0) is the recurrent state
+        (`TNNetRecurrentScanCL.EnsureStateOnOpenCL`, 44726, after
+        `ResetState` marks it written on RAM) plus three parameter
+        vectors per layer, once; `TNNetDepthwiseConv1D` 54 / 3.4 MB
+        (history `UploadHistory` 75005, weights, bias), once; one upload
+        per linear (24 + 24 + 24 + 18 + 18 + 12 + 6 = 126, 1.5 MB: the
+        bias, first forward); 49 RMSNorm and 12 head-norm gains, once; 12
+        RoPE theta tables per token (204, every call, 47065); one input and
+        one token-row upload per token. None of them reads
+        `LayerProfiling`, so they happen without `--profile-sync` too; the
+        unsynchronized run has no counter that prints them. Per step only
+        the RoPE, input and token-row uploads repeat; the 243 / 607 MB
+        table upload falls into the first turn's TTFT (P2: 55 ms of the
+        18-token prefill on the 0.8B, 136 ms on the 4B).
+        P3, host. `--stats` decode phase line (ms per step, `--greedy`,
+        the `--profile` run): 0.8B forward 5.14, softmax 0.00, processors
+        0.00, sampler 0.20, emit 0.02, other 0.00, step 5.35; 4B forward
+        15.68, sampler 0.16, emit 0.02, step 15.86. Default sampler
+        (median run of the spread): 0.8B forward 5.4, softmax 0.60,
+        processors 0.06, sampler 0.34, step 6.45 (host phases 1.0 ms,
+        16% of the step); 4B forward 15.38, softmax 0.61, processors 0.07,
+        sampler 0.34, step 16.43 (6%). Unsynchronized `--profile` rows
+        (host time spent enqueuing; the same ms clock as P2) and drain, per
+        decode step: 0.8B rows 3.86 ms, queue drain 0.88 ms, forward wall
+        4.75 ms; 4B rows 5.59 ms, drain 9.41 ms, forward wall 15.01 ms.
+        Window-64 prefill, the width-64 twin over 31 windows: 0.8B rows
+        261.0 ms, drain 350.0 ms, wall 611.0 ms; 4B rows 759.0 ms, drain
+        1788.0 ms, wall 2547.0 ms. End condition: the P1 execution alone
+        matches the P3 forward (0.8B 5.49 against 5.14 ms, +7%; 4B 15.98
+        against 15.68 ms, +2%; event timing slows the queue, so exec is a
+        slight overcount); execution plus summed wait does not, since the
+        wait of queued launches overlaps (see P1).
+        P4, linear groups, decode. Bytes = rows x inputs x 0.625 (half a
+        byte of code + 4 bytes of block scale per 32 codes) x instances;
+        time = the P2 ms per step (drain and launch included, so a lower
+        bound on GB/s). Then an exact pair from P1: the LM head runs in
+        decode and not in a width-1 prefill step, so its exec is the
+        decode int4 splitk + reduce exec minus that of a prefill token.
+
+        | Group (instances) | MB per step | P2 ms | GB/s |
+        | --- | --- | --- | --- |
+        | 0.8B LM head 248320x1024 (1) | 158.9 | 0.73 | 218 |
+        | 0.8B 7168x1024 gate/up (24) | 110.1 | 0.96 | 115 |
+        | 0.8B 6144x1024 in_proj_qkv (18) | 70.8 | 0.56 | 126 |
+        | 0.8B 1024x3584 down (24) | 55.1 | 0.75 | 73 |
+        | 0.8B 1024x2048 out_proj, o (24) | 31.5 | 0.80 | 39 |
+        | 0.8B 2080x1024 in_proj_zba (18) | 24.0 | 0.48 | 50 |
+        | 0.8B 4096x1024 q (6) | 15.7 | 0.20 | 79 |
+        | 0.8B 512x1024 k, v (12) | 3.9 | 0.25 | 16 |
+        | 4B LM head 248320x2560 (1) | 397.3 | 1.77 | 224 |
+        | 4B 18432x2560 gate/up (32) | 943.7 | 4.56 | 207 |
+        | 4B 2560x9216 down (32) | 471.9 | 2.79 | 169 |
+        | 4B 8192x2560 in_proj_qkv, q (32) | 419.4 | 2.30 | 182 |
+        | 4B 2560x4096 out_proj, o (32) | 209.7 | 1.44 | 146 |
+        | 4B 4160x2560 in_proj_zba (24) | 159.7 | 1.12 | 143 |
+        | 4B 1024x2560 k, v (16) | 26.2 | 0.43 | 61 |
+
+        From P1 exec: 0.8B LM head 0.68 ms, 233 GB/s; the 126 block
+        linears 311.0 MB in 3.06 ms per token (splitk 2.47 + reduce 0.59),
+        102 GB/s (0.44 of the LM head). 4B LM head 1.80 ms, 221 GB/s; the
+        168 block linears 2230.7 MB in 11.73 ms (10.91 + 0.82), 190 GB/s
+        (0.86 of the LM head). Weight bytes per 4B step 2.63 GB (derived),
+        in a 15.68 ms forward: 168 GB/s overall. So the 4B decode is
+        bandwidth-bound and the 0.8B GEMVs are latency-bound.
+        P5, A/B without code (`tools/qg3_runs.py`, all sides of one
+        checkpoint interleaved round by round within one hour; decode:
+        `--int4 --gpu --greedy`, 18-token prompt, 256 tokens, 0.8B 5
+        rounds, 4B 3 rounds; prefill: `--prefill-window 64`, the
+        2015-token prompt, 3 rounds). Median tok/s and ratio to the base:
+
+        | Side | 0.8B decode | ratio | 4B decode | ratio |
+        | --- | --- | --- | --- | --- |
+        | base (defaults: 1024 / 128 / 64) | 183.9 | 1.000 | 62.6 | 1.000 |
+        | `--serial` | 184.2 | 1.002 | 63.0 | 1.006 |
+        | `NEURAL_INT4_SPLITK_THREADS=256` | 177.3 | 0.964 | 41.6 | 0.665 |
+        | `_THREADS=512` | 184.1 | 1.001 | 56.4 | 0.901 |
+        | `_THREADS=2048` | 186.1 | 1.012 | 60.5 | 0.966 |
+        | `_THREADS=4096` | 184.8 | 1.005 | 62.6 | 1.000 |
+        | `NEURAL_INT4_SPLITK_MINSLAB=32` | 185.3 | 1.008 | 62.8 | 1.003 |
+        | `_MINSLAB=64` | 183.7 | 0.999 | 62.9 | 1.005 |
+        | `_MINSLAB=256` | 171.1 | 0.930 | 61.9 | 0.989 |
+        | `NEURAL_INT4_SPLITK_MAXSPLITS=16` | 182.1 | 0.990 | 61.7 | 0.986 |
+        | `_MAXSPLITS=32` | 184.1 | 1.001 | 62.8 | 1.003 |
+
+        | Side, window-64 prefill | 0.8B prefill | ratio | 4B prefill | ratio |
+        | --- | --- | --- | --- | --- |
+        | base (auto split-K, auto grid) | 2097.9 | 1.000 | 592.9 | 1.000 |
+        | `NEURAL_TILED_GEMM_SPLITK=0` | 1392.8 | 0.664 | 473.8 | 0.799 |
+        | `NEURAL_TILED_GEMM_GRID=large` | 2095.7 | 0.999 | 593.8 | 1.002 |
+        | `NEURAL_TILED_GEMM_GRID=block` | 1349.0 | 0.643 | 399.0 | 0.673 |
+
+        No side passes the keep rule (>= 1.03x on one checkpoint and >=
+        0.99x on the other); the closest are `_THREADS=2048` (1.012 /
+        0.966), `_MINSLAB=32` (1.008 / 1.003) and `--serial` (1.002 /
+        1.006), all inside the 0.8B noise above. The present defaults
+        stand.
+        P6, facts (`config.json`, `text_config`): both checkpoints
+        `layer_types` = 3 x "linear_attention" then "full_attention",
+        repeated; head dimension 256, `partial_rotary_factor` 0.25,
+        `rope_theta` 1e7, conv kernel 4, GDN key and value head
+        dimensions 128 x 128, vocabulary 248320, `tie_word_embeddings`
+        true, `max_position_embeddings` 262144. 0.8B: hidden 1024, FFN
+        3584, 24 blocks (18 L + 6 F), 8 attention heads / 2 KV heads, GDN
+        16 key heads / 16 value heads; 127 linears, 382 layers, 520
+        launches per step. 4B: hidden 2560, FFN 9216, 32 blocks (24 L + 8
+        F), 16 attention heads / 4 KV heads, GDN 16 key heads / 32 value
+        heads; 169 linears, 508 layers, 692 launches per step. NVIDIA L4:
+        `CL_DEVICE_MAX_COMPUTE_UNITS` 58, max work-group size 1024,
+        global memory 22.03 GiB. Every kernel built (no build log printed
+        in any run). The 4B loads and runs under `--int4 --gpu`.
+        Largest single term: decode, `cai_dot_product_int4_splitk` on both
+        (57.2% / 79.4% of the kernel exec); window-64 prefill, 0.8B
+        `cai_gated_delta_net` (42.8%), 4B `cai_dot_product_int4_tiled_splitk`
+        (35.0%; with `cai_dot_product_int4_tiled` the tiled GEMMs are 67%).
+        Skip rule, decided here: QG4 skipped (its lines, the int4 GEMV
+        and tiled kernels, are far above 3%, but QG4 builds a sub-step
+        only for an A/B of P5 that passed the keep rule, and none did);
+        QG5 skipped: share 2.5%
+        / 1.8% (the P2 RoPE row with its kernel; P1 `cai_rope` 1.0% /
+        0.4%; no layer pulled, uploaded or stale?); QG6 build (host enqueue
+        3.86 of 5.35 ms on the 0.8B, 72%; 5.59 of 15.86 ms on the 4B, 35%;
+        but the 6 us launch wait on the 0.8B and the 0.88 ms drain say the
+        driver already runs kernels while the host enqueues); QG7 build
+        (`cai_dot_product_int8_splitk_reduce` 10.9% / 5.3%); QG8 build (0.8B
+        block linears at 0.44 of the LM head GB/s, five of seven groups
+        under half in P4); QG9 build (`cai_volume_sum` 3.5% / 1.5%); QG10
+        build (`cai_activation` + `cai_split_channels` + `cai_cell_mul`
+        3.6% / 1.7%; each alone under 3%); QG11 build (host enqueue 72% /
+        35% of the step, rule 10%); QG12 build (GDN decode 6.1% / 3.0%,
+        window-64 prefill 42.8% / 17.6%); QG13 build (4B LM head 224 GB/s,
+        the three largest GEMVs 207 / 182 / 169 GB/s, within 25%); QG14
+        build (window 64 / window 0 = 9.15x / 8.19x >= 1.5x).
+        `schu-colab cost`: not read (the helper rule forbids calling
+        `schu-colab`); the main session records it.
+        Differences from the plan: decode speeds are medians of 7 (the
+        spread), not 3; the prefill runs use 16 new tokens, not 256; P1 has
+        a wait-per-launch column instead of a wait share; P4 times come from
+        P2 (per group) and from P1 by subtraction (LM head and all blocks),
+        since the event table is per kernel name, not per layer.
+  - [x] QG4. Defaults follow the A/Bs of P5. Each sub-step only when its
+        A/B passed the keep rule: `csInt4SplitK*` (neuralopencl.pas:
+        1881-1883) take the best measured triple; `LoadModel`
+        (neuralchatengine.pas:2594) selects the serial layer loop when
+        OpenCL is on and `--serial` was not given (new flag `--parallel`
+        keeps today's loop); `csTiledGemmSplitKAuto` or the grid rule
+        (`AutoTiledGemmCodesGrid`, 905) changes if the prefill A/B says
+        so. Tests: `TestInt4OpenCLParity` and
+        `TestTiledGemmCodesAutoGrid` with the expectations of the new
+        constants; a notice assert for the loop choice in
+        `TestQwen35ChatInt4OpenCLAgreement`. Measurement: decode and
+        prefill tok/s against QG3. Depends on QG3.
+        Skipped 2026-12-03: share above 3% (int4 kernels 57-79% of the
+        decode step), but no A/B of QG3 P5 passed the keep rule, so no
+        sub-step has a value to set; the defaults stand.
+        Group (a), transfers and host fallbacks.
+  - [x] QG5. No upload per step on the decode path, and the exceptions of
+        P2. `TNNetRoPECL.Rotate` (neuralnetwork.pas:47043) copies the
+        theta table and uploads it on every call (47058-47065,
+        `EnsureWriteBuffer` with its default `DoWrite`): it takes a
+        `pThetaChanged` parameter the way `TNNetTokenNormCL.Normalize`
+        takes `pWeightsDirty` (43586, 43609), and `TNNetRotaryEmbedding`
+        (57970) passes true only after it rebuilt the table. Each layer
+        class that P2 shows with pulled, uploaded or stale? above 0 is
+        fixed by the rules of section "OpenCL forward coverage" (bind the
+        resident source, leave the result in OpenCL memory); a class that
+        needs a new kernel becomes its own subtask QG5b, written into this
+        entry. Justified by P2 upload counts. Expected, unverified: 16
+        fewer enqueued writes per step on the 4B; time unknown. Test:
+        `TestRoPEOpenCLThetaUploadedOnce` beside
+        `TestRoPEOpenCLExtremeInputs` (TestNeuralNumerical.pas:92225):
+        after the first of 5 forwards with a resident source
+        `OpenCLProcessTransferTotals` shows no further upload, the output
+        equals the CPU output at the tolerance of that test, and a rebuilt
+        table uploads once. Measurement: decode tok/s. Depends on QG3.
+        Skipped 2026-12-03: share 2.5% (0.8B) / 1.8% (4B), the P2 RoPE row
+        with its kernel (P1 `cai_rope` 1.0% / 0.4%); P2 shows no layer
+        pulled, uploaded or stale?.
+        Group (c), launch count, first part.
+  - [x] QG6. `clFlush` cadence. No code calls `clFlush`; the first
+        blocking call of a step is the logits download, so whether the
+        driver starts kernels while the host still enqueues is the
+        driver's choice. This rests on general OpenCL knowledge, not on
+        anything recorded here, so acceptance is the measured number
+        only. `TEasyOpenCL` counts launches on the queue owner and calls
+        `clFlush(FCommands)` every N (`NEURAL_OPENCL_FLUSH_EVERY`, 0 =
+        never = today). Justified by P3 when host enqueue time plus queue
+        drain is close to the forward time (no overlap) and by the wait
+        column of P1. Test: `TestOpenCLFlushEveryKeepsResults`
+        (TestNeuralNumerical.pas): the net of `TestInt4OpenCLParity` with
+        N = 1 gives bit-equal output. Measurement: N = 1, 4, 16; the best
+        N that passes the keep rule becomes the default, else the code is
+        removed. Depends on QG3.
+        QG3 2026-12-03: build (host enqueue 72% / 35% of the step). The 6
+        us launch wait on the 0.8B says the driver already runs kernels
+        while the host enqueues.
+        Done 2026-12-04: built, measured, failed the keep rule, removed (no
+        QG6 code stays in the tree; no test written). What was built:
+        `TEasyOpenCL.EnqueueKernel` counted the launches on the queue owner
+        and called `clFlush(FCommands)` every N (`NEURAL_OPENCL_FLUSH_EVERY`
+        / `OpenCLFlushEvery` / `SetOpenCLFlushEvery`, 0 = never). Measured
+        (Colab L4, qg-l4c, one binary on tree 24391155 + this change,
+        `tools/qg3_runs.py`, sides interleaved, `--int4 --gpu --greedy`;
+        logs `/content/qg6/`), tok/s min / median / max, ratio of medians
+        against N = 0:
+        0.8B decode, 18-token prompt, 256 tokens, 5 runs per side: N = 0
+        147.7 / 186.3 / 195.6; N = 1 155.3 / 169.7 / 175.1 (0.911 x); N = 4
+        175.6 / 183.6 / 186.3 (0.986 x); N = 16 156.0 / 193.5 / 196.6
+        (1.039 x, the N = 0 side had one run at 147.7). N = 16 again, 10
+        runs per side: N = 0 188.6 / 195.6 / 202.4, N = 16 184.1 / 191.4 /
+        198.6 (0.979 x; N = 16 lower in 9 of 10 rounds).
+        0.8B prefill, 2015-token prompt, default window 64, 16 new tokens, 5
+        runs: N = 0 2377.8 / 2397.6 / 2406.2; N = 1 2309.6 / 2355.6 /
+        2366.6 (0.982 x); N = 4 2363.8 / 2383.4 / 2386.3 (0.994 x); N = 16
+        2333.7 / 2394.8 / 2403.3 (0.999 x).
+        4B (3 runs per side, run although no N passed on the 0.8B, to see
+        whether the 4B alone reaches 1.03 x): decode N = 0 68.7 / 68.9 /
+        69.2, N = 4 68.7 / 68.7 / 69.0 (0.997 x), N = 16 68.4 / 68.7 / 68.9
+        (0.997 x); prefill N = 0 653.0 / 653.5 / 656.9, N = 4 654.7 / 655.8
+        / 656.0 (1.004 x), N = 16 655.0 / 656.5 / 660.5 (1.005 x).
+        Keep rule failed for every N on decode and on prefill (best: 1.005 x
+        on the 4B prefill). The flushes cost on the 0.8B (N = 1: 0.911 x),
+        which agrees with the QG3 P1 wait column: the NVIDIA driver already
+        submits the launches while the host enqueues. Suites not run: the
+        tree is the committed tree again (`git status` clean);
+        `lazbuild -B ChatTerminal.lpi` of it exit 0 on the session.
+        Group (b), the int4 kernels.
+  - [x] QG7. One launch per int4 GEMV. New kernel
+        `cai_dot_product_int4_gemv` in neural.cl beside
+        `cai_dot_product_int4_splitk` (654): a two-dimensional work-group
+        of 32 lanes along the rows by S lanes along the slabs (S a power
+        of two, at most 32). Lane (a, s) sums slab s of row a exactly as
+        pass 1 does (same loads, same block-scale fold), writes the
+        partial to `__local` memory, and after one barrier the lanes with
+        s = 0 add the S partials, add the bias, apply `cai_fused_act` and
+        store the result. Lanes that share s and are consecutive in the
+        first local dimension read consecutive bytes, as the work-items
+        of pass 1 do; this is not the rejected split across the lanes of
+        one row. S = 1 is the missing single-pass kernel. In
+        neuralopencl.pas: `TDotProductSharedKernel.PrepareInt4Gemv` binds
+        a private handle and caches its fixed arguments (the pattern of
+        `PrepareSplitK` 2831 and `BindSplitKInvariantArgs` 2957);
+        `ComputeResidentCodes` (3214-3251) launches it when `FInt4Ready`,
+        `FNumBs` = 1 and `KernelMaxWorkGroupSize` admits 32 x S, with S
+        from `Int8SplitCount` rounded to a power of two; otherwise the
+        present pair runs, as it does for 2 to 15 columns. Switch
+        `NEURAL_INT4_GEMV`; test hook `Int4GemvLaunchCount`. Justified by
+        the P1 rows `cai_dot_product_int8_splitk_reduce` (execution plus
+        wait) and the wait of `cai_dot_product_int4_splitk`. Expected,
+        unverified: 169 of about 690 launches per step go away on the 4B,
+        and the partial buffer leaves global memory; whether the lanes of
+        a warp follow the first local dimension on the NVIDIA driver is
+        general GPU knowledge, so the measured number decides. Test
+        `TestInt4GemvOpenCLParity` beside `TestInt4OpenCLParity`
+        (TestNeuralNumerical.pas:82556): its decode shape and its
+        one-slab shape, a row count that is not a multiple of 32, bias
+        and ReLU; the hook moved; result within 1e-5 x max|reference| of
+        the pair and inside that test's tolerance to its FP32 twin; a
+        2-column input does not take the kernel. QG2 test with the switch
+        on and off. Measurement: decode tok/s. Depends on QG3.
+        QG3 2026-12-03: build (reduce 10.9% / 5.3% of the decode exec).
+        Done 2026-12-03: built, measured, failed the keep rule, reverted
+        (no QG7 code stays in the tree). What was built: the kernel as
+        planned, with the slab loop of `cai_dot_product_int4_splitk` moved
+        into a shared `cai_int4_slab_sum`; `PrepareInt4Gemv` (private
+        handle, cached arguments, `__local` partials as a kernel argument);
+        switch `NEURAL_INT4_GEMV` / `Int4GemvEnabled` / `SetInt4Gemv`; S
+        override `NEURAL_INT4_GEMV_SLABS`; hook `Int4GemvLaunchCount`;
+        `TestInt4GemvOpenCLParity`; the QG2 line `AssertAgreement('QG7 int4
+        GEMV', ...)`. Difference from the plan: the NVIDIA driver gives this
+        kernel a work-group limit (`KernelMaxWorkGroupSize`) between 256 and
+        511, so 32 x 16 and 32 x 32 are refused; instead of falling back to
+        the pair, S was halved until it fit, so S <= 8 on the L4. The auto S
+        (`Int8SplitCount` rounded to a power of two) is 8 for every block
+        linear of both checkpoints after that cap (it asked for 16 or 32 on
+        the 1024-, 2560- and 4160-row shapes) and 1 for the LM head.
+        Tests on Colab L4 (qg-l4b), with the change: `TestInt4GemvOpenCLParity`
+        passes (6 shapes x auto + forced S 1/2/4/8/16/32: GEMV against the
+        pair max |diff| <= 4.8e-7 at max |ref| 1.9, against the FP32 twin
+        <= 2.1e-6; 2 columns take the pair); `TestQwen35ChatInt4OpenCLAgreement`
+        passes, QG7 case MaxRelDrift 0, 4/4, 16/16 (the fixture's FSize 32/64
+        gives S = 1 on both sides). Greedy replies of the real checkpoints
+        with the switch on and off: 0.8B identical; 4B differs from word 32
+        of 527 (sum order changed with S; not a parity failure).
+        Launches per decode step (QG1 table, `--profile`,
+        `NEURAL_OPENCL_EVENT_PROFILE=1`, `--greedy`, 256 steps): 0.8B 520 ->
+        393, 4B 692 -> 523; the reduce rows are gone. Kernel exec per step:
+        0.8B 5.48 -> 5.87 ms; 4B 16.02 -> 18.10 ms. Per launch: 0.8B GEMV
+        33.3 us against splitk 24.6 + reduce 4.8 = 29.4 us; 4B GEMV 92.8 us
+        against 75.1 + 5.2 = 80.3 us. So the one launch costs more than the
+        pair it replaces: S <= 8 leaves fewer work-items in flight than the
+        pair's 16 to 58 slabs.
+        Speed (`tools/qg3_runs.py`, `--int4 --gpu --greedy`, 18-token prompt,
+        256 tokens, one binary, sides interleaved in the same hour), decode
+        tok/s min / median / max:
+        0.8B (10 runs per side): switch off 176.5 / 181.7 / 186.3; on, auto S
+        174.4 / 175.3 / 175.7 (0.965x); on, S 4 128.3 / 128.8 / 129.3
+        (0.709x); on, S 2 80.0 / 80.2 / 80.6 (0.442x).
+        4B (3 runs per side): off 62.9 / 62.9 / 62.9; on, auto S 53.3 / 53.4 /
+        53.4 (0.849x); on, S 4 41.5 / 41.5 / 41.6 (0.660x).
+        S 16 and 32 cannot run (the driver refuses the work-group), so no
+        larger S was measured. Keep rule (>= 1.03x on one checkpoint, >= 0.99x
+        on the other): failed, 0.965x / 0.849x at the best S. Reverted:
+        neural.cl, neuralopencl.pas, neuralnetwork.pas and both test files
+        are as before QG7. After the revert, on the session: `lazbuild -B`
+        ChatTerminal exit 0; cpu 4102 tests 0 failures 141 s; avx2 4102 / 1
+        135 s; opencl 4102 / 6 168 s; the same 7 tests as before QG1. QG8
+        builds on this kernel, so it has no base now.
+  - [x] QG8. Not built 2026-12-03: it extends the QG7 kernel, and QG7
+        failed the keep rule (0.965 x on the 0.8B, 0.849 x on the 4B) and
+        was reverted. The idea (four rows per lane, `cai_codes_load4`)
+        can still be tried on `cai_dot_product_int4_splitk` itself; that
+        would be a new subtask. Original text:
+        Four rows per lane in the GEMV kernel. The tiled GEMMs read
+        four consecutive rows as one `uchar4` per code pair, so a warp
+        reads 128 contiguous bytes (commit fdde6fc6), and that grid won
+        at every measured window shape (076c1d0a); the GEMV kernels issue
+        one-byte loads. Give the body of QG7 a rows-per-lane constant (1
+        or 4; `cai_codes_load4`, neural.cl:1186, is the loader to reuse)
+        and a second entry point `cai_dot_product_int4_gemv4`; the host
+        picks by `NEURAL_INT4_GEMV_ROWS` (1, 4). The thread count drops
+        by four at equal S, so S is sized for the same thread target.
+        Justified by P4: only when the GEMV groups run below half the
+        GB/s of the LM head row (latency-bound, not bandwidth-bound).
+        Expected, unverified: a quarter of the load instructions per
+        code; no number exists for a GEMV. Test: `TestInt4GemvOpenCLParity`
+        runs every shape at both values, including 1 to 3 owned rows in
+        the last lane. Measurement: decode tok/s at 1 and 4; the default
+        follows the keep rule. Depends on QG7.
+        QG3 2026-12-03: build (0.8B block linears at 0.44 of the LM head
+        GB/s; five of seven groups under half).
+        Group (c), launch count, second part.
+  - [x] QG9. Changed 2026-12-03, because QG7 was reverted: the residual
+        add goes into `cai_dot_product_int8_splitk_reduce` (pass 2 of the
+        present pair, which already adds the bias and applies
+        `cai_fused_act`), not into the QG7 kernel; wherever the text
+        below says "takes the QG7 kernel", read "takes the split-K pair
+        at `FNumBs` = 1". The same holds for QG10, and QG13 covers the
+        present kernels only. Original text:
+        A producer writes its consumer's output: linear + residual
+        add. Today `TNNetSum` launches `cai_volume_sum` over two resident
+        buffers (neuralnetwork.pas:93964), 64 launches per step on the
+        4B. Mechanism on `TNNetLayer`, planned once at `EnableOpenCL` and
+        only for inference nets: when a `TNNetSum` has two sources, the
+        later one is an int4 linear that takes the QG7 kernel and has no
+        other reader, and the earlier one is the residual stream, the
+        linear records the sum as its fused consumer. Its launch then
+        gets the residual buffer as an extra argument
+        (`cai_dot_product_int4_gemv` adds it after `cai_fused_act`) and
+        the sum's output buffer as its result buffer; the sum launches
+        nothing and only sets its residency flags. The linear's own
+        output is then not materialized: `ForceOutputOnRAM` (154192) on
+        it reports through `FErrorProc`, and `TNNet.LayerProfiling` turns
+        the fusion off, so `--profile-sync` still times every layer.
+        First step: read `TNNet.PlanOutputSlotsByLiveness` (151151),
+        `AdoptOpenCLOutputBuffer` and `ForceOutputOnRAM`, which this plan
+        read only in part, and confirm a producer can write a buffer its
+        consumer owns; if the shared output slots forbid it, stop and
+        record why. Window nets keep the separate sum (the tiled kernels
+        get no extra argument). Switch `NEURAL_OPENCL_FUSE_RESIDUAL`.
+        Justified by the P1 row `cai_volume_sum` (execution plus wait).
+        Expected, unverified: 64 fewer launches per step on the 4B. Test
+        `TestInt4GemvResidualFusionOpenCLParity`
+        (TestNeuralNumerical.pas): input -> RMSNorm -> int4 linear -> sum
+        with the input -> int4 linear -> sum; with the switch on the
+        event profile of QG1 counts 0 `cai_volume_sum` launches, the
+        output is within 1e-6 of the switch-off output, a second reader
+        of the linear prevents the fusion, and a host read of a fused
+        linear reports the error. QG2 test on and off. Measurement:
+        decode tok/s. Depends on QG7.
+        QG3 2026-12-03: build (`cai_volume_sum` 3.5% / 1.5%).
+        Done 2026-12-04: kept (keep rule passed). Bound first (derived): the
+        fusion removes every `cai_volume_sum` of a decode step, 48 on the 0.8B
+        (24 blocks x 2) and 64 on the 4B; 48 x (4.4 us host launch + 4.0 us
+        exec) = 0.40 ms of the 5.35 ms step (up to 1.08 x) if host and device
+        add, 0.21 ms (1.04 x) if they overlap; on the 4B 64 x 3.7 us exec =
+        0.24 ms of 15.86 (1.5%). Built: `cai_dot_product_int8_splitk_reduce`
+        takes `UseResidual` and `FResidual` (arguments 9, 10) and adds the
+        residual after `cai_fused_act`; the tiled merge binds 0 / NULL once;
+        the `_h` twin is unchanged. `TDotProductSharedKernel.ComputeInt4Residual`
+        runs `ComputeResidentCodes` with a residual and a target buffer; only the
+        FP32 split-K pair uses them (arguments 5, 9, 10 set only when they
+        change), so a window on a tiled grid returns False and writes its own
+        output. `TNNet.PlanOpenCLResidualFusion` (EnableOpenCL, both variants,
+        before `PlanOpenCLOutputSharing`; cleared by DisableOpenCL) links a
+        two-source `TNNetSum` of an inference net to the later source (by layer
+        index, either position: the qwen builder lists the linear first) when it
+        is a `TNNetConvolution`, not `OutputPinned`, read by the sum alone
+        (readers counted once each), and the other source is an ancestor of it.
+        Per forward `TNNetLayer.FusedResidualOperands` also requires the switch,
+        no `LayerProfiling`, the sum's `WillOpenCL` conditions, the residual
+        bindable, and one queue for the three. The fused linear sets no
+        residency flag; `ForceOutputOnRAM` on it reports through `FErrorProc`.
+        The sum then launches nothing (`FusedResidualWritten`). Switch
+        `NEURAL_OPENCL_FUSE_RESIDUAL` / `OpenCLFuseResidual` /
+        `SetOpenCLFuseResidual` (neuralopencl.pas; default on); test hook
+        `TNNet.OpenCLResidualFusionCount`.
+        Differences from the plan. (1) The residual goes into the reduce of the
+        present pair, as the "Changed" note says; it works at any column count
+        on that pair, not only `FNumBs` = 1. (2) The sum's own `FOutputBuffer`
+        is the target, so `PlanOutputSlotsByLiveness` is unchanged; the comment
+        on `PlanOpenCLResidualFusion` gives why that buffer is free when the
+        linear runs. (3) A first build left `TNNetSum.WillOpenCL` false for a
+        fused sum, so the parallel scheduler gave it to a CPU worker: 0.8B
+        decode 119.7 against 183.4 tok/s (0.65 x; `TNNetSum` 62 us per forward
+        in the `--profile` rows). `WillOpenCL` now returns true for it, so it
+        stays on worker 0.
+        Tests (Colab L4, qg-l4b): `TestInt4GemvResidualFusionOpenCLParity`
+        (TestNeuralNumerical.pas; 256 wide, input -> RMSNorm -> int4 linear ->
+        sum with the input -> int4 linear -> sum, 3 timed passes): switch off 6
+        `cai_volume_sum` launches, on 0, 6 reduce launches, max|on - off| 0
+        (max|off| 4.97), the host read of a fused linear returns false and is
+        reported; with a second reader of the first linear 1 fusion planned and 3
+        `cai_volume_sum` launches, max|on - off| 0.
+        `TestQwen35ChatInt4OpenCLAgreement` case 'QG9 residual fusion':
+        MaxRelDrift 0, 4/4, 16/16. Suites: cpu 4105 tests 0 failures 141 s;
+        avx2 4105 / 1 134 s; opencl 4105 / 6 170 s; the same 7 known tests.
+        `lazbuild -B ChatTerminal.lpi` exit 0. Real check, 0.8B `--int4 --gpu
+        --greedy`, event profile: 520 -> 472 launches per decode step, 0
+        `cai_volume_sum`, reduce exec 4.74 -> 4.89 us per launch.
+        Speed (`tools/qg3_runs.py`, one binary, on = default against off =
+        `NEURAL_OPENCL_FUSE_RESIDUAL=0`, interleaved, `--int4 --gpu --greedy`,
+        18-token prompt, 256 tokens), decode tok/s min / median / max:
+        0.8B, 10 runs per side: on 192.0 / 193.9 / 197.1, off 183.1 / 184.3 /
+        188.2, 1.052 x (step 5.14 against 5.41 ms).
+        4B, 3 runs: on 68.3 / 68.3 / 68.3, off 67.6 / 67.6 / 67.7, 1.010 x.
+        Keep rule: 1.052 x and 1.010 x.
+        For QG10 (derived, unverified): QG9 saved 0.27 ms for 48 launches on
+        the 0.8B, 5.6 us per launch. QG10 removes per step (a) one
+        `cai_activation` (SiLU) per GDN block and (b) one `cai_split_channels`
+        and one `cai_activation` (sigmoid) per attention block: 18 + 12 = 30 on
+        the 0.8B, 24 + 16 = 40 on the 4B. At 5.6 us that is 0.17 ms of 5.14 ms
+        on the 0.8B, about 1.03 x, at the keep line and inside the run-to-run
+        noise; on the 4B (bound by the GPU) the removed exec is about 0.2 ms of
+        14.6 ms (P1 rows), about 1.01 x.
+        Changed 2026-12-04, after the review of commit 1af0cf3c. (1) Wrong
+        result fixed: `TNNetSum.AppendInputLayers` also lists the sum's
+        `FPrevLayer` (the layer added before it, possibly an unrelated branch
+        M), so with `ShareOpenCLOutputsByLiveness` the liveness plan could give
+        the sum the slot of a layer H read only by M; the fused write landed
+        there when the linear ran and H overwrote it. `PlanOpenCLResidualFusion`
+        now fuses only when every input the sum lists is the linear or an
+        ancestor of it (the residual among them). New case of
+        `TestInt4GemvResidualFusionOpenCLParity` (the reviewer's net: Input; R,
+        L linears; H after Input; M; S = Sum([L, R]); Sum([S, M]); sharing on):
+        0 fusions planned and the result equal to the unfused one (max|diff| 0,
+        max|off| 1.88). With the new check removed it fails: 1 fusion planned,
+        max|diff| 2.32. (2) The fusion is opt-in per net: property
+        `TNNet.FuseOpenCLResidualSums` (default false, read by the plan at
+        `EnableOpenCL`; `NEURAL_OPENCL_FUSE_RESIDUAL=0` still turns it off). Its
+        contract: no caller reads the output of a fused linear unless that layer
+        is `OutputPinned` before `EnableOpenCL`, and no layer between the linear
+        and its sum reads the sum's previous-pass output. Reason: callers that
+        read an arbitrary layer (early-exit drafting and DoLa in
+        neuraldecode.pas, `ComputeFromLayerOutput`, a partial `Compute`) would
+        get the `FErrorProc` error. `TChatEngine.LoadModel` sets it on the main
+        net only (the window and tail twins run the tiled grid, which never
+        fuses). Checked in the chat path: `TChatEngine` and
+        `TNNetStreamingDecoder` read only the last layer and `HiddenLayer`
+        (the LM head's input, the final norm; the last layer with
+        `--omit-lm-head`), and `StepForwardToHidden` stops at that layer; no
+        chat code calls the early-exit or DoLa decoders; `--profile-sync` sets
+        `LayerProfiling`, which turns the fusion off. So no fused linear is read
+        there. (3) `TNNet.RegisterLayer` (every `AddLayer` / `AddLayerAfter`)
+        drops the plan of a net that has one; no re-plan. Tests: the QG9 test
+        sets the property; `TestQwen35ChatInt4OpenCLAgreement` asserts
+        `OpenCLResidualFusionCount` > 0 on the chat net.
+        Measured (Colab L4, qg-l4c, one binary, on = default against off =
+        `NEURAL_OPENCL_FUSE_RESIDUAL=0`, interleaved, `--int4 --gpu --greedy`,
+        18-token prompt, 256 tokens), decode tok/s min / median / max: 0.8B, 10
+        runs per side: on 192.6 / 195.6 / 198.0, off 182.9 / 184.7 / 187.0,
+        1.059 x (step 5.08 against 5.41 ms); 4B, 3 runs: on 67.5 / 67.6 / 67.6,
+        off 67.1 / 67.2 / 67.2, 1.006 x. 0.8B reply of 96 tokens identical on
+        and off, no error text. 'QG9 residual fusion': MaxRelDrift 0, 4/4,
+        16/16. `lazbuild -B ChatTerminal.lpi` exit 0. Suites: cpu 4105 tests 0
+        failures 140 s; avx2 4105 / 1 133 s; opencl 4105 / 6 169 s; the same 7
+        known tests.
+  - [x] QG10. The same mechanism for two more pairs. (a)
+        `TNNetDepthwiseConv1D` + `TNNetSiLU` of the GDN branch:
+        `cai_depthwise_conv1d_decode` (neural.cl:5337) takes an `ActFN`
+        argument applied through `cai_fused_act` (opcode 4, the one
+        `cai_gated_delta_net` uses for SiLU, 5544) and writes the SiLU
+        layer's buffer (`TNNetDepthwiseConv1DCL.ComputeDecode`,
+        neuralnetwork.pas:44562). (b) the output gate of an attention
+        block, `TNNetSplitChannels` -> `TNNetSigmoid` ->
+        `TNNetCellMulByCell` (neuralpretrained.pas:24645-24651):
+        `cai_cell_mul` (4679) takes a channel offset, a row stride and an
+        activation opcode for its B operand and reads the gate half
+        straight from the q linear's buffer; the split and the sigmoid
+        are planned out when the product is their only reader
+        (`TNNetCellMulByCell.ComputeOpenCL`, 65403). Justified by the P1
+        rows `cai_activation`, `cai_split_channels`, `cai_cell_mul`.
+        Expected, unverified: 24 + 16 fewer launches per step on the 4B.
+        Tests: `TestDepthwiseConv1DOpenCLParity` (81085) gains the fused
+        decode case against conv then SiLU on the CPU;
+        `TestQwen35StreamedDecodeOpenCLParity` (12503) with the switch on
+        and off, and a launch count assert through the event profile.
+        Measurement: decode tok/s. Depends on QG9.
+        QG3 2026-12-03: build (the three rows together 3.6% / 1.7%).
+        Done 2026-12-04: (a) built, measured, failed the keep rule, reverted;
+        (b) not built. Launch counts first (Colab L4, qg-l4c, 0.8B `--int4
+        --gpu --greedy`, 256 tokens, `--profile` with
+        NEURAL_OPENCL_EVENT_PROFILE=1): per decode step 472 launches;
+        `cai_activation` 24 (18 SiLU after the GDN conv, 6 gate sigmoids,
+        4.37 us exec each), `cai_split_channels` 12 (6 gate splits, 6 query
+        slices, 6.02 us), `cai_depthwise_conv1d_decode` 18, `cai_cell_mul` 6.
+        So (a) removes 18 launches and (b) 12 (6 split + 6 sigmoid), as the
+        QG9 note derived. Neither producer is an int4 linear: (a) fuses into
+        the conv decode kernel, and (b)'s q linear has a second reader (the
+        query slice), so the split-K reduce cannot take either.
+        Built for (a): `cai_depthwise_conv1d_decode` argument 10 `FActFN`
+        (`cai_fused_act` on the output); `TNNetDepthwiseConv1DCL.ComputeDecode`
+        takes the opcode and a target buffer; the plan (QG9's, renamed
+        `PlanOpenCLOutputFusion`, under `FuseOpenCLResidualSums`) links a
+        `TNNetSwish` to its `FPrevLayer` when that is a `TNNetDepthwiseConv1D`
+        read by it alone, not pinned, no previous-pass reader of the SiLU, every
+        SiLU input the conv or an ancestor of it; the SiLU keeps its own buffer
+        under `ShareOpenCLOutputsByLiveness` (otherwise the liveness plan gives
+        it the conv's source slot, and the decode kernel's history work-items
+        read FX rows the fused write overwrites); per forward: switch
+        `NEURAL_OPENCL_FUSE_ACTIVATION`, no `LayerProfiling`, one queue, target
+        not the source; the SiLU's `WillOpenCL` true when written.
+        Tests (Colab L4): new `TestDepthwiseConv1DSiLUFusionOpenCLParity` OK
+        (37 s): decode on against full CPU forward max|diff| 6.0e-8, on against
+        off 0; switch off / LayerProfiling steps fall back (3 of 9
+        `cai_activation` launches), host read of the fused conv reported, a
+        second reader plans 0 fusions, shared outputs case on against off 0
+        with 0 `cai_activation` launches. Event profile on the 0.8B: 472 -> 454
+        launches per step, 0 SiLU launches; replies identical on and off.
+        Speed (`tools/qg3_runs.py`, one binary, on against
+        NEURAL_OPENCL_FUSE_ACTIVATION=0, interleaved, 18-token prompt, 256
+        tokens), decode tok/s min / median / max: 0.8B, 10 runs: on 181.0 /
+        195.6 / 200.3, off 172.9 / 192.4 / 196.5, 1.017 x (about 4.7 us per
+        removed launch); 4B, 3 runs: on 68.4 / 68.5 / 68.5, off 68.2 / 68.4 /
+        68.6, 1.001 x. Keep rule failed (1.017 x and 1.001 x); every code and
+        test change reverted, the tree is at 7ab803ad again plus this note.
+        (b) not built: at 4.7 us per launch its 12 launches add about 0.06 ms
+        of 5.2 ms, so (a) + (b) is about 1.028 x on the 0.8B and about 1.00 x
+        on the 4B, under the keep line on both; and it needs a three-layer
+        plan (the split and the sigmoid skip, the q linear's buffer kept live
+        until the product).
+        Suites not run: the change was reverted to the committed tree.
+  - [x] QG11. Private kernel handles with cached arguments for the helper
+        kernels. A helper takes the net-wide handle of its kernel name,
+        so it sets every argument on every launch; `TNNetKernelCL`
+        (neuralnetwork.pas:42631) gets an option to clone a private
+        handle through `CreateKernel`, and the helpers of the decode path
+        (`TNNetTokenNormCL` 43584, `TNNetDepthwiseConv1DCL` 44562,
+        `TNNetGatedDeltaNetCL` 44903, `TNNetGLUGateCL` 47291, the sum,
+        concat, split and activation launches) set the arguments that
+        change, as `BindSplitKInvariantArgs` does. Justified by P3: only
+        when the host enqueue time is 10% of the step or more. Expected,
+        unverified: about 6000 `clSetKernelArg` calls per step on the 4B
+        become a few hundred; the cost of one call on the NVIDIA driver
+        is not recorded here. Test: `TestOpenCLPrivateHelperKernels`
+        (TestNeuralNumerical.pas): two RMSNorm layers of different widths
+        in one net alternate for 5 forwards and match the CPU (a shared
+        handle with cached arguments would fail it); existing parity
+        tests unchanged. Measurement: decode tok/s and the P3 enqueue
+        time. Depends on QG3.
+        QG3 2026-12-03: build (host enqueue 72% / 35% of the step).
+        Not built 2026-12-04: the skip rule says build (QG12 changed only
+        the GDN kernel, not the host enqueue), but a measurement of the
+        mechanism itself bounds its gain under 1%, far below the 1.03 x of
+        the keep rule. Microbenchmark on the session (C program
+        `/content/qg11/argbench.c`, NVIDIA L4 driver, one kernel with the 9
+        arguments of `cai_activation`, 20000 launches of 1024 work-items,
+        3 runs): `clSetKernelArg` 7.9 to 9.4 ns per call;
+        `clEnqueueNDRangeKernel` with no argument set 4.30 to 4.42 us per
+        launch; 9 arguments set to the same values, then the launch, 4.41
+        to 4.48 us; 9 arguments with changing values (two buffers
+        alternated, as a shared handle sees them), then the launch, 4.49 to
+        4.55 us. So setting every argument costs at most 0.19 us per launch
+        (largest difference to a no-argument run of the same process).
+        Helper launches per decode step (every launch but the int4 pairs,
+        which already cache their arguments, QG3 P1): 266 on the 0.8B, 354
+        on the 4B. Upper bound of the saving (derived): 266 x 0.19 = 51 us
+        of the 5.35 ms step (0.9%); 354 x 0.19 = 67 us of 15.86 ms (0.4%),
+        and on the 4B the host runs about 2 ms ahead of the GPU (QG3 P1
+        wait), so a host saving does not shorten its step. The launch call
+        itself, about 4.4 us x 520 = 2.3 ms of the 3.86 ms host enqueue on
+        the 0.8B (derived), goes down only with fewer launches (QG9, QG10).
+        No code of QG11 is in the tree.
+        Group (e), the GDN, which is also the prefill subtask.
+  - [x] QG12. Shorter dependent chain in `cai_gated_delta_net`
+        (neural.cl:5406). The work-group is 256 lanes per value head
+        (`cLocalSize`, neuralnetwork.pas:44911); with 128 value columns
+        half of the lanes idle in the delta rule, and each active lane
+        runs the 128-row loop twice (5515, 5518-5524), reading the state
+        from global memory both times (the comment at 5395-5397 says each
+        element is read once). New launch shape: the first local
+        dimension is the power of two that covers the larger head
+        dimension (128 at the defaults), a second local dimension holds T
+        slabs over the state rows (T a power of two, a slab of at most 32
+        rows, the product at most 1024 and the kernel's work-group limit;
+        the scratch check `csMaxHeadLocalFloats`, 84160, grows by T x
+        value columns). Lane (e, s) sums its slab of S^T kn into `__local`
+        memory, one barrier, every lane reads the column total, then
+        updates its slab of the state from the values it kept in a fixed
+        private array and writes its part of the read-out, reduced the
+        same way. The token loop, the gates and the norm stay as they
+        are. Switch `NEURAL_GDN_SLABS` (1 = today's shape). Justified by
+        the P1 row `cai_gated_delta_net`, decode and prefill. Expected,
+        unverified: at T = 8 a lane issues 16 dependent loads per token
+        instead of 256 and each state element is read once; by the
+        arithmetic above that is the
+        largest prefill term at window 64 and about 1.8 ms of a 4B
+        decode step, if the 300 ns of the attention design note carries
+        over to this kernel and GPU. Test `TestGatedDeltaNetOpenCLSlabParity`
+        beside `TestGatedDeltaNetOpenCLExtremeGates`
+        (TestNeuralNumerical.pas:92444): 2 key heads, 4 value heads, 64 x
+        32, a 9-token scan and 6 decode steps, T = 1, 2 and 4: within
+        1e-5 x max|reference| of T = 1 and inside the CPU tolerance of
+        the existing GDN OpenCL tests; `TestQwen35WindowedPrefillOpenCLParity`
+        (11830) and the QG2 test on and off. Measurement: prefill tok/s
+        at window 64 and decode tok/s. Depends on QG3.
+        QG3 2026-12-03: build (decode 6.1% / 3.0%, window-64 prefill
+        42.8% / 17.6%).
+        Done 2026-12-04: kept (keep rule passed). New kernel
+        `cai_gated_delta_net_slabs` in neural.cl beside
+        `cai_gated_delta_net` (unchanged): local (L0, T), L0 the power of
+        two >= the larger head dimension, global (L0, T x value heads).
+        Lane (e, s) keeps rows [s*R, s*R+R) of state column e in a private
+        array (R = ceil(Dk/T) <= `CAI_GDN_MAX_SLAB_ROWS` = 64) for the
+        whole scan, so the state is read and written once per launch
+        instead of twice per token; the T partials of S^T kn and of the
+        read-out add up in local memory. Host: `TNNetGatedDeltaNetCL`
+        creates a second handle, `SlabCount` picks T (auto: the fewest
+        slabs of at most 64 rows, at least 2; falls back to T = 1, the old
+        kernel, when the T is not a power of two, R > 64, L0 x T exceeds
+        `KernelMaxWorkGroupSize` or the device limit, or the local memory
+        does not fit), `Compute` launches the chosen shape. Switch
+        `NEURAL_GDN_SLABS` / `GatedDeltaNetSlabs` / `SetGatedDeltaNetSlabs`
+        (neuralopencl.pas; 0 = auto, 1 = old shape, n = ask for T = n); test
+        hook `TNNetGatedDeltaNet.OpenCLScanSlabCount`.
+        Differences from the plan. (1) The NVIDIA driver on the L4 gives
+        both kernels `KernelMaxWorkGroupSize` 256 (the old one too), so at
+        L0 = 128 only T = 2 runs; T = 4, 8, 16 fall back to T = 1. Hence a
+        slab of 64 rows (not 32) and T = 2 (not 8) on both checkpoints. (2)
+        The state stays in registers across all tokens of the launch (the
+        plan reread it per token); the private array spills nothing
+        (`KernelPrivateMemSize` 0). (3) A first build shared one inline body
+        between both kernels: `cai_gated_delta_net` then took 651 instead of
+        268 us per window launch (0.8B), so the old kernel is restored
+        byte for byte and the slab kernel is a separate body (the q/k
+        norm, gates and read-out are repeated). (4) The QG2 case uses a
+        boolean pair local to the test (`GatedDeltaNetSlabsOn` /
+        `SetGatedDeltaNetSlabsOn`: on = auto, off = 1).
+        Tests (Colab L4, qg-l4b): `TestGatedDeltaNetOpenCLSlabParity` (2
+        key heads, 4 value heads, 64 x 32, 9-token scan, 6 decode steps):
+        T = 2 max|diff| vs T = 1 2.9e-7, T = 4 3.9e-7 (max|ref| 1.14, limit
+        1.1e-5); max rel diff vs CPU <= 5.0e-7 (limit 1e-4).
+        `TestQwen35ChatInt4OpenCLAgreement` case 'QG12 GDN slabs':
+        MaxRelDrift 9.29e-7, 4/4, 16/16; the fixture's 8 x 8 heads take
+        T = 2 (L0 = 8, 16 lanes), so the chat case runs the slab kernel
+        (the drift is not 0). `TestQwen35WindowedPrefillOpenCLParity`,
+        `TestGatedDeltaNetOpenCLExtremeGates`,
+        `GatedDeltaNetDecodeResidentOpenCLParity`,
+        `GatedDeltaNetWideHeadOpenCLParity` pass (they now run the slab
+        kernel by default). `TestQwen35ChatProfileSyncReport` counted the
+        row `cai_gated_delta_net`; it now sets the switch to auto and
+        counts `cai_gated_delta_net_slabs` (before that change the opencl
+        suite had 7 failures, this test the seventh). Suites: cpu 4103
+        tests 0 failures 141 s; avx2 4103 / 1 135 s; opencl 4103 / 6 167 s;
+        the same 7 known tests. `lazbuild -B ChatTerminal.lpi` exit 0.
+        Speed (`tools/qg3_runs.py`, one binary, on = default against off =
+        `NEURAL_GDN_SLABS=1`, interleaved, `--int4 --gpu --greedy`), tok/s
+        min / median / max:
+        0.8B prefill, 2015-token prompt, default window 64, 10 runs per
+        side: on 2309.6 / 2326.9 / 2341.9, off 2122.2 / 2139.2 / 2147.1,
+        1.088 x (TTFT 0.872 against 0.948 s).
+        0.8B decode, 18-token prompt, 256 tokens, 10 runs: on 178.3 /
+        182.5 / 185.5, off 181.2 / 183.7 / 187.0, 0.993 x.
+        4B prefill, 3 runs: on 613.7 / 614.6 / 615.7, off 595.9 / 596.2 /
+        596.6, 1.031 x (TTFT 3.293 against 3.394 s).
+        4B decode, 3 runs: on 63.4 / 63.5 / 63.5, off 63.6 / 63.7 / 63.7,
+        0.997 x.
+        Keep rule on the prefill metric: 1.088 x and 1.031 x; decode at or
+        above 0.99 x on both.
+        GDN row of the QG1 event profile (`--profile`,
+        `NEURAL_OPENCL_EVENT_PROFILE=1`, one run each), off -> on:
+        0.8B window-64 prefill, 1098 launches: 294.9 -> 209.0 ms, 268.6 ->
+        190.3 us per launch, share of kernel exec 39.4% -> 31.4%; 0.8B
+        decode (`--prefill-window 0`, 256 steps, 18 launches per step):
+        18.44 -> 15.77 us per launch, 6.0% -> 5.2%. 4B window-64 prefill,
+        1464 launches: 464.7 -> 339.0 ms, 317.4 -> 231.6 us per launch,
+        16.4% -> 12.4%; 4B decode (24 per step): 19.62 -> 20.17 us per
+        launch, 2.9% -> 3.0% (slower by 0.55 us x 24 = 13 us per step).
+        Not tried: splitting a head's columns over several work-groups
+        (more work-groups than the 16 / 32 heads on 58 compute units),
+        which needs the gated RMSNorm in a second launch.
+        Changed 2026-12-04 (review of QG12): `TNNetGatedDeltaNetCL.SlabCount`
+        returns T = 1 (the old kernel) for a requested T below 0 or above
+        `csGatedDeltaNetMaxSlabs` = 64 before it multiplies; before,
+        `NEURAL_GDN_SLABS=1073741824` made `Lanes` and `LocalFloats` wrap and
+        the launch failed. 0 stays auto. No new test. Session check, 0.8B,
+        `--int4 --gpu --greedy`, 24 tokens, `NEURAL_GDN_SLABS=1073741824`:
+        runs, no error, decode 175.6 tok/s (auto: 174.2). Suites after the
+        change: cpu 4103 tests 0 failures 141 s; avx2 4103 / 1 133 s;
+        opencl 4103 / 6 168 s; the same 7 known tests.
+        Group (b), bytes.
+  - [x] QG13. Block scales stored as half in OpenCL memory. The block
+        scales are 4 of the 20 bytes a kernel reads per 32 codes; as
+        half they are 2 of 18. `PrepareForComputeInt4` (neuralopencl.pas:
+        1588) uploads the FP32 scales to a temporary buffer and narrows
+        them once with `cai_f32_to_half` (neural.cl:4081; the host has
+        no half type, `csHalfSize`); `cai_dot_product_int4_splitk` (707),
+        the QG7 kernels, `cai_codes_int4_body` (1660) and
+        `cai_block_store_a` (1920) read them through `vload_half`.
+        Results change: a Q4_0 tensor of a `.gguf` checkpoint stores its
+        scales as half already and stays exact; a row the loader
+        quantized gets each block scale rounded by at most 4.9e-4
+        relative while the half is normal (scale 6.1e-5 to 65504); below
+        that a subnormal half keeps fewer bits (about 2% near 1e-6), a
+        block scale under 6e-8 becomes 0 and one above 65504 becomes inf
+        (see "Changed 2026-12-04" below: such a layer now keeps FP32). Tolerance,
+        stated instead of the general rule: kernel tests within 1e-3 x
+        max|reference| of the FP32-scale path; `TestChatReducedPrecisionRealCheckpoint`
+        (RP1) on the 0.8B, switch on against off, argmax equal at 32 of
+        32 positions and `MaxRelDrift` <= 2e-3. Switch
+        `NEURAL_INT4_HALF_SCALES`, default off while the subtask is
+        measured. Decided 2026-11-30: the drift limit is the one stated
+        here (32 of 32 argmax, `MaxRelDrift` <= 2e-3). When the limit and
+        the keep rule both hold, `--experimental-fp16` turns the half
+        scales on and the environment switch is removed, so one flag
+        covers all half-precision storage in OpenCL memory and the
+        default `--int4 --gpu` results stay equal to today's. When
+        either fails, the change is reverted. Justified by P4: only when the LM head and
+        the larger GEMVs run within 30% of one another in GB/s
+        (bandwidth-bound). Expected, unverified: 10% fewer bytes per
+        step, so at most 10% of the bandwidth-bound share. Tests:
+        `TestInt4HalfScalesOpenCLParity` (the shapes of
+        `TestInt4OpenCLParity` and `TestTiledGemmInt4OpenCLParity`, one
+        row with a scale under 6e-8). Measurement: decode tok/s on the
+        4B, prefill tok/s at window 64. Depends on QG7 and RP1.
+        QG3 2026-12-03: build (4B GEMVs 169-207 GB/s against the LM head
+        224 GB/s, within 25%).
+        Done 2026-12-04: kept (keep rule and drift limit passed); now behind
+        `--experimental-fp16` under `--int4`, the environment switch removed.
+        Built: kernels `cai_dot_product_int4_splitk_hs` (a separate body, the
+        FP32-scale kernel is unchanged), `cai_dot_product_int4_tiled_hs`,
+        `_tiled_hs_splitk`, `_tiled_hs_block` (the inline bodies
+        `cai_codes_int4_body` and `cai_block_load_a` take a compile-time
+        `ScalesHalf` and read 4 scales with `vload_half4`).
+        `PrepareForComputeInt4(..., pHalfScales)` uploads the FP32 scales to a
+        staging buffer, narrows them once with `cai_f32_to_half` and waits
+        (`Finish`, a borrower may ride another queue); `FHalfBlockScales`
+        picks the `_hs` kernel names, follows the owner in `RetainCodesOf`
+        and must match in `CanBorrowCodesKeepingBuffers`.
+        `PrepareInt4DotCL` passes `TNNet.OpenCLFP16`; the chat engine no
+        longer ignores `--experimental-fp16` under `--int4` (notice, `--help`,
+        README row). Test hooks `TDotProductSharedKernel.HalfBlockScales`,
+        `TNNetLayer.OpenCLHalfBlockScales`.
+        Measured with the switch first built as `NEURAL_INT4_HALF_SCALES`
+        (one binary, interleaved, `tools/qg3_runs.py`, `--int4 --gpu
+        --greedy`; logs `/content/qg13/m/`), tok/s min / median / max:
+        4B decode, 3 runs: off 63.8 / 63.9 / 63.9, on 68.1 / 68.1 / 68.3,
+        1.066 x. 0.8B decode, 10 runs: off 182.5 / 185.2 / 187.4, on 181.9 /
+        186.6 / 188.7, 1.007 x. Prefill, 2015-token prompt, default window
+        64: 4B (3 runs) off 629.2 / 629.4 / 632.1, on 648.2 / 649.7 / 651.1,
+        1.032 x; 0.8B (5 runs) off 2336.4 / 2347.3 / 2358.3, on 2336.4 /
+        2350.1 / 2363.8, 1.001 x. After the switch became the flag, 4B decode
+        (3 runs): no flag 63.3 / 63.5 / 63.6, `--experimental-fp16` 67.7 /
+        68.1 / 68.2, 1.072 x.
+        QG1 event profile (`--prefill-window 0`, 256 steps, one run each),
+        int4 GEMV pass 1 per launch off -> on: 4B 75.01 -> 68.66 us (-8.5%;
+        share of kernel exec 79.2% -> 77.8%, kernel exec per step 23.13 ->
+        21.56 ms under event timing); 0.8B 24.74 -> 23.54 us. The reduce
+        pass is unchanged (5.14 / 5.11 us).
+        Results. `TestInt4HalfScalesOpenCLParity` (new, TestNeuralNumerical
+        .pas): 11 pointwise shapes of `TestInt4OpenCLParity` /
+        `TestTiledGemmInt4OpenCLParity`, every path (split-K pair, large and
+        block grid, forced tiled K-split), half against FP32 scales max
+        |diff| 1.3e-4 to 6.9e-4 at max|ref| 0.77 to 2.95 (at most 3.2e-4
+        x max|ref|, limit 1e-3 x); the same tiled launch counts and lanes on
+        both sides; row 1 has weights of about 1e-7 (block scale about
+        1.25e-8), which half rounds to 0: that row equals the bias exactly
+        under identity and ReLU. RP1 `TestChatReducedPrecisionRealCheckpoint`,
+        `--int4 --gpu` against `--int4 --gpu --experimental-fp16`, 32
+        positions, 128 tokens: 0.8B MaxRelDrift 0, argmax 32/32, free run
+        128/128; 4B the same (0, 32/32, 128/128). Why 0: the loader's Q4_0
+        scale is the block's extreme bf16 value divided by -8
+        (`TNNetVolumeQuant4.QuantizeRow`), and a bf16 value / 8 fits a half
+        exactly while it stays in the half normal range, so for these bf16
+        checkpoints the narrowing loses nothing. QG2 case 'QG13 int4 half
+        scales' (`['--experimental-fp16']` as the candidate flag) on the
+        random FP32 fixture: MaxRelDrift 1.73e-3 (limit 2e-3), argmax 4/4,
+        greedy reply 15 of 16 tokens equal.
+        Differs from the plan: (1) the QG7 kernels do not exist (reverted).
+        (2) the QG2 case checks the QG13 tolerance (drift <= 2e-3, argmax),
+        not the general one; `AssertAgreement` got the optional arguments
+        `MaxDrift` and `CheckReply`, and the reply is printed, not checked,
+        because the fixture's reply differs at token 16 of 16. (3) the 3x3
+        convolution shapes of `TestInt4OpenCLParity` are left out (same
+        kernels, im2col B operand).
+        Suites on the final tree (session, `run_suite_nocg.sh`): cpu 4104
+        tests 0 failures 141 s; avx2 4104 / 1 133 s; opencl 4104 / 6 168 s;
+        the same 7 known tests. `lazbuild -B ChatTerminal.lpi` exit 0.
+        Changed 2026-12-04 (after review): half scales are on by default
+        under `--int4 --gpu` and apply to a layer only when every block
+        scale is exact in half, so results equal the FP32 scales.
+        Review defects removed: (1) `--experimental-fp16` under `--int4` had
+        set `TNNet.OpenCLFP16`, which turned on half activations in every
+        layer left int8; (2) a scale outside the half normal range was
+        narrowed silently. Built: `BlockScalesExactInHalf` (neuralopencl.pas;
+        zero, or FP32 exponent 113..142 with the 13 low mantissa bits zero;
+        half subnormals count as not exact, so the result does not depend
+        on the device's denormal handling); `PrepareForComputeInt4` keeps
+        FP32 scales unless it holds for all scales of the layer. Switch
+        `NEURAL_INT4_HALF_SCALES` (0 = off) with `Int4HalfBlockScales` /
+        `SetInt4HalfBlockScales`; `PrepareInt4DotCL` passes the switch, not
+        `OpenCLFP16`. The chat engine code and texts of `--experimental-fp16`
+        are as before 303d5f43 (ignored under `--int4`); a startup notice
+        "[--int4 with --gpu: block scales stored as half in N of M int4
+        layers ...]"; one sentence in the `--int4` row of the ChatTerminal
+        README. Tool `tools/qg13_scale_check.py` lists the tensors with a
+        block scale outside the half normal range.
+        Counts (notice): 4B 169 of 169 layers half; 0.8B 126 of 127 (the
+        one left FP32 is layer 0 `in_proj_qkv`: 448 of 196608 blocks have a
+        scale under 2^-14, down to 1.5e-38). On the 4B only the visual
+        tower's `linear_fc1` tensors have such blocks, and chat does not
+        load them.
+        Measured (one binary, interleaved, `tools/qg3_runs.py`, `--int4
+        --gpu --greedy`, 256 tokens, on = default against
+        `NEURAL_INT4_HALF_SCALES=0`; logs `/content/qg13b/`), decode tok/s
+        min / median / max: 4B, 3 runs: off 63.5 / 63.6 / 63.7, on 68.0 /
+        68.2 / 68.3, 1.072 x. 0.8B, 10 runs: off 178.7 / 180.3 / 185.1, on
+        180.0 / 181.6 / 185.1, 1.007 x. Keep rule passed. The greedy reply
+        (256 tokens) is identical in all 6 runs on the 4B and all 20 on the
+        0.8B.
+        Tests. `TestInt4HalfScalesOpenCLParity`: `BlockScalesExactInHalf` on
+        15 bit patterns; the 11 shapes with bf16 weights and an all-zero row
+        1: on reports half scales, off FP32, the same tiled launches and
+        lanes, outputs equal (max |diff| = 0 required; the `_hs` kernels do
+        the same float operations on the same values), the zero row equals
+        the bias; then row 1 with a scale of about 1.25e-6 (subnormal
+        range), 1.25e-8 and 1.25e5, on the split-K pair and the tiled
+        kernels: on reports FP32 scales and equals off. QG2 case
+        'QG13 int4 half scales' in the standard form
+        (`@Int4HalfBlockScales`, `@SetInt4HalfBlockScales`, drift <= 1e-4,
+        reply checked); the fixture's random FP32 weights give no exact
+        scale, so the test rounds its copy of `tiny_qwen3_5_w32` to bf16
+        (16 low bits cleared) and asserts through `OpenCLHalfBlockScales`
+        that every linear of the net and the window twin has half scales;
+        `AssertAgreement` lost `MaxDrift` / `CheckReply`. Results: the
+        parity test max |diff| 0 on all 44 path comparisons; QG13 case
+        MaxRelDrift 0, argmax 4/4, reply 16/16.
+        Suites (session, `run_suite_nocg.sh`): opencl 4104 tests 6 failures
+        168 s; cpu 4104 / 0 140 s; avx2 4104 / 1 133 s; the same 7 known
+        tests. `lazbuild -B ChatTerminal.lpi` exit 0 (22.0 s).
+        Group (d), prefill default.
+  - [x] QG14. Default prefill window under `--gpu`. Today a prompt is
+        prefilled one token per forward unless the user passes
+        `--prefill-window` (neuralchatengine.pas:822); the recorded gain
+        of a window on a 27B is 23.1 -> 79.5 tok/s at 64 (5957427b).
+        With the QG3 numbers (prefill tok/s, twin build time, OpenCL
+        bytes of the twins from `[stats]`), set the default for
+        OpenCL runs of model types that can borrow weights
+        (`PretrainedModelTypeCanBorrowWeights`, 2362). Decided
+        2026-11-30: N = 64 (the recorded 27B run gives 3.4 x at 64 and
+        only 12% more at 256, for four times the window). Build it when
+        QG3 measures prefill tok/s at window 64 >= 1.5 x window 0 on
+        both checkpoints on the L4; otherwise record the numbers and
+        drop QG14. `LoadModel` (2220-2231, 2361) sets it
+        when the flag was not given, `--prefill-window 0` keeps the
+        single steps, the notice and the README row
+        (examples/ChatTerminal/README.md:182) state the default. Test:
+        `TestQwen35ChatInt4OpenCLAgreement` gains the no-flag case (the
+        twin exists, reply equal to `--prefill-window 0`) and
+        `TestQwen35ChatCheckpointFlagErrors` keeps its cases.
+        Measurement: prefill tok/s of the 2000-token prompt without the
+        flag, against QG3. Depends on QG3 (after QG12 if QG12 was built).
+        QG3 2026-12-03: build (window 64 / window 0 = 9.15x / 8.19x).
+        Done 2026-12-03: `DefaultChatOptions` sets `PrefillWindow` -1
+        (not given). `LoadModel` now picks the OpenCL device before the
+        build (it needs to know whether OpenCL is on; `EnableOpenCL` still
+        runs after the build) and reads `model_type` there; with the flag
+        not given, OpenCL on, `PretrainedModelTypeCanBorrowWeights` true
+        and 64 below the context it sets `csDefaultPrefillWindowOpenCL` =
+        64 and, unless `--prefill-tail-window T` was given, no tail twin
+        (T = 1); otherwise 0. A notice states the default (or why there
+        is none). `--prefill-window 0` keeps the single steps; an explicit
+        N is unchanged. `--help` (`PrintChatOptionsHelp`, shared by
+        ChatTerminal and ChatServer) and the two README rows
+        (examples/ChatTerminal/README.md `--prefill-window`,
+        `--prefill-tail-window`) state it; ChatServer sets nothing of its
+        own. `tools/qg3_runs.py` now keeps stdout (`.out`) and reports
+        TTFT.
+        Differs from the plan: (1) no tail twin under the default. The
+        first build kept the auto tail twin (16); the 18-token prompt then
+        got slower on the 0.8B, TTFT 0.230 s against 0.169 s at
+        `--prefill-window 0` (5 runs each; 17 tokens = 1 tail window + 1
+        step, the tail twin's first forward costs about 60 ms), while
+        `--prefill-window 64 --prefill-tail-window 1` took 0.113 s. On the
+        2015-token prompt the tail twin gained nothing on the 0.8B (3 runs:
+        2129.0 tok/s without, 2115.5 with) and cost 2.5 s of twin build,
+        296 MiB of OpenCL memory and 349 MB of host memory. (2) no test
+        added (owner's instruction). Test run: `RunTestsCL` with a
+        temporary line (session copy only, removed) that printed each
+        default-window hit: 0 hits in 4102 tests, so no existing test
+        builds a twin because of the default (the GPU engine tests use
+        `--ctx` 32 or below 64, or `--cpu`).
+        Suites on the final tree (session, `run_suite_nocg.sh`): cpu 4102
+        tests 0 failures 141 s; avx2 4102 / 1 (the known
+        `TestStreamingDecoderT5AndALiBiCacheModes`) 133 s; opencl 4102 / 6
+        (the 6 known) 168 s. `lazbuild -B ChatTerminal.lpi` exit 0.
+        Measurements, final binary, `--int4 --gpu --greedy`, interleaved
+        (`tools/qg3_runs.py`, logs `/content/qg14/b/`); 2015-token prompt,
+        16 new tokens; median (min-max):
+
+        | Checkpoint, side | runs | prefill tok/s | TTFT s |
+        | --- | --- | --- | --- |
+        | 0.8B no flag (default) | 5 | 2126.7 (2117.8-2133.5) | 0.953 (0.950-0.957) |
+        | 0.8B `--prefill-window 0` | 5 | 237.8 (233.3-238.1) | 8.477 (8.466-8.640) |
+        | 0.8B `--prefill-window 64` (tail 16) | 5 | 2120.0 (2100.1-2126.7) | 0.955 (0.953-0.965) |
+        | 4B no flag (default) | 3 | 587.5 (582.4-592.2) | 3.444 (3.418-3.474) |
+        | 4B `--prefill-window 0` | 3 | 73.0 (72.3-73.1) | 27.620 (27.549-27.865) |
+        | 4B `--prefill-window 64` (tail 16) | 3 | 598.2 (597.6-605.5) | 3.383 (3.342-3.386) |
+
+        Default against window 0: 8.94 x (0.8B), 8.05 x (4B) prefill
+        tok/s; TTFT 8.48 -> 0.95 s and 27.62 -> 3.44 s. Default against
+        explicit 64: 1.003 x (0.8B), 0.982 x (4B: the 31-token leftover
+        goes as 31 single steps instead of 1 tail window + 15, +61 ms).
+        18-token prompt, 256 new tokens: 0.8B TTFT 0.114 s (0.111-0.118)
+        default against 0.168 s (0.167-0.172) window 0, decode 183.7
+        against 181.1 tok/s (5 runs); 4B 0.299 s against 0.433 s, decode
+        63.0 against 62.9 tok/s (3 runs). Both sides feed the 17 tokens as
+        single steps on the width-1 net, so the faster default is not
+        explained here (not traced). Greedy reply text: identical, default
+        against window 0, on both checkpoints, in every run of the
+        2015-token prompt (16 tokens), one run of 128 tokens, and every
+        run of the 18-token prompt (256 tokens).
+        Cost of the twin (read from the notices and `nvidia-smi` peak of
+        the whole device, one run each): build 2.3 s (0.8B; model load
+        3.4 s, GPU upload 1.5 s) and 5.4-5.8 s (4B; load 13.7 s, upload
+        3.9 s), so the 4B load grows by about 5.5 s; host memory of the
+        twin 618.7 MB (0.8B), 1536.2 MB (4B); OpenCL peak 1756 against
+        1188 MiB (0.8B, +568) and 5722 against 4232 MiB (4B, +1490), far
+        under the L4's 22.03 GiB.
+        Review 2026-12-03: fixed (1) the load notice, `--help` and the two
+        README rows no longer say the twin "costs its activations only":
+        they name its activations, its second KV cache for the whole
+        context and the `SwitchTo` copy; (2) `--prefill-tail-window T` with
+        T >= 64 under the default window now says 64 is the default under
+        `--gpu` and to pass `--prefill-window N` above T (checked on the
+        session); (3) the `csDefaultPrefillWindowOpenCL` comment lost its
+        numbers; (4) tools/qg3_profile.sh: `--prefill-window 0` on the
+        `dec_*` runs, `NEURAL_QG3=1` removed; (5)
+        `TestChatReducedPrecisionRealCheckpoint` puts `--prefill-window 0`
+        after `--ctx 512` on both sides. Suites (session): cpu 4102 / 0
+        143 s, avx2 4102 / 1 133 s, opencl 4102 / 6 167 s (the 7 known);
+        `lazbuild -B ChatTerminal.lpi` exit 0.
+        Measured, `--int4 --gpu --greedy --stats`, default against
+        `--prefill-window 0`, interleaved, 3 runs per side, all runs within
+        1% of each other (medians):
+        Qwen2.5-1.5B-Instruct (pure attention, 28 KV layers, default
+        context 32768): host peak RSS 3602 against 2236 MB (+1366); twins
+        899.5 MB (notice); OpenCL peak (`nvidia-smi`) 2906 against 1928 MiB
+        (+978); load 5.8 s + twin 3.3 s + upload 2.0 s against 5.8 + 1.9 s;
+        2018-token prompt prefill 1332.2 against 140.5 tok/s, TTFT 1.522
+        against 14.363 s.
+        Second turn of 118 new tokens after a first turn of 6056 prompt
+        tokens + 16 reply tokens (ChatTerminal REPL fed on stdin): 1.5B
+        TTFT 0.692 against 0.961 s (live-cache resume, 6071 reused; peak
+        OpenCL 3022 against 1932 MiB); Qwen3.5-4B (5811-token first turn,
+        5826 reused, checkpoint resume) 1.181 against 1.747 s, peak RSS
+        6832 against 5866 MB, OpenCL 5776 against 4336 MiB. The default
+        stays faster on the second turn on both checkpoints.
+      Result of the entry, measured 2026-12-04 (Colab L4, session qg-l4c;
+      tree of commit 24391155, QG6 removed, so the tree equals that commit;
+      `lazbuild -B ChatTerminal.lpi`; `tools/qg3_runs.py`, the two sides
+      interleaved round by round in the same hour; logs
+      `/content/qg6/close/`). Flags of both sides: `--int4 --gpu --greedy`.
+      Side "all on": the defaults (prefill window 64, QG12 GDN slabs, QG13
+      half block scales, QG9 residual fusion). Side "all off":
+      `--prefill-window 0` and `NEURAL_GDN_SLABS=1`
+      `NEURAL_INT4_HALF_SCALES=0` `NEURAL_OPENCL_FUSE_RESIDUAL=0` (checked in
+      the code: an explicit 0 keeps one token per forward and no twin is
+      built; slabs 1 = the old kernel; the notice printed "half in 0 of 127 /
+      169 int4 layers"; the fusion switch tests `<> '0'`). QG6 left no
+      switch. Decode: the 18-token prompt, 256 new tokens; prefill and TTFT:
+      the 2015-token prompt of `tools/qg3_prompt.py`, 16 new tokens. Values
+      min / median / max; ratio = median on / median off (for TTFT, off / on).
+
+      | 0.8B | runs per side | all on | all off | ratio |
+      | --- | --- | --- | --- | --- |
+      | decode tok/s | 10 | 183.5 / 188.4 / 197.8 | 171.5 / 181.8 / 185.1 | 1.036 x |
+      | prefill tok/s, 2015 tokens | 5 | 2341.9 / 2363.8 / 2391.9 | 213.8 / 230.7 / 233.7 | 10.25 x |
+      | TTFT s, 2015 tokens | 5 | 0.848 / 0.858 / 0.866 | 8.623 / 8.737 / 9.429 | 10.18 x |
+      | TTFT s, 18 tokens (decode runs) | 10 | 0.108 / 0.113 / 0.118 | 0.166 / 0.169 / 0.179 | 1.50 x |
+      | peak host RSS MB, 2015 tokens | 1 | 2322.8 | 1588.5 | +734.3 MB |
+      | peak GPU memory MiB, 2015 tokens | 1 | 1688 | 1188 | +500 MiB |
+
+      | 4B | runs per side | all on | all off | ratio |
+      | --- | --- | --- | --- | --- |
+      | decode tok/s | 3 | 68.3 / 68.5 / 68.7 | 63.7 / 63.7 / 63.8 | 1.075 x |
+      | prefill tok/s, 2015 tokens | 3 | 650.9 / 653.3 / 653.5 | 73.0 / 73.1 / 73.3 | 8.94 x |
+      | TTFT s, 2015 tokens | 3 | 3.097 / 3.098 / 3.109 | 27.509 / 27.566 / 27.594 | 8.90 x |
+      | TTFT s, 18 tokens (decode runs) | 3 | 0.281 / 0.283 / 0.283 | 0.432 / 0.432 / 0.439 | 1.53 x |
+      | peak host RSS MB, 2015 tokens | 1 | 6673.9 | 5728.3 | +945.6 MB |
+      | peak GPU memory MiB, 2015 tokens | 1 | 5412 | 4232 | +1180 MiB |
+
+      Memory: one extra run per side per checkpoint (2015-token prompt, 16
+      tokens); host RSS = `ru_maxrss` of the child process, GPU = the largest
+      `nvidia-smi` "memory used" of the whole device, sampled every 0.2 s.
+      The extra memory of "all on" is the width-64 twin (QG14). Reply text
+      (the stdout lines after the `[sampling:` notice): identical in all
+      runs of both sides, per checkpoint and prompt (0.8B: 20 of 20 decode
+      runs, 10 of 10 prefill runs; 4B: 6 of 6 and 6 of 6).
+      Considered and left out:
+      - Half B operand for the int4 kernels: FH4 and FH5 of the entry
+        "`--experimental-fp16` finished". By bytes it should matter less
+        for a GEMV than for a GEMM (one B column of `FSize` floats, read
+        by every row, stays in the cache); FH8 measures it.
+      - Row-major copy of the codes for a GEMV with one work-group per
+        row: a second copy of the weights in OpenCL memory, or new tiled
+        kernels for the other layout.
+      - One projection for in_proj_qkv + in_proj_zba, or for q + k + v
+        (same source, one GEMV instead of two or three): changes the
+        graph the builder makes, the loaders and the weight borrowing,
+        for one launch per block after QG7.
+      - `TNNetSwiGLU` folded into the B staging of the down linear: every
+        work-group would recompute the gate; revisit only if P1 shows
+        `cai_glu_gate` above the skip threshold after QG9.
+      - Argmax, top-k or softmax of the logits in OpenCL memory
+        (`TNNet.KeepLastOutputOnOpenCL` exists, neuralnetwork.pas:25766):
+        the download is 0.99 MB per step, and the existing selection
+        kernels are one serial work-item per token (`cai_topk_values`,
+        `cai_token_max_score`); a split argmax kernel is worth planning
+        only if P2 and P3 show the download plus the host phases above
+        the skip threshold.
+      - Host sampler work (softmax over the whole vocabulary before a
+        top-k or top-p sampler): CPU code, outside this entry; P3 gives
+        the number that would justify its own entry.
+      - Chunked (parallel over tokens) gated delta rule for prefill:
+        item "`TNNetDeltaNet`, `TNNetGatedLinearAttention`, ..." of
+        section "OpenCL forward coverage" and the chunked forward tasks
+        it waits for; QG12 is the cheaper step and QG3 after QG12 says
+        whether the scan is still the largest prefill term.
+      - Weights in fewer bits, pruning, distillation, a smaller LM head:
+        need training or change results beyond any tolerance here.
+      - Larger tiled GEMM tiles, FP32-weight kernels, the MoE banks
+        (`qwen3_5_moe`): not on the path of a dense qwen3_5 checkpoint
+        under `--int4`, or already swept by P5.
+      Open questions: the real dimensions of the two checkpoints (P6);
+      the memory bandwidth of the L4 and the cost of one launch and of
+      one `clSetKernelArg` on its OpenCL driver (P1, P3, P4); whether
+      that driver accepts 1024-lane two-dimensional work-groups for QG7
+      and QG12 (`KernelMaxWorkGroupSize` decides at run time; the pair
+      and T = 1 are the fallbacks); whether `Qwen/Qwen3.5-4B` is ungated
+      under that name. The default N of QG14 (64) and the drift limit of
+      QG13 (2e-3) were decided on 2026-11-30 and are stated in those
+      subtasks.
+
+## Suspected defects
+
+Reported on 2026-11-30 by the planning agents that wrote the high priority
+entries. The agents read code only: no agent ran a test or a program, and the
+file:line values are the agents' and were not re-checked. Each item names the
+subtask that settles it.
+
+Suspected, unconfirmed:
+
+- [ ] Qwen2 q/k rows from a llama.cpp `.gguf`. `BuildFromGGUFEx`
+      (neuralpretrained.pas:25797) calls `RegisterRowDeinterleave` on the q/k
+      rows and biases of "qwen2", and `SaveLlamaToGGUFEx` permutes them on
+      write, so `TestBuildFromGGUFQwen2RoundTrip` passes either way. If
+      llama.cpp's converter permutes q/k rows only for "llama", a real Qwen2.5
+      `.gguf` loads with scrambled q/k rows. Unconfirmed because no GGUF test
+      reads a file llama.cpp wrote. Settled by GA5.
+- [ ] Half overflow in the split-K partials. `cai_dot_product_int8_splitk_h`
+      (neural.cl) stores raw slab sums as half. By arithmetic a sum can exceed
+      65504 and become infinite when activations are large (about |b| > 4
+      with same-sign terms at the smallest slab). Settled by FH2, which writes
+      the test first.
+- [ ] `LoadFromGGUF` "llama" tokenizer path. neuralhftokenizer.pas:3083 sets
+      `FUnigram := true` for every "llama" file. llama.cpp writes "llama" for
+      SentencePiece BPE vocabularies (TinyLlama, Mistral, Gemma), so their ids
+      may differ from the ids `LoadSentencePieceModel` gives. Settled by GA4
+      and GA5.
+- [ ] YaRN attention scale in the DeepSeek builder.
+      `BuildDeepSeekV2FromSafeTensorsWithConfig` (neuralpretrained.pas:66300)
+      uses the plain 1/sqrt(dn+dr) scale; the installed transformers reference
+      multiplies it by `yarn_get_mscale(factor, mscale_all_dim)^2`. For
+      V2-Lite (recalled: factor 40, `mscale_all_dim` 0.707) the attention
+      logits would be 1.59 times too small. The YaRN fixture (2026-06-13) is
+      older than the installed transformers (2026-09-23), so the passing test
+      may reflect older reference behaviour. Settled by DV1.
+- [ ] DebertaReranker and Rerank on a real `tokenizer.json`. The transformers
+      converter emits a `Precompiled` normalizer and a `WhitespaceSplit`
+      pre-tokenizer for these tokenizers, and `TNeuralHFTokenizer` raises on
+      both, so the two examples may raise on a real checkpoint. Inferred from
+      the converter source, not observed. Settled by PC6.
+- [ ] Idle lanes in `cai_gated_delta_net`. The comment at neural.cl:5395-5397
+      says the kernel reads each state element once per token; the code at
+      5515 and 5521 reads it twice, and with 256 lanes and 128 value columns
+      half the lanes idle in the delta rule. The result is correct; the cost
+      is speed. Unconfirmed on a GPU. Settled by QG3 and QG12.
+
+Confirmed by reading the code, not reproduced by a run:
+
+- [ ] `TNNet.CreateLayer` drops the no-renormalize flag of `TNNetTopKGate`.
+      neuralnetwork.pas:146792 and 147257 call `TNNetTopKGate.Create(St[0])`
+      and ignore `St[1]`. A saved DeepSeek-V2 net (`norm_topk_prob=false`)
+      reloads with renormalizing routing gates and gives different logits.
+      `TestTopKGateLoadFromString` covers the default only. Fixed by DV2.
+- [ ] `Replace` normalizer with a regex. In `AddNormalizer`
+      (neuralhftokenizer.pas) any `{"Regex": ...}` pattern other than `\s+`
+      takes the literal branch with an empty pattern: it replaces nothing and
+      reports no error. Fixed by PC3, which makes it raise.
+- [ ] `LoadSentencePieceModel` ignores `remove_extra_whitespaces`. Repeated,
+      leading or trailing spaces give wrong ids. Fixed by PC5.
+- [ ] The Whisper builder loads only `DecSeqLen` decoder position rows. A
+      width-1 Whisper decoder would read past the position table at any
+      position above 0. No program builds a width-1 Whisper decoder today.
+      Fixed by WT3.
+- [ ] `TNNetGGUFReader` does not decode BF16. `GGMLTypeName` names the dtype
+      and `LoadTensorFlat` raises on it. Recorded in the state-of-code list of
+      GGUF Feature A; no subtask adds the decode.
+- [ ] int8 input uses one scale for the whole input volume. The codes of one
+      token depend on which other tokens share its prefill window. Fixed by
+      IA2 (one scale per token for pointwise layers).
+- [ ] The help text, notice and README row of `--experimental-int8-input` say
+      that layers other than convolutions still run int8 x FP32. Every linear
+      of the Llama, GPT-2 and Mamba builders is a `TNNetPointwiseConvLinear`,
+      a `TNNetConvolution` descendant, and already takes the int8 x int8 path
+      under `--cpu` (commit 371ac134 records 169 such layers on Qwen3.5-4B).
+      Fixed by IA1, which adds the test.
+- [ ] `TNNetRoPECL.Rotate` (neuralnetwork.pas:47058-47065) copies and uploads
+      the theta table on every call. The result is correct; the cost is 16
+      enqueued writes per decoded token on qwen3_5. Fixed by QG5.
+- [ ] ChatTerminal `--profile` prints `LayerClassTimingReport` without
+      `LayerProfiling`, so all OpenCL kernel time lands in one "OpenCL queue
+      drain" line. Fixed by QG1.
+
+Measured on 2026-12-03, Colab NVIDIA L4, tree before any QG change (the OpenCL
+suite had run only on PoCL before). The tests fail there; whether the limit or
+the code is wrong is not examined:
+
+- [ ] opencl, `TestRoPEOpenCLExtremeInputs`: RoPE at position 32760, max
+      |diff| 1.899e-3 against a limit of 1e-4 (19 times the limit).
+- [ ] opencl, `TestTiledGemmInt8OpenCLParity`: case "TiledGemmInt8 fp16 64
+      col 1003x130 relu bias", max |diff| 4.959e-4, limit 1.810e-4.
+- [ ] opencl, `FusedSDPAFlashCausalOpenCLParity`: causal L=1000 T=16, max
+      |diff| 3.07e-5, limit 1e-5.
+- [ ] opencl, `FusedSDPANonCausalOpenCLParity`: non-causal Hq=2 Hkv=2 Dk=16
+      L=20 T=60, resident, max |diff| 2.298e-4, limit 1.998e-4.
+- [ ] opencl, `TestActivationOpenCLExtremeInputs`: Sin at scale 1000, max
+      relative diff 1.276e-4, limit 1e-4.
+- [ ] opencl, `TestBicubicUpsampleBackwardOpenCLParity`: max |diff|
+      1.4305e-6, limit 1e-6.
+- [ ] avx2, `TestStreamingDecoderT5AndALiBiCacheModes`: "T5 FP32 width 1"
+      expects exactly 0 and gets 6.7055e-8.
+- [ ] `tests/run_suite_capped.sh` cannot run on a Colab session:
+      `systemd-run --user --scope` fails there ("Failed to connect to bus").
+      The QG agents use a session-only copy without the cgroup cap.
+- [ ] `TNNetLayer.RunProfiled` (neuralnetwork.pas, about line 155642): most
+      group totals of `--profile-sync` print as whole milliseconds (19.00,
+      214.00 ms), so the layer timer appears to tick in milliseconds.
+      Reported by the QG1 agent, not examined.
+
 ## Bugs
 
 - [x] Done in 8ae769da (`TNNetDeformableConv` overrides `WinogradEnabled` to
@@ -112,11 +5352,7 @@ rather than acted on.
       (gradient w.r.t. w_eff) without the 1/sigma factor its conv sibling now
       applies; its declaration comment calls this intended, but dL/dW =
       (1/sigma) dL/dw_eff under the same constant-sigma rule.
-- [ ] SentencePiece `.model` `precompiled_charsmap` parsing — the opaque
-      per-model normalization trie (NOT standard NFKC) is still not
-      parsed/applied. A tokenizer.json that declares a standard NFKC/NFKD
-      normalizer already works in full (`UnicodeNormalize` + `AddNormalizer`);
-      only the embedded charsmap is unhandled.
+- Moved to "High priority tasks" at the top of this file: SentencePiece `precompiled_charsmap` (PC1-PC7).
 
 ## Hardware Support
   - [ ] CUDA/HIP Support
@@ -149,15 +5385,8 @@ rather than acted on.
         share the blocks of their common prefix instead of one full KV copy per
         slot (vLLM-style); a large KV-cache rewrite.
 - [ ] Gradient checkpointing for training deeper nets in less memory
-- [ ] GGUF import beyond Llama — open follow-ups (core `BuildFromGGUF`/`BuildFromGGUFEx`
-      arch dispatch with llama/qwen2/gemma2 LANDED & verified):
-  - [ ] cross-tool llama.cpp gemma2 GGUF parity (DEFERRED: needs the llama.cpp
-        shared lib / CLI — network + native build — unavailable here; the Llama
-        drift test does not shell out either).
-  - [ ] starcoder2 GGUF (out of scope for v1): needs LayerNorm-not-RMSNorm + full
-        per-projection biases + non-gated GELU on the GGUF import path.
-  - [ ] Extend dispatch to more Llama-backbone GGUF archs (phi3, qwen3, gemma3,
-        gpt2/neox, MoE families) once each has an offline parity oracle.
+- Moved to "High priority tasks" at the top of this file: GGUF Feature A (GA1-GA9).
+- Moved to "High priority tasks" at the top of this file: GGUF Feature B (GB1-GB7).
 - [ ] ONNX import
 - [ ] Gemma 4 import
 - [ ] MiniCPM importer follow-ups (`BuildMiniCPMFromSafeTensors[Ex]` LANDED,
@@ -227,6 +5456,7 @@ rather than acted on.
       is forward-only — add backward through the dt/B/C RMSNorms for fine-tuning;
       (c) no Jamba-specific tokenizer demo (raw ids work); (d) no real-checkpoint
       slicer fixture (parity uses a random pico model).
+- Moved to "High priority tasks" at the top of this file: DeepSeek-V3-family import (DV1-DV8).
 - [ ] Nemotron-H-MoE importer follow-ups ('E' MoE block LANDED on the landed
       BuildNemotronHFromSafeTensors: DeepSeek-V3-style sparse non-gated relu2
       experts + always-on shared expert via the landed
@@ -234,11 +5464,14 @@ rather than acted on.
       (NO new layer); TestNemotronHMoELogitParity, schedule "M*E-", < 1e-4 vs a
       float64 HF oracle):
   - [ ] Nemotron-H-MoE grouped-routing follow-up: the importer REJECTS
-        n_group>1 and moe_latent_size with a clear message. Wire the
-        group-limited / latent-MoE routing path if a real Nemotron-H-MoE
-        checkpoint needs it (no grouped top-k gate exists yet; the DeepSeek
-        importer also rejects group_limited_greedy, so both would share one
-        implementation).
+        n_group>1 and moe_latent_size with a clear message
+        (neuralpretrained.pas:62769-62775). Updated 2026-11-30: n_group>1 is
+        subtask DV7 of the entry "DeepSeek-V3-family import" above (the
+        group parameters of DV2 on `TNNetTopKGate`, shared with the DeepSeek
+        builder). Still open here and not planned: `moe_latent_size`
+        (`fc1_latent_proj` / `fc2_latent_proj` around the experts,
+        transformers models/nemotron_h/modeling_nemotron_h.py:692-694);
+        wire it if a real Nemotron-H-MoE checkpoint sets it.
 - [ ] Zamba2 importer (model_type "zamba2") — the sibling Mamba-2 hybrid that
       additionally shares a small set of transformer blocks across depth with a
       per-invocation LoRA adapter; needs a shared-block + LoRA wiring helper
@@ -278,8 +5511,8 @@ rather than acted on.
       2024, arXiv:2312.02145). The SD2 `CLIPTextModel` 1024-wide config was
       checked against the real SD 2.1 `text_encoder/` (719fb4d2). Open:
       - [ ] Pico-fixture parity vs diffusers in the ~/x venv (tiny UNet + VAE,
-            like the existing tools/sd_unet_*_fixture.py; ask the user before
-            adding a new Python tool), < 1e-4 on the final depth map with fixed
+            like the existing tools/sd_unet_*_fixture.py; a new Python tool
+            needs no approval), < 1e-4 on the final depth map with fixed
             noise.
       - [ ] Real-checkpoint runs of examples/MarigoldDepth (FP32, `--int8`,
             `--gpu`) on the user's GPU box: the UNet is ~865M params (3.4 GB
@@ -558,7 +5791,12 @@ rather than acted on.
 - [ ] Stable Diffusion VAE decoder importer follow-ups (BuildVaeDecoderFromSafeTensors[Ex],
       diffusers AutoencoderKL decoder; TestVaeDecoderParity vs a numpy float64 oracle):
   - [ ] real-checkpoint (stabilityai/sd-vae-ft-mse) parity (diffusers is in the
-        ~/x venv; not run yet); SDXL VAE uses different group counts / multi-head attention.
+        ~/x venv; not run yet). The SDXL VAE: the earlier note here said it
+        "uses different group counts / multi-head attention"; no code or
+        config in this repository supports that, and as recalled its
+        `vae/config.json` differs from SD 1.5's only in `scaling_factor`
+        (0.13025) and `sample_size`. XL10 of the SDXL entry below loads the
+        real file and settles it.
   - [ ] SD UNet importer follow-ups (BuildSDUNetFromSafeTensors[Ex] + SDUNetDenoise;
         TestSDUNetParity):
     - [ ] Real Stable Diffusion text-to-image from a diffusers folder. The SD 1.x
@@ -593,8 +5831,10 @@ rather than acted on.
               (no cond_proj wiring, no refusal); refuse it or wire it like
               BuildSDUNet if an LCM-distilled ControlNet shows up.
         - [ ] SDXL LCM-distilled UNets (latent-consistency/lcm-sdxl): the
-              importer builds guidance + add_embeds together, but the pipeline
-              refuses SDXL; untested.
+              importer builds guidance + add_embeds together; untested.
+              The pipeline runs an SDXL folder after XL5 of the entry
+              "SDXL text-to-image in `TStableDiffusionPipeline`" below;
+              run this checkpoint on Colab after XL10.
         - [ ] Decide the LCM img2img schedule for LCM-LoRA. Today smLCM img2img
               follows LatentConsistencyModelImg2ImgPipeline (strength shrinks
               the origin grid, all steps run: 0.5 x 4 -> 499, 379, 259, 139).
@@ -696,9 +5936,7 @@ rather than acted on.
               per window), Prompt-to-Prompt, DDIM / null-text inversion.
         - [ ] T2I-Adapter over several windows reruns the adapter per window
               and step; keep per-window features if it shows in a profile.
-      - [ ] SDXL: two text encoders (CLIP-L + OpenCLIP-bigG) concatenated + the
-            pooled vector and time ids into SDUNetDenoiseSDXL; scaling 0.13025;
-            the pipeline refuses addition_embed_type "text_time" today.
+      - Moved to "High priority tasks" at the top of this file: SDXL text-to-image in `TStableDiffusionPipeline` (XL1-XL13).
       - [ ] F16 weights: the SD UNet / VAE / CLIP loaders are unverified on F16
             and *.fp16.safetensors variant files (pick the variant by name).
       - [ ] CLIP tokenizer.json (fast) path follow-ups:
@@ -808,8 +6046,9 @@ rather than acted on.
               real SD 1.5 checkpoint (`--freeu sd15`) for the README section,
               and its UNet pass time with and without FreeU.
         - [ ] FreeU follow-up: an `sdxl` preset (0.6, 0.4, 1.1, 1.2 in the diffusers
-              FreeU docs) once an SDXL pipeline CLI exists; BuildSDUNet already
-              applies FreeU to SDXL configs (up blocks 0 and 1).
+              FreeU docs); BuildSDUNet already applies FreeU to SDXL configs
+              (up blocks 0 and 1). Planned as part of XL9 of the entry "SDXL
+              text-to-image in `TStableDiffusionPipeline`" above.
       - [ ] DeepCache follow-ups (`TStableDiffusionPipeline.DeepCacheInterval`,
             examples/StableDiffusion `--deepcache N --deepcache-branch B`):
         - [ ] GPU box: SD 1.5, 50 steps DDIM, `--deepcache 2/3/5` (branch 0 and
@@ -1114,30 +6353,27 @@ rather than acted on.
       landed in neural/neuralgguf.pas): load Q8_0 blocks straight into the
       int8 weight-only storage instead of the per-row dequantize-then-requantize
       of the row-streaming loader (Q4_0 already loads straight into int4 rows).
-- [ ] FP16 (half-precision) OpenCL compute path for the FP32-weight
-      dot-product/matmul offload. PARTLY LANDED: `--experimental-fp16` narrows the
-      activation (B operand) and the split-K partials to half for the int8
-      GEMV/GEMM (`cai_dot_product_int8_h`, `cai_f32_to_half`, `cai_im2col_h`);
-      user-measured +10.2% decode on the 27B. That path uses half as STORAGE only,
-      read through `vload_half` (core OpenCL, no `cl_khr_fp16`), so it runs and is
-      parity-tested on the PoCL device here (TestInt8ConvFP16OpenCLParity). What
-      remains is the non-quantized nets: every FP32 GEMM kernel in
-      `neural/neural.cl` (cai_dot_product, simpleGEMMT, myGEMM5/6) still reads
-      FP32 weights. For GPU LLM decode the binding constraint is device memory
-      bandwidth, so half device-side weight/input buffers (vload_half storage,
-      FP32 accumulate) would roughly halve buffer traffic. Scope: add an opt-in
-      FP16 buffer/kernel path in neuralopencl.pas wired through the existing
-      TDotProductSharedKernel offload (reuse the NewVAs/weight-residency
-      machinery), keep the FP32 kernel as the default, and add a numerical test
-      that checks the FP16 result matches the FP32 path within a half-precision
-      tolerance on a fixed fixture. A `cl_khr_fp16` half-ARITHMETIC variant is
-      optional and cannot be tested here (PoCL does not advertise the
-      extension). Distinct from the int8 work and from CPU FP16/BF16 weight
-      storage (still open in the quantized-inference item above).
+      Not part of "GGUF Feature A" (section Infrastructure): a Q8_0 tensor has
+      one scale per 32-element block and the int8 weight rows hold one scale per
+      row, so the direct load needs block scales in the int8 storage first.
+      Corrected 2026-11-30: `TNNetGGUFReader` does not decode ggml BF16 (type
+      id 30); `GGMLTypeName` names it and `LoadTensorFlat` raises (subtask GA5
+      adds it if a real file needs it).
+- Moved to "High priority tasks" at the top of this file: Reduced-precision activations, shared part (RP1).
+- Moved to "High priority tasks" at the top of this file: `--experimental-fp16` finished (FH1-FH9).
+- Moved to "High priority tasks" at the top of this file: `--experimental-int8-input` finished (IA1-IA5).
+- Moved to "High priority tasks" at the top of this file: qwen3_5 checkpoints under `--int4 --gpu` (QG1-QG14).
 - [ ] Tokenizer follow-ups for neuralhftokenizer.pas: GGUF tokenizer
-      (LoadFromGGUF) DEFERRED: "bert" (WordPiece) and "no_vocab" raise EHFTokenizerError;
-      gpt2 path assumes the cl100k Split pre-tok (GGUF carries no pre-tok
-      config).
+      (`TNeuralHFTokenizer.LoadFromGGUF`, neuralhftokenizer.pas:3022).
+      Corrected 2026-11-30: GGUF does name the pre-tokenizer, in the
+      `tokenizer.ggml.pre` metadata string; `LoadFromGGUF` does not read it and
+      always wires the cl100k Split (`FSplitDigitsMax := 3`). That, and the
+      "llama" (SentencePiece) path using Unigram Viterbi for every file, are
+      subtasks GA3 and GA4 of "GGUF Feature A" (section Infrastructure).
+      Still DEFERRED and outside Feature A: `tokenizer.ggml.model` "bert"
+      (WordPiece; llama.cpp uses it for embedding encoders, which ChatTerminal
+      does not run) and "no_vocab" (the file has no tokenizer to load); both
+      raise EHFTokenizerError.
 - [ ] neuralhftokenizer.pas pre_tokenizer leftovers from the Split/Metaspace
       batch (o200k_base and DeepSeek-V2/V2-Lite Split patterns are recognized).
       REMAINING sub-tasks: (i) RESIDUAL GAP: non-ASCII
@@ -1145,17 +6381,26 @@ rather than acted on.
       Lu/Ll/Lo class tables ported to Pascal); (ii) DeepSeek-V3
       pre-tokenizer (different shape: \p{N}{1,3} + packed punct+letter Split,
       NO Digits stage) — not matched by MatchesDeepSeekSequence, falls through
-      and raises; add a V3 variant when V3 is imported; (iii) non-ASCII Latin
+      and raises; add a V3 variant when V3 is imported (the entry
+      "DeepSeek-V3-family import", section Infrastructure, does not add it:
+      its one real target, Moonlight, is RECALLED to ship a tiktoken
+      tokenizer and no `tokenizer.json`; subtask DV8 step 2 checks that and
+      this item is needed only if a "deepseek_v3" checkpoint with this
+      `tokenizer.json` becomes a target); (iii) non-ASCII Latin
       parity for SplitDeepSeekPieces — the HF onig engine isolates some
       precomposed Latin-1 letters that the \p{L} table groups, so exact byte
       parity is only guaranteed over ASCII/digit/punct/whitespace/CJK (the
       same approximation stance as the cl100k splitter; would need the exact
       DeepSeek letter-class range table ported to Pascal). Test: per-pattern
       parity fixtures like tools/hf_pretok_fixture.py.
-- [ ] GGUF writer follow-up: the llama-cpp-python parity arm is
-      wired but UNVERIFIED end-to-end (lib not installed here; pico demo GGUF may
-      be too small for llama.cpp) — confirm argmax/ranking agree on a real
-      checkpoint once the lib is available.
+- [ ] GGUF writer follow-up: the llama-cpp-python parity arm of
+      `tools/verify_gguf_writer.py` is wired but UNVERIFIED end-to-end (lib not
+      installed here; pico demo GGUF may be too small for llama.cpp). The lib
+      runs on Colab: subtask GA8 of "GGUF Feature A" (section Infrastructure)
+      installs llama-cpp-python there; run this check in the same session on a
+      file `SaveLlamaToGGUFEx` wrote from the SmolLM2-135M safetensors and
+      confirm argmax/ranking agree. Note for that run: GA5 decides whether the
+      writer's q/k row permutation for `qwen2` matches llama.cpp.
 - [ ] Optimizer zoo expansion (SGD/Adam/AdamW + Lion + Adafactor exist now):
       REMAINING:
   - [ ] optional Adafactor follow-up: the omitted first-moment beta1 EMA + update
@@ -1230,13 +6475,7 @@ rather than acted on.
       TokenShift/WKV/SelectiveSSM/DiagonalSSM LANDED, commits 62165c1/cc1bfcb):
   - [ ] TNNetCrossWKV incremental path (two-source + asymmetric modes + receptance
         gate — non-trivial, deferred).
-- [ ] Refactor examples/WhisperTranscribe to USE the landed cached forced-prefix
-      seq2seq decode helper (`DecodeSeq2SeqForcedPrefixCached`, neural/neuraldecode.pas).
-      NOT a clean drop-in today: the word-timestamp cross-attention alignment step
-      needs a full-width forward over the wide decoder, so the width-1 cached
-      decode would have to either skip alignment or run a second full pass.
-      (The example still re-encodes the full prefix every step; needs ~4 GB
-      virtual memory, ulimit -v 4000000.)
+- Moved to "High priority tasks" at the top of this file: WhisperTranscribe cached decode (WT1-WT7).
 - [ ] Streaming corpus loader with shuffle buffer: the landed packing
       pipeline materializes the whole token stream in RAM (neuraldatasets
       builds one concatenated Stream array). Read large text/token files
@@ -1452,11 +6691,16 @@ rather than acted on.
 - [ ] Whisper word-timestamp follow-ups (v1 landed, scoped to one 30 s
       greedy window). REMAINING:
   - [ ] (b) multi-window stitching for clips > 30 s (carry the running time offset
-        and merge the per-window word lists).
+        and merge the per-window word lists). Do it after the entry
+        "WhisperTranscribe cached decode" above: from its WT3 on, one window
+        is one `DecodeWhisperGreedy` call, and from WT4 on the word
+        timestamps of a window come from that call with no second decoder
+        pass.
   - [ ] (c rest) read `generation_config.alignment_heads` from arbitrary model
         configs when present (v1 still hardcodes the curated tiny/base/small/medium/
         large head lists and falls back to all-heads otherwise; no config-plumbing
-        + fixture yet).
+        + fixture yet). Planned as subtask WT5 of the entry "WhisperTranscribe
+        cached decode" above; tick this item when WT5 closes.
 - [ ] Speaker diarization importer (`BuildPyannoteSegmentationFromSafeTensors[Ex]` +
       `TPyannoteConfig`/`ReadPyannoteConfigFromJSONFile`, model_type `pyannote`) — LANDED
       (SincConv front-end + bidirectional `TNNetLSTMCell` trunk + per-frame powerset
@@ -1777,43 +7021,19 @@ rather than acted on.
         takes the MERGED visual tokens as input (precomputed). Reuse the landed
         `TQwen3VLVisionTower` / `TQwen3VLVisionMergerLayers` (2x2 patch merger,
         two-frame patch embed); build the variable-grid window-attention mask. Then drop the precomputed-embeds shortcut.
+        The processor resize this needs is VI2 of the image-input entry below
+        (`Qwen3VLResizeImageForProcessor`).
   - [ ] Qwen2.5-VL specifics (the temporal M-RoPE section for VIDEO, the per-frame
         time_interval, the windowed full-attention layer pattern, MRoPE rope_deltas for
         incremental decode) — the M-RoPE index builder already has the temporal slot.
   - [ ] Multi-modality prompts (images + video in one prompt; the N-still-image
         M-RoPE position overload already exists) and a multi-image Qwen2VLRunLogits
-        (it takes ONE VisualTokens block + one ImageGridH/W today).
+        (it takes ONE VisualTokens block + one ImageGridH/W today). VI5 of the
+        image-input entry below adds the `TNNet` row-replacement routine and the
+        streamed step a multi-image and an incremental-decode route can call.
   - [ ] Real-checkpoint parity (Qwen/Qwen2-VL-2B-Instruct) + an examples/Qwen2VLDescribe
         that captions a tiny CPU image (ulimit-bounded).
-- [ ] Image input for ChatTerminal / ChatServer on the multimodal Qwen3.5 / Qwen3.6 /
-      Qwen3.8 checkpoints (`Qwen3_5ForConditionalGeneration`, model_type `qwen3_5` /
-      `qwen3_5_moe`). Today `BuildQwen35FromSafeTensorsEx` SKIPS `model.visual.*`, and
-      ChatServer rejects any `image_url` content part, so the user's tested chat models
-      are text-only although their checkpoints ship a vision tower. transformers'
-      `Qwen3_5VisionModel` is `Qwen3VLVisionModel` without DeepStack (no
-      `deepstack_visual_indexes`), so the landed `TQwen3VLVisionTower` (Qwen-Image-2.1
-      text encoder) should load it with an empty DeepStack array. Pieces:
-  - [ ] Vision tower: build `TQwen3VLVisionTower.CreateFromReader` from the checkpoint's
-        `vision_config` + `preprocessor_config.json`; a test that a qwen3_5 pico
-        fixture (no DeepStack) encodes an image and matches HF `Qwen3_5VisionModel`
-        `pooler_output` (oracle via the ~/x venv; ask before adding a new Python tool).
-  - [ ] Text side: interleaved M-RoPE (`mrope_section`, `mrope_interleaved`) on the
-        gated full-attention layers. `CreateRoPELayerForConfig` raises "M-RoPE has no
-        partial rotary" today, and qwen3_5 combines both (partial_rotary_factor 0.25),
-        so `TNNetInterleavedMRotaryEmbedding` needs the rotary-tile path. Text-only
-        prompts must stay exact (all three axes equal), so the text path keeps working.
-  - [ ] TChatEngine: splice the merged image tokens at the `<|image_pad|>` slots of
-        the chat template (reuse `LlavaAssembleEmbeddings` / the Qwen2-VL position
-        builder), and continue decode positions from max(position)+1 (HF rope_deltas),
-        not from the token count. The prompt-prefix cache and `--cache-checkpoints`
-        must key on the image bytes too, so a different image never resumes the cache.
-  - [ ] Front ends: ChatTerminal `/image FILE` (attach to the next user message);
-        ChatServer accepts OpenAI `image_url` parts as `data:` base64 URLs and local
-        files (no network fetch). The tower runs on OpenCL under `--gpu` through
-        the existing armed-net path.
-  - [ ] Parity: HF `Qwen3_5ForConditionalGeneration` greedy tokens for one image +
-        question on Qwen/Qwen3.5-0.8B (CPU, under the 2 GB cap), HF logit oracle first;
-        README row stays "planned (coded)" until the user runs a real checkpoint.
+- Moved to "High priority tasks" at the top of this file: Image input for ChatTerminal / ChatServer on the multimodal Qwen3.5 checkpoints (VI1-VI14).
 - [ ] CLIPSeg text-prompted zero-shot segmentation importer follow-ups
       (BuildCLIPSegFromSafeTensors[WithConfig] + TCLIPSegConfig + RunCLIPSeg LANDED —
       frozen CLIP dual encoder + a FiLM-conditioned transposed-conv decoder emitting a
@@ -2244,7 +7464,9 @@ rather than acted on.
     - [ ] B1d3 follow-up: Qwen2-VL/Qwen3-VL decode: M-RoPE is per head there and the
           positions change every token, so the blocking table write
           waits ~900 times per token (no worse than before; a
-          non-blocking write would be safe in current graphs).
+          non-blocking write would be safe in current graphs). VI12 of the
+          entry "Image input for ChatTerminal / ChatServer" removes this write
+          for text rows (no 3-D positions set); rows with 3-D positions keep it.
       Risks from B1a (not measured): the tiled int4/int8 OpenCL kernel streams
       the whole weight matrix once per 16-token tile (~35 GB of int4 codes per
       block at 4096 tokens unless L2 absorbs it; a wider token tile is the likely
@@ -2270,6 +7492,8 @@ rather than acted on.
           - Option A, no code: run Qwen-Image with `--int8-input`. The probe shows
             1.6-2.1x on the int8 projections (263 -> 163 ms, 1016 -> 478 ms). Risk: one
             per-tensor activation scale per projection; image quality is unchecked.
+            Subtask IA2 of the entry "`--experimental-int8-input` finished"
+            replaces it with one scale per token on pointwise layers.
           - Option B: one A row x 4 B rows (tokens) register-blocked micro-kernel per
             format, as pointer-form `TNNetVolume` class methods with an AVX2 body and
             a Pascal fallback (OPTIMIZATION-GUIDE "Authoring a new TNNetVolume
@@ -2484,7 +7708,9 @@ rather than acted on.
             now also takes `lora_adapter_metadata` (`transformer.r` /
             `transformer.lora_alpha`), checked on SD files only.
       - [ ] LyCORIS LoHa / LoKr / Tucker (`lora_mid`) and DoRA files are
-            refused; SDXL LoRAs need the SDXL pipeline first.
+            refused. SDXL LoRAs: XL8 of the entry "SDXL text-to-image in
+            `TStableDiffusionPipeline`" (kohya files with the original
+            block names are an open item there).
 - [ ] TAESD real-checkpoint check: run examples/LatentTextToImage with a
       downloaded `madebyollin/taesd` (`--tiny-vae DIR --fast-vae`) and compare
       the image against the full SD VAE decode. The original madebyollin
@@ -2504,7 +7730,7 @@ rather than acted on.
       FInputCopy + FInputPrepared (im2col), which liveness output sharing does
       not cover; releasing or sharing `FInputPrepared` (the user-decision
       item under "Layer follow-ups") would allow 256-pixel tiles;
-      (2) DEFERRED, needs the user's approval for a new Python tool: a pico
+      (2) OPEN (a new Python tool needs no approval): a pico
       basicsr x2plus fixture (`tools/` generator from the ~/x venv using basicsr's
       RRDBNet definition), parity < 1e-4 on the whole net. The x4 and scale-2
       nearest layouts have whole-net numpy oracles (`TestRRDBNetParity`,
@@ -2587,8 +7813,8 @@ rather than acted on.
       examples/ConditionalDiffusion and examples/QwenImage). Later consumers: the
       open CFG items of the CogVideoX TextToVideo loop and the Stable Diffusion
       pipeline.
-      - [ ] A diffusers `normalized_guidance` oracle test; needs the user's
-            approval for a new Python tool.
+      - [ ] A diffusers `normalized_guidance` oracle test, with a new Python
+            tool under `tools/` (no approval needed).
 - [ ] Perturbed-Attention Guidance (PAG, Ahn et al. 2024, arXiv:2403.17377) and
       Skip Layer Guidance (SLG) follow-ups. The Qwen-Image pipeline runs both
       (`TQwenImage21Pipeline.PerturbedGuidance`, `--pag-scale` / `--slg` in
@@ -2605,7 +7831,7 @@ rather than acted on.
       - [ ] Later consumers: examples/LatentTextToImage (PixArt) and CogVideoX.
       A Qwen-Image diffusers oracle needs a patched block / processor registry
       and a Prefix + i identity rule in Python (diffusers 0.41.0.dev0 cannot run
-      either guider on QwenImage21); ask the user before adding a Python tool.
+      either guider on QwenImage21); a Python tool for it needs no approval.
 
 - [ ] SuperPoint + LightGlue follow-ups (`BuildSuperPointFromSafeTensors[Ex]`,
       `BuildLightGlueFromSafeTensors[Ex]`, `TSuperPointKeypoints`,
@@ -2670,8 +7896,8 @@ rather than acted on.
             neural/neuralpretrained.pas (offline mode: the whole clip in one
             window). The checkpoint is a torch `.pth` with no safetensors copy
             (the torch.save zip reader neural/neuraltorchbin.pas can read it);
-            a pico fixture plus oracle are needed: ask the user before adding
-            the Python tool. Parity test against the reference
+            a pico fixture plus oracle are needed, made by a new Python tool
+            (no approval needed). Parity test against the reference
             `CoTrackerThreeOffline` forward on the pico fixture (tracks and
             visibility).
       - [ ] examples/PointTracking (.lpr + .lpi + README.md): read a frame
@@ -2755,7 +7981,9 @@ dev box proves parity; throughput numbers have to come from the GPU box.
       (`TNNetLayer.OpenCLHalfOutputCopy`), so a Qwen3.5/3.8 block casts 2
       sources instead of once per each of the 5 consumers. PoCL proves parity and the cast count
       (`TestFP16HalfSourceCopyShared`); measure the 27B decode tok/s in
-      `--experimental-fp16` against the parent commit. Open follow-ups:
+      `--experimental-fp16` against the parent commit (subtask FH8 of the
+      entry "`--experimental-fp16` finished" runs this comparison on a
+      Colab L4 with a 7B checkpoint). Open follow-ups:
   - [ ] Per-layer queues (`--no-gpu-shared-kernel`) share nothing: sharing
         there needs an event between the cast and each reader on another queue.
 
@@ -3203,16 +8431,7 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
 
 ## Vision / generative & accelerator batch 2026-06-27b
 
-- [ ] NF4 double-quantized absmax (`neural/neuralnf4.pas` dequant, 90b6c931):
-      handle `*.nested_absmax` / `*.nested_quant_map` / `*.quant_state.*` (the
-      secondary int8 quant + nested absmax + offset). `LoadNF4QuantizedTensorFlat`
-      RAISES a clear `EPretrainedImportError` on these nested/double-quant markers
-      (and on a non-FP32 absmax sibling); `TestNF4ImporterRejectsDoubleQuant`
-      covers the rejection (fixture `pico_nf4_doublequant.safetensors`). To
-      finish: expand the int8-quantized absmax (nested absmax + offset +
-      quant_map) to FP32 upstream, then drop the guard. A real `bnb-4bit`
-      Llama/Qwen slicer fixture is RAM/network-gated; today's parity is the
-      random pico numpy oracle only.
+- Moved to "High priority tasks" at the top of this file: bitsandbytes 4-bit checkpoints (BN1-BN6).
 
 ## Tiled VAE decode follow-ups (from 2e28a44b)
 
