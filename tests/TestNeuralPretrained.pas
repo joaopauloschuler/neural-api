@@ -39,6 +39,11 @@ type
   TSD15SizeChangeCase = (sccPlain, sccInt8, sccLoRA, sccControlNet,
     sccT2IAdapter, sccFreeU);
 
+  // The getter and setter of a process-wide boolean switch (the shape of
+  // OpenCLEventProfiling / SetOpenCLEventProfiling) for RunChatLogitAgreement.
+  TChatSwitchGetter = function(): boolean;
+  TChatSwitchSetter = procedure(pValue: boolean);
+
   TTestNeuralPretrained = class(TTestCase)
   private
     FNotices: string; // CaptureNotice accumulator
@@ -348,6 +353,14 @@ type
     procedure RemoveChatModelDir(const Dir: string);
     // TChatEngine.OnNotice sink: every notice line appended to FNotices.
     procedure CaptureNotice(const S: string);
+    // Teacher-forced logits of a candidate flag set against a reference one at PositionCount points of the reference
+    // greedy reply; PromptText replaces PromptIds when set; a given switch is off for the reference, on for the candidate.
+    procedure RunChatLogitAgreement(const ModelDir: string;
+      const RefFlags, CandFlags: array of string; const PromptText: string;
+      const PromptIds: TNeuralIntegerArray; PositionCount, TokenCount: integer;
+      out MaxRelDrift: double; out ArgmaxAgree, FirstFreeRunDiff: integer;
+      SwitchGetter: TChatSwitchGetter = nil;
+      SwitchSetter: TChatSwitchSetter = nil);
     // Two greedy chat turns per --prefill-window value in {0, 4, 6}; every
     // value must produce the same tokens as the token-by-token prefill.
     procedure RunQwen35ChatPrefillWindowParity(const ExtraArgs: array of string);
@@ -662,6 +675,13 @@ type
     procedure TestLlamaGGUFQ4_0DirectInt4Load;
     procedure TestLlamaInt4RowImportLoad;
     procedure TestLlamaChatInt4RowImport;
+    procedure TestChatLogitAgreementPico;
+    procedure TestChatReducedPrecisionRealCheckpoint;
+    // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
+    procedure TestQwen35ChatProfileSyncReport;
+    // --int4 --gpu on tiny_qwen3_5_w32: chat-level agreement of each switch
+    // of the entry "qwen3_5 checkpoints under --int4 --gpu" (subtask QG2).
+    procedure TestQwen35ChatInt4OpenCLAgreement;
     procedure TestBuildFromGGUFQwen2RoundTrip;
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
@@ -13673,6 +13693,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
       ParsedOK := ParseArgs(Args, Opt);
@@ -13839,6 +13863,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
       ParsedOK := ParseArgs(Args, Opt);
@@ -14357,6 +14385,7 @@ begin
     Args.Add('--serial');
     Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
     Args.Add('--max-new-tokens'); Args.Add('2');
+    Args.Add('--prefill-window'); Args.Add('0'); // token by token
     ParsedOK := ParseArgs(Args, Opt);
     AssertTrue(Tag + 'chat options parse: ' + Opt.ErrorMsg, ParsedOK);
     LoadedOK := Engine.LoadModel(Opt, ErrorMsg);
@@ -14450,6 +14479,8 @@ begin
     Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
     Args.Add('--max-new-tokens'); Args.Add('2');
     Args.Add('--kv-slots'); Args.Add(IntToStr(KVSlots));
+    // Token by token unless ExtraArgs (parsed after it) give a window.
+    Args.Add('--prefill-window'); Args.Add('0');
     for ArgPos := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[ArgPos]);
     ParsedOK := ParseArgs(Args, Opt);
     AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParsedOK);
@@ -15487,6 +15518,572 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.RunChatLogitAgreement(const ModelDir: string;
+  const RefFlags, CandFlags: array of string; const PromptText: string;
+  const PromptIds: TNeuralIntegerArray; PositionCount, TokenCount: integer;
+  out MaxRelDrift: double; out ArgmaxAgree, FirstFreeRunDiff: integer;
+  SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter);
+var
+  Prompt, RefIds, CandIds: TNeuralIntegerArray;
+  BranchLens: array of integer;
+  RefLogits, CandLogits, Row: TNNetVolume;
+  VocabSize, PositionPos, ReplyLen, LogitPos, RowStart: integer;
+  MaxAbsRef, MaxDiff: double;
+  SwitchWas: boolean;
+
+  // Loads one engine with Flags, returns its greedy reply ids (at most
+  // TokenCount) and the teacher-forced logit rows over RefIds into Logits.
+  function RunSide(const Flags: array of string; IsReference: boolean;
+    Logits: TNNetVolume): TNeuralIntegerArray;
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    Msgs: TChatMessages;
+    ErrorMsg: string;
+    ArgPos, MaxPositionPos, BranchPos: integer;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(ModelDir);
+      Args.Add('--greedy');
+      // One id more than TokenCount: the last produced id is never fed, so
+      // CachedTokens holds TokenCount reply ids.
+      Args.Add('--max-new-tokens'); Args.Add(IntToStr(TokenCount + 1));
+      for ArgPos := 0 to High(Flags) do Args.Add(Flags[ArgPos]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Engine.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+      if IsReference then
+      begin
+        if PromptText <> '' then
+        begin
+          SetLength(Msgs, 1);
+          Msgs[0] := ChatMessage('user', PromptText);
+          Prompt := EncodeChat(Engine.Tokenizer, Engine.ChatFormat, Msgs,
+            ChatTemplateOptions(true, false, Engine.Opt.ReasoningEffort));
+        end
+        else Prompt := Copy(PromptIds);
+      end;
+      Engine.GenerateFromIds(Prompt, Engine.Opt);
+      ReplyLen := Min(TokenCount, Length(Engine.CachedTokens) - Length(Prompt));
+      Result := Copy(Engine.CachedTokens, Length(Prompt), ReplyLen);
+      if IsReference then
+      begin
+        AssertTrue('the reference reply holds ' + IntToStr(ReplyLen) +
+          ' ids, fewer than the ' + IntToStr(PositionCount) + ' positions',
+          ReplyLen >= PositionCount);
+        VocabSize := Engine.VocabSize;
+        SetLength(BranchLens, PositionCount);
+        MaxPositionPos := PositionCount - 1;
+        for BranchPos := 0 to MaxPositionPos do
+          if PositionCount = 1 then BranchLens[BranchPos] := ReplyLen
+          else BranchLens[BranchPos] :=
+            1 + (BranchPos * (ReplyLen - 1)) div MaxPositionPos;
+        RefIds := Result;
+      end;
+      Logits.ReSize(PositionCount, 1, VocabSize);
+      Engine.PrefillDecisionPrefix(Prompt);
+      for BranchPos := 0 to PositionCount - 1 do
+      begin
+        Engine.ScoreDecisionBranch(Copy(RefIds, 0, BranchLens[BranchPos]),
+          nil, Row, nil);
+        AssertEquals('logit row width', VocabSize, Row.Size);
+        Move(Row.FData[0], Logits.FData[BranchPos * VocabSize],
+          VocabSize * csNeuralFloatSize);
+      end;
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  function RowArgMax(Logits: TNNetVolume; PositionPos: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    RowStart := PositionPos * VocabSize;
+    Result := 0;
+    for VocabPos := 1 to VocabSize - 1 do
+      if Logits.FData[RowStart + VocabPos] > Logits.FData[RowStart + Result] then
+        Result := VocabPos;
+  end;
+
+begin
+  AssertEquals('a switch needs both its getter and its setter',
+    Assigned(SwitchGetter), Assigned(SwitchSetter));
+  SwitchWas := Assigned(SwitchGetter) and SwitchGetter();
+  RefLogits := TNNetVolume.Create();
+  CandLogits := TNNetVolume.Create();
+  Row := TNNetVolume.Create();
+  try
+    if Assigned(SwitchSetter) then SwitchSetter(false);
+    RefIds := RunSide(RefFlags, true, RefLogits);
+    if Assigned(SwitchSetter) then SwitchSetter(true);
+    CandIds := RunSide(CandFlags, false, CandLogits);
+    MaxAbsRef := 0;
+    MaxDiff := 0;
+    for LogitPos := 0 to RefLogits.Size - 1 do
+    begin
+      AssertFalse('candidate logit ' + IntToStr(LogitPos) + ' is not finite',
+        IsNan(CandLogits.FData[LogitPos]) or
+        IsInfinite(CandLogits.FData[LogitPos]));
+      MaxAbsRef := Max(MaxAbsRef, Abs(RefLogits.FData[LogitPos]));
+      MaxDiff := Max(MaxDiff,
+        Abs(CandLogits.FData[LogitPos] - RefLogits.FData[LogitPos]));
+    end;
+    AssertTrue('reference logits non-degenerate', MaxAbsRef > 0);
+    MaxRelDrift := MaxDiff / MaxAbsRef;
+    ArgmaxAgree := 0;
+    for PositionPos := 0 to PositionCount - 1 do
+      if RowArgMax(RefLogits, PositionPos) = RowArgMax(CandLogits, PositionPos)
+        then Inc(ArgmaxAgree);
+    if (Length(RefIds) = Length(CandIds)) and
+      (CommonPrefixLen(RefIds, CandIds) = Length(RefIds)) then
+      FirstFreeRunDiff := TokenCount
+    else FirstFreeRunDiff := CommonPrefixLen(RefIds, CandIds);
+  finally
+    if Assigned(SwitchSetter) then SwitchSetter(SwitchWas);
+    Row.Free;
+    CandLogits.Free;
+    RefLogits.Free;
+  end;
+end;
+
+// RunChatLogitAgreement on the tiny_llama fixture: --fp32 against itself is
+// exact; --int8 against --fp32 drifts, but within 5e-2 of max |logit|.
+procedure TTestNeuralPretrained.TestChatLogitAgreementPico;
+const
+  Ctx = 16;
+  PromptLen = 4;
+  TokenCount = 10;
+  PositionCount = 4;
+  Vocab = 11;
+var
+  Dir: string;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+begin
+  Dir := MakeChatModelDir('llama');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+  try
+    // No EOS id in the vocabulary: both replies run to the token cap.
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    RunChatLogitAgreement(Dir,
+      ['--fp32', '--cpu', '--serial', '--ctx', IntToStr(Ctx)],
+      ['--fp32', '--cpu', '--serial', '--ctx', IntToStr(Ctx)], '', Prompt,
+      PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+    AssertEquals('fp32 against itself: drift', 0.0, MaxRelDrift, 0.0);
+    AssertEquals('fp32 against itself: argmax agreement', PositionCount,
+      ArgmaxAgree);
+    AssertEquals('fp32 against itself: free runs agree', TokenCount,
+      FirstFreeRunDiff);
+    RunChatLogitAgreement(Dir,
+      ['--fp32', '--cpu', '--serial', '--ctx', IntToStr(Ctx)],
+      ['--int8', '--cpu', '--serial', '--ctx', IntToStr(Ctx)], '', Prompt,
+      PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+    AssertTrue('int8 against fp32: drift ' + FloatToStr(MaxRelDrift) +
+      ' in (0, 5e-2)', (MaxRelDrift > 0) and (MaxRelDrift < 5e-2));
+  finally
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// Opt-in: NEURAL_CHAT_CHECK_DIR names a checkpoint folder; the flag sets and
+// limits come from NEURAL_CHAT_CHECK_{REF_FLAGS,FLAGS,MAX_DRIFT,MIN_AGREE}.
+procedure TTestNeuralPretrained.TestChatReducedPrecisionRealCheckpoint;
+const
+  PositionCount = 32;
+  TokenCount = 128;
+var
+  Dir: string;
+  RefFlags, CandFlags: TStringArray;
+  MaxDriftLimit, MaxRelDrift: double;
+  MinAgree, ArgmaxAgree, FirstFreeRunDiff: integer;
+
+  function EnvOrDefault(const Name, Default: string): string;
+  begin
+    Result := GetEnvironmentVariable(Name);
+    if Result = '' then Result := Default;
+  end;
+
+  // The space-separated flags of environment variable Name (Default when
+  // unset), after a --ctx that fits the prompt and TokenCount and after
+  // --prefill-window 0, so a --gpu side does not score through the window twin.
+  function EnvFlags(const Name, Default: string): TStringArray;
+  var
+    Words: TStringList;
+    WordPos: integer;
+  begin
+    Words := TStringList.Create();
+    try
+      Words.Delimiter := ' ';
+      Words.StrictDelimiter := true;
+      Words.DelimitedText := Trim(EnvOrDefault(Name, Default));
+      Result := nil;
+      SetLength(Result, 4);
+      Result[0] := '--ctx';
+      Result[1] := '512';
+      Result[2] := '--prefill-window';
+      Result[3] := '0';
+      for WordPos := 0 to Words.Count - 1 do
+        if Words[WordPos] <> '' then
+        begin
+          SetLength(Result, Length(Result) + 1);
+          Result[High(Result)] := Words[WordPos];
+        end;
+    finally
+      Words.Free;
+    end;
+  end;
+
+begin
+  Dir := GetEnvironmentVariable('NEURAL_CHAT_CHECK_DIR');
+  if Dir = '' then
+    Ignore('no checkpoint folder (set NEURAL_CHAT_CHECK_DIR)');
+  RefFlags := EnvFlags('NEURAL_CHAT_CHECK_REF_FLAGS', '--fp32 --cpu');
+  CandFlags := EnvFlags('NEURAL_CHAT_CHECK_FLAGS', '--int8 --cpu');
+  MaxDriftLimit := StrToFloat(EnvOrDefault(
+    'NEURAL_CHAT_CHECK_MAX_DRIFT', '5e-2'));
+  MinAgree := StrToInt(EnvOrDefault(
+    'NEURAL_CHAT_CHECK_MIN_AGREE', IntToStr(PositionCount)));
+  RunChatLogitAgreement(IncludeTrailingPathDelimiter(Dir), RefFlags, CandFlags,
+    'Explain in a few sentences why the sky is blue.', nil, PositionCount,
+    TokenCount, MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+  WriteLn(Format('chat check: MaxRelDrift=%.6e ArgmaxAgree=%d/%d ' +
+    'FirstFreeRunDiff=%d/%d', [MaxRelDrift, ArgmaxAgree, PositionCount,
+    FirstFreeRunDiff, TokenCount]));
+  AssertTrue('MaxRelDrift ' + FloatToStr(MaxRelDrift) + ' above ' +
+    FloatToStr(MaxDriftLimit), MaxRelDrift <= MaxDriftLimit);
+  AssertTrue('ArgmaxAgree ' + IntToStr(ArgmaxAgree) + ' below ' +
+    IntToStr(MinAgree), ArgmaxAgree >= MinAgree);
+end;
+
+// --gpu --profile-sync --greedy on tiny_qwen3_5 with event timing on: the
+// decode part of LastProfileReport has one row per linear shape in the group
+// table and in the residency table, and cai_gated_delta_net_slabs (the default
+// GDN shape) launched once per TNNetGatedDeltaNet per decode step. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35ChatProfileSyncReport;
+{$IFDEF OpenCL}
+const
+  Ctx = 16;
+  PromptLen = 7;
+  MaxNew = 4;
+  Vocab = 13;
+  GDNKernelName = 'cai_gated_delta_net_slabs';
+var
+  Dir, ErrorMsg, Report, DecodeReport, Line, Rest: string;
+  Engine: TChatEngine;
+  Opt: TChatOptions;
+  Args, DecodeLines, LinearNames: TStringList;
+  GroupNames: TStringArray;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, LayerPos, LinePos, NamePos, RowCount, GDNLayerCount, Steps,
+    SyncPos, SpacePos: integer;
+  GDNLaunches: Int64;
+  ProfilingWas: boolean;
+  GDNSlabsWas: integer;
+begin
+  ProfilingWas := OpenCLEventProfiling();
+  SetOpenCLEventProfiling(true);
+  GDNSlabsWas := GatedDeltaNetSlabs();
+  SetGatedDeltaNetSlabs(0);
+  Dir := MakeQwen35ChatModelDir();
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  DecodeLines := TStringList.Create();
+  LinearNames := TStringList.Create();
+  try
+    Args.Add(Dir);
+    Args.Add('--greedy');
+    Args.Add('--fp32');
+    Args.Add('--gpu');
+    Args.Add('--profile-sync');
+    Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
+    Args.Add('--max-new-tokens'); Args.Add(IntToStr(MaxNew));
+    AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParseArgs(Args, Opt));
+    AssertTrue('--profile-sync implies --profile', Opt.Profile and
+      Opt.ProfileSync);
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    if not Assigned(Engine.GpuCL) then
+    begin
+      AssertTrue('no OpenCL device: SKIP', true);
+      Exit;
+    end;
+    AssertTrue('LayerProfiling on', Engine.NN.LayerProfiling);
+    GDNLayerCount := 0;
+    for LayerPos := 0 to Engine.NN.GetLastLayerIdx() do
+      if Engine.NN.Layers[LayerPos] is TNNetGatedDeltaNet then
+        Inc(GDNLayerCount);
+    AssertTrue('the fixture has GDN layers', GDNLayerCount > 0);
+    GroupNames := LinearShapeGroupNames(Engine.NN);
+    LinearNames.Sorted := true;
+    LinearNames.Duplicates := dupIgnore;
+    for LayerPos := 0 to High(GroupNames) do
+      if GroupNames[LayerPos] <> '' then LinearNames.Add(GroupNames[LayerPos]);
+    AssertTrue('the fixture has linears', LinearNames.Count > 0);
+    SetLength(Prompt, PromptLen);
+    for TokenPos := 0 to PromptLen - 1 do
+      Prompt[TokenPos] := (5 * TokenPos + 2) mod Vocab;
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    Steps := Engine.LastCompletionTokens;
+    AssertTrue('decode steps ran', Steps > 0);
+    Report := Engine.LastProfileReport;
+    // The prefill report comes first; the decode report is the second
+    // synchronized group table.
+    SyncPos := Pos('Synchronized per layer', Report);
+    AssertTrue('prefill group table', SyncPos > 0);
+    DecodeReport := Copy(Report, SyncPos + 1, MaxInt);
+    SyncPos := Pos('Synchronized per layer', DecodeReport);
+    AssertTrue('decode group table', SyncPos > 0);
+    DecodeReport := Copy(DecodeReport, SyncPos, MaxInt);
+    AssertTrue('residency table',
+      Pos('OpenCL residency of the profiled forwards', DecodeReport) > 0);
+    DecodeLines.Text := DecodeReport;
+    for NamePos := 0 to LinearNames.Count - 1 do
+    begin
+      RowCount := 0;
+      for LinePos := 0 to DecodeLines.Count - 1 do
+        if Pos(LinearNames[NamePos] + ' ', DecodeLines[LinePos]) = 1 then
+          Inc(RowCount);
+      AssertEquals(LinearNames[NamePos] + ': a group row and a residency row',
+        2, RowCount);
+    end;
+    GDNLaunches := -1;
+    for LinePos := 0 to DecodeLines.Count - 1 do
+    begin
+      Line := DecodeLines[LinePos];
+      if Pos(GDNKernelName + ' ', Line) = 1 then
+      begin
+        Rest := TrimLeft(Copy(Line, Length(GDNKernelName) + 1, MaxInt));
+        SpacePos := Pos(' ', Rest);
+        GDNLaunches := StrToInt64Def(Copy(Rest, 1, SpacePos - 1), -2);
+      end;
+    end;
+    AssertEquals(GDNKernelName + ' launches = GDN layers x decode steps',
+      Int64(GDNLayerCount) * Steps, GDNLaunches);
+  finally
+    SetGatedDeltaNetSlabs(GDNSlabsWas);
+    SetOpenCLEventProfiling(ProfilingWas);
+    LinearNames.Free;
+    DecodeLines.Free;
+    Args.Free;
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+{$IFDEF OpenCL}
+// GatedDeltaNetSlabs as a boolean switch: on = the auto slab count (0), off =
+// one lane per state column (1).
+function GatedDeltaNetSlabsOn(): boolean;
+begin
+  Result := GatedDeltaNetSlabs() <> 1;
+end;
+
+procedure SetGatedDeltaNetSlabsOn(pValue: boolean);
+begin
+  if pValue then SetGatedDeltaNetSlabs(0) else SetGatedDeltaNetSlabs(1);
+end;
+{$ENDIF}
+
+// tiny_qwen3_5_w32 with its weights rounded to bf16 (so QG13's half block scales apply to every linear), --int4 --gpu:
+// linears int4 on OpenCL, exact against itself, --prefill-window 4 agrees. A later
+// subtask adds its switch as one line: AssertAgreement('QGn name', [], [], @Getter, @Setter). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35ChatInt4OpenCLAgreement;
+{$IFDEF OpenCL}
+const
+  Ctx = 32;
+  PromptLen = 7;
+  TokenCount = 16;
+  PositionCount = 4;
+  // 3 GDN blocks x {in_proj_qkv, in_proj_zba, out_proj, gate|up, down} +
+  // 1 attention block x {q, k, v, o, gate|up, down} + the LM head.
+  LinearCount = 22;
+  MaxSwitchDrift = 1e-4;
+var
+  Dir, ErrorMsg: string;
+  Prompt: TNeuralIntegerArray;
+  Engine: TChatEngine;
+  Args: TStringList;
+  Opt: TChatOptions;
+  TokenPos, ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+  HalfScalesWas: boolean;
+
+  // Clears the 16 low bits of every F32 value of the safetensors file
+  // FileName (all of this fixture's tensors are F32): each weight becomes a
+  // bf16 value, as in the real checkpoints, so every int4 block scale (the
+  // block's extreme / -8) is exact in half and QG13 keeps half scales.
+  procedure RoundSafetensorsToBf16(const FileName: string);
+  var
+    Stream: TMemoryStream;
+    HeaderLen: QWord;
+    Bits: PLongWord;
+    WordPos, WordCount: int64;
+  begin
+    Stream := TMemoryStream.Create();
+    try
+      Stream.LoadFromFile(FileName);
+      HeaderLen := LEtoN(PQWord(Stream.Memory)^);
+      Bits := PLongWord(PByte(Stream.Memory) + 8 + HeaderLen);
+      WordCount := (Stream.Size - 8 - int64(HeaderLen)) div 4;
+      for WordPos := 0 to WordCount - 1 do
+        Bits[WordPos] := NtoLE(LEtoN(Bits[WordPos]) and $FFFF0000);
+      Stream.SaveToFile(FileName);
+    finally
+      Stream.Free;
+    end;
+  end;
+
+  // --int4 --ctx Ctx, then Device, then Extra.
+  function Int4Flags(const Device: string;
+    const Extra: array of string): TStringArray;
+  var
+    ExtraPos: integer;
+  begin
+    Result := nil;
+    SetLength(Result, 4 + Length(Extra));
+    Result[0] := '--int4';
+    Result[1] := '--ctx';
+    Result[2] := IntToStr(Ctx);
+    Result[3] := Device;
+    for ExtraPos := 0 to High(Extra) do Result[4 + ExtraPos] := Extra[ExtraPos];
+  end;
+
+  // Every linear of Net is int4 and ran on OpenCL (the LM head only when
+  // LMHeadRuns); returns the linear count.
+  function CheckInt4Linears(Net: TNNet; const NetName: string;
+    LMHeadRuns: boolean): integer;
+  var
+    Layer: TNNetLayer;
+    LayerPos, Int4Count: integer;
+  begin
+    Result := 0;
+    Int4Count := 0;
+    for LayerPos := 0 to Net.CountLayers() - 1 do
+    begin
+      Layer := Net.Layers[LayerPos];
+      if (Layer is TNNetLayerConcatedWeights) and
+        TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4 then
+        Inc(Int4Count);
+      if Layer is TNNetPointwiseConvLinear then
+      begin
+        Inc(Result);
+        AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) + ' is int4',
+          TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4);
+        if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
+        begin
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+          // QG13 on, bf16 weights: every scale is exact in half.
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' has half block scales', Layer.OpenCLHalfBlockScales());
+        end;
+      end;
+    end;
+    AssertEquals(NetName + ': int4 layers = linears', Result, Int4Count);
+  end;
+
+  // The rule of the entry for a switch or a flag: CandExtra (switch on)
+  // against RefExtra (switch off) under --int4 --gpu.
+  procedure AssertAgreement(const CaseName: string;
+    const RefExtra, CandExtra: array of string;
+    SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter);
+  begin
+    RunChatLogitAgreement(Dir, Int4Flags('--gpu', RefExtra),
+      Int4Flags('--gpu', CandExtra), '', Prompt, PositionCount, TokenCount,
+      MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff, SwitchGetter, SwitchSetter);
+    WriteLn(Format('  %s: MaxRelDrift=%.3e ArgmaxAgree=%d/%d ' +
+      'FirstFreeRunDiff=%d/%d', [CaseName, MaxRelDrift, ArgmaxAgree,
+      PositionCount, FirstFreeRunDiff, TokenCount]));
+    AssertTrue(CaseName + ': MaxRelDrift ' + FloatToStr(MaxRelDrift) +
+      ' above ' + FloatToStr(MaxSwitchDrift), MaxRelDrift <= MaxSwitchDrift);
+    AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
+    AssertEquals(CaseName + ': greedy replies agree', TokenCount,
+      FirstFreeRunDiff);
+  end;
+
+begin
+  Dir := MakeChatModelDir('qwen3_5_w32');
+  RoundSafetensorsToBf16(Dir + 'model.safetensors');
+  HalfScalesWas := Int4HalfBlockScales();
+  SetInt4HalfBlockScales(true);
+  SetLength(Prompt, PromptLen);
+  // Ids 0 and 1 are the tokenizer's <|endoftext|> and <|im_end|>.
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := 2 + (37 * TokenPos + 11) mod 398;
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  try
+    Args.Add(Dir);
+    Args.Add('--greedy');
+    Args.Add('--max-new-tokens'); Args.Add('4');
+    Args.AddStrings(Int4Flags('--gpu', ['--prefill-window', '4']));
+    AssertTrue('chat options parse', ParseArgs(Args, Opt));
+    ErrorMsg := '';
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    if not Assigned(Engine.GpuCL) then
+    begin
+      AssertTrue('no OpenCL device: SKIP', true);
+      Exit;
+    end;
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    AssertEquals('one prefill window fed', 1, Engine.LastPrefillWindows);
+    AssertEquals('linears of the net', LinearCount,
+      CheckInt4Linears(Engine.NN, 'net', true));
+    // The chat engine arms FuseOpenCLResidualSums: 'QG9 residual fusion' below
+    // compares a fusing net with one that does not.
+    AssertTrue('residual fusions planned on the net',
+      Engine.NN.OpenCLResidualFusionCount() > 0);
+    // StepForwardToHidden: a prefill window stops before the LM head.
+    AssertEquals('linears of the window twin', LinearCount,
+      CheckInt4Linears(Engine.WindowNN, 'window twin', false));
+    FreeAndNil(Engine);
+
+    AssertAgreement('int4 gpu against itself', [], [], nil, nil);
+    AssertEquals('int4 gpu against itself: drift', 0.0, MaxRelDrift, 0.0);
+    AssertAgreement('prefill window 4', [], ['--prefill-window', '4'],
+      nil, nil);
+    AssertAgreement('QG12 GDN slabs', [], [], @GatedDeltaNetSlabsOn,
+      @SetGatedDeltaNetSlabsOn);
+    AssertAgreement('QG13 int4 half scales', [], [], @Int4HalfBlockScales,
+      @SetInt4HalfBlockScales);
+    AssertAgreement('QG9 residual fusion', [], [], @OpenCLFuseResidual,
+      @SetOpenCLFuseResidual);
+
+    // The CPU int4 forward multiplies int8 input codes, the OpenCL one FP32
+    // inputs: the drift is printed, not limited.
+    RunChatLogitAgreement(Dir, Int4Flags('--cpu', []),
+      Int4Flags('--gpu', []), '', Prompt, PositionCount, TokenCount,
+      MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+    WriteLn(Format('  int4 gpu against int4 cpu: MaxRelDrift=%.3e ' +
+      'ArgmaxAgree=%d/%d FirstFreeRunDiff=%d/%d', [MaxRelDrift, ArgmaxAgree,
+      PositionCount, FirstFreeRunDiff, TokenCount]));
+  finally
+    SetInt4HalfBlockScales(HalfScalesWas);
+    Args.Free;
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // The greedy net's first reply id after prompt [1 2 3] is made the format's
 // end-of-turn token; the reply must stop there instead of at the 6-token cap.
 procedure TTestNeuralPretrained.TestChatEndOfTurnMarkerStops;
@@ -15732,6 +16329,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       ParsedOK := ParseArgs(Args, Opt);
       AssertTrue(Tag + 'chat options parse: ' + Opt.ErrorMsg, ParsedOK);
@@ -16345,9 +16946,53 @@ begin
     Engine := RunEngine(['--prefill-window', '4', '--prefill-tail-window', '4'],
       '--prefill-tail-window 4: must be below --prefill-window 4');
     Engine.Free;
+    // At --ctx 16 the default window of 16 is off, so a tail has no window.
     Engine := RunEngine(['--prefill-tail-window', '2'],
       '--prefill-tail-window 2: needs --prefill-window');
     Engine.Free;
+    Engine := RunEngine(['--ctx', '24', '--prefill-tail-window', '16'],
+      '--prefill-tail-window 16: must be below --prefill-window 16 (the default');
+    Engine.Free;
+    // No window flag: the default needs no error and no notice. At --ctx 16
+    // it turns itself off; above, it builds the width-16 twin and no tail.
+    Engine := RunEngine([]);
+    try
+      AssertTrue('default at --ctx 16: no twin', Engine.WindowNN = nil);
+      AssertEquals('default at --ctx 16: token by token', 0,
+        Engine.Opt.PrefillWindow);
+    finally
+      Engine.Free;
+    end;
+    Engine := RunEngine(['--ctx', '24']);
+    try
+      AssertTrue('default at --ctx 24: the width-16 twin',
+        Assigned(Engine.WindowNN));
+      AssertEquals('default window', 16, Engine.Opt.PrefillWindow);
+      AssertTrue('default: no tail twin', Engine.TailNN = nil);
+      AssertEquals('default: resolved to no tail twin', 1,
+        Engine.Opt.PrefillTailWindow);
+      AssertEquals('default: no tail-twin notice (' + FNotices + ')', 0,
+        Pos('no tail twin, the default tail width', FNotices));
+    finally
+      Engine.Free;
+    end;
+    // The same window typed keeps the notice.
+    Engine := RunEngine(['--ctx', '24', '--prefill-window', '16']);
+    try
+      AssertTrue('typed 16: the tail-twin notice',
+        Pos('no tail twin, the default tail width', FNotices) > 0);
+    finally
+      Engine.Free;
+    end;
+    // A tail typed alone runs under the default window.
+    Engine := RunEngine(['--ctx', '24', '--prefill-tail-window', '4']);
+    try
+      AssertEquals('tail under the default window', 16,
+        Engine.Opt.PrefillWindow);
+      AssertTrue('the width-4 tail twin', Assigned(Engine.TailNN));
+    finally
+      Engine.Free;
+    end;
     Engine := RunEngine(['--prefill-window', IntToStr(Ctx)],
       Format('--prefill-window %d: must be below the context of %d',
         [Ctx, Ctx]));
@@ -16392,6 +17037,18 @@ begin
     Args.Add('/tmp/model'); Args.Add('--prefill-window'); Args.Add('64');
     AssertTrue('--prefill-window 64 parses', ParseArgs(Args, Opt));
     AssertEquals('--prefill-window value', 64, Opt.PrefillWindow);
+    AssertTrue('a typed window is marked', Opt.PrefillWindowSet);
+    Args.Clear;
+    Args.Add('/tmp/model'); Args.Add('--prefill-window'); Args.Add('0');
+    AssertTrue('--prefill-window 0 parses', ParseArgs(Args, Opt));
+    AssertEquals('--prefill-window 0 is one token per forward', 0,
+      Opt.PrefillWindow);
+    Args.Clear;
+    Args.Add('/tmp/model');
+    AssertTrue('no window flag parses', ParseArgs(Args, Opt));
+    AssertEquals('the default window', 16, Opt.PrefillWindow);
+    AssertFalse('the default window is not marked typed',
+      Opt.PrefillWindowSet);
   finally
     Args.Free;
   end;
@@ -16450,7 +17107,7 @@ var
   Dir, ErrorMsg: string;
   Prompt: TNeuralIntegerArray;
   TokenPos: integer;
-  ReplyNoWindow, ReplyWindow: string;
+  ReplyNoWindow, ReplyWindow, ReplyDefault: string;
 
   function RunEngine(WindowLen: integer; out Reply: string): TChatEngine;
   var
@@ -16465,7 +17122,15 @@ var
       Args.Add('--serial');
       Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
       Args.Add('--max-new-tokens'); Args.Add('2');
-      Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      // WindowLen -1: no window flag, at a --ctx the default window fits.
+      if WindowLen >= 0 then
+      begin
+        Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      end
+      else
+      begin
+        Args.Add('--ctx'); Args.Add('24');
+      end;
       // A tail width without a window is a load error, so only the windowed
       // run asks for one.
       if WindowLen > 0 then
@@ -16502,6 +17167,20 @@ begin
     finally
       Engine.Free;
     end;
+    // The default window does not pay for a full second build: it turns
+    // itself off without a notice.
+    Engine := RunEngine(-1, ReplyDefault);
+    try
+      AssertTrue('default on mamba: no twin', Engine.WindowNN = nil);
+      AssertEquals('default on mamba: token by token', 0,
+        Engine.Opt.PrefillWindow);
+      AssertEquals('default on mamba: no full-second-build notice', 0,
+        Pos('full second build', FNotices));
+    finally
+      Engine.Free;
+    end;
+    AssertEquals('the default and token-by-token replies agree',
+      ReplyNoWindow, ReplyDefault);
     Engine := RunEngine(4, ReplyWindow);
     try
       AssertTrue('the fallback notice names the full second build',

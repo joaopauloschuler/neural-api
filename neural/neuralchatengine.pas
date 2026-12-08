@@ -103,9 +103,13 @@ const
 
   // Default width of the --prefill-window tail twin (--prefill-tail-window 0).
   // After the width-N windows at most T-1 tokens are left for the width-1
-  // single steps, the twin costs its activations only, and a 16-wide window
-  // is still a full launch of every kernel on the device.
+  // single steps, and a 16-wide window is still a full launch of every kernel
+  // on the device.
   csDefaultPrefillTailWindow = 16;
+  // --prefill-window N when the flag is not given. Not below the tail width
+  // above, so the default builds no tail twin. LoadModel turns this default
+  // (not a typed value) off where a twin cannot be built cheaply.
+  csDefaultPrefillWindow = 16;
   // --cache-checkpoints N: the store's size when the flag is not given, and
   // its cap.
   csDefaultCacheCheckpointsOpenCL = 16;
@@ -221,7 +225,10 @@ type
     Profile: boolean;            // per-layer-class forward timing to stderr after
                                  // each turn, prefill and decode reported apart;
                                  // for picking the next layer class to optimize
-    NoCacheReuse: boolean;       // force full re-prefill every turn (A/B + debug)
+    ProfileSync: boolean;        // --profile-sync: --profile with LayerProfiling
+                                 // on (the queue drained after every layer) and
+                                 // the per-group report (linears by shape)
+    NoCacheReuse: boolean;      // force full re-prefill every turn (A/B + debug)
     CacheCheckpoints: integer;   // --cache-checkpoints N: hybrid/recurrent nets
                                  // keep up to N recurrent-state checkpoints to
                                  // resume a prompt from. -1 = not given
@@ -278,6 +285,9 @@ type
                                  // twin costs its activations; a non-Llama
                                  // family falls back to a full second
                                  // build); 0 = one token per forward
+    PrefillWindowSet: boolean;   // --prefill-window was typed (ParseArgs);
+                                 // false = csDefaultPrefillWindow, which
+                                 // LoadModel turns off where it cannot apply
     PrefillTailWindow: integer;  // --prefill-tail-window T: a second, width-T
                                  // twin feeds the leftover of the width-N
                                  // windows T tokens per forward. 0 = auto
@@ -420,6 +430,28 @@ type
                                  // WindowSession (0 without --prefill-window)
     LastPrefillTailWindows: integer; // whole windows the last call fed
                                  // through TailSession (0 without a tail twin)
+    LastProfileReport: string;   // the --profile text the last call printed
+    // --profile-sync: the group of each layer of NN / WindowNN / TailNN for
+    // LayerGroupTimingReport (LinearShapeGroupNames), set by LoadModel.
+    NNGroupNames, WindowGroupNames, TailGroupNames: TStringArray;
+    LastPrefillMs: QWord;        // the last call's prefill and TTFT, the
+    LastTTFTMs: QWord;           // --stats values (0 when nothing was produced)
+    LastDecodeMs: QWord;         // the last call's decode after the first
+    LastDecodeTokens: integer;   // token: its time and token count (the
+                                 // --stats decode tok/s; 0 below 2 tokens)
+    // Tokenizer time of the last call, in MICROSECONDS (ChatClockMicroseconds;
+    // these spans are often below a millisecond). Set by ChatReply after its
+    // GenerateFromIds returns; a direct GenerateFromIds call leaves them 0.
+    LastEncodeUs: Int64;         // EncodeChat of the whole message list (chat
+    LastEncodeTokens: integer;   // template + encode) and the ids it made
+    LastBoundaryEncodeUs: Int64; // the message-boundary counts (prefixes of
+                                 // the list encoded again; 0 when no
+                                 // checkpoint or slot route needs them)
+    LastDetokenizeUs: Int64;     // GenerateFromIds: the Tokenizer.Decode /
+                                 // DecodeCount calls that turn the reply's ids
+                                 // into text, the per-step streaming pieces
+                                 // plus the final whole-reply decode (not the
+                                 // OnToken host time); any call sets it
     // Lifetime totals over every GenerateFromIds call of this engine, for a
     // host that reports usage for as long as it runs (the [stats] totals
     // lines). Input = prompt tokens and the prefill time; cached = the part
@@ -567,6 +599,9 @@ function EndOfTurnMarker(ChatFormat: TNeuralChatFormat): string;
 function AssembleMessages(const SystemPrompt: string;
   const History: TChatMessages): TChatMessages;
 function ArgMaxRow(Row: TNNetVolume): integer;
+// LayerGroupTimingReport group of each layer of NN: 'linear <neurons>x<input
+// depth>' for a TNNetPointwiseConvLinear, '' (its class name) for the rest.
+function LinearShapeGroupNames(NN: TNNet): TStringArray;
 function TailMatches(const Tokens: TNeuralIntegerArray; Len: integer;
   const Marker: TNeuralIntegerArray): boolean;
 function CommonPrefixLen(const A, B: TNeuralIntegerArray): integer;
@@ -607,12 +642,61 @@ function ReadConfigInt(const ConfigFile, Field: string;
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 procedure ApplySamplingDefaults(var Opt: TChatOptions;
   const Cfg: TGenConfigDefaults);
+// A microsecond clock for timing spans shorter than GetTickCount64's
+// millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
+// gettimeofday (not monotonic) on other Unix. Only differences mean anything.
+function ChatClockMicroseconds(): Int64;
 
 const
   // U+FFFD, emitted for bytes that never completed a sequence.
   Utf8ReplacementChar = #$EF#$BF#$BD;
 
 implementation
+
+{$IFDEF UNIX}
+uses
+  {$IFDEF LINUX}Linux, UnixType{$ELSE}Unix{$ENDIF};
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+// Declared here instead of using the Windows unit, whose names would shadow
+// SysUtils ones across this unit.
+function QueryPerformanceCounter(out Count: Int64): LongBool; stdcall;
+  external 'kernel32' name 'QueryPerformanceCounter';
+function QueryPerformanceFrequency(out Frequency: Int64): LongBool; stdcall;
+  external 'kernel32' name 'QueryPerformanceFrequency';
+{$ENDIF}
+
+function ChatClockMicroseconds(): Int64;
+{$IFDEF LINUX}
+var
+  Spec: timespec;
+begin
+  clock_gettime(CLOCK_MONOTONIC, @Spec);
+  Result := Int64(Spec.tv_sec) * 1000000 + Spec.tv_nsec div 1000;
+end;
+{$ELSE}{$IFDEF WINDOWS}
+var
+  Count, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Count);
+  QueryPerformanceFrequency(Frequency);
+  // Seconds and remainder apart, so Count * 1000000 cannot overflow.
+  Result := (Count div Frequency) * 1000000 +
+    (Count mod Frequency) * 1000000 div Frequency;
+end;
+{$ELSE}{$IFDEF UNIX}
+var
+  Time: TTimeVal;
+begin
+  fpgettimeofday(@Time, nil);
+  Result := Int64(Time.tv_sec) * 1000000 + Time.tv_usec;
+end;
+{$ELSE}
+begin
+  Result := Int64(GetTickCount64()) * 1000;
+end;
+{$ENDIF}{$ENDIF}{$ENDIF}
 
 procedure PrintChatOptionsHelp();
 begin
@@ -688,6 +772,14 @@ begin
   WriteLn('                        decode steps; ranks classes to optimize.');
   WriteLn('                        Also prints [sched]: layer-graph parallelism (graph');
   WriteLn('                        width, parallel vs serial passes, peak in-flight)');
+  WriteLn('                        With NEURAL_OPENCL_EVENT_PROFILE=1 it also prints');
+  WriteLn('                        the OpenCL kernel table: launches, execution and');
+  WriteLn('                        wait time per kernel name, from the queue events');
+  WriteLn('  --profile-sync        --profile, but the queue is drained after every');
+  WriteLn('                        layer (TNNet.LayerProfiling) and the report groups');
+  WriteLn('                        the layers: a linear by its shape ("linear');
+  WriteLn('                        <neurons>x<input depth>"), others by class, with');
+  WriteLn('                        transfers and OpenCL residency. Slower decode');
   WriteLn('  --no-cache-reuse      re-prefill the whole prompt each turn (default:');
   WriteLn('                        reuse the shared KV-cache prefix from last turn)');
   WriteLn('  --cache-checkpoints N  hybrid/recurrent nets (qwen3_5, mamba, ...): keep');
@@ -718,12 +810,19 @@ begin
   WriteLn('                        user message, in OpenCL memory under --gpu');
   WriteLn('                        (default 0 = off, ChatServer 4; N is 0 to 64)');
   WriteLn('  --prefill-window N    prefill the prompt N tokens per forward on a width-N');
-  WriteLn('                        twin of the net (default 0 = one token per forward;');
+  WriteLn('                        twin of the net (default ' +
+    IntToStr(csDefaultPrefillWindow) + '; 0 = one token per forward;');
   WriteLn('                        N is 0 or at least 2 and below the context, else');
   WriteLn('                        the program stops with an error before loading).');
+  WriteLn('                        The default turns itself off, without an error,');
+  WriteLn('                        when --ctx is not above it or when the model family');
+  WriteLn('                        would need the full second build (below).');
   WriteLn('                        The twin shares the loaded weights (in RAM and on');
-  WriteLn('                        the device) and the checkpoint is read once: it');
-  WriteLn('                        costs its activations only. Model families outside');
+  WriteLn('                        the device) and the checkpoint is read once; it');
+  WriteLn('                        holds its own activations, a second KV cache for');
+  WriteLn('                        the whole context and a copy of the state for the');
+  WriteLn('                        switch to the width-1 net (the startup notice');
+  WriteLn('                        gives the host MB). Model families outside');
   WriteLn('                        the Llama builder (llama, mistral, qwen*, gemma*,');
   WriteLn('                        phi3, ...) fall back to a full second build, which');
   WriteLn('                        the startup notice says. What the windows leave');
@@ -734,9 +833,11 @@ begin
   WriteLn('                        most T-1 tokens go one at a time (default 0 = auto,');
   WriteLn('                        ' + IntToStr(csDefaultPrefillTailWindow) +
     ' when that is below N; 1 = no tail twin). T must be');
-  WriteLn('                        below N and needs --prefill-window, else the program');
-  WriteLn('                        stops with an error. Shares the weights like the width-N twin;');
-  WriteLn('                        not built on the full-second-build fallback');
+  WriteLn('                        below N (the typed or the default window) and needs');
+  WriteLn('                        a window, else the program stops with an error.');
+  WriteLn('                        Shares the weights like the width-N twin and');
+  WriteLn('                        holds its own activations and KV cache; not built');
+  WriteLn('                        on the full-second-build fallback');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
   WriteLn('                        path also threads large conv/linear layers');
@@ -815,11 +916,13 @@ begin
   Result.ShowHelp := false;
   Result.Stats := false;
   Result.Profile := false;
+  Result.ProfileSync := false;
   Result.NoCacheReuse := false;
   Result.CacheCheckpoints := -1; // not given: LoadModel picks 16/8 (OpenCL/CPU)
   Result.KVSlots := -1; // not given: LoadModel uses DefaultKVSlots
   Result.DefaultKVSlots := 0; // no conversation slots unless asked for
-  Result.PrefillWindow := 0; // one token per prefill forward (--prefill-window N)
+  Result.PrefillWindow := csDefaultPrefillWindow; // --prefill-window N
+  Result.PrefillWindowSet := false;
   Result.PrefillTailWindow := 0; // auto (--prefill-tail-window T)
   Result.KVInt8 := false;    // resolved after parsing: follows the weight mode
   Result.KVInt8Set := false; // unless --kv-int8/--kv-fp32 picked explicitly
@@ -905,6 +1008,11 @@ begin
     else if Arg = '--max-fast-memory' then Opt.LowMemory := false
     else if Arg = '--stats' then Opt.Stats := true
     else if Arg = '--profile' then Opt.Profile := true
+    else if Arg = '--profile-sync' then
+    begin
+      Opt.Profile := true;
+      Opt.ProfileSync := true;
+    end
     else if Arg = '--no-cache-reuse' then Opt.NoCacheReuse := true
     else if Arg = '--cache-checkpoints' then
     begin
@@ -937,6 +1045,7 @@ begin
         exit(false);
       end;
       Opt.PrefillWindow := IVal;
+      Opt.PrefillWindowSet := true;
     end
     else if Arg = '--prefill-tail-window' then
     begin
@@ -1166,6 +1275,26 @@ begin
       Best := Row.FData[Cnt];
       Result := Cnt;
     end;
+end;
+
+function LinearShapeGroupNames(NN: TNNet): TStringArray;
+var
+  Layer: TNNetLayer;
+  LayerPos, MaxLayerPos: integer;
+begin
+  Result := nil;
+  if NN = nil then exit;
+  MaxLayerPos := NN.GetLastLayerIdx();
+  SetLength(Result, MaxLayerPos + 1);
+  for LayerPos := 0 to MaxLayerPos do
+  begin
+    Layer := NN.Layers[LayerPos];
+    if (Layer is TNNetPointwiseConvLinear) and Assigned(Layer.PrevLayer) then
+      Result[LayerPos] := Format('linear %dx%d', [Layer.Output.Depth,
+        Layer.PrevLayer.Output.Depth])
+    else
+      Result[LayerPos] := '';
+  end;
 end;
 
 // True when the tail of Tokens[0..Len-1] equals Marker.
@@ -1556,6 +1685,14 @@ begin
   LastPrefillTokens := 0;
   LastPrefillWindows := 0;
   LastPrefillTailWindows := 0;
+  LastPrefillMs := 0;
+  LastTTFTMs := 0;
+  LastDecodeMs := 0;
+  LastDecodeTokens := 0;
+  LastEncodeUs := 0;
+  LastEncodeTokens := 0;
+  LastBoundaryEncodeUs := 0;
+  LastDetokenizeUs := 0;
   TotalInputTokens := 0;
   TotalCachedInputTokens := 0;
   TotalInputMs := 0;
@@ -2109,9 +2246,12 @@ var
   TwinBytes: int64;             // the prefill twins' NonWeightBytes
   CheckpointsGiven: boolean;    // --cache-checkpoints N was on the command line
   KVSlotsGiven: boolean;        // --kv-slots N was on the command line
+  PrefillWindowIsDefault: boolean; // csDefaultPrefillWindow, not typed
   OpenCLOn: boolean;            // OpenCL offload is live (not fallen back)
   {$IFDEF OpenCL}
   OpenCLProblem: string;        // why --gpu fell back to the CPU
+  Int4Layers, HalfScaleLayers: integer; // int4 layers of NN after the
+                                // upload; of those, with half block scales
   {$ENDIF}
   SlotPos: integer;
 begin
@@ -2195,10 +2335,37 @@ begin
       [Opt.CtxLen]));
   end;
 
+  // The OpenCL device is picked before the build: the default prefill window
+  // below depends on whether OpenCL is on. EnableOpenCL runs after the build.
+  {$IFDEF OpenCL}
+  GpuCL := nil;
+  if Opt.Gpu then
+  begin
+    GpuCL := TEasyOpenCL.Create();
+    if not GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
+      OpenCLProblem) then
+    begin
+      Notice('[--gpu: ' + OpenCLProblem + ' - falling back to CPU]');
+      FreeAndNil(GpuCL);
+    end
+    else
+      Notice('[--gpu: OpenCL on ' + GpuCL.PlatformNames[Opt.GpuPlatform] +
+        ' / ' + GpuCL.DeviceNames[Opt.GpuDevice] + ']');
+  end;
+  {$ENDIF}
+  OpenCLOn := {$IFDEF OpenCL}Assigned(GpuCL){$ELSE}false{$ENDIF};
+  ModelType := ReadModelType(IncludeTrailingPathDelimiter(Opt.ModelDir) +
+    'config.json');
+  if ModelType = '' then ModelType := 'unknown';
   // A window must leave room in the cache for at least one more token: the
   // prompt is at most CtxLen-1 tokens and the last one is never prefilled.
   // A value the user typed that cannot be honoured is an error, not a
   // notice: a silently ignored window costs a full model load to discover.
+  // The default window was not typed, so a tiny --ctx turns it off instead.
+  PrefillWindowIsDefault := (not Opt.PrefillWindowSet) and
+    (Opt.PrefillWindow = csDefaultPrefillWindow);
+  if PrefillWindowIsDefault and (Opt.PrefillWindow >= Opt.CtxLen) then
+    Opt.PrefillWindow := 0;
   if Opt.PrefillWindow >= Opt.CtxLen then
   begin
     ErrorMsg := Format('--prefill-window %d: must be below the context of' +
@@ -2212,8 +2379,12 @@ begin
   begin
     if Opt.PrefillTailWindow > 1 then
     begin
+      if PrefillWindowIsDefault then Line := Format(' (the default window' +
+        ' %d is off: --ctx %d is not above it)',
+        [csDefaultPrefillWindow, Opt.CtxLen])
+      else Line := '';
       ErrorMsg := Format('--prefill-tail-window %d: needs --prefill-window N' +
-        ' with N above it', [Opt.PrefillTailWindow]);
+        ' with N above it%s', [Opt.PrefillTailWindow, Line]);
       FreeAndNil(Tokenizer);
       exit;
     end;
@@ -2225,17 +2396,22 @@ begin
       Opt.PrefillTailWindow := csDefaultPrefillTailWindow
     else
     begin
-      Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
-        ' width %d is not below it (--prefill-tail-window T picks one)]',
-        [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
+      // Every start with the default window would print it: typed only.
+      if not PrefillWindowIsDefault then
+        Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
+          ' width %d is not below it (--prefill-tail-window T picks one)]',
+          [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
       Opt.PrefillTailWindow := 1;
     end;
   end
   else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
   begin
+    if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
+      ' --prefill-window N, or 1 builds no tail twin)'
+    else Line := ' (1 builds no tail twin)';
     ErrorMsg := Format('--prefill-tail-window %d: must be below' +
-      ' --prefill-window %d (1 builds no tail twin)',
-      [Opt.PrefillTailWindow, Opt.PrefillWindow]);
+      ' --prefill-window %d%s',
+      [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
     FreeAndNil(Tokenizer);
     exit;
   end;
@@ -2261,7 +2437,6 @@ begin
   end;
 
   {$IFDEF OpenCL}
-  GpuCL := nil;
   if Opt.Gpu and Opt.LowMemory then
   begin
     Notice('[--low-memory ignored: incompatible with --gpu]');
@@ -2330,9 +2505,6 @@ begin
 
     Notice('Loading ' + Opt.ModelDir + ' ...');
     LoadStart := GetTickCount64();
-    ModelType := ReadModelType(IncludeTrailingPathDelimiter(Opt.ModelDir) +
-      'config.json');
-    if ModelType = '' then ModelType := 'unknown';
     // Built at INPUT WIDTH 1 (pSeqLen=1): streamed decode feeds one token per
     // forward and the KV cache (budget = CtxLen, set on the session below) holds
     // the context. SeqLen is the cache budget, NOT the built input width.
@@ -2357,7 +2529,19 @@ begin
       // (BuildFromPretrained with pWeightOwner: one checkpoint read, no weight
       // storage of its own) once NN's weight state is final, below. Families the
       // Llama builder does not cover take the full second build here instead;
-      // that twin then follows every step NN takes.
+      // that twin then follows every step NN takes. The default window does
+      // not pay for a second copy of the weights: it turns itself off.
+      if PrefillWindowIsDefault and (Opt.PrefillWindow > 0) and
+        (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+      begin
+        if Opt.PrefillTailWindow > 1 then
+          Notice(Format('[--prefill-tail-window %d ignored: model_type "%s"' +
+            ' is outside the Llama builder, so the default prefill window is' +
+            ' off (--prefill-window N builds a full second copy)]',
+            [Opt.PrefillTailWindow, ModelType]));
+        Opt.PrefillWindow := 0;
+        Opt.PrefillTailWindow := 1;
+      end;
       WindowBorrowsWeights := (Opt.PrefillWindow > 0) and
         PretrainedModelTypeCanBorrowWeights(ModelType);
       if (Opt.PrefillWindow > 0) and (not WindowBorrowsWeights) then
@@ -2450,7 +2634,7 @@ begin
         Line := Format(' and the width-%d tail twin', [Opt.PrefillTailWindow]);
       Notice(Format('[--prefill-window %d: width-%d twin%s built in %.1fs' +
         ' sharing the loaded weights (checkpoint read once; the twins hold' +
-        ' %d weights of their own and cost their activations only)]',
+        ' %d weights of their own, plus their activations and KV caches)]',
         [Opt.PrefillWindow, Opt.PrefillWindow, Line,
          (GetTickCount64() - LoadStart) / 1000, WindowNN.CountWeights()]));
     end;
@@ -2465,59 +2649,86 @@ begin
   // overrides --low-memory on those layers. With --int8 the layers instead
   // arm the resident int8 device mode (cai_dot_product_int8): the quantized
   // codes + per-row scales are uploaded once and stay on the device.
-  if Opt.Gpu then
+  if Assigned(GpuCL) then
   begin
-    GpuCL := TEasyOpenCL.Create();
-    if not GpuCL.SelectPlatformAndDevice(Opt.GpuPlatform, Opt.GpuDevice,
-      OpenCLProblem) then
+    if not Opt.GpuSharedKernel then
+      Notice('[--no-gpu-shared-kernel: per-layer kernels and command queues - ' +
+        'each layer waits for its sources, so --profile charges GPU time to ' +
+        'layers instead of the queue drain; slower than shared]');
+    if Opt.WeightMode = cwmInt4 then
+      Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
+        ' packed codes at half the int8 traffic; activations stay FP32]');
+    if Opt.ExperimentalFP16 then
+      Notice('[--experimental-fp16: under construction -' +
+        ' half-precision activations in the int8 matmuls; weights stay' +
+        ' int8, logits are not bit-exact. A device that rejects' +
+        ' cai_dot_product_int8_h keeps the FP32 activations]');
+    LoadStart := GetTickCount64();
+    // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
+    // half kernel, so it must be assigned before the call below: that is
+    // what sizes the half B buffer, and a later write does nothing.
+    NN.OpenCLFP16 := Opt.ExperimentalFP16;
+    // No chat code reads a linear's output: the hidden state is the final
+    // norm's. The twins are not armed: their tiled grid never fuses.
+    NN.FuseOpenCLResidualSums := true;
+    NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+      GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+    if Assigned(WindowNN) then
     begin
-      Notice('[--gpu: ' + OpenCLProblem + ' - falling back to CPU]');
-      FreeAndNil(GpuCL);
-    end
-    else
+      WindowNN.OpenCLFP16 := Opt.ExperimentalFP16;
+      // A borrowing twin must live in NN's OpenCL context to retain
+      // NN's resident codes (a context of its own cannot share cl_mem).
+      if WindowBorrowsWeights then
+        WindowNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel)
+      else
+        WindowNN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
+          GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
+    end;
+    if Assigned(TailNN) then // only built when it borrows
     begin
-      Notice('[--gpu: OpenCL on ' + GpuCL.PlatformNames[Opt.GpuPlatform] +
-        ' / ' + GpuCL.DeviceNames[Opt.GpuDevice] + ']');
-      if not Opt.GpuSharedKernel then
-        Notice('[--no-gpu-shared-kernel: per-layer kernels and command queues - ' +
-          'each layer waits for its sources, so --profile charges GPU time to ' +
-          'layers instead of the queue drain; slower than shared]');
-      if Opt.WeightMode = cwmInt4 then
-        Notice('[--int4 with --gpu: cai_dot_product_int4_splitk reads the' +
-          ' packed codes at half the int8 traffic; activations stay FP32]');
-      if Opt.ExperimentalFP16 then
-        Notice('[--experimental-fp16: under construction -' +
-          ' half-precision activations in the int8 matmuls; weights stay' +
-          ' int8, logits are not bit-exact. A device that rejects' +
-          ' cai_dot_product_int8_h keeps the FP32 activations]');
-      LoadStart := GetTickCount64();
-      // Read by TNNetLayerConcatedWeights.EnableOpenCL when it acquires the
-      // half kernel, so it must be assigned before the call below: that is
-      // what sizes the half B buffer, and a later write does nothing.
-      NN.OpenCLFP16 := Opt.ExperimentalFP16;
-      NN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-        GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
-      if Assigned(WindowNN) then
-      begin
-        WindowNN.OpenCLFP16 := Opt.ExperimentalFP16;
-        // A borrowing twin must live in NN's OpenCL context to retain
-        // NN's resident codes (a context of its own cannot share cl_mem).
-        if WindowBorrowsWeights then
-          WindowNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel)
-        else
-          WindowNN.EnableOpenCL(GpuCL.PlatformIds[Opt.GpuPlatform],
-            GpuCL.Devices[Opt.GpuDevice], Opt.GpuSharedKernel);
-      end;
-      if Assigned(TailNN) then // only built when it borrows
-      begin
-        TailNN.OpenCLFP16 := Opt.ExperimentalFP16;
-        TailNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
-      end;
-      Notice(Format('GPU weights uploaded in %.1fs.',
-        [(GetTickCount64() - LoadStart) / 1000]));
+      TailNN.OpenCLFP16 := Opt.ExperimentalFP16;
+      TailNN.EnableOpenCLInContextOf(NN, Opt.GpuSharedKernel);
+    end;
+    Notice(Format('GPU weights uploaded in %.1fs.',
+      [(GetTickCount64() - LoadStart) / 1000]));
+    if Opt.WeightMode = cwmInt4 then
+    begin
+      Int4Layers := 0;
+      HalfScaleLayers := 0;
+      for Cnt := 0 to NN.CountLayers() - 1 do
+        if (NN.Layers[Cnt] is TNNetLayerConcatedWeights) and
+          TNNetLayerConcatedWeights(NN.Layers[Cnt]).WeightsQuantizedInt4 then
+        begin
+          Inc(Int4Layers);
+          if NN.Layers[Cnt].OpenCLHalfBlockScales() then
+            Inc(HalfScaleLayers);
+        end;
+      // PrepareForComputeInt4 keeps FP32 scales for a layer with a scale a
+      // half cannot store exactly, so the logits do not change.
+      Notice(Format('[--int4 with --gpu: block scales stored as half in %d of' +
+        ' %d int4 layers, where every scale is exact in half' +
+        ' (NEURAL_INT4_HALF_SCALES=0 keeps FP32)]',
+        [HalfScaleLayers, Int4Layers]));
     end;
   end;
   {$ENDIF}
+
+  // After EnableOpenCL: SetLayerProfiling caches each layer's OpenCL sources.
+  if Opt.ProfileSync then
+  begin
+    NN.LayerProfiling := true;
+    NNGroupNames := LinearShapeGroupNames(NN);
+    if Assigned(WindowNN) then
+    begin
+      WindowNN.LayerProfiling := true;
+      WindowGroupNames := LinearShapeGroupNames(WindowNN);
+    end;
+    if Assigned(TailNN) then
+    begin
+      TailNN.LayerProfiling := true;
+      TailGroupNames := LinearShapeGroupNames(TailNN);
+    end;
+  end;
 
   // After BuildQuantInt8/QuantizeWeightsInt8 (an FP32 layer is skipped) and
   // after EnableOpenCL (the CPU verdict is what routes to the int8 x int8
@@ -2621,7 +2832,6 @@ begin
   SetLength(CachedTokens, 0);
   // --cache-checkpoints: resolved here because the default follows the
   // OpenCL decision above (a fallen-back --gpu counts as CPU).
-  OpenCLOn := {$IFDEF OpenCL}Assigned(GpuCL){$ELSE}false{$ENDIF};
   if Opt.CacheCheckpoints < 0 then
   begin
     if OpenCLOn then Opt.CacheCheckpoints := csDefaultCacheCheckpointsOpenCL
@@ -2793,10 +3003,16 @@ var
   PromptIds: TNeuralIntegerArray;
   SystemTokens, LastUserTokens: integer;
   AllButLastTwoTokens, FirstHalfTokens: integer;
+  // Tokenizer timing (microseconds), kept in locals because GenerateFromIds
+  // zeroes the Last* fields; copied to LastEncodeUs etc. after it returns.
+  EncodeStartUs, EncodeUs, BoundaryStartUs, BoundaryUs: Int64;
 begin
+  EncodeStartUs := ChatClockMicroseconds();
   PromptIds := EncodeChat(Tokenizer, ChatFormat, Msgs,
     ChatTemplateOptions({AddGenerationPrompt=}true,
       {ContinueFinalMessage=}false, GenOpt.ReasoningEffort));
+  BoundaryStartUs := ChatClockMicroseconds();
+  EncodeUs := BoundaryStartUs - EncodeStartUs;
   SystemTokens := 0;
   LastUserTokens := 0;
   AllButLastTwoTokens := 0;
@@ -2817,8 +3033,12 @@ begin
         PromptIds, GenOpt);
     end;
   end;
+  BoundaryUs := ChatClockMicroseconds() - BoundaryStartUs;
   Result := GenerateFromIds(PromptIds, GenOpt, SystemTokens, LastUserTokens,
     AllButLastTwoTokens, FirstHalfTokens);
+  LastEncodeUs := EncodeUs;
+  LastEncodeTokens := Length(PromptIds);
+  LastBoundaryEncodeUs := BoundaryUs;
 end;
 
 function TChatEngine.CountLastUserTokens(const Msgs: TChatMessages;
@@ -3101,6 +3321,7 @@ var
   // (repetition penalty), the sampler, the detokenize + emit, and the rest.
   PhaseMark, StepMark: TDateTime;
   ForwardMs, SoftMaxMs, ChainMs, SamplerMs, EmitMs, StepMs: double;
+  DetokStartUs: Int64;         // ChatClockMicroseconds before a decode call
   function PhaseElapsedMs(): double;
   var
     NowMark: TDateTime;
@@ -3109,6 +3330,37 @@ var
     Result := (NowMark - PhaseMark) * MSecsPerDay;
     PhaseMark := NowMark;
   end;
+  // --profile output: to stderr and into LastProfileReport.
+  procedure ProfileWrite(const Text: string);
+  begin
+    Write(StdErr, Text);
+    LastProfileReport := LastProfileReport + Text;
+  end;
+  // Net's layer report over PassCount forwards (per group under
+  // --profile-sync, per class otherwise) and its [sched] line.
+  procedure ProfileWriteNet(Net: TNNet; const GroupNames: TStringArray;
+    PassCount: integer);
+  begin
+    if GenOpt.ProfileSync
+      then ProfileWrite(TNNet.LayerGroupTimingReport(Net, GroupNames,
+        PassCount))
+      else ProfileWrite(TNNet.LayerClassTimingReport(Net));
+    ProfileWrite('[sched] ' + Net.SchedulerStatsReport() + LineEnding);
+  end;
+  // The OpenCL kernel table since ClearOpenCLKernelProfile; nothing when no
+  // launch was timed (NEURAL_OPENCL_EVENT_PROFILE off, or no OpenCL).
+  procedure ProfileWriteKernels(PassCount: integer);
+  {$IFDEF OpenCL}
+  var
+    KernelReport: string;
+  begin
+    KernelReport := OpenCLKernelProfileReport(PassCount);
+    if KernelReport <> '' then ProfileWrite(KernelReport);
+  end;
+  {$ELSE}
+  begin
+  end;
+  {$ENDIF}
   // Folds Tokens into CaptureHash up to FedPos; the captures and points of
   // one call come at increasing positions.
   procedure AdvanceCaptureHash(FedPos: integer);
@@ -3219,6 +3471,14 @@ begin
   LastPrefillTokens := 0;
   LastPrefillWindows := 0;
   LastPrefillTailWindows := 0;
+  LastPrefillMs := 0;
+  LastTTFTMs := 0;
+  LastDecodeMs := 0;
+  LastDecodeTokens := 0;
+  LastEncodeUs := 0;
+  LastEncodeTokens := 0;
+  LastBoundaryEncodeUs := 0;
+  LastDetokenizeUs := 0;
   Len := Length(PromptIds);
   // An empty prompt has no last token to feed as the first decode step's
   // input (a BOS-less tokenizer encodes '' to zero ids): decoding cannot
@@ -3303,8 +3563,12 @@ begin
   // --profile: the prefill gets its own layer-class report, so both nets
   // start this call with clean timers (the twin runs the windows, NN the
   // tail).
+  LastProfileReport := '';
   if GenOpt.Profile then
   begin
+    {$IFDEF OpenCL}
+    ClearOpenCLKernelProfile();
+    {$ENDIF}
     NN.ClearTime();
     NN.ResetSchedulerStats();
     if Assigned(WindowNN) then
@@ -3488,43 +3752,45 @@ begin
     begin
       if PrefillTokens > 0 then
       begin
-        WriteLn(StdErr);
-        Write(StdErr, Format('[profile] prefill: %d tokens in %d ms',
+        ProfileWrite(LineEnding);
+        ProfileWrite(Format('[profile] prefill: %d tokens in %d ms',
           [PrefillTokens, TPrefillEnd - TStart]));
         if WindowLen > 0 then
         begin
-          Write(StdErr, Format(' (%d windows of %d', [LastPrefillWindows,
+          ProfileWrite(Format(' (%d windows of %d', [LastPrefillWindows,
             WindowLen]));
           if TailLen > 0 then
-            Write(StdErr, Format(', %d tail windows of %d',
+            ProfileWrite(Format(', %d tail windows of %d',
               [LastPrefillTailWindows, TailLen]));
-          Write(StdErr, Format(', %d single steps)', [SingleSteps]));
+          ProfileWrite(Format(', %d single steps)', [SingleSteps]));
         end;
-        WriteLn(StdErr);
+        ProfileWrite(LineEnding);
         if LastPrefillWindows > 0 then
         begin
-          WriteLn(StdErr, Format('[profile] width-%d twin: %d windows',
-            [WindowLen, LastPrefillWindows]));
-          Write(StdErr, TNNet.LayerClassTimingReport(WindowNN));
-          WriteLn(StdErr, '[sched] ', WindowNN.SchedulerStatsReport());
+          ProfileWrite(Format('[profile] width-%d twin: %d windows',
+            [WindowLen, LastPrefillWindows]) + LineEnding);
+          ProfileWriteNet(WindowNN, WindowGroupNames, LastPrefillWindows);
         end;
         if LastPrefillTailWindows > 0 then
         begin
-          WriteLn(StdErr, Format('[profile] width-%d tail twin: %d windows',
-            [TailLen, LastPrefillTailWindows]));
-          Write(StdErr, TNNet.LayerClassTimingReport(TailNN));
-          WriteLn(StdErr, '[sched] ', TailNN.SchedulerStatsReport());
+          ProfileWrite(Format('[profile] width-%d tail twin: %d windows',
+            [TailLen, LastPrefillTailWindows]) + LineEnding);
+          ProfileWriteNet(TailNN, TailGroupNames, LastPrefillTailWindows);
         end;
         if SingleSteps > 0 then
         begin
           if WindowLen > 0 then
-            WriteLn(StdErr, Format('[profile] width-1 net: %d single steps',
-              [SingleSteps]));
-          Write(StdErr, TNNet.LayerClassTimingReport(NN));
-          WriteLn(StdErr, '[sched] ', NN.SchedulerStatsReport());
+            ProfileWrite(Format('[profile] width-1 net: %d single steps',
+              [SingleSteps]) + LineEnding);
+          ProfileWriteNet(NN, NNGroupNames, SingleSteps);
         end;
+        // One kernel table for every net of the prefill; a pass = a token.
+        ProfileWriteKernels(PrefillTokens);
         Flush(StdErr);
       end;
+      {$IFDEF OpenCL}
+      ClearOpenCLKernelProfile();
+      {$ENDIF}
       NN.ClearTime();
       NN.ResetSchedulerStats();
     end;
@@ -3598,7 +3864,9 @@ begin
         // straddles two tokens - that is what the old whole-string diff
         // emitted too, byte for byte.
         OneId[0] := NewToken;
+        DetokStartUs := ChatClockMicroseconds();
         Piece := Tokenizer.Decode(OneId, {SkipSpecialTokens=}true);
+        Inc(LastDetokenizeUs, ChatClockMicroseconds() - DetokStartUs);
         if Piece <> '' then
         begin
           EmitToken(Piece);
@@ -3610,8 +3878,10 @@ begin
         // Non-concatenative decoder: re-decode the whole generated region and
         // emit the delta. The join/cleanup can rewrite the tail, so only emit
         // while the previous text is still a prefix.
+        DetokStartUs := ChatClockMicroseconds();
         Decoded := Tokenizer.DecodeCount(Generated, GenCount,
           {SkipSpecialTokens=}true);
+        Inc(LastDetokenizeUs, ChatClockMicroseconds() - DetokStartUs);
         DecLen := Length(Decoded);
         if (DecLen > EmLen) and
           ((EmLen = 0) or CompareMem(@Decoded[1], @Emitted[1], EmLen)) then
@@ -3625,8 +3895,10 @@ begin
       StepMs := StepMs + (Now() - StepMark) * MSecsPerDay;
     end;
     LastCompletionTokens := Produced;
+    DetokStartUs := ChatClockMicroseconds();
     Result := Tokenizer.DecodeCount(Generated, GenCount,
       {SkipSpecialTokens=}true);
+    Inc(LastDetokenizeUs, ChatClockMicroseconds() - DetokStartUs);
     // Anything the prefix-guard held back (or trimmed markers shortened). On
     // the incremental path the emitted text is by construction the decode of
     // a PREFIX of Generated, so a longer Result always extends it.
@@ -3667,6 +3939,13 @@ begin
       TotalInputMs := TotalInputMs + PrefillMs;
       Inc(TotalOutputTokens, Produced);
       TotalOutputMs := TotalOutputMs + (TEnd - TPrefillEnd);
+      LastPrefillMs := TPrefillEnd - TStart;
+      LastTTFTMs := TFirst - TStart;
+      if Produced > 1 then
+      begin
+        LastDecodeMs := TEnd - TFirst;
+        LastDecodeTokens := Produced - 1;
+      end;
       if LastResumeRoute = crrCheckpoint then
         Inc(CheckpointResumes[ResumedCheckpointKind]);
     end;
@@ -3777,13 +4056,12 @@ begin
     // the actionable signal for picking the next class to optimize (e.g. OpenCL).
     if GenOpt.Profile and (Produced > 0) then
     begin
-      WriteLn(StdErr);
-      Write(StdErr, TNNet.LayerClassTimingReport(NN));
-      // Layer-graph scheduler parallelism for this call's decode steps: how
-      // wide the graph is, how often the parallel path ran vs the serial
-      // fallback, and how much overlap it actually achieved (peak in-flight,
+      ProfileWrite(LineEnding);
+      // The [sched] line: layer-graph scheduler parallelism for this call's
+      // decode steps (graph width, parallel vs serial passes, peak in-flight,
       // share of layers computed off the primary worker).
-      WriteLn(StdErr, '[sched] ', NN.SchedulerStatsReport());
+      ProfileWriteNet(NN, NNGroupNames, Produced);
+      ProfileWriteKernels(Produced);
       Flush(StdErr);
     end;
   finally

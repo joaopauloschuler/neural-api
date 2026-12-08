@@ -142,8 +142,7 @@ begin
     try
       Args.AddStrings([FixturePath(ModelDir), '--greedy', '--fp32', '--cpu', '--serial',
         '--ctx', IntToStr(csKevContext), '--max-new-tokens', '3']);
-      if PrefillWindow > 0 then
-        Args.AddStrings(['--prefill-window', IntToStr(PrefillWindow)]);
+      Args.AddStrings(['--prefill-window', IntToStr(PrefillWindow)]);
       AssertTrue('chat options parse', ParseArgs(Args, Opt));
       if AdapterDir <> '' then Opt.LoRAAdapterDir := FixturePath(AdapterDir);
       Opt.OmitLMHead := OmitLMHead;
