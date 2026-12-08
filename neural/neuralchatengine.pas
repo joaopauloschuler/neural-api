@@ -432,6 +432,19 @@ type
     LastDecodeMs: QWord;         // the last call's decode after the first
     LastDecodeTokens: integer;   // token: its time and token count (the
                                  // --stats decode tok/s; 0 below 2 tokens)
+    // Tokenizer time of the last call, in MICROSECONDS (ChatClockMicroseconds;
+    // these spans are often below a millisecond). Set by ChatReply after its
+    // GenerateFromIds returns; a direct GenerateFromIds call leaves them 0.
+    LastEncodeUs: Int64;         // EncodeChat of the whole message list (chat
+    LastEncodeTokens: integer;   // template + encode) and the ids it made
+    LastBoundaryEncodeUs: Int64; // the message-boundary counts (prefixes of
+                                 // the list encoded again; 0 when no
+                                 // checkpoint or slot route needs them)
+    LastDetokenizeUs: Int64;     // GenerateFromIds: the Tokenizer.Decode /
+                                 // DecodeCount calls that turn the reply's ids
+                                 // into text, the per-step streaming pieces
+                                 // plus the final whole-reply decode (not the
+                                 // OnToken host time); any call sets it
     // Lifetime totals over every GenerateFromIds call of this engine, for a
     // host that reports usage for as long as it runs (the [stats] totals
     // lines). Input = prompt tokens and the prefill time; cached = the part
@@ -619,12 +632,61 @@ function ReadConfigInt(const ConfigFile, Field: string;
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 procedure ApplySamplingDefaults(var Opt: TChatOptions;
   const Cfg: TGenConfigDefaults);
+// A microsecond clock for timing spans shorter than GetTickCount64's
+// millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
+// gettimeofday (not monotonic) on other Unix. Only differences mean anything.
+function ChatClockMicroseconds(): Int64;
 
 const
   // U+FFFD, emitted for bytes that never completed a sequence.
   Utf8ReplacementChar = #$EF#$BF#$BD;
 
 implementation
+
+{$IFDEF UNIX}
+uses
+  {$IFDEF LINUX}Linux, UnixType{$ELSE}Unix{$ENDIF};
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+// Declared here instead of using the Windows unit, whose names would shadow
+// SysUtils ones across this unit.
+function QueryPerformanceCounter(out Count: Int64): LongBool; stdcall;
+  external 'kernel32' name 'QueryPerformanceCounter';
+function QueryPerformanceFrequency(out Frequency: Int64): LongBool; stdcall;
+  external 'kernel32' name 'QueryPerformanceFrequency';
+{$ENDIF}
+
+function ChatClockMicroseconds(): Int64;
+{$IFDEF LINUX}
+var
+  Spec: timespec;
+begin
+  clock_gettime(CLOCK_MONOTONIC, @Spec);
+  Result := Int64(Spec.tv_sec) * 1000000 + Spec.tv_nsec div 1000;
+end;
+{$ELSE}{$IFDEF WINDOWS}
+var
+  Count, Frequency: Int64;
+begin
+  QueryPerformanceCounter(Count);
+  QueryPerformanceFrequency(Frequency);
+  // Seconds and remainder apart, so Count * 1000000 cannot overflow.
+  Result := (Count div Frequency) * 1000000 +
+    (Count mod Frequency) * 1000000 div Frequency;
+end;
+{$ELSE}{$IFDEF UNIX}
+var
+  Time: TTimeVal;
+begin
+  fpgettimeofday(@Time, nil);
+  Result := Int64(Time.tv_sec) * 1000000 + Time.tv_usec;
+end;
+{$ELSE}
+begin
+  Result := Int64(GetTickCount64()) * 1000;
+end;
+{$ENDIF}{$ENDIF}{$ENDIF}
 
 procedure PrintChatOptionsHelp();
 begin
@@ -1579,6 +1641,10 @@ begin
   LastTTFTMs := 0;
   LastDecodeMs := 0;
   LastDecodeTokens := 0;
+  LastEncodeUs := 0;
+  LastEncodeTokens := 0;
+  LastBoundaryEncodeUs := 0;
+  LastDetokenizeUs := 0;
   TotalInputTokens := 0;
   TotalCachedInputTokens := 0;
   TotalInputMs := 0;
@@ -2843,10 +2909,16 @@ var
   PromptIds: TNeuralIntegerArray;
   SystemTokens, LastUserTokens: integer;
   AllButLastTwoTokens, FirstHalfTokens: integer;
+  // Tokenizer timing (microseconds), kept in locals because GenerateFromIds
+  // zeroes the Last* fields; copied to LastEncodeUs etc. after it returns.
+  EncodeStartUs, EncodeUs, BoundaryStartUs, BoundaryUs: Int64;
 begin
+  EncodeStartUs := ChatClockMicroseconds();
   PromptIds := EncodeChat(Tokenizer, ChatFormat, Msgs,
     ChatTemplateOptions({AddGenerationPrompt=}true,
       {ContinueFinalMessage=}false, GenOpt.ReasoningEffort));
+  BoundaryStartUs := ChatClockMicroseconds();
+  EncodeUs := BoundaryStartUs - EncodeStartUs;
   SystemTokens := 0;
   LastUserTokens := 0;
   AllButLastTwoTokens := 0;
@@ -2867,8 +2939,12 @@ begin
         PromptIds, GenOpt);
     end;
   end;
+  BoundaryUs := ChatClockMicroseconds() - BoundaryStartUs;
   Result := GenerateFromIds(PromptIds, GenOpt, SystemTokens, LastUserTokens,
     AllButLastTwoTokens, FirstHalfTokens);
+  LastEncodeUs := EncodeUs;
+  LastEncodeTokens := Length(PromptIds);
+  LastBoundaryEncodeUs := BoundaryUs;
 end;
 
 function TChatEngine.CountLastUserTokens(const Msgs: TChatMessages;
@@ -3151,6 +3227,7 @@ var
   // (repetition penalty), the sampler, the detokenize + emit, and the rest.
   PhaseMark, StepMark: TDateTime;
   ForwardMs, SoftMaxMs, ChainMs, SamplerMs, EmitMs, StepMs: double;
+  DetokStartUs: Int64;         // ChatClockMicroseconds before a decode call
   function PhaseElapsedMs(): double;
   var
     NowMark: TDateTime;
@@ -3273,6 +3350,10 @@ begin
   LastTTFTMs := 0;
   LastDecodeMs := 0;
   LastDecodeTokens := 0;
+  LastEncodeUs := 0;
+  LastEncodeTokens := 0;
+  LastBoundaryEncodeUs := 0;
+  LastDetokenizeUs := 0;
   Len := Length(PromptIds);
   // An empty prompt has no last token to feed as the first decode step's
   // input (a BOS-less tokenizer encodes '' to zero ids): decoding cannot
@@ -3652,7 +3733,9 @@ begin
         // straddles two tokens - that is what the old whole-string diff
         // emitted too, byte for byte.
         OneId[0] := NewToken;
+        DetokStartUs := ChatClockMicroseconds();
         Piece := Tokenizer.Decode(OneId, {SkipSpecialTokens=}true);
+        Inc(LastDetokenizeUs, ChatClockMicroseconds() - DetokStartUs);
         if Piece <> '' then
         begin
           EmitToken(Piece);
@@ -3664,8 +3747,10 @@ begin
         // Non-concatenative decoder: re-decode the whole generated region and
         // emit the delta. The join/cleanup can rewrite the tail, so only emit
         // while the previous text is still a prefix.
+        DetokStartUs := ChatClockMicroseconds();
         Decoded := Tokenizer.DecodeCount(Generated, GenCount,
           {SkipSpecialTokens=}true);
+        Inc(LastDetokenizeUs, ChatClockMicroseconds() - DetokStartUs);
         DecLen := Length(Decoded);
         if (DecLen > EmLen) and
           ((EmLen = 0) or CompareMem(@Decoded[1], @Emitted[1], EmLen)) then
@@ -3679,8 +3764,10 @@ begin
       StepMs := StepMs + (Now() - StepMark) * MSecsPerDay;
     end;
     LastCompletionTokens := Produced;
+    DetokStartUs := ChatClockMicroseconds();
     Result := Tokenizer.DecodeCount(Generated, GenCount,
       {SkipSpecialTokens=}true);
+    Inc(LastDetokenizeUs, ChatClockMicroseconds() - DetokStartUs);
     // Anything the prefix-guard held back (or trimmed markers shortened). On
     // the incremental path the emitted text is by construction the decode of
     // a PREFIX of Generated, so a longer Result always extends it.

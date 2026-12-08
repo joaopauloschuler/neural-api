@@ -1,6 +1,7 @@
 program PrefillBench;
 (*
-PrefillBench: prefill and decode tokens/s of TChatEngine on the request path
+PrefillBench: prefill, decode and tokenizer tokens/s of TChatEngine on the
+request path
 ChatServer takes (ChatReply on the whole message list, 4 conversation slots
 unless --kv-slots is given), in-process, without HTTP.
 
@@ -16,13 +17,29 @@ runs up to --max-new-tokens (default 256 here) and its decode tok/s is
 measured too: the tokens after the first over the time after the first
 (LastDecodeTokens / LastDecodeMs, the --stats decode figure). The "reply"
 column shows how many tokens the model produced before EOS or the limit.
-After the repetitions of a config, "med" rows give the medians per case.
+The tokenizer columns come from the engine's microsecond fields: "enc_ms" is
+ChatReply's EncodeChat of the whole message list (chat template + encode,
+LastEncodeUs) and "enc tok/s" the prompt tokens over it; "bnd_ms" is the
+message-boundary counts ChatReply encodes before it generates
+(LastBoundaryEncodeUs; 0 when no checkpoint or slot route needs them);
+"detok_ms" is the reply's ids turned back into text, the streamed pieces plus
+the final whole-reply decode (LastDetokenizeUs).
+After the repetitions of a config, "med" rows give the medians per case (of
+pre tok/s, dec tok/s and enc tok/s). Then a standalone tokenizer line per
+config times, on the last repetition's engine, the turn-(b) message list:
+  <config> tokenizer: encode N tokens: X ms/call, Y tok/s (R calls);
+    decode: X ms/call, Y tok/s (R calls); decode per id: X ms/pass, Y tok/s
+    (R passes)
+"encode" is EncodeChat as ChatReply calls it, "decode" one DecodeCount of
+all the ids (the engine's final reply decode) and "decode per id" one Decode
+per id (the engine's streaming pieces). Each runs for at least
+--tokenizer-secs seconds (default 1).
 The filler is deterministic, and the engine's own tokenizer and chat template
 size it (EncodeChat of the whole message list, as ChatReply encodes it).
 
 Usage:
   PrefillBench <model-dir> [chat options] [--new-tokens N] [--reps N]
-    [--warmup-tokens N] [--config NAME=FLAGS]...
+    [--warmup-tokens N] [--tokenizer-secs X] [--config NAME=FLAGS]...
 Chat options are the ChatTerminal/ChatServer ones and pass to ParseArgs after
 the bench defaults (--ctx 32768 --max-new-tokens 256 --greedy --stats), so a
 later --ctx wins. Each --config loads the engine again with FLAGS (split on
@@ -60,9 +77,21 @@ type
 
   TTurnResult = record
     PromptTokens, ReusedTokens, FedTokens, ReplyTokens: integer;
-    DecodeTokens: integer;
+    DecodeTokens, EncodeTokens: integer;
     PrefillMs, TTFTMs, CallMs, DecodeMs: QWord;
+    EncodeUs, BoundaryEncodeUs, DetokenizeUs: Int64; // microseconds
     Route: string;
+  end;
+
+  // The standalone tokenizer timing of one message list: per kind of work,
+  // the calls (or passes) made and their total microseconds.
+  TTokenizerResult = record
+    Tokens: integer;
+    EncodeCalls, DecodeCalls, PieceCalls: integer;
+    EncodeUs, DecodeUs, PieceUs: Int64;
+    // Bytes of one whole decode and of one per-id pass: not printed, they
+    // keep the decoded text in use.
+    DecodedBytes, PieceBytes: Int64;
   end;
 
 procedure TBenchSink.NoticeOut(const S: string);
@@ -165,7 +194,89 @@ begin
   Result.TTFTMs := Engine.LastTTFTMs;
   Result.DecodeMs := Engine.LastDecodeMs;
   Result.DecodeTokens := Engine.LastDecodeTokens;
+  Result.EncodeUs := Engine.LastEncodeUs;
+  Result.EncodeTokens := Engine.LastEncodeTokens;
+  Result.BoundaryEncodeUs := Engine.LastBoundaryEncodeUs;
+  Result.DetokenizeUs := Engine.LastDetokenizeUs;
   Result.Route := ChatResumeRouteName(Engine.LastResumeRoute);
+end;
+
+// Times the tokenizer on History as ChatReply encodes it, each kind of work
+// repeated until it has run for at least MinSecs: EncodeChat of the list,
+// one DecodeCount of all its ids (the engine's final reply decode), and one
+// Decode per id (the engine's streaming pieces).
+function MeasureTokenizer(Engine: TChatEngine; const History: TChatMessages;
+  MinSecs: double): TTokenizerResult;
+var
+  Msgs: TChatMessages;
+  TemplateOpts: TChatTemplateOptions;
+  Ids: TNeuralIntegerArray;
+  OneId: array[0..0] of integer;
+  MinUs, StartUs: Int64;
+  IdPos: integer;
+  PieceBytes: Int64;
+  Text, Piece: string;
+begin
+  Msgs := AssembleMessages(Engine.Opt.SystemPrompt, History);
+  TemplateOpts := ChatTemplateOptions({AddGenerationPrompt=}true,
+    {ContinueFinalMessage=}false, Engine.Opt.ReasoningEffort);
+  MinUs := Round(MinSecs * 1000000);
+  Result.EncodeCalls := 0;
+  StartUs := ChatClockMicroseconds();
+  repeat
+    Ids := EncodeChat(Engine.Tokenizer, Engine.ChatFormat, Msgs, TemplateOpts);
+    Inc(Result.EncodeCalls);
+    Result.EncodeUs := ChatClockMicroseconds() - StartUs;
+  until Result.EncodeUs >= MinUs;
+  Result.Tokens := Length(Ids);
+  Result.DecodeCalls := 0;
+  StartUs := ChatClockMicroseconds();
+  repeat
+    Text := Engine.Tokenizer.DecodeCount(Ids, Length(Ids),
+      {SkipSpecialTokens=}true);
+    Inc(Result.DecodeCalls);
+    Result.DecodeUs := ChatClockMicroseconds() - StartUs;
+  until Result.DecodeUs >= MinUs;
+  Result.DecodedBytes := Length(Text);
+  Result.PieceCalls := 0;
+  PieceBytes := 0;
+  StartUs := ChatClockMicroseconds();
+  repeat
+    for IdPos := 0 to High(Ids) do
+    begin
+      OneId[0] := Ids[IdPos];
+      Piece := Engine.Tokenizer.Decode(OneId, {SkipSpecialTokens=}true);
+      Inc(PieceBytes, Length(Piece));
+    end;
+    Inc(Result.PieceCalls);
+    Result.PieceUs := ChatClockMicroseconds() - StartUs;
+  until Result.PieceUs >= MinUs;
+  Result.PieceBytes := PieceBytes div Max(1, Result.PieceCalls);
+end;
+
+// Calls * Tokens tokens over Us microseconds, in tokens/s.
+function TokensPerSecUs(Tokens, Calls: integer; Us: Int64): double;
+begin
+  if Us > 0 then Result := Int64(Tokens) * Calls * 1000000.0 / Us
+  else Result := 0;
+end;
+
+procedure PrintTokenizerRow(const ConfigName: string;
+  const Measured: TTokenizerResult);
+begin
+  WriteLn(Format('%-12s tokenizer: encode %d tokens: %.3f ms/call, %.0f tok/s' +
+    ' (%d calls); decode: %.3f ms/call, %.0f tok/s (%d calls);' +
+    ' decode per id: %.3f ms/pass, %.0f tok/s (%d passes)',
+    [ConfigName, Measured.Tokens,
+     Measured.EncodeUs / 1000.0 / Max(1, Measured.EncodeCalls),
+     TokensPerSecUs(Measured.Tokens, Measured.EncodeCalls, Measured.EncodeUs),
+     Measured.EncodeCalls,
+     Measured.DecodeUs / 1000.0 / Max(1, Measured.DecodeCalls),
+     TokensPerSecUs(Measured.Tokens, Measured.DecodeCalls, Measured.DecodeUs),
+     Measured.DecodeCalls,
+     Measured.PieceUs / 1000.0 / Max(1, Measured.PieceCalls),
+     TokensPerSecUs(Measured.Tokens, Measured.PieceCalls, Measured.PieceUs),
+     Measured.PieceCalls]));
 end;
 
 // Peak resident set of this process (VmHWM) in MB; -1 where unreadable.
@@ -202,6 +313,11 @@ begin
   else Result := 0;
 end;
 
+function EncodeTokPerSec(const Turn: TTurnResult): double;
+begin
+  Result := TokensPerSecUs(Turn.EncodeTokens, 1, Turn.EncodeUs);
+end;
+
 function DecodeTokPerSec(const Turn: TTurnResult): double;
 begin
   if Turn.DecodeMs > 0 then
@@ -212,11 +328,13 @@ end;
 procedure PrintRow(const ConfigName, CaseName: string; Rep: integer;
   const Turn: TTurnResult);
 begin
-  WriteLn(Format('%-12s %-4s %3d %7d %7d %7d %9.2f %9.1f %9.2f %6d %9.2f %9.1f %9.2f  %s',
+  WriteLn(Format('%-12s %-4s %3d %7d %7d %7d %9.2f %9.1f %9.2f %6d %9.2f %9.1f %9.2f %8.3f %10.0f %8.3f %8.3f  %s',
     [ConfigName, CaseName, Rep, Turn.PromptTokens, Turn.ReusedTokens,
      Turn.FedTokens, Turn.PrefillMs / 1000.0, PrefillTokPerSec(Turn),
      Turn.TTFTMs / 1000.0, Turn.ReplyTokens, Turn.DecodeMs / 1000.0,
-     DecodeTokPerSec(Turn), Turn.CallMs / 1000.0, Turn.Route]));
+     DecodeTokPerSec(Turn), Turn.CallMs / 1000.0, Turn.EncodeUs / 1000.0,
+     EncodeTokPerSec(Turn), Turn.BoundaryEncodeUs / 1000.0,
+     Turn.DetokenizeUs / 1000.0, Turn.Route]));
 end;
 
 function Median(Values: array of double): double;
@@ -246,20 +364,22 @@ end;
 procedure PrintMedianRow(const ConfigName, CaseName: string;
   const Turns: array of TTurnResult);
 var
-  Prefill, Decode: array of double;
+  Prefill, Decode, Encode: array of double;
   TurnPos: integer;
 begin
   if Length(Turns) = 0 then exit;
   SetLength(Prefill, Length(Turns));
   SetLength(Decode, Length(Turns));
+  SetLength(Encode, Length(Turns));
   for TurnPos := 0 to High(Turns) do
   begin
     Prefill[TurnPos] := PrefillTokPerSec(Turns[TurnPos]);
     Decode[TurnPos] := DecodeTokPerSec(Turns[TurnPos]);
+    Encode[TurnPos] := EncodeTokPerSec(Turns[TurnPos]);
   end;
-  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9.1f %9s %6s %9s %9.1f',
+  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9.1f %9s %6s %9s %9.1f %9s %8s %10.0f',
     [ConfigName, CaseName, 'med', '', '', '', '', Median(Prefill), '', '', '',
-     Median(Decode)]));
+     Median(Decode), '', '', Median(Encode)]));
 end;
 
 procedure SplitFlags(const Flags: string; Args: TStrings);
@@ -287,6 +407,8 @@ var
   History: TChatMessages;
   Turn1, Turn2, Warm: TTurnResult;
   Turns1, Turns2: array of TTurnResult;
+  TokenizerTiming: TTokenizerResult;
+  TokenizerSecs: double;
   NewTokens, Reps, WarmupTokens, ArgPos, ConfigPos, Rep, Turn1Len,
     Turn2Len: integer;
   Arg, Value, ErrorMsg, Reply: string;
@@ -306,6 +428,8 @@ begin
   NewTokens := 9000;
   Reps := 1;
   WarmupTokens := 0;
+  TokenizerSecs := 1;
+  TokenizerTiming := Default(TTokenizerResult);
   BaseArgs := TStringList.Create();
   ConfigNames := TStringList.Create();
   ConfigFlags := TStringList.Create();
@@ -318,6 +442,16 @@ begin
     if Arg = '--new-tokens' then NewTokens := NextInt()
     else if Arg = '--reps' then Reps := NextInt()
     else if Arg = '--warmup-tokens' then WarmupTokens := NextInt()
+    else if Arg = '--tokenizer-secs' then
+    begin
+      Inc(ArgPos);
+      if (ArgPos > ParamCount) or not TryStrToFloat(ParamStr(ArgPos),
+        TokenizerSecs, DefaultFormatSettings) or (TokenizerSecs < 0) then
+      begin
+        WriteLn(StdErr, 'Error: --tokenizer-secs needs a number >= 0');
+        Halt(1);
+      end;
+    end
     else if Arg = '--config' then
     begin
       Inc(ArgPos);
@@ -354,7 +488,8 @@ begin
     if Opt.ShowHelp or (Opt.ModelDir = '') then
     begin
       WriteLn('Usage: PrefillBench <model-dir> [chat options] [--new-tokens N]' +
-        ' [--reps N] [--warmup-tokens N] [--config NAME=FLAGS]...');
+        ' [--reps N] [--warmup-tokens N] [--tokenizer-secs X]' +
+        ' [--config NAME=FLAGS]...');
       WriteLn;
       PrintChatOptionsHelp();
       if Opt.ModelDir = '' then Halt(1);
@@ -368,10 +503,10 @@ begin
   end;
 
   Sink := TBenchSink.Create();
-  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9s %9s %6s %9s %9s %9s  %s',
+  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9s %9s %6s %9s %9s %9s %8s %10s %8s %8s  %s',
     ['config', 'case', 'rep', 'prompt', 'cached', 'fed', 'prefill_s',
      'pre tok/s', 'TTFT_s', 'reply', 'decode_s', 'dec tok/s', 'call_s',
-     'resumed from']));
+     'enc_ms', 'enc tok/s', 'bnd_ms', 'detok_ms', 'resumed from']));
   for ConfigPos := 0 to ConfigNames.Count - 1 do
   begin
     SetLength(Turns1, Reps);
@@ -422,10 +557,15 @@ begin
           ' engine reports %d', [Turn2Len, Turn2.PromptTokens]));
       PrintRow(ConfigNames[ConfigPos], 'b', Rep, Turn2);
       Turns2[Rep - 1] := Turn2;
+      // The standalone tokenizer timing, once per config, on the turn-(b)
+      // list (History still holds it; the reply is not appended).
+      if Rep = Reps then
+        TokenizerTiming := MeasureTokenizer(Engine, History, TokenizerSecs);
       Engine.Free;
     end;
     PrintMedianRow(ConfigNames[ConfigPos], 'a', Turns1);
     PrintMedianRow(ConfigNames[ConfigPos], 'b', Turns2);
+    if Reps > 0 then PrintTokenizerRow(ConfigNames[ConfigPos], TokenizerTiming);
     WriteLn(Format('%-12s peak host RSS so far (VmHWM, whole process): %.0f MB',
       [ConfigNames[ConfigPos], PeakRssMB()]));
   end;
