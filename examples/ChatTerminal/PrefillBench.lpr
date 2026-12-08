@@ -1,6 +1,6 @@
 program PrefillBench;
 (*
-PrefillBench: prefill time and tokens/s of TChatEngine on the request path
+PrefillBench: prefill and decode tokens/s of TChatEngine on the request path
 ChatServer takes (ChatReply on the whole message list, 4 conversation slots
 unless --kv-slots is given), in-process, without HTTP.
 
@@ -11,6 +11,12 @@ Each repetition loads a fresh engine and runs two chat turns:
       sized so that about --new-tokens tokens come after the ids the engine
       holds in its KV cache. The table shows how many prompt tokens the engine
       reused (LastReusedTokens) and how many it fed (LastPrefillTokens).
+Each filler message asks the model to retell the text at length, so the reply
+runs up to --max-new-tokens (default 256 here) and its decode tok/s is
+measured too: the tokens after the first over the time after the first
+(LastDecodeTokens / LastDecodeMs, the --stats decode figure). The "reply"
+column shows how many tokens the model produced before EOS or the limit.
+After the repetitions of a config, "med" rows give the medians per case.
 The filler is deterministic, and the engine's own tokenizer and chat template
 size it (EncodeChat of the whole message list, as ChatReply encodes it).
 
@@ -18,7 +24,7 @@ Usage:
   PrefillBench <model-dir> [chat options] [--new-tokens N] [--reps N]
     [--warmup-tokens N] [--config NAME=FLAGS]...
 Chat options are the ChatTerminal/ChatServer ones and pass to ParseArgs after
-the bench defaults (--ctx 32768 --max-new-tokens 16 --greedy --stats), so a
+the bench defaults (--ctx 32768 --max-new-tokens 256 --greedy --stats), so a
 later --ctx wins. Each --config loads the engine again with FLAGS (split on
 spaces) appended; without one there is a single config named "default".
 Example:
@@ -38,6 +44,9 @@ uses
 const
   // ChatServer's csChatServerDefaultKVSlots (ChatServer.lpr), mirrored here.
   csServerDefaultKVSlots = 4;
+  // Opens every filler message, so the reply is long enough to time decode.
+  csRetellAsk = 'Retell the following text in your own words, at length,' +
+    ' sentence by sentence:' + LineEnding;
   csFillerWords: array[0..31] of string = ('the', 'river', 'carried',
     'small', 'stones', 'past', 'an', 'old', 'mill', 'where', 'children',
     'counted', 'boats', 'and', 'quiet', 'lanterns', 'under', 'bridges',
@@ -51,7 +60,8 @@ type
 
   TTurnResult = record
     PromptTokens, ReusedTokens, FedTokens, ReplyTokens: integer;
-    PrefillMs, TTFTMs, CallMs: QWord;
+    DecodeTokens: integer;
+    PrefillMs, TTFTMs, CallMs, DecodeMs: QWord;
     Route: string;
   end;
 
@@ -77,6 +87,12 @@ begin
   end;
 end;
 
+// A filler message: the retell request, then WordCount words of Seed.
+function FillerMessage(Seed: longword; WordCount: integer): string;
+begin
+  Result := csRetellAsk + FillerText(Seed, WordCount);
+end;
+
 function Max(A, B: integer): integer;
 begin
   if A > B then Result := A else Result := B;
@@ -99,36 +115,36 @@ var
   LastPos, BaseLen, WordCount, Step: integer;
 begin
   LastPos := High(History);
-  History[LastPos].Content := '';
+  History[LastPos].Content := csRetellAsk;
   BaseLen := PromptLength(Engine, History);
   WordCount := (TargetTokens - BaseLen) * 3 div 4;
   if WordCount < 1 then WordCount := 1;
   // Secant steps on the words-per-token ratio, then single words.
   for Step := 1 to 4 do
   begin
-    History[LastPos].Content := FillerText(Seed, WordCount);
+    History[LastPos].Content := FillerMessage(Seed, WordCount);
     Result := PromptLength(Engine, History);
     if Abs(Result - TargetTokens) <= 4 then break;
     WordCount := Round(WordCount * (TargetTokens - BaseLen) /
       Max(1, Result - BaseLen));
     if WordCount < 1 then WordCount := 1;
   end;
-  History[LastPos].Content := FillerText(Seed, WordCount);
+  History[LastPos].Content := FillerMessage(Seed, WordCount);
   Result := PromptLength(Engine, History);
   for Step := 1 to 32 do
   begin
     if Result <= TargetTokens then
     begin
-      History[LastPos].Content := FillerText(Seed, WordCount + 1);
+      History[LastPos].Content := FillerMessage(Seed, WordCount + 1);
       if PromptLength(Engine, History) > TargetTokens then break;
       Inc(WordCount);
     end
     else if WordCount > 1 then Dec(WordCount)
     else break;
-    History[LastPos].Content := FillerText(Seed, WordCount);
+    History[LastPos].Content := FillerMessage(Seed, WordCount);
     Result := PromptLength(Engine, History);
   end;
-  History[LastPos].Content := FillerText(Seed, WordCount);
+  History[LastPos].Content := FillerMessage(Seed, WordCount);
   Result := PromptLength(Engine, History);
 end;
 
@@ -147,6 +163,8 @@ begin
   Result.ReplyTokens := Engine.LastCompletionTokens;
   Result.PrefillMs := Engine.LastPrefillMs;
   Result.TTFTMs := Engine.LastTTFTMs;
+  Result.DecodeMs := Engine.LastDecodeMs;
+  Result.DecodeTokens := Engine.LastDecodeTokens;
   Result.Route := ChatResumeRouteName(Engine.LastResumeRoute);
 end;
 
@@ -177,18 +195,71 @@ begin
   end;
 end;
 
-procedure PrintRow(const ConfigName, CaseName: string; Rep: integer;
-  const Turn: TTurnResult);
-var
-  TokPerSec: double;
+function PrefillTokPerSec(const Turn: TTurnResult): double;
 begin
   if Turn.PrefillMs > 0 then
-    TokPerSec := Turn.FedTokens * 1000.0 / Turn.PrefillMs
-  else TokPerSec := 0;
-  WriteLn(Format('%-12s %-4s %3d %7d %7d %7d %9.2f %9.1f %9.2f %9.2f  %s',
+    Result := Turn.FedTokens * 1000.0 / Turn.PrefillMs
+  else Result := 0;
+end;
+
+function DecodeTokPerSec(const Turn: TTurnResult): double;
+begin
+  if Turn.DecodeMs > 0 then
+    Result := Turn.DecodeTokens * 1000.0 / Turn.DecodeMs
+  else Result := 0;
+end;
+
+procedure PrintRow(const ConfigName, CaseName: string; Rep: integer;
+  const Turn: TTurnResult);
+begin
+  WriteLn(Format('%-12s %-4s %3d %7d %7d %7d %9.2f %9.1f %9.2f %6d %9.2f %9.1f %9.2f  %s',
     [ConfigName, CaseName, Rep, Turn.PromptTokens, Turn.ReusedTokens,
-     Turn.FedTokens, Turn.PrefillMs / 1000.0, TokPerSec, Turn.TTFTMs / 1000.0,
-     Turn.CallMs / 1000.0, Turn.Route]));
+     Turn.FedTokens, Turn.PrefillMs / 1000.0, PrefillTokPerSec(Turn),
+     Turn.TTFTMs / 1000.0, Turn.ReplyTokens, Turn.DecodeMs / 1000.0,
+     DecodeTokPerSec(Turn), Turn.CallMs / 1000.0, Turn.Route]));
+end;
+
+function Median(Values: array of double): double;
+var
+  I, J: integer;
+  T: double;
+begin
+  Result := 0;
+  if Length(Values) = 0 then exit;
+  for I := 1 to High(Values) do
+  begin
+    T := Values[I];
+    J := I - 1;
+    while (J >= 0) and (Values[J] > T) do
+    begin
+      Values[J + 1] := Values[J];
+      Dec(J);
+    end;
+    Values[J + 1] := T;
+  end;
+  if Odd(Length(Values)) then Result := Values[Length(Values) div 2]
+  else Result := (Values[Length(Values) div 2 - 1] +
+    Values[Length(Values) div 2]) / 2;
+end;
+
+// The medians of one case over the repetitions of a config.
+procedure PrintMedianRow(const ConfigName, CaseName: string;
+  const Turns: array of TTurnResult);
+var
+  Prefill, Decode: array of double;
+  TurnPos: integer;
+begin
+  if Length(Turns) = 0 then exit;
+  SetLength(Prefill, Length(Turns));
+  SetLength(Decode, Length(Turns));
+  for TurnPos := 0 to High(Turns) do
+  begin
+    Prefill[TurnPos] := PrefillTokPerSec(Turns[TurnPos]);
+    Decode[TurnPos] := DecodeTokPerSec(Turns[TurnPos]);
+  end;
+  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9.1f %9s %6s %9s %9.1f',
+    [ConfigName, CaseName, 'med', '', '', '', '', Median(Prefill), '', '', '',
+     Median(Decode)]));
 end;
 
 procedure SplitFlags(const Flags: string; Args: TStrings);
@@ -215,6 +286,7 @@ var
   Sink: TBenchSink;
   History: TChatMessages;
   Turn1, Turn2, Warm: TTurnResult;
+  Turns1, Turns2: array of TTurnResult;
   NewTokens, Reps, WarmupTokens, ArgPos, ConfigPos, Rep, Turn1Len,
     Turn2Len: integer;
   Arg, Value, ErrorMsg, Reply: string;
@@ -237,7 +309,7 @@ begin
   BaseArgs := TStringList.Create();
   ConfigNames := TStringList.Create();
   ConfigFlags := TStringList.Create();
-  BaseArgs.AddStrings(['--ctx', '32768', '--max-new-tokens', '16', '--greedy',
+  BaseArgs.AddStrings(['--ctx', '32768', '--max-new-tokens', '256', '--greedy',
     '--stats']);
   ArgPos := 1;
   while ArgPos <= ParamCount do
@@ -296,11 +368,14 @@ begin
   end;
 
   Sink := TBenchSink.Create();
-  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9s %9s %9s  %s',
+  WriteLn(Format('%-12s %-4s %3s %7s %7s %7s %9s %9s %9s %6s %9s %9s %9s  %s',
     ['config', 'case', 'rep', 'prompt', 'cached', 'fed', 'prefill_s',
-     'tok/s', 'TTFT_s', 'call_s', 'resumed from']));
+     'pre tok/s', 'TTFT_s', 'reply', 'decode_s', 'dec tok/s', 'call_s',
+     'resumed from']));
   for ConfigPos := 0 to ConfigNames.Count - 1 do
   begin
+    SetLength(Turns1, Reps);
+    SetLength(Turns2, Reps);
     for Rep := 1 to Reps do
     begin
       Args := TStringList.Create();
@@ -333,6 +408,7 @@ begin
         WriteLn(StdErr, Format('[bench] turn 1: calibrated %d tokens, the' +
           ' engine reports %d', [Turn1Len, Turn1.PromptTokens]));
       PrintRow(ConfigNames[ConfigPos], 'a', Rep, Turn1);
+      Turns1[Rep - 1] := Turn1;
       // (b) the same conversation, its reply, and NewTokens more after the
       // ids the cache holds.
       SetLength(History, 3);
@@ -345,8 +421,11 @@ begin
         WriteLn(StdErr, Format('[bench] turn 2: calibrated %d tokens, the' +
           ' engine reports %d', [Turn2Len, Turn2.PromptTokens]));
       PrintRow(ConfigNames[ConfigPos], 'b', Rep, Turn2);
+      Turns2[Rep - 1] := Turn2;
       Engine.Free;
     end;
+    PrintMedianRow(ConfigNames[ConfigPos], 'a', Turns1);
+    PrintMedianRow(ConfigNames[ConfigPos], 'b', Turns2);
     WriteLn(Format('%-12s peak host RSS so far (VmHWM, whole process): %.0f MB',
       [ConfigNames[ConfigPos], PeakRssMB()]));
   end;
