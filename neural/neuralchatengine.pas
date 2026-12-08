@@ -106,6 +106,10 @@ const
   // single steps, the twin costs its activations only, and a 16-wide window
   // is still a full launch of every kernel on the device.
   csDefaultPrefillTailWindow = 16;
+  // --prefill-window N when the flag is not given. Not below the tail width
+  // above, so the default builds no tail twin. LoadModel turns this default
+  // (not a typed value) off where a twin cannot be built cheaply.
+  csDefaultPrefillWindow = 16;
   // --cache-checkpoints N: the store's size when the flag is not given, and
   // its cap.
   csDefaultCacheCheckpointsOpenCL = 16;
@@ -278,6 +282,9 @@ type
                                  // twin costs its activations; a non-Llama
                                  // family falls back to a full second
                                  // build); 0 = one token per forward
+    PrefillWindowSet: boolean;   // --prefill-window was typed (ParseArgs);
+                                 // false = csDefaultPrefillWindow, which
+                                 // LoadModel turns off where it cannot apply
     PrefillTailWindow: integer;  // --prefill-tail-window T: a second, width-T
                                  // twin feeds the leftover of the width-N
                                  // windows T tokens per forward. 0 = auto
@@ -420,6 +427,8 @@ type
                                  // WindowSession (0 without --prefill-window)
     LastPrefillTailWindows: integer; // whole windows the last call fed
                                  // through TailSession (0 without a tail twin)
+    LastPrefillMs: QWord;        // the last call's prefill and TTFT, the
+    LastTTFTMs: QWord;           // --stats values (0 when nothing was produced)
     // Lifetime totals over every GenerateFromIds call of this engine, for a
     // host that reports usage for as long as it runs (the [stats] totals
     // lines). Input = prompt tokens and the prefill time; cached = the part
@@ -718,9 +727,13 @@ begin
   WriteLn('                        user message, in OpenCL memory under --gpu');
   WriteLn('                        (default 0 = off, ChatServer 4; N is 0 to 64)');
   WriteLn('  --prefill-window N    prefill the prompt N tokens per forward on a width-N');
-  WriteLn('                        twin of the net (default 0 = one token per forward;');
+  WriteLn('                        twin of the net (default ' +
+    IntToStr(csDefaultPrefillWindow) + '; 0 = one token per forward;');
   WriteLn('                        N is 0 or at least 2 and below the context, else');
   WriteLn('                        the program stops with an error before loading).');
+  WriteLn('                        The default turns itself off, without an error,');
+  WriteLn('                        when --ctx is not above it or when the model family');
+  WriteLn('                        would need the full second build (below).');
   WriteLn('                        The twin shares the loaded weights (in RAM and on');
   WriteLn('                        the device) and the checkpoint is read once: it');
   WriteLn('                        costs its activations only. Model families outside');
@@ -734,8 +747,9 @@ begin
   WriteLn('                        most T-1 tokens go one at a time (default 0 = auto,');
   WriteLn('                        ' + IntToStr(csDefaultPrefillTailWindow) +
     ' when that is below N; 1 = no tail twin). T must be');
-  WriteLn('                        below N and needs --prefill-window, else the program');
-  WriteLn('                        stops with an error. Shares the weights like the width-N twin;');
+  WriteLn('                        below N (the typed or the default window) and needs');
+  WriteLn('                        a window, else the program stops with an error.');
+  WriteLn('                        Shares the weights like the width-N twin;');
   WriteLn('                        not built on the full-second-build fallback');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
@@ -819,7 +833,8 @@ begin
   Result.CacheCheckpoints := -1; // not given: LoadModel picks 16/8 (OpenCL/CPU)
   Result.KVSlots := -1; // not given: LoadModel uses DefaultKVSlots
   Result.DefaultKVSlots := 0; // no conversation slots unless asked for
-  Result.PrefillWindow := 0; // one token per prefill forward (--prefill-window N)
+  Result.PrefillWindow := csDefaultPrefillWindow; // --prefill-window N
+  Result.PrefillWindowSet := false;
   Result.PrefillTailWindow := 0; // auto (--prefill-tail-window T)
   Result.KVInt8 := false;    // resolved after parsing: follows the weight mode
   Result.KVInt8Set := false; // unless --kv-int8/--kv-fp32 picked explicitly
@@ -937,6 +952,7 @@ begin
         exit(false);
       end;
       Opt.PrefillWindow := IVal;
+      Opt.PrefillWindowSet := true;
     end
     else if Arg = '--prefill-tail-window' then
     begin
@@ -1556,6 +1572,8 @@ begin
   LastPrefillTokens := 0;
   LastPrefillWindows := 0;
   LastPrefillTailWindows := 0;
+  LastPrefillMs := 0;
+  LastTTFTMs := 0;
   TotalInputTokens := 0;
   TotalCachedInputTokens := 0;
   TotalInputMs := 0;
@@ -2109,7 +2127,8 @@ var
   TwinBytes: int64;             // the prefill twins' NonWeightBytes
   CheckpointsGiven: boolean;    // --cache-checkpoints N was on the command line
   KVSlotsGiven: boolean;        // --kv-slots N was on the command line
-  OpenCLOn: boolean;            // OpenCL offload is live (not fallen back)
+  PrefillWindowIsDefault: boolean; // csDefaultPrefillWindow, not typed
+  OpenCLOn: boolean;           // OpenCL offload is live (not fallen back)
   {$IFDEF OpenCL}
   OpenCLProblem: string;        // why --gpu fell back to the CPU
   {$ENDIF}
@@ -2199,6 +2218,11 @@ begin
   // prompt is at most CtxLen-1 tokens and the last one is never prefilled.
   // A value the user typed that cannot be honoured is an error, not a
   // notice: a silently ignored window costs a full model load to discover.
+  // The default window was not typed, so a tiny --ctx turns it off instead.
+  PrefillWindowIsDefault := (not Opt.PrefillWindowSet) and
+    (Opt.PrefillWindow = csDefaultPrefillWindow);
+  if PrefillWindowIsDefault and (Opt.PrefillWindow >= Opt.CtxLen) then
+    Opt.PrefillWindow := 0;
   if Opt.PrefillWindow >= Opt.CtxLen then
   begin
     ErrorMsg := Format('--prefill-window %d: must be below the context of' +
@@ -2212,8 +2236,12 @@ begin
   begin
     if Opt.PrefillTailWindow > 1 then
     begin
+      if PrefillWindowIsDefault then Line := Format(' (the default window' +
+        ' %d is off: --ctx %d is not above it)',
+        [csDefaultPrefillWindow, Opt.CtxLen])
+      else Line := '';
       ErrorMsg := Format('--prefill-tail-window %d: needs --prefill-window N' +
-        ' with N above it', [Opt.PrefillTailWindow]);
+        ' with N above it%s', [Opt.PrefillTailWindow, Line]);
       FreeAndNil(Tokenizer);
       exit;
     end;
@@ -2225,17 +2253,22 @@ begin
       Opt.PrefillTailWindow := csDefaultPrefillTailWindow
     else
     begin
-      Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
-        ' width %d is not below it (--prefill-tail-window T picks one)]',
-        [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
+      // Every start with the default window would print it: typed only.
+      if not PrefillWindowIsDefault then
+        Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
+          ' width %d is not below it (--prefill-tail-window T picks one)]',
+          [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
       Opt.PrefillTailWindow := 1;
     end;
   end
   else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
   begin
+    if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
+      ' --prefill-window N, or 1 builds no tail twin)'
+    else Line := ' (1 builds no tail twin)';
     ErrorMsg := Format('--prefill-tail-window %d: must be below' +
-      ' --prefill-window %d (1 builds no tail twin)',
-      [Opt.PrefillTailWindow, Opt.PrefillWindow]);
+      ' --prefill-window %d%s',
+      [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
     FreeAndNil(Tokenizer);
     exit;
   end;
@@ -2357,7 +2390,19 @@ begin
       // (BuildFromPretrained with pWeightOwner: one checkpoint read, no weight
       // storage of its own) once NN's weight state is final, below. Families the
       // Llama builder does not cover take the full second build here instead;
-      // that twin then follows every step NN takes.
+      // that twin then follows every step NN takes. The default window does
+      // not pay for a second copy of the weights: it turns itself off.
+      if PrefillWindowIsDefault and (Opt.PrefillWindow > 0) and
+        (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+      begin
+        if Opt.PrefillTailWindow > 1 then
+          Notice(Format('[--prefill-tail-window %d ignored: model_type "%s"' +
+            ' is outside the Llama builder, so the default prefill window is' +
+            ' off (--prefill-window N builds a full second copy)]',
+            [Opt.PrefillTailWindow, ModelType]));
+        Opt.PrefillWindow := 0;
+        Opt.PrefillTailWindow := 1;
+      end;
       WindowBorrowsWeights := (Opt.PrefillWindow > 0) and
         PretrainedModelTypeCanBorrowWeights(ModelType);
       if (Opt.PrefillWindow > 0) and (not WindowBorrowsWeights) then
@@ -3219,6 +3264,8 @@ begin
   LastPrefillTokens := 0;
   LastPrefillWindows := 0;
   LastPrefillTailWindows := 0;
+  LastPrefillMs := 0;
+  LastTTFTMs := 0;
   Len := Length(PromptIds);
   // An empty prompt has no last token to feed as the first decode step's
   // input (a BOS-less tokenizer encodes '' to zero ids): decoding cannot
@@ -3667,6 +3714,8 @@ begin
       TotalInputMs := TotalInputMs + PrefillMs;
       Inc(TotalOutputTokens, Produced);
       TotalOutputMs := TotalOutputMs + (TEnd - TPrefillEnd);
+      LastPrefillMs := TPrefillEnd - TStart;
+      LastTTFTMs := TFirst - TStart;
       if LastResumeRoute = crrCheckpoint then
         Inc(CheckpointResumes[ResumedCheckpointKind]);
     end;
