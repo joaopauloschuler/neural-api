@@ -436,6 +436,9 @@ type
     NNGroupNames, WindowGroupNames, TailGroupNames: TStringArray;
     LastPrefillMs: QWord;        // the last call's prefill and TTFT, the
     LastTTFTMs: QWord;           // --stats values (0 when nothing was produced)
+    LastDecodeMs: QWord;         // the last call's decode after the first
+    LastDecodeTokens: integer;   // token: its time and token count (the
+                                 // --stats decode tok/s; 0 below 2 tokens)
     // Lifetime totals over every GenerateFromIds call of this engine, for a
     // host that reports usage for as long as it runs (the [stats] totals
     // lines). Input = prompt tokens and the prefill time; cached = the part
@@ -1622,6 +1625,8 @@ begin
   LastPrefillTailWindows := 0;
   LastPrefillMs := 0;
   LastTTFTMs := 0;
+  LastDecodeMs := 0;
+  LastDecodeTokens := 0;
   TotalInputTokens := 0;
   TotalCachedInputTokens := 0;
   TotalInputMs := 0;
@@ -3391,6 +3396,8 @@ begin
   LastPrefillTailWindows := 0;
   LastPrefillMs := 0;
   LastTTFTMs := 0;
+  LastDecodeMs := 0;
+  LastDecodeTokens := 0;
   Len := Length(PromptIds);
   // An empty prompt has no last token to feed as the first decode step's
   // input (a BOS-less tokenizer encodes '' to zero ids): decoding cannot
@@ -3847,6 +3854,11 @@ begin
       TotalOutputMs := TotalOutputMs + (TEnd - TPrefillEnd);
       LastPrefillMs := TPrefillEnd - TStart;
       LastTTFTMs := TFirst - TStart;
+      if Produced > 1 then
+      begin
+        LastDecodeMs := TEnd - TFirst;
+        LastDecodeTokens := Produced - 1;
+      end;
       if LastResumeRoute = crrCheckpoint then
         Inc(CheckpointResumes[ResumedCheckpointKind]);
     end;
