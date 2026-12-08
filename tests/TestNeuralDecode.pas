@@ -329,6 +329,7 @@ type
     procedure TestGrammarMachineForkKeepsIndependentState;
     procedure TestGrammarConstraintMasksViolationsAndGatesEOS;
     procedure TestGrammarAlternationGroupingRepetitionOptional;
+    procedure TestGrammarBoundedRepetition;
     procedure TestGrammarConstraintGreedyDrivenWalkStaysValid;
     procedure TestGrammarConstraintSampledDrivenWalkStaysValid;
     procedure TestGrammarConstraintMaskMatchesUnguardedReference;
@@ -7979,6 +7980,83 @@ begin
     M.Free;
     G.Free;
   end;
+end;
+
+// Bounded repetition: {m}, {m,}, {,n}, {m,n} on every kind of atom, ambiguity
+// with the element that follows, and the malformed bounds.
+procedure TTestNeuralDecode.TestGrammarBoundedRepetition;
+var
+  G: TNNetGrammar;
+  M: TNNetGrammarMachine;
+
+  // Length of every run of C, from 0 to 12, that Grammar accepts.
+  function Runs(const Grammar, C, Suffix: string): string;
+  var
+    N, K: integer;
+    S: string;
+  begin
+    Result := '';
+    G := TNNetGrammar.Create(Grammar);
+    M := TNNetGrammarMachine.Create(G);
+    try
+      for N := 0 to 12 do
+      begin
+        S := '';
+        for K := 1 to N do S := S + C;
+        M.Reset();
+        if (((S + Suffix) = '') or M.FeedString(S + Suffix)) and M.IsComplete()
+        then Result := Result + IntToStr(N) + ' ';
+      end;
+    finally
+      M.Free;
+      G.Free;
+    end;
+  end;
+
+  procedure Refused(const Grammar: string);
+  var
+    Raised: boolean;
+  begin
+    Raised := false;
+    try
+      G := TNNetGrammar.Create(Grammar);
+      G.Free;
+    except
+      on E: EAssertionFailed do Raised := true;
+    end;
+    AssertTrue('refused: ' + Grammar, Raised);
+  end;
+
+begin
+  AssertEquals('{3}', '3 ', Runs('root ::= "a"{3}', 'a', ''));
+  AssertEquals('{2,4}', '2 3 4 ', Runs('root ::= [a-z]{2,4}', 'q', ''));
+  AssertEquals('{0,2}', '0 1 2 ', Runs('root ::= "a"{0,2}', 'a', ''));
+  AssertEquals('{,2}', '0 1 2 ', Runs('root ::= "a"{,2}', 'a', ''));
+  AssertEquals('{0}', '0 ', Runs('root ::= "a"{0}', 'a', ''));
+  AssertEquals('{10,}', '10 11 12 ', Runs('root ::= "a"{10,}', 'a', ''));
+  AssertEquals('spaces', '1 2 ', Runs('root ::= "a" { 1 , 2 }', 'a', ''));
+  AssertEquals('literal', '2 3 ', Runs('root ::= "ab"{2,3}', 'ab', ''));
+  AssertEquals('group', '2 3 ', Runs('root ::= ("a" | "b"){2,3} "!"', 'b', '!'));
+  AssertEquals('rule ref', '1 2 ', Runs('root ::= x{1,2}' + #10 + 'x ::= "a"', 'a', ''));
+  AssertEquals('any char', '2 ', Runs('root ::= .{2}', 'a', ''));
+  // The class also matches the terminator that follows it.
+  AssertEquals('ambiguous tail', '2 3 4 ', Runs('root ::= [^<]{1,3} "."', '.', ''));
+  // Two repetitions of the same rule count separately.
+  AssertEquals('twice', '2 3 4 ', Runs('root ::= x x' + #10 + 'x ::= "a"{1,2}', 'a', ''));
+  // Several thousand helper rules still pack into distinct positions.
+  AssertEquals('many rules', '3 4 5 ',
+    Runs('root ::= x y z "a"{1,3}' + #10 + 'x ::= "b"{0,2000}' + #10 +
+      'y ::= "a" "c"{0,2000}' + #10 + 'z ::= "a" "d"{0,2000}', 'a', ''));
+  // A literal brace is not a repetition.
+  AssertEquals('brace literal', '1 ', Runs('root ::= "{" [{}]{1} "}"', '{{}', ''));
+  Refused('root ::= "a"{3,2}');
+  Refused('root ::= "a"{}');
+  Refused('root ::= "a"{,}');
+  Refused('root ::= "a"{2');
+  Refused('root ::= "a"{x}');
+  Refused('root ::= "a"{2001}');
+  Refused('root ::= "a"{99999999999}');
+  Refused('root ::= {2}');
 end;
 
 // Greedy decode driven by the constraint: at every step pick the highest-prob

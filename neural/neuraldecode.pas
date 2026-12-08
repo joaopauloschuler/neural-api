@@ -103,9 +103,9 @@ Ready-made constraints:
     prompt is plain conditioning). Supported subset: rule defs name ::= body
     (entry rule MUST be 'root'); sequence + alternation '|'; char literals
     "abc" (\n \r \t \" \\ escapes); classes [a-z], negation [^...], '.' any;
-    repetition * + ? and grouping ( ... ); rule references (recursion ->
-    the pushdown stack); '#' comments and free whitespace. NOT in v1: bounded
-    repetition {m,n}, regex->DFA, and numeric \xNN/\uNNNN class escapes.
+    repetition * + ?, bounded repetition (curly braces around m, "m," or
+    "m,n") and grouping ( ... ); rule references (recursion -> the pushdown
+    stack); '#' comments and free whitespace. NOT in v1: regex->DFA, and numeric \xNN/\uNNNN class escapes.
 
 LOGITS-PROCESSOR CHAIN + GENERATION CONFIG. The penalties / temperature /
 constraints above also compose through TNNetLogitsProcessor, a chainable
@@ -560,10 +560,13 @@ type
   //   - char literals "abc" (each char a literal; \n \r \t \" \\ \] escapes)
   //   - character classes [a-z0-9_], negation [^...], '.' any-char
   //   - repetition postfix '*', '+', '?' and grouping '( ... )'
+  //   - bounded repetition postfix '{m}', '{m,}', '{,n}' and '{m,n}'. The bounds
+  //     count repetitions of the atom, so a class counts BYTES, not UTF-8
+  //     characters. They are capped at csGrammarMaxRepetition.
   //   - rule references (recursion -> the pushdown stack)
   //   - '#' line comments and free whitespace between tokens
-  // NOT in v1 (see the unit header / tasklist): bounded repetition {m,n},
-  // regex->DFA, and numeric \xNN / \uNNNN escapes in classes.
+  // NOT in v1 (see the unit header / tasklist): regex->DFA, and numeric
+  // \xNN / \uNNNN escapes in classes.
   // Repetition/grouping/optional are desugared into anonymous helper rules at
   // compile time, so the run-time machine only ever sees char/charset/ruleref/
   // alt/end elements (exactly the llama.cpp scheme). Coded by Claude (AI).
@@ -595,7 +598,7 @@ type
       // applies a possible repetition wrapper. Returns via Elems.
       procedure ParseAlternates(var Elems: TNNetGrammarElemArray);
       procedure ParseSequence(var Elems: TNNetGrammarElemArray);
-      // Parses ONE element (literal/class/group/ref) plus its */+/? postfix;
+      // Parses ONE element (literal/class/group/ref) plus its */+/?/{m,n} postfix;
       // appends the resulting element(s) to Elems.
       procedure ParseElement(var Elems: TNNetGrammarElemArray);
       // Parses a '[' ... ']' class; sets Negated for '[^'. Returns charset idx.
@@ -609,6 +612,11 @@ type
         var Elems: TNNetGrammarElemArray);
       procedure BuildPlusRule(AtomRule: integer;
         var Elems: TNNetGrammarElemArray);
+      // MaxCount < 0 means unbounded.
+      procedure BuildBoundedRule(AtomRule, MinCount, MaxCount: integer;
+        var Elems: TNNetGrammarElemArray);
+      // Current char is '{'. Parses up to and including '}'.
+      procedure ParseRepetitionBounds(out MinCount, MaxCount: integer);
       // Records the start element index of every top-level alternate of every
       // rule; run once the last rule body (helper rules included) is in place.
       procedure BuildRuleAlternates();
@@ -3624,9 +3632,13 @@ const
   // of more than KGrammarStride elements would collide; far beyond any
   // practical GBNF. The stride is a power of two so pack/unpack are shifts and
   // a mask rather than a multiply and two divides (#15).
-  KGrammarStrideBits = 20;
+  // 12 bits leave room for 4096 elements per body and 524288 rules: a '{m,n}'
+  // repetition costs one helper rule per repetition. Compile() checks both.
+  KGrammarStrideBits = 12;
   KGrammarStride = 1 shl KGrammarStrideBits;
   KGrammarIdxMask = KGrammarStride - 1;
+  // Largest bound of a '{m,n}' repetition (the llama.cpp limit).
+  csGrammarMaxRepetition = 2000;
 
 constructor TNNetGrammar.Create(const GBNFText: string);
 begin
@@ -3832,12 +3844,99 @@ begin
   GrammarAppendElem(Elems, getRuleRef, R);
 end;
 
+// Builds a chain of helper rules from the tail up, one rule per repetition:
+//   mandatory:  r ::= atom next
+//   optional:   r ::= atom next | <empty>
+// One small rule per repetition (instead of one body with MinCount references)
+// keeps every body within the packed-position stride, and nesting the optional
+// part (instead of a row of "atom?") leaves a single way to parse each count, so
+// the machine does not carry one equivalent stack per way to skip an atom.
+// Coded by Claude (AI).
+procedure TNNetGrammar.BuildBoundedRule(AtomRule, MinCount, MaxCount: integer;
+  var Elems: TNNetGrammarElemArray);
+var
+  Body, Tail: TNNetGrammarElemArray;
+  R, I, Total, TailHi, J: integer;
+begin
+  SetLength(Tail, 0);
+  if MaxCount < 0 then
+  begin
+    BuildStarRule(AtomRule, Tail);
+    Total := MinCount;
+  end
+  else Total := MaxCount;
+  for I := Total downto 1 do
+  begin
+    R := NewAnonRule();
+    SetLength(Body, 0);
+    GrammarAppendElem(Body, getRuleRef, AtomRule);
+    TailHi := High(Tail);
+    for J := 0 to TailHi do
+      GrammarAppendElem(Body, Tail[J].ElemType, Tail[J].Value);
+    if I > MinCount then GrammarAppendElem(Body, getAlt, 0); // may stop here
+    GrammarAppendElem(Body, getEnd, 0);
+    FRules[R] := Copy(Body);
+    SetLength(Tail, 0);
+    GrammarAppendElem(Tail, getRuleRef, R);
+  end;
+  TailHi := High(Tail);
+  for J := 0 to TailHi do
+    GrammarAppendElem(Elems, Tail[J].ElemType, Tail[J].Value);
+end;
+
+procedure TNNetGrammar.ParseRepetitionBounds(out MinCount, MaxCount: integer);
+var
+  StartPos: integer;
+  HasMin, HasMax: boolean;
+
+  function ReadCount(out Value: integer): boolean;
+  begin
+    SkipWS();
+    Value := 0;
+    Result := PeekCh() in ['0'..'9'];
+    while PeekCh() in ['0'..'9'] do
+    begin
+      // Saturates past the cap, so a huge literal cannot overflow.
+      if Value <= csGrammarMaxRepetition then
+        Value := Value * 10 + Ord(PeekCh()) - Ord('0');
+      NextCh();
+    end;
+    SkipWS();
+  end;
+
+begin
+  StartPos := FPos;
+  ExpectCh('{');
+  HasMin := ReadCount(MinCount);
+  if PeekCh() = ',' then
+  begin
+    NextCh();
+    HasMax := ReadCount(MaxCount);
+    if not HasMax then MaxCount := -1;
+  end
+  else
+  begin
+    HasMax := HasMin;
+    MaxCount := MinCount;
+  end;
+  ExpectCh('}');
+  if not (HasMin or HasMax) then
+    raise EAssertionFailed.Create('TNNetGrammar: repetition without a count ' +
+      'at offset ' + IntToStr(StartPos));
+  if (MaxCount >= 0) and (MaxCount < MinCount) then
+    raise EAssertionFailed.Create('TNNetGrammar: repetition maximum below its ' +
+      'minimum at offset ' + IntToStr(StartPos));
+  if Max(MinCount, MaxCount) > csGrammarMaxRepetition then
+    raise EAssertionFailed.Create('TNNetGrammar: repetition above ' +
+      IntToStr(csGrammarMaxRepetition) + ' at offset ' + IntToStr(StartPos));
+end;
+
 procedure TNNetGrammar.ParseElement(var Elems: TNNetGrammarElemArray);
 var
   Inner: TNNetGrammarElemArray;
   AnonRule, SetIdx, RefRule: integer;
   Negated: boolean;
-  StartLen, I, ElemsHi: integer;
+  StartLen, I, ElemsHi, MinCount, MaxCount: integer;
   Name: string;
   Postfix: char;
 begin
@@ -3912,9 +4011,11 @@ begin
   // Postfix repetition wraps the just-parsed atom (elements StartLen..end).
   SkipWS();
   Postfix := PeekCh();
-  if (Postfix = '*') or (Postfix = '+') or (Postfix = '?') then
+  if Postfix in ['*', '+', '?', '{'] then
   begin
-    NextCh();
+    if Postfix = '{'
+    then ParseRepetitionBounds(MinCount, MaxCount)
+    else NextCh();
     AnonRule := NewAnonRule();
     SetLength(Inner, 0);
     ElemsHi := High(Elems);
@@ -3927,6 +4028,7 @@ begin
       '?': BuildOptRule(AnonRule, Elems);
       '*': BuildStarRule(AnonRule, Elems);
       '+': BuildPlusRule(AnonRule, Elems);
+      '{': BuildBoundedRule(AnonRule, MinCount, MaxCount, Elems);
     end;
   end;
 end;
@@ -3955,14 +4057,20 @@ begin
 end;
 
 procedure TNNetGrammar.BuildRuleAlternates();
+// Also rejects a grammar whose positions do not fit the packed encoding.
 var
   R, K, AltIdx, AltCount, MaxRulePos, MaxElemPos: integer;
 begin
   MaxRulePos := Length(FRules) - 1;
+  if MaxRulePos > (MaxInt shr KGrammarStrideBits) then
+    raise EAssertionFailed.Create('TNNetGrammar: too many rules');
   SetLength(FRuleAlts, MaxRulePos + 1);
   for R := 0 to MaxRulePos do
   begin
     MaxElemPos := Length(FRules[R]) - 1;
+    if MaxElemPos > KGrammarIdxMask then
+      raise EAssertionFailed.Create('TNNetGrammar: rule ''' + FRuleNames[R] +
+        ''' is too long');
     if MaxElemPos < 0 then
     begin
       // A rule that is referenced but never defined has an empty body. Its
@@ -4181,6 +4289,12 @@ begin
           // position and cannot carry into the rule field for any rule body
           // shorter than KGrammarStride.
           FWorkPool[D][WLen - 1] := TopPos + 1;
+          // Tail call: a ref that ends its alternate leaves a continuation that
+          // could only pop, so drop it now. Without this a repetition, which is
+          // right recursive, deepens the stack by one entry per repetition, and
+          // every later character copies the whole stack.
+          if FGrammar.FRules[Rule][Idx + 1].ElemType in [getEnd, getAlt] then
+            Dec(WLen);
           // Fork into each alternate of the referenced rule.
           PushRuleAlternates(FWorkPool[D], WLen, Elem.Value);
           exit;
