@@ -173,6 +173,8 @@ type
   TChatWeightMode = (cwmFP32, cwmInt8, cwmInt4);
 
   TChatOptions = record
+    GrammarFile: string;         // --grammar FILE: GBNF grammar every reply has
+                                 // to follow ('' = none)
     ModelDir: string;
     LoRAAdapterDir: string;      // HF PEFT LoRA adapter merged into the
                                  // weights as they load ('' = none)
@@ -313,6 +315,39 @@ type
 
   { TChatEngine }
 
+
+  { TChatGrammarProcessor }
+  // Last link of the logits-processor chain under --grammar: leaves only tokens
+  // the GBNF grammar accepts next, over the vocabulary of a HF tokenizer.
+  // Checking a token runs its characters through a copy of the grammar machine,
+  // and inside free text ([^<>]+) nearly the whole vocabulary is legal, so a
+  // full scan costs far more than the model's own forward. ProcessRow checks the
+  // csChatGrammarCandidates most probable tokens first and samples among the
+  // legal ones; it scans the vocabulary only when none of them is legal, which
+  // happens where the grammar imposes its text - there the first byte alone
+  // rejects nearly every token.
+  // Coded by Claude (AI).
+  TChatGrammarProcessor = class(TNNetLogitsProcessor)
+    private
+      FGrammar: TNNetGrammar;
+      FMachine: TNNetGrammarMachine;
+      FProbe: TNNetGrammarMachine;
+      FText: array of string;      // surface bytes per id; '' = never allowed
+      FStopIds: TNeuralIntegerArray;
+      FFirstOK: array[0..255] of boolean;
+      function IsStop(TokenId: integer): boolean;
+      function TextAllowed(TokenId: integer): boolean;
+    public
+      // Raises EAssertionFailed on a malformed grammar.
+      constructor Create(const GBNFText: string; ATokenizer: TNeuralHFTokenizer;
+        const AStopIds: array of integer);
+      destructor Destroy(); override;
+      procedure Reset(const PromptTokens: array of integer); override;
+      procedure ProcessRow(Row: TNNetVolume); override;
+      procedure Commit(TokenId: integer); override;
+      property Machine: TNNetGrammarMachine read FMachine;
+  end;
+
   TChatEngine = class(TObject)
   public
     // Resolved launch options: LoadModel's copy of the options it was given,
@@ -342,6 +377,7 @@ type
     WindowBorrowsWeights: boolean;
     ActiveSession: TNNetStreamingDecoder; // the session holding the live state
     Tokenizer: TNeuralHFTokenizer;
+    Grammar: TChatGrammarProcessor;   // --grammar; nil without it
     ChatFormat: TNeuralChatFormat;
     RawMode: boolean;            // FormatName 'raw': no chat template at all
     GenCfg: TGenConfigDefaults;  // model's generation_config.json (if any)
@@ -614,6 +650,193 @@ const
 
 implementation
 
+const
+  // Tokens TChatGrammarProcessor checks before it scans the vocabulary.
+  csChatGrammarCandidates = 64;
+
+function ReadGrammarFile(const FileName: string): string;
+var
+  S: TStringList;
+begin
+  S := TStringList.Create();
+  try
+    S.LoadFromFile(FileName);
+    Result := S.Text;
+  finally
+    S.Free;
+  end;
+end;
+
+{ TChatGrammarProcessor }
+
+constructor TChatGrammarProcessor.Create(const GBNFText: string;
+  ATokenizer: TNeuralHFTokenizer; const AStopIds: array of integer);
+var
+  I, Hi: integer;
+  Added: TNeuralAddedToken;
+begin
+  inherited Create();
+  FGrammar := TNNetGrammar.Create(GBNFText);
+  FMachine := TNNetGrammarMachine.Create(FGrammar);
+  FProbe := TNNetGrammarMachine.Create(FGrammar);
+  SetLength(FStopIds, Length(AStopIds));
+  Hi := High(AStopIds);
+  for I := 0 to Hi do FStopIds[I] := AStopIds[I];
+  // The vocabulary count may leave out the added tokens, whose ids follow it.
+  Hi := ATokenizer.GetVocabSize() - 1;
+  for I := 0 to ATokenizer.AddedTokenCount() - 1 do
+    Hi := Max(Hi, ATokenizer.GetAddedToken(I).Id);
+  SetLength(FText, Hi + 1);
+  for I := 0 to Hi do FText[I] := ATokenizer.DecodeToken(I);
+  // Control tokens do not print as their own text.
+  for I := 0 to ATokenizer.AddedTokenCount() - 1 do
+  begin
+    Added := ATokenizer.GetAddedToken(I);
+    if (Added.Id >= 0) and (Added.Id <= Hi) then FText[Added.Id] := '';
+  end;
+end;
+
+destructor TChatGrammarProcessor.Destroy();
+begin
+  FProbe.Free;
+  FMachine.Free;
+  FGrammar.Free;
+  inherited Destroy();
+end;
+
+procedure TChatGrammarProcessor.Reset(const PromptTokens: array of integer);
+begin
+  // The grammar constrains the reply only, so the prompt is not fed to it.
+  FMachine.Reset();
+end;
+
+function TChatGrammarProcessor.IsStop(TokenId: integer): boolean;
+var
+  I, Hi: integer;
+begin
+  Result := false;
+  Hi := High(FStopIds);
+  for I := 0 to Hi do
+    if FStopIds[I] = TokenId then exit(true);
+end;
+
+// FFirstOK must match the machine's current state.
+function TChatGrammarProcessor.TextAllowed(TokenId: integer): boolean;
+begin
+  if (TokenId > High(FText)) or (FText[TokenId] = '') then exit(false);
+  if not FFirstOK[Ord(FText[TokenId][1])] then exit(false);
+  if Length(FText[TokenId]) = 1 then exit(true);
+  FProbe.CopyFrom(FMachine);
+  Result := FProbe.FeedString(FText[TokenId]);
+end;
+
+procedure TChatGrammarProcessor.ProcessRow(Row: TNNetVolume);
+var
+  TopId, KeptId: array of integer;
+  TopP, KeptP: array of TNeuralFloat;
+  I, J, SizeM1, TopCount, KeptCount, Longest: integer;
+  P, Mass: TNeuralFloat;
+  AnyChar, Complete: boolean;
+
+  procedure Keep(TokenId: integer; AP: TNeuralFloat);
+  begin
+    if KeptCount >= Length(KeptId) then
+    begin
+      SetLength(KeptId, KeptCount * 2 + 64);
+      SetLength(KeptP, KeptCount * 2 + 64);
+    end;
+    KeptId[KeptCount] := TokenId;
+    KeptP[KeptCount] := AP;
+    Mass := Mass + AP;
+    Inc(KeptCount);
+  end;
+
+begin
+  SizeM1 := Row.Size - 1;
+  KeptCount := 0;
+  Mass := 0;
+  SetLength(KeptId, 64);
+  SetLength(KeptP, 64);
+  Complete := FMachine.IsComplete();
+  AnyChar := false;
+  for I := 0 to 255 do
+  begin
+    FFirstOK[I] := FMachine.CharAllowed(Chr(I));
+    AnyChar := AnyChar or FFirstOK[I];
+  end;
+  if AnyChar then
+  begin
+    // The most probable tokens, most probable first.
+    SetLength(TopId, csChatGrammarCandidates);
+    SetLength(TopP, csChatGrammarCandidates);
+    TopCount := 0;
+    for I := 0 to SizeM1 do
+    begin
+      P := Row.FData[I];
+      if (TopCount = csChatGrammarCandidates) and (P <= TopP[TopCount - 1])
+        then continue;
+      if TopCount < csChatGrammarCandidates then Inc(TopCount);
+      J := TopCount - 1;
+      while (J > 0) and (TopP[J - 1] < P) do
+      begin
+        TopP[J] := TopP[J - 1];
+        TopId[J] := TopId[J - 1];
+        Dec(J);
+      end;
+      TopP[J] := P;
+      TopId[J] := I;
+    end;
+    for I := 0 to TopCount - 1 do
+    begin
+      if TopP[I] <= 0 then break;
+      if IsStop(TopId[I]) then
+      begin
+        if Complete then Keep(TopId[I], TopP[I]);
+      end
+      else if TextAllowed(TopId[I]) then Keep(TopId[I], TopP[I]);
+    end;
+    if KeptCount = 0 then
+      for I := 0 to SizeM1 do
+      begin
+        if IsStop(I) then
+        begin
+          if Complete then Keep(I, Row.FData[I]);
+        end
+        else if TextAllowed(I) then Keep(I, Row.FData[I]);
+      end;
+  end;
+  Row.Fill(0);
+  if KeptCount = 0 then
+  begin
+    // The grammar is finished (or no token can continue it): end the reply.
+    for I := 0 to High(FStopIds) do
+      if (FStopIds[I] >= 0) and (FStopIds[I] <= SizeM1) then
+      begin
+        Row.FData[FStopIds[I]] := 1;
+        exit;
+      end;
+    exit;
+  end;
+  if Mass > 0 then
+  begin
+    for I := 0 to KeptCount - 1 do Row.FData[KeptId[I]] := KeptP[I] / Mass;
+    exit;
+  end;
+  // The softmax rounded every legal token down to zero. Imposed text reads most
+  // naturally in its longest pieces.
+  Longest := 0;
+  for I := 1 to KeptCount - 1 do
+    if (not IsStop(KeptId[I])) and
+      (Length(FText[KeptId[I]]) > Length(FText[KeptId[Longest]])) then Longest := I;
+  Row.FData[KeptId[Longest]] := 1;
+end;
+
+procedure TChatGrammarProcessor.Commit(TokenId: integer);
+begin
+  if IsStop(TokenId) or (TokenId < 0) or (TokenId > High(FText)) then exit;
+  FMachine.FeedString(FText[TokenId]);
+end;
+
 procedure PrintChatOptionsHelp();
 begin
   WriteLn('Options:');
@@ -645,6 +868,7 @@ begin
   WriteLn('                        Qwen3.5/3.6 only honour off (thinking disabled);');
   WriteLn('                        every other format ignores it');
   WriteLn('  --system "msg"        initial system prompt');
+  WriteLn('  --grammar FILE        GBNF grammar (entry rule: root) every reply must follow');
   WriteLn('  --int8                int8 weight-only quantized inference (DEFAULT; less');
   WriteLn('                        RAM and faster on CPU and GPU: resident int8 codes)');
   WriteLn('  --fp32                full-precision weights (more RAM, slower)');
@@ -785,6 +1009,7 @@ end;
 
 function DefaultChatOptions(): TChatOptions;
 begin
+  Result.GrammarFile := '';
   Result.ModelDir := '';
   Result.LoRAAdapterDir := '';
   Result.OmitLMHead := false;
@@ -1064,6 +1289,11 @@ begin
         Opt.ErrorMsg := Arg + ': not off|low|medium|xhigh: ' + SVal;
         exit(false);
       end;
+    end
+    else if Arg = '--grammar' then
+    begin
+      if not NextValue(Arg, SVal) then exit(false);
+      Opt.GrammarFile := SVal;
     end
     else if Arg = '--system' then
     begin
@@ -1582,6 +1812,7 @@ begin
   FreeAndNil(TailSession);
   FreeAndNil(WindowNN); // before NN: the twins borrow NN's weights and
   FreeAndNil(TailNN);   // resident device codes
+  FreeAndNil(Grammar);
   FreeAndNil(Tokenizer);
   FreeAndNil(NN);
   FreeAndNil(WindowIn);
@@ -2100,6 +2331,7 @@ function TChatEngine.LoadModel(const AOpt: TChatOptions;
   out ErrorMsg: string): boolean;
 var
   TokenizerFile, TokenizerConfigFile, Marker, Line: string;
+  StopIds: TNeuralIntegerArray; // --grammar: the ids that end a reply
   LoadStart: QWord;             // per-phase load wall clock (tokenizer,
                                 // checkpoint + caches, GPU weight upload)
   Cnt, LastIdx: integer;
@@ -2783,6 +3015,28 @@ begin
   if Marker <> '' then MarkerIds := Tokenizer.Encode(Marker)
   else SetLength(MarkerIds, 0);
 
+  if Opt.GrammarFile <> '' then
+  begin
+    SetLength(StopIds, 0);
+    if Length(MarkerIds) = 1 then StopIds := Copy(MarkerIds);
+    if Tokenizer.EosId >= 0 then
+    begin
+      SetLength(StopIds, Length(StopIds) + 1);
+      StopIds[High(StopIds)] := Tokenizer.EosId;
+    end;
+    try
+      Grammar := TChatGrammarProcessor.Create(
+        ReadGrammarFile(Opt.GrammarFile), Tokenizer, StopIds);
+    except
+      on E: Exception do
+      begin
+        ErrorMsg := '--grammar ' + Opt.GrammarFile + ': ' + E.Message;
+        exit(false);
+      end;
+    end;
+    Notice('[--grammar ' + Opt.GrammarFile + ']');
+  end;
+
   Loaded := true;
   Result := true;
 end;
@@ -3269,6 +3523,8 @@ begin
   end;
   if GenOpt.Temperature <> 1.0 then
     Chain.Add(TNNetTemperatureProcessor.Create(GenOpt.Temperature), true);
+  // Last, so that it filters what the sampler really sees.
+  if Assigned(Grammar) then Chain.Add(Grammar, {OwnsProcessor=}false);
   if GenOpt.TopK > 0 then
   begin
     if GenOpt.WeightedTopK then
