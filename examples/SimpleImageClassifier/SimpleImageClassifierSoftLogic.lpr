@@ -3,13 +3,13 @@ program SimpleImageClassifierSoftLogic;
  Coded by Joao Paulo Schwarz Schuler.
  https://github.com/joaopauloschuler/neural-api
 
- Experimental comparison of SimpleImageClassifier against a variant where the
- third TNNetConvolutionReLU(64) is replaced by a soft logic block:
-   A = sigmoid(conv3x3(32)), B = sigmoid(conv3x3(32)) from the same input,
+ Experimental CIFAR-10 classifier: the SimpleImageClassifier trunk (with three
+ TNNetConvolutionReLU(64)) followed by a soft logic side block, from the trunk output:
+   A = sigmoid(MovingStdNormalization(pointwise conv(32))),
+   B = sigmoid(MovingStdNormalization(pointwise conv(32))),
    AND = A*B (TNNetCellMulByCell), OR = A+B-A*B (TNNetCellOrByCell),
-   DeepConcat(AND, OR) -> 64 channels.
-
- Usage: SimpleImageClassifierSoftLogic [baseline|logic] [epochs=1]
+   DeepConcat(trunk, AND, OR) -> 128 channels,
+ then TNNetFullConnectLinear(10) + TNNetSoftMax.
 *)
 {$mode objfpc}{$H+}
 
@@ -49,10 +49,12 @@ type
         TNNetMaxPool.Create(2)
       ]);
       // Branch A.
-      NN.AddLayer(TNNetConvolutionLinear.Create({Features=}32, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}0));
+      NN.AddLayer(TNNetPointwiseConvLinear.Create({Features=}32, {SuppressBias=}0));
+      NN.AddLayer(TNNetMovingStdNormalization.Create());
       BranchA := NN.AddLayer(TNNetSigmoid.Create());
       // Branch B, from the same input.
-      NN.AddLayerAfter(TNNetConvolutionLinear.Create({Features=}32, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}0), LogicInput);
+      NN.AddLayerAfter(TNNetPointwiseConvLinear.Create({Features=}32, {SuppressBias=}0), LogicInput);
+      NN.AddLayer(TNNetMovingStdNormalization.Create());
       BranchB := NN.AddLayer(TNNetSigmoid.Create());
       GateAnd := NN.AddLayer(TNNetCellMulByCell.Create(BranchA, BranchB));
       GateOr := NN.AddLayer(TNNetCellOrByCell.Create(BranchA, BranchB));
