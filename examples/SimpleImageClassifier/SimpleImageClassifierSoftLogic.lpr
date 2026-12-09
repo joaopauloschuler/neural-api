@@ -3,7 +3,7 @@ program SimpleImageClassifierSoftLogic;
  Coded by Joao Paulo Schwarz Schuler.
  https://github.com/joaopauloschuler/neural-api
 
- Experimental CIFAR-10 classifier: the SimpleImageClassifier trunk (with three
+ Experimental CIFAR-10 classifier: the SimpleImageClassifier trunk (with four
  TNNetConvolutionReLU(64)) followed by a soft logic side block, from the trunk output:
    A = sigmoid(MovingStdNormalization(pointwise conv(32))),
    B = sigmoid(MovingStdNormalization(pointwise conv(32))),
@@ -42,6 +42,7 @@ type
         TNNetConvolutionLinear.Create({Features=}64, {FeatureSize=}5, {Padding=}2, {Stride=}1, {SuppressBias=}1),
         TNNetMaxPool.Create(4),
         TNNetMovingStdNormalization.Create(),
+        TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
