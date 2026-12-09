@@ -28,54 +28,26 @@ type
     NN: TNNet;
     NeuralFit: TNeuralImageFit;
     ImgTrainingVolumes, ImgValidationVolumes, ImgTestVolumes: TNNetVolumeList;
-    Variant: string;
     Epochs: integer;
     LogicInput, BranchA, BranchB, GateAnd, GateOr: TNNetLayer;
   begin
-    Variant := 'baseline';
-    Epochs := 1;
-    if ParamCount >= 1 then Variant := LowerCase(ParamStr(1));
-    if ParamCount >= 2 then Epochs := StrToIntDef(ParamStr(2), 1);
-    if (Variant <> 'baseline') and (Variant <> 'logic') then
-    begin
-      WriteLn('Usage: SimpleImageClassifierSoftLogic [baseline|logic] [epochs=1]');
-      Terminate;
-      exit;
-    end;
-    WriteLn('Variant: ', Variant, '  Epochs: ', Epochs);
+    Epochs := 50;
 
     RandSeed := 20261208;
     WriteLn('Creating Neural Network...');
     NN := TNNet.Create();
-    if Variant = 'baseline' then
     begin
-      NN.AddLayer([
+      LogicInput := NN.AddLayer([
         TNNetInput.Create(32, 32, 3),
         TNNetConvolutionLinear.Create({Features=}64, {FeatureSize=}5, {Padding=}2, {Stride=}1, {SuppressBias=}1),
         TNNetMaxPool.Create(4),
         TNNetMovingStdNormalization.Create(),
-        TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
         TNNetDropout.Create(0.5),
-        TNNetMaxPool.Create(2),
-        TNNetFullConnectLinear.Create(10),
-        TNNetSoftMax.Create({SkipBackpropDerivative=}1)
+        TNNetMaxPool.Create(2)
       ]);
-    end
-    else
-    begin
-      NN.AddLayer([
-        TNNetInput.Create(32, 32, 3),
-        TNNetConvolutionLinear.Create({Features=}64, {FeatureSize=}5, {Padding=}2, {Stride=}1, {SuppressBias=}1),
-        TNNetMaxPool.Create(4),
-        TNNetMovingStdNormalization.Create(),
-        TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1)
-      ]);
-      // Output of the second ConvolutionReLU feeds both logic branches.
-      LogicInput := NN.AddLayer(
-        TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1));
       // Branch A.
       NN.AddLayer(TNNetConvolutionLinear.Create({Features=}32, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}0));
       BranchA := NN.AddLayer(TNNetSigmoid.Create());
@@ -84,11 +56,8 @@ type
       BranchB := NN.AddLayer(TNNetSigmoid.Create());
       GateAnd := NN.AddLayer(TNNetCellMulByCell.Create(BranchA, BranchB));
       GateOr := NN.AddLayer(TNNetCellOrByCell.Create(BranchA, BranchB));
-      NN.AddLayer(TNNetDeepConcat.Create([GateAnd, GateOr]));
+      NN.AddLayer(TNNetDeepConcat.Create([LogicInput, GateAnd, GateOr]));
       NN.AddLayer([
-        TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1, {SuppressBias=}1),
-        TNNetDropout.Create(0.5),
-        TNNetMaxPool.Create(2),
         TNNetFullConnectLinear.Create(10),
         TNNetSoftMax.Create({SkipBackpropDerivative=}1)
       ]);
@@ -104,12 +73,13 @@ type
     CreateCifar10Volumes(ImgTrainingVolumes, ImgValidationVolumes, ImgTestVolumes);
 
     NeuralFit := TNeuralImageFit.Create;
-    NeuralFit.FileNameBase := 'SimpleImageClassifierSoftLogic-'+Variant+'-'+IntToStr(GetProcessId());
+    NeuralFit.FileNameBase := 'SimpleImageClassifierSoftLogic-'+IntToStr(GetProcessId());
     NeuralFit.InitialLearningRate := 0.001;
     NeuralFit.LearningRateDecay := 0.01;
     NeuralFit.StaircaseEpochs := 10;
     NeuralFit.Inertia := 0.9;
     NeuralFit.L2Decay := 0;
+    //NeuralFit.MaxThreadNum := 1;
     NeuralFit.Fit(NN, ImgTrainingVolumes, ImgValidationVolumes, ImgTestVolumes, {NumClasses=}10, {batchsize=}64, {epochs=}Epochs);
     NeuralFit.Free;
 
