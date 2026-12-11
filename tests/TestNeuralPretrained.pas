@@ -821,6 +821,10 @@ type
     procedure TestEmbeddingGemma2HiddenStateParity;
     procedure TestEmbeddingGemma2SentenceEmbedding;
     procedure TestEmbeddingGemma2WeightOwnerTwin;
+    procedure TestGemma4ConfigFromJSONFile;
+    procedure TestGemma4LogitParity;
+    procedure TestGemma4StreamingTwinDecode;
+    procedure TestGemma4SplitPLETable;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -18530,6 +18534,175 @@ begin
     end;
     AssertTrue('graph-mismatched twin must raise', Raised);
   finally
+    Owner.Free;
+  end;
+end;
+
+// Gemma 4 (gemma4 / gemma4_text, e.g. google/medgemma-2-E4B-it) - the pico
+// fixture from tools/gemma4_tiny_fixture.py: layers [s,s,f,s,s,f], the last
+// two KV-shared, per-layer head_dim (sliding 4 / full 16), proportional
+// partial RoPE on the full layers, PLE, layer_scalar, softcap 3.
+procedure TTestNeuralPretrained.TestGemma4ConfigFromJSONFile;
+var
+  Config: TGemma4Config;
+begin
+  Config := ReadGemma4ConfigFromJSONFile(
+    FixturePath('tiny_gemma4_config.json'));
+  AssertEquals('model_type', 'gemma4', Config.ModelType);
+  AssertEquals('layers', 6, Config.NumLayers);
+  AssertEquals('hidden', 8, Config.HiddenSize);
+  AssertEquals('kv-shared layers', 2, Config.NumKVSharedLayers);
+  AssertTrue('layer 0 sliding', Config.LayerIsSliding[0]);
+  AssertFalse('layer 2 full', Config.LayerIsSliding[2]);
+  AssertFalse('last layer full', Config.LayerIsSliding[5]);
+  AssertEquals('sliding head_dim', 4, Config.LayerHeadDim[0]);
+  AssertEquals('full head_dim (per_layer_config)', 16,
+    Config.LayerHeadDim[2]);
+  AssertEquals('sliding kv heads', 1, Config.LayerNumKVHeads[0]);
+  AssertEquals('full kv heads', 2, Config.LayerNumKVHeads[5]);
+  AssertEquals('non-shared layer is its own source', 3,
+    Config.LayerKVSource[3]);
+  AssertEquals('shared sliding layer -> last sliding non-shared', 3,
+    Config.LayerKVSource[4]);
+  AssertEquals('shared full layer -> last full non-shared', 2,
+    Config.LayerKVSource[5]);
+  AssertEquals('full rotary dims (proportional 0.5 of 16)', 8,
+    Config.FullRotaryDims);
+  AssertEquals('sliding rotary dims (default)', 4, Config.SlidingRotaryDims);
+  AssertEquals('sliding window', 3, Config.SlidingWindow);
+  AssertEquals('ple', 4, Config.HiddenSizePerLayerInput);
+  AssertTrue('softcap', Abs(Config.FinalLogitSoftCap - 3.0) < 1e-9);
+end;
+
+procedure TTestNeuralPretrained.TestGemma4LogitParity;
+var
+  NN: TNNet;
+  Config: TGemma4Config;
+begin
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    Config, {SeqLen=}12, {pTrainable=}true,
+    FixturePath('tiny_gemma4_config.json'));
+  try
+    AssertEquals('prefix', 'model.language_model.', Config.Prefix);
+    AssertLogitParityWithFixture(NN, FixturePath('tiny_gemma4_logits.json'),
+      12, 13);
+  finally
+    NN.Free;
+  end;
+  // Config-driven route: BuildFromPretrained dispatches model_type "gemma4".
+  NN := BuildFromPretrained(FixturePath('tiny_gemma4.safetensors'),
+    {SeqLen=}12, {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+  try
+    AssertLogitParityWithFixture(NN, FixturePath('tiny_gemma4_logits.json'),
+      12, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// E4B's PLE token table (262144 x 10752) passes the 32-bit volume size, so
+// the builder splits it into column parts of whole layers. Forced here on
+// the fixture (13 x 24 table, limit 104 -> 3 parts of 2 layers): FP32 parity
+// and a borrowing twin must be unchanged.
+procedure TTestNeuralPretrained.TestGemma4SplitPLETable;
+var
+  NN, Twin: TNNet;
+  Config, TwinConfig: TGemma4Config;
+  SavedLimit: int64;
+  LayerCnt, EmbCnt: integer;
+begin
+  SavedLimit := Gemma4PLEMaxTableElements;
+  Gemma4PLEMaxTableElements := 13 * 4 * 2;
+  NN := nil;
+  Twin := nil;
+  try
+    NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+      Config, {SeqLen=}12, {pTrainable=}false,
+      FixturePath('tiny_gemma4_config.json'));
+    EmbCnt := 0;
+    for LayerCnt := 0 to NN.CountLayers() - 1 do
+      if NN.Layers[LayerCnt] is TNNetEmbedding then Inc(EmbCnt);
+    AssertEquals('token embedding + 3 PLE table parts', 4, EmbCnt);
+    AssertLogitParityWithFixture(NN, FixturePath('tiny_gemma4_logits.json'),
+      12, 13);
+    TwinConfig := Config;
+    Twin := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinConfig, {SeqLen=}12,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    AssertLogitParityWithFixture(Twin,
+      FixturePath('tiny_gemma4_logits.json'), 12, 13);
+  finally
+    Gemma4PLEMaxTableElements := SavedLimit;
+    Twin.Free;
+    NN.Free;
+  end;
+end;
+
+// The chat-engine shape: a SeqLen-1 twin borrowing the owner's weights,
+// driven token by token through TNNetStreamingDecoder's KV cache - checks
+// the sliding window, proportional RoPE offsets and the KV-shared layers'
+// cache in incremental mode against the full-sequence fixture logits.
+procedure TTestNeuralPretrained.TestGemma4StreamingTwinDecode;
+var
+  Owner, Twin: TNNet;
+  Config, TwinConfig: TGemma4Config;
+  Session: TNNetStreamingDecoder;
+  RefRoot: TJSONData;
+  RefText: TStringList;
+  Sequences, LogitsArr, RowArr: TJSONArray;
+  StepIn, Output: TNNetVolume;
+  SeqCnt, PosCnt, TokCnt: integer;
+  MaxDiff, Diff: double;
+begin
+  Owner := BuildGemma4FromSafeTensorsEx(
+    FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+    {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+  RefText := TStringList.Create;
+  StepIn := TNNetVolume.Create(1, 1, 1);
+  Output := TNNetVolume.Create;
+  RefRoot := nil;
+  Twin := nil;
+  Session := nil;
+  try
+    TwinConfig := Config;
+    Twin := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinConfig, {SeqLen=}1,
+      {pTrainable=}false, {pQuantizeInt8=}false, Owner);
+    AssertEquals('twin layer count', Owner.CountLayers(), Twin.CountLayers());
+    Session := TNNetStreamingDecoder.Create(Twin, 16);
+    RefText.LoadFromFile(FixturePath('tiny_gemma4_logits.json'));
+    RefRoot := GetJSON(RefText.Text);
+    Sequences := TJSONObject(RefRoot).Arrays['sequences'];
+    LogitsArr := TJSONObject(RefRoot).Arrays['logits'];
+    MaxDiff := 0;
+    for SeqCnt := 0 to Sequences.Count - 1 do
+    begin
+      Session.Reset();
+      for PosCnt := 0 to 11 do
+      begin
+        StepIn.FData[0] :=
+          TJSONArray(Sequences.Items[SeqCnt]).Items[PosCnt].AsInteger;
+        Session.StepForward(StepIn, PosCnt);
+        Twin.GetOutput(Output);
+        AssertEquals('step output size', 13, Output.Size);
+        RowArr := TJSONArray(TJSONArray(LogitsArr.Items[SeqCnt]
+          ).Items[PosCnt]);
+        for TokCnt := 0 to 12 do
+        begin
+          Diff := Abs(Output.FData[TokCnt] - RowArr.Items[TokCnt].AsFloat);
+          if Diff > MaxDiff then MaxDiff := Diff;
+        end;
+      end;
+    end;
+    AssertTrue('streamed twin parity: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Session.Free;
+    Twin.Free;
+    RefRoot.Free;
+    Output.Free;
+    StepIn.Free;
+    RefText.Free;
     Owner.Free;
   end;
 end;

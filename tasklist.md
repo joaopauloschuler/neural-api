@@ -159,7 +159,18 @@ rather than acted on.
   - [ ] Extend dispatch to more Llama-backbone GGUF archs (phi3, qwen3, gemma3,
         gpt2/neox, MoE families) once each has an offline parity oracle.
 - [ ] ONNX import
-- [ ] Gemma 4 import
+- [ ] Gemma 4 import (TEXT decoder `BuildGemma4FromSafeTensors[Ex]` LANDED,
+      model_type `gemma4`/`gemma4_text` - google/gemma-4-E2B/E4B-it,
+      google/medgemma-2-E4B-it; causal sliding/full GQA with per-layer head_dim,
+      proportional partial RoPE, KV-shared tail layers, full PLE (token table +
+      context projection), layer_scalar, softcap; `cfGemma4` chat format;
+      pico parity TestGemma4{ConfigFromJSONFile,LogitParity,StreamingTwinDecode}
+      < 1e-4 vs float64 HF):
+  - [ ] MoE checkpoints (26B-A4B: enable_moe_block, attention_k_eq_v).
+  - [ ] Vision / audio towers.
+  - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
+  - [ ] KV-shared layers reuse the source layer cache instead of caching
+        their own copy in streaming mode (memory only; output is exact).
 - [ ] MiniCPM importer follow-ups (`BuildMiniCPMFromSafeTensors[Ex]` LANDED,
       model_type `minicpm`; OpenBMB μP-style scale_emb / per-sublayer
       scale_depth / dim_model_base logits folds on the core Llama path +
