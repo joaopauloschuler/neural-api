@@ -164,6 +164,7 @@ type
     procedure TestLoadChatTemplateFromSiblingJinja;
     procedure TestDetectFormatOnAuthenticTemplates;
     procedure TestFormatNameRoundTrip;
+    procedure TestRenderGemma4;
     procedure TestEncodeChatLlama2SpecialTokens;
     procedure TestEncodeChatChatMLAddedToken;
     procedure TestLoadChatTemplateFromTokenizerConfig;
@@ -2467,11 +2468,45 @@ begin
     DetectChatFormat('hello world') = cfUnknown);
 end;
 
+// cfGemma4 against the google/medgemma-2-E4B-it chat_template.jinja rendered
+// by transformers (render_jinja_template, enable_thinking default false).
+procedure TTestNeuralChat.TestRenderGemma4;
+var
+  M: TChatMessages;
+begin
+  AssertTrue('detected by <|turn>', DetectChatFormat(
+    '{{- bos_token -}}{{- ''<|turn>system\n'' -}}') = cfGemma4);
+  SetLength(M, 2);
+  M[0] := ChatMessage('system', '  You are a doctor. ');
+  M[1] := ChatMessage('user', ' Hi' + #10);
+  AssertEquals('system + user + generation prompt',
+    '<bos><|turn>system'#10'You are a doctor.<turn|>'#10 +
+    '<|turn>user'#10'Hi<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, true));
+  SetLength(M, 3);
+  M[0] := ChatMessage('user', 'Q1');
+  M[1] := ChatMessage('assistant', '<|channel>thought'#10'hmm<channel|> A1 ');
+  M[2] := ChatMessage('user', 'Q2');
+  AssertEquals('thinking stripped from model history',
+    '<bos><|turn>user'#10'Q1<turn|>'#10'<|turn>model'#10'A1<turn|>'#10 +
+    '<|turn>user'#10'Q2<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, true));
+  M[0] := ChatMessage('user', 'Q');
+  M[1] := ChatMessage('assistant', 'A');
+  M[2] := ChatMessage('assistant', 'B');
+  AssertEquals('consecutive assistant messages share one model turn',
+    '<bos><|turn>user'#10'Q<turn|>'#10'<|turn>model'#10'AB<turn|>'#10,
+    ApplyChatTemplate(cfGemma4, M, false));
+  SetLength(M, 0);
+  AssertEquals('empty conversation', '<bos><|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, true));
+end;
+
 procedure TTestNeuralChat.TestFormatNameRoundTrip;
 var
   ChatFormat: TNeuralChatFormat;
 begin
-  for ChatFormat := cfChatML to cfQwen3_8 do
+  for ChatFormat := cfChatML to cfGemma4 do
     AssertTrue('round trip ' + ChatFormatName(ChatFormat),
       ChatFormatFromName(ChatFormatName(ChatFormat)) = ChatFormat);
   AssertTrue('unknown name', ChatFormatFromName('vicuna') = cfUnknown);
