@@ -167,7 +167,28 @@ rather than acted on.
       pico parity TestGemma4{ConfigFromJSONFile,LogitParity,StreamingTwinDecode}
       < 1e-4 vs float64 HF):
   - [ ] MoE checkpoints (26B-A4B: enable_moe_block, attention_k_eq_v).
-  - [ ] Vision / audio towers.
+  - [x] Vision / audio towers (`neural/neuralgemma4mm.pas`):
+        `TGemma4VisionTower` (clipped linears, 2-D RoPE, k x k pooling,
+        embed_vision), `TGemma4AudioTower` (2 x conv subsampling, chunked
+        relative-position attention with logit cap, light conv, embed_audio),
+        `Gemma4PreprocessImage` (PIL bicubic, aspect-preserving) and
+        `Gemma4AudioLogMel`; soft tokens written over the placeholder
+        embeddings (`Gemma4MultimodalRunLogits`, streamed
+        `Gemma4StreamStep`); pico parity
+        TestGemma4Multimodal{Preprocess,LogitParity,Streamed} < 1e-4 vs
+        float64 HF; example `examples/Gemma4MultimodalChat`.
+  - [ ] Video (frames as images + timestamps) and the multimodal chat
+        path in `neuralchatengine` (attachments per message; the prompt
+        cache must key placeholders by their content).
+  - [ ] Multimodal prefill in windows wider than 1 (today
+        `Gemma4StreamStep` needs Count = the net width, so prompts are fed
+        one token at a time: 29 min for a 1291-token image+audio prompt on a
+        desktop CPU) and a helper that concatenates the soft tokens of
+        several images / clips in prompt order with per-clip checks.
+  - [ ] Cleaner injection hook: a per-call row override on `TNNetEmbedding`
+        (host and OpenCL gather) instead of the `StepForwardUntil` /
+        `StepForwardResume` split, which cannot resume when outputs are
+        shared by liveness (`PrepareForwardPass` refuses FromLayerIdx > 0).
   - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
   - [ ] KV-shared layers reuse the source layer cache instead of caching
         their own copy in streaming mode (memory only; output is exact).

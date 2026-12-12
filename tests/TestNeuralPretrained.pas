@@ -24,7 +24,8 @@ uses
   neuralgguf, neuralmxfp4, neuralnf4, neuralpretrained, neuralhftokenizer, neuralaudio,
   neuralg2p, neuralfit,
   neuralchatengine, neuralchat, neuralkokorosession, neuraldecisionheads,
-  neuraldecode, neuraldiffusion, neuralthread, neuralimageresize;
+  neuraldecode, neuraldiffusion, neuralthread, neuralimageresize,
+  neuralgemma4mm;
 
 type
   // One greedy chat turn through TChatEngine, as the --prefill-window parity
@@ -825,6 +826,9 @@ type
     procedure TestGemma4LogitParity;
     procedure TestGemma4StreamingTwinDecode;
     procedure TestGemma4SplitPLETable;
+    procedure TestGemma4MultimodalPreprocess;
+    procedure TestGemma4MultimodalLogitParity;
+    procedure TestGemma4MultimodalStreamed;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -18635,6 +18639,301 @@ begin
     Gemma4PLEMaxTableElements := SavedLimit;
     Twin.Free;
     NN.Free;
+  end;
+end;
+
+// Gemma 4 multimodal (tools/gemma4_mm_tiny_fixture.py): every stage vs the
+// HF float64 oracle. Coded by Claude (AI).
+function Gemma4MMRef(const Path: string): TJSONObject;
+var
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(Path);
+    Result := TJSONObject(GetJSON(SL.Text));
+  finally
+    SL.Free;
+  end;
+end;
+
+// max |V - A| over a rows x cols (or flat) JSON array; -1 on a size mismatch.
+function Gemma4MMMaxDiff(V: TNNetVolume; A: TJSONArray): double;
+var
+  r, c, Cols: integer;
+begin
+  Result := 0;
+  if (A.Count > 0) and (A.Items[0] is TJSONArray) then
+  begin
+    Cols := A.Arrays[0].Count;
+    if V.Size <> A.Count * Cols then exit(-1);
+    for r := 0 to A.Count - 1 do
+      for c := 0 to Cols - 1 do
+        Result := Max(Result,
+          Abs(V.FData[r * Cols + c] - A.Arrays[r].Floats[c]));
+  end
+  else
+  begin
+    if V.Size <> A.Count then exit(-1);
+    for r := 0 to A.Count - 1 do
+      Result := Max(Result, Abs(V.FData[r] - A.Floats[r]));
+  end;
+end;
+
+procedure Gemma4MMLoadRows(V: TNNetVolume; A: TJSONArray);
+var
+  r, c, Cols: integer;
+begin
+  Cols := A.Arrays[0].Count;
+  V.ReSize(A.Count, 1, Cols);
+  for r := 0 to A.Count - 1 do
+    for c := 0 to Cols - 1 do
+      V.FData[r * Cols + c] := A.Arrays[r].Floats[c];
+end;
+
+procedure TTestNeuralPretrained.TestGemma4MultimodalPreprocess;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  Img, Patches, Wave, Mel: TNNetVolume;
+  ImgA, Pos: TJSONArray;
+  PosX, PosY: TGemma4IntArray;
+  Mask: TGemma4BoolArray;
+  x, y, ch, i, NumSoft: integer;
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Img := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  Wave := TNNetVolume.Create;
+  Mel := TNNetVolume.Create;
+  try
+    Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+      FixturePath('tiny_gemma4mm_config.json'));
+    AssertTrue('vision', Cfg.HasVision);
+    AssertTrue('audio', Cfg.HasAudio);
+    AssertEquals('image id', 13, Cfg.ImageTokenId);
+    AssertEquals('audio id', 14, Cfg.AudioTokenId);
+    AssertEquals('audio chunk', 4, Cfg.Audio.ChunkSize);
+    ImgA := Ref.Arrays['image'];
+    Img.ReSize(ImgA.Arrays[0].Count, ImgA.Count, 3);
+    for y := 0 to ImgA.Count - 1 do
+      for x := 0 to ImgA.Arrays[y].Count - 1 do
+        for ch := 0 to 2 do
+          Img.FData[Img.GetRawPos(x, y, ch)] :=
+            ImgA.Arrays[y].Arrays[x].Integers[ch];
+    // aspect-preserving PIL bicubic resize 30x20 -> 120x72, patchify
+    Gemma4PreprocessImage(Img, Cfg.Vision.PatchSize,
+      Cfg.VisionSoftTokensPerImage, Cfg.Vision.PoolingKernelSize, Patches,
+      PosX, PosY, NumSoft);
+    AssertEquals('soft tokens', 60, NumSoft);
+    AssertEquals('pixel_values', 0,
+      Gemma4MMMaxDiff(Patches, Ref.Arrays['pixel_values']), 1e-6);
+    Pos := Ref.Arrays['positions'];
+    AssertEquals('patches', Pos.Count, Length(PosX));
+    for i := 0 to Pos.Count - 1 do
+    begin
+      AssertEquals('x', Pos.Arrays[i].Integers[0], PosX[i]);
+      AssertEquals('y', Pos.Arrays[i].Integers[1], PosY[i]);
+    end;
+    // 128-bin HTK log-mel, semicausal framing, sample-padding mask
+    Wave.ReSize(Ref.Arrays['wave'].Count, 1, 1);
+    for i := 0 to Wave.Size - 1 do
+      Wave.FData[i] := Ref.Arrays['wave'].Floats[i];
+    Gemma4AudioLogMel(Wave, Mel, Mask, {PadLeft=}false);
+    AssertEquals('mel', 0, Gemma4MMMaxDiff(Mel, Ref.Arrays['mel']), 1e-4);
+    AssertEquals('mask len', Ref.Arrays['mel_mask'].Count, Length(Mask));
+    for i := 0 to High(Mask) do
+      AssertEquals('mask', Ref.Arrays['mel_mask'].Integers[i] <> 0, Mask[i]);
+    AssertEquals('audio soft tokens', 9, Gemma4AudioSoftTokenCount(Mask));
+    // the shipped processor_config.json pads on the LEFT
+    Gemma4AudioLogMel(Wave, Mel, Mask);
+    AssertEquals('mel left', 0,
+      Gemma4MMMaxDiff(Mel, Ref.Arrays['mel_left']), 1e-4);
+    AssertEquals('mask left len', Ref.Arrays['mel_left_mask'].Count,
+      Length(Mask));
+    for i := 0 to High(Mask) do
+      AssertEquals('mask left', Ref.Arrays['mel_left_mask'].Integers[i] <> 0,
+        Mask[i]);
+  finally
+    Img.Free; Patches.Free; Wave.Free; Mel.Free;
+    Ref.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma4MultimodalLogitParity;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  Reader: TNNetSafeTensorsReader;
+  Vision: TGemma4VisionTower;
+  Audio: TGemma4AudioTower;
+  Patches, Mel, VisTok, AudTok, Logits: TNNetVolume;
+  Pos: TJSONArray;
+  PosX, PosY: TGemma4IntArray;
+  Mask: TGemma4BoolArray;
+  Ids: array of integer;
+  NN: TNNet;
+  i: integer;
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  Vision := nil; Audio := nil; NN := nil;
+  Reader := CreatePretrainedTensorReader(
+    FixturePath('tiny_gemma4mm.safetensors'));
+  try
+    Vision := TGemma4VisionTower.Create(Reader, Cfg);
+    Audio := TGemma4AudioTower.Create(Reader, Cfg);
+    FreeAndNil(Reader);
+    // vision tower on the oracle pixels: clipped linears, q/k gains, 2-D
+    // RoPE, bidirectional attention, pooling, embed_vision
+    Gemma4MMLoadRows(Patches, Ref.Arrays['pixel_values']);
+    Pos := Ref.Arrays['positions'];
+    SetLength(PosX, Pos.Count);
+    SetLength(PosY, Pos.Count);
+    for i := 0 to Pos.Count - 1 do
+    begin
+      PosX[i] := Pos.Arrays[i].Integers[0];
+      PosY[i] := Pos.Arrays[i].Integers[1];
+    end;
+    Vision.Encode(Patches, PosX, PosY, VisTok);
+    AssertEquals('vision tokens', 0,
+      Gemma4MMMaxDiff(VisTok, Ref.Arrays['vision_tokens']), 1e-4);
+    // audio tower on the oracle mel: subsampling, chunked relative-position
+    // attention, light conv, padding stripped, embed_audio
+    Gemma4MMLoadRows(Mel, Ref.Arrays['mel']);
+    SetLength(Mask, Ref.Arrays['mel_mask'].Count);
+    for i := 0 to High(Mask) do
+      Mask[i] := Ref.Arrays['mel_mask'].Integers[i] <> 0;
+    Audio.Encode(Mel, Mask, AudTok);
+    AssertEquals('audio tokens', 0,
+      Gemma4MMMaxDiff(AudTok, Ref.Arrays['audio_tokens']), 1e-4);
+    // decoder with the soft tokens injected at the placeholders
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, Length(Ids),
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    Gemma4MultimodalRunLogits(NN, Ids, Cfg, VisTok, AudTok, Logits);
+    AssertEquals('logits', 0,
+      Gemma4MMMaxDiff(Logits, Ref.Arrays['logits']), 1e-4);
+  finally
+    NN.Free; Vision.Free; Audio.Free; Reader.Free;
+    Patches.Free; Mel.Free; VisTok.Free; AudTok.Free; Logits.Free;
+    Ref.Free;
+  end;
+end;
+
+// The same prompt token by token through a SeqLen-1 TNNetStreamingDecoder
+// (the chat path): every logit row equals the full-sequence oracle.
+procedure TTestNeuralPretrained.TestGemma4MultimodalStreamed;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  Reader: TNNetSafeTensorsReader;
+  Vision: TGemma4VisionTower;
+  Audio: TGemma4AudioTower;
+  Patches, Mel, VisTok, AudTok: TNNetVolume;
+  Pos, RefLogits: TJSONArray;
+  PosX, PosY: TGemma4IntArray;
+  Mask: TGemma4BoolArray;
+  Ids: array of integer;
+  NN: TNNet;
+  Dec: TNNetStreamingDecoder;
+  i, c, ICur, ACur, Compared: integer;
+  MaxDiff: double;
+  ToHidden, Raised: boolean;
+  Short: TNNetVolume;
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Vision := nil; Audio := nil; NN := nil; Dec := nil;
+  Reader := CreatePretrainedTensorReader(
+    FixturePath('tiny_gemma4mm.safetensors'));
+  try
+    Vision := TGemma4VisionTower.Create(Reader, Cfg);
+    Audio := TGemma4AudioTower.Create(Reader, Cfg);
+    FreeAndNil(Reader);
+    Gemma4MMLoadRows(Patches, Ref.Arrays['pixel_values']);
+    Pos := Ref.Arrays['positions'];
+    SetLength(PosX, Pos.Count);
+    SetLength(PosY, Pos.Count);
+    for i := 0 to Pos.Count - 1 do
+    begin
+      PosX[i] := Pos.Arrays[i].Integers[0];
+      PosY[i] := Pos.Arrays[i].Integers[1];
+    end;
+    Vision.Encode(Patches, PosX, PosY, VisTok);
+    Gemma4MMLoadRows(Mel, Ref.Arrays['mel']);
+    SetLength(Mask, Ref.Arrays['mel_mask'].Count);
+    for i := 0 to High(Mask) do
+      Mask[i] := Ref.Arrays['mel_mask'].Integers[i] <> 0;
+    Audio.Encode(Mel, Mask, AudTok);
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, {SeqLen=}1,
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    Dec := TNNetStreamingDecoder.Create(NN, Length(Ids));
+    Dec.Reset();
+    ICur := 0;
+    ACur := 0;
+    RefLogits := Ref.Arrays['logits'];
+    MaxDiff := 0;
+    Compared := 0;
+    for i := 0 to High(Ids) do
+    begin
+      // every third step stops at the hidden state, as a chat prefill does:
+      // the KV cache must stay the same on both resume paths
+      ToHidden := (i mod 3 = 1) and (i < High(Ids));
+      Gemma4StreamStep(Dec, Ids, i, 1, Cfg, VisTok, AudTok, ICur, ACur,
+        ToHidden);
+      if ToHidden then continue;
+      Inc(Compared);
+      for c := 0 to Dec.Output().Size - 1 do
+        MaxDiff := Max(MaxDiff, Abs(Dec.Output().FData[c] -
+          RefLogits.Arrays[i].Floats[c]));
+    end;
+    AssertEquals('image tokens used', VisTok.SizeX, ICur);
+    AssertEquals('audio tokens used', AudTok.SizeX, ACur);
+    AssertTrue('compared rows', Compared > Length(Ids) div 2);
+    AssertEquals('streamed logits', 0, MaxDiff, 1e-4);
+    // video placeholders have no tower yet: refuse them instead of
+    // silently decoding the pad embedding
+    Dec.Reset();
+    Ids[0] := Cfg.VideoTokenId;
+    Raised := false;
+    try
+      Gemma4StreamStep(Dec, Ids, 0, 1, Cfg, VisTok, AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('video placeholder refused', Raised);
+    // clips of 1..128 samples give no frame (HF floor division)
+    Short := TNNetVolume.Create(100, 1, 1);
+    Raised := false;
+    try
+      try
+        Gemma4AudioLogMel(Short, Mel, Mask);
+      except
+        on E: Exception do Raised := true;
+      end;
+    finally
+      Short.Free;
+    end;
+    AssertTrue('too-short clip refused', Raised);
+  finally
+    Dec.Free; NN.Free; Vision.Free; Audio.Free; Reader.Free;
+    Patches.Free; Mel.Free; VisTok.Free; AudTok.Free;
+    Ref.Free;
   end;
 end;
 
