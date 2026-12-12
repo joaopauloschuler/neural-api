@@ -63,6 +63,10 @@ usually enough for a photo) shortens it several times over.
   with a purple hue, set against a dark background. The audio describes a
   patient experiencing chest pain radiating to the left arm, accompanied by
   sweating and shortness of breath. This suggests a possible heart attack."
-  Towers 215 s, prefill 29 min, 49 new tokens in 42 s on a desktop CPU.
+  Towers 215 s, prefill 29 min, 49 new tokens in 42 s on a desktop CPU
+  (Windows); the same answer on Linux on a Ryzen AI MAX+ 395 (16 threads):
+  towers 56 s, prefill 4.6 min, 49 tokens in 10.6 s. There the 468-token
+  parity run gives the same top-1 / KL figures as on Windows (logits within
+  7e-5 of the Windows build).
 
 Coded by Claude (AI).

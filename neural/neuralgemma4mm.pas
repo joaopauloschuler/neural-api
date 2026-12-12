@@ -228,23 +228,34 @@ procedure Gemma4MultimodalRunLogits(TextNet: TNNet;
   const TokenIds: array of integer; const Config: TGemma4MultimodalConfig;
   ImageTokens, AudioTokens, Logits: TNNetVolume);
 
-// The injection step alone, for streamed / windowed decoding: Embeddings is
-// TextNet.Layers[1].Output after a forward that stopped at layer 1; rows t
-// whose id is a placeholder are overwritten with the next soft token.
-// ImageCursor / AudioCursor count the soft tokens already used (a prompt can
-// span several windows). Placeholder ids in Ids must already be replaced by
-// the pad id in the net's input (Gemma4ReplacePlaceholders).
-procedure Gemma4InjectSoftTokens(Embeddings: TNNetVolume;
+// The injection step alone, for any forward of a Gemma 4 text net: the
+// placeholder rows of TokenIds[FirstPos..FirstPos+Count-1] (window row t =
+// id FirstPos+t) are armed on Embedding (TextNet.Layers[1]) as one-shot row
+// overrides with the next image / audio soft tokens, so the next Compute of
+// that net writes them over the pad embeddings. ImageCursor / AudioCursor
+// count the soft tokens already used (a prompt can span several windows);
+// they advance only when every row of the window checks out (no placeholder
+// past its soft tokens, hidden size equal, no video placeholder), otherwise
+// nothing is armed and MMError raises. The net's input must carry the pad id
+// at placeholders (the per-layer-embedding path sees pad, as in HF). The
+// soft-token volumes must outlive that Compute. Returns the rows armed.
+function Gemma4ArmSoftTokens(Embedding: TNNetEmbedding;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
-  var ImageCursor, AudioCursor: integer);
+  var ImageCursor, AudioCursor: integer): integer;
+
+// Several images (or clips) in one prompt: their soft tokens in prompt order,
+// one row block per part, into Dest; all parts must share the hidden size.
+procedure Gemma4ConcatSoftTokens(const Parts: array of TNNetVolume;
+  Dest: TNNetVolume);
 
 // One streamed window of a multimodal prompt through a SeqLen-W decoder
 // session (Count = the net's input width W, usually 1): ids
 // TokenIds[FirstPos..FirstPos+Count-1] at absolute position FirstPos, the
 // placeholders fed as pad and their embedding rows replaced by the next soft
-// tokens. ToHidden stops at the LM-head input (prefill steps nobody reads).
-// Equals Session.StepForward on a window without placeholders.
+// tokens (Gemma4ArmSoftTokens), in one ordinary StepForward. ToHidden stops
+// at the LM-head input (prefill steps nobody reads). Equals
+// Session.StepForward on a window without placeholders.
 procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
@@ -1587,43 +1598,94 @@ begin
     (Id = Config.VideoTokenId);
 end;
 
-procedure Gemma4InjectSoftTokens(Embeddings: TNNetVolume;
+function Gemma4ArmSoftTokens(Embedding: TNNetEmbedding;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
-  var ImageCursor, AudioCursor: integer);
+  var ImageCursor, AudioCursor: integer): integer;
 var
-  t, Hd, Id: integer;
-  Src: TNNetVolume;
-  SrcRow: integer;
+  t, Id, Hd, ICur, ACur, N: integer;
+  Rows: array of integer;
+  Srcs: array of TNeuralFloatArrPtr;
+
+  function Take(Src: TNNetVolume; var Cur: integer): TNeuralFloatArrPtr;
+  begin
+    if (Src = nil) or (Cur >= Src.SizeX) then
+      MMError('more placeholders in the prompt than soft tokens.');
+    if Src.SizeY <> 1 then MMError('soft tokens must be (N,1,hidden).');
+    if Src.Depth <> Hd then
+      MMError('soft tokens have depth ' + IntToStr(Src.Depth) +
+        ', the text hidden size is ' + IntToStr(Hd) + '.');
+    Result := TNeuralFloatArrPtr(@Src.FData[Cur * Hd]);
+    Inc(Cur);
+  end;
+
 begin
-  Hd := Embeddings.Depth;
+  if (FirstPos < 0) or (Count < 0) or (FirstPos + Count > Length(TokenIds)) then
+    MMError('window out of range.');
+  // the override copies EmbeddingSize floats per row: check against the layer
+  Hd := Embedding.EmbeddingSize;
+  ICur := ImageCursor;
+  ACur := AudioCursor;
+  SetLength(Rows, Count);
+  SetLength(Srcs, Count);
+  N := 0;
   for t := 0 to Count - 1 do
   begin
     Id := TokenIds[FirstPos + t];
-    Src := nil;
-    SrcRow := 0;
-    if Id = Config.ImageTokenId then
-    begin
-      Src := ImageTokens;
-      SrcRow := ImageCursor;
-      Inc(ImageCursor);
-    end
-    else if Id = Config.AudioTokenId then
-    begin
-      Src := AudioTokens;
-      SrcRow := AudioCursor;
-      Inc(AudioCursor);
-    end
+    if Id = Config.ImageTokenId then Srcs[N] := Take(ImageTokens, ICur)
+    else if Id = Config.AudioTokenId then Srcs[N] := Take(AudioTokens, ACur)
     else if Id = Config.VideoTokenId then
       MMError('video placeholders are not supported yet.')
     else continue;
-    if (Src = nil) or (SrcRow >= Src.SizeX) then
-      MMError('more placeholders in the prompt than soft tokens.');
-    if Src.Depth <> Hd then
-      MMError('soft tokens do not have the text hidden size.');
-    Move(Src.FData[SrcRow * Hd], Embeddings.FData[t * Hd],
-      Hd * SizeOf(TNeuralFloat));
+    Rows[N] := t;
+    Inc(N);
   end;
+  if N > 0 then
+  begin
+    SetLength(Rows, N);
+    SetLength(Srcs, N);
+    Embedding.OverrideNextRows(Rows, Srcs);
+  end;
+  ImageCursor := ICur;
+  AudioCursor := ACur;
+  Result := N;
+end;
+
+procedure Gemma4ConcatSoftTokens(const Parts: array of TNNetVolume;
+  Dest: TNNetVolume);
+var
+  i, Rows, Hd, At: integer;
+begin
+  Rows := 0;
+  Hd := -1;
+  for i := 0 to High(Parts) do
+  begin
+    if Parts[i] = nil then MMError('nil soft-token part.');
+    if Parts[i] = Dest then MMError('Dest cannot be one of the parts.');
+    if Parts[i].SizeY <> 1 then MMError('soft tokens must be (N,1,hidden).');
+    if Hd < 0 then Hd := Parts[i].Depth
+    else if Parts[i].Depth <> Hd then
+      MMError('soft-token parts differ in hidden size.');
+    Inc(Rows, Parts[i].SizeX);
+  end;
+  if Hd < 0 then MMError('no soft-token parts.');
+  Dest.ReSize(Rows, 1, Hd);
+  At := 0;
+  for i := 0 to High(Parts) do
+    if Parts[i].Size > 0 then
+    begin
+      Move(Parts[i].FData[0], Dest.FData[At],
+        Parts[i].Size * SizeOf(TNeuralFloat));
+      Inc(At, Parts[i].Size);
+    end;
+end;
+
+function Gemma4TextEmbedding(Net: TNNet): TNNetEmbedding;
+begin
+  if (Net.Layers.Count <= 2) or not (Net.Layers[1] is TNNetEmbedding) then
+    MMError('the net is not a Gemma 4 decoder (layer 1 must be the token ' +
+      'embedding).');
+  Result := TNNetEmbedding(Net.Layers[1]);
 end;
 
 procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
@@ -1631,42 +1693,32 @@ procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean);
 var
-  Net: TNNet;
+  Emb: TNNetEmbedding;
   InV: TNNetVolume;
   i, W: integer;
-  HasMM: boolean;
 begin
-  Net := Session.Net;
-  if (Net.Layers.Count <= 2) or not (Net.Layers[1] is TNNetEmbedding) then
-    MMError('the session net is not a Gemma 4 decoder (layer 1 must be the ' +
-      'token embedding).');
-  W := Net.Layers[0].Output.SizeX;
+  Emb := Gemma4TextEmbedding(Session.Net);
+  W := Session.Net.Layers[0].Output.SizeX;
   // a short window would leave pad rows in the KV cache
   if (Count <> W) or (FirstPos < 0) or
      (FirstPos + Count > Length(TokenIds)) then
-    MMError('window out of range.');
+    MMError('window out of range (Count must equal the net width ' +
+      IntToStr(W) + ').');
   InV := TNNetVolume.Create(W, 1, 1);
   try
-    HasMM := false;
     for i := 0 to Count - 1 do
       if Gemma4IsPlaceholder(Config, TokenIds[FirstPos + i]) then
-      begin
-        InV.FData[i] := Config.Text.PadTokenId;
-        HasMM := true;
-      end
+        InV.FData[i] := Config.Text.PadTokenId
       else InV.FData[i] := TokenIds[FirstPos + i];
-    if HasMM then
-    begin
-      Session.StepForwardUntil(InV, FirstPos, 1);
-      // the embedding may have left its output on the OpenCL device
-      Net.Layers[1].ForceOutputOnRAM();
-      Gemma4InjectSoftTokens(Net.Layers[1].Output, TokenIds, FirstPos, Count,
-        Config, ImageTokens, AudioTokens, ImageCursor, AudioCursor);
-      Net.Layers[1].MarkOutputWrittenOnRAM();
-      Session.StepForwardResume(2, ToHidden);
-    end
-    else if ToHidden then Session.StepForwardToHidden(InV, FirstPos)
-    else Session.StepForward(InV, FirstPos);
+    Emb.ClearRowOverrides();
+    Gemma4ArmSoftTokens(Emb, TokenIds, FirstPos, Count, Config, ImageTokens,
+      AudioTokens, ImageCursor, AudioCursor);
+    try
+      if ToHidden then Session.StepForwardToHidden(InV, FirstPos)
+      else Session.StepForward(InV, FirstPos);
+    finally
+      Emb.ClearRowOverrides();   // consumed by the forward; dropped on error
+    end;
   finally
     InV.Free;
   end;
@@ -1676,13 +1728,11 @@ procedure Gemma4MultimodalRunLogits(TextNet: TNNet;
   const TokenIds: array of integer; const Config: TGemma4MultimodalConfig;
   ImageTokens, AudioTokens, Logits: TNNetVolume);
 var
+  Emb: TNNetEmbedding;
   InV: TNNetVolume;
   i, ICur, ACur: integer;
 begin
-  if (TextNet.Layers.Count <= 2) or
-     not (TextNet.Layers[1] is TNNetEmbedding) then
-    MMError('TextNet is not a Gemma 4 decoder (layer 1 must be the token ' +
-      'embedding).');
+  Emb := Gemma4TextEmbedding(TextNet);
   if Length(TokenIds) <> TextNet.Layers[0].Output.SizeX then
     MMError('the prompt length ' + IntToStr(Length(TokenIds)) +
       ' differs from the decoder''s SeqLen ' +
@@ -1693,17 +1743,19 @@ begin
       if Gemma4IsPlaceholder(Config, TokenIds[i]) then
         InV.FData[i] := Config.Text.PadTokenId
       else InV.FData[i] := TokenIds[i];
-    TextNet.Compute(InV, 0, false, {EndLayerIdx=}1);
     ICur := 0;
     ACur := 0;
-    TextNet.Layers[1].ForceOutputOnRAM();
-    Gemma4InjectSoftTokens(TextNet.Layers[1].Output, TokenIds, 0,
-      Length(TokenIds), Config, ImageTokens, AudioTokens, ICur, ACur);
-    TextNet.Layers[1].MarkOutputWrittenOnRAM();
-    if ((ImageTokens <> nil) and (ICur <> ImageTokens.SizeX)) or
-       ((AudioTokens <> nil) and (ACur <> AudioTokens.SizeX)) then
-      MMError('fewer placeholders in the prompt than soft tokens.');
-    TextNet.ComputeFromFilledInput(2, false, -1);
+    Emb.ClearRowOverrides();
+    Gemma4ArmSoftTokens(Emb, TokenIds, 0, Length(TokenIds), Config,
+      ImageTokens, AudioTokens, ICur, ACur);
+    try
+      if ((ImageTokens <> nil) and (ICur <> ImageTokens.SizeX)) or
+         ((AudioTokens <> nil) and (ACur <> AudioTokens.SizeX)) then
+        MMError('fewer placeholders in the prompt than soft tokens.');
+      TextNet.Compute(InV);
+    finally
+      Emb.ClearRowOverrides();
+    end;
     TextNet.GetOutput(Logits);
   finally
     InV.Free;

@@ -18848,7 +18848,8 @@ var
   i, c, ICur, ACur, Compared: integer;
   MaxDiff: double;
   ToHidden, Raised: boolean;
-  Short: TNNetVolume;
+  Short, Both: TNNetVolume;
+  SavedI, SavedA: integer;
 begin
   Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
   Cfg := ReadGemma4MultimodalConfigFromJSONFile(
@@ -18911,12 +18912,39 @@ begin
     Dec.Reset();
     Ids[0] := Cfg.VideoTokenId;
     Raised := false;
+    SavedI := ICur;
+    SavedA := ACur;
     try
       Gemma4StreamStep(Dec, Ids, 0, 1, Cfg, VisTok, AudTok, ICur, ACur);
     except
       on E: Exception do Raised := true;
     end;
     AssertTrue('video placeholder refused', Raised);
+    // a refused window arms nothing and leaves the cursors where they were
+    AssertEquals('image cursor kept', SavedI, ICur);
+    AssertEquals('audio cursor kept', SavedA, ACur);
+    AssertEquals('no override left', 0,
+      TNNetEmbedding(NN.Layers[1]).PendingRowOverrides());
+    // a placeholder past its soft tokens is refused the same way
+    Ids[0] := Cfg.ImageTokenId;
+    Raised := false;
+    try
+      Gemma4StreamStep(Dec, Ids, 0, 1, Cfg, VisTok, AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('placeholder past the soft tokens refused', Raised);
+    AssertEquals('image cursor kept after overflow', SavedI, ICur);
+    // several images in one prompt: soft tokens concatenated in prompt order
+    Both := TNNetVolume.Create;
+    try
+      Gemma4ConcatSoftTokens([VisTok, VisTok], Both);
+      AssertEquals('concat rows', 2 * VisTok.SizeX, Both.SizeX);
+      AssertEquals('concat second block', VisTok.FData[0],
+        Both.FData[VisTok.Size], 0);
+    finally
+      Both.Free;
+    end;
     // clips of 1..128 samples give no frame (HF floor division)
     Short := TNNetVolume.Create(100, 1, 1);
     Raised := false;

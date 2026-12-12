@@ -1387,14 +1387,6 @@ type
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
     procedure StepForwardToHidden(InV: TNNetVolume; AbsPos: integer);
-    // StepForward split in two around a layer whose output the caller edits
-    // (multimodal soft tokens written over the token-embedding rows):
-    // StepForwardUntil computes layers 0..EndLayerIdx of the window at
-    // AbsPos, StepForwardResume the rest from FromLayerIdx (to the LM-head
-    // input with ToHidden). The pair equals StepForward when nothing was
-    // edited in between. Coded by Claude (AI).
-    procedure StepForwardUntil(InV: TNNetVolume; AbsPos, EndLayerIdx: integer);
-    procedure StepForwardResume(FromLayerIdx: integer; ToHidden: boolean = false);
     // The LM-head input layer (ContrastiveHiddenLayer), resolved once: the
     // layer HiddenState reads and StepForwardToHidden stops at.
     function HiddenLayer(): TNNetLayer;
@@ -6348,22 +6340,6 @@ begin
   // before the LM-head input, so the skipped layers hold no state.
   FNet.Compute(InV, {FromLayerIdx=}0, FParallel,
     {EndLayerIdx=}HiddenLayer().LayerIdx);
-end;
-
-procedure TNNetStreamingDecoder.StepForwardUntil(InV: TNNetVolume;
-  AbsPos, EndLayerIdx: integer);
-begin
-  SetWindowPosition(AbsPos);
-  FNet.Compute(InV, {FromLayerIdx=}0, FParallel, EndLayerIdx);
-end;
-
-procedure TNNetStreamingDecoder.StepForwardResume(FromLayerIdx: integer;
-  ToHidden: boolean);
-begin
-  if ToHidden then
-    FNet.ComputeFromFilledInput(FromLayerIdx, FParallel,
-      HiddenLayer().LayerIdx)
-  else FNet.ComputeFromFilledInput(FromLayerIdx, FParallel, -1);
 end;
 
 procedure TNNetStreamingDecoder.TruncateTo(CommittedLen: integer);

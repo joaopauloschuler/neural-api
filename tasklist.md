@@ -183,12 +183,11 @@ rather than acted on.
   - [ ] Multimodal prefill in windows wider than 1 (today
         `Gemma4StreamStep` needs Count = the net width, so prompts are fed
         one token at a time: 29 min for a 1291-token image+audio prompt on a
-        desktop CPU) and a helper that concatenates the soft tokens of
-        several images / clips in prompt order with per-clip checks.
-  - [ ] Cleaner injection hook: a per-call row override on `TNNetEmbedding`
-        (host and OpenCL gather) instead of the `StepForwardUntil` /
-        `StepForwardResume` split, which cannot resume when outputs are
-        shared by liveness (`PrepareForwardPass` refuses FromLayerIdx > 0).
+        desktop CPU). Several images / clips: `Gemma4ConcatSoftTokens`.
+  - [x] Injection hook: `TNNetEmbedding.OverrideNextRows` (one-shot row
+        overrides applied by the host gather, OpenCL-safe, no partial
+        forward), replacing a split streaming step that could not resume
+        when outputs are shared by liveness.
   - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
   - [ ] KV-shared layers reuse the source layer cache instead of caching
         their own copy in streaming mode (memory only; output is exact).
