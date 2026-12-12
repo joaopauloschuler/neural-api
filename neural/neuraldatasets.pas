@@ -192,7 +192,11 @@ type
 
   {$IFDEF FPC}
   // M.LoadFromFile, except netpbm (.ppm/.pgm/.pbm/.pnm) goes through a reader
-  // that works around the FPC 3.2 raw-PNM bug (pixel bytes lost to a buffer).
+  // that works around the FPC 3.2 raw-PNM bug (pixel bytes lost to a buffer),
+  // and JPEG through TFPReaderJPEG with Performance jpBestQuality: FPImage's
+  // default jpBestSpeed decodes with the fast integer IDCT, up to 46 levels
+  // off libjpeg / PIL, while jpBestQuality (the accurate IDCT) matches PIL
+  // exactly, as the preprocessing of every imported vision model expects.
   function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
   // Vol becomes (W,H,3) RGB, or (W,H,4) RGBA with pWithAlpha; 0..255 each. With
   // pFullPrecision a 16-bit image loads as sample / 257; 8-bit ones load the same.
@@ -2936,6 +2940,7 @@ end;
 function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
 var
   Reader: TNNetReaderPNM;
+  JpegReader: TFPReaderJPEG;
   Ext: string;
 begin
   Ext := LowerCase(ExtractFileExt(ImageFileName));
@@ -2947,6 +2952,18 @@ begin
       Result := true;
     finally
       Reader.Free;
+    end;
+  end
+  else if (Ext = '.jpg') or (Ext = '.jpeg') or (Ext = '.jpe') or
+          (Ext = '.jfif') then
+  begin
+    JpegReader := TFPReaderJPEG.Create;
+    try
+      JpegReader.Performance := jpBestQuality;
+      M.LoadFromFile(ImageFileName, JpegReader);
+      Result := true;
+    finally
+      JpegReader.Free;
     end;
   end
   else
