@@ -159,7 +159,38 @@ rather than acted on.
   - [ ] Extend dispatch to more Llama-backbone GGUF archs (phi3, qwen3, gemma3,
         gpt2/neox, MoE families) once each has an offline parity oracle.
 - [ ] ONNX import
-- [ ] Gemma 4 import
+- [ ] Gemma 4 import (TEXT decoder `BuildGemma4FromSafeTensors[Ex]` LANDED,
+      model_type `gemma4`/`gemma4_text` - google/gemma-4-E2B/E4B-it,
+      google/medgemma-2-E4B-it; causal sliding/full GQA with per-layer head_dim,
+      proportional partial RoPE, KV-shared tail layers, full PLE (token table +
+      context projection), layer_scalar, softcap; `cfGemma4` chat format;
+      pico parity TestGemma4{ConfigFromJSONFile,LogitParity,StreamingTwinDecode}
+      < 1e-4 vs float64 HF):
+  - [ ] MoE checkpoints (26B-A4B: enable_moe_block, attention_k_eq_v).
+  - [x] Vision / audio towers (`neural/neuralgemma4mm.pas`):
+        `TGemma4VisionTower` (clipped linears, 2-D RoPE, k x k pooling,
+        embed_vision), `TGemma4AudioTower` (2 x conv subsampling, chunked
+        relative-position attention with logit cap, light conv, embed_audio),
+        `Gemma4PreprocessImage` (PIL bicubic, aspect-preserving) and
+        `Gemma4AudioLogMel`; soft tokens written over the placeholder
+        embeddings (`Gemma4MultimodalRunLogits`, streamed
+        `Gemma4StreamStep`); pico parity
+        TestGemma4Multimodal{Preprocess,LogitParity,Streamed} < 1e-4 vs
+        float64 HF; example `examples/Gemma4MultimodalChat`.
+  - [ ] Video (frames as images + timestamps) and the multimodal chat
+        path in `neuralchatengine` (attachments per message; the prompt
+        cache must key placeholders by their content).
+  - [ ] Multimodal prefill in windows wider than 1 (today
+        `Gemma4StreamStep` needs Count = the net width, so prompts are fed
+        one token at a time: 29 min for a 1291-token image+audio prompt on a
+        desktop CPU). Several images / clips: `Gemma4ConcatSoftTokens`.
+  - [x] Injection hook: `TNNetEmbedding.OverrideNextRows` (one-shot row
+        overrides applied by the host gather, OpenCL-safe, no partial
+        forward), replacing a split streaming step that could not resume
+        when outputs are shared by liveness.
+  - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
+  - [ ] KV-shared layers reuse the source layer cache instead of caching
+        their own copy in streaming mode (memory only; output is exact).
 - [ ] MiniCPM importer follow-ups (`BuildMiniCPMFromSafeTensors[Ex]` LANDED,
       model_type `minicpm`; OpenBMB μP-style scale_emb / per-sublayer
       scale_depth / dim_model_base logits folds on the core Llama path +

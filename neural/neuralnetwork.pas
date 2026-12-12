@@ -10171,6 +10171,10 @@ type
     FQuantTable: TNNetVolumeQuant8;
     // True while FQuantTable is FWeightOwner's object (LinkWeightsFrom).
     FLinkedQuantTable: boolean;
+    // One-shot row overrides for the next Compute (OverrideNextRows).
+    FOverrideRows: array of integer;
+    FOverrideSrc: array of TNeuralFloatArrPtr;
+    procedure ApplyRowOverrides();
     {$IFDEF OpenCL}
     FTokenRows: array of integer;
     FEmbeddingCL: TNNetEmbeddingCL;
@@ -10200,6 +10204,20 @@ type
     // gather then reads the owner's codes, and a later EnableOpenCL retains
     // the owner's resident table. Coded by Claude (AI).
     function LinkWeightsFrom(Owner: TNNetLayer): boolean; override;
+    // Overwrites output rows of the NEXT Compute only: row Rows[i] (a token
+    // position of the input) receives the EmbeddingSize floats at
+    // Sources[i], which must stay valid until that Compute. For inputs that
+    // are not tokens, such as multimodal soft tokens written over
+    // placeholder embeddings. That forward runs the host gather and leaves
+    // the output host-written, so it also works on OpenCL-armed nets and
+    // needs no partial forward. The list is consumed by the Compute; call
+    // ClearRowOverrides to drop it when the forward does not happen. On
+    // TNNetTokenAndPositionalEmbedding the row replaces the token+position
+    // sum. Coded by Claude (AI).
+    procedure OverrideNextRows(const Rows: array of integer;
+      const Sources: array of TNeuralFloatArrPtr);
+    procedure ClearRowOverrides();
+    function PendingRowOverrides(): integer;
     {$IFDEF OpenCL}
     // Uploads the vocab table now (the device gather otherwise does it lazily
     // on the first forward); no-op unless OpenCL-armed.
@@ -127585,7 +127603,14 @@ begin
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   // The OpenCL token gather leaves the gathered rows in OpenCL memory for the
   // first block's projections, and moves them back only when trainable.
-  {$IFDEF OpenCL} if TryComputeOpenCL(StartTime) then exit; {$ENDIF}
+  // Row overrides are written on the host, so they take the host gather.
+  {$IFDEF OpenCL}
+  if Length(FOverrideRows) = 0 then
+  begin
+    if TryComputeOpenCL(StartTime) then exit;
+  end
+  else MarkOutputWrittenOnRAM();
+  {$ENDIF}
   PrevOut := FPrevLayer.Output;   // #8: invariant across the token loops
   MaxToken := PrevOut.Size - 1;
   // FOutput is (PrevOut.Size, 1, FEmbeddingSize), so the token loops below write
@@ -127616,6 +127641,7 @@ begin
       else FillChar(FOutput.FData[dstPos], RowBytes, 0);
       Inc(dstPos, RowStride);
     end;
+    if Length(FOverrideRows) > 0 then ApplyRowOverrides();
     FForwardTime := FForwardTime + (Now() - StartTime);
     exit;
   end;
@@ -127653,7 +127679,64 @@ begin
     else FillChar(FOutput.FData[dstPos], RowBytes, 0);  // skipped token: zero row
     Inc(dstPos, RowStride);
   end;
+  if Length(FOverrideRows) > 0 then ApplyRowOverrides();
   FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetEmbedding.OverrideNextRows(const Rows: array of integer;
+  const Sources: array of TNeuralFloatArrPtr);
+var
+  i, Base: integer;
+begin
+  if Length(Rows) <> Length(Sources) then
+  begin
+    FErrorProc('TNNetEmbedding.OverrideNextRows: ' + IntToStr(Length(Rows)) +
+      ' rows but ' + IntToStr(Length(Sources)) + ' sources.');
+    exit;
+  end;
+  Base := Length(FOverrideRows);
+  SetLength(FOverrideRows, Base + Length(Rows));
+  SetLength(FOverrideSrc, Base + Length(Rows));
+  for i := 0 to High(Rows) do
+  begin
+    FOverrideRows[Base + i] := Rows[i];
+    FOverrideSrc[Base + i] := Sources[i];
+  end;
+end;
+
+procedure TNNetEmbedding.ClearRowOverrides();
+begin
+  SetLength(FOverrideRows, 0);
+  SetLength(FOverrideSrc, 0);
+end;
+
+function TNNetEmbedding.PendingRowOverrides(): integer;
+begin
+  Result := Length(FOverrideRows);
+end;
+
+procedure TNNetEmbedding.ApplyRowOverrides();
+var
+  i, Rows: integer;
+begin
+  Rows := FPrevLayer.Output.Size;
+  try
+    for i := 0 to High(FOverrideRows) do
+    begin
+      if (FOverrideRows[i] < 0) or (FOverrideRows[i] >= Rows) or
+         (FOverrideSrc[i] = nil) then
+      begin
+        FErrorProc('TNNetEmbedding: row override ' +
+          IntToStr(FOverrideRows[i]) + ' is outside the ' + IntToStr(Rows) +
+          ' input rows.');
+        continue;
+      end;
+      Move(FOverrideSrc[i]^, FOutput.FData[FOverrideRows[i] * FOutput.Depth],
+        FEmbeddingSize * csNeuralFloatSize);
+    end;
+  finally
+    ClearRowOverrides();
+  end;
 end;
 
 procedure TNNetEmbedding.Backpropagate();
@@ -127937,7 +128020,13 @@ var
 begin
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
-  {$IFDEF OpenCL} if TryComputeOpenCL(StartTime) then exit; {$ENDIF}
+  {$IFDEF OpenCL}
+  if Length(FOverrideRows) = 0 then
+  begin
+    if TryComputeOpenCL(StartTime) then exit;
+  end
+  else MarkOutputWrittenOnRAM();   // row overrides take the host gather
+  {$ENDIF}
   PrevOut := FPrevLayer.Output;   // #8: invariant across the token loops
   MaxToken := PrevOut.Size - 1;
   // FOutput is (PrevOut.Size, 1, FEmbeddingSize) and FPositionalEmbedding shares
@@ -127978,6 +128067,7 @@ begin
       Inc(dstPos, RowStride);
       Inc(posPos, RowStride);
     end;
+    if Length(FOverrideRows) > 0 then ApplyRowOverrides();
     FForwardTime := FForwardTime + (Now() - StartTime);
     exit;
   end;
@@ -128019,6 +128109,7 @@ begin
     Inc(dstPos, RowStride);
     Inc(posPos, RowStride);
   end;
+  if Length(FOverrideRows) > 0 then ApplyRowOverrides();
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 

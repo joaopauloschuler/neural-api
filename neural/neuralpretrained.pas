@@ -7726,6 +7726,143 @@ procedure EmbeddingGemma2EncodeText(Net: TNNet;
   const Text: string; Embedding: TNNetVolume; const Prompt: string = '';
   Dim: integer = 0);
 
+// ============================ GEMMA 4 IMPORT ===============================
+// BuildGemma4FromSafeTensors rebuilds the TEXT decoder of Google's Gemma 4
+// family (model_type "gemma4" composite exports - google/gemma-4-E2B/E4B-it,
+// google/medgemma-2-E4B-it - or a bare "gemma4_text" config; HF
+// Gemma4ForCausalLM, verified against transformers modeling_gemma4) as a
+// causal LM: (SeqLen,1,1) token ids in, (SeqLen,1,vocab) logits out. The
+// vision / audio towers of the composite checkpoint are out of scope (their
+// tensors are skipped, not loaded). Dense checkpoints only: the MoE block
+// (enable_moe_block - the 26B-A4B models) and attention_k_eq_v are rejected.
+// Architecture (i = layer index):
+//
+//   Input(SeqLen,1,1 token ids) -> TNNetEmbedding (embed_tokens, rows scaled
+//     by sqrt(hidden_size) at load)  =: E
+//   PLE (per-layer embeddings, computed ONCE, when
+//   hidden_size_per_layer_input > 0):
+//     P := ( HeadRMSNorm_{PLE}( E . W_ple^T * hidden_size^-0.5 )
+//            + embed_tokens_per_layer[ids] * sqrt(PLE) ) * 2^-0.5
+//          (per_layer_model_projection [L*PLE, hidden] with the scale folded
+//          into its rows, per_layer_projection_norm over every PLE-wide
+//          slice, the token-identity table a second TNNetEmbedding on the
+//          same input ids; the 2^-0.5 folds into the norm gains and the
+//          table rows);
+//     slice i of P (TNNetSplitChannels i*PLE..) feeds layer i.
+//   -> num_hidden_layers x blocks:
+//        x := x + post_attention_layernorm(o_proj(Attn(input_layernorm(x))))
+//        x := x + post_feedforward_layernorm(
+//               down(gelu_tanh(gate(h)) * up(h))), h = pre_feedforward_layernorm(x)
+//        x := x + post_per_layer_input_norm(per_layer_projection(
+//               gelu_tanh(per_layer_input_gate(x)) * P_i))
+//        x := x * layer_scalar[i]           (a stored per-layer scalar)
+//   -> norm -> LM head (tied to embed_tokens unless tie_word_embeddings is
+//      false) -> final_logit_softcapping (TNNetSoftCapping).
+//
+// Attention (HF Gemma4TextAttention): causal GQA with a PER-LAYER geometry
+// (sliding layers head_dim / num_key_value_heads, per_layer_config overriding
+// the full_attention layers - E4B: 8 x 256 / 2 kv vs 8 x 512 / 2 kv);
+// per-head RMSNorm on q and k WITH a learned gain and on v WITHOUT one;
+// RoPE on q/k; scaling = 1.0 (the q_norm gains carry an extra sqrt(head_dim)
+// so the SDPA's 1/sqrt(d_k) cancels). Sliding layers carry the causal window
+// (query i sees keys i-sliding_window+1 .. i). RoPE is per layer TYPE
+// (rope_parameters): "default" rotates every rotate_half pair of the head;
+// "proportional" (the full layers: partial_rotary_factor 0.25) keeps the
+// frequency schedule over the WHOLE head_dim but rotates only the first
+// int(factor * head_dim / 2) pairs (i, i + head_dim/2). The importer maps
+// those pairs to adjacent channels at the head's front (a row permutation of
+// q/k and of their norm gains - q.k is invariant to the same permutation of
+// both) and applies a partial TNNetRotaryEmbedding with the equivalent base
+// theta^(rotated_dims / head_dim).
+// KV SHARING (num_kv_shared_layers = N): the last N layers carry no K/V of
+// their own - each reads the (post-norm, post-RoPE) keys and values of the
+// LAST non-shared layer of the same type; the graph wires those layers' K/V
+// branches into the shared layers' attention (their own k_proj/v_proj/k_norm
+// tensors, still present in the released checkpoints, are ignored like HF
+// does). Under streamed decode every attention layer keeps its own cache of
+// the shared K/V - exact, at the cost of the duplicated cache memory.
+// RMSNorm is the Gemma-4 form x_hat * w (NOT Gemma 1-3's (1 + w)).
+// The tokenizer.json is the Gemma metaspace BPE TNeuralHFTokenizer loads;
+// the chat format is cfGemma4 (<|turn>role ... <turn|>).
+
+type
+  TGemma4Config = record
+    HiddenSize: integer;        // hidden_size
+    IntermediateSize: integer;  // intermediate_size (GeGLU width)
+    NumLayers: integer;         // num_hidden_layers
+    NumHeads: integer;          // num_attention_heads (every layer)
+    VocabSize: integer;         // vocab_size
+    VocabSizePerLayerInput: integer; // vocab_size_per_layer_input (PLE table)
+    MaxPositions: integer;      // max_position_embeddings
+    RmsNormEps: double;         // rms_norm_eps
+    SlidingWindow: integer;     // sliding_window (causal: keys i-W+1..i)
+    HiddenSizePerLayerInput: integer; // hidden_size_per_layer_input (0 = no PLE)
+    NumKVSharedLayers: integer; // num_kv_shared_layers
+    FinalLogitSoftCap: double;  // final_logit_softcapping (0 = off)
+    TieWordEmbeddings: boolean; // tie_word_embeddings
+    UseDoubleWideMLP: boolean;  // use_double_wide_mlp (KV-shared layers 2x)
+    SlidingRopeTheta: double;   // rope_parameters.sliding_attention.rope_theta
+    FullRopeTheta: double;      // rope_parameters.full_attention.rope_theta
+    // Rotated channels per head of each layer type (2 * rotated pairs): the
+    // head_dim for "default", 2*int(factor*head_dim/2) for "proportional".
+    SlidingRotaryDims: integer;
+    FullRotaryDims: integer;
+    LayerIsSliding: array of boolean; // layer_types[i] = sliding_attention
+    LayerHeadDim: array of integer;   // per-layer head_dim
+    LayerNumKVHeads: array of integer;// per-layer num_key_value_heads
+    LayerKVSource: array of integer;  // layer whose K/V layer i attends with
+                                      // (i itself unless KV-shared)
+    PadTokenId, BosTokenId, EosTokenId: integer;
+    ModelType: string;          // 'gemma4' or 'gemma4_text'
+    Prefix: string;             // detected by the builder
+                                // ('model.language_model.' on the composite)
+  end;
+
+// Reads a HF Gemma 4 config.json: either the composite (model_type "gemma4",
+// the text decoder under "text_config") or a bare "gemma4_text" config.
+// Defaults follow Gemma4TextConfig (layer_types: sliding iff (i+1) mod 6 <> 0
+// with the last layer forced to full_attention; per_layer_config absent =
+// full layers get global_head_dim (512) / num_global_key_value_heads).
+// Rejected: enable_moe_block, attention_k_eq_v, use_bidirectional_attention
+// = "all", attention_bias, a hidden_activation other than gelu_pytorch_tanh,
+// a rope_type other than "default"/"proportional", and layers of the same
+// type with different head_dim (RoPE is per layer type).
+function ReadGemma4ConfigFromJSONFile(const FileName: string): TGemma4Config;
+
+function Gemma4ConfigToString(const Config: TGemma4Config): string;
+
+// Builds the Gemma 4 causal LM described by Config and loads its weights
+// from FileName (a .safetensors file or a sharded .index.json). pSeqLen = 0
+// uses 512. Tensors OUTSIDE the detected text prefix (the vision / audio
+// towers and their embedders) are skipped; an unexpected tensor INSIDE it is
+// rejected. pWeightOwner: as BuildEmbeddingGemma2FromSafeTensorsWithConfig -
+// the graph only, every weight layer linked to the owner's (one loaded net,
+// any number of per-width twins).
+function BuildGemma4FromSafeTensorsWithConfig(const FileName: string;
+  var Config: TGemma4Config; pSeqLen: integer = 0;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil): TNNet;
+
+// Largest element count one PLE token table (vocab_size_per_layer_input x
+// layers*hidden_size_per_layer_input) may hold before the builder splits it
+// into column parts of whole layers (TNNetVolume indexes with a 32-bit
+// integer: E4B's 262144 x 10752 table is 2.8e9). Lower it only to exercise
+// the split path on a small checkpoint (tests).
+var
+  Gemma4PLEMaxTableElements: int64 = High(integer);
+
+// Same, reading the config from ConfigFileName ('' = "config.json" in the
+// directory of FileName) and returning it in Config.
+function BuildGemma4FromSafeTensorsEx(const FileName: string;
+  out Config: TGemma4Config; pSeqLen: integer = 0;
+  pTrainable: boolean = true;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil): TNNet;
+
+function BuildGemma4FromSafeTensors(const FileName: string;
+  pSeqLen: integer = 0; pTrainable: boolean = true;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+
 // ---------------------------------------------------------------------------
 // DEBERTA-V2 / DEBERTA-V3 IMPORT (model_type "deberta-v2"; the deberta-v3
 // family - microsoft/deberta-v3-base/-small, the ms-marco cross-encoder
@@ -18494,7 +18631,7 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // pWeightOwner: a net BuildFromPretrained produced from the same Path, its
 // weight state final; the result borrows its weights instead of reading the
 // checkpoint again (see BuildLlamaFromSafeTensorsWithConfig). Only the
-// model types PretrainedModelTypeCanBorrowWeights accepts take it; every
+// model types PretrainedModelTypeCanBuildWeightTwin accepts take it; every
 // other family raises EPretrainedImportError.
 // pLoRAAdapterDir: a HF PEFT LoRA adapter directory merged into the weights as
 // they load (TNNetLoRAMergeReader); Llama-builder model types only, and
@@ -18514,6 +18651,12 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
 // phi3, olmo2, olmoe, mixtral, glm4, granite, granitemoe, minicpm, bitnet) -
 // the families whose twin can borrow an already-loaded net's weights.
 function PretrainedModelTypeCanBorrowWeights(const ModelType: string): boolean;
+
+// True for every model_type whose BuildFromPretrained result can be built as
+// a twin borrowing an owner net's weights (pWeightOwner): the Llama-builder
+// families above plus gemma4 / gemma4_text (own builder). Coded by Claude
+// (AI).
+function PretrainedModelTypeCanBuildWeightTwin(const ModelType: string): boolean;
 
 // ---------------------------------------------------------------------------
 // CLASSICAL PRETRAINED WORD EMBEDDINGS (GloVe / word2vec / fastText text
@@ -65891,6 +66034,1041 @@ begin
   EmbeddingGemma2EmbedIds(Net, Config,
     EmbeddingGemma2TokenizeText(Tokenizer, Config, Text, Prompt,
       Net.Layers[0].Output.SizeX), Embedding, Dim);
+end;
+
+// ============================ GEMMA 4 IMPORT ===============================
+// (See the interface section.) Coded by Claude (AI).
+
+// Rotated channels of one head under a HF rope_parameters entry: "default"
+// rotates every pair; "proportional" int(factor * head_dim / 2) pairs.
+function Gemma4RotaryDims(Proportional: boolean; Factor: double;
+  HeadDim: integer): integer;
+begin
+  if Proportional then
+    Result := 2 * Trunc(Factor * HeadDim / 2 + 1e-9)
+  else
+    Result := HeadDim;
+  if Result > HeadDim then Result := HeadDim;
+  if Result < 0 then Result := 0;
+end;
+
+// Channel (within one head) that HF rotate_half row RowInHead lands on: the
+// pairs (r, r + head_dim/2) for r < RotaryDims/2 become the adjacent
+// interleaved pair (2r, 2r+1) TNNetRotaryEmbedding rotates; the pass-through
+// rows of both halves follow in order from RotaryDims on. With RotaryDims =
+// HeadDim this is the plain rotate_half -> interleaved permutation.
+function Gemma4RotaryTarget(RowInHead, HeadDim, RotaryDims: integer): integer;
+var
+  HalfDim, HalfRot: integer;
+begin
+  HalfDim := HeadDim shr 1;
+  HalfRot := RotaryDims shr 1;
+  if RowInHead < HalfRot then
+    Result := 2 * RowInHead
+  else if RowInHead < HalfDim then
+    Result := RotaryDims + (RowInHead - HalfRot)
+  else if RowInHead < HalfDim + HalfRot then
+    Result := 2 * (RowInHead - HalfDim) + 1
+  else
+    Result := RotaryDims + (HalfDim - HalfRot) + (RowInHead - HalfDim - HalfRot);
+end;
+
+function ReadGemma4ConfigFromJSONFile(const FileName: string): TGemma4Config;
+var
+  JsonText: TStringList;
+  Root, Node, TextNode: TJSONData;
+  Obj, RopeObj, PerLayerObj, LayerObj: TJSONObject;
+  LayerTypes: TJSONArray;
+  HiddenAct, LayerTypeStr: string;
+  LayerCnt, NumLayersM1, LayerIdx, GlobalHeadDim, HeadDim, KVHeads,
+  SlidingHeadDim, FullHeadDim, FirstShared, Src, i: integer;
+  SlidingProp, FullProp: boolean;
+  SlidingFactor, FullFactor: double;
+
+  function OptInt(const Key: string; DefVal: integer): integer;
+  var
+    Data: TJSONData;
+  begin
+    Data := Obj.Find(Key);
+    if (Data = nil) or Data.IsNull then Result := DefVal
+    else Result := Data.AsInteger;
+  end;
+
+  function OptBool(const Key: string; DefVal: boolean): boolean;
+  var
+    Data: TJSONData;
+  begin
+    Data := Obj.Find(Key);
+    if (Data = nil) or Data.IsNull then Result := DefVal
+    else Result := Data.AsBoolean;
+  end;
+
+  // rope_parameters[LayerType]: returns theta; Proportional/Factor describe
+  // the rotated slice ("default" = whole head).
+  function RopeOf(const LayerType: string; DefTheta: double;
+    DefProportional: boolean; DefFactor: double;
+    out Proportional: boolean; out Factor: double): double;
+  var
+    RopeNode: TJSONData;
+    TypeObj: TJSONObject;
+    RopeType: string;
+  begin
+    Result := DefTheta;
+    Proportional := DefProportional;
+    Factor := DefFactor;
+    if RopeObj = nil then Exit;
+    RopeNode := RopeObj.Find(LayerType);
+    if (RopeNode = nil) or RopeNode.IsNull then Exit;
+    if not (RopeNode is TJSONObject) then
+      ImportError('Gemma4 import: rope_parameters.' + LayerType +
+        ' must be an object.');
+    TypeObj := TJSONObject(RopeNode);
+    RopeType := TypeObj.Get('rope_type', 'default');
+    if RopeType = 'default' then
+    begin
+      Proportional := false;
+      Factor := 1.0;
+    end
+    else if RopeType = 'proportional' then
+    begin
+      Proportional := true;
+      Factor := TypeObj.Get('partial_rotary_factor', 1.0);
+      if (Factor < 0) or (Factor > 1) then
+        ImportError('Gemma4 import: rope_parameters.' + LayerType +
+          '.partial_rotary_factor must be in [0, 1].');
+      if TypeObj.Get('factor', 1.0) <> 1.0 then
+        ImportError('Gemma4 import: rope_parameters.' + LayerType +
+          '.factor <> 1 (scaled proportional RoPE) is not supported.');
+    end
+    else
+      ImportError('Gemma4 import: rope_parameters.' + LayerType +
+        '.rope_type "' + RopeType + '" is not supported (only "default" ' +
+        'and "proportional").');
+    Result := TypeObj.Get('rope_theta', DefTheta);
+  end;
+
+begin
+  Result := Default(TGemma4Config);
+  if not FileExists(FileName) then
+    ImportError('Gemma4 import: config file "' + FileName + '" not found.');
+  JsonText := TStringList.Create;
+  Root := nil;
+  try
+    JsonText.LoadFromFile(FileName);
+    try
+      Root := GetJSON(JsonText.Text);
+    except
+      on E: Exception do
+        ImportError('Gemma4 import: config "' + FileName +
+          '" is not valid JSON (' + E.Message + ').');
+    end;
+    if not (Root is TJSONObject) then
+      ImportError('Gemma4 import: config "' + FileName +
+        '" is not a JSON object.');
+    Obj := TJSONObject(Root);
+    Result.ModelType := Obj.Get('model_type', '');
+    if Result.ModelType = 'gemma4' then
+    begin
+      // Composite (text + vision + audio) export: the text decoder config is
+      // nested under text_config.
+      TextNode := Obj.Find('text_config');
+      if (TextNode = nil) or not (TextNode is TJSONObject) then
+        ImportError('Gemma4 import: config "' + FileName +
+          '" has no "text_config" object.');
+      Obj := TJSONObject(TextNode);
+      if Obj.Get('model_type', 'gemma4_text') <> 'gemma4_text' then
+        ImportError('Gemma4 import: text_config.model_type is "' +
+          Obj.Get('model_type', '') + '" - expected "gemma4_text".');
+    end
+    else if Result.ModelType <> 'gemma4_text' then
+      ImportError('Gemma4 import: config model_type is "' +
+        Result.ModelType + '" - expected "gemma4" or "gemma4_text".');
+    Result.HiddenSize := OptInt('hidden_size', 2304);
+    Result.IntermediateSize := OptInt('intermediate_size', 9216);
+    Result.NumLayers := OptInt('num_hidden_layers', 30);
+    Result.NumHeads := OptInt('num_attention_heads', 8);
+    Result.VocabSize := OptInt('vocab_size', 262144);
+    Result.VocabSizePerLayerInput :=
+      OptInt('vocab_size_per_layer_input', 262144);
+    Result.MaxPositions := OptInt('max_position_embeddings', 131072);
+    Result.RmsNormEps := Obj.Get('rms_norm_eps', 1.0e-6);
+    Result.SlidingWindow := OptInt('sliding_window', 512);
+    Result.HiddenSizePerLayerInput :=
+      OptInt('hidden_size_per_layer_input', 256);
+    Result.NumKVSharedLayers := OptInt('num_kv_shared_layers', 0);
+    Result.TieWordEmbeddings := OptBool('tie_word_embeddings', true);
+    Result.UseDoubleWideMLP := OptBool('use_double_wide_mlp', false);
+    Node := Obj.Find('final_logit_softcapping');
+    if (Node = nil) or Node.IsNull then Result.FinalLogitSoftCap := 0
+    else Result.FinalLogitSoftCap := Node.AsFloat;
+    Result.PadTokenId := OptInt('pad_token_id', 0);
+    Result.BosTokenId := OptInt('bos_token_id', 2);
+    Node := Obj.Find('eos_token_id');
+    if (Node <> nil) and (Node is TJSONArray) and
+       (TJSONArray(Node).Count > 0) then
+      Result.EosTokenId := TJSONArray(Node).Items[0].AsInteger
+    else
+      Result.EosTokenId := OptInt('eos_token_id', 1);
+    HeadDim := OptInt('head_dim', 256);
+    KVHeads := OptInt('num_key_value_heads', 4);
+    if (Result.HiddenSize < 1) or (Result.IntermediateSize < 1) or
+       (Result.NumLayers < 1) or (Result.NumHeads < 1) or
+       (Result.VocabSize < 1) or (Result.HiddenSizePerLayerInput < 0) or
+       (Result.SlidingWindow < 1) or (HeadDim < 2) or (KVHeads < 1) or
+       (Result.NumKVSharedLayers < 0) or
+       (Result.NumKVSharedLayers >= Result.NumLayers) or
+       ((Result.HiddenSizePerLayerInput > 0) and
+        (Result.VocabSizePerLayerInput < 1)) then
+      ImportError('Gemma4 import: config "' + FileName +
+        '" has a non-positive or inconsistent dimension.');
+    if OptBool('enable_moe_block', false) then
+      ImportError('Gemma4 import: enable_moe_block = true (the MoE ' +
+        'checkpoints, e.g. 26B-A4B) is not supported yet.');
+    if OptBool('attention_k_eq_v', false) then
+      ImportError('Gemma4 import: attention_k_eq_v = true is not supported ' +
+        'yet.');
+    if Obj.Get('use_bidirectional_attention', '') = 'all' then
+      ImportError('Gemma4 import: use_bidirectional_attention = "all" (an ' +
+        'encoder) is not supported - this importer builds the causal LM.');
+    HiddenAct := Obj.Get('hidden_activation', 'gelu_pytorch_tanh');
+    if (HiddenAct <> 'gelu_pytorch_tanh') and (HiddenAct <> 'gelu_new') then
+      ImportError('Gemma4 import: hidden_activation "' + HiddenAct +
+        '" is not supported (gelu_pytorch_tanh / gelu_new).');
+    if OptBool('attention_bias', false) then
+      ImportError('Gemma4 import: attention_bias = true is not supported.');
+    // layer_types (default: sliding iff (i+1) mod 6 <> 0); HF forces the
+    // LAST layer to full_attention.
+    NumLayersM1 := Result.NumLayers - 1;
+    SetLength(Result.LayerIsSliding, Result.NumLayers);
+    Node := Obj.Find('layer_types');
+    if (Node <> nil) and not Node.IsNull then
+    begin
+      if (not (Node is TJSONArray)) or
+         (TJSONArray(Node).Count <> Result.NumLayers) then
+        ImportError('Gemma4 import: layer_types must be an array of ' +
+          IntToStr(Result.NumLayers) + ' entries.');
+      LayerTypes := TJSONArray(Node);
+      for LayerCnt := 0 to NumLayersM1 do
+      begin
+        LayerTypeStr := LayerTypes.Items[LayerCnt].AsString;
+        if LayerTypeStr = 'sliding_attention' then
+          Result.LayerIsSliding[LayerCnt] := true
+        else if LayerTypeStr = 'full_attention' then
+          Result.LayerIsSliding[LayerCnt] := false
+        else
+          ImportError('Gemma4 import: layer_types[' + IntToStr(LayerCnt) +
+            '] = "' + LayerTypeStr + '" is not supported ' +
+            '(sliding_attention / full_attention).');
+      end;
+    end
+    else
+      for LayerCnt := 0 to NumLayersM1 do
+        Result.LayerIsSliding[LayerCnt] := ((LayerCnt + 1) mod 6) <> 0;
+    Result.LayerIsSliding[NumLayersM1] := false;
+    // rope_parameters keyed by layer type (HF defaults: sliding "default"
+    // theta 1e4, full "proportional" 0.25 theta 1e6).
+    RopeObj := nil;
+    Node := Obj.Find('rope_parameters');
+    if (Node <> nil) and not Node.IsNull then
+    begin
+      if not (Node is TJSONObject) then
+        ImportError('Gemma4 import: rope_parameters must be an object ' +
+          'keyed by layer type.');
+      RopeObj := TJSONObject(Node);
+    end;
+    Result.SlidingRopeTheta := RopeOf('sliding_attention', 10000.0, false,
+      1.0, SlidingProp, SlidingFactor);
+    Result.FullRopeTheta := RopeOf('full_attention', 1000000.0, true, 0.25,
+      FullProp, FullFactor);
+    // Per-layer geometry: head_dim / num_key_value_heads, overridden by
+    // per_layer_config (keyed by the layer index, e.g. "05"); with no
+    // per_layer_config HF gives the full_attention layers global_head_dim
+    // (the kv-head override only applies with attention_k_eq_v, rejected).
+    SetLength(Result.LayerHeadDim, Result.NumLayers);
+    SetLength(Result.LayerNumKVHeads, Result.NumLayers);
+    for LayerCnt := 0 to NumLayersM1 do
+    begin
+      Result.LayerHeadDim[LayerCnt] := HeadDim;
+      Result.LayerNumKVHeads[LayerCnt] := KVHeads;
+    end;
+    Node := Obj.Find('per_layer_config');
+    if (Node <> nil) and not Node.IsNull then
+    begin
+      if not (Node is TJSONObject) then
+        ImportError('Gemma4 import: per_layer_config must be an object ' +
+          'keyed by layer index.');
+      PerLayerObj := TJSONObject(Node);
+      for i := 0 to PerLayerObj.Count - 1 do
+      begin
+        if not TryStrToInt(PerLayerObj.Names[i], LayerIdx) or
+           (LayerIdx < 0) or (LayerIdx > NumLayersM1) or
+           not (PerLayerObj.Items[i] is TJSONObject) then
+          ImportError('Gemma4 import: per_layer_config key "' +
+            PerLayerObj.Names[i] + '" is not a layer index 0..' +
+            IntToStr(NumLayersM1) + ' with an object value.');
+        LayerObj := TJSONObject(PerLayerObj.Items[i]);
+        Result.LayerHeadDim[LayerIdx] := LayerObj.Get('head_dim', HeadDim);
+        Result.LayerNumKVHeads[LayerIdx] :=
+          LayerObj.Get('num_key_value_heads', KVHeads);
+      end;
+    end
+    else
+    begin
+      GlobalHeadDim := OptInt('global_head_dim', 512);
+      for LayerCnt := 0 to NumLayersM1 do
+        if not Result.LayerIsSliding[LayerCnt] then
+          Result.LayerHeadDim[LayerCnt] := GlobalHeadDim;
+    end;
+    // RoPE is built per layer TYPE over that type's head_dim, so every layer
+    // of a type must share it; GQA needs heads divisible by kv heads.
+    SlidingHeadDim := 0;
+    FullHeadDim := 0;
+    for LayerCnt := 0 to NumLayersM1 do
+    begin
+      HeadDim := Result.LayerHeadDim[LayerCnt];
+      KVHeads := Result.LayerNumKVHeads[LayerCnt];
+      if (HeadDim < 2) or Odd(HeadDim) or (KVHeads < 1) or
+         ((Result.NumHeads mod KVHeads) <> 0) then
+        ImportError('Gemma4 import: layer ' + IntToStr(LayerCnt) +
+          ' has head_dim=' + IntToStr(HeadDim) + ' / num_key_value_heads=' +
+          IntToStr(KVHeads) + ' (head_dim must be even and positive, ' +
+          'num_attention_heads divisible by num_key_value_heads).');
+      if Result.LayerIsSliding[LayerCnt] then
+      begin
+        if SlidingHeadDim = 0 then SlidingHeadDim := HeadDim
+        else if SlidingHeadDim <> HeadDim then
+          ImportError('Gemma4 import: sliding_attention layers with ' +
+            'different head_dim are not supported.');
+      end
+      else
+      begin
+        if FullHeadDim = 0 then FullHeadDim := HeadDim
+        else if FullHeadDim <> HeadDim then
+          ImportError('Gemma4 import: full_attention layers with ' +
+            'different head_dim are not supported.');
+      end;
+    end;
+    Result.SlidingRotaryDims := Gemma4RotaryDims(SlidingProp, SlidingFactor,
+      SlidingHeadDim);
+    Result.FullRotaryDims := Gemma4RotaryDims(FullProp, FullFactor,
+      FullHeadDim);
+    // KV sharing: layer i >= NumLayers - num_kv_shared_layers attends with
+    // the K/V of the LAST earlier non-shared layer of its own type.
+    SetLength(Result.LayerKVSource, Result.NumLayers);
+    FirstShared := Result.NumLayers - Result.NumKVSharedLayers;
+    for LayerCnt := 0 to NumLayersM1 do
+    begin
+      Result.LayerKVSource[LayerCnt] := LayerCnt;
+      if LayerCnt < FirstShared then continue;
+      Src := -1;
+      for i := FirstShared - 1 downto 0 do
+        if Result.LayerIsSliding[i] = Result.LayerIsSliding[LayerCnt] then
+        begin
+          Src := i;
+          break;
+        end;
+      if Src < 0 then
+        ImportError('Gemma4 import: KV-shared layer ' + IntToStr(LayerCnt) +
+          ' has no earlier non-shared layer of its type to share with.');
+      if Result.LayerNumKVHeads[Src] <> Result.LayerNumKVHeads[LayerCnt] then
+        ImportError('Gemma4 import: KV-shared layer ' + IntToStr(LayerCnt) +
+          ' and its source layer ' + IntToStr(Src) + ' have different ' +
+          'num_key_value_heads.');
+      Result.LayerKVSource[LayerCnt] := Src;
+    end;
+    Result.Prefix := ''; // detected from the checkpoint by the builder
+  finally
+    Root.Free;
+    JsonText.Free;
+  end;
+end;
+
+function Gemma4ConfigToString(const Config: TGemma4Config): string;
+var
+  LayerCnt, SlidingCnt: integer;
+begin
+  SlidingCnt := 0;
+  for LayerCnt := 0 to High(Config.LayerIsSliding) do
+    if Config.LayerIsSliding[LayerCnt] then Inc(SlidingCnt);
+  Result := Config.ModelType + ' config: layers=' +
+    IntToStr(Config.NumLayers) + ' (' + IntToStr(SlidingCnt) +
+    ' sliding, ' + IntToStr(Config.NumKVSharedLayers) + ' kv-shared)' +
+    ', heads=' + IntToStr(Config.NumHeads) +
+    ', hidden=' + IntToStr(Config.HiddenSize) +
+    ', intermediate=' + IntToStr(Config.IntermediateSize) +
+    ', vocab=' + IntToStr(Config.VocabSize) +
+    ', ple=' + IntToStr(Config.HiddenSizePerLayerInput) +
+    ', sliding_window=' + IntToStr(Config.SlidingWindow) +
+    ', rope_theta=' + FloatToStr(Config.FullRopeTheta) + '/' +
+    FloatToStr(Config.SlidingRopeTheta) +
+    ', rotary_dims=' + IntToStr(Config.FullRotaryDims) + '/' +
+    IntToStr(Config.SlidingRotaryDims) +
+    ', softcap=' + FloatToStr(Config.FinalLogitSoftCap) +
+    ', rms_eps=' + FloatToStr(Config.RmsNormEps);
+  if Config.Prefix <> '' then
+    Result := Result + ', prefix="' + Config.Prefix + '"';
+end;
+
+type
+  TGemma4BlockLayers = record
+    AttnNorm, QProj, KProj, VProj, QNorm, KNorm, VNorm, OProj,
+    PostAttnNorm, PreFFNorm, GateUp, Down, PostFFNorm,
+    PLEGate, PLEProj, PLENorm: TNNetLayer;
+    KBand, VBand: TNNetLayer; // the K/V this layer's attention reads
+  end;
+
+function BuildGemma4FromSafeTensorsWithConfig(const FileName: string;
+  var Config: TGemma4Config; pSeqLen: integer = 0;
+  pTrainable: boolean = true; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil): TNNet;
+const
+  csPrefixes: array[0..3] of string =
+    ('model.language_model.', 'language_model.model.', 'model.', '');
+var
+  ReaderMax: integer;
+  Reader: TNNetSafeTensorsReader;
+  NN: TNNet;
+  Blocks: array of TGemma4BlockLayers;
+  InputLayer, EmbeddingLayer, PLEModelProj, PLEModelNorm, PLETokens,
+  PLESum, FinalNorm, LMHead: TNNetLayer;
+  PLEParts: array of TNNetLayer;
+  NumPLEParts, PLELayersPerPart: integer;
+  BranchInput, QBand, PLEGelu, PLESlice: TNNetLayer;
+  LayerScalars: array of TNeuralFloat;
+  BlockCnt, SeqLen, HeadDim, KVHeads, RotDims, LayerWindow, PLEDim,
+  LayerInter, Src, i, d: integer;
+  NumLayersM1: integer;
+  LayerTheta: TNeuralFloat;
+  BlockPrefix, TensorNameStr, LMHeadName: string;
+  Tmp, Slab: TNNetVolume;
+  Consumed: TStringList;
+  BorrowWeights: boolean;   // pWeightOwner given: graph only, no loads
+  QuantizeSweeps: boolean;  // pQuantizeInt8 and not BorrowWeights
+  OwnerWeightLayers: integer;
+
+  procedure MarkConsumed(const TName: string);
+  begin
+    Consumed.Add(TName);
+  end;
+
+  // The owner's layer at the index the next AddLayer will take (nil when
+  // not borrowing): TNNetEmbedding sizes its table in its constructor.
+  function OwnerLayerForNextIndex(): TNNetLayer;
+  begin
+    if not BorrowWeights then exit(nil);
+    if NN.CountLayers() >= pWeightOwner.CountLayers() then
+      ImportError('Gemma4 import: the borrowing twin needs a layer at ' +
+        'index ' + IntToStr(NN.CountLayers()) + ' but the owner net has ' +
+        'only ' + IntToStr(pWeightOwner.CountLayers()) +
+        ' layers (graph mismatch).');
+    Result := pWeightOwner.Layers[NN.CountLayers()];
+  end;
+
+  procedure CheckShape(const TName: string; Dim0, Dim1: integer);
+  begin
+    if not Reader.HasTensor(TName) then
+      ImportError('Gemma4 import: missing tensor "' + TName + '".');
+    if ((Dim1 > 0) and ((Reader.DimCount(TName) <> 2) or
+         (Reader.DimSize(TName, 0) <> Dim0) or
+         (Reader.DimSize(TName, 1) <> Dim1))) or
+       ((Dim1 <= 0) and (Reader.ElementCount(TName) <> Dim0)) then
+      ImportError('Gemma4 import: "' + TName + '" has shape ' +
+        Reader.ShapeAsString(TName) + ', expected [' + IntToStr(Dim0) +
+        BoolToStr(Dim1 > 0, ', ' + IntToStr(Dim1), '') + '].');
+  end;
+
+  // q/k projection [Heads*pHeadDim, hidden] with every head's rows permuted
+  // by Gemma4RotaryTarget (staged through Slab).
+  procedure LoadRotaryProjection(Layer: TNNetLayer; const TName: string;
+    Heads, pHeadDim, pRotDims: integer);
+  var
+    Rows, Row, Dst, RowBytes: integer;
+  begin
+    Rows := Heads * pHeadDim;
+    CheckShape(TName, Rows, Config.HiddenSize);
+    Reader.LoadTensorFlat(TName, Tmp);
+    Slab.ReSize(Rows, 1, Config.HiddenSize);
+    RowBytes := Config.HiddenSize * csNeuralFloatSize;
+    for Row := 0 to Rows - 1 do
+    begin
+      Dst := (Row div pHeadDim) * pHeadDim +
+        Gemma4RotaryTarget(Row mod pHeadDim, pHeadDim, pRotDims);
+      Move(Tmp.FData[Row * Config.HiddenSize],
+        Slab.FData[Dst * Config.HiddenSize], RowBytes);
+    end;
+    LoadLlamaLinearWeights(Reader, Layer, TName, Config.HiddenSize, Rows,
+      0, -1, 0, '', 1.0, 0, 0, 0, {pFlatSlabRows=}false,
+      {pDeferFlush=}false, {pSrcSlab=}Slab);
+    MarkConsumed(TName);
+  end;
+
+  // q/k head RMSNorm gain [pHeadDim] under the same permutation, times Scale.
+  procedure LoadRotaryHeadNorm(Layer: TNNetLayer; const TName: string;
+    pHeadDim, pRotDims: integer; Scale: TNeuralFloat);
+  var
+    j: integer;
+    WV: TNNetVolume;
+  begin
+    CheckShape(TName, pHeadDim, 0);
+    Reader.LoadTensorFlat(TName, Tmp);
+    EnsureWritableImportWeights(Layer);
+    WV := Layer.FArrNeurons[0].Weights;
+    if WV.Size <> pHeadDim then
+      ImportError('Gemma4 import: internal error - head norm for "' + TName +
+        '" holds ' + IntToStr(WV.Size) + ' gains, expected ' +
+        IntToStr(pHeadDim) + '.');
+    for j := 0 to pHeadDim - 1 do
+      WV.FData[Gemma4RotaryTarget(j, pHeadDim, pRotDims)] :=
+        Scale * Tmp.FData[j];
+    Layer.FlushWeightCache();
+    MarkConsumed(TName);
+  end;
+
+  procedure LoadPlain(Layer: TNNetLayer; const TName: string;
+    OutDim, InDim: integer);
+  begin
+    CheckShape(TName, OutDim, InDim);
+    LoadLlamaLinearWeights(Reader, Layer, TName, InDim, OutDim);
+    MarkConsumed(TName);
+  end;
+
+  procedure LoadNorm(Layer: TNNetLayer; const TName: string; Dim: integer);
+  begin
+    LoadLlamaRMSNormWeights(Reader, Layer, TName, Dim);
+    MarkConsumed(TName);
+  end;
+
+  function PLEPartColumns(Part: integer): integer;
+  begin
+    Result := Min(PLELayersPerPart,
+      Config.NumLayers - Part * PLELayersPerPart) *
+      Config.HiddenSizePerLayerInput;
+  end;
+
+  // The PLE token table split over PLEParts: whole checkpoint rows are
+  // streamed in ~4 MB chunks and each part takes its column band (scaled by
+  // Fold; int8 parts quantize the band rows in parallel).
+  procedure LoadSplitPLETable(const TName: string; Fold: TNeuralFloat);
+  var
+    Width, ChunkRows, Rows, Row, Part, Cols, ColBase, r: integer;
+    Fan: TQuantRowChunkFan;
+    Band, WV: TNNetVolume;
+  begin
+    Width := Config.NumLayers * Config.HiddenSizePerLayerInput;
+    if not Reader.CanStreamTensorRows(TName) then
+      ImportError('Gemma4 import: "' + TName + '" must be row-streamable ' +
+        '(safetensors) to be split over ' + IntToStr(NumPLEParts) +
+        ' tables.');
+    ChunkRows := (4 * 1024 * 1024) div (Width * 4);
+    if ChunkRows < 1 then ChunkRows := 1;
+    Fan := nil;
+    Band := TNNetVolume.Create;
+    try
+      if QuantizeSweeps then Fan := TQuantRowChunkFan.Create
+      else
+        for Part := 0 to NumPLEParts - 1 do
+          EnsureWritableImportWeights(PLEParts[Part]);
+      Row := 0;
+      while Row < Config.VocabSizePerLayerInput do
+      begin
+        Rows := Min(ChunkRows, Config.VocabSizePerLayerInput - Row);
+        Reader.LoadTensorRowsFlat(TName, Row, Rows, Width, Tmp);
+        for Part := 0 to NumPLEParts - 1 do
+        begin
+          Cols := PLEPartColumns(Part);
+          ColBase := Part * PLELayersPerPart * Config.HiddenSizePerLayerInput;
+          if QuantizeSweeps then
+          begin
+            Band.ReSize(Rows, 1, Cols);
+            for r := 0 to Rows - 1 do
+              Move(Tmp.FData[r * Width + ColBase], Band.FData[r * Cols],
+                Cols * csNeuralFloatSize);
+            Fan.RunEmbedding(TNNetEmbedding(PLEParts[Part]), nil, Band, Row,
+              Rows, Cols, Fold, 1.0);
+          end
+          else
+          begin
+            WV := PLEParts[Part].FArrNeurons[0].Weights;
+            for r := 0 to Rows - 1 do
+            begin
+              Move(Tmp.FData[r * Width + ColBase],
+                WV.FData[(Row + r) * Cols], Cols * csNeuralFloatSize);
+              TNNetVolume.Mul(WV.GetRawPtr((Row + r) * Cols), Fold, Cols);
+            end;
+          end;
+        end;
+        Inc(Row, Rows);
+      end;
+    finally
+      Band.Free;
+      Fan.Free;
+    end;
+    for Part := 0 to NumPLEParts - 1 do PLEParts[Part].FlushWeightCache();
+    MarkConsumed(TName);
+  end;
+
+begin
+  BorrowWeights := Assigned(pWeightOwner);
+  QuantizeSweeps := pQuantizeInt8 and (not BorrowWeights);
+  if BorrowWeights and not Assigned(pWeightOwner.GetFirstLayer()) then
+    ImportError('Gemma4 import: the weight owner net is empty.');
+  Reader := CreatePretrainedTensorReader(FileName);
+  NN := nil;
+  Tmp := TNNetVolume.Create;
+  Slab := TNNetVolume.Create;
+  Consumed := TStringList.Create;
+  Consumed.Sorted := True;
+  Consumed.Duplicates := dupIgnore;
+  try
+    try
+      // ---------------- Config validation & prefix detection -------------
+      if (Length(Config.LayerIsSliding) <> Config.NumLayers) or
+         (Length(Config.LayerHeadDim) <> Config.NumLayers) or
+         (Length(Config.LayerNumKVHeads) <> Config.NumLayers) or
+         (Length(Config.LayerKVSource) <> Config.NumLayers) then
+        ImportError('Gemma4 import: per-layer config arrays do not match ' +
+          'num_hidden_layers (use ReadGemma4ConfigFromJSONFile).');
+      Config.Prefix := '';
+      i := -1;
+      for d := Low(csPrefixes) to High(csPrefixes) do
+        if Reader.HasTensor(csPrefixes[d] + 'embed_tokens.weight') then
+        begin
+          i := d;
+          break;
+        end;
+      if i < 0 then
+        ImportError('Gemma4 import: no "embed_tokens.weight" (under ' +
+          '"model.language_model.", "language_model.model.", "model." or ' +
+          'no prefix) in ' + Reader.FileName + ' - not a Gemma 4 checkpoint?');
+      Config.Prefix := csPrefixes[i];
+      CheckShape(Config.Prefix + 'embed_tokens.weight', Config.VocabSize,
+        Config.HiddenSize);
+      LMHeadName := 'lm_head.weight';
+      if (not Config.TieWordEmbeddings) and
+         (not Reader.HasTensor(LMHeadName)) then
+        ImportError('Gemma4 import: tie_word_embeddings = false but no "' +
+          LMHeadName + '" in ' + Reader.FileName + '.');
+      if pSeqLen <= 0 then SeqLen := 512
+      else SeqLen := pSeqLen;
+      if SeqLen > Config.MaxPositions then
+        ImportError('Gemma4 import: requested SeqLen=' + IntToStr(SeqLen) +
+          ' exceeds max_position_embeddings=' +
+          IntToStr(Config.MaxPositions) + '.');
+      NumLayersM1 := Config.NumLayers - 1;
+      PLEDim := Config.HiddenSizePerLayerInput;
+      // layer_scalar: a stored [1] buffer per layer scaling the WHOLE
+      // residual stream -> a TNNetMulByConstant (skipped when exactly 1).
+      SetLength(LayerScalars, Config.NumLayers);
+      for BlockCnt := 0 to NumLayersM1 do
+      begin
+        TensorNameStr := Config.Prefix + 'layers.' + IntToStr(BlockCnt) +
+          '.layer_scalar';
+        if Reader.HasTensor(TensorNameStr) then
+        begin
+          CheckShape(TensorNameStr, 1, 0);
+          Reader.LoadTensorFlat(TensorNameStr, Tmp);
+          LayerScalars[BlockCnt] := Tmp.FData[0];
+          if LayerScalars[BlockCnt] = 0 then
+            ImportError('Gemma4 import: ' + TensorNameStr + ' is zero.');
+        end
+        else
+          LayerScalars[BlockCnt] := 1.0;
+      end;
+
+      // ---------------- Architecture ----------------
+      NN := TNNet.Create();
+      NN.BuildQuantInt8 := QuantizeSweeps;
+      NN.BuildWeightOwner := pWeightOwner;
+      InputLayer := NN.AddLayer( TNNetInput.Create(SeqLen) );
+      // EncodeZero=1: id 0 is <pad>, a real row of the table.
+      EmbeddingLayer := NN.AddLayer( TNNetEmbedding.Create(
+        Config.VocabSize, Config.HiddenSize, {EncodeZero=}1,
+        {ScaleEmbedding=}0.02, pTrainable, QuantizeSweeps,
+        OwnerLayerForNextIndex()
+        ).SetTrainable(pTrainable) );
+      PLEModelProj := nil;
+      PLEModelNorm := nil;
+      PLETokens := nil;
+      PLESum := nil;
+      if PLEDim > 0 then
+      begin
+        // Context part: one projection of the (scaled) embeddings into all
+        // layers' slices, then a per-slice RMSNorm (TNNetHeadRMSNorm over
+        // PLE-wide groups == HF's norm over the reshaped last dim).
+        PLEModelProj := NN.AddLayerAfter(
+          TNNetPointwiseConvLinear.Create(Config.NumLayers * PLEDim
+            ).SetTrainable(pTrainable), EmbeddingLayer);
+        PLEModelNorm := NN.AddLayerAfter(
+          TNNetHeadRMSNorm.Create(PLEDim, Config.RmsNormEps
+            ).SetTrainable(pTrainable), PLEModelProj);
+        // Token-identity part: a second table on the same input ids - split
+        // into column parts of whole layers when one table would pass
+        // Gemma4PLEMaxTableElements, the parts then concatenated.
+        NumPLEParts := 1;
+        PLELayersPerPart := Config.NumLayers;
+        if int64(Config.VocabSizePerLayerInput) * Config.NumLayers * PLEDim >
+           Gemma4PLEMaxTableElements then
+        begin
+          PLELayersPerPart := Gemma4PLEMaxTableElements div
+            (int64(Config.VocabSizePerLayerInput) * PLEDim);
+          if PLELayersPerPart < 1 then
+            ImportError('Gemma4 import: one layer of the PLE token table (' +
+              IntToStr(Config.VocabSizePerLayerInput) + ' x ' +
+              IntToStr(PLEDim) + ') already exceeds ' +
+              IntToStr(Gemma4PLEMaxTableElements) + ' elements.');
+          NumPLEParts := (Config.NumLayers + PLELayersPerPart - 1) div
+            PLELayersPerPart;
+          // even parts: ceil(layers / parts) layers each
+          PLELayersPerPart := (Config.NumLayers + NumPLEParts - 1) div
+            NumPLEParts;
+        end;
+        SetLength(PLEParts, NumPLEParts);
+        for i := 0 to NumPLEParts - 1 do
+          PLEParts[i] := NN.AddLayerAfter( TNNetEmbedding.Create(
+            Config.VocabSizePerLayerInput, PLEPartColumns(i),
+            {EncodeZero=}1, {ScaleEmbedding=}0.02, pTrainable, QuantizeSweeps,
+            OwnerLayerForNextIndex()
+            ).SetTrainable(pTrainable), InputLayer);
+        if NumPLEParts = 1 then PLETokens := PLEParts[0]
+        else PLETokens := NN.AddLayer( TNNetDeepConcat.Create(PLEParts) );
+        PLESum := NN.AddLayer( TNNetSum.Create([PLEModelNorm, PLETokens]) );
+      end;
+      // The residual stream continues from the embeddings.
+      NN.AddLayerAfter( TNNetIdentity.Create(), EmbeddingLayer );
+      if not pTrainable then NN.SetTrainable();
+      if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      SetLength(Blocks, Config.NumLayers);
+      for BlockCnt := 0 to NumLayersM1 do
+      begin
+        HeadDim := Config.LayerHeadDim[BlockCnt];
+        KVHeads := Config.LayerNumKVHeads[BlockCnt];
+        Src := Config.LayerKVSource[BlockCnt];
+        if Config.LayerIsSliding[BlockCnt] then
+        begin
+          RotDims := Config.SlidingRotaryDims;
+          LayerTheta := Config.SlidingRopeTheta;
+          LayerWindow := Config.SlidingWindow;
+        end
+        else
+        begin
+          RotDims := Config.FullRotaryDims;
+          LayerTheta := Config.FullRopeTheta;
+          LayerWindow := 0;
+        end;
+        // Partial rotary over the permuted front RotDims channels: the
+        // schedule's denominator becomes RotDims, so the base is rescaled to
+        // keep HF's theta^(-2k / head_dim) frequencies.
+        if (RotDims > 0) and (RotDims < HeadDim) then
+          LayerTheta := Power(LayerTheta, RotDims / HeadDim);
+        // ---- attention: x := x + post_attn_norm(o(Attn(input_norm(x))))
+        BranchInput := NN.GetLastLayer();
+        Blocks[BlockCnt].AttnNorm := NN.AddLayer(
+          TNNetTokenRMSNorm.Create(Config.RmsNormEps).SetTrainable(pTrainable) );
+        Blocks[BlockCnt].QProj := NN.AddLayerAfter(
+          TNNetPointwiseConvLinear.Create(Config.NumHeads * HeadDim
+            ).SetTrainable(pTrainable), Blocks[BlockCnt].AttnNorm);
+        Blocks[BlockCnt].QNorm := NN.AddLayerAfter(
+          TNNetHeadRMSNorm.Create(HeadDim, Config.RmsNormEps
+            ).SetTrainable(pTrainable), Blocks[BlockCnt].QProj);
+        QBand := Blocks[BlockCnt].QNorm;
+        if RotDims > 0 then
+          QBand := NN.AddLayerAfter( TNNetRotaryEmbedding.Create(LayerTheta,
+            rsmNone, 1.0, 0, 1.0, 32.0, 0.0, true, {pRotaryHeadDim=}HeadDim,
+            {pRotaryTileDims=}IfThen(RotDims < HeadDim, RotDims, 0)),
+            Blocks[BlockCnt].QNorm);
+        if Src = BlockCnt then
+        begin
+          Blocks[BlockCnt].KProj := NN.AddLayerAfter(
+            TNNetPointwiseConvLinear.Create(KVHeads * HeadDim
+              ).SetTrainable(pTrainable), Blocks[BlockCnt].AttnNorm);
+          Blocks[BlockCnt].VProj := NN.AddLayerAfter(
+            TNNetPointwiseConvLinear.Create(KVHeads * HeadDim
+              ).SetTrainable(pTrainable), Blocks[BlockCnt].AttnNorm);
+          Blocks[BlockCnt].KNorm := NN.AddLayerAfter(
+            TNNetHeadRMSNorm.Create(HeadDim, Config.RmsNormEps
+              ).SetTrainable(pTrainable), Blocks[BlockCnt].KProj);
+          // v_norm has no weight (with_scale=False): a unit-gain norm.
+          Blocks[BlockCnt].VNorm := NN.AddLayerAfter(
+            TNNetHeadRMSNorm.Create(HeadDim, Config.RmsNormEps
+              ).SetTrainable(pTrainable), Blocks[BlockCnt].VProj);
+          Blocks[BlockCnt].KBand := Blocks[BlockCnt].KNorm;
+          if RotDims > 0 then
+            Blocks[BlockCnt].KBand := NN.AddLayerAfter(
+              TNNetRotaryEmbedding.Create(LayerTheta, rsmNone, 1.0, 0, 1.0,
+                32.0, 0.0, true, {pRotaryHeadDim=}HeadDim,
+                {pRotaryTileDims=}IfThen(RotDims < HeadDim, RotDims, 0)),
+              Blocks[BlockCnt].KNorm);
+          Blocks[BlockCnt].VBand := Blocks[BlockCnt].VNorm;
+        end
+        else
+        begin
+          // KV-shared layer: the source layer's post-norm, post-RoPE keys
+          // and values (same type => same head_dim, RoPE and positions).
+          Blocks[BlockCnt].KProj := nil;
+          Blocks[BlockCnt].VProj := nil;
+          Blocks[BlockCnt].KNorm := nil;
+          Blocks[BlockCnt].VNorm := nil;
+          Blocks[BlockCnt].KBand := Blocks[Src].KBand;
+          Blocks[BlockCnt].VBand := Blocks[Src].VBand;
+        end;
+        NN.AddGQAAttentionFromSources(QBand, Blocks[BlockCnt].KBand,
+          Blocks[BlockCnt].VBand, Config.NumHeads, KVHeads, HeadDim,
+          {CausalMask=}true, {Window=}LayerWindow);
+        Blocks[BlockCnt].OProj := NN.AddLayer(
+          TNNetPointwiseConvLinear.Create(Config.HiddenSize).SetTrainable(pTrainable) );
+        Blocks[BlockCnt].PostAttnNorm := NN.AddLayer(
+          TNNetTokenRMSNorm.Create(Config.RmsNormEps).SetTrainable(pTrainable) );
+        NN.AddLayer( TNNetSum.Create([NN.GetLastLayer(), BranchInput]) );
+        // ---- GeGLU MLP with sandwich norms
+        LayerInter := Config.IntermediateSize;
+        if Config.UseDoubleWideMLP and (Src <> BlockCnt) then
+          LayerInter := 2 * LayerInter;
+        BranchInput := NN.GetLastLayer();
+        Blocks[BlockCnt].PreFFNorm := NN.AddLayer(
+          TNNetTokenRMSNorm.Create(Config.RmsNormEps).SetTrainable(pTrainable) );
+        // TNNetGEGLU = FIRSTHALF * gelu_tanh(SECONDHALF): up_proj rows in
+        // neurons 0..I-1, gate_proj rows in I..2I-1.
+        Blocks[BlockCnt].GateUp := NN.AddLayer(
+          TNNetPointwiseConvLinear.Create(2 * LayerInter
+            ).SetTrainable(pTrainable) );
+        NN.AddLayer( TNNetGEGLU.Create() );
+        Blocks[BlockCnt].Down := NN.AddLayer(
+          TNNetPointwiseConvLinear.Create(Config.HiddenSize).SetTrainable(pTrainable) );
+        Blocks[BlockCnt].PostFFNorm := NN.AddLayer(
+          TNNetTokenRMSNorm.Create(Config.RmsNormEps).SetTrainable(pTrainable) );
+        NN.AddLayer( TNNetSum.Create([NN.GetLastLayer(), BranchInput]) );
+        // ---- PLE block: x := x + norm(proj(gelu_tanh(gate(x)) * P_i))
+        if PLEDim > 0 then
+        begin
+          BranchInput := NN.GetLastLayer();
+          Blocks[BlockCnt].PLEGate := NN.AddLayer(
+            TNNetPointwiseConvLinear.Create(PLEDim).SetTrainable(pTrainable) );
+          PLEGelu := NN.AddLayer( TNNetGELU.Create() );
+          PLESlice := NN.AddLayerAfter(
+            TNNetSplitChannels.Create(BlockCnt * PLEDim, PLEDim), PLESum);
+          NN.AddLayer( TNNetCellMulByCell.Create(PLEGelu, PLESlice) );
+          Blocks[BlockCnt].PLEProj := NN.AddLayer(
+            TNNetPointwiseConvLinear.Create(Config.HiddenSize).SetTrainable(pTrainable) );
+          Blocks[BlockCnt].PLENorm := NN.AddLayer(
+            TNNetTokenRMSNorm.Create(Config.RmsNormEps).SetTrainable(pTrainable) );
+          NN.AddLayer( TNNetSum.Create([NN.GetLastLayer(), BranchInput]) );
+        end;
+        if LayerScalars[BlockCnt] <> 1 then
+          NN.AddLayer( TNNetMulByConstant.Create(LayerScalars[BlockCnt]) );
+        if not pTrainable then NN.SetTrainable();
+        if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      end;
+      FinalNorm := NN.AddLayer(
+        TNNetTokenRMSNorm.Create(Config.RmsNormEps).SetTrainable(pTrainable) );
+      LMHead := NN.AddLayer(
+        TNNetPointwiseConvLinear.Create(Config.VocabSize).SetTrainable(pTrainable) );
+      if Config.FinalLogitSoftCap > 0 then
+        NN.AddLayer( TNNetSoftCapping.Create(Config.FinalLogitSoftCap) );
+      if not pTrainable then NN.SetTrainable();
+      if QuantizeSweeps then NN.QuantizeWeightsInt8();
+
+      if BorrowWeights then
+      begin
+        // ---------------- Borrowed weights ----------------
+        NN.BuildWeightOwner := nil;
+        if NN.CountLayers() <> pWeightOwner.CountLayers() then
+          ImportError('Gemma4 import: the borrowing twin has ' +
+            IntToStr(NN.CountLayers()) + ' layers, the owner net ' +
+            IntToStr(pWeightOwner.CountLayers()) + ' (graph mismatch).');
+        OwnerWeightLayers := 0;
+        for i := 0 to pWeightOwner.CountLayers() - 1 do
+          if pWeightOwner.Layers[i].CountWeights() > 0 then
+            Inc(OwnerWeightLayers);
+        if NN.LinkWeightsFrom(pWeightOwner) <> OwnerWeightLayers then
+          ImportError('Gemma4 import: not every weight layer of the owner ' +
+            'net is borrowed by the twin (graph mismatch).');
+        Result := NN;
+        NN := nil; // ownership transferred to the caller
+        exit;      // the finally below still frees the reader
+      end;
+
+      // ---------------- Weights ----------------
+      // embed_tokens with the sqrt(hidden_size) scale folded into the rows;
+      // the tied LM head reads the UNSCALED rows (HF ties the raw matrix).
+      LoadEmbeddingAndLMHead(Reader, EmbeddingLayer, LMHead,
+        Config.Prefix + 'embed_tokens.weight', LMHeadName,
+        Config.VocabSize, Config.HiddenSize, Config.TieWordEmbeddings,
+        {EmbedScale=}Sqrt(Config.HiddenSize), {EmbeddingMultiplier=}1.0,
+        {LogitScaleFold=}1.0, QuantizeSweeps, Tmp, Consumed,
+        'Gemma4 import: ');
+      Tmp.ReSize(1, 1, 1); // release the vocab-sized transient
+      if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      if PLEDim > 0 then
+      begin
+        // Token-identity table: sqrt(PLE) embedding scale and the 2^-0.5 of
+        // the context+token sum fold into its rows.
+        TensorNameStr := Config.Prefix + 'embed_tokens_per_layer.weight';
+        CheckShape(TensorNameStr, Config.VocabSizePerLayerInput,
+          Config.NumLayers * PLEDim);
+        if NumPLEParts = 1 then
+          LoadEmbeddingAndLMHead(Reader, PLETokens, nil, TensorNameStr, '',
+            Config.VocabSizePerLayerInput, Config.NumLayers * PLEDim, false,
+            {EmbedScale=}Sqrt(PLEDim) * Sqrt(0.5), {EmbeddingMultiplier=}1.0,
+            {LogitScaleFold=}1.0, QuantizeSweeps, Tmp, Consumed,
+            'Gemma4 import: ')
+        else
+          LoadSplitPLETable(TensorNameStr, Sqrt(PLEDim) * Sqrt(0.5));
+        Tmp.ReSize(1, 1, 1);
+        // Context projection (hidden_size^-0.5 folded) + slice norm (its
+        // gains carry the 2^-0.5).
+        TensorNameStr := Config.Prefix + 'per_layer_model_projection.weight';
+        CheckShape(TensorNameStr, Config.NumLayers * PLEDim,
+          Config.HiddenSize);
+        LoadLlamaLinearWeights(Reader, PLEModelProj, TensorNameStr,
+          Config.HiddenSize, Config.NumLayers * PLEDim, 0, -1, 0, '',
+          {Scale=}1 / Sqrt(Config.HiddenSize));
+        MarkConsumed(TensorNameStr);
+        TensorNameStr := Config.Prefix + 'per_layer_projection_norm.weight';
+        LoadNorm(PLEModelNorm, TensorNameStr, PLEDim);
+        EnsureWritableImportWeights(PLEModelNorm);
+        PLEModelNorm.FArrNeurons[0].Weights.Mul(Sqrt(0.5));
+        PLEModelNorm.FlushWeightCache();
+        if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      end;
+      for BlockCnt := 0 to NumLayersM1 do
+      begin
+        BlockPrefix := Config.Prefix + 'layers.' + IntToStr(BlockCnt) + '.';
+        HeadDim := Config.LayerHeadDim[BlockCnt];
+        KVHeads := Config.LayerNumKVHeads[BlockCnt];
+        if Config.LayerIsSliding[BlockCnt] then
+          RotDims := Config.SlidingRotaryDims
+        else
+          RotDims := Config.FullRotaryDims;
+        LoadNorm(Blocks[BlockCnt].AttnNorm, BlockPrefix +
+          'input_layernorm.weight', Config.HiddenSize);
+        LoadRotaryProjection(Blocks[BlockCnt].QProj,
+          BlockPrefix + 'self_attn.q_proj.weight', Config.NumHeads, HeadDim,
+          RotDims);
+        // scaling = 1.0: sqrt(head_dim) on the q gains cancels the SDPA's
+        // 1/sqrt(d_k).
+        LoadRotaryHeadNorm(Blocks[BlockCnt].QNorm,
+          BlockPrefix + 'self_attn.q_norm.weight', HeadDim, RotDims,
+          Sqrt(HeadDim));
+        if Config.LayerKVSource[BlockCnt] = BlockCnt then
+        begin
+          LoadRotaryProjection(Blocks[BlockCnt].KProj,
+            BlockPrefix + 'self_attn.k_proj.weight', KVHeads, HeadDim,
+            RotDims);
+          LoadPlain(Blocks[BlockCnt].VProj,
+            BlockPrefix + 'self_attn.v_proj.weight', KVHeads * HeadDim,
+            Config.HiddenSize);
+          LoadRotaryHeadNorm(Blocks[BlockCnt].KNorm,
+            BlockPrefix + 'self_attn.k_norm.weight', HeadDim, RotDims, 1.0);
+          EnsureWritableImportWeights(Blocks[BlockCnt].VNorm);
+          Blocks[BlockCnt].VNorm.FArrNeurons[0].Weights.Fill(1);
+          Blocks[BlockCnt].VNorm.FlushWeightCache();
+        end
+        else
+        begin
+          // The released checkpoints still carry the shared layers' own K/V
+          // tensors; HF ignores them on load, and so does the importer.
+          MarkConsumed(BlockPrefix + 'self_attn.k_proj.weight');
+          MarkConsumed(BlockPrefix + 'self_attn.v_proj.weight');
+          MarkConsumed(BlockPrefix + 'self_attn.k_norm.weight');
+          MarkConsumed(BlockPrefix + 'self_attn.v_norm.weight');
+        end;
+        LoadPlain(Blocks[BlockCnt].OProj,
+          BlockPrefix + 'self_attn.o_proj.weight', Config.HiddenSize,
+          Config.NumHeads * HeadDim);
+        LoadNorm(Blocks[BlockCnt].PostAttnNorm,
+          BlockPrefix + 'post_attention_layernorm.weight', Config.HiddenSize);
+        LoadNorm(Blocks[BlockCnt].PreFFNorm,
+          BlockPrefix + 'pre_feedforward_layernorm.weight', Config.HiddenSize);
+        LayerInter := Blocks[BlockCnt].GateUp.Neurons.Count div 2;
+        CheckShape(BlockPrefix + 'mlp.up_proj.weight', LayerInter,
+          Config.HiddenSize);
+        LoadLlamaLinearWeights(Reader, Blocks[BlockCnt].GateUp,
+          BlockPrefix + 'mlp.up_proj.weight', Config.HiddenSize,
+          LayerInter, 0, 2 * LayerInter, 0, '',
+          1.0, 0, 0, 0, {pFlatSlabRows=}false, {pDeferFlush=}true);
+        MarkConsumed(BlockPrefix + 'mlp.up_proj.weight');
+        CheckShape(BlockPrefix + 'mlp.gate_proj.weight', LayerInter,
+          Config.HiddenSize);
+        LoadLlamaLinearWeights(Reader, Blocks[BlockCnt].GateUp,
+          BlockPrefix + 'mlp.gate_proj.weight', Config.HiddenSize,
+          LayerInter, LayerInter, 2 * LayerInter);
+        MarkConsumed(BlockPrefix + 'mlp.gate_proj.weight');
+        LoadPlain(Blocks[BlockCnt].Down, BlockPrefix + 'mlp.down_proj.weight',
+          Config.HiddenSize, LayerInter);
+        LoadNorm(Blocks[BlockCnt].PostFFNorm,
+          BlockPrefix + 'post_feedforward_layernorm.weight',
+          Config.HiddenSize);
+        if PLEDim > 0 then
+        begin
+          LoadPlain(Blocks[BlockCnt].PLEGate,
+            BlockPrefix + 'per_layer_input_gate.weight', PLEDim,
+            Config.HiddenSize);
+          LoadPlain(Blocks[BlockCnt].PLEProj,
+            BlockPrefix + 'per_layer_projection.weight', Config.HiddenSize,
+            PLEDim);
+          LoadNorm(Blocks[BlockCnt].PLENorm,
+            BlockPrefix + 'post_per_layer_input_norm.weight',
+            Config.HiddenSize);
+        end;
+        MarkConsumed(BlockPrefix + 'layer_scalar'); // read at build time
+        if QuantizeSweeps then NN.QuantizeWeightsInt8();
+      end;
+      LoadNorm(FinalNorm, Config.Prefix + 'norm.weight', Config.HiddenSize);
+      if QuantizeSweeps then NN.QuantizeWeightsInt8();
+
+      // ---------------- Unexpected-tensor check ----------------
+      // Only the text decoder is imported: tensors outside the prefix (the
+      // vision / audio towers and their embedders) are skipped on purpose.
+      ReaderMax := Reader.Count - 1;
+      for i := 0 to ReaderMax do
+      begin
+        TensorNameStr := Reader.TensorName(i);
+        if (Config.Prefix <> '') and
+           (Copy(TensorNameStr, 1, Length(Config.Prefix)) <> Config.Prefix) then
+          continue;
+        if Consumed.IndexOf(TensorNameStr) >= 0 then continue;
+        ImportError('Gemma4 import: unexpected tensor "' + TensorNameStr +
+          '" (shape ' + Reader.ShapeAsString(TensorNameStr) + ') in ' +
+          FileName + ' - refusing a partial import.');
+      end;
+      Result := NN;
+      NN := nil; // ownership transferred to the caller
+    except
+      on E: ESafeTensorsError do
+        raise EPretrainedImportError.Create(E.Message);
+    end;
+  finally
+    NN.Free; // non-nil only if an exception unwound the build
+    Consumed.Free;
+    Slab.Free;
+    Tmp.Free;
+    Reader.Free;
+  end;
+end;
+
+function BuildGemma4FromSafeTensorsEx(const FileName: string;
+  out Config: TGemma4Config; pSeqLen: integer = 0;
+  pTrainable: boolean = true;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
+  pWeightOwner: TNNet = nil): TNNet;
+var
+  ConfigPath: string;
+begin
+  if ConfigFileName <> '' then ConfigPath := ConfigFileName
+  else ConfigPath := ExtractFilePath(FileName) + 'config.json';
+  Config := ReadGemma4ConfigFromJSONFile(ConfigPath);
+  Result := BuildGemma4FromSafeTensorsWithConfig(FileName, Config,
+    pSeqLen, pTrainable, pQuantizeInt8, pWeightOwner);
+end;
+
+function BuildGemma4FromSafeTensors(const FileName: string;
+  pSeqLen: integer = 0; pTrainable: boolean = true;
+  const ConfigFileName: string = ''; pQuantizeInt8: boolean = false): TNNet;
+var
+  IgnoredConfig: TGemma4Config;
+begin
+  Result := BuildGemma4FromSafeTensorsEx(FileName, IgnoredConfig,
+    pSeqLen, pTrainable, ConfigFileName, pQuantizeInt8);
 end;
 
 // ========================= DEEPSEEK-V2 IMPORT ==============================
@@ -118626,6 +119804,12 @@ begin
     (ModelType = 'bitnet');
 end;
 
+function PretrainedModelTypeCanBuildWeightTwin(const ModelType: string): boolean;
+begin
+  Result := PretrainedModelTypeCanBorrowWeights(ModelType) or
+    (ModelType = 'gemma4') or (ModelType = 'gemma4_text');
+end;
+
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
@@ -118661,6 +119845,7 @@ var
   IgnoredFalconConfig: TFalconConfig;
   IgnoredModernBertConfig: TModernBertConfig;
   IgnoredEmbeddingGemma2Config: TEmbeddingGemma2Config;
+  IgnoredGemma4Config: TGemma4Config;
   IgnoredDebertaV2Config: TDebertaV2Config;
   IgnoredDeepSeekV2Config: TDeepSeekV2Config;
   IgnoredWav2Vec2Config: TWav2Vec2Config;
@@ -118746,10 +119931,11 @@ begin
   // A borrowing twin exists for the Llama builder only: every other family
   // is refused here with the reason, before any builder runs.
   if Assigned(pWeightOwner) and
-    (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+    (not PretrainedModelTypeCanBuildWeightTwin(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot borrow the weights of an already-loaded net - only the ' +
-      'Llama-family builders can (PretrainedModelTypeCanBorrowWeights); ' +
+      'Llama-family and Gemma 4 builders can ' +
+      '(PretrainedModelTypeCanBuildWeightTwin); ' +
       'build the second net without pWeightOwner.');
   if (pLoRAAdapterDir <> '') and
     (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
@@ -119002,6 +120188,15 @@ begin
     Result := BuildEmbeddingGemma2FromSafeTensorsEx(WeightsPath,
       IgnoredEmbeddingGemma2Config, pSeqLen, pTrainable, ConfigPath,
       pQuantizeInt8)
+  else if (ModelType = 'gemma4') or (ModelType = 'gemma4_text') then
+    // Gemma 4 TEXT decoder (architectures
+    // ["Gemma4ForConditionalGeneration"] / ["Gemma4ForCausalLM"];
+    // google/gemma-4-E2B/E4B-it, google/medgemma-2-E4B-it; the vision/audio
+    // towers are skipped): causal-LM contract like the other decoder
+    // families. Its own builder borrows an owner's weights too (the
+    // --prefill-window twin). See the GEMMA 4 IMPORT section.
+    Result := BuildGemma4FromSafeTensorsEx(WeightsPath, IgnoredGemma4Config,
+      pSeqLen, pTrainable, ConfigPath, pQuantizeInt8, pWeightOwner)
   else if ModelType = 'deberta-v2' then
     // The third ENCODER route: DeBERTa-v2/v3 (architectures
     // ["DebertaV2Model"]; the deberta-v3 family - microsoft/deberta-v3-base,
@@ -119165,7 +120360,8 @@ begin
       'model_types: gpt2, gpt_neo, gpt_neox, gptj, phi, phi3, llama, ' +
       'mistral, mixtral, qwen2, qwen3, gemma, gemma2, gemma3_text, rwkv, ' +
       'mamba, falcon_mamba, bloom, falcon, bert, distilbert, roberta, ' +
-      'modernbert, embedding_gemma2, deepseek_v2, olmo2, wav2vec2, hubert.');
+      'modernbert, embedding_gemma2, gemma4, deepseek_v2, olmo2, wav2vec2, ' +
+      'hubert.');
   end;
   // A partly imported int4 layer runs neither as int8 nor as int4.
   if NeuralImportInt4FromRows and Assigned(Result) then
