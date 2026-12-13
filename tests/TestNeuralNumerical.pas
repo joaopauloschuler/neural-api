@@ -1234,6 +1234,9 @@ type
     // ForceOpenCL, trainable: the forward after a training step adds the
     // updated position table, in immediate and in batch update.
     procedure LearnedPositionalEmbeddingOpenCLReadsUpdatedTable;
+    // PositionOffset 2: one step trains the table rows the forward added
+    // (2..4), in immediate and in batch update; no other row moves.
+    procedure LearnedPositionalEmbeddingTrainsOffsetRows;
     // Inference on OpenCL, a training step on the CPU, inference again: the
     // transposed conv reads the updated weights, in immediate and batch update.
     procedure DeconvolutionOpenCLReadsUpdatedWeights;
@@ -97471,6 +97474,62 @@ end;
 // Regression: an immediate-update TNNetDeconvolution.Backpropagate stepped the
 // neurons without AfterWeightUpdate, so the next OpenCL forward kept the
 // resident pre-update weights. Coded by Claude (AI).
+procedure TTestNeuralNumerical.LearnedPositionalEmbeddingTrainsOffsetRows;
+const
+  SeqLen = 3;
+  Depth = 2;
+  MaxPosition = 6;
+  Offset = 2;
+var
+  NN: TNNet;
+  Input, OutError, TableBefore: TNNetVolume;
+  Positional: TNNetLearnedPositionalEmbedding;
+  W: TNNetVolume;
+  Row, TokenPos, d: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  ExpectedMove: TNeuralFloat;
+begin
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, Depth);
+    OutError := TNNetVolume.Create(SeqLen, 1, Depth);
+    TableBefore := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, Depth));
+      Positional := TNNetLearnedPositionalEmbedding(NN.AddLayer(
+        TNNetLearnedPositionalEmbedding.Create(MaxPosition, 0.5)));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      Positional.PositionOffset := Offset;
+      W := Positional.Neurons[0].Weights;
+      TableBefore.Copy(W);
+      Input.Fill(0.25);
+      NN.Compute(Input);
+      // Error TokenPos + 1 at sequence position TokenPos.
+      for TokenPos := 0 to SeqLen - 1 do
+        for d := 0 to Depth - 1 do
+          OutError[TokenPos, 0, d] := TokenPos + 1;
+      NN.BackpropagateFromOutputError(OutError);
+      if BatchUpdate then NN.UpdateWeights();
+      for Row := 0 to MaxPosition - 1 do
+      begin
+        if (Row >= Offset) and (Row < Offset + SeqLen)
+          then ExpectedMove := -0.1 * (Row - Offset + 1)
+          else ExpectedMove := 0;
+        for d := 0 to Depth - 1 do
+          AssertEquals(Prefix + 'table row ' + IntToStr(Row) + ' element ' +
+            IntToStr(d), ExpectedMove, W[Row, 0, d] - TableBefore[Row, 0, d], 1e-6);
+      end;
+    finally
+      TableBefore.Free; OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+
 procedure TTestNeuralNumerical.DeconvolutionOpenCLReadsUpdatedWeights;
 {$IFDEF OpenCL}
 var

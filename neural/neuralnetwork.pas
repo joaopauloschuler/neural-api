@@ -128361,21 +128361,29 @@ begin
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
   StartTime := Now();
-  // dTable[x, :] += sum_y dOut[x, y, :] (scaled by -LearningRate into Delta
-  // following the repo's delta convention).
+  // dTable[x + PositionOffset, :] += sum_y dOut[x, y, :], the rows Compute
+  // added (scaled by -LearningRate into Delta following the repo's delta
+  // convention).
   MaxOutputX := FOutput.SizeX - 1;
   MaxOutputY := FOutput.SizeY - 1;   // #5: loop-invariant bound hoisted
-  if FBatchUpdate                  // #5: invariant destination selection hoisted
-    then DestVol := FNeurons[0].FDelta
-    else DestVol := FNeurons[0].FWeights;
-  for CntX := 0 to MaxOutputX do
+  if (FPositionOffset < 0) or (FOutput.SizeX + FPositionOffset > FMaxPosition) then
+    FErrorProc('TNNetLearnedPositionalEmbedding: window ' +
+      IntToStr(FPositionOffset) + '..' + IntToStr(FOutput.SizeX + FPositionOffset - 1) +
+      ' is outside the ' + IntToStr(FMaxPosition) + ' table rows; no row trained.')
+  else
   begin
-    DestPtr := DestVol.GetRawPtr(CntX, 0);
-    for CntY := 0 to MaxOutputY do
-      TNNetVolume.MulAdd(DestPtr, FOutputError.GetRawPtr(CntX, CntY),
-        -FLearningRate, FOutput.Depth);
+    if FBatchUpdate                  // #5: invariant destination selection hoisted
+      then DestVol := FNeurons[0].FDelta
+      else DestVol := FNeurons[0].FWeights;
+    for CntX := 0 to MaxOutputX do
+    begin
+      DestPtr := DestVol.GetRawPtr(CntX + FPositionOffset, 0);
+      for CntY := 0 to MaxOutputY do
+        TNNetVolume.MulAdd(DestPtr, FOutputError.GetRawPtr(CntX, CntY),
+          -FLearningRate, FOutput.Depth);
+    end;
+    if not FBatchUpdate then AfterWeightUpdate();
   end;
-  if not FBatchUpdate then AfterWeightUpdate();
   // Identity pass-through of the error to the previous layer.
   if Assigned(FPrevLayer) and
     (FPrevLayer.FOutputError.Size = FOutputError.Size) then
