@@ -37,7 +37,7 @@ end;
 var
   ModelDir, WeightsPath, ConfigPath, ImagePath, AudioPath, Question: string;
   MaxSoft, MaxNew, i, k, NumSoft, ICur, ACur, Next, TurnEnd, Eos,
-    PrefillWindow, TailWindow, Fed: integer;
+    PrefillWindow, TailWindow, Fed, LeftOverIds: integer;
   Fp32, Pico: boolean;
   Cfg: TGemma4MultimodalConfig;
   TextCfg, TwinCfg: TGemma4Config;
@@ -231,11 +231,15 @@ begin
     NN.SetTrainable(false, {pLowMemory=}false);
     for k := 0 to NN.CountLayers() - 1 do NN.Layers[k].FlushWeightCache();
     // prefill twins: width PrefillWindow and a width-8 tail for the leftover,
-    // both borrowing NN's (final, quantized) weights
+    // both borrowing NN's (final, quantized) weights; Gemma4StreamPrefill
+    // feeds the ids before the last one to them, so a twin is built only when
+    // those ids fill one of its windows
     TailWindow := 8;
     if PrefillWindow <= TailWindow then TailWindow := 0;
-    if PrefillWindow > 0 then
+    LeftOverIds := Length(Ids) - 1;
+    if (PrefillWindow > 0) and (LeftOverIds >= PrefillWindow) then
     begin
+      LeftOverIds := LeftOverIds mod PrefillWindow;
       TwinCfg := TextCfg;
       WindowNN := BuildGemma4FromSafeTensorsWithConfig(WeightsPath, TwinCfg,
         PrefillWindow, {pTrainable=}false, {pQuantizeInt8=}not Fp32 and
@@ -244,7 +248,7 @@ begin
       for k := 0 to WindowNN.CountLayers() - 1 do
         WindowNN.Layers[k].FlushWeightCache();
     end;
-    if TailWindow > 0 then
+    if (TailWindow > 0) and (LeftOverIds >= TailWindow) then
     begin
       TwinCfg := TextCfg;
       TailNN := BuildGemma4FromSafeTensorsWithConfig(WeightsPath, TwinCfg,

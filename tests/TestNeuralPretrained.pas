@@ -365,7 +365,7 @@ type
     // Two greedy chat turns per --prefill-window value in {0, 4, 6}; every
     // value must produce the same tokens as the token-by-token prefill.
     procedure RunQwen35ChatPrefillWindowParity(const ExtraArgs: array of string);
-    // tiny_gemma4 (sliding window 3, two KV-shared layers, PLE): two greedy
+    // tiny_gemma4 (sliding window 3, two KV-shared layers, PLE): three greedy
     // turns per window {0, 4 + tail 2, 6, the default}; same ids and logits.
     procedure RunGemma4ChatPrefillWindowParity(const ExtraArgs: array of string);
     // Two greedy chat turns with --prefill-window 6 --prefill-tail-window 2
@@ -848,9 +848,11 @@ type
     procedure TestGemma4ConfigFromJSONFile;
     procedure TestGemma4LogitParity;
     procedure TestGemma4StreamingTwinDecode;
+    procedure TestGemma4TextWindowedPrefill;
     procedure TestGemma4ChatPrefillWindowParity;
     procedure TestGemma4ChatPrefillWindowInt8Parity;
     procedure TestGemma4ChatPrefillWindowOpenCLParity;
+    procedure TestGemma4ChatPrefillWindowInt4Parity;
     procedure TestGemma4SplitPLETable;
     procedure TestGemma4Int8Weights;
     procedure TestGemma4SaveLoadRoundTrip;
@@ -19989,7 +19991,7 @@ end;
 // mid-image and mid-audio; prefixes of every length class give the oracle's
 // logit row of their last id, and a prompt continued from FirstPos > 0
 // (state handed from the decode session back to the wide one) too. Also the
-// ladders [3, 1] and [1], and a prefill after one that failed mid-ladder.
+// ladders [3, 1] and [1], and prefills after ones that failed mid-ladder.
 procedure TTestNeuralPretrained.TestGemma4MultimodalWindowedPrefill;
 var
   Ref: TJSONObject;
@@ -19998,7 +20000,7 @@ var
   Reader: TNNetSafeTensorsReader;
   Vision: TGemma4VisionTower;
   Audio: TGemma4AudioTower;
-  Patches, Mel, VisTok, AudTok, ShortVis: TNNetVolume;
+  Patches, Mel, VisTok, AudTok, ShortVis, ShortAud: TNNetVolume;
   Pos, RefLogits: TJSONArray;
   PosX, PosY: TNeuralIntegerArray;
   Mask: TNeuralBooleanArray;
@@ -20030,7 +20032,7 @@ begin
     FixturePath('tiny_gemma4mm_config.json'));
   Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
   VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
-  ShortVis := TNNetVolume.Create;
+  ShortVis := TNNetVolume.Create; ShortAud := TNNetVolume.Create;
   Vision := nil; Audio := nil; NN := nil; Twin7 := nil; Twin3 := nil;
   S1 := nil; S3 := nil; S7 := nil;
   Reader := CreatePretrainedTensorReader(
@@ -20131,6 +20133,50 @@ begin
     ACur := 0;
     Gemma4StreamPrefill([S7, S3, S1], Ids, 0, Cfg, VisTok, AudTok, ICur, ACur);
     AssertEquals('prefill after a refused one', 0, RowDiff(79), 1e-4);
+    // the same failure from FirstPos 10, in a twin (image token 21 at id 24):
+    // the decode session keeps ids 0..9 and the cursors their entry values
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S7, S3, S1], Copy(Ids, 0, 10), 0, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    AssertEquals('image tokens of ids 0..9', 6, ICur);
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S7, S3, S1], Ids, 10, Cfg, ShortVis, AudTok, ICur,
+        ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('too few image tokens refused in a twin', Raised);
+    AssertEquals('image cursor back at entry', 6, ICur);
+    AssertEquals('audio cursor back at entry', 0, ACur);
+    AssertEquals('decode session back at ids 0..9', 10, S1.SDPACacheLength(0));
+    Gemma4StreamPrefill([S7, S3, S1], Ids, 10, Cfg, VisTok, AudTok, ICur, ACur);
+    AssertEquals('continued after a refusal in a twin', 0, RowDiff(79), 1e-4);
+    // a failure in the decode session's own steps: [3, 1] over 72 ids leaves
+    // ids 69..71 to it, and 3 audio tokens run out at id 70 (audio from 67)
+    ShortAud.ReSize(3, 1, AudTok.Depth);
+    Move(AudTok.FData[0], ShortAud.FData[0],
+      ShortAud.Size * SizeOf(TNeuralFloat));
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S3, S1], Copy(Ids, 0, 30), 0, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S3, S1], Copy(Ids, 0, 72), 30, Cfg, VisTok, ShortAud,
+        ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('too few audio tokens refused in the decode session', Raised);
+    AssertEquals('image cursor of ids 0..29', 26, ICur);
+    AssertEquals('audio cursor of ids 0..29', 0, ACur);
+    AssertEquals('decode session cut back to ids 0..29', 30,
+      S1.SDPACacheLength(0));
+    Gemma4StreamPrefill([S3, S1], Ids, 30, Cfg, VisTok, AudTok, ICur, ACur);
+    AssertEquals('continued after a refusal in the decode session', 0,
+      RowDiff(79), 1e-4);
     // an empty prompt has nothing to prefill
     Raised := false;
     try
@@ -20154,6 +20200,7 @@ begin
     S1.Free; S3.Free; S7.Free; Twin7.Free; Twin3.Free; NN.Free;
     Vision.Free; Audio.Free; Reader.Free;
     Patches.Free; Mel.Free; VisTok.Free; AudTok.Free; ShortVis.Free;
+    ShortAud.Free;
     Ref.Free;
   end;
 end;
@@ -20227,26 +20274,136 @@ begin
   end;
 end;
 
+// Gemma4StreamPrefill on tiny_gemma4 (sliding window 3, two KV-shared layers,
+// PLE, softcap), text only: every prefix of the HF fixture sequences through
+// twins of width 4 and 2 gives HF's logit row of its last id, also continued
+// from FirstPos 5; a prompt longer than the session caches is refused.
+procedure TTestNeuralPretrained.TestGemma4TextWindowedPrefill;
+const
+  SeqLen = 12;
+var
+  NN, Twin4, Twin2: TNNet;
+  TextCfg, TwinCfg: TGemma4Config;
+  Cfg: TGemma4MultimodalConfig;
+  S1, S2, S4: TNNetStreamingDecoder;
+  RefRoot: TJSONData;
+  RefText: TStringList;
+  Sequences, LogitsArr: TJSONArray;
+  Ids: array of integer;
+  SeqCnt, L, TokCnt, ICur, ACur, Fed: integer;
+  MaxDiff: double;
+  Raised: boolean;
+
+  function RowDiff(Row: integer): double;
+  var
+    RowArr: TJSONArray;
+    LogitPos: integer;
+  begin
+    Result := 0;
+    RowArr := TJSONArray(TJSONArray(LogitsArr.Items[SeqCnt]).Items[Row]);
+    for LogitPos := 0 to S1.Output().Size - 1 do
+      Result := Max(Result, Abs(S1.Output().FData[LogitPos] -
+        RowArr.Items[LogitPos].AsFloat));
+  end;
+
+begin
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    TextCfg, {SeqLen=}1, {pTrainable=}false,
+    FixturePath('tiny_gemma4_config.json'));
+  RefText := TStringList.Create;
+  RefRoot := nil; Twin4 := nil; Twin2 := nil;
+  S1 := nil; S2 := nil; S4 := nil;
+  try
+    TwinCfg := TextCfg;
+    Twin4 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinCfg, {SeqLen=}4,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    TwinCfg := TextCfg;
+    Twin2 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinCfg, {SeqLen=}2,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    S1 := TNNetStreamingDecoder.Create(NN, SeqLen);
+    S2 := TNNetStreamingDecoder.Create(Twin2, SeqLen);
+    S4 := TNNetStreamingDecoder.Create(Twin4, SeqLen);
+    AssertEquals('session cache rows', SeqLen, S4.MaxCacheLen());
+    // no placeholder ids: every id is text
+    Cfg := Default(TGemma4MultimodalConfig);
+    Cfg.Text := TextCfg;
+    Cfg.ImageTokenId := -1;
+    Cfg.AudioTokenId := -1;
+    Cfg.VideoTokenId := -1;
+    RefText.LoadFromFile(FixturePath('tiny_gemma4_logits.json'));
+    RefRoot := GetJSON(RefText.Text);
+    Sequences := TJSONObject(RefRoot).Arrays['sequences'];
+    LogitsArr := TJSONObject(RefRoot).Arrays['logits'];
+    ICur := 0;
+    ACur := 0;
+    MaxDiff := 0;
+    for SeqCnt := 0 to Sequences.Count - 1 do
+    begin
+      SetLength(Ids, SeqLen);
+      for TokCnt := 0 to SeqLen - 1 do
+        Ids[TokCnt] :=
+          TJSONArray(Sequences.Items[SeqCnt]).Items[TokCnt].AsInteger;
+      for L := 1 to SeqLen do
+      begin
+        Fed := Gemma4StreamPrefill([S4, S2, S1], Copy(Ids, 0, L), 0, Cfg, nil,
+          nil, ICur, ACur);
+        AssertEquals('ids through the twins at ' + IntToStr(L),
+          ((L - 1) div 4) * 4 + (((L - 1) mod 4) div 2) * 2, Fed);
+        MaxDiff := Max(MaxDiff, RowDiff(L - 1));
+      end;
+      Gemma4StreamPrefill([S4, S2, S1], Copy(Ids, 0, 5), 0, Cfg, nil, nil,
+        ICur, ACur);
+      Fed := Gemma4StreamPrefill([S4, S2, S1], Ids, 5, Cfg, nil, nil, ICur,
+        ACur);
+      AssertEquals('continued ids through the twins', 6, Fed);
+      MaxDiff := Max(MaxDiff, RowDiff(SeqLen - 1));
+    end;
+    AssertEquals('windowed prefill logits vs HF', 0, MaxDiff, 1e-4);
+    // one id past the caches: refused before any session changes
+    Ids := Concat(Ids, [Ids[0]]);
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S4, S2, S1], Ids, SeqLen, Cfg, nil, nil, ICur,
+        ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('a prompt longer than the caches refused', Raised);
+    AssertEquals('decode session untouched', SeqLen, S1.SDPACacheLength(0));
+  finally
+    S1.Free; S2.Free; S4.Free;
+    Twin4.Free; Twin2.Free;
+    RefRoot.Free;
+    RefText.Free;
+    NN.Free;
+  end;
+end;
+
 // TChatEngine's windowed prefill on gemma4 (text only): the engine's twins,
 // SwitchTo snapshots and ladder over sliding-window, KV-shared and PLE
 // layers. Windows of 4 with a width-2 tail, 6, and the default (no flag)
-// must give the token-by-token run's ids and final logits. Two turns, so
-// the second resumes the cached first. Prompt ids are fed directly (the
-// fixture vocab is 13 ids, the tokenizer only decodes).
+// must give the token-by-token run's ids and final logits. Three turns: the
+// second resumes the cached first, the third leaves the cache at id 11 (the
+// rewind path). Prompt ids are fed directly (the fixture vocab is 13 ids, the
+// tokenizer only decodes).
 procedure TTestNeuralPretrained.RunGemma4ChatPrefillWindowParity(
   const ExtraArgs: array of string);
 const
   Ctx = 40;
   Turn1Len = 19;
   Turn2Extra = 9;
+  Turn3SharedIds = 11;
+  Turn3Extra = 18;
   MaxNew = 3;
   Vocab = 13;
   // -1: no --prefill-window flag (csDefaultPrefillWindow)
   WindowChoices: array[0..3] of integer = (0, 4, 6, -1);
 var
   Dir: string;
-  Reference, Current: array[0..1] of TChatTurnRecord;
-  ReferenceLogits, CurrentLogits: array[0..1] of TNNetVolume;
+  Reference, Current: array[0..2] of TChatTurnRecord;
+  ReferenceLogits, CurrentLogits: array[0..2] of TNNetVolume;
   Choice, T: integer;
   CompareLogits: boolean;
 
@@ -20257,7 +20414,7 @@ var
     Opt: TChatOptions;
     Args: TStringList;
     Prompt: TNeuralIntegerArray;
-    TokenPos, Extra: integer;
+    TokenPos, Extra, LayerPos, NNInt4Layers, TwinBorrowedInt4Layers: integer;
     ErrorMsg: string;
     Loaded: boolean;
   begin
@@ -20294,6 +20451,25 @@ var
       else AssertTrue('no twin without a window', Engine.WindowNN = nil);
       AssertEquals('a tail twin exactly with --prefill-tail-window 2',
         WindowLen = 4, Assigned(Engine.TailNN));
+      if (Engine.Opt.WeightMode = cwmInt4) and Assigned(Engine.WindowNN) then
+      begin
+        // the twin's int4 layers are NN's, borrowed
+        NNInt4Layers := 0;
+        for LayerPos := 0 to Engine.NN.CountLayers() - 1 do
+          if (Engine.NN.Layers[LayerPos] is TNNetLayerConcatedWeights) and
+            TNNetLayerConcatedWeights(Engine.NN.Layers[LayerPos]
+              ).WeightsQuantizedInt4 then Inc(NNInt4Layers);
+        TwinBorrowedInt4Layers := 0;
+        for LayerPos := 0 to Engine.WindowNN.CountLayers() - 1 do
+          if (Engine.WindowNN.Layers[LayerPos] is TNNetLayerConcatedWeights) and
+            TNNetLayerConcatedWeights(Engine.WindowNN.Layers[LayerPos]
+              ).WeightsQuantizedInt4 and
+            (Engine.WindowNN.Layers[LayerPos].WeightOwner <> nil) then
+            Inc(TwinBorrowedInt4Layers);
+        AssertTrue('int4 layers in the gemma4 net', NNInt4Layers > 0);
+        AssertEquals('int4 layers the gemma4 twin borrows', NNInt4Layers,
+          TwinBorrowedInt4Layers);
+      end;
       SetLength(Prompt, Turn1Len);
       for TokenPos := 0 to Turn1Len - 1 do
         Prompt[TokenPos] := (5 * TokenPos + 2) mod Vocab;
@@ -20326,6 +20502,46 @@ var
       Turns[1].Completion := Engine.LastCompletionTokens;
       Turns[1].Cached := Copy(Engine.CachedTokens);
       Logits[1].Copy(Engine.Session.Output());
+      AssertEquals('turn 2 resumes turn 1', Length(Turns[0].Cached),
+        Engine.LastReusedTokens);
+      // turn 3 keeps 11 cached ids, then 18 others: Session.TruncateTo(11)
+      // and 17 prefilled ids (4 x 4 + 1; 2 x 6 + 5; 16 + 1)
+      SetLength(Prompt, Turn3SharedIds + Turn3Extra);
+      for TokenPos := 0 to Turn3SharedIds - 1 do
+        Prompt[TokenPos] := Turns[1].Cached[TokenPos];
+      for TokenPos := 0 to Turn3Extra - 1 do
+        Prompt[Turn3SharedIds + TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      Turns[2].Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turns[2].Completion := Engine.LastCompletionTokens;
+      Turns[2].Cached := Copy(Engine.CachedTokens);
+      Logits[2].Copy(Engine.Session.Output());
+      AssertEquals('turn 3 rewinds to the shared ids', Turn3SharedIds,
+        Engine.LastReusedTokens);
+      case WindowLen of
+        4: AssertEquals('turn 3 windows of 4', 4, Engine.LastPrefillWindows);
+        6: AssertEquals('turn 3 windows of 6', 2, Engine.LastPrefillWindows);
+        -1: AssertEquals('turn 3 default windows', 1,
+              Engine.LastPrefillWindows);
+      else
+        AssertEquals('turn 3 no windows without the twin', 0,
+          Engine.LastPrefillWindows);
+      end;
+      {$IFDEF OpenCL}
+      // Under --gpu the fused attention of every net must have stayed on the
+      // device; otherwise the run compares the host path with itself.
+      if Engine.Opt.Gpu then
+      begin
+        AssertAllOnDevice(Engine.NN, TNNetFusedSDPA, 'gemma4 width-1 net');
+        if Assigned(Engine.WindowNN) then
+        begin
+          AssertAllOnDevice(Engine.WindowNN, TNNetFusedSDPA,
+            'gemma4 window net');
+          AssertDeviceWeightsBorrowed(Engine.WindowNN, 'gemma4 window net');
+        end;
+        if Assigned(Engine.TailNN) then
+          AssertAllOnDevice(Engine.TailNN, TNNetFusedSDPA, 'gemma4 tail net');
+      end;
+      {$ENDIF}
     finally
       Args.Free;
       Engine.Free;
@@ -20337,7 +20553,7 @@ begin
   AssertTrue('gemma4 builds a weight twin',
     PretrainedModelTypeCanBuildWeightTwin('gemma4'));
   Dir := MakeChatModelDir('gemma4');
-  for T := 0 to 1 do
+  for T := 0 to 2 do
   begin
     ReferenceLogits[T] := TNNetVolume.Create();
     CurrentLogits[T] := TNNetVolume.Create();
@@ -20349,7 +20565,7 @@ begin
     for Choice := 1 to High(WindowChoices) do
     begin
       RunEngine(WindowChoices[Choice], Current, CurrentLogits);
-      for T := 0 to 1 do
+      for T := 0 to 2 do
       begin
         AssertSameChatTurn(Reference[T], Current[T], 'window ' +
           IntToStr(WindowChoices[Choice]) + ' turn ' + IntToStr(T + 1));
@@ -20360,7 +20576,7 @@ begin
       end;
     end;
   finally
-    for T := 0 to 1 do
+    for T := 0 to 2 do
     begin
       ReferenceLogits[T].Free;
       CurrentLogits[T].Free;
@@ -20388,6 +20604,13 @@ begin
   {$ELSE}
   AssertTrue('OpenCL not compiled in: SKIP', true);
   {$ENDIF}
+end;
+
+procedure TTestNeuralPretrained.TestGemma4ChatPrefillWindowInt4Parity;
+begin
+  // int4 weights: the twins link NN's int4 tables (QuantizeWeightsInt4 runs
+  // on NN before the twins are built)
+  RunGemma4ChatPrefillWindowParity(['--int4', '--kv-int8', '--serial']);
 end;
 
 // The sentence-transformers head on top of the parity-checked encoder: mean

@@ -41,8 +41,9 @@ twin of the decoder that shares its weights (built with `pWeightOwner`, so it
 costs activations only), what is left in windows of 8 through a second twin
 (none when N is 8 or less), and the last token through the SeqLen-1 decode
 session, which then generates (`Gemma4StreamPrefill`; the KV cache moves
-between them by snapshot). A smaller `--max-soft` (280 is usually enough for a
-photo) still shortens the prefill several times over.
+between them by snapshot). A twin is built only when the ids before the last
+one fill at least one of its windows. A smaller `--max-soft` (280 is usually
+enough for a photo) still shortens the prefill several times over.
 
 Measured on Linux on a Ryzen AI MAX+ 395 (16 threads, MedGemma 2 E4B int8,
 greedy answers token for token identical to the one-token-at-a-time prefill):

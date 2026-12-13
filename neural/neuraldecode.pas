@@ -1435,6 +1435,9 @@ type
     // tests: with eviction on this is pinned at SinkTokens + RecentWindow once
     // the stream passes that length).
     function SDPACacheLength(Index: integer): integer;
+    // Rows the smallest collected attention cache can hold (its MaxContext);
+    // 0 when the net has no attention layers.
+    function MaxCacheLen(): integer;
     // PREFIX-CACHE REUSE / cache fork. Snapshot() deep-copies this session's
     // entire live state (every attention layer's KV cache + length + eviction
     // policy, every SSM layer's recurrent state + step count) into a new owned
@@ -6385,6 +6388,17 @@ end;
 function TNNetStreamingDecoder.SDPACacheLength(Index: integer): integer;
 begin
   Result := FSDPAs[Index].CacheLength;
+end;
+
+function TNNetStreamingDecoder.MaxCacheLen(): integer;
+var
+  i, HiSDPA: integer;
+begin
+  Result := 0;
+  HiSDPA := High(FSDPAs);
+  for i := 0 to HiSDPA do
+    if (i = 0) or (FSDPAs[i].MaxContext < Result) then
+      Result := FSDPAs[i].MaxContext;
 end;
 
 function TNNetStreamingDecoder.Snapshot(): TNNetDecoderSessionSnapshot;

@@ -236,7 +236,7 @@ procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean = false);
 
 // Feeds TokenIds[FirstPos..] to twins widest first, then the SeqLen-1 last session
-// (holds 0..FirstPos-1, ends with logits; caches fit TokenIds); returns twin ids fed.
+// (0..FirstPos-1 in, logits out; a raise restores it and the cursors); returns twin ids.
 function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   const TokenIds: array of integer; FirstPos: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
@@ -1750,6 +1750,7 @@ function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   Snap: TNNetDecoderSessionSnapshot): integer;
 var
   LastSession, ActiveSession, SessionPos, Width, FedPos, TokenCount: integer;
+  EntryImageCursor, EntryAudioCursor: integer;
   OwnSnap: TNNetDecoderSessionSnapshot;
 
   // carries the live state of ids 0..FedPos-1 from Sessions[ActiveSession] to
@@ -1780,33 +1781,52 @@ begin
     MMError('the last prefill session must be the SeqLen-1 decode session.');
   if (FirstPos < 0) or (FirstPos >= TokenCount) then
     MMError('nothing to prefill from position ' + IntToStr(FirstPos) + '.');
+  // the fused attention only prints on a cache overflow, then reads past it
+  for SessionPos := 0 to LastSession do
+    if Sessions[SessionPos].MaxCacheLen() < TokenCount then
+      MMError('prefill session ' + IntToStr(SessionPos) + ' caches ' +
+        IntToStr(Sessions[SessionPos].MaxCacheLen()) + ' ids, the prompt has ' +
+        IntToStr(TokenCount) + '.');
   OwnSnap := nil;
+  EntryImageCursor := ImageCursor;
+  EntryAudioCursor := AudioCursor;
+  FedPos := FirstPos;
+  ActiveSession := LastSession;
   try
-    FedPos := FirstPos;
-    ActiveSession := LastSession;
-    if FedPos = 0 then Sessions[LastSession].Reset();
-    for SessionPos := 0 to LastSession - 1 do
-    begin
-      Width := Sessions[SessionPos].Net.Layers[0].Output.SizeX;
-      if Width < 2 then
-        MMError('a wider prefill session has width ' + IntToStr(Width) + '.');
-      // the last prompt id is left to the SeqLen-1 session, for its logits
-      while TokenCount - 1 - FedPos >= Width do
+    try
+      if FedPos = 0 then Sessions[LastSession].Reset();
+      for SessionPos := 0 to LastSession - 1 do
       begin
-        MoveTo(SessionPos);
-        Gemma4StreamStep(Sessions[SessionPos], TokenIds, FedPos, Width, Config,
-          ImageTokens, AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
-        Inc(FedPos, Width);
-        Inc(Result, Width);
+        Width := Sessions[SessionPos].Net.Layers[0].Output.SizeX;
+        if Width < 2 then
+          MMError('a wider prefill session has width ' + IntToStr(Width) + '.');
+        // the last prompt id is left to the SeqLen-1 session, for its logits
+        while TokenCount - 1 - FedPos >= Width do
+        begin
+          MoveTo(SessionPos);
+          Gemma4StreamStep(Sessions[SessionPos], TokenIds, FedPos, Width,
+            Config, ImageTokens, AudioTokens, ImageCursor, AudioCursor,
+            {ToHidden=}true);
+          Inc(FedPos, Width);
+          Inc(Result, Width);
+        end;
       end;
-    end;
-    MoveTo(LastSession);
-    while FedPos < TokenCount do
-    begin
-      Gemma4StreamStep(Sessions[LastSession], TokenIds, FedPos, 1, Config,
-        ImageTokens, AudioTokens, ImageCursor, AudioCursor,
-        {ToHidden=}FedPos < TokenCount - 1);
-      Inc(FedPos);
+      MoveTo(LastSession);
+      while FedPos < TokenCount do
+      begin
+        Gemma4StreamStep(Sessions[LastSession], TokenIds, FedPos, 1, Config,
+          ImageTokens, AudioTokens, ImageCursor, AudioCursor,
+          {ToHidden=}FedPos < TokenCount - 1);
+        Inc(FedPos);
+      end;
+    except
+      // While a twin holds the state the last session is untouched; once it
+      // has stepped, the rows it appended are cut off.
+      if ActiveSession = LastSession then
+        Sessions[LastSession].TruncateTo(FirstPos);
+      ImageCursor := EntryImageCursor;
+      AudioCursor := EntryAudioCursor;
+      raise;
     end;
   finally
     OwnSnap.Free;
