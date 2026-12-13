@@ -72678,9 +72678,8 @@ var
   end;
 
 begin
-  FixtureFile := ExtractFilePath(ParamStr(0)) + 'fixtures' + PathDelim +
-    'deform_conv2d_tiny.safetensors';
-  AssertTrue('fixture missing: ' + FixtureFile +
+  FixtureFile := 'fixtures' + PathDelim + 'deform_conv2d_tiny.safetensors';
+  AssertTrue('fixture missing: ' + ExpandFileName(FixtureFile) +
     ' (run tools/deform_conv2d_tiny_fixture.py)', FileExists(FixtureFile));
   Reader := TNNetSafeTensorsReader.Create(FixtureFile);
   Loaded := TNNetVolume.Create();

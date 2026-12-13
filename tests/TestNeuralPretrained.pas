@@ -13673,6 +13673,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
       ParsedOK := ParseArgs(Args, Opt);
@@ -13839,6 +13843,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
       ParsedOK := ParseArgs(Args, Opt);
@@ -14357,6 +14365,7 @@ begin
     Args.Add('--serial');
     Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
     Args.Add('--max-new-tokens'); Args.Add('2');
+    Args.Add('--prefill-window'); Args.Add('0'); // token by token
     ParsedOK := ParseArgs(Args, Opt);
     AssertTrue(Tag + 'chat options parse: ' + Opt.ErrorMsg, ParsedOK);
     LoadedOK := Engine.LoadModel(Opt, ErrorMsg);
@@ -14450,6 +14459,8 @@ begin
     Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
     Args.Add('--max-new-tokens'); Args.Add('2');
     Args.Add('--kv-slots'); Args.Add(IntToStr(KVSlots));
+    // Token by token unless ExtraArgs (parsed after it) give a window.
+    Args.Add('--prefill-window'); Args.Add('0');
     for ArgPos := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[ArgPos]);
     ParsedOK := ParseArgs(Args, Opt);
     AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParsedOK);
@@ -15732,6 +15743,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       ParsedOK := ParseArgs(Args, Opt);
       AssertTrue(Tag + 'chat options parse: ' + Opt.ErrorMsg, ParsedOK);
@@ -16345,9 +16360,53 @@ begin
     Engine := RunEngine(['--prefill-window', '4', '--prefill-tail-window', '4'],
       '--prefill-tail-window 4: must be below --prefill-window 4');
     Engine.Free;
+    // At --ctx 16 the default window of 16 is off, so a tail has no window.
     Engine := RunEngine(['--prefill-tail-window', '2'],
       '--prefill-tail-window 2: needs --prefill-window');
     Engine.Free;
+    Engine := RunEngine(['--ctx', '24', '--prefill-tail-window', '16'],
+      '--prefill-tail-window 16: must be below --prefill-window 16 (the default');
+    Engine.Free;
+    // No window flag: the default needs no error and no notice. At --ctx 16
+    // it turns itself off; above, it builds the width-16 twin and no tail.
+    Engine := RunEngine([]);
+    try
+      AssertTrue('default at --ctx 16: no twin', Engine.WindowNN = nil);
+      AssertEquals('default at --ctx 16: token by token', 0,
+        Engine.Opt.PrefillWindow);
+    finally
+      Engine.Free;
+    end;
+    Engine := RunEngine(['--ctx', '24']);
+    try
+      AssertTrue('default at --ctx 24: the width-16 twin',
+        Assigned(Engine.WindowNN));
+      AssertEquals('default window', 16, Engine.Opt.PrefillWindow);
+      AssertTrue('default: no tail twin', Engine.TailNN = nil);
+      AssertEquals('default: resolved to no tail twin', 1,
+        Engine.Opt.PrefillTailWindow);
+      AssertEquals('default: no tail-twin notice (' + FNotices + ')', 0,
+        Pos('no tail twin, the default tail width', FNotices));
+    finally
+      Engine.Free;
+    end;
+    // The same window typed keeps the notice.
+    Engine := RunEngine(['--ctx', '24', '--prefill-window', '16']);
+    try
+      AssertTrue('typed 16: the tail-twin notice',
+        Pos('no tail twin, the default tail width', FNotices) > 0);
+    finally
+      Engine.Free;
+    end;
+    // A tail typed alone runs under the default window.
+    Engine := RunEngine(['--ctx', '24', '--prefill-tail-window', '4']);
+    try
+      AssertEquals('tail under the default window', 16,
+        Engine.Opt.PrefillWindow);
+      AssertTrue('the width-4 tail twin', Assigned(Engine.TailNN));
+    finally
+      Engine.Free;
+    end;
     Engine := RunEngine(['--prefill-window', IntToStr(Ctx)],
       Format('--prefill-window %d: must be below the context of %d',
         [Ctx, Ctx]));
@@ -16392,6 +16451,18 @@ begin
     Args.Add('/tmp/model'); Args.Add('--prefill-window'); Args.Add('64');
     AssertTrue('--prefill-window 64 parses', ParseArgs(Args, Opt));
     AssertEquals('--prefill-window value', 64, Opt.PrefillWindow);
+    AssertTrue('a typed window is marked', Opt.PrefillWindowSet);
+    Args.Clear;
+    Args.Add('/tmp/model'); Args.Add('--prefill-window'); Args.Add('0');
+    AssertTrue('--prefill-window 0 parses', ParseArgs(Args, Opt));
+    AssertEquals('--prefill-window 0 is one token per forward', 0,
+      Opt.PrefillWindow);
+    Args.Clear;
+    Args.Add('/tmp/model');
+    AssertTrue('no window flag parses', ParseArgs(Args, Opt));
+    AssertEquals('the default window', 16, Opt.PrefillWindow);
+    AssertFalse('the default window is not marked typed',
+      Opt.PrefillWindowSet);
   finally
     Args.Free;
   end;
@@ -16450,7 +16521,7 @@ var
   Dir, ErrorMsg: string;
   Prompt: TNeuralIntegerArray;
   TokenPos: integer;
-  ReplyNoWindow, ReplyWindow: string;
+  ReplyNoWindow, ReplyWindow, ReplyDefault: string;
 
   function RunEngine(WindowLen: integer; out Reply: string): TChatEngine;
   var
@@ -16465,7 +16536,15 @@ var
       Args.Add('--serial');
       Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
       Args.Add('--max-new-tokens'); Args.Add('2');
-      Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      // WindowLen -1: no window flag, at a --ctx the default window fits.
+      if WindowLen >= 0 then
+      begin
+        Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      end
+      else
+      begin
+        Args.Add('--ctx'); Args.Add('24');
+      end;
       // A tail width without a window is a load error, so only the windowed
       // run asks for one.
       if WindowLen > 0 then
@@ -16502,6 +16581,20 @@ begin
     finally
       Engine.Free;
     end;
+    // The default window does not pay for a full second build: it turns
+    // itself off without a notice.
+    Engine := RunEngine(-1, ReplyDefault);
+    try
+      AssertTrue('default on mamba: no twin', Engine.WindowNN = nil);
+      AssertEquals('default on mamba: token by token', 0,
+        Engine.Opt.PrefillWindow);
+      AssertEquals('default on mamba: no full-second-build notice', 0,
+        Pos('full second build', FNotices));
+    finally
+      Engine.Free;
+    end;
+    AssertEquals('the default and token-by-token replies agree',
+      ReplyNoWindow, ReplyDefault);
     Engine := RunEngine(4, ReplyWindow);
     try
       AssertTrue('the fallback notice names the full second build',
