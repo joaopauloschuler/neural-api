@@ -1732,7 +1732,7 @@ function DecodeConstrainedBeamSearch(NN: TNNet; const Prompt: string;
 // penalising tokens whose representation collapses onto the existing context
 // (the cause of greedy degeneration / repetition).
 // NN may end in logits (p is their softmax over the full vocabulary) or in a
-// TNNetPointwiseSoftMax descendant (p is its row divided by the row sum).
+// probability layer such as TNNetSoftMax (p is its row divided by the row sum).
 //   MaxLen       : maximum number of generated tokens (excludes the prompt).
 //   TopK         : candidate-set size (Su et al. use 4..8); TopK<=1 is greedy.
 //   PenaltyAlpha : the degeneration penalty in [0,1]. PenaltyAlpha=0 degrades
@@ -1782,8 +1782,8 @@ function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
 // trimmed like the streamed greedy loop). MaxTotalLen must not exceed the
 // session's cache budget. The generated token ids are written into Tokens
 // (resized if needed); the return value is the final committed length.
-// The net may end in logits or a TNNetPointwiseSoftMax, as for v1; a logits row
-// is replaced in place by its softmax, so Session.Output() holds probabilities.
+// The net may end in logits or a probability layer, as for v1. On return
+// Session.Output() holds no defined row (the routine overwrites it in place).
 // Coded by Claude (AI).
 function DecodeContrastiveSearchStreamed(Session: TNNetStreamingDecoder;
   var Tokens: TNeuralIntegerArray; PromptLen, MaxNewTokens, MaxTotalLen,
@@ -7710,16 +7710,24 @@ begin
       LengthPenaltyDenominator(Length(Result[R].Text), 0);
 end;
 
-// PrevLayer of the last layer that is not TNNetPointwiseSoftMax /
-// TNNetSoftCapping: the LM head's input if the net ends in one. Coded by Claude (AI).
+// True when Layer's class turns its input into probabilities: the
+// TNNetPointwiseSoftMax family, TNNetSparsemax and TNNetGumbelSoftmax.
+function IsProbabilityLayerClass(Layer: TNNetLayer): boolean;
+begin
+  Result := (Layer is TNNetPointwiseSoftMax) or (Layer is TNNetSparsemax) or
+    (Layer is TNNetGumbelSoftmax);
+end;
+
+// PrevLayer of the last layer that is not a probability, TNNetLogSoftMax or
+// TNNetSoftCapping layer: the LM head's input if the net ends in one. Coded by Claude (AI).
 function LMHeadInputLayer(NN: TNNet): TNNetLayer;
 var
   Head: TNNetLayer;
 begin
   Head := NN.GetLastLayer();
   // Gemma 2 / Gemma 4 / RecurrentGemma end in LM head -> TNNetSoftCapping.
-  while ((Head is TNNetPointwiseSoftMax) or (Head is TNNetSoftCapping)) and
-    Assigned(Head.PrevLayer) do
+  while (IsProbabilityLayerClass(Head) or (Head is TNNetLogSoftMax) or
+    (Head is TNNetSoftCapping)) and Assigned(Head.PrevLayer) do
     Head := Head.PrevLayer;
   // Hidden state = the LM head's input representation.
   if Assigned(Head.PrevLayer) then
@@ -7728,11 +7736,18 @@ begin
     Result := Head;
 end;
 
-// True when NN ends in a TNNetPointwiseSoftMax descendant, so its output row is
-// probabilities; a TNNetLogSoftMax tail is False: softmax of it returns them.
+// True when NN's output row is probabilities up to one positive factor
+// (TNNetSoftMaxOne sums below 1); False for logits and log-probabilities.
 function OutputIsProbabilities(NN: TNNet): boolean;
+var
+  Last: TNNetLayer;
 begin
-  Result := NN.GetLastLayer() is TNNetPointwiseSoftMax;
+  Last := NN.GetLastLayer();
+  // TNNetPointwiseSoftMax normalizes over depth: at depth 1 it copies its input.
+  if Last.ClassType = TNNetPointwiseSoftMax then
+    Result := Last.Output.Depth > 1
+  else
+    Result := IsProbabilityLayerClass(Last);
 end;
 
 function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
@@ -7793,6 +7808,10 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        // Not the last layer: its output may be resident on OpenCL only.
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(HiddenLayer.Output);
         // #5/#27: past states are immutable once captured, so the magnitude is
         // computed here ONCE instead of once per candidate in the scan below.
@@ -7879,6 +7898,9 @@ begin
           InputVolume.OneHotEncodingReversed(CandStr);
           NN.Compute(InputVolume, OutputVolume);
           if CandHidden = nil then CandHidden := TNNetVolume.Create();
+          {$IFDEF OpenCL}
+          HiddenLayer.ForceOutputOnRAM();
+          {$ENDIF}
           CandHidden.Copy(HiddenLayer.Output);
           // #5: the candidate's magnitude is invariant across the past loop;
           // past magnitudes were cached at capture, so each pair costs one
@@ -7958,7 +7980,7 @@ var
   TmpI: integer;
   RowHoldsProbabilities: boolean;
   {$IFDEF OpenCL}
-  OutputLayer: TNNetLayer;
+  OutputLayer, HiddenLayer: TNNetLayer;
   {$ENDIF}
 begin
   if Session.Net.GetFirstLayer().Output.SizeX <> 1 then
@@ -7973,6 +7995,7 @@ begin
   RowHoldsProbabilities := OutputIsProbabilities(Session.Net);
   {$IFDEF OpenCL}
   OutputLayer := Session.Net.GetLastLayer();
+  HiddenLayer := Session.HiddenLayer();
   {$ENDIF}
   VocabSize := Row.Size;
   VocabSizeM1 := VocabSize - 1;
@@ -8009,6 +8032,10 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        // Not the last layer: its output may be resident on OpenCL only.
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(Session.HiddenState());
         // #5/#27: past states are immutable once captured - magnitude cached
         // ONCE here instead of once per candidate in the scan below.
@@ -8030,6 +8057,9 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(Session.HiddenState());
         PastMag[PastLen] := Past[PastLen].GetMagnitude();
         Inc(PastLen);
@@ -8117,6 +8147,9 @@ begin
           InV.FData[0] := Cand[I];
           Session.StepForward(InV, Pos);
           if CandHidden = nil then CandHidden := TNNetVolume.Create();
+          {$IFDEF OpenCL}
+          HiddenLayer.ForceOutputOnRAM();
+          {$ENDIF}
           CandHidden.Copy(Session.HiddenState());
           Session.TruncateTo(Pos);
           // #5: candidate magnitude invariant across the past loop; past
