@@ -81,6 +81,14 @@ Coded by Claude (AI).
 //             user query has its <think>...</think> stripped while later
 //             assistant turns keep the reasoning re-framed as '<think>\n' +
 //             reasoning + '\n</think>\n\n' + content. No default system.
+//   cfGemma4  <bos><|turn>system\n...<turn|>\n<|turn>user|model\n...<turn|>\n
+//             Gemma 4 / MedGemma 2 (gemma-4-*-it, medgemma-2-*-it). A
+//             system (or developer) FIRST message becomes the system turn;
+//             contents are trimmed; model history has its
+//             <|channel>...<channel|> thinking blocks stripped; consecutive
+//             assistant messages share one model turn. Rendered with the
+//             HF default enable_thinking=false and no tools. Coded by Claude
+//             (AI).
 //   cfQwen3_8 Qwen3.8 ChatML variant (Qwen3.8-27B): the cfQwen3_5 frame with
 //             three template changes. A reasoning-effort instruction leads
 //             the system message (or stands in for it when the conversation
@@ -150,12 +158,14 @@ type
                 // stripped while assistant turns AFTER it keep the reasoning
                 // re-framed as '<think>\n' + reasoning + '\n</think>\n\n' +
                 // content. No default system message. Coded by Claude (AI).
-    cfQwen3_8   // Qwen3.8 ChatML variant: the cfQwen3_5 frame plus the
+    cfQwen3_8,  // Qwen3.8 ChatML variant: the cfQwen3_5 frame plus the
                 // reasoning-effort system header, thinking PRESERVED in
                 // every assistant history turn, and an EMPTY <think> block
                 // framing every assistant content (reasoning comes from a
                 // reasoning_content field, never from the content itself).
                 // Coded by Claude (AI).
+    cfGemma4    // Gemma 4 / MedGemma 2 <|turn>role ... <turn|>, with a real
+                // system turn. Coded by Claude (AI).
   );
 
   TChatMessage = record
@@ -439,6 +449,7 @@ begin
     cfLlava: Result := 'llava';
     cfQwen3_5: Result := 'qwen3_5';
     cfQwen3_8: Result := 'qwen3_8';
+    cfGemma4: Result := 'gemma4';
     else Result := 'unknown';
   end;
 end;
@@ -461,6 +472,7 @@ begin
   else if Lowered = 'llava' then Result := cfLlava
   else if Lowered = 'qwen3_5' then Result := cfQwen3_5
   else if Lowered = 'qwen3_8' then Result := cfQwen3_8
+  else if Lowered = 'gemma4' then Result := cfGemma4
   else Result := cfUnknown;
 end;
 
@@ -495,6 +507,9 @@ begin
     Result := cfLlama3
   else if Pos('<<SYS>>', ChatTemplate) > 0 then Result := cfLlama2
   else if Pos('<start_of_turn>', ChatTemplate) > 0 then Result := cfGemma
+  // Gemma 4 replaced <start_of_turn>/<end_of_turn> with the asymmetric
+  // '<|turn>' / '<turn|>' pair, which no other family uses.
+  else if Pos('<|turn>', ChatTemplate) > 0 then Result := cfGemma4
   // DeepSeek: either the rendered begin-of-sentence token (fullwidth pipe
   // U+FF5C + block U+2581) or, in the raw Jinja (where the token hides
   // behind {{ bos_token }}), the distinctive 'User: '/'Assistant: ' prefix
@@ -1021,6 +1036,75 @@ begin
   end;
   if AddGenerationPrompt then
     Result := Result + '<start_of_turn>model' + #10;
+end;
+
+// strip_thinking of the Gemma 4 template: every '<|channel>...<channel|>'
+// block is cut, then the remainder is trimmed.
+function Gemma4StripThinking(const Text: string): string;
+var
+  Rest, Part: string;
+  CloseAt, OpenAt: integer;
+begin
+  Result := '';
+  Rest := Text;
+  repeat
+    CloseAt := Pos('<channel|>', Rest);
+    if CloseAt > 0 then
+    begin
+      Part := Copy(Rest, 1, CloseAt - 1);
+      Delete(Rest, 1, CloseAt - 1 + Length('<channel|>'));
+    end
+    else
+    begin
+      Part := Rest;
+      Rest := '';
+    end;
+    OpenAt := Pos('<|channel>', Part);
+    if OpenAt > 0 then Part := Copy(Part, 1, OpenAt - 1);
+    Result := Result + Part;
+  until CloseAt = 0;
+  Result := PyStrip(Result);
+end;
+
+// Gemma 4 chat template (google/gemma-4-*-it, google/medgemma-2-*-it) for
+// plain system/user/assistant conversations: enable_thinking=false, no
+// tools, string contents.
+function RenderGemma4(const Messages: array of TChatMessage;
+  AddGenerationPrompt: boolean): string;
+var
+  Cnt, First, MessagesHi: integer;
+  Role, PrevRole: string;
+begin
+  Result := '<bos>';
+  First := 0;
+  if (Length(Messages) > 0) and ((Messages[0].Role = 'system') or
+     (Messages[0].Role = 'developer')) then
+  begin
+    Result := Result + '<|turn>system' + #10 + PyStrip(Messages[0].Content) +
+      '<turn|>' + #10;
+    First := 1;
+  end;
+  MessagesHi := High(Messages);
+  PrevRole := '';
+  for Cnt := First to MessagesHi do
+  begin
+    if Messages[Cnt].Role = 'assistant' then Role := 'model'
+    else Role := Messages[Cnt].Role;
+    // A model message right after an assistant one continues its turn.
+    if not ((Role = 'model') and (PrevRole = 'assistant')) then
+      Result := Result + '<|turn>' + Role + #10;
+    if Role = 'model' then
+      Result := Result + Gemma4StripThinking(Messages[Cnt].Content)
+    else
+      Result := Result + PyStrip(Messages[Cnt].Content);
+    // ... and the earlier one leaves its turn open for it.
+    if not ((Role = 'model') and (Cnt < MessagesHi) and
+       (Messages[Cnt + 1].Role = 'assistant')) then
+      Result := Result + '<turn|>' + #10;
+    PrevRole := Messages[Cnt].Role;
+  end;
+  if AddGenerationPrompt then
+    Result := Result + '<|turn>model' + #10;
 end;
 
 function RenderPhi3(const Messages: array of TChatMessage;
@@ -2177,6 +2261,7 @@ begin
     cfLlama3: Result := RenderLlama3(Messages, AddGenerationPrompt);
     cfZephyr: Result := RenderZephyr(Messages, AddGenerationPrompt);
     cfGemma: Result := RenderGemma(Messages, AddGenerationPrompt);
+    cfGemma4: Result := RenderGemma4(Messages, AddGenerationPrompt);
     cfPhi3: Result := RenderPhi3(Messages, AddGenerationPrompt);
     cfMistral: Result := RenderMistral(Messages);
     cfDeepSeek: Result := RenderDeepSeek(Messages, AddGenerationPrompt);
@@ -2185,7 +2270,8 @@ begin
     else
       raise ENeuralChatError.Create('Unknown chat format. Pass one of ' +
         'cfChatML/cfLlama2/cfLlama3/cfZephyr/cfGemma/cfPhi3/cfMistral/' +
-        'cfDeepSeek/cfPhi4Mini/cfQwen/cfLlava/cfQwen3_5/cfQwen3_8 ' +
+        'cfDeepSeek/cfPhi4Mini/cfQwen/cfLlava/cfQwen3_5/cfQwen3_8/' +
+        'cfGemma4 ' +
         '(auto-detection via DetectChatFormat did not recognize the ' +
         'model''s chat_template).');
   end;

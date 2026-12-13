@@ -1204,6 +1204,7 @@ begin
     cfLlama3:  Result := '<|eot_id|>';
     cfZephyr:  Result := '</s>';
     cfGemma:   Result := '<end_of_turn>';
+    cfGemma4:  Result := '<turn|>';
     cfPhi3:    Result := '<|end|>';
     cfMistral: Result := '</s>';
     cfDeepSeek: Result := DeepSeekEndOfSentence();
@@ -2475,7 +2476,7 @@ begin
         Opt.PrefillTailWindow := 1;
       end;
       WindowBorrowsWeights := (Opt.PrefillWindow > 0) and
-        PretrainedModelTypeCanBorrowWeights(ModelType);
+        PretrainedModelTypeCanBuildWeightTwin(ModelType);
       if (Opt.PrefillWindow > 0) and (not WindowBorrowsWeights) then
       begin
         Notice(Format('[--prefill-window %d: model_type "%s" is outside the' +
