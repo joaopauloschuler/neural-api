@@ -37,7 +37,7 @@ type
 
   TTestNeuralNumerical = class(TTestCase)
   private
-    // Last message a test's TEasyOpenCL.ErrorProc hook received.
+    // Last message a test's ErrorProc hook (TEasyOpenCL, a layer) received.
     FLastCompileError: string;
     // Shared body of the TNNetCausalConv1D (Centred=false) and TNNetTDNNConv1D
     // OpenCL parity tests; Cases holds 7 integers per case (see the callers).
@@ -96,8 +96,8 @@ type
     // Shared check for the reparameterised convs: one per-sample step moves the
     // raw weights exactly as a batch-mode step flushed by UpdateWeights.
     procedure CheckReparamConvTrainsWithoutBatchUpdate(pSpectral: boolean);
-    // Token ids -1, -1000000, VocabSize, VocabSize + 1 and 0 through both
-    // embedding classes, EncodeZero 0 and 1, FP32 (one training step) and int8.
+    // Token ids -1, -1000000, VocabSize, VocabSize + 1, 3e9, 2^32 and 0 through
+    // both embedding classes, EncodeZero 0 and 1, FP32 (one training step) and int8.
     procedure CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean);
   published
     // Convolution numerical tests with known weights
@@ -97671,10 +97671,12 @@ procedure TTestNeuralNumerical.CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean
 const
   VocabSize = 10;
   EmbSize = 4;
-  SeqLen = 6;
+  SeqLen = 8;
   TrainedToken = 3;
-  csTokens: array[0..SeqLen - 1] of integer =
-    (TrainedToken, -1, -1000000, VocabSize, VocabSize + 1, 0);
+  // 3e9 and 2^32 are past High(integer); 2^32 is the last id >= VocabSize.
+  csTokens: array[0..SeqLen - 1] of Int64 =
+    (TrainedToken, -1, -1000000, VocabSize, VocabSize + 1, 3000000000,
+     4294967296, 0);
 var
   NN: TNNet;
   Input, OutError, TableBefore, Expected: TNNetVolume;
@@ -97689,7 +97691,7 @@ var
   Prefix: string;
   ExpectedMove: TNeuralFloat;
 
-  function GatheredRow(TokenId: integer): integer;
+  function GatheredRow(TokenId: Int64): integer;
   begin
     if TokenId < 0 then exit(-1);
     if TokenId >= VocabSize then TokenId := 0;
@@ -97734,8 +97736,8 @@ begin
       if Int8 then Prefix := Prefix + ' int8';
       if UseOpenCL then Prefix := Prefix + ' OpenCL';
       Prefix := Prefix + ': ';
-      // VocabSize and VocabSize + 1 report through ErrorProc by design.
-      Embed.ErrorProc := @Embed.DefaultHideMessages;
+      // Every id >= VocabSize reports through ErrorProc by design.
+      Embed.ErrorProc := @Self.CaptureCompileError;
       NN.SetLearningRate(0.1, 0);
       NN.SetL2Decay(0);
       W := Embed.Neurons[0].Weights;
@@ -97769,7 +97771,10 @@ begin
       end;
       {$ENDIF}
       try
+        FLastCompileError := '';
         NN.Compute(Input);
+        AssertTrue(Prefix + 'id 4294967296 is reported, got "' +
+          FLastCompileError + '"', Pos('4294967296', FLastCompileError) > 0);
         {$IFDEF OpenCL}
         if UseOpenCL then
         begin

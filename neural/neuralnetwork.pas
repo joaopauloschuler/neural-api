@@ -10241,6 +10241,11 @@ type
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     function NonWeightBytes(): int64; override;
     procedure ApplyRowOverrides();
+    // Token id of InputValue: -1 (a skipped token) when negative; 0, reported
+    // through ErrorProc, when >= VocabSize, values past High(integer) included.
+    function TokenIdFromInput(InputValue: TNeuralFloat): integer; {$IFDEF Release} inline; {$ENDIF}
+    // TokenIdFromInput's result for an id outside [0, VocabSize).
+    function TokenIdOutsideVocab(TokenId: Int64): integer;
   protected
     procedure DetachFromWeightOwner(); override;
     {$IFDEF OpenCL}
@@ -127652,6 +127657,26 @@ begin
   inherited Destroy;
 end;
 
+function TNNetEmbedding.TokenIdFromInput(InputValue: TNeuralFloat): integer;
+var
+  RoundedId: Int64;
+begin
+  // Compared before narrowing to integer, which would wrap a float past
+  // High(integer) to another id. One unsigned compare passes a valid id.
+  RoundedId := Round(InputValue);
+  Result := integer(RoundedId);
+  if QWord(RoundedId) >= QWord(FVocabSize) then
+    Result := TokenIdOutsideVocab(RoundedId);
+end;
+
+function TNNetEmbedding.TokenIdOutsideVocab(TokenId: Int64): integer;
+begin
+  if TokenId < 0 then exit(-1);
+  FErrorProc('Input token ' + IntToStr(TokenId) + ' is bigger than vocab size ' +
+    IntToStr(FVocabSize) + '.');
+  Result := 0;
+end;
+
 {$IFDEF OpenCL}
 procedure TNNetEmbedding.DisableOpenCL();
 begin
@@ -127793,12 +127818,7 @@ begin
   MaxToken := FPrevLayer.Output.Size - 1;
   for CntToken := 0 to MaxToken do
   begin
-    CurrentToken := Round(FPrevLayer.Output.FData[CntToken]);
-    if CurrentToken >= FVocabSize then
-    begin
-      FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-      CurrentToken := 0;
-    end;
+    CurrentToken := TokenIdFromInput(FPrevLayer.Output.FData[CntToken]);
     // Stored for a skipped id too: Backpropagate skips 0 and negatives.
     FInputTokens[CntToken] := CurrentToken;
     if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0))
@@ -128039,12 +128059,7 @@ begin
     // weight stream costs 1 byte/element.
     for CntToken := 0 to MaxToken do
     begin
-      CurrentToken := Round(PrevOut.FData[CntToken]);
-      if CurrentToken >= FVocabSize then
-      begin
-        FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-        CurrentToken := 0;
-      end;
+      CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
       // Stored for a skipped id too: Backpropagate skips 0 and negatives.
       FInputTokens[CntToken] := CurrentToken;
       if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
@@ -128077,12 +128092,7 @@ begin
   {$ENDIF}
   for CntToken := 0 to MaxToken do
   begin
-    CurrentToken := Round(PrevOut.FData[CntToken]);
-    if CurrentToken >= FVocabSize then
-    begin
-      FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-      CurrentToken := 0;
-    end;
+    CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
     // Stored for a skipped id too: Backpropagate skips 0 and negatives.
     FInputTokens[CntToken] := CurrentToken;
     if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
@@ -128479,12 +128489,7 @@ begin
     CodesPtr := FQuantTable.DataPtr;   // #11: base hoisted out of both loops
     for CntToken := 0 to MaxToken do
     begin
-      CurrentToken := Round(PrevOut.FData[CntToken]);
-      if CurrentToken >= FVocabSize then
-      begin
-        FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-        CurrentToken := 0;
-      end;
+      CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
       // Stored for a skipped id too: Backpropagate skips 0 and negatives.
       FInputTokens[CntToken] := CurrentToken;
       if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
@@ -128523,12 +128528,7 @@ begin
   {$ENDIF}
   for CntToken := 0 to MaxToken do
   begin
-    CurrentToken := Round(PrevOut.FData[CntToken]);
-    if CurrentToken >= FVocabSize then
-    begin
-      FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-      CurrentToken := 0;
-    end;
+    CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
     // Stored for a skipped id too: Backpropagate skips 0 and negatives.
     FInputTokens[CntToken] := CurrentToken;
     if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
