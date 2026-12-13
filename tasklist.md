@@ -167,7 +167,30 @@ rather than acted on.
       pico parity TestGemma4{ConfigFromJSONFile,LogitParity,StreamingTwinDecode}
       < 1e-4 vs float64 HF):
   - [ ] MoE checkpoints (26B-A4B: enable_moe_block, attention_k_eq_v).
-  - [ ] Vision / audio towers.
+  - [x] Vision / audio towers (`neural/neuralgemma4mm.pas`):
+        `TGemma4VisionTower` (clipped linears, 2-D RoPE, k x k pooling,
+        embed_vision), `TGemma4AudioTower` (2 x conv subsampling, chunked
+        relative-position attention with logit cap, light conv, embed_audio),
+        `Gemma4PreprocessImage` (PIL bicubic, aspect-preserving) and
+        `Gemma4AudioLogMel`; soft tokens written over the placeholder
+        embeddings (`Gemma4MultimodalRunLogits`, streamed
+        `Gemma4StreamStep`); pico parity
+        TestGemma4Multimodal{Preprocess,LogitParity,Streamed} < 1e-4 vs
+        float64 HF; example `examples/Gemma4MultimodalChat`.
+  - [ ] Video (frames as images + timestamps) and the multimodal chat
+        path in `neuralchatengine` (attachments per message; the prompt
+        cache must key placeholders by their content).
+  - [x] Multimodal prefill in windows wider than 1: `Gemma4StreamPrefill`
+        over width-N twins sharing the decoder's weights, the KV state moved
+        to the SeqLen-1 session by snapshot (`TestGemma4MultimodalWindowedPrefill`;
+        example `--prefill-window N`, default 64). Ryzen AI MAX+ 395, E4B int8,
+        1161-token image prompt: 159 s one token at a time (parallel
+        scheduler) -> 33 s at 64, 26 s at 128; answers token for token
+        identical. Several images / clips: `Gemma4ConcatSoftTokens`.
+  - [x] Injection hook: `TNNetEmbedding.OverrideNextRows` (one-shot row
+        overrides applied by the host gather, OpenCL-safe, no partial
+        forward), replacing a split streaming step that could not resume
+        when outputs are shared by liveness.
   - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
   - [ ] KV-shared layers reuse the source layer cache instead of caching
         their own copy in streaming mode (memory only; output is exact).
