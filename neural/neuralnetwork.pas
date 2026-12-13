@@ -53127,10 +53127,10 @@ end;
 
 procedure TNNetCosineSimilarityAttention.Compute();
 var
-  pos, AttnRow: integer;
+  AttnRow: integer;
   StartTime: double;
   SeqLen, i, j, d: integer;
-  SeqLenM1, DkM1: integer;
+  SeqLenM1, DkM1, MaxKeyPos, KeyCount: integer;
   RowStride, TwoFDk, KnStride, posKn, posV, RowBytes: integer;
   Score, MaxScore, SumExp, LiveScale, A: TNeuralFloat;
   Prev: TNNetVolume;
@@ -53172,44 +53172,43 @@ begin
     AttnRow := FAttn.GetRawPos(0, i);
     // Normalized query row pointer is fixed for this i - invariant across j (#11).
     QnPtr := FQNorm.GetRawPtr(i, 0);
+    // The causal mask leaves the keys [0..MaxKeyPos]; their weights past it
+    // are exact zeros, and the softmax runs over the same row length the
+    // cached decode (ComputeIncremental) uses, so AVX2 splits it identically.
+    if FCausal then MaxKeyPos := i else MaxKeyPos := SeqLenM1;
+    KeyCount := MaxKeyPos + 1;
     posKn := 0;                           // j=0 normalized-key offset (#12)
     MaxScore := -1e30;
-    for j := 0 to SeqLenM1 do
+    for j := 0 to MaxKeyPos do
     begin
-      pos := AttnRow + j;
-      if FCausal and (j > i) then
-        Score := -1e9
-      else
-      begin
-        // score = scale * (qn[i] . kn[j]); AVX dot product over FDk floats.
-        Score := TNNetVolume.DotProduct(
-          QnPtr, FKNorm.GetRawPtr(posKn), FDk);
-        Score := Score * LiveScale;
-      end;
-      FAttn.FData[pos] := Score;
+      // score = scale * (qn[i] . kn[j]); AVX dot product over FDk floats.
+      Score := TNNetVolume.DotProduct(
+        QnPtr, FKNorm.GetRawPtr(posKn), FDk) * LiveScale;
+      FAttn.FData[AttnRow + j] := Score;
       if Score > MaxScore then MaxScore := Score;
       Inc(posKn, KnStride);
     end;
+    if MaxKeyPos < SeqLenM1 then
+      FillChar(FAttn.FData[AttnRow + KeyCount],
+        (SeqLenM1 - MaxKeyPos) * csNeuralFloatSize, 0);
     // Softmax (numerically stable). The score row is contiguous, so the shift,
     // the exp and the normalizer are one fused vectorized pass (#19).
     AttnRowPtr := FAttn.GetRawPtr(AttnRow);
     SumExp := TNNetVolume.ExpShiftSum(AttnRowPtr, AttnRowPtr, MaxScore,
-      SeqLen);
+      KeyCount);
     if SumExp > 0 then
-      TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, SeqLen);
+      TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, KeyCount);
     // Output[i, 0, d] = sum_j Attn[i, j] * V[j, 0, d]. V is contiguous along
     // depth, so accumulate j-outer with AVX MulAdd over FDk floats (the old
     // d-outer / j-inner order was strided over j and not vectorizable).
     OutPtr := FOutput.GetRawPtr(i, 0);
     FillChar(OutPtr^, RowBytes, 0);
     posV := TwoFDk;                       // j=0 V offset (#12)
-    for j := 0 to SeqLenM1 do
+    for j := 0 to MaxKeyPos do
     begin
       A := FAttn.FData[AttnRow + j];
-      // A masked key's -1e9 score exp-underflows to EXACTLY 0 and the softmax
-      // normalizer keeps it 0, so its FDk-long MulAdd contributes nothing:
-      // skip it (#20). Halves the P.V matmul under a causal mask and costs one
-      // compare when nothing is masked.
+      // An underflowed key carries an EXACT zero weight, whose FDk-long
+      // MulAdd contributes nothing: skip it (#20).
       if A <> 0 then
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)

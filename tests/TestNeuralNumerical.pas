@@ -2028,6 +2028,9 @@ type
     procedure TestDisentangledAttentionC2PCacheGradientCheck;
     procedure TestALiBiSlopeMatchesReference;
     procedure TestALiBiAttentionGradientCheck;
+    // Input gradient of T5 and ALiBi attention under a sliding window, causal
+    // and non-causal, over a row longer than one 8-wide AVX2 block.
+    procedure TestT5AndALiBiAttentionWindowGradientCheck;
     procedure TestALiBiAttentionZeroSlopeMatchesSDPA;
     procedure TestALiBiAttentionSerializationRoundTrip;
     procedure TestMultiHeadSelfAttentionALiBiShapes;
@@ -27157,6 +27160,26 @@ begin
     Input.Free;
     Desired.Free;
   end;
+end;
+
+procedure TTestNeuralNumerical.TestT5AndALiBiAttentionWindowGradientCheck;
+const
+  SeqLen = 10;
+  Dk = 4;
+  Window = 3;
+begin
+  SingleLayerInputGradientCheck(Self,
+    TNNetT5RelPosBiasAttention.Create(Dk, {Causal=}false, 8, 16, Window),
+    'T5 non-causal window', SeqLen, 1, 3 * Dk);
+  SingleLayerInputGradientCheck(Self,
+    TNNetT5RelPosBiasAttention.Create(Dk, {Causal=}true, 8, 16, Window),
+    'T5 causal window', SeqLen, 1, 3 * Dk);
+  SingleLayerInputGradientCheck(Self,
+    TNNetALiBiAttention.Create(Dk, {Causal=}false, {Slope=}0.37, Window),
+    'ALiBi non-causal window', SeqLen, 1, 3 * Dk);
+  SingleLayerInputGradientCheck(Self,
+    TNNetALiBiAttention.Create(Dk, {Causal=}true, {Slope=}0.37, Window),
+    'ALiBi causal window', SeqLen, 1, 3 * Dk);
 end;
 
 procedure TTestNeuralNumerical.TestALiBiAttentionZeroSlopeMatchesSDPA;

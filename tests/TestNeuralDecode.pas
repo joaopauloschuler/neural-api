@@ -3472,6 +3472,7 @@ begin
   RunVariant(avSDPA, 'SDPA control');
   RunVariant(avT5RelPosBias, 'T5');
   RunVariant(avALiBi, 'ALiBi');
+  RunVariant(avCosineSimilarity, 'cosine');
 end;
 
 procedure TTestNeuralDecode.TestStreamingDecoderRefusesUncachedAttention;
