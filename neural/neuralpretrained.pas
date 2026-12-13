@@ -21654,6 +21654,25 @@ begin
     Reader.LoadTensorFlat(WName, Dest);
 end;
 
+// Interleaved channel of HF rotate_half row RowInHead: pairs (r, r +
+// RotateHalfDim/2), r < RotaryDims/2, go to (2r, 2r+1); the rest follow in order.
+function RotateHalfToInterleavedRow(RowInHead, RotateHalfDim,
+  RotaryDims: integer): integer;
+var
+  HalfSpan, HalfRot: integer;
+begin
+  HalfSpan := RotateHalfDim shr 1;
+  HalfRot := RotaryDims shr 1;
+  if RowInHead < HalfRot then
+    Result := 2 * RowInHead
+  else if RowInHead < HalfSpan then
+    Result := RotaryDims + (RowInHead - HalfRot)
+  else if RowInHead < HalfSpan + HalfRot then
+    Result := 2 * (RowInHead - HalfSpan) + 1
+  else
+    Result := RowInHead + RotaryDims - 2 * HalfRot;
+end;
+
 // Loads a HF nn.Linear weight [out, in] (bias-free, the Llama convention)
 // into a TNNetPointwiseConvLinear: HF computes y = x . W^T, so output
 // channel j IS row j: Neuron[NeuronBase + j].Weights[i] = W[j*in + i].
@@ -21703,27 +21722,6 @@ end;
 // to decoding the entire slab PER SLICE, so a caller taking many slices out of
 // one slab stages it once and hands it here. The rows loaded are byte-identical
 // to the reader path - it is the same buffer that path would have built.
-// Channel within one head that HF rotate_half row RowInHead lands on in
-// TNNetRotaryEmbedding's interleaved layout: the pairs (r, r + RotateHalfDim/2)
-// for r < RotaryDims/2 become (2r, 2r+1); every other row follows in order
-// from RotaryDims on. RotateHalfDim = RotaryDims is the Llama / Phi-3 case.
-function RotateHalfToInterleavedRow(RowInHead, RotateHalfDim,
-  RotaryDims: integer): integer;
-var
-  HalfSpan, HalfRot: integer;
-begin
-  HalfSpan := RotateHalfDim shr 1;
-  HalfRot := RotaryDims shr 1;
-  if RowInHead < HalfRot then
-    Result := 2 * RowInHead
-  else if RowInHead < HalfSpan then
-    Result := RotaryDims + (RowInHead - HalfRot)
-  else if RowInHead < HalfSpan + HalfRot then
-    Result := 2 * (RowInHead - HalfSpan) + 1
-  else
-    Result := RowInHead + RotaryDims - 2 * HalfRot;
-end;
-
 procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
   Layer: TNNetLayer; const WName: string; InDim, OutDim: integer;
   NeuronBase: integer = 0; ExpectedNeurons: integer = -1;
@@ -119898,8 +119896,8 @@ begin
     JsonText.Free;
   end;
 
-  // A borrowing twin exists for the Llama builder only: every other family
-  // is refused here with the reason, before any builder runs.
+  // A borrowing twin exists for the Llama builder and Gemma 4 only: every
+  // other family is refused here with the reason, before any builder runs.
   if Assigned(pWeightOwner) and
     (not PretrainedModelTypeCanBuildWeightTwin(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
