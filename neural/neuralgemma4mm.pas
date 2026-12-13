@@ -68,9 +68,6 @@ uses
   neuralaudio, neuralimageresize, neuraldecode;
 
 type
-  TGemma4IntArray = array of integer;
-  TGemma4BoolArray = array of boolean;
-
   TGemma4VisionConfig = record
     HiddenSize, IntermediateSize, NumLayers: integer;
     NumHeads, NumKVHeads, HeadDim: integer;
@@ -119,22 +116,17 @@ procedure Gemma4ImageTargetSize(Height, Width, PatchSize, MaxPatches,
 // one of 70, 140, 280, 560, 1120.
 procedure Gemma4PreprocessImage(Image: TNNetVolume;
   PatchSize, MaxSoftTokens, PoolK: integer; Patches: TNNetVolume;
-  out PosX, PosY: TGemma4IntArray; out NumSoftTokens: integer);
+  out PosX, PosY: TNeuralIntegerArray; out NumSoftTokens: integer);
 
 // ---------------------------------------------------------------- audio ---
-// Gemma4AudioFeatureExtractor (16 kHz, 128 HTK mel bins, frame 320, hop 160,
-// fft 512, mel_floor 0.001, no preemphasis / dither / per-bin norm): Samples
-// (N,1,1) mono at 16 kHz (at most 30 s are used) -> Mel (T,1,128), Mask[t] =
-// the frame ends on a real sample (masked frames are zero). The clip is
-// zero-padded to a multiple of 128 samples: PadLeft = true puts the pad in
-// front (padding_side "left", as the shipped processor_config.json of
-// google/gemma-4-* / medgemma-2 says), false after (the class default).
+// Gemma4AudioFeatureExtractor: 16 kHz mono Samples (first 30 s) -> Mel (T,1,128)
+// and Mask (frame ends on a real sample); PadLeft: pad to 128n samples in front.
 procedure Gemma4AudioLogMel(Samples, Mel: TNNetVolume;
-  out Mask: TGemma4BoolArray; PadLeft: boolean = true);
+  out Mask: TNeuralBooleanArray; PadLeft: boolean = true);
 
 // Soft tokens an audio clip of NumFrames mel frames with Mask yields (the
 // processor's placeholder count: two stride-2 halvings of the mask).
-function Gemma4AudioSoftTokenCount(const Mask: TGemma4BoolArray): integer;
+function Gemma4AudioSoftTokenCount(const Mask: TNeuralBooleanArray): integer;
 
 type
   // nn.Linear (no bias unless loaded) with Gemma4ClippableLinear's optional
@@ -171,7 +163,8 @@ type
     FJobN, FJobTiles: integer;
     procedure AttentionJob(Index, ThreadNum: integer);
     procedure Attention();
-    procedure ApplyRope(V: TNNetVolume; const PosX, PosY: array of integer);
+    // RopeCos / RopeSin: [token][x | y][head_dim / 4] angle tables of Encode.
+    procedure ApplyRope(V: TNNetVolume; const RopeCos, RopeSin: array of double);
   public
     constructor Create(Reader: TNNetSafeTensorsReader;
       const Config: TGemma4MultimodalConfig; pThreaded: boolean = true);
@@ -204,7 +197,7 @@ type
     procedure Conv2DStride2(Input, Output, PackedW: TNNetVolume;
       TIn, FIn, Cin, Cout: integer; out TOut, FOut: integer);
     procedure FeedForward(L: integer; FirstHalf: boolean);
-    procedure SelfAttention(L: integer; const Valid: TGemma4BoolArray);
+    procedure SelfAttention(L: integer; const Valid: TNeuralBooleanArray);
     procedure LightConv(L: integer);
   public
     constructor Create(Reader: TNNetSafeTensorsReader;
@@ -212,7 +205,7 @@ type
     destructor Destroy(); override;
     // Mel (T,1,mel bins) + Mask (Gemma4AudioLogMel) -> SoftTokens (valid
     // tokens, 1, text hidden), the embed_audio output of the unpadded rows.
-    procedure Encode(Mel: TNNetVolume; const Mask: TGemma4BoolArray;
+    procedure Encode(Mel: TNNetVolume; const Mask: TNeuralBooleanArray;
       SoftTokens: TNNetVolume);
     property Config: TGemma4AudioConfig read FConfig;
   end;
@@ -227,17 +220,8 @@ procedure Gemma4MultimodalRunLogits(TextNet: TNNet;
   const TokenIds: array of integer; const Config: TGemma4MultimodalConfig;
   ImageTokens, AudioTokens, Logits: TNNetVolume);
 
-// The injection step alone, for any forward of a Gemma 4 text net: the
-// placeholder rows of TokenIds[FirstPos..FirstPos+Count-1] (window row t =
-// id FirstPos+t) are armed on Embedding (TextNet.Layers[1]) as one-shot row
-// overrides with the next image / audio soft tokens, so the next Compute of
-// that net writes them over the pad embeddings. ImageCursor / AudioCursor
-// count the soft tokens already used (a prompt can span several windows);
-// they advance only when every row of the window checks out (no placeholder
-// past its soft tokens, hidden size equal, no video placeholder), otherwise
-// nothing is armed and MMError raises. The net's input must carry the pad id
-// at placeholders (the per-layer-embedding path sees pad, as in HF). The
-// soft-token volumes must outlive that Compute. Returns the rows armed.
+// Arms the placeholders of TokenIds[FirstPos..FirstPos+Count-1] on Embedding as
+// row overrides from the cursors, all or none (else raises); returns the count.
 function Gemma4ArmSoftTokens(Embedding: TNNetEmbedding;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
@@ -472,15 +456,35 @@ begin
     else if V.FData[i] > Hi then V.FData[i] := Hi;
 end;
 
-function GeluTanh(X: double): double; {$IFDEF Release} inline; {$ENDIF}
+// Gate := gelu_pytorch_tanh(Gate) * Up; Scratch takes the tanh argument (one
+// vectorized tanh pass instead of a scalar Tanh per element).
+procedure GeluTanhMul(Gate, Up, Scratch: TNNetVolume);
+const
+  cSqrt2OverPi = 0.7978845608028654;
+  cCubic = 0.044715;
+var
+  i, N: integer;
+  G, T: TNeuralFloatArrPtr;
 begin
-  Result := 0.5 * X * (1 + Tanh(0.7978845608028654 * (X + 0.044715 * X * X * X)));
+  N := Gate.Size;
+  Scratch.Copy(Gate);
+  G := FPtr(Gate);
+  T := FPtr(Scratch);
+  TNNetVolume.Mul(T, T, N);                          // g^2
+  TNNetVolume.Mul(T, G, N);                          // g^3
+  TNNetVolume.Mul(T, cSqrt2OverPi * cCubic, N);
+  TNNetVolume.MulAdd(T, G, cSqrt2OverPi, N);         // sqrt(2/pi)(g + c g^3)
+  TNNetVolume.Tanh(T, T, N);
+  for i := 0 to N - 1 do
+    G^[i] := 0.5 * G^[i] * (1 + T^[i]) * Up.FData[i];
 end;
 
-function SiLU(X: double): double; {$IFDEF Release} inline; {$ENDIF}
+// V := V * sigmoid(V) (SiLU) in place; Scratch receives the sigmoid.
+procedure SiLUInPlace(V, Scratch: TNNetVolume);
 begin
-  if X < -80 then Result := 0
-  else Result := X / (1 + Exp(-X));
+  Scratch.Copy(V);
+  TNNetVolume.Sigmoid(FPtr(Scratch), FPtr(Scratch), V.Size);
+  TNNetVolume.Mul(FPtr(V), FPtr(Scratch), V.Size);
 end;
 
 function SoftPlus(X: double): double;
@@ -633,7 +637,7 @@ end;
 
 procedure Gemma4PreprocessImage(Image: TNNetVolume;
   PatchSize, MaxSoftTokens, PoolK: integer; Patches: TNNetVolume;
-  out PosX, PosY: TGemma4IntArray; out NumSoftTokens: integer);
+  out PosX, PosY: TNeuralIntegerArray; out NumSoftTokens: integer);
 var
   Work: TNNetVolume;
   TH, TW, GW, GH, PX, PY, R, C, Ch, N, Row: integer;
@@ -703,7 +707,7 @@ begin
 end;
 
 procedure Gemma4AudioLogMel(Samples, Mel: TNNetVolume;
-  out Mask: TGemma4BoolArray; PadLeft: boolean);
+  out Mask: TNeuralBooleanArray; PadLeft: boolean);
 var
   NumBins, NSamples, Padded, Total, NumFrames, F, i, K, M, Start: integer;
   Offset: integer;
@@ -794,7 +798,7 @@ begin
   end;
 end;
 
-function Gemma4AudioSoftTokenCount(const Mask: TGemma4BoolArray): integer;
+function Gemma4AudioSoftTokenCount(const Mask: TNeuralBooleanArray): integer;
 var
   i: integer;
 begin
@@ -899,8 +903,6 @@ begin
 end;
 
 destructor TGemma4VisionTower.Destroy();
-var
-  i: integer;
 
   procedure FreeVols(var A: array of TNNetVolume);
   var j: integer;
@@ -929,10 +931,10 @@ begin
 end;
 
 procedure TGemma4VisionTower.ApplyRope(V: TNNetVolume;
-  const PosX, PosY: array of integer);
+  const RopeCos, RopeSin: array of double);
 var
-  N, Heads, D, Half, Quarter, T, H, Part, C, Base, Pos: integer;
-  A, B, Ang, Cs, Sn: double;
+  N, Heads, D, Half, Quarter, T, H, Part, C, Base, Angle: integer;
+  A, B, Cs, Sn: double;
 begin
   D := FConfig.HeadDim;
   Heads := V.Depth div D;
@@ -943,12 +945,11 @@ begin
     for H := 0 to Heads - 1 do
       for Part := 0 to 1 do
       begin
-        if Part = 0 then Pos := PosX[T] else Pos := PosY[T];
         Base := (T * Heads + H) * D + Part * Half;
+        Angle := (T * 2 + Part) * Quarter;
         for C := 0 to Quarter - 1 do
         begin
-          Ang := Pos * double(FInvFreq[C]);
-          Cs := Cos(Ang); Sn := Sin(Ang);
+          Cs := RopeCos[Angle + C]; Sn := RopeSin[Angle + C];
           A := V.FData[Base + C];
           B := V.FData[Base + C + Quarter];
           V.FData[Base + C] := A * Cs - B * Sn;
@@ -962,7 +963,7 @@ const
 
 procedure TGemma4VisionTower.AttentionJob(Index, ThreadNum: integer);
 var
-  Item, Items, H, KH, Tile, I0, Len, N, D, QW, i, j: integer;
+  Item, Items, H, KH, Tile, I0, Len, N, D, QW, i: integer;
   Sc: TNNetVolume;
   Row: TNeuralFloatArrPtr;
   MaxV, Sum: TNeuralFloat;
@@ -986,16 +987,9 @@ begin
     for i := 0 to Len - 1 do
     begin
       Row := FPtr(Sc, i * N);
-      MaxV := Row^[0];
-      for j := 1 to N - 1 do if Row^[j] > MaxV then MaxV := Row^[j];
-      Sum := 0;
-      for j := 0 to N - 1 do
-      begin
-        Row^[j] := Exp(Row^[j] - MaxV);
-        Sum := Sum + Row^[j];
-      end;
-      Sum := 1 / Sum;
-      for j := 0 to N - 1 do Row^[j] := Row^[j] * Sum;
+      MaxV := TNNetVolume.MaxValue(Row, N);
+      Sum := TNNetVolume.ExpShiftSum(Row, Row, MaxV, N);
+      TNNetVolume.Mul(Row, 1 / Sum, N);
     end;
     // out[b][dd] = p_b . vT_dd
     TNNetVolume.DotProductsPacked(FPtr(FAttn, I0 * QW + H * D), QW,
@@ -1049,8 +1043,10 @@ end;
 procedure TGemma4VisionTower.Encode(Patches: TNNetVolume;
   const PosX, PosY: array of integer; SoftTokens: TNNetVolume);
 var
-  N, Hd, L, i, c, k, MaxX, MaxY, OutW, OutN, Bin, D: integer;
+  N, Hd, L, i, c, k, MaxX, MaxY, OutW, OutN, Bin, D, Quarter, Part, Pos: integer;
   Pooled: TNNetVolume;
+  RopeCos, RopeSin: array of double;
+  Ang: double;
 begin
   N := Patches.SizeX;
   Hd := FConfig.HiddenSize;
@@ -1072,16 +1068,31 @@ begin
         FPosTable.FData[PosX[i] * Hd + c] +
         FPosTable.FData[(FConfig.PositionEmbeddingSize + PosY[i]) * Hd + c];
   end;
+  // 2-D RoPE angles once per image, shared by every layer and head
+  Quarter := D div 4;
+  SetLength(RopeCos, N * 2 * Quarter);
+  SetLength(RopeSin, N * 2 * Quarter);
+  for i := 0 to N - 1 do
+    for Part := 0 to 1 do
+    begin
+      if Part = 0 then Pos := PosX[i] else Pos := PosY[i];
+      for c := 0 to Quarter - 1 do
+      begin
+        Ang := Pos * double(FInvFreq[c]);
+        RopeCos[(i * 2 + Part) * Quarter + c] := Cos(Ang);
+        RopeSin[(i * 2 + Part) * Quarter + c] := Sin(Ang);
+      end;
+    end;
   for L := 0 to FConfig.NumLayers - 1 do
   begin
     FT.Copy(FH);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FInNorm[L]);
     FQ[L].Run(FOps, FT, FQb);
     RMSNormRows(FQb, D, FConfig.RmsNormEps, FQNorm[L]);
-    ApplyRope(FQb, PosX, PosY);
+    ApplyRope(FQb, RopeCos, RopeSin);
     FK[L].Run(FOps, FT, FKb);
     RMSNormRows(FKb, D, FConfig.RmsNormEps, FKNorm[L]);
-    ApplyRope(FKb, PosX, PosY);
+    ApplyRope(FKb, RopeCos, RopeSin);
     FV[L].Run(FOps, FT, FVb);
     RMSNormRows(FVb, D, FConfig.RmsNormEps, nil);
     Attention();
@@ -1092,8 +1103,7 @@ begin
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPreFFNorm[L]);
     FGate[L].Run(FOps, FT, FG);
     FUp[L].Run(FOps, FT, FU);
-    for i := 0 to FG.Size - 1 do
-      FG.FData[i] := GeluTanh(FG.FData[i]) * FU.FData[i];
+    GeluTanhMul(FG, FU, FT);
     FDown[L].Run(FOps, FG, FT);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPostFFNorm[L]);
     FH.Add(FT);
@@ -1380,7 +1390,6 @@ procedure TGemma4AudioTower.FeedForward(L: integer; FirstHalf: boolean);
 var
   Pre, Post: TNNetVolume;
   A, B: TGemma4ClipLinear;
-  i: integer;
   G: TNeuralFloat;
 begin
   if FirstHalf then
@@ -1393,18 +1402,18 @@ begin
   end;
   G := FConfig.GradientClipping;
   FT.Copy(FX);
-  ClampVolume(FT, -G, G);
+  TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
   RMSNormRows(FT, FConfig.HiddenSize, FConfig.RmsNormEps, Pre);
   A.Run(FOps, FT, FT2);
-  for i := 0 to FT2.Size - 1 do FT2.FData[i] := SiLU(FT2.FData[i]);
+  SiLUInPlace(FT2, FT);
   B.Run(FOps, FT2, FT);
-  ClampVolume(FT, -G, G);
+  TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
   RMSNormRows(FT, FConfig.HiddenSize, FConfig.RmsNormEps, Post);
   FX.MulAdd(FConfig.ResidualWeight, FT);
 end;
 
 procedure TGemma4AudioTower.SelfAttention(L: integer;
-  const Valid: TGemma4BoolArray);
+  const Valid: TNeuralBooleanArray);
 var
   N, Hd, Heads, D, H, i, j, dd, Dist, P, PCount, Left, Right, Ctx: integer;
   QScale: array of double;
@@ -1497,7 +1506,7 @@ end;
 procedure TGemma4AudioTower.LightConv(L: integer);
 var
   N, Hd, K, t, c, kk, Src: integer;
-  A, B, Acc: double;
+  Acc: double;
   G: TNeuralFloat;
 begin
   N := FX.SizeX;
@@ -1510,12 +1519,10 @@ begin
   // GLU: first half * sigmoid(second half)
   FT.ReSize(N, 1, Hd);
   for t := 0 to N - 1 do
-    for c := 0 to Hd - 1 do
-    begin
-      A := FT2.FData[t * 2 * Hd + c];
-      B := FT2.FData[t * 2 * Hd + Hd + c];
-      FT.FData[t * Hd + c] := A / (1 + Exp(-B));
-    end;
+  begin
+    TNNetVolume.Sigmoid(FPtr(FT, t * Hd), FPtr(FT2, t * 2 * Hd + Hd), Hd);
+    TNNetVolume.Mul(FPtr(FT, t * Hd), FPtr(FT2, t * 2 * Hd), Hd);
+  end;
   // causal depthwise conv, left pad K-1
   FTmp.ReSize(N, 1, Hd);
   for t := 0 to N - 1 do
@@ -1530,18 +1537,18 @@ begin
       end;
       FTmp.FData[t * Hd + c] := Acc;
     end;
-  ClampVolume(FTmp, -G, G);
+  TNNetVolume.ClampAbs(FPtr(FTmp), G, FTmp.Size);
   RMSNormRows(FTmp, Hd, FConfig.RmsNormEps, FConvNorm[L]);
-  for t := 0 to FTmp.Size - 1 do FTmp.FData[t] := SiLU(FTmp.FData[t]);
+  SiLUInPlace(FTmp, FT2);
   FLinEnd[L].Run(FOps, FTmp, FT);
   FX.Add(FT);
 end;
 
 procedure TGemma4AudioTower.Encode(Mel: TNNetVolume;
-  const Mask: TGemma4BoolArray; SoftTokens: TNNetVolume);
+  const Mask: TNeuralBooleanArray; SoftTokens: TNNetVolume);
 var
   T0, F0, T1, F1, T2, F2, i, c, L, Hd, NValid, Row: integer;
-  Valid1, Valid2: TGemma4BoolArray;
+  Valid1, Valid2: TNeuralBooleanArray;
   A, B, Valid: TNNetVolume;
   G: TNeuralFloat;
 begin
@@ -1583,15 +1590,15 @@ begin
     FeedForward(L, true);
     // attention block
     FT.Copy(FX);
-    ClampVolume(FT, -G, G);
+    TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPreAttn[L]);
     SelfAttention(L, Valid2);
-    ClampVolume(FT, -G, G);
+    TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPostAttn[L]);
     FX.Add(FT);
     LightConv(L);
     FeedForward(L, false);
-    ClampVolume(FX, -G, G);
+    TNNetVolume.ClampAbs(FPtr(FX), G, FX.Size);
     RMSNormRows(FX, Hd, FConfig.RmsNormEps, FNormOut[L]);
   end;
   FOps.PointwiseConv(FX, FT, FOutputProj);

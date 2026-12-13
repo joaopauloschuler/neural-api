@@ -10256,9 +10256,9 @@ type
     // gather then reads the owner's codes, and a later EnableOpenCL retains
     // the owner's resident table. Coded by Claude (AI).
     function LinkWeightsFrom(Owner: TNNetLayer): boolean; override;
-    // The NEXT Compute (host gather) writes the EmbeddingSize floats at
-    // Sources[i] (alive until then) over output row Rows[i], then drops the
-    // list; ClearRowOverrides drops it without a Compute. Coded by Claude (AI).
+    // The NEXT Compute (host gather) writes the EmbeddingSize floats at Sources[i]
+    // (alive until then) over output row Rows[i] (no table gradient) and drops
+    // the list; ClearRowOverrides drops it without a Compute. Coded by Claude (AI).
     procedure OverrideNextRows(const Rows: array of integer;
       const Sources: array of TNeuralFloatArrPtr);
     procedure ClearRowOverrides();
@@ -128143,6 +128143,8 @@ begin
       end;
       Move(FOverrideSrc[i]^, FOutput.FData[FOverrideRows[i] * FOutput.Depth],
         FEmbeddingSize * csNeuralFloatSize);
+      // No vocab row produced this output row: Backpropagate skips it.
+      FInputTokens[FOverrideRows[i]] := -1;
     end;
   finally
     ClearRowOverrides();
@@ -128204,7 +128206,8 @@ begin
   for CntToken := 0 to MaxToken do
   begin
     CurrentToken := FInputTokens[CntToken];
-    if FEncodeZero or (CurrentToken>0) then
+    // -1: a row override wrote this row (ApplyRowOverrides).
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
     begin
       SourcePtr := FOutputError.GetRawPtr(CntToken, 0 );
       if FBatchUpdate

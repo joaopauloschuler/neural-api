@@ -853,6 +853,7 @@ type
     procedure TestGemma4MultimodalStreamed;
     procedure TestGemma4MultimodalWindowedPrefill;
     procedure TestEmbeddingRowOverridesOneShot;
+    procedure TestGemma4MultimodalOpenCL;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -19479,16 +19480,27 @@ begin
 end;
 
 // TNNetEmbedding.OverrideNextRows: the next Compute writes the row (fp32 and
-// int8 gathers, and over the token+position sum), the one after does not.
+// int8 gathers, and over the token+position sum), the one after does not; an
+// overridden row sends no gradient to the vocab row of its input token.
 procedure TTestNeuralPretrained.TestEmbeddingRowOverridesOneShot;
 const
   Src: array[0..2] of TNeuralFloat = (100, 200, 300);
 var
   NN: TNNet;
   Emb: TNNetEmbedding;
-  InV: TNNetVolume;
+  InV, Desired, WeightsBefore: TNNetVolume;
   Pass, i, c: integer;
   Tol: TNeuralFloat;
+
+  function VocabRowMoved(Row: integer): boolean;
+  var cc: integer;
+  begin
+    Result := false;
+    for cc := 0 to 2 do
+      if Emb.Neurons[0].Weights.FData[Row * 3 + cc] <>
+         WeightsBefore.FData[Row * 3 + cc] then Result := true;
+  end;
+
 begin
   InV := TNNetVolume.Create(4, 1, 1);
   try
@@ -19540,10 +19552,123 @@ begin
         NN.Free;
       end;
     end;
+    // training step: tokens 1..4, row 2 (token 3) overridden
+    NN := TNNet.Create();
+    Desired := TNNetVolume.Create(4, 1, 3);
+    WeightsBefore := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(4));
+      Emb := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(10, 3, 1)));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetBatchUpdate(false);
+      for i := 0 to Emb.Neurons[0].Weights.Size - 1 do
+        Emb.Neurons[0].Weights.FData[i] := i;
+      WeightsBefore.Copy(Emb.Neurons[0].Weights);
+      Desired.Fill(0);
+      Emb.OverrideNextRows([2], [@Src[0]]);
+      NN.Compute(InV);
+      NN.Backpropagate(Desired);
+      AssertTrue('token 2 row trained', VocabRowMoved(2));
+      AssertTrue('token 4 row trained', VocabRowMoved(4));
+      AssertFalse('overridden token 3 row untouched', VocabRowMoved(3));
+    finally
+      WeightsBefore.Free;
+      Desired.Free;
+      NN.Free;
+    end;
   finally
     InV.Free;
   end;
 end;
+
+// The tiny multimodal decoder with EnableOpenCL: a text-only forward (the
+// OpenCL token gather may leave its rows in OpenCL memory), then the soft
+// tokens injected (host gather, OpenCL layers after it) against the HF
+// oracle, then the text-only forward again. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4MultimodalOpenCL;
+{$IFDEF OpenCL}
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  VisTok, AudTok, Logits, InV, Plain, PlainAgain: TNNetVolume;
+  Ids: array of integer;
+  NN: TNNet;
+  Emb: TNNetEmbedding;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  i, ElementPos, EmbGPU, AfterGPU: integer;
+  MaxDiff: double;
+
+  function GPUForwardsAfterEmbedding(): integer;
+  var p: integer;
+  begin
+    Result := 0;
+    for p := 2 to NN.CountLayers() - 1 do
+      Inc(Result, NN.Layers[p].ForwardGPUCnt);
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Logits := TNNetVolume.Create; Plain := TNNetVolume.Create;
+  PlainAgain := TNNetVolume.Create;
+  InV := nil; NN := nil;
+  try
+    Gemma4MMLoadRows(VisTok, Ref.Arrays['vision_tokens']);
+    Gemma4MMLoadRows(AudTok, Ref.Arrays['audio_tokens']);
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    InV := TNNetVolume.Create(Length(Ids), 1, 1);
+    for i := 0 to High(Ids) do
+      if Gemma4IsPlaceholder(Cfg, Ids[i]) then
+        InV.FData[i] := Cfg.Text.PadTokenId
+      else InV.FData[i] := Ids[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, Length(Ids),
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Emb := TNNetEmbedding(NN.Layers[1]);
+    NN.Compute(InV);
+    NN.GetOutput(Plain);
+    EmbGPU := Emb.ForwardGPUCnt;
+    WriteLn('  Gemma4 multimodal OpenCL: text-only token gather on OpenCL: ',
+      EmbGPU > 0);
+    AfterGPU := GPUForwardsAfterEmbedding();
+    Gemma4MultimodalRunLogits(NN, Ids, Cfg, VisTok, AudTok, Logits);
+    MaxDiff := Gemma4MMMaxDiff(Logits, Ref.Arrays['logits']);
+    WriteLn('  Gemma4 multimodal OpenCL logits vs oracle: max|diff|=',
+      MaxDiff:0:7);
+    AssertEquals('overridden forward used the host gather', EmbGPU,
+      Emb.ForwardGPUCnt);
+    AssertTrue('layers after the embedding ran on OpenCL',
+      GPUForwardsAfterEmbedding() > AfterGPU);
+    AssertEquals('OpenCL multimodal logits', 0, MaxDiff, 1e-4);
+    NN.Compute(InV);
+    NN.GetOutput(PlainAgain);
+    MaxDiff := 0;
+    for ElementPos := 0 to Plain.Size - 1 do
+      MaxDiff := Max(MaxDiff, Abs(Plain.FData[ElementPos] -
+        PlainAgain.FData[ElementPos]));
+    AssertEquals('text-only forward after the override', 0, MaxDiff, 1e-5);
+  finally
+    NN.Free; InV.Free;
+    VisTok.Free; AudTok.Free; Logits.Free; Plain.Free; PlainAgain.Free;
+    Ref.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
 
 procedure TTestNeuralPretrained.TestGemma4MultimodalPreprocess;
 var
@@ -19551,8 +19676,8 @@ var
   Cfg: TGemma4MultimodalConfig;
   Img, Patches, Wave, Mel: TNNetVolume;
   ImgA, Pos: TJSONArray;
-  PosX, PosY: TGemma4IntArray;
-  Mask: TGemma4BoolArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
   x, y, ch, i, NumSoft: integer;
   Raised: boolean;
   SL: TStringList;
@@ -19657,8 +19782,8 @@ var
   Audio: TGemma4AudioTower;
   Patches, Mel, VisTok, AudTok, Logits: TNNetVolume;
   Pos: TJSONArray;
-  PosX, PosY: TGemma4IntArray;
-  Mask: TGemma4BoolArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
   Ids: array of integer;
   NN: TNNet;
   i: integer;
@@ -19727,8 +19852,8 @@ var
   Audio: TGemma4AudioTower;
   Patches, Mel, VisTok, AudTok: TNNetVolume;
   Pos, RefLogits: TJSONArray;
-  PosX, PosY: TGemma4IntArray;
-  Mask: TGemma4BoolArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
   Ids: array of integer;
   NN: TNNet;
   Dec: TNNetStreamingDecoder;
@@ -19868,8 +19993,8 @@ var
   Audio: TGemma4AudioTower;
   Patches, Mel, VisTok, AudTok: TNNetVolume;
   Pos, RefLogits: TJSONArray;
-  PosX, PosY: TGemma4IntArray;
-  Mask: TGemma4BoolArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
   Ids, Sub: array of integer;
   NN, Twin7, Twin3: TNNet;
   S1, S3, S7: TNNetStreamingDecoder;

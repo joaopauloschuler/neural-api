@@ -45,8 +45,8 @@ var
   Vision: TGemma4VisionTower;
   Audio: TGemma4AudioTower;
   Img, Patches, VisTok, Wave, Mel, AudTok, VisArg, AudArg: TNNetVolume;
-  PosX, PosY: TGemma4IntArray;
-  Mask: TGemma4BoolArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
   Tok: TNeuralHFTokenizer;
   Prompt, Text, Printed: string;
   Ids, Answer: TNeuralIntegerArray;
