@@ -3147,8 +3147,9 @@ tools under `tools/` need no approval when they help the Pascal coding.
         reduced-precision subtasks FH7 and IA3 (they change the banks) do
         not reach a DeepSeek net today.
       - It has no `pWeightOwner`, `pLoRAAdapterDir`, `pOmitLMHead`;
-        `BuildFromPretrained` raises for these three on a model_type outside
-        `PretrainedModelTypeUsesLlamaBuilderDirectly` (118746-118762).
+        `BuildFromPretrained` raises for `pWeightOwner` on a model_type
+        outside `PretrainedModelTypeCanBuildWeightTwin` and for the other two
+        outside `PretrainedModelTypeUsesLlamaBuilderDirectly` (118746-118762).
       - Tests: `TestDeepSeekV2LogitParity` (TestNeuralPretrained.pas:18761),
         `TestDeepSeekV2YarnMScaleLogitParity` (18923),
         `TestInt8QuantizedDeepSeekV2LogitDrift` (6802, relative drift <

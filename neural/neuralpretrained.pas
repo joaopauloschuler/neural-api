@@ -119895,14 +119895,14 @@ begin
     JsonText.Free;
   end;
 
-  // A borrowing twin exists for the Llama builder and Gemma 4 only: every
-  // other family is refused here with the reason, before any builder runs.
+  // A borrowing twin exists only for the model types built directly by the
+  // Llama builder and gemma4 / gemma4_text: the rest are refused here.
   if Assigned(pWeightOwner) and
     (not PretrainedModelTypeCanBuildWeightTwin(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot borrow the weights of an already-loaded net - only the ' +
-      'Llama-family and Gemma 4 builders can ' +
-      '(PretrainedModelTypeCanBuildWeightTwin); ' +
+      'model types built directly by the Llama builder, and gemma4 / ' +
+      'gemma4_text, can (PretrainedModelTypeCanBuildWeightTwin); ' +
       'build the second net without pWeightOwner.');
   if (pLoRAAdapterDir <> '') and
     (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then

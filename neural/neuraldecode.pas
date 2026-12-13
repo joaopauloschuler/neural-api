@@ -7593,8 +7593,8 @@ begin
       LengthPenaltyDenominator(Length(Result[R].Text), 0);
 end;
 
-// Returns the layer whose output feeds the LM head, skipping trailing
-// TNNetPointwiseSoftMax / TNNetSoftCapping layers. Coded by Claude (AI).
+// PrevLayer of the last layer that is not TNNetPointwiseSoftMax /
+// TNNetSoftCapping: the LM head's input if the net ends in one. Coded by Claude (AI).
 function LMHeadInputLayer(NN: TNNet): TNNetLayer;
 var
   Head: TNNetLayer;
