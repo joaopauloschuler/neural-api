@@ -150,6 +150,7 @@ Coded by Claude (AI).
 *)
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -1495,6 +1496,15 @@ type
     property RopeCount: integer read GetRopeCount;
   end;
 
+  // FeedPrefillLadder's report after Session fed the ids at FirstPos..FedPos-1;
+  // FirstPos = FedPos when the state just reached the width-1 session.
+  TNNetPrefillFedEvent = procedure(Session: TNNetStreamingDecoder;
+    FirstPos, FedPos: integer) is nested;
+  // One prefill forward on Session of Window, which FeedPrefillLadder filled
+  // with the ids from FirstPos; replaces Session.StepForwardToHidden.
+  TNNetPrefillStepEvent = procedure(Session: TNNetStreamingDecoder;
+    Window: TNNetVolume; FirstPos: integer) is nested;
+
 const
   csDecodeEOSToken = 1; // chr(1), the codebase end-of-sequence marker.
   // Temperature clamp shared by every temperature-taking decode path
@@ -1504,6 +1514,14 @@ const
   // The -infinity bias used by TNNetSequenceBiasProcessor hard bans: a large
   // finite negative logit shift whose exp() underflows to 0 (prob -> 0).
   csSequenceBiasBanBias = -1e30;
+
+// Feeds Tokens[FromPos..ToPos-1] down Sessions (widest first, nil skipped, last width 1)
+// in whole windows that end by ContextRows, then single steps; ActiveSession holds the state.
+procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
+  const Windows: array of TNNetVolume; const Tokens: array of integer;
+  FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
+  var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
+  OnFed: TNNetPrefillFedEvent = nil; StepWindow: TNNetPrefillStepEvent = nil);
 
 // Wu et al. 2016 length-penalty denominator ((5+L)/6)^alpha. With alpha=0 this
 // is exactly 1.0 (no penalty -> raw sum-log-prob ranking, short-biased).
@@ -6686,6 +6704,81 @@ end;
 function TNNetStreamingDecoder.GetRopeCount(): integer;
 begin
   Result := Length(FRopes);
+end;
+
+procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
+  const Windows: array of TNNetVolume; const Tokens: array of integer;
+  FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
+  var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
+  OnFed: TNNetPrefillFedEvent; StepWindow: TNNetPrefillStepEvent);
+var
+  LastRung, Rung, Width, WindowCount, WindowPos, FedPos: integer;
+
+  // Carries the state of ids 0..FedPos-1 from ActiveSession to Target.
+  procedure MoveTo(Target: TNNetStreamingDecoder);
+  begin
+    if Target = ActiveSession then exit;
+    if FedPos = 0 then Target.Reset()
+    else
+    begin
+      ActiveSession.SnapshotInto(Snap, ContextRows);
+      Target.RestoreSnapshot(Snap);
+    end;
+    ActiveSession := Target;
+  end;
+
+  // One window of Sessions[RungPos] (the active session) from FedPos on.
+  procedure FeedWindow(RungPos: integer);
+  var
+    Session: TNNetStreamingDecoder;
+    Window: TNNetVolume;
+    WindowLen, WindowRow, MaxRowPos: integer;
+  begin
+    Session := Sessions[RungPos];
+    Window := Windows[RungPos];
+    WindowLen := Window.SizeX;
+    {$IFDEF Debug}
+    Assert(WindowLen = Session.Net.GetFirstLayer().Output.SizeX,
+      'FeedPrefillLadder: window volume width differs from the net input width');
+    {$ENDIF}
+    MaxRowPos := WindowLen - 1;
+    for WindowRow := 0 to MaxRowPos do
+      Window.FData[WindowRow] := Tokens[FedPos + WindowRow];
+    if Assigned(StepWindow) then StepWindow(Session, Window, FedPos)
+    else Session.StepForwardToHidden(Window, FedPos);
+    Inc(FedPos, WindowLen);
+    Inc(WindowsFed[RungPos]);
+    if Assigned(OnFed) then OnFed(Session, FedPos - WindowLen, FedPos);
+  end;
+
+begin
+  LastRung := High(Sessions);
+  if (LastRung < 0) or (High(Windows) <> LastRung) or
+    (High(WindowsFed) <> LastRung) then
+    raise Exception.Create('FeedPrefillLadder: Sessions, Windows and ' +
+      'WindowsFed must have one entry per rung');
+  if (Sessions[LastRung] = nil) or (Windows[LastRung].SizeX <> 1) then
+    raise Exception.Create('FeedPrefillLadder: the last rung must be a ' +
+      'width-1 session');
+  for Rung := 0 to LastRung do WindowsFed[Rung] := 0;
+  FedPos := FromPos;
+  for Rung := 0 to LastRung - 1 do
+  begin
+    if Sessions[Rung] = nil then continue;
+    Width := Windows[Rung].SizeX;
+    WindowCount := (ToPos - FedPos) div Width;
+    for WindowPos := 1 to WindowCount do
+    begin
+      // The fused attention layer only prints on a cache overflow and then
+      // scores past its buffers; what is left goes to the narrower rungs.
+      if FedPos + Width > ContextRows then break;
+      MoveTo(Sessions[Rung]);
+      FeedWindow(Rung);
+    end;
+  end;
+  MoveTo(Sessions[LastRung]);
+  if Assigned(OnFed) then OnFed(Sessions[LastRung], FedPos, FedPos);
+  while FedPos < ToPos do FeedWindow(LastRung);
 end;
 
 { Streamed generation }

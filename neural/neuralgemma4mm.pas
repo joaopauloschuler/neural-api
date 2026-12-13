@@ -59,6 +59,7 @@ Coded by Claude (AI).
 // Weights are held in float32 (E4B: ~0.7 GB vision, ~1.2 GB audio).
 
 {$include neuralnetwork.inc}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -1707,16 +1708,41 @@ begin
   Result := TNNetEmbedding(Net.Layers[1]);
 end;
 
+// Gemma4StreamStep on a window volume InV of the net's width: fills it from
+// TokenIds[FirstPos..], arms the soft tokens, steps.
+procedure Gemma4StepWindow(Session: TNNetStreamingDecoder; InV: TNNetVolume;
+  const TokenIds: array of integer; FirstPos: integer;
+  const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
+  var ImageCursor, AudioCursor: integer; ToHidden: boolean);
+var
+  Emb: TNNetEmbedding;
+  i, Count: integer;
+begin
+  Emb := Gemma4TextEmbedding(Session.Net);
+  Count := InV.SizeX;
+  for i := 0 to Count - 1 do
+    if Gemma4IsPlaceholder(Config, TokenIds[FirstPos + i]) then
+      InV.FData[i] := Config.Text.PadTokenId
+    else InV.FData[i] := TokenIds[FirstPos + i];
+  Emb.ClearRowOverrides();
+  Gemma4ArmSoftTokens(Emb, TokenIds, FirstPos, Count, Config, ImageTokens,
+    AudioTokens, ImageCursor, AudioCursor);
+  try
+    if ToHidden then Session.StepForwardToHidden(InV, FirstPos)
+    else Session.StepForward(InV, FirstPos);
+  finally
+    Emb.ClearRowOverrides();   // consumed by the forward; dropped on error
+  end;
+end;
+
 procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean);
 var
-  Emb: TNNetEmbedding;
   InV: TNNetVolume;
-  i, W: integer;
+  W: integer;
 begin
-  Emb := Gemma4TextEmbedding(Session.Net);
   W := Session.Net.Layers[0].Output.SizeX;
   // a short window would leave pad rows in the KV cache
   if (Count <> W) or (FirstPos < 0) or
@@ -1725,19 +1751,8 @@ begin
       IntToStr(W) + ').');
   InV := TNNetVolume.Create(W, 1, 1);
   try
-    for i := 0 to Count - 1 do
-      if Gemma4IsPlaceholder(Config, TokenIds[FirstPos + i]) then
-        InV.FData[i] := Config.Text.PadTokenId
-      else InV.FData[i] := TokenIds[FirstPos + i];
-    Emb.ClearRowOverrides();
-    Gemma4ArmSoftTokens(Emb, TokenIds, FirstPos, Count, Config, ImageTokens,
-      AudioTokens, ImageCursor, AudioCursor);
-    try
-      if ToHidden then Session.StepForwardToHidden(InV, FirstPos)
-      else Session.StepForward(InV, FirstPos);
-    finally
-      Emb.ClearRowOverrides();   // consumed by the forward; dropped on error
-    end;
+    Gemma4StepWindow(Session, InV, TokenIds, FirstPos, Config, ImageTokens,
+      AudioTokens, ImageCursor, AudioCursor, ToHidden);
   finally
     InV.Free;
   end;
@@ -1749,27 +1764,18 @@ function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   var ImageCursor, AudioCursor: integer;
   Snap: TNNetDecoderSessionSnapshot): integer;
 var
-  LastSession, ActiveSession, SessionPos, Width, FedPos, TokenCount: integer;
+  LastSession, SessionPos, Width, TokenCount: integer;
   EntryImageCursor, EntryAudioCursor: integer;
   OwnSnap: TNNetDecoderSessionSnapshot;
+  ActiveSession: TNNetStreamingDecoder;
+  Windows: array of TNNetVolume;
+  WindowsFed: array of integer;
 
-  // carries the live state of ids 0..FedPos-1 from Sessions[ActiveSession] to
-  // Sessions[Target]
-  procedure MoveTo(Target: integer);
+  procedure StepWindow(Session: TNNetStreamingDecoder; Window: TNNetVolume;
+    WindowFirstPos: integer);
   begin
-    if Target = ActiveSession then exit;
-    if FedPos = 0 then Sessions[Target].Reset()
-    else
-    begin
-      if Snap = nil then
-      begin
-        OwnSnap := TNNetDecoderSessionSnapshot.Create;
-        Snap := OwnSnap;
-      end;
-      Sessions[ActiveSession].SnapshotInto(Snap, TokenCount);
-      Sessions[Target].RestoreSnapshot(Snap);
-    end;
-    ActiveSession := Target;
+    Gemma4StepWindow(Session, Window, TokenIds, WindowFirstPos, Config,
+      ImageTokens, AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
   end;
 
 begin
@@ -1787,48 +1793,48 @@ begin
       MMError('prefill session ' + IntToStr(SessionPos) + ' caches ' +
         IntToStr(Sessions[SessionPos].MaxCacheLen()) + ' ids, the prompt has ' +
         IntToStr(TokenCount) + '.');
+  for SessionPos := 0 to LastSession - 1 do
+  begin
+    Width := Sessions[SessionPos].Net.Layers[0].Output.SizeX;
+    if Width < 2 then
+      MMError('a wider prefill session has width ' + IntToStr(Width) + '.');
+  end;
   OwnSnap := nil;
+  if Snap = nil then
+  begin
+    OwnSnap := TNNetDecoderSessionSnapshot.Create;
+    Snap := OwnSnap;
+  end;
+  SetLength(Windows, LastSession + 1);
+  SetLength(WindowsFed, LastSession + 1);
   EntryImageCursor := ImageCursor;
   EntryAudioCursor := AudioCursor;
-  FedPos := FirstPos;
-  ActiveSession := LastSession;
+  ActiveSession := Sessions[LastSession];
   try
+    for SessionPos := 0 to LastSession do
+      Windows[SessionPos] := TNNetVolume.Create(
+        Sessions[SessionPos].Net.Layers[0].Output.SizeX, 1, 1);
     try
-      if FedPos = 0 then Sessions[LastSession].Reset();
-      for SessionPos := 0 to LastSession - 1 do
-      begin
-        Width := Sessions[SessionPos].Net.Layers[0].Output.SizeX;
-        if Width < 2 then
-          MMError('a wider prefill session has width ' + IntToStr(Width) + '.');
-        // the last prompt id is left to the SeqLen-1 session, for its logits
-        while TokenCount - 1 - FedPos >= Width do
-        begin
-          MoveTo(SessionPos);
-          Gemma4StreamStep(Sessions[SessionPos], TokenIds, FedPos, Width,
-            Config, ImageTokens, AudioTokens, ImageCursor, AudioCursor,
-            {ToHidden=}true);
-          Inc(FedPos, Width);
-          Inc(Result, Width);
-        end;
-      end;
-      MoveTo(LastSession);
-      while FedPos < TokenCount do
-      begin
-        Gemma4StreamStep(Sessions[LastSession], TokenIds, FedPos, 1, Config,
-          ImageTokens, AudioTokens, ImageCursor, AudioCursor,
-          {ToHidden=}FedPos < TokenCount - 1);
-        Inc(FedPos);
-      end;
+      if FirstPos = 0 then ActiveSession.Reset();
+      // the last prompt id is left to the SeqLen-1 session, for its logits
+      FeedPrefillLadder(Sessions, Windows, TokenIds, FirstPos, TokenCount - 1,
+        TokenCount, Snap, ActiveSession, WindowsFed, nil, @StepWindow);
+      Gemma4StepWindow(ActiveSession, Windows[LastSession], TokenIds,
+        TokenCount - 1, Config, ImageTokens, AudioTokens, ImageCursor,
+        AudioCursor, {ToHidden=}false);
     except
       // While a twin holds the state the last session is untouched; once it
       // has stepped, the rows it appended are cut off.
-      if ActiveSession = LastSession then
-        Sessions[LastSession].TruncateTo(FirstPos);
+      if ActiveSession = Sessions[LastSession] then
+        ActiveSession.TruncateTo(FirstPos);
       ImageCursor := EntryImageCursor;
       AudioCursor := EntryAudioCursor;
       raise;
     end;
+    for SessionPos := 0 to LastSession - 1 do
+      Inc(Result, WindowsFed[SessionPos] * Windows[SessionPos].SizeX);
   finally
+    for SessionPos := 0 to LastSession do Windows[SessionPos].Free;
     OwnSnap.Free;
   end;
 end;

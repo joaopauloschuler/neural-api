@@ -1,6 +1,7 @@
 unit TestNeuralDecode;
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -50,6 +51,9 @@ type
     // Input(1,1,(4+2*2)*4) -> TNNetFusedSDPA(4 query, 2 KV heads, d 4) -> SiLU
     // over random step rows, so the cache holds two KV-head planes.
     procedure RunSnapshotLiveRowsOnFusedGQA(Int8KV: boolean; const Tag: string);
+    // FeedPrefillLadder on width-4/3/2/1 twins of one tiny net (the Qwen3.5
+    // hybrid fixture when Hybrid) against width-1 single steps.
+    procedure RunFeedPrefillLadderCases(Hybrid: boolean; const Tag: string);
     // Streams Toks token-at-a-time through Session and asserts every step's
     // output row matches the corresponding row of Full's causal forward.
     procedure AssertStreamMatchesFull(Full: TNNet;
@@ -259,6 +263,11 @@ type
     // A snapshot that does not fit (too many rows, or eviction sinks + window
     // past MaxCacheLen) raises before any layer is written.
     procedure TestStreamingDecoderRestoreRejectsOversizedSnapshot;
+    // FeedPrefillLadder: ladders [4,2,1], [3,1], [1] over prompt lengths 0, 1,
+    // shorter than the widest window, its multiple, one more and one less; a
+    // window past ContextRows; OnFed and StepWindow raising mid-ladder.
+    procedure TestFeedPrefillLadderMatchesSingleStepsTransformer;
+    procedure TestFeedPrefillLadderMatchesSingleStepsQwen35Hybrid;
     // StreamingLLM KV-cache eviction (attention sinks + rolling window).
     procedure TestStreamingEvictionWithinWindowBitIdenticalToUnbounded;
     procedure TestStreamingEvictionCapsCacheLengthPastWindow;
@@ -4713,6 +4722,295 @@ begin
     StepIn.Free;
     Twin.Free;
   end;
+end;
+
+// Each case prefills Toks[0..PromptLen-1] down a ladder from a reset width-1
+// session (the twins keep the state of the previous case, which the ladder
+// must overwrite), then takes one full step on Toks[PromptLen]; its logits
+// must equal a width-1 session that fed Toks[0..PromptLen] one at a time.
+// Coded by Claude (AI).
+procedure TTestNeuralDecode.RunFeedPrefillLadderCases(Hybrid: boolean;
+  const Tag: string);
+const
+  ContextLen = 16;
+  Toks: array[0..12] of integer = (3, 7, 1, 9, 4, 11, 2, 6, 8, 5, 10, 0, 7);
+  // Width of the net at each index; a ladder lists indices, widest first.
+  Widths: array[0..3] of integer = (4, 3, 2, 1);
+  // Bit-identical on the CPU and AVX2 builds; with these 0.02-scale weights
+  // a window fed one position off moves the logits by only ~5e-7.
+  Tolerance = 0;
+var
+  Nets: array[0..3] of TNNet;
+  Sessions: array[0..3] of TNNetStreamingDecoder;
+  Windows: array[0..3] of TNNetVolume;
+  RefNet: TNNet;
+  RefSession: TNNetStreamingDecoder;
+  Snap: TNNetDecoderSessionSnapshot;
+  StepIn, RefLogits: TNNetVolume;
+  LadderSessions: array of TNNetStreamingDecoder;
+  LadderWindows: array of TNNetVolume;
+  WindowsFed, ExpectedFed: array of integer;
+  ActiveSession: TNNetStreamingDecoder;
+  LastFedPos, HandoverCount, StepCount, RaiseAtPos, NetPos, LadderPos: integer;
+  CaseName: string;
+  Raised: boolean;
+
+  function BuildNet(Width: integer): TNNet;
+  begin
+    if Hybrid then Result := BuildTinyQwen35HybridLM(Width)
+    else Result := BuildTinyCausalLM(Width);
+  end;
+
+  procedure SetLadder(const NetIndices: array of integer);
+  var
+    RungPos: integer;
+  begin
+    SetLength(LadderSessions, Length(NetIndices));
+    SetLength(LadderWindows, Length(NetIndices));
+    SetLength(WindowsFed, Length(NetIndices));
+    SetLength(ExpectedFed, Length(NetIndices));
+    for RungPos := 0 to High(NetIndices) do
+    begin
+      LadderSessions[RungPos] := Sessions[NetIndices[RungPos]];
+      LadderWindows[RungPos] := Windows[NetIndices[RungPos]];
+    end;
+  end;
+
+  // Whole windows of each width over what the wider ones left.
+  procedure ExpectGreedy(FromPos, ToPos: integer);
+  var
+    RungPos, LastRungPos, FedPos: integer;
+  begin
+    LastRungPos := High(LadderWindows);
+    FedPos := FromPos;
+    for RungPos := 0 to LastRungPos - 1 do
+    begin
+      ExpectedFed[RungPos] := (ToPos - FedPos) div LadderWindows[RungPos].SizeX;
+      Inc(FedPos, ExpectedFed[RungPos] * LadderWindows[RungPos].SizeX);
+    end;
+    ExpectedFed[LastRungPos] := ToPos - FedPos;
+  end;
+
+  function WindowCountSum(): integer;
+  var
+    RungPos: integer;
+  begin
+    Result := 0;
+    for RungPos := 0 to High(ExpectedFed) do Inc(Result, ExpectedFed[RungPos]);
+  end;
+
+  procedure CheckFed(Session: TNNetStreamingDecoder; FirstPos, FedPos: integer);
+  begin
+    AssertEquals(CaseName + ': OnFed continues where the last call ended',
+      LastFedPos, FirstPos);
+    if FirstPos = FedPos then
+    begin
+      Inc(HandoverCount);
+      AssertTrue(CaseName + ': the handover reports the width-1 session',
+        Session = LadderSessions[High(LadderSessions)]);
+    end;
+    AssertTrue(CaseName + ': OnFed reports the session holding the state',
+      Session = ActiveSession);
+    LastFedPos := FedPos;
+    if FedPos = RaiseAtPos then
+    begin
+      RaiseAtPos := -1;
+      raise Exception.Create('OnFed raised');
+    end;
+  end;
+
+  procedure StepCounted(Session: TNNetStreamingDecoder; Window: TNNetVolume;
+    FirstPos: integer);
+  begin
+    if FirstPos = RaiseAtPos then
+    begin
+      RaiseAtPos := -1;
+      raise Exception.Create('StepWindow raised');
+    end;
+    Inc(StepCount);
+    Session.StepForwardToHidden(Window, FirstPos);
+  end;
+
+  procedure Feed(FromPos, ToPos, ContextRows: integer; WithStep: boolean);
+  begin
+    LastFedPos := FromPos;
+    if WithStep then
+      FeedPrefillLadder(LadderSessions, LadderWindows, Toks, FromPos, ToPos,
+        ContextRows, Snap, ActiveSession, WindowsFed, @CheckFed, @StepCounted)
+    else
+      FeedPrefillLadder(LadderSessions, LadderWindows, Toks, FromPos, ToPos,
+        ContextRows, Snap, ActiveSession, WindowsFed, @CheckFed);
+  end;
+
+  procedure StartCase(const Name: string);
+  begin
+    CaseName := Tag + ' ' + Name;
+    HandoverCount := 0;
+    StepCount := 0;
+    RaiseAtPos := -1;
+    ActiveSession := LadderSessions[High(LadderSessions)];
+    ActiveSession.Reset();
+  end;
+
+  // One full step on Toks[PromptLen] after the ladder; compares the logits.
+  procedure CheckLogits(PromptLen: integer);
+  var
+    Pos, RungPos: integer;
+    MaxDiff, MaxRef: TNeuralFloat;
+  begin
+    AssertTrue(CaseName + ': the ladder ends in the width-1 session',
+      ActiveSession = LadderSessions[High(LadderSessions)]);
+    for RungPos := 0 to High(ExpectedFed) do
+      AssertEquals(CaseName + ': windows of rung ' + IntToStr(RungPos),
+        ExpectedFed[RungPos], WindowsFed[RungPos]);
+    RefSession.Reset();
+    for Pos := 0 to PromptLen do
+    begin
+      StepIn.FData[0] := Toks[Pos];
+      RefSession.StepForward(StepIn, Pos);
+    end;
+    RefLogits.Copy(RefSession.Output());
+    StepIn.FData[0] := Toks[PromptLen];
+    ActiveSession.StepForward(StepIn, PromptLen);
+    MaxDiff := 0;
+    MaxRef := 0;
+    for Pos := 0 to RefLogits.Size - 1 do
+    begin
+      MaxDiff := Max(MaxDiff, Abs(ActiveSession.Output().FData[Pos] -
+        RefLogits.FData[Pos]));
+      MaxRef := Max(MaxRef, Abs(RefLogits.FData[Pos]));
+    end;
+    AssertTrue(CaseName + ': reference logits are not all zero', MaxRef > 0);
+    AssertEquals(CaseName + ': logits after the ladder', 0, MaxDiff,
+      Tolerance);
+  end;
+
+  procedure RunGreedyCases(const NetIndices: array of integer);
+  var
+    WidestLen, LenPos, PromptLen: integer;
+    PromptLens: array[0..5] of integer;
+  begin
+    SetLadder(NetIndices);
+    WidestLen := LadderWindows[0].SizeX;
+    PromptLens[0] := 0;
+    PromptLens[1] := 1;
+    PromptLens[2] := WidestLen - 1;
+    PromptLens[3] := 2 * WidestLen;
+    PromptLens[4] := 2 * WidestLen + 1;
+    PromptLens[5] := 2 * WidestLen - 1;
+    for LenPos := 0 to High(PromptLens) do
+    begin
+      PromptLen := PromptLens[LenPos];
+      StartCase('ladder of ' + IntToStr(Length(NetIndices)) + ' from width ' +
+        IntToStr(WidestLen) + ', ' + IntToStr(PromptLen) + ' ids');
+      ExpectGreedy(0, PromptLen);
+      Feed(0, PromptLen, ContextLen, {WithStep=}LenPos mod 2 = 1);
+      AssertEquals(CaseName + ': one handover', 1, HandoverCount);
+      AssertEquals(CaseName + ': OnFed reached the end', PromptLen, LastFedPos);
+      if LenPos mod 2 = 1 then
+        AssertEquals(CaseName + ': StepWindow ran once per window',
+          WindowCountSum(), StepCount);
+      CheckLogits(PromptLen);
+    end;
+  end;
+
+begin
+  RandSeed := 424242;
+  for NetPos := 0 to 3 do
+  begin
+    Nets[NetPos] := nil;
+    Sessions[NetPos] := nil;
+    Windows[NetPos] := nil;
+  end;
+  RefNet := BuildNet(1);
+  RefSession := nil;
+  Snap := TNNetDecoderSessionSnapshot.Create;
+  StepIn := TNNetVolume.Create(1, 1, 1);
+  RefLogits := TNNetVolume.Create();
+  try
+    RefSession := TNNetStreamingDecoder.Create(RefNet, ContextLen);
+    for NetPos := 0 to 3 do
+    begin
+      Nets[NetPos] := BuildNet(Widths[NetPos]);
+      Nets[NetPos].CopyWeights(RefNet);
+      Sessions[NetPos] := TNNetStreamingDecoder.Create(Nets[NetPos], ContextLen);
+      Windows[NetPos] := TNNetVolume.Create(Widths[NetPos], 1, 1);
+    end;
+    RunGreedyCases([0, 2, 3]);
+    RunGreedyCases([1, 3]);
+    RunGreedyCases([3]);
+
+    // A window ending past ContextRows falls to the narrower rungs: with 6
+    // rows, 4 + 2 ids in windows, the last 3 one at a time.
+    SetLadder([0, 2, 3]);
+    StartCase('ContextRows 6, 9 ids');
+    ExpectedFed[0] := 1;
+    ExpectedFed[1] := 1;
+    ExpectedFed[2] := 3;
+    Feed(0, 9, {ContextRows=}6, {WithStep=}false);
+    CheckLogits(9);
+
+    // OnFed raising after the second width-4 window: the state is in that twin
+    // with ids 0..7, and a ladder from position 8 finishes the prompt.
+    StartCase('OnFed raises at 8 of 11 ids');
+    RaiseAtPos := 8;
+    Raised := false;
+    try
+      Feed(0, 11, ContextLen, {WithStep=}false);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue(CaseName + ': the raise reached the caller', Raised);
+    AssertTrue(CaseName + ': the width-4 twin holds the state',
+      ActiveSession = Sessions[0]);
+    AssertEquals(CaseName + ': two width-4 windows fed', 2, WindowsFed[0]);
+    ExpectedFed[0] := 0;
+    ExpectedFed[1] := 1;
+    ExpectedFed[2] := 1;
+    Feed(8, 11, ContextLen, {WithStep=}false);
+    CheckLogits(11);
+
+    // StepWindow raising before its forward of the window at 4: ids 0..3 are
+    // in the width-4 twin, and a ladder from position 4 finishes the prompt.
+    StartCase('StepWindow raises at 4 of 11 ids');
+    RaiseAtPos := 4;
+    Raised := false;
+    try
+      Feed(0, 11, ContextLen, {WithStep=}true);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue(CaseName + ': the raise reached the caller', Raised);
+    AssertTrue(CaseName + ': the width-4 twin holds the state',
+      ActiveSession = Sessions[0]);
+    AssertEquals(CaseName + ': one width-4 window fed', 1, WindowsFed[0]);
+    AssertEquals(CaseName + ': OnFed stopped at 4', 4, LastFedPos);
+    ExpectGreedy(4, 11);
+    Feed(4, 11, ContextLen, {WithStep=}true);
+    CheckLogits(11);
+  finally
+    RefLogits.Free;
+    StepIn.Free;
+    Snap.Free;
+    for LadderPos := 0 to 3 do
+    begin
+      Windows[LadderPos].Free;
+      Sessions[LadderPos].Free;
+      Nets[LadderPos].Free;
+    end;
+    RefSession.Free;
+    RefNet.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestFeedPrefillLadderMatchesSingleStepsTransformer;
+begin
+  RunFeedPrefillLadderCases({Hybrid=}false, 'transformer');
+end;
+
+procedure TTestNeuralDecode.TestFeedPrefillLadderMatchesSingleStepsQwen35Hybrid;
+begin
+  RunFeedPrefillLadderCases({Hybrid=}true, 'qwen3.5 hybrid');
 end;
 
 // StreamingLLM eviction: while the streamed length stays within the sink+window

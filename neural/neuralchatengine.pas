@@ -317,10 +317,6 @@ type
   // time, without a trailing newline (load progress, [bracketed] notices).
   TChatTextEvent = procedure(const S: string) of object;
   TChatNotifyEvent = procedure() of object;
-  // TChatEngine.FeedPrefillLadder's report after ASession fed the ids at
-  // FirstPos..FedPos-1; FirstPos = FedPos when the state just reached Session.
-  TPrefillFedEvent = procedure(ASession: TNNetStreamingDecoder;
-    FirstPos, FedPos: integer) is nested;
 
   { TChatEngine }
 
@@ -575,7 +571,7 @@ type
     // Feeds Tokens[FromPos..ToPos-1] (never padded, stopping at the LM-head
     // input) down the ladder from ActiveSession's state; ends in Session.
     procedure FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
-      FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TPrefillFedEvent;
+      FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TNNetPrefillFedEvent;
       out WindowsFed, TailWindowsFed: integer);
     // Empties CachedTokens and the live points and resets every session, so
     // the next call prefills in full: the cleanup after a failed call.
@@ -2165,64 +2161,25 @@ end;
 
 // Whole windows of WindowLen through WindowSession, whole windows of TailLen
 // of what is left through TailSession, then the fewer than TailLen ids left
-// one at a time through Session. SwitchTo carries the state between them.
+// one at a time through Session (neuraldecode.FeedPrefillLadder); a window
+// that would pass the SeqLen-row cache falls to the narrower rungs.
 procedure TChatEngine.FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
-  FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TPrefillFedEvent;
+  FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TNNetPrefillFedEvent;
   out WindowsFed, TailWindowsFed: integer);
 var
-  WindowLen, WindowCount, TailLen, TailCount, FedPos: integer;
-  // Up to WindowCount whole windows from FedPos on through WSession (the
-  // active one). A window that would overflow the cache is never fed: the
-  // fused attention layer only prints on overflow and then scores past its
-  // buffers; what is left goes in smaller windows or single steps.
-  procedure FeedWindows(WSession: TNNetStreamingDecoder; WIn: TNNetVolume;
-    WindowCount: integer; var Fed: integer);
-  var
-    WLen, WindowPos, WindowRow, MaxRowPos: integer;
-  begin
-    WLen := WIn.SizeX;
-    {$IFDEF Debug}
-    Assert(WSession = ActiveSession,
-      'TChatEngine: windows fed to a session that does not hold the state');
-    Assert(WLen = WSession.Net.GetFirstLayer().Output.SizeX,
-      'TChatEngine: window volume width differs from the twin input width');
-    {$ENDIF}
-    MaxRowPos := WLen - 1;
-    for WindowPos := 0 to WindowCount - 1 do
-    begin
-      if FedPos + WLen > SeqLen then break;
-      for WindowRow := 0 to MaxRowPos do
-        WIn.FData[WindowRow] := Tokens[FedPos + WindowRow];
-      WSession.StepForwardToHidden(WIn, FedPos);
-      Inc(FedPos, WLen);
-      Inc(Fed);
-      if Assigned(OnFed) then OnFed(WSession, FedPos - WLen, FedPos);
-    end;
-  end;
+  RungWindowsFed: array[0..2] of integer;
 begin
-  WindowsFed := 0;
-  TailWindowsFed := 0;
-  SwitchTo(PlanPrefillLadder(ToPos - FromPos, WindowLen, WindowCount, TailLen,
-    TailCount));
-  FedPos := FromPos;
-  if WindowCount > 0 then
-    FeedWindows(WindowSession, WindowIn, WindowCount, WindowsFed);
-  // Whole windows of TailLen over what is left, so a window the width-N twin
-  // did not feed (the cache-room check) also falls to the tail twin.
-  if TailLen > 0 then TailCount := (ToPos - FedPos) div TailLen;
-  if TailCount > 0 then
-  begin
-    SwitchTo(TailSession);
-    FeedWindows(TailSession, TailIn, TailCount, TailWindowsFed);
-  end;
-  SwitchTo(Session);
-  if Assigned(OnFed) then OnFed(Session, FedPos, FedPos);
-  while FedPos < ToPos do
-  begin
-    InV.FData[0] := Tokens[FedPos];
-    Session.StepForwardToHidden(InV, FedPos);
-    Inc(FedPos);
-    if Assigned(OnFed) then OnFed(Session, FedPos - 1, FedPos);
+  RungWindowsFed[0] := 0;
+  RungWindowsFed[1] := 0;
+  RungWindowsFed[2] := 0;
+  try
+    neuraldecode.FeedPrefillLadder([WindowSession, TailSession, Session],
+      [WindowIn, TailIn, InV], Tokens, FromPos, ToPos, SeqLen, TransferSnap,
+      ActiveSession, RungWindowsFed, OnFed);
+  finally
+    // also after a raise: the windows fed before it
+    WindowsFed := RungWindowsFed[0];
+    TailWindowsFed := RungWindowsFed[1];
   end;
 end;
 
