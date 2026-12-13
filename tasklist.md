@@ -180,10 +180,13 @@ rather than acted on.
   - [ ] Video (frames as images + timestamps) and the multimodal chat
         path in `neuralchatengine` (attachments per message; the prompt
         cache must key placeholders by their content).
-  - [ ] Multimodal prefill in windows wider than 1 (today
-        `Gemma4StreamStep` needs Count = the net width, so prompts are fed
-        one token at a time: 29 min for a 1291-token image+audio prompt on a
-        desktop CPU). Several images / clips: `Gemma4ConcatSoftTokens`.
+  - [x] Multimodal prefill in windows wider than 1: `Gemma4StreamPrefill`
+        over width-N twins sharing the decoder's weights, the KV state moved
+        to the SeqLen-1 session by snapshot (`TestGemma4MultimodalWindowedPrefill`;
+        example `--prefill-window N`, default 64). Ryzen AI MAX+ 395, E4B int8,
+        1161-token image prompt: 159 s one token at a time (parallel
+        scheduler) -> 33 s at 64, 26 s at 128; answers token for token
+        identical. Several images / clips: `Gemma4ConcatSoftTokens`.
   - [x] Injection hook: `TNNetEmbedding.OverrideNextRows` (one-shot row
         overrides applied by the host gather, OpenCL-safe, no partial
         forward), replacing a split streaming step that could not resume

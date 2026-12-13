@@ -3,10 +3,13 @@ program Gemma4MultimodalChat;
 // the vision tower turns an image into soft tokens, the audio tower a 16 kHz
 // clip, both are written over the <|image|> / <|audio|> placeholders of the
 // chat prompt, and the int8 text decoder answers by greedy streamed decoding
-// (TNNetStreamingDecoder, SeqLen 1, KV cache).
+// (TNNetStreamingDecoder, SeqLen 1, KV cache). The prompt is prefilled in
+// windows of --prefill-window ids (default 64) through twins of the decoder
+// that share its weights (Gemma4StreamPrefill); 0 feeds it one id at a time.
 //
 //   Gemma4MultimodalChat <model_dir> [--image F] [--audio F.wav]
-//     [--max-soft 70|140|280|560|1120] [--max-new N] [--fp32] question...
+//     [--max-soft 70|140|280|560|1120] [--max-new N] [--prefill-window N]
+//     [--fp32] question...
 //
 // <model_dir> holds model.safetensors, config.json and tokenizer.json of
 // google/gemma-4-E2B-it / E4B-it or google/medgemma-2-E4B-it. The image is
@@ -33,10 +36,11 @@ end;
 
 var
   ModelDir, WeightsPath, ConfigPath, ImagePath, AudioPath, Question: string;
-  MaxSoft, MaxNew, i, k, NumSoft, ICur, ACur, Next, TurnEnd, Eos: integer;
+  MaxSoft, MaxNew, i, k, NumSoft, ICur, ACur, Next, TurnEnd, Eos,
+    PrefillWindow, TailWindow, Fed: integer;
   Fp32, Pico: boolean;
   Cfg: TGemma4MultimodalConfig;
-  TextCfg: TGemma4Config;
+  TextCfg, TwinCfg: TGemma4Config;
   Reader: TNNetSafeTensorsReader;
   Vision: TGemma4VisionTower;
   Audio: TGemma4AudioTower;
@@ -46,15 +50,16 @@ var
   Tok: TNeuralHFTokenizer;
   Prompt, Text, Printed: string;
   Ids, Answer: TNeuralIntegerArray;
-  NN: TNNet;
-  Dec: TNNetStreamingDecoder;
+  NN, WindowNN, TailNN: TNNet;
+  Dec, WindowDec, TailDec: TNNetStreamingDecoder;
+  Sessions: array of TNNetStreamingDecoder;
   StepIn: TNNetVolume;
   T0: TDateTime;
 
 procedure Usage();
 begin
   WriteLn('Gemma4MultimodalChat <model_dir> [--image F] [--audio F.wav] ' +
-    '[--max-soft N] [--max-new N] [--fp32] question...');
+    '[--max-soft N] [--max-new N] [--prefill-window N] [--fp32] question...');
   Halt(2);
 end;
 
@@ -70,6 +75,7 @@ begin
   DefaultFormatSettings.DecimalSeparator := '.';
   MaxSoft := 0;
   MaxNew := 128;
+  PrefillWindow := 64;
   Fp32 := false;
   ImagePath := '';
   AudioPath := '';
@@ -81,6 +87,7 @@ begin
     WeightsPath := ModelDir + 'tiny_gemma4mm.safetensors';
     ConfigPath := ModelDir + 'tiny_gemma4mm_config.json';
     MaxNew := 6;
+    PrefillWindow := 8;
   end
   else
   begin
@@ -98,6 +105,8 @@ begin
       begin MaxSoft := StrToInt(ParamStr(i + 1)); Inc(i); end
       else if (ParamStr(i) = '--max-new') and (i < ParamCount) then
       begin MaxNew := StrToInt(ParamStr(i + 1)); Inc(i); end
+      else if (ParamStr(i) = '--prefill-window') and (i < ParamCount) then
+      begin PrefillWindow := StrToInt(ParamStr(i + 1)); Inc(i); end
       else if ParamStr(i) = '--fp32' then Fp32 := true
       else if Copy(ParamStr(i), 1, 2) = '--' then Usage()
       else
@@ -117,6 +126,7 @@ begin
   Mel := TNNetVolume.Create; AudTok := TNNetVolume.Create;
   StepIn := TNNetVolume.Create(1, 1, 1);
   Tok := nil; Vision := nil; Audio := nil; NN := nil; Dec := nil;
+  WindowNN := nil; TailNN := nil; WindowDec := nil; TailDec := nil;
   // an empty TNNetVolume is 1x1x1: these say which soft tokens exist
   VisArg := nil; AudArg := nil;
   try
@@ -215,20 +225,59 @@ begin
       {pTrainable=}false, ConfigPath, {pQuantizeInt8=}not Fp32 and not Pico);
     NN.SetTrainable(false, {pLowMemory=}false);
     for k := 0 to NN.CountLayers() - 1 do NN.Layers[k].FlushWeightCache();
+    // prefill twins: width PrefillWindow and a width-8 tail for the leftover,
+    // both borrowing NN's (final, quantized) weights
+    TailWindow := 8;
+    if PrefillWindow < 2 then PrefillWindow := 0;
+    if PrefillWindow <= TailWindow then TailWindow := 0;
+    if PrefillWindow > 0 then
+    begin
+      TwinCfg := TextCfg;
+      WindowNN := BuildGemma4FromSafeTensorsWithConfig(WeightsPath, TwinCfg,
+        PrefillWindow, {pTrainable=}false, {pQuantizeInt8=}not Fp32 and
+        not Pico, NN);
+      WindowNN.SetTrainable(false, {pLowMemory=}false);
+      for k := 0 to WindowNN.CountLayers() - 1 do
+        WindowNN.Layers[k].FlushWeightCache();
+    end;
+    if TailWindow > 0 then
+    begin
+      TwinCfg := TextCfg;
+      TailNN := BuildGemma4FromSafeTensorsWithConfig(WeightsPath, TwinCfg,
+        TailWindow, {pTrainable=}false, {pQuantizeInt8=}not Fp32 and
+        not Pico, NN);
+      TailNN.SetTrainable(false, {pLowMemory=}false);
+      for k := 0 to TailNN.CountLayers() - 1 do
+        TailNN.Layers[k].FlushWeightCache();
+    end;
     WriteLn(Format('decoder: %.1f s; prompt %d tokens',
       [MilliSecondsBetween(Now, T0) / 1000, Length(Ids)]));
     Dec := TNNetStreamingDecoder.Create(NN, Length(Ids) + MaxNew + 1);
-    Dec.Reset();
+    SetLength(Sessions, 0);
+    if WindowNN <> nil then
+    begin
+      WindowDec := TNNetStreamingDecoder.Create(WindowNN, Length(Ids));
+      Sessions := Concat(Sessions, [WindowDec]);
+    end;
+    if TailNN <> nil then
+    begin
+      TailDec := TNNetStreamingDecoder.Create(TailNN, Length(Ids));
+      Sessions := Concat(Sessions, [TailDec]);
+    end;
+    Sessions := Concat(Sessions, [Dec]);
+    // the layer-graph parallel scheduler, as the chat engine runs by default
+    for k := 0 to High(Sessions) do Sessions[k].Parallel := true;
     T0 := Now;
     ICur := 0;
     ACur := 0;
-    for i := 0 to High(Ids) do
-      Gemma4StreamStep(Dec, Ids, i, 1, Cfg, VisArg, AudArg, ICur, ACur,
-        {ToHidden=}i < High(Ids));
+    Fed := Gemma4StreamPrefill(Sessions, Ids, 0, Cfg, VisArg, AudArg, ICur,
+      ACur);
     if ((VisArg <> nil) and (ICur <> VisArg.SizeX)) or
        ((AudArg <> nil) and (ACur <> AudArg.SizeX)) then
       raise Exception.Create('the prompt did not use every soft token');
-    WriteLn(Format('prefill: %.1f s', [MilliSecondsBetween(Now, T0) / 1000]));
+    WriteLn(Format('prefill: %.1f s (%d of %d tokens in windows of %d / %d)',
+      [MilliSecondsBetween(Now, T0) / 1000, Fed, Length(Ids), PrefillWindow,
+       TailWindow]));
 
     T0 := Now;
     SetLength(Answer, 0);
@@ -254,7 +303,8 @@ begin
     WriteLn(Format('decode: %d tokens in %.1f s', [Length(Answer),
       MilliSecondsBetween(Now, T0) / 1000]));
   finally
-    Dec.Free; NN.Free; Tok.Free; Vision.Free; Audio.Free;
+    Dec.Free; WindowDec.Free; TailDec.Free;
+    WindowNN.Free; TailNN.Free; NN.Free; Tok.Free; Vision.Free; Audio.Free;
     Img.Free; Patches.Free; VisTok.Free; Wave.Free; Mel.Free; AudTok.Free;
     StepIn.Free;
   end;

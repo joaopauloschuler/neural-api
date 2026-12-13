@@ -829,6 +829,7 @@ type
     procedure TestGemma4MultimodalPreprocess;
     procedure TestGemma4MultimodalLogitParity;
     procedure TestGemma4MultimodalStreamed;
+    procedure TestGemma4MultimodalWindowedPrefill;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -18960,6 +18961,135 @@ begin
     AssertTrue('too-short clip refused', Raised);
   finally
     Dec.Free; NN.Free; Vision.Free; Audio.Free; Reader.Free;
+    Patches.Free; Mel.Free; VisTok.Free; AudTok.Free;
+    Ref.Free;
+  end;
+end;
+
+// Gemma4StreamPrefill: the prompt through width-7 and width-3 twins sharing
+// the SeqLen-1 decoder's weights, the leftover ids through the decoder
+// itself. Windows wider and narrower than the sliding window (5), cut
+// mid-image and mid-audio; prefixes of every length class give the oracle's
+// logit row of their last id, and a prompt continued from FirstPos > 0
+// (state handed from the decode session back to the wide one) too.
+procedure TTestNeuralPretrained.TestGemma4MultimodalWindowedPrefill;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg, TwinCfg: TGemma4Config;
+  Reader: TNNetSafeTensorsReader;
+  Vision: TGemma4VisionTower;
+  Audio: TGemma4AudioTower;
+  Patches, Mel, VisTok, AudTok: TNNetVolume;
+  Pos, RefLogits: TJSONArray;
+  PosX, PosY: TGemma4IntArray;
+  Mask: TGemma4BoolArray;
+  Ids, Sub: array of integer;
+  NN, Twin7, Twin3: TNNet;
+  S1, S3, S7: TNNetStreamingDecoder;
+  i, c, L, ICur, ACur, Fed: integer;
+  MaxDiff: double;
+  Raised: boolean;
+const
+  Cuts: array[0..9] of integer = (1, 2, 4, 9, 10, 11, 12, 23, 64, 80);
+
+  function RowDiff(Row: integer): double;
+  var
+    k: integer;
+  begin
+    Result := 0;
+    for k := 0 to S1.Output().Size - 1 do
+      Result := Max(Result, Abs(S1.Output().FData[k] -
+        RefLogits.Arrays[Row].Floats[k]));
+  end;
+
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Vision := nil; Audio := nil; NN := nil; Twin7 := nil; Twin3 := nil;
+  S1 := nil; S3 := nil; S7 := nil;
+  Reader := CreatePretrainedTensorReader(
+    FixturePath('tiny_gemma4mm.safetensors'));
+  try
+    Vision := TGemma4VisionTower.Create(Reader, Cfg);
+    Audio := TGemma4AudioTower.Create(Reader, Cfg);
+    FreeAndNil(Reader);
+    Gemma4MMLoadRows(Patches, Ref.Arrays['pixel_values']);
+    Pos := Ref.Arrays['positions'];
+    SetLength(PosX, Pos.Count);
+    SetLength(PosY, Pos.Count);
+    for i := 0 to Pos.Count - 1 do
+    begin
+      PosX[i] := Pos.Arrays[i].Integers[0];
+      PosY[i] := Pos.Arrays[i].Integers[1];
+    end;
+    Vision.Encode(Patches, PosX, PosY, VisTok);
+    Gemma4MMLoadRows(Mel, Ref.Arrays['mel']);
+    SetLength(Mask, Ref.Arrays['mel_mask'].Count);
+    for i := 0 to High(Mask) do
+      Mask[i] := Ref.Arrays['mel_mask'].Integers[i] <> 0;
+    Audio.Encode(Mel, Mask, AudTok);
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, {SeqLen=}1,
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    TwinCfg := TextCfg;
+    Twin7 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4mm.safetensors'), TwinCfg, {SeqLen=}7,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    TwinCfg := TextCfg;
+    Twin3 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4mm.safetensors'), TwinCfg, {SeqLen=}3,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    S1 := TNNetStreamingDecoder.Create(NN, Length(Ids));
+    S3 := TNNetStreamingDecoder.Create(Twin3, Length(Ids));
+    S7 := TNNetStreamingDecoder.Create(Twin7, Length(Ids));
+    RefLogits := Ref.Arrays['logits'];
+    MaxDiff := 0;
+    for c := 0 to High(Cuts) do
+    begin
+      L := Cuts[c];
+      Sub := Copy(Ids, 0, L);
+      ICur := 0;
+      ACur := 0;
+      Fed := Gemma4StreamPrefill([S7, S3, S1], Sub, 0, Cfg, VisTok, AudTok,
+        ICur, ACur);
+      // windows of 7, then of 3, before the last id
+      AssertEquals('ids through the twins at ' + IntToStr(L),
+        ((L - 1) div 7) * 7 + (((L - 1) mod 7) div 3) * 3, Fed);
+      MaxDiff := Max(MaxDiff, RowDiff(L - 1));
+    end;
+    AssertEquals('image tokens used', VisTok.SizeX, ICur);
+    AssertEquals('audio tokens used', AudTok.SizeX, ACur);
+    AssertEquals('windowed prefill logits', 0, MaxDiff, 1e-4);
+    // a second turn: 30 ids prefilled, then the rest from FirstPos 30
+    Sub := Copy(Ids, 0, 30);
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S7, S3, S1], Sub, 0, Cfg, VisTok, AudTok, ICur, ACur);
+    Fed := Gemma4StreamPrefill([S7, S3, S1], Ids, 30, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    AssertEquals('continued ids through the twins', 49, Fed);
+    AssertEquals('continued image tokens used', VisTok.SizeX, ICur);
+    AssertEquals('continued audio tokens used', AudTok.SizeX, ACur);
+    AssertEquals('continued prefill logits', 0, RowDiff(79), 1e-4);
+    // the decode session must come last
+    Raised := false;
+    ICur := 0;
+    ACur := 0;
+    try
+      Gemma4StreamPrefill([S1, S7], Ids, 0, Cfg, VisTok, AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('a wide last session refused', Raised);
+  finally
+    S1.Free; S3.Free; S7.Free; Twin7.Free; Twin3.Free; NN.Free;
+    Vision.Free; Audio.Free; Reader.Free;
     Patches.Free; Mel.Free; VisTok.Free; AudTok.Free;
     Ref.Free;
   end;

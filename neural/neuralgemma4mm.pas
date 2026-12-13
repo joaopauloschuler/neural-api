@@ -261,6 +261,24 @@ procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean = false);
 
+// Windowed prefill of a multimodal prompt: TokenIds[FirstPos..] through a
+// ladder of streaming sessions over twins of one decoder (built with
+// pWeightOwner, so they share the weights), widest first; the last session
+// must be the SeqLen-1 decode session. Each wider session takes as many whole
+// windows of its width as fit before the last prompt token (stopping at the
+// LM-head input), the SeqLen-1 session the ids left over and the last one,
+// so on return its Output() holds the logits of the next token. The live
+// state of ids 0..FirstPos-1 is expected in the last session (FirstPos = 0
+// resets it) and ends there; the KV state moves between sessions by snapshot
+// (Snap, reused when given, else a temporary one). Every session's
+// MaxCacheLen must hold the whole prompt. The cursors advance as in
+// Gemma4StreamStep. Returns the ids fed through the wider sessions.
+function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
+  const TokenIds: array of integer; FirstPos: integer;
+  const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
+  var ImageCursor, AudioCursor: integer;
+  Snap: TNNetDecoderSessionSnapshot = nil): integer;
+
 // True for the image / audio / video placeholder ids of Config.
 function Gemma4IsPlaceholder(const Config: TGemma4MultimodalConfig;
   Id: integer): boolean;
@@ -1721,6 +1739,75 @@ begin
     end;
   finally
     InV.Free;
+  end;
+end;
+
+function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
+  const TokenIds: array of integer; FirstPos: integer;
+  const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
+  var ImageCursor, AudioCursor: integer;
+  Snap: TNNetDecoderSessionSnapshot): integer;
+var
+  Last, Active, s, W, Pos, N: integer;
+  OwnSnap: TNNetDecoderSessionSnapshot;
+
+  // carries the live state of ids 0..Pos-1 from Sessions[Active] to
+  // Sessions[Target]
+  procedure MoveTo(Target: integer);
+  begin
+    if Target = Active then exit;
+    if Pos = 0 then Sessions[Target].Reset()
+    else
+    begin
+      if Snap = nil then
+      begin
+        OwnSnap := TNNetDecoderSessionSnapshot.Create;
+        Snap := OwnSnap;
+      end;
+      Sessions[Active].SnapshotInto(Snap, N);
+      Sessions[Target].RestoreSnapshot(Snap);
+    end;
+    Active := Target;
+  end;
+
+begin
+  Result := 0;
+  Last := High(Sessions);
+  N := Length(TokenIds);
+  if Last < 0 then MMError('no sessions to prefill with.');
+  if Sessions[Last].Net.Layers[0].Output.SizeX <> 1 then
+    MMError('the last prefill session must be the SeqLen-1 decode session.');
+  if (FirstPos < 0) or (FirstPos >= N) then
+    MMError('nothing to prefill from position ' + IntToStr(FirstPos) + '.');
+  OwnSnap := nil;
+  try
+    Pos := FirstPos;
+    Active := Last;
+    if Pos = 0 then Sessions[Last].Reset();
+    for s := 0 to Last - 1 do
+    begin
+      W := Sessions[s].Net.Layers[0].Output.SizeX;
+      if W < 2 then
+        MMError('a wider prefill session has width ' + IntToStr(W) + '.');
+      // the last prompt id is left to the SeqLen-1 session, for its logits
+      while N - 1 - Pos >= W do
+      begin
+        MoveTo(s);
+        Gemma4StreamStep(Sessions[s], TokenIds, Pos, W, Config, ImageTokens,
+          AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
+        Inc(Pos, W);
+        Inc(Result, W);
+      end;
+    end;
+    MoveTo(Last);
+    while Pos < N do
+    begin
+      Gemma4StreamStep(Sessions[Last], TokenIds, Pos, 1, Config, ImageTokens,
+        AudioTokens, ImageCursor, AudioCursor, {ToHidden=}Pos < N - 1);
+      Inc(Pos);
+    end;
+  finally
+    OwnSnap.Free;
   end;
 end;
 
