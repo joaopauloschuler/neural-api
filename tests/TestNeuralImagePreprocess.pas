@@ -63,8 +63,8 @@ type
     procedure TestSaveImageRGBAPngRoundTrip;
     procedure TestSaveGray16PngRoundTrip;
     procedure TestLoadImage16BitFullPrecision;
-    // A 4:2:0 JPEG loads with PIL's exact pixels and a grayscale one within 1
-    // level; FPImage's default fast IDCT is 3 and 2 levels off on them.
+    // A 4:2:0 and a grayscale JPEG load with PIL's exact pixels; FPImage's
+    // default fast IDCT is 3 and 2 levels off, its grayscale dithering 1.
     procedure TestLoadJpegMatchesPIL;
     // GaussianBlurImage of a centred hot pixel keeps its mass of 1, is
     // symmetric, peaks at 1/S^2 (S = the 1-D tap sum); a flat channel stays flat.
@@ -804,7 +804,7 @@ var
   // Writes JpegHex to FN, loads it and compares each pixel with Expected, a
   // row-major 16x8 image of ChannelCount (1 = gray, 3 = RGB) bytes per pixel.
   procedure CheckJpeg(const Name, JpegHex: string; const Expected: array of byte;
-    ChannelCount: integer; Tolerance: TNeuralFloat);
+    ChannelCount: integer);
   var
     V: TNNetVolume;
     F: TFileStream;
@@ -831,7 +831,7 @@ var
           for C := 0 to 2 do
             AssertEquals(Format('%s pixel %d,%d,%d', [Name, X, Y, C]),
               Expected[(Y * 16 + X) * ChannelCount + C mod ChannelCount],
-              V[X, Y, C], Tolerance);
+              V[X, Y, C], 0);
     finally
       V.Free;
     end;
@@ -840,8 +840,8 @@ var
 begin
   FN := GetTempDir + 'cai_jpeg_pil.jpg';
   try
-    CheckJpeg('4:2:0', cColorJpegHex, cPilRGB, 3, 0);
-    CheckJpeg('gray', cGrayJpegHex, cPilGray, 1, 1);
+    CheckJpeg('4:2:0', cColorJpegHex, cPilRGB, 3);
+    CheckJpeg('gray', cGrayJpegHex, cPilGray, 1);
   finally
     DeleteFile(FN);
   end;
@@ -2046,10 +2046,10 @@ end;
 
 procedure TTestNeuralImagePreprocess.TestListImageFilesInFolder;
 const
-  cFileNames: array[0..5] of string = ('f10.png', 'f2.PNG', 'f1.jpeg',
-    'f007.png', 'f3.ppm', 'notes.txt');
-  cExpected: array[0..4] of string = ('f1.jpeg', 'f2.PNG', 'f3.ppm',
-    'f007.png', 'f10.png');
+  cFileNames: array[0..7] of string = ('f10.png', 'f2.PNG', 'f1.jpeg',
+    'f007.png', 'f3.ppm', 'notes.txt', 'f4.jpe', 'f5.JFIF');
+  cExpected: array[0..6] of string = ('f1.jpeg', 'f2.PNG', 'f3.ppm',
+    'f4.jpe', 'f5.JFIF', 'f007.png', 'f10.png');
 var
   Dir: string;
   FileNames: TStringList;
