@@ -279,6 +279,24 @@ end;
 // and "input_audio" (wav) parts become the attachment's marker in the text
 // (ChatAttachmentMarker) and an entry of Atts, in order; any other part type
 // is rejected. False + ErrMsg on any other shape.
+// False + ErrMsg when Text spells an attachment marker: in the prompt it
+// would count as one more attachment than the request carries.
+function TextFreeOfMarkers(const Text, Where: string;
+  out ErrMsg: string): boolean;
+var
+  Kind: TChatAttachmentKind;
+begin
+  Result := true;
+  for Kind := Low(TChatAttachmentKind) to High(TChatAttachmentKind) do
+    if Pos(ChatAttachmentMarker(Kind), Text) > 0 then
+    begin
+      ErrMsg := Format('%s contains the reserved marker %s: send images and' +
+        ' audio as image_url / input_audio parts', [Where,
+        ChatAttachmentMarker(Kind)]);
+      exit(false);
+    end;
+end;
+
 function ContentNodeToText(ContentNode: TJSONData; MsgIdx: integer;
   out Text: string; var Atts: TRequestAttachments;
   out ErrMsg: string): boolean;
@@ -302,7 +320,8 @@ begin
   if ContentNode.JSONType = jtString then
   begin
     Text := ContentNode.AsString;
-    Result := true;
+    Result := TextFreeOfMarkers(Text, Format('messages[%d].content',
+      [MsgIdx]), ErrMsg);
     exit;
   end;
   if ContentNode.JSONType <> jtArray then
@@ -357,6 +376,8 @@ begin
         [MsgIdx, Cnt]);
       exit;
     end;
+    if not TextFreeOfMarkers(TextNode.AsString, Where + '.text', ErrMsg) then
+      exit;
     if PrevText then Text := Text + LineEnding;
     Text := Text + TextNode.AsString;
     PrevText := true;
@@ -439,35 +460,42 @@ var
   TmpName: string;
   Bytes: TStringStream;
   Kind: TChatAttachmentKind;
+  Guid: TGUID;
 begin
   Result := false;
   ErrMsg := '';
   SetLength(Loaded, 0);
   for i := 0 to High(Atts) do
   begin
-    TmpName := ChangeFileExt(GetTempFileName(GetTempDir(false), 'att'),
-      Atts[i].Ext);
-    Bytes := TStringStream.Create(DecodeStringBase64(Atts[i].Data64));
-    try
-      Bytes.SaveToFile(TmpName);
-    finally
-      Bytes.Free;
-    end;
+    // The loaders read files, so each attachment goes through one. Its name
+    // carries a fresh GUID: another server process, or another user of a
+    // shared temp folder, can neither collide with it nor plant a link there
+    // in advance.
+    CreateGUID(Guid);
+    TmpName := IncludeTrailingPathDelimiter(GetTempDir(false)) + 'chatsrv-' +
+      LowerCase(Copy(GUIDToString(Guid), 2, 36)) + Atts[i].Ext;
     try
       try
+        Bytes := TStringStream.Create(DecodeStringBase64(Atts[i].Data64));
+        try
+          Bytes.SaveToFile(TmpName);
+        finally
+          Bytes.Free;
+        end;
         SetLength(Loaded, Length(Loaded) + 1);
-        Loaded[High(Loaded)] := ChatAttachment(Atts[i].Kind,
-          LoadChatAttachmentFile(TmpName, Kind));
+        Loaded[High(Loaded)] := ChatAttachment(Atts[i].Kind, nil);
+        Loaded[High(Loaded)].Data := LoadChatAttachmentFile(TmpName, Kind);
       except
         on E: Exception do
         begin
-          SetLength(Loaded, Length(Loaded) - 1);
+          // A failed load leaves a nil volume: FreeAttachmentVolumes frees
+          // the ones decoded before it.
           ErrMsg := Format('attachment %d: %s', [i, E.Message]);
           exit;
         end;
       end;
     finally
-      DeleteFile(TmpName);
+      if FileExists(TmpName) then DeleteFile(TmpName);
     end;
   end;
   Result := true;
@@ -1998,6 +2026,24 @@ begin
   try
     Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
       (Pos('video_url', ErrMsg) > 0), 'other part types rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":' +
+    '"look: <|image|>"}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
+      (Pos('reserved marker <|image|>', ErrMsg) > 0),
+      'a typed marker in string content rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"text","text":"hear <|audio|>"}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('content[0].text', ErrMsg) > 0),
+      'a typed marker in a text part rejected');
   finally
     Req.Free;
   end;

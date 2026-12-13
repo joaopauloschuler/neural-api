@@ -776,6 +776,23 @@ var
     Result := Result + Text;
   end;
 
+  // True (and says so) when typed text spells an attachment marker on a
+  // checkpoint with towers: it would count as one more attachment.
+  function TypedMarker(const Text: string): boolean;
+  var
+    Kind: TChatAttachmentKind;
+  begin
+    Result := false;
+    if not Engine.HasMM then exit;
+    for Kind := Low(TChatAttachmentKind) to High(TChatAttachmentKind) do
+      if Pos(ChatAttachmentMarker(Kind), Text) > 0 then
+      begin
+        WriteLn('[the text contains the reserved marker ',
+          ChatAttachmentMarker(Kind), ' - attach files with /image, /audio]');
+        exit(true);
+      end;
+  end;
+
   function Reply1(const AMsgs: TChatMessages): string;
   begin
     if Length(Attached) > 0 then
@@ -876,6 +893,8 @@ begin
       PromptIds := Engine.Tokenizer.Encode(Engine.Opt.Prompt);
       Reply := Engine.GenerateFromIds(PromptIds, Engine.Opt);
     end
+    else if TypedMarker(Engine.Opt.Prompt) then
+      OneShotOK := false
     else
     begin
       SetLength(History, 1);
@@ -977,6 +996,7 @@ begin
       Transcript := Transcript + Reply;
       continue;
     end;
+    if TypedMarker(Line) then continue;
     SetLength(History, Length(History) + 1);
     Cnt := Length(Attached); // to drop this message's attachments on failure
     History[High(History)] := ChatMessage('user', TakePending(Line));
