@@ -223,7 +223,7 @@ implementation
 function DefaultMusicGenRepos(): TMusicGenRepos;
 begin
   Result.MusicGen := 'facebook/musicgen-small';
-  Result.T5 := 't5-base';
+  Result.T5 := 'google-t5/t5-base';
   Result.EnCodec := 'facebook/encodec_32khz';
 end;
 

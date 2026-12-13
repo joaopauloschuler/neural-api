@@ -14,6 +14,7 @@
 [data-screen-state="generating"] [data-show-in]:not([data-show-in~="generating"]),
 [data-screen-state="failed"] [data-show-in]:not([data-show-in~="failed"]),
 [data-state="not-downloaded"] [data-show-when]:not([data-show-when~="not-downloaded"]),
+[data-state="partial"] [data-show-when]:not([data-show-when~="partial"]),
 [data-state="downloading"] [data-show-when]:not([data-show-when~="downloading"]),
 [data-state="on-disk"] [data-show-when]:not([data-show-when~="on-disk"]),
 [data-state="loading"] [data-show-when]:not([data-show-when~="loading"]),

@@ -13,6 +13,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/index.html` | All six screens, the jobs panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-shell.js` | Screen switching from the URL hash; sets `data-bs-theme` from the system colour mode |
+| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
 | `client/img/examples/*.svg` | Three placeholder pictures used only by `data-example` elements |
 | `client/vendor/` | Bootstrap and `VENDORED.md` |
 
@@ -76,6 +77,9 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
 `#image-submit-reason`). Empty the reason element when the button is enabled.
+Every script sets and clears its cause through `webui.setDisabledReason(button,
+key, text)` and never writes `disabled` on a submit button itself: the button
+stays disabled while any script has a reason, and the first reason shows.
 One exception: while the only cause is an empty `#chat-input`, `#chat-send-reason`
 stays empty, because the placeholder "Type a message" already says it.
 
@@ -295,17 +299,18 @@ Advanced values including the seed as Fixed into the form),
 
 Checkpoint entry, `data-task`: `chat` `speech` `music` `image`; `data-state`:
 
-| State | Status text | The one button |
+| State | Status text | Buttons |
 | --- | --- | --- |
 | `not-downloaded` | "Not downloaded" | Download |
+| `partial` | "Not downloaded · 1.2 GB downloaded" (some files of an earlier download are on disk) | Download, plus a secondary "Delete files" |
 | `downloading` | "Downloading" plus bar, percent, bytes, ETA, current file | Cancel download |
 | `on-disk` | "Downloaded" | Delete |
 | `loading` | "Loading into memory" | Delete |
 | `loaded` | "Downloaded · in memory now" | Delete |
 
-Parts: `data-field="name"`, `description`, `size`, `recommended` (badge; remove
+Parts: `data-field="name"`, `description`, `size`, `partial-bytes`, `recommended` (badge; remove
 `hidden` for the checkpoint the task screens offer), `progress`, `percent`,
-`bytes`, `eta`, `file`, `error` (failed download; state stays `not-downloaded`),
+`bytes`, `eta`, `file`, `error` (failed download; state stays `not-downloaded` or `partial`),
 `data-action="download"`, `cancel-download`, `delete` (asks through
 `#confirm-dialog`; the text names the size that the delete frees).
 

@@ -82,51 +82,51 @@
       <div class="screen-narrow">
         <h1 id="home-heading" class="home-heading">What would you like to do?</h1>
         <div class="home-tiles">
-          <a class="home-tile" id="home-tile-chat" href="#chat" data-task="chat" data-state="ready" data-example>
+          <a class="home-tile" id="home-tile-chat" href="#chat" data-task="chat" data-state="loading">
             <span class="home-tile-icon"><svg class="icon"><use href="#icon-chat"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Chat</span>
               <span class="home-tile-description">Ask questions and get written answers.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size">1.0 GB</span></span>
-                <span data-show-when="downloading">Downloading · <span data-field="percent">0%</span></span>
+                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
-          <a class="home-tile" id="home-tile-speak" href="#speak" data-task="speech" data-state="missing" data-example>
+          <a class="home-tile" id="home-tile-speak" href="#speak" data-task="speech" data-state="loading">
             <span class="home-tile-icon"><svg class="icon"><use href="#icon-speak"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Speak</span>
               <span class="home-tile-description">Turn text into a spoken voice.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size">330 MB</span></span>
-                <span data-show-when="downloading">Downloading · <span data-field="percent">0%</span></span>
+                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
-          <a class="home-tile" id="home-tile-music" href="#music" data-task="music" data-state="downloading" data-example>
+          <a class="home-tile" id="home-tile-music" href="#music" data-task="music" data-state="loading">
             <span class="home-tile-icon"><svg class="icon"><use href="#icon-music"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Music</span>
               <span class="home-tile-description">Describe a tune and hear it.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size">2.4 GB</span></span>
-                <span data-show-when="downloading">Downloading · <span data-field="percent">42%</span></span>
+                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
-          <a class="home-tile" id="home-tile-image" href="#image" data-task="image" data-state="ready" data-example>
+          <a class="home-tile" id="home-tile-image" href="#image" data-task="image" data-state="loading">
             <span class="home-tile-icon"><svg class="icon"><use href="#icon-image"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Image</span>
               <span class="home-tile-description">Describe a picture and see it.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size">4.3 GB</span></span>
-                <span data-show-when="downloading">Downloading · <span data-field="percent">0%</span></span>
+                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
@@ -136,7 +136,7 @@
     </section>
 
     <!-- ============================== Chat ============================== -->
-    <section class="screen screen-chat" id="screen-chat" data-screen="chat" data-screen-title="Chat" data-screen-state="generating" aria-labelledby="chat-heading" hidden>
+    <section class="screen screen-chat" id="screen-chat" data-screen="chat" data-screen-title="Chat" data-screen-state="missing" aria-labelledby="chat-heading" hidden>
       <h1 id="chat-heading" class="visually-hidden">Chat</h1>
 
       <div class="offcanvas-md offcanvas-start chat-sidebar" tabindex="-1" id="chat-sidebar" aria-labelledby="chat-sidebar-heading">
@@ -180,8 +180,6 @@
           <div class="chat-checkpoint-choice" id="chat-checkpoint-choice">
             <label class="visually-hidden" for="chat-checkpoint-select">Model used for chat</label>
             <select class="form-select form-select-sm" id="chat-checkpoint-select">
-              <option value="qwen2.5-0.5b-instruct" selected data-example>Qwen2.5 0.5B Instruct</option>
-              <option value="qwen2.5-1.5b-instruct" data-example>Qwen2.5 1.5B Instruct</option>
             </select>
           </div>
           <button type="button" class="btn btn-sm btn-outline-secondary" id="chat-settings-open" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings">
@@ -192,28 +190,7 @@
         <div class="chat-scroll" id="chat-scroll">
           <div class="chat-column">
 
-            <div id="chat-checkpoint-panel" data-show-in="missing downloading">
-              <div class="checkpoint-panel" data-checkpoint-id="qwen2.5-0.5b-instruct" data-example>
-                <div data-show-in="missing">
-                  <h2 class="checkpoint-panel-title" data-field="missing-title">Chat needs a model</h2>
-                  <p data-field="description">Qwen2.5 0.5B Instruct is small and fast, and answers short questions on any computer. It downloads once and stays on this computer.</p>
-                  <div class="alert alert-danger" role="alert" data-field="error"></div>
-                  <div class="checkpoint-panel-actions">
-                    <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon"><use href="#icon-download"/></svg> Download <span data-field="name">Qwen2.5 0.5B Instruct</span> (<span data-field="size">1.0 GB</span>)</button>
-                    <a href="#checkpoints" data-field="other-checkpoints">Choose another model</a>
-                  </div>
-                </div>
-                <div data-show-in="downloading">
-                  <h2 class="checkpoint-panel-title">Downloading <span data-field="name">Qwen2.5 0.5B Instruct</span></h2>
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="17" data-field="progress"><div class="progress-bar" style="width: 17%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">17%</span> · <span data-field="bytes">170 MB of 1.0 GB</span></span><span data-field="eta">about 1 min left</span></div>
-                  <div class="progress-file" data-field="file">File 2 of 4: model.safetensors</div>
-                  <div class="checkpoint-panel-actions">
-                    <button type="button" class="btn btn-outline-secondary" data-action="cancel-download">Cancel download</button>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <div id="chat-checkpoint-panel" data-show-in="missing downloading"></div>
 
             <p class="empty-hint" id="chat-empty" data-show-in="ready" hidden>Type a message below to start.</p>
 
@@ -344,7 +321,7 @@ end;</code></pre>
                 <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
               </button>
             </div>
-            <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading" data-example>Download the model first. You can type your message while it downloads.</div>
+            <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading"></div>
           </div>
         </form>
       </div>
@@ -389,28 +366,7 @@ end;</code></pre>
       <div class="screen-wide">
         <h1 id="speak-heading" class="screen-heading">Speak</h1>
 
-        <div id="speak-checkpoint-panel" data-show-in="missing downloading">
-          <div class="checkpoint-panel" data-checkpoint-id="kokoro-82m" data-example>
-            <div data-show-in="missing">
-              <h2 class="checkpoint-panel-title" data-field="missing-title">Speak needs a voice model</h2>
-              <p data-field="description">Kokoro 82M reads text aloud in several voices. It downloads once and stays on this computer.</p>
-              <div class="alert alert-danger" role="alert" data-field="error"></div>
-              <div class="checkpoint-panel-actions">
-                <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon"><use href="#icon-download"/></svg> Download <span data-field="name">Kokoro 82M</span> (<span data-field="size">330 MB</span>)</button>
-                <a href="#checkpoints" data-field="other-checkpoints" hidden>Choose another model</a>
-              </div>
-            </div>
-            <div data-show-in="downloading">
-              <h2 class="checkpoint-panel-title">Downloading <span data-field="name">Kokoro 82M</span></h2>
-              <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-              <div class="progress-caption"><span><span data-field="percent">0%</span> · <span data-field="bytes">0 MB of 330 MB</span></span><span data-field="eta"></span></div>
-              <div class="progress-file" data-field="file"></div>
-              <div class="checkpoint-panel-actions">
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download">Cancel download</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <div id="speak-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
           <form class="task-form" id="speak-form">
@@ -439,7 +395,7 @@ end;</code></pre>
             <button type="button" class="btn btn-danger btn-lg w-100" id="speak-stop" data-show-in="loading generating">
               <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
             </button>
-            <div class="disabled-reason" id="speak-submit-reason" data-example>Download the voice model first.</div>
+            <div class="disabled-reason" id="speak-submit-reason"></div>
           </form>
 
           <div class="task-output" data-show-in="loading ready generating failed">
@@ -505,32 +461,11 @@ end;</code></pre>
     </section>
 
     <!-- ============================== Music ============================== -->
-    <section class="screen screen-task" id="screen-music" data-screen="music" data-screen-title="Music" data-screen-state="downloading" aria-labelledby="music-heading" hidden>
+    <section class="screen screen-task" id="screen-music" data-screen="music" data-screen-title="Music" data-screen-state="missing" aria-labelledby="music-heading" hidden>
       <div class="screen-wide">
         <h1 id="music-heading" class="screen-heading">Music</h1>
 
-        <div id="music-checkpoint-panel" data-show-in="missing downloading">
-          <div class="checkpoint-panel" data-checkpoint-id="musicgen-small" data-example>
-            <div data-show-in="missing">
-              <h2 class="checkpoint-panel-title" data-field="missing-title">Music needs a model</h2>
-              <p data-field="description">MusicGen small turns a short description into a tune. It downloads once and stays on this computer.</p>
-              <div class="alert alert-danger" role="alert" data-field="error">The download stopped because the internet connection dropped. Check the connection, then press Download to continue.</div>
-              <div class="checkpoint-panel-actions">
-                <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon"><use href="#icon-download"/></svg> Download <span data-field="name">MusicGen small</span> (<span data-field="size">2.4 GB</span>)</button>
-                <a href="#checkpoints" data-field="other-checkpoints" hidden>Choose another model</a>
-              </div>
-            </div>
-            <div data-show-in="downloading">
-              <h2 class="checkpoint-panel-title">Downloading <span data-field="name">MusicGen small</span></h2>
-              <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" data-field="progress"><div class="progress-bar" style="width: 42%"></div></div>
-              <div class="progress-caption"><span><span data-field="percent">42%</span> · <span data-field="bytes">1.0 GB of 2.4 GB</span></span><span data-field="eta">about 2 min left</span></div>
-              <div class="progress-file" data-field="file">File 3 of 7: decoder_model.safetensors</div>
-              <div class="checkpoint-panel-actions">
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download">Cancel download</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <div id="music-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
           <form class="task-form" id="music-form">
@@ -564,7 +499,7 @@ end;</code></pre>
             <button type="button" class="btn btn-danger btn-lg w-100" id="music-stop" data-show-in="loading generating">
               <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
             </button>
-            <div class="disabled-reason" id="music-submit-reason" data-example>Generate turns on when the download finishes.</div>
+            <div class="disabled-reason" id="music-submit-reason"></div>
           </form>
 
           <div class="task-output" data-show-in="loading ready generating failed">
@@ -631,32 +566,11 @@ end;</code></pre>
     </section>
 
     <!-- ============================== Image ============================== -->
-    <section class="screen screen-task" id="screen-image" data-screen="image" data-screen-title="Image" data-screen-state="ready" aria-labelledby="image-heading" hidden>
+    <section class="screen screen-task" id="screen-image" data-screen="image" data-screen-title="Image" data-screen-state="missing" aria-labelledby="image-heading" hidden>
       <div class="screen-wide">
         <h1 id="image-heading" class="screen-heading">Image</h1>
 
-        <div id="image-checkpoint-panel" data-show-in="missing downloading">
-          <div class="checkpoint-panel" data-checkpoint-id="stable-diffusion-1.5" data-example>
-            <div data-show-in="missing">
-              <h2 class="checkpoint-panel-title" data-field="missing-title">Image needs a model</h2>
-              <p data-field="description">Stable Diffusion 1.5 draws a picture from a short description. It downloads once and stays on this computer.</p>
-              <div class="alert alert-danger" role="alert" data-field="error"></div>
-              <div class="checkpoint-panel-actions">
-                <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon"><use href="#icon-download"/></svg> Download <span data-field="name">Stable Diffusion 1.5</span> (<span data-field="size">4.3 GB</span>)</button>
-                <a href="#checkpoints" data-field="other-checkpoints">Choose another model</a>
-              </div>
-            </div>
-            <div data-show-in="downloading">
-              <h2 class="checkpoint-panel-title">Downloading <span data-field="name">Stable Diffusion 1.5</span></h2>
-              <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="8" data-field="progress"><div class="progress-bar" style="width: 8%"></div></div>
-              <div class="progress-caption"><span><span data-field="percent">8%</span> · <span data-field="bytes">340 MB of 4.3 GB</span></span><span data-field="eta">about 9 min left</span></div>
-              <div class="progress-file" data-field="file">File 2 of 9: text_encoder/model.safetensors</div>
-              <div class="checkpoint-panel-actions">
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download">Cancel download</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <div id="image-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
           <form class="task-form" id="image-form">
@@ -678,8 +592,6 @@ end;</code></pre>
             <div class="mb-3" id="image-checkpoint-choice">
               <label class="form-label" for="image-checkpoint-select">Model</label>
               <select class="form-select" id="image-checkpoint-select">
-                <option value="stable-diffusion-1.5" selected data-example>Stable Diffusion 1.5</option>
-                <option value="qwen-image-2.1" data-example>Qwen-Image 2.1</option>
               </select>
             </div>
             <details class="advanced mb-3" id="image-advanced">
@@ -791,181 +703,31 @@ end;</code></pre>
       <div class="screen-narrow">
         <h1 id="checkpoints-heading" class="screen-heading">Models</h1>
         <div class="checkpoints-summary">
-          <div><svg class="icon"><use href="#icon-folder"/></svg> <span class="visually-hidden">Folder: </span><code id="checkpoints-folder-path" data-example>/home/user/cai-neural-api/checkpoints</code></div>
-          <div><span id="checkpoints-disk-use" data-example>5.3 GB used</span> · <span id="checkpoints-disk-free" data-example>212 GB free</span></div>
+          <div><svg class="icon"><use href="#icon-folder"/></svg> <span class="visually-hidden">Folder: </span><code id="checkpoints-folder-path"></code></div>
+          <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span></div>
         </div>
 
         <section class="checkpoint-group" id="checkpoints-group-chat" aria-labelledby="checkpoints-group-chat-heading">
           <h2 class="checkpoint-group-heading" id="checkpoints-group-chat-heading"><svg class="icon"><use href="#icon-chat"/></svg> Chat</h2>
           <ul class="checkpoint-list" id="checkpoints-list-chat">
-            <li class="checkpoint-entry" data-checkpoint-id="qwen2.5-0.5b-instruct" data-task="chat" data-state="loaded" data-example>
-              <div class="checkpoint-entry-text">
-                <h3 class="checkpoint-entry-name"><span data-field="name">Qwen2.5 0.5B Instruct</span> <span class="badge text-bg-secondary" data-field="recommended">Recommended</span></h3>
-                <p class="checkpoint-entry-description" data-field="description">Small and fast. Good for short questions on any computer.</p>
-                <div class="checkpoint-entry-status">
-                  <span data-field="size">1.0 GB</span> ·
-                  <span data-show-when="not-downloaded">Not downloaded</span>
-                  <span data-show-when="downloading">Downloading</span>
-                  <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
-                  <span data-show-when="loading">Loading into memory</span>
-                  <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-                </div>
-                <div class="checkpoint-entry-download" data-show-when="downloading">
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">0%</span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
-                  <div class="progress-file" data-field="file"></div>
-                </div>
-                <div class="alert alert-danger" role="alert" data-field="error"></div>
-              </div>
-              <div class="checkpoint-entry-action">
-                <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
-              </div>
-            </li>
-            <li class="checkpoint-entry" data-checkpoint-id="qwen2.5-1.5b-instruct" data-task="chat" data-state="not-downloaded" data-example>
-              <div class="checkpoint-entry-text">
-                <h3 class="checkpoint-entry-name"><span data-field="name">Qwen2.5 1.5B Instruct</span> <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span></h3>
-                <p class="checkpoint-entry-description" data-field="description">Better answers, slower. Needs about 4 GB of free memory.</p>
-                <div class="checkpoint-entry-status">
-                  <span data-field="size">3.1 GB</span> ·
-                  <span data-show-when="not-downloaded">Not downloaded</span>
-                  <span data-show-when="downloading">Downloading</span>
-                  <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
-                  <span data-show-when="loading">Loading into memory</span>
-                  <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-                </div>
-                <div class="checkpoint-entry-download" data-show-when="downloading">
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">0%</span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
-                  <div class="progress-file" data-field="file"></div>
-                </div>
-                <div class="alert alert-danger" role="alert" data-field="error"></div>
-              </div>
-              <div class="checkpoint-entry-action">
-                <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
-              </div>
-            </li>
           </ul>
         </section>
 
         <section class="checkpoint-group" id="checkpoints-group-speech" aria-labelledby="checkpoints-group-speech-heading">
           <h2 class="checkpoint-group-heading" id="checkpoints-group-speech-heading"><svg class="icon"><use href="#icon-speak"/></svg> Speak</h2>
           <ul class="checkpoint-list" id="checkpoints-list-speech">
-            <li class="checkpoint-entry" data-checkpoint-id="kokoro-82m" data-task="speech" data-state="not-downloaded" data-example>
-              <div class="checkpoint-entry-text">
-                <h3 class="checkpoint-entry-name"><span data-field="name">Kokoro 82M</span> <span class="badge text-bg-secondary" data-field="recommended">Recommended</span></h3>
-                <p class="checkpoint-entry-description" data-field="description">Clear English speech in several voices.</p>
-                <div class="checkpoint-entry-status">
-                  <span data-field="size">330 MB</span> ·
-                  <span data-show-when="not-downloaded">Not downloaded</span>
-                  <span data-show-when="downloading">Downloading</span>
-                  <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
-                  <span data-show-when="loading">Loading into memory</span>
-                  <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-                </div>
-                <div class="checkpoint-entry-download" data-show-when="downloading">
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">0%</span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
-                  <div class="progress-file" data-field="file"></div>
-                </div>
-                <div class="alert alert-danger" role="alert" data-field="error"></div>
-              </div>
-              <div class="checkpoint-entry-action">
-                <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
-              </div>
-            </li>
           </ul>
         </section>
 
         <section class="checkpoint-group" id="checkpoints-group-music" aria-labelledby="checkpoints-group-music-heading">
           <h2 class="checkpoint-group-heading" id="checkpoints-group-music-heading"><svg class="icon"><use href="#icon-music"/></svg> Music</h2>
           <ul class="checkpoint-list" id="checkpoints-list-music">
-            <li class="checkpoint-entry" data-checkpoint-id="musicgen-small" data-task="music" data-state="downloading" data-example>
-              <div class="checkpoint-entry-text">
-                <h3 class="checkpoint-entry-name"><span data-field="name">MusicGen small</span> <span class="badge text-bg-secondary" data-field="recommended">Recommended</span></h3>
-                <p class="checkpoint-entry-description" data-field="description">Short tunes from a text description, up to 30 seconds.</p>
-                <div class="checkpoint-entry-status">
-                  <span data-field="size">2.4 GB</span> ·
-                  <span data-show-when="not-downloaded">Not downloaded</span>
-                  <span data-show-when="downloading">Downloading</span>
-                  <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
-                  <span data-show-when="loading">Loading into memory</span>
-                  <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-                </div>
-                <div class="checkpoint-entry-download" data-show-when="downloading">
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" data-field="progress"><div class="progress-bar" style="width: 42%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">42%</span> · <span data-field="bytes">1.0 GB of 2.4 GB</span></span><span data-field="eta">about 2 min left</span></div>
-                  <div class="progress-file" data-field="file">File 3 of 7: decoder_model.safetensors</div>
-                </div>
-                <div class="alert alert-danger" role="alert" data-field="error"></div>
-              </div>
-              <div class="checkpoint-entry-action">
-                <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
-              </div>
-            </li>
           </ul>
         </section>
 
         <section class="checkpoint-group" id="checkpoints-group-image" aria-labelledby="checkpoints-group-image-heading">
           <h2 class="checkpoint-group-heading" id="checkpoints-group-image-heading"><svg class="icon"><use href="#icon-image"/></svg> Image</h2>
           <ul class="checkpoint-list" id="checkpoints-list-image">
-            <li class="checkpoint-entry" data-checkpoint-id="stable-diffusion-1.5" data-task="image" data-state="on-disk" data-example>
-              <div class="checkpoint-entry-text">
-                <h3 class="checkpoint-entry-name"><span data-field="name">Stable Diffusion 1.5</span> <span class="badge text-bg-secondary" data-field="recommended">Recommended</span></h3>
-                <p class="checkpoint-entry-description" data-field="description">Pictures up to 768 pixels wide. Runs on most computers.</p>
-                <div class="checkpoint-entry-status">
-                  <span data-field="size">4.3 GB</span> ·
-                  <span data-show-when="not-downloaded">Not downloaded</span>
-                  <span data-show-when="downloading">Downloading</span>
-                  <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
-                  <span data-show-when="loading">Loading into memory</span>
-                  <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-                </div>
-                <div class="checkpoint-entry-download" data-show-when="downloading">
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">0%</span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
-                  <div class="progress-file" data-field="file"></div>
-                </div>
-                <div class="alert alert-danger" role="alert" data-field="error"></div>
-              </div>
-              <div class="checkpoint-entry-action">
-                <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
-              </div>
-            </li>
-            <li class="checkpoint-entry" data-checkpoint-id="qwen-image-2.1" data-task="image" data-state="not-downloaded" data-example>
-              <div class="checkpoint-entry-text">
-                <h3 class="checkpoint-entry-name"><span data-field="name">Qwen-Image 2.1</span> <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span></h3>
-                <p class="checkpoint-entry-description" data-field="description">Sharper pictures and readable text inside images. Needs a large computer and is slow.</p>
-                <div class="checkpoint-entry-status">
-                  <span data-field="size">38 GB</span> ·
-                  <span data-show-when="not-downloaded">Not downloaded</span>
-                  <span data-show-when="downloading">Downloading</span>
-                  <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
-                  <span data-show-when="loading">Loading into memory</span>
-                  <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-                </div>
-                <div class="checkpoint-entry-download" data-show-when="downloading">
-                  <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-                  <div class="progress-caption"><span><span data-field="percent">0%</span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
-                  <div class="progress-file" data-field="file"></div>
-                </div>
-                <div class="alert alert-danger" role="alert" data-field="error">The download stopped at 61% because the internet connection dropped. Press Download to continue from there.</div>
-              </div>
-              <div class="checkpoint-entry-action">
-                <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-                <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
-              </div>
-            </li>
           </ul>
         </section>
       </div>
@@ -1051,6 +813,7 @@ end;</code></pre>
       <div class="checkpoint-entry-status">
         <span data-field="size"></span> ·
         <span data-show-when="not-downloaded">Not downloaded</span>
+        <span data-show-when="partial">Not downloaded · <span data-field="partial-bytes"></span> downloaded</span>
         <span data-show-when="downloading">Downloading</span>
         <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
         <span data-show-when="loading">Loading into memory</span>
@@ -1064,9 +827,10 @@ end;</code></pre>
       <div class="alert alert-danger" role="alert" data-field="error"></div>
     </div>
     <div class="checkpoint-entry-action">
-      <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
+      <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded partial"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
+      <button type="button" class="btn btn-link btn-sm text-danger" data-action="delete" data-show-when="partial">Delete files</button>
     </div>
   </li>
 </template>
@@ -1178,5 +942,6 @@ end;</code></pre>
 <script src="vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js"></script>
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
+<script src="js/checkpoints.js"></script>
 </body>
 </html>

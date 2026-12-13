@@ -6,7 +6,8 @@ generated files of the data folder under /files/. There is no login: it
 listens on 127.0.0.1 by default, so only this computer can reach it.
 
   WebUIServer [--host 127.0.0.1] [--port 8090] [--checkpoint-dir DIR]
-              [--data-dir DIR] [--client-dir DIR] [--debug-endpoints]
+              [--data-dir DIR] [--client-dir DIR] [--catalogue FILE]
+              [--debug-endpoints] [--test-hub-endpoint URL]
 
 The job system (webui/server/uwebuijobs.pas) runs compute jobs one at a time
 on one worker thread and downloads on a second one; the HTTP side
@@ -44,8 +45,8 @@ uses
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, sockets, ssockets,
-  fphttpclient, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
-  uwebuihttp, uwebuidebug;
+  fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralmusicgensession, uwebuioptions, uwebuijobs,
+  uwebuihttp, uwebuidebug, uwebuicheckpoints;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -152,6 +153,52 @@ type
     RunError: string;
   protected
     procedure Execute(); override;
+  end;
+
+  // A stand-in for huggingface.co on 127.0.0.1: serves FakeHubBody's files
+  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL).
+  TFakeHubThread = class(TThread)
+  private
+    FServer: TChatHTTPServer;
+    FIsStopRequested: boolean;
+    FLock: TCriticalSection;
+    FServedPaths: TStringList;
+    procedure ServerIdle(Sender: TObject);
+    procedure ServerRequest(Sender: TObject;
+      var ARequest: TFPHTTPConnectionRequest;
+      var AResponse: TFPHTTPConnectionResponse);
+  protected
+    procedure Execute(); override;
+  public
+    // slow.bin is answered only once this is set (or after 10 s).
+    SlowGate: TEvent;
+    constructor Create(APort: word);
+    destructor Destroy; override;
+    procedure Stop();
+    // How many GETs Path (the URL path) got.
+    function ServedCount(const Path: string): integer;
+  end;
+
+  // A TWebUICheckpointLoader that signals Entered, then waits for Gate.
+  TBlockingLoader = class(TObject)
+  public
+    Entered, Gate: TEvent;
+    LoadedDirs: TStringArray;
+    constructor Create;
+    destructor Destroy; override;
+    function Load(Job: TWebUIJob; const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint;
+  end;
+
+  // Loads LoadId through BeginCheckpointLoad on the compute lane.
+  TLoadAsJob = class(TWebUIJob)
+  protected
+    procedure Execute(); override;
+  public
+    LoadId: string;
+    Catalogue: TWebUICheckpointCatalogue;
+    Slot: TWebUICheckpointSlot;
+    Loader: TBlockingLoader;
   end;
 
 var
@@ -333,6 +380,139 @@ begin
   except
     on E: Exception do RunError := E.ClassName + ': ' + E.Message;
   end;
+end;
+
+const
+  csFakeHubPrefix = '/test/fake/resolve/main/';
+  csFakeHubSlowFile = 'slow.bin';
+
+// The body the fake Hub serves for a URL path; '' = 404.
+function FakeHubBody(const Path: string): string;
+begin
+  if (Path = csFakeHubPrefix + 'config.json') or
+    (Path = '/test/fake2/resolve/main/config.json') then Result := '{}'
+  else if Path = csFakeHubPrefix + 'a.bin' then Result := StringOfChar('a', 100000)
+  else if Path = csFakeHubPrefix + csFakeHubSlowFile then
+    Result := StringOfChar('s', 200000)
+  else if Path = csFakeHubPrefix + 'unet/w.safetensors' then
+    Result := StringOfChar('w', 50000)
+  else if Path = '/test/fake2/resolve/main/voices/af_heart.pt' then
+    Result := StringOfChar('v', 1000)
+  else if Path = '/__url/example.invalid/dict.json' then Result := '{"word": 1}'
+  else Result := '';
+end;
+
+constructor TFakeHubThread.Create(APort: word);
+begin
+  inherited Create(true);
+  FreeOnTerminate := false;
+  FLock := TCriticalSection.Create;
+  FServedPaths := TStringList.Create;
+  SlowGate := TEvent.Create(nil, true, false, '');
+  FServer := TChatHTTPServer.Create(nil);
+  FServer.Address := '127.0.0.1';
+  FServer.Port := APort;
+  FServer.Threaded := true;
+  FServer.AcceptIdleTimeout := 20;
+  FServer.OnAcceptIdle := @ServerIdle;
+  FServer.OnRequest := @ServerRequest;
+end;
+
+destructor TFakeHubThread.Destroy;
+begin
+  FServer.Free;
+  FServedPaths.Free;
+  SlowGate.Free;
+  FLock.Free;
+  inherited Destroy;
+end;
+
+procedure TFakeHubThread.Execute();
+begin
+  try
+    FServer.Active := true;
+  except
+    on E: Exception do WriteLn('fake hub: ', E.Message);
+  end;
+end;
+
+procedure TFakeHubThread.ServerIdle(Sender: TObject);
+begin
+  if FIsStopRequested then FServer.Active := false;
+end;
+
+procedure TFakeHubThread.Stop();
+begin
+  FIsStopRequested := true;
+  WaitFor;
+end;
+
+procedure TFakeHubThread.ServerRequest(Sender: TObject;
+  var ARequest: TFPHTTPConnectionRequest;
+  var AResponse: TFPHTTPConnectionResponse);
+var
+  Body: string;
+begin
+  FLock.Enter;
+  try
+    FServedPaths.Add(ARequest.URI);
+  finally
+    FLock.Leave;
+  end;
+  if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
+    SlowGate.WaitFor(10000);
+  Body := FakeHubBody(ARequest.URI);
+  if Body = '' then
+  begin
+    AResponse.Code := 404;
+    AResponse.Content := 'not found';
+    exit;
+  end;
+  AResponse.Code := 200;
+  AResponse.FreeContentStream := true;
+  AResponse.ContentStream := TStringStream.Create(Body);
+end;
+
+function TFakeHubThread.ServedCount(const Path: string): integer;
+var
+  PathPos: integer;
+begin
+  Result := 0;
+  FLock.Enter;
+  try
+    for PathPos := 0 to FServedPaths.Count - 1 do
+      if FServedPaths[PathPos] = Path then Inc(Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+constructor TBlockingLoader.Create;
+begin
+  inherited Create;
+  Entered := TEvent.Create(nil, true, false, '');
+  Gate := TEvent.Create(nil, true, false, '');
+end;
+
+destructor TBlockingLoader.Destroy;
+begin
+  Entered.Free;
+  Gate.Free;
+  inherited Destroy;
+end;
+
+function TBlockingLoader.Load(Job: TWebUIJob;
+  const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+begin
+  LoadedDirs := Local.SourceDirs;
+  Entered.SetEvent;
+  Gate.WaitFor(10000);
+  Result := TDummyCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
+end;
+
+procedure TLoadAsJob.Execute();
+begin
+  BeginCheckpointLoad(Self, Catalogue, Slot, LoadId, @Loader.Load);
 end;
 
 // A free TCP port on 127.0.0.1 (bound once with port 0, then released); 0 on failure.
@@ -610,10 +790,11 @@ procedure SelfTest();
 
   procedure JobChecks();
   const
-    csSnapshotKeys: array[0..16] of string = ('id', 'kind', 'lane', 'title',
+    csSnapshotKeys: array[0..20] of string = ('id', 'kind', 'lane', 'title',
       'state', 'fraction', 'step', 'step_count', 'detail', 'phases',
       'created_ms', 'started_ms', 'finished_ms', 'error', 'cancel_requested',
-      'queue_position', 'result');
+      'queue_position', 'result', 'bytes_done', 'bytes_total',
+      'bytes_per_second', 'eta_seconds');
   var
     JobSystem: TWebUIJobSystem;
     BlockerJob, DoneJob, FailedJob, RunningJob, QueuedJob, DownloadJob,
@@ -1067,6 +1248,599 @@ procedure SelfTest();
     end;
   end;
 
+  // Deletes Folder and everything below it; a symbolic link is removed, never
+  // followed.
+  procedure RemoveTree(const Folder: string);
+  var
+    Info: TSearchRec;
+    Prefix: string;
+    LinkInfo: Stat;
+  begin
+    if (fpLStat(Folder, LinkInfo) = 0) and fpS_ISLNK(LinkInfo.st_mode) then
+    begin
+      fpUnlink(Folder);
+      exit;
+    end;
+    Prefix := IncludeTrailingPathDelimiter(Folder);
+    if FindFirst(Prefix + '*', faAnyFile, Info) = 0 then
+    try
+      repeat
+        if (Info.Name = '.') or (Info.Name = '..') then continue;
+        if (fpLStat(Prefix + Info.Name, LinkInfo) = 0) and
+          fpS_ISDIR(LinkInfo.st_mode) then RemoveTree(Prefix + Info.Name)
+        else fpUnlink(Prefix + Info.Name);
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+    RemoveDir(Folder);
+  end;
+
+  procedure WriteTextFile(const FileName, Content: string);
+  var
+    Lines: TStringList;
+  begin
+    ForceDirectories(ExtractFileDir(FileName));
+    Lines := TStringList.Create;
+    try
+      Lines.Text := Content;
+      Lines.SaveToFile(FileName);
+    finally
+      Lines.Free;
+    end;
+  end;
+
+  // A catalogue with one recommended entry per task; Extra is appended to the
+  // checkpoints list, Replace* changes the text before parsing.
+  function TestCatalogueText(const Extra, ReplaceFrom, ReplaceTo: string): string;
+  begin
+    Result := '{"version": 1, "checkpoints": [' +
+      '{"id": "fake-a", "name": "Fake A", "task": "chat", "family": "test",' +
+      ' "description": "d", "recommended": true, "size_bytes": 350100,' +
+      ' "sources": [{"repo": "test/fake", "files": ["config.json", "a.bin",' +
+      ' "slow.bin"], "optional_files": ["missing-optional.json"],' +
+      ' "weights": ["unet/w"], "url_files": [{"url":' +
+      ' "https://example.invalid/dict.json", "file": "misaki/dict.json"}]}]},' +
+      '{"id": "fake-b", "name": "Fake B", "task": "music", "family": "test",' +
+      ' "description": "d", "recommended": true, "size_bytes": 50000,' +
+      ' "sources": [{"repo": "test/fake", "files": ["config.json"],' +
+      ' "weights": ["unet/w"]}]},' +
+      '{"id": "fake-c", "name": "Fake C", "task": "speech", "family": "test",' +
+      ' "description": "d", "recommended": true, "size_bytes": 1000,' +
+      ' "sources": [{"repo": "test/fake2", "files": ["config.json"]}],' +
+      ' "voices": {"default": "af_heart", "ids": ["af_heart", "bf_emma"]}},' +
+      '{"id": "fake-d", "name": "Fake D", "task": "image", "family": "test",' +
+      ' "description": "d", "recommended": true, "size_bytes": 1000,' +
+      ' "sources": [{"repo": "test/broken", "files": ["absent.json"]}],' +
+      ' "sizes": [{"name": "Square", "width": 512, "height": 512}]},' +
+      '{"id": "fake-e", "name": "Fake E", "task": "image", "family": "test",' +
+      ' "description": "d", "recommended": false, "size_bytes": 1000,' +
+      ' "sources": [{"repo": "test/fake", "weights": ["absent/w"]}]}' +
+      Extra + ']}';
+    if ReplaceFrom <> '' then
+      Result := StringReplace(Result, ReplaceFrom, ReplaceTo, []);
+  end;
+
+  // Loads Text into a new catalogue; '' when it loads, else the message.
+  function CatalogueError(const Text: string): string;
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+  begin
+    Result := '';
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    try
+      try
+        Catalogue.LoadFromJSONText(Text, 'test.json');
+      except
+        on E: EWebUICatalogueError do Result := E.Message;
+      end;
+    finally
+      Catalogue.Free;
+    end;
+  end;
+
+  procedure CatalogueChecks();
+  const
+    csBadCases: array[0..19, 0..2] of string = (
+      ('"task": "chat"', '"task": "video"', 'entry 1 ("fake-a"), field "task"'),
+      ('"size_bytes": 50000,', '', 'entry 2 ("fake-b"), field "size_bytes" is missing'),
+      ('"recommended": true, "size_bytes": 50000', '"recommended": false, "size_bytes": 50000',
+        'task "music" has 0 entries'),
+      ('"family": "test",', '"family": "test", "colour": 1,', 'field "colour" is not known'),
+      ('"a.bin"', '"../a.bin"', 'item 2: "../a.bin" is not a usable file name'),
+      ('"id": "fake-b"', '"id": "fake-a"', 'entry 2 ("fake-a"), field "id" is used'),
+      ('"id": "fake-b"', '"id": "Fake B"', 'field "id" may hold only'),
+      ('"https://example.invalid', '"file:///etc', 'the url must start with https://'),
+      ('"ids": ["af_heart", "bf_emma"]', '"ids": ["bf_emma"]', 'field "default" must be one of'),
+      ('"sources": [{"repo": "test/fake2"', '"sources": [{"repox": "test/fake2"',
+        'entry 3 ("fake-c"), sources item 1, field "repox" is not known'),
+      ('"version": 1', '"version": 2', 'top level, field "version" must be 1'),
+      ('"version": 1,', '', 'top level, field "version" must be 1'),
+      ('"version": 1', '"version": 1, "extra": 0', 'top level, field "extra" is not known'),
+      ('"id": "fake-b"', '"id": ".."', 'field "id" must not be "." or ".."'),
+      ('"size_bytes": 50000', '"size_bytes": 50000.5', 'field "size_bytes" must be a whole number'),
+      ('"size_bytes": 50000', '"size_bytes": "50000"', 'field "size_bytes" must be a whole number'),
+      ('"size_bytes": 50000', '"size_bytes": 1000000000000000000', 'field "size_bytes" must be a whole number'),
+      ('"https://example.invalid', '"http://example.invalid', 'the url must start with https://'),
+      ('"width": 512', '"width": 512.5', 'fields "width" and "height" must be whole numbers'),
+      ('"files": ["config.json", "a.bin"', '"files": ["config.json", "misaki/dict.json", "a.bin"',
+        'sources item 1 lists the file "misaki/dict.json" twice'));
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    CaseIndex, RepoPos: integer;
+    ErrorText: string;
+    AllMessages, IsSame: boolean;
+    MusicEntry, SpeechEntry: TWebUICheckpointEntry;
+    RepoFiles: TMusicGenRepoFilesArray;
+    ItemList: TWebUICheckpointItems;
+    ItemPos: integer;
+    HasRequiredDefault, HasOptionalOther: boolean;
+  begin
+    Check(CatalogueError(TestCatalogueText('', '', '')) = '',
+      'catalogue: the test catalogue loads');
+    Check(Pos('test.json is not valid JSON', CatalogueError('{"checkpoints": [')) = 1,
+      'catalogue: broken JSON names the file');
+    AllMessages := true;
+    for CaseIndex := 0 to High(csBadCases) do
+    begin
+      ErrorText := CatalogueError(TestCatalogueText('', csBadCases[CaseIndex, 0],
+        csBadCases[CaseIndex, 1]));
+      if Pos(csBadCases[CaseIndex, 2], ErrorText) = 0 then
+      begin
+        AllMessages := false;
+        WriteLn('  case ', CaseIndex + 1, ': "', ErrorText, '"');
+      end;
+    end;
+    Check(AllMessages, Format('catalogue: %d malformed catalogues each name the' +
+      ' entry and the field', [Length(csBadCases)]));
+    ErrorText := CatalogueError(TestCatalogueText(', {"id": "fake-f", "name": "F",' +
+      ' "task": "image", "family": "t", "description": "d", "recommended": true,' +
+      ' "size_bytes": 5, "sources": [{"repo": "t/e", "files": ["x"]}]}', '', ''));
+    Check(Pos('task "image" has 2 entries marked "recommended"', ErrorText) > 0,
+      'catalogue: two recommended entries of one task are refused');
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    try
+      ErrorText := '';
+      try
+        Catalogue.LoadFromFile(WebUIDefaultCatalogueFile());
+      except
+        on E: Exception do ErrorText := E.Message;
+      end;
+      Check((ErrorText = '') and (Catalogue.Count() >= 4) and
+        (Catalogue.Recommended('chat') <> nil) and
+        (Catalogue.Recommended('speech') <> nil) and
+        (Catalogue.Recommended('music') <> nil) and
+        (Catalogue.Recommended('image') <> nil),
+        Format('catalogue: webui/checkpoints.json loads (%d models, one' +
+        ' recommended per task) %s', [Catalogue.Count(), ErrorText]));
+      MusicEntry := Catalogue.Recommended('music');
+      RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
+      IsSame := (MusicEntry <> nil) and
+        (Length(MusicEntry.Sources) = Length(RepoFiles));
+      if IsSame then
+        for RepoPos := 0 to High(RepoFiles) do
+          IsSame := IsSame and (MusicEntry.Sources[RepoPos].RepoId =
+            RepoFiles[RepoPos].RepoId) and
+            (Length(MusicEntry.Sources[RepoPos].FileNames) =
+            Length(RepoFiles[RepoPos].FileNames)) and
+            (Length(MusicEntry.Sources[RepoPos].OptionalFileNames) =
+            Length(RepoFiles[RepoPos].OptionalFileNames));
+      Check(IsSame, 'catalogue: the music sources are MusicGenSessionFiles' +
+        '(DefaultMusicGenRepos)');
+      SpeechEntry := Catalogue.Recommended('speech');
+      HasRequiredDefault := false;
+      HasOptionalOther := false;
+      if SpeechEntry <> nil then
+      begin
+        ItemList := SpeechEntry.Items();
+        for ItemPos := 0 to High(ItemList) do
+        begin
+          if (ItemList[ItemPos].Kind = wciRequired) and
+            (ItemList[ItemPos].FileName = 'voices/' + SpeechEntry.DefaultVoice +
+            '.pt') then HasRequiredDefault := true;
+          if (ItemList[ItemPos].Kind = wciOptional) and
+            (Pos('voices/', ItemList[ItemPos].FileName) = 1) then
+            HasOptionalOther := true;
+        end;
+      end;
+      Check(HasRequiredDefault and HasOptionalOther,
+        'catalogue: the default voice is a required file, the others optional');
+    finally
+      Catalogue.Free;
+    end;
+  end;
+
+  procedure CheckpointLoopbackChecks(const ClientDir: string);
+  var
+    Opt: TWebUIOptions;
+    Catalogue: TWebUICheckpointCatalogue;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    FakeHub: TFakeHubThread;
+    Loader: TBlockingLoader;
+    LoadJob: TLoadAsJob;
+    Fetcher: THubFetcher;
+    UnetDir, IndexFile: string;
+    ClosedPort: integer;
+    TempRoot, CacheRoot, OldCacheDir, BaseURL, HubURL, Headers, Body, Detail,
+      ErrorText, OutsideDir, FakeDir: string;
+    Code, Port, HubPort, FirstJobId, JobId, SecondId: integer;
+    Reply, JobObject, EntryObject: TJSONObject;
+    Fraction: double;
+    StartTick: QWord;
+    BytesOnDisk: int64;
+    Local: TWebUICheckpointLocal;
+    IsSeen: boolean;
+
+    function FakePath(const Repo, FileName: string): string;
+    begin
+      Result := HubLocalPath(Repo, FileName);
+    end;
+
+    // The entry Id of GET /api/checkpoints (owned by Reply, freed by the caller).
+    function ListEntry(const Id: string): TJSONObject;
+    var
+      Entries: TJSONArray;
+      EntryPos: integer;
+    begin
+      Result := nil;
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/checkpoints', '',
+        Code, Headers));
+      if (Reply = nil) or not (Reply.Find('checkpoints') is TJSONArray) then exit;
+      Entries := Reply.Arrays['checkpoints'];
+      for EntryPos := 0 to Entries.Count - 1 do
+        if Entries.Objects[EntryPos].Get('id', '') = Id then
+          Exit(Entries.Objects[EntryPos]);
+    end;
+
+    function EntryState(const Id: string): string;
+    begin
+      EntryObject := ListEntry(Id);
+      if EntryObject = nil then Result := '' else Result := EntryObject.Get('state', '');
+    end;
+
+    function JobSnapshot(Id: integer): TJSONObject;
+    var
+      JobReply: TJSONObject;
+    begin
+      Result := nil;
+      JobReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/jobs/' +
+        IntToStr(Id), '', Code, Headers));
+      if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
+        Result := TJSONObject(JobReply.Objects['job'].Clone);
+      JobReply.Free;
+    end;
+
+    function WaitJob(Id: integer; const Wanted: string; TimeoutMs: integer): boolean;
+    var
+      Snapshot: TJSONObject;
+      State: string;
+    begin
+      StartTick := GetTickCount64();
+      repeat
+        Snapshot := JobSnapshot(Id);
+        State := '';
+        if Snapshot <> nil then State := Snapshot.Get('state', '');
+        if State = 'failed' then ErrorText := Snapshot.Get('error', '');
+        Snapshot.Free;
+        if State = Wanted then Exit(true);
+        Sleep(20);
+      until GetTickCount64() - StartTick > QWord(TimeoutMs);
+      Result := false;
+    end;
+
+    function PostDownload(const Id: string): integer;
+    var
+      PostReply: TJSONObject;
+    begin
+      Result := -1;
+      PostReply := ParseJSONObject(HttpCall('POST', BaseURL + '/api/checkpoints/' +
+        Id + '/download', '', Code, Headers));
+      if (Code = 200) and (PostReply <> nil) and (PostReply.Find('job') is TJSONObject) then
+        Result := PostReply.Objects['job'].Get('id', -1);
+      PostReply.Free;
+    end;
+
+  begin
+    Reply := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-ckpt-%d', [GetProcessID()]);
+    CacheRoot := TempRoot + '/cache';
+    OutsideDir := TempRoot + '/outside';
+    ForceDirectories(CacheRoot);
+    ForceDirectories(OutsideDir);
+    OldCacheDir := HubGetCacheDir;
+    HubSetCacheDir(CacheRoot);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+    SlotEventLog := TStringList.Create;
+    Loader := TBlockingLoader.Create;
+    Port := FindFreeLoopbackPort();
+    HubPort := FindFreeLoopbackPort();
+    Check((Port > 0) and (HubPort > 0) and (HubPort <> Port),
+      Format('models: free ports %d (server) and %d (fake Hub)', [Port, HubPort]));
+    BaseURL := Format('http://127.0.0.1:%d', [Port]);
+    HubURL := Format('http://127.0.0.1:%d', [HubPort]);
+    FakeHub := TFakeHubThread.Create(HubPort);
+    FakeHub.Start;
+    Opt := Default(TWebUIOptions);
+    Opt.Host := '127.0.0.1';
+    Opt.Port := Port;
+    Opt.DataDir := TempRoot + '/data';
+    Opt.ClientDir := ClientDir;
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue, HubURL));
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+    ServerThread.Start;
+    try
+      // State from the disk.
+      StartTick := GetTickCount64();
+      repeat
+        EntryState('fake-a');
+        if Code = 200 then break;
+        Sleep(50);
+      until GetTickCount64() - StartTick > 3000;
+      Check((EntryState('fake-a') = 'missing') and (EntryObject.Get('bytes_on_disk',
+        int64(-1)) = 0) and (Reply.Get('folder', '') = CacheRoot) and
+        (Reply.Get('free_bytes', int64(0)) > 0) and
+        (EntryObject.Find('job_id') is TJSONNull) and
+        (EntryObject.Arrays['folders'].Strings[0] =
+        ExtractFileDir(FakePath('test/fake', 'config.json'))),
+        'models: GET /api/checkpoints: missing, 0 bytes, folder, free space, folders');
+      WriteTextFile(FakePath('test/fake', 'a.bin') + '.part', 'partial');
+      Check((EntryState('fake-a') = 'missing') and
+        (EntryObject.Get('bytes_on_disk', int64(-1)) = 0),
+        'models: a .part file does not count');
+      WriteTextFile(FakePath('test/fake', 'config.json'), '{}');
+      IsSeen := (EntryState('fake-a') = 'partial') and
+        (EntryState('fake-b') = 'partial');
+      BytesOnDisk := EntryObject.Get('bytes_on_disk', int64(0));
+      Check(IsSeen and (BytesOnDisk = 3), Format('models: one file of two' +
+        ' entries makes both partial, %d bytes on disk', [BytesOnDisk]));
+      Check(not Catalogue.ResolveLocal('fake-b', Local, ErrorText) and
+        (Pos('only partly downloaded', ErrorText) > 0) and
+        not Catalogue.ResolveLocal('fake-c', Local, ErrorText) and
+        (Pos('is not downloaded yet', ErrorText) > 0) and
+        not Catalogue.ResolveLocal('nope', Local, ErrorText),
+        'models: ResolveLocal refuses partial, missing and unknown ids in words');
+
+      // Download, dedupe, progress, 409 while downloading, cancel.
+      UnetDir := ExtractFileDir(FakePath('test/fake', 'unet/w.safetensors'));
+      ForceDirectories(UnetDir);
+      FirstJobId := PostDownload('fake-a');
+      SecondId := PostDownload('fake-a');
+      Check((FirstJobId > 0) and (SecondId = FirstJobId),
+        'models: a second download request returns the same job');
+      IsSeen := false;
+      Detail := '';
+      Fraction := -1;
+      StartTick := GetTickCount64();
+      repeat
+        JobObject := JobSnapshot(FirstJobId);
+        if JobObject <> nil then
+        begin
+          Detail := JobObject.Get('detail', '');
+          Fraction := JobObject.Get('fraction', -1.0);
+          IsSeen := Pos(csFakeHubSlowFile, Detail) > 0;
+          JobObject.Free;
+        end;
+        if not IsSeen then Sleep(10);
+      until IsSeen or (GetTickCount64() - StartTick > 5000);
+      Check(IsSeen and (Detail = 'File 3 of 6: slow.bin') and (Fraction > 0) and
+        (Fraction < 1), Format('models: progress "%s", fraction %.2f', [Detail,
+        Fraction]));
+      Check((EntryState('fake-a') = 'downloading') and
+        (EntryObject.Get('job_id', 0) = FirstJobId),
+        'models: the list shows downloading with the job id');
+      Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+      Check((Code = 409) and (Pos('Fake A is downloading', Body) > 0),
+        'models: DELETE while downloading is 409 with a sentence');
+      HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-b', '', Code, Headers);
+      Check((Code = 200) and FileExists(FakePath('test/fake', 'config.json')) and
+        DirectoryExists(UnetDir),
+        'models: deleting another entry keeps a file and a folder the download' +
+        ' will use');
+      HttpCall('POST', BaseURL + '/api/jobs/' + IntToStr(FirstJobId) + '/cancel',
+        '', Code, Headers);
+      // The fake Hub answers slow.bin only now, after the cancel request.
+      FakeHub.SlowGate.SetEvent;
+      Check(WaitJob(FirstJobId, 'cancelled', 5000) and
+        FileExists(FakePath('test/fake', 'a.bin')) and
+        not FileExists(FakePath('test/fake', csFakeHubSlowFile)) and
+        not FileExists(FakePath('test/fake', csFakeHubSlowFile) + '.part') and
+        (EntryState('fake-a') = 'partial'),
+        'models: cancel in the middle keeps finished files, leaves no part file');
+
+      // Retry resumes after the kept files; optional 404 is skipped.
+      JobId := PostDownload('fake-a');
+      ErrorText := '';
+      IsSeen := (JobId > 0) and (JobId <> FirstJobId) and WaitJob(JobId, 'done',
+        10000);
+      Check(IsSeen, 'models: the retry is a new job that ends done ' + ErrorText);
+      JobObject := JobSnapshot(JobId);
+      Check((JobObject <> nil) and (JobObject.Get('fraction', 0.0) = 1.0) and
+        (JobObject.Find('bytes_done') <> nil) and
+        (JobObject.Find('eta_seconds') <> nil),
+        'models: the finished job has fraction 1 and the transfer fields');
+      JobObject.Free;
+      Check(FakeHub.ServedCount(csFakeHubPrefix + 'a.bin') = 1,
+        Format('models: the retry did not fetch a finished file again (%d GETs)',
+        [FakeHub.ServedCount(csFakeHubPrefix + 'a.bin')]));
+      Check(FakeHub.ServedCount(csFakeHubPrefix + 'missing-optional.json') = 1,
+        'models: an optional file that answers 404 is skipped');
+      Check(FileExists(FakePath('test/fake', 'misaki/dict.json')) and
+        (FakeHub.ServedCount('/__url/example.invalid/dict.json') = 1),
+        'models: a URL file comes through the test server''s /__url/ form');
+      IsSeen := EntryState('fake-a') = 'on_disk';
+      // config.json is the 3-byte file written above, kept as found.
+      BytesOnDisk := EntryObject.Get('bytes_on_disk', int64(0));
+      Check(IsSeen and (BytesOnDisk = 3 + 100000 + 200000 + 50000 + 11) and
+        (EntryState('fake-b') = 'on_disk'),
+        Format('models: both entries on disk, %d bytes', [BytesOnDisk]));
+      Check(Catalogue.ResolveLocal('fake-a', Local, ErrorText) and
+        (Local.SourceDirs[0] = ExtractFileDir(FakePath('test/fake', 'config.json'))),
+        'models: ResolveLocal gives the snapshot folder of an on-disk entry');
+
+      JobId := PostDownload('fake-c');
+      Check(WaitJob(JobId, 'done', 5000) and (EntryState('fake-c') = 'on_disk') and
+        (EntryObject.Arrays['voices'].Objects[0].Get('on_disk', false)) and
+        not (EntryObject.Arrays['voices'].Objects[1].Get('on_disk', true)),
+        'models: a missing optional voice is skipped; voices report on_disk');
+      ErrorText := '';
+      JobId := PostDownload('fake-d');
+      IsSeen := WaitJob(JobId, 'failed', 5000);
+      Check(IsSeen and (Pos('has no file absent.json', ErrorText) > 0),
+        'models: a failed download gives a plain sentence: ' + ErrorText);
+      Check((EntryState('fake-d') = 'missing') and
+        (Pos('absent.json', EntryObject.Get('download_error', '')) > 0),
+        'models: the list keeps the failure text in download_error');
+      ErrorText := '';
+      JobId := PostDownload('fake-e');
+      IsSeen := WaitJob(JobId, 'failed', 5000);
+      Check(IsSeen and (Pos('has no file absent/w.safetensors.index.json or' +
+        ' absent/w.safetensors.', ErrorText) > 0),
+        'models: no weights names the layouts tried: ' + ErrorText);
+      ClosedPort := FindFreeLoopbackPort();
+      Fetcher := THubFetcher.Create();
+      ErrorText := '';
+      StartTick := GetTickCount64();
+      try
+        Fetcher.Endpoint := Format('http://127.0.0.1:%d', [ClosedPort]);
+        try
+          Fetcher.FetchFile('test/closed', 'config.json');
+        except
+          on E: Exception do
+            ErrorText := DownloadFailureText(Catalogue.FindById('fake-e'),
+              'config.json', E);
+        end;
+      finally
+        Fetcher.Free;
+      end;
+      Check((Pos('the connection to the download server failed. Check the' +
+        ' internet connection', ErrorText) > 0) and
+        (GetTickCount64() - StartTick < 3000),
+        Format('models: a refused connection gives the connection sentence in' +
+        ' %d ms: %s', [GetTickCount64() - StartTick, ErrorText]));
+
+      // A bad shard index: GET and DELETE still work, the layout is incomplete.
+      IndexFile := FakePath('test/fake', 'absent/w.safetensors.index.json');
+      WriteTextFile(IndexFile,
+        '{"weight_map": {"a": "../../../outside.safetensors"}}');
+      Check((EntryState('fake-e') = 'partial') and (Code = 200),
+        'models: an index with a "../" shard name makes the entry partial');
+      fpChmod(IndexFile, 0);
+      Check((EntryState('fake-e') = 'partial') and (Code = 200),
+        'models: an unreadable index makes the entry partial');
+      fpChmod(IndexFile, &644);
+      HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-e', '', Code, Headers);
+      Check((Code = 200) and not FileExists(IndexFile) and
+        (EntryState('fake-e') = 'missing'),
+        'models: DELETE removes the entry with a bad index');
+
+      // A reserved id, a load in progress and a loaded model block DELETE.
+      Catalogue.FilesLock.Enter;
+      Catalogue.Reserve('fake-a');
+      Catalogue.FilesLock.Leave;
+      Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+      Catalogue.Unreserve('fake-a');
+      Check((Code = 409) and (Pos('Fake A is in use by a job', Body) > 0) and
+        FileExists(FakePath('test/fake', 'a.bin')),
+        'models: DELETE of a reserved id is 409 and deletes nothing');
+      LoadJob := TLoadAsJob.Create('load', 'Load', wjlCompute);
+      LoadJob.LoadId := 'fake-a';
+      LoadJob.Catalogue := Catalogue;
+      LoadJob.Slot := JobSystem.CheckpointSlot;
+      LoadJob.Loader := Loader;
+      JobSystem.SubmitHeld(LoadJob);
+      IsSeen := Loader.Entered.WaitFor(5000) = wrSignaled;
+      Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+      Check(IsSeen and Catalogue.IsReserved('fake-a') and (Code = 409) and
+        (Pos('in use by a job', Body) > 0),
+        'models: DELETE while BeginCheckpointLoad runs is 409');
+      Loader.Gate.SetEvent;
+      LoadJob.WaitUntilFinished(5000);
+      Check((LoadJob.State = wjsDone) and not Catalogue.IsReserved('fake-a') and
+        (Length(Loader.LoadedDirs) = 1) and (Loader.LoadedDirs[0] =
+        ExtractFileDir(FakePath('test/fake', 'config.json'))),
+        'models: BeginCheckpointLoad passes the folders and releases the id');
+      LoadJob.Release();
+      Check(EntryState('fake-a') = 'loaded', 'models: the slot''s entry is "loaded"');
+      Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+      Check((Code = 409) and (Pos('in use by a job', Body) > 0),
+        'models: DELETE of the loaded model is 409 with a sentence');
+      LoadJob := TLoadAsJob.Create('load', 'Load', wjlCompute);
+      LoadJob.LoadId := 'fake-e';
+      LoadJob.Catalogue := Catalogue;
+      LoadJob.Slot := JobSystem.CheckpointSlot;
+      LoadJob.Loader := Loader;
+      JobSystem.SubmitHeld(LoadJob);
+      LoadJob.WaitUntilFinished(5000);
+      Check((LoadJob.State = wjsFailed) and
+        (Pos('Fake E is not downloaded yet', LoadJob.ErrorText()) > 0) and
+        not Catalogue.IsReserved('fake-e'),
+        'models: BeginCheckpointLoad of a missing model fails in words: ' +
+        LoadJob.ErrorText());
+      LoadJob.Release();
+      Reply.Free;
+      Reply := ParseJSONObject(HttpCall('POST', BaseURL + '/api/unload', '', Code,
+        Headers));
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      Check(WaitJob(JobId, 'done', 5000) and (EntryState('fake-a') = 'on_disk'),
+        'models: POST /api/unload empties the slot');
+      Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
+      Check((Code = 200) and not FileExists(FakePath('test/fake', 'a.bin')) and
+        FileExists(FakePath('test/fake', 'config.json')) and
+        FileExists(FakePath('test/fake', 'unet/w.safetensors')) and
+        not DirectoryExists(ExtractFileDir(FakePath('test/fake', 'misaki/dict.json')))
+        and (EntryState('fake-b') = 'on_disk'),
+        'models: DELETE removes own files and empty folders, keeps files of' +
+        ' another on-disk entry');
+      HttpCall('DELETE', BaseURL + '/api/checkpoints/nope', '', Code, Headers);
+      Check(Code = 404, 'models: DELETE of an unknown id is 404');
+
+      // Path safety: a symbolic link inside the folder is not followed.
+      FakeDir := ExtractFileDir(ExtractFileDir(FakePath('test/fake2', 'config.json')));
+      Check(RenameFile(FakeDir, OutsideDir + '/fake2') and
+        (fpSymlink(PChar(OutsideDir + '/fake2'), PChar(FakeDir)) = 0),
+        'models: the repo folder of fake-c is now a link to a folder outside');
+      Check(not IsSafeCheckpointPath(CacheRoot, FakePath('test/fake2',
+        'config.json'), ErrorText) and (ErrorText = FakeDir) and
+        not IsSafeCheckpointPath(CacheRoot, CacheRoot + '/../x', ErrorText) and
+        IsSafeCheckpointPath(CacheRoot, FakePath('test/fake', 'config.json'),
+        ErrorText), 'models: IsSafeCheckpointPath refuses links and ..');
+      Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-c', '', Code, Headers);
+      Check((Code = 409) and (Pos('Fake C was not deleted: ' + FakeDir +
+        ' is a link to another place', Body) > 0) and
+        FileExists(OutsideDir + '/fake2/main/config.json'),
+        'models: DELETE behind a link is 409 and names the link: ' + Body);
+    finally
+      FreeAndNil(Reply);
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      FakeHub.Stop();
+      FakeHub.Free;
+      Handler.Free;
+      JobSystem.Free;
+      Catalogue.Free;
+      Loader.Free;
+      FreeAndNil(SlotEventLog);
+      HubSetCacheDir(OldCacheDir);
+      // The cache first: FindFirst skips the link once its target is gone.
+      RemoveTree(CacheRoot);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -1082,6 +1856,8 @@ begin
     JobChecks();
     SlotChecks();
     if ClientDir <> '' then LoopbackChecks(ClientDir);
+    CatalogueChecks();
+    if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
@@ -1102,6 +1878,7 @@ var
   JobSystem: TWebUIJobSystem;
   Handler: TWebUIHTTPHandler;
   Server: TChatHTTPServer;
+  Catalogue: TWebUICheckpointCatalogue;
   OutputsDir: string;
   ArgPos: integer;
 begin
@@ -1127,7 +1904,19 @@ begin
     Halt(0);
   end;
   if Opt.CheckpointDir <> '' then HubSetCacheDir(Opt.CheckpointDir);
+  // An absolute folder: the delete rules compare expanded paths.
+  HubSetCacheDir(ExpandFileName(HubGetCacheDir));
   // Every Halt comes before the job system exists: no worker thread is left.
+  Catalogue := TWebUICheckpointCatalogue.Create;
+  try
+    Catalogue.LoadFromFile(Opt.CatalogueFile);
+  except
+    on E: EWebUICatalogueError do
+    begin
+      WriteLn(StdErr, 'Error: ', E.Message);
+      Halt(1);
+    end;
+  end;
   OutputsDir := IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIOutputsFolder;
   if not ForceDirectories(OutputsDir) then
   begin
@@ -1138,6 +1927,8 @@ begin
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   if Opt.DebugEndpoints then Handler.AddFeature(TWebUIDebugFeature.Create);
+  Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue,
+    Opt.TestHubEndpoint));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   try
     WriteLn(Format('%s %s: open http://%s:%d/ in a browser (Ctrl+C stops)',
@@ -1148,6 +1939,11 @@ begin
     WriteLn('Checkpoint folder: ', ExcludeTrailingPathDelimiter(HubGetCacheDir));
     WriteLn('Data folder:       ', Opt.DataDir);
     WriteLn('Browser files:     ', Opt.ClientDir);
+    WriteLn('Model list:        ', Opt.CatalogueFile, ' (', Catalogue.Count(),
+      ' models)');
+    if Opt.TestHubEndpoint <> '' then
+      WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
+        ' (not huggingface.co)');
     if Opt.DebugEndpoints then
       WriteLn('Debug endpoints:   POST /api/debug/job is enabled');
     Flush(Output);
@@ -1174,5 +1970,7 @@ begin
     SignalStopHandler := nil;
     Handler.Free;
     JobSystem.Free;
+    // Download jobs point at catalogue entries until the job system is gone.
+    Catalogue.Free;
   end;
 end.

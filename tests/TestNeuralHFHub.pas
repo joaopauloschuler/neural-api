@@ -89,6 +89,11 @@ type
     procedure TestFetcherHandlerExceptionPassesThrough;
     procedure TestFetcherRemoteFileSizeRedirects;
     procedure TestFetcherFetchModel;
+    procedure TestIndexShardPathsKeepTheFolder;
+    procedure TestFetcherFetchWeightsShardedSubfolder;
+    procedure TestFetcherFetchURL;
+    procedure TestFetchURLFollowsRelativeRedirect;
+    procedure TestErrorStatusAndBadIndex;
   end;
 
 implementation
@@ -97,6 +102,11 @@ const
   TestRepoId = 'test-user/test-repo';
   TestRepoPrefix = '/test-user/test-repo/resolve/main/';
   TestWeightsBytes = 262144;
+  TestUnetIndexName = 'unet/diffusion_pytorch_model.safetensors.index.json';
+  // Served outside the repo prefix, for THubFetcher.FetchURL.
+  TestExternalPath = '/external/data/dictionary.json';
+  TestExternalBody = '{"word": "reading"}';
+  TestExternalMovedPath = '/external/moved/dictionary.json';
 
 // Body the loopback server serves for a file name; '' means 404.
 function TestFileBody(const FileName: string): string;
@@ -108,6 +118,13 @@ begin
   else if FileName = 'short.bin' then Result := StringOfChar('s', 1000)
   else if FileName = 'unet/config.json' then Result := '{"served": "unet"}'
   else if FileName = 'model.safetensors' then Result := 'safetensors bytes'
+  else if FileName = TestUnetIndexName then
+    Result := '{"weight_map": {"a": "diffusion_pytorch_model-00001-of-00002' +
+      '.safetensors", "b": "diffusion_pytorch_model-00002-of-00002' +
+      '.safetensors"}}'
+  else if (FileName = 'unet/diffusion_pytorch_model-00001-of-00002.safetensors')
+    or (FileName = 'unet/diffusion_pytorch_model-00002-of-00002.safetensors') then
+    Result := 'shard of ' + FileName
   else if FileName = 'weights.bin' then
   begin
     SetLength(Result, TestWeightsBytes);
@@ -173,6 +190,24 @@ var
   FileName, Body: string;
 begin
   FileName := ARequest.URI;
+  if (FileName = TestExternalMovedPath) and (ARequest.Method = 'GET') then
+  begin
+    // The dataset form of huggingface.co: 307 with a relative Location.
+    ServedGetPaths.Add(FileName);
+    AResponse.Code := 307;
+    AResponse.CodeText := 'Temporary Redirect';
+    AResponse.Location := TestExternalPath;
+    AResponse.Content := '';
+    Exit;
+  end;
+  if (FileName = TestExternalPath) and (ARequest.Method = 'GET') then
+  begin
+    ServedGetPaths.Add(FileName);
+    AResponse.Code := 200;
+    AResponse.FreeContentStream := True;
+    AResponse.ContentStream := TStringStream.Create(TestExternalBody);
+    Exit;
+  end;
   if Pos(TestRepoPrefix, FileName) = 1 then
     Delete(FileName, 1, Length(TestRepoPrefix))
   else
@@ -766,6 +801,194 @@ begin
     FileExists(HubLocalPath(TestRepoId, HubTokenizerJsonFileName)));
   AssertEquals('GETs served', 2, FServerThread.ServedGetPaths.Count);
   AssertTrue('progress reported', Length(FProgressLog) > 0);
+end;
+
+procedure TTestNeuralHFHub.TestIndexShardPathsKeepTheFolder;
+var
+  Shards: TStringArray;
+begin
+  Shards := HubIndexShardPaths(TestUnetIndexName,
+    TestFileBody(TestUnetIndexName));
+  AssertEquals(2, Length(Shards));
+  AssertEquals('unet/diffusion_pytorch_model-00001-of-00002.safetensors',
+    Shards[0]);
+  Shards := HubIndexShardPaths('model.safetensors.index.json',
+    TestFileBody(TestUnetIndexName));
+  AssertEquals('a root index adds no folder',
+    'diffusion_pytorch_model-00002-of-00002.safetensors', Shards[1]);
+  AssertTrue(HubIsShardIndexName(TestUnetIndexName));
+  AssertFalse(HubIsShardIndexName('model.safetensors'));
+  AssertFalse(HubIsShardIndexName('.index.json'));
+end;
+
+// The index layout comes first; its shards land beside it in unet/.
+procedure TTestNeuralHFHub.TestFetcherFetchWeightsShardedSubfolder;
+var
+  Fetcher: THubFetcher;
+  LocalIndex: string;
+  LocalFiles: TStringArray;
+const
+  csLayouts: array[0..1] of string = (TestUnetIndexName,
+    'unet/diffusion_pytorch_model.safetensors');
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    AssertFalse('nothing local yet', HubLocalWeightFiles(TestRepoId, csLayouts,
+      LocalFiles));
+    LocalIndex := Fetcher.FetchWeights(TestRepoId, csLayouts);
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals(HubLocalPath(TestRepoId, TestUnetIndexName), LocalIndex);
+  AssertEquals('shard of unet/diffusion_pytorch_model-00002-of-00002.safetensors',
+    ReadWholeFile(HubLocalPath(TestRepoId,
+    'unet/diffusion_pytorch_model-00002-of-00002.safetensors')));
+  AssertEquals('index and two shards were requested', 3,
+    FServerThread.ServedGetPaths.Count);
+  AssertTrue('complete in the cache', HubLocalWeightFiles(TestRepoId, csLayouts,
+    LocalFiles));
+  AssertEquals(3, Length(LocalFiles));
+  AssertEquals(TestUnetIndexName, LocalFiles[0]);
+  DeleteFile(HubLocalPath(TestRepoId,
+    'unet/diffusion_pytorch_model-00001-of-00002.safetensors'));
+  AssertFalse('a missing shard makes it incomplete',
+    HubLocalWeightFiles(TestRepoId, csLayouts, LocalFiles));
+  Fetcher := THubFetcher.Create;
+  try
+    Fetcher.Endpoint := FEndpoint;
+    try
+      Fetcher.FetchWeights(TestRepoId, ['none.safetensors']);
+      Fail('FetchWeights must raise when no layout exists');
+    except
+      on E: EHubError do
+        AssertTrue(E.Message, Pos('none.safetensors', E.Message) > 0);
+    end;
+  finally
+    Fetcher.Free;
+  end;
+end;
+
+procedure TTestNeuralHFHub.TestFetcherFetchURL;
+var
+  Fetcher: THubFetcher;
+  LocalPath: string;
+  IsRefused: boolean;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    LocalPath := Fetcher.FetchURL(FEndpoint + TestExternalPath, TestRepoId,
+      'misaki/dictionary.json');
+    AssertEquals(HubLocalPath(TestRepoId, 'misaki/dictionary.json'), LocalPath);
+    AssertEquals(TestExternalBody, ReadWholeFile(LocalPath));
+    AssertTrue('progress names the cache file',
+      FProgressLog[High(FProgressLog)].FileName = 'misaki/dictionary.json');
+    Fetcher.FetchURL(FEndpoint + TestExternalPath, TestRepoId,
+      'misaki/dictionary.json');
+    AssertEquals('the second call is a cache hit', 1,
+      FServerThread.ServedGetPaths.Count);
+    IsRefused := false;
+    try
+      Fetcher.FetchURL(FEndpoint + '/external/missing.json', TestRepoId,
+        'misaki/missing.json');
+    except
+      on E: EHubError do IsRefused := E.Status = 404;
+    end;
+    AssertTrue('a 404 raises EHubError with Status 404', IsRefused);
+    AssertFalse('a 404 leaves no file', FileExists(HubLocalPath(TestRepoId,
+      'misaki/missing.json')) or FileExists(HubLocalPath(TestRepoId,
+      'misaki/missing.json') + '.part'));
+    IsRefused := false;
+    try
+      Fetcher.FetchURL('file:///etc/passwd', TestRepoId, 'misaki/passwd');
+    except
+      on E: EHubError do IsRefused := true;
+    end;
+    AssertTrue('a non-http URL is refused', IsRefused);
+    IsRefused := false;
+    try
+      Fetcher.FetchURL('http://127.0.0.1:1/x.json', TestRepoId, 'misaki/x.json');
+    except
+      on E: EHubError do IsRefused := Pos('not an https URL', E.Message) > 0;
+    end;
+    AssertTrue('an http URL outside Endpoint is refused', IsRefused);
+  finally
+    Fetcher.Free;
+  end;
+end;
+
+procedure TTestNeuralHFHub.TestFetchURLFollowsRelativeRedirect;
+var
+  Fetcher: THubFetcher;
+  LocalPath: string;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    LocalPath := Fetcher.FetchURL(FEndpoint + TestExternalMovedPath, TestRepoId,
+      'misaki/moved.json');
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals(TestExternalBody, ReadWholeFile(LocalPath));
+  AssertEquals('the 307 and its target were requested', 2,
+    FServerThread.ServedGetPaths.Count);
+  AssertEquals(TestExternalPath, FServerThread.ServedGetPaths[1]);
+end;
+
+// Status on network errors; a malformed index never counts as complete.
+procedure TTestNeuralHFHub.TestErrorStatusAndBadIndex;
+var
+  Fetcher: THubFetcher;
+  ErrorStatus: integer;
+  IsComplete, IsRefused: boolean;
+  LayoutFiles: TStringArray;
+  NoWeightsCount: integer;
+begin
+  Fetcher := THubFetcher.Create;
+  try
+    Fetcher.Endpoint := 'http://127.0.0.1:1';
+    ErrorStatus := -2;
+    try
+      Fetcher.FetchFile(TestRepoId, 'config.json');
+    except
+      on E: EHubError do ErrorStatus := E.Status;
+    end;
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals('connection refused is HubStatusConnection', HubStatusConnection,
+    ErrorStatus);
+  NoWeightsCount := -1;
+  Fetcher := CreateTestFetcher;
+  try
+    try
+      Fetcher.FetchWeights(TestRepoId, ['none.safetensors', 'none.bin']);
+    except
+      on E: EHubNoWeights do NoWeightsCount := Length(E.TriedNames);
+    end;
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals('EHubNoWeights lists the layouts tried', 2, NoWeightsCount);
+  IsRefused := false;
+  try
+    HubIndexShardPaths('unet/x.index.json',
+      '{"weight_map": {"a": "../../../etc/passwd"}}');
+  except
+    on EHubError do IsRefused := true;
+  end;
+  AssertTrue('a shard name that leaves the folder is refused', IsRefused);
+  ForceDirectories(ExtractFileDir(HubLocalPath(TestRepoId, TestUnetIndexName)));
+  with TStringList.Create do
+  try
+    Text := '{"weight_map": {"a": "../../../x.safetensors"}}';
+    SaveToFile(HubLocalPath(TestRepoId, TestUnetIndexName));
+  finally
+    Free;
+  end;
+  LayoutFiles := HubLocalLayoutFiles(TestRepoId, TestUnetIndexName, IsComplete);
+  AssertFalse('a bad index in the cache is incomplete', IsComplete);
+  AssertEquals(1, Length(LayoutFiles));
+  AssertEquals(-1, HubLocalFileSize(HubLocalPath(TestRepoId, 'nothing.bin')));
 end;
 
 initialization

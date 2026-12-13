@@ -126,6 +126,13 @@
     return root.querySelector('[data-field="' + name + '"]');
   }
 
+  // Sets text only when it changed, so a role="alert" element is not read out again.
+  function setTextIfChanged(element, text) {
+    if (element.textContent !== text) {
+      element.textContent = text;
+    }
+  }
+
   // Sets the text of every [data-field] named by a key of values; undefined keys are skipped.
   function fillFields(root, values) {
     Object.keys(values).forEach(function (name) {
@@ -133,9 +140,32 @@
         return;
       }
       root.querySelectorAll('[data-field="' + name + '"]').forEach(function (element) {
-        element.textContent = values[name] === null ? '' : String(values[name]);
+        setTextIfChanged(element, values[name] === null ? '' : String(values[name]));
       });
     });
+  }
+
+  var disabledReasons = new WeakMap();
+
+  // The one way to disable a button for a reason: key names the caller, text the reason
+  // (null or '' clears it). Disabled while any reason is set; the first shows in its aria-describedby element.
+  function setDisabledReason(button, key, text) {
+    var reasons = disabledReasons.get(button);
+    if (!reasons) {
+      reasons = new Map();
+      disabledReasons.set(button, reasons);
+    }
+    if (text) {
+      reasons.set(key, String(text));
+    } else {
+      reasons.delete(key);
+    }
+    button.disabled = reasons.size > 0;
+    var reasonId = button.getAttribute('aria-describedby');
+    var reasonElement = reasonId ? byId(reasonId) : null;
+    if (reasonElement) {
+      setTextIfChanged(reasonElement, reasons.size > 0 ? reasons.values().next().value : '');
+    }
   }
 
   // Sets a .progress element: fraction 0..1, or null/undefined for indeterminate.
@@ -195,6 +225,8 @@
   webui.cloneTemplateElements = cloneTemplateElements;
   webui.field = field;
   webui.fillFields = fillFields;
+  webui.setTextIfChanged = setTextIfChanged;
+  webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
   webui.confirm = confirmAction;
@@ -516,9 +548,13 @@
     return 'after ' + formatClock(jobElapsedMs(job));
   }
 
+  // The server's estimate when it sends one (downloads), else from the elapsed time.
   function jobEtaText(job) {
     if (job.state !== 'running') {
       return '';
+    }
+    if (job.eta_seconds !== null && job.eta_seconds !== undefined) {
+      return formatEta(job.eta_seconds);
     }
     return formatEta(estimateSecondsLeft(jobElapsedMs(job), job.fraction));
   }

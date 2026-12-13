@@ -42,6 +42,11 @@ const
   csWebUIJobMaxWaitMs = 3600 * 1000;
   // Lines kept in a job's phase log; later lines are dropped.
   csWebUIJobMaxPhases = 200;
+  // Transfer rate samples: one per csWebUIRateSampleMs, the rate over the
+  // last csWebUIRateWindowMs.
+  csWebUIRateSampleMs = 250;
+  csWebUIRateWindowMs = 8000;
+  csWebUIRateSampleCount = csWebUIRateWindowMs div csWebUIRateSampleMs + 1;
 
 type
   TWebUIJobState = (wjsQueued, wjsRunning, wjsDone, wjsFailed, wjsCancelled);
@@ -56,6 +61,11 @@ type
   TWebUICancelTarget = procedure of object;
 
   TWebUIJobList = class;
+
+  TWebUIRateSample = record
+    Tick: QWord;
+    TransferredBytes: int64;
+  end;
 
   // One unit of work. Later steps subclass it and override Execute. The job
   // list owns one reference; FindById hands out another (Release it).
@@ -72,6 +82,12 @@ type
     FStepIndex: integer;
     FStepCount: integer;        // 0 = the job reports no steps
     FDetail: string;
+    FBytesDone: int64;          // < 0 = the job reports no bytes
+    FBytesTotal: int64;         // < 0 = unknown
+    FRateSamples: array[0..csWebUIRateSampleCount - 1] of TWebUIRateSample;
+    FRateSampleCount: integer;
+    FRateSampleNext: integer;   // ring position of the next sample
+    FTransferredBytes: int64;   // the latest report, between samples too
     FPhases: TStringList;
     FCreatedMs: int64;
     FStartedMs: int64;          // 0 = not started
@@ -92,6 +108,9 @@ type
     // Cancel request; true when the job was queued or running.
     function RequestCancel(): boolean;
     function SnapshotJSON(QueuePosition: integer): TJSONObject;
+    // Bytes per second over the window up to now, so a stall lowers it;
+    // < 0 while too early to tell.
+    function BytesPerSecond(): double;
   protected
     // The work, on the lane's thread. ReportProgress as it goes; stop early
     // when CancelRequested. An exception ends the job as failed (its Message).
@@ -110,6 +129,9 @@ type
     procedure ReportProgress(Fraction: double; StepIndex, StepCount: integer;
       const Detail: string);
     procedure ReportDetail(const Detail: string);
+    // BytesDone of BytesTotal (< 0 = unknown) for the snapshot; the rate and
+    // ETA use TransferredBytes, the bytes moved by this job (not found ready).
+    procedure ReportTransfer(BytesDone, BytesTotal, TransferredBytes: int64);
     // Appends one line to the phase log ("Unloaded X", "Reading weights").
     procedure AddPhase(const Line: string);
     // Raises EWebUIJobCancelled when a cancel was requested.
@@ -288,6 +310,8 @@ begin
   FLane := ALane;
   FState := wjsQueued;
   FFraction := -1;
+  FBytesDone := -1;
+  FBytesTotal := -1;
   FPhases := TStringList.Create;
   FResultData := TJSONObject.Create();
   FFinishedEvent := TEvent.Create(nil, true, false, '');
@@ -392,6 +416,58 @@ begin
   finally
     FLock.Leave;
   end;
+end;
+
+procedure TWebUIJob.ReportTransfer(BytesDone, BytesTotal,
+  TransferredBytes: int64);
+var
+  NowTick: QWord;
+  LastPos: integer;
+begin
+  NowTick := GetTickCount64();
+  FLock.Enter;
+  try
+    FBytesDone := BytesDone;
+    FBytesTotal := BytesTotal;
+    FTransferredBytes := TransferredBytes;
+    LastPos := (FRateSampleNext + csWebUIRateSampleCount - 1) mod
+      csWebUIRateSampleCount;
+    if (FRateSampleCount > 0) and
+      (NowTick - FRateSamples[LastPos].Tick < csWebUIRateSampleMs) then exit;
+    FRateSamples[FRateSampleNext].Tick := NowTick;
+    FRateSamples[FRateSampleNext].TransferredBytes := TransferredBytes;
+    FRateSampleNext := (FRateSampleNext + 1) mod csWebUIRateSampleCount;
+    if FRateSampleCount < csWebUIRateSampleCount then Inc(FRateSampleCount);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+// Caller holds FLock. From the oldest sample within the window to now; with
+// no sample in the window (a long stall) from the newest one.
+function TWebUIJob.BytesPerSecond(): double;
+var
+  NewestPos, OldestPos, SamplePos, CandidatePos: integer;
+  NowTick, ElapsedMs: QWord;
+begin
+  Result := -1;
+  if FRateSampleCount < 2 then exit;
+  NowTick := GetTickCount64();
+  NewestPos := (FRateSampleNext + csWebUIRateSampleCount - 1) mod
+    csWebUIRateSampleCount;
+  OldestPos := NewestPos;
+  for SamplePos := 1 to FRateSampleCount - 1 do
+  begin
+    CandidatePos := (NewestPos + csWebUIRateSampleCount - SamplePos) mod
+      csWebUIRateSampleCount;
+    if NowTick - FRateSamples[CandidatePos].Tick > csWebUIRateWindowMs then break;
+    OldestPos := CandidatePos;
+  end;
+  ElapsedMs := NowTick - FRateSamples[OldestPos].Tick;
+  // A rate over less than a second jumps too much to show.
+  if ElapsedMs < 1000 then exit;
+  Result := (FTransferredBytes - FRateSamples[OldestPos].TransferredBytes) *
+    1000.0 / ElapsedMs;
 end;
 
 procedure TWebUIJob.AddPhase(const Line: string);
@@ -536,6 +612,15 @@ function TWebUIJob.SnapshotJSON(QueuePosition: integer): TJSONObject;
 var
   Phases: TJSONArray;
   PhasePos: integer;
+  Rate: double;
+
+  // A byte count, null when negative (unknown).
+  function BytesJSON(Bytes: int64): TJSONData;
+  begin
+    if Bytes < 0 then Result := TJSONNull.Create()
+    else Result := TJSONInt64Number.Create(Bytes);
+  end;
+
 begin
   FLock.Enter;
   try
@@ -560,6 +645,23 @@ begin
     Result.Add('started_ms', TimeStampJSON(FStartedMs));
     Result.Add('finished_ms', TimeStampJSON(FFinishedMs));
     Result.Add('result', FResultData.Clone);
+    Result.Add('bytes_done', BytesJSON(FBytesDone));
+    Result.Add('bytes_total', BytesJSON(FBytesTotal));
+    Rate := -1;
+    if FState = wjsRunning then Rate := BytesPerSecond();
+    if Rate < 0 then
+    begin
+      Result.Add('bytes_per_second', TJSONNull.Create());
+      Result.Add('eta_seconds', TJSONNull.Create());
+    end
+    else
+    begin
+      Result.Add('bytes_per_second', TJSONInt64Number.Create(Round(Rate)));
+      if (Rate > 0) and (FBytesTotal >= FBytesDone) and (FBytesDone >= 0) then
+        Result.Add('eta_seconds', TJSONInt64Number.Create(
+          Round((FBytesTotal - FBytesDone) / Rate)))
+      else Result.Add('eta_seconds', TJSONNull.Create());
+    end;
   finally
     FLock.Leave;
   end;

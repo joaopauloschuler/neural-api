@@ -9,6 +9,7 @@ generation on this computer, without a login. `WebUIServer` (Pascal, in
 | --- | --- |
 | `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
 | `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap; see `DESIGN.md` |
+| `checkpoints.json` | The model list the server offers (below) |
 
 ## Build
 
@@ -44,7 +45,9 @@ bin/x86_64-linux/bin/WebUIServer
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
 | `--data-dir DIR` | Data folder. Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
+| `--catalogue FILE` | The model list (below). Default: `webui/checkpoints.json`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the entry and the field |
 | `--debug-endpoints` | Enables `POST /api/debug/job` (below). Off by default |
+| `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
 | `--selftest` | Offline checks (no checkpoint, no internet); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
@@ -166,6 +169,8 @@ last 50 finished jobs. A job:
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
 | `result` | Object the job fills, e.g. output file URLs under `/files/` |
+| `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
+| `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
 ### `GET /api/jobs/<id>`
 
@@ -179,6 +184,116 @@ running job gets `cancel_requested`, its cancel target is called (first
 request only), and it ends at its next check. A cancel that arrives before the
 job finishes always ends it as `cancelled`, whatever `Execute` then does. 404
 for an unknown id, 409 when the job has already finished.
+
+### Model list (`webui/checkpoints.json`)
+
+Read once at start (`TWebUICheckpointCatalogue.LoadFromFile`). An unknown
+field is an error, so a typing mistake is not silently ignored; the top level
+holds only `version` (must be 1) and `checkpoints`. Sizes are whole numbers of
+bytes from 1 to 100 TB, `width` / `height` whole numbers from 16 to 8192, an
+id is never `.` or `..`, and one source never lists the same file twice
+(across `files`, `optional_files`, `weights`, `url_files`, the voices, and
+`config.json` plus the weights layouts of `model_repo`).
+
+```jsonc
+{"version": 1, "checkpoints": [{
+  "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
+  "name": "Qwen2.5 0.5B Instruct",
+  "task": "chat",                          // chat | speech | music | image
+  "family": "chat-engine",                 // which loader step 7..10 uses
+  "description": "One plain sentence.",
+  "recommended": true,                     // exactly one per task
+  "size_bytes": 1000000000,                // download size
+  "ram_bytes": 2500000000,                 // optional
+  "licence": "CC-BY-NC: ...",              // optional; a short licence note
+  "sources": [{
+    "repo": "Qwen/Qwen2.5-0.5B-Instruct", "revision": "main",
+    "model_repo": true,      // config.json + optional tokenizer.json + the first
+                             // of HubModelWeightLayouts (FetchModel's rule)
+    "files": ["tokenizer.json"],              // required
+    "optional_files": ["generation_config.json"],  // a 404 is skipped
+    "weights": ["unet/diffusion_pytorch_model"],   // <stem>.safetensors.index.json
+                             // with its shards, else <stem>.safetensors
+    "url_files": [{"url": "https://...", "file": "misaki/us_gold.json"}]
+                             // https only; a same-host redirect is followed
+  }],
+  "sources_from": "musicgen",   // instead of "sources": MusicGenSessionFiles
+                                // (DefaultMusicGenRepos) at run time
+  "voices": {"default": "af_heart", "ids": ["af_heart", "bf_emma"]},  // speech:
+                                // voices/<id>.pt; the default is required
+  "sizes": [{"name": "Square", "width": 512, "height": 512}],  // image, at most 3
+  "defaults": {"steps": 25}     // free object, passed to the client
+}]}
+```
+
+Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
+a URL file goes into the snapshot folder of its source. An entry is
+`on_disk` when every required file, URL file and weights group is present
+(a shard index counts only with all its shards), `partial` when some file is,
+else `missing`. Names ending in `.part` never count.
+
+### `GET /api/checkpoints`
+
+```json
+{"now_ms": ..., "folder": "/home/user/.cache/neural-api/hub",
+ "folder_bytes": 5300000000, "free_bytes": 212000000000,
+ "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
+ "checkpoints": [{"id": "...", "name": "...", "task": "chat", "family": "...",
+   "description": "...", "recommended": true, "licence": null,
+   "state": "downloading", "disk_state": "partial", "size_bytes": 1000000000,
+   "ram_bytes": null, "bytes_on_disk": 170000000, "job_id": 12,
+   "download_error": "", "folders": ["/home/.../Qwen/Qwen2.5-0.5B-Instruct/main"],
+   "voices": [{"id": "af_heart", "name": "Heart", "accent": "American",
+     "gender": "female", "on_disk": true}], "default_voice": "af_heart",
+   "sizes": [...], "defaults": {...}}]}
+```
+
+`licence` is the catalogue's note or `null`; the client shows it nowhere yet.
+`state`: `downloading` (a download job is queued or running; `job_id` names
+it), else `loading` / `loaded` when the checkpoint slot holds this id, else
+`disk_state` (`missing`, `partial`, `on_disk`). `download_error` is the
+sentence of the last failed download, cleared by the next one. `voices` and
+`default_voice` appear on speech entries, `sizes` on image entries.
+
+### `POST /api/checkpoints/<id>/download`
+
+`{"now_ms", "job", "checkpoint"}`. Starts a `download` job on the download
+lane, titled "Download <name>"; while one runs for the entry, the same job is
+returned. Files come one by one through one `THubFetcher` (a file in the
+cache is not fetched again, so a new download resumes after the files a
+cancelled or failed one finished); optional files that answer 404 are skipped.
+Progress: `fraction` over the entry's bytes (it never goes back), `detail`
+"File i of n: <name>", and the `bytes_*` / `eta_seconds` fields. The speed is
+measured over the last 8 s up to now, so it falls while the transfer stalls;
+the ETA divides max(`size_bytes`, finished bytes + size of the current file)
+minus the bytes done by it. Cancel through
+`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); the file in
+transfer is dropped, finished files stay. A failure is a two-sentence `error`
+(missing file, no weights in any layout tried, refused token, server error,
+connection, disk full), chosen from the class and `Status` of the
+`neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
+answered; `EHubNoWeights`, `EHubDiskError`), never from its message text. Before it starts, the
+job fails when the free space is below the bytes still missing. 404 for an
+unknown id.
+
+### `DELETE /api/checkpoints/<id>`
+
+`{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
+is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
+(the client unloads first through `/api/unload`). Deletes the entry's files
+and leftover `.part` files, except files that another entry on disk, partly on
+disk or downloading also lists, then the folders that became empty, except
+folders that hold or will hold such a file. When any file of the entry lies
+outside the checkpoint folder or behind a symbolic link inside it, nothing is
+deleted and the answer is 409 with a sentence that names the link or path.
+404 for an unknown id. The server expands the checkpoint folder to an
+absolute path at start, so these comparisons hold for a relative
+`--checkpoint-dir`.
+
+### `POST /api/unload`
+
+`{"now_ms", "job"}`: a compute-lane job (`kind` `load`, "Free memory") that
+empties the checkpoint slot.
 
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 
@@ -285,6 +400,34 @@ begin
 end;
 ```
 
+**Catalogue to folders (steps 7 to 10)**: the lpr owns one
+`TWebUICheckpointCatalogue` (`server/uwebuicheckpoints.pas`) and passes it to
+the features. A compute job MUST load a catalogue checkpoint through
+`BeginCheckpointLoad`, never through `ResolveLocal` and `EnsureLoaded` on
+their own: under `Catalogue.FilesLock` it reserves the id (a DELETE of it
+answers 409 until the load ends), then resolves the folders, then calls
+`Slot.EnsureLoaded` with the loader. The slot id is the catalogue id.
+
+```pascal
+function TChatFeature.BuildChat(Job: TWebUIJob;
+  const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+begin
+  // Local.Entry: the catalogue entry (Family, Defaults, VoiceIds, Sizes);
+  // Local.SourceDirs[i]: the snapshot folder of Local.Entry.Sources[i].
+  Result := TChatCheckpoint.Create(Local.Entry.Id, Local.Entry.Name, Local.SourceDirs[0]);
+end;
+
+procedure TChatJob.Execute();
+var
+  Chat: TChatCheckpoint;
+begin
+  // Raises "<Name> is not downloaded yet. Press Download, ..." when it is not.
+  Chat := TChatCheckpoint(BeginCheckpointLoad(Self, Catalogue,
+    Handler.JobSystem.CheckpointSlot, CheckpointId, @Feature.BuildChat));
+  ...
+end;
+```
+
 Helpers for handlers: `SendJSON`, `SendError`, `ParseJSONObjectBody`
 (`neuralchathttp`; ChatServer parses its bodies with the same function),
 `ParseRequestObject`, `SendJSONWithTime`, `SendMethodNotAllowed`,
@@ -315,12 +458,36 @@ scripts loaded after it.
 | `webui.connection.subscribe(fn(isLost))` | `#connection-lost` shows while requests fail and hides at the next answer |
 | `webui.setScreenState(name, state)` | Sets `data-screen-state` on `#screen-<name>` |
 | `webui.cloneTemplate(id)`, `webui.cloneTemplateElements(id)` | Copy of a `<template>`'s first element / all elements |
-| `webui.field(root, name)`, `webui.fillFields(root, {name: text})` | Find and fill `data-field` parts |
+| `webui.field(root, name)`, `webui.fillFields(root, {name: text})` | Find and fill `data-field` parts; text that did not change is not set again, so a `role="alert"` part is not read out again |
+| `webui.setTextIfChanged(element, text)` | The same rule for one element |
+| `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`); the button is disabled while any key has a reason, and the first reason set shows in the element its `aria-describedby` names. `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
 | `webui.confirm({title, text, acceptLabel})` | Shared confirm dialog; resolves `true` on accept |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)` | Job texts used by the panel |
+
+`client/js/checkpoints.js` (loaded after `webui.js`) adds:
+
+| Name | Does |
+| --- | --- |
+| `webui.checkpoints.fetch()` | `GET /api/checkpoints`; also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back |
+| `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)` | The last list; `onDisk` = `disk_state` `on_disk` (loaded ones included) |
+| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory). A failed request's sentence goes to `.errorText(entry)` |
+| `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
+| `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
+| `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing', entry}` |
+| `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
+
+It renders the Models screen, the Home tiles, `#chat-checkpoint-select` and
+`#image-checkpoint-select` (hidden below two models on disk), and one panel
+per task screen in `#<screen>-checkpoint-panel`. The panel sets
+`data-screen-state` to `missing`, `downloading` or `ready` (it leaves `loading`
+and `generating` to the screen's job), disables the submit button with a
+reason while no model is on disk through `webui.setDisabledReason(button,
+'checkpoint', text)` (so it never enables a button another script disabled),
+and fires a `webui:checkpoint`
+event (`detail` = the availability) on the screen element after each render.
 
 Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.

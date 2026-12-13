@@ -41,7 +41,7 @@ Coded by Claude (AI).
 //        facebook/musicgen-small  -> the LM decoder (the importer reads only
 //                                    the decoder.* / enc_to_dec_proj.* keys and
 //                                    ignores the bundled text/audio encoders)
-//        t5-base                  -> the T5 text encoder + SentencePiece tokenizer
+//        google-t5/t5-base        -> the T5 text encoder + SentencePiece tokenizer
 //        facebook/encodec_32khz   -> the 32 kHz audio codec
 //    Downloads are cached under ~/.cache/neural-api/hub, so re-runs are offline.
 //    The --prompt text is tokenized with the real T5 tokenizer, so the words

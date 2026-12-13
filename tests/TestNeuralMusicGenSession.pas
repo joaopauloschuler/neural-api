@@ -207,7 +207,7 @@ begin
   RepoFiles := MusicGenSessionFiles(Repos);
   AssertEquals('three repos', 3, Length(RepoFiles));
   AssertEquals('facebook/musicgen-small', RepoFiles[0].RepoId);
-  AssertEquals('t5-base', RepoFiles[1].RepoId);
+  AssertEquals('google-t5/t5-base', RepoFiles[1].RepoId);
   AssertEquals('facebook/encodec_32khz', RepoFiles[2].RepoId);
   AssertEquals('MusicGen files', 2, Length(RepoFiles[0].FileNames));
   AssertEquals('T5 files', 2, Length(RepoFiles[1].FileNames));

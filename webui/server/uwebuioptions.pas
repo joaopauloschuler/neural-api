@@ -40,6 +40,8 @@ const
   csWebUIDataEnvVar = 'NEURAL_API_WEBUI_DATA';
   // The data folder subtree served under /files/.
   csWebUIOutputsFolder = 'outputs';
+  // The checkpoint catalogue below the repository folder.
+  csWebUICatalogueRelativePath = 'webui/checkpoints.json';
 
 type
   TWebUIOptions = record
@@ -48,6 +50,9 @@ type
     CheckpointDir: string;   // '' = the neuralhfhub default (HubGetCacheDir)
     DataDir: string;         // absolute
     ClientDir: string;       // absolute; holds index.html
+    CatalogueFile: string;   // absolute; the checkpoint catalogue
+    // Test hook: downloads go to this server instead of huggingface.co.
+    TestHubEndpoint: string;
     DebugEndpoints: boolean;
     ShowHelp: boolean;
     SelfTest: boolean;
@@ -57,11 +62,13 @@ type
 // NEURAL_API_WEBUI_DATA > $XDG_DATA_HOME/neural-api/webui >
 // ~/.local/share/neural-api/webui (the HubGetCacheDir resolution style).
 function WebUIDefaultDataDir(): string;
-// StartDir/webui/client when it holds index.html, else ''.
-function ClientDirBelow(const StartDir: string): string;
-// webui/client below the current folder, else below the executable's folder
-// or one of its parents; '' when none holds index.html.
+// The file RelativePath ('/'-separated) below the current folder, else below
+// the executable's folder or one of its parents; '' when none has it.
+function FindWebUIFile(const RelativePath: string): string;
+// The folder of FindWebUIFile('webui/client/index.html'), or ''.
 function WebUIDefaultClientDir(): string;
+// FindWebUIFile(csWebUICatalogueRelativePath), or ''.
+function WebUIDefaultCatalogueFile(): string;
 // Fills Opt from Args (ParamStr(1..)); false + Opt.ErrorMsg on a bad flag or
 // a client folder that cannot be found. Paths come back absolute.
 function ParseWebUIOptions(Args: TStrings; out Opt: TWebUIOptions): boolean;
@@ -83,30 +90,43 @@ begin
     DirectorySeparator + 'webui';
 end;
 
-function ClientDirBelow(const StartDir: string): string;
-begin
-  Result := ExpandFileName(IncludeTrailingPathDelimiter(StartDir) + 'webui' +
-    DirectorySeparator + 'client');
-  if not FileExists(IncludeTrailingPathDelimiter(Result) + 'index.html') then
-    Result := '';
-end;
-
-function WebUIDefaultClientDir(): string;
+function FindWebUIFile(const RelativePath: string): string;
 var
-  SearchDir, ParentDir: string;
+  SearchDir, ParentDir, LocalRelativePath: string;
+
+  // StartDir/RelativePath when that file exists, else ''.
+  function FileBelow(const StartDir: string): string;
+  begin
+    Result := ExpandFileName(IncludeTrailingPathDelimiter(StartDir) +
+      LocalRelativePath);
+    if not FileExists(Result) then Result := '';
+  end;
+
 begin
-  Result := ClientDirBelow(GetCurrentDir);
+  LocalRelativePath := StringReplace(RelativePath, '/', DirectorySeparator,
+    [rfReplaceAll]);
+  Result := FileBelow(GetCurrentDir);
   if Result <> '' then exit;
   SearchDir := ExcludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(ParamStr(0))));
   while SearchDir <> '' do
   begin
-    Result := ClientDirBelow(SearchDir);
+    Result := FileBelow(SearchDir);
     if Result <> '' then exit;
     ParentDir := ExcludeTrailingPathDelimiter(ExtractFileDir(SearchDir));
     if ParentDir = SearchDir then break;
     SearchDir := ParentDir;
   end;
   Result := '';
+end;
+
+function WebUIDefaultClientDir(): string;
+begin
+  Result := ExtractFileDir(FindWebUIFile('webui/client/index.html'));
+end;
+
+function WebUIDefaultCatalogueFile(): string;
+begin
+  Result := FindWebUIFile(csWebUICatalogueRelativePath);
 end;
 
 function ParseWebUIOptions(Args: TStrings; out Opt: TWebUIOptions): boolean;
@@ -137,6 +157,8 @@ begin
   Opt.CheckpointDir := '';
   Opt.DataDir := '';
   Opt.ClientDir := '';
+  Opt.CatalogueFile := '';
+  Opt.TestHubEndpoint := '';
   Opt.DebugEndpoints := false;
   Opt.ShowHelp := false;
   Opt.SelfTest := false;
@@ -192,6 +214,27 @@ begin
         exit;
       end;
     end
+    else if Flag = '--catalogue' then
+    begin
+      if not TakeValue(Value) then exit;
+      Opt.CatalogueFile := ExpandFileName(Value);
+      if not FileExists(Opt.CatalogueFile) then
+      begin
+        Opt.ErrorMsg := '--catalogue ' + Opt.CatalogueFile + ' does not exist';
+        exit;
+      end;
+    end
+    else if Flag = '--test-hub-endpoint' then
+    begin
+      if not TakeValue(Value) then exit;
+      if (Pos('http://', Value) <> 1) and (Pos('https://', Value) <> 1) then
+      begin
+        Opt.ErrorMsg := '--test-hub-endpoint needs an http:// address, not "' +
+          Value + '"';
+        exit;
+      end;
+      Opt.TestHubEndpoint := Value;
+    end
     else
     begin
       Opt.ErrorMsg := 'unknown option "' + Flag + '"';
@@ -209,6 +252,18 @@ begin
       Opt.ErrorMsg := 'cannot find the browser files (webui/client/index.html)' +
         ' below the current folder or the program''s folder; start the' +
         ' program from the repository folder or pass --client-dir';
+      exit;
+    end;
+  end;
+  if (Opt.CatalogueFile = '') and not (Opt.ShowHelp or Opt.SelfTest) then
+  begin
+    Opt.CatalogueFile := WebUIDefaultCatalogueFile();
+    if Opt.CatalogueFile = '' then
+    begin
+      Opt.ErrorMsg := 'cannot find the model list (' +
+        csWebUICatalogueRelativePath + ') below the current folder or the' +
+        ' program''s folder; start the program from the repository folder or' +
+        ' pass --catalogue';
       exit;
     end;
   end;
@@ -234,6 +289,10 @@ begin
   WriteLn('                         else ~/.local/share/neural-api/webui)');
   WriteLn('  --client-dir DIR       browser files (default: webui/client found below');
   WriteLn('                         the current folder or the program''s folder)');
+  WriteLn('  --catalogue FILE       the model list (default: ', csWebUICatalogueRelativePath);
+  WriteLn('                         found like --client-dir)');
+  WriteLn('  --test-hub-endpoint URL  download from this test server instead of');
+  WriteLn('                         huggingface.co and GitHub (for UI checks)');
   WriteLn('  --debug-endpoints      enable POST /api/debug/job (fake jobs for UI checks)');
   WriteLn('  --selftest             run the offline checks and exit');
   WriteLn('  --help                 show this text');
