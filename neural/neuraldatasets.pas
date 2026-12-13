@@ -2876,8 +2876,11 @@ end;
 
 {$IFDEF FPC}
 type
-  // FPC 3.2 TFPReaderPNM reads the header through a 1 KB buffer and then reads
-  // raw rasters straight from the stream; this rewinds to the raster start.
+  // FPC 3.2.2 TFPReaderPNM reads the header through a 1 KB buffer and then
+  // reads raw rasters straight from the stream, losing the raster bytes left
+  // in that buffer. FPC 3.2.4 drains the buffer first, but then a raster that
+  // this reader rewound to its start is read twice. So the raw rows are read
+  // here from the raster start, with no call to the inherited ReadScanLine.
   TNNetReaderPNM = class(TFPReaderPNM)
   protected
     procedure InternalRead(Stream: TStream; Img: TFPCustomImage); override;
@@ -2933,7 +2936,7 @@ begin
   try
     for Row := 0 to FieldValues[1] - 1 do
     begin
-      ReadScanLine(Row, Stream);
+      Stream.ReadBuffer(FScanLine^, FScanLineSize);
       WriteScanLine(Row, Img);
     end;
   finally
