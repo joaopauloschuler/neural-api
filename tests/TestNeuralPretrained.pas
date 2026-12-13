@@ -846,6 +846,8 @@ type
     procedure TestGemma4LogitParity;
     procedure TestGemma4StreamingTwinDecode;
     procedure TestGemma4SplitPLETable;
+    procedure TestGemma4Int8Weights;
+    procedure TestGemma4SaveLoadRoundTrip;
     procedure TestGemma4MultimodalPreprocess;
     procedure TestGemma4MultimodalLogitParity;
     procedure TestGemma4MultimodalStreamed;
@@ -19318,6 +19320,110 @@ begin
   finally
     Gemma4PLEMaxTableElements := SavedLimit;
     Twin.Free;
+    NN.Free;
+  end;
+end;
+
+// pQuantizeInt8, once with one PLE token table and once with the table split
+// into 3 parts. The pico fixture amplifies int8 noise past any useful logit
+// tolerance, so the dequantized rows and the embedding outputs are compared.
+procedure TTestNeuralPretrained.TestGemma4Int8Weights;
+var
+  NNFP32, NNQ: TNNet;
+  Config: TGemma4Config;
+  Input: TNNetVolume;
+  QLayer: TNNetLayerConcatedWeights;
+  SavedLimit: int64;
+  SplitCnt, LayerCnt, NeuronCnt, i, QuantLayers: integer;
+  RowMax, RowDiff: TNeuralFloat;
+  FW, QW: TNNetVolume;
+begin
+  SavedLimit := Gemma4PLEMaxTableElements;
+  NNFP32 := nil;
+  NNQ := nil;
+  Input := TNNetVolume.Create(12, 1, 1);
+  try
+    for i := 0 to 11 do Input.FData[i] := (5 * i + 3) mod 13;
+    for SplitCnt := 0 to 1 do
+    begin
+      if SplitCnt = 1 then Gemma4PLEMaxTableElements := 13 * 4 * 2;
+      FreeAndNil(NNFP32);
+      FreeAndNil(NNQ);
+      NNFP32 := BuildGemma4FromSafeTensorsEx(
+        FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+        {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+      NNQ := BuildGemma4FromSafeTensorsEx(
+        FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+        {pTrainable=}false, FixturePath('tiny_gemma4_config.json'),
+        {pQuantizeInt8=}true);
+      AssertEquals('layer count', NNFP32.CountLayers(), NNQ.CountLayers());
+      NNFP32.Compute(Input);
+      NNQ.Compute(Input);
+      QuantLayers := 0;
+      for LayerCnt := 0 to NNQ.CountLayers() - 1 do
+      begin
+        if NNQ.Layers[LayerCnt] is TNNetEmbedding then
+        begin
+          FW := NNFP32.Layers[LayerCnt].Output;
+          QW := NNQ.Layers[LayerCnt].Output;
+          RowDiff := 0;
+          for i := 0 to FW.Size - 1 do
+            RowDiff := Max(RowDiff, Abs(FW.FData[i] - QW.FData[i]));
+          AssertTrue('split=' + IntToStr(SplitCnt) + ' embedding layer ' +
+            IntToStr(LayerCnt) + ' output off by ' + FloatToStr(RowDiff),
+            RowDiff <= FW.GetMaxAbs() / 254 + 1e-7);
+          continue;
+        end;
+        if not (NNQ.Layers[LayerCnt] is TNNetLayerConcatedWeights) then
+          continue;
+        QLayer := TNNetLayerConcatedWeights(NNQ.Layers[LayerCnt]);
+        if not QLayer.WeightsQuantizedInt8 then continue;
+        Inc(QuantLayers);
+        QLayer.DequantizeWeightsInt8();
+        for NeuronCnt := 0 to QLayer.Neurons.Count - 1 do
+        begin
+          FW := NNFP32.Layers[LayerCnt].Neurons[NeuronCnt].Weights;
+          QW := QLayer.Neurons[NeuronCnt].Weights;
+          AssertEquals('row size', FW.Size, QW.Size);
+          RowMax := FW.GetMaxAbs();
+          RowDiff := 0;
+          for i := 0 to FW.Size - 1 do
+            RowDiff := Max(RowDiff, Abs(FW.FData[i] - QW.FData[i]));
+          AssertTrue('split=' + IntToStr(SplitCnt) + ' layer ' +
+            IntToStr(LayerCnt) + ' neuron ' + IntToStr(NeuronCnt) +
+            ': int8 row off by ' + FloatToStr(RowDiff),
+            RowDiff <= RowMax / 254 + 1e-7);
+        end;
+      end;
+      // 4 blocks x 8 + 2 KV-shared blocks x 6 linears + PLE projection +
+      // LM head.
+      AssertEquals('quantized layers', 46, QuantLayers);
+    end;
+  finally
+    Gemma4PLEMaxTableElements := SavedLimit;
+    Input.Free;
+    NNQ.Free;
+    NNFP32.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the sliding window, the partial
+// RoPE, the PLE slices and the KV-shared wiring.
+procedure TTestNeuralPretrained.TestGemma4SaveLoadRoundTrip;
+var
+  NN, Reloaded: TNNet;
+  Config: TGemma4Config;
+begin
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    Config, {SeqLen=}12, {pTrainable=}false,
+    FixturePath('tiny_gemma4_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_gemma4_logits.json'), 12, 13);
+  finally
+    Reloaded.Free;
     NN.Free;
   end;
 end;
