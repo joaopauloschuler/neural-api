@@ -325,18 +325,20 @@ type
     Session: TNNetStreamingDecoder;
     // --prefill-window N: a width-N twin of NN with its own session. Whole
     // windows of the prompt go through WindowSession, what they leave over
-    // goes through the width-T tail twin (TailSession), and SwitchTo carries
-    // the state to Session before the single steps and the decode loop. All
-    // nil when the option is 0 (the tail trio also when no tail twin was
-    // built). WindowIn / TailIn are the (N,1,1) / (T,1,1) windows of ids.
+    // goes through the width-T tail twin (TailSession), and FeedPrefillLadder
+    // carries the state to Session before the single steps and the decode
+    // loop. All nil when the option is 0 (the tail trio also when no tail
+    // twin was built). WindowIn / TailIn are the (N,1,1) / (T,1,1) windows of
+    // ids.
     WindowNN: TNNet;
     WindowSession: TNNetStreamingDecoder;
     WindowIn: TNNetVolume;
     TailNN: TNNet;
     TailSession: TNNetStreamingDecoder;
     TailIn: TNNetVolume;
-    // The one snapshot SwitchTo captures into (SnapshotInto reuses its
-    // volumes), allocated with the twins; nil without them.
+    // The one snapshot SwitchTo and FeedPrefillLadder capture into
+    // (SnapshotInto reuses its volumes), allocated with the twins; nil
+    // without them.
     TransferSnap: TNNetDecoderSessionSnapshot;
     // True when WindowNN borrows NN's weights (BuildFromPretrained with
     // pWeightOwner: the checkpoint is read once and the twin holds no weight
