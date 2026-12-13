@@ -1225,6 +1225,9 @@ type
     // Both gathers under ForceOpenCL, trainable: a pad (token 0, EncodeZero=0)
     // after token 7 at one position trains no vocab row with the pad's error.
     procedure EmbeddingPadTrainsNoRowOpenCL;
+    // Both gathers under ForceOpenCL, trainable: the forward after a training
+    // step gathers the updated row, in immediate and in batch update.
+    procedure EmbeddingOpenCLGathersUpdatedRow;
     // OpenCL contiguous-group softmax forward offload parity (vs CPU) for the
     // softmax head layers TNNetPointwiseSoftMax (per-token, GroupLen=Depth) and
     // TNNetSoftMax (whole-volume, GroupLen=Size).
@@ -97267,6 +97270,99 @@ begin
         for d := 0 to EmbSize - 1 do
           AssertEquals(Prefix + 'row of the previous token, weight ' +
             IntToStr(d), StaleRow[d], W[StaleToken, 0, d], 0.0);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: an immediate-update TNNetEmbedding.Backpropagate wrote the host
+// table without AfterWeightUpdate, so the next OpenCL gather read the resident
+// pre-update table. Coded by Claude (AI).
+procedure TTestNeuralNumerical.EmbeddingOpenCLGathersUpdatedRow;
+{$IFDEF OpenCL}
+const
+  SeqLen = 3;
+  VocabSize = 10;
+  EmbSize = 4;
+  Token = 7;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Embed: TNNetEmbedding;
+  W: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  d, Pass: integer;
+  Positional, BatchUpdate: boolean;
+  Prefix: string;
+  RowBefore, OutputBefore: array[0..EmbSize - 1] of TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for Pass := 0 to 3 do
+  begin
+    Positional := Odd(Pass);
+    BatchUpdate := Pass >= 2;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutError := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, 1, 1));
+      if Positional then
+      begin
+        Prefix := 'TokenAndPositional';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetTokenAndPositionalEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end
+      else
+      begin
+        Prefix := 'Embedding';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end;
+      if BatchUpdate then Prefix := Prefix + ' batch: ' else Prefix := Prefix + ' immediate: ';
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      W := Embed.Neurons[0].Weights;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        Input.Raw[0] := 3; Input.Raw[1] := Token; Input.Raw[2] := 5;
+        NN.Compute(Input);
+        for d := 0 to EmbSize - 1 do
+        begin
+          RowBefore[d] := W[Token, 0, d];
+          OutputBefore[d] := Embed.Output[1, 0, d];
+        end;
+        OutError.Fill(0);
+        for d := 0 to EmbSize - 1 do OutError[1, 0, d] := 1;
+        NN.BackpropagateFromOutputError(OutError);
+        if BatchUpdate then NN.UpdateWeights();
+        AssertEquals(Prefix + 'the step moves vocab row ' + IntToStr(Token),
+          -0.1, W[Token, 0, 0] - RowBefore[0], 1e-6);
+        NN.Compute(Input);
+        AssertTrue(Prefix + 'the gather must run on OpenCL',
+          Embed.ForwardGPUCnt >= 2);
+        // The positional row is the same in both forwards, so the output row
+        // moves exactly as the vocab row did.
+        for d := 0 to EmbSize - 1 do
+          AssertEquals(Prefix + 'output row moves with vocab row ' +
+            IntToStr(Token) + ', element ' + IntToStr(d),
+            W[Token, 0, d] - RowBefore[d],
+            Embed.Output[1, 0, d] - OutputBefore[d], 1e-6);
       finally
         NN.ForceOpenCL(False);
       end;

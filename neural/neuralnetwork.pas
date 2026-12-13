@@ -128224,6 +128224,7 @@ begin
       TNNetVolume.MulAdd(DestPtr, SourcePtr, -FLearningRate, FEmbeddingSize);
     end;
   end;
+  if not FBatchUpdate then AfterWeightUpdate();
   FBackwardTime := FBackwardTime + (Now() - StartTime);
 end;
 
