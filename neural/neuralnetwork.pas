@@ -127797,13 +127797,11 @@ begin
       FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
       CurrentToken := 0;
     end;
-    if FEncodeZero or (CurrentToken>0) then
-    begin
-      FInputTokens[CntToken] := CurrentToken;
-      FTokenRows[CntToken] := CurrentToken;
-    end
-    else
-      FTokenRows[CntToken] := -1; // zero-padding: leave this output token zero
+    // Stored for a pad too: its 0 makes Backpropagate skip the row.
+    FInputTokens[CntToken] := CurrentToken;
+    if FEncodeZero or (CurrentToken>0)
+    then FTokenRows[CntToken] := CurrentToken
+    else FTokenRows[CntToken] := -1; // zero-padding: leave this output token zero
   end;
   FEmbeddingCL.Gather(FNeurons[0].Weights, FQuantTable, FTokenRows, FOutput,
     FPrevLayer.Output.Size, FEmbeddingSize, FVocabSize,
@@ -128045,9 +128043,10 @@ begin
         FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
         CurrentToken := 0;
       end;
+      // Stored for a pad too: its 0 makes Backpropagate skip the row.
+      FInputTokens[CntToken] := CurrentToken;
       if FEncodeZero or (CurrentToken>0) then
       begin
-        FInputTokens[CntToken] := CurrentToken;
         DestPtr := FOutput.GetRawPtr(dstPos);
         FQuantTable.DequantizeRowTo(CurrentToken, 0, DestPtr);
       end
@@ -128082,9 +128081,10 @@ begin
       FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
       CurrentToken := 0;
     end;
+    // Stored for a pad too: its 0 makes Backpropagate skip the row.
+    FInputTokens[CntToken] := CurrentToken;
     if FEncodeZero or (CurrentToken>0) then
     begin
-      FInputTokens[CntToken] := CurrentToken;
       SourcePtr := LocalWeights.GetRawPtr(CurrentToken, 0);
       // The copy overwrites the whole row, so no pre-zeroing is needed here.
       Move(SourcePtr^, FOutput.FData[dstPos], RowBytes);
@@ -128473,9 +128473,10 @@ begin
         FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
         CurrentToken := 0;
       end;
+      // Stored for a pad too: its 0 makes Backpropagate skip the row.
+      FInputTokens[CntToken] := CurrentToken;
       if FEncodeZero or (CurrentToken>0) then
       begin
-        FInputTokens[CntToken] := CurrentToken;
         RowBase := CurrentToken * FEmbeddingSize;
         RowScale := FQuantTable.Scale[CurrentToken, 0];
         SourcePtrPos := FPositionalEmbedding.GetRawPtr(posPos);
@@ -128516,9 +128517,10 @@ begin
       FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
       CurrentToken := 0;
     end;
+    // Stored for a pad too: its 0 makes Backpropagate skip the row.
+    FInputTokens[CntToken] := CurrentToken;
     if FEncodeZero or (CurrentToken>0) then
     begin
-      FInputTokens[CntToken] := CurrentToken;
       SourcePtr := LocalWeights.GetRawPtr(CurrentToken, 0);
       // The copy overwrites the whole row, then the positional row is added
       // (drops the per-element x1 multiply of MulAdd).

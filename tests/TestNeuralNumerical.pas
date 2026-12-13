@@ -1222,6 +1222,9 @@ type
     // and int8, vs CPU; and its resident chain with ForceOpenCL off.
     procedure TokenAndPositionalEmbeddingOpenCLParity;
     procedure TokenAndPositionalEmbeddingResidentChainOpenCL;
+    // Both gathers under ForceOpenCL, trainable: a pad (token 0, EncodeZero=0)
+    // after token 7 at one position trains no vocab row with the pad's error.
+    procedure EmbeddingPadTrainsNoRowOpenCL;
     // OpenCL contiguous-group softmax forward offload parity (vs CPU) for the
     // softmax head layers TNNetPointwiseSoftMax (per-token, GroupLen=Depth) and
     // TNNetSoftMax (whole-volume, GroupLen=Size).
@@ -97186,6 +97189,89 @@ begin
         + FloatToStr(MaxDiff) + ' must be < 1e-6', MaxDiff < 1e-6);
     finally
       OutCPU.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: TNNetEmbedding.ComputeOpenCL recorded the token of a gathered row
+// for Backpropagate but not that of a pad, so the pad's error trained the token
+// the previous forward had at that position. Coded by Claude (AI).
+procedure TTestNeuralNumerical.EmbeddingPadTrainsNoRowOpenCL;
+{$IFDEF OpenCL}
+const
+  SeqLen = 3;
+  VocabSize = 10;
+  EmbSize = 4;
+  StaleToken = 7;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Embed: TNNetEmbedding;
+  W: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  d, Pass: integer;
+  Prefix: string;
+  StaleRow: array[0..EmbSize - 1] of TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for Pass := 0 to 1 do
+  begin
+    RandSeed := 424242 + Pass;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutError := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, 1, 1));
+      if Pass = 1 then
+      begin
+        Prefix := 'TokenAndPositional OpenCL: ';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetTokenAndPositionalEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end
+      else
+      begin
+        Prefix := 'Embedding OpenCL: ';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end;
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      W := Embed.Neurons[0].Weights;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        Input.Raw[0] := 3; Input.Raw[1] := StaleToken; Input.Raw[2] := 5;
+        NN.Compute(Input);
+        OutError.Fill(0);
+        for d := 0 to EmbSize - 1 do OutError[1, 0, d] := 1;
+        NN.BackpropagateFromOutputError(OutError);
+        for d := 0 to EmbSize - 1 do StaleRow[d] := W[StaleToken, 0, d];
+        Input.Raw[1] := 0;
+        NN.Compute(Input);
+        AssertTrue(Prefix + 'the gather must run on OpenCL',
+          Embed.ForwardGPUCnt >= 2);
+        for d := 0 to EmbSize - 1 do
+          AssertEquals(Prefix + 'pad output row element ' + IntToStr(d),
+            0.0, Embed.Output[1, 0, d], 0.0);
+        NN.BackpropagateFromOutputError(OutError);
+        for d := 0 to EmbSize - 1 do
+          AssertEquals(Prefix + 'row of the previous token, weight ' +
+            IntToStr(d), StaleRow[d], W[StaleToken, 0, d], 0.0);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NN.Free;
     end;
   end;
 end;
