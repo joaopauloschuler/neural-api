@@ -31,18 +31,18 @@ Gemma4MultimodalChat D:\models\medgemma-2-E4B-it --image xray.png \
 Options: `--max-soft 70|140|280|560|1120` (image soft-token budget, default
 the config's `vision_soft_tokens_per_image`: 1120 for MedGemma 2 E4B, 280 when
 the config omits it), `--max-new N` (default 128), `--prefill-window N`
-(default 64, 0 = one token at a time), `--fp32` (float32 decoder weights
-instead of int8). Images: any format FPImage reads; audio: 16-bit PCM
-WAV, any rate (resampled to 16 kHz mono), 129 samples to 30 s. Either may be
-left out.
+(default 64, 0 = one token at a time, else at least 2), `--fp32` (float32
+decoder weights instead of int8). Images: any format FPImage reads; audio:
+16-bit PCM WAV, any rate (resampled to 16 kHz mono), 129 samples to 30 s.
+Either may be left out.
 
 The prompt is prefilled in windows of `--prefill-window` tokens through a
 twin of the decoder that shares its weights (built with `pWeightOwner`, so it
-costs activations only), what is left in windows of 8 through a second twin,
-and the last token through the SeqLen-1 decode session, which then generates
-(`Gemma4StreamPrefill`; the KV cache moves between them by snapshot). A
-smaller `--max-soft` (280 is usually enough for a photo) still shortens the
-prefill several times over.
+costs activations only), what is left in windows of 8 through a second twin
+(none when N is 8 or less), and the last token through the SeqLen-1 decode
+session, which then generates (`Gemma4StreamPrefill`; the KV cache moves
+between them by snapshot). A smaller `--max-soft` (280 is usually enough for a
+photo) still shortens the prefill several times over.
 
 Measured on Linux on a Ryzen AI MAX+ 395 (16 threads, MedGemma 2 E4B int8,
 greedy answers token for token identical to the one-token-at-a-time prefill):

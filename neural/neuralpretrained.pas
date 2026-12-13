@@ -18630,11 +18630,8 @@ function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
   pOmitLMHead: boolean = false): TNNet;
 
-// True for the config.json model_type values BuildFromPretrained routes
-// through the Llama builder (llama, mistral, qwen2, qwen3, qwen3_moe,
-// qwen3_vl, qwen3_5, qwen3_5_text, qwen3_5_moe, gemma, gemma2, gemma3_text,
-// phi3, olmo2, olmoe, mixtral, glm4, granite, granitemoe, minicpm, bitnet) -
-// the families whose twin can borrow an already-loaded net's weights.
+// True for the model_type values BuildFromPretrained routes through the Llama
+// builder (llama, mistral, qwen*, gemma..gemma3_text, phi3, ...; see the body).
 function PretrainedModelTypeCanBorrowWeights(const ModelType: string): boolean;
 
 // True when BuildFromPretrained accepts pWeightOwner for ModelType: the

@@ -96,11 +96,8 @@ type
     VisionSoftTokensPerImage: integer;
   end;
 
-// Reads the composite Gemma 4 config.json (model_type "gemma4"): the text
-// decoder through ReadGemma4ConfigFromJSONFile, plus vision_config /
-// audio_config (absent = HasVision / HasAudio false) and the special ids.
-// Rejected: a vision hidden_activation other than gelu_pytorch_tanh, an audio
-// hidden_act other than silu, text use_bidirectional_attention "vision".
+// The composite Gemma 4 config.json: text decoder, vision_config / audio_config
+// (absent = HasVision / HasAudio false), special ids; raises on unsupported ones.
 function ReadGemma4MultimodalConfigFromJSONFile(
   const FileName: string): TGemma4MultimodalConfig;
 
@@ -110,10 +107,8 @@ function ReadGemma4MultimodalConfigFromJSONFile(
 procedure Gemma4ImageTargetSize(Height, Width, PatchSize, MaxPatches,
   PoolK: integer; out TargetHeight, TargetWidth: integer);
 
-// Image (W,H,3) RGB 0..255 -> Patches (N,1,3*P*P) in [0,1] in the processor's
-// order (row-major patches; inside a patch row, column, channel), PosX/PosY
-// the patch grid coordinates, NumSoftTokens = N / PoolK^2. MaxSoftTokens is
-// one of 70, 140, 280, 560, 1120.
+// Image (W,H,3) RGB 0..255 -> Patches (N,1,3*P*P) in [0,1] in processor order,
+// grid PosX/PosY, NumSoftTokens = N / PoolK^2; MaxSoftTokens 70|140|280|560|1120.
 procedure Gemma4PreprocessImage(Image: TNNetVolume;
   PatchSize, MaxSoftTokens, PoolK: integer; Patches: TNNetVolume;
   out PosX, PosY: TNeuralIntegerArray; out NumSoftTokens: integer);
@@ -210,12 +205,8 @@ type
     property Config: TGemma4AudioConfig read FConfig;
   end;
 
-// Runs TextNet (BuildGemma4FromSafeTensors*, layer 0 the ids, layer 1 the
-// token embedding) on TokenIds with the soft tokens injected: the k-th
-// ImageTokenId placeholder gets ImageTokens row k, the k-th AudioTokenId one
-// AudioTokens row k (either volume may be nil when its id is absent).
-// Logits receives the (SeqLen,1,vocab) output. Raises when the placeholder
-// and soft-token counts differ.
+// Logits (SeqLen,1,vocab) of TextNet on TokenIds, the k-th image / audio
+// placeholder given row k of ImageTokens / AudioTokens (counts must match).
 procedure Gemma4MultimodalRunLogits(TextNet: TNNet;
   const TokenIds: array of integer; const Config: TGemma4MultimodalConfig;
   ImageTokens, AudioTokens, Logits: TNNetVolume);
@@ -244,18 +235,8 @@ procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean = false);
 
-// Windowed prefill of a multimodal prompt: TokenIds[FirstPos..] through a
-// ladder of streaming sessions over twins of one decoder (built with
-// pWeightOwner, so they share the weights), widest first; the last session
-// must be the SeqLen-1 decode session. Each wider session takes as many whole
-// windows of its width as fit before the last prompt token (stopping at the
-// LM-head input), the SeqLen-1 session the ids left over and the last one,
-// so on return its Output() holds the logits of the next token. The live
-// state of ids 0..FirstPos-1 is expected in the last session (FirstPos = 0
-// resets it) and ends there; the KV state moves between sessions by snapshot
-// (Snap, reused when given, else a temporary one). Every session's
-// MaxCacheLen must hold the whole prompt. The cursors advance as in
-// Gemma4StreamStep. Returns the ids fed through the wider sessions.
+// Feeds TokenIds[FirstPos..] to twins widest first, then the SeqLen-1 last session
+// (holds 0..FirstPos-1, ends with logits; caches fit TokenIds); returns twin ids fed.
 function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   const TokenIds: array of integer; FirstPos: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
@@ -1768,15 +1749,15 @@ function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   var ImageCursor, AudioCursor: integer;
   Snap: TNNetDecoderSessionSnapshot): integer;
 var
-  Last, Active, s, W, Pos, N: integer;
+  LastSession, ActiveSession, SessionPos, Width, FedPos, TokenCount: integer;
   OwnSnap: TNNetDecoderSessionSnapshot;
 
-  // carries the live state of ids 0..Pos-1 from Sessions[Active] to
+  // carries the live state of ids 0..FedPos-1 from Sessions[ActiveSession] to
   // Sessions[Target]
   procedure MoveTo(Target: integer);
   begin
-    if Target = Active then exit;
-    if Pos = 0 then Sessions[Target].Reset()
+    if Target = ActiveSession then exit;
+    if FedPos = 0 then Sessions[Target].Reset()
     else
     begin
       if Snap = nil then
@@ -1784,47 +1765,48 @@ var
         OwnSnap := TNNetDecoderSessionSnapshot.Create;
         Snap := OwnSnap;
       end;
-      Sessions[Active].SnapshotInto(Snap, N);
+      Sessions[ActiveSession].SnapshotInto(Snap, TokenCount);
       Sessions[Target].RestoreSnapshot(Snap);
     end;
-    Active := Target;
+    ActiveSession := Target;
   end;
 
 begin
   Result := 0;
-  Last := High(Sessions);
-  N := Length(TokenIds);
-  if Last < 0 then MMError('no sessions to prefill with.');
-  if Sessions[Last].Net.Layers[0].Output.SizeX <> 1 then
+  LastSession := High(Sessions);
+  TokenCount := Length(TokenIds);
+  if LastSession < 0 then MMError('no sessions to prefill with.');
+  if Sessions[LastSession].Net.Layers[0].Output.SizeX <> 1 then
     MMError('the last prefill session must be the SeqLen-1 decode session.');
-  if (FirstPos < 0) or (FirstPos >= N) then
+  if (FirstPos < 0) or (FirstPos >= TokenCount) then
     MMError('nothing to prefill from position ' + IntToStr(FirstPos) + '.');
   OwnSnap := nil;
   try
-    Pos := FirstPos;
-    Active := Last;
-    if Pos = 0 then Sessions[Last].Reset();
-    for s := 0 to Last - 1 do
+    FedPos := FirstPos;
+    ActiveSession := LastSession;
+    if FedPos = 0 then Sessions[LastSession].Reset();
+    for SessionPos := 0 to LastSession - 1 do
     begin
-      W := Sessions[s].Net.Layers[0].Output.SizeX;
-      if W < 2 then
-        MMError('a wider prefill session has width ' + IntToStr(W) + '.');
+      Width := Sessions[SessionPos].Net.Layers[0].Output.SizeX;
+      if Width < 2 then
+        MMError('a wider prefill session has width ' + IntToStr(Width) + '.');
       // the last prompt id is left to the SeqLen-1 session, for its logits
-      while N - 1 - Pos >= W do
+      while TokenCount - 1 - FedPos >= Width do
       begin
-        MoveTo(s);
-        Gemma4StreamStep(Sessions[s], TokenIds, Pos, W, Config, ImageTokens,
-          AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
-        Inc(Pos, W);
-        Inc(Result, W);
+        MoveTo(SessionPos);
+        Gemma4StreamStep(Sessions[SessionPos], TokenIds, FedPos, Width, Config,
+          ImageTokens, AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
+        Inc(FedPos, Width);
+        Inc(Result, Width);
       end;
     end;
-    MoveTo(Last);
-    while Pos < N do
+    MoveTo(LastSession);
+    while FedPos < TokenCount do
     begin
-      Gemma4StreamStep(Sessions[Last], TokenIds, Pos, 1, Config, ImageTokens,
-        AudioTokens, ImageCursor, AudioCursor, {ToHidden=}Pos < N - 1);
-      Inc(Pos);
+      Gemma4StreamStep(Sessions[LastSession], TokenIds, FedPos, 1, Config,
+        ImageTokens, AudioTokens, ImageCursor, AudioCursor,
+        {ToHidden=}FedPos < TokenCount - 1);
+      Inc(FedPos);
     end;
   finally
     OwnSnap.Free;

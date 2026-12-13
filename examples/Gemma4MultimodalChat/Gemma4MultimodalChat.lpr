@@ -117,6 +117,11 @@ begin
       Inc(i);
     end;
     if Question = '' then Usage();
+    if (PrefillWindow < 0) or (PrefillWindow = 1) then
+    begin
+      WriteLn('--prefill-window ', PrefillWindow, ': must be 0 or at least 2');
+      Halt(2);
+    end;
   end;
 
   Cfg := ReadGemma4MultimodalConfigFromJSONFile(ConfigPath);
@@ -228,7 +233,6 @@ begin
     // prefill twins: width PrefillWindow and a width-8 tail for the leftover,
     // both borrowing NN's (final, quantized) weights
     TailWindow := 8;
-    if PrefillWindow < 2 then PrefillWindow := 0;
     if PrefillWindow <= TailWindow then TailWindow := 0;
     if PrefillWindow > 0 then
     begin

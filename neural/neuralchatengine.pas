@@ -282,8 +282,9 @@ type
     PrefillWindow: integer;      // --prefill-window N: prefill the prompt N
                                  // tokens per forward on a width-N twin of
                                  // the net that borrows its weights (the
-                                 // twin costs its activations; a non-Llama
-                                 // family falls back to a full second
+                                 // twin costs its activations; a model type
+                                 // PretrainedModelTypeCanBuildWeightTwin
+                                 // refuses falls back to a full second
                                  // build); 0 = one token per forward
     PrefillWindowSet: boolean;   // --prefill-window was typed (ParseArgs);
                                  // false = csDefaultPrefillWindow, which
@@ -348,7 +349,7 @@ type
     TransferSnap: TNNetDecoderSessionSnapshot;
     // True when WindowNN borrows NN's weights (BuildFromPretrained with
     // pWeightOwner: the checkpoint is read once and the twin holds no weight
-    // storage); false on the non-Llama fallback, a full second build.
+    // storage); false on the fallback, a full second build.
     WindowBorrowsWeights: boolean;
     ActiveSession: TNNetStreamingDecoder; // the session holding the live state
     Tokenizer: TNeuralHFTokenizer;
@@ -822,12 +823,13 @@ begin
   WriteLn('                        holds its own activations, a second KV cache for');
   WriteLn('                        the whole context and a copy of the state for the');
   WriteLn('                        switch to the width-1 net (the startup notice');
-  WriteLn('                        gives the host MB). Model families outside');
-  WriteLn('                        the Llama builder (llama, mistral, qwen*, gemma*,');
-  WriteLn('                        phi3, ...) fall back to a full second build, which');
-  WriteLn('                        the startup notice says. What the windows leave');
-  WriteLn('                        over goes through the tail twin (below), then one');
-  WriteLn('                        token at a time; nothing is padded');
+  WriteLn('                        gives the host MB). Model families other than');
+  WriteLn('                        the Llama builder''s (llama, mistral, qwen*, gemma*,');
+  WriteLn('                        phi3, ...) and gemma4 fall back to a full second');
+  WriteLn('                        build, which the startup notice says. What the');
+  WriteLn('                        windows leave over goes through the tail twin');
+  WriteLn('                        (below), then one token at a time; nothing is');
+  WriteLn('                        padded');
   WriteLn('  --prefill-tail-window T  width of a second twin that feeds the leftover');
   WriteLn('                        of the width-N windows T tokens per forward, so at');
   WriteLn('                        most T-1 tokens go one at a time (default 0 = auto,');
@@ -2528,18 +2530,19 @@ begin
       Int4RowLayerCount := NeuralImportInt4FromRowsLayerCount;
       // --prefill-window: the width-N twin borrows NN's weights
       // (BuildFromPretrained with pWeightOwner: one checkpoint read, no weight
-      // storage of its own) once NN's weight state is final, below. Families the
-      // Llama builder does not cover take the full second build here instead;
-      // that twin then follows every step NN takes. The default window does
-      // not pay for a second copy of the weights: it turns itself off.
+      // storage of its own) once NN's weight state is final, below. Model
+      // types PretrainedModelTypeCanBuildWeightTwin refuses take the full
+      // second build here instead; that twin then follows every step NN takes.
+      // The default window does not pay for a second copy of the weights: it
+      // turns itself off.
       if PrefillWindowIsDefault and (Opt.PrefillWindow > 0) and
-        (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+        (not PretrainedModelTypeCanBuildWeightTwin(ModelType)) then
       begin
         if Opt.PrefillTailWindow > 1 then
           Notice(Format('[--prefill-tail-window %d ignored: model_type "%s"' +
-            ' is outside the Llama builder, so the default prefill window is' +
-            ' off (--prefill-window N builds a full second copy)]',
-            [Opt.PrefillTailWindow, ModelType]));
+            ' has no twin that shares the loaded weights, so the default' +
+            ' prefill window is off (--prefill-window N builds a full second' +
+            ' copy)]', [Opt.PrefillTailWindow, ModelType]));
         Opt.PrefillWindow := 0;
         Opt.PrefillTailWindow := 1;
       end;
@@ -2547,9 +2550,10 @@ begin
         PretrainedModelTypeCanBuildWeightTwin(ModelType);
       if (Opt.PrefillWindow > 0) and (not WindowBorrowsWeights) then
       begin
-        Notice(Format('[--prefill-window %d: model_type "%s" is outside the' +
-          ' Llama builder, so the width-%d twin is a full second build:' +
-          ' checkpoint read twice, weights held twice in RAM and on the device]',
+        Notice(Format('[--prefill-window %d: model_type "%s" has no twin that' +
+          ' shares the loaded weights, so the width-%d twin is a full second' +
+          ' build: checkpoint read twice, weights held twice in RAM and on the' +
+          ' device]',
           [Opt.PrefillWindow, ModelType, Opt.PrefillWindow]));
         if Opt.PrefillTailWindow > 1 then
           Notice(Format('[--prefill-tail-window %d: no tail twin on the full' +
