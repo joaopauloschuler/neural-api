@@ -860,6 +860,7 @@ type
     procedure TestGemma4ChatPrefillWindowInt8Parity;
     procedure TestGemma4ChatPrefillWindowOpenCLParity;
     procedure TestGemma4ChatPrefillWindowInt4Parity;
+    procedure TestGemma4KVSharedCache;
     procedure TestGemma4SplitPLETable;
     procedure TestGemma4Int8Weights;
     procedure TestGemma4SaveLoadRoundTrip;
@@ -21020,6 +21021,216 @@ begin
   // int4 weights: the twins link NN's int4 tables (QuantizeWeightsInt4 runs
   // on NN before the twins are built)
   RunGemma4ChatPrefillWindowParity(['--int4', '--kv-int8', '--serial']);
+end;
+
+// Cross-layer KV sharing in TNNetStreamingDecoder: on tiny_gemma4 (its last
+// two layers reuse the K/V of earlier ones) those layers read their source
+// layer's cache instead of holding a copy. Steps, windows, parallel and int8
+// forwards, snapshots (also restored across shared and unshared sessions)
+// and truncation give the logits of one cache per layer bit for bit; the
+// cache bytes drop, and an alias refuses cache-state operations of its own.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4KVSharedCache;
+const
+  Ids: array[0..11] of integer = (1, 5, 7, 2, 9, 3, 11, 4, 6, 8, 10, 12);
+var
+  Owner, A1, B1, A4, B4: TNNet;
+  Config, TwinCfg: TGemma4Config;
+  SA1, SB1, SA4, SB4, SX: TNNetStreamingDecoder;
+  SnapA, SnapB: TNNetDecoderSessionSnapshot;
+  StepIn, WinIn, K, V: TNNetVolume;
+  Rec: array[0..11] of TNNetVolume;
+  Alias: TNNetFusedSDPA;
+  p, i: integer;
+  BytesA, BytesB: int64;
+  Raised: boolean;
+
+  function Twin(SeqLen: integer): TNNet;
+  begin
+    TwinCfg := Config;
+    Result := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinCfg, SeqLen,
+      {pTrainable=}false, {pQuantizeInt8=}false, Owner);
+  end;
+
+  procedure Step(S: TNNetStreamingDecoder; Pos: integer);
+  begin
+    StepIn.FData[0] := Ids[Pos];
+    S.StepForward(StepIn, Pos);
+  end;
+
+  procedure Window(S: TNNetStreamingDecoder; Pos: integer);
+  var
+    j: integer;
+  begin
+    for j := 0 to 3 do WinIn.FData[j] := Ids[Pos + j];
+    S.StepForward(WinIn, Pos);
+  end;
+
+  procedure AssertSame(const What: string; X, Y: TNNetVolume);
+  var
+    j: integer;
+  begin
+    AssertEquals(What + ' size', Y.Size, X.Size);
+    for j := 0 to X.Size - 1 do
+      if X.FData[j] <> Y.FData[j] then
+        Fail(What + ': logit ' + IntToStr(j) + ' differs (' +
+          FloatToStr(X.FData[j]) + ' vs ' + FloatToStr(Y.FData[j]) + ')');
+  end;
+
+  function CacheBytes(NN: TNNet): int64;
+  var
+    j: integer;
+  begin
+    Result := 0;
+    for j := 0 to NN.Layers.Count - 1 do
+      if NN.Layers[j] is TNNetScaledDotProductAttention then
+        Inc(Result, NN.Layers[j].NonWeightBytes());
+  end;
+
+begin
+  Owner := BuildGemma4FromSafeTensorsEx(
+    FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+    {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+  A1 := nil; B1 := nil; A4 := nil; B4 := nil;
+  SA1 := nil; SB1 := nil; SA4 := nil; SB4 := nil;
+  SnapA := nil; SnapB := nil;
+  StepIn := TNNetVolume.Create(1, 1, 1);
+  WinIn := TNNetVolume.Create(4, 1, 1);
+  K := TNNetVolume.Create; V := TNNetVolume.Create;
+  for p := 0 to 11 do Rec[p] := TNNetVolume.Create;
+  try
+    A1 := Twin(1); B1 := Twin(1); A4 := Twin(4); B4 := Twin(4);
+    SA1 := TNNetStreamingDecoder.Create(A1, 16);
+    SA4 := TNNetStreamingDecoder.Create(A4, 16);
+    NeuralShareKVCaches := false;
+    try
+      SB1 := TNNetStreamingDecoder.Create(B1, 16);
+      SB4 := TNNetStreamingDecoder.Create(B4, 16);
+    finally
+      NeuralShareKVCaches := true;
+    end;
+    AssertEquals('shared layers bound', 2, SA1.KVAliasCount());
+    AssertEquals('shared layers bound (window twin)', 2, SA4.KVAliasCount());
+    AssertEquals('opt-out keeps one cache per layer', 0, SB1.KVAliasCount());
+    BytesA := CacheBytes(A1);
+    BytesB := CacheBytes(B1);
+    AssertTrue('the aliases hold no K/V rows: ' + IntToStr(BytesA) + ' < ' +
+      IntToStr(BytesB), BytesA < BytesB);
+    // token by token, recording the unshared logits
+    for p := 0 to 11 do
+    begin
+      Step(SA1, p);
+      Step(SB1, p);
+      Rec[p].Copy(SB1.Output());
+      AssertSame('step ' + IntToStr(p), SA1.Output(), Rec[p]);
+      AssertEquals('alias length follows', SA1.SDPACacheLength(0),
+        SA1.SDPACacheLength(SA1.SDPACount - 1));
+      if p = 5 then
+      begin
+        SnapA := SA1.Snapshot();
+        SnapB := SB1.Snapshot();
+      end;
+    end;
+    // snapshots restored across shared and unshared sessions continue alike
+    SA1.RestoreSnapshot(SnapB);
+    SB1.RestoreSnapshot(SnapA);
+    for p := 6 to 11 do
+    begin
+      Step(SA1, p);
+      AssertSame('shared from unshared snapshot, step ' + IntToStr(p),
+        SA1.Output(), Rec[p]);
+      Step(SB1, p);
+      AssertSame('unshared from shared snapshot, step ' + IntToStr(p),
+        SB1.Output(), Rec[p]);
+    end;
+    // truncation rewinds the owners and the aliases follow
+    SA1.TruncateTo(4);
+    for p := 4 to 11 do
+    begin
+      Step(SA1, p);
+      AssertSame('after TruncateTo, step ' + IntToStr(p), SA1.Output(), Rec[p]);
+    end;
+    // windows of 4 (serial, then parallel), handed to the 1-token sessions
+    SA4.Reset(); SB4.Reset();
+    Window(SA4, 0); Window(SB4, 0);
+    AssertSame('window 0..3', SA4.Output(), SB4.Output());
+    SA4.Parallel := true;
+    Window(SA4, 4); Window(SB4, 4);
+    AssertSame('parallel window 4..7', SA4.Output(), SB4.Output());
+    SA4.SnapshotInto(SnapA);
+    SB4.SnapshotInto(SnapB);
+    SA1.RestoreSnapshot(SnapA);
+    SB1.RestoreSnapshot(SnapB);
+    SA1.Parallel := true;
+    for p := 8 to 11 do
+    begin
+      Step(SA1, p);
+      Step(SB1, p);
+      AssertSame('after windows, parallel step ' + IntToStr(p), SA1.Output(),
+        SB1.Output());
+    end;
+    SA1.Parallel := false;
+    // int8 caches: the aliases read the owners' codes
+    SA1.Reset(); SB1.Reset();
+    SA1.EnableInt8KVCache(); SB1.EnableInt8KVCache();
+    for p := 0 to 11 do
+    begin
+      Step(SA1, p);
+      Step(SB1, p);
+      AssertSame('int8 step ' + IntToStr(p), SA1.Output(), SB1.Output());
+    end;
+    SA1.Reset();
+    SA1.DisableInt8KVCache();
+    // an alias keeps no cache state of its own
+    Alias := nil;
+    for i := 0 to A1.Layers.Count - 1 do
+      if (A1.Layers[i] is TNNetFusedSDPA) and
+         Assigned(TNNetFusedSDPA(A1.Layers[i]).KVCacheOwner) then
+        Alias := TNNetFusedSDPA(A1.Layers[i]);
+    AssertTrue('an alias layer', Assigned(Alias));
+    K.ReSize(1, 1, Alias.KVHeads * Alias.Dk);
+    V.ReSize(1, 1, Alias.KVHeads * Alias.Dk);
+    Raised := false;
+    try
+      Alias.AppendCacheRowsFrom(K, V);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('external rows refused on an alias', Raised);
+    Step(SA1, 0);
+    Raised := false;
+    try
+      SA1.EnableEviction(1, 4);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('eviction refused once a shared session holds tokens', Raised);
+    // an owner cannot be re-armed under its aliases
+    Raised := false;
+    try
+      Alias.KVCacheOwner.BeginIncrementalDecode(16);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('owner re-arm refused while aliases are bound', Raised);
+    // a new session on the same net binds again from scratch
+    SX := TNNetStreamingDecoder.Create(A1, 16);
+    try
+      AssertEquals('rebound in a second session', 2, SX.KVAliasCount());
+      Step(SX, 0);
+      AssertSame('second session, step 0', SX.Output(), Rec[0]);
+    finally
+      SX.Free;
+    end;
+  finally
+    SA1.Free; SB1.Free; SA4.Free; SB4.Free;
+    SnapA.Free; SnapB.Free;
+    A1.Free; B1.Free; A4.Free; B4.Free;
+    for p := 0 to 11 do Rec[p].Free;
+    K.Free; V.Free; StepIn.Free; WinIn.Free;
+    Owner.Free;
+  end;
 end;
 
 // The sentence-transformers head on top of the parity-checked encoder: mean

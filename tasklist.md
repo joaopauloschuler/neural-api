@@ -5435,8 +5435,16 @@ the code is wrong is not examined:
         (`TNeuralHFTokenizer.KeepOnDecode`), so the next turn's history drops
         the thought as the template does. MedGemma 2 E4B: thinks, answers,
         and the second-turn prompt is HF's to the token (41 / 91 ids).
-  - [ ] KV-shared layers reuse the source layer cache instead of caching
-        their own copy in streaming mode (memory only; output is exact).
+  - [x] KV-shared layers reuse the source layer cache instead of caching
+        their own copy in streaming mode (memory only; output is exact):
+        TNNetStreamingDecoder binds a TNNetFusedSDPA whose K/V sources are an
+        earlier one's (`CanShareKVCacheOf`) as a KV alias
+        (`BeginIncrementalDecodeSharing`): no K/V storage of its own, its
+        queries scored over the owner's rows (FP32 or int8). Snapshots hold
+        the rows once and restore across shared and unshared sessions;
+        truncation follows the owner; eviction, OpenCL and external appends
+        keep one cache per layer. `NeuralShareKVCaches := false` opts out.
+        `TestGemma4KVSharedCache`: logits bit-identical to one cache per layer.
 - [ ] MiniCPM importer follow-ups (`BuildMiniCPMFromSafeTensors[Ex]` LANDED,
       model_type `minicpm`; OpenBMB μP-style scale_emb / per-sublayer
       scale_depth / dim_model_base logits folds on the core Llama path +
