@@ -9984,6 +9984,33 @@ type
       procedure Compute(); override;
   end;
 
+  /// This is an experimental class. Soft logic regeneration: a sigmoid centred
+  // on 0.5 whose slope k = ln(H/L) / (H - 0.5), L = 1 - H, makes L, 0.5 and H
+  // fixed points: y = 1 / (1 + exp(-k * (x - 0.5))). H (default 0.9) is stored
+  // in FFloatSt[0]. CPU only. Coded by Claude (AI).
+  TNNetSoftLogicRegen = class(TNNetIdentity)
+    private
+      function GetK(): TNeuralFloat;
+    public
+      constructor Create(); overload; override;
+      constructor Create(pH: TNeuralFloat); reintroduce; overload;
+      procedure Compute(); override;
+      procedure Backpropagate(); override;
+  end;
+
+  /// This is an experimental class. Soft logic guard: identity inside [L, H]
+  // (L = 1 - H) with tanh tails that keep the output within (0, 1):
+  // x > H: y = H + (1 - H) * tanh((x - H) / (1 - H));
+  // x < L: y = L - L * tanh((L - x) / L).
+  // H (default 0.9) is stored in FFloatSt[0]. CPU only. Coded by Claude (AI).
+  TNNetSoftLogicGuard = class(TNNetIdentity)
+    public
+      constructor Create(); overload; override;
+      constructor Create(pH: TNeuralFloat); reintroduce; overload;
+      procedure Compute(); override;
+      procedure Backpropagate(); override;
+  end;
+
   /// Gradient Reversal Layer (Ganin et al. 2015, https://arxiv.org/abs/1505.07818).
   // Identity in the forward pass; the backward pass multiplies the incoming
   // gradient by -lambda before passing it to the previous layer. Used as the
@@ -10171,6 +10198,10 @@ type
     FQuantTable: TNNetVolumeQuant8;
     // True while FQuantTable is FWeightOwner's object (LinkWeightsFrom).
     FLinkedQuantTable: boolean;
+    // One-shot row overrides for the next Compute (OverrideNextRows).
+    FOverrideRows: array of integer;
+    FOverrideSrc: array of TNeuralFloatArrPtr;
+    procedure ApplyRowOverrides();
     {$IFDEF OpenCL}
     FTokenRows: array of integer;
     FEmbeddingCL: TNNetEmbeddingCL;
@@ -10200,6 +10231,20 @@ type
     // gather then reads the owner's codes, and a later EnableOpenCL retains
     // the owner's resident table. Coded by Claude (AI).
     function LinkWeightsFrom(Owner: TNNetLayer): boolean; override;
+    // Overwrites output rows of the NEXT Compute only: row Rows[i] (a token
+    // position of the input) receives the EmbeddingSize floats at
+    // Sources[i], which must stay valid until that Compute. For inputs that
+    // are not tokens, such as multimodal soft tokens written over
+    // placeholder embeddings. That forward runs the host gather and leaves
+    // the output host-written, so it also works on OpenCL-armed nets and
+    // needs no partial forward. The list is consumed by the Compute; call
+    // ClearRowOverrides to drop it when the forward does not happen. On
+    // TNNetTokenAndPositionalEmbedding the row replaces the token+position
+    // sum. Coded by Claude (AI).
+    procedure OverrideNextRows(const Rows: array of integer;
+      const Sources: array of TNeuralFloatArrPtr);
+    procedure ClearRowOverrides();
+    function PendingRowOverrides(): integer;
     {$IFDEF OpenCL}
     // Uploads the vocab table now (the device gather otherwise does it lazily
     // on the first forward); no-op unless OpenCL-armed.
@@ -14758,6 +14803,18 @@ type
       {$ENDIF}
       procedure Compute(); override;
       function CanShareHostOutput(): boolean; override;
+      procedure Backpropagate(); override;
+  end;
+
+  /// This is an experimental class. Soft Boolean OR of two branches, cell by
+  // cell: out = a + b - a * b (A is the previous layer, B the second source).
+  // Sibling of TNNetCellMulByCell (the soft AND). CPU only.
+  // Coded by Claude (AI).
+  TNNetCellOrByCell = class(TNNetMulBySourceBase)
+    private
+      procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
+    public
+      procedure Compute(); override;
       procedure Backpropagate(); override;
   end;
 
@@ -65472,6 +65529,89 @@ begin
   FLayerB.Backpropagate();
 end;
 
+{ TNNetCellOrByCell }
+procedure TNNetCellOrByCell.SetPrevLayer(pPrevLayer: TNNetLayer);
+begin
+  inherited SetPrevLayer(pPrevLayer);
+  if FLayerA.Output.Size <> FLayerB.Output.Size then
+  begin
+    FErrorProc('TNNetCellOrByCell - A size is ' +
+      IntToStr(FLayerA.Output.Size) +
+      ' does not match B size ' + IntToStr(FLayerB.Output.Size)
+    );
+  end;
+end;
+
+procedure TNNetCellOrByCell.Compute();
+var
+  StartTime: double;
+  Cnt, MaxCnt: integer;
+  A, B: TNeuralFloat;
+begin
+  StartTime := Now();
+  {$IFDEF OpenCL}
+  // CPU only: both sources are read on the host.
+  Inc(FForwardCPUCnt);
+  if Assigned(FLayerA) then FLayerA.ForceOutputOnRAM();
+  if Assigned(FLayerB) then FLayerB.ForceOutputOnRAM();
+  FOutputOnOpenCL := false;
+  FOutputOnRAM := true;
+  {$ENDIF}
+  {$IFDEF Debug}
+  if FLayerA.Output.Size <> FLayerB.Output.Size then
+  begin
+    FErrorProc('TNNetCellOrByCell - A size is ' +
+      IntToStr(FLayerA.Output.Size) +
+      ' does not match B size ' + IntToStr(FLayerB.Output.Size)
+    );
+  end;
+  {$ENDIF}
+  MaxCnt := FOutput.Size - 1;
+  for Cnt := 0 to MaxCnt do
+  begin
+    A := FLayerA.Output.FData[Cnt];
+    B := FLayerB.Output.FData[Cnt];
+    FOutput.FData[Cnt] := A + B - A * B;
+  end;
+  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetCellOrByCell.Backpropagate();
+var
+  StartTime: double;
+  Cnt, MaxCnt: integer;
+  Err: TNeuralFloat;
+begin
+  Inc(FBackPropCallCurrentCnt);
+  if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
+  TestBackPropCallCurrCnt();
+  StartTime := Now();
+  // d(a + b - a*b)/da = 1 - b; d(a + b - a*b)/db = 1 - a.
+  // A source without a full-size error buffer (inference only) gets none.
+  MaxCnt := FOutput.Size - 1;
+  if FLayerA.OutputError.Size = FOutput.Size then
+  begin
+    for Cnt := 0 to MaxCnt do
+    begin
+      Err := FOutputError.FData[Cnt];
+      FLayerA.OutputError.FData[Cnt] := FLayerA.OutputError.FData[Cnt] +
+        Err * (1 - FLayerB.Output.FData[Cnt]);
+    end;
+  end;
+  if FLayerB.OutputError.Size = FOutput.Size then
+  begin
+    for Cnt := 0 to MaxCnt do
+    begin
+      Err := FOutputError.FData[Cnt];
+      FLayerB.OutputError.FData[Cnt] := FLayerB.OutputError.FData[Cnt] +
+        Err * (1 - FLayerA.Output.FData[Cnt]);
+    end;
+  end;
+  FBackwardTime := FBackwardTime + (Now() - StartTime);
+  FLayerA.Backpropagate();
+  FLayerB.Backpropagate();
+end;
+
 procedure NeuralPerChannelMeanInvStd(V: TNNetVolume;
   OutMean, OutInvStd, SumScratch, SumSqScratch: TNNetVolume;
   Eps: TNeuralFloat);
@@ -89184,6 +89324,140 @@ begin
   // activation derivative must be folded into FOutputError here.
   ComputeErrorDeriv();
   FOutputError.Copy(FOutputErrorDeriv);
+  BackpropagateNoTest();
+end;
+
+{ TNNetSoftLogicRegen }
+constructor TNNetSoftLogicRegen.Create();
+begin
+  Create(0.9);
+end;
+
+constructor TNNetSoftLogicRegen.Create(pH: TNeuralFloat);
+begin
+  inherited Create();
+  FFloatSt[0] := pH;
+  if (pH <= 0.5) or (pH >= 1) then
+  begin
+    FErrorProc('TNNetSoftLogicRegen: H must be in (0.5, 1).');
+  end;
+end;
+
+function TNNetSoftLogicRegen.GetK(): TNeuralFloat;
+var
+  H: TNeuralFloat;
+begin
+  H := FFloatSt[0];
+  Result := Ln(H / (1 - H)) / (H - 0.5);
+end;
+
+procedure TNNetSoftLogicRegen.Compute();
+var
+  StartTime: double;
+  Cnt, MaxCnt: integer;
+  K: TNeuralFloat;
+begin
+  StartTime := Now();
+  // FActivationOpcode is csActNone, so this never runs on the device: it only
+  // brings the source to RAM and marks the output as on RAM.
+  ComputeActivationOnOpenCL();
+  K := GetK();
+  MaxCnt := FOutput.Size - 1;
+  for Cnt := 0 to MaxCnt do
+  begin
+    FOutput.FData[Cnt] := Sigmoid(K * (FPrevLayer.FOutput.FData[Cnt] - 0.5));
+  end;
+  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetSoftLogicRegen.Backpropagate();
+var
+  Cnt, MaxCnt: integer;
+  K, Y: TNeuralFloat;
+begin
+  Inc(FBackPropCallCurrentCnt);
+  if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
+  TestBackPropCallCurrCnt();
+  // dy/dx = k * y * (1 - y), folded into FOutputError as TNNetSigmoid does.
+  K := GetK();
+  MaxCnt := FOutput.Size - 1;
+  for Cnt := 0 to MaxCnt do
+  begin
+    Y := FOutput.FData[Cnt];
+    FOutputError.FData[Cnt] := FOutputError.FData[Cnt] * K * Y * (1 - Y);
+  end;
+  BackpropagateNoTest();
+end;
+
+{ TNNetSoftLogicGuard }
+constructor TNNetSoftLogicGuard.Create();
+begin
+  Create(0.9);
+end;
+
+constructor TNNetSoftLogicGuard.Create(pH: TNeuralFloat);
+begin
+  inherited Create();
+  FFloatSt[0] := pH;
+  if (pH <= 0.5) or (pH >= 1) then
+  begin
+    FErrorProc('TNNetSoftLogicGuard: H must be in (0.5, 1).');
+  end;
+end;
+
+procedure TNNetSoftLogicGuard.Compute();
+var
+  StartTime: double;
+  Cnt, MaxCnt: integer;
+  H, L, X: TNeuralFloat;
+begin
+  StartTime := Now();
+  // FActivationOpcode is csActNone, so this never runs on the device: it only
+  // brings the source to RAM and marks the output as on RAM.
+  ComputeActivationOnOpenCL();
+  H := FFloatSt[0];
+  L := 1 - H;
+  MaxCnt := FOutput.Size - 1;
+  for Cnt := 0 to MaxCnt do
+  begin
+    X := FPrevLayer.FOutput.FData[Cnt];
+    if X > H then
+      FOutput.FData[Cnt] := H + (1 - H) * Tanh((X - H) / (1 - H))
+    else if X < L then
+      FOutput.FData[Cnt] := L - L * Tanh((L - X) / L)
+    else
+      FOutput.FData[Cnt] := X;
+  end;
+  FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetSoftLogicGuard.Backpropagate();
+var
+  Cnt, MaxCnt: integer;
+  H, L, Y, T: TNeuralFloat;
+begin
+  Inc(FBackPropCallCurrentCnt);
+  if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
+  TestBackPropCallCurrCnt();
+  // The slope is recovered from the output: in a tail, tanh(...) is the
+  // output's distance past H (or below L) over the tail width.
+  H := FFloatSt[0];
+  L := 1 - H;
+  MaxCnt := FOutput.Size - 1;
+  for Cnt := 0 to MaxCnt do
+  begin
+    Y := FOutput.FData[Cnt];
+    if Y > H then
+    begin
+      T := (Y - H) / (1 - H);
+      FOutputError.FData[Cnt] := FOutputError.FData[Cnt] * (1 - Sqr(T));
+    end
+    else if Y < L then
+    begin
+      T := (L - Y) / L;
+      FOutputError.FData[Cnt] := FOutputError.FData[Cnt] * (1 - Sqr(T));
+    end;
+  end;
   BackpropagateNoTest();
 end;
 
@@ -127585,7 +127859,14 @@ begin
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
   // The OpenCL token gather leaves the gathered rows in OpenCL memory for the
   // first block's projections, and moves them back only when trainable.
-  {$IFDEF OpenCL} if TryComputeOpenCL(StartTime) then exit; {$ENDIF}
+  // Row overrides are written on the host, so they take the host gather.
+  {$IFDEF OpenCL}
+  if Length(FOverrideRows) = 0 then
+  begin
+    if TryComputeOpenCL(StartTime) then exit;
+  end
+  else MarkOutputWrittenOnRAM();
+  {$ENDIF}
   PrevOut := FPrevLayer.Output;   // #8: invariant across the token loops
   MaxToken := PrevOut.Size - 1;
   // FOutput is (PrevOut.Size, 1, FEmbeddingSize), so the token loops below write
@@ -127616,6 +127897,7 @@ begin
       else FillChar(FOutput.FData[dstPos], RowBytes, 0);
       Inc(dstPos, RowStride);
     end;
+    if Length(FOverrideRows) > 0 then ApplyRowOverrides();
     FForwardTime := FForwardTime + (Now() - StartTime);
     exit;
   end;
@@ -127653,7 +127935,64 @@ begin
     else FillChar(FOutput.FData[dstPos], RowBytes, 0);  // skipped token: zero row
     Inc(dstPos, RowStride);
   end;
+  if Length(FOverrideRows) > 0 then ApplyRowOverrides();
   FForwardTime := FForwardTime + (Now() - StartTime);
+end;
+
+procedure TNNetEmbedding.OverrideNextRows(const Rows: array of integer;
+  const Sources: array of TNeuralFloatArrPtr);
+var
+  i, Base: integer;
+begin
+  if Length(Rows) <> Length(Sources) then
+  begin
+    FErrorProc('TNNetEmbedding.OverrideNextRows: ' + IntToStr(Length(Rows)) +
+      ' rows but ' + IntToStr(Length(Sources)) + ' sources.');
+    exit;
+  end;
+  Base := Length(FOverrideRows);
+  SetLength(FOverrideRows, Base + Length(Rows));
+  SetLength(FOverrideSrc, Base + Length(Rows));
+  for i := 0 to High(Rows) do
+  begin
+    FOverrideRows[Base + i] := Rows[i];
+    FOverrideSrc[Base + i] := Sources[i];
+  end;
+end;
+
+procedure TNNetEmbedding.ClearRowOverrides();
+begin
+  SetLength(FOverrideRows, 0);
+  SetLength(FOverrideSrc, 0);
+end;
+
+function TNNetEmbedding.PendingRowOverrides(): integer;
+begin
+  Result := Length(FOverrideRows);
+end;
+
+procedure TNNetEmbedding.ApplyRowOverrides();
+var
+  i, Rows: integer;
+begin
+  Rows := FPrevLayer.Output.Size;
+  try
+    for i := 0 to High(FOverrideRows) do
+    begin
+      if (FOverrideRows[i] < 0) or (FOverrideRows[i] >= Rows) or
+         (FOverrideSrc[i] = nil) then
+      begin
+        FErrorProc('TNNetEmbedding: row override ' +
+          IntToStr(FOverrideRows[i]) + ' is outside the ' + IntToStr(Rows) +
+          ' input rows.');
+        continue;
+      end;
+      Move(FOverrideSrc[i]^, FOutput.FData[FOverrideRows[i] * FOutput.Depth],
+        FEmbeddingSize * csNeuralFloatSize);
+    end;
+  finally
+    ClearRowOverrides();
+  end;
 end;
 
 procedure TNNetEmbedding.Backpropagate();
@@ -127937,7 +128276,13 @@ var
 begin
   StartTime := Now();
   {$IFDEF OpenCL} if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM(); {$ENDIF}
-  {$IFDEF OpenCL} if TryComputeOpenCL(StartTime) then exit; {$ENDIF}
+  {$IFDEF OpenCL}
+  if Length(FOverrideRows) = 0 then
+  begin
+    if TryComputeOpenCL(StartTime) then exit;
+  end
+  else MarkOutputWrittenOnRAM();   // row overrides take the host gather
+  {$ENDIF}
   PrevOut := FPrevLayer.Output;   // #8: invariant across the token loops
   MaxToken := PrevOut.Size - 1;
   // FOutput is (PrevOut.Size, 1, FEmbeddingSize) and FPositionalEmbedding shares
@@ -127978,6 +128323,7 @@ begin
       Inc(dstPos, RowStride);
       Inc(posPos, RowStride);
     end;
+    if Length(FOverrideRows) > 0 then ApplyRowOverrides();
     FForwardTime := FForwardTime + (Now() - StartTime);
     exit;
   end;
@@ -128019,6 +128365,7 @@ begin
     Inc(dstPos, RowStride);
     Inc(posPos, RowStride);
   end;
+  if Length(FOverrideRows) > 0 then ApplyRowOverrides();
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
@@ -146775,6 +147122,8 @@ begin
       'TNNetFreeUFourierFilter':    Result := TNNetFreeUFourierFilter.Create(Ft[0]);
       'TNNetBoxFilter':             Result := TNNetBoxFilter.Create(St[0]);
       'TNNetAddConstant'  :         Result := TNNetAddConstant.Create(Ft[0]);
+      'TNNetSoftLogicRegen' :       Result := TNNetSoftLogicRegen.Create(Ft[0]);
+      'TNNetSoftLogicGuard' :       Result := TNNetSoftLogicGuard.Create(Ft[0]);
       'TNNetNegate'  :              Result := TNNetNegate.Create();
       'TNNetGradientReversal' :     Result := TNNetGradientReversal.Create(Ft[0]);
       'TNNetLayerSoftMax' :         Result := TNNetSoftMax.Create();
@@ -146957,6 +147306,7 @@ begin
       'TNNetCellBias':              Result := TNNetCellBias.Create();
       'TNNetCellMul':               Result := TNNetCellMul.Create();
       'TNNetCellMulByCell':         Result := TNNetCellMulByCell.Create(St[0], St[1]);
+      'TNNetCellOrByCell':          Result := TNNetCellOrByCell.Create(St[0], St[1]);
       'TNNetAdaIN':                 Result := TNNetAdaIN.Create(St[0], St[1]);
       'TNNetRandomMulAdd':          Result := TNNetRandomMulAdd.Create(St[0], St[1]);
       'TNNetChannelRandomMulAdd':   Result := TNNetChannelRandomMulAdd.Create(St[0], St[1]);

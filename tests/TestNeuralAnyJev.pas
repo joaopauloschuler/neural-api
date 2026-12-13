@@ -672,7 +672,7 @@ begin
   Args := TStringList.Create();
   try
     Args.AddStrings(['--greedy', '--fp32', '--cpu', '--serial', '--ctx', '1024',
-      '--max-new-tokens', '3']);
+      '--max-new-tokens', '3', '--prefill-window', '0']);
     Args.Insert(0, Dir);
     AssertTrue('chat options parse', ParseArgs(Args, Opt));
     AssertTrue('LoadModel', Result.LoadModel(Opt, ErrorMsg));
