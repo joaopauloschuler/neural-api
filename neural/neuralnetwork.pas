@@ -10226,7 +10226,6 @@ type
     // One-shot row overrides for the next Compute (OverrideNextRows).
     FOverrideRows: array of integer;
     FOverrideSrc: array of TNeuralFloatArrPtr;
-    procedure ApplyRowOverrides();
     {$IFDEF OpenCL}
     FTokenRows: array of integer;
     FEmbeddingCL: TNNetEmbeddingCL;
@@ -10241,6 +10240,7 @@ type
     {$ENDIF}
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     function NonWeightBytes(): int64; override;
+    procedure ApplyRowOverrides();
   protected
     procedure DetachFromWeightOwner(); override;
     {$IFDEF OpenCL}
@@ -10256,16 +10256,9 @@ type
     // gather then reads the owner's codes, and a later EnableOpenCL retains
     // the owner's resident table. Coded by Claude (AI).
     function LinkWeightsFrom(Owner: TNNetLayer): boolean; override;
-    // Overwrites output rows of the NEXT Compute only: row Rows[i] (a token
-    // position of the input) receives the EmbeddingSize floats at
-    // Sources[i], which must stay valid until that Compute. For inputs that
-    // are not tokens, such as multimodal soft tokens written over
-    // placeholder embeddings. That forward runs the host gather and leaves
-    // the output host-written, so it also works on OpenCL-armed nets and
-    // needs no partial forward. The list is consumed by the Compute; call
-    // ClearRowOverrides to drop it when the forward does not happen. On
-    // TNNetTokenAndPositionalEmbedding the row replaces the token+position
-    // sum. Coded by Claude (AI).
+    // The NEXT Compute (host gather) writes the EmbeddingSize floats at
+    // Sources[i] (alive until then) over output row Rows[i], then drops the
+    // list; ClearRowOverrides drops it without a Compute. Coded by Claude (AI).
     procedure OverrideNextRows(const Rows: array of integer;
       const Sources: array of TNeuralFloatArrPtr);
     procedure ClearRowOverrides();
@@ -128135,12 +128128,17 @@ begin
   try
     for i := 0 to High(FOverrideRows) do
     begin
-      if (FOverrideRows[i] < 0) or (FOverrideRows[i] >= Rows) or
-         (FOverrideSrc[i] = nil) then
+      if (FOverrideRows[i] < 0) or (FOverrideRows[i] >= Rows) then
       begin
         FErrorProc('TNNetEmbedding: row override ' +
           IntToStr(FOverrideRows[i]) + ' is outside the ' + IntToStr(Rows) +
           ' input rows.');
+        continue;
+      end;
+      if FOverrideSrc[i] = nil then
+      begin
+        FErrorProc('TNNetEmbedding: row override ' +
+          IntToStr(FOverrideRows[i]) + ' has a nil source.');
         continue;
       end;
       Move(FOverrideSrc[i]^, FOutput.FData[FOverrideRows[i] * FOutput.Depth],

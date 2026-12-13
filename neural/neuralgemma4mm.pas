@@ -102,9 +102,8 @@ type
 // Reads the composite Gemma 4 config.json (model_type "gemma4"): the text
 // decoder through ReadGemma4ConfigFromJSONFile, plus vision_config /
 // audio_config (absent = HasVision / HasAudio false) and the special ids.
-// Rejected: a vision hidden_activation other than gelu_pytorch_tanh, an
-// audio hidden_act other than silu, use_clipped_linears = false is accepted
-// (the bounds are then simply absent).
+// Rejected: a vision hidden_activation other than gelu_pytorch_tanh, an audio
+// hidden_act other than silu, text use_bidirectional_attention "vision".
 function ReadGemma4MultimodalConfigFromJSONFile(
   const FileName: string): TGemma4MultimodalConfig;
 
@@ -380,6 +379,13 @@ begin
         if (NumHeads mod NumKVHeads) <> 0 then
           MMError('vision heads must be a multiple of the kv heads.');
       end;
+      // HF then lets image soft tokens attend each other bidirectionally in
+      // the sliding layers; the imported decoder is causal everywhere.
+      D := Obj.Find('text_config');
+      if (D <> nil) and (D is TJSONObject) and
+         (StrOf(TJSONObject(D), 'use_bidirectional_attention', '') = 'vision') then
+        MMError('text_config.use_bidirectional_attention = "vision" is not ' +
+          'supported (the decoder is causal).');
     end;
     D := Obj.Find('audio_config');
     if (D <> nil) and (D is TJSONObject) then
@@ -483,7 +489,8 @@ begin
   else Result := Ln(1 + Exp(X));
 end;
 
-// Loads Prefix+Name, trying the "model." composite prefix variants.
+// The stored name of Name: "model." + Name (composite checkpoint) or Name;
+// raises when neither exists.
 function FindName(Reader: TNNetSafeTensorsReader; const Name: string): string;
 begin
   if Reader.HasTensor('model.' + Name) then Result := 'model.' + Name
@@ -633,6 +640,11 @@ var
   Src: TNNetVolume;
 begin
   if Image.Depth <> 3 then MMError('the image must have 3 channels.');
+  if (MaxSoftTokens <> 70) and (MaxSoftTokens <> 140) and
+     (MaxSoftTokens <> 280) and (MaxSoftTokens <> 560) and
+     (MaxSoftTokens <> 1120) then
+    MMError('MaxSoftTokens ' + IntToStr(MaxSoftTokens) +
+      ' is not one of 70, 140, 280, 560, 1120.');
   Gemma4ImageTargetSize(Image.SizeY, Image.SizeX, PatchSize,
     MaxSoftTokens * PoolK * PoolK, PoolK, TH, TW);
   Work := TNNetVolume.Create();
@@ -1051,9 +1063,10 @@ begin
   FOps.PointwiseConv(FTmp, FH, FInputProj);
   for i := 0 to N - 1 do
   begin
-    if (PosX[i] >= FConfig.PositionEmbeddingSize) or
+    if (PosX[i] < 0) or (PosY[i] < 0) or
+       (PosX[i] >= FConfig.PositionEmbeddingSize) or
        (PosY[i] >= FConfig.PositionEmbeddingSize) then
-      MMError('patch position past position_embedding_size.');
+      MMError('patch position outside 0..position_embedding_size-1.');
     for c := 0 to Hd - 1 do
       FH.FData[i * Hd + c] := FH.FData[i * Hd + c] +
         FPosTable.FData[PosX[i] * Hd + c] +

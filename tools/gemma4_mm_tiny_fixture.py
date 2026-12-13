@@ -129,10 +129,17 @@ composite_cfg = {
 }
 
 
+# The audio tower runs under sdpa: under eager, transformers 5.17.0 hands
+# Gemma4AudioAttention an additive float mask that its masked_fill(
+# mask.logical_not()) inverts (future and padding keys attended).
+ATTN_IMPL = {'text_config': 'eager', 'vision_config': 'eager',
+             'audio_config': 'sdpa'}
+
+
 def make_model(cfg=None):
     cfg = json.loads(json.dumps(cfg or composite_cfg))
     return Gemma4ForConditionalGeneration(
-        Gemma4Config(**cfg, attn_implementation='eager'))
+        Gemma4Config(**cfg, attn_implementation=ATTN_IMPL))
 
 
 model = make_model()
@@ -213,6 +220,14 @@ def run(mdl):
 
 logits, vis_tok, aud_tok = run(model)
 assert vis_tok.shape[0] == n_img and aud_tok.shape[0] == n_aud
+# The audio attention looks left only: soft token 0 (mel frames 0..3) must
+# not see later frames.
+with torch.no_grad():
+    mel_late = mel.double().clone()
+    mel_late[0, 8:] += 1.0
+    late = model.model.get_audio_features(mel_late, mel_mask)
+    gap0 = (late.pooler_output[0][0] - aud_tok[0]).abs().max().item()
+assert gap0 < 1e-12, f'audio soft token 0 sees later frames ({gap0:.2e})'
 ref = {
     'image': image.tolist(),
     'pixel_values': img_in['pixel_values'][0][real].tolist(),
@@ -277,10 +292,10 @@ def zero(suffix):
     return f
 
 
-def ones(suffix):
+def ones(suffix, part=''):
     def f(sd_):
         for k in sd_:
-            if k.endswith(suffix):
+            if part in k and k.endswith(suffix):
                 sd_[k].fill_(1.0)
     return f
 
@@ -293,7 +308,7 @@ def flip_pos_table(sd_):
 checks = {
     'vision clamps': unclamp('vision_tower'),
     'audio attn clamps': unclamp('audio_tower'),
-    'vision q/k gains': ones('self_attn.q_norm.weight'),
+    'vision q/k gains': ones('self_attn.q_norm.weight', 'vision_tower'),
     'vision x/y tables': flip_pos_table,
     'audio relative position': zero('relative_k_proj.weight'),
     'audio per_dim_scale': zero('per_dim_scale'),

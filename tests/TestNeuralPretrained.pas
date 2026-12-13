@@ -852,6 +852,7 @@ type
     procedure TestGemma4MultimodalLogitParity;
     procedure TestGemma4MultimodalStreamed;
     procedure TestGemma4MultimodalWindowedPrefill;
+    procedure TestEmbeddingRowOverridesOneShot;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -19477,6 +19478,73 @@ begin
       V.FData[r * Cols + c] := A.Arrays[r].Floats[c];
 end;
 
+// TNNetEmbedding.OverrideNextRows: the next Compute writes the row (fp32 and
+// int8 gathers, and over the token+position sum), the one after does not.
+procedure TTestNeuralPretrained.TestEmbeddingRowOverridesOneShot;
+const
+  Src: array[0..2] of TNeuralFloat = (100, 200, 300);
+var
+  NN: TNNet;
+  Emb: TNNetEmbedding;
+  InV: TNNetVolume;
+  Pass, i, c: integer;
+  Tol: TNeuralFloat;
+begin
+  InV := TNNetVolume.Create(4, 1, 1);
+  try
+    for i := 0 to 3 do InV.FData[i] := i + 1;
+    for Pass := 0 to 2 do
+    begin
+      NN := TNNet.Create();
+      try
+        NN.AddLayer(TNNetInput.Create(4));
+        if Pass = 2 then
+          Emb := TNNetEmbedding(NN.AddLayer(
+            TNNetTokenAndPositionalEmbedding.Create(10, 3, {EncodeZero=}1)))
+        else
+        begin
+          Emb := TNNetEmbedding(NN.AddLayer(
+            TNNetEmbedding.Create(10, 3, {EncodeZero=}1)));
+          for i := 0 to Emb.Neurons[0].Weights.Size - 1 do
+            Emb.Neurons[0].Weights.FData[i] := i;
+        end;
+        Tol := 0;
+        if Pass = 1 then
+        begin
+          Emb.QuantizeWeightsInt8();
+          Tol := 0.2;   // 29/127/2: half a code step of the largest row
+        end;
+        Emb.OverrideNextRows([2], [@Src[0]]);
+        AssertEquals('pending', 1, Emb.PendingRowOverrides());
+        NN.Compute(InV);
+        AssertEquals('consumed', 0, Emb.PendingRowOverrides());
+        for c := 0 to 2 do
+          AssertEquals('overridden row', Src[c],
+            Emb.Output.FData[2 * 3 + c], 0);
+        if Pass < 2 then
+          for c := 0 to 2 do
+            AssertEquals('row 1 from the table', 2 * 3 + c,
+              Emb.Output.FData[1 * 3 + c], Tol);
+        NN.Compute(InV);
+        AssertTrue('next forward gathers the token again',
+          Abs(Emb.Output.FData[2 * 3] - Src[0]) > 1);
+        if Pass < 2 then
+          AssertEquals('row 2 from the table', 3 * 3,
+            Emb.Output.FData[2 * 3], Tol);
+        Emb.OverrideNextRows([0], [@Src[0]]);
+        Emb.ClearRowOverrides();
+        NN.Compute(InV);
+        AssertTrue('cleared override not applied',
+          Abs(Emb.Output.FData[0] - Src[0]) > 1);
+      finally
+        NN.Free;
+      end;
+    end;
+  finally
+    InV.Free;
+  end;
+end;
+
 procedure TTestNeuralPretrained.TestGemma4MultimodalPreprocess;
 var
   Ref: TJSONObject;
@@ -19486,6 +19554,9 @@ var
   PosX, PosY: TGemma4IntArray;
   Mask: TGemma4BoolArray;
   x, y, ch, i, NumSoft: integer;
+  Raised: boolean;
+  SL: TStringList;
+  BidirPath: string;
 begin
   Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
   Img := TNNetVolume.Create;
@@ -19540,6 +19611,36 @@ begin
     for i := 0 to High(Mask) do
       AssertEquals('mask left', Ref.Arrays['mel_left_mask'].Integers[i] <> 0,
         Mask[i]);
+    // HF accepts only the five soft-token budgets
+    Raised := false;
+    try
+      Gemma4PreprocessImage(Img, Cfg.Vision.PatchSize, 100,
+        Cfg.Vision.PoolingKernelSize, Patches, PosX, PosY, NumSoft);
+    except
+      on E: EPretrainedImportError do Raised := true;
+    end;
+    AssertTrue('budget 100 refused', Raised);
+    // bidirectional image blocks in the decoder are not imported
+    SL := TStringList.Create;
+    try
+      SL.LoadFromFile(FixturePath('tiny_gemma4mm_config.json'));
+      BidirPath := WriteTempJSON(StringReplace(SL.Text,
+        '"use_bidirectional_attention": null',
+        '"use_bidirectional_attention": "vision"', []));
+    finally
+      SL.Free;
+    end;
+    Raised := false;
+    try
+      try
+        ReadGemma4MultimodalConfigFromJSONFile(BidirPath);
+      except
+        on E: EPretrainedImportError do Raised := true;
+      end;
+    finally
+      DeleteFile(BidirPath);
+    end;
+    AssertTrue('use_bidirectional_attention "vision" refused', Raised);
   finally
     Img.Free; Patches.Free; Wave.Free; Mel.Free;
     Ref.Free;
