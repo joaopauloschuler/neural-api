@@ -88,6 +88,7 @@ type
     procedure TestFetcherCancelMethodFromServerThread;
     procedure TestFetcherHandlerExceptionPassesThrough;
     procedure TestFetcherRemoteFileSizeRedirects;
+    procedure TestFetcherFetchModel;
   end;
 
 implementation
@@ -106,6 +107,7 @@ begin
   if FileName = 'config.json' then Result := '{"served": "root"}'
   else if FileName = 'short.bin' then Result := StringOfChar('s', 1000)
   else if FileName = 'unet/config.json' then Result := '{"served": "unet"}'
+  else if FileName = 'model.safetensors' then Result := 'safetensors bytes'
   else if FileName = 'weights.bin' then
   begin
     SetLength(Result, TestWeightsBytes);
@@ -741,6 +743,29 @@ begin
   finally
     Fetcher.Free;
   end;
+end;
+
+// No tokenizer.json and no index: config.json and model.safetensors only.
+procedure TTestNeuralHFHub.TestFetcherFetchModel;
+var
+  Fetcher: THubFetcher;
+  SnapshotDir: string;
+begin
+  Fetcher := CreateTestFetcher;
+  try
+    SnapshotDir := Fetcher.FetchModel(TestRepoId);
+  finally
+    Fetcher.Free;
+  end;
+  AssertEquals(ExtractFileDir(HubLocalPath(TestRepoId, HubConfigFileName)),
+    SnapshotDir);
+  AssertTrue(FileExists(HubLocalPath(TestRepoId, HubConfigFileName)));
+  AssertEquals('safetensors bytes',
+    ReadWholeFile(HubLocalPath(TestRepoId, HubSafeTensorsFileName)));
+  AssertFalse('a missing tokenizer.json is skipped',
+    FileExists(HubLocalPath(TestRepoId, HubTokenizerJsonFileName)));
+  AssertEquals('GETs served', 2, FServerThread.ServedGetPaths.Count);
+  AssertTrue('progress reported', Length(FProgressLog) > 0);
 end;
 
 initialization

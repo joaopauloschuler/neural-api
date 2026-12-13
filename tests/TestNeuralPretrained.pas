@@ -23,7 +23,8 @@ uses
   neuralvolume, neuralnetwork, neuralsafetensors, neuraltorchbin,
   neuralgguf, neuralmxfp4, neuralnf4, neuralpretrained, neuralhftokenizer, neuralaudio,
   neuralg2p, neuralfit,
-  neuralchatengine, neuralchat, neuralkokorosession, neuraldecisionheads,
+  neuralchatengine, neuralchat, neuralkokorosession, neuralmusicgensession,
+  neuraldecisionheads,
   neuraldecode, neuraldiffusion, neuralthread, neuralimageresize,
   neuralgemma4mm;
 
@@ -68,6 +69,12 @@ type
     // The latents after every step (SDCaptureEveryStep).
     FSDStepLatents: TNNetVolumeList;
     function FixturePath(const FileName: string): string;
+    // TMusicGenSession on the committed tiny_musicgen* fixtures.
+    function CreatePicoMusicGenSession(): TMusicGenSession;
+    // Runs the pico T5 encoder on Ids into EncStates; Config is the MusicGen
+    // config read by the session.
+    procedure EncodeMusicGenPrompt(const Ids: array of integer;
+      EncStates: TNNetVolume; out Config: TMusicGenConfig);
     // Decodes every case of tiny_cogvideox_vae_io.json's CasesKey array with
     // TCogVideoXVaeDecoder (tiled when the case has tile settings); each must
     // match diffusers < 1e-4.
@@ -2080,6 +2087,28 @@ begin
   if not FileExists(Result) then
     Fail('Fixture not found: ' + FileName +
       ' (run python3 tools/gpt2_tiny_fixture.py from the repo root).');
+end;
+
+function TTestNeuralPretrained.CreatePicoMusicGenSession(): TMusicGenSession;
+begin
+  Result := TMusicGenSession.Create(MusicGenPicoFixtureOptions(
+    ExtractFilePath(FixturePath('tiny_musicgen.safetensors'))));
+end;
+
+procedure TTestNeuralPretrained.EncodeMusicGenPrompt(
+  const Ids: array of integer; EncStates: TNNetVolume;
+  out Config: TMusicGenConfig);
+var
+  Session: TMusicGenSession;
+begin
+  Session := CreatePicoMusicGenSession();
+  try
+    Session.LoadTextEncoder(Length(Ids));
+    Session.EncodeText(Ids, EncStates);
+    Config := Session.MusicGenConfig;
+  finally
+    Session.Free;
+  end;
 end;
 
 function TTestNeuralPretrained.WriteTempSafeTensors(const HeaderJson: string;
@@ -31092,56 +31121,39 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenTextWiring;
 
-  // Runs the full text->audio pipeline for a prompt id sequence and returns
-  // the generated code stack and the synthesized waveform.
+  // Runs the full text->audio pipeline (TMusicGenSession, un-cached greedy
+  // decode) for a prompt id sequence; returns the code stack and the waveform.
   procedure RunPipeline(const Ids: array of integer; NumFrames: integer;
     out Codes: TNNetIntArr2D; out Waveform: TNeuralFloatDynArr);
   var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Model: TMusicGenModel;
-    Config: TMusicGenConfig;
-    Codec: TEnCodecModel;
-    CodecCfg: TEnCodecConfig;
-    Tokens, EncStates: TNNetVolume;
-    EncSeq, DecSeq, i: integer;
+    Session: TMusicGenSession;
+    Request: TMusicGenRequest;
+    EncStates, Audio: TNNetVolume;
+    SamplePos: integer;
   begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil; Model := nil; Codec := nil;
-    Tokens := TNNetVolume.Create;
+    Session := CreatePicoMusicGenSession();
     EncStates := TNNetVolume.Create;
+    Audio := TNNetVolume.Create;
     try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
+      Request := DefaultMusicGenRequest();
+      Request.UseCache := false;
+      Session.LoadTextEncoder(Length(Ids));
+      Session.EncodeText(Ids, EncStates);
       AssertEquals('T5 d_model == MusicGen text_d_model',
-        Config.TextDModel, EncStates.Depth);
-      DecSeq := NumFrames + Config.NumCodebooks - 1 + 1;
-      Model := BuildMusicGenFromSafeTensors(
-        FixturePath('tiny_musicgen.safetensors'), Config, EncSeq, DecSeq,
-        {pTrainable=}false, FixturePath('tiny_musicgen_config.json'));
-      Model.Generate(EncStates, NumFrames, Codes);
-
-      Codec := BuildEnCodecFromSafeTensors(
-        FixturePath('tiny_musicgen_encodec.safetensors'), CodecCfg,
-        FixturePath('tiny_musicgen_encodec_config.json'));
+        Session.MusicGenConfig.TextDModel, EncStates.Depth);
+      Session.LoadMusicGenModel(Length(Ids), NumFrames);
+      Session.GenerateCodes(EncStates, NumFrames, Request, Codes);
+      Session.LoadCodec();
       AssertTrue('EnCodec has >= K quantizers for the code stack',
-        Codec.NumCodebooks >= Config.NumCodebooks);
-      Codec.DecodeCodesToAudio(Codes, Waveform, Config.NumCodebooks);
+        Session.Codec.NumCodebooks >= Session.MusicGenConfig.NumCodebooks);
+      Session.DecodeCodes(Codes, Audio);
+      SetLength(Waveform, Audio.Size);
+      for SamplePos := 0 to Audio.Size - 1 do
+        Waveform[SamplePos] := Audio.FData[SamplePos];
     finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Model.Free;
-      Codec.Free;
-      Tokens.Free;
+      Session.Free;
       EncStates.Free;
+      Audio.Free;
     end;
   end;
 
@@ -31193,35 +31205,6 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenCFG;
 
-  // Encodes Ids through the real T5 text encoder into EncStates.
-  procedure EncodePrompt(const Ids: array of integer; EncStates: TNNetVolume;
-    out Config: TMusicGenConfig);
-  var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Tokens: TNNetVolume;
-    EncSeq, i: integer;
-  begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil;
-    Tokens := TNNetVolume.Create;
-    try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
-    finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Tokens.Free;
-    end;
-  end;
-
 const
   NumFrames = 6;
 var
@@ -31238,10 +31221,10 @@ begin
   Zero := TNNetVolume.Create;
   Model := nil;
   try
-    EncodePrompt([3, 8, 1, 5, 2], Cond, Config);
+    EncodeMusicGenPrompt([3, 8, 1, 5, 2], Cond, Config);
     // A DIFFERENT prompt provides a non-trivial unconditional condition so the
     // blend demonstrably shifts the argmax.
-    EncodePrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
+    EncodeMusicGenPrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
     Zero.ReSize(Cond.SizeX, Cond.SizeY, Cond.Depth);
     Zero.Fill(0);
 
@@ -31298,34 +31281,6 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenGenerateEx;
 
-  procedure EncodePrompt(const Ids: array of integer; EncStates: TNNetVolume;
-    out Config: TMusicGenConfig);
-  var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Tokens: TNNetVolume;
-    EncSeq, i: integer;
-  begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil;
-    Tokens := TNNetVolume.Create;
-    try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
-    finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Tokens.Free;
-    end;
-  end;
-
 const
   NumFrames = 6;
 var
@@ -31342,7 +31297,7 @@ begin
   SampK1 := nil;
   SampTemp := nil;
   try
-    EncodePrompt([3, 8, 1, 5, 2], Cond, Config);
+    EncodeMusicGenPrompt([3, 8, 1, 5, 2], Cond, Config);
     DecSeq := NumFrames + Config.NumCodebooks - 1 + 1;
     Model := BuildMusicGenFromSafeTensors(
       FixturePath('tiny_musicgen.safetensors'), Config, Length([3, 8, 1, 5, 2]),
@@ -31405,34 +31360,6 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenGuidedCache;
 
-  procedure EncodePrompt(const Ids: array of integer; EncStates: TNNetVolume;
-    out Config: TMusicGenConfig);
-  var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Tokens: TNNetVolume;
-    EncSeq, i: integer;
-  begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil;
-    Tokens := TNNetVolume.Create;
-    try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
-    finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Tokens.Free;
-    end;
-  end;
-
 const
   NumFrames = 6;
 var
@@ -31448,8 +31375,8 @@ begin
   Zero := TNNetVolume.Create;
   Model := nil;
   try
-    EncodePrompt([3, 8, 1, 5, 2], Cond, Config);
-    EncodePrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
+    EncodeMusicGenPrompt([3, 8, 1, 5, 2], Cond, Config);
+    EncodeMusicGenPrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
     Zero.ReSize(Cond.SizeX, Cond.SizeY, Cond.Depth);
     Zero.Fill(0);
 

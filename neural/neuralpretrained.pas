@@ -4656,7 +4656,10 @@ type
     // Inverse: RVQ-decodes Codes (UseQuantizers stages, <=0 = all) and runs
     // the conv decoder, writing the reconstructed mono waveform to Waveform.
     procedure DecodeCodesToAudio(const Codes: TNNetIntArr2D;
-      out Waveform: TNeuralFloatDynArr; UseQuantizers: integer = 0);
+      out Waveform: TNeuralFloatDynArr; UseQuantizers: integer = 0); overload;
+    // Same, writing the waveform to Audio resized to (samples, 1, 1).
+    procedure DecodeCodesToAudio(const Codes: TNNetIntArr2D;
+      Audio: TNNetVolume; UseQuantizers: integer = 0); overload;
     // Convenience full round trip waveform -> codes -> waveform.
     procedure Reconstruct(const Waveform: array of TNeuralFloat;
       out ReconOut: TNeuralFloatDynArr);
@@ -4670,6 +4673,12 @@ type
 function ReadEnCodecConfigFromJSONFile(const FileName: string): TEnCodecConfig;
 
 function EnCodecConfigToString(const Config: TEnCodecConfig): string;
+
+// Samples per EnCodec frame: the product of upsampling_ratios.
+function EnCodecHopLength(const Config: TEnCodecConfig): integer;
+// EnCodec frames covering Seconds of audio, at least 1.
+function EnCodecFrameCountForSeconds(const Config: TEnCodecConfig;
+  Seconds: TNeuralFloat): integer;
 
 {$IFDEF OpenCL}
 // OPT-IN OpenCL offload for the channel-major conv1d inner loops of the
@@ -6147,6 +6156,10 @@ type
     HasMaxLength: boolean;  MaxLength: integer;       // max_length
   end;
 
+  // Fired by TMusicGenModel after decode step StepIndex (0-based) of StepCount.
+  // An exception raised here ends the generation; the model stays usable.
+  TMusicGenStepEvent = procedure(StepIndex, StepCount: integer) of object;
+
   { TMusicGenModel }
   // Holds the imported MusicGen decoder: the K embedding tables, the
   // sinusoidal position table, enc_to_dec_proj, and the transformer-block
@@ -6175,6 +6188,7 @@ type
     // TNNetVolume.Create.
     FInEmb: TNNetVolume;
     FDecSeqLen, FEncSeqLen: integer;
+    FOnStep: TMusicGenStepEvent;
     {$IFDEF OpenCL}
     // OpenCL offload state. When FGpuEnabled the prefill decoder (FDecoder) is
     // already offloaded; the platform/device ids are retained so the lazily
@@ -6208,6 +6222,8 @@ type
     property Decoder: TNNet read FDecoder;
     property DecSeqLen: integer read FDecSeqLen;
     property EncSeqLen: integer read FEncSeqLen;
+    // Called by Generate, GenerateCFG and GenerateEx after every decode step.
+    property OnStep: TMusicGenStepEvent read FOnStep write FOnStep;
     {$IFDEF OpenCL}
     // Offloads the decoder conv/linear matmuls to the given OpenCL device. Must
     // be called AFTER the model is built (FDecoder assigned). Offloads the
@@ -41373,6 +41389,7 @@ begin
           Delayed[k_i][t] := best;
         end;
       end;
+      if Assigned(FOnStep) then FOnStep(step, Steps);
     end;
     // Undelay: code (row k, frame f) lives at delayed column f + Off + 1
     // (column 0 is the shared BOS prompt), Off = k div Chan.
@@ -41600,6 +41617,7 @@ begin
             Delayed[k_i][t] := SelectToken(GuidedLogits, base);
           end;
         end;
+        if Assigned(FOnStep) then FOnStep(step, Steps);
       end;
 
       if StepCount > 0 then
@@ -41689,6 +41707,7 @@ begin
             Delayed[k_i][t] := SelectToken(StepLogits, base);
           end;
         end;
+        if Assigned(FOnStep) then FOnStep(step, Steps);
       end;
       if StepCount > 0 then
         WriteLn('[decode] summary: ', StepCount, ' steps, ',
@@ -41809,6 +41828,7 @@ begin
           Delayed[k_i][t] := vbest;
         end;
       end;
+      if Assigned(FOnStep) then FOnStep(step, Steps);
     end;
     if StepCount > 0 then
       WriteLn('[decode] summary: ', StepCount, ' steps, ',
@@ -50002,6 +50022,23 @@ begin
     BoolToStr(Config.UseCausalConv, True) + ' norm=' + Config.NormType;
 end;
 
+function EnCodecHopLength(const Config: TEnCodecConfig): integer;
+var
+  RatioPos: integer;
+begin
+  Result := 1;
+  for RatioPos := 0 to Length(Config.UpsamplingRatios) - 1 do
+    Result := Result * Config.UpsamplingRatios[RatioPos];
+end;
+
+function EnCodecFrameCountForSeconds(const Config: TEnCodecConfig;
+  Seconds: TNeuralFloat): integer;
+begin
+  // frame rate = sampling_rate / product(upsampling_ratios)
+  Result := Max(1, Round(Seconds * Config.SamplingRate /
+    EnCodecHopLength(Config)));
+end;
+
 // --- ELU activation (alpha = 1), elementwise. ---
 function EnCodecELU(X: TNeuralFloat): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
 begin
@@ -51324,6 +51361,16 @@ begin
   SetLength(Waveform, Length(Sig[0]));
   SigLenM1 := Length(Sig[0]) - 1;
   Move(Sig[0][0], Waveform[0], Length(Sig[0]) * csNeuralFloatSize);
+end;
+
+procedure TEnCodecModel.DecodeCodesToAudio(const Codes: TNNetIntArr2D;
+  Audio: TNNetVolume; UseQuantizers: integer);
+var
+  Waveform: TNeuralFloatDynArr;
+begin
+  DecodeCodesToAudio(Codes, Waveform, UseQuantizers);
+  Audio.ReSize(Length(Waveform), 1, 1);
+  Audio.Copy(Waveform);
 end;
 
 procedure TEnCodecModel.Reconstruct(const Waveform: array of TNeuralFloat;

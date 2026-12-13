@@ -16,10 +16,13 @@ prompt text
   -> SaveVolumeToWav16 -> a .wav clip
 ```
 
-**No new layer types** are added — this is pure example wiring composing three
-fully-landed importers (`BuildT5FromSafeTensors`,
-`BuildMusicGenFromSafeTensors`, `BuildEnCodecFromSafeTensors`) plus the
-`TNeuralHFTokenizer` and the native `neuralhfhub` Hub downloader.
+**No new layer types** are added. The chain composes three fully-landed
+importers (`BuildT5FromSafeTensors`, `BuildMusicGenFromSafeTensors`,
+`BuildEnCodecFromSafeTensors`) plus the `TNeuralHFTokenizer`; it lives in
+`TMusicGenSession` (`neural/neuralmusicgensession.pas`), which this example
+calls stage by stage. The example downloads the files listed by
+`MusicGenSessionFiles` with the native `neuralhfhub` Hub downloader
+(`THubFetcher.FetchFiles`).
 
 ## Running
 

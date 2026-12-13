@@ -74,6 +74,10 @@ uses
 
 const
   HubDefaultEndpoint = 'https://huggingface.co';
+  // File names of a Hub model repo that HubFetchModel and the importers read.
+  HubConfigFileName = 'config.json';
+  HubTokenizerJsonFileName = 'tokenizer.json';
+  HubSafeTensorsFileName = 'model.safetensors';
 
 type
   EHubError = class(Exception);
@@ -134,6 +138,9 @@ type
     // returns the snapshot directory. Progress covers the whole list.
     function FetchFiles(const RepoId: string;
       const FileNames: array of string): string;
+    // As HubFetchModel (config.json, optional tokenizer.json, the first weights
+    // layout found); returns the snapshot directory.
+    function FetchModel(const RepoId: string): string;
     // Size in bytes from HEAD: X-Linked-Size, else a 200's Content-Length;
     // -1 when unknown (incl. cross-host redirects). Raises EHubError.
     function RemoteFileSize(const RepoId, FileName: string): int64;
@@ -650,11 +657,9 @@ begin
     ForceDownload, True, LocalPath);
 end;
 
-function HubFetchModel(const RepoId: string; const Revision: string;
-  const Token: string): string;
+function THubFetcher.FetchModel(const RepoId: string): string;
 var
   ConfigPath, WeightsPath, IndexPath: string;
-  Fetcher: THubFetcher;
 
   // Downloads every shard referenced by an already-fetched index json
   // (model.safetensors.index.json / pytorch_model.bin.index.json - the
@@ -666,43 +671,49 @@ var
     IndexText := TStringList.Create;
     try
       IndexText.LoadFromFile(pIndexPath);
-      Fetcher.FetchFiles(RepoId, HubShardListFromIndexJson(IndexText.Text));
+      FetchFiles(RepoId, HubShardListFromIndexJson(IndexText.Text));
     finally
       IndexText.Free;
     end;
   end;
 
 begin
+  // config.json is mandatory: every importer needs it and every HF model
+  // repo has one. A missing config is a hard error (bad repo id / gating).
+  ConfigPath := FetchFile(RepoId, HubConfigFileName);
+  Result := ExtractFileDir(ConfigPath);
+  // tokenizer.json is optional (e.g. older SentencePiece-only repos).
+  TryFetchFile(RepoId, HubTokenizerJsonFileName, WeightsPath);
+  // Weights, in preference order: single-file model.safetensors, the
+  // sharded safetensors index + its shards, the torch.save
+  // pytorch_model.bin, then the sharded .bin index + its shards.
+  if TryFetchFile(RepoId, HubSafeTensorsFileName, WeightsPath) then
+    exit;
+  if TryFetchFile(RepoId, 'model.safetensors.index.json', IndexPath) then
+  begin
+    FetchIndexShards(IndexPath);
+    exit;
+  end;
+  if TryFetchFile(RepoId, 'pytorch_model.bin', WeightsPath) then
+    exit;
+  if TryFetchFile(RepoId, 'pytorch_model.bin.index.json', IndexPath) then
+  begin
+    FetchIndexShards(IndexPath);
+    exit;
+  end;
+  raise EHubError.Create('neuralhfhub: no weights found in "' + RepoId +
+    '" - tried model.safetensors, model.safetensors.index.json, ' +
+    'pytorch_model.bin and pytorch_model.bin.index.json.');
+end;
+
+function HubFetchModel(const RepoId: string; const Revision: string;
+  const Token: string): string;
+var
+  Fetcher: THubFetcher;
+begin
   Fetcher := THubFetcher.Create(Revision, Token);
   try
-    // config.json is mandatory: every importer needs it and every HF model
-    // repo has one. A missing config is a hard error (bad repo id / gating).
-    ConfigPath := Fetcher.FetchFile(RepoId, 'config.json');
-    Result := ExtractFileDir(ConfigPath);
-    // tokenizer.json is optional (e.g. older SentencePiece-only repos).
-    Fetcher.TryFetchFile(RepoId, 'tokenizer.json', WeightsPath);
-    // Weights, in preference order: single-file model.safetensors, the
-    // sharded safetensors index + its shards, the torch.save
-    // pytorch_model.bin, then the sharded .bin index + its shards.
-    if Fetcher.TryFetchFile(RepoId, 'model.safetensors', WeightsPath) then
-      exit;
-    if Fetcher.TryFetchFile(RepoId, 'model.safetensors.index.json',
-      IndexPath) then
-    begin
-      FetchIndexShards(IndexPath);
-      exit;
-    end;
-    if Fetcher.TryFetchFile(RepoId, 'pytorch_model.bin', WeightsPath) then
-      exit;
-    if Fetcher.TryFetchFile(RepoId, 'pytorch_model.bin.index.json',
-      IndexPath) then
-    begin
-      FetchIndexShards(IndexPath);
-      exit;
-    end;
-    raise EHubError.Create('neuralhfhub: no weights found in "' + RepoId +
-      '" - tried model.safetensors, model.safetensors.index.json, ' +
-      'pytorch_model.bin and pytorch_model.bin.index.json.');
+    Result := Fetcher.FetchModel(RepoId);
   finally
     Fetcher.Free;
   end;
