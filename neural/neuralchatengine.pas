@@ -2789,7 +2789,7 @@ begin
       ' activations and caches in host memory besides the borrowed weights]',
       [Opt.PrefillWindow, TwinBytes / (1024 * 1024)]));
   end;
-  // ContrastiveHiddenLayer would pick the layer before the final norm.
+  // LMHeadInputLayer would pick the layer before the final norm.
   if Opt.OmitLMHead then
   begin
     Session.SetHiddenLayer(NN.GetLastLayer());

@@ -1387,7 +1387,7 @@ type
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
     procedure StepForwardToHidden(InV: TNNetVolume; AbsPos: integer);
-    // The LM-head input layer (ContrastiveHiddenLayer), resolved once: the
+    // The LM-head input layer (LMHeadInputLayer), resolved once: the
     // layer HiddenState reads and StepForwardToHidden stops at.
     function HiddenLayer(): TNNetLayer;
     // Replaces that heuristic: a net built without an LM head passes its last
@@ -1477,7 +1477,7 @@ type
     // LAST-HIDDEN-STATE accessor: the output of the layer feeding the LM head
     // (the representation a contrastive-search / embedding consumer reads),
     // resolved once with the same heuristic as the cache-less
-    // ContrastiveHiddenLayer. After a width-1 StepForward this is exactly the
+    // LMHeadInputLayer. After a width-1 StepForward this is exactly the
     // just-stepped token's hidden state - no re-encode, no slicing - so it is
     // the reusable primitive token-level contrastive search (and the KV-cache
     // beam / best-of-N tasks) read instead of running an extra full forward.
@@ -2476,7 +2476,7 @@ uses
   Math, fpjson, pascoremath32;
 
 // Forward declarations for helpers used before their definition.
-function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer; forward;
+function LMHeadInputLayer(NN: TNNet): TNNetLayer; forward;
 
 function DecodeCTCGreedy(Scores: TNNetVolume; Blank: integer): TNeuralIntegerArray;
 var
@@ -6657,8 +6657,8 @@ end;
 
 function TNNetStreamingDecoder.HiddenLayer(): TNNetLayer;
 begin
-  // The same heuristic as the cache-less path (ContrastiveHiddenLayer).
-  if FHiddenLayer = nil then FHiddenLayer := ContrastiveHiddenLayer(FNet);
+  // The same heuristic as the cache-less path (LMHeadInputLayer).
+  if FHiddenLayer = nil then FHiddenLayer := LMHeadInputLayer(FNet);
   Result := FHiddenLayer;
 end;
 
@@ -7593,9 +7593,9 @@ begin
       LengthPenaltyDenominator(Length(Result[R].Text), 0);
 end;
 
-// The "last hidden state" layer: the input of the LM head, found by skipping
-// the trailing softmax / logit soft-capping layers. Coded by Claude (AI).
-function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer;
+// Returns the layer whose output feeds the LM head, skipping trailing
+// TNNetPointwiseSoftMax / TNNetSoftCapping layers. Coded by Claude (AI).
+function LMHeadInputLayer(NN: TNNet): TNNetLayer;
 var
   Head: TNNetLayer;
 begin
@@ -7632,7 +7632,7 @@ var
 begin
   InputVolume := TNNetVolume.Create(NN.GetFirstLayer.Output);
   OutputVolume := TNNetVolume.Create(NN.GetLastLayer().Output);
-  HiddenLayer := ContrastiveHiddenLayer(NN);
+  HiddenLayer := LMHeadInputLayer(NN);
   VocabSize := OutputVolume.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
