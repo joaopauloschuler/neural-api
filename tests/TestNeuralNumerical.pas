@@ -96,6 +96,9 @@ type
     // Shared check for the reparameterised convs: one per-sample step moves the
     // raw weights exactly as a batch-mode step flushed by UpdateWeights.
     procedure CheckReparamConvTrainsWithoutBatchUpdate(pSpectral: boolean);
+    // Token ids -1, -1000000, VocabSize, VocabSize + 1 and 0 through both
+    // embedding classes, EncodeZero 0 and 1, FP32 (one training step) and int8.
+    procedure CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean);
   published
     // Convolution numerical tests with known weights
     procedure TestConvolutionNumericalValues;
@@ -1234,6 +1237,11 @@ type
     // Inference on OpenCL, a training step on the CPU, inference again: the
     // transposed conv reads the updated weights, in immediate and batch update.
     procedure DeconvolutionOpenCLReadsUpdatedWeights;
+    // A negative token id gives a zero output row and trains no row, whatever
+    // EncodeZero says; an id >= VocabSize reads and trains row 0 only with
+    // EncodeZero. Host gather, then the OpenCL gather under ForceOpenCL.
+    procedure EmbeddingNegativeTokenIsSkipped;
+    procedure EmbeddingNegativeTokenIsSkippedOpenCL;
     // OpenCL contiguous-group softmax forward offload parity (vs CPU) for the
     // softmax head layers TNNetPointwiseSoftMax (per-token, GroupLen=Depth) and
     // TNNetSoftMax (whole-volume, GroupLen=Size).
@@ -97536,6 +97544,174 @@ begin
       OutError.Free; Input.Free; NNCPU.Free; NN.Free;
     end;
   end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean);
+const
+  VocabSize = 10;
+  EmbSize = 4;
+  SeqLen = 6;
+  TrainedToken = 3;
+  csTokens: array[0..SeqLen - 1] of integer =
+    (TrainedToken, -1, -1000000, VocabSize, VocabSize + 1, 0);
+var
+  NN: TNNet;
+  Input, OutError, TableBefore, Expected: TNNetVolume;
+  Embed: TNNetEmbedding;
+  W: TNNetVolume;
+  {$IFDEF OpenCL}
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  {$ENDIF}
+  Pass, TokenPos, Row, d, ZeroRowTokens: integer;
+  Positional, EncodeZero, Int8: boolean;
+  Prefix: string;
+  ExpectedMove: TNeuralFloat;
+
+  function GatheredRow(TokenId: integer): integer;
+  begin
+    if TokenId < 0 then exit(-1);
+    if TokenId >= VocabSize then TokenId := 0;
+    if (TokenId = 0) and not EncodeZero then exit(-1);
+    Result := TokenId;
+  end;
+
+begin
+  {$IFDEF OpenCL}
+  if UseOpenCL and not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  {$ENDIF}
+  for Pass := 0 to 7 do
+  begin
+    Positional := Odd(Pass);
+    EncodeZero := Odd(Pass shr 1);
+    Int8 := Pass >= 4;
+    RandSeed := 20261213 + Pass;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutError := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    TableBefore := TNNetVolume.Create();
+    Expected := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, 1, 1));
+      if Positional then
+      begin
+        Prefix := 'TokenAndPositional';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetTokenAndPositionalEmbedding.Create(
+          VocabSize, EmbSize, Ord(EncodeZero), 0.5)));
+      end
+      else
+      begin
+        Prefix := 'Embedding';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(
+          VocabSize, EmbSize, Ord(EncodeZero), 0.5)));
+      end;
+      Prefix := Prefix + ' EncodeZero=' + IntToStr(Ord(EncodeZero));
+      if Int8 then Prefix := Prefix + ' int8';
+      if UseOpenCL then Prefix := Prefix + ' OpenCL';
+      Prefix := Prefix + ': ';
+      // VocabSize and VocabSize + 1 report through ErrorProc by design.
+      Embed.ErrorProc := @Embed.DefaultHideMessages;
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      W := Embed.Neurons[0].Weights;
+      // Expected row t: the gathered FP32 vocab row plus positional row t, or a
+      // zero row for a skipped token. A forward of TrainedToken at every
+      // position yields the positional rows.
+      Expected.Fill(0);
+      if Positional then
+      begin
+        Input.Fill(TrainedToken);
+        NN.Compute(Input);
+        for TokenPos := 0 to SeqLen - 1 do
+          for d := 0 to EmbSize - 1 do
+            Expected[TokenPos, 0, d] := Embed.Output[TokenPos, 0, d] -
+              W[TrainedToken, 0, d];
+      end;
+      for TokenPos := 0 to SeqLen - 1 do
+      begin
+        Input.Raw[TokenPos] := csTokens[TokenPos];
+        Row := GatheredRow(csTokens[TokenPos]);
+        for d := 0 to EmbSize - 1 do
+          if Row < 0 then Expected[TokenPos, 0, d] := 0
+          else Expected[TokenPos, 0, d] := Expected[TokenPos, 0, d] + W[Row, 0, d];
+      end;
+      if Int8 then Embed.QuantizeWeightsInt8();
+      {$IFDEF OpenCL}
+      if UseOpenCL then
+      begin
+        NN.ForceOpenCL(True);
+        NN.EnableOpenCL(PlatformId, DeviceId);
+      end;
+      {$ENDIF}
+      try
+        NN.Compute(Input);
+        {$IFDEF OpenCL}
+        if UseOpenCL then
+        begin
+          AssertTrue(Prefix + 'the gather must run on OpenCL',
+            Embed.ForwardGPUCnt >= 1);
+          Embed.ForceOutputOnRAM();
+        end;
+        {$ENDIF}
+        for TokenPos := 0 to SeqLen - 1 do
+          for d := 0 to EmbSize - 1 do
+            if GatheredRow(csTokens[TokenPos]) < 0 then
+              AssertEquals(Prefix + 'zero row for id ' +
+                IntToStr(csTokens[TokenPos]) + ', element ' + IntToStr(d),
+                0.0, Embed.Output[TokenPos, 0, d], 0.0)
+            else
+              // int8 codes round each element by at most half a step.
+              AssertEquals(Prefix + 'gathered row for id ' +
+                IntToStr(csTokens[TokenPos]) + ', element ' + IntToStr(d),
+                Expected[TokenPos, 0, d], Embed.Output[TokenPos, 0, d], 0.01);
+        if Int8 then continue;
+        // One immediate step with error 1 everywhere: a row moves by -0.1 per
+        // token that gathered it, and no other row moves.
+        TableBefore.Copy(W);
+        OutError.Fill(1);
+        NN.BackpropagateFromOutputError(OutError);
+        ZeroRowTokens := 0;
+        for TokenPos := 0 to SeqLen - 1 do
+          if GatheredRow(csTokens[TokenPos]) = 0 then Inc(ZeroRowTokens);
+        for Row := 0 to VocabSize - 1 do
+        begin
+          if Row = TrainedToken then ExpectedMove := -0.1
+          else if Row = 0 then ExpectedMove := -0.1 * ZeroRowTokens
+          else ExpectedMove := 0;
+          for d := 0 to EmbSize - 1 do
+            AssertEquals(Prefix + 'vocab row ' + IntToStr(Row) + ' element ' +
+              IntToStr(d) + ' after one step', ExpectedMove,
+              W[Row, 0, d] - TableBefore[Row, 0, d], 1e-6);
+        end;
+      finally
+        {$IFDEF OpenCL} if UseOpenCL then NN.ForceOpenCL(False); {$ENDIF}
+      end;
+    finally
+      Expected.Free; TableBefore.Free; OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+
+// Regression: with EncodeZero a negative token id gathered vocab row -1 (or
+// further below the table) on the host paths. Coded by Claude (AI).
+procedure TTestNeuralNumerical.EmbeddingNegativeTokenIsSkipped;
+begin
+  CheckEmbeddingOutOfRangeTokens({UseOpenCL=}false);
+end;
+
+procedure TTestNeuralNumerical.EmbeddingNegativeTokenIsSkippedOpenCL;
+{$IFDEF OpenCL}
+begin
+  CheckEmbeddingOutOfRangeTokens({UseOpenCL=}true);
 end;
 {$ELSE}
 begin

@@ -127780,8 +127780,9 @@ end;
 
 // Device token-gather forward faithful to the scalar Compute() below. The
 // EncodeZero / zero-padding decision stays on the host: FTokenRows[c] holds the
-// vocab row to gather into output token c, or -1 to leave it zero (token 0 when
-// EncodeZero is false). The kernel then copies one scalar per (token, depth).
+// vocab row to gather into output token c, or -1 to leave it zero (a negative
+// id, or token 0 when EncodeZero is false). The kernel then copies one scalar
+// per (token, depth).
 procedure TNNetEmbedding.ComputeOpenCL();
 var
   MaxToken, CntToken, CurrentToken: integer;
@@ -127798,9 +127799,9 @@ begin
       FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
       CurrentToken := 0;
     end;
-    // Stored for a pad too: its 0 makes Backpropagate skip the row.
+    // Stored for a skipped id too: Backpropagate skips 0 and negatives.
     FInputTokens[CntToken] := CurrentToken;
-    if FEncodeZero or (CurrentToken>0)
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0))
     then FTokenRows[CntToken] := CurrentToken
     else FTokenRows[CntToken] := -1; // zero-padding: leave this output token zero
   end;
@@ -128044,9 +128045,9 @@ begin
         FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
         CurrentToken := 0;
       end;
-      // Stored for a pad too: its 0 makes Backpropagate skip the row.
+      // Stored for a skipped id too: Backpropagate skips 0 and negatives.
       FInputTokens[CntToken] := CurrentToken;
-      if FEncodeZero or (CurrentToken>0) then
+      if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
       begin
         DestPtr := FOutput.GetRawPtr(dstPos);
         FQuantTable.DequantizeRowTo(CurrentToken, 0, DestPtr);
@@ -128082,9 +128083,9 @@ begin
       FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
       CurrentToken := 0;
     end;
-    // Stored for a pad too: its 0 makes Backpropagate skip the row.
+    // Stored for a skipped id too: Backpropagate skips 0 and negatives.
     FInputTokens[CntToken] := CurrentToken;
-    if FEncodeZero or (CurrentToken>0) then
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
     begin
       SourcePtr := LocalWeights.GetRawPtr(CurrentToken, 0);
       // The copy overwrites the whole row, so no pre-zeroing is needed here.
@@ -128476,9 +128477,9 @@ begin
         FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
         CurrentToken := 0;
       end;
-      // Stored for a pad too: its 0 makes Backpropagate skip the row.
+      // Stored for a skipped id too: Backpropagate skips 0 and negatives.
       FInputTokens[CntToken] := CurrentToken;
-      if FEncodeZero or (CurrentToken>0) then
+      if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
       begin
         RowBase := CurrentToken * FEmbeddingSize;
         RowScale := FQuantTable.Scale[CurrentToken, 0];
@@ -128520,9 +128521,9 @@ begin
       FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
       CurrentToken := 0;
     end;
-    // Stored for a pad too: its 0 makes Backpropagate skip the row.
+    // Stored for a skipped id too: Backpropagate skips 0 and negatives.
     FInputTokens[CntToken] := CurrentToken;
-    if FEncodeZero or (CurrentToken>0) then
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
     begin
       SourcePtr := LocalWeights.GetRawPtr(CurrentToken, 0);
       // The copy overwrites the whole row, then the positional row is added
