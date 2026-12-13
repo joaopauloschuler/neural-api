@@ -1240,6 +1240,9 @@ type
     // Inference on OpenCL, a training step on the CPU, inference again: the
     // transposed conv reads the updated weights, in immediate and batch update.
     procedure DeconvolutionOpenCLReadsUpdatedWeights;
+    // CPU: a training step, then the inference-only GEMM forward (which reads
+    // FConcatedWeights) matches a fresh net holding the updated weights.
+    procedure DeconvolutionCPUGemmReadsUpdatedWeights;
     // A negative token id gives a zero output row and trains no row, whatever
     // EncodeZero says; an id >= VocabSize reads and trains row 0 only with
     // EncodeZero. Host gather, then the OpenCL gather under ForceOpenCL.
@@ -97471,9 +97474,6 @@ begin
 end;
 {$ENDIF}
 
-// Regression: an immediate-update TNNetDeconvolution.Backpropagate stepped the
-// neurons without AfterWeightUpdate, so the next OpenCL forward kept the
-// resident pre-update weights. Coded by Claude (AI).
 procedure TTestNeuralNumerical.LearnedPositionalEmbeddingTrainsOffsetRows;
 const
   SeqLen = 3;
@@ -97530,6 +97530,9 @@ begin
   end;
 end;
 
+// Regression: an immediate-update TNNetDeconvolution.Backpropagate stepped the
+// neurons without AfterWeightUpdate, so the next OpenCL forward kept the
+// resident pre-update weights. Coded by Claude (AI).
 procedure TTestNeuralNumerical.DeconvolutionOpenCLReadsUpdatedWeights;
 {$IFDEF OpenCL}
 var
@@ -97609,6 +97612,60 @@ begin
   AssertTrue('OpenCL not compiled in: SKIP', true);
 end;
 {$ENDIF}
+
+procedure TTestNeuralNumerical.DeconvolutionCPUGemmReadsUpdatedWeights;
+var
+  NN, NNFresh: TNNet;
+  Input, OutError, WeightsBefore: TNNetVolume;
+  Deconv, DeconvFresh: TNNetLayer;
+  Pos, MaxPos: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+begin
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    RandSeed := 20261213;
+    NN := TNNet.Create();
+    NNFresh := TNNet.Create();
+    Input := TNNetVolume.Create(3, 3, 2);
+    OutError := TNNetVolume.Create();
+    WeightsBefore := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(3, 3, 2));
+      Deconv := NN.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 2, 0));
+      NNFresh.AddLayer(TNNetInput.Create(3, 3, 2));
+      DeconvFresh := NNFresh.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 2, 0));
+      MaxPos := Input.Size - 1;
+      for Pos := 0 to MaxPos do Input.Raw[Pos] := Sin(Pos * 0.7);
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      NN.Compute(Input);
+      WeightsBefore.Copy(Deconv.Neurons[0].Weights);
+      OutError.ReSize(Deconv.Output);
+      OutError.Fill(0.5);
+      NN.BackpropagateFromOutputError(OutError);
+      if BatchUpdate then NN.UpdateWeights();
+      AssertTrue(Prefix + 'the step moves the weights',
+        Deconv.Neurons[0].Weights.SumDiff(WeightsBefore) > 1e-3);
+      // Inference-only and not low-memory: the forward takes the CPU GEMM.
+      NN.SetTrainable(False, False);
+      NN.Compute(Input);
+      NNFresh.CopyWeights(NN);
+      NNFresh.Compute(Input);
+      AssertEquals(Prefix + 'output size', DeconvFresh.Output.Size,
+        Deconv.Output.Size);
+      MaxPos := Deconv.Output.Size - 1;
+      for Pos := 0 to MaxPos do
+        AssertEquals(Prefix + 'output element ' + IntToStr(Pos) +
+          ' matches the per-neuron forward of the updated weights',
+          DeconvFresh.Output.Raw[Pos], Deconv.Output.Raw[Pos], 1e-4);
+    finally
+      WeightsBefore.Free; OutError.Free; Input.Free; NNFresh.Free; NN.Free;
+    end;
+  end;
+end;
 
 procedure TTestNeuralNumerical.CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean);
 const
