@@ -1514,6 +1514,15 @@ const
   // The -infinity bias used by TNNetSequenceBiasProcessor hard bans: a large
   // finite negative logit shift whose exp() underflows to 0 (prob -> 0).
   csSequenceBiasBanBias = -1e30;
+  // --prefill-window N when the flag is not given, for every program that
+  // prefills down a FeedPrefillLadder (the chat engine, Gemma4MultimodalChat).
+  csDefaultPrefillWindow = 16;
+  // Width of the tail twin when none is given (DefaultPrefillTailWindow).
+  // After the width-N windows at most T-1 ids are left for the width-1
+  // single steps, and a 16-wide window is still a full launch of every kernel
+  // on the device. Not below csDefaultPrefillWindow, so the default window
+  // has no tail twin.
+  csDefaultPrefillTailWindow = 16;
 
 // Feeds Tokens[FromPos..ToPos-1] down Sessions (widest first, nil skipped, last width 1)
 // in whole windows that end by ContextRows, then single steps; ActiveSession holds the state.
@@ -1522,6 +1531,10 @@ procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
   FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
   var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
   OnFed: TNNetPrefillFedEvent = nil; StepWindow: TNNetPrefillStepEvent = nil);
+
+// The tail twin width for a window of PrefillWindow ids when none is given:
+// csDefaultPrefillTailWindow when below it, else 1 (no tail twin).
+function DefaultPrefillTailWindow(PrefillWindow: integer): integer;
 
 // Wu et al. 2016 length-penalty denominator ((5+L)/6)^alpha. With alpha=0 this
 // is exactly 1.0 (no penalty -> raw sum-log-prob ranking, short-biased).
@@ -6779,6 +6792,13 @@ begin
   MoveTo(Sessions[LastRung]);
   if Assigned(OnFed) then OnFed(Sessions[LastRung], FedPos, FedPos);
   while FedPos < ToPos do FeedWindow(LastRung);
+end;
+
+function DefaultPrefillTailWindow(PrefillWindow: integer): integer;
+begin
+  if csDefaultPrefillTailWindow < PrefillWindow then
+    Result := csDefaultPrefillTailWindow
+  else Result := 1;
 end;
 
 { Streamed generation }

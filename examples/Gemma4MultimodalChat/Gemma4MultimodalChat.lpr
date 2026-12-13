@@ -4,12 +4,14 @@ program Gemma4MultimodalChat;
 // clip, both are written over the <|image|> / <|audio|> placeholders of the
 // chat prompt, and the int8 text decoder answers by greedy streamed decoding
 // (TNNetStreamingDecoder, SeqLen 1, KV cache). The prompt is prefilled in
-// windows of --prefill-window ids (default 64) through twins of the decoder
-// that share its weights (Gemma4StreamPrefill); 0 feeds it one id at a time.
+// windows of --prefill-window ids through twins of the decoder that share its
+// weights (Gemma4StreamPrefill); 0 feeds it one id at a time. The window and
+// the tail twin default as in ChatTerminal / ChatServer: csDefaultPrefillWindow
+// and DefaultPrefillTailWindow (neural/neuraldecode.pas).
 //
 //   Gemma4MultimodalChat <model_dir> [--image F] [--audio F.wav]
 //     [--max-soft 70|140|280|560|1120] [--max-new N] [--prefill-window N]
-//     [--fp32] question...
+//     [--prefill-tail-window T] [--fp32] question...
 //
 // <model_dir> holds model.safetensors, config.json and tokenizer.json of
 // google/gemma-4-E2B-it / E4B-it or google/medgemma-2-E4B-it. The image is
@@ -59,7 +61,8 @@ var
 procedure Usage();
 begin
   WriteLn('Gemma4MultimodalChat <model_dir> [--image F] [--audio F.wav] ' +
-    '[--max-soft N] [--max-new N] [--prefill-window N] [--fp32] question...');
+    '[--max-soft N] [--max-new N] [--prefill-window N] ' +
+    '[--prefill-tail-window T] [--fp32] question...');
   Halt(2);
 end;
 
@@ -75,7 +78,8 @@ begin
   DefaultFormatSettings.DecimalSeparator := '.';
   MaxSoft := 0;
   MaxNew := 128;
-  PrefillWindow := 64;
+  PrefillWindow := csDefaultPrefillWindow;
+  TailWindow := 0; // DefaultPrefillTailWindow below
   Fp32 := false;
   ImagePath := '';
   AudioPath := '';
@@ -87,7 +91,6 @@ begin
     WeightsPath := ModelDir + 'tiny_gemma4mm.safetensors';
     ConfigPath := ModelDir + 'tiny_gemma4mm_config.json';
     MaxNew := 6;
-    PrefillWindow := 8;
   end
   else
   begin
@@ -107,6 +110,8 @@ begin
       begin MaxNew := StrToInt(ParamStr(i + 1)); Inc(i); end
       else if (ParamStr(i) = '--prefill-window') and (i < ParamCount) then
       begin PrefillWindow := StrToInt(ParamStr(i + 1)); Inc(i); end
+      else if (ParamStr(i) = '--prefill-tail-window') and (i < ParamCount) then
+      begin TailWindow := StrToInt(ParamStr(i + 1)); Inc(i); end
       else if ParamStr(i) = '--fp32' then Fp32 := true
       else if Copy(ParamStr(i), 1, 2) = '--' then Usage()
       else
@@ -123,6 +128,17 @@ begin
       Halt(2);
     end;
   end;
+  // the tail twin's width, 1 = none: the chat engine's rule
+  if (TailWindow < 0) or ((TailWindow > 1) and
+     ((PrefillWindow = 0) or (TailWindow >= PrefillWindow))) then
+  begin
+    WriteLn('--prefill-tail-window ', TailWindow, ': must be 0 (auto), ' +
+      '1 (none) or from 2 to below --prefill-window ', PrefillWindow);
+    Halt(2);
+  end;
+  if PrefillWindow = 0 then TailWindow := 1
+  else if TailWindow = 0 then
+    TailWindow := DefaultPrefillTailWindow(PrefillWindow);
 
   Cfg := ReadGemma4MultimodalConfigFromJSONFile(ConfigPath);
   if MaxSoft = 0 then MaxSoft := Cfg.VisionSoftTokensPerImage;
@@ -230,12 +246,10 @@ begin
       {pTrainable=}false, ConfigPath, {pQuantizeInt8=}not Fp32 and not Pico);
     NN.SetTrainable(false, {pLowMemory=}false);
     for k := 0 to NN.CountLayers() - 1 do NN.Layers[k].FlushWeightCache();
-    // prefill twins: width PrefillWindow and a width-8 tail for the leftover,
-    // both borrowing NN's (final, quantized) weights; Gemma4StreamPrefill
-    // feeds the ids before the last one to them, so a twin is built only when
-    // those ids fill one of its windows
-    TailWindow := 8;
-    if PrefillWindow <= TailWindow then TailWindow := 0;
+    // prefill twins: width PrefillWindow and a width-TailWindow tail for the
+    // leftover, both borrowing NN's (final, quantized) weights;
+    // Gemma4StreamPrefill feeds the ids before the last one to them, so a twin
+    // is built only when those ids fill one of its windows
     LeftOverIds := Length(Ids) - 1;
     if (PrefillWindow > 0) and (LeftOverIds >= PrefillWindow) then
     begin
@@ -248,7 +262,7 @@ begin
       for k := 0 to WindowNN.CountLayers() - 1 do
         WindowNN.Layers[k].FlushWeightCache();
     end;
-    if (TailWindow > 0) and (LeftOverIds >= TailWindow) then
+    if (TailWindow > 1) and (LeftOverIds >= TailWindow) then
     begin
       TwinCfg := TextCfg;
       TailNN := BuildGemma4FromSafeTensorsWithConfig(WeightsPath, TwinCfg,
@@ -283,9 +297,9 @@ begin
     if ((VisArg <> nil) and (ICur <> VisArg.SizeX)) or
        ((AudArg <> nil) and (ACur <> AudArg.SizeX)) then
       raise Exception.Create('the prompt did not use every soft token');
-    WriteLn(Format('prefill: %.1f s (%d of %d tokens in windows of %d / %d)',
-      [MilliSecondsBetween(Now, T0) / 1000, Fed, Length(Ids), PrefillWindow,
-       TailWindow]));
+    WriteLn(Format('prefill: %.1f s (%d of %d tokens in windows of %d, ' +
+      'tail windows of %d; 1 = no tail twin)', [MilliSecondsBetween(Now, T0) /
+      1000, Fed, Length(Ids), PrefillWindow, TailWindow]));
 
     T0 := Now;
     SetLength(Answer, 0);

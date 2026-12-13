@@ -101,15 +101,10 @@ const
   csFallbackTopP = 0.2;
   csFallbackRepetitionPenalty = 1.05;
 
-  // Default width of the --prefill-window tail twin (--prefill-tail-window 0).
-  // After the width-N windows at most T-1 tokens are left for the width-1
-  // single steps, and a 16-wide window is still a full launch of every kernel
-  // on the device.
-  csDefaultPrefillTailWindow = 16;
-  // --prefill-window N when the flag is not given. Not below the tail width
-  // above, so the default builds no tail twin. LoadModel turns this default
-  // (not a typed value) off where a twin cannot be built cheaply.
-  csDefaultPrefillWindow = 16;
+  // csDefaultPrefillWindow and csDefaultPrefillTailWindow (neuraldecode) are
+  // the --prefill-window / --prefill-tail-window defaults. LoadModel turns
+  // the default window (not a typed value) off where a twin cannot be built
+  // cheaply.
   // --cache-checkpoints N: the store's size when the flag is not given, and
   // its cap.
   csDefaultCacheCheckpointsOpenCL = 16;
@@ -2352,17 +2347,12 @@ begin
   end
   else if Opt.PrefillTailWindow = 0 then
   begin
-    if csDefaultPrefillTailWindow < Opt.PrefillWindow then
-      Opt.PrefillTailWindow := csDefaultPrefillTailWindow
-    else
-    begin
-      // Every start with the default window would print it: typed only.
-      if not PrefillWindowIsDefault then
-        Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
-          ' width %d is not below it (--prefill-tail-window T picks one)]',
-          [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
-      Opt.PrefillTailWindow := 1;
-    end;
+    Opt.PrefillTailWindow := DefaultPrefillTailWindow(Opt.PrefillWindow);
+    // Every start with the default window would print it: typed only.
+    if (Opt.PrefillTailWindow = 1) and not PrefillWindowIsDefault then
+      Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
+        ' width %d is not below it (--prefill-tail-window T picks one)]',
+        [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
   end
   else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
   begin

@@ -31,34 +31,42 @@ Gemma4MultimodalChat D:\models\medgemma-2-E4B-it --image xray.png \
 Options: `--max-soft 70|140|280|560|1120` (image soft-token budget, default
 the config's `vision_soft_tokens_per_image`: 1120 for MedGemma 2 E4B, 280 when
 the config omits it), `--max-new N` (default 128), `--prefill-window N`
-(default 64, 0 = one token at a time, else at least 2), `--fp32` (float32
-decoder weights instead of int8). Images: any format FPImage reads; audio:
+(default 16, the same default as ChatTerminal and ChatServer:
+`csDefaultPrefillWindow` in `neural/neuraldecode.pas`; 0 = one token at a
+time, else at least 2), `--prefill-tail-window T` (width of the tail twin:
+0 = auto, which is 16 when the window is above 16 and none otherwise, the
+chat engine's rule `DefaultPrefillTailWindow`; 1 = none; else from 2 to below
+the window), `--fp32` (float32 decoder weights instead of int8). Images: any format FPImage reads; audio:
 16-bit PCM WAV, any rate (resampled to 16 kHz mono), 129 samples to 30 s.
 Either may be left out.
 
 The prompt is prefilled in windows of `--prefill-window` tokens through a
 twin of the decoder that shares its weights (built with `pWeightOwner`, so it
-costs activations only), what is left in windows of 8 through a second twin
-(none when N is 8 or less), and the last token through the SeqLen-1 decode
+costs activations only), what is left in windows of `--prefill-tail-window`
+tokens through a second twin (none at the default window 16), and the last
+token through the SeqLen-1 decode
 session, which then generates (`Gemma4StreamPrefill`; the KV cache moves
 between them by snapshot). A twin is built only when the ids before the last
 one fill at least one of its windows. A smaller `--max-soft` (280 is usually
 enough for a photo) still shortens the prefill several times over.
 
 Measured on Linux on a Ryzen AI MAX+ 395 (16 threads, MedGemma 2 E4B int8,
-greedy answers token for token identical to the one-token-at-a-time prefill):
+greedy answers token for token identical to the one-token-at-a-time prefill)
+when the example's default was window 64 and every window above 8 came with
+a width-8 tail twin; `--prefill-window N --prefill-tail-window 8` builds the
+same pair today. The default window 16 has not been timed on this model.
 
 | prefill of a 1161-token image prompt | time | peak RSS |
 |---|---|---|
 | one token at a time, serial layer loop | ~250 s | 9.4 GB |
 | one token at a time, parallel scheduler | 159 s | 9.4 GB |
-| `--prefill-window 32` | 44 s | 10.8 GB |
-| `--prefill-window 64` (default) | 33 s | 11.6 GB |
-| `--prefill-window 128` | 26 s | 13.4 GB |
-| `--prefill-window 256` | 26 s | 16.9 GB |
+| `--prefill-window 32`, width-8 tail twin | 44 s | 10.8 GB |
+| `--prefill-window 64`, width-8 tail twin | 33 s | 11.6 GB |
+| `--prefill-window 128`, width-8 tail twin | 26 s | 13.4 GB |
+| `--prefill-window 256`, width-8 tail twin | 26 s | 16.9 GB |
 
-A 1537-token image + audio prompt prefills in 44 s at the default window, and
-200 tokens then decode in 28 s.
+A 1537-token image + audio prompt prefills in 44 s at window 64 with the
+width-8 tail twin, and 200 tokens then decode in 28 s.
 
 ## Verification
 
@@ -86,7 +94,8 @@ A 1537-token image + audio prompt prefills in 44 s at the default window, and
   sweating and shortness of breath. This suggests a possible heart attack."
   Towers 215 s, prefill 29 min, 49 new tokens in 42 s on a desktop CPU
   (Windows); the same answer on Linux on a Ryzen AI MAX+ 395 (16 threads):
-  towers 56 s, prefill 4.6 min, 49 tokens in 10.6 s. There the 468-token
+  towers 56 s, prefill 4.6 min, 49 tokens in 10.6 s. Both prefills fed one
+  token at a time (the example had no prefill window then). There the 468-token
   parity run gives the same top-1 / KL figures as on Windows (logits within
   7e-5 of the Windows build).
 

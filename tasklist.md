@@ -5413,10 +5413,10 @@ the code is wrong is not examined:
   - [x] Multimodal prefill in windows wider than 1: `Gemma4StreamPrefill`
         over width-N twins sharing the decoder's weights, the KV state moved
         to the SeqLen-1 session by snapshot (`TestGemma4MultimodalWindowedPrefill`;
-        example `--prefill-window N`, default 64). Ryzen AI MAX+ 395, E4B int8,
-        1161-token image prompt: 159 s one token at a time (parallel
-        scheduler) -> 33 s at 64, 26 s at 128; answers token for token
-        identical. Several images / clips: `Gemma4ConcatSoftTokens`.
+        example `--prefill-window N`, default 64 then, csDefaultPrefillWindow =
+        16 since). Ryzen AI MAX+ 395, E4B int8, 1161-token image prompt: 159 s
+        one token at a time (parallel scheduler) -> 33 s at 64, 26 s at 128,
+        both with a width-8 tail twin; answers token for token identical. Several images / clips: `Gemma4ConcatSoftTokens`.
   - [x] Injection hook: `TNNetEmbedding.OverrideNextRows` (one-shot row
         overrides applied by the host gather, OpenCL-safe, no partial
         forward), replacing a split streaming step that could not resume
