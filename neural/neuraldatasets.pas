@@ -191,12 +191,8 @@ type
   procedure ListImageFilesInFolder(const Dir: string; FileNames: TStringList);
 
   {$IFDEF FPC}
-  // M.LoadFromFile, except netpbm (.ppm/.pgm/.pbm/.pnm) goes through a reader
-  // that works around the FPC 3.2 raw-PNM bug (pixel bytes lost to a buffer),
-  // and JPEG through TFPReaderJPEG with Performance jpBestQuality: FPImage's
-  // default jpBestSpeed decodes with the fast integer IDCT, up to 46 levels
-  // off libjpeg / PIL, while jpBestQuality (the accurate IDCT) matches PIL
-  // exactly, as the preprocessing of every imported vision model expects.
+  // M.LoadFromFile, but netpbm via a reader fixing the FPC 3.2 raw-PNM bug, and
+  // JPEG via the accurate IDCT: colour pixels equal PIL's, gray ones within 1.
   function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
   // Vol becomes (W,H,3) RGB, or (W,H,4) RGBA with pWithAlpha; 0..255 each. With
   // pFullPrecision a 16-bit image loads as sample / 257; 8-bit ones load the same.
