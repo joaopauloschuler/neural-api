@@ -29347,34 +29347,6 @@ begin
   end;
 end;
 
-// A /proc/self/status field in kB (VmRSS, VmHWM); -1 when unreadable.
-function ProcessStatusKB(const FieldName: string): int64;
-var
-  StatusLines: TStringList;
-  LinePos: integer;
-  FieldText: string;
-begin
-  Result := -1;
-  StatusLines := TStringList.Create;
-  try
-    try
-      StatusLines.LoadFromFile('/proc/self/status');
-    except
-      exit;
-    end;
-    for LinePos := 0 to StatusLines.Count - 1 do
-      if Pos(FieldName + ':', StatusLines[LinePos]) = 1 then
-      begin
-        FieldText := Trim(Copy(StatusLines[LinePos], Length(FieldName) + 2,
-          MaxInt));
-        Result := StrToInt64Def(Trim(Copy(FieldText, 1, Pos(' ', FieldText))),
-          -1);
-      end;
-  finally
-    StatusLines.Free;
-  end;
-end;
-
 procedure TTestNeuralPretrained.TestKokoroRealStageCDecoderParity;
 var
   ReferenceFile: string;

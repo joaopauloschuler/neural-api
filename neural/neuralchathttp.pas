@@ -118,6 +118,10 @@ function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
 function OverlayRequestOptions(const Base: TChatOptions; Req: TJSONObject;
   out GenOpt: TChatOptions; out ErrMsg: string; out IgnoredStop: boolean;
   out Stream: boolean; out IncludeUsage: boolean): boolean;
+// Parses a request body that must be one JSON object; false + ErrMsg
+// ("invalid JSON: ..." or "request body must be a JSON object") otherwise.
+function ParseJSONObjectBody(const Body: string; out RequestObject: TJSONObject;
+  out ErrMsg: string): boolean;
 // Serializes Obj into the response as application/json and frees it.
 procedure SendJSON(AResponse: TFPHTTPConnectionResponse; Code: integer;
   Obj: TJSONObject);
@@ -355,6 +359,40 @@ begin
     GenOpt.MaxNewTokens := Node.AsInteger;
   end;
   IgnoredStop := Assigned(Req.Find('stop'));
+  Result := true;
+end;
+
+function ParseJSONObjectBody(const Body: string; out RequestObject: TJSONObject;
+  out ErrMsg: string): boolean;
+var
+  Parser: TJSONParser;
+  Root: TJSONData;
+begin
+  Result := false;
+  RequestObject := nil;
+  ErrMsg := '';
+  Root := nil;
+  try
+    Parser := TJSONParser.Create(Body, []);
+    try
+      Root := Parser.Parse();
+    finally
+      Parser.Free;
+    end;
+  except
+    on E: Exception do
+    begin
+      ErrMsg := 'invalid JSON: ' + E.Message;
+      exit;
+    end;
+  end;
+  if not (Assigned(Root) and (Root.JSONType = jtObject)) then
+  begin
+    Root.Free;
+    ErrMsg := 'request body must be a JSON object';
+    exit;
+  end;
+  RequestObject := TJSONObject(Root);
   Result := true;
 end;
 
@@ -772,9 +810,8 @@ end;
 function TChatHTTPHandler.RouteRequest(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse): boolean;
 var
-  Path: string;
-  Parser: TJSONParser;
-  Root: TJSONData;
+  Path, ErrMsg: string;
+  Root: TJSONObject;
 begin
   Result := true;
   Path := ARequest.URI;
@@ -786,31 +823,16 @@ begin
   if (ARequest.Method = 'POST') and
     ((Path = '/v1/chat/completions') or (Path = '/v1/completions')) then
   begin
-    Root := nil;
+    if not ParseJSONObjectBody(ARequest.Content, Root, ErrMsg) then
+    begin
+      SendError(AResponse, 400, ErrMsg);
+      exit;
+    end;
     try
-      try
-        Parser := TJSONParser.Create(ARequest.Content, []);
-        try
-          Root := Parser.Parse();
-        finally
-          Parser.Free;
-        end;
-      except
-        on E: Exception do
-        begin
-          SendError(AResponse, 400, 'invalid JSON: ' + E.Message);
-          exit;
-        end;
-      end;
-      if not (Assigned(Root) and (Root.JSONType = jtObject)) then
-      begin
-        SendError(AResponse, 400, 'request body must be a JSON object');
-        exit;
-      end;
       if Path = '/v1/chat/completions' then
-        HandleChatCompletions(TJSONObject(Root), AResponse)
+        HandleChatCompletions(Root, AResponse)
       else
-        HandleCompletions(TJSONObject(Root), AResponse);
+        HandleCompletions(Root, AResponse);
     finally
       Root.Free;
     end;

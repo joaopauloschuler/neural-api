@@ -49,6 +49,8 @@ examples/VQVAE/diag
 examples/ConditionalDiffusion/ConditionalDiffusion
 examples/VideoActionTiny/VideoActionTiny
 examples/VideoAction/VideoAction
+# Web UI server binary when built with plain fpc beside its .lpr (lazbuild writes to bin/).
+webui/server/WebUIServer
 link*.res
 autosave.csv
 autosave.nn

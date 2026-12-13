@@ -51,18 +51,18 @@
   </nav>
 
   <div class="app-jobs">
-    <button type="button" class="job-indicator" id="job-indicator" data-state="running"
+    <button type="button" class="job-indicator" id="job-indicator" data-state="idle"
             data-bs-toggle="offcanvas" data-bs-target="#jobs-panel" aria-controls="jobs-panel">
       <span class="spinner-border spinner-border-sm" aria-hidden="true" data-show-when="running"></span>
       <svg class="icon" data-show-when="idle"><use href="#icon-job"/></svg>
       <span class="job-indicator-text">
         <span class="visually-hidden">Jobs: </span>
         <span data-show-when="idle">Jobs</span>
-        <span id="job-indicator-title" data-show-when="running" data-example>Chat reply</span>
-        <span id="job-indicator-progress" class="job-indicator-progress" data-show-when="running" data-example>96 tokens</span>
+        <span id="job-indicator-title" data-show-when="running"></span>
+        <span id="job-indicator-progress" class="job-indicator-progress" data-show-when="running"></span>
       </span>
-      <span class="badge rounded-pill text-bg-primary" id="job-indicator-count" data-example>2<span class="visually-hidden"> jobs running or queued</span></span>
-      <span class="job-indicator-bar" data-show-when="running" aria-hidden="true"><span id="job-indicator-bar" class="is-indeterminate"></span></span>
+      <span class="badge rounded-pill text-bg-primary" id="job-indicator-count"></span>
+      <span class="job-indicator-bar" data-show-when="running" aria-hidden="true"><span id="job-indicator-bar"></span></span>
     </button>
     <button type="button" class="btn btn-sm btn-outline-secondary job-indicator-cancel" id="job-indicator-cancel" aria-label="Cancel the running job" title="Cancel the running job">
       <svg class="icon"><use href="#icon-close"/></svg>
@@ -974,9 +974,8 @@ end;</code></pre>
   </main>
 
   <footer class="app-status" id="status-line" aria-label="Status">
-    <span class="app-status-item"><span class="app-status-label">In memory:</span> <span id="status-loaded-checkpoint" data-example>Qwen2.5 0.5B Instruct</span></span>
-    <span class="app-status-item"><span class="app-status-label">RAM:</span> <span id="status-ram" data-example>1.4 of 16 GB</span></span>
-    <span class="app-status-item app-status-example" data-example>Example data</span>
+    <span class="app-status-item"><span class="app-status-label">In memory:</span> <span id="status-loaded-checkpoint">nothing</span></span>
+    <span class="app-status-item"><span class="app-status-label">RAM:</span> <span id="status-ram"></span></span>
   </footer>
 
 </div>
@@ -991,48 +990,6 @@ end;</code></pre>
     <h3 class="jobs-heading" id="jobs-active-heading">Running and waiting</h3>
     <p class="empty-hint" id="jobs-active-empty" hidden>Nothing is running.</p>
     <ul class="job-list" id="jobs-active-list" aria-labelledby="jobs-active-heading">
-      <li class="job-row" data-job-id="j6" data-kind="generation" data-state="running" data-example>
-        <div class="job-row-head">
-          <span class="job-row-title" data-field="title">Chat reply · Reverse a string in Pascal</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
-        </div>
-        <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar is-indeterminate" style="width: 100%"></div></div>
-        <div class="job-row-detail">
-          <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
-          <span data-field="progress-text">96 tokens</span>
-          <span data-field="elapsed">0:05</span>
-          <span data-field="eta"></span>
-        </div>
-        <div class="job-row-error" data-field="error" data-show-when="failed"></div>
-      </li>
-      <li class="job-row" data-job-id="j5" data-kind="download" data-state="running" data-example>
-        <div class="job-row-head">
-          <span class="job-row-title" data-field="title">Download MusicGen small</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
-        </div>
-        <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 42%"></div></div>
-        <div class="job-row-detail">
-          <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
-          <span data-field="progress-text">42%</span>
-          <span data-field="elapsed">1:12</span>
-          <span data-field="eta">about 2 min left</span>
-        </div>
-        <div class="job-row-error" data-field="error" data-show-when="failed"></div>
-      </li>
-      <li class="job-row" data-job-id="j7" data-kind="generation" data-state="queued" data-example>
-        <div class="job-row-head">
-          <span class="job-row-title" data-field="title">Image · A lighthouse on a cliff at dusk</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
-        </div>
-        <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 0%"></div></div>
-        <div class="job-row-detail">
-          <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
-          <span data-field="progress-text">starts after the chat reply</span>
-          <span data-field="elapsed"></span>
-          <span data-field="eta"></span>
-        </div>
-        <div class="job-row-error" data-field="error" data-show-when="failed"></div>
-      </li>
     </ul>
 
     <div class="jobs-recent-head">
@@ -1040,48 +997,6 @@ end;</code></pre>
       <button type="button" class="text-button" id="jobs-clear-recent">Clear list</button>
     </div>
     <ul class="job-list" id="jobs-recent-list" aria-labelledby="jobs-recent-heading">
-      <li class="job-row" data-job-id="j4" data-kind="load" data-state="done" data-example>
-        <div class="job-row-head">
-          <span class="job-row-title" data-field="title">Load Qwen2.5 0.5B Instruct</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
-        </div>
-        <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 0%"></div></div>
-        <div class="job-row-detail">
-          <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
-          <span data-field="progress-text"></span>
-          <span data-field="elapsed">took 0:04</span>
-          <span data-field="eta"></span>
-        </div>
-        <div class="job-row-error" data-field="error" data-show-when="failed"></div>
-      </li>
-      <li class="job-row" data-job-id="j3" data-kind="download" data-state="failed" data-example>
-        <div class="job-row-head">
-          <span class="job-row-title" data-field="title">Download Qwen-Image 2.1</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
-        </div>
-        <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 0%"></div></div>
-        <div class="job-row-detail">
-          <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
-          <span data-field="progress-text">61%</span>
-          <span data-field="elapsed">after 14:20</span>
-          <span data-field="eta"></span>
-        </div>
-        <div class="job-row-error" data-field="error" data-show-when="failed">The internet connection dropped. Open Models and press Download to continue.</div>
-      </li>
-      <li class="job-row" data-job-id="j2" data-kind="generation" data-state="cancelled" data-example>
-        <div class="job-row-head">
-          <span class="job-row-title" data-field="title">Music · Eighties synth pop with a strong bass line</span>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
-        </div>
-        <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 0%"></div></div>
-        <div class="job-row-detail">
-          <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
-          <span data-field="progress-text"></span>
-          <span data-field="elapsed">after 0:09</span>
-          <span data-field="eta"></span>
-        </div>
-        <div class="job-row-error" data-field="error" data-show-when="failed"></div>
-      </li>
     </ul>
   </div>
 </div>
@@ -1091,13 +1006,13 @@ end;</code></pre>
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header">
-        <h2 class="modal-title h5" id="confirm-dialog-title" data-example>Delete Stable Diffusion 1.5?</h2>
+        <h2 class="modal-title h5" id="confirm-dialog-title"></h2>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
-      <div class="modal-body" id="confirm-dialog-text" data-example>This frees 4.3 GB. You can download it again later.</div>
+      <div class="modal-body" id="confirm-dialog-text"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="confirm-dialog-cancel">Keep</button>
-        <button type="button" class="btn btn-danger" id="confirm-dialog-accept" data-example>Delete</button>
+        <button type="button" class="btn btn-danger" id="confirm-dialog-accept">Delete</button>
       </div>
     </div>
   </div>
@@ -1262,5 +1177,6 @@ end;</code></pre>
 
 <script src="vendor/bootstrap-5.3.9/js/bootstrap.bundle.min.js"></script>
 <script src="js/webui-shell.js"></script>
+<script src="js/webui.js"></script>
 </body>
 </html>

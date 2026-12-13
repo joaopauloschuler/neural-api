@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Batch-compile every example program under examples/ to catch build breakage.
+# Batch-compile every example program under examples/ (and the web UI server
+# under webui/) to catch build breakage.
 #
-# Compiles each examples/**/*.lpr with fpc against ../neural (same flags as
-# tests/RunAll.sh). Console examples only: programs whose uses-clause pulls in
+# Compiles each examples/**/*.lpr and webui/**/*.lpr with fpc against ../neural
+# (same flags as tests/RunAll.sh). Console examples only: programs whose uses-clause pulls in
 # the LCL widgetset (Interfaces/Forms/Graphics/...) need lazbuild + a GUI
 # toolchain and are auto-skipped (listed at the end). Does NOT run the
 # binaries — compile check only.
@@ -18,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 NEURAL_DIR="$ROOT_DIR/neural"
 EXAMPLES_DIR="$ROOT_DIR/examples"
+WEBUI_DIR="$ROOT_DIR/webui"
 
 # LazUtils is optional for the examples (none use UTF8Process), but pass it
 # through when available so the flags mirror tests/RunAll.sh. Honour an
@@ -53,8 +55,8 @@ declare -A SPECIAL_SKIP=(
 
 declare -a OK_LIST=() FAIL_LIST=() SKIP_LIST=()
 
-mapfile -t LPRS < <(find "$EXAMPLES_DIR" -name '*.lpr' | sort)
-echo "==> Found ${#LPRS[@]} example programs under examples/"
+mapfile -t LPRS < <(find "$EXAMPLES_DIR" "$WEBUI_DIR" -name '*.lpr' | sort)
+echo "==> Found ${#LPRS[@]} example programs under examples/ and webui/"
 [ -d "$LAZUTILS_PATH" ] && echo "==> Using LazUtils: $LAZUTILS_PATH" || echo "==> LazUtils not found (optional) — building without it"
 echo
 

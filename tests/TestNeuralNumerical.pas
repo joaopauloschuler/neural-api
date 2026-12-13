@@ -106166,31 +106166,8 @@ end;
 // The suite links cmem, so GetFPCHeapStatus is blind and a leak is only
 // visible as growth of the process image.
 function ReadVmDataKB(): int64;
-var
-  Lines: TStringList;
-  i, SpacePos: integer;
-  Line: string;
 begin
-  Result := -1;
-  if not FileExists('/proc/self/status') then Exit;
-  Lines := TStringList.Create();
-  try
-    Lines.LoadFromFile('/proc/self/status');
-    for i := 0 to Lines.Count - 1 do
-    begin
-      Line := Trim(Lines[i]);
-      if Copy(Line, 1, 7) = 'VmData:' then
-      begin
-        Line := Trim(Copy(Line, 8, Length(Line)));
-        SpacePos := Pos(' ', Line);
-        if SpacePos > 0 then Line := Copy(Line, 1, SpacePos - 1);
-        Result := StrToInt64Def(Line, -1);
-        Exit;
-      end;
-    end;
-  finally
-    Lines.Free;
-  end;
+  Result := ProcessStatusKB('VmData');
 end;
 
 // TEasyOpenCL.CompileProgram takes a caller-owned PChar copy of the program

@@ -1,0 +1,1043 @@
+unit uwebuijobs;
+
+(*
+uwebuijobs
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+// uwebuijobs -- the WebUIServer job system.
+//
+// A job (TWebUIJob descendant) runs on one of two lanes. The compute lane is
+// one worker thread that runs compute jobs (load, chat, speech, music, image)
+// strictly one at a time and is the only thread that touches the loaded
+// checkpoint (TWebUICheckpointSlot). The download lane is a second worker
+// thread, so a download runs beside a compute job. HTTP threads only submit
+// jobs, request cancels and read JSON snapshots.
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, SyncObjs, DateUtils, fpjson;
+
+const
+  // Longest single wait of TWebUIJob.WaitUntilFinished.
+  csWebUIJobMaxWaitMs = 3600 * 1000;
+  // Lines kept in a job's phase log; later lines are dropped.
+  csWebUIJobMaxPhases = 200;
+
+type
+  TWebUIJobState = (wjsQueued, wjsRunning, wjsDone, wjsFailed, wjsCancelled);
+  TWebUIJobLane = (wjlCompute, wjlDownload);
+
+  // Raised by TWebUIJob.CheckCancelled; the job ends as cancelled.
+  EWebUIJobCancelled = class(Exception);
+  // Raised when a compute-lane-only method runs on another thread.
+  EWebUIWrongThread = class(Exception);
+
+  // Stops whatever a running job waits on (THubFetcher.Cancel, an abort flag).
+  TWebUICancelTarget = procedure of object;
+
+  TWebUIJobList = class;
+
+  // One unit of work. Later steps subclass it and override Execute. The job
+  // list owns one reference; FindById hands out another (Release it).
+  TWebUIJob = class(TObject)
+  private
+    FLock: TCriticalSection;
+    FRefCount: longint;
+    FId: integer;
+    FKind: string;
+    FTitle: string;
+    FLane: TWebUIJobLane;
+    FState: TWebUIJobState;
+    FFraction: double;          // < 0 = unknown
+    FStepIndex: integer;
+    FStepCount: integer;        // 0 = the job reports no steps
+    FDetail: string;
+    FPhases: TStringList;
+    FCreatedMs: int64;
+    FStartedMs: int64;          // 0 = not started
+    FFinishedMs: int64;         // 0 = not finished
+    FErrorText: string;
+    FResultData: TJSONObject;
+    FCancelRequested: longint;  // 0 or 1, InterLockedExchange
+    FCancelTarget: TWebUICancelTarget;
+    FFinishedEvent: TEvent;     // manual reset: stays signalled once finished
+    function GetCancelRequested: boolean;
+    function GetState: TWebUIJobState;
+    // Lane worker side: queued -> running; false when no longer queued.
+    function MarkRunning(): boolean;
+    // Lane worker side: runs Execute and records done / failed / cancelled.
+    procedure RunOnLane();
+    // Final state under the lock: any cancel request before it wins.
+    procedure MarkFinished(ProposedState: TWebUIJobState; const ErrorText: string);
+    // Cancel request; true when the job was queued or running.
+    function RequestCancel(): boolean;
+    function SnapshotJSON(QueuePosition: integer): TJSONObject;
+  protected
+    // The work, on the lane's thread. ReportProgress as it goes; stop early
+    // when CancelRequested. An exception ends the job as failed (its Message).
+    procedure Execute(); virtual; abstract;
+    // Target is called (under the job's lock, so it must be quick) on the first
+    // cancel request, or at once when one came already; clear it before freeing.
+    procedure SetCancelTarget(Target: TWebUICancelTarget);
+    procedure ClearCancelTarget();
+  public
+    constructor Create(const AKind, ATitle: string; ALane: TWebUIJobLane);
+    destructor Destroy; override;
+    procedure AddRef();
+    // Drops one reference; the last one frees the job.
+    procedure Release();
+    // Fraction 0..1 or negative when unknown; StepCount 0 = no step count.
+    procedure ReportProgress(Fraction: double; StepIndex, StepCount: integer;
+      const Detail: string);
+    procedure ReportDetail(const Detail: string);
+    // Appends one line to the phase log ("Unloaded X", "Reading weights").
+    procedure AddPhase(const Line: string);
+    // Raises EWebUIJobCancelled when a cancel was requested.
+    procedure CheckCancelled();
+    // Sets Name in the result payload; takes ownership of Value.
+    procedure SetResultValue(const Name: string; Value: TJSONData);
+    // Waits up to TimeoutMs (0..csWebUIJobMaxWaitMs) for done, failed or
+    // cancelled; false on timeout. Any number of threads may wait.
+    function WaitUntilFinished(TimeoutMs: longint): boolean;
+    // Returns only after the job finished; for an HTTP thread serving its job.
+    procedure WaitUntilFinishedForever();
+    function ErrorText(): string;
+    function PhaseLines(): string;
+    property Id: integer read FId;
+    property Kind: string read FKind;
+    property Title: string read FTitle;
+    property Lane: TWebUIJobLane read FLane;
+    property State: TWebUIJobState read GetState;
+    property CancelRequested: boolean read GetCancelRequested;
+  end;
+
+  // Thread-safe list of jobs in id order: the queue of both lanes plus a
+  // bounded history of finished jobs.
+  TWebUIJobList = class(TObject)
+  private
+    FLock: TCriticalSection;
+    FJobs: TFPList;
+    FNextId: integer;
+    FMaxFinishedJobs: integer;
+    FLaneWake: array[TWebUIJobLane] of PRTLEvent;
+    function IndexOfId(JobId: integer): integer;
+    function QueuePosition(Job: TWebUIJob): integer;
+  public
+    constructor Create(AMaxFinishedJobs: integer);
+    destructor Destroy; override;
+    // Takes ownership of Job, assigns its id and queues it on its lane.
+    function Add(Job: TWebUIJob): integer;
+    // The job with JobId with one more reference (Release it), or nil.
+    function FindById(JobId: integer): TWebUIJob;
+    // Snapshot of one job, or nil when JobId is unknown.
+    function SnapshotJSON(JobId: integer): TJSONObject;
+    // Snapshots of all jobs, newest first.
+    function SnapshotAllJSON(): TJSONArray;
+    // False when JobId is unknown; WasActive = it was queued or running.
+    function RequestCancel(JobId: integer; out WasActive: boolean): boolean;
+    procedure CancelAll();
+    // Frees the oldest finished jobs beyond AMaxFinishedJobs.
+    procedure PruneFinished();
+    // The oldest queued job of Lane, now running, with one more reference.
+    function TakeNextQueued(Lane: TWebUIJobLane): TWebUIJob;
+    procedure WaitForWork(Lane: TWebUIJobLane; TimeoutMs: cardinal);
+    procedure WakeLane(Lane: TWebUIJobLane);
+    // Jobs queued or running.
+    function ActiveCount(): integer;
+    function Count(): integer;
+  end;
+
+  // Runs the jobs of one lane, one after another.
+  TWebUIJobLaneWorker = class(TThread)
+  private
+    FList: TWebUIJobList;
+    FLane: TWebUIJobLane;
+  protected
+    procedure Execute(); override;
+  public
+    constructor Create(AList: TWebUIJobList; ALane: TWebUIJobLane);
+  end;
+
+  // Something loaded into memory from a checkpoint (a chat engine, a speech
+  // session, a pipeline). Unload frees it; it must be safe to call twice.
+  TWebUILoadedCheckpoint = class(TObject)
+  private
+    FId: string;
+    FDisplayName: string;
+  public
+    constructor Create(const AId, ADisplayName: string);
+    procedure Unload(); virtual;
+    property Id: string read FId;
+    property DisplayName: string read FDisplayName;
+  end;
+
+  // Builds the loaded checkpoint for CheckpointId inside Job (CheckCancelled,
+  // AddPhase); raises on failure.
+  TWebUICheckpointFactory = function(Job: TWebUIJob; const CheckpointId: string):
+    TWebUILoadedCheckpoint of object;
+
+  TWebUICheckpointSlotState = (wcsEmpty, wcsLoading, wcsLoaded);
+
+  // Holds at most one loaded checkpoint. Every method but SnapshotJSON raises
+  // EWebUIWrongThread off the compute lane's thread.
+  TWebUICheckpointSlot = class(TObject)
+  private
+    FLock: TCriticalSection;        // guards the snapshot fields
+    FOwnerThreadId: TThreadID;
+    FCurrent: TWebUILoadedCheckpoint;
+    FState: TWebUICheckpointSlotState;
+    FSnapshotId: string;
+    FSnapshotName: string;
+    FLastUnloadedName: string;
+    procedure SetSnapshot(AState: TWebUICheckpointSlotState;
+      const AId, AName: string);
+    procedure CheckOwnerThread();
+    procedure UnloadCurrent();
+    function GetCurrent: TWebUILoadedCheckpoint;
+  public
+    constructor Create(AOwnerThreadId: TThreadID);
+    // Unloads without the thread check: call it after the compute lane stopped.
+    destructor Destroy; override;
+    // Returns the loaded CheckpointId. Another loaded checkpoint is unloaded
+    // first (Job gets "Unloaded <name>"), then Factory builds this one.
+    function EnsureLoaded(Job: TWebUIJob; const CheckpointId: string;
+      Factory: TWebUICheckpointFactory): TWebUILoadedCheckpoint;
+    procedure Unload();
+    // {"state":"empty|loading|loaded","id":..,"name":..}; any thread.
+    function SnapshotJSON(): TJSONObject;
+    property Current: TWebUILoadedCheckpoint read GetCurrent;
+    // Display name of the checkpoint the last EnsureLoaded unloaded, or ''.
+    property LastUnloadedName: string read FLastUnloadedName;
+  end;
+
+  // The job list, its two lane workers and the checkpoint slot.
+  TWebUIJobSystem = class(TObject)
+  private
+    FWorkers: array[TWebUIJobLane] of TWebUIJobLaneWorker;
+  public
+    Jobs: TWebUIJobList;
+    CheckpointSlot: TWebUICheckpointSlot;  // compute lane only
+    constructor Create(MaxFinishedJobs: integer = 50);
+    // Cancels every job, waits for the lane workers, then unloads.
+    destructor Destroy; override;
+    function Submit(Job: TWebUIJob): integer;
+    // Submits Job and returns it with one more reference for the caller
+    // (Release it); for a caller that waits on the job.
+    function SubmitHeld(Job: TWebUIJob): TWebUIJob;
+  end;
+
+const
+  csWebUIJobStateNames: array[TWebUIJobState] of string =
+    ('queued', 'running', 'done', 'failed', 'cancelled');
+  csWebUIJobLaneNames: array[TWebUIJobLane] of string = ('compute', 'download');
+  csWebUICheckpointSlotStateNames: array[TWebUICheckpointSlotState] of string =
+    ('empty', 'loading', 'loaded');
+
+// Milliseconds since 1970-01-01 UTC (the JavaScript Date.now() scale).
+function WebUIUnixMs(): int64;
+function IsFinishedJobState(State: TWebUIJobState): boolean;
+
+implementation
+
+function WebUIUnixMs(): int64;
+begin
+  Result := Round((LocalTimeToUniversal(Now) - UnixDateDelta) * MSecsPerDay);
+end;
+
+function IsFinishedJobState(State: TWebUIJobState): boolean;
+begin
+  Result := State in [wjsDone, wjsFailed, wjsCancelled];
+end;
+
+// JSON number for a time stamp, null for 0 (not yet).
+function TimeStampJSON(UnixMs: int64): TJSONData;
+begin
+  if UnixMs = 0 then Result := TJSONNull.Create()
+  else Result := TJSONInt64Number.Create(UnixMs);
+end;
+
+{ TWebUIJob }
+
+constructor TWebUIJob.Create(const AKind, ATitle: string; ALane: TWebUIJobLane);
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FRefCount := 1;
+  FKind := AKind;
+  FTitle := ATitle;
+  FLane := ALane;
+  FState := wjsQueued;
+  FFraction := -1;
+  FPhases := TStringList.Create;
+  FResultData := TJSONObject.Create();
+  FFinishedEvent := TEvent.Create(nil, true, false, '');
+  FCreatedMs := WebUIUnixMs();
+end;
+
+destructor TWebUIJob.Destroy;
+begin
+  FFinishedEvent.Free;
+  FResultData.Free;
+  FPhases.Free;
+  FLock.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIJob.AddRef();
+begin
+  InterLockedIncrement(FRefCount);
+end;
+
+procedure TWebUIJob.Release();
+begin
+  if InterLockedDecrement(FRefCount) = 0 then Free;
+end;
+
+function TWebUIJob.GetCancelRequested: boolean;
+begin
+  Result := InterLockedExchangeAdd(FCancelRequested, 0) <> 0;
+end;
+
+function TWebUIJob.GetState: TWebUIJobState;
+begin
+  FLock.Enter;
+  try
+    Result := FState;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJob.ErrorText(): string;
+begin
+  FLock.Enter;
+  try
+    Result := FErrorText;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJob.PhaseLines(): string;
+begin
+  FLock.Enter;
+  try
+    Result := FPhases.CommaText;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.SetCancelTarget(Target: TWebUICancelTarget);
+begin
+  FLock.Enter;
+  try
+    FCancelTarget := Target;
+    if (FCancelRequested <> 0) and Assigned(Target) then Target();
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.ClearCancelTarget();
+begin
+  FLock.Enter;
+  try
+    FCancelTarget := nil;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.ReportProgress(Fraction: double; StepIndex,
+  StepCount: integer; const Detail: string);
+begin
+  FLock.Enter;
+  try
+    if Fraction > 1 then Fraction := 1;
+    FFraction := Fraction;
+    FStepIndex := StepIndex;
+    FStepCount := StepCount;
+    FDetail := Detail;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.ReportDetail(const Detail: string);
+begin
+  FLock.Enter;
+  try
+    FDetail := Detail;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.AddPhase(const Line: string);
+begin
+  FLock.Enter;
+  try
+    if FPhases.Count < csWebUIJobMaxPhases then FPhases.Add(Line);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.CheckCancelled();
+begin
+  if CancelRequested then
+    raise EWebUIJobCancelled.Create('cancelled');
+end;
+
+procedure TWebUIJob.SetResultValue(const Name: string; Value: TJSONData);
+var
+  ExistingPos: integer;
+begin
+  FLock.Enter;
+  try
+    ExistingPos := FResultData.IndexOfName(Name);
+    if ExistingPos >= 0 then FResultData.Delete(ExistingPos);
+    FResultData.Add(Name, Value);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJob.WaitUntilFinished(TimeoutMs: longint): boolean;
+begin
+  if TimeoutMs < 0 then
+    raise EArgumentException.CreateFmt('WaitUntilFinished: negative timeout %d',
+      [TimeoutMs]);
+  if TimeoutMs > csWebUIJobMaxWaitMs then TimeoutMs := csWebUIJobMaxWaitMs;
+  Result := FFinishedEvent.WaitFor(cardinal(TimeoutMs)) = wrSignaled;
+end;
+
+procedure TWebUIJob.WaitUntilFinishedForever();
+begin
+  while not WaitUntilFinished(csWebUIJobMaxWaitMs) do ;
+end;
+
+function TWebUIJob.MarkRunning(): boolean;
+begin
+  FLock.Enter;
+  try
+    Result := FState = wjsQueued;
+    if Result then
+    begin
+      FState := wjsRunning;
+      FStartedMs := WebUIUnixMs();
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.MarkFinished(ProposedState: TWebUIJobState;
+  const ErrorText: string);
+begin
+  FLock.Enter;
+  try
+    FCancelTarget := nil;
+    if FCancelRequested <> 0 then
+    begin
+      FState := wjsCancelled;
+      FErrorText := '';
+    end
+    else
+    begin
+      FState := ProposedState;
+      FErrorText := ErrorText;
+    end;
+    FFinishedMs := WebUIUnixMs();
+    if (FState = wjsDone) and (FFraction >= 0) then FFraction := 1;
+  finally
+    FLock.Leave;
+  end;
+  FFinishedEvent.SetEvent;
+end;
+
+procedure TWebUIJob.RunOnLane();
+var
+  FailureText: string;
+begin
+  // A cancel between MarkRunning and here: never start the work.
+  if CancelRequested then
+  begin
+    MarkFinished(wjsCancelled, '');
+    exit;
+  end;
+  try
+    Execute();
+  except
+    on E: EWebUIJobCancelled do
+    begin
+      MarkFinished(wjsCancelled, '');
+      exit;
+    end;
+    on E: Exception do
+    begin
+      FailureText := E.Message;
+      if FailureText = '' then FailureText := E.ClassName;
+      MarkFinished(wjsFailed, FailureText);
+      exit;
+    end;
+  end;
+  MarkFinished(wjsDone, '');
+end;
+
+function TWebUIJob.RequestCancel(): boolean;
+var
+  WasQueued: boolean;
+begin
+  WasQueued := false;
+  FLock.Enter;
+  try
+    Result := not IsFinishedJobState(FState);
+    if Result and (InterLockedExchange(FCancelRequested, 1) = 0) then
+    begin
+      // A queued job never reaches its lane: MarkRunning refuses it from now on.
+      if FState = wjsQueued then
+      begin
+        FState := wjsCancelled;
+        FFinishedMs := WebUIUnixMs();
+        WasQueued := true;
+      end
+      else if Assigned(FCancelTarget) then
+        FCancelTarget();
+    end;
+  finally
+    FLock.Leave;
+  end;
+  if WasQueued then FFinishedEvent.SetEvent;
+end;
+
+function TWebUIJob.SnapshotJSON(QueuePosition: integer): TJSONObject;
+var
+  Phases: TJSONArray;
+  PhasePos: integer;
+begin
+  FLock.Enter;
+  try
+    Result := TJSONObject.Create([
+      'id', FId,
+      'kind', FKind,
+      'lane', csWebUIJobLaneNames[FLane],
+      'title', FTitle,
+      'state', csWebUIJobStateNames[FState],
+      'step', FStepIndex,
+      'step_count', FStepCount,
+      'detail', FDetail,
+      'error', FErrorText,
+      'cancel_requested', FCancelRequested <> 0,
+      'queue_position', QueuePosition]);
+    if FFraction < 0 then Result.Add('fraction', TJSONNull.Create())
+    else Result.Add('fraction', FFraction);
+    Phases := TJSONArray.Create();
+    for PhasePos := 0 to FPhases.Count - 1 do Phases.Add(FPhases[PhasePos]);
+    Result.Add('phases', Phases);
+    Result.Add('created_ms', TimeStampJSON(FCreatedMs));
+    Result.Add('started_ms', TimeStampJSON(FStartedMs));
+    Result.Add('finished_ms', TimeStampJSON(FFinishedMs));
+    Result.Add('result', FResultData.Clone);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+{ TWebUIJobList }
+
+constructor TWebUIJobList.Create(AMaxFinishedJobs: integer);
+var
+  Lane: TWebUIJobLane;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FJobs := TFPList.Create;
+  FNextId := 1;
+  FMaxFinishedJobs := AMaxFinishedJobs;
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+    FLaneWake[Lane] := RTLEventCreate;
+end;
+
+destructor TWebUIJobList.Destroy;
+var
+  JobPos: integer;
+  Lane: TWebUIJobLane;
+begin
+  for JobPos := 0 to FJobs.Count - 1 do
+    TWebUIJob(FJobs[JobPos]).Release();
+  FJobs.Free;
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+    RTLEventDestroy(FLaneWake[Lane]);
+  FLock.Free;
+  inherited Destroy;
+end;
+
+function TWebUIJobList.IndexOfId(JobId: integer): integer;
+begin
+  for Result := 0 to FJobs.Count - 1 do
+    if TWebUIJob(FJobs[Result]).FId = JobId then exit;
+  Result := -1;
+end;
+
+// 1 for the next queued job of its lane, 0 when Job is not queued. Caller
+// holds FLock.
+function TWebUIJobList.QueuePosition(Job: TWebUIJob): integer;
+var
+  JobPos: integer;
+  Other: TWebUIJob;
+begin
+  Result := 0;
+  if Job.State <> wjsQueued then exit;
+  for JobPos := 0 to FJobs.Count - 1 do
+  begin
+    Other := TWebUIJob(FJobs[JobPos]);
+    if (Other.FLane = Job.FLane) and (Other.State = wjsQueued) then
+      Inc(Result);
+    if Other = Job then exit;
+  end;
+end;
+
+function TWebUIJobList.Add(Job: TWebUIJob): integer;
+var
+  JobLane: TWebUIJobLane;
+begin
+  // After the unlock a lane may run, finish and prune Job: read it before.
+  JobLane := Job.FLane;
+  FLock.Enter;
+  try
+    Job.FId := FNextId;
+    Inc(FNextId);
+    FJobs.Add(Job);
+    Result := Job.FId;
+  finally
+    FLock.Leave;
+  end;
+  PruneFinished();
+  WakeLane(JobLane);
+end;
+
+function TWebUIJobList.FindById(JobId: integer): TWebUIJob;
+var
+  JobPos: integer;
+begin
+  Result := nil;
+  FLock.Enter;
+  try
+    JobPos := IndexOfId(JobId);
+    if JobPos >= 0 then
+    begin
+      Result := TWebUIJob(FJobs[JobPos]);
+      Result.AddRef();
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJobList.SnapshotJSON(JobId: integer): TJSONObject;
+var
+  JobPos: integer;
+  Job: TWebUIJob;
+begin
+  Result := nil;
+  FLock.Enter;
+  try
+    JobPos := IndexOfId(JobId);
+    if JobPos < 0 then exit;
+    Job := TWebUIJob(FJobs[JobPos]);
+    Result := Job.SnapshotJSON(QueuePosition(Job));
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJobList.SnapshotAllJSON(): TJSONArray;
+var
+  JobPos: integer;
+  Job: TWebUIJob;
+begin
+  Result := TJSONArray.Create();
+  FLock.Enter;
+  try
+    for JobPos := FJobs.Count - 1 downto 0 do
+    begin
+      Job := TWebUIJob(FJobs[JobPos]);
+      Result.Add(Job.SnapshotJSON(QueuePosition(Job)));
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJobList.RequestCancel(JobId: integer;
+  out WasActive: boolean): boolean;
+var
+  Job: TWebUIJob;
+begin
+  WasActive := false;
+  Job := FindById(JobId);
+  Result := Job <> nil;
+  if not Result then exit;
+  try
+    WasActive := Job.RequestCancel();
+  finally
+    Job.Release();
+  end;
+end;
+
+procedure TWebUIJobList.CancelAll();
+var
+  HeldJobs: TFPList;
+  JobPos: integer;
+begin
+  HeldJobs := TFPList.Create;
+  try
+    FLock.Enter;
+    try
+      for JobPos := 0 to FJobs.Count - 1 do
+      begin
+        TWebUIJob(FJobs[JobPos]).AddRef();
+        HeldJobs.Add(FJobs[JobPos]);
+      end;
+    finally
+      FLock.Leave;
+    end;
+    for JobPos := 0 to HeldJobs.Count - 1 do
+    begin
+      try
+        TWebUIJob(HeldJobs[JobPos]).RequestCancel();
+      except
+        // One failing cancel target must not keep the others running.
+        on E: Exception do
+          WriteLn('[cancel failed] job ', TWebUIJob(HeldJobs[JobPos]).Id, ': ',
+            E.Message);
+      end;
+      TWebUIJob(HeldJobs[JobPos]).Release();
+    end;
+  finally
+    HeldJobs.Free;
+  end;
+end;
+
+procedure TWebUIJobList.PruneFinished();
+var
+  PrunedJobs: TFPList;
+  FinishedCount, JobPos, OldestPos: integer;
+  Job, OldestJob: TWebUIJob;
+begin
+  PrunedJobs := TFPList.Create;
+  try
+    FLock.Enter;
+    try
+      repeat
+        FinishedCount := 0;
+        OldestJob := nil;
+        OldestPos := -1;
+        for JobPos := 0 to FJobs.Count - 1 do
+        begin
+          Job := TWebUIJob(FJobs[JobPos]);
+          if not IsFinishedJobState(Job.State) then continue;
+          Inc(FinishedCount);
+          if (OldestJob = nil) or (Job.FFinishedMs < OldestJob.FFinishedMs) then
+          begin
+            OldestJob := Job;
+            OldestPos := JobPos;
+          end;
+        end;
+        if FinishedCount <= FMaxFinishedJobs then break;
+        FJobs.Delete(OldestPos);
+        PrunedJobs.Add(OldestJob);
+      until false;
+    finally
+      FLock.Leave;
+    end;
+    for JobPos := 0 to PrunedJobs.Count - 1 do
+      TWebUIJob(PrunedJobs[JobPos]).Release();
+  finally
+    PrunedJobs.Free;
+  end;
+end;
+
+function TWebUIJobList.TakeNextQueued(Lane: TWebUIJobLane): TWebUIJob;
+var
+  JobPos: integer;
+  Job: TWebUIJob;
+begin
+  Result := nil;
+  FLock.Enter;
+  try
+    for JobPos := 0 to FJobs.Count - 1 do
+    begin
+      Job := TWebUIJob(FJobs[JobPos]);
+      if (Job.FLane = Lane) and Job.MarkRunning() then
+      begin
+        Job.AddRef();
+        Exit(Job);
+      end;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJobList.WaitForWork(Lane: TWebUIJobLane; TimeoutMs: cardinal);
+begin
+  RTLEventWaitFor(FLaneWake[Lane], TimeoutMs);
+end;
+
+procedure TWebUIJobList.WakeLane(Lane: TWebUIJobLane);
+begin
+  RTLEventSetEvent(FLaneWake[Lane]);
+end;
+
+function TWebUIJobList.ActiveCount(): integer;
+var
+  JobPos: integer;
+begin
+  Result := 0;
+  FLock.Enter;
+  try
+    for JobPos := 0 to FJobs.Count - 1 do
+      if not IsFinishedJobState(TWebUIJob(FJobs[JobPos]).State) then
+        Inc(Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIJobList.Count(): integer;
+begin
+  FLock.Enter;
+  try
+    Result := FJobs.Count;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+{ TWebUIJobLaneWorker }
+
+constructor TWebUIJobLaneWorker.Create(AList: TWebUIJobList;
+  ALane: TWebUIJobLane);
+begin
+  FList := AList;
+  FLane := ALane;
+  FreeOnTerminate := false;
+  inherited Create(false);
+end;
+
+procedure TWebUIJobLaneWorker.Execute();
+var
+  Job: TWebUIJob;
+begin
+  while not Terminated do
+  begin
+    Job := FList.TakeNextQueued(FLane);
+    if Job = nil then
+    begin
+      FList.WaitForWork(FLane, 250);
+      continue;
+    end;
+    try
+      Job.RunOnLane();
+    finally
+      Job.Release();
+    end;
+    FList.PruneFinished();
+  end;
+end;
+
+{ TWebUILoadedCheckpoint }
+
+constructor TWebUILoadedCheckpoint.Create(const AId, ADisplayName: string);
+begin
+  inherited Create;
+  FId := AId;
+  FDisplayName := ADisplayName;
+end;
+
+procedure TWebUILoadedCheckpoint.Unload();
+begin
+end;
+
+{ TWebUICheckpointSlot }
+
+constructor TWebUICheckpointSlot.Create(AOwnerThreadId: TThreadID);
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FOwnerThreadId := AOwnerThreadId;
+  FState := wcsEmpty;
+end;
+
+destructor TWebUICheckpointSlot.Destroy;
+begin
+  UnloadCurrent();
+  FLock.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUICheckpointSlot.CheckOwnerThread();
+begin
+  if GetCurrentThreadId() <> FOwnerThreadId then
+    raise EWebUIWrongThread.Create('the loaded checkpoint is used off the' +
+      ' compute lane; run this code inside a compute job');
+end;
+
+function TWebUICheckpointSlot.GetCurrent: TWebUILoadedCheckpoint;
+begin
+  CheckOwnerThread();
+  Result := FCurrent;
+end;
+
+procedure TWebUICheckpointSlot.SetSnapshot(AState: TWebUICheckpointSlotState;
+  const AId, AName: string);
+begin
+  FLock.Enter;
+  try
+    FState := AState;
+    FSnapshotId := AId;
+    FSnapshotName := AName;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUICheckpointSlot.UnloadCurrent();
+var
+  Unloading: TWebUILoadedCheckpoint;
+begin
+  if FCurrent = nil then exit;
+  Unloading := FCurrent;
+  FCurrent := nil;
+  FLastUnloadedName := Unloading.DisplayName;
+  SetSnapshot(wcsEmpty, '', '');
+  try
+    Unloading.Unload();
+  finally
+    Unloading.Free;
+  end;
+end;
+
+procedure TWebUICheckpointSlot.Unload();
+begin
+  CheckOwnerThread();
+  UnloadCurrent();
+end;
+
+function TWebUICheckpointSlot.EnsureLoaded(Job: TWebUIJob;
+  const CheckpointId: string; Factory: TWebUICheckpointFactory):
+  TWebUILoadedCheckpoint;
+begin
+  CheckOwnerThread();
+  FLastUnloadedName := '';
+  if (FCurrent <> nil) and (FCurrent.Id = CheckpointId) then Exit(FCurrent);
+  if FCurrent <> nil then
+  begin
+    UnloadCurrent();
+    Job.AddPhase('Unloaded ' + FLastUnloadedName);
+  end;
+  SetSnapshot(wcsLoading, CheckpointId, '');
+  try
+    Result := Factory(Job, CheckpointId);
+    if Result = nil then
+      raise Exception.Create('the loader for ' + CheckpointId +
+        ' returned nothing');
+  except
+    SetSnapshot(wcsEmpty, '', '');
+    raise;
+  end;
+  FCurrent := Result;
+  SetSnapshot(wcsLoaded, Result.Id, Result.DisplayName);
+end;
+
+function TWebUICheckpointSlot.SnapshotJSON(): TJSONObject;
+begin
+  FLock.Enter;
+  try
+    Result := TJSONObject.Create(['state',
+      csWebUICheckpointSlotStateNames[FState]]);
+    if FState = wcsEmpty then
+    begin
+      Result.Add('id', TJSONNull.Create());
+      Result.Add('name', TJSONNull.Create());
+    end
+    else
+    begin
+      Result.Add('id', FSnapshotId);
+      if FSnapshotName = '' then Result.Add('name', TJSONNull.Create())
+      else Result.Add('name', FSnapshotName);
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+{ TWebUIJobSystem }
+
+constructor TWebUIJobSystem.Create(MaxFinishedJobs: integer);
+var
+  Lane: TWebUIJobLane;
+begin
+  inherited Create;
+  Jobs := TWebUIJobList.Create(MaxFinishedJobs);
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+    FWorkers[Lane] := TWebUIJobLaneWorker.Create(Jobs, Lane);
+  CheckpointSlot := TWebUICheckpointSlot.Create(FWorkers[wjlCompute].ThreadID);
+end;
+
+destructor TWebUIJobSystem.Destroy;
+var
+  Lane: TWebUIJobLane;
+begin
+  Jobs.CancelAll();
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+  begin
+    FWorkers[Lane].Terminate;
+    Jobs.WakeLane(Lane);
+  end;
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+  begin
+    FWorkers[Lane].WaitFor;
+    FWorkers[Lane].Free;
+  end;
+  CheckpointSlot.Free;
+  Jobs.Free;
+  inherited Destroy;
+end;
+
+function TWebUIJobSystem.Submit(Job: TWebUIJob): integer;
+begin
+  Result := Jobs.Add(Job);
+end;
+
+function TWebUIJobSystem.SubmitHeld(Job: TWebUIJob): TWebUIJob;
+begin
+  Job.AddRef();
+  Jobs.Add(Job);
+  Result := Job;
+end;
+
+end.
