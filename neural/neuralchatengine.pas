@@ -209,8 +209,10 @@ type
     Seed: integer;               // < 0 = Randomize
     FormatName: string;          // '' = autodetect
     // How much reasoning the chat template asks for. Only the formats with a
-    // reasoning control react (FormatHasReasoningControl): Qwen3.8 to all
-    // four values, Qwen3.5/3.6 to reOff. reXHigh is the HF default of both.
+    // reasoning control react (FormatHasReasoningControl): Qwen3.8 to every
+    // value, Qwen3.5/3.6 and Gemma 4 to thinking on/off (reOff = off).
+    // reDefault (the default) is each template's HF default: xhigh for Qwen,
+    // off for Gemma 4 (ResolveReasoningEffort).
     ReasoningEffort: TChatReasoningEffort;
     SystemPrompt: string;
     Prompt: string;              // ChatTerminal only: -p "text" runs this one
@@ -1079,10 +1081,12 @@ begin
   WriteLn('                        continues a running transcript of what you type.');
   WriteLn('                        No end-of-turn marker - stops on EOS or the');
   WriteLn('                        --max-new-tokens cap (use a small cap, e.g. 128)');
-  WriteLn('  --reasoning-effort E  off|low|medium|xhigh (default xhigh). Qwen3.8 turns');
-  WriteLn('                        this into its reasoning_effort system instruction;');
-  WriteLn('                        Qwen3.5/3.6 only honour off (thinking disabled);');
-  WriteLn('                        every other format ignores it');
+  WriteLn('  --reasoning-effort E  off|low|medium|xhigh|default (default: the');
+  WriteLn('                        template''s own, xhigh for Qwen, off for Gemma 4).');
+  WriteLn('                        Qwen3.8 turns this into its reasoning_effort system');
+  WriteLn('                        instruction; Qwen3.5/3.6 and Gemma 4 think unless it');
+  WriteLn('                        is off (Gemma 4: on only when asked); every other');
+  WriteLn('                        format ignores it');
   WriteLn('  --system "msg"        initial system prompt');
   WriteLn('  --grammar FILE        GBNF grammar (entry rule: root) every reply must follow');
   WriteLn('  --int8                int8 weight-only quantized inference (DEFAULT; less');
@@ -1270,7 +1274,7 @@ begin
   Result.RepPenaltySet := false;
   Result.Seed := -1;
   Result.FormatName := '';
-  Result.ReasoningEffort := reXHigh;
+  Result.ReasoningEffort := reDefault;
   Result.SystemPrompt := '';
   Result.Prompt := ''; // '' = interactive REPL; -p "text" runs one turn
   Result.SelfTest := false;
@@ -1544,7 +1548,7 @@ begin
       if not NextValue(Arg, SVal) then exit(false);
       if not ReasoningEffortFromName(SVal, Opt.ReasoningEffort) then
       begin
-        Opt.ErrorMsg := Arg + ': not off|low|medium|xhigh: ' + SVal;
+        Opt.ErrorMsg := Arg + ': not off|low|medium|xhigh|default: ' + SVal;
         exit(false);
       end;
     end
@@ -2623,6 +2627,7 @@ var
                                 // upload; of those, with half block scales
   {$ENDIF}
   SlotPos: integer;
+  ChannelId: integer;           // a Gemma 4 thought-channel delimiter id
   MarkerTokenIds: TNeuralIntegerArray; // an attachment marker, encoded
 begin
   Result := false;
@@ -3244,9 +3249,9 @@ begin
   // control, so say which of the two happened rather than dropping it
   // silently.
   if FormatHasReasoningControl(ChatFormat) then
-    Notice('[reasoning effort ' + ReasoningEffortName(Opt.ReasoningEffort) +
-      ']')
-  else if Opt.ReasoningEffort <> reXHigh then
+    Notice('[reasoning effort ' + ReasoningEffortName(
+      ResolveReasoningEffort(ChatFormat, Opt.ReasoningEffort)) + ']')
+  else if Opt.ReasoningEffort <> reDefault then
     Notice('[reasoning effort ' + ReasoningEffortName(Opt.ReasoningEffort) +
       ' ignored - ' + BoolToStr(RawMode, 'raw mode',
       ChatFormatName(ChatFormat)) + ' has no reasoning control]');
@@ -3359,6 +3364,16 @@ begin
   Marker := EndOfTurnMarker(ChatFormat);
   if Marker <> '' then MarkerIds := Tokenizer.Encode(Marker)
   else SetLength(MarkerIds, 0);
+  // Gemma 4 thinks in a '<|channel>thought ... <channel|>' block: special
+  // tokens, kept in the reply text so that the template's strip_thinking
+  // (Gemma4StripThinking) can cut the thought from the next turn's history.
+  if ChatFormat = cfGemma4 then
+  begin
+    ChannelId := Tokenizer.TokenToId('<|channel>');
+    if ChannelId >= 0 then Tokenizer.KeepOnDecode(ChannelId);
+    ChannelId := Tokenizer.TokenToId('<channel|>');
+    if ChannelId >= 0 then Tokenizer.KeepOnDecode(ChannelId);
+  end;
 
   if Opt.GrammarFile <> '' then
   begin

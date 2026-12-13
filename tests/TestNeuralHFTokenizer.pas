@@ -1304,6 +1304,13 @@ begin
     AssertEquals('last id is EOS', Tok.EosId, Ids[Ids.Count - 1]);
     AssertEquals('skip specials', 'hello', Tok.Decode(Ids, true));
     AssertEquals('keep specials', '<s> hello</s>', Tok.Decode(Ids, false));
+    // KeepOnDecode: that one special stays while the others are skipped.
+    Tok.KeepOnDecode(Tok.EosId);
+    Tok.KeepOnDecode(Tok.EosId);
+    AssertEquals('kept special survives the skip', 'hello</s>',
+      Tok.Decode(Ids, true));
+    AssertEquals('keep specials unchanged', '<s> hello</s>',
+      Tok.Decode(Ids, false));
   finally
     Ids.Free;
     Tok.Free;
@@ -2500,6 +2507,50 @@ begin
   SetLength(M, 0);
   AssertEquals('empty conversation', '<bos><|turn>model'#10,
     ApplyChatTemplate(cfGemma4, M, true));
+  // enable_thinking=True (same template and renderer, transformers'
+  // trim_blocks/lstrip_blocks): '<|think|>' opens the system turn, which
+  // exists even without a system message. reDefault is the HF default, off.
+  SetLength(M, 1);
+  M[0] := ChatMessage('user', 'Hi there');
+  AssertEquals('thinking on, no system message',
+    '<bos><|turn>system'#10'<|think|>'#10'<turn|>'#10 +
+    '<|turn>user'#10'Hi there<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M,
+      ChatTemplateOptions(true, false, reXHigh)));
+  AssertEquals('reLow thinks like reXHigh',
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false, reXHigh)),
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false, reLow)));
+  AssertEquals('default effort: no thinking',
+    '<bos><|turn>user'#10'Hi there<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false)));
+  AssertEquals('reOff: no thinking',
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false)),
+    ApplyChatTemplate(cfGemma4, M, ChatTemplateOptions(true, false, reOff)));
+  SetLength(M, 2);
+  M[0] := ChatMessage('system', '  Be brief.  ');
+  M[1] := ChatMessage('user', 'Hi');
+  AssertEquals('thinking on, system message after <|think|>',
+    '<bos><|turn>system'#10'<|think|>'#10'Be brief.<turn|>'#10 +
+    '<|turn>user'#10'Hi<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M,
+      ChatTemplateOptions(true, false, reMedium)));
+  SetLength(M, 3);
+  M[0] := ChatMessage('user', '2+2?');
+  M[1] := ChatMessage('assistant',
+    '<|channel>thought'#10'add them<channel|>4');
+  M[2] := ChatMessage('user', 'and 3+3?');
+  AssertEquals('thinking on, earlier thought stripped',
+    '<bos><|turn>system'#10'<|think|>'#10'<turn|>'#10 +
+    '<|turn>user'#10'2+2?<turn|>'#10'<|turn>model'#10'4<turn|>'#10 +
+    '<|turn>user'#10'and 3+3?<turn|>'#10'<|turn>model'#10,
+    ApplyChatTemplate(cfGemma4, M,
+      ChatTemplateOptions(true, false, reXHigh)));
+  AssertTrue('Gemma 4 has a reasoning control',
+    FormatHasReasoningControl(cfGemma4));
+  AssertTrue('reDefault resolves per format',
+    (ResolveReasoningEffort(cfGemma4, reDefault) = reOff) and
+    (ResolveReasoningEffort(cfQwen3_8, reDefault) = reXHigh) and
+    (ResolveReasoningEffort(cfGemma4, reMedium) = reMedium));
 end;
 
 procedure TTestNeuralChat.TestFormatNameRoundTrip;

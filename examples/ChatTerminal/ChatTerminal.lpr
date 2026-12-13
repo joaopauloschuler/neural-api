@@ -631,14 +631,19 @@ begin
     Args.Add('--reasoning-effort'); Args.Add('sideways');
     Check(not ParseArgs(Args, Opt), '--reasoning-effort rejects a bad value');
     Args.Clear;
-    Check(ParseArgs(Args, Opt) and (Opt.ReasoningEffort = reXHigh),
-      'reasoning effort defaults to xhigh');
+    Check(ParseArgs(Args, Opt) and (Opt.ReasoningEffort = reDefault),
+      'reasoning effort defaults to the template''s own');
+    Check((ResolveReasoningEffort(cfQwen3_8, reDefault) = reXHigh) and
+      (ResolveReasoningEffort(cfGemma4, reDefault) = reOff) and
+      (ResolveReasoningEffort(cfGemma4, reLow) = reLow),
+      'default effort: xhigh for Qwen, thinking off for Gemma 4');
     Check(ParseReplCommand('/reasoning off', Cmd, Arg) and
       (Cmd = 'reasoning') and (Arg = 'off'), '/reasoning parses its argument');
     Check(FormatHasReasoningControl(cfQwen3_8) and
       FormatHasReasoningControl(cfQwen3_5) and
+      FormatHasReasoningControl(cfGemma4) and
       not FormatHasReasoningControl(cfChatML),
-      'only the Qwen thinking formats have a reasoning control');
+      'only the thinking formats (Qwen, Gemma 4) have a reasoning control');
     Check(EndOfTurnMarker(cfLlama3) = '<|eot_id|>', 'Llama-3 end marker');
     Check(EndOfTurnMarker(cfGemma) = '<end_of_turn>', 'Gemma end marker');
     Check(EndOfTurnMarker(cfPhi3) = '<|end|>', 'Phi-3 end marker');
@@ -961,12 +966,13 @@ begin
       else if Cmd = 'reasoning' then
       begin
         if not ReasoningEffortFromName(Arg, Effort) then
-          WriteLn('[/reasoning needs off|low|medium|xhigh]')
+          WriteLn('[/reasoning needs off|low|medium|xhigh|default]')
         else
         begin
           Engine.Opt.ReasoningEffort := Effort;
           if FormatHasReasoningControl(Engine.ChatFormat) then
-            WriteLn('[reasoning effort ', ReasoningEffortName(Effort), ']')
+            WriteLn('[reasoning effort ', ReasoningEffortName(
+              ResolveReasoningEffort(Engine.ChatFormat, Effort)), ']')
           else
             WriteLn('[reasoning effort ', ReasoningEffortName(Effort),
               ' ignored - this chat format has no reasoning control]');

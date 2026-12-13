@@ -5427,7 +5427,14 @@ the code is wrong is not examined:
         overrides applied by the host gather, OpenCL-safe, no partial
         forward), replacing a split streaming step that could not resume
         when outputs are shared by liveness.
-  - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
+  - [x] Thinking mode (enable_thinking) as a cfGemma4 reasoning control:
+        any reasoning effort but off puts '<|think|>' atop the system turn;
+        the new reDefault effort (the default) keeps each template's HF
+        default, off for Gemma 4 and xhigh for Qwen. The tokenizer keeps the
+        '<|channel>' / '<channel|>' delimiters in the reply
+        (`TNeuralHFTokenizer.KeepOnDecode`), so the next turn's history drops
+        the thought as the template does. MedGemma 2 E4B: thinks, answers,
+        and the second-turn prompt is HF's to the token (41 / 91 ids).
   - [ ] KV-shared layers reuse the source layer cache instead of caching
         their own copy in streaming mode (memory only; output is exact).
 - [ ] MiniCPM importer follow-ups (`BuildMiniCPMFromSafeTensors[Ex]` LANDED,
