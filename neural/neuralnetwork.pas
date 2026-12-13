@@ -119506,6 +119506,7 @@ begin
   if (not FBatchUpdate) then
   begin
     for oc := 0 to MaxN do FArrNeurons[oc].UpdateWeights(FInertia);
+    AfterWeightUpdate();
   end;
 
   FBackwardTime := FBackwardTime + (Now() - StartTime);
@@ -128373,6 +128374,7 @@ begin
       TNNetVolume.MulAdd(DestPtr, FOutputError.GetRawPtr(CntX, CntY),
         -FLearningRate, FOutput.Depth);
   end;
+  if not FBatchUpdate then AfterWeightUpdate();
   // Identity pass-through of the error to the previous layer.
   if Assigned(FPrevLayer) and
     (FPrevLayer.FOutputError.Size = FOutputError.Size) then

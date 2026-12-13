@@ -1228,6 +1228,12 @@ type
     // Both gathers under ForceOpenCL, trainable: the forward after a training
     // step gathers the updated row, in immediate and in batch update.
     procedure EmbeddingOpenCLGathersUpdatedRow;
+    // ForceOpenCL, trainable: the forward after a training step adds the
+    // updated position table, in immediate and in batch update.
+    procedure LearnedPositionalEmbeddingOpenCLReadsUpdatedTable;
+    // Inference on OpenCL, a training step on the CPU, inference again: the
+    // transposed conv reads the updated weights, in immediate and batch update.
+    procedure DeconvolutionOpenCLReadsUpdatedWeights;
     // OpenCL contiguous-group softmax forward offload parity (vs CPU) for the
     // softmax head layers TNNetPointwiseSoftMax (per-token, GroupLen=Depth) and
     // TNNetSoftMax (whole-volume, GroupLen=Size).
@@ -97368,6 +97374,166 @@ begin
       end;
     finally
       OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: an immediate-update TNNetLearnedPositionalEmbedding.Backpropagate
+// wrote the host table without AfterWeightUpdate, so the next OpenCL forward
+// added the resident pre-update table. Coded by Claude (AI).
+procedure TTestNeuralNumerical.LearnedPositionalEmbeddingOpenCLReadsUpdatedTable;
+{$IFDEF OpenCL}
+const
+  SeqLen = 3;
+  Depth = 4;
+  Position = 1;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Positional: TNNetLayer;
+  W: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  d: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  RowBefore, OutputBefore: array[0..Depth - 1] of TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, Depth);
+    OutError := TNNetVolume.Create(SeqLen, 1, Depth);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, Depth));
+      Positional := NN.AddLayer(TNNetLearnedPositionalEmbedding.Create(SeqLen, 0.5));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      W := Positional.Neurons[0].Weights;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        Input.Fill(0.25);
+        NN.Compute(Input);
+        for d := 0 to Depth - 1 do
+        begin
+          RowBefore[d] := W[Position, 0, d];
+          OutputBefore[d] := Positional.Output[Position, 0, d];
+        end;
+        OutError.Fill(0);
+        for d := 0 to Depth - 1 do OutError[Position, 0, d] := 1;
+        NN.BackpropagateFromOutputError(OutError);
+        if BatchUpdate then NN.UpdateWeights();
+        AssertEquals(Prefix + 'the step moves table row ' + IntToStr(Position),
+          -0.1, W[Position, 0, 0] - RowBefore[0], 1e-6);
+        NN.Compute(Input);
+        AssertEquals(Prefix + 'both forwards must run on OpenCL', 2,
+          Positional.ForwardGPUCnt);
+        for d := 0 to Depth - 1 do
+          AssertEquals(Prefix + 'output row moves with table row ' +
+            IntToStr(Position) + ', element ' + IntToStr(d),
+            W[Position, 0, d] - RowBefore[d],
+            Positional.Output[Position, 0, d] - OutputBefore[d], 1e-6);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: an immediate-update TNNetDeconvolution.Backpropagate stepped the
+// neurons without AfterWeightUpdate, so the next OpenCL forward kept the
+// resident pre-update weights. Coded by Claude (AI).
+procedure TTestNeuralNumerical.DeconvolutionOpenCLReadsUpdatedWeights;
+{$IFDEF OpenCL}
+var
+  NN, NNCPU: TNNet;
+  Input, OutError: TNNetVolume;
+  Deconv, DeconvCPU: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pos, MaxPos: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  WeightBefore: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    RandSeed := 20261213;
+    NN := TNNet.Create();
+    NNCPU := TNNet.Create();
+    Input := TNNetVolume.Create(3, 3, 2);
+    OutError := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(3, 3, 2));
+      Deconv := NN.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 1, 1));
+      NNCPU.AddLayer(TNNetInput.Create(3, 3, 2));
+      DeconvCPU := NNCPU.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 1, 1));
+      MaxPos := Input.Size - 1;
+      for Pos := 0 to MaxPos do Input.Raw[Pos] := Sin(Pos * 0.7);
+      // The OpenCL transposed conv runs inference-only, so the step happens in
+      // between two inference forwards.
+      NN.SetTrainable(False, False);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      NN.ForceOpenCL(True);
+      try
+        NN.Compute(Input);
+        NN.SetTrainable(True, False);
+        NN.SetLearningRate(0.1, 0);
+        NN.SetL2Decay(0);
+        NN.SetBatchUpdate(BatchUpdate);
+        NN.Compute(Input);
+        WeightBefore := Deconv.Neurons[0].Weights.Raw[0];
+        OutError.ReSize(Deconv.Output);
+        OutError.Fill(0.5);
+        NN.BackpropagateFromOutputError(OutError);
+        if BatchUpdate then NN.UpdateWeights();
+        AssertTrue(Prefix + 'the step moves the weights',
+          Abs(Deconv.Neurons[0].Weights.Raw[0] - WeightBefore) > 1e-3);
+        NN.SetTrainable(False, False);
+        NN.Compute(Input);
+        AssertEquals(Prefix + 'both inference forwards must run on OpenCL', 2,
+          Deconv.ForwardGPUCnt);
+        Deconv.ForceOutputOnRAM();
+        NNCPU.CopyWeights(NN);
+        NNCPU.Compute(Input);
+        AssertEquals(Prefix + 'output size', DeconvCPU.Output.Size,
+          Deconv.Output.Size);
+        MaxPos := Deconv.Output.Size - 1;
+        for Pos := 0 to MaxPos do
+          AssertEquals(Prefix + 'output element ' + IntToStr(Pos) +
+            ' matches the CPU forward of the updated weights',
+            DeconvCPU.Output.Raw[Pos], Deconv.Output.Raw[Pos], 1e-4);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NNCPU.Free; NN.Free;
     end;
   end;
 end;
