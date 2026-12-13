@@ -150,6 +150,7 @@ Coded by Claude (AI).
 *)
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -1395,7 +1396,7 @@ type
     // StepForward that stops at the LM-head input layer (the one HiddenState
     // reads): no logits, Output() is stale. For prefill steps nobody reads.
     procedure StepForwardToHidden(InV: TNNetVolume; AbsPos: integer);
-    // The LM-head input layer (ContrastiveHiddenLayer), resolved once: the
+    // The LM-head input layer (LMHeadInputLayer), resolved once: the
     // layer HiddenState reads and StepForwardToHidden stops at.
     function HiddenLayer(): TNNetLayer;
     // Replaces that heuristic: a net built without an LM head passes its last
@@ -1443,6 +1444,9 @@ type
     // tests: with eviction on this is pinned at SinkTokens + RecentWindow once
     // the stream passes that length).
     function SDPACacheLength(Index: integer): integer;
+    // Rows the smallest collected attention cache can hold (its MaxContext);
+    // 0 when the net has no attention layers.
+    function MaxCacheLen(): integer;
     // PREFIX-CACHE REUSE / cache fork. Snapshot() deep-copies this session's
     // entire live state (every attention layer's KV cache + length + eviction
     // policy, every SSM layer's recurrent state + step count) into a new owned
@@ -1482,7 +1486,7 @@ type
     // LAST-HIDDEN-STATE accessor: the output of the layer feeding the LM head
     // (the representation a contrastive-search / embedding consumer reads),
     // resolved once with the same heuristic as the cache-less
-    // ContrastiveHiddenLayer. After a width-1 StepForward this is exactly the
+    // LMHeadInputLayer. After a width-1 StepForward this is exactly the
     // just-stepped token's hidden state - no re-encode, no slicing - so it is
     // the reusable primitive token-level contrastive search (and the KV-cache
     // beam / best-of-N tasks) read instead of running an extra full forward.
@@ -1500,6 +1504,15 @@ type
     property RopeCount: integer read GetRopeCount;
   end;
 
+  // FeedPrefillLadder's report after Session fed the ids at FirstPos..FedPos-1;
+  // FirstPos = FedPos when the state just reached the width-1 session.
+  TNNetPrefillFedEvent = procedure(Session: TNNetStreamingDecoder;
+    FirstPos, FedPos: integer) is nested;
+  // One prefill forward on Session of Window, which FeedPrefillLadder filled
+  // with the ids from FirstPos; replaces Session.StepForwardToHidden.
+  TNNetPrefillStepEvent = procedure(Session: TNNetStreamingDecoder;
+    Window: TNNetVolume; FirstPos: integer) is nested;
+
 const
   csDecodeEOSToken = 1; // chr(1), the codebase end-of-sequence marker.
   // Temperature clamp shared by every temperature-taking decode path
@@ -1509,6 +1522,27 @@ const
   // The -infinity bias used by TNNetSequenceBiasProcessor hard bans: a large
   // finite negative logit shift whose exp() underflows to 0 (prob -> 0).
   csSequenceBiasBanBias = -1e30;
+  // --prefill-window N when the flag is not given, for every program that
+  // prefills down a FeedPrefillLadder (the chat engine, Gemma4MultimodalChat).
+  csDefaultPrefillWindow = 16;
+  // Width of the tail twin when none is given (DefaultPrefillTailWindow).
+  // After the width-N windows at most T-1 ids are left for the width-1
+  // single steps, and a 16-wide window is still a full launch of every kernel
+  // on the device. Not below csDefaultPrefillWindow, so the default window
+  // has no tail twin.
+  csDefaultPrefillTailWindow = 16;
+
+// Feeds Tokens[FromPos..ToPos-1] down Sessions (widest first, nil skipped, last width 1)
+// in whole windows that end by ContextRows, then single steps; ActiveSession holds the state.
+procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
+  const Windows: array of TNNetVolume; const Tokens: array of integer;
+  FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
+  var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
+  OnFed: TNNetPrefillFedEvent = nil; StepWindow: TNNetPrefillStepEvent = nil);
+
+// The tail twin width for a window of PrefillWindow ids when none is given:
+// csDefaultPrefillTailWindow when below it, else 1 (no tail twin).
+function DefaultPrefillTailWindow(PrefillWindow: integer): integer;
 
 // Wu et al. 2016 length-penalty denominator ((5+L)/6)^alpha. With alpha=0 this
 // is exactly 1.0 (no penalty -> raw sum-log-prob ranking, short-biased).
@@ -1705,6 +1739,8 @@ function DecodeConstrainedBeamSearch(NN: TNNet; const Prompt: string;
 // the highest score is emitted; this favours fluent continuations while
 // penalising tokens whose representation collapses onto the existing context
 // (the cause of greedy degeneration / repetition).
+// NN may end in logits (p is their softmax over the full vocabulary) or in a
+// probability layer such as TNNetSoftMax (p is its row divided by the row sum).
 //   MaxLen       : maximum number of generated tokens (excludes the prompt).
 //   TopK         : candidate-set size (Su et al. use 4..8); TopK<=1 is greedy.
 //   PenaltyAlpha : the degeneration penalty in [0,1]. PenaltyAlpha=0 degrades
@@ -1754,6 +1790,8 @@ function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
 // trimmed like the streamed greedy loop). MaxTotalLen must not exceed the
 // session's cache budget. The generated token ids are written into Tokens
 // (resized if needed); the return value is the final committed length.
+// The net may end in logits or a probability layer, as for v1. On return
+// Session.Output() holds no defined row (the routine overwrites it in place).
 // Coded by Claude (AI).
 function DecodeContrastiveSearchStreamed(Session: TNNetStreamingDecoder;
   var Tokens: TNeuralIntegerArray; PromptLen, MaxNewTokens, MaxTotalLen,
@@ -2481,7 +2519,7 @@ uses
   Math, fpjson, pascoremath32;
 
 // Forward declarations for helpers used before their definition.
-function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer; forward;
+function LMHeadInputLayer(NN: TNNet): TNNetLayer; forward;
 
 function DecodeCTCGreedy(Scores: TNNetVolume; Blank: integer): TNeuralIntegerArray;
 var
@@ -6501,6 +6539,17 @@ begin
   Result := FSDPAs[Index].CacheLength;
 end;
 
+function TNNetStreamingDecoder.MaxCacheLen(): integer;
+var
+  i, HiSDPA: integer;
+begin
+  Result := 0;
+  HiSDPA := High(FSDPAs);
+  for i := 0 to HiSDPA do
+    if (i = 0) or (FSDPAs[i].MaxContext < Result) then
+      Result := FSDPAs[i].MaxContext;
+end;
+
 function TNNetStreamingDecoder.Snapshot(): TNNetDecoderSessionSnapshot;
 begin
   Result := TNNetDecoderSessionSnapshot.Create();
@@ -6757,8 +6806,8 @@ end;
 
 function TNNetStreamingDecoder.HiddenLayer(): TNNetLayer;
 begin
-  // The same heuristic as the cache-less path (ContrastiveHiddenLayer).
-  if FHiddenLayer = nil then FHiddenLayer := ContrastiveHiddenLayer(FNet);
+  // The same heuristic as the cache-less path (LMHeadInputLayer).
+  if FHiddenLayer = nil then FHiddenLayer := LMHeadInputLayer(FNet);
   Result := FHiddenLayer;
 end;
 
@@ -6786,6 +6835,88 @@ end;
 function TNNetStreamingDecoder.GetRopeCount(): integer;
 begin
   Result := Length(FRopes);
+end;
+
+procedure FeedPrefillLadder(const Sessions: array of TNNetStreamingDecoder;
+  const Windows: array of TNNetVolume; const Tokens: array of integer;
+  FromPos, ToPos, ContextRows: integer; Snap: TNNetDecoderSessionSnapshot;
+  var ActiveSession: TNNetStreamingDecoder; var WindowsFed: array of integer;
+  OnFed: TNNetPrefillFedEvent; StepWindow: TNNetPrefillStepEvent);
+var
+  LastRung, Rung, Width, WindowCount, WindowPos, FedPos: integer;
+
+  // Carries the state of ids 0..FedPos-1 from ActiveSession to Target.
+  procedure MoveTo(Target: TNNetStreamingDecoder);
+  begin
+    if Target = ActiveSession then exit;
+    if FedPos = 0 then Target.Reset()
+    else
+    begin
+      ActiveSession.SnapshotInto(Snap, ContextRows);
+      Target.RestoreSnapshot(Snap);
+    end;
+    ActiveSession := Target;
+  end;
+
+  // One window of Sessions[RungPos] (the active session) from FedPos on.
+  procedure FeedWindow(RungPos: integer);
+  var
+    Session: TNNetStreamingDecoder;
+    Window: TNNetVolume;
+    WindowLen, WindowRow, MaxRowPos: integer;
+  begin
+    Session := Sessions[RungPos];
+    Window := Windows[RungPos];
+    WindowLen := Window.SizeX;
+    {$IFDEF Debug}
+    Assert(WindowLen = Session.Net.GetFirstLayer().Output.SizeX,
+      'FeedPrefillLadder: window volume width differs from the net input width');
+    {$ENDIF}
+    MaxRowPos := WindowLen - 1;
+    for WindowRow := 0 to MaxRowPos do
+      Window.FData[WindowRow] := Tokens[FedPos + WindowRow];
+    if Assigned(StepWindow) then StepWindow(Session, Window, FedPos)
+    else Session.StepForwardToHidden(Window, FedPos);
+    Inc(FedPos, WindowLen);
+    Inc(WindowsFed[RungPos]);
+    if Assigned(OnFed) then OnFed(Session, FedPos - WindowLen, FedPos);
+  end;
+
+begin
+  LastRung := High(Sessions);
+  if (LastRung < 0) or (High(Windows) <> LastRung) or
+    (High(WindowsFed) <> LastRung) then
+    raise Exception.Create('FeedPrefillLadder: Sessions, Windows and ' +
+      'WindowsFed must have one entry per rung');
+  if (Sessions[LastRung] = nil) or (Windows[LastRung].SizeX <> 1) then
+    raise Exception.Create('FeedPrefillLadder: the last rung must be a ' +
+      'width-1 session');
+  for Rung := 0 to LastRung do WindowsFed[Rung] := 0;
+  FedPos := FromPos;
+  for Rung := 0 to LastRung - 1 do
+  begin
+    if Sessions[Rung] = nil then continue;
+    Width := Windows[Rung].SizeX;
+    WindowCount := (ToPos - FedPos) div Width;
+    for WindowPos := 1 to WindowCount do
+    begin
+      // The fused attention layer only prints on a cache overflow and then
+      // scores past its buffers; what is left goes to the narrower rungs.
+      if FedPos + Width > ContextRows then break;
+      MoveTo(Sessions[Rung]);
+      FeedWindow(Rung);
+    end;
+  end;
+  MoveTo(Sessions[LastRung]);
+  if Assigned(OnFed) then OnFed(Sessions[LastRung], FedPos, FedPos);
+  while FedPos < ToPos do FeedWindow(LastRung);
+end;
+
+function DefaultPrefillTailWindow(PrefillWindow: integer): integer;
+begin
+  if csDefaultPrefillTailWindow < PrefillWindow then
+    Result := csDefaultPrefillTailWindow
+  else Result := 1;
 end;
 
 { Streamed generation }
@@ -7693,26 +7824,44 @@ begin
       LengthPenaltyDenominator(Length(Result[R].Text), 0);
 end;
 
-// The "last hidden state" layer for contrastive search: the input to the final
-// projection / LM head. The last layer is the logit / probability layer; when
-// it is a SoftMax variant the logit-producing layer is the one before it. The
-// hidden state is the OUTPUT of the layer FEEDING that logit layer (the
-// representation the LM head reads). Falls back to GetLastLayer's PrevLayer
-// when the chain is too short to look further back.
-// Coded by Claude (AI).
-function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer;
+// True when Layer's class turns its input into probabilities: the
+// TNNetPointwiseSoftMax family, TNNetSparsemax and TNNetGumbelSoftmax.
+function IsProbabilityLayerClass(Layer: TNNetLayer): boolean;
+begin
+  Result := (Layer is TNNetPointwiseSoftMax) or (Layer is TNNetSparsemax) or
+    (Layer is TNNetGumbelSoftmax);
+end;
+
+// PrevLayer of the last layer that is not a probability, TNNetLogSoftMax or
+// TNNetSoftCapping layer: the LM head's input if the net ends in one. Coded by Claude (AI).
+function LMHeadInputLayer(NN: TNNet): TNNetLayer;
 var
   Head: TNNetLayer;
 begin
   Head := NN.GetLastLayer();
-  // Skip a trailing softmax: the LM head (logits) is its predecessor.
-  if (Head is TNNetPointwiseSoftMax) and Assigned(Head.PrevLayer) then
+  // Gemma 2 / Gemma 4 / RecurrentGemma end in LM head -> TNNetSoftCapping.
+  while (IsProbabilityLayerClass(Head) or (Head is TNNetLogSoftMax) or
+    (Head is TNNetSoftCapping)) and Assigned(Head.PrevLayer) do
     Head := Head.PrevLayer;
   // Hidden state = the LM head's input representation.
   if Assigned(Head.PrevLayer) then
     Result := Head.PrevLayer
   else
     Result := Head;
+end;
+
+// True when NN's output row is probabilities up to one positive factor
+// (TNNetSoftMaxOne sums below 1); False for logits and log-probabilities.
+function OutputIsProbabilities(NN: TNNet): boolean;
+var
+  Last: TNNetLayer;
+begin
+  Last := NN.GetLastLayer();
+  // TNNetPointwiseSoftMax normalizes over depth: at depth 1 it copies its input.
+  if Last.ClassType = TNNetPointwiseSoftMax then
+    Result := Last.Output.Depth > 1
+  else
+    Result := IsProbabilityLayerClass(Last);
 end;
 
 function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
@@ -7733,10 +7882,12 @@ var
   WeakestP, CandMag, Denom: TNeuralFloat;
   Context, CandStr: string;
   TmpI: integer;
+  RowHoldsProbabilities: boolean;
 begin
   InputVolume := TNNetVolume.Create(NN.GetFirstLayer.Output);
   OutputVolume := TNNetVolume.Create(NN.GetLastLayer().Output);
-  HiddenLayer := ContrastiveHiddenLayer(NN);
+  HiddenLayer := LMHeadInputLayer(NN);
+  RowHoldsProbabilities := OutputIsProbabilities(NN);
   VocabSize := OutputVolume.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
@@ -7771,19 +7922,32 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        // Not the last layer: its output may be resident on OpenCL only.
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(HiddenLayer.Output);
         // #5/#27: past states are immutable once captured, so the magnitude is
         // computed here ONCE instead of once per candidate in the scan below.
         PastMag[PastLen] := Past[PastLen].GetMagnitude();
         Inc(PastLen);
       end;
-      Total := OutputVolume.GetSum();
-      if Total <= 0 then Total := 1.0;
-      // #14: /Total is one shared POSITIVE constant, so the raw row ranks the
-      // tokens exactly as the normalised row does. Select on the raw row and
-      // normalise only the TopK survivors, instead of materialising a
-      // vocab-sized probability copy per token.
-      InvTotal := 1.0 / Total;
+      if RowHoldsProbabilities then
+      begin
+        Total := OutputVolume.GetSum();
+        if Total <= 0 then Total := 1.0;
+        // #14: /Total is one shared POSITIVE constant, so the raw row ranks
+        // the tokens exactly as the normalised row does. Select on the raw row
+        // and normalise only the TopK survivors.
+        InvTotal := 1.0 / Total;
+      end
+      else
+      begin
+        // Su et al. 2022 Eq. 5: p(v) is the softmax over the FULL vocabulary
+        // of the logits row. OutputVolume is this routine's own copy.
+        RowSoftMax(OutputVolume);
+        InvTotal := 1.0;
+      end;
       PRaw := OutputVolume.DataPtr;
       // Top-k candidates by probability (partial selection sort; k is tiny).
       // Cand is pre-sized to VocabSize once (see above); NumCand bounds the
@@ -7848,6 +8012,9 @@ begin
           InputVolume.OneHotEncodingReversed(CandStr);
           NN.Compute(InputVolume, OutputVolume);
           if CandHidden = nil then CandHidden := TNNetVolume.Create();
+          {$IFDEF OpenCL}
+          HiddenLayer.ForceOutputOnRAM();
+          {$ENDIF}
           CandHidden.Copy(HiddenLayer.Output);
           // #5: the candidate's magnitude is invariant across the past loop;
           // past magnitudes were cached at capture, so each pair costs one
@@ -7925,6 +8092,10 @@ var
   Total, InvTotal, MaxSim, Sim, ScoreV, BestScore, BestP, PJ: TNeuralFloat;
   WeakestP, CandMag, Denom: TNeuralFloat;
   TmpI: integer;
+  RowHoldsProbabilities: boolean;
+  {$IFDEF OpenCL}
+  OutputLayer, HiddenLayer: TNNetLayer;
+  {$ENDIF}
 begin
   if Session.Net.GetFirstLayer().Output.SizeX <> 1 then
     raise EArgumentException.Create(
@@ -7935,6 +8106,11 @@ begin
     raise EArgumentException.Create(
       'DecodeContrastiveSearchStreamed: PromptLen must be >= 1.');
   Row := Session.Output();
+  RowHoldsProbabilities := OutputIsProbabilities(Session.Net);
+  {$IFDEF OpenCL}
+  OutputLayer := Session.Net.GetLastLayer();
+  HiddenLayer := Session.HiddenLayer();
+  {$ENDIF}
   VocabSize := Row.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
@@ -7970,6 +8146,10 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        // Not the last layer: its output may be resident on OpenCL only.
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(Session.HiddenState());
         // #5/#27: past states are immutable once captured - magnitude cached
         // ONCE here instead of once per candidate in the scan below.
@@ -7991,18 +8171,34 @@ begin
         if PastLen >= Length(PastMag) then
           SetLength(PastMag, (PastLen + 1) * 2);
         Past[PastLen] := TNNetVolume.Create();
+        {$IFDEF OpenCL}
+        HiddenLayer.ForceOutputOnRAM();
+        {$ENDIF}
         Past[PastLen].Copy(Session.HiddenState());
         PastMag[PastLen] := Past[PastLen].GetMagnitude();
         Inc(PastLen);
       end;
       Row := Session.Output();
-      Total := Row.GetSum();
-      if Total <= 0 then Total := 1.0;
-      // #14: /Total is one shared POSITIVE constant, so the raw row ranks the
-      // tokens exactly as the normalised row does. Select on the raw row and
-      // normalise only the TopK survivors, instead of materialising a
-      // vocab-sized probability copy per token.
-      InvTotal := 1.0 / Total;
+      {$IFDEF OpenCL}
+      OutputLayer.ForceOutputOnRAM();
+      {$ENDIF}
+      if RowHoldsProbabilities then
+      begin
+        Total := Row.GetSum();
+        if Total <= 0 then Total := 1.0;
+        // #14: /Total is one shared POSITIVE constant, so the raw row ranks
+        // the tokens exactly as the normalised row does. Select on the raw row
+        // and normalise only the TopK survivors.
+        InvTotal := 1.0 / Total;
+      end
+      else
+      begin
+        // Su et al. 2022 Eq. 5: p(v) is the softmax over the FULL vocabulary
+        // of the logits row. In place is safe: nothing reads the row again
+        // before the next StepForward recomputes it.
+        RowSoftMax(Row);
+        InvTotal := 1.0;
+      end;
       PRaw := Row.DataPtr;
       // Top-k candidates by probability (partial selection sort; k is tiny).
       // Cand pre-sized to VocabSize once; NumCand bounds the meaningful prefix.
@@ -8065,6 +8261,9 @@ begin
           InV.FData[0] := Cand[I];
           Session.StepForward(InV, Pos);
           if CandHidden = nil then CandHidden := TNNetVolume.Create();
+          {$IFDEF OpenCL}
+          HiddenLayer.ForceOutputOnRAM();
+          {$ENDIF}
           CandHidden.Copy(Session.HiddenState());
           Session.TruncateTo(Pos);
           // #5: candidate magnitude invariant across the past loop; past

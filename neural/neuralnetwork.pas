@@ -10226,7 +10226,6 @@ type
     // One-shot row overrides for the next Compute (OverrideNextRows).
     FOverrideRows: array of integer;
     FOverrideSrc: array of TNeuralFloatArrPtr;
-    procedure ApplyRowOverrides();
     {$IFDEF OpenCL}
     FTokenRows: array of integer;
     FEmbeddingCL: TNNetEmbeddingCL;
@@ -10241,6 +10240,12 @@ type
     {$ENDIF}
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     function NonWeightBytes(): int64; override;
+    procedure ApplyRowOverrides();
+    // Token id of InputValue: -1 (a skipped token) when negative; 0, reported
+    // through ErrorProc, when >= VocabSize, values past High(integer) included.
+    function TokenIdFromInput(InputValue: TNeuralFloat): integer; {$IFDEF Release} inline; {$ENDIF}
+    // TokenIdFromInput's result for an id outside [0, VocabSize).
+    function TokenIdOutsideVocab(TokenId: Int64): integer;
   protected
     procedure DetachFromWeightOwner(); override;
     {$IFDEF OpenCL}
@@ -10256,16 +10261,9 @@ type
     // gather then reads the owner's codes, and a later EnableOpenCL retains
     // the owner's resident table. Coded by Claude (AI).
     function LinkWeightsFrom(Owner: TNNetLayer): boolean; override;
-    // Overwrites output rows of the NEXT Compute only: row Rows[i] (a token
-    // position of the input) receives the EmbeddingSize floats at
-    // Sources[i], which must stay valid until that Compute. For inputs that
-    // are not tokens, such as multimodal soft tokens written over
-    // placeholder embeddings. That forward runs the host gather and leaves
-    // the output host-written, so it also works on OpenCL-armed nets and
-    // needs no partial forward. The list is consumed by the Compute; call
-    // ClearRowOverrides to drop it when the forward does not happen. On
-    // TNNetTokenAndPositionalEmbedding the row replaces the token+position
-    // sum. Coded by Claude (AI).
+    // The NEXT Compute (host gather) writes the EmbeddingSize floats at Sources[i]
+    // (alive until then) over output row Rows[i] (no table gradient) and drops
+    // the list; ClearRowOverrides drops it without a Compute. Coded by Claude (AI).
     procedure OverrideNextRows(const Rows: array of integer;
       const Sources: array of TNeuralFloatArrPtr);
     procedure ClearRowOverrides();
@@ -53134,10 +53132,10 @@ end;
 
 procedure TNNetCosineSimilarityAttention.Compute();
 var
-  pos, AttnRow: integer;
+  AttnRow: integer;
   StartTime: double;
   SeqLen, i, j, d: integer;
-  SeqLenM1, DkM1: integer;
+  SeqLenM1, DkM1, MaxKeyPos, KeyCount: integer;
   RowStride, TwoFDk, KnStride, posKn, posV, RowBytes: integer;
   Score, MaxScore, SumExp, LiveScale, A: TNeuralFloat;
   Prev: TNNetVolume;
@@ -53179,44 +53177,43 @@ begin
     AttnRow := FAttn.GetRawPos(0, i);
     // Normalized query row pointer is fixed for this i - invariant across j (#11).
     QnPtr := FQNorm.GetRawPtr(i, 0);
+    // The causal mask leaves the keys [0..MaxKeyPos]; their weights past it
+    // are exact zeros, and the softmax runs over the same row length the
+    // cached decode (ComputeIncremental) uses, so AVX2 splits it identically.
+    if FCausal then MaxKeyPos := i else MaxKeyPos := SeqLenM1;
+    KeyCount := MaxKeyPos + 1;
     posKn := 0;                           // j=0 normalized-key offset (#12)
     MaxScore := -1e30;
-    for j := 0 to SeqLenM1 do
+    for j := 0 to MaxKeyPos do
     begin
-      pos := AttnRow + j;
-      if FCausal and (j > i) then
-        Score := -1e9
-      else
-      begin
-        // score = scale * (qn[i] . kn[j]); AVX dot product over FDk floats.
-        Score := TNNetVolume.DotProduct(
-          QnPtr, FKNorm.GetRawPtr(posKn), FDk);
-        Score := Score * LiveScale;
-      end;
-      FAttn.FData[pos] := Score;
+      // score = scale * (qn[i] . kn[j]); AVX dot product over FDk floats.
+      Score := TNNetVolume.DotProduct(
+        QnPtr, FKNorm.GetRawPtr(posKn), FDk) * LiveScale;
+      FAttn.FData[AttnRow + j] := Score;
       if Score > MaxScore then MaxScore := Score;
       Inc(posKn, KnStride);
     end;
+    if MaxKeyPos < SeqLenM1 then
+      FillChar(FAttn.FData[AttnRow + KeyCount],
+        (SeqLenM1 - MaxKeyPos) * csNeuralFloatSize, 0);
     // Softmax (numerically stable). The score row is contiguous, so the shift,
     // the exp and the normalizer are one fused vectorized pass (#19).
     AttnRowPtr := FAttn.GetRawPtr(AttnRow);
     SumExp := TNNetVolume.ExpShiftSum(AttnRowPtr, AttnRowPtr, MaxScore,
-      SeqLen);
+      KeyCount);
     if SumExp > 0 then
-      TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, SeqLen);
+      TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, KeyCount);
     // Output[i, 0, d] = sum_j Attn[i, j] * V[j, 0, d]. V is contiguous along
     // depth, so accumulate j-outer with AVX MulAdd over FDk floats (the old
     // d-outer / j-inner order was strided over j and not vectorizable).
     OutPtr := FOutput.GetRawPtr(i, 0);
     FillChar(OutPtr^, RowBytes, 0);
     posV := TwoFDk;                       // j=0 V offset (#12)
-    for j := 0 to SeqLenM1 do
+    for j := 0 to MaxKeyPos do
     begin
       A := FAttn.FData[AttnRow + j];
-      // A masked key's -1e9 score exp-underflows to EXACTLY 0 and the softmax
-      // normalizer keeps it 0, so its FDk-long MulAdd contributes nothing:
-      // skip it (#20). Halves the P.V matmul under a causal mask and costs one
-      // compare when nothing is masked.
+      // An underflowed key carries an EXACT zero weight, whose FDk-long
+      // MulAdd contributes nothing: skip it (#20).
       if A <> 0 then
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)
@@ -53611,10 +53608,10 @@ procedure TNNetT5RelPosBiasAttention.Compute();
 const
   cMaskFloor = -1e8; // same all-masked-row floor as the parent
 var
-  pos, AttnRow: integer;
+  AttnRow: integer;
   StartTime: double;
   SeqLen, i, j, d: integer;
-  SeqLenM1, DkM1: integer;
+  SeqLenM1, DkM1, jLo, jHi, BandLen: integer;
   RowStride, TwoFDk, posK, posV, bucketBase, RowBytes: integer;
   Score, MaxScore, SumExp, A: TNeuralFloat;
   Prev: TNNetVolume;
@@ -53637,8 +53634,11 @@ begin
   RowStride := Prev.GetRawPos(1, 0);
   Bias := FNeurons[0].FWeights.GetRawPtr(0, 0);
   // Same forward as the parent except that the learnable relative-position
-  // bias is ADDED to every unmasked scaled logit (masked logits keep the
-  // -1e9 sentinel so masked positions stay masked).
+  // bias is ADDED to every attendable scaled logit. The causal and window
+  // masks leave ONE contiguous band of keys [jLo..jHi]; outside it the weight
+  // is the exact zero the softmax of a -1e9 sentinel would produce. The
+  // softmax runs over the band alone, the same row ComputeIncrementalT5 sees,
+  // so the vector exp and its lane sum split the row identically on both.
   for i := 0 to SeqLenM1 do
   begin
     AttnRow := FAttn.GetRawPos(0, i);
@@ -53646,23 +53646,26 @@ begin
     QueryPtr := Prev.GetRawPtr(i, 0);
     // Relative-distance offset base for query i: FBucketOfs[bucketBase + j] (#4).
     bucketBase := SeqLen - 1 - i;
-    posK := FDk;                          // j=0 K offset (#12)
+    if FCausal then jHi := i else jHi := SeqLenM1;
+    jLo := 0;
+    if (FWindow > 0) and (i >= FWindow) then jLo := i - FWindow + 1;
+    BandLen := jHi - jLo + 1;
+    posK := FDk + jLo * RowStride;        // j=jLo K offset (#12)
     MaxScore := -1e30;
-    for j := 0 to SeqLenM1 do
+    for j := jLo to jHi do
     begin
-      pos := AttnRow + j;
-      if (FCausal and (j > i)) or ((FWindow > 0) and (i - j >= FWindow)) then
-        Score := -1e9
-      else
-      begin
-        Score := TNNetVolume.DotProduct(
-          QueryPtr, Prev.GetRawPtr(posK), FDk);
-        Score := Score * FInvSqrtDk + Bias^[FBucketOfs[bucketBase + j]];
-      end;
-      FAttn.FData[pos] := Score;
+      Score := TNNetVolume.DotProduct(
+        QueryPtr, Prev.GetRawPtr(posK), FDk);
+      Score := Score * FInvSqrtDk + Bias^[FBucketOfs[bucketBase + j]];
+      FAttn.FData[AttnRow + j] := Score;
       if Score > MaxScore then MaxScore := Score;
       Inc(posK, RowStride);
     end;
+    if jLo > 0 then
+      FillChar(FAttn.FData[AttnRow], jLo * csNeuralFloatSize, 0);
+    if jHi < SeqLenM1 then
+      FillChar(FAttn.FData[AttnRow + jHi + 1],
+        (SeqLenM1 - jHi) * csNeuralFloatSize, 0);
     // Softmax with the parent's all-masked-row policy (zero row, no NaN).
     if MaxScore <= cMaskFloor then
     begin
@@ -53670,24 +53673,22 @@ begin
     end
     else
     begin
-      // The score row is contiguous, so the shift, the exp and the normalizer
-      // are one fused vectorized pass (#19).
-      AttnRowPtr := FAttn.GetRawPtr(AttnRow);
+      // The band is contiguous, so the shift, the exp and the normalizer are
+      // one fused vectorized pass (#19).
+      AttnRowPtr := FAttn.GetRawPtr(AttnRow + jLo);
       SumExp := TNNetVolume.ExpShiftSum(AttnRowPtr, AttnRowPtr, MaxScore,
-        SeqLen);
+        BandLen);
       if SumExp > 0 then
-        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, SeqLen);
+        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, BandLen);
     end;
     OutPtr := FOutput.GetRawPtr(i, 0);
     FillChar(OutPtr^, RowBytes, 0);
-    posV := TwoFDk;                       // j=0 V offset (#12)
-    for j := 0 to SeqLenM1 do
+    posV := TwoFDk + jLo * RowStride;     // j=jLo V offset (#12)
+    for j := jLo to jHi do
     begin
       A := FAttn.FData[AttnRow + j];
-      // A masked key's -1e9 score exp-underflows to EXACTLY 0 and the softmax
-      // normalizer keeps it 0, so its FDk-long MulAdd contributes nothing:
-      // skip it (#20). Halves the P.V matmul under a causal mask and costs one
-      // compare when nothing is masked.
+      // An underflowed key carries an EXACT zero weight, whose FDk-long
+      // MulAdd contributes nothing: skip it (#20).
       if A <> 0 then
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)
@@ -54777,10 +54778,10 @@ procedure TNNetALiBiAttention.Compute();
 const
   cMaskFloor = -1e8; // same all-masked-row floor as the parent
 var
-  pos, AttnRow: integer;
+  AttnRow: integer;
   StartTime: double;
   SeqLen, i, j, d: integer;
-  SeqLenM1, FDkM1: integer;
+  SeqLenM1, FDkM1, jLo, jHi, BandLen: integer;
   RowStride, TwoFDk, posK, posV, RowBytes: integer;
   Score, MaxScore, SumExp, bias, A: TNeuralFloat;
   Prev: TNNetVolume;
@@ -54813,33 +54814,40 @@ begin
   RowBytes := FDk * csNeuralFloatSize;       // #5: once per call
   RowStride := Prev.GetRawPos(1, 0);
   // Same forward as the parent except that the fixed linear position bias
-  // Slope*(j-i) is ADDED to every unmasked scaled logit (masked logits keep
-  // the -1e9 sentinel so masked positions stay masked).
+  // Slope*(j-i) is ADDED to every attendable scaled logit. The causal and
+  // window masks leave ONE contiguous band of keys [jLo..jHi]; outside it the
+  // weight is the exact zero the softmax of a -1e9 sentinel would produce.
+  // The softmax runs over the band alone, the same row ComputeIncrementalALiBi
+  // sees, so the vector exp and its lane sum split the row identically on both.
   for i := 0 to SeqLenM1 do
   begin
     AttnRow := FAttn.GetRawPos(0, i);
     // Query row pointer is fixed for this i - invariant across the key loop (#11).
     QueryPtr := Prev.GetRawPtr(i, 0);
-    posK := FDk;                          // j=0 K offset (#12)
-    // ALiBi bias advances by the constant FSlope per j (seed at j=0) (#6).
-    bias := FSlope * (0 - i);
+    if FCausal then jHi := i else jHi := SeqLenM1;
+    jLo := 0;
+    if (FWindow > 0) and (i >= FWindow) then jLo := i - FWindow + 1;
+    BandLen := jHi - jLo + 1;
+    posK := FDk + jLo * RowStride;        // j=jLo K offset (#12)
+    // ALiBi bias advances by the constant FSlope per j (seed at j=jLo) (#6),
+    // the accumulation order ComputeIncrementalALiBi uses.
+    bias := FSlope * (jLo - i);
     MaxScore := -1e30;
-    for j := 0 to SeqLenM1 do
+    for j := jLo to jHi do
     begin
-      pos := AttnRow + j;
-      if (FCausal and (j > i)) or ((FWindow > 0) and (i - j >= FWindow)) then
-        Score := -1e9
-      else
-      begin
-        Score := TNNetVolume.DotProduct(
-          QueryPtr, Prev.GetRawPtr(posK), FDk);
-        Score := Score * FInvSqrtDk + bias;
-      end;
-      FAttn.FData[pos] := Score;
+      Score := TNNetVolume.DotProduct(
+        QueryPtr, Prev.GetRawPtr(posK), FDk);
+      Score := Score * FInvSqrtDk + bias;
+      FAttn.FData[AttnRow + j] := Score;
       if Score > MaxScore then MaxScore := Score;
       Inc(posK, RowStride);
       bias := bias + FSlope;
     end;
+    if jLo > 0 then
+      FillChar(FAttn.FData[AttnRow], jLo * csNeuralFloatSize, 0);
+    if jHi < SeqLenM1 then
+      FillChar(FAttn.FData[AttnRow + jHi + 1],
+        (SeqLenM1 - jHi) * csNeuralFloatSize, 0);
     // Softmax with the parent's all-masked-row policy (zero row, no NaN).
     if MaxScore <= cMaskFloor then
     begin
@@ -54847,24 +54855,22 @@ begin
     end
     else
     begin
-      // The score row is contiguous, so the shift, the exp and the normalizer
-      // are one fused vectorized pass (#19).
-      AttnRowPtr := FAttn.GetRawPtr(AttnRow);
+      // The band is contiguous, so the shift, the exp and the normalizer are
+      // one fused vectorized pass (#19).
+      AttnRowPtr := FAttn.GetRawPtr(AttnRow + jLo);
       SumExp := TNNetVolume.ExpShiftSum(AttnRowPtr, AttnRowPtr, MaxScore,
-        SeqLen);
+        BandLen);
       if SumExp > 0 then
-        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, SeqLen);
+        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, BandLen);
     end;
     OutPtr := FOutput.GetRawPtr(i, 0);
     FillChar(OutPtr^, RowBytes, 0);
-    posV := TwoFDk;                       // j=0 V offset (#12)
-    for j := 0 to SeqLenM1 do
+    posV := TwoFDk + jLo * RowStride;     // j=jLo V offset (#12)
+    for j := jLo to jHi do
     begin
       A := FAttn.FData[AttnRow + j];
-      // A masked key's -1e9 score exp-underflows to EXACTLY 0 and the softmax
-      // normalizer keeps it 0, so its FDk-long MulAdd contributes nothing:
-      // skip it (#20). Halves the P.V matmul under a causal mask and costs one
-      // compare when nothing is masked.
+      // An underflowed key carries an EXACT zero weight, whose FDk-long
+      // MulAdd contributes nothing: skip it (#20).
       if A <> 0 then
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)
@@ -119505,6 +119511,7 @@ begin
   if (not FBatchUpdate) then
   begin
     for oc := 0 to MaxN do FArrNeurons[oc].UpdateWeights(FInertia);
+    AfterWeightUpdate();
   end;
 
   FBackwardTime := FBackwardTime + (Now() - StartTime);
@@ -127650,6 +127657,26 @@ begin
   inherited Destroy;
 end;
 
+function TNNetEmbedding.TokenIdFromInput(InputValue: TNeuralFloat): integer;
+var
+  RoundedId: Int64;
+begin
+  // Compared before narrowing to integer, which would wrap a float past
+  // High(integer) to another id. One unsigned compare passes a valid id.
+  RoundedId := Round(InputValue);
+  Result := integer(RoundedId);
+  if QWord(RoundedId) >= QWord(FVocabSize) then
+    Result := TokenIdOutsideVocab(RoundedId);
+end;
+
+function TNNetEmbedding.TokenIdOutsideVocab(TokenId: Int64): integer;
+begin
+  if TokenId < 0 then exit(-1);
+  FErrorProc('Input token ' + IntToStr(TokenId) + ' is bigger than vocab size ' +
+    IntToStr(FVocabSize) + '.');
+  Result := 0;
+end;
+
 {$IFDEF OpenCL}
 procedure TNNetEmbedding.DisableOpenCL();
 begin
@@ -127778,8 +127805,9 @@ end;
 
 // Device token-gather forward faithful to the scalar Compute() below. The
 // EncodeZero / zero-padding decision stays on the host: FTokenRows[c] holds the
-// vocab row to gather into output token c, or -1 to leave it zero (token 0 when
-// EncodeZero is false). The kernel then copies one scalar per (token, depth).
+// vocab row to gather into output token c, or -1 to leave it zero (a negative
+// id, or token 0 when EncodeZero is false). The kernel then copies one scalar
+// per (token, depth).
 procedure TNNetEmbedding.ComputeOpenCL();
 var
   MaxToken, CntToken, CurrentToken: integer;
@@ -127790,19 +127818,12 @@ begin
   MaxToken := FPrevLayer.Output.Size - 1;
   for CntToken := 0 to MaxToken do
   begin
-    CurrentToken := Round(FPrevLayer.Output.FData[CntToken]);
-    if CurrentToken >= FVocabSize then
-    begin
-      FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-      CurrentToken := 0;
-    end;
-    if FEncodeZero or (CurrentToken>0) then
-    begin
-      FInputTokens[CntToken] := CurrentToken;
-      FTokenRows[CntToken] := CurrentToken;
-    end
-    else
-      FTokenRows[CntToken] := -1; // zero-padding: leave this output token zero
+    CurrentToken := TokenIdFromInput(FPrevLayer.Output.FData[CntToken]);
+    // Stored for a skipped id too: Backpropagate skips 0 and negatives.
+    FInputTokens[CntToken] := CurrentToken;
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0))
+    then FTokenRows[CntToken] := CurrentToken
+    else FTokenRows[CntToken] := -1; // zero-padding: leave this output token zero
   end;
   FEmbeddingCL.Gather(FNeurons[0].Weights, FQuantTable, FTokenRows, FOutput,
     FPrevLayer.Output.Size, FEmbeddingSize, FVocabSize,
@@ -128038,15 +128059,11 @@ begin
     // weight stream costs 1 byte/element.
     for CntToken := 0 to MaxToken do
     begin
-      CurrentToken := Round(PrevOut.FData[CntToken]);
-      if CurrentToken >= FVocabSize then
+      CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
+      // Stored for a skipped id too: Backpropagate skips 0 and negatives.
+      FInputTokens[CntToken] := CurrentToken;
+      if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
       begin
-        FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-        CurrentToken := 0;
-      end;
-      if FEncodeZero or (CurrentToken>0) then
-      begin
-        FInputTokens[CntToken] := CurrentToken;
         DestPtr := FOutput.GetRawPtr(dstPos);
         FQuantTable.DequantizeRowTo(CurrentToken, 0, DestPtr);
       end
@@ -128075,15 +128092,11 @@ begin
   {$ENDIF}
   for CntToken := 0 to MaxToken do
   begin
-    CurrentToken := Round(PrevOut.FData[CntToken]);
-    if CurrentToken >= FVocabSize then
+    CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
+    // Stored for a skipped id too: Backpropagate skips 0 and negatives.
+    FInputTokens[CntToken] := CurrentToken;
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
     begin
-      FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-      CurrentToken := 0;
-    end;
-    if FEncodeZero or (CurrentToken>0) then
-    begin
-      FInputTokens[CntToken] := CurrentToken;
       SourcePtr := LocalWeights.GetRawPtr(CurrentToken, 0);
       // The copy overwrites the whole row, so no pre-zeroing is needed here.
       Move(SourcePtr^, FOutput.FData[dstPos], RowBytes);
@@ -128135,16 +128148,23 @@ begin
   try
     for i := 0 to High(FOverrideRows) do
     begin
-      if (FOverrideRows[i] < 0) or (FOverrideRows[i] >= Rows) or
-         (FOverrideSrc[i] = nil) then
+      if (FOverrideRows[i] < 0) or (FOverrideRows[i] >= Rows) then
       begin
         FErrorProc('TNNetEmbedding: row override ' +
           IntToStr(FOverrideRows[i]) + ' is outside the ' + IntToStr(Rows) +
           ' input rows.');
         continue;
       end;
+      if FOverrideSrc[i] = nil then
+      begin
+        FErrorProc('TNNetEmbedding: row override ' +
+          IntToStr(FOverrideRows[i]) + ' has a nil source.');
+        continue;
+      end;
       Move(FOverrideSrc[i]^, FOutput.FData[FOverrideRows[i] * FOutput.Depth],
         FEmbeddingSize * csNeuralFloatSize);
+      // No vocab row produced this output row: Backpropagate skips it.
+      FInputTokens[FOverrideRows[i]] := -1;
     end;
   finally
     ClearRowOverrides();
@@ -128206,7 +128226,8 @@ begin
   for CntToken := 0 to MaxToken do
   begin
     CurrentToken := FInputTokens[CntToken];
-    if FEncodeZero or (CurrentToken>0) then
+    // -1: a row override wrote this row (ApplyRowOverrides).
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
     begin
       SourcePtr := FOutputError.GetRawPtr(CntToken, 0 );
       if FBatchUpdate
@@ -128215,6 +128236,7 @@ begin
       TNNetVolume.MulAdd(DestPtr, SourcePtr, -FLearningRate, FEmbeddingSize);
     end;
   end;
+  if not FBatchUpdate then AfterWeightUpdate();
   FBackwardTime := FBackwardTime + (Now() - StartTime);
 end;
 
@@ -128349,19 +128371,28 @@ begin
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
   TestBackPropCallCurrCnt();
   StartTime := Now();
-  // dTable[x, :] += sum_y dOut[x, y, :] (scaled by -LearningRate into Delta
-  // following the repo's delta convention).
+  // dTable[x + PositionOffset, :] += sum_y dOut[x, y, :], the rows Compute
+  // added (scaled by -LearningRate into Delta following the repo's delta
+  // convention).
   MaxOutputX := FOutput.SizeX - 1;
   MaxOutputY := FOutput.SizeY - 1;   // #5: loop-invariant bound hoisted
-  if FBatchUpdate                  // #5: invariant destination selection hoisted
-    then DestVol := FNeurons[0].FDelta
-    else DestVol := FNeurons[0].FWeights;
-  for CntX := 0 to MaxOutputX do
+  if (FPositionOffset < 0) or (FOutput.SizeX + FPositionOffset > FMaxPosition) then
+    FErrorProc('TNNetLearnedPositionalEmbedding: window ' +
+      IntToStr(FPositionOffset) + '..' + IntToStr(FOutput.SizeX + FPositionOffset - 1) +
+      ' is outside the ' + IntToStr(FMaxPosition) + ' table rows; no row trained.')
+  else
   begin
-    DestPtr := DestVol.GetRawPtr(CntX, 0);
-    for CntY := 0 to MaxOutputY do
-      TNNetVolume.MulAdd(DestPtr, FOutputError.GetRawPtr(CntX, CntY),
-        -FLearningRate, FOutput.Depth);
+    if FBatchUpdate                  // #5: invariant destination selection hoisted
+      then DestVol := FNeurons[0].FDelta
+      else DestVol := FNeurons[0].FWeights;
+    for CntX := 0 to MaxOutputX do
+    begin
+      DestPtr := DestVol.GetRawPtr(CntX + FPositionOffset, 0);
+      for CntY := 0 to MaxOutputY do
+        TNNetVolume.MulAdd(DestPtr, FOutputError.GetRawPtr(CntX, CntY),
+          -FLearningRate, FOutput.Depth);
+    end;
+    if not FBatchUpdate then AfterWeightUpdate();
   end;
   // Identity pass-through of the error to the previous layer.
   if Assigned(FPrevLayer) and
@@ -128458,15 +128489,11 @@ begin
     CodesPtr := FQuantTable.DataPtr;   // #11: base hoisted out of both loops
     for CntToken := 0 to MaxToken do
     begin
-      CurrentToken := Round(PrevOut.FData[CntToken]);
-      if CurrentToken >= FVocabSize then
+      CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
+      // Stored for a skipped id too: Backpropagate skips 0 and negatives.
+      FInputTokens[CntToken] := CurrentToken;
+      if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
       begin
-        FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-        CurrentToken := 0;
-      end;
-      if FEncodeZero or (CurrentToken>0) then
-      begin
-        FInputTokens[CntToken] := CurrentToken;
         RowBase := CurrentToken * FEmbeddingSize;
         RowScale := FQuantTable.Scale[CurrentToken, 0];
         SourcePtrPos := FPositionalEmbedding.GetRawPtr(posPos);
@@ -128501,15 +128528,11 @@ begin
   {$ENDIF}
   for CntToken := 0 to MaxToken do
   begin
-    CurrentToken := Round(PrevOut.FData[CntToken]);
-    if CurrentToken >= FVocabSize then
+    CurrentToken := TokenIdFromInput(PrevOut.FData[CntToken]);
+    // Stored for a skipped id too: Backpropagate skips 0 and negatives.
+    FInputTokens[CntToken] := CurrentToken;
+    if (CurrentToken > 0) or (FEncodeZero and (CurrentToken = 0)) then
     begin
-      FErrorProc('Input token '+IntToStr(CurrentToken)+' is bigger than vocab size '+IntToStr(FVocabSize)+'.');
-      CurrentToken := 0;
-    end;
-    if FEncodeZero or (CurrentToken>0) then
-    begin
-      FInputTokens[CntToken] := CurrentToken;
       SourcePtr := LocalWeights.GetRawPtr(CurrentToken, 0);
       // The copy overwrites the whole row, then the positional row is added
       // (drops the per-element x1 multiply of MulAdd).

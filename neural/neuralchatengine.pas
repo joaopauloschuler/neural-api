@@ -101,15 +101,10 @@ const
   csFallbackTopP = 0.2;
   csFallbackRepetitionPenalty = 1.05;
 
-  // Default width of the --prefill-window tail twin (--prefill-tail-window 0).
-  // After the width-N windows at most T-1 tokens are left for the width-1
-  // single steps, and a 16-wide window is still a full launch of every kernel
-  // on the device.
-  csDefaultPrefillTailWindow = 16;
-  // --prefill-window N when the flag is not given. Not below the tail width
-  // above, so the default builds no tail twin. LoadModel turns this default
-  // (not a typed value) off where a twin cannot be built cheaply.
-  csDefaultPrefillWindow = 16;
+  // csDefaultPrefillWindow and csDefaultPrefillTailWindow (neuraldecode) are
+  // the --prefill-window / --prefill-tail-window defaults. LoadModel turns
+  // the default window (not a typed value) off where a twin cannot be built
+  // cheaply.
   // --cache-checkpoints N: the store's size when the flag is not given, and
   // its cap.
   csDefaultCacheCheckpointsOpenCL = 16;
@@ -284,8 +279,9 @@ type
     PrefillWindow: integer;      // --prefill-window N: prefill the prompt N
                                  // tokens per forward on a width-N twin of
                                  // the net that borrows its weights (the
-                                 // twin costs its activations; a non-Llama
-                                 // family falls back to a full second
+                                 // twin costs its activations; a model type
+                                 // PretrainedModelTypeCanBuildWeightTwin
+                                 // refuses falls back to a full second
                                  // build); 0 = one token per forward
     PrefillWindowSet: boolean;   // --prefill-window was typed (ParseArgs);
                                  // false = csDefaultPrefillWindow, which
@@ -318,10 +314,6 @@ type
   // time, without a trailing newline (load progress, [bracketed] notices).
   TChatTextEvent = procedure(const S: string) of object;
   TChatNotifyEvent = procedure() of object;
-  // TChatEngine.FeedPrefillLadder's report after ASession fed the ids at
-  // FirstPos..FedPos-1; FirstPos = FedPos when the state just reached Session.
-  TPrefillFedEvent = procedure(ASession: TNNetStreamingDecoder;
-    FirstPos, FedPos: integer) is nested;
 
   { TChatEngine }
 
@@ -368,22 +360,24 @@ type
     Session: TNNetStreamingDecoder;
     // --prefill-window N: a width-N twin of NN with its own session. Whole
     // windows of the prompt go through WindowSession, what they leave over
-    // goes through the width-T tail twin (TailSession), and SwitchTo carries
-    // the state to Session before the single steps and the decode loop. All
-    // nil when the option is 0 (the tail trio also when no tail twin was
-    // built). WindowIn / TailIn are the (N,1,1) / (T,1,1) windows of ids.
+    // goes through the width-T tail twin (TailSession), and FeedPrefillLadder
+    // carries the state to Session before the single steps and the decode
+    // loop. All nil when the option is 0 (the tail trio also when no tail
+    // twin was built). WindowIn / TailIn are the (N,1,1) / (T,1,1) windows of
+    // ids.
     WindowNN: TNNet;
     WindowSession: TNNetStreamingDecoder;
     WindowIn: TNNetVolume;
     TailNN: TNNet;
     TailSession: TNNetStreamingDecoder;
     TailIn: TNNetVolume;
-    // The one snapshot SwitchTo captures into (SnapshotInto reuses its
-    // volumes), allocated with the twins; nil without them.
+    // The one snapshot SwitchTo and FeedPrefillLadder capture into
+    // (SnapshotInto reuses its volumes), allocated with the twins; nil
+    // without them.
     TransferSnap: TNNetDecoderSessionSnapshot;
     // True when WindowNN borrows NN's weights (BuildFromPretrained with
     // pWeightOwner: the checkpoint is read once and the twin holds no weight
-    // storage); false on the non-Llama fallback, a full second build.
+    // storage); false on the fallback, a full second build.
     WindowBorrowsWeights: boolean;
     ActiveSession: TNNetStreamingDecoder; // the session holding the live state
     Tokenizer: TNeuralHFTokenizer;
@@ -610,7 +604,7 @@ type
     // Feeds Tokens[FromPos..ToPos-1] (never padded, stopping at the LM-head
     // input) down the ladder from ActiveSession's state; ends in Session.
     procedure FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
-      FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TPrefillFedEvent;
+      FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TNNetPrefillFedEvent;
       out WindowsFed, TailWindowsFed: integer);
     // Empties CachedTokens and the live points and resets every session, so
     // the next call prefills in full: the cleanup after a failed call.
@@ -1046,12 +1040,13 @@ begin
   WriteLn('                        holds its own activations, a second KV cache for');
   WriteLn('                        the whole context and a copy of the state for the');
   WriteLn('                        switch to the width-1 net (the startup notice');
-  WriteLn('                        gives the host MB). Model families outside');
-  WriteLn('                        the Llama builder (llama, mistral, qwen*, gemma*,');
-  WriteLn('                        phi3, ...) fall back to a full second build, which');
-  WriteLn('                        the startup notice says. What the windows leave');
-  WriteLn('                        over goes through the tail twin (below), then one');
-  WriteLn('                        token at a time; nothing is padded');
+  WriteLn('                        gives the host MB). Model families other than');
+  WriteLn('                        the Llama builder''s (llama, mistral, qwen*, gemma*,');
+  WriteLn('                        phi3, ...) and gemma4 fall back to a full second');
+  WriteLn('                        build, which the startup notice says. What the');
+  WriteLn('                        windows leave over goes through the tail twin');
+  WriteLn('                        (below), then one token at a time; nothing is');
+  WriteLn('                        padded');
   WriteLn('  --prefill-tail-window T  width of a second twin that feeds the leftover');
   WriteLn('                        of the width-N windows T tokens per forward, so at');
   WriteLn('                        most T-1 tokens go one at a time (default 0 = auto,');
@@ -2394,64 +2389,25 @@ end;
 
 // Whole windows of WindowLen through WindowSession, whole windows of TailLen
 // of what is left through TailSession, then the fewer than TailLen ids left
-// one at a time through Session. SwitchTo carries the state between them.
+// one at a time through Session (neuraldecode.FeedPrefillLadder); a window
+// that would pass the SeqLen-row cache falls to the narrower rungs.
 procedure TChatEngine.FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
-  FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TPrefillFedEvent;
+  FromPos, ToPos: integer; InV: TNNetVolume; OnFed: TNNetPrefillFedEvent;
   out WindowsFed, TailWindowsFed: integer);
 var
-  WindowLen, WindowCount, TailLen, TailCount, FedPos: integer;
-  // Up to WindowCount whole windows from FedPos on through WSession (the
-  // active one). A window that would overflow the cache is never fed: the
-  // fused attention layer only prints on overflow and then scores past its
-  // buffers; what is left goes in smaller windows or single steps.
-  procedure FeedWindows(WSession: TNNetStreamingDecoder; WIn: TNNetVolume;
-    WindowCount: integer; var Fed: integer);
-  var
-    WLen, WindowPos, WindowRow, MaxRowPos: integer;
-  begin
-    WLen := WIn.SizeX;
-    {$IFDEF Debug}
-    Assert(WSession = ActiveSession,
-      'TChatEngine: windows fed to a session that does not hold the state');
-    Assert(WLen = WSession.Net.GetFirstLayer().Output.SizeX,
-      'TChatEngine: window volume width differs from the twin input width');
-    {$ENDIF}
-    MaxRowPos := WLen - 1;
-    for WindowPos := 0 to WindowCount - 1 do
-    begin
-      if FedPos + WLen > SeqLen then break;
-      for WindowRow := 0 to MaxRowPos do
-        WIn.FData[WindowRow] := Tokens[FedPos + WindowRow];
-      WSession.StepForwardToHidden(WIn, FedPos);
-      Inc(FedPos, WLen);
-      Inc(Fed);
-      if Assigned(OnFed) then OnFed(WSession, FedPos - WLen, FedPos);
-    end;
-  end;
+  RungWindowsFed: array[0..2] of integer;
 begin
-  WindowsFed := 0;
-  TailWindowsFed := 0;
-  SwitchTo(PlanPrefillLadder(ToPos - FromPos, WindowLen, WindowCount, TailLen,
-    TailCount));
-  FedPos := FromPos;
-  if WindowCount > 0 then
-    FeedWindows(WindowSession, WindowIn, WindowCount, WindowsFed);
-  // Whole windows of TailLen over what is left, so a window the width-N twin
-  // did not feed (the cache-room check) also falls to the tail twin.
-  if TailLen > 0 then TailCount := (ToPos - FedPos) div TailLen;
-  if TailCount > 0 then
-  begin
-    SwitchTo(TailSession);
-    FeedWindows(TailSession, TailIn, TailCount, TailWindowsFed);
-  end;
-  SwitchTo(Session);
-  if Assigned(OnFed) then OnFed(Session, FedPos, FedPos);
-  while FedPos < ToPos do
-  begin
-    InV.FData[0] := Tokens[FedPos];
-    Session.StepForwardToHidden(InV, FedPos);
-    Inc(FedPos);
-    if Assigned(OnFed) then OnFed(Session, FedPos - 1, FedPos);
+  RungWindowsFed[0] := 0;
+  RungWindowsFed[1] := 0;
+  RungWindowsFed[2] := 0;
+  try
+    neuraldecode.FeedPrefillLadder([WindowSession, TailSession, Session],
+      [WindowIn, TailIn, InV], Tokens, FromPos, ToPos, SeqLen, TransferSnap,
+      ActiveSession, RungWindowsFed, OnFed);
+  finally
+    // also after a raise: the windows fed before it
+    WindowsFed := RungWindowsFed[0];
+    TailWindowsFed := RungWindowsFed[1];
   end;
 end;
 
@@ -2625,17 +2581,12 @@ begin
   end
   else if Opt.PrefillTailWindow = 0 then
   begin
-    if csDefaultPrefillTailWindow < Opt.PrefillWindow then
-      Opt.PrefillTailWindow := csDefaultPrefillTailWindow
-    else
-    begin
-      // Every start with the default window would print it: typed only.
-      if not PrefillWindowIsDefault then
-        Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
-          ' width %d is not below it (--prefill-tail-window T picks one)]',
-          [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
-      Opt.PrefillTailWindow := 1;
-    end;
+    Opt.PrefillTailWindow := DefaultPrefillTailWindow(Opt.PrefillWindow);
+    // Every start with the default window would print it: typed only.
+    if (Opt.PrefillTailWindow = 1) and not PrefillWindowIsDefault then
+      Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
+        ' width %d is not below it (--prefill-tail-window T picks one)]',
+        [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
   end
   else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
   begin
@@ -2760,18 +2711,19 @@ begin
       Int4RowLayerCount := NeuralImportInt4FromRowsLayerCount;
       // --prefill-window: the width-N twin borrows NN's weights
       // (BuildFromPretrained with pWeightOwner: one checkpoint read, no weight
-      // storage of its own) once NN's weight state is final, below. Families the
-      // Llama builder does not cover take the full second build here instead;
-      // that twin then follows every step NN takes. The default window does
-      // not pay for a second copy of the weights: it turns itself off.
+      // storage of its own) once NN's weight state is final, below. Model
+      // types PretrainedModelTypeCanBuildWeightTwin refuses take the full
+      // second build here instead; that twin then follows every step NN takes.
+      // The default window does not pay for a second copy of the weights: it
+      // turns itself off.
       if PrefillWindowIsDefault and (Opt.PrefillWindow > 0) and
-        (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+        (not PretrainedModelTypeCanBuildWeightTwin(ModelType)) then
       begin
         if Opt.PrefillTailWindow > 1 then
           Notice(Format('[--prefill-tail-window %d ignored: model_type "%s"' +
-            ' is outside the Llama builder, so the default prefill window is' +
-            ' off (--prefill-window N builds a full second copy)]',
-            [Opt.PrefillTailWindow, ModelType]));
+            ' has no twin that shares the loaded weights, so the default' +
+            ' prefill window is off (--prefill-window N builds a full second' +
+            ' copy)]', [Opt.PrefillTailWindow, ModelType]));
         Opt.PrefillWindow := 0;
         Opt.PrefillTailWindow := 1;
       end;
@@ -2779,9 +2731,10 @@ begin
         PretrainedModelTypeCanBuildWeightTwin(ModelType);
       if (Opt.PrefillWindow > 0) and (not WindowBorrowsWeights) then
       begin
-        Notice(Format('[--prefill-window %d: model_type "%s" is outside the' +
-          ' Llama builder, so the width-%d twin is a full second build:' +
-          ' checkpoint read twice, weights held twice in RAM and on the device]',
+        Notice(Format('[--prefill-window %d: model_type "%s" has no twin that' +
+          ' shares the loaded weights, so the width-%d twin is a full second' +
+          ' build: checkpoint read twice, weights held twice in RAM and on the' +
+          ' device]',
           [Opt.PrefillWindow, ModelType, Opt.PrefillWindow]));
         if Opt.PrefillTailWindow > 1 then
           Notice(Format('[--prefill-tail-window %d: no tail twin on the full' +
@@ -3017,7 +2970,7 @@ begin
       ' activations and caches in host memory besides the borrowed weights]',
       [Opt.PrefillWindow, TwinBytes / (1024 * 1024)]));
   end;
-  // ContrastiveHiddenLayer would pick the layer before the final norm.
+  // LMHeadInputLayer would pick the layer before the final norm.
   if Opt.OmitLMHead then
   begin
     Session.SetHiddenLayer(NN.GetLastLayer());

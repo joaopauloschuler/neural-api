@@ -1066,9 +1066,8 @@ begin
   Result := PyStrip(Result);
 end;
 
-// Gemma 4 chat template (google/gemma-4-*-it, google/medgemma-2-*-it) for
-// plain system/user/assistant conversations: enable_thinking=false, no
-// tools, string contents.
+// Gemma 4 / MedGemma 2 chat template for plain system/user/assistant turns:
+// enable_thinking=false, no tools, string contents.
 function RenderGemma4(const Messages: array of TChatMessage;
   AddGenerationPrompt: boolean): string;
 var

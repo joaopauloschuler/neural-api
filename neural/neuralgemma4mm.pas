@@ -59,6 +59,7 @@ Coded by Claude (AI).
 // Weights are held in float32 (E4B: ~0.7 GB vision, ~1.2 GB audio).
 
 {$include neuralnetwork.inc}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -68,9 +69,6 @@ uses
   neuralaudio, neuralimageresize, neuraldecode;
 
 type
-  TGemma4IntArray = array of integer;
-  TGemma4BoolArray = array of boolean;
-
   TGemma4VisionConfig = record
     HiddenSize, IntermediateSize, NumLayers: integer;
     NumHeads, NumKVHeads, HeadDim: integer;
@@ -99,12 +97,8 @@ type
     VisionSoftTokensPerImage: integer;
   end;
 
-// Reads the composite Gemma 4 config.json (model_type "gemma4"): the text
-// decoder through ReadGemma4ConfigFromJSONFile, plus vision_config /
-// audio_config (absent = HasVision / HasAudio false) and the special ids.
-// Rejected: a vision hidden_activation other than gelu_pytorch_tanh, an
-// audio hidden_act other than silu, use_clipped_linears = false is accepted
-// (the bounds are then simply absent).
+// The composite Gemma 4 config.json: text decoder, vision_config / audio_config
+// (absent = HasVision / HasAudio false), special ids; raises on unsupported ones.
 function ReadGemma4MultimodalConfigFromJSONFile(
   const FileName: string): TGemma4MultimodalConfig;
 
@@ -114,28 +108,21 @@ function ReadGemma4MultimodalConfigFromJSONFile(
 procedure Gemma4ImageTargetSize(Height, Width, PatchSize, MaxPatches,
   PoolK: integer; out TargetHeight, TargetWidth: integer);
 
-// Image (W,H,3) RGB 0..255 -> Patches (N,1,3*P*P) in [0,1] in the processor's
-// order (row-major patches; inside a patch row, column, channel), PosX/PosY
-// the patch grid coordinates, NumSoftTokens = N / PoolK^2. MaxSoftTokens is
-// one of 70, 140, 280, 560, 1120.
+// Image (W,H,3) RGB 0..255 -> Patches (N,1,3*P*P) in [0,1] in processor order,
+// grid PosX/PosY, NumSoftTokens = N / PoolK^2; MaxSoftTokens 70|140|280|560|1120.
 procedure Gemma4PreprocessImage(Image: TNNetVolume;
   PatchSize, MaxSoftTokens, PoolK: integer; Patches: TNNetVolume;
-  out PosX, PosY: TGemma4IntArray; out NumSoftTokens: integer);
+  out PosX, PosY: TNeuralIntegerArray; out NumSoftTokens: integer);
 
 // ---------------------------------------------------------------- audio ---
-// Gemma4AudioFeatureExtractor (16 kHz, 128 HTK mel bins, frame 320, hop 160,
-// fft 512, mel_floor 0.001, no preemphasis / dither / per-bin norm): Samples
-// (N,1,1) mono at 16 kHz (at most 30 s are used) -> Mel (T,1,128), Mask[t] =
-// the frame ends on a real sample (masked frames are zero). The clip is
-// zero-padded to a multiple of 128 samples: PadLeft = true puts the pad in
-// front (padding_side "left", as the shipped processor_config.json of
-// google/gemma-4-* / medgemma-2 says), false after (the class default).
+// Gemma4AudioFeatureExtractor: 16 kHz mono Samples (first 30 s) -> Mel (T,1,128)
+// and Mask (frame ends on a real sample); PadLeft: pad to 128n samples in front.
 procedure Gemma4AudioLogMel(Samples, Mel: TNNetVolume;
-  out Mask: TGemma4BoolArray; PadLeft: boolean = true);
+  out Mask: TNeuralBooleanArray; PadLeft: boolean = true);
 
 // Soft tokens an audio clip of NumFrames mel frames with Mask yields (the
 // processor's placeholder count: two stride-2 halvings of the mask).
-function Gemma4AudioSoftTokenCount(const Mask: TGemma4BoolArray): integer;
+function Gemma4AudioSoftTokenCount(const Mask: TNeuralBooleanArray): integer;
 
 type
   // nn.Linear (no bias unless loaded) with Gemma4ClippableLinear's optional
@@ -172,7 +159,8 @@ type
     FJobN, FJobTiles: integer;
     procedure AttentionJob(Index, ThreadNum: integer);
     procedure Attention();
-    procedure ApplyRope(V: TNNetVolume; const PosX, PosY: array of integer);
+    // RopeCos / RopeSin: [token][x | y][head_dim / 4] angle tables of Encode.
+    procedure ApplyRope(V: TNNetVolume; const RopeCos, RopeSin: array of double);
   public
     constructor Create(Reader: TNNetSafeTensorsReader;
       const Config: TGemma4MultimodalConfig; pThreaded: boolean = true);
@@ -205,7 +193,7 @@ type
     procedure Conv2DStride2(Input, Output, PackedW: TNNetVolume;
       TIn, FIn, Cin, Cout: integer; out TOut, FOut: integer);
     procedure FeedForward(L: integer; FirstHalf: boolean);
-    procedure SelfAttention(L: integer; const Valid: TGemma4BoolArray);
+    procedure SelfAttention(L: integer; const Valid: TNeuralBooleanArray);
     procedure LightConv(L: integer);
   public
     constructor Create(Reader: TNNetSafeTensorsReader;
@@ -213,32 +201,19 @@ type
     destructor Destroy(); override;
     // Mel (T,1,mel bins) + Mask (Gemma4AudioLogMel) -> SoftTokens (valid
     // tokens, 1, text hidden), the embed_audio output of the unpadded rows.
-    procedure Encode(Mel: TNNetVolume; const Mask: TGemma4BoolArray;
+    procedure Encode(Mel: TNNetVolume; const Mask: TNeuralBooleanArray;
       SoftTokens: TNNetVolume);
     property Config: TGemma4AudioConfig read FConfig;
   end;
 
-// Runs TextNet (BuildGemma4FromSafeTensors*, layer 0 the ids, layer 1 the
-// token embedding) on TokenIds with the soft tokens injected: the k-th
-// ImageTokenId placeholder gets ImageTokens row k, the k-th AudioTokenId one
-// AudioTokens row k (either volume may be nil when its id is absent).
-// Logits receives the (SeqLen,1,vocab) output. Raises when the placeholder
-// and soft-token counts differ.
+// Logits (SeqLen,1,vocab) of TextNet on TokenIds, the k-th image / audio
+// placeholder given row k of ImageTokens / AudioTokens (counts must match).
 procedure Gemma4MultimodalRunLogits(TextNet: TNNet;
   const TokenIds: array of integer; const Config: TGemma4MultimodalConfig;
   ImageTokens, AudioTokens, Logits: TNNetVolume);
 
-// The injection step alone, for any forward of a Gemma 4 text net: the
-// placeholder rows of TokenIds[FirstPos..FirstPos+Count-1] (window row t =
-// id FirstPos+t) are armed on Embedding (TextNet.Layers[1]) as one-shot row
-// overrides with the next image / audio soft tokens, so the next Compute of
-// that net writes them over the pad embeddings. ImageCursor / AudioCursor
-// count the soft tokens already used (a prompt can span several windows);
-// they advance only when every row of the window checks out (no placeholder
-// past its soft tokens, hidden size equal, no video placeholder), otherwise
-// nothing is armed and MMError raises. The net's input must carry the pad id
-// at placeholders (the per-layer-embedding path sees pad, as in HF). The
-// soft-token volumes must outlive that Compute. Returns the rows armed.
+// Arms the placeholders of TokenIds[FirstPos..FirstPos+Count-1] on Embedding as
+// row overrides from the cursors, all or none (else raises); returns the count.
 function Gemma4ArmSoftTokens(Embedding: TNNetEmbedding;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
@@ -261,18 +236,8 @@ procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean = false);
 
-// Windowed prefill of a multimodal prompt: TokenIds[FirstPos..] through a
-// ladder of streaming sessions over twins of one decoder (built with
-// pWeightOwner, so they share the weights), widest first; the last session
-// must be the SeqLen-1 decode session. Each wider session takes as many whole
-// windows of its width as fit before the last prompt token (stopping at the
-// LM-head input), the SeqLen-1 session the ids left over and the last one,
-// so on return its Output() holds the logits of the next token. The live
-// state of ids 0..FirstPos-1 is expected in the last session (FirstPos = 0
-// resets it) and ends there; the KV state moves between sessions by snapshot
-// (Snap, reused when given, else a temporary one). Every session's
-// MaxCacheLen must hold the whole prompt. The cursors advance as in
-// Gemma4StreamStep. Returns the ids fed through the wider sessions.
+// Feeds TokenIds[FirstPos..] to twins widest first, then the SeqLen-1 last session
+// (0..FirstPos-1 in, logits out; a raise restores it and the cursors); returns twin ids.
 function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   const TokenIds: array of integer; FirstPos: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
@@ -380,6 +345,13 @@ begin
         if (NumHeads mod NumKVHeads) <> 0 then
           MMError('vision heads must be a multiple of the kv heads.');
       end;
+      // HF then lets image soft tokens attend each other bidirectionally in
+      // the sliding layers; the imported decoder is causal everywhere.
+      D := Obj.Find('text_config');
+      if (D <> nil) and (D is TJSONObject) and
+         (StrOf(TJSONObject(D), 'use_bidirectional_attention', '') = 'vision') then
+        MMError('text_config.use_bidirectional_attention = "vision" is not ' +
+          'supported (the decoder is causal).');
     end;
     D := Obj.Find('audio_config');
     if (D <> nil) and (D is TJSONObject) then
@@ -466,15 +438,35 @@ begin
     else if V.FData[i] > Hi then V.FData[i] := Hi;
 end;
 
-function GeluTanh(X: double): double; {$IFDEF Release} inline; {$ENDIF}
+// Gate := gelu_pytorch_tanh(Gate) * Up; Scratch takes the tanh argument (one
+// vectorized tanh pass instead of a scalar Tanh per element).
+procedure GeluTanhMul(Gate, Up, Scratch: TNNetVolume);
+const
+  cSqrt2OverPi = 0.7978845608028654;
+  cCubic = 0.044715;
+var
+  i, N: integer;
+  G, T: TNeuralFloatArrPtr;
 begin
-  Result := 0.5 * X * (1 + Tanh(0.7978845608028654 * (X + 0.044715 * X * X * X)));
+  N := Gate.Size;
+  Scratch.Copy(Gate);
+  G := FPtr(Gate);
+  T := FPtr(Scratch);
+  TNNetVolume.Mul(T, T, N);                          // g^2
+  TNNetVolume.Mul(T, G, N);                          // g^3
+  TNNetVolume.Mul(T, cSqrt2OverPi * cCubic, N);
+  TNNetVolume.MulAdd(T, G, cSqrt2OverPi, N);         // sqrt(2/pi)(g + c g^3)
+  TNNetVolume.Tanh(T, T, N);
+  for i := 0 to N - 1 do
+    G^[i] := 0.5 * G^[i] * (1 + T^[i]) * Up.FData[i];
 end;
 
-function SiLU(X: double): double; {$IFDEF Release} inline; {$ENDIF}
+// V := V * sigmoid(V) (SiLU) in place; Scratch receives the sigmoid.
+procedure SiLUInPlace(V, Scratch: TNNetVolume);
 begin
-  if X < -80 then Result := 0
-  else Result := X / (1 + Exp(-X));
+  Scratch.Copy(V);
+  TNNetVolume.Sigmoid(FPtr(Scratch), FPtr(Scratch), V.Size);
+  TNNetVolume.Mul(FPtr(V), FPtr(Scratch), V.Size);
 end;
 
 function SoftPlus(X: double): double;
@@ -483,7 +475,8 @@ begin
   else Result := Ln(1 + Exp(X));
 end;
 
-// Loads Prefix+Name, trying the "model." composite prefix variants.
+// The stored name of Name: "model." + Name (composite checkpoint) or Name;
+// raises when neither exists.
 function FindName(Reader: TNNetSafeTensorsReader; const Name: string): string;
 begin
   if Reader.HasTensor('model.' + Name) then Result := 'model.' + Name
@@ -626,13 +619,18 @@ end;
 
 procedure Gemma4PreprocessImage(Image: TNNetVolume;
   PatchSize, MaxSoftTokens, PoolK: integer; Patches: TNNetVolume;
-  out PosX, PosY: TGemma4IntArray; out NumSoftTokens: integer);
+  out PosX, PosY: TNeuralIntegerArray; out NumSoftTokens: integer);
 var
   Work: TNNetVolume;
   TH, TW, GW, GH, PX, PY, R, C, Ch, N, Row: integer;
   Src: TNNetVolume;
 begin
   if Image.Depth <> 3 then MMError('the image must have 3 channels.');
+  if (MaxSoftTokens <> 70) and (MaxSoftTokens <> 140) and
+     (MaxSoftTokens <> 280) and (MaxSoftTokens <> 560) and
+     (MaxSoftTokens <> 1120) then
+    MMError('MaxSoftTokens ' + IntToStr(MaxSoftTokens) +
+      ' is not one of 70, 140, 280, 560, 1120.');
   Gemma4ImageTargetSize(Image.SizeY, Image.SizeX, PatchSize,
     MaxSoftTokens * PoolK * PoolK, PoolK, TH, TW);
   Work := TNNetVolume.Create();
@@ -691,7 +689,7 @@ begin
 end;
 
 procedure Gemma4AudioLogMel(Samples, Mel: TNNetVolume;
-  out Mask: TGemma4BoolArray; PadLeft: boolean);
+  out Mask: TNeuralBooleanArray; PadLeft: boolean);
 var
   NumBins, NSamples, Padded, Total, NumFrames, F, i, K, M, Start: integer;
   Offset: integer;
@@ -782,7 +780,7 @@ begin
   end;
 end;
 
-function Gemma4AudioSoftTokenCount(const Mask: TGemma4BoolArray): integer;
+function Gemma4AudioSoftTokenCount(const Mask: TNeuralBooleanArray): integer;
 var
   i: integer;
 begin
@@ -887,8 +885,6 @@ begin
 end;
 
 destructor TGemma4VisionTower.Destroy();
-var
-  i: integer;
 
   procedure FreeVols(var A: array of TNNetVolume);
   var j: integer;
@@ -917,10 +913,10 @@ begin
 end;
 
 procedure TGemma4VisionTower.ApplyRope(V: TNNetVolume;
-  const PosX, PosY: array of integer);
+  const RopeCos, RopeSin: array of double);
 var
-  N, Heads, D, Half, Quarter, T, H, Part, C, Base, Pos: integer;
-  A, B, Ang, Cs, Sn: double;
+  N, Heads, D, Half, Quarter, T, H, Part, C, Base, Angle: integer;
+  A, B, Cs, Sn: double;
 begin
   D := FConfig.HeadDim;
   Heads := V.Depth div D;
@@ -931,12 +927,11 @@ begin
     for H := 0 to Heads - 1 do
       for Part := 0 to 1 do
       begin
-        if Part = 0 then Pos := PosX[T] else Pos := PosY[T];
         Base := (T * Heads + H) * D + Part * Half;
+        Angle := (T * 2 + Part) * Quarter;
         for C := 0 to Quarter - 1 do
         begin
-          Ang := Pos * double(FInvFreq[C]);
-          Cs := Cos(Ang); Sn := Sin(Ang);
+          Cs := RopeCos[Angle + C]; Sn := RopeSin[Angle + C];
           A := V.FData[Base + C];
           B := V.FData[Base + C + Quarter];
           V.FData[Base + C] := A * Cs - B * Sn;
@@ -950,7 +945,7 @@ const
 
 procedure TGemma4VisionTower.AttentionJob(Index, ThreadNum: integer);
 var
-  Item, Items, H, KH, Tile, I0, Len, N, D, QW, i, j: integer;
+  Item, Items, H, KH, Tile, I0, Len, N, D, QW, i: integer;
   Sc: TNNetVolume;
   Row: TNeuralFloatArrPtr;
   MaxV, Sum: TNeuralFloat;
@@ -974,16 +969,9 @@ begin
     for i := 0 to Len - 1 do
     begin
       Row := FPtr(Sc, i * N);
-      MaxV := Row^[0];
-      for j := 1 to N - 1 do if Row^[j] > MaxV then MaxV := Row^[j];
-      Sum := 0;
-      for j := 0 to N - 1 do
-      begin
-        Row^[j] := Exp(Row^[j] - MaxV);
-        Sum := Sum + Row^[j];
-      end;
-      Sum := 1 / Sum;
-      for j := 0 to N - 1 do Row^[j] := Row^[j] * Sum;
+      MaxV := TNNetVolume.MaxValue(Row, N);
+      Sum := TNNetVolume.ExpShiftSum(Row, Row, MaxV, N);
+      TNNetVolume.Mul(Row, 1 / Sum, N);
     end;
     // out[b][dd] = p_b . vT_dd
     TNNetVolume.DotProductsPacked(FPtr(FAttn, I0 * QW + H * D), QW,
@@ -1037,8 +1025,10 @@ end;
 procedure TGemma4VisionTower.Encode(Patches: TNNetVolume;
   const PosX, PosY: array of integer; SoftTokens: TNNetVolume);
 var
-  N, Hd, L, i, c, k, MaxX, MaxY, OutW, OutN, Bin, D: integer;
+  N, Hd, L, i, c, k, MaxX, MaxY, OutW, OutN, Bin, D, Quarter, Part, Pos: integer;
   Pooled: TNNetVolume;
+  RopeCos, RopeSin: array of double;
+  Ang: double;
 begin
   N := Patches.SizeX;
   Hd := FConfig.HiddenSize;
@@ -1051,24 +1041,40 @@ begin
   FOps.PointwiseConv(FTmp, FH, FInputProj);
   for i := 0 to N - 1 do
   begin
-    if (PosX[i] >= FConfig.PositionEmbeddingSize) or
+    if (PosX[i] < 0) or (PosY[i] < 0) or
+       (PosX[i] >= FConfig.PositionEmbeddingSize) or
        (PosY[i] >= FConfig.PositionEmbeddingSize) then
-      MMError('patch position past position_embedding_size.');
+      MMError('patch position outside 0..position_embedding_size-1.');
     for c := 0 to Hd - 1 do
       FH.FData[i * Hd + c] := FH.FData[i * Hd + c] +
         FPosTable.FData[PosX[i] * Hd + c] +
         FPosTable.FData[(FConfig.PositionEmbeddingSize + PosY[i]) * Hd + c];
   end;
+  // 2-D RoPE angles once per image, shared by every layer and head
+  Quarter := D div 4;
+  SetLength(RopeCos, N * 2 * Quarter);
+  SetLength(RopeSin, N * 2 * Quarter);
+  for i := 0 to N - 1 do
+    for Part := 0 to 1 do
+    begin
+      if Part = 0 then Pos := PosX[i] else Pos := PosY[i];
+      for c := 0 to Quarter - 1 do
+      begin
+        Ang := Pos * double(FInvFreq[c]);
+        RopeCos[(i * 2 + Part) * Quarter + c] := Cos(Ang);
+        RopeSin[(i * 2 + Part) * Quarter + c] := Sin(Ang);
+      end;
+    end;
   for L := 0 to FConfig.NumLayers - 1 do
   begin
     FT.Copy(FH);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FInNorm[L]);
     FQ[L].Run(FOps, FT, FQb);
     RMSNormRows(FQb, D, FConfig.RmsNormEps, FQNorm[L]);
-    ApplyRope(FQb, PosX, PosY);
+    ApplyRope(FQb, RopeCos, RopeSin);
     FK[L].Run(FOps, FT, FKb);
     RMSNormRows(FKb, D, FConfig.RmsNormEps, FKNorm[L]);
-    ApplyRope(FKb, PosX, PosY);
+    ApplyRope(FKb, RopeCos, RopeSin);
     FV[L].Run(FOps, FT, FVb);
     RMSNormRows(FVb, D, FConfig.RmsNormEps, nil);
     Attention();
@@ -1079,8 +1085,7 @@ begin
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPreFFNorm[L]);
     FGate[L].Run(FOps, FT, FG);
     FUp[L].Run(FOps, FT, FU);
-    for i := 0 to FG.Size - 1 do
-      FG.FData[i] := GeluTanh(FG.FData[i]) * FU.FData[i];
+    GeluTanhMul(FG, FU, FT);
     FDown[L].Run(FOps, FG, FT);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPostFFNorm[L]);
     FH.Add(FT);
@@ -1367,7 +1372,6 @@ procedure TGemma4AudioTower.FeedForward(L: integer; FirstHalf: boolean);
 var
   Pre, Post: TNNetVolume;
   A, B: TGemma4ClipLinear;
-  i: integer;
   G: TNeuralFloat;
 begin
   if FirstHalf then
@@ -1380,18 +1384,18 @@ begin
   end;
   G := FConfig.GradientClipping;
   FT.Copy(FX);
-  ClampVolume(FT, -G, G);
+  TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
   RMSNormRows(FT, FConfig.HiddenSize, FConfig.RmsNormEps, Pre);
   A.Run(FOps, FT, FT2);
-  for i := 0 to FT2.Size - 1 do FT2.FData[i] := SiLU(FT2.FData[i]);
+  SiLUInPlace(FT2, FT);
   B.Run(FOps, FT2, FT);
-  ClampVolume(FT, -G, G);
+  TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
   RMSNormRows(FT, FConfig.HiddenSize, FConfig.RmsNormEps, Post);
   FX.MulAdd(FConfig.ResidualWeight, FT);
 end;
 
 procedure TGemma4AudioTower.SelfAttention(L: integer;
-  const Valid: TGemma4BoolArray);
+  const Valid: TNeuralBooleanArray);
 var
   N, Hd, Heads, D, H, i, j, dd, Dist, P, PCount, Left, Right, Ctx: integer;
   QScale: array of double;
@@ -1484,7 +1488,7 @@ end;
 procedure TGemma4AudioTower.LightConv(L: integer);
 var
   N, Hd, K, t, c, kk, Src: integer;
-  A, B, Acc: double;
+  Acc: double;
   G: TNeuralFloat;
 begin
   N := FX.SizeX;
@@ -1497,12 +1501,10 @@ begin
   // GLU: first half * sigmoid(second half)
   FT.ReSize(N, 1, Hd);
   for t := 0 to N - 1 do
-    for c := 0 to Hd - 1 do
-    begin
-      A := FT2.FData[t * 2 * Hd + c];
-      B := FT2.FData[t * 2 * Hd + Hd + c];
-      FT.FData[t * Hd + c] := A / (1 + Exp(-B));
-    end;
+  begin
+    TNNetVolume.Sigmoid(FPtr(FT, t * Hd), FPtr(FT2, t * 2 * Hd + Hd), Hd);
+    TNNetVolume.Mul(FPtr(FT, t * Hd), FPtr(FT2, t * 2 * Hd), Hd);
+  end;
   // causal depthwise conv, left pad K-1
   FTmp.ReSize(N, 1, Hd);
   for t := 0 to N - 1 do
@@ -1517,18 +1519,18 @@ begin
       end;
       FTmp.FData[t * Hd + c] := Acc;
     end;
-  ClampVolume(FTmp, -G, G);
+  TNNetVolume.ClampAbs(FPtr(FTmp), G, FTmp.Size);
   RMSNormRows(FTmp, Hd, FConfig.RmsNormEps, FConvNorm[L]);
-  for t := 0 to FTmp.Size - 1 do FTmp.FData[t] := SiLU(FTmp.FData[t]);
+  SiLUInPlace(FTmp, FT2);
   FLinEnd[L].Run(FOps, FTmp, FT);
   FX.Add(FT);
 end;
 
 procedure TGemma4AudioTower.Encode(Mel: TNNetVolume;
-  const Mask: TGemma4BoolArray; SoftTokens: TNNetVolume);
+  const Mask: TNeuralBooleanArray; SoftTokens: TNNetVolume);
 var
   T0, F0, T1, F1, T2, F2, i, c, L, Hd, NValid, Row: integer;
-  Valid1, Valid2: TGemma4BoolArray;
+  Valid1, Valid2: TNeuralBooleanArray;
   A, B, Valid: TNNetVolume;
   G: TNeuralFloat;
 begin
@@ -1570,15 +1572,15 @@ begin
     FeedForward(L, true);
     // attention block
     FT.Copy(FX);
-    ClampVolume(FT, -G, G);
+    TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPreAttn[L]);
     SelfAttention(L, Valid2);
-    ClampVolume(FT, -G, G);
+    TNNetVolume.ClampAbs(FPtr(FT), G, FT.Size);
     RMSNormRows(FT, Hd, FConfig.RmsNormEps, FPostAttn[L]);
     FX.Add(FT);
     LightConv(L);
     FeedForward(L, false);
-    ClampVolume(FX, -G, G);
+    TNNetVolume.ClampAbs(FPtr(FX), G, FX.Size);
     RMSNormRows(FX, Hd, FConfig.RmsNormEps, FNormOut[L]);
   end;
   FOps.PointwiseConv(FX, FT, FOutputProj);
@@ -1706,16 +1708,41 @@ begin
   Result := TNNetEmbedding(Net.Layers[1]);
 end;
 
+// Gemma4StreamStep on a window volume InV of the net's width: fills it from
+// TokenIds[FirstPos..], arms the soft tokens, steps.
+procedure Gemma4StepWindow(Session: TNNetStreamingDecoder; InV: TNNetVolume;
+  const TokenIds: array of integer; FirstPos: integer;
+  const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
+  var ImageCursor, AudioCursor: integer; ToHidden: boolean);
+var
+  Emb: TNNetEmbedding;
+  i, Count: integer;
+begin
+  Emb := Gemma4TextEmbedding(Session.Net);
+  Count := InV.SizeX;
+  for i := 0 to Count - 1 do
+    if Gemma4IsPlaceholder(Config, TokenIds[FirstPos + i]) then
+      InV.FData[i] := Config.Text.PadTokenId
+    else InV.FData[i] := TokenIds[FirstPos + i];
+  Emb.ClearRowOverrides();
+  Gemma4ArmSoftTokens(Emb, TokenIds, FirstPos, Count, Config, ImageTokens,
+    AudioTokens, ImageCursor, AudioCursor);
+  try
+    if ToHidden then Session.StepForwardToHidden(InV, FirstPos)
+    else Session.StepForward(InV, FirstPos);
+  finally
+    Emb.ClearRowOverrides();   // consumed by the forward; dropped on error
+  end;
+end;
+
 procedure Gemma4StreamStep(Session: TNNetStreamingDecoder;
   const TokenIds: array of integer; FirstPos, Count: integer;
   const Config: TGemma4MultimodalConfig; ImageTokens, AudioTokens: TNNetVolume;
   var ImageCursor, AudioCursor: integer; ToHidden: boolean);
 var
-  Emb: TNNetEmbedding;
   InV: TNNetVolume;
-  i, W: integer;
+  W: integer;
 begin
-  Emb := Gemma4TextEmbedding(Session.Net);
   W := Session.Net.Layers[0].Output.SizeX;
   // a short window would leave pad rows in the KV cache
   if (Count <> W) or (FirstPos < 0) or
@@ -1724,19 +1751,8 @@ begin
       IntToStr(W) + ').');
   InV := TNNetVolume.Create(W, 1, 1);
   try
-    for i := 0 to Count - 1 do
-      if Gemma4IsPlaceholder(Config, TokenIds[FirstPos + i]) then
-        InV.FData[i] := Config.Text.PadTokenId
-      else InV.FData[i] := TokenIds[FirstPos + i];
-    Emb.ClearRowOverrides();
-    Gemma4ArmSoftTokens(Emb, TokenIds, FirstPos, Count, Config, ImageTokens,
-      AudioTokens, ImageCursor, AudioCursor);
-    try
-      if ToHidden then Session.StepForwardToHidden(InV, FirstPos)
-      else Session.StepForward(InV, FirstPos);
-    finally
-      Emb.ClearRowOverrides();   // consumed by the forward; dropped on error
-    end;
+    Gemma4StepWindow(Session, InV, TokenIds, FirstPos, Config, ImageTokens,
+      AudioTokens, ImageCursor, AudioCursor, ToHidden);
   finally
     InV.Free;
   end;
@@ -1748,65 +1764,77 @@ function Gemma4StreamPrefill(const Sessions: array of TNNetStreamingDecoder;
   var ImageCursor, AudioCursor: integer;
   Snap: TNNetDecoderSessionSnapshot): integer;
 var
-  Last, Active, s, W, Pos, N: integer;
+  LastSession, SessionPos, Width, TokenCount: integer;
+  EntryImageCursor, EntryAudioCursor: integer;
   OwnSnap: TNNetDecoderSessionSnapshot;
+  ActiveSession: TNNetStreamingDecoder;
+  Windows: array of TNNetVolume;
+  WindowsFed: array of integer;
 
-  // carries the live state of ids 0..Pos-1 from Sessions[Active] to
-  // Sessions[Target]
-  procedure MoveTo(Target: integer);
+  procedure StepWindow(Session: TNNetStreamingDecoder; Window: TNNetVolume;
+    WindowFirstPos: integer);
   begin
-    if Target = Active then exit;
-    if Pos = 0 then Sessions[Target].Reset()
-    else
-    begin
-      if Snap = nil then
-      begin
-        OwnSnap := TNNetDecoderSessionSnapshot.Create;
-        Snap := OwnSnap;
-      end;
-      Sessions[Active].SnapshotInto(Snap, N);
-      Sessions[Target].RestoreSnapshot(Snap);
-    end;
-    Active := Target;
+    Gemma4StepWindow(Session, Window, TokenIds, WindowFirstPos, Config,
+      ImageTokens, AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
   end;
 
 begin
   Result := 0;
-  Last := High(Sessions);
-  N := Length(TokenIds);
-  if Last < 0 then MMError('no sessions to prefill with.');
-  if Sessions[Last].Net.Layers[0].Output.SizeX <> 1 then
+  LastSession := High(Sessions);
+  TokenCount := Length(TokenIds);
+  if LastSession < 0 then MMError('no sessions to prefill with.');
+  if Sessions[LastSession].Net.Layers[0].Output.SizeX <> 1 then
     MMError('the last prefill session must be the SeqLen-1 decode session.');
-  if (FirstPos < 0) or (FirstPos >= N) then
+  if (FirstPos < 0) or (FirstPos >= TokenCount) then
     MMError('nothing to prefill from position ' + IntToStr(FirstPos) + '.');
+  // the fused attention only prints on a cache overflow, then reads past it
+  for SessionPos := 0 to LastSession do
+    if Sessions[SessionPos].MaxCacheLen() < TokenCount then
+      MMError('prefill session ' + IntToStr(SessionPos) + ' caches ' +
+        IntToStr(Sessions[SessionPos].MaxCacheLen()) + ' ids, the prompt has ' +
+        IntToStr(TokenCount) + '.');
+  for SessionPos := 0 to LastSession - 1 do
+  begin
+    Width := Sessions[SessionPos].Net.Layers[0].Output.SizeX;
+    if Width < 2 then
+      MMError('a wider prefill session has width ' + IntToStr(Width) + '.');
+  end;
   OwnSnap := nil;
+  if Snap = nil then
+  begin
+    OwnSnap := TNNetDecoderSessionSnapshot.Create;
+    Snap := OwnSnap;
+  end;
+  SetLength(Windows, LastSession + 1);
+  SetLength(WindowsFed, LastSession + 1);
+  EntryImageCursor := ImageCursor;
+  EntryAudioCursor := AudioCursor;
+  ActiveSession := Sessions[LastSession];
   try
-    Pos := FirstPos;
-    Active := Last;
-    if Pos = 0 then Sessions[Last].Reset();
-    for s := 0 to Last - 1 do
-    begin
-      W := Sessions[s].Net.Layers[0].Output.SizeX;
-      if W < 2 then
-        MMError('a wider prefill session has width ' + IntToStr(W) + '.');
+    for SessionPos := 0 to LastSession do
+      Windows[SessionPos] := TNNetVolume.Create(
+        Sessions[SessionPos].Net.Layers[0].Output.SizeX, 1, 1);
+    try
+      if FirstPos = 0 then ActiveSession.Reset();
       // the last prompt id is left to the SeqLen-1 session, for its logits
-      while N - 1 - Pos >= W do
-      begin
-        MoveTo(s);
-        Gemma4StreamStep(Sessions[s], TokenIds, Pos, W, Config, ImageTokens,
-          AudioTokens, ImageCursor, AudioCursor, {ToHidden=}true);
-        Inc(Pos, W);
-        Inc(Result, W);
-      end;
+      FeedPrefillLadder(Sessions, Windows, TokenIds, FirstPos, TokenCount - 1,
+        TokenCount, Snap, ActiveSession, WindowsFed, nil, @StepWindow);
+      Gemma4StepWindow(ActiveSession, Windows[LastSession], TokenIds,
+        TokenCount - 1, Config, ImageTokens, AudioTokens, ImageCursor,
+        AudioCursor, {ToHidden=}false);
+    except
+      // While a twin holds the state the last session is untouched; once it
+      // has stepped, the rows it appended are cut off.
+      if ActiveSession = Sessions[LastSession] then
+        ActiveSession.TruncateTo(FirstPos);
+      ImageCursor := EntryImageCursor;
+      AudioCursor := EntryAudioCursor;
+      raise;
     end;
-    MoveTo(Last);
-    while Pos < N do
-    begin
-      Gemma4StreamStep(Sessions[Last], TokenIds, Pos, 1, Config, ImageTokens,
-        AudioTokens, ImageCursor, AudioCursor, {ToHidden=}Pos < N - 1);
-      Inc(Pos);
-    end;
+    for SessionPos := 0 to LastSession - 1 do
+      Inc(Result, WindowsFed[SessionPos] * Windows[SessionPos].SizeX);
   finally
+    for SessionPos := 0 to LastSession do Windows[SessionPos].Free;
     OwnSnap.Free;
   end;
 end;

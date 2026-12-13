@@ -37,7 +37,7 @@ type
 
   TTestNeuralNumerical = class(TTestCase)
   private
-    // Last message a test's TEasyOpenCL.ErrorProc hook received.
+    // Last message a test's ErrorProc hook (TEasyOpenCL, a layer) received.
     FLastCompileError: string;
     // Shared body of the TNNetCausalConv1D (Centred=false) and TNNetTDNNConv1D
     // OpenCL parity tests; Cases holds 7 integers per case (see the callers).
@@ -96,6 +96,9 @@ type
     // Shared check for the reparameterised convs: one per-sample step moves the
     // raw weights exactly as a batch-mode step flushed by UpdateWeights.
     procedure CheckReparamConvTrainsWithoutBatchUpdate(pSpectral: boolean);
+    // Token ids -1, -1000000, VocabSize, VocabSize + 1, 3e9, 2^32 and 0 through
+    // both embedding classes, EncodeZero 0 and 1, FP32 (one training step) and int8.
+    procedure CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean);
   published
     // Convolution numerical tests with known weights
     procedure TestConvolutionNumericalValues;
@@ -1222,6 +1225,29 @@ type
     // and int8, vs CPU; and its resident chain with ForceOpenCL off.
     procedure TokenAndPositionalEmbeddingOpenCLParity;
     procedure TokenAndPositionalEmbeddingResidentChainOpenCL;
+    // Both gathers under ForceOpenCL, trainable: a pad (token 0, EncodeZero=0)
+    // after token 7 at one position trains no vocab row with the pad's error.
+    procedure EmbeddingPadTrainsNoRowOpenCL;
+    // Both gathers under ForceOpenCL, trainable: the forward after a training
+    // step gathers the updated row, in immediate and in batch update.
+    procedure EmbeddingOpenCLGathersUpdatedRow;
+    // ForceOpenCL, trainable: the forward after a training step adds the
+    // updated position table, in immediate and in batch update.
+    procedure LearnedPositionalEmbeddingOpenCLReadsUpdatedTable;
+    // PositionOffset 2: one step trains the table rows the forward added
+    // (2..4), in immediate and in batch update; no other row moves.
+    procedure LearnedPositionalEmbeddingTrainsOffsetRows;
+    // Inference on OpenCL, a training step on the CPU, inference again: the
+    // transposed conv reads the updated weights, in immediate and batch update.
+    procedure DeconvolutionOpenCLReadsUpdatedWeights;
+    // CPU: a training step, then the inference-only GEMM forward (which reads
+    // FConcatedWeights) matches a fresh net holding the updated weights.
+    procedure DeconvolutionCPUGemmReadsUpdatedWeights;
+    // A negative token id gives a zero output row and trains no row, whatever
+    // EncodeZero says; an id >= VocabSize reads and trains row 0 only with
+    // EncodeZero. Host gather, then the OpenCL gather under ForceOpenCL.
+    procedure EmbeddingNegativeTokenIsSkipped;
+    procedure EmbeddingNegativeTokenIsSkippedOpenCL;
     // OpenCL contiguous-group softmax forward offload parity (vs CPU) for the
     // softmax head layers TNNetPointwiseSoftMax (per-token, GroupLen=Depth) and
     // TNNetSoftMax (whole-volume, GroupLen=Size).
@@ -2028,6 +2054,9 @@ type
     procedure TestDisentangledAttentionC2PCacheGradientCheck;
     procedure TestALiBiSlopeMatchesReference;
     procedure TestALiBiAttentionGradientCheck;
+    // Input gradient of T5 and ALiBi attention under a sliding window, causal
+    // and non-causal, over a row longer than one 8-wide AVX2 block.
+    procedure TestT5AndALiBiAttentionWindowGradientCheck;
     procedure TestALiBiAttentionZeroSlopeMatchesSDPA;
     procedure TestALiBiAttentionSerializationRoundTrip;
     procedure TestMultiHeadSelfAttentionALiBiShapes;
@@ -27157,6 +27186,26 @@ begin
     Input.Free;
     Desired.Free;
   end;
+end;
+
+procedure TTestNeuralNumerical.TestT5AndALiBiAttentionWindowGradientCheck;
+const
+  SeqLen = 10;
+  Dk = 4;
+  Window = 3;
+begin
+  SingleLayerInputGradientCheck(Self,
+    TNNetT5RelPosBiasAttention.Create(Dk, {Causal=}false, 8, 16, Window),
+    'T5 non-causal window', SeqLen, 1, 3 * Dk);
+  SingleLayerInputGradientCheck(Self,
+    TNNetT5RelPosBiasAttention.Create(Dk, {Causal=}true, 8, 16, Window),
+    'T5 causal window', SeqLen, 1, 3 * Dk);
+  SingleLayerInputGradientCheck(Self,
+    TNNetALiBiAttention.Create(Dk, {Causal=}false, {Slope=}0.37, Window),
+    'ALiBi non-causal window', SeqLen, 1, 3 * Dk);
+  SingleLayerInputGradientCheck(Self,
+    TNNetALiBiAttention.Create(Dk, {Causal=}true, {Slope=}0.37, Window),
+    'ALiBi causal window', SeqLen, 1, 3 * Dk);
 end;
 
 procedure TTestNeuralNumerical.TestALiBiAttentionZeroSlopeMatchesSDPA;
@@ -97165,6 +97214,625 @@ begin
       OutCPU.Free; Input.Free; NN.Free;
     end;
   end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: TNNetEmbedding.ComputeOpenCL recorded the token of a gathered row
+// for Backpropagate but not that of a pad, so the pad's error trained the token
+// the previous forward had at that position. Coded by Claude (AI).
+procedure TTestNeuralNumerical.EmbeddingPadTrainsNoRowOpenCL;
+{$IFDEF OpenCL}
+const
+  SeqLen = 3;
+  VocabSize = 10;
+  EmbSize = 4;
+  StaleToken = 7;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Embed: TNNetEmbedding;
+  W: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  d, Pass: integer;
+  Prefix: string;
+  StaleRow: array[0..EmbSize - 1] of TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for Pass := 0 to 1 do
+  begin
+    RandSeed := 424242 + Pass;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutError := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, 1, 1));
+      if Pass = 1 then
+      begin
+        Prefix := 'TokenAndPositional OpenCL: ';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetTokenAndPositionalEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end
+      else
+      begin
+        Prefix := 'Embedding OpenCL: ';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end;
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      W := Embed.Neurons[0].Weights;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        Input.Raw[0] := 3; Input.Raw[1] := StaleToken; Input.Raw[2] := 5;
+        NN.Compute(Input);
+        OutError.Fill(0);
+        for d := 0 to EmbSize - 1 do OutError[1, 0, d] := 1;
+        NN.BackpropagateFromOutputError(OutError);
+        for d := 0 to EmbSize - 1 do StaleRow[d] := W[StaleToken, 0, d];
+        Input.Raw[1] := 0;
+        NN.Compute(Input);
+        AssertTrue(Prefix + 'the gather must run on OpenCL',
+          Embed.ForwardGPUCnt >= 2);
+        for d := 0 to EmbSize - 1 do
+          AssertEquals(Prefix + 'pad output row element ' + IntToStr(d),
+            0.0, Embed.Output[1, 0, d], 0.0);
+        NN.BackpropagateFromOutputError(OutError);
+        for d := 0 to EmbSize - 1 do
+          AssertEquals(Prefix + 'row of the previous token, weight ' +
+            IntToStr(d), StaleRow[d], W[StaleToken, 0, d], 0.0);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: an immediate-update TNNetEmbedding.Backpropagate wrote the host
+// table without AfterWeightUpdate, so the next OpenCL gather read the resident
+// pre-update table. Coded by Claude (AI).
+procedure TTestNeuralNumerical.EmbeddingOpenCLGathersUpdatedRow;
+{$IFDEF OpenCL}
+const
+  SeqLen = 3;
+  VocabSize = 10;
+  EmbSize = 4;
+  Token = 7;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Embed: TNNetEmbedding;
+  W: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  d, Pass: integer;
+  Positional, BatchUpdate: boolean;
+  Prefix: string;
+  RowBefore, OutputBefore: array[0..EmbSize - 1] of TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for Pass := 0 to 3 do
+  begin
+    Positional := Odd(Pass);
+    BatchUpdate := Pass >= 2;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutError := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, 1, 1));
+      if Positional then
+      begin
+        Prefix := 'TokenAndPositional';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetTokenAndPositionalEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end
+      else
+      begin
+        Prefix := 'Embedding';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(
+          VocabSize, EmbSize, {EncodeZero=}0, 0.5)));
+      end;
+      if BatchUpdate then Prefix := Prefix + ' batch: ' else Prefix := Prefix + ' immediate: ';
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      W := Embed.Neurons[0].Weights;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        Input.Raw[0] := 3; Input.Raw[1] := Token; Input.Raw[2] := 5;
+        NN.Compute(Input);
+        for d := 0 to EmbSize - 1 do
+        begin
+          RowBefore[d] := W[Token, 0, d];
+          OutputBefore[d] := Embed.Output[1, 0, d];
+        end;
+        OutError.Fill(0);
+        for d := 0 to EmbSize - 1 do OutError[1, 0, d] := 1;
+        NN.BackpropagateFromOutputError(OutError);
+        if BatchUpdate then NN.UpdateWeights();
+        AssertEquals(Prefix + 'the step moves vocab row ' + IntToStr(Token),
+          -0.1, W[Token, 0, 0] - RowBefore[0], 1e-6);
+        NN.Compute(Input);
+        AssertTrue(Prefix + 'the gather must run on OpenCL',
+          Embed.ForwardGPUCnt >= 2);
+        // The positional row is the same in both forwards, so the output row
+        // moves exactly as the vocab row did.
+        for d := 0 to EmbSize - 1 do
+          AssertEquals(Prefix + 'output row moves with vocab row ' +
+            IntToStr(Token) + ', element ' + IntToStr(d),
+            W[Token, 0, d] - RowBefore[d],
+            Embed.Output[1, 0, d] - OutputBefore[d], 1e-6);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+// Regression: an immediate-update TNNetLearnedPositionalEmbedding.Backpropagate
+// wrote the host table without AfterWeightUpdate, so the next OpenCL forward
+// added the resident pre-update table. Coded by Claude (AI).
+procedure TTestNeuralNumerical.LearnedPositionalEmbeddingOpenCLReadsUpdatedTable;
+{$IFDEF OpenCL}
+const
+  SeqLen = 3;
+  Depth = 4;
+  Position = 1;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Positional: TNNetLayer;
+  W: TNNetVolume;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  d: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  RowBefore, OutputBefore: array[0..Depth - 1] of TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, Depth);
+    OutError := TNNetVolume.Create(SeqLen, 1, Depth);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, Depth));
+      Positional := NN.AddLayer(TNNetLearnedPositionalEmbedding.Create(SeqLen, 0.5));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      W := Positional.Neurons[0].Weights;
+      NN.ForceOpenCL(True);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      try
+        Input.Fill(0.25);
+        NN.Compute(Input);
+        for d := 0 to Depth - 1 do
+        begin
+          RowBefore[d] := W[Position, 0, d];
+          OutputBefore[d] := Positional.Output[Position, 0, d];
+        end;
+        OutError.Fill(0);
+        for d := 0 to Depth - 1 do OutError[Position, 0, d] := 1;
+        NN.BackpropagateFromOutputError(OutError);
+        if BatchUpdate then NN.UpdateWeights();
+        AssertEquals(Prefix + 'the step moves table row ' + IntToStr(Position),
+          -0.1, W[Position, 0, 0] - RowBefore[0], 1e-6);
+        NN.Compute(Input);
+        AssertEquals(Prefix + 'both forwards must run on OpenCL', 2,
+          Positional.ForwardGPUCnt);
+        for d := 0 to Depth - 1 do
+          AssertEquals(Prefix + 'output row moves with table row ' +
+            IntToStr(Position) + ', element ' + IntToStr(d),
+            W[Position, 0, d] - RowBefore[d],
+            Positional.Output[Position, 0, d] - OutputBefore[d], 1e-6);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.LearnedPositionalEmbeddingTrainsOffsetRows;
+const
+  SeqLen = 3;
+  Depth = 2;
+  MaxPosition = 6;
+  Offset = 2;
+var
+  NN: TNNet;
+  Input, OutError, TableBefore: TNNetVolume;
+  Positional: TNNetLearnedPositionalEmbedding;
+  W: TNNetVolume;
+  Row, TokenPos, d: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  ExpectedMove: TNeuralFloat;
+begin
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, Depth);
+    OutError := TNNetVolume.Create(SeqLen, 1, Depth);
+    TableBefore := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, Depth));
+      Positional := TNNetLearnedPositionalEmbedding(NN.AddLayer(
+        TNNetLearnedPositionalEmbedding.Create(MaxPosition, 0.5)));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      Positional.PositionOffset := Offset;
+      W := Positional.Neurons[0].Weights;
+      TableBefore.Copy(W);
+      Input.Fill(0.25);
+      NN.Compute(Input);
+      // Error TokenPos + 1 at sequence position TokenPos.
+      for TokenPos := 0 to SeqLen - 1 do
+        for d := 0 to Depth - 1 do
+          OutError[TokenPos, 0, d] := TokenPos + 1;
+      NN.BackpropagateFromOutputError(OutError);
+      if BatchUpdate then NN.UpdateWeights();
+      for Row := 0 to MaxPosition - 1 do
+      begin
+        if (Row >= Offset) and (Row < Offset + SeqLen)
+          then ExpectedMove := -0.1 * (Row - Offset + 1)
+          else ExpectedMove := 0;
+        for d := 0 to Depth - 1 do
+          AssertEquals(Prefix + 'table row ' + IntToStr(Row) + ' element ' +
+            IntToStr(d), ExpectedMove, W[Row, 0, d] - TableBefore[Row, 0, d], 1e-6);
+      end;
+    finally
+      TableBefore.Free; OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+
+// Regression: an immediate-update TNNetDeconvolution.Backpropagate stepped the
+// neurons without AfterWeightUpdate, so the next OpenCL forward kept the
+// resident pre-update weights. Coded by Claude (AI).
+procedure TTestNeuralNumerical.DeconvolutionOpenCLReadsUpdatedWeights;
+{$IFDEF OpenCL}
+var
+  NN, NNCPU: TNNet;
+  Input, OutError: TNNetVolume;
+  Deconv, DeconvCPU: TNNetLayer;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pos, MaxPos: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  WeightBefore: TNeuralFloat;
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    RandSeed := 20261213;
+    NN := TNNet.Create();
+    NNCPU := TNNet.Create();
+    Input := TNNetVolume.Create(3, 3, 2);
+    OutError := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(3, 3, 2));
+      Deconv := NN.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 1, 1));
+      NNCPU.AddLayer(TNNetInput.Create(3, 3, 2));
+      DeconvCPU := NNCPU.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 1, 1));
+      MaxPos := Input.Size - 1;
+      for Pos := 0 to MaxPos do Input.Raw[Pos] := Sin(Pos * 0.7);
+      // The OpenCL transposed conv runs inference-only, so the step happens in
+      // between two inference forwards.
+      NN.SetTrainable(False, False);
+      NN.EnableOpenCL(PlatformId, DeviceId);
+      NN.ForceOpenCL(True);
+      try
+        NN.Compute(Input);
+        NN.SetTrainable(True, False);
+        NN.SetLearningRate(0.1, 0);
+        NN.SetL2Decay(0);
+        NN.SetBatchUpdate(BatchUpdate);
+        NN.Compute(Input);
+        WeightBefore := Deconv.Neurons[0].Weights.Raw[0];
+        OutError.ReSize(Deconv.Output);
+        OutError.Fill(0.5);
+        NN.BackpropagateFromOutputError(OutError);
+        if BatchUpdate then NN.UpdateWeights();
+        AssertTrue(Prefix + 'the step moves the weights',
+          Abs(Deconv.Neurons[0].Weights.Raw[0] - WeightBefore) > 1e-3);
+        NN.SetTrainable(False, False);
+        NN.Compute(Input);
+        AssertEquals(Prefix + 'both inference forwards must run on OpenCL', 2,
+          Deconv.ForwardGPUCnt);
+        Deconv.ForceOutputOnRAM();
+        NNCPU.CopyWeights(NN);
+        NNCPU.Compute(Input);
+        AssertEquals(Prefix + 'output size', DeconvCPU.Output.Size,
+          Deconv.Output.Size);
+        MaxPos := Deconv.Output.Size - 1;
+        for Pos := 0 to MaxPos do
+          AssertEquals(Prefix + 'output element ' + IntToStr(Pos) +
+            ' matches the CPU forward of the updated weights',
+            DeconvCPU.Output.Raw[Pos], Deconv.Output.Raw[Pos], 1e-4);
+      finally
+        NN.ForceOpenCL(False);
+      end;
+    finally
+      OutError.Free; Input.Free; NNCPU.Free; NN.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralNumerical.DeconvolutionCPUGemmReadsUpdatedWeights;
+var
+  NN, NNFresh: TNNet;
+  Input, OutError, WeightsBefore: TNNetVolume;
+  Deconv, DeconvFresh: TNNetLayer;
+  Pos, MaxPos: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+begin
+  for BatchUpdate := false to true do
+  begin
+    if BatchUpdate then Prefix := 'batch: ' else Prefix := 'immediate: ';
+    RandSeed := 20261213;
+    NN := TNNet.Create();
+    NNFresh := TNNet.Create();
+    Input := TNNetVolume.Create(3, 3, 2);
+    OutError := TNNetVolume.Create();
+    WeightsBefore := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(3, 3, 2));
+      Deconv := NN.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 2, 0));
+      NNFresh.AddLayer(TNNetInput.Create(3, 3, 2));
+      DeconvFresh := NNFresh.AddLayer(TNNetDeconvolutionLinear.Create(2, 3, 2, 0));
+      MaxPos := Input.Size - 1;
+      for Pos := 0 to MaxPos do Input.Raw[Pos] := Sin(Pos * 0.7);
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      NN.Compute(Input);
+      WeightsBefore.Copy(Deconv.Neurons[0].Weights);
+      OutError.ReSize(Deconv.Output);
+      OutError.Fill(0.5);
+      NN.BackpropagateFromOutputError(OutError);
+      if BatchUpdate then NN.UpdateWeights();
+      AssertTrue(Prefix + 'the step moves the weights',
+        Deconv.Neurons[0].Weights.SumDiff(WeightsBefore) > 1e-3);
+      // Inference-only and not low-memory: the forward takes the CPU GEMM.
+      NN.SetTrainable(False, False);
+      NN.Compute(Input);
+      NNFresh.CopyWeights(NN);
+      NNFresh.Compute(Input);
+      AssertEquals(Prefix + 'output size', DeconvFresh.Output.Size,
+        Deconv.Output.Size);
+      MaxPos := Deconv.Output.Size - 1;
+      for Pos := 0 to MaxPos do
+        AssertEquals(Prefix + 'output element ' + IntToStr(Pos) +
+          ' matches the per-neuron forward of the updated weights',
+          DeconvFresh.Output.Raw[Pos], Deconv.Output.Raw[Pos], 1e-4);
+    finally
+      WeightsBefore.Free; OutError.Free; Input.Free; NNFresh.Free; NN.Free;
+    end;
+  end;
+end;
+
+procedure TTestNeuralNumerical.CheckEmbeddingOutOfRangeTokens(UseOpenCL: boolean);
+const
+  VocabSize = 10;
+  EmbSize = 4;
+  SeqLen = 8;
+  TrainedToken = 3;
+  // 3e9 and 2^32 are past High(integer); 2^32 is the last id >= VocabSize.
+  csTokens: array[0..SeqLen - 1] of Int64 =
+    (TrainedToken, -1, -1000000, VocabSize, VocabSize + 1, 3000000000,
+     4294967296, 0);
+var
+  NN: TNNet;
+  Input, OutError, TableBefore, Expected: TNNetVolume;
+  Embed: TNNetEmbedding;
+  W: TNNetVolume;
+  {$IFDEF OpenCL}
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  {$ENDIF}
+  Pass, TokenPos, Row, d, ZeroRowTokens: integer;
+  Positional, EncodeZero, Int8: boolean;
+  Prefix: string;
+  ExpectedMove: TNeuralFloat;
+
+  function GatheredRow(TokenId: Int64): integer;
+  begin
+    if TokenId < 0 then exit(-1);
+    if TokenId >= VocabSize then TokenId := 0;
+    if (TokenId = 0) and not EncodeZero then exit(-1);
+    Result := TokenId;
+  end;
+
+begin
+  {$IFDEF OpenCL}
+  if UseOpenCL and not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  {$ENDIF}
+  for Pass := 0 to 7 do
+  begin
+    Positional := Odd(Pass);
+    EncodeZero := Odd(Pass shr 1);
+    Int8 := Pass >= 4;
+    RandSeed := 20261213 + Pass;
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(SeqLen, 1, 1);
+    OutError := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    TableBefore := TNNetVolume.Create();
+    Expected := TNNetVolume.Create(SeqLen, 1, EmbSize);
+    try
+      NN.AddLayer(TNNetInput.Create(SeqLen, 1, 1, 1));
+      if Positional then
+      begin
+        Prefix := 'TokenAndPositional';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetTokenAndPositionalEmbedding.Create(
+          VocabSize, EmbSize, Ord(EncodeZero), 0.5)));
+      end
+      else
+      begin
+        Prefix := 'Embedding';
+        Embed := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(
+          VocabSize, EmbSize, Ord(EncodeZero), 0.5)));
+      end;
+      Prefix := Prefix + ' EncodeZero=' + IntToStr(Ord(EncodeZero));
+      if Int8 then Prefix := Prefix + ' int8';
+      if UseOpenCL then Prefix := Prefix + ' OpenCL';
+      Prefix := Prefix + ': ';
+      // Every id >= VocabSize reports through ErrorProc by design.
+      Embed.ErrorProc := @Self.CaptureCompileError;
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      W := Embed.Neurons[0].Weights;
+      // Expected row t: the gathered FP32 vocab row plus positional row t, or a
+      // zero row for a skipped token. A forward of TrainedToken at every
+      // position yields the positional rows.
+      Expected.Fill(0);
+      if Positional then
+      begin
+        Input.Fill(TrainedToken);
+        NN.Compute(Input);
+        for TokenPos := 0 to SeqLen - 1 do
+          for d := 0 to EmbSize - 1 do
+            Expected[TokenPos, 0, d] := Embed.Output[TokenPos, 0, d] -
+              W[TrainedToken, 0, d];
+      end;
+      for TokenPos := 0 to SeqLen - 1 do
+      begin
+        Input.Raw[TokenPos] := csTokens[TokenPos];
+        Row := GatheredRow(csTokens[TokenPos]);
+        for d := 0 to EmbSize - 1 do
+          if Row < 0 then Expected[TokenPos, 0, d] := 0
+          else Expected[TokenPos, 0, d] := Expected[TokenPos, 0, d] + W[Row, 0, d];
+      end;
+      if Int8 then Embed.QuantizeWeightsInt8();
+      {$IFDEF OpenCL}
+      if UseOpenCL then
+      begin
+        NN.ForceOpenCL(True);
+        NN.EnableOpenCL(PlatformId, DeviceId);
+      end;
+      {$ENDIF}
+      try
+        FLastCompileError := '';
+        NN.Compute(Input);
+        AssertTrue(Prefix + 'id 4294967296 is reported, got "' +
+          FLastCompileError + '"', Pos('4294967296', FLastCompileError) > 0);
+        {$IFDEF OpenCL}
+        if UseOpenCL then
+        begin
+          AssertTrue(Prefix + 'the gather must run on OpenCL',
+            Embed.ForwardGPUCnt >= 1);
+          Embed.ForceOutputOnRAM();
+        end;
+        {$ENDIF}
+        for TokenPos := 0 to SeqLen - 1 do
+          for d := 0 to EmbSize - 1 do
+            if GatheredRow(csTokens[TokenPos]) < 0 then
+              AssertEquals(Prefix + 'zero row for id ' +
+                IntToStr(csTokens[TokenPos]) + ', element ' + IntToStr(d),
+                0.0, Embed.Output[TokenPos, 0, d], 0.0)
+            else
+              // int8 codes round each element by at most half a step.
+              AssertEquals(Prefix + 'gathered row for id ' +
+                IntToStr(csTokens[TokenPos]) + ', element ' + IntToStr(d),
+                Expected[TokenPos, 0, d], Embed.Output[TokenPos, 0, d], 0.01);
+        if Int8 then continue;
+        // One immediate step with error 1 everywhere: a row moves by -0.1 per
+        // token that gathered it, and no other row moves.
+        TableBefore.Copy(W);
+        OutError.Fill(1);
+        NN.BackpropagateFromOutputError(OutError);
+        ZeroRowTokens := 0;
+        for TokenPos := 0 to SeqLen - 1 do
+          if GatheredRow(csTokens[TokenPos]) = 0 then Inc(ZeroRowTokens);
+        for Row := 0 to VocabSize - 1 do
+        begin
+          if Row = TrainedToken then ExpectedMove := -0.1
+          else if Row = 0 then ExpectedMove := -0.1 * ZeroRowTokens
+          else ExpectedMove := 0;
+          for d := 0 to EmbSize - 1 do
+            AssertEquals(Prefix + 'vocab row ' + IntToStr(Row) + ' element ' +
+              IntToStr(d) + ' after one step', ExpectedMove,
+              W[Row, 0, d] - TableBefore[Row, 0, d], 1e-6);
+        end;
+      finally
+        {$IFDEF OpenCL} if UseOpenCL then NN.ForceOpenCL(False); {$ENDIF}
+      end;
+    finally
+      Expected.Free; TableBefore.Free; OutError.Free; Input.Free; NN.Free;
+    end;
+  end;
+end;
+
+// Regression: with EncodeZero a negative token id gathered vocab row -1 (or
+// further below the table) on the host paths. Coded by Claude (AI).
+procedure TTestNeuralNumerical.EmbeddingNegativeTokenIsSkipped;
+begin
+  CheckEmbeddingOutOfRangeTokens({UseOpenCL=}false);
+end;
+
+procedure TTestNeuralNumerical.EmbeddingNegativeTokenIsSkippedOpenCL;
+{$IFDEF OpenCL}
+begin
+  CheckEmbeddingOutOfRangeTokens({UseOpenCL=}true);
 end;
 {$ELSE}
 begin

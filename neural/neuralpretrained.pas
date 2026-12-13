@@ -586,7 +586,7 @@ procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
   Scale: TNeuralFloat = 1.0; RotaryDims: integer = 0;
   SrcRowBase: integer = 0; SrcRows: integer = 0;
   pFlatSlabRows: boolean = false; pDeferFlush: boolean = false;
-  pSrcSlab: TNNetVolume = nil);
+  pSrcSlab: TNNetVolume = nil; RotateHalfDim: integer = 0);
 
 // Opens the checkpoint at FileName with the reader matching its format:
 // a ".bin" extension - or a ".bin.index.json" sharded-checkpoint index
@@ -7818,36 +7818,21 @@ type
                                 // ('model.language_model.' on the composite)
   end;
 
-// Reads a HF Gemma 4 config.json: either the composite (model_type "gemma4",
-// the text decoder under "text_config") or a bare "gemma4_text" config.
-// Defaults follow Gemma4TextConfig (layer_types: sliding iff (i+1) mod 6 <> 0
-// with the last layer forced to full_attention; per_layer_config absent =
-// full layers get global_head_dim (512) / num_global_key_value_heads).
-// Rejected: enable_moe_block, attention_k_eq_v, use_bidirectional_attention
-// = "all", attention_bias, a hidden_activation other than gelu_pytorch_tanh,
-// a rope_type other than "default"/"proportional", and layers of the same
-// type with different head_dim (RoPE is per layer type).
+// Reads a composite "gemma4" (text_config) or bare "gemma4_text" config.json
+// with the Gemma4TextConfig defaults; raises on the unsupported variants.
 function ReadGemma4ConfigFromJSONFile(const FileName: string): TGemma4Config;
 
 function Gemma4ConfigToString(const Config: TGemma4Config): string;
 
-// Builds the Gemma 4 causal LM described by Config and loads its weights
-// from FileName (a .safetensors file or a sharded .index.json). pSeqLen = 0
-// uses 512. Tensors OUTSIDE the detected text prefix (the vision / audio
-// towers and their embedders) are skipped; an unexpected tensor INSIDE it is
-// rejected. pWeightOwner: as BuildEmbeddingGemma2FromSafeTensorsWithConfig -
-// the graph only, every weight layer linked to the owner's (one loaded net,
-// any number of per-width twins).
+// Builds the causal LM of Config from FileName (pSeqLen 0 = 512), skipping
+// tensors outside the text prefix; pWeightOwner: graph only, weights linked.
 function BuildGemma4FromSafeTensorsWithConfig(const FileName: string;
   var Config: TGemma4Config; pSeqLen: integer = 0;
   pTrainable: boolean = true; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil): TNNet;
 
-// Largest element count one PLE token table (vocab_size_per_layer_input x
-// layers*hidden_size_per_layer_input) may hold before the builder splits it
-// into column parts of whole layers (TNNetVolume indexes with a 32-bit
-// integer: E4B's 262144 x 10752 table is 2.8e9). Lower it only to exercise
-// the split path on a small checkpoint (tests).
+// Element count above which the builder splits the PLE token table into
+// column parts of whole layers (32-bit TNNetVolume index); tests lower it.
 var
   Gemma4PLEMaxTableElements: int64 = High(integer);
 
@@ -18634,28 +18619,25 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // model types PretrainedModelTypeCanBuildWeightTwin accepts take it; every
 // other family raises EPretrainedImportError.
 // pLoRAAdapterDir: a HF PEFT LoRA adapter directory merged into the weights as
-// they load (TNNetLoRAMergeReader); Llama-builder model types only, and
-// unused with pWeightOwner (the owner's weights already carry the merge).
+// they load (TNNetLoRAMergeReader); only the model types
+// PretrainedModelTypeUsesLlamaBuilderDirectly accepts, and unused with
+// pWeightOwner (the owner's weights already carry the merge).
 // pOmitLMHead: the net ends at the final norm and outputs hidden states (no
-// vocab x hidden LM head; a tied embedding still loads); Llama-builder types
-// only. A twin borrowing from such a net must pass it too.
+// vocab x hidden LM head; a tied embedding still loads); only the model types
+// PretrainedModelTypeUsesLlamaBuilderDirectly accepts. A twin borrowing from
+// such a net must pass it too.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
   pOmitLMHead: boolean = false): TNNet;
 
-// True for the config.json model_type values BuildFromPretrained routes
-// through the Llama builder (llama, mistral, qwen2, qwen3, qwen3_moe,
-// qwen3_vl, qwen3_5, qwen3_5_text, qwen3_5_moe, gemma, gemma2, gemma3_text,
-// phi3, olmo2, olmoe, mixtral, glm4, granite, granitemoe, minicpm, bitnet) -
-// the families whose twin can borrow an already-loaded net's weights.
-function PretrainedModelTypeCanBorrowWeights(const ModelType: string): boolean;
+// True for the model_type values BuildFromPretrained builds by calling the Llama
+// builder directly (llama, mistral, qwen*, ...; llama4, internlm2 wrap it).
+function PretrainedModelTypeUsesLlamaBuilderDirectly(const ModelType: string): boolean;
 
-// True for every model_type whose BuildFromPretrained result can be built as
-// a twin borrowing an owner net's weights (pWeightOwner): the Llama-builder
-// families above plus gemma4 / gemma4_text (own builder). Coded by Claude
-// (AI).
+// True when BuildFromPretrained accepts pWeightOwner: the types built directly
+// by the Llama builder, plus gemma4 / gemma4_text. Coded by Claude (AI).
 function PretrainedModelTypeCanBuildWeightTwin(const ModelType: string): boolean;
 
 // ---------------------------------------------------------------------------
@@ -21671,6 +21653,25 @@ begin
     Reader.LoadTensorFlat(WName, Dest);
 end;
 
+// Interleaved channel of HF rotate_half row RowInHead: pairs (r, r +
+// RotateHalfDim/2), r < RotaryDims/2, go to (2r, 2r+1); the rest follow in order.
+function RotateHalfToInterleavedRow(RowInHead, RotateHalfDim,
+  RotaryDims: integer): integer;
+var
+  HalfSpan, HalfRot: integer;
+begin
+  HalfSpan := RotateHalfDim shr 1;
+  HalfRot := RotaryDims shr 1;
+  if RowInHead < HalfRot then
+    Result := 2 * RowInHead
+  else if RowInHead < HalfSpan then
+    Result := RotaryDims + (RowInHead - HalfRot)
+  else if RowInHead < HalfSpan + HalfRot then
+    Result := 2 * (RowInHead - HalfSpan) + 1
+  else
+    Result := RowInHead + RotaryDims - 2 * HalfRot;
+end;
+
 // Loads a HF nn.Linear weight [out, in] (bias-free, the Llama convention)
 // into a TNNetPointwiseConvLinear: HF computes y = x . W^T, so output
 // channel j IS row j: Neuron[NeuronBase + j].Weights[i] = W[j*in + i].
@@ -21692,6 +21693,8 @@ end;
 // RotaryDims rows of each RotaryHeadDim-wide head (the PARTIAL-rotary
 // layout of Phi-3; rows beyond the rotary slice keep their position) -
 // 0 permutes the full head (RotaryDims = RotaryHeadDim).
+// RotateHalfDim > RotaryDims spreads the rotated pairs over a wider span:
+// see RotateHalfToInterleavedRow (Gemma 4 proportional RoPE); 0 = RotaryDims.
 // SrcRowBase/SrcRows slice a ROW BLOCK out of a larger FUSED slab (the
 // Phi-3 qkv_proj / gate_up_proj packing): the checkpoint tensor is
 // expected to have SrcRows rows (0 = OutDim, the whole tensor) and rows
@@ -21725,10 +21728,10 @@ procedure LoadLlamaLinearWeights(Reader: TNNetSafeTensorsReader;
   Scale: TNeuralFloat = 1.0; RotaryDims: integer = 0;
   SrcRowBase: integer = 0; SrcRows: integer = 0;
   pFlatSlabRows: boolean = false; pDeferFlush: boolean = false;
-  pSrcSlab: TNNetVolume = nil);
+  pSrcSlab: TNNetVolume = nil; RotateHalfDim: integer = 0);
 var
   W, B, WV, WSrc: TNNetVolume;
-  j, TargetIdx, HalfDim, SrcRow, Base, Row: integer;
+  j, TargetIdx, SrcRow, Base, Row: integer;
   OutDimM1: integer;
   QLayer: TNNetLayerConcatedWeights;
   DirectInt8, DirectInt4, DirectInt4FromRows, RowStream: boolean;
@@ -21739,26 +21742,18 @@ var
   PackedChunk: TNNetVolumeQuant4;
 
   // Maps checkpoint row pRow (0-based within this OutDim slice) to its
-  // neuron index: the rotate_half -> interleaved rotary reorder (restricted
-  // to the rotary slice; RowInHead >= RotaryDims is the partial-rotary
-  // pass-through tail and keeps its position) plus the NeuronBase offset.
+  // neuron index: the rotate_half -> interleaved rotary reorder plus the
+  // NeuronBase offset.
   function MapTargetNeuron(pRow: integer): integer;
   var
-    HeadIdx, RowInHead, TargetRow: integer;
+    HeadIdx, RowInHead: integer;
   begin
     if RotaryHeadDim > 0 then
     begin
       HeadIdx := pRow div RotaryHeadDim;
       RowInHead := pRow mod RotaryHeadDim;
-      TargetRow := RowInHead;
-      if RowInHead < RotaryDims then
-      begin
-        if RowInHead < HalfDim then
-          TargetRow := 2 * RowInHead
-        else
-          TargetRow := 2 * (RowInHead - HalfDim) + 1;
-      end;
-      Result := HeadIdx * RotaryHeadDim + TargetRow + NeuronBase;
+      Result := HeadIdx * RotaryHeadDim + NeuronBase +
+        RotateHalfToInterleavedRow(RowInHead, RotateHalfDim, RotaryDims);
     end
     else
       Result := pRow + NeuronBase;
@@ -21815,14 +21810,16 @@ begin
       IntToStr(ExpectedNeurons) + '.');
   if (RotaryHeadDim > 0) and (RotaryDims <= 0) then
     RotaryDims := RotaryHeadDim; // full-head rotary (the Llama default)
+  if RotateHalfDim <= 0 then RotateHalfDim := RotaryDims;
   if (RotaryHeadDim > 0) and
      (((OutDim mod RotaryHeadDim) <> 0) or Odd(RotaryDims) or
-      (RotaryDims > RotaryHeadDim)) then
+      Odd(RotateHalfDim) or (RotateHalfDim < RotaryDims) or
+      (RotateHalfDim > RotaryHeadDim)) then
     ImportError('Llama import: internal error - "' + WName + '" rows (' +
       IntToStr(OutDim) + ') are not a multiple of head_dim ' +
       IntToStr(RotaryHeadDim) + ' with an even rotary slice ' +
-      IntToStr(RotaryDims) + '.');
-  HalfDim := RotaryDims shr 1;
+      IntToStr(RotaryDims) + ' inside an even rotate_half span ' +
+      IntToStr(RotateHalfDim) + '.');
   QLayer := nil;
   if Layer is TNNetLayerConcatedWeights then
     QLayer := TNNetLayerConcatedWeights(Layer);
@@ -23050,15 +23047,17 @@ end;
 // its position, matching the q/k ROW permutation LoadLlamaLinearWeights
 // applies with the same RotaryDims. 0 = permute the full head (every
 // full-rotary family; identical to passing HeadDim).
+// RotateHalfDim: as LoadLlamaLinearWeights (RotateHalfToInterleavedRow).
 procedure LoadLlamaHeadRMSNormWeights(Reader: TNNetSafeTensorsReader;
   const NormLayers: array of TNNetLayer; const WName: string;
   HeadDim: integer; GainOffset: TNeuralFloat = 0;
-  Scale: TNeuralFloat = 1.0; RotaryDims: integer = 0);
+  Scale: TNeuralFloat = 1.0; RotaryDims: integer = 0;
+  RotateHalfDim: integer = 0);
 var
   Tmp, WV, WV0: TNNetVolume;
-  HeadCnt, j, TargetIdx, HalfDim: integer;
+  HeadCnt, j, TargetIdx, HalfDim, HalfSpan: integer;
   NormLayersMax, HeadDimM1, NormLayersLow: integer;
-  HalfDimM1, RotaryDimsM1, RowBytes: integer;
+  HalfDimM1, RowBytes: integer;
 begin
   if not Reader.HasTensor(WName) then
     ImportError('Llama import: missing tensor "' + WName + '".');
@@ -23067,20 +23066,27 @@ begin
     ImportError('Llama import: "' + WName + '" must have shape [' +
       IntToStr(HeadDim) + '], got ' + Reader.ShapeAsString(WName));
   if RotaryDims <= 0 then RotaryDims := HeadDim;
+  if RotateHalfDim <= 0 then RotateHalfDim := RotaryDims;
+  if Odd(RotaryDims) or Odd(RotateHalfDim) or
+     (RotateHalfDim < RotaryDims) or (RotateHalfDim > HeadDim) then
+    ImportError('Llama import: internal error - "' + WName + '" rotary ' +
+      'slice ' + IntToStr(RotaryDims) + ' / rotate_half span ' +
+      IntToStr(RotateHalfDim) + ' do not fit head_dim ' + IntToStr(HeadDim) +
+      '.');
   HalfDim := RotaryDims shr 1; // div 2 (RotaryDims non-negative)
+  HalfSpan := RotateHalfDim shr 1;
   Tmp := TNNetVolume.Create;
   try
     Reader.LoadTensorFlat(WName, Tmp);
     NormLayersMax := High(NormLayers);
     HeadDimM1 := HeadDim - 1;
     HalfDimM1 := HalfDim - 1;
-    RotaryDimsM1 := RotaryDims - 1;
     NormLayersLow := Low(NormLayers);
     if NormLayersMax < NormLayersLow then Exit;
     // The permuted, scaled gain row depends only on j, so it is identical for
     // every head: build it once in the first head, then copy the finished row.
-    // The three j ranges are the three permutation branches, each with its own
-    // carried destination index, so no per-channel test survives.
+    // The four j ranges are the branches of RotateHalfToInterleavedRow, each
+    // with its own carried destination index, so no per-channel test survives.
     WV0 := NormLayers[NormLayersLow].FArrNeurons[0].Weights;
     TargetIdx := 0;                          // rotate_half low half -> even slots
     for j := 0 to HalfDimM1 do
@@ -23089,13 +23095,22 @@ begin
       Inc(TargetIdx, 2);
     end;
     TargetIdx := 1;                          // rotate_half high half -> odd slots
-    for j := HalfDim to RotaryDimsM1 do
+    for j := HalfSpan to HalfSpan + HalfDimM1 do
     begin
       WV0.FData[TargetIdx] := Scale * (GainOffset + Tmp.FData[j]);
       Inc(TargetIdx, 2);
     end;
-    for j := RotaryDims to HeadDimM1 do      // partial-rotary pass-through tail
-      WV0.FData[j] := Scale * (GainOffset + Tmp.FData[j]);
+    TargetIdx := RotaryDims;                 // pass-through rows, in order
+    for j := HalfDim to HalfSpan - 1 do
+    begin
+      WV0.FData[TargetIdx] := Scale * (GainOffset + Tmp.FData[j]);
+      Inc(TargetIdx);
+    end;
+    for j := HalfSpan + HalfDim to HeadDimM1 do
+    begin
+      WV0.FData[TargetIdx] := Scale * (GainOffset + Tmp.FData[j]);
+      Inc(TargetIdx);
+    end;
     NormLayers[NormLayersLow].FlushWeightCache();
     RowBytes := HeadDim * csNeuralFloatSize;
     for HeadCnt := NormLayersLow + 1 to NormLayersMax do
@@ -66052,27 +66067,6 @@ begin
   if Result < 0 then Result := 0;
 end;
 
-// Channel (within one head) that HF rotate_half row RowInHead lands on: the
-// pairs (r, r + head_dim/2) for r < RotaryDims/2 become the adjacent
-// interleaved pair (2r, 2r+1) TNNetRotaryEmbedding rotates; the pass-through
-// rows of both halves follow in order from RotaryDims on. With RotaryDims =
-// HeadDim this is the plain rotate_half -> interleaved permutation.
-function Gemma4RotaryTarget(RowInHead, HeadDim, RotaryDims: integer): integer;
-var
-  HalfDim, HalfRot: integer;
-begin
-  HalfDim := HeadDim shr 1;
-  HalfRot := RotaryDims shr 1;
-  if RowInHead < HalfRot then
-    Result := 2 * RowInHead
-  else if RowInHead < HalfDim then
-    Result := RotaryDims + (RowInHead - HalfRot)
-  else if RowInHead < HalfDim + HalfRot then
-    Result := 2 * (RowInHead - HalfDim) + 1
-  else
-    Result := RotaryDims + (HalfDim - HalfRot) + (RowInHead - HalfDim - HalfRot);
-end;
-
 function ReadGemma4ConfigFromJSONFile(const FileName: string): TGemma4Config;
 var
   JsonText: TStringList;
@@ -66440,7 +66434,7 @@ var
   NumLayersM1: integer;
   LayerTheta: TNeuralFloat;
   BlockPrefix, TensorNameStr, LMHeadName: string;
-  Tmp, Slab: TNNetVolume;
+  Tmp: TNNetVolume;
   Consumed: TStringList;
   BorrowWeights: boolean;   // pWeightOwner given: graph only, no loads
   QuantizeSweeps: boolean;  // pQuantizeInt8 and not BorrowWeights
@@ -66477,50 +66471,25 @@ var
         BoolToStr(Dim1 > 0, ', ' + IntToStr(Dim1), '') + '].');
   end;
 
-  // q/k projection [Heads*pHeadDim, hidden] with every head's rows permuted
-  // by Gemma4RotaryTarget (staged through Slab).
+  // q/k projection [Heads*pHeadDim, hidden]: every head's rotate_half pairs
+  // (r, r + pHeadDim/2), r < pRotDims/2, move to the head's front.
   procedure LoadRotaryProjection(Layer: TNNetLayer; const TName: string;
     Heads, pHeadDim, pRotDims: integer);
-  var
-    Rows, Row, Dst, RowBytes: integer;
   begin
-    Rows := Heads * pHeadDim;
-    CheckShape(TName, Rows, Config.HiddenSize);
-    Reader.LoadTensorFlat(TName, Tmp);
-    Slab.ReSize(Rows, 1, Config.HiddenSize);
-    RowBytes := Config.HiddenSize * csNeuralFloatSize;
-    for Row := 0 to Rows - 1 do
-    begin
-      Dst := (Row div pHeadDim) * pHeadDim +
-        Gemma4RotaryTarget(Row mod pHeadDim, pHeadDim, pRotDims);
-      Move(Tmp.FData[Row * Config.HiddenSize],
-        Slab.FData[Dst * Config.HiddenSize], RowBytes);
-    end;
-    LoadLlamaLinearWeights(Reader, Layer, TName, Config.HiddenSize, Rows,
-      0, -1, 0, '', 1.0, 0, 0, 0, {pFlatSlabRows=}false,
-      {pDeferFlush=}false, {pSrcSlab=}Slab);
+    CheckShape(TName, Heads * pHeadDim, Config.HiddenSize);
+    LoadLlamaLinearWeights(Reader, Layer, TName, Config.HiddenSize,
+      Heads * pHeadDim, 0, -1, {RotaryHeadDim=}pHeadDim, '', 1.0,
+      {RotaryDims=}pRotDims, 0, 0, {pFlatSlabRows=}false,
+      {pDeferFlush=}false, {pSrcSlab=}nil, {RotateHalfDim=}pHeadDim);
     MarkConsumed(TName);
   end;
 
   // q/k head RMSNorm gain [pHeadDim] under the same permutation, times Scale.
   procedure LoadRotaryHeadNorm(Layer: TNNetLayer; const TName: string;
     pHeadDim, pRotDims: integer; Scale: TNeuralFloat);
-  var
-    j: integer;
-    WV: TNNetVolume;
   begin
-    CheckShape(TName, pHeadDim, 0);
-    Reader.LoadTensorFlat(TName, Tmp);
-    EnsureWritableImportWeights(Layer);
-    WV := Layer.FArrNeurons[0].Weights;
-    if WV.Size <> pHeadDim then
-      ImportError('Gemma4 import: internal error - head norm for "' + TName +
-        '" holds ' + IntToStr(WV.Size) + ' gains, expected ' +
-        IntToStr(pHeadDim) + '.');
-    for j := 0 to pHeadDim - 1 do
-      WV.FData[Gemma4RotaryTarget(j, pHeadDim, pRotDims)] :=
-        Scale * Tmp.FData[j];
-    Layer.FlushWeightCache();
+    LoadLlamaHeadRMSNormWeights(Reader, [Layer], TName, pHeadDim, 0, Scale,
+      pRotDims, {RotateHalfDim=}pHeadDim);
     MarkConsumed(TName);
   end;
 
@@ -66615,7 +66584,6 @@ begin
   Reader := CreatePretrainedTensorReader(FileName);
   NN := nil;
   Tmp := TNNetVolume.Create;
-  Slab := TNNetVolume.Create;
   Consumed := TStringList.Create;
   Consumed.Sorted := True;
   Consumed.Duplicates := dupIgnore;
@@ -67040,7 +67008,6 @@ begin
   finally
     NN.Free; // non-nil only if an exception unwound the build
     Consumed.Free;
-    Slab.Free;
     Tmp.Free;
     Reader.Free;
   end;
@@ -119787,7 +119754,7 @@ begin
   end;
 end;
 
-function PretrainedModelTypeCanBorrowWeights(const ModelType: string): boolean;
+function PretrainedModelTypeUsesLlamaBuilderDirectly(const ModelType: string): boolean;
 begin
   Result := (ModelType = 'llama') or (ModelType = 'mistral') or
     (ModelType = 'qwen2') or (ModelType = 'qwen3') or
@@ -119806,7 +119773,7 @@ end;
 
 function PretrainedModelTypeCanBuildWeightTwin(const ModelType: string): boolean;
 begin
-  Result := PretrainedModelTypeCanBorrowWeights(ModelType) or
+  Result := PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType) or
     (ModelType = 'gemma4') or (ModelType = 'gemma4_text');
 end;
 
@@ -119928,24 +119895,26 @@ begin
     JsonText.Free;
   end;
 
-  // A borrowing twin exists for the Llama builder only: every other family
-  // is refused here with the reason, before any builder runs.
+  // A borrowing twin exists only for the model types built directly by the
+  // Llama builder and gemma4 / gemma4_text: the rest are refused here.
   if Assigned(pWeightOwner) and
     (not PretrainedModelTypeCanBuildWeightTwin(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
       '" cannot borrow the weights of an already-loaded net - only the ' +
-      'Llama-family and Gemma 4 builders can ' +
-      '(PretrainedModelTypeCanBuildWeightTwin); ' +
+      'model types built directly by the Llama builder, and gemma4 / ' +
+      'gemma4_text, can (PretrainedModelTypeCanBuildWeightTwin); ' +
       'build the second net without pWeightOwner.');
   if (pLoRAAdapterDir <> '') and
-    (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+    (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
-      '" cannot merge a LoRA adapter - only the Llama-family builders can ' +
-      '(PretrainedModelTypeCanBorrowWeights).');
-  if pOmitLMHead and (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+      '" cannot merge a LoRA adapter - only the model types built directly ' +
+      'by the Llama builder can (PretrainedModelTypeUsesLlamaBuilderDirectly).');
+  if pOmitLMHead and
+    (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
-      '" cannot be built without its LM head - only the Llama-family ' +
-      'builders can (PretrainedModelTypeCanBorrowWeights).');
+      '" cannot be built without its LM head - only the model types built ' +
+      'directly by the Llama builder can ' +
+      '(PretrainedModelTypeUsesLlamaBuilderDirectly).');
 
   // ---- dispatch ----
   if (ModelType = 'gpt2') and GPT2SeqCls then
@@ -120043,11 +120012,11 @@ begin
     // BuildLlama4FromSafeTensors.
     Result := BuildLlama4FromSafeTensorsEx(WeightsPath, IgnoredLlamaConfig,
       pSeqLen, pTrainable, ConfigPath, pQuantizeInt8)
-  else if PretrainedModelTypeCanBorrowWeights(ModelType) then
+  else if PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType) then
     // llama, mistral, qwen2, qwen3, qwen3_moe, qwen3_vl, qwen3_5,
     // qwen3_5_moe, gemma, gemma2, gemma3_text, phi3, olmo2, olmoe, mixtral, glm4, granite,
     // granitemoe, minicpm, bitnet - the one Llama builder, so these are also
-    // the families whose twin can borrow a loaded net's weights.
+    // families whose twin can borrow a loaded net's weights (as is gemma4).
     // 'glm4' (architectures ["Glm4ForCausalLM"], THUDM/GLM-4-9B-0414 etc.)
     // raises the four-norm sandwich (post_self_attn_layernorm /
     // post_mlp_layernorm INSIDE the residual branches), partial+interleaved

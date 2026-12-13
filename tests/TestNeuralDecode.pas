@@ -1,20 +1,36 @@
 unit TestNeuralDecode;
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry,
-  neuralvolume, neuralnetwork, neuraldecode;
+  neuralvolume, neuralnetwork, neuraldecode
+  {$IFDEF OpenCL}, cl, neuralopencl{$ENDIF};
 
 type
+  // How the contrastive oracles turn an output row into p(v): the full-vocabulary
+  // softmax, row / sum(row), or the softmax over the TopK candidates only.
+  TOracleProbRule = (oprSoftMax, oprRowOverSum, oprTopKSoftMax);
+
   TTestNeuralDecode = class(TTestCase)
   private
     // Builds a tiny char-level next-token net: Input(ContextLen,1,Vocab) ->
-    // FC ReLU -> FC Linear(Vocab) -> SoftMax. Random init is fine; the decode
-    // routines only need a valid SoftMax head of size = Vocab.
-    function BuildTinyNet(ContextLen, Vocab: integer): TNNet;
+    // FC ReLU -> FC Linear(Vocab) [-> SoftMax when EndInSoftMax], random init.
+    function BuildTinyNet(ContextLen, Vocab: integer;
+      EndInSoftMax: boolean = true): TNNet;
+    // Su et al. 2022 Eq. 5 contrastive search written from the definition with
+    // plain re-encoding forwards of NN; p(v) from the row by ProbRule.
+    function ContrastiveCharOracle(NN: TNNet; HiddenIdx: integer;
+      const Prompt: string; MaxLen, TopK: integer; Alpha: double;
+      ProbRule: TOracleProbRule; out SumLogProb, MinMargin: double): string;
+    // The same definition on the full-width causal net Full: zero-padded
+    // forwards, row and hidden states read at the token positions.
+    function ContrastiveStreamOracle(Full: TNNet; HiddenIdx: integer;
+      var Toks: TNeuralIntegerArray; PromptLen, CapLen, TopK: integer;
+      Alpha: double; ProbRule: TOracleProbRule; out MinMargin: double): integer;
     // Streamable tiny causal LMs for the TNNetStreamingDecoder tests. All
     // parameter shapes are sequence-length independent, so a width-1 twin can
     // CopyWeights() from the full-width net. Norms are TNNetDyT on purpose
@@ -50,6 +66,9 @@ type
     // Input(1,1,(4+2*2)*4) -> TNNetFusedSDPA(4 query, 2 KV heads, d 4) -> SiLU
     // over random step rows, so the cache holds two KV-head planes.
     procedure RunSnapshotLiveRowsOnFusedGQA(Int8KV: boolean; const Tag: string);
+    // FeedPrefillLadder on width-4/3/2/1 twins of one tiny net (the Qwen3.5
+    // hybrid fixture when Hybrid) against width-1 single steps.
+    procedure RunFeedPrefillLadderCases(Hybrid: boolean; const Tag: string);
     // Streams Toks token-at-a-time through Session and asserts every step's
     // output row matches the corresponding row of Full's causal forward.
     procedure AssertStreamMatchesFull(Full: TNNet;
@@ -177,6 +196,22 @@ type
     procedure TestContrastiveStreamedAlphaZeroMatchesStreamedGreedy;
     procedure TestContrastiveStreamedDeterministic;
     procedure TestContrastiveStreamedAlphaChangesSelection;
+    // A logits head gets a full-vocabulary softmax (Eq. 5); a softmax or a
+    // softcap-then-softmax tail decodes like the bare head.
+    procedure TestContrastiveLogitsHeadMatchesEq5Oracle;
+    procedure TestContrastiveStreamedLogitsHeadMatchesEq5Oracle;
+    procedure TestContrastiveSoftMaxTailParity;
+    procedure TestContrastiveSoftCappingTailParity;
+    // Probability tails decode with row / sum, log-softmax and depth-1 softmax
+    // tails as logits; every tail leaves the hidden state at the LM head input.
+    procedure TestContrastiveStreamedProbabilityTailMatchesEq5Oracle;
+    procedure TestContrastiveGumbelSoftmaxTailParity;
+    procedure TestContrastiveDepthOneSoftMaxTailParity;
+    procedure TestContrastiveStreamedLogSoftMaxTailParity;
+    {$IFDEF OpenCL}
+    // Both routines on OpenCL-enabled inference nets pick the CPU tokens.
+    procedure TestContrastiveOpenCLMatchesCPU;
+    {$ENDIF}
     // DoLa (Decoding by Contrasting Layers).
     procedure TestDoLaAlphaZeroMatchesGreedy;
     procedure TestDoLaEmptyBucketMatchesGreedy;
@@ -259,6 +294,11 @@ type
     // A snapshot that does not fit (too many rows, or eviction sinks + window
     // past MaxCacheLen) raises before any layer is written.
     procedure TestStreamingDecoderRestoreRejectsOversizedSnapshot;
+    // FeedPrefillLadder: ladders [4,2,1], [3,1], [1] over prompt lengths 0, 1,
+    // shorter than the widest window, its multiple, one more and one less; a
+    // window past ContextRows; OnFed and StepWindow raising mid-ladder.
+    procedure TestFeedPrefillLadderMatchesSingleStepsTransformer;
+    procedure TestFeedPrefillLadderMatchesSingleStepsQwen35Hybrid;
     // StreamingLLM KV-cache eviction (attention sinks + rolling window).
     procedure TestStreamingEvictionWithinWindowBitIdenticalToUnbounded;
     procedure TestStreamingEvictionCapsCacheLengthPastWindow;
@@ -424,13 +464,14 @@ begin
   if P > 0 then Result := '42' else Result := 'missing';
 end;
 
-function TTestNeuralDecode.BuildTinyNet(ContextLen, Vocab: integer): TNNet;
+function TTestNeuralDecode.BuildTinyNet(ContextLen, Vocab: integer;
+  EndInSoftMax: boolean): TNNet;
 begin
   Result := TNNet.Create();
   Result.AddLayer(TNNetInput.Create(ContextLen, 1, Vocab));
   Result.AddLayer(TNNetFullConnectReLU.Create(16));
   Result.AddLayer(TNNetFullConnectLinear.Create(Vocab));
-  Result.AddLayer(TNNetSoftMax.Create());
+  if EndInSoftMax then Result.AddLayer(TNNetSoftMax.Create());
   Result.SetLearningRate(0.01, 0.0);
   Result.InitWeights();
 end;
@@ -1251,6 +1292,678 @@ begin
     Full.Free;
   end;
 end;
+
+type
+  TOracleDoubleArr = array of double;
+
+// Dst := Count elements of V starting at flat Offset, widened to double.
+procedure OracleReadRow(V: TNNetVolume; Offset, Count: integer;
+  var Dst: TOracleDoubleArr);
+var
+  I: integer;
+begin
+  SetLength(Dst, Count);
+  for I := 0 to Count - 1 do Dst[I] := V.FData[Offset + I];
+end;
+
+// Cand := the TopK ids of largest P, best first; equal P keeps the lower id first.
+procedure OracleTopK(const P: TOracleDoubleArr; TopK: integer;
+  var Cand: TNeuralIntegerArray);
+var
+  C, I, Best: integer;
+  Taken: array of boolean;
+begin
+  SetLength(Cand, TopK);
+  SetLength(Taken, Length(P));
+  for I := 0 to High(Taken) do Taken[I] := False;
+  for C := 0 to TopK - 1 do
+  begin
+    Best := -1;
+    for I := 0 to High(P) do
+      if (not Taken[I]) and ((Best < 0) or (P[I] > P[Best])) then Best := I;
+    Cand[C] := Best;
+    Taken[Best] := True;
+  end;
+end;
+
+// P := p(v) of Row by ProbRule; row / sum takes the sum as 1 when it is <= 0
+// (the rule DecodeContrastiveSearch used on every row).
+procedure OracleRowProbabilities(const Row: TOracleDoubleArr;
+  ProbRule: TOracleProbRule; TopK: integer; var P: TOracleDoubleArr);
+var
+  I: integer;
+  MaxV, Total: double;
+  Cand: TNeuralIntegerArray;
+begin
+  SetLength(P, Length(Row));
+  Total := 0;
+  if ProbRule = oprRowOverSum then
+  begin
+    for I := 0 to High(Row) do
+    begin
+      P[I] := Row[I];
+      Total := Total + Row[I];
+    end;
+    if Total <= 0 then Total := 1;
+  end
+  else
+  begin
+    MaxV := Row[0];
+    for I := 1 to High(Row) do
+      if Row[I] > MaxV then MaxV := Row[I];
+    for I := 0 to High(Row) do
+    begin
+      P[I] := Exp(Row[I] - MaxV);
+      Total := Total + P[I];
+    end;
+    if ProbRule = oprTopKSoftMax then
+    begin
+      // The ranking is the full softmax's; only the TopK survivors share the mass.
+      OracleTopK(P, TopK, Cand);
+      Total := 0;
+      for I := 0 to TopK - 1 do Total := Total + P[Cand[I]];
+    end;
+  end;
+  for I := 0 to High(Row) do P[I] := P[I] / Total;
+end;
+
+// Cosine similarity of A and B; 0 when either has zero magnitude.
+function OracleCosine(const A, B: TOracleDoubleArr): double;
+var
+  I: integer;
+  Dot, NormA, NormB: double;
+begin
+  Dot := 0;
+  NormA := 0;
+  NormB := 0;
+  for I := 0 to High(A) do
+  begin
+    Dot := Dot + A[I] * B[I];
+    NormA := NormA + A[I] * A[I];
+    NormB := NormB + B[I] * B[I];
+  end;
+  if (NormA <= 0) or (NormB <= 0) then
+    Result := 0
+  else
+    Result := Dot / (Sqrt(NormA) * Sqrt(NormB));
+end;
+
+// The largest cosine similarity of A to any row of Past.
+function OracleMaxCosine(const A: TOracleDoubleArr;
+  const Past: array of TOracleDoubleArr): double;
+var
+  J: integer;
+  Sim: double;
+begin
+  Result := -1e300;
+  for J := 0 to High(Past) do
+  begin
+    Sim := OracleCosine(A, Past[J]);
+    if Sim > Result then Result := Sim;
+  end;
+end;
+
+// Eq. 5 winner: the position in Cand of the largest (1-a)*p - a*MaxSim, first
+// on ties; Margin is its lead over the runner-up.
+function OracleSelect(const P: TOracleDoubleArr;
+  const Cand: TNeuralIntegerArray; const MaxSim: TOracleDoubleArr;
+  Alpha: double; out Margin: double): integer;
+var
+  I: integer;
+  Score, BestScore, SecondScore: double;
+begin
+  Result := 0;
+  BestScore := -1e300;
+  SecondScore := -1e300;
+  for I := 0 to High(Cand) do
+  begin
+    Score := (1 - Alpha) * P[Cand[I]] - Alpha * MaxSim[I];
+    if Score > BestScore then
+    begin
+      SecondScore := BestScore;
+      BestScore := Score;
+      Result := I;
+    end
+    else if Score > SecondScore then
+      SecondScore := Score;
+  end;
+  Margin := BestScore - SecondScore;
+end;
+
+// '3,7,5' for the first Len ids of Toks, so a failed assert prints readable ids.
+function OracleIdsToStr(const Toks: TNeuralIntegerArray; Len: integer): string;
+var
+  I: integer;
+begin
+  Result := '';
+  for I := 0 to Len - 1 do
+  begin
+    if I > 0 then Result := Result + ',';
+    Result := Result + IntToStr(Toks[I]);
+  end;
+end;
+
+// The char codes of Text as OracleIdsToStr ids.
+function OracleTextToIds(const Text: string): string;
+var
+  Ids: TNeuralIntegerArray;
+  I: integer;
+begin
+  SetLength(Ids, Length(Text));
+  for I := 1 to Length(Text) do Ids[I - 1] := Ord(Text[I]);
+  Result := OracleIdsToStr(Ids, Length(Text));
+end;
+
+function TTestNeuralDecode.ContrastiveCharOracle(NN: TNNet; HiddenIdx: integer;
+  const Prompt: string; MaxLen, TopK: integer; Alpha: double;
+  ProbRule: TOracleProbRule; out SumLogProb, MinMargin: double): string;
+var
+  InV: TNNetVolume;
+  HiddenLayer, LastLayer: TNNetLayer;
+  Past: array of TOracleDoubleArr;
+  Row, P, CandHidden, MaxSim: TOracleDoubleArr;
+  Cand: TNeuralIntegerArray;
+  Context: string;
+  Step, I, Best: integer;
+  Margin: double;
+begin
+  InV := TNNetVolume.Create(NN.GetFirstLayer().Output);
+  HiddenLayer := NN.Layers[HiddenIdx];
+  LastLayer := NN.GetLastLayer();
+  Context := Prompt;
+  Result := '';
+  SumLogProb := 0;
+  MinMargin := 1e300;
+  Past := nil;
+  SetLength(MaxSim, TopK);
+  try
+    for Step := 1 to MaxLen do
+    begin
+      // The past set holds the hidden state of every committed context.
+      InV.OneHotEncodingReversed(Context);
+      NN.Compute(InV);
+      HiddenLayer.ForceOutputOnRAM();
+      OracleReadRow(LastLayer.Output, 0, LastLayer.Output.Size, Row);
+      SetLength(Past, Length(Past) + 1);
+      OracleReadRow(HiddenLayer.Output, 0, HiddenLayer.Output.Size,
+        Past[High(Past)]);
+      OracleRowProbabilities(Row, ProbRule, TopK, P);
+      OracleTopK(P, TopK, Cand);
+      for I := 0 to TopK - 1 do
+      begin
+        MaxSim[I] := 0;
+        if Alpha > 0 then
+        begin
+          InV.OneHotEncodingReversed(Context + Chr(Cand[I]));
+          NN.Compute(InV);
+          HiddenLayer.ForceOutputOnRAM();
+          OracleReadRow(HiddenLayer.Output, 0, HiddenLayer.Output.Size,
+            CandHidden);
+          MaxSim[I] := OracleMaxCosine(CandHidden, Past);
+        end;
+      end;
+      Best := Cand[OracleSelect(P, Cand, MaxSim, Alpha, Margin)];
+      if Margin < MinMargin then MinMargin := Margin;
+      // Clamped like SafeLogProb: a row/sum entry of a logits row can be <= 0.
+      SumLogProb := SumLogProb + Ln(Max(P[Best], 1e-30));
+      if Best = csDecodeEOSToken then Break;
+      Result := Result + Chr(Best);
+      Context := Context + Chr(Best);
+    end;
+  finally
+    InV.Free;
+  end;
+end;
+
+function TTestNeuralDecode.ContrastiveStreamOracle(Full: TNNet;
+  HiddenIdx: integer; var Toks: TNeuralIntegerArray;
+  PromptLen, CapLen, TopK: integer; Alpha: double;
+  ProbRule: TOracleProbRule; out MinMargin: double): integer;
+var
+  InV: TNNetVolume;
+  HiddenLayer, LastLayer: TNNetLayer;
+  Past: array of TOracleDoubleArr;
+  Row, P, CandHidden, MaxSim: TOracleDoubleArr;
+  Cand: TNeuralIntegerArray;
+  Pos, I, J, Best, Vocab, HiddenDim: integer;
+  Margin: double;
+begin
+  InV := TNNetVolume.Create(Full.GetFirstLayer().Output);
+  HiddenLayer := Full.Layers[HiddenIdx];
+  LastLayer := Full.GetLastLayer();
+  Vocab := LastLayer.Output.Depth;
+  HiddenDim := HiddenLayer.Output.Depth;
+  if Length(Toks) < CapLen then SetLength(Toks, CapLen);
+  MinMargin := 1e300;
+  SetLength(MaxSim, TopK);
+  try
+    Pos := PromptLen;
+    while Pos < CapLen do
+    begin
+      // Causal net: the zero pads right of Pos - 1 do not reach the rows read.
+      InV.Fill(0);
+      for I := 0 to Pos - 1 do InV.FData[I] := Toks[I];
+      Full.Compute(InV);
+      HiddenLayer.ForceOutputOnRAM();
+      OracleReadRow(LastLayer.Output, LastLayer.Output.GetRawPos(Pos - 1, 0),
+        Vocab, Row);
+      SetLength(Past, Pos);
+      for J := 0 to Pos - 1 do
+        OracleReadRow(HiddenLayer.Output, HiddenLayer.Output.GetRawPos(J, 0),
+          HiddenDim, Past[J]);
+      OracleRowProbabilities(Row, ProbRule, TopK, P);
+      OracleTopK(P, TopK, Cand);
+      for I := 0 to TopK - 1 do
+      begin
+        MaxSim[I] := 0;
+        if Alpha > 0 then
+        begin
+          InV.FData[Pos] := Cand[I];
+          Full.Compute(InV);
+          HiddenLayer.ForceOutputOnRAM();
+          OracleReadRow(HiddenLayer.Output,
+            HiddenLayer.Output.GetRawPos(Pos, 0), HiddenDim, CandHidden);
+          MaxSim[I] := OracleMaxCosine(CandHidden, Past);
+        end;
+      end;
+      Best := Cand[OracleSelect(P, Cand, MaxSim, Alpha, Margin)];
+      if Margin < MinMargin then MinMargin := Margin;
+      Toks[Pos] := Best;
+      Inc(Pos);
+      if Best < 2 then Break; // the streamed routine's EOS rule
+    end;
+    Result := Pos;
+  finally
+    InV.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveLogitsHeadMatchesEq5Oracle;
+const
+  // In-vocabulary chars: 'ab' is outside the 8-token one-hot input, which
+  // leaves an all-zero input and an exact four-way tie at step 1.
+  cPrompt = #2#5;
+  cAlpha = 0.6;
+  cTopK = 4;
+  cMaxLen = 8;
+var
+  NN: TNNet;
+  C: TNNetDecodeResult;
+  NoStops: array of string;
+  Expected, RowOverSum: string;
+  ExpectedSumLogProb, RowOverSumLogProb, Margin, RowOverSumMargin: double;
+begin
+  // The net ends in its LM head, so the row holds logits; p(v) must be their
+  // softmax over the full vocabulary (Su et al. 2022 Eq. 5), not row/sum.
+  RandSeed := 15;
+  SetLength(NoStops, 0);
+  NN := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  try
+    Expected := ContrastiveCharOracle(NN, {HiddenIdx=}1, cPrompt, cMaxLen,
+      cTopK, cAlpha, oprSoftMax, ExpectedSumLogProb, Margin);
+    RowOverSum := ContrastiveCharOracle(NN, 1, cPrompt, cMaxLen, cTopK, cAlpha,
+      oprRowOverSum, RowOverSumLogProb, RowOverSumMargin);
+    AssertTrue('softmax and row/sum choose different tokens on this net',
+      Expected <> RowOverSum);
+    AssertTrue('no near-tie between the top two Eq. 5 scores', Margin > 1e-4);
+    C := DecodeContrastiveSearch(NN, cPrompt, cMaxLen, cTopK, cAlpha, NoStops);
+    AssertEquals('contrastive ids == Eq. 5 oracle ids',
+      OracleTextToIds(Expected), OracleTextToIds(C.Text));
+    AssertEquals('SumLogProb is the log of the softmax probability',
+      ExpectedSumLogProb, C.SumLogProb, 1e-4);
+  finally
+    NN.Free;
+  end;
+end;
+
+// Asserts that the streamed routine on Twin picks the Eq. 5 tokens Full gives
+// with p(v) by Rule, and that every rule in WrongRules picks other tokens.
+procedure AssertStreamedMatchesEq5Oracle(Test: TTestNeuralDecode;
+  Full, Twin: TNNet; HiddenIdx: integer; Rule: TOracleProbRule;
+  const WrongRules: array of TOracleProbRule);
+const
+  PromptLen = 3;
+  cAlpha = 0.6;
+  cTopK = 4;
+var
+  Session: TNNetStreamingDecoder;
+  OracleToks, WrongToks, CSToks: TNeuralIntegerArray;
+  SeqLen, OracleLen, WrongLen, CSLen, RulePos: integer;
+  Margin, WrongMargin: double;
+  NoStops: TNNetTokenSequences;
+  Expected: string;
+begin
+  SetLength(NoStops, 0);
+  SeqLen := Full.GetFirstLayer().Output.SizeX;
+  SetLength(OracleToks, PromptLen);
+  OracleToks[0] := 3; OracleToks[1] := 7; OracleToks[2] := 5;
+  CSToks := Copy(OracleToks, 0, PromptLen);
+  OracleLen := Test.ContrastiveStreamOracle(Full, HiddenIdx, OracleToks,
+    PromptLen, SeqLen, cTopK, cAlpha, Rule, Margin);
+  Expected := OracleIdsToStr(OracleToks, OracleLen);
+  Test.AssertTrue('no near-tie between the top two Eq. 5 scores', Margin > 1e-4);
+  for RulePos := 0 to High(WrongRules) do
+  begin
+    WrongToks := Copy(CSToks, 0, PromptLen);
+    WrongLen := Test.ContrastiveStreamOracle(Full, HiddenIdx, WrongToks,
+      PromptLen, SeqLen, cTopK, cAlpha, WrongRules[RulePos], WrongMargin);
+    Test.AssertTrue('rule ' + IntToStr(Ord(WrongRules[RulePos])) +
+      ' chooses other tokens on this net',
+      Expected <> OracleIdsToStr(WrongToks, WrongLen));
+  end;
+  Session := TNNetStreamingDecoder.Create(Twin, SeqLen);
+  try
+    CSLen := DecodeContrastiveSearchStreamed(Session, CSToks, PromptLen,
+      SeqLen - PromptLen, SeqLen, cTopK, cAlpha, NoStops);
+  finally
+    Session.Free;
+  end;
+  Test.AssertEquals('streamed contrastive ids == Eq. 5 oracle ids', Expected,
+    OracleIdsToStr(CSToks, CSLen));
+end;
+
+procedure TTestNeuralDecode.TestContrastiveStreamedLogitsHeadMatchesEq5Oracle;
+var
+  Full, Twin: TNNet;
+begin
+  // BuildTinyCausalLM ends in its LM head (logits); the streamed routine must
+  // pick the tokens Eq. 5 picks with p = softmax over the full vocabulary.
+  // Doubled weights spread p and the hidden states enough for every wrong rule
+  // to change a token.
+  RandSeed := 16;
+  Full := BuildTinyCausalLM(10);
+  Twin := BuildTinyCausalLM(1);
+  try
+    Full.MulWeights(2);
+    Twin.CopyWeights(Full);
+    AssertStreamedMatchesEq5Oracle(Self, Full, Twin, Full.GetLastLayerIdx() - 1,
+      oprSoftMax, [oprRowOverSum, oprTopKSoftMax]);
+  finally
+    Twin.Free;
+    Full.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveStreamedProbabilityTailMatchesEq5Oracle;
+var
+  Full, Twin: TNNet;
+  TailPos: integer;
+begin
+  // A probability tail keeps p = row / sum(row); a softmax on top of it (the
+  // oprSoftMax rule here) picks other tokens. Hidden state: the LM head input.
+  for TailPos := 0 to 1 do
+  begin
+    RandSeed := 16;
+    Full := BuildTinyCausalLM(10);
+    Twin := BuildTinyCausalLM(1);
+    try
+      Full.MulWeights(2);
+      Twin.CopyWeights(Full);
+      if TailPos = 0 then
+      begin
+        Full.AddLayer(TNNetPointwiseSoftMax.Create());
+        Twin.AddLayer(TNNetPointwiseSoftMax.Create());
+      end
+      else
+      begin
+        Full.AddLayer(TNNetSparsemax.Create());
+        Twin.AddLayer(TNNetSparsemax.Create());
+      end;
+      AssertStreamedMatchesEq5Oracle(Self, Full, Twin,
+        Full.GetLastLayerIdx() - 2, oprRowOverSum, [oprSoftMax]);
+    finally
+      Twin.Free;
+      Full.Free;
+    end;
+  end;
+end;
+
+// Runs both contrastive routines at alpha 0.6, k 4 on a bare-head net pair
+// (A, TwinA) and a pair ending in extra layers (B, TwinB); nil A or TwinA skips.
+procedure AssertContrastiveTailParity(Test: TTestNeuralDecode;
+  A, B: TNNet; TwinA, TwinB: TNNet; const Tag: string);
+const
+  cPrompt = #2#5;
+  SeqLen = 10;
+  PromptLen = 3;
+  cAlpha = 0.6;
+  cTopK = 4;
+var
+  CA, CB: TNNetDecodeResult;
+  NoStops: array of string;
+  NoStopSeqs: TNNetTokenSequences;
+  SessionA, SessionB: TNNetStreamingDecoder;
+  ToksA, ToksB: TNeuralIntegerArray;
+  LenA, LenB: integer;
+begin
+  SetLength(NoStops, 0);
+  SetLength(NoStopSeqs, 0);
+  if Assigned(A) then
+  begin
+    CA := DecodeContrastiveSearch(A, cPrompt, 8, cTopK, cAlpha, NoStops);
+    CB := DecodeContrastiveSearch(B, cPrompt, 8, cTopK, cAlpha, NoStops);
+    Test.AssertEquals(Tag + ': contrastive ids, bare head vs tail',
+      OracleTextToIds(CA.Text), OracleTextToIds(CB.Text));
+    Test.AssertEquals(Tag + ': SumLogProb, bare head vs tail',
+      CA.SumLogProb, CB.SumLogProb, 1e-4);
+  end;
+  if not Assigned(TwinA) then exit;
+  SessionA := TNNetStreamingDecoder.Create(TwinA, SeqLen);
+  SessionB := TNNetStreamingDecoder.Create(TwinB, SeqLen);
+  try
+    SetLength(ToksA, PromptLen);
+    ToksA[0] := 4; ToksA[1] := 2; ToksA[2] := 9;
+    ToksB := Copy(ToksA, 0, PromptLen);
+    LenA := DecodeContrastiveSearchStreamed(SessionA, ToksA, PromptLen,
+      SeqLen - PromptLen, SeqLen, cTopK, cAlpha, NoStopSeqs);
+    LenB := DecodeContrastiveSearchStreamed(SessionB, ToksB, PromptLen,
+      SeqLen - PromptLen, SeqLen, cTopK, cAlpha, NoStopSeqs);
+    Test.AssertEquals(Tag + ': streamed ids, bare head vs tail',
+      OracleIdsToStr(ToksA, LenA), OracleIdsToStr(ToksB, LenB));
+  finally
+    SessionB.Free;
+    SessionA.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveSoftMaxTailParity;
+var
+  A, B, Full, TwinA, TwinB: TNNet;
+begin
+  // Same weights, one net with an extra softmax: a missing softmax on A or a
+  // second one on B would change tokens and SumLogProb. The char nets' FC head
+  // is (8,1,1), where only the whole-volume TNNetSoftMax normalizes.
+  RandSeed := 15;
+  A := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  B := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  Full := BuildTinyCausalLM(10);
+  TwinA := BuildTinyCausalLM(1);
+  TwinB := BuildTinyCausalLM(1);
+  try
+    B.CopyWeights(A);
+    B.AddLayer(TNNetSoftMax.Create());
+    TwinA.CopyWeights(Full);
+    TwinB.CopyWeights(Full);
+    TwinB.AddLayer(TNNetPointwiseSoftMax.Create());
+    AssertContrastiveTailParity(Self, A, B, TwinA, TwinB, 'softmax tail');
+  finally
+    TwinB.Free;
+    TwinA.Free;
+    Full.Free;
+    B.Free;
+    A.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveSoftCappingTailParity;
+const
+  cCap = 0.5;
+var
+  A, B, Full, TwinA, TwinB: TNNet;
+begin
+  // Gemma 2 shape: LM head -> TNNetSoftCapping. The softcapped logits must
+  // decode exactly like the same net followed by a softmax.
+  RandSeed := 17;
+  A := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  B := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  Full := BuildTinyCausalLM(10);
+  TwinA := BuildTinyCausalLM(1);
+  TwinB := BuildTinyCausalLM(1);
+  try
+    B.CopyWeights(A);
+    A.AddLayer(TNNetSoftCapping.Create(cCap));
+    B.AddLayer(TNNetSoftCapping.Create(cCap));
+    B.AddLayer(TNNetSoftMax.Create());
+    TwinA.CopyWeights(Full);
+    TwinB.CopyWeights(Full);
+    TwinA.AddLayer(TNNetSoftCapping.Create(cCap));
+    TwinB.AddLayer(TNNetSoftCapping.Create(cCap));
+    TwinB.AddLayer(TNNetPointwiseSoftMax.Create());
+    AssertContrastiveTailParity(Self, A, B, TwinA, TwinB, 'softcap tail');
+  finally
+    TwinB.Free;
+    TwinA.Free;
+    Full.Free;
+    B.Free;
+    A.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveGumbelSoftmaxTailParity;
+var
+  A, B, Full, TwinA, TwinB: TNNet;
+begin
+  // At inference TNNetGumbelSoftmax(tau 1, soft) is the whole-volume softmax:
+  // its row is probabilities and the hidden state is still the LM head input.
+  RandSeed := 15;
+  A := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  B := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  Full := BuildTinyCausalLM(10);
+  TwinA := BuildTinyCausalLM(1);
+  TwinB := BuildTinyCausalLM(1);
+  try
+    B.CopyWeights(A);
+    B.AddLayer(TNNetGumbelSoftmax.Create(1.0, 0));
+    TwinA.CopyWeights(Full);
+    TwinB.CopyWeights(Full);
+    TwinB.AddLayer(TNNetGumbelSoftmax.Create(1.0, 0));
+    AssertContrastiveTailParity(Self, A, B, TwinA, TwinB, 'Gumbel tail');
+  finally
+    TwinB.Free;
+    TwinA.Free;
+    Full.Free;
+    B.Free;
+    A.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveDepthOneSoftMaxTailParity;
+var
+  A, B: TNNet;
+begin
+  // The char nets' FC head is (8,1,1): TNNetPointwiseSoftMax normalizes over
+  // depth 1 there, copies the logits through, and must decode as logits.
+  RandSeed := 15;
+  A := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  B := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  try
+    B.CopyWeights(A);
+    B.AddLayer(TNNetPointwiseSoftMax.Create());
+    AssertEquals('the softmax normalizes over depth 1', 1,
+      B.GetLastLayer().Output.Depth);
+    AssertContrastiveTailParity(Self, A, B, nil, nil, 'depth-1 softmax tail');
+  finally
+    B.Free;
+    A.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestContrastiveStreamedLogSoftMaxTailParity;
+var
+  Full, TwinA, TwinB: TNNet;
+begin
+  // Log-probabilities: softmax of them is p, and the hidden state is the LM
+  // head input, not the LM head output.
+  RandSeed := 15;
+  Full := BuildTinyCausalLM(10);
+  TwinA := BuildTinyCausalLM(1);
+  TwinB := BuildTinyCausalLM(1);
+  try
+    TwinA.CopyWeights(Full);
+    TwinB.CopyWeights(Full);
+    TwinB.AddLayer(TNNetLogSoftMax.Create());
+    AssertContrastiveTailParity(Self, nil, nil, TwinA, TwinB, 'log-softmax tail');
+  finally
+    TwinB.Free;
+    TwinA.Free;
+    Full.Free;
+  end;
+end;
+
+{$IFDEF OpenCL}
+procedure TTestNeuralDecode.TestContrastiveOpenCLMatchesCPU;
+var
+  A, B, Full, TwinA, TwinB: TNNet;
+  EasyCL: TEasyOpenCL;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  HasDevice: boolean;
+begin
+  EasyCL := TEasyOpenCL.Create();
+  try
+    HasDevice := (EasyCL.GetPlatformCount() > 0);
+    if HasDevice then
+    begin
+      EasyCL.SetCurrentPlatform(EasyCL.PlatformIds[0]);
+      HasDevice := (EasyCL.GetDeviceCount() > 0);
+    end;
+    if HasDevice then
+    begin
+      PlatformId := EasyCL.PlatformIds[0];
+      DeviceId := EasyCL.Devices[0];
+    end;
+  finally
+    EasyCL.Free;
+  end;
+  if not HasDevice then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  // An inference net may leave the LM head input on OpenCL only; the routines
+  // must download it before reading the hidden state. B and TwinB run there.
+  RandSeed := 15;
+  A := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  B := BuildTinyNet(4, 8, {EndInSoftMax=}False);
+  Full := BuildTinyCausalLM(10);
+  TwinA := BuildTinyCausalLM(1);
+  TwinB := BuildTinyCausalLM(1);
+  try
+    B.CopyWeights(A);
+    TwinA.CopyWeights(Full);
+    TwinB.CopyWeights(Full);
+    A.SetTrainable(False, False);
+    B.SetTrainable(False, False);
+    TwinA.SetTrainable(False, False);
+    TwinB.SetTrainable(False, False);
+    B.EnableOpenCL(PlatformId, DeviceId);
+    B.ForceOpenCL(True);
+    TwinB.EnableOpenCL(PlatformId, DeviceId);
+    TwinB.ForceOpenCL(True);
+    AssertContrastiveTailParity(Self, A, B, TwinA, TwinB, 'OpenCL');
+    AssertTrue('the char net''s LM head input ran on OpenCL',
+      B.Layers[1].ForwardGPUCnt > 0);
+    AssertTrue('the twin''s LM head input ran on OpenCL',
+      TwinB.Layers[TwinB.GetLastLayerIdx() - 1].ForwardGPUCnt > 0);
+  finally
+    TwinB.Free;
+    TwinA.Free;
+    Full.Free;
+    B.Free;
+    A.Free;
+  end;
+end;
+{$ENDIF}
 
 function TTestNeuralDecode.BuildDoLaBiasedNet(
   ContextLen, Vocab, TBias, TGood: integer): TNNet;
@@ -3473,6 +4186,7 @@ begin
   RunVariant(avSDPA, 'SDPA control');
   RunVariant(avT5RelPosBias, 'T5');
   RunVariant(avALiBi, 'ALiBi');
+  RunVariant(avCosineSimilarity, 'cosine');
 end;
 
 procedure TTestNeuralDecode.TestStreamingDecoderRefusesUncachedAttention;
@@ -4713,6 +5427,295 @@ begin
     StepIn.Free;
     Twin.Free;
   end;
+end;
+
+// Each case prefills Toks[0..PromptLen-1] down a ladder from a reset width-1
+// session (the twins keep the state of the previous case, which the ladder
+// must overwrite), then takes one full step on Toks[PromptLen]; its logits
+// must equal a width-1 session that fed Toks[0..PromptLen] one at a time.
+// Coded by Claude (AI).
+procedure TTestNeuralDecode.RunFeedPrefillLadderCases(Hybrid: boolean;
+  const Tag: string);
+const
+  ContextLen = 16;
+  Toks: array[0..12] of integer = (3, 7, 1, 9, 4, 11, 2, 6, 8, 5, 10, 0, 7);
+  // Width of the net at each index; a ladder lists indices, widest first.
+  Widths: array[0..3] of integer = (4, 3, 2, 1);
+  // Bit-identical on the CPU and AVX2 builds; with these 0.02-scale weights
+  // a window fed one position off moves the logits by only ~5e-7.
+  Tolerance = 0;
+var
+  Nets: array[0..3] of TNNet;
+  Sessions: array[0..3] of TNNetStreamingDecoder;
+  Windows: array[0..3] of TNNetVolume;
+  RefNet: TNNet;
+  RefSession: TNNetStreamingDecoder;
+  Snap: TNNetDecoderSessionSnapshot;
+  StepIn, RefLogits: TNNetVolume;
+  LadderSessions: array of TNNetStreamingDecoder;
+  LadderWindows: array of TNNetVolume;
+  WindowsFed, ExpectedFed: array of integer;
+  ActiveSession: TNNetStreamingDecoder;
+  LastFedPos, HandoverCount, StepCount, RaiseAtPos, NetPos, LadderPos: integer;
+  CaseName: string;
+  Raised: boolean;
+
+  function BuildNet(Width: integer): TNNet;
+  begin
+    if Hybrid then Result := BuildTinyQwen35HybridLM(Width)
+    else Result := BuildTinyCausalLM(Width);
+  end;
+
+  procedure SetLadder(const NetIndices: array of integer);
+  var
+    RungPos: integer;
+  begin
+    SetLength(LadderSessions, Length(NetIndices));
+    SetLength(LadderWindows, Length(NetIndices));
+    SetLength(WindowsFed, Length(NetIndices));
+    SetLength(ExpectedFed, Length(NetIndices));
+    for RungPos := 0 to High(NetIndices) do
+    begin
+      LadderSessions[RungPos] := Sessions[NetIndices[RungPos]];
+      LadderWindows[RungPos] := Windows[NetIndices[RungPos]];
+    end;
+  end;
+
+  // Whole windows of each width over what the wider ones left.
+  procedure ExpectGreedy(FromPos, ToPos: integer);
+  var
+    RungPos, LastRungPos, FedPos: integer;
+  begin
+    LastRungPos := High(LadderWindows);
+    FedPos := FromPos;
+    for RungPos := 0 to LastRungPos - 1 do
+    begin
+      ExpectedFed[RungPos] := (ToPos - FedPos) div LadderWindows[RungPos].SizeX;
+      Inc(FedPos, ExpectedFed[RungPos] * LadderWindows[RungPos].SizeX);
+    end;
+    ExpectedFed[LastRungPos] := ToPos - FedPos;
+  end;
+
+  function WindowCountSum(): integer;
+  var
+    RungPos: integer;
+  begin
+    Result := 0;
+    for RungPos := 0 to High(ExpectedFed) do Inc(Result, ExpectedFed[RungPos]);
+  end;
+
+  procedure CheckFed(Session: TNNetStreamingDecoder; FirstPos, FedPos: integer);
+  begin
+    AssertEquals(CaseName + ': OnFed continues where the last call ended',
+      LastFedPos, FirstPos);
+    if FirstPos = FedPos then
+    begin
+      Inc(HandoverCount);
+      AssertTrue(CaseName + ': the handover reports the width-1 session',
+        Session = LadderSessions[High(LadderSessions)]);
+    end;
+    AssertTrue(CaseName + ': OnFed reports the session holding the state',
+      Session = ActiveSession);
+    LastFedPos := FedPos;
+    if FedPos = RaiseAtPos then
+    begin
+      RaiseAtPos := -1;
+      raise Exception.Create('OnFed raised');
+    end;
+  end;
+
+  procedure StepCounted(Session: TNNetStreamingDecoder; Window: TNNetVolume;
+    FirstPos: integer);
+  begin
+    if FirstPos = RaiseAtPos then
+    begin
+      RaiseAtPos := -1;
+      raise Exception.Create('StepWindow raised');
+    end;
+    Inc(StepCount);
+    Session.StepForwardToHidden(Window, FirstPos);
+  end;
+
+  procedure Feed(FromPos, ToPos, ContextRows: integer; WithStep: boolean);
+  begin
+    LastFedPos := FromPos;
+    if WithStep then
+      FeedPrefillLadder(LadderSessions, LadderWindows, Toks, FromPos, ToPos,
+        ContextRows, Snap, ActiveSession, WindowsFed, @CheckFed, @StepCounted)
+    else
+      FeedPrefillLadder(LadderSessions, LadderWindows, Toks, FromPos, ToPos,
+        ContextRows, Snap, ActiveSession, WindowsFed, @CheckFed);
+  end;
+
+  procedure StartCase(const Name: string);
+  begin
+    CaseName := Tag + ' ' + Name;
+    HandoverCount := 0;
+    StepCount := 0;
+    RaiseAtPos := -1;
+    ActiveSession := LadderSessions[High(LadderSessions)];
+    ActiveSession.Reset();
+  end;
+
+  // One full step on Toks[PromptLen] after the ladder; compares the logits.
+  procedure CheckLogits(PromptLen: integer);
+  var
+    Pos, RungPos: integer;
+    MaxDiff, MaxRef: TNeuralFloat;
+  begin
+    AssertTrue(CaseName + ': the ladder ends in the width-1 session',
+      ActiveSession = LadderSessions[High(LadderSessions)]);
+    for RungPos := 0 to High(ExpectedFed) do
+      AssertEquals(CaseName + ': windows of rung ' + IntToStr(RungPos),
+        ExpectedFed[RungPos], WindowsFed[RungPos]);
+    RefSession.Reset();
+    for Pos := 0 to PromptLen do
+    begin
+      StepIn.FData[0] := Toks[Pos];
+      RefSession.StepForward(StepIn, Pos);
+    end;
+    RefLogits.Copy(RefSession.Output());
+    StepIn.FData[0] := Toks[PromptLen];
+    ActiveSession.StepForward(StepIn, PromptLen);
+    MaxDiff := 0;
+    MaxRef := 0;
+    for Pos := 0 to RefLogits.Size - 1 do
+    begin
+      MaxDiff := Max(MaxDiff, Abs(ActiveSession.Output().FData[Pos] -
+        RefLogits.FData[Pos]));
+      MaxRef := Max(MaxRef, Abs(RefLogits.FData[Pos]));
+    end;
+    AssertTrue(CaseName + ': reference logits are not all zero', MaxRef > 0);
+    AssertEquals(CaseName + ': logits after the ladder', 0, MaxDiff,
+      Tolerance);
+  end;
+
+  procedure RunGreedyCases(const NetIndices: array of integer);
+  var
+    WidestLen, LenPos, PromptLen: integer;
+    PromptLens: array[0..5] of integer;
+  begin
+    SetLadder(NetIndices);
+    WidestLen := LadderWindows[0].SizeX;
+    PromptLens[0] := 0;
+    PromptLens[1] := 1;
+    PromptLens[2] := WidestLen - 1;
+    PromptLens[3] := 2 * WidestLen;
+    PromptLens[4] := 2 * WidestLen + 1;
+    PromptLens[5] := 2 * WidestLen - 1;
+    for LenPos := 0 to High(PromptLens) do
+    begin
+      PromptLen := PromptLens[LenPos];
+      StartCase('ladder of ' + IntToStr(Length(NetIndices)) + ' from width ' +
+        IntToStr(WidestLen) + ', ' + IntToStr(PromptLen) + ' ids');
+      ExpectGreedy(0, PromptLen);
+      Feed(0, PromptLen, ContextLen, {WithStep=}LenPos mod 2 = 1);
+      AssertEquals(CaseName + ': one handover', 1, HandoverCount);
+      AssertEquals(CaseName + ': OnFed reached the end', PromptLen, LastFedPos);
+      if LenPos mod 2 = 1 then
+        AssertEquals(CaseName + ': StepWindow ran once per window',
+          WindowCountSum(), StepCount);
+      CheckLogits(PromptLen);
+    end;
+  end;
+
+begin
+  RandSeed := 424242;
+  for NetPos := 0 to 3 do
+  begin
+    Nets[NetPos] := nil;
+    Sessions[NetPos] := nil;
+    Windows[NetPos] := nil;
+  end;
+  RefNet := BuildNet(1);
+  RefSession := nil;
+  Snap := TNNetDecoderSessionSnapshot.Create;
+  StepIn := TNNetVolume.Create(1, 1, 1);
+  RefLogits := TNNetVolume.Create();
+  try
+    RefSession := TNNetStreamingDecoder.Create(RefNet, ContextLen);
+    for NetPos := 0 to 3 do
+    begin
+      Nets[NetPos] := BuildNet(Widths[NetPos]);
+      Nets[NetPos].CopyWeights(RefNet);
+      Sessions[NetPos] := TNNetStreamingDecoder.Create(Nets[NetPos], ContextLen);
+      Windows[NetPos] := TNNetVolume.Create(Widths[NetPos], 1, 1);
+    end;
+    RunGreedyCases([0, 2, 3]);
+    RunGreedyCases([1, 3]);
+    RunGreedyCases([3]);
+
+    // A window ending past ContextRows falls to the narrower rungs: with 6
+    // rows, 4 + 2 ids in windows, the last 3 one at a time.
+    SetLadder([0, 2, 3]);
+    StartCase('ContextRows 6, 9 ids');
+    ExpectedFed[0] := 1;
+    ExpectedFed[1] := 1;
+    ExpectedFed[2] := 3;
+    Feed(0, 9, {ContextRows=}6, {WithStep=}false);
+    CheckLogits(9);
+
+    // OnFed raising after the second width-4 window: the state is in that twin
+    // with ids 0..7, and a ladder from position 8 finishes the prompt.
+    StartCase('OnFed raises at 8 of 11 ids');
+    RaiseAtPos := 8;
+    Raised := false;
+    try
+      Feed(0, 11, ContextLen, {WithStep=}false);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue(CaseName + ': the raise reached the caller', Raised);
+    AssertTrue(CaseName + ': the width-4 twin holds the state',
+      ActiveSession = Sessions[0]);
+    AssertEquals(CaseName + ': two width-4 windows fed', 2, WindowsFed[0]);
+    ExpectedFed[0] := 0;
+    ExpectedFed[1] := 1;
+    ExpectedFed[2] := 1;
+    Feed(8, 11, ContextLen, {WithStep=}false);
+    CheckLogits(11);
+
+    // StepWindow raising before its forward of the window at 4: ids 0..3 are
+    // in the width-4 twin, and a ladder from position 4 finishes the prompt.
+    StartCase('StepWindow raises at 4 of 11 ids');
+    RaiseAtPos := 4;
+    Raised := false;
+    try
+      Feed(0, 11, ContextLen, {WithStep=}true);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue(CaseName + ': the raise reached the caller', Raised);
+    AssertTrue(CaseName + ': the width-4 twin holds the state',
+      ActiveSession = Sessions[0]);
+    AssertEquals(CaseName + ': one width-4 window fed', 1, WindowsFed[0]);
+    AssertEquals(CaseName + ': OnFed stopped at 4', 4, LastFedPos);
+    ExpectGreedy(4, 11);
+    Feed(4, 11, ContextLen, {WithStep=}true);
+    CheckLogits(11);
+  finally
+    RefLogits.Free;
+    StepIn.Free;
+    Snap.Free;
+    for LadderPos := 0 to 3 do
+    begin
+      Windows[LadderPos].Free;
+      Sessions[LadderPos].Free;
+      Nets[LadderPos].Free;
+    end;
+    RefSession.Free;
+    RefNet.Free;
+  end;
+end;
+
+procedure TTestNeuralDecode.TestFeedPrefillLadderMatchesSingleStepsTransformer;
+begin
+  RunFeedPrefillLadderCases({Hybrid=}false, 'transformer');
+end;
+
+procedure TTestNeuralDecode.TestFeedPrefillLadderMatchesSingleStepsQwen35Hybrid;
+begin
+  RunFeedPrefillLadderCases({Hybrid=}true, 'qwen3.5 hybrid');
 end;
 
 // StreamingLLM eviction: while the streamed length stays within the sink+window

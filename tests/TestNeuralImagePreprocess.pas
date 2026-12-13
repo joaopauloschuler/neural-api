@@ -63,8 +63,8 @@ type
     procedure TestSaveImageRGBAPngRoundTrip;
     procedure TestSaveGray16PngRoundTrip;
     procedure TestLoadImage16BitFullPrecision;
-    // A 4:2:0 JPEG loads with the same pixels as libjpeg's accurate IDCT
-    // (PIL), not FPImage's default fast integer IDCT (up to 3 levels off here).
+    // A 4:2:0 and a grayscale JPEG load with PIL's exact pixels; FPImage's
+    // default fast IDCT is 3 and 2 levels off, its grayscale dithering 1.
     procedure TestLoadJpegMatchesPIL;
     // GaussianBlurImage of a centred hot pixel keeps its mass of 1, is
     // symmetric, peaks at 1/S^2 (S = the 1-D tap sum); a flat channel stays flat.
@@ -729,7 +729,7 @@ end;
 procedure TTestNeuralImagePreprocess.TestLoadJpegMatchesPIL;
 const
   // 16x8 RGB noise over gradients, PIL quality 80, subsampling 4:2:0.
-  cJpegHex =
+  cColorJpegHex =
     'FFD8FFE000104A46494600010100000100010000FFDB0043000604050605040606050607' +
     '0706080A100A0A09090A140E0F0C1017141818171416161A1D251F1A1B231C1616202C20' +
     '232627292A29191F2D302D283025282928FFDB0043010707070A080A130A0A13281A161A' +
@@ -750,6 +750,29 @@ const
     '0C03010002110311003F00E2343F879F6968418369DA33B88C7A8CE464FEB915DB697F0E' +
     '94C861F25A10C3E54957E724FA0EFC0EBC73C514570C71328508592D629BBABEEDAEBFA6' +
     'BE67070EE798C535697F573FFFD9';
+  // 16x8 gray noise over a gradient, PIL quality 80.
+  cGrayJpegHex =
+    'FFD8FFE000104A46494600010100000100010000FFDB0043000604050605040606050607' +
+    '0706080A100A0A09090A140E0F0C1017141818171416161A1D251F1A1B231C1616202C20' +
+    '232627292A29191F2D302D283025282928FFC0000B080008001001011100FFC4001F0000' +
+    '010501010101010100000000000000000102030405060708090A0BFFC400B51000020103' +
+    '03020403050504040000017D01020300041105122131410613516107227114328191A108' +
+    '2342B1C11552D1F02433627282090A161718191A25262728292A3435363738393A434445' +
+    '464748494A535455565758595A636465666768696A737475767778797A83848586878889' +
+    '8A92939495969798999AA2A3A4A5A6A7A8A9AAB2B3B4B5B6B7B8B9BAC2C3C4C5C6C7C8C9' +
+    'CAD2D3D4D5D6D7D8D9DAE1E2E3E4E5E6E7E8E9EAF1F2F3F4F5F6F7F8F9FAFFDA00080101' +
+    '00003F00E0BC05E1F2D7517D92DE658E2C6F32213852DD997E66CEDE800EFD7A1F75F05F' +
+    '85ECA3D42D927B7876E36B2B46CA7771D790393B4FCB8C9520703757FFD9';
+  cPilGray: array[0..127] of byte = (
+    2, 9, 42, 39, 19, 77, 112, 115, 72, 74, 93, 135, 76, 151, 120, 159, 0, 18,
+    35, 80, 60, 108, 55, 105, 130, 118, 113, 115, 135, 170, 166, 171, 19, 41,
+    52, 63, 54, 74, 114, 154, 76, 175, 178, 166, 183, 160, 222, 255, 91, 80,
+    63, 38, 66, 109, 66, 127, 136, 155, 117, 131, 160, 152, 251, 190, 48, 45,
+    117, 117, 106, 46, 113, 131, 163, 123, 222, 138, 163, 224, 206, 255, 58,
+    42, 50, 49, 63, 125, 123, 196, 128, 215, 162, 223, 185, 179, 231, 240, 61,
+    51, 61, 55, 117, 141, 140, 100, 174, 137, 144, 207, 136, 225, 227, 247,
+    69, 84, 114, 80, 161, 161, 159, 191, 196, 196, 190, 169, 211, 191, 191,
+    252);
   cPilRGB: array[0..383] of byte = (
     25, 18, 0, 30, 24, 2, 19, 15, 0, 26, 9, 0, 54, 9, 16, 71,
     10, 28, 70, 7, 26, 70, 0, 23, 103, 12, 55, 117, 4, 47, 135, 0,
@@ -776,35 +799,50 @@ const
     174, 172, 109, 205, 141, 124, 220, 123, 158, 241, 153, 171, 233, 158, 194, 227,
     172, 157, 175, 127, 163, 176, 123, 179, 181, 118, 214, 197, 119, 255, 236, 151);
 var
-  V: TNNetVolume;
-  F: TFileStream;
-  Bytes: array of byte;
   FN: string;
-  X, Y, C, I: integer;
+
+  // Writes JpegHex to FN, loads it and compares each pixel with Expected, a
+  // row-major 16x8 image of ChannelCount (1 = gray, 3 = RGB) bytes per pixel.
+  procedure CheckJpeg(const Name, JpegHex: string; const Expected: array of byte;
+    ChannelCount: integer);
+  var
+    V: TNNetVolume;
+    F: TFileStream;
+    Bytes: array of byte;
+    X, Y, C, I: integer;
+  begin
+    SetLength(Bytes, Length(JpegHex) div 2);
+    for I := 0 to High(Bytes) do
+      Bytes[I] := StrToInt('$' + Copy(JpegHex, 2 * I + 1, 2));
+    F := TFileStream.Create(FN, fmCreate);
+    try
+      F.WriteBuffer(Bytes[0], Length(Bytes));
+    finally
+      F.Free;
+    end;
+    V := TNNetVolume.Create;
+    try
+      AssertTrue(Name + ' loaded', LoadImageFromFileIntoVolume(FN, V));
+      AssertEquals(Name + ' width', 16, V.SizeX);
+      AssertEquals(Name + ' height', 8, V.SizeY);
+      AssertEquals(Name + ' depth', 3, V.Depth);
+      for Y := 0 to 7 do
+        for X := 0 to 15 do
+          for C := 0 to 2 do
+            AssertEquals(Format('%s pixel %d,%d,%d', [Name, X, Y, C]),
+              Expected[(Y * 16 + X) * ChannelCount + C mod ChannelCount],
+              V[X, Y, C], 0);
+    finally
+      V.Free;
+    end;
+  end;
+
 begin
   FN := GetTempDir + 'cai_jpeg_pil.jpg';
-  SetLength(Bytes, Length(cJpegHex) div 2);
-  for I := 0 to High(Bytes) do
-    Bytes[I] := StrToInt('$' + Copy(cJpegHex, 2 * I + 1, 2));
-  F := TFileStream.Create(FN, fmCreate);
   try
-    F.WriteBuffer(Bytes[0], Length(Bytes));
+    CheckJpeg('4:2:0', cColorJpegHex, cPilRGB, 3);
+    CheckJpeg('gray', cGrayJpegHex, cPilGray, 1);
   finally
-    F.Free;
-  end;
-  V := TNNetVolume.Create;
-  try
-    AssertTrue('loaded', LoadImageFromFileIntoVolume(FN, V));
-    AssertEquals('width', 16, V.SizeX);
-    AssertEquals('height', 8, V.SizeY);
-    AssertEquals('depth', 3, V.Depth);
-    for Y := 0 to 7 do
-      for X := 0 to 15 do
-        for C := 0 to 2 do
-          AssertEquals(Format('pixel %d,%d,%d', [X, Y, C]),
-            cPilRGB[(Y * 16 + X) * 3 + C], V[X, Y, C], 0);
-  finally
-    V.Free;
     DeleteFile(FN);
   end;
 end;
@@ -2008,10 +2046,10 @@ end;
 
 procedure TTestNeuralImagePreprocess.TestListImageFilesInFolder;
 const
-  cFileNames: array[0..5] of string = ('f10.png', 'f2.PNG', 'f1.jpeg',
-    'f007.png', 'f3.ppm', 'notes.txt');
-  cExpected: array[0..4] of string = ('f1.jpeg', 'f2.PNG', 'f3.ppm',
-    'f007.png', 'f10.png');
+  cFileNames: array[0..7] of string = ('f10.png', 'f2.PNG', 'f1.jpeg',
+    'f007.png', 'f3.ppm', 'notes.txt', 'f4.jpe', 'f5.JFIF');
+  cExpected: array[0..6] of string = ('f1.jpeg', 'f2.PNG', 'f3.ppm',
+    'f4.jpe', 'f5.JFIF', 'f007.png', 'f10.png');
 var
   Dir: string;
   FileNames: TStringList;
