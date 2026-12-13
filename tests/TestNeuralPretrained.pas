@@ -17262,7 +17262,7 @@ begin
   {$ENDIF}
 end;
 
-// A model_type outside the Llama builder (tiny_mamba) keeps the full second
+// A model_type without a weight-sharing twin (tiny_mamba) keeps the full second
 // build: LoadModel says so, the twin holds its own weights and borrows none,
 // and both prefill widths still produce the same greedy reply. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestMambaChatPrefillWindowFallback;
@@ -17319,10 +17319,10 @@ var
   LayerPos: integer;
 begin
   RandSeed := 515151;
-  AssertFalse('mamba is outside the Llama builder',
-    PretrainedModelTypeCanBorrowWeights('mamba'));
-  AssertTrue('qwen3_5 is inside it',
-    PretrainedModelTypeCanBorrowWeights('qwen3_5'));
+  AssertFalse('mamba has no weight-sharing twin',
+    PretrainedModelTypeCanBuildWeightTwin('mamba'));
+  AssertTrue('qwen3_5 has one',
+    PretrainedModelTypeCanBuildWeightTwin('qwen3_5'));
   Dir := MakeChatModelDir('mamba');
   SetLength(Prompt, PromptLen);
   for TokenPos := 0 to PromptLen - 1 do

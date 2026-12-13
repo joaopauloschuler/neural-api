@@ -18619,23 +18619,25 @@ function FastSAMSelectByText(VisionNet: TNNet;
 // model types PretrainedModelTypeCanBuildWeightTwin accepts take it; every
 // other family raises EPretrainedImportError.
 // pLoRAAdapterDir: a HF PEFT LoRA adapter directory merged into the weights as
-// they load (TNNetLoRAMergeReader); Llama-builder model types only, and
-// unused with pWeightOwner (the owner's weights already carry the merge).
+// they load (TNNetLoRAMergeReader); only the model types
+// PretrainedModelTypeUsesLlamaBuilderDirectly accepts, and unused with
+// pWeightOwner (the owner's weights already carry the merge).
 // pOmitLMHead: the net ends at the final norm and outputs hidden states (no
-// vocab x hidden LM head; a tied embedding still loads); Llama-builder types
-// only. A twin borrowing from such a net must pass it too.
+// vocab x hidden LM head; a tied embedding still loads); only the model types
+// PretrainedModelTypeUsesLlamaBuilderDirectly accepts. A twin borrowing from
+// such a net must pass it too.
 function BuildFromPretrained(const Path: string; pSeqLen: integer = 0;
   pTrainable: boolean = true;
   const ConfigFileName: string = ''; pQuantizeInt8: boolean = false;
   pWeightOwner: TNNet = nil; const pLoRAAdapterDir: string = '';
   pOmitLMHead: boolean = false): TNNet;
 
-// True for the model_type values BuildFromPretrained routes through the Llama
-// builder (llama, mistral, qwen*, gemma..gemma3_text, phi3, ...; see the body).
-function PretrainedModelTypeCanBorrowWeights(const ModelType: string): boolean;
+// True for the model_type values BuildFromPretrained builds by calling the Llama
+// builder directly (llama, mistral, qwen*, ...; llama4, internlm2 wrap it).
+function PretrainedModelTypeUsesLlamaBuilderDirectly(const ModelType: string): boolean;
 
-// True when BuildFromPretrained accepts pWeightOwner for ModelType: the
-// Llama-builder families plus gemma4 / gemma4_text. Coded by Claude (AI).
+// True when BuildFromPretrained accepts pWeightOwner: the types built directly
+// by the Llama builder, plus gemma4 / gemma4_text. Coded by Claude (AI).
 function PretrainedModelTypeCanBuildWeightTwin(const ModelType: string): boolean;
 
 // ---------------------------------------------------------------------------
@@ -119752,7 +119754,7 @@ begin
   end;
 end;
 
-function PretrainedModelTypeCanBorrowWeights(const ModelType: string): boolean;
+function PretrainedModelTypeUsesLlamaBuilderDirectly(const ModelType: string): boolean;
 begin
   Result := (ModelType = 'llama') or (ModelType = 'mistral') or
     (ModelType = 'qwen2') or (ModelType = 'qwen3') or
@@ -119771,7 +119773,7 @@ end;
 
 function PretrainedModelTypeCanBuildWeightTwin(const ModelType: string): boolean;
 begin
-  Result := PretrainedModelTypeCanBorrowWeights(ModelType) or
+  Result := PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType) or
     (ModelType = 'gemma4') or (ModelType = 'gemma4_text');
 end;
 
@@ -119903,14 +119905,16 @@ begin
       '(PretrainedModelTypeCanBuildWeightTwin); ' +
       'build the second net without pWeightOwner.');
   if (pLoRAAdapterDir <> '') and
-    (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+    (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
-      '" cannot merge a LoRA adapter - only the Llama-family builders can ' +
-      '(PretrainedModelTypeCanBorrowWeights).');
-  if pOmitLMHead and (not PretrainedModelTypeCanBorrowWeights(ModelType)) then
+      '" cannot merge a LoRA adapter - only the model types built directly ' +
+      'by the Llama builder can (PretrainedModelTypeUsesLlamaBuilderDirectly).');
+  if pOmitLMHead and
+    (not PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType)) then
     ImportError('BuildFromPretrained: model_type "' + ModelType +
-      '" cannot be built without its LM head - only the Llama-family ' +
-      'builders can (PretrainedModelTypeCanBorrowWeights).');
+      '" cannot be built without its LM head - only the model types built ' +
+      'directly by the Llama builder can ' +
+      '(PretrainedModelTypeUsesLlamaBuilderDirectly).');
 
   // ---- dispatch ----
   if (ModelType = 'gpt2') and GPT2SeqCls then
@@ -120008,11 +120012,11 @@ begin
     // BuildLlama4FromSafeTensors.
     Result := BuildLlama4FromSafeTensorsEx(WeightsPath, IgnoredLlamaConfig,
       pSeqLen, pTrainable, ConfigPath, pQuantizeInt8)
-  else if PretrainedModelTypeCanBorrowWeights(ModelType) then
+  else if PretrainedModelTypeUsesLlamaBuilderDirectly(ModelType) then
     // llama, mistral, qwen2, qwen3, qwen3_moe, qwen3_vl, qwen3_5,
     // qwen3_5_moe, gemma, gemma2, gemma3_text, phi3, olmo2, olmoe, mixtral, glm4, granite,
     // granitemoe, minicpm, bitnet - the one Llama builder, so these are also
-    // the families whose twin can borrow a loaded net's weights.
+    // families whose twin can borrow a loaded net's weights (as is gemma4).
     // 'glm4' (architectures ["Glm4ForCausalLM"], THUDM/GLM-4-9B-0414 etc.)
     // raises the four-norm sandwich (post_self_attn_layernorm /
     // post_mlp_layernorm INSIDE the residual branches), partial+interleaved

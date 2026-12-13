@@ -261,7 +261,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         (neuralchat.pas:467) replaces `DetectChatFormatFromConfigFile`;
         `<arch>.context_length` replaces `ReadConfigInt` (2189); `ModelType`
         comes from the `Config.ModelType` the builder returns, so
-        `PretrainedModelTypeCanBorrowWeights(ModelType)` (2362) stays true and
+        `PretrainedModelTypeCanBuildWeightTwin(ModelType)` (2362) stays true and
         the prefill twins borrow. The four `BuildFromPretrained` calls stay as
         they are (GA2 routes them). `ReadModelType` and `ReadConfigInt` keep
         their JSON-only job; do not add a second code path inside them. Also
@@ -367,7 +367,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         sliding_window_pattern` (default 6), `RopeLocalTheta` from
         `gemma3.rope.freq_base_swa` (default 10000), `RopeTheta` default 1e6.
         Set `Config.ModelType := 'gemma3_text'` so
-        `PretrainedModelTypeCanBorrowWeights` accepts it. Fixture
+        `PretrainedModelTypeUsesLlamaBuilderDirectly` accepts it. Fixture
         `tiny_gemma3`. Real file: unsloth/gemma-3-1b-it-GGUF
         `gemma-3-1b-it-Q4_K_M.gguf` vs unsloth/gemma-3-1b-it. The 4B and
         larger files keep the vision tower in a separate mmproj file, which
@@ -3148,7 +3148,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         not reach a DeepSeek net today.
       - It has no `pWeightOwner`, `pLoRAAdapterDir`, `pOmitLMHead`;
         `BuildFromPretrained` raises for these three on a model_type outside
-        `PretrainedModelTypeCanBorrowWeights` (118746-118762).
+        `PretrainedModelTypeUsesLlamaBuilderDirectly` (118746-118762).
       - Tests: `TestDeepSeekV2LogitParity` (TestNeuralPretrained.pas:18761),
         `TestDeepSeekV2YarnMScaleLogitParity` (18923),
         `TestInt8QuantizedDeepSeekV2LogitDrift` (6802, relative drift <
@@ -3182,7 +3182,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
       - `TChatEngine.LoadModel` passes any model_type to
         `BuildFromPretrained` (neuralchatengine.pas:2351). It requires
         `tokenizer.json` (2123-2129). With `--prefill-window` and a
-        model_type outside `PretrainedModelTypeCanBorrowWeights` it builds
+        model_type outside `PretrainedModelTypeCanBuildWeightTwin` it builds
         the whole net a second time (2364-2380). `cfDeepSeek` exists
         (neuralchat.pas:138); a template that no fixed format matches goes
         to the mini-Jinja interpreter (neuralchat.pas:2312).
@@ -5008,7 +5008,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         With the QG3 numbers (prefill tok/s, twin build time, OpenCL
         bytes of the twins from `[stats]`), set the default for
         OpenCL runs of model types that can borrow weights
-        (`PretrainedModelTypeCanBorrowWeights`, 2362). Decided
+        (`PretrainedModelTypeCanBuildWeightTwin`, 2362). Decided
         2026-11-30: N = 64 (the recorded 27B run gives 3.4 x at 64 and
         only 12% more at 256, for four times the window). Build it when
         QG3 measures prefill tok/s at window 64 >= 1.5 x window 0 on
@@ -5027,7 +5027,7 @@ tools under `tools/` need no approval when they help the Pascal coding.
         (not given). `LoadModel` now picks the OpenCL device before the
         build (it needs to know whether OpenCL is on; `EnableOpenCL` still
         runs after the build) and reads `model_type` there; with the flag
-        not given, OpenCL on, `PretrainedModelTypeCanBorrowWeights` true
+        not given, OpenCL on, `PretrainedModelTypeCanBuildWeightTwin` true
         and 64 below the context it sets `csDefaultPrefillWindowOpenCL` =
         64 and, unless `--prefill-tail-window T` was given, no tail twin
         (T = 1); otherwise 0. A notice states the default (or why there
