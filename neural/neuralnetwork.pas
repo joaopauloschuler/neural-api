@@ -53604,10 +53604,10 @@ procedure TNNetT5RelPosBiasAttention.Compute();
 const
   cMaskFloor = -1e8; // same all-masked-row floor as the parent
 var
-  pos, AttnRow: integer;
+  AttnRow: integer;
   StartTime: double;
   SeqLen, i, j, d: integer;
-  SeqLenM1, DkM1: integer;
+  SeqLenM1, DkM1, jLo, jHi, BandLen: integer;
   RowStride, TwoFDk, posK, posV, bucketBase, RowBytes: integer;
   Score, MaxScore, SumExp, A: TNeuralFloat;
   Prev: TNNetVolume;
@@ -53630,8 +53630,11 @@ begin
   RowStride := Prev.GetRawPos(1, 0);
   Bias := FNeurons[0].FWeights.GetRawPtr(0, 0);
   // Same forward as the parent except that the learnable relative-position
-  // bias is ADDED to every unmasked scaled logit (masked logits keep the
-  // -1e9 sentinel so masked positions stay masked).
+  // bias is ADDED to every attendable scaled logit. The causal and window
+  // masks leave ONE contiguous band of keys [jLo..jHi]; outside it the weight
+  // is the exact zero the softmax of a -1e9 sentinel would produce. The
+  // softmax runs over the band alone, the same row ComputeIncrementalT5 sees,
+  // so the vector exp and its lane sum split the row identically on both.
   for i := 0 to SeqLenM1 do
   begin
     AttnRow := FAttn.GetRawPos(0, i);
@@ -53639,23 +53642,26 @@ begin
     QueryPtr := Prev.GetRawPtr(i, 0);
     // Relative-distance offset base for query i: FBucketOfs[bucketBase + j] (#4).
     bucketBase := SeqLen - 1 - i;
-    posK := FDk;                          // j=0 K offset (#12)
+    if FCausal then jHi := i else jHi := SeqLenM1;
+    jLo := 0;
+    if (FWindow > 0) and (i >= FWindow) then jLo := i - FWindow + 1;
+    BandLen := jHi - jLo + 1;
+    posK := FDk + jLo * RowStride;        // j=jLo K offset (#12)
     MaxScore := -1e30;
-    for j := 0 to SeqLenM1 do
+    for j := jLo to jHi do
     begin
-      pos := AttnRow + j;
-      if (FCausal and (j > i)) or ((FWindow > 0) and (i - j >= FWindow)) then
-        Score := -1e9
-      else
-      begin
-        Score := TNNetVolume.DotProduct(
-          QueryPtr, Prev.GetRawPtr(posK), FDk);
-        Score := Score * FInvSqrtDk + Bias^[FBucketOfs[bucketBase + j]];
-      end;
-      FAttn.FData[pos] := Score;
+      Score := TNNetVolume.DotProduct(
+        QueryPtr, Prev.GetRawPtr(posK), FDk);
+      Score := Score * FInvSqrtDk + Bias^[FBucketOfs[bucketBase + j]];
+      FAttn.FData[AttnRow + j] := Score;
       if Score > MaxScore then MaxScore := Score;
       Inc(posK, RowStride);
     end;
+    if jLo > 0 then
+      FillChar(FAttn.FData[AttnRow], jLo * csNeuralFloatSize, 0);
+    if jHi < SeqLenM1 then
+      FillChar(FAttn.FData[AttnRow + jHi + 1],
+        (SeqLenM1 - jHi) * csNeuralFloatSize, 0);
     // Softmax with the parent's all-masked-row policy (zero row, no NaN).
     if MaxScore <= cMaskFloor then
     begin
@@ -53663,24 +53669,22 @@ begin
     end
     else
     begin
-      // The score row is contiguous, so the shift, the exp and the normalizer
-      // are one fused vectorized pass (#19).
-      AttnRowPtr := FAttn.GetRawPtr(AttnRow);
+      // The band is contiguous, so the shift, the exp and the normalizer are
+      // one fused vectorized pass (#19).
+      AttnRowPtr := FAttn.GetRawPtr(AttnRow + jLo);
       SumExp := TNNetVolume.ExpShiftSum(AttnRowPtr, AttnRowPtr, MaxScore,
-        SeqLen);
+        BandLen);
       if SumExp > 0 then
-        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, SeqLen);
+        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, BandLen);
     end;
     OutPtr := FOutput.GetRawPtr(i, 0);
     FillChar(OutPtr^, RowBytes, 0);
-    posV := TwoFDk;                       // j=0 V offset (#12)
-    for j := 0 to SeqLenM1 do
+    posV := TwoFDk + jLo * RowStride;     // j=jLo V offset (#12)
+    for j := jLo to jHi do
     begin
       A := FAttn.FData[AttnRow + j];
-      // A masked key's -1e9 score exp-underflows to EXACTLY 0 and the softmax
-      // normalizer keeps it 0, so its FDk-long MulAdd contributes nothing:
-      // skip it (#20). Halves the P.V matmul under a causal mask and costs one
-      // compare when nothing is masked.
+      // An underflowed key carries an EXACT zero weight, whose FDk-long
+      // MulAdd contributes nothing: skip it (#20).
       if A <> 0 then
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)
@@ -54770,10 +54774,10 @@ procedure TNNetALiBiAttention.Compute();
 const
   cMaskFloor = -1e8; // same all-masked-row floor as the parent
 var
-  pos, AttnRow: integer;
+  AttnRow: integer;
   StartTime: double;
   SeqLen, i, j, d: integer;
-  SeqLenM1, FDkM1: integer;
+  SeqLenM1, FDkM1, jLo, jHi, BandLen: integer;
   RowStride, TwoFDk, posK, posV, RowBytes: integer;
   Score, MaxScore, SumExp, bias, A: TNeuralFloat;
   Prev: TNNetVolume;
@@ -54806,33 +54810,40 @@ begin
   RowBytes := FDk * csNeuralFloatSize;       // #5: once per call
   RowStride := Prev.GetRawPos(1, 0);
   // Same forward as the parent except that the fixed linear position bias
-  // Slope*(j-i) is ADDED to every unmasked scaled logit (masked logits keep
-  // the -1e9 sentinel so masked positions stay masked).
+  // Slope*(j-i) is ADDED to every attendable scaled logit. The causal and
+  // window masks leave ONE contiguous band of keys [jLo..jHi]; outside it the
+  // weight is the exact zero the softmax of a -1e9 sentinel would produce.
+  // The softmax runs over the band alone, the same row ComputeIncrementalALiBi
+  // sees, so the vector exp and its lane sum split the row identically on both.
   for i := 0 to SeqLenM1 do
   begin
     AttnRow := FAttn.GetRawPos(0, i);
     // Query row pointer is fixed for this i - invariant across the key loop (#11).
     QueryPtr := Prev.GetRawPtr(i, 0);
-    posK := FDk;                          // j=0 K offset (#12)
-    // ALiBi bias advances by the constant FSlope per j (seed at j=0) (#6).
-    bias := FSlope * (0 - i);
+    if FCausal then jHi := i else jHi := SeqLenM1;
+    jLo := 0;
+    if (FWindow > 0) and (i >= FWindow) then jLo := i - FWindow + 1;
+    BandLen := jHi - jLo + 1;
+    posK := FDk + jLo * RowStride;        // j=jLo K offset (#12)
+    // ALiBi bias advances by the constant FSlope per j (seed at j=jLo) (#6),
+    // the accumulation order ComputeIncrementalALiBi uses.
+    bias := FSlope * (jLo - i);
     MaxScore := -1e30;
-    for j := 0 to SeqLenM1 do
+    for j := jLo to jHi do
     begin
-      pos := AttnRow + j;
-      if (FCausal and (j > i)) or ((FWindow > 0) and (i - j >= FWindow)) then
-        Score := -1e9
-      else
-      begin
-        Score := TNNetVolume.DotProduct(
-          QueryPtr, Prev.GetRawPtr(posK), FDk);
-        Score := Score * FInvSqrtDk + bias;
-      end;
-      FAttn.FData[pos] := Score;
+      Score := TNNetVolume.DotProduct(
+        QueryPtr, Prev.GetRawPtr(posK), FDk);
+      Score := Score * FInvSqrtDk + bias;
+      FAttn.FData[AttnRow + j] := Score;
       if Score > MaxScore then MaxScore := Score;
       Inc(posK, RowStride);
       bias := bias + FSlope;
     end;
+    if jLo > 0 then
+      FillChar(FAttn.FData[AttnRow], jLo * csNeuralFloatSize, 0);
+    if jHi < SeqLenM1 then
+      FillChar(FAttn.FData[AttnRow + jHi + 1],
+        (SeqLenM1 - jHi) * csNeuralFloatSize, 0);
     // Softmax with the parent's all-masked-row policy (zero row, no NaN).
     if MaxScore <= cMaskFloor then
     begin
@@ -54840,24 +54851,22 @@ begin
     end
     else
     begin
-      // The score row is contiguous, so the shift, the exp and the normalizer
-      // are one fused vectorized pass (#19).
-      AttnRowPtr := FAttn.GetRawPtr(AttnRow);
+      // The band is contiguous, so the shift, the exp and the normalizer are
+      // one fused vectorized pass (#19).
+      AttnRowPtr := FAttn.GetRawPtr(AttnRow + jLo);
       SumExp := TNNetVolume.ExpShiftSum(AttnRowPtr, AttnRowPtr, MaxScore,
-        SeqLen);
+        BandLen);
       if SumExp > 0 then
-        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, SeqLen);
+        TNNetVolume.Mul(AttnRowPtr, 1 / SumExp, BandLen);
     end;
     OutPtr := FOutput.GetRawPtr(i, 0);
     FillChar(OutPtr^, RowBytes, 0);
-    posV := TwoFDk;                       // j=0 V offset (#12)
-    for j := 0 to SeqLenM1 do
+    posV := TwoFDk + jLo * RowStride;     // j=jLo V offset (#12)
+    for j := jLo to jHi do
     begin
       A := FAttn.FData[AttnRow + j];
-      // A masked key's -1e9 score exp-underflows to EXACTLY 0 and the softmax
-      // normalizer keeps it 0, so its FDk-long MulAdd contributes nothing:
-      // skip it (#20). Halves the P.V matmul under a causal mask and costs one
-      // compare when nothing is masked.
+      // An underflowed key carries an EXACT zero weight, whose FDk-long
+      // MulAdd contributes nothing: skip it (#20).
       if A <> 0 then
         TNNetVolume.MulAdd(OutPtr, Prev.GetRawPtr(posV), A, FDk);
       Inc(posV, RowStride);               // advance unconditionally (#12)
