@@ -158,10 +158,14 @@ begin
   WriteLn('                        exit - no REPL, no input read from stdin (scripting');
   WriteLn('                        and benchmarking). Combines with --system; in');
   WriteLn('                        --format raw the prompt is completed verbatim');
+  WriteLn('  --image F / --audio F attach a picture or a .wav clip to the first');
+  WriteLn('                        message (Gemma 4 / MedGemma 2; repeatable, kept');
+  WriteLn('                        in that order before the text)');
   WriteLn;
   PrintChatOptionsHelp();
   WriteLn;
-  WriteLn('REPL commands: /exit, /reset, /system <msg>');
+  WriteLn('REPL commands: /exit, /reset, /system <msg>, /image <file>,');
+  WriteLn('  /audio <file.wav> (attach to the next message)');
 end;
 
 // REPL line classification: returns true when Line is a /command and splits
@@ -709,9 +713,94 @@ var
   LoadOK: boolean;              // LoadModel returned true without raising
   Effort: TChatReasoningEffort; // /reasoning target
   Line, Cmd, Arg, Reply, ErrorMsg: string;
+  // Attachments: those of the messages sent so far (prompt order) and those
+  // waiting for the next message; the volumes are freed on /reset and exit.
+  Attached, Pending: TChatAttachments;
+  StartFiles: array of string;  // --image / --audio, for the first message
+
+  // Loads FileName and queues it for the next message.
+  function AttachFile(const FileName: string): boolean;
+  var
+    Kind: TChatAttachmentKind;
+    Data: TNNetVolume;
+  begin
+    Result := false;
+    if not Engine.HasMM then
+    begin
+      WriteLn('[attachments need a Gemma 4 checkpoint with a vision or audio' +
+        ' tower]');
+      exit;
+    end;
+    try
+      Data := LoadChatAttachmentFile(FileName, Kind);
+    except
+      on E: ENeuralChatError do
+      begin
+        WriteLn('[', E.Message, ']');
+        exit;
+      end;
+    end;
+    SetLength(Pending, Length(Pending) + 1);
+    Pending[High(Pending)] := ChatAttachment(Kind, Data);
+    if Kind = cakImage then
+      WriteLn(Format('[image %s %dx%d attached to the next message]',
+        [FileName, Data.SizeX, Data.SizeY]))
+    else
+      WriteLn(Format('[audio %s %.2f s attached to the next message]',
+        [FileName, Data.SizeX / 16000]));
+    Result := true;
+  end;
+
+  procedure FreeAttachments(var List: TChatAttachments);
+  var
+    i: integer;
+  begin
+    for i := 0 to High(List) do List[i].Data.Free;
+    SetLength(List, 0);
+  end;
+
+  // The user message with the queued attachments' markers before the text
+  // (the HF content list [attachments..., text]); the queue moves to Attached.
+  function TakePending(const Text: string): string;
+  var
+    i: integer;
+  begin
+    Result := '';
+    for i := 0 to High(Pending) do
+    begin
+      Result := Result + ChatAttachmentMarker(Pending[i].Kind);
+      SetLength(Attached, Length(Attached) + 1);
+      Attached[High(Attached)] := Pending[i];
+    end;
+    SetLength(Pending, 0);
+    Result := Result + Text;
+  end;
+
+  function Reply1(const AMsgs: TChatMessages): string;
+  begin
+    if Length(Attached) > 0 then
+      Result := Engine.ChatReply(AMsgs, Attached, Engine.Opt)
+    else Result := Engine.ChatReply(AMsgs, Engine.Opt);
+  end;
+
 begin
   Args := TStringList.Create();
   for Cnt := 1 to ParamCount do Args.Add(ParamStr(Cnt));
+  // --image / --audio are terminal options: taken out before the shared parser
+  SetLength(StartFiles, 0);
+  Cnt := 0;
+  while Cnt < Args.Count do
+    if ((Args[Cnt] = '--image') or (Args[Cnt] = '--audio')) and
+      (Cnt + 1 < Args.Count) then
+    begin
+      SetLength(StartFiles, Length(StartFiles) + 1);
+      StartFiles[High(StartFiles)] := Args[Cnt + 1];
+      Args.Delete(Cnt);
+      Args.Delete(Cnt);
+    end
+    else Inc(Cnt);
+  SetLength(Attached, 0);
+  SetLength(Pending, 0);
   if not ParseArgs(Args, Opt) then
   begin
     WriteLn('Error: ', Opt.ErrorMsg);
@@ -758,6 +847,22 @@ begin
 
   SetLength(History, 0);
   Transcript := '';
+  for Cnt := 0 to High(StartFiles) do
+    if not AttachFile(StartFiles[Cnt]) then
+    begin
+      FreeAttachments(Pending);
+      Engine.Free;
+      Sink.Free;
+      Halt(1);
+    end;
+  if (Length(Pending) > 0) and Engine.RawMode then
+  begin
+    WriteLn(StdErr, 'Error: attachments need a chat format, not raw mode');
+    FreeAttachments(Pending);
+    Engine.Free;
+    Sink.Free;
+    Halt(1);
+  end;
   // -p "prompt": one shot. Answer that single prompt (streamed to stdout by
   // the same sinks the REPL uses) and exit without reading stdin - the mode
   // for scripts, pipes and benchmark runs. There is no history to keep and no
@@ -774,10 +879,10 @@ begin
     else
     begin
       SetLength(History, 1);
-      History[0] := ChatMessage('user', Engine.Opt.Prompt);
+      History[0] := ChatMessage('user', TakePending(Engine.Opt.Prompt));
       try
         Msgs := AssembleMessages(Engine.Opt.SystemPrompt, History);
-        Reply := Engine.ChatReply(Msgs, Engine.Opt);
+        Reply := Reply1(Msgs);
       except
         on E: ENeuralChatError do
         begin
@@ -789,6 +894,8 @@ begin
     end;
     Engine.Free; // frees session (before the net), tokenizer, net, GPU handle
     Sink.Free;
+    FreeAttachments(Attached);
+    FreeAttachments(Pending);
     if OneShotOK then Halt(0) else Halt(1);
   end;
   if Engine.RawMode then
@@ -799,6 +906,8 @@ begin
     WriteLn('/system <msg> sets the system prompt, /reasoning ' +
       '<off|low|medium|xhigh>');
     WriteLn('sets the reasoning effort.');
+    if Engine.HasMM then
+      WriteLn('/image <file> and /audio <file.wav> attach to the next message.');
   end;
   while true do
   begin
@@ -815,6 +924,8 @@ begin
       begin
         SetLength(History, 0);
         Transcript := '';
+        FreeAttachments(Attached);
+        FreeAttachments(Pending);
         if Engine.RawMode then WriteLn('[transcript cleared]')
         else WriteLn('[history cleared]');
       end
@@ -842,8 +953,16 @@ begin
               ' ignored - this chat format has no reasoning control]');
         end;
       end
+      else if (Cmd = 'image') or (Cmd = 'audio') then
+      begin
+        if Engine.RawMode then
+          WriteLn('[attachments need a chat format, not raw mode]')
+        else if Arg = '' then
+          WriteLn('[/', Cmd, ' needs a file name]')
+        else AttachFile(Arg);
+      end
       else WriteLn('[unknown command /', Cmd,
-        ' - /exit, /reset, /system, /reasoning]');
+        ' - /exit, /reset, /system, /reasoning, /image, /audio]');
       continue;
     end;
     if Engine.RawMode then
@@ -859,23 +978,32 @@ begin
       continue;
     end;
     SetLength(History, Length(History) + 1);
-    History[High(History)] := ChatMessage('user', Line);
+    Cnt := Length(Attached); // to drop this message's attachments on failure
+    History[High(History)] := ChatMessage('user', TakePending(Line));
     try
       Msgs := AssembleMessages(Engine.Opt.SystemPrompt, History);
-      Reply := Engine.ChatReply(Msgs, Engine.Opt);
+      Reply := Reply1(Msgs);
       SetLength(History, Length(History) + 1);
       History[High(History)] := ChatMessage('assistant', Reply);
     except
       on E: ENeuralChatError do
       begin
         // e.g. a system prompt on a format without a system role; drop the
-        // failed user turn so the history stays consistent.
-        WriteLn('[chat template error: ', E.Message, ']');
+        // failed user turn and its attachments so the history stays
+        // consistent.
+        WriteLn('[chat error: ', E.Message, ']');
         SetLength(History, Length(History) - 1);
+        while Length(Attached) > Cnt do
+        begin
+          Attached[High(Attached)].Data.Free;
+          SetLength(Attached, Length(Attached) - 1);
+        end;
       end;
     end;
   end;
   WriteLn('Bye.');
   Engine.Free; // frees session (before the net), tokenizer, net, GPU handle
   Sink.Free;
+  FreeAttachments(Attached);
+  FreeAttachments(Pending);
 end.

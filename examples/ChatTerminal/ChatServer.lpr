@@ -108,7 +108,7 @@ uses
   // cmem is skipped in the Debug build mode: it enables Valgrind (-gv), and
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
-  Classes, SysUtils, DateUtils, Math, fpjson, jsonparser, fphttpserver,
+  Classes, SysUtils, DateUtils, Math, fpjson, jsonparser, fphttpserver, base64,
   neuralvolume, neuralchat, neuralchatengine, neuralpretrained, neuraldecision,
   neuralanyjev, neuraldecisionheads;
 
@@ -188,18 +188,108 @@ end;
 // Request parsing (pure: JSON in, records out - exercised by --selftest).
 // ---------------------------------------------------------------------------
 
+type
+  // A picture or clip of a request, still encoded: Ext is the file type the
+  // loader needs ('.png', '.jpg', '.bmp', '.wav'), Data64 the base64 bytes.
+  TRequestAttachment = record
+    Kind: TChatAttachmentKind;
+    Ext: string;
+    Data64: string;
+  end;
+  TRequestAttachments = array of TRequestAttachment;
+
+// An "image_url" part: {"url":"data:image/png;base64,..."} (or the bare
+// string). Only data: URIs - the server never fetches a URL or reads a path.
+function ParseImagePart(Part: TJSONObject; const Where: string;
+  out Att: TRequestAttachment; out ErrMsg: string): boolean;
+var
+  Node: TJSONData;
+  Url, Mime: string;
+  Comma: integer;
+begin
+  Result := false;
+  Node := Part.Find('image_url');
+  if Assigned(Node) and (Node.JSONType = jtObject) then
+    Node := TJSONObject(Node).Find('url');
+  if not (Assigned(Node) and (Node.JSONType = jtString)) then
+  begin
+    ErrMsg := Where + '.image_url.url must be a string';
+    exit;
+  end;
+  Url := Node.AsString;
+  Comma := Pos(',', Url);
+  if (Copy(Url, 1, 11) <> 'data:image/') or (Comma = 0) or
+    (Copy(Url, Comma - 7, 7) <> ';base64') then
+  begin
+    ErrMsg := Where + '.image_url.url must be a data:image/...;base64, URI' +
+      ' (the server fetches nothing)';
+    exit;
+  end;
+  Mime := LowerCase(Copy(Url, 6, Comma - 7 - 6));
+  if Mime = 'image/png' then Att.Ext := '.png'
+  else if (Mime = 'image/jpeg') or (Mime = 'image/jpg') then Att.Ext := '.jpg'
+  else if Mime = 'image/bmp' then Att.Ext := '.bmp'
+  else
+  begin
+    ErrMsg := Where + ': image type "' + Mime + '" is not supported (png,' +
+      ' jpeg, bmp)';
+    exit;
+  end;
+  Att.Kind := cakImage;
+  Att.Data64 := Copy(Url, Comma + 1, MaxInt);
+  Result := true;
+end;
+
+// An "input_audio" part: {"input_audio":{"data":"<base64>","format":"wav"}}.
+function ParseAudioPart(Part: TJSONObject; const Where: string;
+  out Att: TRequestAttachment; out ErrMsg: string): boolean;
+var
+  Node, DataNode, FormatNode: TJSONData;
+begin
+  Result := false;
+  Node := Part.Find('input_audio');
+  DataNode := nil;
+  FormatNode := nil;
+  if Assigned(Node) and (Node.JSONType = jtObject) then
+  begin
+    DataNode := TJSONObject(Node).Find('data');
+    FormatNode := TJSONObject(Node).Find('format');
+  end;
+  if not (Assigned(DataNode) and (DataNode.JSONType = jtString)) then
+  begin
+    ErrMsg := Where + '.input_audio.data must be a base64 string';
+    exit;
+  end;
+  if not (Assigned(FormatNode) and (FormatNode.JSONType = jtString) and
+    (LowerCase(FormatNode.AsString) = 'wav')) then
+  begin
+    ErrMsg := Where + '.input_audio.format must be "wav"';
+    exit;
+  end;
+  Att.Kind := cakAudio;
+  Att.Ext := '.wav';
+  Att.Data64 := DataNode.AsString;
+  Result := true;
+end;
+
 // Flattens a message "content" node to text. Accepts the legacy string form
 // and the OpenAI content-parts array ([{"type":"text","text":...}, ...]) that
 // current SDKs (openai-python, smolagents/bpsa, LangChain) send by default;
-// the text parts are joined with newlines. Non-text parts (image_url, ...)
-// are rejected: this server is text-only. False + ErrMsg on any other shape.
+// consecutive text parts are joined with newlines. "image_url" (a data: URI)
+// and "input_audio" (wav) parts become the attachment's marker in the text
+// (ChatAttachmentMarker) and an entry of Atts, in order; any other part type
+// is rejected. False + ErrMsg on any other shape.
 function ContentNodeToText(ContentNode: TJSONData; MsgIdx: integer;
-  out Text: string; out ErrMsg: string): boolean;
+  out Text: string; var Atts: TRequestAttachments;
+  out ErrMsg: string): boolean;
 var
   Parts: TJSONArray;
   Part: TJSONObject;
   TypeNode, TextNode: TJSONData;
   Cnt: integer;
+  PrevText: boolean;
+  Att: TRequestAttachment;
+  Where: string;
 begin
   Result := false;
   Text := '';
@@ -222,6 +312,7 @@ begin
     exit;
   end;
   Parts := TJSONArray(ContentNode);
+  PrevText := false;
   for Cnt := 0 to Parts.Count - 1 do
   begin
     if Parts.Items[Cnt].JSONType <> jtObject then
@@ -238,10 +329,25 @@ begin
         [MsgIdx, Cnt]);
       exit;
     end;
+    Where := Format('messages[%d].content[%d]', [MsgIdx, Cnt]);
+    if (TypeNode.AsString = 'image_url') or
+      (TypeNode.AsString = 'input_audio') then
+    begin
+      if TypeNode.AsString = 'image_url' then
+      begin
+        if not ParseImagePart(Part, Where, Att, ErrMsg) then exit;
+      end
+      else if not ParseAudioPart(Part, Where, Att, ErrMsg) then exit;
+      SetLength(Atts, Length(Atts) + 1);
+      Atts[High(Atts)] := Att;
+      Text := Text + ChatAttachmentMarker(Att.Kind);
+      PrevText := false;
+      continue;
+    end;
     if TypeNode.AsString <> 'text' then
     begin
-      ErrMsg := Format('messages[%d].content[%d].type "%s" is not supported ' +
-        '(text-only server)', [MsgIdx, Cnt, TypeNode.AsString]);
+      ErrMsg := Format('%s.type "%s" is not supported (text, image_url,' +
+        ' input_audio)', [Where, TypeNode.AsString]);
       exit;
     end;
     TextNode := Part.Find('text');
@@ -251,18 +357,20 @@ begin
         [MsgIdx, Cnt]);
       exit;
     end;
-    if Cnt > 0 then Text := Text + LineEnding;
+    if PrevText then Text := Text + LineEnding;
     Text := Text + TextNode.AsString;
+    PrevText := true;
   end;
   Result := true;
 end;
 
-// Reads the "messages" array of a chat completions request into TChatMessages.
+// Reads the "messages" array of a chat completions request into TChatMessages
+// and the attachments of its content parts (prompt order) into Atts.
 // False + ErrMsg when the field is missing/malformed (role must be a
-// non-empty string; content is a string or a text content-parts array, see
+// non-empty string; content is a string or a content-parts array, see
 // ContentNodeToText, and may be empty).
 function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
-  out ErrMsg: string): boolean;
+  out Atts: TRequestAttachments; out ErrMsg: string): boolean; overload;
 var
   Node: TJSONData;
   Arr: TJSONArray;
@@ -274,6 +382,7 @@ begin
   Result := false;
   ErrMsg := '';
   SetLength(Msgs, 0);
+  SetLength(Atts, 0);
   Node := Req.Find('messages');
   if not (Assigned(Node) and (Node.JSONType = jtArray)) then
   begin
@@ -302,11 +411,74 @@ begin
       ErrMsg := Format('messages[%d].role must be a non-empty string', [Cnt]);
       exit;
     end;
-    if not ContentNodeToText(Item.Find('content'), Cnt, Content, ErrMsg) then
-      exit;
+    if not ContentNodeToText(Item.Find('content'), Cnt, Content, Atts,
+      ErrMsg) then exit;
     Msgs[Cnt] := ChatMessage(RoleNode.AsString, Content);
   end;
   Result := true;
+end;
+
+// The form without the attachment list (the selftest's): parts are checked
+// as above, their markers stay in the text.
+function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
+  out ErrMsg: string): boolean; overload;
+var
+  Atts: TRequestAttachments;
+begin
+  Result := ParseRequestMessages(Req, Msgs, Atts, ErrMsg);
+end;
+
+// Decodes the request's attachments into volumes (through a temporary file
+// of the right type, the loaders' input). The caller frees the volumes,
+// also after a failure (Loaded holds what was decoded). False + ErrMsg when
+// one does not decode.
+function DecodeRequestAttachments(const Atts: TRequestAttachments;
+  out Loaded: TChatAttachments; out ErrMsg: string): boolean;
+var
+  i: integer;
+  TmpName: string;
+  Bytes: TStringStream;
+  Kind: TChatAttachmentKind;
+begin
+  Result := false;
+  ErrMsg := '';
+  SetLength(Loaded, 0);
+  for i := 0 to High(Atts) do
+  begin
+    TmpName := ChangeFileExt(GetTempFileName(GetTempDir(false), 'att'),
+      Atts[i].Ext);
+    Bytes := TStringStream.Create(DecodeStringBase64(Atts[i].Data64));
+    try
+      Bytes.SaveToFile(TmpName);
+    finally
+      Bytes.Free;
+    end;
+    try
+      try
+        SetLength(Loaded, Length(Loaded) + 1);
+        Loaded[High(Loaded)] := ChatAttachment(Atts[i].Kind,
+          LoadChatAttachmentFile(TmpName, Kind));
+      except
+        on E: Exception do
+        begin
+          SetLength(Loaded, Length(Loaded) - 1);
+          ErrMsg := Format('attachment %d: %s', [i, E.Message]);
+          exit;
+        end;
+      end;
+    finally
+      DeleteFile(TmpName);
+    end;
+  end;
+  Result := true;
+end;
+
+procedure FreeAttachmentVolumes(var Loaded: TChatAttachments);
+var
+  i: integer;
+begin
+  for i := 0 to High(Loaded) do Loaded[i].Data.Free;
+  SetLength(Loaded, 0);
 end;
 
 // Overlays the request's sampling fields on the launch defaults: each field
@@ -458,6 +630,10 @@ type
       Code: integer; Obj: TJSONObject);
     procedure SendError(var AResponse: TFPHTTPConnectionResponse;
       Code: integer; const Msg: string);
+    // The request once its messages and attachments are decoded.
+    procedure HandleChatWithAttachments(Req: TJSONObject;
+      const Msgs: TChatMessages; const Atts: TChatAttachments;
+      var AResponse: TFPHTTPConnectionResponse);
     procedure HandleChatCompletions(Req: TJSONObject;
       var AResponse: TFPHTTPConnectionResponse);
     procedure HandleCompletions(Req: TJSONObject;
@@ -474,6 +650,7 @@ type
     procedure StreamTokenOut(const S: string);
     procedure StreamFinish();
     procedure RunStreaming(ChatMode: boolean; const Msgs: TChatMessages;
+      const Atts: TChatAttachments;
       const PromptIds: TNeuralIntegerArray; const GenOpt: TChatOptions;
       IncludeUsage: boolean; var AResponse: TFPHTTPConnectionResponse);
   end;
@@ -646,7 +823,8 @@ end;
 // invalidates its KV cache on any generation exception, so the next
 // request decodes cleanly either way.
 procedure TServerApp.RunStreaming(ChatMode: boolean;
-  const Msgs: TChatMessages; const PromptIds: TNeuralIntegerArray;
+  const Msgs: TChatMessages; const Atts: TChatAttachments;
+  const PromptIds: TNeuralIntegerArray;
   const GenOpt: TChatOptions; IncludeUsage: boolean;
   var AResponse: TFPHTTPConnectionResponse);
 var
@@ -676,7 +854,9 @@ begin
   Engine.OnToken := @StreamTokenOut;
   try
     try
-      if ChatMode then
+      if ChatMode and (Length(Atts) > 0) then
+        Engine.ChatReply(Msgs, Atts, GenOpt)
+      else if ChatMode then
         Engine.ChatReply(Msgs, GenOpt)
       else
         Engine.GenerateFromIds(PromptIds, GenOpt);
@@ -737,11 +917,9 @@ procedure TServerApp.HandleChatCompletions(Req: TJSONObject;
   var AResponse: TFPHTTPConnectionResponse);
 var
   Msgs: TChatMessages;
-  GenOpt: TChatOptions;
-  Reply, ErrMsg: string;
-  IgnoredStop, Stream, IncludeUsage: boolean;
-  Root, Choice, Msg: TJSONObject;
-  TStart: QWord;
+  ReqAtts: TRequestAttachments;
+  Atts: TChatAttachments;
+  ErrMsg: string;
 begin
   if Engine.RawMode then
   begin
@@ -749,11 +927,40 @@ begin
       ' (no chat template) - use POST /v1/completions');
     exit;
   end;
-  if not ParseRequestMessages(Req, Msgs, ErrMsg) then
+  if not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) then
   begin
     SendError(AResponse, 400, ErrMsg);
     exit;
   end;
+  if (Length(ReqAtts) > 0) and not (Engine.HasMM and Engine.MMMarkersOK) then
+  begin
+    SendError(AResponse, 400, 'image_url / input_audio parts need a Gemma 4' +
+      ' checkpoint with a vision or audio tower');
+    exit;
+  end;
+  if not DecodeRequestAttachments(ReqAtts, Atts, ErrMsg) then
+  begin
+    FreeAttachmentVolumes(Atts);
+    SendError(AResponse, 400, ErrMsg);
+    exit;
+  end;
+  try
+    HandleChatWithAttachments(Req, Msgs, Atts, AResponse);
+  finally
+    FreeAttachmentVolumes(Atts);
+  end;
+end;
+
+procedure TServerApp.HandleChatWithAttachments(Req: TJSONObject;
+  const Msgs: TChatMessages; const Atts: TChatAttachments;
+  var AResponse: TFPHTTPConnectionResponse);
+var
+  GenOpt: TChatOptions;
+  Reply, ErrMsg: string;
+  IgnoredStop, Stream, IncludeUsage: boolean;
+  Root, Choice, Msg: TJSONObject;
+  TStart: QWord;
+begin
   if not OverlayRequestOptions(Engine.Opt, Req, GenOpt, ErrMsg,
     IgnoredStop, Stream, IncludeUsage) then
   begin
@@ -765,16 +972,18 @@ begin
       ' format''s end-of-turn marker]');
   if Stream then
   begin
-    RunStreaming(true, Msgs, nil, GenOpt, IncludeUsage, AResponse);
+    RunStreaming(true, Msgs, Atts, nil, GenOpt, IncludeUsage, AResponse);
     exit;
   end;
   TStart := GetTickCount64();
   try
-    Reply := Engine.ChatReply(Msgs, GenOpt);
+    if Length(Atts) > 0 then Reply := Engine.ChatReply(Msgs, Atts, GenOpt)
+    else Reply := Engine.ChatReply(Msgs, GenOpt);
   except
     on E: ENeuralChatError do
     begin
-      // e.g. a system message on a chat format without a system role.
+      // e.g. a system message on a chat format without a system role, or
+      // attachments that do not pair up with their markers.
       SendError(AResponse, 400, 'chat template error: ' + E.Message);
       exit;
     end;
@@ -842,7 +1051,7 @@ begin
   end;
   if Stream then
   begin
-    RunStreaming(false, nil, PromptIds, GenOpt, IncludeUsage, AResponse);
+    RunStreaming(false, nil, nil, PromptIds, GenOpt, IncludeUsage, AResponse);
     exit;
   end;
   Reply := Engine.GenerateFromIds(PromptIds, GenOpt);
@@ -1343,6 +1552,7 @@ var
   LayoutRoot: string;
   Req: TJSONObject;
   Msgs: TChatMessages;
+  ReqAtts: TRequestAttachments;
   ErrMsg: string;
   IgnoredStop, Stream, IncludeUsage: boolean;
   ServerArgs: TStringList;
@@ -1748,7 +1958,46 @@ begin
   try
     Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
       (Pos('image_url', ErrMsg) > 0),
-      'non-text content part rejected');
+      'an image_url that is not a data: URI rejected');
+  finally
+    Req.Free;
+  end;
+  // attachments: markers where the parts are, the parts in order
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},' +
+    '{"type":"input_audio","input_audio":{"data":"BBBB","format":"wav"}},' +
+    '{"type":"text","text":"What is it?"}]}]}');
+  try
+    Check(ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Length(ReqAtts) = 2) and (ReqAtts[0].Kind = cakImage) and
+      (ReqAtts[0].Ext = '.png') and (ReqAtts[0].Data64 = 'AAAA') and
+      (ReqAtts[1].Kind = cakAudio) and (ReqAtts[1].Data64 = 'BBBB') and
+      (Msgs[0].Content = '<|image|><|audio|>What is it?'),
+      'image_url + input_audio parts become markers and attachments');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"image_url","image_url":"data:image/webp;base64,AAAA"}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('webp', ErrMsg) > 0), 'an unsupported image type rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"input_audio","input_audio":{"data":"AAAA","format":"mp3"}}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('wav', ErrMsg) > 0), 'audio other than wav rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":' +
+    '[{"type":"video_url","video_url":{"url":"x"}}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
+      (Pos('video_url', ErrMsg) > 0), 'other part types rejected');
   finally
     Req.Free;
   end;

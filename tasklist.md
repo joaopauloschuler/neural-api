@@ -5407,9 +5407,15 @@ the code is wrong is not examined:
         `Gemma4StreamStep`); pico parity
         TestGemma4Multimodal{Preprocess,LogitParity,Streamed} < 1e-4 vs
         float64 HF; example `examples/Gemma4MultimodalChat`.
-  - [ ] Video (frames as images + timestamps) and the multimodal chat
-        path in `neuralchatengine` (attachments per message; the prompt
-        cache must key placeholders by their content).
+  - [x] Multimodal chat path in `neuralchatengine`: attachments per
+        message (`ChatReply(Msgs, Attachments, GenOpt)`, markers in the
+        text), placeholder rows keyed by content hash in the prompt cache
+        (reuse, KV slots, windowed / ladder prefill), towers loaded at
+        first use; ChatTerminal `--image/--audio`, `/image`, `/audio`;
+        ChatServer `image_url` (data: URI) and `input_audio` (wav) parts
+        (`TestGemma4ChatAttachments`). The towers share one clamp scratch
+        (peak RSS of an 1102-token image turn 19.5 -> 14.9 GB).
+  - [ ] Video (frames as images + timestamps).
   - [x] Multimodal prefill in windows wider than 1: `Gemma4StreamPrefill`
         over width-N twins sharing the decoder's weights, the KV state moved
         to the SeqLen-1 session by snapshot (`TestGemma4MultimodalWindowedPrefill`;
