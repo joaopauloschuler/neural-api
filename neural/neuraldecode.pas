@@ -7593,20 +7593,16 @@ begin
       LengthPenaltyDenominator(Length(Result[R].Text), 0);
 end;
 
-// The "last hidden state" layer for contrastive search: the input to the final
-// projection / LM head. The last layer is the logit / probability layer; when
-// it is a SoftMax variant the logit-producing layer is the one before it. The
-// hidden state is the OUTPUT of the layer FEEDING that logit layer (the
-// representation the LM head reads). Falls back to GetLastLayer's PrevLayer
-// when the chain is too short to look further back.
-// Coded by Claude (AI).
+// The "last hidden state" layer: the input of the LM head, found by skipping
+// the trailing softmax / logit soft-capping layers. Coded by Claude (AI).
 function ContrastiveHiddenLayer(NN: TNNet): TNNetLayer;
 var
   Head: TNNetLayer;
 begin
   Head := NN.GetLastLayer();
-  // Skip a trailing softmax: the LM head (logits) is its predecessor.
-  if (Head is TNNetPointwiseSoftMax) and Assigned(Head.PrevLayer) then
+  // Gemma 2 / Gemma 4 / RecurrentGemma end in LM head -> TNNetSoftCapping.
+  while ((Head is TNNetPointwiseSoftMax) or (Head is TNNetSoftCapping)) and
+    Assigned(Head.PrevLayer) do
     Head := Head.PrevLayer;
   // Hidden state = the LM head's input representation.
   if Assigned(Head.PrevLayer) then

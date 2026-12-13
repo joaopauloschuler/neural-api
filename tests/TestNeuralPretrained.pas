@@ -337,6 +337,10 @@ type
       HiddenOnlyTokenCount: integer = 0);
     // Largest |A[i] - B[i]| over the rows FromRow.. of two (T,1,V) volumes.
     function MaxAbsRowDiffFrom(A, B: TNNetVolume; FromRow: integer): double;
+    // Twin1 (width 1) ends in final norm -> LM head -> TNNetSoftCapping: the
+    // hidden state is the final norm output, prefill to it skips the LM head.
+    procedure RunSoftCappedPrefillToHidden(Twin1, TwinW: TNNet;
+      WindowLen, HiddenSize: integer; const Tag: string);
     // Cache-checkpoint resume on one tiny_qwen3_5 width-1 session: run to p,
     // capture, run on, TruncateTo(p) + RestoreStateFrom, same tail bit for bit.
     procedure RunQwen35StateCheckpointResume(Int8KV, UseOpenCL: boolean);
@@ -849,6 +853,9 @@ type
     procedure TestGemma4LogitParity;
     procedure TestGemma4StreamingTwinDecode;
     procedure TestGemma4TextWindowedPrefill;
+    procedure TestGemma4SoftCappedPrefillToHidden;
+    procedure TestGemma2SoftCappedPrefillToHidden;
+    procedure TestRecurrentGemmaSoftCappedPrefillToHidden;
     procedure TestGemma4ChatPrefillWindowParity;
     procedure TestGemma4ChatPrefillWindowInt8Parity;
     procedure TestGemma4ChatPrefillWindowOpenCLParity;
@@ -11371,8 +11378,10 @@ end;
 // Passing the same session twice is the plain width-1 reference stream.
 // HiddenOnlyTokenCount > 0 is the production prefill: those leading tokens
 // (every whole window, then the width-1 tail up to that count) step with
-// StepForwardToHidden, so the LM head of either net must not run - its
-// host Output keeps a sentinel until the first full step. Coded by Claude (AI).
+// StepForwardToHidden, so the LM head of either net must not run - the host
+// Output of every vocab-deep layer at the end of the net (the LM head and a
+// softcap / softmax after it) keeps a sentinel until the first full step.
+// Coded by Claude (AI).
 procedure TTestNeuralPretrained.RunWindowedPrefillStream(WindowSession,
   TailSession: TNNetStreamingDecoder; const Tokens: array of integer;
   StepTokens, PrefillTokenCount: integer; Logits: TNNetVolume;
@@ -11385,15 +11394,31 @@ var
   Pos, Row, Vocab, TokenCount, WindowCount, WindowPos: integer;
   MaxRowPos, MaxWindowPos: integer;
 
-  procedure AssertHeadUntouched(Net: TNNet; const What: string);
+  // Fills (or checks) the sentinel in the vocab-deep layers ending Net.
+  procedure SentinelLogitLayers(Net: TNNet; Check: boolean; const What: string);
   var
+    Layer: TNNetLayer;
     Head: TNNetVolume;
   begin
-    Head := Net.GetLastLayer().Output;
-    AssertEquals(What + ': the LM head ran during a hidden-only step (first)',
-      Sentinel, Head.FData[0], 0.0);
-    AssertEquals(What + ': the LM head ran during a hidden-only step (last)',
-      Sentinel, Head.FData[Head.Size - 1], 0.0);
+    Layer := Net.GetLastLayer();
+    while Assigned(Layer) and (Layer.Output.Depth = Vocab) do
+    begin
+      Head := Layer.Output;
+      if Check then
+      begin
+        AssertEquals(What + ': ' + Layer.ClassName + ' ran during a' +
+          ' hidden-only step (first)', Sentinel, Head.FData[0], 0.0);
+        AssertEquals(What + ': ' + Layer.ClassName + ' ran during a' +
+          ' hidden-only step (last)', Sentinel, Head.FData[Head.Size - 1], 0.0);
+      end
+      else Head.Fill(Sentinel);
+      Layer := Layer.PrevLayer;
+    end;
+  end;
+
+  procedure AssertHeadUntouched(Net: TNNet; const What: string);
+  begin
+    SentinelLogitLayers(Net, {Check=}true, What);
   end;
 
 begin
@@ -11416,8 +11441,8 @@ begin
     TailSession.Reset();
     if HiddenOnlyTokenCount > 0 then
     begin
-      WindowSession.Net.GetLastLayer().Output.Fill(Sentinel);
-      TailSession.Net.GetLastLayer().Output.Fill(Sentinel);
+      SentinelLogitLayers(WindowSession.Net, {Check=}false, '');
+      SentinelLogitLayers(TailSession.Net, {Check=}false, '');
     end;
     WindowCount := PrefillTokenCount div StepTokens;
     MaxWindowPos := WindowCount - 1;
@@ -11864,6 +11889,127 @@ begin
   finally
     Twin4.Free;
     Twin1.Free;
+  end;
+end;
+
+// HiddenLayer is the final norm (not the LM head), HiddenState has the
+// hidden depth; prefill to it (windows on TwinW when given, then width 1)
+// leaves the LM head unrun and the later full-step logits unchanged.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.RunSoftCappedPrefillToHidden(Twin1,
+  TwinW: TNNet; WindowLen, HiddenSize: integer; const Tag: string);
+const
+  SeqLen = 12;
+  PromptLen = 9;
+var
+  Session1, SessionW: TNNetStreamingDecoder;
+  LogitsRef, LogitsHidden: TNNetVolume;
+  LMHead, FinalNorm: TNNetLayer;
+  Toks: array[0..SeqLen - 1] of integer;
+  T, Vocab: integer;
+begin
+  Vocab := Twin1.GetLastLayer().Output.Depth;
+  for T := 0 to SeqLen - 1 do Toks[T] := (5 * T + 2) mod Vocab;
+  AssertTrue(Tag + 'the net ends in TNNetSoftCapping',
+    Twin1.GetLastLayer() is TNNetSoftCapping);
+  LMHead := Twin1.GetLastLayer().PrevLayer;
+  FinalNorm := LMHead.PrevLayer;
+  AssertTrue(Tag + 'the LM head is a TNNetPointwiseConvLinear',
+    LMHead is TNNetPointwiseConvLinear);
+  AssertTrue(Tag + 'the final norm feeds the LM head',
+    FinalNorm is TNNetTokenRMSNorm);
+  Session1 := TNNetStreamingDecoder.Create(Twin1, SeqLen);
+  SessionW := nil;
+  LogitsRef := TNNetVolume.Create();
+  LogitsHidden := TNNetVolume.Create();
+  try
+    AssertTrue(Tag + 'HiddenLayer is the final norm',
+      Session1.HiddenLayer() = FinalNorm);
+    RunWindowedPrefillStream(Session1, Session1, Toks, 1, SeqLen, LogitsRef);
+    AssertTrue(Tag + 'HiddenState is the final norm output',
+      Session1.HiddenState() = FinalNorm.Output);
+    AssertEquals(Tag + 'HiddenState depth', HiddenSize,
+      Session1.HiddenState().Depth);
+    RunWindowedPrefillStream(Session1, Session1, Toks, 1, PromptLen,
+      LogitsHidden, PromptLen);
+    AssertEquals(Tag + 'width-1 prefill to the hidden slot, then full steps',
+      0.0, MaxAbsRowDiffFrom(LogitsRef, LogitsHidden, PromptLen), 0.0);
+    if Assigned(TwinW) then
+    begin
+      SessionW := TNNetStreamingDecoder.Create(TwinW, SeqLen);
+      AssertTrue(Tag + 'the twin HiddenLayer is its final norm',
+        SessionW.HiddenLayer() = TwinW.GetLastLayer().PrevLayer.PrevLayer);
+      RunWindowedPrefillStream(SessionW, Session1, Toks, WindowLen, PromptLen,
+        LogitsHidden, PromptLen);
+      AssertEquals(Tag + 'windows + width-1 tail to the hidden slot, then' +
+        ' full steps', 0.0,
+        MaxAbsRowDiffFrom(LogitsRef, LogitsHidden, PromptLen), 1e-4);
+    end;
+  finally
+    LogitsHidden.Free;
+    LogitsRef.Free;
+    SessionW.Free;
+    Session1.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma4SoftCappedPrefillToHidden;
+var
+  NN, Twin4: TNNet;
+  Config, TwinConfig: TGemma4Config;
+begin
+  RandSeed := 424242;
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    Config, {SeqLen=}1, {pTrainable=}false,
+    FixturePath('tiny_gemma4_config.json'));
+  Twin4 := nil;
+  try
+    TwinConfig := Config;
+    Twin4 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinConfig, {SeqLen=}4,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    RunSoftCappedPrefillToHidden(NN, Twin4, 4, Config.HiddenSize, 'gemma4: ');
+  finally
+    Twin4.Free;
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma2SoftCappedPrefillToHidden;
+var
+  NN, Twin4: TNNet;
+  Config, TwinConfig: TLlamaConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildGemma2FromSafeTensorsEx(FixturePath('tiny_gemma2.safetensors'),
+    Config, {SeqLen=}1, {pTrainable=}false,
+    FixturePath('tiny_gemma2_config.json'));
+  Twin4 := nil;
+  try
+    Twin4 := BuildGemma2FromSafeTensorsEx(
+      FixturePath('tiny_gemma2.safetensors'), TwinConfig, {SeqLen=}4,
+      {pTrainable=}false, FixturePath('tiny_gemma2_config.json'));
+    RunSoftCappedPrefillToHidden(NN, Twin4, 4, Config.HiddenSize, 'gemma2: ');
+  finally
+    Twin4.Free;
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestRecurrentGemmaSoftCappedPrefillToHidden;
+var
+  NN: TNNet;
+  Config: TRecurrentGemmaConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildRecurrentGemmaFromSafeTensorsEx(
+    FixturePath('tiny_recurrentgemma.safetensors'), Config, {SeqLen=}1,
+    {pTrainable=}false, FixturePath('tiny_recurrentgemma_config.json'));
+  try
+    RunSoftCappedPrefillToHidden(NN, nil, 0, Config.HiddenSize,
+      'recurrent_gemma: ');
+  finally
+    NN.Free;
   end;
 end;
 
