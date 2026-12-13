@@ -1731,6 +1731,8 @@ function DecodeConstrainedBeamSearch(NN: TNNet; const Prompt: string;
 // the highest score is emitted; this favours fluent continuations while
 // penalising tokens whose representation collapses onto the existing context
 // (the cause of greedy degeneration / repetition).
+// NN may end in logits (p is their softmax over the full vocabulary) or in a
+// TNNetPointwiseSoftMax descendant (p is its row divided by the row sum).
 //   MaxLen       : maximum number of generated tokens (excludes the prompt).
 //   TopK         : candidate-set size (Su et al. use 4..8); TopK<=1 is greedy.
 //   PenaltyAlpha : the degeneration penalty in [0,1]. PenaltyAlpha=0 degrades
@@ -1780,6 +1782,8 @@ function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
 // trimmed like the streamed greedy loop). MaxTotalLen must not exceed the
 // session's cache budget. The generated token ids are written into Tokens
 // (resized if needed); the return value is the final committed length.
+// The net may end in logits or a TNNetPointwiseSoftMax, as for v1; a logits row
+// is replaced in place by its softmax, so Session.Output() holds probabilities.
 // Coded by Claude (AI).
 function DecodeContrastiveSearchStreamed(Session: TNNetStreamingDecoder;
   var Tokens: TNeuralIntegerArray; PromptLen, MaxNewTokens, MaxTotalLen,
@@ -7724,6 +7728,13 @@ begin
     Result := Head;
 end;
 
+// True when NN ends in a TNNetPointwiseSoftMax descendant, so its output row is
+// probabilities; a TNNetLogSoftMax tail is False: softmax of it returns them.
+function OutputIsProbabilities(NN: TNNet): boolean;
+begin
+  Result := NN.GetLastLayer() is TNNetPointwiseSoftMax;
+end;
+
 function DecodeContrastiveSearch(NN: TNNet; const Prompt: string;
   MaxLen: integer; TopK: integer; PenaltyAlpha: TNeuralFloat;
   const StopStrings: array of string): TNNetDecodeResult;
@@ -7742,10 +7753,12 @@ var
   WeakestP, CandMag, Denom: TNeuralFloat;
   Context, CandStr: string;
   TmpI: integer;
+  RowHoldsProbabilities: boolean;
 begin
   InputVolume := TNNetVolume.Create(NN.GetFirstLayer.Output);
   OutputVolume := TNNetVolume.Create(NN.GetLastLayer().Output);
   HiddenLayer := LMHeadInputLayer(NN);
+  RowHoldsProbabilities := OutputIsProbabilities(NN);
   VocabSize := OutputVolume.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
@@ -7786,13 +7799,22 @@ begin
         PastMag[PastLen] := Past[PastLen].GetMagnitude();
         Inc(PastLen);
       end;
-      Total := OutputVolume.GetSum();
-      if Total <= 0 then Total := 1.0;
-      // #14: /Total is one shared POSITIVE constant, so the raw row ranks the
-      // tokens exactly as the normalised row does. Select on the raw row and
-      // normalise only the TopK survivors, instead of materialising a
-      // vocab-sized probability copy per token.
-      InvTotal := 1.0 / Total;
+      if RowHoldsProbabilities then
+      begin
+        Total := OutputVolume.GetSum();
+        if Total <= 0 then Total := 1.0;
+        // #14: /Total is one shared POSITIVE constant, so the raw row ranks
+        // the tokens exactly as the normalised row does. Select on the raw row
+        // and normalise only the TopK survivors.
+        InvTotal := 1.0 / Total;
+      end
+      else
+      begin
+        // Su et al. 2022 Eq. 5: p(v) is the softmax over the FULL vocabulary
+        // of the logits row. OutputVolume is this routine's own copy.
+        RowSoftMax(OutputVolume);
+        InvTotal := 1.0;
+      end;
       PRaw := OutputVolume.DataPtr;
       // Top-k candidates by probability (partial selection sort; k is tiny).
       // Cand is pre-sized to VocabSize once (see above); NumCand bounds the
@@ -7934,6 +7956,10 @@ var
   Total, InvTotal, MaxSim, Sim, ScoreV, BestScore, BestP, PJ: TNeuralFloat;
   WeakestP, CandMag, Denom: TNeuralFloat;
   TmpI: integer;
+  RowHoldsProbabilities: boolean;
+  {$IFDEF OpenCL}
+  OutputLayer: TNNetLayer;
+  {$ENDIF}
 begin
   if Session.Net.GetFirstLayer().Output.SizeX <> 1 then
     raise EArgumentException.Create(
@@ -7944,6 +7970,10 @@ begin
     raise EArgumentException.Create(
       'DecodeContrastiveSearchStreamed: PromptLen must be >= 1.');
   Row := Session.Output();
+  RowHoldsProbabilities := OutputIsProbabilities(Session.Net);
+  {$IFDEF OpenCL}
+  OutputLayer := Session.Net.GetLastLayer();
+  {$ENDIF}
   VocabSize := Row.Size;
   VocabSizeM1 := VocabSize - 1;
   if TopK < 1 then TopK := 1;
@@ -8005,13 +8035,26 @@ begin
         Inc(PastLen);
       end;
       Row := Session.Output();
-      Total := Row.GetSum();
-      if Total <= 0 then Total := 1.0;
-      // #14: /Total is one shared POSITIVE constant, so the raw row ranks the
-      // tokens exactly as the normalised row does. Select on the raw row and
-      // normalise only the TopK survivors, instead of materialising a
-      // vocab-sized probability copy per token.
-      InvTotal := 1.0 / Total;
+      {$IFDEF OpenCL}
+      OutputLayer.ForceOutputOnRAM();
+      {$ENDIF}
+      if RowHoldsProbabilities then
+      begin
+        Total := Row.GetSum();
+        if Total <= 0 then Total := 1.0;
+        // #14: /Total is one shared POSITIVE constant, so the raw row ranks
+        // the tokens exactly as the normalised row does. Select on the raw row
+        // and normalise only the TopK survivors.
+        InvTotal := 1.0 / Total;
+      end
+      else
+      begin
+        // Su et al. 2022 Eq. 5: p(v) is the softmax over the FULL vocabulary
+        // of the logits row. In place is safe: nothing reads the row again
+        // before the next StepForward recomputes it.
+        RowSoftMax(Row);
+        InvTotal := 1.0;
+      end;
       PRaw := Row.DataPtr;
       // Top-k candidates by probability (partial selection sort; k is tiny).
       // Cand pre-sized to VocabSize once; NumCand bounds the meaningful prefix.
