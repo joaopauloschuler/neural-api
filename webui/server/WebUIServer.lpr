@@ -80,8 +80,17 @@ begin
   fpSigAction(SIGPIPE, @Action, nil);
 end;
 {$ELSE}
+// Ctrl+C / Ctrl+Break: the first requests a clean stop (true: handled); the
+// next returns false, so the default handler ends the program.
+function HandleCtrlBreak(IsCtrlBreak: boolean): boolean;
+begin
+  Result := (SignalStopHandler <> nil) and not SignalStopHandler.StopRequested();
+  if Result then SignalStopHandler.RequestStop();
+end;
+
 procedure InstallStopSignals();
 begin
+  SysSetCtrlBreakHandler(@HandleCtrlBreak);
 end;
 {$ENDIF}
 

@@ -307,8 +307,11 @@ const
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
+// True when Path is a symbolic link; on Windows any reparse point (a junction
+// too). The link itself is tested, never its target.
+function IsSymbolicLink(const Path: string): boolean;
 // True when Path lies below Root (both absolute) and no folder between them
-// is a symbolic link; else ProblemPath is that link, or Path itself.
+// is a symbolic link (IsSymbolicLink); else ProblemPath is that link, or Path.
 function IsSafeCheckpointPath(const Root, Path: string;
   out ProblemPath: string): boolean;
 // Bytes of the regular files below Folder (symbolic links not followed).
@@ -388,7 +391,7 @@ function BeginCheckpointLoad(Job: TWebUIJob;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
+  {$IFDEF UNIX}Unix,{$ENDIF}
   Math;
 
 var
@@ -799,13 +802,18 @@ begin
   Result := false;
 end;
 
+function IsSymbolicLink(const Path: string): boolean;
+var
+  PathAttr: longint;
+begin
+  PathAttr := FileGetAttr(Path);
+  Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
+end;
+
 function IsSafeCheckpointPath(const Root, Path: string;
   out ProblemPath: string): boolean;
 var
   RootPrefix, Folder: string;
-  {$IFDEF UNIX}
-  Info: Stat;
-  {$ENDIF}
 begin
   ProblemPath := Path;
   RootPrefix := IncludeTrailingPathDelimiter(ExpandFileName(Root));
@@ -814,21 +822,16 @@ begin
     (ExpandFileName(Path) = Path);
   if not Result then exit;
   ProblemPath := '';
-  {$IFDEF UNIX}
-  Info := Default(Stat);
   Folder := ExcludeTrailingPathDelimiter(ExtractFileDir(Path));
   while Length(Folder) >= Length(RootPrefix) do
   begin
-    if (fpLStat(Folder, Info) = 0) and fpS_ISLNK(Info.st_mode) then
+    if IsSymbolicLink(Folder) then
     begin
       ProblemPath := Folder;
       Exit(false);
     end;
     Folder := ExcludeTrailingPathDelimiter(ExtractFileDir(Folder));
   end;
-  {$ELSE}
-  Folder := '';
-  {$ENDIF}
 end;
 
 function FolderByteCount(const Folder: string): int64;
@@ -870,6 +873,11 @@ begin
   {$IFDEF UNIX}
   if fpStatFS(PChar(ExistingFolder), @Info) = 0 then
     Result := int64(Info.bavail) * int64(Info.bsize);
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  // DiskFree takes a drive number (1 = A:); a UNC path stays -1.
+  if (Length(ExistingFolder) >= 2) and (ExistingFolder[2] = ':') then
+    Result := DiskFree(Ord(UpCase(ExistingFolder[1])) - Ord('A') + 1);
   {$ENDIF}
 end;
 

@@ -175,8 +175,8 @@ function IsDecimalDigits(const Text: string; MaxDigits: integer): boolean;
 function RequestPath(ARequest: TFPHTTPConnectionRequest): string;
 // Decodes %XX escapes; false on a malformed escape.
 function PercentDecode(const Encoded: string; out Decoded: string): boolean;
-// The file below RootDir that UrlPath (relative, percent-encoded) names;
-// false for escapes, '..', absolute paths, '\', ':' or NUL.
+// The file below RootDir that UrlPath (relative, percent-encoded) names; false
+// for escapes, absolute paths, '\', ':', NUL or an IsAliasedPathSegment segment.
 function ResolveStaticPath(const RootDir, UrlPath: string;
   out FileName: string): boolean;
 // True for names a job is still writing (<name>.tmp, <name>.part).
@@ -369,6 +369,27 @@ begin
   Result := true;
 end;
 
+// True for '..' and for segments Windows maps to another file or a device: a
+// name ending in '.' or ' ', or CON, PRN, AUX, NUL, COM1-9, LPT1-9 (any case).
+function IsAliasedPathSegment(const Segment: string): boolean;
+const
+  csDeviceNames: array[0..21] of string = ('CON', 'PRN', 'AUX', 'NUL', 'COM1',
+    'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9', 'LPT1',
+    'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9');
+var
+  BaseName: string;
+  DotPos, NamePos: integer;
+begin
+  Result := (Segment <> '') and (Segment[Length(Segment)] in ['.', ' ']);
+  if Result then exit;
+  BaseName := Segment;
+  DotPos := Pos('.', BaseName);
+  if DotPos > 0 then BaseName := Copy(BaseName, 1, DotPos - 1);
+  BaseName := UpperCase(TrimRight(BaseName));
+  for NamePos := 0 to High(csDeviceNames) do
+    if BaseName = csDeviceNames[NamePos] then Exit(true);
+end;
+
 function ResolveStaticPath(const RootDir, UrlPath: string;
   out FileName: string): boolean;
 var
@@ -388,7 +409,7 @@ begin
     Segments.StrictDelimiter := true;
     Segments.DelimitedText := RelativePath;
     for SegmentPos := 0 to Segments.Count - 1 do
-      if Segments[SegmentPos] = '..' then exit;
+      if IsAliasedPathSegment(Segments[SegmentPos]) then exit;
   finally
     Segments.Free;
   end;

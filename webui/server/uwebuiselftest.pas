@@ -26,10 +26,11 @@ Coded by Claude (AI).
 // on a loopback port, the catalogue, chat, outputs, speech, music and image.
 
 {$mode objfpc}{$H+}
+{$WARN SYMBOL_PLATFORM OFF}
 
 interface
 
-// Runs every check, prints PASS/FAIL lines, then SELFTEST OK or SELFTEST
+// Runs every check, prints PASS/FAIL/SKIP lines, then SELFTEST OK or SELFTEST
 // FAILED; returns the number of failed checks.
 function RunWebUISelfTest(): integer;
 
@@ -169,6 +170,7 @@ type
 
 var
   Failures: integer;
+  Skips: integer;
   ProbeLock: TCriticalSection;
   ProbeRunning: array[TWebUIJobLane] of integer;
   ProbeMaxRunning: array[TWebUIJobLane] of integer;
@@ -186,6 +188,35 @@ begin
   end;
   // Whole lines: the server's connection threads log errors to the console.
   Flush(Output);
+end;
+
+// One SKIP line: a check this platform cannot run; neither pass nor failure.
+procedure Skip(const What, Reason: string);
+begin
+  WriteLn('SKIP: ', What, ' (', Reason, ')');
+  InterLockedIncrement(Skips);
+  Flush(Output);
+end;
+
+// True when SetFileMode can lock this program out of a file (Unix, not root);
+// else prints the SKIP line of the check What.
+function CanDenyFileAccess(const What: string): boolean;
+begin
+  {$IFDEF UNIX}
+  Result := fpGetUID() <> 0;
+  if not Result then Skip(What, 'root reads and writes any file');
+  {$ELSE}
+  Result := false;
+  Skip(What, 'needs chmod');
+  {$ENDIF}
+end;
+
+// chmod Path to the octal Mode on Unix; nothing elsewhere (CanDenyFileAccess).
+procedure SetFileMode(const Path: string; Mode: integer);
+begin
+  {$IFDEF UNIX}
+  fpChmod(Path, Mode);
+  {$ENDIF}
 end;
 
 constructor TProbeJob.Create(ALane: TWebUIJobLane; ADurationMs: integer);
@@ -962,17 +993,37 @@ function RunWebUISelfTest(): integer;
 
   procedure PathChecks(const RootDir: string);
   const
-    csAccepted: array[0..5] of string = ('index.html', '', 'css/webui.css',
-      'img/examples/', 'js/webui-shell.js', '....html');
+    csAccepted: array[0..7] of string = ('index.html', '', 'css/webui.css',
+      'img/examples/', 'js/webui-shell.js', '....html', 'console.html',
+      'js/com10.js');
     csRejected: array[0..15] of string = ('../index.html',
       '..%2f..%2fetc/passwd', '%2e%2e/', '%2E%2E%2Fetc%2Fpasswd',
       'css/../../x', '/etc/passwd', '%2fetc%2fpasswd', 'a\..\b',
       '%5c..%5cb', 'x%00.html', 'C:/Windows', '%zz', 'abc%2', '..',
       'css/%2e%2e/%2e%2e/x', 'img/..');
+    // Names Windows maps to another file or to a device.
+    csAliased: array[0..8] of string = ('index.html.', 'index.html%20',
+      'css./webui.css', 'CON', 'nul.txt', 'css/Aux.css', 'com1', 'LPT9.html',
+      'js/prn%20.js');
   var
     PathPos: integer;
     FileName, Decoded: string;
-    AllAccepted, AllRejected: boolean;
+    AllAccepted: boolean;
+
+    // True when ResolveStaticPath refuses every one of UrlPaths; prints the others.
+    function IsEveryPathRejected(const UrlPaths: array of string): boolean;
+    var
+      UrlPos: integer;
+    begin
+      Result := true;
+      for UrlPos := 0 to High(UrlPaths) do
+        if ResolveStaticPath(RootDir, UrlPaths[UrlPos], FileName) then
+        begin
+          Result := false;
+          WriteLn('  wrongly accepted: "', UrlPaths[UrlPos], '" -> ', FileName);
+        end;
+    end;
+
   begin
     FileName := '';
     Decoded := '';
@@ -987,15 +1038,12 @@ function RunWebUISelfTest(): integer;
     Check(AllAccepted, 'paths: ordinary names resolve inside the client folder');
     Check(ResolveStaticPath(RootDir, '', FileName) and
       (ExtractFileName(FileName) = 'index.html'), 'paths: "" maps to index.html');
-    AllRejected := true;
-    for PathPos := 0 to High(csRejected) do
-      if ResolveStaticPath(RootDir, csRejected[PathPos], FileName) then
-      begin
-        AllRejected := false;
-        WriteLn('  wrongly accepted: "', csRejected[PathPos], '" -> ', FileName);
-      end;
-    Check(AllRejected, Format('paths: %d traversal, absolute, backslash, NUL' +
-      ' and bad-escape forms are rejected', [Length(csRejected)]));
+    Check(IsEveryPathRejected(csRejected), Format('paths: %d traversal,' +
+      ' absolute, backslash, NUL and bad-escape forms are rejected',
+      [Length(csRejected)]));
+    Check(IsEveryPathRejected(csAliased), Format('paths: %d names ending in "."' +
+      ' or " " and device names (CON, NUL, COM1, ...) are rejected',
+      [Length(csAliased)]));
     Check(PercentDecode('%41b%2f%2E', Decoded) and (Decoded = 'Ab/.'),
       'paths: percent escapes decode once');
     Check(PercentDecode('%252e', Decoded) and (Decoded = '%2e'),
@@ -1331,6 +1379,9 @@ function RunWebUISelfTest(): integer;
       Check((Reply <> nil) and (Reply.Get('process_rss_bytes', int64(0)) > 0) and
         (Reply.Get('total_ram_bytes', int64(0)) > Reply.Get('process_rss_bytes', int64(0))),
         'loopback: RSS and total RAM are read from /proc on Linux');
+      {$ELSE}
+      Skip('loopback: RSS and total RAM are read from /proc on Linux',
+        'the server reads RAM figures only on Linux');
       {$ENDIF}
       Reply.Free;
       HttpCall('GET', BaseURL + '/..%2f..%2fetc/passwd', '', Code, Headers);
@@ -1496,26 +1547,34 @@ function RunWebUISelfTest(): integer;
   var
     Info: TSearchRec;
     Prefix: string;
-    LinkInfo: Stat;
   begin
-    if (fpLStat(Folder, LinkInfo) = 0) and fpS_ISLNK(LinkInfo.st_mode) then
+    if IsSymbolicLink(Folder) then
     begin
-      fpUnlink(Folder);
+      // A Windows link to a folder goes with RemoveDir, not DeleteFile.
+      if not DeleteFile(Folder) then RemoveDir(Folder);
       exit;
     end;
     Prefix := IncludeTrailingPathDelimiter(Folder);
-    if FindFirst(Prefix + '*', faAnyFile, Info) = 0 then
+    if FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0 then
     try
       repeat
         if (Info.Name = '.') or (Info.Name = '..') then continue;
-        if (fpLStat(Prefix + Info.Name, LinkInfo) = 0) and
-          fpS_ISDIR(LinkInfo.st_mode) then RemoveTree(Prefix + Info.Name)
-        else fpUnlink(Prefix + Info.Name);
+        if (Info.Attr and (faDirectory or faSymLink)) <> 0 then
+          RemoveTree(Prefix + Info.Name)
+        else DeleteFile(Prefix + Info.Name);
       until FindNext(Info) <> 0;
     finally
       FindClose(Info);
     end;
     RemoveDir(Folder);
+  end;
+
+  // Points the Hub cache at TempRoot/cache, written as ExpandFileName gives it
+  // (IsSafeCheckpointPath compares with that form); returns that folder.
+  function UseTestCacheDir(const TempRoot: string): string;
+  begin
+    Result := ExpandFileName(TempRoot + '/cache');
+    HubSetCacheDir(Result);
   end;
 
   procedure CopyFixture(const Source, Target: string);
@@ -1747,7 +1806,10 @@ function RunWebUISelfTest(): integer;
     UnetDir, IndexFile: string;
     ClosedPort: integer;
     TempRoot, CacheRoot, OldCacheDir, BaseURL, HubURL, Headers, Body, Detail,
-      ErrorText, OutsideDir, FakeDir: string;
+      ErrorText, OutsideDir: string;
+    {$IFDEF UNIX}
+    FakeDir: string;
+    {$ENDIF}
     Code, Port, HubPort, FirstJobId, JobId, SecondId: integer;
     Reply, JobObject, EntryObject: TJSONObject;
     Fraction: double;
@@ -1830,12 +1892,11 @@ function RunWebUISelfTest(): integer;
     Reply := nil;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-ckpt-%d', [GetProcessID()]);
-    CacheRoot := TempRoot + '/cache';
+    OldCacheDir := HubGetCacheDir;
+    CacheRoot := UseTestCacheDir(TempRoot);
     OutsideDir := TempRoot + '/outside';
     ForceDirectories(CacheRoot);
     ForceDirectories(OutsideDir);
-    OldCacheDir := HubGetCacheDir;
-    HubSetCacheDir(CacheRoot);
     Catalogue := TWebUICheckpointCatalogue.Create;
     Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
     SlotEventLog := TStringList.Create;
@@ -2016,10 +2077,13 @@ function RunWebUISelfTest(): integer;
         '{"weight_map": {"a": "../../../outside.safetensors"}}');
       Check((EntryState('fake-e') = 'partial') and (Code = 200),
         'models: an index with a "../" shard name makes the entry partial');
-      fpChmod(IndexFile, 0);
-      Check((EntryState('fake-e') = 'partial') and (Code = 200),
-        'models: an unreadable index makes the entry partial');
-      fpChmod(IndexFile, &644);
+      if CanDenyFileAccess('models: an unreadable index makes the entry partial') then
+      begin
+        SetFileMode(IndexFile, 0);
+        Check((EntryState('fake-e') = 'partial') and (Code = 200),
+          'models: an unreadable index makes the entry partial');
+        SetFileMode(IndexFile, &644);
+      end;
       HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-e', '', Code, Headers);
       Check((Code = 200) and not FileExists(IndexFile) and
         (EntryState('fake-e') = 'missing'),
@@ -2089,20 +2153,27 @@ function RunWebUISelfTest(): integer;
       Check(Code = 404, 'models: DELETE of an unknown id is 404');
 
       // Path safety: a symbolic link inside the folder is not followed.
+      Check(not IsSafeCheckpointPath(CacheRoot, CacheRoot + PathDelim + '..' +
+        PathDelim + 'x', ErrorText) and IsSafeCheckpointPath(CacheRoot,
+        FakePath('test/fake', 'config.json'), ErrorText),
+        'models: IsSafeCheckpointPath refuses .. and accepts a path inside');
+      {$IFDEF UNIX}
       FakeDir := ExtractFileDir(ExtractFileDir(FakePath('test/fake2', 'config.json')));
       Check(RenameFile(FakeDir, OutsideDir + '/fake2') and
         (fpSymlink(PChar(OutsideDir + '/fake2'), PChar(FakeDir)) = 0),
         'models: the repo folder of fake-c is now a link to a folder outside');
       Check(not IsSafeCheckpointPath(CacheRoot, FakePath('test/fake2',
-        'config.json'), ErrorText) and (ErrorText = FakeDir) and
-        not IsSafeCheckpointPath(CacheRoot, CacheRoot + '/../x', ErrorText) and
-        IsSafeCheckpointPath(CacheRoot, FakePath('test/fake', 'config.json'),
-        ErrorText), 'models: IsSafeCheckpointPath refuses links and ..');
+        'config.json'), ErrorText) and (ErrorText = FakeDir),
+        'models: IsSafeCheckpointPath refuses links');
       Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-c', '', Code, Headers);
       Check((Code = 409) and (Pos('Fake C was not deleted: ' + FakeDir +
         ' is a link to another place', Body) > 0) and
         FileExists(OutsideDir + '/fake2/main/config.json'),
         'models: DELETE behind a link is 409 and names the link: ' + Body);
+      {$ELSE}
+      Skip('models: IsSafeCheckpointPath refuses links; DELETE behind a link is' +
+        ' 409', 'making a symbolic link needs a privilege on Windows');
+      {$ENDIF}
     finally
       FreeAndNil(Reply);
       Handler.RequestStop();
@@ -2141,7 +2212,7 @@ function RunWebUISelfTest(): integer;
     ServerThread: TServerThread;
     CallThread: THttpCallThread;
     Socket: TInetSocket;
-    FixtureDir, TempRoot, CacheRoot, OldCacheDir, BaseURL, Headers, Body,
+    FixtureDir, TempRoot, OldCacheDir, BaseURL, Headers, Body,
       StreamText, ChunkText, RequestText, SlotState, SlotId, FreshReply,
       LongText, GreedyBody: string;
     Code, Port, FilePos, RepoPos, JobId, ProbeId, FrameCount, ReadCount,
@@ -2300,9 +2371,8 @@ function RunWebUISelfTest(): integer;
     if not IsSeen then exit;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-chat-%d', [GetProcessID()]);
-    CacheRoot := TempRoot + '/cache';
     OldCacheDir := HubGetCacheDir;
-    HubSetCacheDir(CacheRoot);
+    UseTestCacheDir(TempRoot);
     for RepoPos := 0 to High(csChatRepos) do
     begin
       ForceDirectories(ExtractFileDir(HubLocalPath(csChatRepos[RepoPos],
@@ -2920,7 +2990,7 @@ function RunWebUISelfTest(): integer;
   end;
 
   // A catalogue with one recommended entry per task: gen-music (family test,
-  // on disk in CacheRoot), tiny-kokoro (the tiny Kokoro fixture) and absent ones.
+  // on disk in the test cache), tiny-kokoro (the tiny Kokoro fixture) and absent ones.
   function OutputTestCatalogue(): TWebUICheckpointCatalogue;
   begin
     Result := TWebUICheckpointCatalogue.Create;
@@ -2960,7 +3030,7 @@ function RunWebUISelfTest(): integer;
       'misaki/us_silver.json', 'misaki/gb_gold.json', 'misaki/gb_silver.json');
   var
     FilePos: integer;
-    TempRoot, CacheRoot, OldCacheDir, KindDir: string;
+    TempRoot, OldCacheDir, KindDir: string;
     Catalogue: TWebUICheckpointCatalogue;
     Store: TWebUIOutputStore;
     JobSystem: TWebUIJobSystem;
@@ -3000,9 +3070,8 @@ function RunWebUISelfTest(): integer;
     Items := nil;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-generate-%d', [GetProcessID()]);
-    CacheRoot := TempRoot + '/cache';
     OldCacheDir := HubGetCacheDir;
-    HubSetCacheDir(CacheRoot);
+    UseTestCacheDir(TempRoot);
     WriteTextFile(HubLocalPath('test/gen', 'config.json'), '{}');
     // Stand-in files: the dummy loader reads none of them.
     for FilePos := 0 to High(csTinyKokoroFiles) do
@@ -3073,11 +3142,11 @@ function RunWebUISelfTest(): integer;
         ' file: ' + Job.ErrorText());
       Job.Release();
 
-      {$IFDEF UNIX}
-      // A folder the job cannot write into (not for root, who writes anyway).
-      if fpGetUID() <> 0 then
+      // A folder the job cannot write into.
+      if CanDenyFileAccess('generate: an unwritable output folder fails with' +
+        ' the write sentence') then
       begin
-        fpChmod(KindDir, &555);
+        SetFileMode(KindDir, &555);
         try
           Job := NewJob(2, 0);
           JobSystem.SubmitHeld(Job);
@@ -3088,10 +3157,9 @@ function RunWebUISelfTest(): integer;
             ' sentence: ' + Job.ErrorText());
           Job.Release();
         finally
-          fpChmod(KindDir, &755);
+          SetFileMode(KindDir, &755);
         end;
       end;
-      {$ENDIF}
 
       Job := TDummyGenerateJob.Create('speech', 'Speak · x', Catalogue,
         JobSystem.CheckpointSlot, Store, Catalogue.FindById('tiny-kokoro'),
@@ -3162,7 +3230,7 @@ function RunWebUISelfTest(): integer;
   var
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
-    FixtureDir, TempRoot, CacheRoot, OldCacheDir, Body,
+    FixtureDir, TempRoot, OldCacheDir, Body,
       FirstId, SecondId, SpeechDir, Url, ErrorCodes: string;
     FilePos, JobId: integer;
     Output: TJSONObject;
@@ -3184,9 +3252,8 @@ function RunWebUISelfTest(): integer;
     if not IsFixturePresent then exit;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-speech-%d', [GetProcessID()]);
-    CacheRoot := TempRoot + '/cache';
     OldCacheDir := HubGetCacheDir;
-    HubSetCacheDir(CacheRoot);
+    UseTestCacheDir(TempRoot);
     WriteTextFile(HubLocalPath('test/gen', 'config.json'), '{}');
     for FilePos := 0 to High(csKokoroFiles) do
     begin
@@ -3479,7 +3546,7 @@ function RunWebUISelfTest(): integer;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-music-%d', [GetProcessID()]);
     OldCacheDir := HubGetCacheDir;
-    HubSetCacheDir(TempRoot + '/cache');
+    UseTestCacheDir(TempRoot);
     // The three source folders of "sources_from": "musicgen", in their order.
     RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
     for RepoPos := 0 to High(RepoFiles) do
@@ -3868,7 +3935,7 @@ function RunWebUISelfTest(): integer;
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-image-%d', [GetProcessID()]);
     OldCacheDir := HubGetCacheDir;
-    HubSetCacheDir(TempRoot + '/cache');
+    UseTestCacheDir(TempRoot);
     SdDir := ExtractFileDir(HubLocalPath('test/pico-sd', 'model_index.json'));
     QwenDir := ExtractFileDir(HubLocalPath('test/pico-qwen', 'model_index.json'));
     CopyFixtureTree(FixtureDir + 'tiny_sd15', SdDir);
@@ -4228,6 +4295,7 @@ var
   ClientDir: string;
 begin
   Failures := 0;
+  Skips := 0;
   ProbeLock := TCriticalSection.Create;
   try
     ClientDir := WebUIDefaultClientDir();
@@ -4250,6 +4318,8 @@ begin
   finally
     ProbeLock.Free;
   end;
+  if Skips > 0 then
+    WriteLn('SKIPPED: ', Skips, ' check(s) this platform cannot run');
   if Failures = 0 then WriteLn('SELFTEST OK')
   else WriteLn('SELFTEST FAILED: ', Failures, ' check(s)');
   Result := Failures;

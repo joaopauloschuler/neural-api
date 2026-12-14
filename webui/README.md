@@ -11,6 +11,19 @@ computer, without a login.
 3. Open http://127.0.0.1:8090/ in a browser, choose a task, press Download for
    its model once, then use it.
 
+### Windows
+
+- The same `lazbuild` line builds `bin\x86_64-win64\bin\WebUIServer.exe`.
+- Model downloads use HTTPS. FPC 3.2.2 loads only the OpenSSL 1.1 libraries,
+  so put the x64 `libssl-1_1-x64.dll` and `libcrypto-1_1-x64.dll` next to the
+  exe or in a folder on `PATH`.
+- The RAM figures are not shown on Windows.
+- Ctrl+C asks the server to stop cleanly; a second Ctrl+C ends it at once.
+- `WebUIServer --selftest` reports some checks as `SKIP` on Windows (symbolic
+  links, `chmod`, RAM figures); a SKIP line is neither a pass nor a failure.
+- The Windows build was cross compiled from Linux, but it has not been run on
+  Windows yet.
+
 ## Words
 
 A **model** is what the page offers for a task, such as "Qwen2.5 0.5B
@@ -79,7 +92,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
 | `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
 | `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
-| `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
+| `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
 Ctrl+C (SIGINT) or SIGTERM stops the program cleanly: the signal handler only
@@ -172,9 +185,12 @@ the server clock, so the client measures elapsed time on the server's clock.
 `Cache-Control: no-cache` and `Accept-Ranges: bytes`. Content types: html,
 css, js, svg, png, jpg, wav, json, map, ico, txt; others
 `application/octet-stream`. The server decodes percent-escapes once, then
-answers 403 for a `..` segment, an absolute path, `\`, `:`, NUL, a malformed
-escape, or a result outside the root folder; 404 for a missing file and for
-`.tmp`/`.part` names. Symbolic links inside a root are followed.
+answers 403 for a `..` segment, a segment ending in `.` or a space, a device
+name such as `CON`, `NUL`, `COM1` or `LPT1` (any case, any extension), an
+absolute path, `\`, `:`, NUL, a malformed escape, or a result outside the root
+folder (on every platform: Windows reads these names as other files); 404 for
+a missing file and for `.tmp`/`.part` names. Symbolic links inside a root are
+followed.
 
 One `Range: bytes=a-b`, `bytes=a-` or `bytes=-n` gets 206 with
 `Content-Range: bytes a-b/size` (the browser's audio element seeks this way);
@@ -432,8 +448,9 @@ is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
 and leftover `.part` files, except files that another entry on disk, partly on
 disk or downloading also lists, then the folders that became empty, except
 folders that hold or will hold such a file. When any file of the entry lies
-outside the checkpoint folder or behind a symbolic link inside it, nothing is
-deleted and the answer is 409 with a sentence that names the link or path.
+outside the checkpoint folder or behind a symbolic link inside it (on Windows
+any reparse point, junctions too), nothing is deleted and the answer is 409
+with a sentence that names the link or path.
 404 for an unknown id. The server expands the checkpoint folder to an
 absolute path at start, so these comparisons hold for a relative
 `--checkpoint-dir`.

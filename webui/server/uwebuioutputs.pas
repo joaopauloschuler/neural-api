@@ -559,7 +559,8 @@ begin
   if (Parsed is TJSONObject) and (TJSONObject(Parsed).Get('id', '') = Id) and
     (TJSONObject(Parsed).Get('file', '') <> '') and
     (Copy(TJSONObject(Parsed).Get('file', ''), 1, Length(Id) + 1) = Id + '.') and
-    (Pos('/', TJSONObject(Parsed).Get('file', '')) = 0) and
+    (ExtractFileName(TJSONObject(Parsed).Get('file', '')) =
+      TJSONObject(Parsed).Get('file', '')) and
     FileExists(KindDir(Kind) + TJSONObject(Parsed).Get('file', '')) then
   begin
     Result := TJSONObject(Parsed);
