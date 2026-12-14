@@ -5775,6 +5775,26 @@ patches named below were never applied to this tree.
       memory"; adding a model whose files are already on disk still says
       "Download size 692 MB" (the pane then shows it as downloaded at once).
 
+- [ ] Qwen-Image 2.1 image edit, first run on the real model (web UI
+      `POST /api/image-edit`, the path of `examples/QwenImage --image`): a
+      640 x 480 picture (red ball, brown box, green ground, blue sky) with the
+      instruction "Make the red ball blue", seed 42, 18 steps, guidance 1,
+      int4 transformer, gave a valid 1184 x 896 picture with a blue ball, but
+      the box is gone, the ground turned teal and the scene is blurred. The
+      web UI calls the library as the example does (code review), and the
+      scheduler is Euler in both. Not separated yet: 18 steps against the
+      provider's 40 (the web UI's edit default is 40 since then, never run);
+      int4 against the example's int8 default; a fault in the library's edit
+      path, which had only been compared with diffusers on the pico
+      checkpoint.
+- [ ] The same edit took 21.3 minutes (`elapsed_seconds` 1279): about 3 min
+      vision tower on the CPU, 2 min VAE encode, 3 min text encoder, 9 min
+      transformer read plus prefix pass on the CPU, 2.6 min for the 18 steps
+      (about 9 s each), under 1 min decode; RAM peaked at 48 GB of 52 GB in
+      the text encoder phase (about 4,100 image tokens). Every part is read
+      again on each request (see the task to keep the Qwen-Image model
+      loaded).
+
 ### Open items from the code reviews of the web UI (2026-12-14)
 
 - [ ] JSON is parsed without a depth limit in `neural/`: fpjson parses

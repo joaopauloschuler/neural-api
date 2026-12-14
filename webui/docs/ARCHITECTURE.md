@@ -370,3 +370,28 @@ both families on the repository's tiny random-weight checkpoints
 Qwen-Image has no `processor/tokenizer.json`, so the selftest copies
 `tests/fixtures/tiny_wordpiece_tokenizer.json` there (255 ids, below its
 text encoder's 300): Qwen's own BPE tokenizer is not exercised.
+
+**Image edit (`server/uwebuiimage.pas`, `server/uwebuiuploads.pas`)**:
+`TWebUIImageEditFeature` serves `POST /api/image-edit` for the image entries
+with `can_edit` (`IsWebUIImageEditEntry`, passed to `FindGenerateEntry`, which
+asks `TWebUICheckpointCatalogue.Recommended(Task, IsUsable)` for the entry when
+the request names none). It checks the entry's files can read images
+(`HasImageEditFiles`: `TQwenImage21Pipeline.CheckEditSupport`, JSON only), the
+prompts and the advanced fields with the helpers it shares with
+`CheckImageRequest` (`CheckImagePrompts`, `CheckImageAdvanced`), then the
+source, last because it takes the upload. `TWebUIImageEditJob` is a
+`TWebUIImageJob`: the base job's `Generate` calls the virtual `RunPipeline`
+(text to image: `TWebUIImagePipeline.Generate`) and `DefaultStepCount`
+(`defaults.edit_steps` here); the edit job's `RunPipeline` reads the source
+into the `input` companion and calls the pipeline's virtual `GenerateEdit`
+(Qwen-Image: `EncodeConditionImages`, `EncodeEditPrompt`,
+`GenerateEditFromEmbeds`, as `examples/QwenImage --image`; the base class
+raises). `Finished` and the destructor delete the upload. The image source
+routines are shared with Image Enlarge (`uwebuiupscale`) and live in
+`uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
+/ `name`, the upload taken last, its size checked), `TakeImageSourceSettings`
+(the job takes the source out of its settings), `ReadImageSource` (reads the
+image and moves or copies it to the job's companion) and
+`DeleteImageSourceUpload`. `limits.edit` of the details reply is added by
+`AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
+(`uwebuicheckpoints`), which adds fields to the limits an entry already has.

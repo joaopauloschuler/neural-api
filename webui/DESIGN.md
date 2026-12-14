@@ -441,6 +441,35 @@ Advanced values including the seed as Fixed into the form),
 `data-action="enlarge"` (icon button "Enlarge image", as `#image-enlarge`),
 `data-action="download"` ("Save image"), `data-action="delete"`.
 
+## Image edit (planned)
+
+Not built yet; the server side is `POST /api/image-edit`
+([`docs/API.md`](docs/API.md#image-edit), "What the page must do"). Editing
+is part of the Image screen, not a new screen, and shows only while the
+chosen model can edit (`can_edit`, Qwen-Image 2.1). The words:
+
+- A drop area above the description, as Image Enlarge's: "Start from an
+  image (optional)", "Drop an image here, or paste one.", "Choose an image",
+  "Choose another image", and "Remove the image" to go back to a new picture.
+- While an image is chosen: the description's label is "What to change"
+  (placeholder "For example: Make the red ball blue (Ctrl+Enter edits)"), the
+  size choice is hidden and the size line says "640 × 480 → 1184 × 896"
+  (the edited image keeps the shape of the original), and Generate says
+  "Edit". Advanced stays as it is (no sampler for these models).
+- Reasons for a disabled Edit: "Describe what to change first."; the
+  pixel and file-size sentences of Image Enlarge; for a shape the model
+  cannot make, the server's `image_shape_not_supported` sentence.
+- Progress as for an image, with "Reading the image to edit" before the steps.
+- The result: the caption "Edited · 1184 × 896 · 40 steps · took 5 min"; the
+  original over it with "Compare with the original" as Image Enlarge shows
+  it; "Reuse settings" fills the instruction and Advanced and chooses the
+  same original when it is an earlier result.
+- Actions: "Edit" on an image shown large and on each image card (icon
+  button "Edit image"), as "Enlarge" is; it puts that image in the drop area.
+  The gallery stays one list, "Recent images", with edited images in it.
+- Delete asks "Delete this edited image?" and says that the copy of its
+  original kept with it is deleted too.
+
 ## Image Enlarge (`#screen-enlarge`)
 
 No settings: choose an image, press Enlarge. The screen title and the Home
@@ -739,6 +768,11 @@ screen opens from another screen, not on a move inside it.
   (`upload_bytes_max`), never memory; the result item with `url`,
   `input_url` and `info` (input and output sizes, `has_alpha`, `tile_count`,
   `elapsed_seconds`); progress as parts ("Enlarging part 12 of 48") with ETA.
+- Image edit (`POST /api/image-edit`, planned on the page): per image
+  model `can_edit` in `/api/catalogue`; `limits.edit` (the edited picture's
+  pixels, side multiple and largest side; the input limits as Image Enlarge);
+  the result item with `input_url`, `settings.source` and `info` (input and
+  output sizes, steps, seed); progress as for an image.
 - Per speech checkpoint: the voice list (id, name, accent, gender).
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.
 - Load progress: one phase line at a time, including the name of the checkpoint the server unloaded.

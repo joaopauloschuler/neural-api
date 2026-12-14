@@ -20,6 +20,7 @@ them too. The request checks every route passes are in
 - [Speak, Music and Image](#speak-music-and-image)
 - [Uploads](#uploads)
 - [Image Enlarge](#image-enlarge)
+- [Image Edit](#image-edit)
 - [Debug](#debug)
 
 ## Conventions
@@ -179,7 +180,8 @@ body stays the same.
    "ram_bytes_is_lower_bound": false,
    "licence": "Licence: research and non-commercial use only (Qwen Research).",
    "licence_kind": "non-commercial", "recommended": false,
-   "added_by_user": false, "bundled": false, "repo": "Qwen/Qwen2.5-3B-Instruct"}]}
+   "added_by_user": false, "bundled": false, "repo": "Qwen/Qwen2.5-3B-Instruct",
+   "can_edit": false}]}
 ```
 
 `catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
@@ -194,7 +196,9 @@ and remove and comes back when they are all removed.
 null for a model that is part of the program; `bundled` is true for such a
 model (see `bundled_file` in
 [`CATALOGUE.md`](CATALOGUE.md#models-that-are-part-of-the-program-bundled_file)): the page shows no Download or Delete button for
-it and says "Part of the program" instead of a download size.
+it and says "Part of the program" instead of a download size. `can_edit` is
+the catalogue's `can_edit` (false when absent): true for an image model that
+changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 
 ### `GET /api/checkpoint-states`
 
@@ -247,7 +251,12 @@ Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
 `POST /api/music`. `voices` and `default_voice` appear on speech entries,
 `sizes` on image entries. Image entries (families `stable-diffusion` and
 `qwen-image-2.1`) carry `limits` and resolved `defaults`, see
-`POST /api/image`. Upscale entries (family `cai-super-resolution`) carry
+`POST /api/image`; an image entry with `can_edit` adds `limits.edit`
+(`{"area_pixels", "size_multiple", "side_max", "input_pixels_max",
+"input_side_max", "upload_bytes_max"}`, see `POST /api/image-edit`; added by
+`uwebuiimage` through `RegisterWebUIEntryLimitsAddition`, which adds fields to
+the limits an entry already has) and `defaults.edit_pixels` and
+`defaults.edit_steps`. Upscale entries (family `cai-super-resolution`) carry
 `limits`: `{"scale": 2, "pixels_max": 4194304, "side_max": 4096,
 "upload_bytes_max": 33554432}`, see `POST /api/upscale`. Speech voices, music
 defaults and image limits read the entry's files (`voices/<id>.pt`,
@@ -531,7 +540,8 @@ and an output a job still writes, are 404.
 `Publish` renames them from `.tmp` with the output before it writes the
 sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
-Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`). `DELETE`, the
+Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
+an edited image: `"input_url": "/files/image/<id>.input.png"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
 
@@ -727,7 +737,7 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
 | `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
-| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included, as `examples/QwenImage` does with `--negative-prompt ""` (it reads the text encoder a second time), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
+| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included (it reads the text encoder a second time); the web UI does this on purpose, while `examples/QwenImage` and diffusers guide only when a negative prompt is given (as with `--negative-prompt ""`), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an image, Qwen-Image) fails
 the job with `CheckpointLoadFailureText`; running out of memory says "This
@@ -770,7 +780,9 @@ Per family (`csWebUIImageFamilies` in `uwebuicheckpoints`):
 | `samplers` | DPM++ 2M, Euler, DDIM, PNDM, and the model's own (`"auto"`); Stable Diffusion 1.5's catalogue entry defaults to DPM++ 2M with Karras sigmas (owner's decision), its own is PNDM | none (`[]`) |
 
 The catalogue's `defaults.steps` / `defaults.guidance` replace the family's;
-`width` and `height` are the first size preset. `defaults.sampler` (an id
+`width` and `height` are the first size preset. An entry with `can_edit` also
+has `defaults.edit_pixels` and `defaults.edit_steps` (see `POST
+/api/image-edit`); text to image does not read them. `defaults.sampler` (an id
 above or `"auto"`) and `defaults.karras_sigmas` are read only for a family
 with samplers; the loader refuses them for Qwen-Image, refuses an unknown
 sampler (`euler-a` and `dpm++2m-sde` included), and refuses `karras_sigmas: true` unless the default sampler is one
@@ -883,7 +895,9 @@ from Image" and "Enlarge · enlarged image" for an output source). Refusals
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on this computer. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
 
-The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
+The source fields are checked by `CheckImageSourceRequest`
+(`server/uwebuiuploads.pas`), which Image Edit shares; the job reads the
+source with `ReadImageSource`. The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
 once and deleted when its job ends, whatever the outcome (done, failed,
 cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
 is refused after the take. An output source is copied, never changed.
@@ -936,6 +950,151 @@ layers `THistoricalNets.AddCAISuperResolution` builds (class and output size
 of each layer, for the file's input size) before it reads the weights.
 
 The page is described in [`CLIENT.md`](CLIENT.md#image-enlarge).
+
+## Image Edit
+
+### `POST /api/image-edit`
+
+Image Edit: changes a picture by an instruction ("Make the red ball blue")
+with an image model whose catalogue entry has `can_edit` true (Qwen-Image
+2.1; `server/uwebuiimage.pas`, `TWebUIImageEditFeature`). Editing is part of
+the Image task: the job kind and the output kind are `image`, so an edited
+picture is listed among the Image results and can be enlarged or edited
+again. Body, one source exactly as Image Enlarge takes it, plus the fields of
+`POST /api/image` except the size and the sampler:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "prompt": "Make the red ball blue",                            // required
+ "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
+ "steps": 40, "guidance": 1, "seed": 42}                        // optional
+{"output": {"kind": "image" | "upscale", "id": "<output id>"}, "prompt": "..."}
+```
+
+`model` absent or null: the recommended `image` entry when it can edit, else
+the first `image` entry with `can_edit` in catalogue order. `steps`,
+`guidance`, `seed` and `negative_prompt` follow the entry's `limits` and
+`defaults` (the same as `POST /api/image`; the negative prompt acts only with
+guidance above 1, and an empty one is used then, as for `POST /api/image`),
+except that `steps` absent is `defaults.edit_steps`: 40 for Qwen-Image 2.1,
+the provider's edit example (`num_inference_steps=40`), while its text to
+image default stays 18. `size`, `width`, `height`, `sampler` and `karras_sigmas`
+are not read: the edited picture keeps the shape of the source (below). The
+source fields (`name`, `upload`, `output`) are checked by the same code as
+Image Enlarge (`CheckImageSourceRequest` in `server/uwebuiuploads.pas`).
+Answer: `{"now_ms", "job"}`, a compute job of kind `image` titled
+"Edit · <start of the instruction>". Refusals (`error.code`), checked in this
+order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as `POST /api/image`, with "image editing model"; `wrong_model` also for an image model without `can_edit` ("Stable Diffusion 1.5 is not an image editing model. Choose an image editing model on the Models screen.") |
+| 409 | `model_files_incomplete` | the model on disk cannot read images (`TQwenImage21Pipeline.CheckEditSupport`, e.g. neither `processor/preprocessor_config.json` nor `processor/processor_config.json`); checked before the upload is taken, so the upload stays: "The files of Qwen-Image 2.1 are incomplete, so it cannot edit images (<the library's reason>). Download it again on the Models screen, then press Edit again." |
+| 400 | `prompt_empty` | no instruction: "There is no instruction. Say what to change in the image, then press Edit." |
+| 400 | `prompt_too_long` | more than 1000 characters: "The instruction has 1200 characters; the limit is 1000. Shorten it and press Edit again." |
+| 400 | `negative_prompt_invalid`, `negative_prompt_too_long`, `steps_out_of_range`, `guidance_out_of_range`, `seed_invalid` | as `POST /api/image` |
+| 400 | `name_invalid`, `source_missing`, `source_invalid` | as Image Enlarge; `source_missing` says "Give the image to edit: ... Choose an image, then press Edit." |
+| 404 | `source_unknown`, `upload_unknown` | as Image Enlarge |
+| 400 | `image_too_large` | as Image Enlarge (the upload store's limits) |
+| 400 | `image_shape_not_supported` | the edited picture would have a side above `limits.side_max`: "This image is 4000 × 900 pixels; the edited image would be 2144 × 480 pixels, and a side may be at most 2048 pixels. Choose an image at most 4 times as wide as it is tall (or as tall as it is wide), or crop this one first." |
+
+The upload is taken last; from then on it is used once and deleted when its
+job ends, whatever the outcome, and when the request is refused after the
+take (`image_too_large`, `image_shape_not_supported`), as for Image Enlarge.
+An output source is copied, never changed.
+
+**Size.** As diffusers' `QwenImage21Pipeline(image=...)` with its default
+`output_resolution` 1024 and `examples/QwenImage --image`: the source is
+resized to its own aspect ratio at `limits.edit.area_pixels` pixels (the
+entry's `defaults.edit_pixels`: 1024 × 1024 = 1048576 for Qwen-Image 2.1, not
+tied to the size presets), each
+side rounded to a multiple of 32 (`QwenImage21SizeForAspect`, Python's
+round half to even, at least 32), and the edited picture has that size:
+`w = round(sqrt(A·r) / 32) · 32`, `h = round(sqrt(A·r) / r / 32) · 32` with
+`r` = width / height of the source. A 640 × 480 photo gives 1184 × 896. The
+source may be any size the upload store takes.
+
+**Phases and progress** (as `POST /api/image`, Qwen-Image's one-shot
+pipeline): the load phases when the model is not the loaded one, then per
+request `Reading the vision encoder` (the Qwen3-VL vision tower), `Reading
+the image encoder` (the VAE encoder), `Reading the text encoder` (twice with
+guidance above 1), `Reading the image network`, `Reading the image decoder`;
+each part is read for its stage and freed after it. `detail`: `Reading the
+image` (the source file), `Preparing the model for this request` while a part
+is read, `Reading the image to edit` while the vision tower and the VAE
+encoder encode the source (on the CPU), `Reading the description` while the
+prompt is encoded, `Step i of n` with the ETA (`generating_started_ms` is set
+again at the first step), `Finishing the image`. Stop ends the job between
+stages and at each step; the source's encode and a part's read are not cut.
+
+**Record.** An `image` output (`outputs/image/<id>.png`, RGBA) with the
+source beside it, `<id>.input.png` (the upload store's PNG, moved, or the
+source output's PNG, copied):
+
+```json
+{"id": "20261214-230546-088", "kind": "image", "file": "20261214-230546-088.png",
+ "url": "/files/image/20261214-230546-088.png",
+ "input_url": "/files/image/20261214-230546-088.input.png",
+ "companions": {"input": "20261214-230546-088.input.png"},
+ "checkpoint": {"id": "qwen-image-2.1", "name": "Qwen-Image 2.1"},
+ "settings": {"prompt": "Make the red ball blue", "seed": 42,
+   "source": {"kind": "upload", "name": "ball.png"}},
+ "info": {"input_width": 640, "input_height": 480, "width": 1184, "height": 896,
+   "steps": 18, "step_count": 18, "guidance": 1, "seed": 42,
+   "elapsed_seconds": 1279.1}}
+```
+
+(This record is from a request made before `edit_steps` existed, at the
+then default of 18 steps; a request without `steps` now runs 40.)
+
+`settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
+`guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
+`{"kind": "image" | "upscale", "id"}`); a text-to-image record has no
+`source`, which is how the page tells the two apart. `info` is that of
+`POST /api/image` (no sampler fields: Qwen-Image has none) plus
+`input_width` and `input_height`, the source as read.
+
+Failures (job `error`): the source gone or unreadable (the Image Enlarge
+sentences); a part that cannot be read (`CheckpointLoadFailureText`);
+"This computer ran out of memory while editing the image. Close other
+programs, or use a computer with more memory."; another failure "The image
+could not be edited (<reason>). Change the instruction or choose another
+image, then press Edit again." A checkpoint folder without the vision
+processor config (`processor/preprocessor_config.json`, an optional file of
+the entry, which the Hub has) is refused at the request
+(`model_files_incomplete`); the job checks it again before any part is read.
+
+Model lifetime: the edit loads the same catalogue entry into the same
+`TWebUIImageCheckpoint` as `POST /api/image` (no reload between an image and
+an edit of one model); for Qwen-Image every part, the vision tower and the
+VAE encoder included, is read per request and freed after its stage.
+
+**What the page must do** (the screen part is planned in
+[`../DESIGN.md`](../DESIGN.md#image-edit-planned)):
+
+1. Read `can_edit` from `GET /api/catalogue`; offer editing only for an image
+   model on disk whose `can_edit` is true. Take `limits.edit` and `defaults`
+   from `GET /api/checkpoints/<id>`; the Steps field of an edit starts at
+   `defaults.edit_steps`, not `defaults.steps`.
+2. Let the user choose a picture (drop, paste, Choose) or press Edit on an
+   Image or Image Enlarge result (`{"output": {"kind": "image" |
+   "upscale", "id"}}`). For a file: check `input_side_max`,
+   `input_pixels_max`, `upload_bytes_max` and the shape rule
+   (`side_max` with the formula above) before sending, convert it to PNG as
+   Image Enlarge does, `POST /api/uploads` with `Content-Type:
+   application/octet-stream`, then `POST /api/image-edit` with the upload id
+   and the file name as `name`.
+3. Show the edited size from the formula ("640 × 480 → 1184 × 896") before
+   Edit; no size choice.
+4. Follow the job as an Image job (phases, `Step i of n`, ETA, Stop).
+5. Show the result with its source (`input_url`) as Image Enlarge's compare
+   view does; the caption names the instruction and "Edited" with the steps;
+   "Reuse settings" of an edited image fills the instruction, the Advanced
+   values and the same source (`{"output": {"kind": "image", "id": <the
+   source output>}}` for an output source; an upload source is gone, so the
+   user chooses the picture again).
+6. Image results with `settings.source` stay in the Image gallery with the
+   other images; Enlarge works on them as on any image.
 
 ## Debug
 

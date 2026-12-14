@@ -182,6 +182,8 @@ begin
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIImageEditFeature.Create(Catalogue, OutputStore,
+    UploadStore));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +

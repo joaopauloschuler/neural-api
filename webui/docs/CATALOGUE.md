@@ -130,9 +130,38 @@ id is never `.` or `..`, and one source never lists the same file twice
                                 // entry may give "steps" and "guidance" (the
                                 // loader checks their range) and, for a family
                                 // with samplers, "sampler" and "karras_sigmas"
-                                // (see POST /api/image)
+                                // (see POST /api/image); an entry with
+                                // "can_edit" must give "edit_pixels" and
+                                // "edit_steps", no other entry may
+  "can_edit": true              // optional, default false: an image model that
+                                // changes a picture by an instruction
+                                // (POST /api/image-edit)
 }]}
 ```
+
+`can_edit` says what the checkpoint is, not only what the code can do: set it
+on an image entry whose model was trained for editing as well as for drawing
+(Qwen-Image 2.1 is one model for both, `image=` in diffusers'
+`QwenImage21Pipeline`). The loader refuses it for a family whose pipeline
+cannot edit (`CanEdit` in `csWebUIImageFamilies`: only `qwen-image-2.1`).
+`/api/catalogue` gives it on every entry (false when absent); the page offers
+editing only for those entries. An entry that can edit also needs its image
+processor config on disk (`processor/preprocessor_config.json` for
+Qwen-Image 2.1, listed in its `optional_files`); without it an edit is
+refused (`model_files_incomplete`) before its upload is taken.
+
+An entry with `can_edit` true needs two edit defaults, and the loader refuses
+them on any other entry:
+
+- `defaults.edit_pixels`: the pixels of an edited picture, a whole number from
+  1024 to 4194304 (`limits.edit.area_pixels`; the picture keeps the source's
+  aspect, see `POST /api/image-edit`). Qwen-Image 2.1: 1048576 (1024 × 1024,
+  diffusers' `output_resolution` 1024). It is its own field so that
+  reordering the size presets never changes an edit.
+- `defaults.edit_steps`: the steps of an edit sent without `steps`, a whole
+  number in the family's step range. Qwen-Image 2.1: 40, the provider's edit
+  example; its text to image default (`defaults.steps`, else the family's
+  18) is not used for editing.
 
 The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
 true only for the models the user adds) and reads every file into a list that

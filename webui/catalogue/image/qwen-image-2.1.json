@@ -5,12 +5,13 @@
   "maker": "Qwen",
   "task": "image",
   "family": "qwen-image-2.1",
+  "can_edit": true,
   "licence_kind": "non-commercial",
   "variants": [
     {
       "id": "qwen-image-2.1",
       "name": "Qwen-Image 2.1",
-      "description": "Draws detailed 1024 by 1024 pictures and writes text in them; it needs a large computer.",
+      "description": "Draws detailed 1024 by 1024 pictures, writes text in them and changes a picture as you ask; it needs a large computer.",
       "recommended": false,
       "size_bytes": 33127139820,
       "ram_bytes": 13600000000,
@@ -34,7 +35,8 @@
         {"name": "Square", "width": 1024, "height": 1024},
         {"name": "Portrait", "width": 768, "height": 1024},
         {"name": "Landscape", "width": 1024, "height": 768}
-      ]
+      ],
+      "defaults": {"edit_pixels": 1048576, "edit_steps": 40}
     }
   ]
 }

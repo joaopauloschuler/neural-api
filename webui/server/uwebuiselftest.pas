@@ -1021,6 +1021,8 @@ type
     function WaitJob(Id: integer; const State: string; TimeoutMs: integer): boolean;
     // result.output of JobObject, or nil.
     function OutputOfJob(): TJSONObject;
+    // POST /api/uploads of Bytes; the upload id or ''.
+    function PostUpload(const Bytes: string): string;
   end;
 
 constructor TGenerateTestServer.Create(const ClientDir, DataDir: string;
@@ -1130,6 +1132,54 @@ begin
   if (JobObject <> nil) and (JobObject.Find('result') is TJSONObject) and
     (JobObject.Objects['result'].Find('output') is TJSONObject) then
     Result := JobObject.Objects['result'].Objects['output'];
+end;
+
+function TGenerateTestServer.PostUpload(const Bytes: string): string;
+var
+  UploadCode: integer;
+  UploadHeaders: string;
+  UploadReply: TJSONObject;
+begin
+  Result := '';
+  UploadReply := ParseJSONObject(HttpCallWithHeaders('POST', BaseURL +
+    csWebUIUploadsPath, Bytes, ['Content-Type: image/png'], UploadCode,
+    UploadHeaders));
+  if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
+    Result := UploadReply.Objects['upload'].Get('id', '');
+  UploadReply.Free;
+end;
+
+// A W x H PNG gradient; with alpha its top-left 4 x 4 is half transparent.
+function SamplePng(W, H: integer; WithAlpha: boolean): string;
+var
+  Picture: TFPMemoryImage;
+  Writer: TFPWriterPNG;
+  Stream: TMemoryStream;
+  X, Y: integer;
+  Colour: TFPColor;
+begin
+  Picture := TFPMemoryImage.Create(W, H);
+  Writer := TFPWriterPNG.Create;
+  Stream := TMemoryStream.Create;
+  try
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do
+      begin
+        Colour.Red := ((X * 37 + Y * 11) mod 256) * 257;
+        Colour.Green := ((X * 5 + Y * 23) mod 256) * 257;
+        Colour.Blue := ((X * Y) mod 256) * 257;
+        Colour.Alpha := alphaOpaque;
+        if WithAlpha and (X < 4) and (Y < 4) then Colour.Alpha := $8000;
+        Picture.Colors[X, Y] := Colour;
+      end;
+    Writer.UseAlpha := WithAlpha;
+    Picture.SaveToStream(Stream, Writer);
+    SetString(Result, PChar(Stream.Memory), Stream.Size);
+  finally
+    Stream.Free;
+    Writer.Free;
+    Picture.Free;
+  end;
 end;
 
 function RunWebUISelfTest(): integer;
@@ -6495,54 +6545,6 @@ function RunWebUISelfTest(): integer;
       end;
     end;
 
-    // A W x H PNG gradient; with alpha its top-left 4 x 4 is half transparent.
-    function SamplePng(W, H: integer; WithAlpha: boolean): string;
-    var
-      Picture: TFPMemoryImage;
-      Writer: TFPWriterPNG;
-      Stream: TMemoryStream;
-      X, Y: integer;
-      Colour: TFPColor;
-    begin
-      Picture := TFPMemoryImage.Create(W, H);
-      Writer := TFPWriterPNG.Create;
-      Stream := TMemoryStream.Create;
-      try
-        for Y := 0 to H - 1 do
-          for X := 0 to W - 1 do
-          begin
-            Colour.Red := ((X * 37 + Y * 11) mod 256) * 257;
-            Colour.Green := ((X * 5 + Y * 23) mod 256) * 257;
-            Colour.Blue := ((X * Y) mod 256) * 257;
-            Colour.Alpha := alphaOpaque;
-            if WithAlpha and (X < 4) and (Y < 4) then Colour.Alpha := $8000;
-            Picture.Colors[X, Y] := Colour;
-          end;
-        Writer.UseAlpha := WithAlpha;
-        Picture.SaveToStream(Stream, Writer);
-        SetString(Result, PChar(Stream.Memory), Stream.Size);
-      finally
-        Stream.Free;
-        Writer.Free;
-        Picture.Free;
-      end;
-    end;
-
-    // POST /api/uploads of Bytes; the upload id or ''.
-    function PostUpload(const Bytes: string): string;
-    var
-      Code: integer;
-      Headers: string;
-      UploadReply: TJSONObject;
-    begin
-      Result := '';
-      UploadReply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
-        csWebUIUploadsPath, Bytes, ['Content-Type: image/png'], Code, Headers));
-      if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
-        Result := UploadReply.Objects['upload'].Get('id', '');
-      UploadReply.Free;
-    end;
-
     // Submits RequestBody, waits until the job ends in State; Phases gets
     // its phases and error.
     function RunUpscale(const RequestBody, State: string): boolean;
@@ -6756,7 +6758,7 @@ function RunWebUISelfTest(): integer;
         'upscale: the bundled model cannot be deleted nor downloaded (409' +
         ' bundled), its file stays: ' + Body);
 
-      UploadId := PostUpload(SamplePng(20, 12, false));
+      UploadId := Server.PostUpload(SamplePng(20, 12, false));
       ErrorText := Server.Refusal(csWebUIUpscalePath, '{}') + '|' +
         Server.Refusal(csWebUIUpscalePath, '{"upload": "' + UploadId +
         '", "output": {"kind": "image", "id": "20200101-000000-000"}}') + '|' +
@@ -6842,7 +6844,7 @@ function RunWebUISelfTest(): integer;
       Expected.Free;
       Expected := nil;
 
-      UploadId := PostUpload(SamplePng(20, 12, true));
+      UploadId := Server.PostUpload(SamplePng(20, 12, true));
       IsDone := RunUpscale('{"upload": "' + UploadId + '"}', 'done');
       HasTransparent := false;
       if IsDone and LoadServed(Server.OutputOfJob().Get('url', '')) then
@@ -6883,7 +6885,7 @@ function RunWebUISelfTest(): integer;
         ' is enlarged again (40 x 24 -> 80 x 48, titled "' + ErrorText +
         '"), its file kept: ' + Phases);
 
-      UploadId := PostUpload(SamplePng(300, 40, false));
+      UploadId := Server.PostUpload(SamplePng(300, 40, false));
       Server.Handler.Options.TestStepDelayMs := 150;
       JobId := Server.Submit(csWebUIUpscalePath, '{"upload": "' + UploadId + '"}');
       Width := 0;
@@ -6910,7 +6912,7 @@ function RunWebUISelfTest(): integer;
         ' cancelled, no temporary file, the upload gone', [Width, Height,
         ErrorText]));
 
-      UploadId := PostUpload(SamplePng(8, 8, false));
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
       IsDone := RunUpscale('{"upload": "' + UploadId + '", "model":' +
         ' "upscale-other"}', 'failed');
       Check(IsDone and (Pos('Enlarge Other could not be loaded (the file holds' +
@@ -6923,6 +6925,219 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Expected.Free;
       Served.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
+  // POST /api/image-edit with the pico Qwen-Image 2.1: "can_edit", the edit
+  // limits, the refusals, an upload and an output edited, the upload deleted.
+  procedure ImageEditChecks(const ClientDir: string);
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    FixtureDir, TempRoot, OldCacheDir, QwenDir, Body, ErrorText, UploadId,
+      TallId, FirstId, Phases, ImageDir, CanEditText: string;
+    JobId, EntryPos: integer;
+    Output, Info, Source, Reply, Tokenizer: TJSONObject;
+    Items: TJSONArray;
+    IsDone: boolean;
+
+    // The catalogue of these checks; SdExtra and QwenExtra end the entries.
+    function EditCatalogueText(const SdExtra, QwenExtra: string): string;
+    begin
+      Result := '{"version": 1, "checkpoints": [' +
+        '{"id": "absent-chat", "name": "Absent Chat", "task": "chat", "family":' +
+        ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
+        ' 1000, "sources": [{"repo": "test/absent", "files": ["x.json"]}]},' +
+        '{"id": "absent-speech", "name": "Absent Speech", "task": "speech",' +
+        ' "family": "kokoro", "description": "d", "recommended": true,' +
+        ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+        ' ["y.json"]}], "voices": {"default": "af_heart", "ids": ["af_heart"]}},' +
+        '{"id": "absent-music", "name": "Absent Music", "task": "music",' +
+        ' "family": "musicgen", "description": "d", "recommended": true,' +
+        ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+        ' ["z.json"]}]},' +
+        '{"id": "absent-sd", "name": "Absent SD", "task": "image", "family":' +
+        ' "stable-diffusion", "description": "d", "recommended": true,' +
+        ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+        ' ["model_index.json"]}]' + SdExtra + '},' +
+        '{"id": "pico-qwen", "name": "Pico Qwen", "task": "image", "family":' +
+        ' "qwen-image-2.1", "description": "d", "recommended": false,' +
+        ' "size_bytes": 100000, "sources": [{"repo": "test/pico-qwen", "files":' +
+        ' ["model_index.json"]}], "sizes": [{"name": "Square", "width": 64,' +
+        ' "height": 64}]' + QwenExtra + '}]}';
+    end;
+
+    // Submits RequestBody, waits until the job ends in State; Phases gets
+    // its phases and error.
+    function RunEdit(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUIImageEditPath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 120000);
+      if State = 'done' then Result := Result and (Server.OutputOfJob() <> nil);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '');
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+  begin
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    if not (FileExists(FixtureDir + 'tiny_qwenimage21/model_index.json') and
+      FileExists(FixtureDir + 'tiny_wordpiece_tokenizer.json')) then
+    begin
+      Check(false, 'image edit: the tiny Qwen-Image 2.1 fixture and a' +
+        ' WordPiece tokenizer are in ' + FixtureDir);
+      exit;
+    end;
+    Check((Pos('field "can_edit" true belongs to an "image" entry of a family' +
+      ' that edits pictures, not to family "stable-diffusion".',
+      CatalogueError(EditCatalogueText(', "can_edit": true', ''))) > 0) and
+      (Pos('an entry with "can_edit" true needs "defaults", "edit_pixels"',
+      CatalogueError(EditCatalogueText('', ', "can_edit": true'))) > 0),
+      'image edit: the catalogue loader refuses "can_edit" on Stable Diffusion' +
+      ' and an entry that edits without defaults.edit_pixels and edit_steps');
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-image-edit-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    QwenDir := ExtractFileDir(HubLocalPath('test/pico-qwen', 'model_index.json'));
+    CopyFixtureTree(FixtureDir + 'tiny_qwenimage21', QwenDir);
+    // Test seam (as ImageChecks): the WordPiece word list, here with the edit
+    // template's three special tokens at the pico text encoder's ids.
+    Tokenizer := ParseJSONObject(FileBytes(FixtureDir +
+      'tiny_wordpiece_tokenizer.json'));
+    try
+      Tokenizer.Arrays['added_tokens'].Add(TJSONObject.Create(['id', 290,
+        'content', '<|image_pad|>', 'special', true, 'normalized', false]));
+      Tokenizer.Arrays['added_tokens'].Add(TJSONObject.Create(['id', 292,
+        'content', '<|vision_start|>', 'special', true, 'normalized', false]));
+      Tokenizer.Arrays['added_tokens'].Add(TJSONObject.Create(['id', 293,
+        'content', '<|vision_end|>', 'special', true, 'normalized', false]));
+      WriteTextFile(QwenDir + '/processor/tokenizer.json', Tokenizer.AsJSON);
+    finally
+      Tokenizer.Free;
+    end;
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText(EditCatalogueText('', ', "can_edit": true,' +
+        ' "defaults": {"edit_pixels": 4096, "edit_steps": 2}'),
+        'image-edit-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIImageEditFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      ImageDir := Server.Store.KindDir('image');
+      Server.Start('image');
+      CanEditText := '';
+      Reply := ParseJSONObject(Server.Call('GET', '/api/catalogue', ''));
+      if (Reply <> nil) and (Reply.Find('checkpoints') is TJSONArray) then
+      begin
+        Items := Reply.Arrays['checkpoints'];
+        for EntryPos := 0 to Items.Count - 1 do
+          CanEditText := CanEditText + Items.Objects[EntryPos].Get('id', '') +
+            '=' + BoolToStr(Items.Objects[EntryPos].Get('can_edit', false),
+            'true', 'false') + ' ';
+      end;
+      Reply.Free;
+      Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
+      Check((Pos('absent-sd=false', CanEditText) > 0) and
+        (Pos('absent-chat=false', CanEditText) > 0) and
+        (Pos('pico-qwen=true', CanEditText) > 0) and
+        (Pos('"edit" : { "area_pixels" : 4096, "size_multiple" : 32,' +
+        ' "side_max" : 2048, "input_pixels_max" : 4194304, "input_side_max" :' +
+        ' 4096, "upload_bytes_max" : 33554432 }', Body) > 0) and
+        (Pos('"edit_steps" : 2', Body) > 0),
+        'image edit: /api/catalogue carries "can_edit" and the details of an' +
+        ' entry that can edit give limits.edit (defaults.edit_pixels) and' +
+        ' defaults.edit_steps: ' + CanEditText + Body);
+
+      UploadId := Server.PostUpload(SamplePng(96, 32, false));
+      TallId := Server.PostUpload(SamplePng(4096, 1, false));
+      ErrorText := Server.Refusal(csWebUIImageEditPath, '{"prompt": "x"}') +
+        '|' + Server.Refusal(csWebUIImageEditPath, '{"upload": "' + UploadId +
+        '"}') + '|' + Server.Refusal(csWebUIImageEditPath, '{"prompt": "x",' +
+        ' "model": "absent-sd", "upload": "' + UploadId + '"}') + '|' +
+        Server.Refusal(csWebUIImageEditPath, '{"prompt": "x", "upload":' +
+        ' "nope"}') + '|' + Server.Refusal(csWebUIImageEditPath,
+        '{"prompt": "x", "output": {"kind": "image", "id":' +
+        ' "20200101-000000-000"}}') + '|' + Server.Refusal(csWebUIImageEditPath,
+        '{"prompt": "x", "steps": 1, "upload": "' + UploadId + '"}') + '|' +
+        Server.Refusal(csWebUIImageEditPath, '{"prompt": "x", "upload": "' +
+        TallId + '"}');
+      Check((ErrorText = '400 source_missing|400 prompt_empty|400 wrong_model|' +
+        '404 upload_unknown|404 source_unknown|400 steps_out_of_range|400' +
+        ' image_shape_not_supported') and not UploadGone(UploadId) and
+        UploadGone(TallId), 'image edit: the refusals, an upload refused before' +
+        ' its take stays, a 4096 x 1 upload refused after it is deleted: ' +
+        ErrorText);
+      // Without the vision processor config: refused before the upload is taken.
+      RenameFile(QwenDir + '/processor/preprocessor_config.json',
+        QwenDir + '/processor/preprocessor_config.json.off');
+      ErrorText := Server.Refusal(csWebUIImageEditPath, '{"prompt": "x",' +
+        ' "upload": "' + UploadId + '"}');
+      RenameFile(QwenDir + '/processor/preprocessor_config.json.off',
+        QwenDir + '/processor/preprocessor_config.json');
+      Check((ErrorText = '409 model_files_incomplete') and
+        not UploadGone(UploadId), 'image edit: a model without' +
+        ' processor/preprocessor_config.json is refused and the upload stays: ' +
+        ErrorText);
+
+      // No "steps": defaults.edit_steps (2).
+      IsDone := RunEdit('{"upload": "' + UploadId + '", "name": "photo.png",' +
+        ' "prompt": "make it red", "seed": 7}', 'done');
+      Output := Server.OutputOfJob();
+      Info := nil;
+      Source := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        Source := Output.Objects['settings'].Objects['source'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Output.Get('kind', '') = 'image') and
+        (Info.Get('input_width', 0) = 96) and (Info.Get('input_height', 0) = 32)
+        and (Info.Get('width', 0) = 96) and (Info.Get('height', 0) = 32) and
+        (Info.Get('steps', 0) = 2) and (Info.Get('seed', 0) = 7) and
+        (Source.Get('kind', '') = 'upload') and
+        (Source.Get('name', '') = 'photo.png') and
+        (Output.Objects['settings'].Get('prompt', '') = 'make it red') and
+        (Output.Get('input_url', '') = '/files/image/' + FirstId + '.input.png')
+        and FileExists(ImageDir + FirstId + '.input.png') and
+        UploadGone(UploadId) and (FilesIn(ImageDir, '.tmp') = '') and
+        (Pos('"Reading the vision encoder", "Reading the image encoder",' +
+        ' "Reading the text encoder", "Reading the image network", "Reading' +
+        ' the image decoder"', Phases) > 0),
+        'image edit: a 96 x 32 upload becomes a 96 x 32 "image" output (its' +
+        ' aspect at 64 x 64 pixels) with input_url and settings.source; the' +
+        ' upload is gone: ' + Phases);
+      IsDone := RunEdit('{"output": {"kind": "image", "id": "' + FirstId +
+        '"}, "prompt": "make it blue", "steps": 2, "seed": 7, "guidance": 2,' +
+        ' "negative_prompt": "blurry"}', 'done');
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output.Objects['settings'].Objects['source'].Get('id',
+        '') = FirstId) and (Output.Objects['info'].Get('guidance', 0.0) = 2) and
+        FileExists(ImageDir + FirstId + '.png') and
+        FileExists(ImageDir + Output.Get('id', '') + '.input.png') and
+        (Pos('"Reading the text encoder", "Reading the text encoder"',
+        Phases) > 0),
+        'image edit: an earlier output is edited again (copied, kept) with a' +
+        ' negative prompt at guidance 2 (the text encoder read twice): ' + Phases);
+    finally
+      Server.Free;
+      Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
       RemoveTree(TempRoot);
@@ -7876,6 +8091,7 @@ begin
     if ClientDir <> '' then ImageChecks(ClientDir);
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);
+    if ClientDir <> '' then ImageEditChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

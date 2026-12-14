@@ -44,8 +44,6 @@ const
   // the input image, in pixels, as the upload store takes it.
   csWebUIUpscaleMaxPixels = csWebUIMaxUploadPixels;
   csWebUIUpscaleMaxSide = csWebUIMaxUploadSide;
-  // "name" of an upload source (display only), in characters.
-  csWebUIUpscaleMaxNameChars = 255;
   // The kept CAI net's input side, and the input pixels cut from each
   // interior tile side: more than the net's receptive radius (4.5 pixels), so
   // a tiled image equals the whole-image result (no seam blending needed).
@@ -90,13 +88,9 @@ type
   // Enlarges the source image of Settings into a PNG with the input beside it.
   TWebUIUpscaleJob = class(TWebUIGenerateJob)
   private
-    FSourceFile: string;      // the PNG to enlarge
-    FIsUpload: boolean;       // FSourceFile is an upload: deleted when the job ends
+    FSource: TWebUIImageSource;   // the PNG to enlarge
     FTileCount: integer;
     procedure TileStep(TileIndex, TileCount: integer);
-    procedure DeleteUpload();
-    // Raises the "image is gone" sentence of an upload or of an output.
-    procedure RaiseSourceGone();
   protected
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
       TWebUILoadedCheckpoint; override;
@@ -105,8 +99,8 @@ type
     function GenerateFailureText(const Reason: string): string; override;
     procedure Finished(); override;
   public
-    // ASettings carries the source file in "_source_file" and
-    // "_source_is_upload"; the constructor takes both out.
+    // ASettings carries the source (CheckImageSourceRequest); the
+    // constructor takes its file out (TakeImageSourceSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
@@ -138,11 +132,6 @@ implementation
 
 uses
   Math, neuraldatasets, neuralimageresize;
-
-const
-  csUploadNotHereText = 'This image is no longer on this computer. Choose' +
-    ' the image again.';
-  csOutputDeletedText = 'This image was deleted. Choose another image.';
 
 function UpscaleLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 begin
@@ -277,13 +266,7 @@ constructor TWebUIUpscaleJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  if ASettings <> nil then
-  begin
-    FSourceFile := ASettings.Get('_source_file', '');
-    FIsUpload := ASettings.Get('_source_is_upload', false);
-    ASettings.Delete('_source_file');
-    ASettings.Delete('_source_is_upload');
-  end;
+  FSource := TakeImageSourceSettings(ASettings);
   inherited Create('upscale', ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
   AddCompanion('input', 'input.png');
@@ -294,19 +277,13 @@ end;
 destructor TWebUIUpscaleJob.Destroy;
 begin
   // A job freed without running (the job system was stopping).
-  DeleteUpload();
+  DeleteImageSourceUpload(FSource);
   inherited Destroy;
-end;
-
-procedure TWebUIUpscaleJob.DeleteUpload();
-begin
-  if FIsUpload and (FSourceFile <> '') and FileExists(FSourceFile) then
-    DeleteFile(FSourceFile);
 end;
 
 procedure TWebUIUpscaleJob.Finished();
 begin
-  DeleteUpload();
+  DeleteImageSourceUpload(FSource);
 end;
 
 function TWebUIUpscaleJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
@@ -342,79 +319,26 @@ begin
     Format('Enlarging part %d of %d', [TileIndex + 1, TileCount]));
 end;
 
-// Copies Source to Dest (both closed), replacing Dest.
-procedure CopyWholeFile(const Source, Dest: string);
-var
-  SourceStream, DestStream: TFileStream;
-begin
-  SourceStream := TFileStream.Create(Source, fmOpenRead or fmShareDenyWrite);
-  try
-    DestStream := TFileStream.Create(Dest, fmCreate);
-    try
-      DestStream.CopyFrom(SourceStream, 0);
-    finally
-      DestStream.Free;
-    end;
-  finally
-    SourceStream.Free;
-  end;
-end;
-
-procedure TWebUIUpscaleJob.RaiseSourceGone();
-begin
-  if FIsUpload then raise EWebUIOutputError.Create(csUploadNotHereText);
-  raise EWebUIOutputError.Create(csOutputDeletedText);
-end;
-
 procedure TWebUIUpscaleJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
   Upscaler: TWebUIUpscaler;
   Image, Color, Alpha, Upscaled, Merged: TNNetVolume;
-  InputName: string;
   PixelPos, MaxPixelPos: integer;
-  HasAlpha, IsRead: boolean;
+  HasAlpha: boolean;
   StartTick: QWord;
 begin
   StartTick := GetTickCount64();
   Upscaler := (Loaded as TWebUIUpscaleCheckpoint).Session;
   AddPhase('Reading the image');
   ReportStep(-1, 0, 0, 'Reading the image');
-  if not FileExists(FSourceFile) then RaiseSourceGone();
   Image := TNNetVolume.Create;
   Color := TNNetVolume.Create;
   Alpha := TNNetVolume.Create;
   Upscaled := nil;
   Merged := nil;
   try
-    // A server-written PNG (the upload store's or an output's), read before
-    // it moves to a .tmp name the readers do not know.
-    try
-      IsRead := LoadImageFromFileIntoVolume(FSourceFile, Image, true);
-    except
-      on E: EOutOfMemory do raise;
-      on E: Exception do IsRead := false;
-    end;
-    if not IsRead then
-    begin
-      if not FileExists(FSourceFile) then RaiseSourceGone();
-      raise EWebUIOutputError.Create('This image could not be read. Choose' +
-        ' another image, or save this one again as PNG or JPEG.');
-    end;
-    // The input stays beside the output: the upload moves, an output is copied.
-    InputName := CompanionTempName('input.png');
-    if not (FIsUpload and RenameFile(FSourceFile, InputName)) then
-      try
-        CopyWholeFile(FSourceFile, InputName);
-      except
-        on E: EFOpenError do RaiseSourceGone();
-      end;
-    try
-      CheckImageSize(Image.SizeX, Image.SizeY, csWebUIUpscaleMaxSide,
-        csWebUIUpscaleMaxPixels);
-    except
-      on E: EWebUIImageRefused do raise EWebUIOutputError.Create(E.Message);
-    end;
+    ReadImageSource(FSource, Image, CompanionTempName('input.png'));
     SplitColorAndAlpha(Image, Color, Alpha);
     HasAlpha := false;
     MaxPixelPos := Alpha.Size - 1;
@@ -476,110 +400,21 @@ begin
   FUploads := AUploads;
 end;
 
-// image_too_large for a Width x Height beyond the limits; true when it fits.
-function CheckUpscaleSize(Width, Height: int64; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
-begin
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
-  try
-    CheckImageSize(Width, Height, csWebUIUpscaleMaxSide,
-      csWebUIUpscaleMaxPixels);
-  except
-    on E: EWebUIImageRefused do
-      Exit(WebUIRefuse(400, 'image_too_large', E.Message, Status, ErrorCode,
-        ErrorText));
-  end;
-  Result := true;
-end;
-
 function TWebUIUpscaleFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  UploadNode, OutputNode, NameNode, KindNode, IdNode: TJSONData;
-  Item: TJSONObject;
-  Upload: TWebUIUpload;
-  Kind, Id, SourceFile: string;
+  Source: TWebUIImageSource;
   Width, Height: int64;
 begin
   Settings := nil;
   if not FindGenerateEntry(FCatalogue, RequestObject, 'upscale',
     'image enlarge model', Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
-  NameNode := FindRequestValue(RequestObject, 'name');
-  if (NameNode <> nil) and not ((NameNode is TJSONString) and
-    IsWebUIDisplayText(NameNode.AsString, csWebUIUpscaleMaxNameChars)) then
-    Exit(WebUIRefuse(400, 'name_invalid', Format('"name" must be the name of' +
-      ' the image: 1 to %d characters, with no line breaks, control characters' +
-      ' or text-direction marks. Choose the image again.',
-      [csWebUIUpscaleMaxNameChars]), Status, ErrorCode, ErrorText));
-  UploadNode := FindRequestValue(RequestObject, 'upload');
-  OutputNode := FindRequestValue(RequestObject, 'output');
-  if (UploadNode = nil) = (OutputNode = nil) then
-    Exit(WebUIRefuse(400, 'source_missing', 'Give the image to enlarge:' +
-      ' either "upload" (an image you sent) or "output" (an image made here),' +
-      ' not both. Choose an image, then press Enlarge.', Status, ErrorCode,
-      ErrorText));
-  if OutputNode <> nil then
-  begin
-    KindNode := nil;
-    IdNode := nil;
-    if OutputNode is TJSONObject then
-    begin
-      KindNode := TJSONObject(OutputNode).Find('kind');
-      IdNode := TJSONObject(OutputNode).Find('id');
-    end;
-    if not ((KindNode is TJSONString) and (IdNode is TJSONString) and
-      ((KindNode.AsString = 'image') or (KindNode.AsString = 'upscale')) and
-      IsWebUIOutputId(IdNode.AsString)) then
-      Exit(WebUIRefuse(400, 'source_invalid', '"output" must be {"kind":' +
-        ' "image" or "upscale", "id": "<output id>"}. Choose the image' +
-        ' again.', Status, ErrorCode, ErrorText));
-    Kind := KindNode.AsString;
-    Id := IdNode.AsString;
-    Item := FStore.ItemJSON(Kind, Id);
-    if Item = nil then
-      Exit(WebUIRefuse(404, 'source_unknown', csOutputDeletedText, Status,
-        ErrorCode, ErrorText));
-    try
-      SourceFile := FStore.KindDir(Kind) + Item.Get('file', '');
-    finally
-      Item.Free;
-    end;
-    if not ReadPNGSize(SourceFile, Width, Height) then
-      Exit(WebUIRefuse(404, 'source_unknown', csOutputDeletedText, Status,
-        ErrorCode, ErrorText));
-    if not CheckUpscaleSize(Width, Height, Status, ErrorCode, ErrorText) then
-      Exit(false);
-    Settings := TJSONObject.Create(['source', TJSONObject.Create(['kind', Kind,
-      'id', Id])]);
-    Settings.Add('_source_file', SourceFile);
-    Settings.Add('_source_is_upload', false);
-    Exit(true);
-  end;
-  if not (UploadNode is TJSONString) then
-    Exit(WebUIRefuse(400, 'source_invalid', '"upload" must be the id that' +
-      ' POST /api/uploads gave. Choose the image again.', Status, ErrorCode,
-      ErrorText));
-  // Last: from here the request owns the upload and deletes it on refusal.
-  if not FUploads.Take(UploadNode.AsString, Upload) then
-    Exit(WebUIRefuse(404, 'upload_unknown', csUploadNotHereText, Status,
-      ErrorCode, ErrorText));
-  if not CheckUpscaleSize(Upload.Width, Upload.Height, Status, ErrorCode,
-    ErrorText) then
-  begin
-    DeleteFile(Upload.FileName);
-    Exit(false);
-  end;
-  Settings := TJSONObject.Create(['source', TJSONObject.Create(['kind',
-    'upload'])]);
-  if NameNode <> nil then
-    TJSONObject(Settings.Objects['source']).Add('name', Trim(NameNode.AsString));
-  Settings.Add('_source_file', Upload.FileName);
-  Settings.Add('_source_is_upload', true);
-  Result := true;
+  Settings := TJSONObject.Create;
+  Result := CheckImageSourceRequest(RequestObject, FStore, FUploads, 'enlarge',
+    'Enlarge', Settings, Source, Width, Height, Status, ErrorCode, ErrorText);
+  if not Result then FreeAndNil(Settings);
 end;
 
 function TWebUIUpscaleFeature.CreateJob(Entry: TWebUICheckpointEntry;

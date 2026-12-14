@@ -255,11 +255,12 @@ function WebUIRefuse(AStatus: integer; const ACode, AText: string;
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
   TJSONData;
 // The entry of a generation request's "model" (absent or null: the
-// recommended entry of Task); false with Status, ErrorCode, ErrorText.
+// recommended entry of Task, else its first IsUsable one); false with the refusal.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; const Task, ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string;
+  IsUsable: TWebUIEntryTest = nil): boolean;
 // The text field Field: false with <Field>_empty (EmptyText) or, beyond
 // MaxChars characters, <Field>_too_long (TooLongFormat of the count and MaxChars).
 function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
@@ -334,7 +335,7 @@ end;
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; const Task, ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsUsable: TWebUIEntryTest): boolean;
 var
   Node: TJSONData;
   Local: TWebUICheckpointLocal;
@@ -354,7 +355,7 @@ begin
     Exit(WebUIRefuse(400, 'invalid_model', Format('"model" must be the id of' +
       ' %s. Choose a model on the Models screen.', [ModelPhrase]), Status,
       ErrorCode, ErrorText));
-  if Node = nil then Entry := Catalogue.Recommended(Task)
+  if Node = nil then Entry := Catalogue.Recommended(Task, IsUsable)
   else Entry := Catalogue.FindById(Node.AsString);
   if Entry = nil then
   begin
@@ -368,7 +369,7 @@ begin
       ErrorText));
   end;
   // The catalogue loader allows only the families of the entry's task.
-  if Entry.Task <> Task then
+  if (Entry.Task <> Task) or (Assigned(IsUsable) and not IsUsable(Entry)) then
   begin
     Reason := Format('%s is not %s. Choose %s on the Models screen.',
       [Entry.Name, ModelPhrase, ModelPhrase]);

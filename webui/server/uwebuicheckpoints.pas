@@ -98,6 +98,10 @@ const
   csWebUIImageMaxSteps = 100;
   csWebUIImageMinGuidance = 1.0;     // 1 = no guidance
   csWebUIImageMaxGuidance = 20.0;
+  // defaults.edit_pixels of an entry that edits: the area of the edited
+  // picture, from 32 x 32 to 2048 x 2048 pixels.
+  csWebUIImageMinEditPixels = 1024;
+  csWebUIImageMaxEditPixels = 4194304;
   // Ids (and groups) of the models the user adds start with this; the
   // catalogue path may not use it, so a later catalogue never collides.
   csWebUIAddedIdPrefix = 'added.';
@@ -134,6 +138,8 @@ type
     NativeSide, MaxSideScale, MaxPixelScale: integer;
     // A request may choose the sampler (csWebUIOfferedSamplerIds).
     HasSamplers: boolean;
+    // The pipeline changes a picture by an instruction (POST /api/image-edit).
+    CanEdit: boolean;
   end;
 
   // What an image entry's configs say (the family's values while it is not
@@ -203,6 +209,7 @@ type
     StoredBytesOnDisk: int64;
     StateGeneration: int64;       // the catalogue's generation when stored
     IsRecommended: boolean;
+    CanEdit: boolean;             // catalogue "can_edit": the model edits pictures
     Licence: string;              // '' = no licence note
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
@@ -259,6 +266,9 @@ type
   // files take FilesLock, so a delete never removes files that a load is about
   // to read. Lock order: FilesLock, then a feature's lock, then the scan lock,
   // then the state lock, then the list lock (all three taken inside methods).
+  // Whether a generation feature can use a catalogue entry of its task.
+  TWebUIEntryTest = function(Entry: TWebUICheckpointEntry): boolean;
+
   TWebUICheckpointCatalogue = class(TObject)
   private
     // Never changed once listed, but for a rename (RenameUserEntry).
@@ -340,7 +350,10 @@ type
     function FindById(const Id: string): TWebUICheckpointEntry;
     // The entry whose first source is RepoId at Revision, letter case aside.
     function FindByRepo(const RepoId, Revision: string): TWebUICheckpointEntry;
-    function Recommended(const Task: string): TWebUICheckpointEntry;
+    // The entry of Task marked "recommended" when it passes IsUsable, else
+    // (only with IsUsable) the first entry of Task that passes; nil if none.
+    function Recommended(const Task: string;
+      IsUsable: TWebUIEntryTest = nil): TWebUICheckpointEntry;
     // Lists an added-models.json item (without "id": it gets a new one) and
     // saves the file; nil with Existing when its repository is listed already.
     function AddUserEntry(ItemObject: TJSONObject;
@@ -631,10 +644,17 @@ function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
 type
   // The "limits" of GET /api/checkpoints/<id> for an entry of a registered family.
   TWebUIEntryLimitsFunc = function(Entry: TWebUICheckpointEntry): TJSONObject;
+  // Adds a feature's fields to the "limits" an entry already has.
+  TWebUIEntryLimitsAddProc = procedure(Entry: TWebUICheckpointEntry;
+    Limits: TJSONObject);
 
 // Lets the unit of a feature give the "limits" of its family's entries.
 procedure RegisterWebUIEntryLimits(const Family: string;
   Limits: TWebUIEntryLimitsFunc);
+// Lets the unit of a second feature of a family add to its entries' "limits"
+// (built by the family's own code or RegisterWebUIEntryLimits).
+procedure RegisterWebUIEntryLimitsAddition(const Family: string;
+  Add: TWebUIEntryLimitsAddProc);
 // A display name of a model the user adds: valid UTF-8 of 1 to
 // csWebUIMaxAddedNameLength characters once trimmed, without control
 // characters, text-direction marks or lone surrogates; false with ErrorText.
@@ -669,6 +689,9 @@ var
   // RegisterWebUIEntryLimits: family names, and their functions in order.
   EntryLimitsFamilies: TStringArray;
   EntryLimitsFuncs: array of TWebUIEntryLimitsFunc;
+  // RegisterWebUIEntryLimitsAddition: family names, and their procedures.
+  EntryLimitsAddFamilies: TStringArray;
+  EntryLimitsAddProcs: array of TWebUIEntryLimitsAddProc;
 
 procedure RegisterWebUIEntryLimits(const Family: string;
   Limits: TWebUIEntryLimitsFunc);
@@ -677,6 +700,27 @@ begin
   EntryLimitsFamilies[High(EntryLimitsFamilies)] := Family;
   SetLength(EntryLimitsFuncs, Length(EntryLimitsFuncs) + 1);
   EntryLimitsFuncs[High(EntryLimitsFuncs)] := Limits;
+end;
+
+procedure RegisterWebUIEntryLimitsAddition(const Family: string;
+  Add: TWebUIEntryLimitsAddProc);
+begin
+  SetLength(EntryLimitsAddFamilies, Length(EntryLimitsAddFamilies) + 1);
+  EntryLimitsAddFamilies[High(EntryLimitsAddFamilies)] := Family;
+  SetLength(EntryLimitsAddProcs, Length(EntryLimitsAddProcs) + 1);
+  EntryLimitsAddProcs[High(EntryLimitsAddProcs)] := Add;
+end;
+
+// Runs the registered additions of Entry's family on Limits (nil: none).
+procedure AddRegisteredEntryLimits(Entry: TWebUICheckpointEntry;
+  Limits: TJSONObject);
+var
+  FamilyPos: integer;
+begin
+  if Limits = nil then exit;
+  for FamilyPos := 0 to High(EntryLimitsAddFamilies) do
+    if EntryLimitsAddFamilies[FamilyPos] = Entry.Family then
+      EntryLimitsAddProcs[FamilyPos](Entry, Limits);
 end;
 
 // The registered "limits" of Entry's family; nil when none is registered.
@@ -709,20 +753,20 @@ const
   csIdChars = ['a'..'z', '0'..'9', '.', '_', '-'];
   csVoiceIdChars = ['a'..'z', '0'..'9', '_'];
   csMaxIdLength = 64;
-  csEntryFields: array[0..14] of string = ('id', 'name', 'task', 'family',
+  csEntryFields: array[0..15] of string = ('id', 'name', 'task', 'family',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
     'ram_bytes_is_lower_bound', 'licence',
-    'sources', 'sources_from', 'voices', 'sizes', 'defaults');
+    'sources', 'sources_from', 'voices', 'sizes', 'defaults', 'can_edit');
   csRootFields: array[0..1] of string = ('version', 'checkpoints');
   // Version 2: one group per file; a variant's field replaces the group's.
-  csGroupFields: array[0..15] of string = ('version', 'group', 'name', 'maker',
+  csGroupFields: array[0..16] of string = ('version', 'group', 'name', 'maker',
     'task', 'family', 'description', 'licence', 'licence_kind',
     'ram_bytes_is_lower_bound', 'sources', 'sources_from', 'voices', 'sizes',
-    'defaults', 'variants');
-  csVariantFields: array[0..14] of string = ('id', 'variant', 'name',
+    'defaults', 'variants', 'can_edit');
+  csVariantFields: array[0..15] of string = ('id', 'variant', 'name',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
     'ram_bytes_is_lower_bound', 'licence', 'licence_kind', 'sources',
-    'sources_from', 'voices', 'sizes', 'defaults');
+    'sources_from', 'voices', 'sizes', 'defaults', 'can_edit');
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
     'maker', 'variants');
@@ -901,12 +945,12 @@ const
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: true),
+     HasSamplers: true; CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: false));
+     HasSamplers: false; CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
 
@@ -1674,6 +1718,7 @@ begin
   Result.Add('added_by_user', IsAddedByUser);
   Result.Add('bundled', IsBundled());
   Result.Add('repo', TextOrNullJSON(Sources[0].RepoId));
+  Result.Add('can_edit', CanEdit);
 end;
 
 procedure TWebUICheckpointEntry.AddPossibleFiles(Files: TStrings);
@@ -2091,6 +2136,40 @@ var
         csWebUIAddedIdPrefix]));
   end;
 
+  // defaults.edit_pixels and defaults.edit_steps: both on an entry with
+  // "can_edit" true (POST /api/image-edit reads them), on no other;
+  // FamilyInfo: the entry's family when it can edit.
+  procedure CheckEditDefaults(const FamilyInfo: TWebUIImageFamilyInfo);
+  var
+    PixelsNode, StepsNode: TJSONData;
+  begin
+    PixelsNode := nil;
+    StepsNode := nil;
+    if Entry.Defaults <> nil then
+    begin
+      PixelsNode := Entry.Defaults.Find('edit_pixels');
+      StepsNode := Entry.Defaults.Find('edit_steps');
+    end;
+    if not Entry.CanEdit then
+    begin
+      if (PixelsNode <> nil) or (StepsNode <> nil) then
+        Fail('fields "defaults", "edit_pixels" and "edit_steps" belong to an' +
+          ' entry with "can_edit" true.');
+      exit;
+    end;
+    if (PixelsNode = nil) or (StepsNode = nil) then
+      Fail('an entry with "can_edit" true needs "defaults", "edit_pixels"' +
+        ' (the pixels of an edited picture) and "edit_steps".');
+    if not IsWholeNumberIn(PixelsNode, csWebUIImageMinEditPixels,
+      csWebUIImageMaxEditPixels) then
+      Fail(Format('field "defaults", "edit_pixels" must be a whole number from' +
+        ' %d to %d.', [csWebUIImageMinEditPixels, csWebUIImageMaxEditPixels]));
+    if not IsWholeNumberIn(StepsNode, FamilyInfo.MinSteps,
+      csWebUIImageMaxSteps) then
+      Fail(Format('field "defaults", "edit_steps" must be a whole number from' +
+        ' %d to %d.', [FamilyInfo.MinSteps, csWebUIImageMaxSteps]));
+  end;
+
   // defaults.sampler (an offered id or "auto") and defaults.karras_sigmas
   // (true only with a sampler that uses Karras sigmas) of an image entry.
   procedure CheckSamplerDefaults(Defaults: TJSONObject;
@@ -2179,6 +2258,11 @@ var
     for SourcePos := 0 to High(Entry.Sources) do
       CheckDuplicateTargets(Entry.Sources[SourcePos], SourcePos);
     ReadSizes(EntryObject);
+    Entry.CanEdit := NeedBoolean(EntryObject, 'can_edit', '');
+    if Entry.CanEdit and not ((Entry.Task = 'image') and
+      FindWebUIImageFamily(Entry.Family, FamilyInfo) and FamilyInfo.CanEdit) then
+      Fail(Format('field "can_edit" true belongs to an "image" entry of a family' +
+        ' that edits pictures, not to family "%s".', [Entry.Family]));
     Node := EntryObject.Find('defaults');
     if Node <> nil then
     begin
@@ -2207,6 +2291,7 @@ var
       end;
       Entry.Defaults := TJSONObject(Node.Clone);
     end;
+    CheckEditDefaults(FamilyInfo);
   end;
 
   // Reads EntryObject into a new entry of NewEntries and IdIndex.
@@ -2747,17 +2832,21 @@ begin
   Result := nil;
 end;
 
-function TWebUICheckpointCatalogue.Recommended(const Task: string):
-  TWebUICheckpointEntry;
+function TWebUICheckpointCatalogue.Recommended(const Task: string;
+  IsUsable: TWebUIEntryTest): TWebUICheckpointEntry;
 var
   List: TWebUICheckpointEntryArray;
   EntryPos: integer;
 begin
+  Result := nil;
   List := Entries();
   for EntryPos := 0 to High(List) do
-    if (List[EntryPos].Task = Task) and List[EntryPos].IsRecommended then
-      Exit(List[EntryPos]);
-  Result := nil;
+    if (List[EntryPos].Task = Task) and
+      (not Assigned(IsUsable) or IsUsable(List[EntryPos])) then
+    begin
+      if List[EntryPos].IsRecommended then Exit(List[EntryPos]);
+      if Assigned(IsUsable) and (Result = nil) then Result := List[EntryPos];
+    end;
 end;
 
 procedure TWebUICheckpointCatalogue.LoadFromFile(const FileName: string);
@@ -4194,6 +4283,8 @@ begin
     Result.Add('defaults', ImageDefaultsJSON(Entry, Facts));
   end
   else if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);
+  if Result.Find('limits') is TJSONObject then
+    AddRegisteredEntryLimits(Entry, TJSONObject(Result.Find('limits')));
 end;
 
 function TWebUICheckpointFeature.FolderStateJSON(): TJSONObject;

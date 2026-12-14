@@ -38,7 +38,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, FPImage, fphttpserver, neuralchathttp,
-  uwebuihttp;
+  neuralvolume, uwebuihttp, uwebuioutputs;
 
 const
   csWebUIUploadsFolder = 'uploads';
@@ -146,11 +146,39 @@ procedure CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer);
 // a PNG or cannot be read.
 function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
 
+const
+  // "name" of an upload source (display only), in characters.
+  csWebUIImageSourceMaxNameChars = 255;
+
+type
+  // The image a job reads: an upload (deleted when the job ends) or the PNG of
+  // an earlier output (copied, never changed).
+  TWebUIImageSource = record
+    FileName: string;
+    IsUpload: boolean;
+  end;
+
+// "name" and "upload" or "output" ({"kind": "image"|"upscale", "id"}) of a
+// request into Settings.source; takes the upload last (see API.md, Uploads).
+function CheckImageSourceRequest(RequestObject: TJSONObject;
+  Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
+  ButtonName: string; Settings: TJSONObject; out Source: TWebUIImageSource;
+  out Width, Height: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// The source CheckImageSourceRequest put into Settings, taken out of it.
+function TakeImageSourceSettings(Settings: TJSONObject): TWebUIImageSource;
+// Deletes the file of an upload source; an output source stays.
+procedure DeleteImageSourceUpload(const Source: TWebUIImageSource);
+// Reads the source into Image (0..255, alpha kept) and leaves it at InputName
+// (an upload moves); raises EWebUIOutputError with the sentence for the user.
+procedure ReadImageSource(const Source: TWebUIImageSource; Image: TNNetVolume;
+  const InputName: string);
+
 implementation
 
 uses
   Math, zbase, zinflate, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadPNM, FPReadPCX,
-  FPWritePNG, uwebuioutputs, uwebuisettings, uwebuicheckpoints;
+  FPWritePNG, neuraldatasets, uwebuisettings, uwebuicheckpoints;
 
 type
   // TFPReaderPCX without the leak of its line buffer when the file is bad.
@@ -1070,6 +1098,197 @@ begin
     end;
   end;
   SendJSONWithTime(AResponse, 200, 'upload', UploadJSON(Upload));
+end;
+
+const
+  csUploadNotHereText = 'This image is no longer on this computer. Choose' +
+    ' the image again.';
+  csOutputDeletedText = 'This image was deleted. Choose another image.';
+  csSourceFileField = '_source_file';
+  csSourceIsUploadField = '_source_is_upload';
+  csImageSourceKinds: array[0..1] of string = ('image', 'upscale');
+
+// image_too_large for a Width x Height beyond the upload limits; true when it fits.
+function CheckImageSourceSize(Width, Height: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  try
+    CheckImageSize(Width, Height, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
+  except
+    on E: EWebUIImageRefused do
+      Exit(WebUIRefuse(400, 'image_too_large', E.Message, Status, ErrorCode,
+        ErrorText));
+  end;
+  Result := true;
+end;
+
+function CheckImageSourceRequest(RequestObject: TJSONObject;
+  Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
+  ButtonName: string; Settings: TJSONObject; out Source: TWebUIImageSource;
+  out Width, Height: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  UploadNode, OutputNode, NameNode, KindNode, IdNode: TJSONData;
+  Item, SourceObject: TJSONObject;
+  Upload: TWebUIUpload;
+  Kind, Id: string;
+begin
+  Source := Default(TWebUIImageSource);
+  Width := 0;
+  Height := 0;
+  NameNode := FindRequestValue(RequestObject, 'name');
+  if (NameNode <> nil) and not ((NameNode is TJSONString) and
+    IsWebUIDisplayText(NameNode.AsString, csWebUIImageSourceMaxNameChars)) then
+    Exit(WebUIRefuse(400, 'name_invalid', Format('"name" must be the name of' +
+      ' the image: 1 to %d characters, with no line breaks, control characters' +
+      ' or text-direction marks. Choose the image again.',
+      [csWebUIImageSourceMaxNameChars]), Status, ErrorCode, ErrorText));
+  UploadNode := FindRequestValue(RequestObject, 'upload');
+  OutputNode := FindRequestValue(RequestObject, 'output');
+  if (UploadNode = nil) = (OutputNode = nil) then
+    Exit(WebUIRefuse(400, 'source_missing', Format('Give the image to %s:' +
+      ' either "upload" (an image you sent) or "output" (an image made here),' +
+      ' not both. Choose an image, then press %s.', [ActionWord, ButtonName]),
+      Status, ErrorCode, ErrorText));
+  if OutputNode <> nil then
+  begin
+    KindNode := nil;
+    IdNode := nil;
+    if OutputNode is TJSONObject then
+    begin
+      KindNode := TJSONObject(OutputNode).Find('kind');
+      IdNode := TJSONObject(OutputNode).Find('id');
+    end;
+    if not ((KindNode is TJSONString) and (IdNode is TJSONString) and
+      IsStringInList(KindNode.AsString, csImageSourceKinds) and
+      IsWebUIOutputId(IdNode.AsString)) then
+      Exit(WebUIRefuse(400, 'source_invalid', '"output" must be {"kind":' +
+        ' "image" or "upscale", "id": "<output id>"}. Choose the image' +
+        ' again.', Status, ErrorCode, ErrorText));
+    Kind := KindNode.AsString;
+    Id := IdNode.AsString;
+    Item := Outputs.ItemJSON(Kind, Id);
+    if Item = nil then
+      Exit(WebUIRefuse(404, 'source_unknown', csOutputDeletedText, Status,
+        ErrorCode, ErrorText));
+    try
+      Source.FileName := Outputs.KindDir(Kind) + Item.Get('file', '');
+    finally
+      Item.Free;
+    end;
+    if not ReadPNGSize(Source.FileName, Width, Height) then
+      Exit(WebUIRefuse(404, 'source_unknown', csOutputDeletedText, Status,
+        ErrorCode, ErrorText));
+    if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
+      Exit(false);
+    SourceObject := TJSONObject.Create(['kind', Kind, 'id', Id]);
+  end
+  else
+  begin
+    if not (UploadNode is TJSONString) then
+      Exit(WebUIRefuse(400, 'source_invalid', '"upload" must be the id that' +
+        ' POST /api/uploads gave. Choose the image again.', Status, ErrorCode,
+        ErrorText));
+    // Last: from here the request owns the upload and deletes it on refusal.
+    if not Uploads.Take(UploadNode.AsString, Upload) then
+      Exit(WebUIRefuse(404, 'upload_unknown', csUploadNotHereText, Status,
+        ErrorCode, ErrorText));
+    Source.FileName := Upload.FileName;
+    Source.IsUpload := true;
+    Width := Upload.Width;
+    Height := Upload.Height;
+    if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
+    begin
+      DeleteImageSourceUpload(Source);
+      Exit(false);
+    end;
+    SourceObject := TJSONObject.Create(['kind', 'upload']);
+    if NameNode <> nil then SourceObject.Add('name', Trim(NameNode.AsString));
+  end;
+  Settings.Add('source', SourceObject);
+  Settings.Add(csSourceFileField, Source.FileName);
+  Settings.Add(csSourceIsUploadField, Source.IsUpload);
+  Result := true;
+end;
+
+function TakeImageSourceSettings(Settings: TJSONObject): TWebUIImageSource;
+begin
+  Result := Default(TWebUIImageSource);
+  if Settings = nil then exit;
+  Result.FileName := Settings.Get(csSourceFileField, '');
+  Result.IsUpload := Settings.Get(csSourceIsUploadField, false);
+  Settings.Delete(csSourceFileField);
+  Settings.Delete(csSourceIsUploadField);
+end;
+
+procedure DeleteImageSourceUpload(const Source: TWebUIImageSource);
+begin
+  if Source.IsUpload and (Source.FileName <> '') and FileExists(Source.FileName)
+  then
+    DeleteFile(Source.FileName);
+end;
+
+// Raises the "image is gone" sentence of an upload or of an output.
+procedure RaiseImageSourceGone(const Source: TWebUIImageSource);
+begin
+  if Source.IsUpload then raise EWebUIOutputError.Create(csUploadNotHereText);
+  raise EWebUIOutputError.Create(csOutputDeletedText);
+end;
+
+// Copies Source to Dest (both closed), replacing Dest.
+procedure CopyWholeFile(const Source, Dest: string);
+var
+  SourceStream, DestStream: TFileStream;
+begin
+  SourceStream := TFileStream.Create(Source, fmOpenRead or fmShareDenyWrite);
+  try
+    DestStream := TFileStream.Create(Dest, fmCreate);
+    try
+      DestStream.CopyFrom(SourceStream, 0);
+    finally
+      DestStream.Free;
+    end;
+  finally
+    SourceStream.Free;
+  end;
+end;
+
+procedure ReadImageSource(const Source: TWebUIImageSource; Image: TNNetVolume;
+  const InputName: string);
+var
+  IsRead: boolean;
+begin
+  if not FileExists(Source.FileName) then RaiseImageSourceGone(Source);
+  // A server-written PNG (the upload store's or an output's), read before
+  // it moves to a .tmp name the readers do not know.
+  try
+    IsRead := LoadImageFromFileIntoVolume(Source.FileName, Image, true);
+  except
+    on E: EOutOfMemory do raise;
+    on E: Exception do IsRead := false;
+  end;
+  if not IsRead then
+  begin
+    if not FileExists(Source.FileName) then RaiseImageSourceGone(Source);
+    raise EWebUIOutputError.Create('This image could not be read. Choose' +
+      ' another image, or save this one again as PNG or JPEG.');
+  end;
+  // The input stays beside the output: the upload moves, an output is copied.
+  if not (Source.IsUpload and RenameFile(Source.FileName, InputName)) then
+    try
+      CopyWholeFile(Source.FileName, InputName);
+    except
+      on E: EFOpenError do RaiseImageSourceGone(Source);
+    end;
+  try
+    CheckImageSize(Image.SizeX, Image.SizeY, csWebUIMaxUploadSide,
+      csWebUIMaxUploadPixels);
+  except
+    on E: EWebUIImageRefused do raise EWebUIOutputError.Create(E.Message);
+  end;
 end;
 
 end.
