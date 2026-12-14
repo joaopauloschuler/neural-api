@@ -113423,9 +113423,9 @@ begin
     // sigmas sample at continuous sigmas; image starts truncate that schedule.
     UseSigmaSchedule := (not IsInversion) and
       StepConditioner.AcceptsSigmaSchedule() and
-      (((FSampler in [smEuler, smEulerAncestral]) and (FKarrasSigmas or
-      (FScheduler.ConfigSpacing = tsUniform))) or
-      ((FSampler = smDPMSolverPP2M) and FKarrasSigmas));
+      (((FSampler in csNNetKarrasSamplerMethods) and FKarrasSigmas) or
+      ((FSampler in [smEuler, smEulerAncestral]) and
+      (FScheduler.ConfigSpacing = tsUniform)));
     if UseSigmaSchedule and StepConditioner.StartsFromImage() then
     begin
       SigmaSchedule := FScheduler.BuildImg2ImgSigmaSchedule(StepCount,
