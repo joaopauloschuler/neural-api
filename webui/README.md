@@ -258,7 +258,7 @@ to stdout.
 | Path | Holds |
 | --- | --- |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`) or `image` (`.png`) |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`) or `upscale` (`.png`, with its input `<id>.input.png`) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
 | `<data>/added-models.json` | The chat models the user added from Hugging Face (see "Models the user adds"), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
@@ -440,8 +440,8 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music` and `image`; another folder, or a `.json` file outside a task folder,
-is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
+`music`, `image` and `upscale`; another folder, or a `.json` file outside a
+task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
 `._x.json` and `.#x.json` files of macOS and Emacs), `__MACOSX`, and files
 not ending in `.json`. Letter case does not matter in task folder names and
 between `group` and its file name (`Chat/Qwen3.json` holds group `qwen3`),
@@ -480,10 +480,12 @@ have `description` and `licence_kind`.
 Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
-group in two task folders likewise; exactly one entry per task is
-`recommended` (the error lists the files of the ones marked). The order of
-the entries, which every list reply keeps: the task folders in the order
-chat, speech, music, image; within a folder the files by name in byte order
+group in two task folders likewise; chat, speech, music and image each have
+exactly one `recommended` entry, and so does upscale when it has entries (the
+error lists the files of the ones marked; upscale is the one optional task:
+without entries its feature refuses with `unknown_model`). The
+order of the entries, which every list reply keeps: the task folders in the
+order chat, speech, music, image, upscale; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -491,7 +493,8 @@ folder, which keeps working: `{"version": 1, "checkpoints": [entry, ...]}`
 with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
-replies). It must hold one recommended entry per task. A version 1 file
+replies). It must hold one recommended entry per task (upscale: none, or
+one when it has entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -508,7 +511,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image
+  "task": "chat",                          // chat | speech | music | image | upscale
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -561,6 +564,33 @@ the program at start with a sentence that names the allowed ones:
 | `speech` | `kokoro` | `server/uwebuispeech.pas` (`TKokoroSession`) |
 | `music` | `musicgen` | `server/uwebuimusic.pas` (`TMusicGenSession`) |
 | `image` | `stable-diffusion`, `qwen-image-2.1` | `server/uwebuiimage.pas` |
+| `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
+
+#### Models that are part of the program (`bundled_file`)
+
+A source may be a file bundled with the program instead of a Hub repository:
+`"sources": [{"bundled_file": "super-resolution-7-64-sep.nn"}]`. The family
+decides the kind: a `cai-super-resolution` entry needs this source, and no
+other family may use it (the third column of `csWebUITaskFamilies`). The value is
+a plain file name (no folder, no `..`, not starting with `.`) in the folder of
+the catalogue file that names it; the source has no other field and is the
+entry's only source; `added-models.json` may not use it. Such an entry is
+never downloaded and never deleted: `POST /api/checkpoints/<id>/download` and
+`DELETE /api/checkpoints/<id>` answer 409 `bundled` ("<name> is part of this
+program, so there is nothing to download." / "... so it cannot be
+deleted."). Its disk
+state is `on_disk` when the file is there with exactly `size_bytes` bytes,
+else `unusable` (never `missing` or `partial`); a request for it then answers
+409 `model_not_downloaded` with "<name> is part of this program, but its file
+<path> is missing or damaged. Install the program again to get the file
+back.", and a load failure says to install the program again instead of
+deleting and downloading. The file is in no snapshot folder, so no other entry
+shares it and `folder_bytes` does not count it. The catalogue folder ignores
+files that do not end in `.json`, so the file sits beside its catalogue file:
+`webui/catalogue/upscale/super-resolution-7-64-sep.nn` (335,213 bytes) is
+the one copy in the repository (`.gitattributes` there keeps `*.nn` byte for
+byte); the `examples/SuperResolution` programs and `examples/Cifar10Resize`
+look for it there.
 
 `licence` is the whole sentence the page shows in the Models detail pane and in the
 download panel ("Licence: non-commercial use only (CC BY-NC 4.0)."); an entry
@@ -695,7 +725,13 @@ With models the user added, it is the first 16 hex digits of the MD5 of that
 value and their `added-models.json` items, so it changes on each add, rename
 and remove and comes back when they are all removed.
 `variant`, `maker`, `licence_kind` (version 1 files), `licence` and
-`ram_bytes` are null when not given. `repo` is the first source's repository.
+`ram_bytes` are null when not given. `repo` is the first source's repository,
+null for a model that is part of the program; `bundled` is true for such a
+model (see `bundled_file`): the page of step 3 shows no Download or Delete
+button for it and says "Part of the program" instead of a download size. The
+present page does not read `bundled` yet: its Models screen lists the upscale
+entry with a Delete button, which answers 409 `bundled` until step 3 changes
+the page.
 
 ### `GET /api/checkpoint-states`
 
@@ -716,7 +752,8 @@ stored disk states (above); `?rescan=1` re-reads every entry first, any other
 
 `state`: `downloading` (a download job is queued or running; `job_id` names
 it), else `loading` / `loaded` when the checkpoint slot holds this id, else
-`disk_state` (`missing`, `partial`, `on_disk`). `download_error` is the
+`disk_state` (`missing`, `partial`, `on_disk`, or `unusable` for a model
+that is part of the program whose file is missing or damaged). `download_error` is the
 sentence of the last failed download, cleared by the next one. An entry not
 in the list is `missing`, with no download error. `scanned_ms` is when every
 entry was last read; `free_bytes` is asked of the file system
@@ -744,8 +781,13 @@ Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
 `POST /api/music`. `voices` and `default_voice` appear on speech entries,
 `sizes` on image entries. Image entries (families `stable-diffusion` and
 `qwen-image-2.1`) carry `limits` and resolved `defaults`, see
-`POST /api/image`. Speech voices, music defaults and image limits read the
-entry's files (`voices/<id>.pt`, `generation_config.json`, the image configs).
+`POST /api/image`. Upscale entries (family `cai-super-resolution`) carry
+`limits`: `{"scale": 2, "pixels_max": 4194304, "side_max": 4096,
+"upload_bytes_max": 33554432}`, see `POST /api/upscale`. Speech voices, music
+defaults and image limits read the entry's files (`voices/<id>.pt`,
+`generation_config.json`, the image configs). A feature unit gives the limits
+of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale` does); new
+features use it, while the older limits stay written in `uwebuicheckpoints`.
 
 ### `POST /api/checkpoints/<id>/download`
 
@@ -958,8 +1000,8 @@ Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
 "catalogue_version", "removed", "freed_bytes"}`.
 
 Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
-("<name> comes with the program, so it cannot be renamed. Only the models you
-added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
+("<name> is in the program's model list, so it cannot be renamed. Only the
+models you added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
 written ("The change could not be saved to <file>, so the model list did not
 change. Free some disk space or check the folder's rights, then try again.").
 An add answers that too.
@@ -1115,7 +1157,8 @@ unchanged.
 
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
-One route set for the kinds `speech`, `music`, `image`; another kind is 404.
+One route set for the kinds `speech`, `music`, `image`, `upscale`; another
+kind is 404.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -1139,6 +1182,15 @@ file, or whose file is missing is left out. `GET .../<id>` answers
 `{"now_ms", "output"}`; `DELETE .../<id>` deletes the file and the sidecar and
 answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
 and an output a job still writes, are 404.
+
+**Companion files.** A job may write more files of one output beside it,
+`<id>.<extension>` (`TWebUIGenerateJob.AddCompanion`, `CompanionTempName`):
+`Publish` renames them from `.tmp` with the output before it writes the
+sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
+each listed file that is present adds `"<name>_url"` to the item (the Image
+Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`). `DELETE`, the
+cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
+`Discard` deletes every `<id>.*.tmp` of an unpublished id.
 
 ### `POST /api/speech`
 
@@ -1482,6 +1534,101 @@ collected first, then deleted) and prints how many; other files, folders and
 anything behind a linked `uploads` folder stay. `Take(Id, Upload)`
 hands an upload to a job once (the job deletes the file when it ends);
 `Discard(Id)` deletes one. Both are thread-safe.
+
+### `POST /api/upscale`
+
+Image Enlarge: makes a picture twice as wide and twice as tall with the CAI
+Super Resolution network (`server/uwebuiupscale.pas`), on the CPU (the
+graphics-card setting does not apply; a change of the engine settings does not
+reload this model, `EngineSettingKinds` is empty). Body, one source:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "cai-super-resolution-2x"}                            // optional
+{"output": {"kind": "image" | "upscale", "id": "<output id>"}, "model": "..."}
+```
+
+`model` absent or null: the recommended `upscale` entry. `name` is the file
+name the user chose, for display only (1 to 255 characters once trimmed, no
+control characters or text-direction marks); it is recorded with an upload
+source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
+compute job of kind `upscale` titled "Enlarge · <name>". Refusals
+(`error.code`), checked in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
+| 400 | `name_invalid` | `name` is not a usable display name |
+| 400 | `source_missing` | neither `upload` nor `output`, or both |
+| 400 | `source_invalid` | `output` is not `{"kind": "image" or "upscale", "id"}`, or `upload` is not a text |
+| 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
+| 404 | `upload_unknown` | no such waiting upload: "This image is no longer on this computer. Choose the image again." |
+| 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
+
+The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
+once and deleted when its job ends, whatever the outcome (done, failed,
+cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
+is refused after the take. An output source is copied, never changed.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+`Loaded <name>` (only when the model is not the loaded one: the loaded
+checkpoint keeps one network built at 128 × 128 with the weights, so a
+request reads no model file); each request adds `Reading the image` and
+`Saving the image`. Progress: `step` / `step_count` count the parts (tiles),
+`detail` "Enlarging part 12 of 48"; `generating_started_ms` is reset at the
+first part, so the ETA counts parts only. Stop ends the job at the next part
+and frees the image and the network of that request.
+
+How it computes (as `examples/SuperResolution`): the image is read as RGB(A)
+0..255, the colour mapped to x/64 − 2, the network run in 128 × 128 tiles
+(`TiledNetCompute`, pad 6 input pixels dropped on each inner tile side,
+overlap 0), mapped back with (y + 2) × 64, rounded and clamped to 0..255. Pad
+6 is more than the network's receptive radius of 4.5 input pixels (3 before
+its 2× step, 3 output pixels after it), so the tiles equal the whole-image
+result (the selftest checks 70 × 50 in tiles of 32 against the whole image to
+1e-4, and that pad 1 differs). A side below 128 gets a network of its own
+size with the same weights (no file read), so a small image is computed whole,
+never padded with pixels it does not have. Alpha: when a pixel is not fully
+opaque the alpha channel is resized bilinearly (`MergeColorAndResizedAlpha`,
+shared with `TRRDBNetUpscaler`) and the output is an RGBA PNG; else RGB.
+
+Output: `<id>.png` in `outputs/upscale/` and the decoded input beside it,
+`<id>.input.png` (written by the server: the upload store's PNG, moved, or the
+source output's PNG, copied; the uploaded bytes are never served). The item:
+
+```json
+{"id": "20261214-101500-123", "kind": "upscale", "file": "20261214-101500-123.png",
+ "url": "/files/upscale/20261214-101500-123.png",
+ "input_url": "/files/upscale/20261214-101500-123.input.png",
+ "companions": {"input": "20261214-101500-123.input.png"},
+ "checkpoint": {"id": "cai-super-resolution-2x", "name": "CAI Super Resolution 2×"},
+ "settings": {"source": {"kind": "upload", "name": "photo.jpg"}},
+ "info": {"input_width": 20, "input_height": 12, "width": 40, "height": 24,
+   "scale": 2, "tile_count": 1, "has_alpha": false, "elapsed_seconds": 0.05}}
+```
+
+`settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
+"upscale", "id"}` (an output enlarged again). The newest 200 are kept.
+Failures (job `error`): an image that cannot be read; "This computer ran out
+of memory while enlarging the image. Choose a smaller image."; a damaged or
+other model file ("<name> could not be loaded (the file holds another
+network). Its file <path> comes with this program and may be damaged: install
+the program again."). The loader checks the file's structure line against the
+layers `THistoricalNets.AddCAISuperResolution` builds (class and output size
+of each layer, for the file's input size) before it reads the weights.
+
+**What the page (step 3) must do.** A tile "Image Enlarge" on the home
+screen; the screen lets the user choose an image (send it with `POST
+/api/uploads`, then `POST /api/upscale` with its `upload` id and the file
+`name`), or pick an output of `image` or `upscale` (`output`). It reads
+`limits.pixels_max`, `side_max` and `upload_bytes_max` of `GET
+/api/checkpoints/<id>` to warn before sending, shown in pixels and MB of file,
+never memory; it shows the job like the other tasks (step / step_count,
+detail, ETA, Stop), then the result from `url` beside the input from
+`input_url`, with the sizes from `info`, and an "Enlarge again" action that
+posts `{"output": {"kind": "upscale", "id"}}`. On the Models screen an entry
+with `bundled: true` shows "Part of the program" and no Download or Delete;
+`disk_state` `unusable` shows the `model_not_downloaded` sentence.
 
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 

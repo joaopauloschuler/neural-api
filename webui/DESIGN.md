@@ -179,6 +179,21 @@ Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 | `missing` | "Needs a download" (no size: it depends on the model the user picks) |
 | `downloading` | "Downloading · <percent>": `data-field="percent"` |
 
+Planned fifth tile (step 3 builds it; not in `index.html` yet):
+`#home-tile-enlarge`, title "Image Enlarge", text "Make an image twice as
+wide and twice as tall.". Its model is part of the program (catalogue
+`bundled: true`), so it is never `missing` or `downloading`: `ready` while
+the model's `disk_state` is `on_disk`, else `unusable` ("Model file missing":
+the program was installed without it or the file was changed). On the
+Image Enlarge screen `unusable` shows the error alert with the server's
+sentence ("CAI Super Resolution 2× is part of this program, but its file
+<path> is missing or damaged. Install the program again to get the file
+back."), the image choice stays usable, and Enlarge is disabled with that
+reason; there is no Download button. In the Models detail pane such an entry
+shows "Part of the program" in place of the download size and no
+Download or Delete button. Here `bundled` means the file is part of the
+program; every other catalogue entry is downloaded.
+
 ## Screen states shared by Chat, Speak, Music, Image
 
 | `data-screen-state` | Meaning | Visible |
@@ -670,6 +685,11 @@ screen opens from another screen, not on a move inside it.
   per entry on request (`GET /api/checkpoints/<id>`, for the model each task
   screen uses).
 - Per image checkpoint: up to three size presets (name, width, height).
+- Image Enlarge (`POST /api/upscale`, `webui/README.md`): the limits of the
+  input in pixels (`limits.pixels_max`, `side_max`) and the upload file size
+  (`upload_bytes_max`), never memory; the result item with `url`,
+  `input_url` and `info` (input and output sizes, `has_alpha`, `tile_count`,
+  `elapsed_seconds`); progress as parts ("Enlarging part 12 of 48") with ETA.
 - Per speech checkpoint: the voice list (id, name, accent, gender).
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.
 - Load progress: one phase line at a time, including the name of the checkpoint the server unloaded.

@@ -1110,8 +1110,8 @@ begin
   Result := FCheckpoints.FindEntryOr404(Id, AResponse);
   if (Result <> nil) and not Result.IsAddedByUser then
   begin
-    SendError(AResponse, 409, Format('%s comes with the program, so it cannot' +
-      ' be %s. Only the models you added can.', [Result.Name, Verb]),
+    SendError(AResponse, 409, Format('%s is in the program''s model list, so' +
+      ' it cannot be %s. Only the models you added can.', [Result.Name, Verb]),
       'not_added_by_user');
     Result := nil;
   end;

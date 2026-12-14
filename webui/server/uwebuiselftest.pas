@@ -43,7 +43,8 @@ uses
   fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
   neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
   uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech, uwebuimusic,
-  uwebuiimage, uwebuiaddedmodels, uwebuiuploads, neuralthread, FPImage,
+  uwebuiimage, uwebuiaddedmodels, uwebuiuploads, uwebuiupscale, neuralthread,
+  neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
 
@@ -917,6 +918,19 @@ begin
 end;
 
 type
+  // Counts the OnTile calls of a tiled run.
+  TTileCounter = class(TObject)
+  public
+    Count: integer;
+    procedure OnTile(TileIndex, TileCount: integer);
+  end;
+
+procedure TTileCounter.OnTile(TileIndex, TileCount: integer);
+begin
+  Inc(Count);
+end;
+
+type
   // A TWebUIGenerateJob with a stand-in loader and generator: StepCount
   // steps through ReportStep, then a short file; FailAtStep > 0 raises there.
   TDummyGenerateJob = class(TWebUIGenerateJob)
@@ -1002,7 +1016,8 @@ type
     function Refusal(const Path, RequestBody: string): string;
     // The id of the job a POST started, else -1; the answer stays in Reply.
     function Submit(const Path, RequestBody: string): integer;
-    // Polls until job Id is in State (true) or TimeoutMs passed (false).
+    // Polls until job Id is in State (true), in another final state or
+    // TimeoutMs passed (false).
     function WaitJob(Id: integer; const State: string; TimeoutMs: integer): boolean;
     // result.output of JobObject, or nil.
     function OutputOfJob(): TJSONObject;
@@ -1101,7 +1116,9 @@ begin
     if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
       JobObject := TJSONObject(JobReply.Objects['job'].Clone);
     JobReply.Free;
-    if (JobObject <> nil) and (JobObject.Get('state', '') = State) then Exit(true);
+    if (JobObject <> nil) and ((JobObject.Get('state', '') = State) or
+      IsStringInList(JobObject.Get('state', ''), ['done', 'failed',
+      'cancelled'])) then Exit(JobObject.Get('state', '') = State);
     Sleep(20);
   until GetTickCount64() - StartTick > QWord(TimeoutMs);
   Result := false;
@@ -2031,12 +2048,12 @@ function RunWebUISelfTest(): integer;
         (QwenLargeEntry.LicenceKind = 'non-commercial') and
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0] = QwenSmallEntry) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'image') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'upscale') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
-        ' open licence with non-commercial; chat first, image last; Qwen3 has' +
+        ' open licence with non-commercial; chat first, upscale last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -4860,7 +4877,7 @@ function RunWebUISelfTest(): integer;
       WriteTextFile(Store.TempFileName('speech', IdE, 'wav'), 'unfinished');
       Check(not Store.Delete('speech', IdE),
         'outputs: an id a job still writes cannot be deleted');
-      Store.Discard('speech', IdE, 'wav');
+      Store.Discard('speech', IdE);
       Check(FilesIn(SpeechDir, '.tmp') = '', 'outputs: Discard removes the' +
         ' temporary file of an unpublished id');
       Item := Store.ItemJSON('speech', IdB);
@@ -6439,6 +6456,466 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // POST /api/upscale with the bundled CAI Super Resolution file: the bundled
+  // source kind, the refusals, the record, alpha, tiles, Stop, the swap.
+  procedure UpscaleChecks(const ClientDir: string);
+  const
+    csNnBytes = 335213;
+    // Another network in the .nn layout: structure line, data line.
+    csOtherNn = '-1)TNNetInput:16;16;3;1;0;0;0;0#0)TNNetConvolutionLinear:' +
+      '3;1;0;0;0;0;0;0'#10'!0]1;1;1;3;0'#10;
+  var
+    Catalogue, DefaultCatalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    Counter: TTileCounter;
+    UpTile, UpWhole, UpThin: TWebUICAISuperResolutionUpscaler;
+    Image, Tiled, Whole, Thin, Served, Expected: TNNetVolume;
+    TempRoot, OldCacheDir, BundledFile, CatDir, Body, UpscaleDir, UploadId,
+      FirstId, Phases, ErrorText, BigId, MusicId: string;
+    JobId, PixelPos, Width, Height: integer;
+    Output, Info, Source: TJSONObject;
+    MaxDiff, ThinDiff: double;
+    IsDone, HasTransparent: boolean;
+    BytesOnDisk: int64;
+    StartTick: QWord;
+    Job: TDummyGenerateJob;
+
+    procedure SaveBytes(const FileName, Bytes: string);
+    var
+      Stream: TFileStream;
+    begin
+      ForceDirectories(ExtractFileDir(FileName));
+      Stream := TFileStream.Create(FileName, fmCreate);
+      try
+        if Bytes <> '' then Stream.WriteBuffer(Bytes[1], Length(Bytes));
+      finally
+        Stream.Free;
+      end;
+    end;
+
+    // A W x H PNG gradient; with alpha its top-left 4 x 4 is half transparent.
+    function SamplePng(W, H: integer; WithAlpha: boolean): string;
+    var
+      Picture: TFPMemoryImage;
+      Writer: TFPWriterPNG;
+      Stream: TMemoryStream;
+      X, Y: integer;
+      Colour: TFPColor;
+    begin
+      Picture := TFPMemoryImage.Create(W, H);
+      Writer := TFPWriterPNG.Create;
+      Stream := TMemoryStream.Create;
+      try
+        for Y := 0 to H - 1 do
+          for X := 0 to W - 1 do
+          begin
+            Colour.Red := ((X * 37 + Y * 11) mod 256) * 257;
+            Colour.Green := ((X * 5 + Y * 23) mod 256) * 257;
+            Colour.Blue := ((X * Y) mod 256) * 257;
+            Colour.Alpha := alphaOpaque;
+            if WithAlpha and (X < 4) and (Y < 4) then Colour.Alpha := $8000;
+            Picture.Colors[X, Y] := Colour;
+          end;
+        Writer.UseAlpha := WithAlpha;
+        Picture.SaveToStream(Stream, Writer);
+        SetString(Result, PChar(Stream.Memory), Stream.Size);
+      finally
+        Stream.Free;
+        Writer.Free;
+        Picture.Free;
+      end;
+    end;
+
+    // POST /api/uploads of Bytes; the upload id or ''.
+    function PostUpload(const Bytes: string): string;
+    var
+      Code: integer;
+      Headers: string;
+      UploadReply: TJSONObject;
+    begin
+      Result := '';
+      UploadReply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
+        csWebUIUploadsPath, Bytes, ['Content-Type: image/png'], Code, Headers));
+      if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
+        Result := UploadReply.Objects['upload'].Get('id', '');
+      UploadReply.Free;
+    end;
+
+    // Submits RequestBody, waits until the job ends in State; Phases gets
+    // its phases and error.
+    function RunUpscale(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUIUpscalePath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 20000);
+      if State = 'done' then Result := Result and (Server.OutputOfJob() <> nil);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '');
+    end;
+
+    // The served PNG at URL decoded with alpha into Served; false when not served.
+    function LoadServed(const URL: string): boolean;
+    begin
+      Body := Server.Call('GET', URL, '');
+      Result := (Server.Code = 200) and (Copy(Body, 1, 4) = #137'PNG');
+      if not Result then exit;
+      SaveBytes(TempRoot + '/served.png', Body);
+      Result := LoadImageFromFileIntoVolume(TempRoot + '/served.png', Served,
+        true);
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+  begin
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    Check(FileExists(BundledFile), 'upscale: the bundled model file is ' +
+      BundledFile);
+    if not FileExists(BundledFile) then exit;
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('upscale');
+      Body := '';
+      if Entry <> nil then Body := Entry.CatalogueJSON().AsJSON;
+      Check((Entry <> nil) and (Entry.Id = 'cai-super-resolution-2x') and
+        Entry.IsBundled() and (Entry.Family = csWebUICAISuperResolutionFamily) and
+        (DefaultCatalogue.StoredDiskState(Entry, BytesOnDisk) = wdsOnDisk) and
+        (BytesOnDisk = csNnBytes) and (Pos('"bundled" : true', Body) > 0) and
+        (Pos('"repo" : null', Body) > 0),
+        'upscale: webui/catalogue has the recommended upscale entry, bundled' +
+        ' with the program and on disk: ' + Body);
+    finally
+      DefaultCatalogue.Free;
+    end;
+    Check((Pos('field "family" must be "cai-super-resolution" for task' +
+      ' "upscale"', CatalogueError(TestCatalogueText(', {"id": "u", "name":' +
+      ' "U", "task": "upscale", "family": "musicgen", "description": "d",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"bundled_file":' +
+      ' "x.nn"}]}', '', ''))) > 0) and
+      (Pos('must be the name of a file in the folder of this catalogue file',
+      CatalogueError(TestCatalogueText(', {"id": "u", "name": "U", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"bundled_file":' +
+      ' "../x.nn"}]}', '', ''))) > 0) and
+      (Pos('a "bundled_file" source must be the only source',
+      CatalogueError(TestCatalogueText(', {"id": "u", "name": "U", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"bundled_file":' +
+      ' "x.nn"}, {"repo": "t/u", "files": ["a"]}]}', '', ''))) > 0) and
+      (Pos('sources item 1, field "repo" is not known',
+      CatalogueError(TestCatalogueText(', {"id": "u", "name": "U", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"bundled_file":' +
+      ' "x.nn", "repo": "t/u"}]}', '', ''))) > 0) and
+      (Pos('family "cai-super-resolution" needs one "bundled_file" source',
+      CatalogueError(TestCatalogueText(', {"id": "u", "name": "U", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"repo": "t/u",' +
+      ' "files": ["x.nn"]}]}', '', ''))) > 0) and
+      (Pos('a "bundled_file" source is not for family "chat-engine"',
+      CatalogueError(TestCatalogueText(', {"id": "u", "name": "U", "task":' +
+      ' "chat", "family": "chat-engine", "description": "d",' +
+      ' "recommended": false, "size_bytes": 5, "sources": [{"bundled_file":' +
+      ' "x.nn"}]}', '', ''))) > 0) and
+      (Pos('task "upscale" has 0 entries', CatalogueError(TestCatalogueText(
+      ', {"id": "u", "name": "U", "task": "upscale", "family":' +
+      ' "cai-super-resolution", "description": "d", "recommended": false,' +
+      ' "size_bytes": 5, "sources": [{"bundled_file": "x.nn"}]}', '', ''))) > 0) and
+      (CatalogueError(TestCatalogueText(', {"id": "u", "name": "U", "task":' +
+      ' "upscale", "family": "cai-super-resolution", "description": "d",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"bundled_file":' +
+      ' "x.nn"}]}', '', '')) = ''),
+      'upscale: the catalogue takes task "upscale" with a bundled file and' +
+      ' refuses a wrong family, a path, a second source, a Hub field, a Hub' +
+      ' source for its family, a bundled file on a chat entry and upscale' +
+      ' entries none of them recommended');
+
+    // Tiles equal the whole image: pad 6 covers the receptive field (pad 1 does not).
+    Counter := TTileCounter.Create;
+    UpTile := nil;
+    UpWhole := nil;
+    UpThin := nil;
+    Image := TNNetVolume.Create(70, 50, 3);
+    Tiled := nil;
+    Whole := nil;
+    Thin := nil;
+    try
+      UpTile := TWebUICAISuperResolutionUpscaler.Create(BundledFile, 32, 6);
+      UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile);
+      UpThin := TWebUICAISuperResolutionUpscaler.Create(BundledFile, 32, 1);
+      for PixelPos := 0 to Image.Size - 1 do
+        Image.FData[PixelPos] := (PixelPos * 37 + (PixelPos div 210) * 91) mod 256;
+      Tiled := UpTile.Upscale(Image, @Counter.OnTile);
+      Whole := UpWhole.Upscale(Image, nil);
+      Thin := UpThin.Upscale(Image, nil);
+      MaxDiff := 0;
+      ThinDiff := 0;
+      for PixelPos := 0 to Whole.Size - 1 do
+      begin
+        MaxDiff := Max(MaxDiff, Abs(Tiled.FData[PixelPos] - Whole.FData[PixelPos]) / 64);
+        ThinDiff := Max(ThinDiff, Abs(Thin.FData[PixelPos] - Whole.FData[PixelPos]) / 64);
+      end;
+      Check((Tiled.SizeX = 140) and (Tiled.SizeY = 100) and (Counter.Count > 4) and
+        (MaxDiff < 1e-4) and (ThinDiff > 1e-4), Format('upscale: a 70 x 50' +
+        ' image in %d tiles of 32 (pad 6) equals the whole-image net (max' +
+        ' |diff| %g in net units); pad 1 differs (%g)', [Counter.Count, MaxDiff,
+        ThinDiff]));
+    finally
+      Thin.Free;
+      Whole.Free;
+      Tiled.Free;
+      Image.Free;
+      UpThin.Free;
+      UpWhole.Free;
+      UpTile.Free;
+      Counter.Free;
+    end;
+
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-upscale-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    SaveBytes(CatDir + 'other.nn', csOtherNn);
+    WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
+    WriteTextFile(CatDir + 'upscale-test.json', Format('{"version": 1,' +
+      ' "checkpoints": [' +
+      '{"id": "upscale-main", "name": "Enlarge Test", "task": "upscale", "family":' +
+      ' "cai-super-resolution", "description": "d", "recommended": true,' +
+      ' "size_bytes": %d, "sources": [{"bundled_file": "%s"}]},' +
+      '{"id": "upscale-other", "name": "Enlarge Other", "task": "upscale",' +
+      ' "family": "cai-super-resolution", "description": "d", "size_bytes": %d,' +
+      ' "sources": [{"bundled_file": "other.nn"}]},' +
+      '{"id": "upscale-missing", "name": "Enlarge Missing", "task": "upscale",' +
+      ' "family": "cai-super-resolution", "description": "d", "size_bytes": 5,' +
+      ' "sources": [{"bundled_file": "missing.nn"}]},' +
+      '{"id": "gen-music", "name": "Gen Music", "task": "music", "family":' +
+      ' "musicgen", "description": "d", "recommended": true, "size_bytes": 3,' +
+      ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}]},' +
+      '{"id": "gen-chat", "name": "Gen Chat", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": true, "size_bytes": 3,' +
+      ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}]},' +
+      '{"id": "gen-speech", "name": "Gen Speech", "task": "speech", "family":' +
+      ' "kokoro", "description": "d", "recommended": true, "size_bytes": 3,' +
+      ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}],' +
+      ' "voices": {"default": "af_heart", "ids": ["af_heart"]}},' +
+      '{"id": "gen-image", "name": "Gen Image", "task": "image", "family":' +
+      ' "stable-diffusion", "description": "d", "recommended": true,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/gen-music", "files":' +
+      ' ["config.json"]}], "sizes": [{"name": "Square", "width": 512,' +
+      ' "height": 512}]}]}',
+      [csNnBytes, csCAISuperResolutionFileName, Length(csOtherNn)]));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Served := TNNetVolume.Create;
+    Expected := nil;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'upscale-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      UpscaleDir := Server.Store.KindDir('upscale');
+      Body := Server.Start('upscale');
+      Check(Server.Code = 200, 'upscale: GET /api/outputs/upscale answers');
+      Body := Server.Call('GET', '/api/checkpoints/upscale-main', '');
+      Check((Pos('"limits" : { "scale" : 2, "pixels_max" : 4194304,' +
+        ' "side_max" : 4096, "upload_bytes_max" : 33554432 }', Body) > 0) and
+        (Pos('"bundled" : true', Body) > 0) and
+        (Pos('"disk_state" : "on_disk"', Body) > 0),
+        'upscale: GET /api/checkpoints/<id> gives the limits in pixels, bundled' +
+        ' true and on_disk: ' + Body);
+      Body := Server.Call('GET', '/api/checkpoints/upscale-missing', '');
+      Check(Pos('"disk_state" : "unusable"', Body) > 0,
+        'upscale: a bundled entry whose file is missing is "unusable"');
+      Body := Server.Call('DELETE', '/api/checkpoints/upscale-main', '');
+      ErrorText := IntToStr(Server.Code);
+      Check((Server.Code = 409) and (Pos('"code" : "bundled"', Body) > 0) and
+        (Pos('is part of this program, so it cannot be deleted', Body) > 0) and
+        FileExists(CatDir + csCAISuperResolutionFileName) and
+        (Server.Refusal('/api/checkpoints/upscale-main/download', '') = '409 bundled'),
+        'upscale: the bundled model cannot be deleted nor downloaded (409' +
+        ' bundled), its file stays: ' + Body);
+
+      UploadId := PostUpload(SamplePng(20, 12, false));
+      ErrorText := Server.Refusal(csWebUIUpscalePath, '{}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"upload": "' + UploadId +
+        '", "output": {"kind": "image", "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"output": {"kind": "image",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"output": {"kind": "music",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"upload": "' + UploadId +
+        '", "name": "a\u0007b"}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"upload": "' + UploadId +
+        '", "model": "gen-music"}') + '|' +
+        Server.Refusal(csWebUIUpscalePath, '{"upload": "' + UploadId +
+        '", "model": "upscale-missing"}');
+      // A published "image" output whose PNG header says 5000 x 1.
+      BigId := Server.Store.AllocateId('image');
+      SaveBytes(Server.Store.TempFileName('image', BigId, 'png'),
+        #137'PNG'#13#10#26#10#0#0#0#13'IHDR'#0#0#$13#$88#0#0#0#1#8#2#0#0#0);
+      Server.Store.Publish('image', BigId, 'png', 'x', 'X', nil, nil).Free;
+      ErrorText := ErrorText + '|' + Server.Refusal(csWebUIUpscalePath,
+        '{"output": {"kind": "image", "id": "' + BigId + '"}}');
+      Check(ErrorText = '400 source_missing|400 source_missing|404' +
+        ' upload_unknown|404 source_unknown|400 source_invalid|400' +
+        ' name_invalid|400 wrong_model|409 model_not_downloaded|400' +
+        ' image_too_large', 'upscale: the refusals: ' + ErrorText);
+      Check(not UploadGone(UploadId), 'upscale: an upload a request refused' +
+        ' before taking it is still there');
+
+      IsDone := RunUpscale('{"upload": "' + UploadId + '", "name": "photo.jpg"}',
+        'done');
+      Output := Server.OutputOfJob();
+      Info := nil;
+      Source := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        Source := Output.Objects['settings'].Objects['source'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Get('input_width', 0) = 20) and
+        (Info.Get('input_height', 0) = 12) and (Info.Get('width', 0) = 40) and
+        (Info.Get('height', 0) = 24) and (Info.Get('scale', 0) = 2) and
+        (Info.Get('tile_count', 0) = 1) and not Info.Get('has_alpha', true) and
+        (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Source.AsJSON = '{ "kind" : "upload", "name" : "photo.jpg" }') and
+        (Output.Get('input_url', '') = '/files/upscale/' + FirstId +
+        '.input.png') and (Pos('"Reading the model"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Loaded Enlarge Test"', Phases) > 0) and
+        (Pos('"Reading the image"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and UploadGone(UploadId) and
+        (FilesIn(UpscaleDir, '.tmp') = ''),
+        'upscale: a 20 x 12 upload becomes 40 x 24 with its record, input_url,' +
+        ' phases, and the upload is gone: ' + Phases);
+      // The output is the example's x/64 - 2 net, (y + 2) * 64, rounded.
+      Expected := nil;
+      if IsDone and LoadServed(Output.Get('input_url', '')) then
+      begin
+        Check((Served.SizeX = 20) and (Served.SizeY = 12),
+          'upscale: input_url serves the 20 x 12 input');
+        Served.ReSize(20, 12, 3);
+        LoadImageFromFileIntoVolume(TempRoot + '/served.png', Served);
+        UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile);
+        try
+          Expected := UpWhole.Upscale(Served, nil);
+        finally
+          UpWhole.Free;
+        end;
+      end;
+      MaxDiff := 99;
+      if (Expected <> nil) and LoadServed(Output.Get('url', '')) and
+        (Served.Depth = 4) and (Served.SizeX = 40) then
+      begin
+        MaxDiff := 0;
+        for PixelPos := 0 to 40 * 24 - 1 do
+          for Width := 0 to 2 do
+            MaxDiff := Max(MaxDiff, Abs(Served.FData[PixelPos * 4 + Width] -
+              EnsureRange(Round(Expected.FData[PixelPos * 3 + Width]), 0, 255)));
+      end;
+      Check(MaxDiff = 0, Format('upscale: the served PNG equals the' +
+        ' example''s pixel mapping rounded and clamped (max |diff| %g)',
+        [MaxDiff]));
+      Expected.Free;
+      Expected := nil;
+
+      UploadId := PostUpload(SamplePng(20, 12, true));
+      IsDone := RunUpscale('{"upload": "' + UploadId + '"}', 'done');
+      HasTransparent := false;
+      if IsDone and LoadServed(Server.OutputOfJob().Get('url', '')) then
+        HasTransparent := (Served.Depth = 4) and (Served.FData[3] < 200) and
+          (Served.FData[(39 + 23 * 40) * 4 + 3] = 255);
+      Check(IsDone and HasTransparent and
+        Server.OutputOfJob().Objects['info'].Get('has_alpha', false) and
+        (Copy(Body, 26, 1) = #6) and (Pos('Reading the model', Phases) = 0) and
+        (Pos('Loading', Phases) = 0) and UploadGone(UploadId),
+        'upscale: an RGBA image keeps its alpha (an RGBA PNG), and the second' +
+        ' request reads no model file: ' + Phases);
+
+      Job := TDummyGenerateJob.Create('music', 'Music · test', Catalogue,
+        Server.JobSystem.CheckpointSlot, Server.Store,
+        Catalogue.FindById('gen-music'), TJSONObject.Create(['prompt', 't']),
+        'wav', 0);
+      Job.StepCount := 1;
+      MusicId := IntToStr(Server.JobSystem.Submit(Job));
+      IsDone := Server.WaitJob(StrToInt(MusicId), 'done', 10000) and
+        (Pos('"Unloaded Enlarge Test"',
+        Server.JobObject.Arrays['phases'].AsJSON) > 0);
+      IsDone := IsDone and RunUpscale('{"output": {"kind": "upscale", "id": "' +
+        FirstId + '"}}', 'done');
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Pos('"Unloaded Gen Music"', Phases) > 0) and
+        (Pos('"Reading the model"', Phases) > 0) and
+        (Output.Objects['info'].Get('width', 0) = 80) and
+        (Output.Objects['info'].Get('height', 0) = 48) and
+        (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "upscale", "id" : "' + FirstId + '" }') and
+        FileExists(UpscaleDir + FirstId + '.png') and
+        FileExists(UpscaleDir + Output.Get('id', '') + '.input.png'),
+        'upscale: another task''s model swaps it out (Unloaded), and an output' +
+        ' is enlarged again (40 x 24 -> 80 x 48), its file kept: ' + Phases);
+
+      UploadId := PostUpload(SamplePng(300, 40, false));
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit(csWebUIUpscalePath, '{"upload": "' + UploadId + '"}');
+      Width := 0;
+      Height := 0;
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 5000);
+        if Server.JobObject <> nil then
+        begin
+          Width := Server.JobObject.Get('step', 0);
+          Height := Server.JobObject.Get('step_count', 0);
+          Body := Server.JobObject.Get('detail', '');
+        end;
+      until (Width >= 2) or (Server.JobObject = nil) or
+        (Server.JobObject.Get('state', '') <> 'running') or
+        (GetTickCount64() - StartTick > 20000);
+      ErrorText := Body;
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (Height = 3) and (Pos('Enlarging part', ErrorText) = 1) and
+        UploadGone(UploadId) and (FilesIn(UpscaleDir, '.tmp') = ''),
+        Format('upscale: Stop during the parts (%d of %d, "%s") ends the job' +
+        ' cancelled, no temporary file, the upload gone', [Width, Height,
+        ErrorText]));
+
+      UploadId := PostUpload(SamplePng(8, 8, false));
+      IsDone := RunUpscale('{"upload": "' + UploadId + '", "model":' +
+        ' "upscale-other"}', 'failed');
+      Check(IsDone and (Pos('Enlarge Other could not be loaded (the file holds' +
+        ' another network)', Phases) > 0) and (Pos('install the program again',
+        Phases) > 0) and UploadGone(UploadId),
+        'upscale: a bundled file of another network fails the load with the' +
+        ' reinstall sentence, and the upload is gone: ' + Phases);
+    finally
+      Server.Free;
+      Uploads.Free;
+      Expected.Free;
+      Served.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
   // POST /api/uploads, its body rule, the upload store and the image checks.
   procedure UploadChecks(const ClientDir: string);
   const
@@ -7385,6 +7862,7 @@ begin
     if ClientDir <> '' then MusicChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
     if ClientDir <> '' then UploadChecks(ClientDir);
+    if ClientDir <> '' then UpscaleChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

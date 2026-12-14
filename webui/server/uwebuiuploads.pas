@@ -139,6 +139,12 @@ function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
   out Format: TWebUIImageFormat): TFPMemoryImage;
 // {"id", "width", "height", "bytes", "format", "has_alpha"}.
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
+// Raises EWebUIImageRefused too_many_pixels (two sentences naming the size and
+// the limit) for a Width x Height beyond the limits; negative ones: damaged.
+procedure CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer);
+// Width and height from the header of the PNG FileName; false when it is not
+// a PNG or cannot be read.
+function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
 
 implementation
 
@@ -209,8 +215,6 @@ begin
   end;
 end;
 
-// Raises too_many_pixels for a Width x Height beyond the limits; negative
-// sizes are damaged files.
 procedure CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer);
 var
   SquareSide: integer;
@@ -264,6 +268,35 @@ function ReadBE32(Bytes: PByte; Pos: int64): longword;
 begin
   Result := (longword(Bytes[Pos]) shl 24) or (longword(Bytes[Pos + 1]) shl 16) or
     (longword(Bytes[Pos + 2]) shl 8) or Bytes[Pos + 3];
+end;
+
+function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
+var
+  Stream: TFileStream;
+  // The signature, then the first chunk's length, type and width, height.
+  Bytes: array[0..23] of byte;
+  ChunkType: string;
+begin
+  Width := 0;
+  Height := 0;
+  Result := false;
+  try
+    Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+    try
+      if Stream.Read(Bytes, SizeOf(Bytes)) <> SizeOf(Bytes) then exit;
+    finally
+      Stream.Free;
+    end;
+  except
+    exit;
+  end;
+  if not CompareMem(@Bytes[0], @csPNGSignature[0], Length(csPNGSignature)) then
+    exit;
+  SetString(ChunkType, PChar(@Bytes[12]), 4);
+  if (ReadBE32(@Bytes[0], 8) <> 13) or (ChunkType <> 'IHDR') then exit;
+  Width := ReadBE32(@Bytes[0], 16);
+  Height := ReadBE32(@Bytes[0], 20);
+  Result := true;
 end;
 
 function ReadLE16(Bytes: PByte; Pos: int64): longword;

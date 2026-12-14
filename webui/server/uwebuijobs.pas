@@ -106,7 +106,8 @@ type
     FFinishedEvent: TEvent;     // manual reset: stays signalled once finished
     function GetCancelRequested: boolean;
     function GetState: TWebUIJobState;
-    // Lane worker side: queued -> running; false when no longer queued.
+    // Lane worker side: queued -> running; false when no longer queued or
+    // a cancel came.
     function MarkRunning(): boolean;
     // Lane worker side: runs Execute and records done / failed / cancelled.
     procedure RunOnLane();
@@ -122,6 +123,9 @@ type
     // The work, on the lane's thread. ReportProgress as it goes; stop early
     // when CancelRequested. An exception ends the job as failed (its Message).
     procedure Execute(); virtual; abstract;
+    // Called once just before the job's final state is set (also for a queued
+    // job cancelled before it ran); must not raise.
+    procedure Finished(); virtual;
     // Target is called (under the job's lock, so it must be quick) on the first
     // cancel request, or at once when one came already; clear it before freeing.
     procedure SetCancelTarget(Target: TWebUICancelTarget);
@@ -588,7 +592,7 @@ function TWebUIJob.MarkRunning(): boolean;
 begin
   FLock.Enter;
   try
-    Result := FState = wjsQueued;
+    Result := (FState = wjsQueued) and (FCancelRequested = 0);
     if Result then
     begin
       FState := wjsRunning;
@@ -602,6 +606,7 @@ end;
 procedure TWebUIJob.MarkFinished(ProposedState: TWebUIJobState;
   const ErrorText: string);
 begin
+  Finished();
   FLock.Enter;
   try
     FCancelTarget := nil;
@@ -621,6 +626,10 @@ begin
     FLock.Leave;
   end;
   FFinishedEvent.SetEvent;
+end;
+
+procedure TWebUIJob.Finished();
+begin
 end;
 
 procedure TWebUIJob.RunOnLane();
@@ -662,20 +671,27 @@ begin
     Result := not IsFinishedJobState(FState);
     if Result and (InterLockedExchange(FCancelRequested, 1) = 0) then
     begin
-      // A queued job never reaches its lane: MarkRunning refuses it from now on.
-      if FState = wjsQueued then
-      begin
-        FState := wjsCancelled;
-        FFinishedMs := WebUIUnixMs();
-        WasQueued := true;
-      end
+      // A queued job never reaches its lane: MarkRunning refuses it from now
+      // on, so only this call finishes it, after Finished().
+      if FState = wjsQueued then WasQueued := true
       else if Assigned(FCancelTarget) then
         FCancelTarget();
     end;
   finally
     FLock.Leave;
   end;
-  if WasQueued then FFinishedEvent.SetEvent;
+  if WasQueued then
+  begin
+    Finished();
+    FLock.Enter;
+    try
+      FState := wjsCancelled;
+      FFinishedMs := WebUIUnixMs();
+    finally
+      FLock.Leave;
+    end;
+    FFinishedEvent.SetEvent;
+  end;
 end;
 
 function TWebUIJob.SnapshotJSON(QueuePosition: integer): TJSONObject;

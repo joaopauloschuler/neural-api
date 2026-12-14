@@ -12407,6 +12407,11 @@ function BuildTinyVaeDecoderFromSafeTensors(const FileName: string;
   out Config: TTinyVaeDecoderConfig; pTrainable: boolean = true;
   const ConfigFileName: string = ''): TNNet;
 
+type
+  // Called after tile TileIndex (0-based) of TileCount is merged; an exception
+  // raised here ends the tiled run (the partial output is freed).
+  TNNetTileEvent = procedure(TileIndex, TileCount: integer) of object;
+
 // Runs Net (its TNNetInput is the tile) over Source in tiles stepping by tile -
 // 2*Pad - Overlap, dropping Pad on interior sides and feathering Overlap seams;
 // returns OutputLayer's (nil: the last layer's) tiled output. The net scales by
@@ -12414,7 +12419,8 @@ function BuildTinyVaeDecoderFromSafeTensors(const FileName: string;
 // of the coarser grid (input pixels when upscaling, output pixels when
 // downscaling), so every tile starts on a whole output pixel.
 function TiledNetCompute(Net: TNNet; Source: TNNetVolume;
-  Overlap, Pad: integer; OutputLayer: TNNetLayer = nil): TNNetVolume;
+  Overlap, Pad: integer; OutputLayer: TNNetLayer = nil;
+  OnTile: TNNetTileEvent = nil): TNNetVolume;
 
 // Net input side for an ImageSide image: the image padded to SizeMultiple when
 // Tile <= 0 or it fits one tile, else Tile + 2*TilePad, each rounded up.
@@ -12424,7 +12430,8 @@ function TiledNetInputSide(ImageSide, Tile, TilePad,
 // Reflect-pads Image right/bottom to a multiple of SizeMultiple (at least NN's
 // input), runs NN whole or tiled (TiledNetCompute), crops to Image x scale.
 function PaddedTiledNetCompute(NN: TNNet; Image: TNNetVolume;
-  SizeMultiple, TilePad, TileOverlap: integer): TNNetVolume;
+  SizeMultiple, TilePad, TileOverlap: integer;
+  OnTile: TNNetTileEvent = nil): TNNetVolume;
 
 // Tiled VAE decode (port of diffusers' AutoencoderKL.enable_vae_tiling +
 // tiled_decode). Decodes a LARGE latent volume in OVERLAPPING spatial tiles
@@ -79983,7 +79990,8 @@ begin
 end;
 
 function TiledNetCompute(Net: TNNet; Source: TNNetVolume;
-  Overlap, Pad: integer; OutputLayer: TNNetLayer): TNNetVolume;
+  Overlap, Pad: integer; OutputLayer: TNNetLayer;
+  OnTile: TNNetTileEvent): TNNetVolume;
 var
   TileW, TileH, OutTileW, OutTileH, StrideX, StrideY: integer;
   InCell, OutCell, TileCellsW, TileCellsH: integer;  // pixels per tile cell
@@ -80047,91 +80055,99 @@ begin
   OutPad := Pad * OutCell;
   invOv := 1.0 / (OutOverlap + 1);
   Result := TNNetVolume.Create;
-  Result.ReSize((Source.SizeX div InCell) * OutCell,
-    (Source.SizeY div InCell) * OutCell, OutChannels);
-  Result.Fill(0);
-
-  Tile := TNNetVolume.Create;
   try
-    Tile.ReSize(TileW, TileH, Source.Depth);
-    TileRowFloats := TileW * Source.Depth;
-    MaxStartXPos := High(StartsX);
-    MaxStartYPos := High(StartsY);
-    MaxTileYPos := TileH - 1;
-    MaxOutChannelPos := OutChannels - 1;
-    for nj := 0 to MaxStartYPos do
-    begin
-      // An interior tile side drops OutPad output pixels (basicsr tile_pad):
-      // they saw the tile's zero border instead of the neighbouring image.
-      if nj > 0 then KeepY0 := OutPad else KeepY0 := 0;
-      if nj < MaxStartYPos then MaxKeptRowPos := OutTileH - OutPad - 1
-      else MaxKeptRowPos := OutTileH - 1;
-      gyBase := StartsY[nj] * OutCell;
-      for nx := 0 to MaxStartXPos do
-      begin
-        // Each tile row is one contiguous run in both volumes.
-        for ty := 0 to MaxTileYPos do
-          Move(Source.FData[Source.GetRawPos(StartsX[nx] * InCell,
-            StartsY[nj] * InCell + ty, 0)],
-            Tile.FData[Tile.GetRawPos(0, ty, 0)],
-            TileRowFloats * csNeuralFloatSize);
-        Net.Compute(Tile);
-        OutputLayer.ForceOutputOnRAM();
-        TileOut := OutputLayer.Output;
+    Result.ReSize((Source.SizeX div InCell) * OutCell,
+      (Source.SizeY div InCell) * OutCell, OutChannels);
+    Result.Fill(0);
 
-        if nx > 0 then KeepX0 := OutPad else KeepX0 := 0;
-        if nx < MaxStartXPos then KeepX1 := OutTileW - OutPad
-        else KeepX1 := OutTileW;
-        gxBase := StartsX[nx] * OutCell;
-        // Feather the left OutOverlap kept columns into the tile to the left
-        // and the top OutOverlap kept rows into the tile above (diffusers
-        // blend_h / blend_v linear ramp); the rest of the kept span overwrites.
-        if nx > 0 then FeatherCols := OutOverlap else FeatherCols := 0;
-        if FeatherCols > KeepX1 - KeepX0 then FeatherCols := KeepX1 - KeepX0;
-        MaxFeatherColPos := FeatherCols - 1;
-        RunLen := (KeepX1 - KeepX0 - FeatherCols) * OutChannels;
-        for ty := KeepY0 to MaxKeptRowPos do
+    Tile := TNNetVolume.Create;
+    try
+      Tile.ReSize(TileW, TileH, Source.Depth);
+      TileRowFloats := TileW * Source.Depth;
+      MaxStartXPos := High(StartsX);
+      MaxStartYPos := High(StartsY);
+      MaxTileYPos := TileH - 1;
+      MaxOutChannelPos := OutChannels - 1;
+      for nj := 0 to MaxStartYPos do
+      begin
+        // An interior tile side drops OutPad output pixels (basicsr tile_pad):
+        // they saw the tile's zero border instead of the neighbouring image.
+        if nj > 0 then KeepY0 := OutPad else KeepY0 := 0;
+        if nj < MaxStartYPos then MaxKeptRowPos := OutTileH - OutPad - 1
+        else MaxKeptRowPos := OutTileH - 1;
+        gyBase := StartsY[nj] * OutCell;
+        for nx := 0 to MaxStartXPos do
         begin
-          if (nj > 0) and (ty - KeepY0 < OutOverlap) then
-            wy := (ty - KeepY0 + 1) * invOv
-          else
-            wy := 1.0;
-          ResultBase := Result.GetRawPos(gxBase + KeepX0, gyBase + ty, 0);
-          TileOutBase := TileOut.GetRawPos(KeepX0, ty, 0);
-          // Feather prefix: wx ramps per column. Fused scalar blend: the run is
-          // only OutChannels (=3) floats, below the bulk-call dispatch cost.
-          for tx := 0 to MaxFeatherColPos do
+          // Each tile row is one contiguous run in both volumes.
+          for ty := 0 to MaxTileYPos do
+            Move(Source.FData[Source.GetRawPos(StartsX[nx] * InCell,
+              StartsY[nj] * InCell + ty, 0)],
+              Tile.FData[Tile.GetRawPos(0, ty, 0)],
+              TileRowFloats * csNeuralFloatSize);
+          Net.Compute(Tile);
+          OutputLayer.ForceOutputOnRAM();
+          TileOut := OutputLayer.Output;
+
+          if nx > 0 then KeepX0 := OutPad else KeepX0 := 0;
+          if nx < MaxStartXPos then KeepX1 := OutTileW - OutPad
+          else KeepX1 := OutTileW;
+          gxBase := StartsX[nx] * OutCell;
+          // Feather the left OutOverlap kept columns into the tile to the left
+          // and the top OutOverlap kept rows into the tile above (diffusers
+          // blend_h / blend_v linear ramp); the rest of the kept span overwrites.
+          if nx > 0 then FeatherCols := OutOverlap else FeatherCols := 0;
+          if FeatherCols > KeepX1 - KeepX0 then FeatherCols := KeepX1 - KeepX0;
+          MaxFeatherColPos := FeatherCols - 1;
+          RunLen := (KeepX1 - KeepX0 - FeatherCols) * OutChannels;
+          for ty := KeepY0 to MaxKeptRowPos do
           begin
-            wx := (tx + 1) * invOv;
-            w := wx * wy;
-            oneMinusW := 1.0 - w;
-            for d := 0 to MaxOutChannelPos do
-              Result.FData[ResultBase + d] :=
-                oneMinusW * Result.FData[ResultBase + d] +
-                w * TileOut.FData[TileOutBase + d];
-            Inc(ResultBase, OutChannels);
-            Inc(TileOutBase, OutChannels);
-          end;
-          // Interior: w = wy across the row and the run is contiguous in both
-          // volumes, so one bulk call per row.
-          if RunLen > 0 then
-          begin
-            if wy = 1.0 then
-              Move(TileOut.FData[TileOutBase], Result.FData[ResultBase],
-                RunLen * csNeuralFloatSize)
+            if (nj > 0) and (ty - KeepY0 < OutOverlap) then
+              wy := (ty - KeepY0 + 1) * invOv
             else
+              wy := 1.0;
+            ResultBase := Result.GetRawPos(gxBase + KeepX0, gyBase + ty, 0);
+            TileOutBase := TileOut.GetRawPos(KeepX0, ty, 0);
+            // Feather prefix: wx ramps per column. Fused scalar blend: the run is
+            // only OutChannels (=3) floats, below the bulk-call dispatch cost.
+            for tx := 0 to MaxFeatherColPos do
             begin
-              oneMinusW := 1.0 - wy;
-              TNNetVolume.Mul(Result.GetRawPtr(ResultBase), oneMinusW, RunLen);
-              TNNetVolume.MulAdd(Result.GetRawPtr(ResultBase),
-                TileOut.GetRawPtr(TileOutBase), wy, RunLen);
+              wx := (tx + 1) * invOv;
+              w := wx * wy;
+              oneMinusW := 1.0 - w;
+              for d := 0 to MaxOutChannelPos do
+                Result.FData[ResultBase + d] :=
+                  oneMinusW * Result.FData[ResultBase + d] +
+                  w * TileOut.FData[TileOutBase + d];
+              Inc(ResultBase, OutChannels);
+              Inc(TileOutBase, OutChannels);
+            end;
+            // Interior: w = wy across the row and the run is contiguous in both
+            // volumes, so one bulk call per row.
+            if RunLen > 0 then
+            begin
+              if wy = 1.0 then
+                Move(TileOut.FData[TileOutBase], Result.FData[ResultBase],
+                  RunLen * csNeuralFloatSize)
+              else
+              begin
+                oneMinusW := 1.0 - wy;
+                TNNetVolume.Mul(Result.GetRawPtr(ResultBase), oneMinusW, RunLen);
+                TNNetVolume.MulAdd(Result.GetRawPtr(ResultBase),
+                  TileOut.GetRawPtr(TileOutBase), wy, RunLen);
+              end;
             end;
           end;
+          if Assigned(OnTile) then
+            OnTile(nj * Length(StartsX) + nx, Length(StartsX) * Length(StartsY));
         end;
       end;
+    finally
+      Tile.Free;
     end;
-  finally
-    Tile.Free;
+  except
+    // A tile that raised (OnTile included) leaves no output to the caller.
+    FreeAndNil(Result);
+    raise;
   end;
 end;
 
@@ -87389,7 +87405,8 @@ begin
 end;
 
 function PaddedTiledNetCompute(NN: TNNet; Image: TNNetVolume;
-  SizeMultiple, TilePad, TileOverlap: integer): TNNetVolume;
+  SizeMultiple, TilePad, TileOverlap: integer;
+  OnTile: TNNetTileEvent): TNNetVolume;
 var
   Scale, TileW, TileH, PaddedW, PaddedH: integer;
   Padded, Full: TNNetVolume;
@@ -87438,15 +87455,21 @@ begin
       NN.Compute(Padded);
       Full := TNNetVolume.Create;
       Full.Copy(NN.GetLastLayer().Output);
+      if Assigned(OnTile) then OnTile(0, 1);
     end
     else
       // Pad and overlap stay multiples of SizeMultiple so every tile start
       // keeps the same down-sampling phase as the whole image.
       Full := TiledNetCompute(NN, Padded,
         RoundUpToMultiple(Max(TileOverlap, 0), SizeMultiple),
-        RoundUpToMultiple(Max(TilePad, 0), SizeMultiple));
+        RoundUpToMultiple(Max(TilePad, 0), SizeMultiple), nil, OnTile);
     Result := TNNetVolume.Create;
-    Result.CopyCropping(Full, 0, 0, Image.SizeX * Scale, Image.SizeY * Scale);
+    try
+      Result.CopyCropping(Full, 0, 0, Image.SizeX * Scale, Image.SizeY * Scale);
+    except
+      FreeAndNil(Result);
+      raise;
+    end;
   finally
     Full.Free;
     Padded.Free;
@@ -87504,9 +87527,9 @@ procedure TRRDBNetUpscaler.Upscale(Image, Upscaled: TNNetVolume);
 var
   TileConfig: TRRDBNetConfig;
   NN: TNNet;
-  Color, Alpha, AlphaUpscaled, NetOutput: TNNetVolume;
+  Color, Alpha, NetOutput: TNNetVolume;
   HasAlpha: boolean;
-  PixelPos, MaxPixelPos, ColorDepth, ImageDepth: integer;
+  ColorDepth, ImageDepth: integer;
 begin
   ColorDepth := FConfig.NumInCh;
   ImageDepth := Image.Depth;
@@ -87522,20 +87545,13 @@ begin
   NN := nil;
   Color := nil;
   Alpha := nil;
-  AlphaUpscaled := nil;
   NetOutput := nil;
   try
-    MaxPixelPos := Image.SizeX * Image.SizeY - 1;
     if HasAlpha then
     begin
-      Color := TNNetVolume.Create(Image.SizeX, Image.SizeY, ColorDepth);
-      Alpha := TNNetVolume.Create(Image.SizeX, Image.SizeY, 1);
-      for PixelPos := 0 to MaxPixelPos do
-      begin
-        Move(Image.FData[PixelPos * ImageDepth],
-          Color.FData[PixelPos * ColorDepth], ColorDepth * csNeuralFloatSize);
-        Alpha.FData[PixelPos] := Image.FData[PixelPos * ImageDepth + ColorDepth];
-      end;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      SplitColorAndAlpha(Image, Color, Alpha);
     end;
     NN := BuildRRDBNetFromSafeTensorsEx(FFileName, TileConfig,
       {pTrainable=}false);
@@ -87556,21 +87572,7 @@ begin
     FreeAndNil(NN);
     TNNetVolume.ReluL(Addr(NetOutput.FData[0]), Addr(NetOutput.FData[0]), 0, 1,
       0, NetOutput.Size);
-    if HasAlpha then
-    begin
-      AlphaUpscaled := TNNetVolume.Create;
-      ResizeImagePIL(Alpha, AlphaUpscaled, NetOutput.SizeX, NetOutput.SizeY,
-        irfBilinear);
-      Upscaled.ReSize(NetOutput.SizeX, NetOutput.SizeY, ImageDepth);
-      MaxPixelPos := NetOutput.SizeX * NetOutput.SizeY - 1;
-      for PixelPos := 0 to MaxPixelPos do
-      begin
-        Move(NetOutput.FData[PixelPos * ColorDepth],
-          Upscaled.FData[PixelPos * ImageDepth], ColorDepth * csNeuralFloatSize);
-        Upscaled.FData[PixelPos * ImageDepth + ColorDepth] :=
-          AlphaUpscaled.FData[PixelPos];
-      end;
-    end
+    if HasAlpha then MergeColorAndResizedAlpha(NetOutput, Alpha, Upscaled)
     else
     begin
       // Copy keeps the destination's shape when only the sizes match.
@@ -87579,7 +87581,6 @@ begin
     end;
   finally
     NetOutput.Free;
-    AlphaUpscaled.Free;
     Alpha.Free;
     Color.Free;
     NN.Free;

@@ -1724,6 +1724,8 @@ type
     procedure TestRRDBNetPixelUnshuffleX2;
     procedure TestRRDBNetUpscalerMatchesRRDBNetUpscale;
     procedure TestRRDBNetUpscalerOpenCL;
+    procedure TestTiledNetComputeTileEvent;
+    procedure TestSplitAndMergeColorAlpha;
     procedure TestNAFNetConfigFromJSONFile;
     procedure TestNAFNetParity;
     procedure TestNAFNetNonSquareInput;
@@ -2016,6 +2018,35 @@ type
 procedure TLCMPixArtDenoiser.Denoise(Xt, Output: TNNetVolume; Tt: integer);
 begin
   PixArtDenoise(Net, Cfg, Xt, Tt, Prompt, Output);
+end;
+
+type
+  // Records TiledNetCompute's OnTile calls; raises at tile RaiseAt (-1: never).
+  TTileEventRecorder = class
+  public
+    Calls, LastIndex, LastCount, RaiseAt: integer;
+    InOrder: boolean;
+    constructor Create;
+    procedure OnTile(TileIndex, TileCount: integer);
+  end;
+
+constructor TTileEventRecorder.Create;
+begin
+  inherited Create;
+  LastIndex := -1;
+  RaiseAt := -1;
+  InOrder := true;
+end;
+
+procedure TTileEventRecorder.OnTile(TileIndex, TileCount: integer);
+begin
+  InOrder := InOrder and (TileIndex = LastIndex + 1) and
+    ((Calls = 0) or (TileCount = LastCount));
+  Inc(Calls);
+  LastIndex := TileIndex;
+  LastCount := TileCount;
+  if TileIndex = RaiseAt then
+    raise Exception.Create('stop at tile ' + IntToStr(TileIndex));
 end;
 
 // Writes a small JSON sidecar describing the GGUF the writer round-trip
@@ -61062,6 +61093,129 @@ begin
     Rgb.Free;
     NN.Free;
     Upscaler.Free;
+  end;
+end;
+
+// TiledNetCompute's OnTile reports every tile once, in order, and leaves the
+// output unchanged; an OnTile that raises frees the partial output (no leak).
+procedure TTestNeuralPretrained.TestTiledNetComputeTileEvent;
+const
+  cImageW = 200;
+  cImageH = 150;
+var
+  NN: TNNet;
+  Image, Plain, Reported, Padded: TNNetVolume;
+  Recorder: TTileEventRecorder;
+  i: integer;
+  HeapBefore: PtrUInt;
+  HasRaised: boolean;
+begin
+  NN := TNNet.Create;
+  NN.AddLayer(TNNetInput.Create(16, 16, 3));
+  NN.AddLayer(TNNetDeAvgPool.Create(2));
+  Image := TNNetVolume.Create(cImageW, cImageH, 3);
+  Plain := nil;
+  Reported := nil;
+  Padded := nil;
+  Recorder := TTileEventRecorder.Create;
+  try
+    for i := 0 to Image.Size - 1 do
+      Image.FData[i] := Sin(i * 0.37);
+    Plain := TiledNetCompute(NN, Image, 2, 3);
+    Reported := TiledNetCompute(NN, Image, 2, 3, nil, @Recorder.OnTile);
+    AssertTrue('tiles reported in order', Recorder.InOrder);
+    AssertTrue('several tiles', Recorder.Calls > 1);
+    AssertEquals('one call per tile', Recorder.LastCount, Recorder.Calls);
+    AssertEquals('same output', 0, Plain.SumDiff(Reported), 0);
+
+    Recorder.Free;
+    Recorder := TTileEventRecorder.Create;
+    Padded := PaddedTiledNetCompute(NN, Image, 1, 3, 2,
+      @Recorder.OnTile);
+    AssertEquals('padded: same output', 0, Plain.SumDiff(Padded), 0);
+    AssertEquals('padded: one call per tile', Recorder.LastCount,
+      Recorder.Calls);
+    FreeAndNil(Padded);
+    Image.ReSize(16, 16, 3);
+    Image.Fill(0.5);
+    Recorder.Free;
+    Recorder := TTileEventRecorder.Create;
+    Padded := PaddedTiledNetCompute(NN, Image, 1, 3, 2, @Recorder.OnTile);
+    AssertEquals('one whole-image call', 1, Recorder.Calls);
+    AssertEquals('whole image is tile 0 of 1', 1, Recorder.LastCount);
+
+    Image.ReSize(cImageW, cImageH, 3);
+    Image.Fill(0.25);
+    Recorder.Free;
+    Recorder := TTileEventRecorder.Create;
+    Recorder.RaiseAt := 1;
+    HeapBefore := GetFPCHeapStatus.CurrHeapUsed;
+    HasRaised := false;
+    try
+      TiledNetCompute(NN, Image, 2, 3, nil, @Recorder.OnTile).Free;
+    except
+      on E: Exception do HasRaised := true;
+    end;
+    AssertTrue('the event''s exception reaches the caller', HasRaised);
+    // The 400x300x3 output is ~1.4 MB: a leak of it shows in the heap in use.
+    AssertTrue('partial output freed: heap grew by ' +
+      IntToStr(PtrInt(GetFPCHeapStatus.CurrHeapUsed) - PtrInt(HeapBefore)),
+      PtrInt(GetFPCHeapStatus.CurrHeapUsed) - PtrInt(HeapBefore) <
+      cImageW * cImageH * 3 * csNeuralFloatSize);
+  finally
+    Recorder.Free;
+    Padded.Free;
+    Reported.Free;
+    Plain.Free;
+    Image.Free;
+    NN.Free;
+  end;
+end;
+
+// SplitColorAndAlpha + MergeColorAndResizedAlpha round-trip the colour and
+// resize alpha as ResizeImagePIL bilinear does.
+procedure TTestNeuralPretrained.TestSplitAndMergeColorAlpha;
+var
+  Image, Color, Alpha, AlphaReference, Merged: TNNetVolume;
+  PixelPos: integer;
+begin
+  Image := TNNetVolume.Create(5, 3, 4);
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  AlphaReference := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  try
+    for PixelPos := 0 to Image.Size - 1 do
+      Image.FData[PixelPos] := PixelPos;
+    SplitColorAndAlpha(Image, Color, Alpha);
+    AssertEquals('colour depth', 3, Color.Depth);
+    AssertEquals('alpha depth', 1, Alpha.Depth);
+    for PixelPos := 0 to 14 do
+    begin
+      AssertEquals('alpha', PixelPos * 4 + 3, Alpha.FData[PixelPos], 0);
+      AssertEquals('red', PixelPos * 4, Color.FData[PixelPos * 3], 0);
+      AssertEquals('blue', PixelPos * 4 + 2, Color.FData[PixelPos * 3 + 2], 0);
+    end;
+    MergeColorAndResizedAlpha(Color, Alpha, Merged);
+    AssertEquals('same size: round trip', 0, Merged.SumDiff(Image), 0);
+    Color.ReSize(10, 6, 3);
+    Color.Fill(0.5);
+    ResizeImagePIL(Alpha, AlphaReference, 10, 6, irfBilinear);
+    MergeColorAndResizedAlpha(Color, Alpha, Alpha);
+    AssertEquals('Dest may be Alpha: width', 10, Alpha.SizeX);
+    AssertEquals('depth', 4, Alpha.Depth);
+    for PixelPos := 0 to 59 do
+    begin
+      AssertEquals('colour kept', 0.5, Alpha.FData[PixelPos * 4 + 1], 0);
+      AssertEquals('alpha resized', AlphaReference.FData[PixelPos],
+        Alpha.FData[PixelPos * 4 + 3], 1e-6);
+    end;
+  finally
+    Merged.Free;
+    AlphaReference.Free;
+    Alpha.Free;
+    Color.Free;
+    Image.Free;
   end;
 end;
 

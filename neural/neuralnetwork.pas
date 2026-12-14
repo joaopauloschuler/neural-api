@@ -26209,6 +26209,9 @@ type
         ): TNNetLayer;
       function AddSuperResolution(pSizeX, pSizeY, BottleNeck, pNeurons,
         pLayerCnt: integer; IsSeparable:boolean): TNNetLayer;
+      // AddSuperResolution with the settings csCAISuperResolutionFileName was
+      // trained with: 2x upscale, RGB values as x/64-2 in and out.
+      function AddCAISuperResolution(pSizeX, pSizeY: integer): TNNetLayer;
   end;
 
   { TNNetDataParallelism }
@@ -26574,6 +26577,15 @@ type
   {$IFNDEF FPC}
   procedure FillDWord(var X; Count: NativeUInt; Value: Cardinal);
   {$ENDIF}
+
+const
+  // The super resolution network examples/SuperResolution trained (2x, RGB):
+  // its file and the AddSuperResolution settings of THistoricalNets.AddCAISuperResolution.
+  csCAISuperResolutionFileName = 'super-resolution-7-64-sep.nn';
+  csCAISuperResolutionBottleNeck = 16;
+  csCAISuperResolutionNeuronCount = 64;
+  csCAISuperResolutionLayerCount = 7;
+  csCAISuperResolutionIsSeparable = true;
 
 implementation
 
@@ -96399,6 +96411,15 @@ begin
     {RandomAmplifier=}0
   );
   Result := AddLayer( TNNetConvolutionLinear.Create(3,1,0,0) );
+end;
+
+function THistoricalNets.AddCAISuperResolution(pSizeX, pSizeY: integer): TNNetLayer;
+begin
+  Result := AddSuperResolution({pSizeX=}pSizeX, {pSizeY=}pSizeY,
+    {BottleNeck=}csCAISuperResolutionBottleNeck,
+    {pNeurons=}csCAISuperResolutionNeuronCount,
+    {pLayerCnt=}csCAISuperResolutionLayerCount,
+    {IsSeparable=}csCAISuperResolutionIsSeparable);
 end;
 
 function TNNet.AddSEBlock(InputLayer: TNNetLayer; ReductionRatio: integer): TNNetLayer;

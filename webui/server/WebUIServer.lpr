@@ -47,7 +47,7 @@ uses
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
-  uwebuiuploads, uwebuiselftest;
+  uwebuiuploads, uwebuiupscale, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -180,6 +180,8 @@ begin
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore));
+  Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
+    UploadStore));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
