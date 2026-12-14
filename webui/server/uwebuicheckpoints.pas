@@ -448,7 +448,8 @@ type
     function FolderStateJSON(): TJSONObject;
     // Caller holds FilesLock and FLock: false with Status, ErrorCode and
     // ErrorText while Entry is in use or downloading, or (IsDeletingFiles) one
-    // of its files is unsafe. Changes nothing. Verb: "deleted", "removed".
+    // of its files is unsafe. Changes nothing. Verb: "deleted", "removed";
+    // ButtonLabel: the button the in_use sentence asks to press again.
     function CheckFilesIdle(Entry: TWebUICheckpointEntry;
       IsDeletingFiles: boolean; const Verb, ButtonLabel: string;
       out Status: integer; out ErrorCode, ErrorText: string): boolean;
@@ -4103,8 +4104,9 @@ begin
   if ActiveDownload(Entry.Id) <> nil then
   begin
     ErrorCode := 'downloading';
+    // Verb without its "d": "delete", "remove".
     ErrorText := Format('%s is downloading. Press Cancel download first, then' +
-      ' %s it.', [Entry.Name, LowerCase(ButtonLabel)]);
+      ' %s it.', [Entry.Name, Copy(Verb, 1, Length(Verb) - 1)]);
     exit;
   end;
   if IsDeletingFiles and not FCatalogue.AreEntryFilesSafe(Entry, UnsafePath) then
@@ -4160,8 +4162,8 @@ begin
       ErrorText := NoSuchModelText(Id);
       Exit(false);
     end;
-    Result := CheckFilesIdle(Entry, not IsKeepingFiles, 'removed', 'Remove',
-      Status, ErrorCode, ErrorText);
+    Result := CheckFilesIdle(Entry, not IsKeepingFiles, 'removed',
+      'Remove from list', Status, ErrorCode, ErrorText);
     if not Result then exit;
     // The list first: when it cannot be saved, the files are still there.
     try

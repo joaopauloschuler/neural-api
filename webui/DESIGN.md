@@ -16,6 +16,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `README.md` |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
+| `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
@@ -45,10 +46,12 @@ The JavaScript never toggles classes for visibility.
 | --- | --- | --- |
 | `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
+| `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 
 A child without `data-show-in` / `data-show-when` is always visible.
 Elements that the JavaScript hides for other reasons use the `hidden` attribute.
 These hide themselves while empty: `[data-field="error"]`, `.disabled-reason`,
+`.form-error` (the sentence under a refused field), `#add-model-status`,
 `.progress-file`, `#job-indicator-count`, spans in `.job-row-detail`.
 
 ### Templates
@@ -85,6 +88,8 @@ A disabled submit button always has a sentence in its reason element
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
+The add dialog's Add buttons share `#add-model-add-reason`, and Remove from
+list in the Models pane has `#checkpoint-pane-remove-reason`.
 One exception: while the only cause is an empty `#chat-input`, `#chat-send-reason`
 stays empty, because the placeholder "Type a message (Enter sends, Shift+Enter
 starts a new line)" already says it
@@ -115,7 +120,7 @@ program."; the details go to the browser console or the program's output.
 | `#status-ram` | Memory used by the server process and total memory, "1.4 of 16 GB", after the label "Memory:" |
 | `#theme-toggle` | Text button at the right end of the status line: "Light colours" while the page is dark, "Dark colours" while it is light; the label names the action, so it has no `aria-pressed`. See "Colours" |
 | `#connection-lost` | Remove `hidden` when a request cannot reach the server (a slow answer alone does not count); `role="alert"`, its text is set again so it is spoken. `#connection-retry` reloads the page |
-| `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it. When it closes, the focus goes back to the element that had it, unless the caller moved it |
+| `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it; `#confirm-dialog-other` is a third choice, hidden unless asked for ("Remove but keep the files"). When it closes, the focus goes back to the element that had it, unless the caller moved it |
 
 Icons are decorative: every `svg.icon` has `aria-hidden="true"`; the text or
 `aria-label` beside it names the action. Smooth scrolling and the Home tile
@@ -424,6 +429,7 @@ entries; an entry's buttons are in the group's detail pane.
 
 | Element | Shows / sends |
 | --- | --- |
+| `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
 | `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
@@ -435,7 +441,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-local`, `#checkpoints-local-list` | "On this computer (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
 | `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
 | `#checkpoints-hidden-line` | While Fits this computer hides groups: "12 models are hidden because they need more memory than this computer has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
-| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters]; 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
+| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters], and under it the link `#checkpoints-empty-add` "Not in the list? Add a model from Hugging Face" (`#checkpoints/add`; also under "No other model matches ..."; only with the task All or Chat, since only chat models can be added); 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
 
 The filters except the search text and the task stay in `localStorage`
 `webui.models.filters.v1` (`{downloadedOnly, fits, maker, size, licence,
@@ -501,13 +507,116 @@ size the delete frees); Download asks first when the model may not fit
 (`confirmMemory`). A download started here that finishes becomes the model its
 screen uses: "Pico SD is now used for Image." is announced.
 
+A model the user added (`added_by_user`, a group of its own) has under its
+size `#checkpoint-pane-added` (`data-state` `idle` / `renaming`):
+
+| Element | Shows / sends |
+| --- | --- |
+| `#checkpoint-pane-rename` | "Rename" (accessible name "Rename <name>"), at any time: the field `#checkpoint-pane-rename-input` "Name in this program" with the name, focused and selected; Save (or Enter) sends `POST /api/added-models/<id>` (while it runs Save waits with "Saving the name…" in `#checkpoint-pane-rename-reason`), Cancel or Escape ends it (the pane stays); the focus goes back to Rename; "Renamed to <name>." is announced. A name the page refuses (1 to 80 characters after trimming, no control characters, text-direction marks or lone surrogates: the server's rule) and every refusal of the server show the server's sentence in `#checkpoint-pane-rename-error` (`role="alert"`); the typed name stays |
+| `#checkpoint-pane-remove` | "Remove from list" (accessible name "Remove from list <name>"). Disabled with a reason in `#checkpoint-pane-remove-reason` while the model downloads ("This model is downloading. Press Cancel download first.") or loads ("This model is loading into memory. Wait until it has loaded, then remove it."). Asks through `#confirm-dialog`: title "Remove <name> from the list?", text "This frees up to 1.2 GB of disk space. You can add it again later." when files are on disk ("up to": files another listed model uses stay, as with Delete; "This frees less than 1 MB of disk space." below half a megabyte), else "You can add it again later."; with " It is in memory now; the program frees that memory first." while it is loaded (the page frees it through `/api/unload`, as Delete does). Buttons Keep, "Remove but keep the files" (only with files; sends `{"keep_files": true}`), Remove. While the removal runs the button waits with "Removing <name>…". After the removal the pane closes, its hash goes, the focus goes to the search box and "<name> was removed." (with " 1.2 GB freed.") is announced; a refusal shows the server's sentence in `#checkpoint-pane-added-error` |
+
+A model that comes with the program has neither button.
+
+### Add a model from Hugging Face (`#add-model-dialog`)
+
+For chat models only. A Bootstrap modal from 576 px, a full-screen view
+below (`modal-fullscreen-sm-down`); Bootstrap keeps the focus inside, Escape
+and the close button close it. The route `#checkpoints/add` opens it (both
+entry points are links to it), so Back closes it on a phone; closing it goes
+Back (or replaces the hash when the page was loaded with it) and gives the
+focus back to the link that opened it. Step 1 starts with the search text
+when that looks like `owner/name` or a huggingface.co / hf.co address.
+
+Step 1 (`ask`, `checking`):
+
+```
+Add a model from Hugging Face
+Hugging Face model
+[ Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B ]
+Paste the name shown at the top of the model's Hugging Face page.
+Only chat models can be added for now.
+                                                [Cancel] [Check]
+```
+
+Below 576 px the placeholder is "Qwen/Qwen3-0.6B or its address" (the
+address does not fit). Enter in `#add-model-input` presses Check. While
+checking, `#add-model-status` (`role="status"`) reads "Checking <text> on
+Hugging Face…", Check is disabled and the field read-only; Cancel closes
+the dialog and aborts the request, and a reply that still comes changes
+nothing. While a request runs, the status line ("Checking …", "Adding …")
+is the reason the buttons wait, so they have no sentence of their own. A refusal shows the server's two sentences in
+`#add-model-input-error` (`role="alert"`; the field gets a red border, the
+text stays, the focus returns to the field); typing clears it. Lost contact
+shows "This page lost contact with the program. Start the program again,
+then reload this page."
+
+Step 2 (`found`, `adding`; the focus goes to the heading `#add-model-repo`):
+
+```
+Qwen/Qwen3-0.6B                (" (v1)" after it for another revision)
+Chat model (qwen3). Download size 1.5 GB. Memory use not known.
+Name in this program  [ Qwen3 0.6B                ]
+Licence on Hugging Face: apache-2.0.  View the licence
+> More details        (closed: "Version: main" and "<file> · <size>" per file)
+                           [Back] [Add to list] [Add and download]
+```
+
+- The size reads "Download size at least 1.5 GB." when the Hub gave no size
+  for some file, "Download size not known." without any; a size below half a
+  megabyte reads "under 1 MB". The page shows no memory estimate.
+- `#add-model-licence` is the server's `licence` sentence ("No licence is
+  stated on Hugging Face." without one); the link `#add-model-licence-link`
+  opens `https://huggingface.co/<repo>` in a new tab: "View the licence", or
+  "View the model page" when no licence is stated. The page never guesses a
+  licence class.
+- When `licence_is_open` is false: `#add-model-accept` "I have read this
+  model's licence on Hugging Face and I accept it." Both Add buttons stay
+  disabled with "Accept the licence first." until it is ticked; the add sends
+  `licence_accepted`. With no licence stated (`licence_tag` null) the box reads
+  "No licence is stated on Hugging Face. I have looked at the model page and I
+  accept the risk of using this model." and the reason "Tick the box about the
+  model page first." The reason shows only in step 2 (`found`, `adding`).
+- `gated`: `#add-model-gated` "Hugging Face shares this model only with
+  accounts that accepted its terms. This program uses the HF_TOKEN it was
+  started with." (the check succeeds for a gated model only with that token).
+- `#add-model-name` starts with `suggested_name`; the page checks the
+  server's rule before sending and shows the server's sentence ("The name
+  must have 1 to 80 characters, with no line breaks, control characters or
+  text-direction marks. Type another name.") in `#add-model-name-error`.
+- Enter in the name field does nothing (it is outside the form; no button is
+  the obvious default).
+- Back returns to step 1 with the text kept. "Add to list" sends
+  `POST /api/added-models`; "Add and download" also `"download": true`, and
+  the download is followed as one started in the pane (Activity row,
+  progress in the pane; it becomes Chat's model when it ends). While adding,
+  `#add-model-status` reads "Adding <name>…"; Back and both Add buttons wait,
+  the name field is read-only and the box disabled. The add is never
+  cancelled: when the user closes the dialog (Escape, ×, phone Back) while it
+  runs, the download is still followed and "<name> was added." still
+  announced ("<name> was not added. " and the server's sentence on a
+  refusal). After success the dialog
+  closes, the pane of the new model opens (`#checkpoints/<task>/<id>`, `all`
+  when the list showed All; the focus goes to its heading) and "<name> was
+  added." is announced (" Download <name> started." after it).
+- A refusal of the add: `name_invalid` under the name (focus there),
+  `licence_not_accepted` under the box (`#add-model-accept-error`; under the
+  result when the box is hidden), any other (Hub errors of the new
+  check, `already_listed`, `added_models_not_saved`) in `#add-model-error`
+  under the result, the focus back on the pressed button; what the user
+  typed stays. The fields in error get `aria-invalid="true"`.
+
+Already listed (`listed`): the heading and facts, then `#add-model-listed`
+"<name> is already in the list." with [Back] and [Show it], which opens that
+model's pane (reading the list first when another tab added it); no name field, no Add buttons.
+
 Routes: `#checkpoints` (task All), `#checkpoints/<task>` (that task chosen;
 coming from another screen also empties the search: the "More models" links
 and the panel link), `#checkpoints/<task>/<id>` and `#checkpoints/all/<id>`
 (that task, or All, chosen; also opens the pane of that entry's group,
 whatever the filters show; rows and Activity's download rows). An id that
-does not decode counts as none. `?rescan=1` goes out when the screen opens
-from another screen, not on a move inside it.
+does not decode counts as none. `#checkpoints/add` opens the add dialog over
+the list as it is (task, search and pane stay). `?rescan=1` goes out when the
+screen opens from another screen, not on a move inside it.
 
 ## Wording rules for visible text
 

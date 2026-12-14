@@ -892,14 +892,14 @@ list without it, and only then deletes its files under the rules of
 list cannot be saved, the entry stays listed and its files stay. It is refused
 like that DELETE: 409 `in_use` ("<name> is in use right now, so it cannot be
 removed. Wait until it is no longer busy (see Activity), then press Remove
-again.") while a load reserves it, loads it or holds it (the page unloads
+from list again.") while a load reserves it, loads it or holds it (the page unloads
 first through `/api/unload`), 409 `downloading` ("<name> is downloading. Press
 Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
 "catalogue_version", "removed", "freed_bytes"}`.
 
 Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
 ("<name> comes with the program, so it cannot be renamed. Only the models you
-added can."); 500 `added_models_not_saved` when `added-models.json` cannot be
+added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
 written ("The change could not be saved to <file>, so the model list did not
 change. Free some disk space or check the folder's rights, then try again.").
 An add answers that too.
@@ -1607,7 +1607,7 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json`. `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304). Resolves the reply, rejects with `webui.ApiError` `{status, message, isConnectionError, isTimeout}` (`status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller. Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
 | `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
@@ -1622,8 +1622,9 @@ scripts loaded after it.
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
-| `webui.confirm({title, text, acceptLabel, cancelLabel})` | Shared confirm dialog; resolves `true` on accept, once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
+| `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
+| `webui.setAlertText(element, text)` | Text of a `role="alert"` element, spoken on every call (emptied, the sentence 50 ms later; a newer call cancels the one on its way). The add dialog and the rename field of the Models pane use it |
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
 | `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
@@ -1652,7 +1653,8 @@ catalogue entry, in catalogue order:
 | `.fetch({rescan})` | `GET /api/catalogue` when `GET /api/system` names another `catalogue_version` (and at page load), then `GET /api/checkpoint-states` (`?rescan=1` at page load and each time the Models screen opens from another screen). It also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back; a call during a fetch runs one more after it |
 | `.fetchDetails(id)`, `.hasDetails(entry)` | `GET /api/checkpoints/<id>` unless its details are here, on their way (one request per id) or failed since the last `.fetch`; resolves the entry. A reply sent under another `catalogue_version` is dropped; one whose disk state differs from a states reply that came while it was on its way is older and dropped too (the next render asks again). The details stay until `disk_state` or `bytes_on_disk` of the entry changes (`detailKey`), or the catalogue changes. The download and delete replies bring them too |
 | `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)`, `.hasDownloads()` | The merged entries; the last `GET /api/checkpoint-states` (folder, `folder_bytes`, `free_bytes`, `loaded_checkpoint`); lookups through the indexes by id and by task (`byTask` returns the store's own array); `onDisk` = `disk_state` `on_disk` (loaded ones included); true while a download is queued or running |
-| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models detail pane). A failed request's sentence goes to `.errorText(entry)` |
+| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory, `.unloadIfLoaded(id, buttonLabel)`; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models detail pane). A failed request's sentence goes to `.errorText(entry)` |
+| `.addModel(body, signal)`, `.renameAdded(id, name)`, `.removeAdded(id, isKeepingFiles)` | `POST /api/added-models`, `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>` (`{"keep_files": true}` with `isKeepingFiles`; unloads first like `.remove`; announces "<name> was removed." and the freed size). Each then calls `.applyListChange(reply)`: it reads `GET /api/catalogue` of the reply's `catalogue_version` at once (not at the next `GET /api/system`; a fetch on its way finishes first, and once a list is here, a catalogue reply of another version than the wanted one is dropped), then the states, applies `reply.checkpoint` and, with a `job`, reads `webui.jobs`; it resolves the reply once the store lists the change. The server has done the change by then, so when that reading fails the reply still resolves (the error goes to the console) and the next `GET /api/system` reads the list again; the Models pane of a route whose id is not listed yet waits for that newer list Recents and the remembered choice keep a removed id in `localStorage`, but `.recent` and `.selected` look ids up in the list, so it is skipped |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
 | `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing', entry}`; for `missing` the entry is `.offered(task)` |
@@ -1698,8 +1700,9 @@ takes the focus and the page scrolls to the top. `#checkpoints/chat`,
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
-that hash, so Back closes the pane); another sub-path is the plain Models
-screen with the task All.
+that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
+a model from Hugging Face" over the list as it is (task, search and pane
+stay); another sub-path is the plain Models screen with the task All.
 
 `client/js/checkpoints-screen.js` (loaded after `checkpoints.js`) runs the
 Models screen as `DESIGN.md` describes it: one list of groups (one group per
@@ -1714,7 +1717,29 @@ again. The search waits 150 ms after the last key. The screen does nothing
 while it is hidden. Filters other than the search and the task stay in
 `localStorage` `webui.models.filters.v1`. A download started in the pane that
 ends `done` becomes the model of its task and is announced ("<name> is now
-used for Speak.").
+used for Speak."). The pane of a model the user added has Rename and Remove
+from list (`DESIGN.md`).
+
+`client/js/checkpoints-add.js` (loaded after `checkpoints-screen.js`) runs the
+dialog `#add-model-dialog` (`DESIGN.md`, "Add a model from Hugging Face"). The
+route `#checkpoints/add` opens it, any other route closes it, so Back closes it
+on a phone. Step 1 sends the text as typed to `POST /api/hub/inspect`; step 2
+sends it again with the name to `.addModel` (`"download": true` for "Add and
+download"; the job is followed as a download started in the pane, so it
+becomes Chat's model when it ends). Neither request has the page's 10 s time
+limit (the server bounds its Hub requests). The check has an
+`AbortController`: Cancel, Escape, Back and a newer check abort it, and a reply
+that still comes is dropped (`requestSerial`). The add is never aborted: once
+sent, the server lists the model and may start its download, so while it runs
+the dialog's Back and Add buttons, the name field and the licence box wait;
+if the user closes the dialog meanwhile, the reply still follows the download
+and announces "<name> was added." (a refusal: "<name> was not added. " and the
+server's sentence), only the dialog shows nothing more. The
+server's sentence goes under the field it concerns: in step 1 under the
+name field; in step 2 `name_invalid` under the name, `licence_not_accepted`
+under the licence box, any other under the result. The page never shows the
+code. The page never guesses a licence class and shows no memory
+estimate: an added model reads "Memory use not known".
 
 `client/js/chat.js` (loaded after the vendored marked, DOMPurify and
 highlight.js) runs the Chat screen:

@@ -3491,7 +3491,7 @@ function RunWebUISelfTest(): integer;
       Call('DELETE', '/api/added-models/' + OneId, '');
       Catalogue.Unreserve(OneId);
       Check((Code = 409) and (ErrorCodeOf() = 'in_use') and
-        (Pos('press Remove again', ErrorMessageOf()) > 0),
+        (Pos('press Remove from list again', ErrorMessageOf()) > 0),
         'added models: removing a model that is loading is 409 in_use');
       VersionBefore := SystemVersion();
       Call('DELETE', '/api/added-models/' + OneId, '{"keep_files": true}');

@@ -33,7 +33,13 @@
 [data-state="stopped"] [data-show-when]:not([data-show-when~="stopped"]),
 [data-state="one"] [data-show-when]:not([data-show-when~="one"]),
 [data-state="many"] [data-show-when]:not([data-show-when~="many"]),
+[data-state="ask"] [data-show-when]:not([data-show-when~="ask"]),
+[data-state="checking"] [data-show-when]:not([data-show-when~="checking"]),
+[data-state="found"] [data-show-when]:not([data-show-when~="found"]),
+[data-state="adding"] [data-show-when]:not([data-show-when~="adding"]),
+[data-state="listed"] [data-show-when]:not([data-show-when~="listed"]),
 [data-field="error"]:empty,
+.form-error:empty,
 .alert:has(> [data-field="error"]:empty),
 .disabled-reason:empty,
 .job-row-detail > span:empty,
@@ -115,6 +121,13 @@ summary:focus-visible {
   color: var(--bs-secondary-color);
   font-size: 0.875rem;
   text-align: center;
+}
+
+/* The sentence under a field the server or the page refused. */
+.form-error {
+  margin-top: 0.3rem;
+  color: var(--bs-danger-text-emphasis);
+  font-size: 0.875rem;
 }
 
 .slider-label {
@@ -220,10 +233,12 @@ summary:focus-visible {
 }
 
 /* A screen's h1 takes the focus on a screen change so screen readers start
-   there (also the Models pane's h2 when it opens); it is not a control, so
+   there (also the Models pane's h2 when it opens, and the add dialog's result
+   h3); it is not a control, so
    it gets no focus ring. */
 h1[tabindex="-1"]:focus,
-h2[tabindex="-1"]:focus {
+h2[tabindex="-1"]:focus,
+h3[tabindex="-1"]:focus {
   outline: none;
 }
 
@@ -1475,6 +1490,20 @@ h2[tabindex="-1"]:focus {
   padding: 1.25rem 1rem 2.5rem;
 }
 
+/* The heading with "Add a model from Hugging Face" at its right; on a phone the button goes under it. */
+.checkpoints-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.checkpoints-head .screen-heading {
+  margin-bottom: 0;
+}
+
 .checkpoints-search-row {
   display: flex;
   flex-wrap: wrap;
@@ -1634,6 +1663,10 @@ h2[tabindex="-1"]:focus {
 
 .checkpoints-empty p:last-child {
   margin-bottom: 0;
+}
+
+.checkpoints-empty-add {
+  margin-top: 0.75rem;
 }
 
 .checkpoint-row-list {
@@ -1889,6 +1922,34 @@ h2[tabindex="-1"]:focus {
   margin: 0.75rem 0 0.5rem;
 }
 
+/* Rename and Remove from list of a model the user added, under its sizes. */
+.checkpoint-pane-added {
+  padding-top: 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.checkpoint-pane-added-actions,
+.checkpoint-pane-rename-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.checkpoint-pane-rename-actions {
+  margin-top: 0.5rem;
+}
+
+.checkpoint-pane-added .disabled-reason {
+  flex-basis: 100%;
+  text-align: start;
+}
+
+.checkpoint-pane-added .alert {
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
 @media (max-width: 991.98px) {
   .screen-checkpoints[data-pane="open"] .checkpoints-main {
     display: none;
@@ -2053,4 +2114,96 @@ h2[tabindex="-1"]:focus {
 .job-row-error {
   margin-top: 0.25rem;
   font-size: 0.875rem;
+}
+
+/* ---------- Add a model from Hugging Face (#add-model-dialog) ---------- */
+
+.add-model-dialog .form-text {
+  margin-top: 0.4rem;
+}
+
+.add-model-repo {
+  margin-bottom: 0.25rem;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.add-model-facts,
+.add-model-gated {
+  margin-bottom: 0.75rem;
+}
+
+.add-model-facts {
+  color: var(--bs-secondary-color);
+}
+
+.add-model-licence {
+  margin: 0.75rem 0 0.5rem;
+}
+
+.add-model-accept {
+  margin-bottom: 0.75rem;
+}
+
+.add-model-details {
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.add-model-details > summary {
+  cursor: pointer;
+}
+
+.add-model-revision {
+  margin: 0.5rem 0 0.25rem;
+}
+
+.add-model-files {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--bs-secondary-color);
+  overflow-wrap: anywhere;
+}
+
+.add-model-error {
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.add-model-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+  color: var(--bs-secondary-color);
+  overflow-wrap: anywhere;
+}
+
+.add-model-status:empty {
+  display: none;
+}
+
+.add-model-status::before {
+  content: "";
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border: 0.15em solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spinner-border 0.75s linear infinite;
+}
+
+/* The reason a button waits ("Accept the licence first.") stands above the buttons. */
+.add-model-reason {
+  flex-basis: 100%;
+  margin: 0 0 0.25rem;
+  text-align: end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add-model-status::before {
+    animation: none;
+  }
 }

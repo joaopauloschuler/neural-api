@@ -545,7 +545,10 @@
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
         <div class="checkpoints-main">
-          <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
+          <div class="checkpoints-head">
+            <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
+            <a class="btn btn-outline-primary checkpoints-add" id="checkpoints-add" href="#checkpoints/add"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add a model from Hugging Face</a>
+          </div>
 
           <div class="checkpoints-search-row">
             <div class="checkpoints-search">
@@ -606,6 +609,7 @@
           <div class="checkpoints-empty" id="checkpoints-empty" hidden>
             <p id="checkpoints-empty-text"></p>
             <button type="button" class="btn btn-outline-secondary btn-sm" id="checkpoints-empty-action" hidden></button>
+            <p class="checkpoints-empty-add" id="checkpoints-empty-add" hidden><a href="#checkpoints/add">Not in the list? Add a model from Hugging Face</a></p>
           </div>
 
           <section class="checkpoints-block" id="checkpoints-all" aria-labelledby="checkpoints-all-heading">
@@ -634,6 +638,24 @@
           <p class="checkpoint-pane-meta" id="checkpoint-pane-meta"></p>
           <p class="checkpoint-licence" id="checkpoint-pane-licence"></p>
           <ul class="checkpoint-variant-list" id="checkpoint-pane-variants" aria-label="Sizes"></ul>
+          <div class="checkpoint-pane-added" id="checkpoint-pane-added" data-state="idle" hidden>
+            <div class="checkpoint-pane-added-actions" data-show-when="idle">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-rename"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" id="checkpoint-pane-remove" aria-describedby="checkpoint-pane-remove-reason"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Remove from list</button>
+            </div>
+            <div class="disabled-reason" id="checkpoint-pane-remove-reason" data-show-when="idle"></div>
+            <form class="checkpoint-pane-rename" id="checkpoint-pane-rename-form" data-show-when="renaming" novalidate>
+              <label class="form-label" for="checkpoint-pane-rename-input">Name in this program</label>
+              <input type="text" class="form-control" id="checkpoint-pane-rename-input" autocomplete="off" aria-describedby="checkpoint-pane-rename-error">
+              <div class="form-error" id="checkpoint-pane-rename-error" role="alert"></div>
+              <div class="checkpoint-pane-rename-actions">
+                <button type="submit" class="btn btn-sm btn-primary" id="checkpoint-pane-rename-save" aria-describedby="checkpoint-pane-rename-reason">Save</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-rename-cancel">Cancel</button>
+                <div class="disabled-reason" id="checkpoint-pane-rename-reason"></div>
+              </div>
+            </form>
+            <div class="alert alert-danger" role="alert"><span data-field="error" id="checkpoint-pane-added-error"></span></div>
+          </div>
         </section>
       </div>
     </section>
@@ -758,7 +780,62 @@
       <div class="modal-body" id="confirm-dialog-text"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" id="confirm-dialog-cancel">Keep</button>
+        <button type="button" class="btn btn-outline-danger" id="confirm-dialog-other" hidden></button>
         <button type="button" class="btn btn-danger" id="confirm-dialog-accept">Delete</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================== Add a model dialog ============================== -->
+<!-- #checkpoints/add opens it (checkpoints-add.js); a full-screen view below 576 px. -->
+<div class="modal fade add-model-dialog" id="add-model-dialog" tabindex="-1" aria-labelledby="add-model-title" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content" id="add-model-content" data-state="ask">
+      <div class="modal-header">
+        <h2 class="modal-title h5" id="add-model-title">Add a model from Hugging Face</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <form id="add-model-form" data-show-when="ask checking" novalidate>
+          <label class="form-label" for="add-model-input">Hugging Face model</label>
+          <input type="text" class="form-control" id="add-model-input" placeholder="Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B" data-narrow-placeholder="Qwen/Qwen3-0.6B or its address" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="add-model-input-error add-model-input-help">
+          <div class="form-error" id="add-model-input-error" role="alert"></div>
+          <div class="form-text" id="add-model-input-help">Paste the name shown at the top of the model's Hugging Face page. Only chat models can be added for now.</div>
+        </form>
+        <div class="add-model-found" data-show-when="found adding listed">
+          <h3 class="add-model-repo" id="add-model-repo" tabindex="-1"></h3>
+          <p class="add-model-facts" id="add-model-facts"></p>
+          <p class="add-model-listed" id="add-model-listed" data-show-when="listed"></p>
+          <div data-show-when="found adding">
+            <p class="add-model-gated" id="add-model-gated" hidden>Hugging Face shares this model only with accounts that accepted its terms. This program uses the HF_TOKEN it was started with.</p>
+            <label class="form-label" for="add-model-name">Name in this program</label>
+            <input type="text" class="form-control" id="add-model-name" autocomplete="off" aria-describedby="add-model-name-error">
+            <div class="form-error" id="add-model-name-error" role="alert"></div>
+            <p class="add-model-licence"><span id="add-model-licence"></span> <a id="add-model-licence-link" href="#" target="_blank" rel="noopener noreferrer"></a></p>
+            <div class="form-check add-model-accept" id="add-model-accept-box" hidden>
+              <input class="form-check-input" type="checkbox" id="add-model-accept" aria-describedby="add-model-accept-error">
+              <label class="form-check-label" for="add-model-accept" id="add-model-accept-label">I have read this model's licence on Hugging Face and I accept it.</label>
+              <div class="form-error" id="add-model-accept-error" role="alert"></div>
+            </div>
+          </div>
+          <details class="add-model-details" id="add-model-details">
+            <summary>More details</summary>
+            <p class="add-model-revision" id="add-model-revision"></p>
+            <ul class="add-model-files" id="add-model-files" aria-label="Files the download fetches"></ul>
+          </details>
+          <div class="alert alert-danger add-model-error" role="alert"><span data-field="error" id="add-model-error"></span></div>
+        </div>
+        <p class="add-model-status" id="add-model-status" role="status"></p>
+      </div>
+      <div class="modal-footer">
+        <div class="disabled-reason add-model-reason" id="add-model-add-reason" data-show-when="found adding"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal" data-show-when="ask checking">Cancel</button>
+        <button type="submit" class="btn btn-primary" form="add-model-form" id="add-model-check" data-show-when="ask checking">Check</button>
+        <button type="button" class="btn btn-outline-secondary" id="add-model-back" data-show-when="found adding listed">Back</button>
+        <button type="button" class="btn btn-outline-primary" id="add-model-add" data-show-when="found adding" aria-describedby="add-model-add-reason">Add to list</button>
+        <button type="button" class="btn btn-primary" id="add-model-add-download" data-show-when="found adding" aria-describedby="add-model-add-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Add and download</button>
+        <button type="button" class="btn btn-primary" id="add-model-show" data-show-when="listed">Show it</button>
       </div>
     </div>
   </div>
@@ -950,6 +1027,7 @@
 <script src="js/webui.js"></script>
 <script src="js/checkpoints.js"></script>
 <script src="js/checkpoints-screen.js"></script>
+<script src="js/checkpoints-add.js"></script>
 <script src="vendor/marked-18.4.1/marked.umd.js"></script>
 <script src="vendor/dompurify-3.5.1/purify.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>

@@ -37,6 +37,51 @@
     return Object.create(null);
   }
 
+  // Bytes on disk as formatBytes shows them, "under 1 MB" where that would read "0 MB".
+  function diskBytesText(bytes) {
+    return bytes < HALF_MB ? 'under 1 MB' : webui.formatBytes(bytes);
+  }
+
+  // True for a repository id of the form owner/name, neither part "." or "..".
+  function isRepoId(repo) {
+    return typeof repo === 'string' && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo) &&
+      repo.split('/').every(function (segment) {
+        return segment !== '.' && segment !== '..';
+      });
+  }
+
+  // The name of a model the user added, trimmed as the server trims it.
+  function trimAddedName(name) {
+    return name.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+  }
+
+  // True when text has half of a UTF-16 pair without the other half (a loop: a
+  // regular expression would need a lookbehind, which older Safari cannot parse).
+  function hasLoneSurrogate(text) {
+    for (var i = 0; i < text.length; i += 1) {
+      var unit = text.charCodeAt(i);
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        var next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) {
+          return true;
+        }
+        i += 1;
+      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The server's rule for that name (CheckAddedModelName): '' when it has 1 to 80
+  // characters without control characters, text-direction marks or lone surrogates.
+  function addedNameProblem(name) {
+    var trimmed = trimAddedName(name);
+    var isValid = trimmed !== '' && Array.from(trimmed).length <= 80 && !hasLoneSurrogate(trimmed) &&
+      !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(trimmed);
+    return isValid ? '' : 'The name must have 1 to 80 characters, with no line breaks, control characters or text-direction marks. Type another name.';
+  }
+
   // ---------------------------------------------------------------- store
 
   var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error'];
@@ -113,8 +158,14 @@
     },
 
     // New entries, all missing and without details, and their indexes; the version
-    // is set last, so a reply that fails halfway is asked for again.
+    // is set last, so a reply that fails halfway is asked for again. Once a list
+    // is here, a reply of another version than the one wanted is dropped: it was
+    // sent before a change (the next GET /api/system asks again if it was newer).
     setCatalogue: function (catalogue) {
+      if (this.catalogueVersion !== null && this.wantedCatalogueVersion !== null &&
+          catalogue.catalogue_version !== this.wantedCatalogueVersion) {
+        return;
+      }
       var entries = catalogue.checkpoints.map(function (catalogueEntry) {
         return Object.assign({}, catalogueEntry, MISSING_STATE);
       });
@@ -283,7 +334,7 @@
         case 'downloading':
           return 'Downloading · ' + webui.formatPercent(this.progress(entry).fraction || 0);
         case 'partial':
-          return 'Partly downloaded · ' + (entry.bytes_on_disk < HALF_MB ? 'under 1 MB' : webui.formatBytes(entry.bytes_on_disk)) + ' here';
+          return 'Partly downloaded · ' + diskBytesText(entry.bytes_on_disk) + ' here';
         case 'on_disk':
           return 'Downloaded';
         case 'loading':
@@ -432,20 +483,28 @@
       return webui.jobs.cancel(entry.job_id);
     },
 
+    // Frees the memory first when the entry is loaded, since the server refuses to
+    // delete it then; buttonLabel names the button in the sentence of a wait that took too long.
+    unloadIfLoaded: function (id, buttonLabel) {
+      var checkpointStore = this;
+      var entry = this.find(id);
+      if (!entry || entry.state !== 'loaded') {
+        return Promise.resolve();
+      }
+      return webui.api.post('/api/unload').then(function (reply) {
+        return waitForJob(reply.job.id, buttonLabel, function (job, jobsStore) {
+          checkpointStore.setNote(id, job.state === 'queued' ? waitingText(jobsStore, job) : '');
+        });
+      }).then(function () {
+        checkpointStore.setNote(id, '');
+      });
+    },
+
     // Unloads the model first when it is in memory, then deletes its files.
     remove: function (id) {
       var checkpointStore = this;
-      var entry = this.find(id);
       delete this.requestErrors[id];
-      var unloaded = entry && entry.state === 'loaded'
-        ? webui.api.post('/api/unload').then(function (reply) {
-          return waitForJob(reply.job.id, function (job, jobsStore) {
-            checkpointStore.setNote(id, job.state === 'queued' ? waitingText(jobsStore, job) : '');
-          });
-        })
-        : Promise.resolve();
-      return unloaded.then(function () {
-        checkpointStore.setNote(id, '');
+      return this.unloadIfLoaded(id, 'Delete').then(function () {
         return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
       }).then(function (reply) {
         checkpointStore.applyDetails(reply.checkpoint);
@@ -467,6 +526,61 @@
         this.notes[id] = text;
         this.notify();
       }
+    },
+
+    // After this page added, renamed or removed a model: reads the catalogue of
+    // reply.catalogue_version at once (not at the next GET /api/system), then the
+    // states; a fetch on its way finishes first. The server has done the change, so
+    // a failed read still resolves the reply (the next GET /api/system reads again).
+    applyListChange: function (reply) {
+      var checkpointStore = this;
+      this.wantedCatalogueVersion = reply.catalogue_version;
+      return Promise.resolve(this.fetchPromise).catch(function () {}).then(function () {
+        return checkpointStore.fetch();
+      }).then(function () {
+        if (reply.checkpoint) {
+          checkpointStore.applyDetails(reply.checkpoint);
+        }
+        return reply.job ? webui.jobs.refresh() : null;
+      }).catch(function (error) {
+        window.console.error('webui: the model list was not read again after the change', error);
+      }).then(function () {
+        checkpointStore.notify();
+        return reply;
+      });
+    },
+
+    // POST /api/added-models (body as the server takes it). Resolves the reply once
+    // the store lists the new entry (or failed to read the list again).
+    addModel: function (body) {
+      var checkpointStore = this;
+      return webui.api.post('/api/added-models', body, { timeoutMs: 0 }).then(function (reply) {
+        return checkpointStore.applyListChange(reply);
+      });
+    },
+
+    renameAdded: function (id, name) {
+      var checkpointStore = this;
+      return webui.api.post('/api/added-models/' + encodeURIComponent(id), { name: name }).then(function (reply) {
+        return checkpointStore.applyListChange(reply);
+      });
+    },
+
+    // Unlists a model the user added, deleting its files unless isKeepingFiles;
+    // frees the memory first when it is loaded. Announces "<name> was removed."
+    removeAdded: function (id, isKeepingFiles) {
+      var checkpointStore = this;
+      var name = this.find(id) ? this.find(id).name : id;
+      return this.unloadIfLoaded(id, 'Remove from list').then(function () {
+        return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : undefined);
+      }).then(function (reply) {
+        webui.announce(name + ' was removed.' + (reply.freed_bytes > 0 ? ' ' + diskBytesText(reply.freed_bytes) + ' freed.' : ''));
+        webui.refreshSystem().catch(function () {});
+        return checkpointStore.applyListChange(reply);
+      }, function (error) {
+        checkpointStore.setNote(id, '');
+        throw error;
+      });
     },
 
     // listener(store) after every change, including download progress.
@@ -558,7 +672,7 @@
   }
 
   // Resolves when the job has finished (any final state); onChange(job, jobsStore) meanwhile.
-  function waitForJob(jobId, onChange) {
+  function waitForJob(jobId, buttonLabel, onChange) {
     return new Promise(function (resolve, reject) {
       var startMs = Date.now();
       webui.jobs.follow(jobId);
@@ -569,7 +683,8 @@
           resolve(job);
         } else if (Date.now() - startMs > UNLOAD_WAIT_MS) {
           unsubscribe();
-          reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running task ends, then press Delete again.'));
+          reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running task ends, then press ' +
+            buttonLabel + ' again.'));
         } else if (job && onChange) {
           onChange(job, jobsStore);
         }
@@ -652,7 +767,12 @@
     showMemoryWarning: showMemoryWarning,
     runAction: runAction,
     confirmDelete: confirmDelete,
+    diskBytesText: diskBytesText,
+    isRepoId: isRepoId,
+    trimAddedName: trimAddedName,
+    addedNameProblem: addedNameProblem,
     newMap: newMap,
+    HALF_MB: HALF_MB,
     TASKS: TASKS,
     SCREEN_TITLE_OF_TASK: SCREEN_TITLE_OF_TASK,
     TASK_WORD: TASK_WORD

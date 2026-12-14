@@ -274,38 +274,60 @@
     }, 50);
   }
 
-  // The shared confirm dialog: resolves true when the user presses the accept button.
-  // Focus goes back where it was unless the caller moved it.
+  var alertTimers = new WeakMap();
+
+  // Text of a role="alert" element, spoken on every call: emptied first, the
+  // sentence comes a moment later (a newer call or '' cancels the one on its way).
+  function setAlertText(element, text) {
+    window.clearTimeout(alertTimers.get(element));
+    element.textContent = '';
+    if (text) {
+      alertTimers.set(element, window.setTimeout(function () {
+        element.textContent = text;
+      }, 50));
+    }
+  }
+
+  // The shared confirm dialog: resolves true when the user presses the accept button,
+  // 'other' for the button options.otherLabel adds. Focus goes back unless the caller moved it.
   function confirmAction(options) {
     var openerElement = document.activeElement;
     var dialogElement = byId('confirm-dialog');
     var acceptButton = byId('confirm-dialog-accept');
+    var otherButton = byId('confirm-dialog-other');
     var dialog = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
     byId('confirm-dialog-title').textContent = options.title || '';
     byId('confirm-dialog-text').textContent = options.text || '';
     acceptButton.textContent = options.acceptLabel || 'Delete';
     byId('confirm-dialog-cancel').textContent = options.cancelLabel || 'Keep';
+    otherButton.textContent = options.otherLabel || '';
+    otherButton.hidden = !options.otherLabel;
     return new Promise(function (resolve) {
-      var isAccepted = false;
+      var answer = false;
       var isShown = false;
       // Bootstrap ignores hide() while the dialog still fades in.
       function onShown() {
         isShown = true;
-        if (isAccepted) {
+        if (answer) {
           dialog.hide();
         }
       }
-      function onAccept() {
-        isAccepted = true;
-        if (isShown) {
-          dialog.hide();
-        }
+      function answerWith(value) {
+        return function () {
+          answer = value;
+          if (isShown) {
+            dialog.hide();
+          }
+        };
       }
+      var onAccept = answerWith(true);
+      var onOther = answerWith('other');
       function onHidden() {
         acceptButton.removeEventListener('click', onAccept);
+        otherButton.removeEventListener('click', onOther);
         dialogElement.removeEventListener('shown.bs.modal', onShown);
         dialogElement.removeEventListener('hidden.bs.modal', onHidden);
-        resolve(isAccepted);
+        resolve(answer);
         // After the callers' then-handlers, which may focus something else.
         window.setTimeout(function () {
           var focused = document.activeElement;
@@ -317,6 +339,7 @@
         }, 0);
       }
       acceptButton.addEventListener('click', onAccept);
+      otherButton.addEventListener('click', onOther);
       dialogElement.addEventListener('shown.bs.modal', onShown);
       dialogElement.addEventListener('hidden.bs.modal', onHidden);
       dialog.show();
@@ -425,6 +448,7 @@
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
+  webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;
 
   // ---------------------------------------------------------------- connection
@@ -489,11 +513,13 @@
   // ---------------------------------------------------------------- API
 
   // Every failed request rejects with this: status 0 = no answer from the server
-  // (isTimeout: none within the time limit, which alone does not mean lost contact).
-  function ApiError(status, message, isTimeout) {
+  // (isTimeout: none within the time limit, which alone does not mean lost contact);
+  // code: the reply's error.code, '' when it has none.
+  function ApiError(status, message, isTimeout, code) {
     this.name = 'ApiError';
     this.status = status;
     this.message = message;
+    this.code = code || '';
     this.isConnectionError = status === 0;
     this.isTimeout = isTimeout === true;
   }
@@ -508,9 +534,11 @@
   }
 
   // options.timeoutMs: abort after it (default 10 s; 0 = never, for a job wait);
-  // options.cache: fetch cache mode (default no-store). POST/DELETE send JSON.
+  // options.cache: fetch cache mode (default no-store); options.signal: an
+  // AbortSignal of the caller (its abort rejects with isAborted). POST/DELETE send JSON.
   function request(method, path, body, options) {
     var timeoutMs = options && options.timeoutMs !== undefined ? options.timeoutMs : REQUEST_TIMEOUT_MS;
+    var callerSignal = options && options.signal;
     var init = { method: method, headers: { Accept: 'application/json' }, cache: (options && options.cache) || 'no-store' };
     var controller = window.AbortController ? new window.AbortController() : null;
     var timeoutTimer = null;
@@ -525,6 +553,21 @@
       timeoutTimer = window.setTimeout(function () {
         controller.abort();
       }, timeoutMs);
+    }
+    if (controller && callerSignal) {
+      init.signal = controller.signal;
+      callerSignal.addEventListener('abort', function () {
+        controller.abort();
+      });
+    }
+    // The caller's abort is neither lost contact nor a slow answer.
+    function abortedError() {
+      if (!callerSignal || !callerSignal.aborted) {
+        return null;
+      }
+      var error = new ApiError(0, 'Cancelled.');
+      error.isAborted = true;
+      return error;
     }
     return window.fetch(path, init).then(function (response) {
       setConnectionLost(false);
@@ -543,13 +586,17 @@
             window.console.error('webui: ' + method + ' ' + path + ' answered ' + response.status + ' ' +
               response.statusText, text);
           }
-          throw new ApiError(response.status, message || INTERNAL_ERROR_TEXT);
+          throw new ApiError(response.status, message || INTERNAL_ERROR_TEXT, false,
+            data && data.error && typeof data.error.code === 'string' ? data.error.code : '');
         }
         return data;
       }, function () {
-        throw new ApiError(0, 'The answer of the program was cut off. Try again.');
+        throw abortedError() || new ApiError(0, 'The answer of the program was cut off. Try again.');
       });
     }, function () {
+      if (abortedError()) {
+        throw abortedError();
+      }
       // A slow answer is not lost contact: the next request that fails to
       // connect shows the banner, the next one that succeeds clears it.
       if (controller && controller.signal.aborted) {
@@ -571,8 +618,9 @@
     post: function (path, body, options) {
       return request('POST', path, body === undefined ? {} : body, options);
     },
-    del: function (path, options) {
-      return request('DELETE', path, undefined, options);
+    // body: optional JSON body.
+    del: function (path, body, options) {
+      return request('DELETE', path, body, options);
     },
     plainMessage: plainServerMessage,
     INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT

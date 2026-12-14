@@ -543,12 +543,14 @@
   function renderEmpty(localCount) {
     var text = '';
     var action = '';
+    var isSearchMiss = false;
     var taskWord = filters.task === 'all' ? '' : parts.TASK_WORD[filters.task] + ' ';
     var noModel = localCount > 0 ? 'No other model' : 'No model';
     if (filters.downloadedOnly) {
       if (localCount === 0 && results.words.length > 0) {
         text = 'No model matches "' + filters.search.trim() + '". Check the spelling or clear the filters.';
         action = 'clear';
+        isSearchMiss = true;
       } else if (localCount === 0) {
         text = 'No ' + taskWord + 'model is downloaded yet. Clear "Downloaded only" to see every model.';
       }
@@ -559,6 +561,7 @@
         ? noModel + ' matches "' + filters.search.trim() + '". Check the spelling or clear the filters.'
         : noModel + ' matches the filters under More filters. Clear the filters to see every model.';
       action = 'clear';
+      isSearchMiss = results.words.length > 0;
     } else if (results.shown.length === 0) {
       text = (localCount > 0 ? 'Every other matching model' : 'Every matching model') +
         ' needs more memory than this computer has (' + webui.formatBytes(webui.system.total_ram_bytes) + ').';
@@ -570,6 +573,8 @@
     button.hidden = action === '';
     button.setAttribute('data-action', action);
     button.textContent = action === 'clear' ? 'Clear filters' : 'Show them anyway';
+    // Only chat models can be added.
+    byId('checkpoints-empty-add').hidden = !isSearchMiss || (filters.task !== 'all' && filters.task !== 'chat');
   }
 
   // Filters and sorts again; isUserChange: a choice of the user, so the count is announced.
@@ -640,15 +645,19 @@
     return '';
   }
 
-  // A download started here becomes its task's model when it ends done (also when
-  // it ended before its start was answered).
+  // A download started on the Models screen (here or in the add dialog) becomes its
+  // task's model when it ends done (also when it ended before its start was answered).
+  function followDownload(job, id) {
+    modelsScreenDownloads[job.id] = id;
+    webui.jobs.follow(job.id);
+    settleDownload(webui.jobs.find(job.id) || job);
+  }
+
   function startDownload(id) {
     return store.download(id).then(function (job) {
       if (job) {
-        modelsScreenDownloads[job.id] = id;
-        webui.jobs.follow(job.id);
+        followDownload(job, id);
         webui.announce(job.title + ' started.');
-        settleDownload(webui.jobs.find(job.id) || job);
       }
     });
   }
@@ -734,10 +743,7 @@
     if (entry.state === 'downloading') {
       parts.fillDownloadProgress(item, entry);
     }
-    var hasRepo = typeof entry.repo === 'string' && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(entry.repo) &&
-      entry.repo.split('/').every(function (segment) {
-        return segment !== '.' && segment !== '..';
-      });
+    var hasRepo = parts.isRepoId(entry.repo);
     var repoLink = webui.field(item, 'repo');
     webui.field(item, 'repo-line').hidden = !hasRepo;
     if (hasRepo && repoLink.textContent !== 'huggingface.co/' + entry.repo) {
@@ -766,6 +772,7 @@
       'For ' + parts.SCREEN_TITLE_OF_TASK[group.task]);
     webui.setTextIfChanged(byId('checkpoint-pane-licence'), groupLicence);
     fillBadges(byId('checkpoint-pane-badges'), group, group.entries);
+    renderAddedActions(group);
     var list = byId('checkpoint-pane-variants');
     placeRows(list, group.entries.map(function (entry) {
       var item = variantItems[entry.id];
@@ -806,6 +813,10 @@
     if (openGroupKey === null) {
       listScrollTop = main.scrollTop;
     }
+    if (key !== openGroupKey) {
+      stopRenaming(false);
+      webui.setAlertText(byId('checkpoint-pane-added-error'), '');
+    }
     openGroupKey = key;
     openRouteId = routeId;
     paneOpener = opener;
@@ -831,18 +842,14 @@
     openGroupKey = null;
     openRouteId = null;
     pressedButton = null;
+    stopRenaming(false);
     screen().setAttribute('data-pane', 'closed');
     markOpenRows();
     if (!isWide()) {
       byId('app-main').scrollTop = listScrollTop;
     }
     if (isByUser) {
-      if (pushedHash !== null && window.location.hash === pushedHash) {
-        pushedHash = null;
-        window.history.back();
-      } else if (/^#checkpoints\/[^/]+\/./.test(window.location.hash)) {
-        window.history.replaceState(null, '', taskHash());
-      }
+      leavePaneHash();
     }
     if (isByUser || hadFocus) {
       var row = paneOpener && paneOpener.isConnected ? paneOpener
@@ -855,10 +862,166 @@
     paneOpener = null;
   }
 
+  // ---------------------------------------------------------------- added models
+
+  var renamingId = null;     // the added entry whose name field shows, or null
+
+  // The entry of the open pane when the user added it (its group has only it), else null.
+  function openAddedEntry() {
+    var group = openGroupKey !== null && index ? index.byKey[openGroupKey] : null;
+    return group && group.isAddedByUser ? group.entries[0] : null;
+  }
+
+  // Why Remove from list waits; the server refuses it while the model downloads or loads.
+  function removeBlockedReason(entry) {
+    if (entry.state === 'downloading') {
+      return 'This model is downloading. Press Cancel download first.';
+    }
+    if (entry.state === 'loading') {
+      return 'This model is loading into memory. Wait until it has loaded, then remove it.';
+    }
+    return '';
+  }
+
+  // Rename and Remove from list, only for a model the user added.
+  function renderAddedActions(group) {
+    var block = byId('checkpoint-pane-added');
+    var entry = group.isAddedByUser ? group.entries[0] : null;
+    block.hidden = !entry;
+    if (!entry) {
+      return;
+    }
+    block.setAttribute('data-state', renamingId === entry.id ? 'renaming' : 'idle');
+    var removeButton = byId('checkpoint-pane-remove');
+    webui.setDisabledReason(removeButton, 'state', removeBlockedReason(entry));
+    [[byId('checkpoint-pane-rename'), 'Rename'], [removeButton, 'Remove from list']].forEach(function (pair) {
+      var label = pair[1] + ' ' + entry.name;
+      if (pair[0].getAttribute('aria-label') !== label) {
+        pair[0].setAttribute('aria-label', label);
+      }
+    });
+  }
+
+  function startRenaming() {
+    var entry = openAddedEntry();
+    if (!entry) {
+      return;
+    }
+    renamingId = entry.id;
+    var input = byId('checkpoint-pane-rename-input');
+    input.value = entry.name;
+    input.classList.remove('is-invalid');
+    webui.setAlertText(byId('checkpoint-pane-rename-error'), '');
+    byId('checkpoint-pane-added').setAttribute('data-state', 'renaming');
+    input.focus();
+    input.select();
+  }
+
+  // isFocusBack: the focus goes to Rename (the user ended it).
+  function stopRenaming(isFocusBack) {
+    renamingId = null;
+    byId('checkpoint-pane-added').setAttribute('data-state', 'idle');
+    if (isFocusBack) {
+      byId('checkpoint-pane-rename').focus();
+    }
+  }
+
+  function showRenameError(text) {
+    var input = byId('checkpoint-pane-rename-input');
+    input.classList.toggle('is-invalid', text !== '');
+    input.setAttribute('aria-invalid', String(text !== ''));
+    webui.setAlertText(byId('checkpoint-pane-rename-error'), text);
+  }
+
+  function saveRename() {
+    var saveButton = byId('checkpoint-pane-rename-save');
+    var id = renamingId;
+    var name = byId('checkpoint-pane-rename-input').value;
+    var problem = parts.addedNameProblem(name);
+    if (id === null || saveButton.disabled) {
+      return;
+    }
+    showRenameError(problem);
+    if (problem) {
+      byId('checkpoint-pane-rename-input').focus();
+      return;
+    }
+    webui.setDisabledReason(saveButton, 'running', 'Saving the name…');
+    store.renameAdded(id, parts.trimAddedName(name)).then(function (reply) {
+      if (renamingId === id) {
+        stopRenaming(true);
+      }
+      webui.announce('Renamed to ' + reply.checkpoint.name + '.');
+    }, function (error) {
+      if (renamingId === id) {
+        showRenameError(error.message);
+      }
+    }).then(function () {
+      webui.setDisabledReason(saveButton, 'running', null);
+    });
+  }
+
+  // "Remove <name> from the list?" with Remove, Keep and, when files are on disk,
+  // "Remove but keep the files"; resolves true, 'other' or false.
+  function confirmRemove(entry) {
+    var hasFiles = entry.bytes_on_disk > 0;
+    // "up to": files another listed model uses stay (as with Delete).
+    return webui.confirm({
+      title: 'Remove ' + entry.name + ' from the list?',
+      text: (!hasFiles ? '' : entry.bytes_on_disk < parts.HALF_MB ? 'This frees less than 1 MB of disk space. '
+        : 'This frees up to ' + webui.formatBytes(entry.bytes_on_disk) + ' of disk space. ') +
+        'You can add it again later.' +
+        (entry.state === 'loaded' ? ' It is in memory now; the program frees that memory first.' : ''),
+      acceptLabel: 'Remove',
+      cancelLabel: 'Keep',
+      otherLabel: hasFiles ? 'Remove but keep the files' : ''
+    });
+  }
+
+  // After the removal the pane closes, its hash goes, the focus goes to the search box.
+  function removeAddedModel() {
+    var removeButton = byId('checkpoint-pane-remove');
+    var entry = openAddedEntry();
+    if (!entry || removeButton.disabled) {
+      return;
+    }
+    webui.setAlertText(byId('checkpoint-pane-added-error'), '');
+    webui.setDisabledReason(removeButton, 'running', true);
+    confirmRemove(entry).then(function (answer) {
+      if (answer) {
+        webui.setDisabledReason(removeButton, 'running', 'Removing ' + entry.name + '…');
+      }
+      return answer ? store.removeAdded(entry.id, answer === 'other').then(function () {
+        closePane(false);
+        if (parseRoute(window.location.hash.split('/').slice(1)).id === entry.id) {
+          leavePaneHash();
+        }
+        var focused = document.activeElement;
+        if (!focused || focused === document.body || !focused.isConnected || focused.offsetParent === null) {
+          byId('checkpoints-search').focus();
+        }
+      }) : null;
+    }).catch(function (error) {
+      webui.setAlertText(byId('checkpoint-pane-added-error'), error.message);
+    }).then(function () {
+      webui.setDisabledReason(removeButton, 'running', null);
+    });
+  }
+
   // ---------------------------------------------------------------- routes
 
   function taskHash() {
     return '#checkpoints' + (filters.task === 'all' ? '' : '/' + filters.task);
+  }
+
+  // The hash loses the pane's id: Back when a row added that entry, else replaced.
+  function leavePaneHash() {
+    if (pushedHash !== null && window.location.hash === pushedHash) {
+      pushedHash = null;
+      window.history.back();
+    } else if (/^#checkpoints\/[^/]+\/./.test(window.location.hash)) {
+      window.history.replaceState(null, '', taskHash());
+    }
   }
 
   function openRoutedEntry() {
@@ -867,6 +1030,10 @@
     }
     var entry = store.find(pendingRouteId);
     var opener = pendingOpener;
+    // A list newer than this one is on its way (a model just added): it may hold the entry.
+    if (!entry && store.wantedCatalogueVersion !== null && store.wantedCatalogueVersion !== store.catalogueVersion) {
+      return;
+    }
     pendingRouteId = null;
     pendingOpener = null;
     if (!entry) {
@@ -899,6 +1066,11 @@
   // #checkpoints, #checkpoints/<task>, #checkpoints/<task or all>/<id> (opens that
   // pane); isScreenChange: coming from another screen, where a task clears the search.
   function applyRoute(subPath, isScreenChange) {
+    // #checkpoints/add: the add dialog (checkpoints-add.js) over the list as it is.
+    if (subPath[0] === 'add') {
+      onStoreChange();
+      return;
+    }
     var route = parseRoute(subPath);
     if (window.location.hash !== pushedHash) {
       pushedHash = null;
@@ -1014,6 +1186,22 @@
     byId('checkpoint-pane-close').addEventListener('click', function () {
       closePane(true);
     });
+    byId('checkpoint-pane-rename').addEventListener('click', startRenaming);
+    byId('checkpoint-pane-remove').addEventListener('click', removeAddedModel);
+    byId('checkpoint-pane-rename-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      saveRename();
+    });
+    byId('checkpoint-pane-rename-cancel').addEventListener('click', function () {
+      stopRenaming(true);
+    });
+    // Escape ends the renaming, not the pane.
+    byId('checkpoint-pane-rename-input').addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        stopRenaming(true);
+      }
+    });
     // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
     document.addEventListener('keydown', function (event) {
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
@@ -1086,6 +1274,9 @@
       applyRoute(screen().dataset.route ? screen().dataset.route.split('/') : [], true);
     }
   }
+
+  // For the add dialog (checkpoints-add.js).
+  webui.modelsScreen = { followDownload: followDownload };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', start);
