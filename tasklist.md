@@ -5663,8 +5663,25 @@ patches named below were never applied to this tree.
       134.5 s before the first step; the second, other prompt and seed, 220.7 s
       with 132.9 s of reading ("Reading the text encoder", "Reading the image
       network", "Reading the image decoder"). Peak RSS 22.8 GB with MusicGen's
-      kept memory in the process. Owner decision: keep the parts when the
-      computer has the memory.
+      kept memory in the process.
+      Task (owner, 2026-12-14; nothing changed yet): keep the Qwen-Image
+      model loaded in the web UI, as the REPL and `--repeat N` modes of
+      `examples/QwenImage/QwenImage.lpr` do (commit d5798d7d): set the
+      formats and OpenCL, call `Pipeline.LoadComponents()` once in
+      `TWebUIQwenImagePipeline.Load` (`webui/server/uwebuiimage.pas`), and
+      every image then borrows the kept parts (a new size or a longer prompt
+      reads no file; only the VAE decoder's OpenCL weights are uploaded per
+      image). Open before coding: the memory with the parts kept is not
+      documented anywhere (the example's README gives 12.7 GB peak RSS for
+      one-shot only), and on a 24 GB L4 the kept int4 transformer shares the
+      GPU with the VAE decode (about 10.7 GB of layer buffers at tile 256,
+      about 3.4 GB at tile 128, `examples/QwenImage/README.md` about 1015);
+      that README also says an OpenCL allocation failure "is printed but not
+      detected", so a model that does not fit may give a wrong picture and no
+      error. Measure RSS and GPU memory first. With it: the selftest checks
+      that pin the per-image reads (`uwebuiselftest.pas`, the Pico Qwen
+      checks), an unload of the slot after `EOutOfMemory` as the example ends
+      its session there, and the `ram_bytes` of the entry.
 - [ ] Add dialog, small: for a model already in the catalogue it says "Memory
       use not known" while the model's pane says "Needs about 2.3 GB of
       memory"; adding a model whose files are already on disk still says
