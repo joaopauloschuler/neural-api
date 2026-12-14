@@ -267,11 +267,14 @@ var
   BytesOnDisk: int64;
   ModelEntry: TJSONObject;
 begin
+  // Models another program downloaded or deleted count (at most one disk
+  // scan per interval).
+  Catalogue.RescanAll();
   for EntryPos := 0 to Catalogue.Count - 1 do
   begin
     Entry := Catalogue.EntryAt(EntryPos);
     if not IsWebUIChatEntry(Entry) then continue;
-    if Entry.DiskState(nil, BytesOnDisk) <> wdsOnDisk then continue;
+    if Catalogue.StoredDiskState(Entry, BytesOnDisk) <> wdsOnDisk then continue;
     ModelEntry := ModelListEntry(Entry.Id);
     ModelEntry.Add('name', Entry.Name);
     Models.Add(ModelEntry);
@@ -509,7 +512,8 @@ begin
     if Entry = nil then
     begin
       SendError(AResponse, 404, 'There is no chat model in the model list.' +
-        ' Add one to the catalogue file, then restart the program.');
+        ' Add one to the model list (webui/catalogue), then restart the' +
+        ' program.');
       exit;
     end;
   end;

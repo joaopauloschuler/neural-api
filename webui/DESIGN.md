@@ -464,7 +464,14 @@ used for Image." is announced.
 ## What the server must provide for this design
 
 - Per catalogue entry: id, display name, task, size in bytes, description, state,
-  and a flag for the recommended checkpoint of each task.
+  and a flag for the recommended checkpoint of each task; for a catalogue of
+  thousands of entries also group and group name, variant (size), maker,
+  licence kind (open, non-commercial, research, other) and whether the user
+  added it. The list without state comes once (`GET /api/catalogue`, cached
+  by its `catalogue_version`); the states come apart, only for the entries
+  that are not missing (`GET /api/checkpoint-states`, `?rescan=1` when the
+  Models screen opens); voices, sizes and limits per entry on request
+  (`GET /api/checkpoints/<id>`).
 - Per image checkpoint: up to three size presets (name, width, height).
 - Per speech checkpoint: the voice list (id, name, accent, gender).
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.

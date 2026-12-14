@@ -40,7 +40,7 @@ reach it.
 | --- | --- |
 | `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
 | `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify and highlight.js; see `DESIGN.md` |
-| `checkpoints.json` | The model list the server offers (below) |
+| `catalogue/` | The model list the server offers: `<task>/<group>.json` (below) |
 
 ## Build
 
@@ -80,7 +80,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
 | `--data-dir DIR` | Folder for the results (settings live in the browser). Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
-| `--catalogue FILE` | The model list (below). Default: `webui/checkpoints.json`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the entry and the field |
+| `--catalogue PATH` | The model list (below): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
 | `--debug-endpoints` | Enables `POST /api/debug/job` (below). Off by default |
 | `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
 | `--int4`, `--int8`, `--fp32` | Engine setting `precision`: weight storage of every chat model the program loads. Default `--int4` (ChatServer's default is `--int8`) |
@@ -278,10 +278,13 @@ answers only GET, plugs into the `httproute`/module framework instead of
   "cpu_threads": 8, "debug_endpoints": false,
   "started_ms": 1797200401000, "now_ms": 1797200497878,
   "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
-  "loaded_checkpoint": {"state": "empty", "id": null, "name": null}
+  "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
+  "catalogue_version": "3f0c2a9e5b1d7c44"
 }
 ```
 
+`catalogue_version` is the one of `GET /api/catalogue` (a feature adds its
+fields through `TWebUIFeature.AddSystemFields`).
 `process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
 (not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
@@ -371,11 +374,68 @@ job finishes always ends it as `cancelled`, whatever `Execute` then does. 404
 for an unknown id, 409 when the job has already finished. The page shows
 the jobs as "Activity" and never uses the word "job".
 
-### Model list (`webui/checkpoints.json`)
+### Model list (`webui/catalogue`)
 
-Read once at start (`TWebUICheckpointCatalogue.LoadFromFile`). An unknown
-field is an error, so a typing mistake is not silently ignored; the top level
-holds only `version` (must be 1) and `checkpoints`. Sizes are whole numbers of
+Read once at start (`TWebUICheckpointCatalogue.LoadFromPath`). The folder
+holds one file per model **group** (one model in several sizes):
+`webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
+one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
+`music` and `image`; another folder, or a `.json` file outside a task folder,
+is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
+`._x.json` and `.#x.json` files of macOS and Emacs), `__MACOSX`, and files
+not ending in `.json`. Letter case does not matter in task folder names and
+between `group` and its file name (`Chat/Qwen3.json` holds group `qwen3`),
+on Linux as on Windows; two folders of one task (`chat` and `Chat`) are an
+error.
+
+```jsonc
+{"version": 2,                       // 2 = one group per file
+ "group": "qwen2.5-instruct",        // the file name without .json; a-z 0-9 . _ -
+ "name": "Qwen2.5 Instruct",         // the group's display name
+ "maker": "Qwen",                    // who made the model, in plain words
+ "task": "chat",                     // the name of the file's folder
+ "family": "chat-engine",
+ "description": "...",               // optional here: each variant may give its own
+ "licence_kind": "open",             // open | non-commercial | research | other
+ "variants": [
+   {"id": "qwen2.5-0.5b-instruct", "variant": "0.5B",
+    "name": "Qwen2.5 0.5B Instruct", "recommended": true,
+    "size_bytes": 995137675, "ram_bytes": 2500000000, "sources": [...]},
+   {"id": "qwen2.5-3b-instruct", "variant": "3B", "name": "Qwen2.5 3B Instruct",
+    "size_bytes": 6179002426,
+    "licence": "Licence: research and non-commercial use only (Qwen Research).",
+    "licence_kind": "non-commercial", "sources": [...]}]}
+```
+
+`version`, `group`, `name`, `maker`, `task` and `family` belong to the group
+only. `id`, `variant` (optional; absent when the group has one unnamed
+size), `name`, `recommended`, `size_bytes` and `ram_bytes` belong to a variant
+only. Every other field of an entry (`description`, `licence`,
+`licence_kind`, `ram_bytes_is_lower_bound`, `sources`, `sources_from`,
+`voices`, `sizes`, `defaults`) may stand on the group, the variant or both: a
+variant's field replaces the group's (a variant's `sources` or
+`sources_from` replaces both of the group's). After that each variant must
+have `description` and `licence_kind`.
+
+Rules over every file: an unknown field is an error naming the file and the
+field (a typing mistake is not silently ignored); a file that is not valid
+JSON names itself; an `id` in two files is an error naming both files; a
+group in two task folders likewise; exactly one entry per task is
+`recommended` (the error lists the files of the ones marked). The order of
+the entries, which every list reply keeps: the task folders in the order
+chat, speech, music, image; within a folder the files by name in byte order
+(`CompareStr`); within a file the variants as written.
+
+`--catalogue` also takes one file of version 1, the format before the
+folder, which keeps working: `{"version": 1, "checkpoints": [entry, ...]}`
+with the entry fields below and without `variant`, `maker` and
+`licence_kind`; each entry is then its own group (`group` = `id`,
+`group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
+replies). It must hold one recommended entry per task. A version 1 file
+inside the folder is an error, and so is a version 2 file given alone: one
+group is one task, so it is read only inside a folder.
+
+The entry fields, as a version 1 entry writes them. Sizes are whole numbers of
 bytes from 1 to 100 TB, `width` / `height` whole numbers from 16 to twice the
 family's native side, with at most twice its pixel count (`stable-diffusion`:
 multiples of 8 up to 1024, at most 524288 pixels; `qwen-image-2.1`: multiples
@@ -423,6 +483,14 @@ id is never `.` or `..`, and one source never lists the same file twice
 }]}
 ```
 
+The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
+false for every entry today) and reads every file into a list that is checked
+as a whole before it replaces the entries (`ReadCatalogueText`, then
+`Commit`), so a second source of entries (models a user adds, kept in the data
+folder) can be read into the same list later. The entries are loaded only
+before the server starts: readers take no lock and jobs keep entry pointers,
+so adding entries while it runs needs a snapshot swap first.
+
 `family` must be one of the values of the entry's `task`; another value stops
 the program at start with a sentence that names the allowed ones:
 
@@ -435,24 +503,38 @@ the program at start with a sentence that names the allowed ones:
 
 `licence` is the whole sentence the page shows on the Models row and in the
 download panel ("Licence: non-commercial use only (CC BY-NC 4.0)."); an entry
-without one shows no line. The entries of `webui/checkpoints.json` give it
+without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
 Apache 2.0 and have none. `facebook/encodec_32khz`, which `musicgen-small`
 also downloads, states no licence on its Hub page.
 
+`licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
+entry without a `licence` sentence), `non-commercial` (Qwen Research, CC BY-NC
+4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
+rules are neither). `maker` is who made the model, in plain words: `Meta` for
+`facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
+Diffusion 1.5 (its publisher; `stable-diffusion-v1-5/` is a community
+mirror).
+
 ### How to add a model
 
 1. Find the Hugging Face repository and the files the loader of its family
    reads (the table above; `examples/` shows each loader in use).
-2. Add an entry to `webui/checkpoints.json` with a new `id`, its `task` and
-   `family`, a one-sentence `description`, `size_bytes` (the sum of the file
-   sizes) and `sources`; add `ram_bytes` and `licence` when known.
+2. Another size of a model already listed: add a variant to its group file
+   (`webui/catalogue/<task>/<group>.json`) with a new `id`, its `variant`,
+   `name`, `size_bytes` (the sum of the file sizes) and `sources`; give
+   `description`, `licence` or `licence_kind` only where they differ from the
+   group's. A new model: copy a group file of the same task to
+   `<group>.json`, set `group` to that file name without `.json`, and fill
+   `name`, `maker`, `family`, `licence_kind` and the variants. Add `ram_bytes`
+   and `licence` when known.
 3. Set `"recommended": true` on it only when it should replace the task's
-   current recommended entry (exactly one per task), and false there.
-4. Run `WebUIServer --selftest`: its last catalogue check loads
-   `webui/checkpoints.json` and names any entry and field it refuses.
+   current recommended entry (exactly one per task, over all files), and false
+   there.
+4. Run `WebUIServer --selftest`: its catalogue check loads `webui/catalogue`
+   and names any file, entry and field it refuses.
 5. Start the program, open the Models screen, press Download on the new
    entry, then use it on its screen.
 
@@ -489,32 +571,123 @@ for memory. Where the two image numbers come from:
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
 came with the catalogue and have no recorded source.
 
-### `GET /api/checkpoints`
+### Disk states: when the server reads the checkpoint folder
+
+The server keeps each entry's disk state (`missing`, `partial`, `on_disk`)
+and bytes on disk, and the bytes below the checkpoint folder
+(`TWebUICheckpointCatalogue.StoredDiskState`, `ReadScanTotals`). It reads
+every entry's files and walks the folder once, at the first request that
+needs a state, then re-reads only what an event changes: the entry and every
+entry with a source in the same snapshot folder when a download has written a
+file (each shard of a weights group too) and when it ends (done, failed or
+cancelled), after a `DELETE`, on `GET /api/checkpoints/<id>`, and before a
+load (`ResolveLocal`). Load and unload change no file: the slot state is
+combined with the stored disk state at each reply.
+
+A **rescan** (`RescanAll`) re-reads every entry and walks the folder again,
+for files that another program changes (the `examples/` programs share the
+folder): 31 ms for 3000 entries with almost nothing on disk in `--selftest`'s
+"catalogue folder" checks; files on disk take longer. It reads the disk
+without holding the state lock, so downloads, loads, deletes and replies go
+on meanwhile; a refresh made during the scan wins over what the scan read.
+One rescan runs at a time, and one asked for within 2 s
+(`csWebUIRescanMinIntervalMs`) of the end of the last reuses its result.
+These ask for a rescan: `GET /api/checkpoint-states?rescan=1` (the page
+should send it when the Models screen opens), and, until the page moves to
+the new endpoints, every `GET /api/checkpoints` and `GET /v1/models`.
+
+`folder_bytes` is exact after a rescan. In between it changes by the bytes
+of the snapshot folders a refresh reads again (every file any entry there may
+have, `.part` files included, each counted once), so files that are no
+entry's, or that another program changes, show only at the next rescan; a
+file written while a rescan walks the folder may be missed until the next.
+
+### `GET /api/catalogue`
+
+Every entry without state, the same list until the catalogue changes;
+`Cache-Control: no-cache` and `ETag: "<catalogue_version>"`. A request with
+that value in `If-None-Match` gets 304 without a body. No file of an entry is
+read; the body is built once at start (`CatalogueText`). No `now_ms`, so the
+body stays the same.
+
+```json
+{"catalogue_version": "3f0c2a9e5b1d7c44",
+ "checkpoints": [{"id": "qwen2.5-3b-instruct", "group": "qwen2.5-instruct",
+   "group_name": "Qwen2.5 Instruct", "variant": "3B",
+   "name": "Qwen2.5 3B Instruct", "task": "chat", "maker": "Qwen",
+   "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
+   "ram_bytes_is_lower_bound": false,
+   "licence": "Licence: research and non-commercial use only (Qwen Research).",
+   "licence_kind": "non-commercial", "recommended": false,
+   "added_by_user": false, "repo": "Qwen/Qwen2.5-3B-Instruct"}]}
+```
+
+`catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
+file read, in load order (name and text): it changes whenever any field of
+any entry may have changed, also those only in `GET /api/checkpoints/<id>`
+(sources, voices, sizes, defaults), and when a file is only reformatted.
+`variant`, `maker`, `licence_kind` (version 1 files), `licence` and
+`ram_bytes` are null when not given. `repo` is the first source's repository.
+
+### `GET /api/checkpoint-states`
+
+The state of the entries that are not `missing` (on disk, partial,
+downloading, loading, loaded) or that have a `download_error`, from the
+stored disk states (above); `?rescan=1` re-reads every entry first, any other
+`rescan` value is 400.
 
 ```json
 {"now_ms": ..., "folder": "/home/user/.cache/neural-api/hub",
  "folder_bytes": 5300000000, "free_bytes": 212000000000,
+ "scanned_ms": 1797200401000,
  "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
- "checkpoints": [{"id": "...", "name": "...", "task": "chat", "family": "...",
-   "description": "...", "recommended": true, "licence": null,
-   "state": "downloading", "disk_state": "partial", "size_bytes": 1000000000,
-   "ram_bytes": null, "bytes_on_disk": 170000000, "job_id": 12,
-   "download_error": "", "folders": ["/home/.../Qwen/Qwen2.5-0.5B-Instruct/main"],
-   "voices": [{"id": "af_heart", "name": "Heart", "accent": "American",
-     "gender": "female", "on_disk": true}], "default_voice": "af_heart",
-   "sizes": [...], "defaults": {...}}]}
+ "checkpoints": [{"id": "qwen2.5-0.5b-instruct", "state": "downloading",
+   "disk_state": "partial", "bytes_on_disk": 170000000, "job_id": 12,
+   "download_error": ""}]}
 ```
 
-`licence` is the catalogue's sentence or `null`.
-Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
-`POST /api/music`.
 `state`: `downloading` (a download job is queued or running; `job_id` names
 it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 `disk_state` (`missing`, `partial`, `on_disk`). `download_error` is the
-sentence of the last failed download, cleared by the next one. `voices` and
-`default_voice` appear on speech entries, `sizes` on image entries.
-Image entries (families `stable-diffusion` and `qwen-image-2.1`) carry
-`limits` and resolved `defaults`, see `POST /api/image`.
+sentence of the last failed download, cleared by the next one. An entry not
+in the list is `missing`, with no download error. `scanned_ms` is when every
+entry was last read; `free_bytes` is asked of the file system
+on each request (null when unknown).
+
+### `GET /api/checkpoints/<id>`
+
+`{"now_ms", "checkpoint"}`: one entry with every field: those of
+`/api/catalogue`, `family`, those of `/api/checkpoint-states`, `folders`
+(the snapshot folder of each source), and per task `voices`,
+`default_voice`, `sizes`, `limits` and `defaults` (below). The entry's files
+are read again first. 404 for an unknown id; `GET .../<id>/download` is 405.
+
+```json
+{"now_ms": ..., "checkpoint": {"id": "kokoro-82m", "group": "kokoro", "...": "...",
+  "family": "kokoro", "state": "on_disk", "disk_state": "on_disk",
+  "bytes_on_disk": 354495768, "job_id": null, "download_error": "",
+  "folders": ["/home/.../hexgrad/Kokoro-82M/main"],
+  "voices": [{"id": "af_heart", "name": "Heart", "accent": "American",
+    "gender": "female", "on_disk": true}], "default_voice": "af_heart",
+  "limits": {...}, "defaults": {...}}}
+```
+
+Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
+`POST /api/music`. `voices` and `default_voice` appear on speech entries,
+`sizes` on image entries. Image entries (families `stable-diffusion` and
+`qwen-image-2.1`) carry `limits` and resolved `defaults`, see
+`POST /api/image`. Speech voices, music defaults and image limits read the
+entry's files (`voices/<id>.pt`, `generation_config.json`, the image configs).
+
+### `GET /api/checkpoints` (to be removed)
+
+The reply the current page reads: `{"now_ms", "folder", "folder_bytes",
+"free_bytes", "scanned_ms", "loaded_checkpoint", "checkpoints": [...]}` with
+EVERY entry in the `GET /api/checkpoints/<id>` form. Each request asks for a
+rescan first (above), so the current page, which never sends `?rescan=1`,
+sees files other programs changed; the speech, music and image details read
+files per entry too, and the reply grows with the catalogue. It goes away once the page uses `/api/catalogue`,
+`/api/checkpoint-states` and `/api/checkpoints/<id>`.
 
 ### `POST /api/checkpoints/<id>/download`
 
@@ -981,7 +1154,7 @@ prefix and the handler receives the rest. The longest match wins.
 ```pascal
 procedure TWebUICheckpointFeature.RegisterRoutes();
 begin
-  Handler.AddRoute('GET', '/api/checkpoints', @HandleList);
+  Handler.AddRoute('GET', '/api/catalogue', @HandleCatalogue);
   Handler.AddRoute('POST', '/api/checkpoints/', @HandleAction);  // <id>/download
 end;
 ```

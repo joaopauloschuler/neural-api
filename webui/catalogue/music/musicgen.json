@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "group": "musicgen",
+  "name": "MusicGen",
+  "maker": "Meta",
+  "task": "music",
+  "family": "musicgen",
+  "licence_kind": "non-commercial",
+  "variants": [
+    {
+      "id": "musicgen-small",
+      "variant": "Small",
+      "name": "MusicGen Small",
+      "description": "Makes short instrumental music from a description.",
+      "recommended": true,
+      "size_bytes": 3494237175,
+      "licence": "Licence: non-commercial use only (CC BY-NC 4.0).",
+      "sources_from": "musicgen",
+      "defaults": {"seconds": 10}
+    }
+  ]
+}

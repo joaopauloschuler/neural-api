@@ -79,6 +79,8 @@ type
   public
     Handler: TWebUIHTTPHandler;
     procedure RegisterRoutes(); virtual; abstract;
+    // Adds the feature's fields to GET /api/system; nothing by default.
+    procedure AddSystemFields(Reply: TJSONObject); virtual;
   end;
 
   // A request that remembers whether its body was refused as too large.
@@ -267,6 +269,12 @@ begin
   end;
   if FPosition < 0 then FPosition := 0;
   Result := FPosition;
+end;
+
+{ TWebUIFeature }
+
+procedure TWebUIFeature.AddSystemFields(Reply: TJSONObject);
+begin
 end;
 
 { TWebUIHTTPConnection }
@@ -875,6 +883,8 @@ begin
 end;
 
 function TWebUIHTTPHandler.SystemJSON(): TJSONObject;
+var
+  FeaturePos: integer;
 begin
   Result := TJSONObject.Create([
     'program', csWebUIProgramName,
@@ -892,6 +902,8 @@ begin
   Result.Add('total_ram_bytes',
     KilobytesToBytesJSON(ReadProcFieldKB('/proc/meminfo', 'MemTotal')));
   Result.Add('loaded_checkpoint', JobSystem.CheckpointSlot.SnapshotJSON());
+  for FeaturePos := 0 to FFeatures.Count - 1 do
+    TWebUIFeature(FFeatures[FeaturePos]).AddSystemFields(Result);
 end;
 
 procedure TWebUIHTTPHandler.HandleSystem(ARequest: TFPHTTPConnectionRequest;

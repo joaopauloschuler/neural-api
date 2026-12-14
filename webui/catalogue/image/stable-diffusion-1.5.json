@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "group": "stable-diffusion-1.5",
+  "name": "Stable Diffusion 1.5",
+  "maker": "Runway",
+  "task": "image",
+  "family": "stable-diffusion",
+  "licence_kind": "other",
+  "variants": [
+    {
+      "id": "stable-diffusion-1.5",
+      "name": "Stable Diffusion 1.5",
+      "description": "Draws a 512 by 512 picture from a description.",
+      "recommended": true,
+      "size_bytes": 4266665305,
+      "ram_bytes": 4266665305,
+      "ram_bytes_is_lower_bound": true,
+      "licence": "Licence: CreativeML OpenRAIL-M; harmful or illegal uses are forbidden.",
+      "sources": [
+        {
+          "repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+          "files": [
+            "model_index.json", "scheduler/scheduler_config.json",
+            "text_encoder/config.json", "tokenizer/vocab.json",
+            "tokenizer/merges.txt", "unet/config.json", "vae/config.json"
+          ],
+          "optional_files": ["tokenizer/tokenizer_config.json", "tokenizer/special_tokens_map.json"],
+          "weights": [
+            "text_encoder/model", "unet/diffusion_pytorch_model",
+            "vae/diffusion_pytorch_model"
+          ]
+        }
+      ],
+      "sizes": [
+        {"name": "Square", "width": 512, "height": 512},
+        {"name": "Portrait", "width": 512, "height": 768},
+        {"name": "Landscape", "width": 768, "height": 512}
+      ]
+    }
+  ]
+}

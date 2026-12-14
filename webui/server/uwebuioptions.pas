@@ -40,8 +40,8 @@ const
   csWebUIDataEnvVar = 'NEURAL_API_WEBUI_DATA';
   // The data folder subtree served under /files/.
   csWebUIOutputsFolder = 'outputs';
-  // The checkpoint catalogue below the repository folder.
-  csWebUICatalogueRelativePath = 'webui/checkpoints.json';
+  // The checkpoint catalogue folder below the repository folder.
+  csWebUICatalogueRelativePath = 'webui/catalogue';
   // ChatServer flags the web UI takes for every chat checkpoint it loads
   // (ParseChatServerArgs reads them): without a value, then with one. The
   // flags of the engine settings are parsed apart (csWebUIEngineSettingFlags).
@@ -81,7 +81,7 @@ type
     CheckpointDir: string;   // '' = the neuralhfhub default (HubGetCacheDir)
     DataDir: string;         // absolute
     ClientDir: string;       // absolute; holds index.html
-    CatalogueFile: string;   // absolute; the checkpoint catalogue
+    CataloguePath: string;   // absolute; the catalogue folder or a version 1 file
     // Test hook: downloads go to this server instead of huggingface.co.
     TestHubEndpoint: string;
     // Test hook: the chat job waits this long after each token and each
@@ -111,13 +111,13 @@ type
 // NEURAL_API_WEBUI_DATA > $XDG_DATA_HOME/neural-api/webui >
 // ~/.local/share/neural-api/webui (the HubGetCacheDir resolution style).
 function WebUIDefaultDataDir(): string;
-// The file RelativePath ('/'-separated) below the current folder, else below
-// the executable's folder or one of its parents; '' when none has it.
-function FindWebUIFile(const RelativePath: string): string;
-// The folder of FindWebUIFile('webui/client/index.html'), or ''.
+// The file or folder RelativePath ('/'-separated) below the current folder,
+// else below the executable's folder or one of its parents; '' when none has it.
+function FindWebUIPath(const RelativePath: string): string;
+// The folder of FindWebUIPath('webui/client/index.html'), or ''.
 function WebUIDefaultClientDir(): string;
-// FindWebUIFile(csWebUICatalogueRelativePath), or ''.
-function WebUIDefaultCatalogueFile(): string;
+// FindWebUIPath(csWebUICatalogueRelativePath), or ''.
+function WebUIDefaultCataloguePath(): string;
 // Fills Opt from Args (ParamStr(1..)); false + Opt.ErrorMsg on a bad flag or
 // a client folder that cannot be found. Paths come back absolute.
 function ParseWebUIOptions(Args: TStrings; out Opt: TWebUIOptions): boolean;
@@ -171,16 +171,16 @@ begin
     DirectorySeparator + 'webui';
 end;
 
-function FindWebUIFile(const RelativePath: string): string;
+function FindWebUIPath(const RelativePath: string): string;
 var
   SearchDir, ParentDir, LocalRelativePath: string;
 
-  // StartDir/RelativePath when that file exists, else ''.
+  // StartDir/RelativePath when that file or folder exists, else ''.
   function FileBelow(const StartDir: string): string;
   begin
     Result := ExpandFileName(IncludeTrailingPathDelimiter(StartDir) +
       LocalRelativePath);
-    if not FileExists(Result) then Result := '';
+    if not (FileExists(Result) or DirectoryExists(Result)) then Result := '';
   end;
 
 begin
@@ -202,12 +202,12 @@ end;
 
 function WebUIDefaultClientDir(): string;
 begin
-  Result := ExtractFileDir(FindWebUIFile('webui/client/index.html'));
+  Result := ExtractFileDir(FindWebUIPath('webui/client/index.html'));
 end;
 
-function WebUIDefaultCatalogueFile(): string;
+function WebUIDefaultCataloguePath(): string;
 begin
-  Result := FindWebUIFile(csWebUICatalogueRelativePath);
+  Result := FindWebUIPath(csWebUICatalogueRelativePath);
 end;
 
 function ParseWebUIOptions(Args: TStrings; out Opt: TWebUIOptions): boolean;
@@ -281,7 +281,7 @@ begin
     Opt.CheckpointDir := '';
     Opt.DataDir := '';
     Opt.ClientDir := '';
-    Opt.CatalogueFile := '';
+    Opt.CataloguePath := '';
     Opt.TestHubEndpoint := '';
     Opt.TestChatTokenDelayMs := 0;
     Opt.TestStepDelayMs := 0;
@@ -346,10 +346,11 @@ begin
       else if Flag = '--catalogue' then
       begin
         if not TakeValue(Value) then exit;
-        Opt.CatalogueFile := ExpandFileName(Value);
-        if not FileExists(Opt.CatalogueFile) then
+        Opt.CataloguePath := ExcludeTrailingPathDelimiter(ExpandFileName(Value));
+        if not (FileExists(Opt.CataloguePath) or
+          DirectoryExists(Opt.CataloguePath)) then
         begin
-          Opt.ErrorMsg := '--catalogue ' + Opt.CatalogueFile + ' does not exist';
+          Opt.ErrorMsg := '--catalogue ' + Opt.CataloguePath + ' does not exist';
           exit;
         end;
       end
@@ -444,10 +445,10 @@ begin
         exit;
       end;
     end;
-    if (Opt.CatalogueFile = '') and not (Opt.ShowHelp or Opt.SelfTest) then
+    if (Opt.CataloguePath = '') and not (Opt.ShowHelp or Opt.SelfTest) then
     begin
-      Opt.CatalogueFile := WebUIDefaultCatalogueFile();
-      if Opt.CatalogueFile = '' then
+      Opt.CataloguePath := WebUIDefaultCataloguePath();
+      if Opt.CataloguePath = '' then
       begin
         Opt.ErrorMsg := 'cannot find the model list (' +
           csWebUICatalogueRelativePath + ') below the current folder or the' +
@@ -556,7 +557,9 @@ begin
   WriteLn('                         else ~/.local/share/neural-api/webui)');
   WriteLn('  --client-dir DIR       browser files (default: webui/client found below');
   WriteLn('                         the current folder or the program''s folder)');
-  WriteLn('  --catalogue FILE       the model list (default: ', csWebUICatalogueRelativePath);
+  WriteLn('  --catalogue PATH       the model list: a folder of <task>/<group>.json');
+  WriteLn('                         files or one version 1 file (default: ',
+    csWebUICatalogueRelativePath, ',');
   WriteLn('                         found like --client-dir)');
   WriteLn('  --test-hub-endpoint URL  download from this test server instead of');
   WriteLn('                         huggingface.co and GitHub (for UI checks)');

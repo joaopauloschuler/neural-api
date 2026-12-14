@@ -6,7 +6,7 @@ generated files of the data folder under /files/. There is no login: it
 listens on 127.0.0.1 by default, so only this computer can reach it.
 
   WebUIServer [--host 127.0.0.1] [--port 8090] [--checkpoint-dir DIR]
-              [--data-dir DIR] [--client-dir DIR] [--catalogue FILE]
+              [--data-dir DIR] [--client-dir DIR] [--catalogue PATH]
               [--debug-endpoints] [--test-hub-endpoint URL]
 
 The job system (webui/server/uwebuijobs.pas) runs compute jobs one at a time
@@ -135,7 +135,7 @@ begin
   // Every Halt comes before the job system exists: no worker thread is left.
   Catalogue := TWebUICheckpointCatalogue.Create;
   try
-    Catalogue.LoadFromFile(Opt.CatalogueFile);
+    Catalogue.LoadFromPath(Opt.CataloguePath);
   except
     on E: EWebUICatalogueError do
     begin
@@ -183,7 +183,7 @@ begin
       WriteLn('Outputs:           removed ', StaleTempCount + OrphanCount,
         ' unfinished file(s) of an earlier run');
     WriteLn('Browser files:     ', Opt.ClientDir);
-    WriteLn('Model list:        ', Opt.CatalogueFile, ' (', Catalogue.Count(),
+    WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
     if Opt.TestHubEndpoint <> '' then
       WriteLn('Test downloads:    ', Opt.TestHubEndpoint,

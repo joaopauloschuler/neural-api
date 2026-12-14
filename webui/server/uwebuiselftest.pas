@@ -616,14 +616,69 @@ begin
   ReplyText := HttpCall(Method, URL, RequestBody, Code, Headers);
 end;
 
+var
+  // The entry ScanReadHook gives its files while a scan runs.
+  ScanHookCatalogue: TWebUICheckpointCatalogue;
+  ScanHookEntry: TWebUICheckpointEntry;
+
+// TWebUICheckpointCatalogue.OnScanRead, once: an event refresh between the
+// scan's disk reads and their storing (the scan must not overwrite it).
+procedure ScanReadHook;
+var
+  FileHandle: THandle;
+  FilePos: integer;
+  FileName, Content: string;
+begin
+  ScanHookCatalogue.OnScanRead := nil;
+  Content := 'x';
+  for FilePos := 0 to High(ScanHookEntry.Sources[0].FileNames) do
+  begin
+    FileName := HubLocalPath(ScanHookEntry.Sources[0].RepoId,
+      ScanHookEntry.Sources[0].FileNames[FilePos]);
+    ForceDirectories(ExtractFileDir(FileName));
+    FileHandle := FileCreate(FileName);
+    FileWrite(FileHandle, Content[1], Length(Content));
+    FileClose(FileHandle);
+  end;
+  ScanHookCatalogue.RefreshEntryDiskStates(ScanHookEntry);
+end;
+
+// The text of an HTTP/1.1 POST of Body (JSON) to Path on 127.0.0.1:Port.
+function RawPostText(Port: integer; const Path, Body: string): string;
+begin
+  Result := 'POST ' + Path + ' HTTP/1.1'#13#10 +
+    Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+    'Content-Type: application/json'#13#10 +
+    Format('Content-Length: %d'#13#10#13#10, [Length(Body)]) + Body;
+end;
+
+// Reads Socket into Text until Text holds Marker ('' = until the server
+// closes the connection); the last Read result (> 0 when Marker stopped it).
+type
+  TRawReadBuffer = array[0..4095] of char;
+
+function RawReadUntil(Socket: TInetSocket; var Text: string;
+  const Marker: string): integer;
+var
+  Buffer: TRawReadBuffer;
+  Chunk: string;
+begin
+  Buffer := Default(TRawReadBuffer);
+  repeat
+    Result := Socket.Read(Buffer, SizeOf(Buffer));
+    if Result > 0 then
+    begin
+      SetString(Chunk, PChar(@Buffer[0]), Result);
+      Text := Text + Chunk;
+    end;
+  until (Result <= 0) or ((Marker <> '') and (Pos(Marker, Text) > 0));
+end;
+
 // Sends RequestText as is to 127.0.0.1:Port and returns the whole reply (the
 // server closes the connection after it); for headers TFPHTTPClient fixes.
 function RawHttpExchange(Port: integer; const RequestText: string): string;
 var
   Socket: TInetSocket;
-  Buffer: array[0..4095] of char;
-  ReadCount: integer;
-  Chunk: string;
 begin
   Result := '';
   try
@@ -631,14 +686,7 @@ begin
     try
       Socket.IOTimeout := 5000;
       Socket.WriteBuffer(RequestText[1], Length(RequestText));
-      repeat
-        ReadCount := Socket.Read(Buffer, SizeOf(Buffer));
-        if ReadCount > 0 then
-        begin
-          SetString(Chunk, PChar(@Buffer[0]), ReadCount);
-          Result := Result + Chunk;
-        end;
-      until ReadCount <= 0;
+      RawReadUntil(Socket, Result, '');
     finally
       Socket.Free;
     end;
@@ -1733,8 +1781,8 @@ function RunWebUISelfTest(): integer;
       ('"ids": ["af_heart", "bf_emma"]', '"ids": ["bf_emma"]', 'field "default" must be one of'),
       ('"sources": [{"repo": "test/fake2"', '"sources": [{"repox": "test/fake2"',
         'entry 3 ("fake-c"), sources item 1, field "repox" is not known'),
-      ('"version": 1', '"version": 2', 'top level, field "version" must be 1'),
-      ('"version": 1,', '', 'top level, field "version" must be 1'),
+      ('"version": 1', '"version": 3', 'top level, field "version" must be 1.'),
+      ('"version": 1,', '', 'top level, field "version" must be 1.'),
       ('"version": 1', '"version": 1, "extra": 0', 'top level, field "extra" is not known'),
       ('"id": "fake-b"', '"id": ".."', 'field "id" must not be "." or ".."'),
       ('"size_bytes": 50000', '"size_bytes": 50000.5', 'field "size_bytes" must be a whole number'),
@@ -1749,7 +1797,7 @@ function RunWebUISelfTest(): integer;
     CaseIndex, RepoPos: integer;
     ErrorText: string;
     AllMessages, IsSame: boolean;
-    MusicEntry, SpeechEntry: TWebUICheckpointEntry;
+    MusicEntry, SpeechEntry, QwenSmallEntry, QwenLargeEntry: TWebUICheckpointEntry;
     RepoFiles: TMusicGenRepoFilesArray;
     ItemList: TWebUICheckpointItems;
     ItemPos: integer;
@@ -1772,6 +1820,15 @@ function RunWebUISelfTest(): integer;
     end;
     Check(AllMessages, Format('catalogue: %d malformed catalogues each name the' +
       ' entry and the field', [Length(csBadCases)]));
+    ErrorText := CatalogueError('{"version": 2, "group": "g", "name": "G",' +
+      ' "maker": "M", "task": "chat", "family": "chat-engine", "description":' +
+      ' "d", "licence_kind": "open", "variants": [{"id": "g-1", "name": "G",' +
+      ' "recommended": true, "size_bytes": 5, "sources": [{"repo": "t/g",' +
+      ' "files": ["x"]}]}]}');
+    Check(Pos('test.json: this is a version 2 file (one group), which is read' +
+      ' only inside a catalogue folder', ErrorText) = 1,
+      'catalogue: a lone version 2 file is refused, pointing at the folder: ' +
+      ErrorText);
     ErrorText := CatalogueError(TestCatalogueText(', {"id": "fake-f", "name": "F",' +
       ' "task": "image", "family": "stable-diffusion", "description": "d", "recommended": true,' +
       ' "size_bytes": 5, "sources": [{"repo": "t/e", "files": ["x"]}]}', '', ''));
@@ -1781,7 +1838,7 @@ function RunWebUISelfTest(): integer;
     try
       ErrorText := '';
       try
-        Catalogue.LoadFromFile(WebUIDefaultCatalogueFile());
+        Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
       except
         on E: Exception do ErrorText := E.Message;
       end;
@@ -1790,8 +1847,25 @@ function RunWebUISelfTest(): integer;
         (Catalogue.Recommended('speech') <> nil) and
         (Catalogue.Recommended('music') <> nil) and
         (Catalogue.Recommended('image') <> nil),
-        Format('catalogue: webui/checkpoints.json loads (%d models, one' +
+        Format('catalogue: the folder webui/catalogue loads (%d models, one' +
         ' recommended per task) %s', [Catalogue.Count(), ErrorText]));
+      QwenLargeEntry := Catalogue.FindById('qwen2.5-3b-instruct');
+      QwenSmallEntry := Catalogue.FindById('qwen2.5-0.5b-instruct');
+      Check((QwenLargeEntry <> nil) and (QwenSmallEntry <> nil) and
+        (QwenLargeEntry.GroupId = 'qwen2.5-instruct') and
+        (QwenSmallEntry.GroupId = 'qwen2.5-instruct') and
+        (QwenLargeEntry.GroupName = 'Qwen2.5 Instruct') and
+        (QwenLargeEntry.Variant = '3B') and (QwenLargeEntry.Maker = 'Qwen') and
+        (QwenLargeEntry.LicenceKind = 'non-commercial') and
+        (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
+        (Catalogue.EntryAt(0) = QwenSmallEntry) and
+        (Catalogue.EntryAt(Catalogue.Count() - 1).Task = 'image') and
+        (Catalogue.FindById('qwen3-0.6b') <> nil) and
+        (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
+        (Length(Catalogue.Version) = 16),
+        'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
+        ' open licence with non-commercial; chat first, image last; Qwen3 has' +
+        ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
       IsSame := (MusicEntry <> nil) and
@@ -1827,6 +1901,440 @@ function RunWebUISelfTest(): integer;
     finally
       Catalogue.Free;
     end;
+  end;
+
+  // A catalogue folder of 3000 entries in a temp folder: load time, reply
+  // sizes, no disk read per entry for /api/catalogue, the state list, errors.
+  procedure CatalogueFolderChecks(const ClientDir: string);
+  const
+    csChatGroupCount = 999;
+    // Changes to the text of GroupText('chat', ..., 'g0002', ...).
+    csBadGroupCases: array[0..7, 0..2] of string = (
+      ('"variant": "2B",', '"variant": "2B", "group": "x",', 'variant 2, field "group" is not known'),
+      ('"maker": "Maker",', '', 'top level, field "maker" is missing'),
+      ('"licence_kind": "open"', '"licence_kind": "free"', 'variant 1 ("g0002-v1"), field "licence_kind" must be "open"'),
+      ('"licence_kind": "open",', '', 'variant 1 ("g0002-v1"), field "licence_kind" is missing'),
+      ('"group": "g0002"', '"group": "G G"', 'top level, field "group" may hold only'),
+      ('"variants": [', '"variants": [], "sources": [', 'field "variants" must be a list with at least one'),
+      ('"id": "g0002-v2"', '"id": "g0002-v1"', 'variant 2 ("g0002-v1"), field "id" is used by an earlier entry'),
+      ('"size_bytes": 1000, ', '', 'variant 1 ("g0002-v1"), field "size_bytes" is missing'));
+  var
+    Opt: TWebUIOptions;
+    Catalogue: TWebUICheckpointCatalogue;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    TempRoot, CacheRoot, OldCacheDir, Folder, BaseURL, Headers, Body,
+      ErrorText, CatalogueBody, GoodText, BadFile: string;
+    Code, Port, GroupPos: integer;
+    StartTick: QWord;
+    LoadMs, FirstStatesMs, CatalogueMs, StatesMs, RescanMs: QWord;
+    ScanCount, FolderBytesBefore, FolderBytesAfter, PartBytes, ScannedMs: int64;
+    CaseIndex: integer;
+    AllMessages: boolean;
+    PartFile: string;
+    BytesOnDisk: int64;
+    Reply: TJSONObject;
+    Entry, OtherEntry: TWebUICheckpointEntry;
+
+    function GroupFileName(const Task, GroupId: string): string;
+    begin
+      Result := Folder + PathDelim + Task + PathDelim + GroupId + '.json';
+    end;
+
+    // A group of VariantCount variants <GroupId>-v<n>, each with the files
+    // config.json and w.bin in the repo synthetic/<id>; Extra goes on the group.
+    function GroupText(const Task, Family, GroupId, Extra: string;
+      VariantCount: integer; IsRecommended: boolean): string;
+    var
+      VariantPos: integer;
+      VariantId: string;
+    begin
+      Result := Format('{"version": 2, "group": "%s", "name": "Group %s",' +
+        ' "maker": "Maker", "task": "%s", "family": "%s", "description":' +
+        ' "A synthetic model.", "licence_kind": "open"%s, "variants": [',
+        [GroupId, GroupId, Task, Family, Extra]);
+      for VariantPos := 1 to VariantCount do
+      begin
+        VariantId := Format('%s-v%d', [GroupId, VariantPos]);
+        if VariantPos > 1 then Result := Result + ',';
+        Result := Result + Format('{"id": "%s", "variant": "%dB", "name":' +
+          ' "Model %s", "recommended": %s, "size_bytes": 1000, "sources":' +
+          ' [{"repo": "synthetic/%s", "files": ["config.json", "w.bin"]}]',
+          [VariantId, VariantPos, VariantId,
+          BoolToStr(IsRecommended and (VariantPos = 1), 'true', 'false'),
+          VariantId]);
+        // One variant with its own licence, as Qwen2.5 3B has.
+        if (GroupId = 'g0001') and (VariantPos = 2) then
+          Result := Result + ', "licence": "Licence: L.", "licence_kind":' +
+            ' "non-commercial"';
+        Result := Result + '}';
+      end;
+      Result := Result + ']}';
+    end;
+
+    // The files of VariantId in the test cache: both (true) or config.json.
+    procedure PutFiles(const VariantId: string; IsComplete: boolean);
+    begin
+      WriteTextFile(HubLocalPath('synthetic/' + VariantId, 'config.json'), '{}');
+      if IsComplete then
+        WriteTextFile(HubLocalPath('synthetic/' + VariantId, 'w.bin'), 'w');
+    end;
+
+    // Loads Folder into a new catalogue; '' when it loads, else the message.
+    function FolderError(): string;
+    var
+      LoadedCatalogue: TWebUICheckpointCatalogue;
+    begin
+      Result := '';
+      LoadedCatalogue := TWebUICheckpointCatalogue.Create;
+      try
+        try
+          LoadedCatalogue.LoadFromPath(Folder);
+        except
+          on E: EWebUICatalogueError do Result := E.Message;
+        end;
+      finally
+        LoadedCatalogue.Free;
+      end;
+    end;
+
+    // The ids in the "checkpoints" of Text, "id=state;" each.
+    function ListedStates(const Text: string): string;
+    var
+      Parsed: TJSONObject;
+      EntryPos: integer;
+    begin
+      Result := '';
+      Parsed := ParseJSONObject(Text);
+      try
+        if (Parsed = nil) or not (Parsed.Find('checkpoints') is TJSONArray) then
+          exit;
+        for EntryPos := 0 to Parsed.Arrays['checkpoints'].Count - 1 do
+          Result := Result + Parsed.Arrays['checkpoints'].Objects[EntryPos].Get(
+            'id', '') + '=' + Parsed.Arrays['checkpoints'].Objects[EntryPos].Get(
+            'state', '') + ';';
+      finally
+        Parsed.Free;
+      end;
+    end;
+
+  begin
+    Reply := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-folder-%d', [GetProcessID()]);
+    Folder := TempRoot + PathDelim + 'catalogue';
+    OldCacheDir := HubGetCacheDir;
+    CacheRoot := UseTestCacheDir(TempRoot);
+    for GroupPos := 1 to csChatGroupCount do
+      WriteTextFile(GroupFileName('chat', Format('g%.4d', [GroupPos])),
+        GroupText('chat', 'chat-engine', Format('g%.4d', [GroupPos]), '', 3,
+        GroupPos = 1));
+    WriteTextFile(GroupFileName('speech', 'voice'), GroupText('speech', 'kokoro',
+      'voice', ', "voices": {"default": "af_heart", "ids": ["af_heart"]}', 1,
+      true));
+    WriteTextFile(GroupFileName('music', 'tune'), GroupText('music', 'musicgen',
+      'tune', '', 1, true));
+    WriteTextFile(GroupFileName('image', 'picture'), GroupText('image',
+      'stable-diffusion', 'picture', '', 1, true));
+    PutFiles('g0005-v1', true);
+    PutFiles('g0007-v2', true);
+    PutFiles('g0009-v3', false);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    StartTick := GetTickCount64();
+    ErrorText := '';
+    try
+      Catalogue.LoadFromPath(Folder);
+    except
+      on E: Exception do ErrorText := E.Message;
+    end;
+    LoadMs := GetTickCount64() - StartTick;
+    Entry := Catalogue.FindById('g0001-v2');
+    OtherEntry := Catalogue.FindById('g0001-v1');
+    Check((ErrorText = '') and (Catalogue.Count() = 3000) and
+      (Catalogue.EntryAt(0) = OtherEntry) and
+      (Catalogue.EntryAt(2999).Id = 'picture-v1') and (Entry <> nil) and
+      (Entry.GroupId = 'g0001') and (Entry.GroupName = 'Group g0001') and
+      (Entry.Variant = '2B') and (Entry.Maker = 'Maker') and
+      (Entry.Description = 'A synthetic model.') and
+      (Entry.LicenceKind = 'non-commercial') and (Entry.Licence = 'Licence: L.')
+      and (OtherEntry.LicenceKind = 'open') and (OtherEntry.Licence = '') and
+      not Entry.IsAddedByUser,
+      Format('catalogue folder: 1002 group files, %d entries load in %d ms in' +
+      ' order (chat files by name, image last); group fields reach each' +
+      ' variant, a variant''s licence replaces the group''s %s',
+      [Catalogue.Count(), LoadMs, ErrorText]));
+    // Every ?rescan=1 below reads the disk; the interval has its own check.
+    Catalogue.RescanMinIntervalMs := 0;
+    Port := FindFreeLoopbackPort();
+    BaseURL := Format('http://127.0.0.1:%d', [Port]);
+    Opt := Default(TWebUIOptions);
+    Opt.Host := '127.0.0.1';
+    Opt.Port := Port;
+    Opt.DataDir := TempRoot + '/data';
+    Opt.ClientDir := ClientDir;
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+    ServerThread.Start;
+    try
+      StartTick := GetTickCount64();
+      repeat
+        HttpCall('GET', BaseURL + '/api/system', '', Code, Headers);
+        if Code = 200 then break;
+        Sleep(50);
+      until GetTickCount64() - StartTick > 3000;
+      ScanCount := Catalogue.EntryScanCount();
+      StartTick := GetTickCount64();
+      Body := HttpCall('GET', BaseURL + '/api/checkpoint-states', '', Code, Headers);
+      FirstStatesMs := GetTickCount64() - StartTick;
+      Check((Code = 200) and (ScanCount = 0) and
+        (Catalogue.EntryScanCount() = 3000) and (ListedStates(Body) =
+        'g0005-v1=on_disk;g0007-v2=on_disk;g0009-v3=partial;'),
+        Format('catalogue folder: the first GET /api/checkpoint-states reads' +
+        ' each entry once (%d reads, %d ms) and lists only the 3 entries that' +
+        ' are not missing (%d bytes): %s', [Catalogue.EntryScanCount(),
+        FirstStatesMs, Length(Body), ListedStates(Body)]));
+      ScanCount := Catalogue.EntryScanCount();
+      StartTick := GetTickCount64();
+      CatalogueBody := HttpCall('GET', BaseURL + '/api/catalogue', '', Code,
+        Headers);
+      CatalogueMs := GetTickCount64() - StartTick;
+      Reply := ParseJSONObject(CatalogueBody);
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Get('catalogue_version', '') = Catalogue.Version) and
+        (Reply.Find('checkpoints') is TJSONArray) and
+        (Reply.Arrays['checkpoints'].Count = 3000) and
+        (Reply.Arrays['checkpoints'].Objects[1].Get('licence_kind', '') =
+        'non-commercial') and
+        (Reply.Arrays['checkpoints'].Objects[1].Get('group', '') = 'g0001') and
+        (Reply.Arrays['checkpoints'].Objects[1].Get('repo', '') =
+        'synthetic/g0001-v2') and
+        (Reply.Arrays['checkpoints'].Objects[1].Find('state') = nil) and
+        not Reply.Arrays['checkpoints'].Objects[1].Get('added_by_user', true) and
+        (Pos('ETag: "' + Catalogue.Version + '"', Headers) > 0) and
+        (Catalogue.EntryScanCount() = ScanCount),
+        Format('catalogue folder: GET /api/catalogue lists 3000 entries without' +
+        ' state in %d bytes (%d ms) with an ETag and reads no entry''s files',
+        [Length(CatalogueBody), CatalogueMs]));
+      FreeAndNil(Reply);
+      Body := HttpCallWithHeaders('GET', BaseURL + '/api/catalogue', '',
+        ['If-None-Match: "' + Catalogue.Version + '"'], Code, Headers);
+      Check((Code = 304) and (Body = ''),
+        'catalogue folder: GET /api/catalogue with the ETag in If-None-Match' +
+        ' is 304 without a body');
+      Reply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/system', '', Code,
+        Headers));
+      Check((Reply <> nil) and (Reply.Get('catalogue_version', '') =
+        Catalogue.Version), 'catalogue folder: GET /api/system has the' +
+        ' catalogue_version');
+      FreeAndNil(Reply);
+
+      PutFiles('g0500-v1', true);
+      StartTick := GetTickCount64();
+      Body := HttpCall('GET', BaseURL + '/api/checkpoint-states', '', Code, Headers);
+      StatesMs := GetTickCount64() - StartTick;
+      Check((Code = 200) and (Pos('g0500', Body) = 0) and
+        (Catalogue.EntryScanCount() = ScanCount),
+        Format('catalogue folder: GET /api/checkpoint-states serves the stored' +
+        ' states (%d ms, no entry read): a file another program wrote does not' +
+        ' show yet', [StatesMs]));
+      StartTick := GetTickCount64();
+      Body := HttpCall('GET', BaseURL + '/api/checkpoint-states?rescan=1', '',
+        Code, Headers);
+      RescanMs := GetTickCount64() - StartTick;
+      Check((Code = 200) and (Pos('g0500-v1=on_disk;', ListedStates(Body)) > 0)
+        and (Catalogue.EntryScanCount() = ScanCount + 3000),
+        Format('catalogue folder: ?rescan=1 reads every entry again (%d ms) and' +
+        ' shows it: %s', [RescanMs, ListedStates(Body)]));
+      HttpCall('GET', BaseURL + '/api/checkpoint-states?rescan=yes', '', Code,
+        Headers);
+      Check(Code = 400, 'catalogue folder: ?rescan other than 1 is 400');
+      Catalogue.RescanMinIntervalMs := 60000;
+      ScanCount := Catalogue.EntryScanCount();
+      HttpCall('GET', BaseURL + '/api/checkpoint-states?rescan=1', '', Code, Headers);
+      HttpCall('GET', BaseURL + '/api/checkpoints', '', Code, Headers);
+      Check((Code = 200) and not Catalogue.RescanAll() and
+        (Catalogue.EntryScanCount() = ScanCount),
+        'catalogue folder: a rescan asked for within the interval of the last' +
+        ' one (?rescan=1, the old list, RescanAll) reuses its result');
+      Catalogue.RescanMinIntervalMs := 0;
+      ScanHookCatalogue := Catalogue;
+      ScanHookEntry := Catalogue.FindById('g0600-v1');
+      Catalogue.OnScanRead := @ScanReadHook;
+      Check(Catalogue.RescanAll() and (Catalogue.OnScanRead = nil) and
+        (Catalogue.StoredDiskState(ScanHookEntry, BytesOnDisk) = wdsOnDisk),
+        'catalogue folder: a refresh between a scan''s disk reads and their' +
+        ' storing is kept (the scan read the entry as missing)');
+      Catalogue.ReadScanTotals(FolderBytesBefore, ScannedMs);
+      PutFiles('g0700-v1', true);
+      PartFile := HubLocalPath('synthetic/g0701-v1', 'w.bin') + '.part';
+      WriteTextFile(PartFile, '12345');
+      Catalogue.RefreshEntryDiskStates(Catalogue.FindById('g0700-v1'));
+      Catalogue.RefreshEntryDiskStates(Catalogue.FindById('g0701-v1'));
+      Catalogue.ReadScanTotals(FolderBytesAfter, ScannedMs);
+      PartBytes := FolderBytesAfter - FolderBytesBefore;
+      // The two new files and the .part file, as written (line ends differ).
+      Body := Format('%d, %d', [FileByteCount(HubLocalPath('synthetic/g0700-v1',
+        'config.json')) + FileByteCount(HubLocalPath('synthetic/g0700-v1',
+        'w.bin')), FileByteCount(PartFile)]);
+      DeleteFile(PartFile);
+      Catalogue.RefreshEntryDiskStates(Catalogue.FindById('g0701-v1'));
+      Catalogue.ReadScanTotals(FolderBytesAfter, ScannedMs);
+      Check(Format('%d, %d', [FolderBytesAfter - FolderBytesBefore,
+        PartBytes - (FolderBytesAfter - FolderBytesBefore)]) = Body,
+        Format('catalogue folder: folder_bytes follows refreshes: + the two' +
+        ' new files, + a .part file, - it again when it goes (%d and %d;' +
+        ' expected %s)', [FolderBytesAfter - FolderBytesBefore, PartBytes, Body]));
+      Reply := ParseJSONObject(HttpCall('GET', BaseURL +
+        '/api/checkpoints/g0001-v2', '', Code, Headers));
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Find('checkpoint') is TJSONObject) and
+        (Reply.Objects['checkpoint'].Get('variant', '') = '2B') and
+        (Reply.Objects['checkpoint'].Get('family', '') = 'chat-engine') and
+        (Reply.Objects['checkpoint'].Get('state', '') = 'missing') and
+        (Reply.Objects['checkpoint'].Find('folders') is TJSONArray),
+        'catalogue folder: GET /api/checkpoints/<id> gives one entry with its' +
+        ' state and folders');
+      FreeAndNil(Reply);
+      HttpCall('GET', BaseURL + '/api/checkpoints/nope', '', Code, Headers);
+      Check(Code = 404, 'catalogue folder: GET /api/checkpoints/<unknown id> is 404');
+      HttpCall('GET', BaseURL + '/api/checkpoints/g0001-v2/download', '', Code,
+        Headers);
+      Check((Code = 405) and (Pos('Allow: POST', Headers) > 0),
+        'catalogue folder: GET of /api/checkpoints/<id>/download is 405');
+    finally
+      FreeAndNil(Reply);
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      Handler.Free;
+      JobSystem.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+    end;
+
+    // Each bad file is named; the folder is whole again after each case.
+    BadFile := GroupFileName('chat', 'g0002');
+    GoodText := GroupText('chat', 'chat-engine', 'g0002', '', 3, false);
+    WriteTextFile(BadFile, '{"version": 2,');
+    ErrorText := FolderError();
+    Check(Pos(BadFile + ' is not valid JSON', ErrorText) = 1,
+      'catalogue folder: broken JSON names the file: ' + ErrorText);
+    WriteTextFile(BadFile, StringReplace(GoodText, '"maker"', '"colour": 1,' +
+      ' "maker"', []));
+    ErrorText := FolderError();
+    Check(Pos(BadFile + ': top level, field "colour" is not known', ErrorText) = 1,
+      'catalogue folder: an unknown field names the file and the field: ' +
+      ErrorText);
+    WriteTextFile(BadFile, StringReplace(GoodText, '"id": "g0002-v3"',
+      '"id": "g0001-v3"', []));
+    ErrorText := FolderError();
+    Check((Pos(BadFile + ': variant 3 ("g0001-v3"), field "id" is used in ' +
+      GroupFileName('chat', 'g0001') + ' too', ErrorText) = 1),
+      'catalogue folder: an id in two files names both files: ' + ErrorText);
+    WriteTextFile(BadFile, StringReplace(GoodText, '"group": "g0002"',
+      '"group": "g0003"', []));
+    ErrorText := FolderError();
+    Check(Pos(BadFile + ': top level, field "group" must be "g0002", the file' +
+      ' name without .json', ErrorText) = 1,
+      'catalogue folder: a group that is not the file name is refused: ' +
+      ErrorText);
+    WriteTextFile(BadFile, StringReplace(GoodText, '"recommended": false',
+      '"recommended": true', []));
+    ErrorText := FolderError();
+    Check((Pos('task "chat" has 2 entries marked "recommended" ("g0001-v1" in ' +
+      GroupFileName('chat', 'g0001') + ', "g0002-v1" in ' + BadFile + ')',
+      ErrorText) > 0), 'catalogue folder: two recommended entries in two files' +
+      ' name both: ' + ErrorText);
+    WriteTextFile(BadFile, TestCatalogueText('', '', ''));
+    ErrorText := FolderError();
+    Check(Pos(BadFile + ': top level, field "version" must be 2 in a catalogue' +
+      ' folder', ErrorText) = 1, 'catalogue folder: a version 1 file inside the' +
+      ' folder is refused: ' + ErrorText);
+    WriteTextFile(BadFile, GoodText);
+    WriteTextFile(GroupFileName('music', 'g0002'), StringReplace(GroupText(
+      'music', 'musicgen', 'g0002', '', 1, false), '"id": "g0002-v1"',
+      '"id": "tune-2"', []));
+    ErrorText := FolderError();
+    DeleteFile(GroupFileName('music', 'g0002'));
+    Check(Pos('the group "g0002" is in ' + BadFile + ' and in ' +
+      GroupFileName('music', 'g0002'), ErrorText) > 0,
+      'catalogue folder: one group in two task folders names both files: ' +
+      ErrorText);
+    WriteTextFile(GroupFileName('image', 'wrong-task'), GroupText('chat',
+      'chat-engine', 'wrong-task', '', 1, false));
+    ErrorText := FolderError();
+    DeleteFile(GroupFileName('image', 'wrong-task'));
+    Check(Pos(GroupFileName('image', 'wrong-task') + ': top level, field' +
+      ' "task" must be "image", the name of its folder', ErrorText) = 1,
+      'catalogue folder: a file in another task''s folder is refused: ' +
+      ErrorText);
+    ForceDirectories(Folder + PathDelim + 'video');
+    ErrorText := FolderError();
+    RemoveDir(Folder + PathDelim + 'video');
+    Check((Pos(Folder + ': the folder "video" is not a task', ErrorText) = 1) and
+      (FolderError() = ''), 'catalogue folder: a folder that is not a task is' +
+      ' refused; the folder loads again once whole: ' + ErrorText);
+    AllMessages := true;
+    for CaseIndex := 0 to High(csBadGroupCases) do
+    begin
+      WriteTextFile(BadFile, StringReplace(GoodText, csBadGroupCases[CaseIndex, 0],
+        csBadGroupCases[CaseIndex, 1], []));
+      ErrorText := FolderError();
+      if Pos(BadFile + ': ' , ErrorText) <> 1 then AllMessages := false;
+      if Pos(csBadGroupCases[CaseIndex, 2], ErrorText) = 0 then
+      begin
+        AllMessages := false;
+        WriteLn('  group case ', CaseIndex + 1, ': "', ErrorText, '"');
+      end;
+    end;
+    WriteTextFile(BadFile, GoodText);
+    Check(AllMessages, Format('catalogue folder: %d malformed groups each name' +
+      ' the file, the variant and the field', [Length(csBadGroupCases)]));
+    ForceDirectories(Folder + PathDelim + '.git' + PathDelim + 'objects');
+    ForceDirectories(Folder + PathDelim + '__MACOSX' + PathDelim + 'chat');
+    WriteTextFile(Folder + PathDelim + '.DS_Store', 'x');
+    WriteTextFile(Folder + PathDelim + 'chat' + PathDelim + '._g0001.json', 'x');
+    WriteTextFile(Folder + PathDelim + 'chat' + PathDelim + '.#g0002.json', 'x');
+    WriteTextFile(Folder + PathDelim + 'chat' + PathDelim + 'notes.txt', 'x');
+    ErrorText := FolderError();
+    Check(ErrorText = '', 'catalogue folder: hidden names (.git, .DS_Store,' +
+      ' ._x.json, .#x.json), __MACOSX and files not ending in .json are' +
+      ' ignored: ' + ErrorText);
+    RemoveTree(Folder + PathDelim + '.git');
+    RemoveTree(Folder + PathDelim + '__MACOSX');
+    DeleteFile(Folder + PathDelim + '.DS_Store');
+    DeleteFile(Folder + PathDelim + 'chat' + PathDelim + '._g0001.json');
+    DeleteFile(Folder + PathDelim + 'chat' + PathDelim + '.#g0002.json');
+    DeleteFile(Folder + PathDelim + 'chat' + PathDelim + 'notes.txt');
+    RenameFile(Folder + PathDelim + 'music', Folder + PathDelim + 'Music');
+    WriteTextFile(Folder + PathDelim + 'Music' + PathDelim + 'Tune2.json',
+      GroupText('music', 'musicgen', 'tune2', '', 1, false));
+    ErrorText := FolderError();
+    DeleteFile(Folder + PathDelim + 'Music' + PathDelim + 'Tune2.json');
+    RenameFile(Folder + PathDelim + 'Music', Folder + PathDelim + 'music');
+    Check(ErrorText = '', 'catalogue folder: task folder and file names match' +
+      ' letter case aside (Music/Tune2.json for group "tune2"): ' + ErrorText);
+    if DirectoryExists(Folder + PathDelim + 'IMAGE') then
+      Skip('catalogue folder: two folders of one task in other letter case are' +
+        ' refused', 'the file system ignores letter case')
+    else
+    begin
+      ForceDirectories(Folder + PathDelim + 'IMAGE');
+      ErrorText := FolderError();
+      RemoveDir(Folder + PathDelim + 'IMAGE');
+      Check(Pos('the folders "', ErrorText) > 0,
+        'catalogue folder: two folders of one task in other letter case are' +
+        ' refused: ' + ErrorText);
+    end;
+    RemoveTree(CacheRoot);
+    RemoveTree(TempRoot);
   end;
 
   procedure CheckpointLoopbackChecks(const ClientDir: string);
@@ -1883,6 +2391,30 @@ function RunWebUISelfTest(): integer;
       if EntryObject = nil then Result := '' else Result := EntryObject.Get('state', '');
     end;
 
+    // The ids, states and download errors of GET /api/checkpoint-states,
+    // "id=state=error;" each.
+    function StatesText(): string;
+    var
+      StatesReply: TJSONObject;
+      Entries: TJSONArray;
+      EntryPos: integer;
+    begin
+      Result := '';
+      StatesReply := ParseJSONObject(HttpCall('GET', BaseURL +
+        '/api/checkpoint-states', '', Code, Headers));
+      try
+        if (StatesReply = nil) or not (StatesReply.Find('checkpoints') is TJSONArray)
+        then exit;
+        Entries := StatesReply.Arrays['checkpoints'];
+        for EntryPos := 0 to Entries.Count - 1 do
+          Result := Result + Entries.Objects[EntryPos].Get('id', '') + '=' +
+            Entries.Objects[EntryPos].Get('state', '') + '=' +
+            Entries.Objects[EntryPos].Get('download_error', '') + ';';
+      finally
+        StatesReply.Free;
+      end;
+    end;
+
     function JobSnapshot(Id: integer): TJSONObject;
     var
       JobReply: TJSONObject;
@@ -1936,6 +2468,8 @@ function RunWebUISelfTest(): integer;
     ForceDirectories(OutsideDir);
     Catalogue := TWebUICheckpointCatalogue.Create;
     Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+    // The old list reads files this test writes at every request.
+    Catalogue.RescanMinIntervalMs := 0;
     SlotEventLog := TStringList.Create;
     Loader := TBlockingLoader.Create;
     Port := FindFreeLoopbackPort();
@@ -1978,6 +2512,9 @@ function RunWebUISelfTest(): integer;
         (EntryObject.Get('bytes_on_disk', int64(-1)) = 0),
         'models: a .part file does not count');
       WriteTextFile(FakePath('test/fake', 'config.json'), '{}');
+      Check(StatesText() = '', 'models: GET /api/checkpoint-states without' +
+        ' ?rescan=1 does not show a file another program wrote (stored states);' +
+        ' the old list below does');
       IsSeen := (EntryState('fake-a') = 'partial') and
         (EntryState('fake-b') = 'partial');
       BytesOnDisk := EntryObject.Get('bytes_on_disk', int64(0));
@@ -2018,6 +2555,9 @@ function RunWebUISelfTest(): integer;
       Check((EntryState('fake-a') = 'downloading') and
         (EntryObject.Get('job_id', 0) = FirstJobId),
         'models: the list shows downloading with the job id');
+      Body := StatesText();
+      Check(Pos('fake-a=downloading=;', Body) > 0,
+        'models: GET /api/checkpoint-states shows the download: ' + Body);
       Body := HttpCall('DELETE', BaseURL + '/api/checkpoints/fake-a', '', Code, Headers);
       Check((Code = 409) and (Pos('Fake A is downloading', Body) > 0),
         'models: DELETE while downloading is 409 with a sentence');
@@ -2080,6 +2620,11 @@ function RunWebUISelfTest(): integer;
       Check((EntryState('fake-d') = 'missing') and
         (Pos('absent.json', EntryObject.Get('download_error', '')) > 0),
         'models: the list keeps the failure text in download_error');
+      Body := StatesText();
+      Check((Pos('fake-d=missing=', Body) > 0) and (Pos('fake-e', Body) = 0) and
+        (Pos('fake-a=on_disk=;', Body) > 0),
+        'models: GET /api/checkpoint-states lists a missing entry only with a' +
+        ' download_error: ' + Body);
       ErrorText := '';
       JobId := PostDownload('fake-e');
       IsSeen := WaitJob(JobId, 'failed', 5000);
@@ -2117,7 +2662,7 @@ function RunWebUISelfTest(): integer;
       if CanDenyFileAccess('models: an unreadable index makes the entry partial') then
       begin
         SetFileMode(IndexFile, 0);
-        Check((EntryState('fake-e') = 'partial') and (Code = 200),
+          Check((EntryState('fake-e') = 'partial') and (Code = 200),
           'models: an unreadable index makes the entry partial');
         SetFileMode(IndexFile, &644);
       end;
@@ -2996,22 +3541,43 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(JobObject);
 
       // A streamed reply cancelled from the jobs list stops at the next token.
-      // The random tiny model may end its reply on its own before the cancel
-      // lands (an end-of-text token); such an attempt is repeated.
+      // The cancel is sent once a content frame has arrived: the job reports
+      // tokens before the first text is written (special tokens and split UTF-8
+      // write nothing), and a cancel then is a 409, not a stream. The random
+      // tiny model may end its reply on its own first (an end-of-text token);
+      // such an attempt is repeated.
       for AttemptPos := 1 to 3 do
       begin
-        CallThread := THttpCallThread.Create('POST', BaseURL +
-          '/v1/chat/completions', ChatBody('"model": "tiny-chat", "stream": true,' +
-          ' "max_tokens": 400,', 'A long one ' + IntToStr(AttemptPos)));
+        StreamText := '';
+        JobId := -1;
+        IsSeen := false;
+        ElapsedMs := 0;
+        RequestText := RawPostText(Port, '/v1/chat/completions', ChatBody(
+          '"model": "tiny-chat", "stream": true, "max_tokens": 400,',
+          'A long one ' + IntToStr(AttemptPos)));
         try
-          IsSeen := WaitChatJob('A long one ' + IntToStr(AttemptPos), 'running',
-            '', 3, 10000);
-          JobId := -1;
-          if JobObject <> nil then JobId := JobObject.Get('id', -1);
-          PostJSON('/api/jobs/' + IntToStr(JobId) + '/cancel', '');
-          StartTick := GetTickCount64();
-          CallThread.WaitFor;
-          ElapsedMs := GetTickCount64() - StartTick;
+          Socket := TInetSocket.Create('127.0.0.1', Port);
+          try
+            Socket.IOTimeout := 5000;
+            Socket.WriteBuffer(RequestText[1], Length(RequestText));
+            IsSeen := RawReadUntil(Socket, StreamText,
+              '"delta" : { "content"') > 0;
+            JobObject := NewestJob('chat');
+            if (JobObject <> nil) and (Pos('A long one ' + IntToStr(AttemptPos),
+              JobObject.Get('title', '')) > 0) then JobId := JobObject.Get('id', -1);
+            FreeAndNil(JobObject);
+            if IsSeen then PostJSON('/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+            StartTick := GetTickCount64();
+            if IsSeen then RawReadUntil(Socket, StreamText, '');
+            ElapsedMs := GetTickCount64() - StartTick;
+          finally
+            Socket.Free;
+          end;
+        except
+          // One failed check, not the end of the selftest.
+          on E: Exception do StreamText := StreamText + ' [socket: ' + E.Message + ']';
+        end;
+        try
           WaitJobState(JobId, 'cancelled', 3000);
           StateText := '';
           if JobObject <> nil then
@@ -3019,33 +3585,27 @@ function RunWebUISelfTest(): integer;
               JobObject.Get('detail', '');
           if (StateText <> '') and (Copy(StateText, 1, 4) = 'done') and
             (AttemptPos < 3) then continue;
-          Check(IsSeen and (CallThread.Code = 200) and
-            (Pos('"delta" : { "content"', CallThread.ReplyText) > 0) and
+          Check(IsSeen and (RawStatusCode(StreamText) = 200) and
             (Pos('EWebUIJobCancelled: The answer was stopped before it was' +
-            ' finished.', CallThread.ReplyText) > 0) and
-            (Pos('[DONE]', CallThread.ReplyText) = 0) and (ElapsedMs < 3000) and
+            ' finished.', StreamText) > 0) and
+            (Pos('[DONE]', StreamText) = 0) and (ElapsedMs < 3000) and
             (Copy(StateText, 1, 9) = 'cancelled'),
             Format('chat: a cancel from the jobs list ends the stream with an' +
             ' error frame and the job as cancelled (attempt %d: HTTP %d, %s,' +
-            ' %d ms)', [AttemptPos, CallThread.Code, StateText, ElapsedMs]));
+            ' %d ms)', [AttemptPos, RawStatusCode(StreamText), StateText,
+            ElapsedMs]));
           break;
         finally
-          CallThread.Free;
           FreeAndNil(JobObject);
         end;
       end;
 
       // A client that goes away mid-stream: the job ends at its next write.
-      RequestText := ChatBody('"model": "tiny-chat", "stream": true,' +
-        ' "max_tokens": 400,', 'Going away');
+      RequestText := RawPostText(Port, '/v1/chat/completions', ChatBody(
+        '"model": "tiny-chat", "stream": true, "max_tokens": 400,', 'Going away'));
       Socket := TInetSocket.Create('127.0.0.1', Port);
       try
         Socket.IOTimeout := 5000;
-        RequestText := 'POST /v1/chat/completions HTTP/1.1'#13#10 +
-          Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
-          'Content-Type: application/json'#13#10 +
-          Format('Content-Length: %d'#13#10#13#10, [Length(RequestText)]) +
-          RequestText;
         Socket.WriteBuffer(RequestText[1], Length(RequestText));
         ReadCount := Socket.Read(Buffer, SizeOf(Buffer));
       finally
@@ -4695,6 +5255,7 @@ begin
     SlotChecks();
     if ClientDir <> '' then LoopbackChecks(ClientDir);
     CatalogueChecks();
+    if ClientDir <> '' then CatalogueFolderChecks(ClientDir);
     if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
     if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
