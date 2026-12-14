@@ -567,3 +567,42 @@ from another screen, not on a move inside it.
   reasoning section from the answer at the first `</think>` outside a fenced
   code block (an opening `<think>` is optional, because Qwen thinking
   templates put it in the prompt).
+- Add a model from Hugging Face (chat only; `webui/README.md`, "Models the
+  user adds", has the examples and every sentence). The dialog asks for one
+  text, the model name or the address of its Hugging Face page, and sends it
+  as it was typed:
+  - `POST /api/hub/inspect` `{"model"}` reads the repository and changes
+    nothing. `checkpoint`: `repo` (the Hub's spelling), `revision`, `task`
+    (`chat`), `family`, `model_type`, `maker` (the owner), `files`
+    (`[{file, size_bytes}]`, size null when unknown), `size_bytes`, `gated`,
+    `licence_tag` (null when none is stated), `licence_is_open`, `licence`
+    (the sentence the entry will show), `suggested_name` (to prefill the
+    name field) and `already_listed` (null or `{id, name, added_by_user}`:
+    the dialog offers to open that entry instead of adding).
+  - `POST /api/added-models` `{"model", "name"?, "licence_accepted"?,
+    "download"?}` inspects again and lists the model. The dialog shows the
+    licence and a box to accept it when `licence_is_open` is false (no
+    stated licence included) and sends `licence_accepted` true once ticked;
+    `download` true also starts the download. Reply `{now_ms,
+    catalogue_version, job, checkpoint}`: `checkpoint` is the entry as
+    `GET /api/checkpoints/<id>` gives it (`added_by_user` true, `id`
+    `added.<owner>.<name>[.<rev>]`, a group of its own); the store re-reads
+    `/api/catalogue` for the new `catalogue_version`.
+  - `POST /api/added-models/<id>` `{"name"}` renames, at any time.
+    `DELETE /api/added-models/<id>` with optional `{"keep_files": true}`
+    removes it, deleting its files unless told to keep them; refused while
+    it downloads, loads or is loaded (unload first, as for Delete). Shipped
+    entries are refused for both.
+  - `error.code` values with their two-sentence `message`: `invalid_repo`
+    (400), `repo_not_found` (404), `gated` (403; the user accepts the terms
+    on the Hub, sets HF_TOKEN and starts the program again),
+    `unsupported_architecture` (422, names the `model_type`),
+    `no_readable_weights` (422), `not_chat_model` (422), `no_tokenizer`
+    (422), `hub_unreachable` (502), `hub_error` (502), `hub_busy` (429: two
+    checks run already), `name_invalid` (400: 1 to 80 characters, no control
+    characters or text-direction marks), `licence_not_accepted` (400), `already_listed` (409),
+    `not_added_by_user` (409), `in_use` (409), `downloading` (409),
+    `unsafe_path` (409), `added_models_not_saved` (500), `unknown_field` and
+    `invalid_field` (400). An inspect takes up to a few seconds (three Hub
+    requests at most, 15 s per read before `hub_unreachable`), so the dialog
+    shows that it is reading.

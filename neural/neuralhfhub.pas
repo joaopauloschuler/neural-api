@@ -72,7 +72,7 @@ unit neuralhfhub;
 interface
 
 uses
-  Classes, SysUtils;
+  Classes, SysUtils, fphttpclient;
 
 const
   HubDefaultEndpoint = 'https://huggingface.co';
@@ -203,6 +203,10 @@ procedure HubSetCacheDir(const Dir: string);
 // https://huggingface.co/{repo}/resolve/{rev}/{file}
 function HubResolveURL(const RepoId, FileName: string;
   const Revision: string = 'main'): string;
+// {Endpoint}/{repo}/resolve/{rev}/{file}; EHubError for a name that could
+// leave the cache folder.
+function HubResolveURLAt(const Endpoint, RepoId, FileName,
+  Revision: string): string;
 // {cache}/{repo}/{rev}/{file} -- where HubFetchFile will put the file.
 function HubLocalPath(const RepoId, FileName: string;
   const Revision: string = 'main'): string;
@@ -233,6 +237,9 @@ function HubLocalFileSize(const FileName: string): int64;
 function HubIsHttpsURL(const URL: string): boolean;
 
 // ---- downloads -------------------------------------------------------------
+// HTTP client with redirects, timeout and user agent. Sends Token, or
+// HF_TOKEN when Endpoint is the Hub itself. The caller frees it.
+function HubCreateClient(const Token, Endpoint: string): TFPHTTPClient;
 // Downloads one file (skip-if-present) and returns its local path.
 // Raises EHubError on any HTTP/network failure (including 404).
 function HubFetchFile(const RepoId, FileName: string;
@@ -254,7 +261,7 @@ function HubFetchModel(const RepoId: string; const Revision: string = 'main';
 implementation
 
 uses
-  Math, fphttpclient, opensslsockets, uriparser, fpjson, jsonparser;
+  Math, opensslsockets, uriparser, fpjson, jsonparser;
 
 var
   CacheDirOverride: string = '';
@@ -315,8 +322,7 @@ begin
   CacheDirOverride := Dir;
 end;
 
-// {Endpoint}/{repo}/resolve/{rev}/{file}
-function ResolveURLAt(const Endpoint, RepoId, FileName,
+function HubResolveURLAt(const Endpoint, RepoId, FileName,
   Revision: string): string;
 begin
   CheckPathComponent(RepoId, 'repo id');
@@ -328,7 +334,7 @@ end;
 function HubResolveURL(const RepoId, FileName: string;
   const Revision: string): string;
 begin
-  Result := ResolveURLAt(HubDefaultEndpoint, RepoId, FileName, Revision);
+  Result := HubResolveURLAt(HubDefaultEndpoint, RepoId, FileName, Revision);
 end;
 
 // {cache}/{repo}/{rev} -- the directory HubFetchModel and FetchFiles return.
@@ -527,9 +533,7 @@ begin
   end;
 end;
 
-// HTTP client with redirects, timeout and user agent. Sends Token, or
-// HF_TOKEN when Endpoint is the Hub itself. The caller frees it.
-function CreateHubClient(const Token, Endpoint: string): TFPHTTPClient;
+function HubCreateClient(const Token, Endpoint: string): TFPHTTPClient;
 var
   UseToken: string;
 begin
@@ -630,7 +634,7 @@ function THubFetcher.Fetch(const RepoId, FileName: string; Allow404: boolean;
 begin
   RaiseIfCancelled;
   LocalPath := HubLocalPath(RepoId, FileName, FRevision);
-  Result := FetchToPath(ResolveURLAt(FEndpoint, RepoId, FileName, FRevision),
+  Result := FetchToPath(HubResolveURLAt(FEndpoint, RepoId, FileName, FRevision),
     FileName, LocalPath, Allow404, True);
 end;
 
@@ -666,8 +670,8 @@ begin
     raise EHubDiskError.Create('neuralhfhub: cannot create cache directory ' +
       CacheDir + '.');
   PartPath := LocalPath + '.part';
-  if SendToken then Client := CreateHubClient(FToken, FEndpoint)
-  else Client := CreateHubClient('', '');
+  if SendToken then Client := HubCreateClient(FToken, FEndpoint)
+  else Client := HubCreateClient('', '');
   try
     Client.OnDataReceived := @ClientDataReceived;
     try
@@ -774,8 +778,8 @@ var
   Client: TFPHTTPClient;
   Hop, Status: integer;
 begin
-  URL := ResolveURLAt(FEndpoint, RepoId, FileName, FRevision);
-  Client := CreateHubClient(FToken, FEndpoint);
+  URL := HubResolveURLAt(FEndpoint, RepoId, FileName, FRevision);
+  Client := HubCreateClient(FToken, FEndpoint);
   try
     // redirects by hand: a cross-host CDN must not see the token
     Client.AllowRedirect := False;

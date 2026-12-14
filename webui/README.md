@@ -204,6 +204,7 @@ to stdout.
 | `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`) or `image` (`.png`) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
+| `<data>/added-models.json` | The chat models the user added from Hugging Face (see "Models the user adds"), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
 
 `TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
 `yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash
@@ -376,7 +377,8 @@ the jobs as "Activity" and never uses the word "job".
 
 ### Model list (`webui/catalogue`)
 
-Read once at start (`TWebUICheckpointCatalogue.LoadFromPath`). The folder
+Read once at start (`TWebUICheckpointCatalogue.LoadFromPath`); the chat
+models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
@@ -484,12 +486,11 @@ id is never `.` or `..`, and one source never lists the same file twice
 ```
 
 The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
-false for every entry today) and reads every file into a list that is checked
-as a whole before it replaces the entries (`ReadCatalogueText`, then
-`Commit`), so a second source of entries (models a user adds, kept in the data
-folder) can be read into the same list later. The entries are loaded only
-before the server starts: readers take no lock and jobs keep entry pointers,
-so adding entries while it runs needs a snapshot swap first.
+true only for the models the user adds) and reads every file into a list that
+is checked as a whole before it replaces the entries (`ReadCatalogueText`,
+then `Commit`). Ids and groups that start with `added.` are refused here: they
+are kept for the models the user adds, so a later catalogue never takes one of
+their ids.
 
 `family` must be one of the values of the entry's `task`; another value stops
 the program at start with a sentence that names the allowed ones:
@@ -537,6 +538,9 @@ mirror).
    and names any file, entry and field it refuses.
 5. Start the program, open the Models screen, open the new model's row,
    press Download in its detail pane, then use it on its screen.
+
+A chat model only for yourself needs no file: add it on the page by its
+Hugging Face name (see "Models the user adds").
 
 Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
 a URL file goes into the snapshot folder of its source. An entry is
@@ -607,7 +611,8 @@ file written while a rescan walks the folder may be missed until the next.
 Every entry without state, the same list until the catalogue changes;
 `Cache-Control: no-cache` and `ETag: "<catalogue_version>"`. A request with
 that value in `If-None-Match` gets 304 without a body. No file of an entry is
-read; the body is built once at start (`CatalogueText`). No `now_ms`, so the
+read; the body is built once per change of the list (`CatalogueText`: at
+start, and when a model is added, renamed or removed). No `now_ms`, so the
 body stays the same.
 
 ```json
@@ -626,6 +631,9 @@ body stays the same.
 file read, in load order (name and text): it changes whenever any field of
 any entry may have changed, also those only in `GET /api/checkpoints/<id>`
 (sources, voices, sizes, defaults), and when a file is only reformatted.
+With models the user added, it is the first 16 hex digits of the MD5 of that
+value and their `added-models.json` items, so it changes on each add, rename
+and remove and comes back when they are all removed.
 `variant`, `maker`, `licence_kind` (version 1 files), `licence` and
 `ram_bytes` are null when not given. `repo` is the first source's repository.
 
@@ -719,6 +727,243 @@ with a sentence that names the link or path.
 absolute path at start, so these comparisons hold for a relative
 `--checkpoint-dir`.
 
+### Models the user adds (Hugging Face)
+
+A chat model that is not in the catalogue is added on the page by its
+Hugging Face name; the server works out the rest
+(`server/uwebuiaddedmodels.pas`). The user pastes `owner/name` or the address
+of the model page; the server reads the repository on the Hub, and the page
+shows what it found before anything changes.
+
+Limits:
+- Chat models only, in the Transformers layout: `config.json`, the weights as
+  `model.safetensors` or `pytorch_model.bin` (one file, or shards with their
+  `.index.json`), and `tokenizer.json`.
+- The `model_type` of `config.json` must be one that
+  `PretrainedModelTypeCanBuildWeightTwin` (`neural/neuralpretrained.pas`)
+  accepts: `llama`, `mistral`, `qwen2`, `qwen3`, `qwen3_moe`, `qwen3_vl`,
+  `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `gemma`, `gemma2`, `gemma3_text`,
+  `gemma4`, `gemma4_text`, `phi3`, `olmo2`, `olmoe`, `mixtral`, `glm4`,
+  `granite`, `granitemoe`, `minicpm`, `bitnet`. `BuildFromPretrained` builds
+  more types (`gpt_neox`, `gpt2`, `phi`, `falcon`, ...), but no exported
+  routine lists them, so the check refuses them for now.
+- A gated or private model needs `HF_TOKEN` set when the program starts;
+  there is no token field on the page.
+- The server builds every Hub address itself from the name it parsed; it
+  never fetches an address the user typed. It sets `HF_TOKEN` (as
+  `Authorization: Bearer`) only on requests to huggingface.co
+  (`HubCreateClient` of `neuralhfhub`), never on those to a test server. But
+  `fphttpclient` keeps that header when it follows a redirect, to any host and
+  scheme: when huggingface.co sends a request on (for example a weights file
+  to its LFS or Xet download hosts), the token goes there too. The checks and
+  the downloads share this.
+
+**Accepted names**: `owner/name`, and `https://huggingface.co/owner/name`
+(also `http://`, `www.`, `hf.co/`, without a scheme), with an optional
+`/tree/<rev>`, `/blob/<rev>/...`, `/resolve/<rev>/...` or `/commit/<rev>` for
+a revision (else `main`); a query or `#...` is dropped. Owner and name follow
+the Hub's rule: letters, digits, `.`, `_`, `-`, at most 96 characters each, no
+`--` or `..`, not starting or ending with `.` or `-`. A revision has the same
+characters (no `/`). Owner, name and revision are also refused when Windows
+keeps them for a device or drops their end (`IsAliasedPathSegment` of
+`uwebuihttp`: `con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`, also
+with an extension, or ending in `.` or a space), since they become folder
+names. `datasets/...` and `spaces/...` are refused with their own sentence;
+`huggingface.co/<owner>` or `<owner>/` says that the model's name is missing.
+The whole text is at most 512 characters.
+
+**Hub checks**: inspect and add each read the Hub on the HTTP thread, so
+neither job lane waits. At most `csWebUIMaxHubChecks` (2) run at a time, all
+pages together; a third is 429 `hub_busy`. A check makes at most three
+requests, each with 10 s to connect and 15 s per read, and reads at most 16 MB
+of model information and 4 MB of `config.json` or an index. fpjson parses
+recursively without a depth limit, so before each parse
+`IsJSONNestingWithin` (`uwebuihttp`, also used for every request body) scans
+the text once and refuses arrays and objects nested deeper than 64
+(`hub_error`; a request body: 400). At most 50000 siblings
+(`csHubMaxSiblings`, else `hub_error`) and 4096 shards of an index
+(`csHubMaxShards`, else `no_readable_weights`) are read; the siblings are
+looked up in a sorted list. A sibling size that is not a whole number from 0
+to 1 TiB counts as not given (null); a sum above 100 TB is `hub_error`:
+
+1. `GET {hub}/api/models/<repo>[/revision/<rev>]?blobs=true`: the fields used
+   are `id` (the Hub's spelling, used from then on), `siblings[].rfilename`
+   with `siblings[].lfs.size` or `siblings[].size`, `gated` (`false`,
+   `"auto"`, `"manual"`), `cardData.license` (a text or a list) or else the
+   first `license:<tag>` of `tags`, and `pipeline_tag`.
+2. `GET {hub}/<repo>/resolve/<rev>/config.json`: `model_type`.
+3. For sharded weights, the index, for the shard names (`HubIndexShardPaths`).
+
+#### `POST /api/hub/inspect`
+
+`{"model": "Qwen/Qwen2.5-0.5B-Instruct"}` gives `{"now_ms", "checkpoint"}`;
+nothing changes on the server.
+
+```json
+{"now_ms": 1797252815627,
+ "checkpoint": {"repo": "hubtest/Chat-One", "revision": "main", "task": "chat",
+  "family": "chat-engine", "model_type": "llama", "maker": "hubtest",
+  "files": [{"file": "config.json", "size_bytes": 22},
+            {"file": "model.safetensors", "size_bytes": 3000},
+            {"file": "tokenizer.json", "size_bytes": 2},
+            {"file": "tokenizer_config.json", "size_bytes": 2},
+            {"file": "generation_config.json", "size_bytes": 2}],
+  "size_bytes": 3028, "gated": false, "licence_tag": "apache-2.0",
+  "licence_is_open": true, "licence": "Licence on Hugging Face: apache-2.0.",
+  "suggested_name": "Chat One", "already_listed": null}}
+```
+
+| Field | Holds |
+| --- | --- |
+| `repo`, `revision` | The repository as the Hub spells it, and the revision (`main` when none was given) |
+| `model_type` | From `config.json` |
+| `maker` | The owner, as written |
+| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja` and `generation_config.json` it has; `size_bytes` null when the Hub gave none |
+| `size_bytes` | The sum of the known sizes |
+| `gated` | The Hub marks the model gated; the check got `config.json`, so this program has access |
+| `licence_tag` | Lower case, only `a-z 0-9 . + _ -` and at most 64 characters (else `other`); null when none is stated |
+| `licence_is_open` | The tag is one of `csWebUIOpenLicenceTags` (`apache-2.0`, `mit`, `bsd-2-clause`, `bsd-3-clause`, `cc0-1.0`, `unlicense`). Only decides whether the page must ask the user to accept the licence; it never sets `licence_kind` |
+| `licence` | The sentence the entry will show |
+| `suggested_name` | The name part with `-` and `_` as spaces, then ` (<rev>)` when the revision is not `main`, cut to 80 characters |
+| `already_listed` | null, or `{"id", "name", "added_by_user"}` of the entry whose first source is this repository at this revision (letter case aside) |
+
+Errors (`error.code`, the HTTP status, the sentence):
+
+| Code | Status | When; sentence |
+| --- | --- | --- |
+| `invalid_repo` | 400 | The name cannot be read (above). "Type the name of a model on Hugging Face. It looks like owner/name, for example Qwen/Qwen2.5-0.5B-Instruct." and one sentence pair per case |
+| `repo_not_found` | 404 | The Hub answers 404 or 401 for the model information. "<repo> was not found on Hugging Face. Check the spelling; a private model also needs HF_TOKEN set before the program starts." ("<repo> or its revision <rev> was not found ..." with a revision) |
+| `gated` | 403 | `config.json` (or the index) answers 401 or 403. "<repo> is gated: Hugging Face shares its files only after you accept its terms on the model page. Accept them, set HF_TOKEN to a token of your account, then start the program again." |
+| `unsupported_architecture` | 422 | `model_type` is not in the list above (Hub text quoted in a sentence, here and for `pipeline_tag`, is cut to 64 characters). "<repo> is a "<model_type>" model, a kind this program cannot run as chat. Choose a model of a kind it runs, such as Llama, Qwen, Mistral, Gemma or Phi-3." |
+| `no_readable_weights` | 422 | No weights layout, GGUF files only, an unreadable index or one naming a missing shard. "<repo> has no weights this program can read. It reads model.safetensors or pytorch_model.bin (one file or shards with an index), not GGUF or other formats." (and variants) |
+| `not_chat_model` | 422 | `model_index.json` (a diffusers pipeline), a `pipeline_tag` other than `text-generation`, `text2text-generation`, `conversational`, `image-text-to-text`, no `config.json`, or no `model_type`. "<repo> is a "text-to-audio" model, not a chat model. Only chat models can be added here." |
+| `no_tokenizer` | 422 | No `tokenizer.json`. "<repo> has no tokenizer.json, which this program needs to read and write text. Look for a copy of the model that has one." |
+| `hub_unreachable` | 502 | No HTTP answer: refused, timed out, cut off, or the secure connection failed (`fphttpclient` reports a failed TLS handshake as a failed connection). "Hugging Face (<hub>) could not be reached, or the secure connection to it failed (<words>). Check the internet connection; if it works, check that the computer's date and time are right, then try again." The OpenSSL library missing: "This program could not start a secure connection to Hugging Face (<hub>): <words>. Install OpenSSL, then start the program again." |
+| `hub_error` | 502 | Another status, a reply that is not JSON, nests too deep or is too large, too many files, or a redirect the client cannot follow (a loop, another scheme): "Hugging Face (<hub>) sent the request for the <what> of <repo> on in a way this program cannot follow (<words>). Try again in a few minutes; if it keeps happening, report it to the program's authors." Else "Hugging Face answered <status> when asked for the <what> of <repo>. Try again in a few minutes." An add whose entry breaks a rule of the model list: "Hugging Face sent details of <repo> that this program cannot list (<reason>). Choose another model or revision." |
+| `hub_busy` | 429 | Two checks run already. "2 Hugging Face checks are running already. Wait until one has finished, then try again." |
+| `unknown_field`, `invalid_field` | 400 | A field outside the request's list, or of the wrong type |
+
+#### `POST /api/added-models`
+
+```
+{"model": "https://huggingface.co/hubtest/chat-sharded/tree/v1",
+ "name": "My Sharded", "licence_accepted": true, "download": false}
+```
+
+The server inspects the repository again (it never takes the client's word),
+then lists it. `name` is optional (default: `suggested_name`); it is trimmed
+and must be UTF-8 of 1 to 80 characters (code points: a surrogate pair is
+one) without control characters (C0, DEL, C1), text-direction marks (U+061C,
+U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) or lone surrogates
+(`CheckAddedModelName`), else 400 `name_invalid`. fpjson drops a lone
+`\ud800` escape while parsing, so such a name arrives without it. `licence_accepted` must be true when
+`licence_is_open` is false (also when no licence is stated), else 400
+`licence_not_accepted` with the tag in the sentence. A repository the list has
+at that revision, shipped or added (letter case aside), is 409
+`already_listed`. `"download": true` starts the download job of
+`POST /api/checkpoints/<id>/download`. Reply `{"now_ms", "catalogue_version",
+"job" (null without download), "checkpoint"}`, the checkpoint as
+`GET /api/checkpoints/<id>`.
+
+The entry: `id` `added.<owner>.<name>[.<rev>]` in lower case (characters
+outside `a-z 0-9 . _ -` become `-`), cut to 64, then `-2`, `-3`, ... when that
+id is listed or held by a left-out item of the file; `group` = the id and
+`group_name` = the name (a group of its own); `variant` null; `task` `chat`,
+`family` `chat-engine`; `maker` = the owner as written; `description` "A chat
+model from Hugging Face (<repo>)."; `licence` "Licence on Hugging Face:
+<tag>." or "No licence is stated on Hugging Face."; `licence_kind` null;
+`ram_bytes` null; `recommended` false; `added_by_user` true; `sources` like a
+shipped chat entry: `[{"repo", "revision", "model_repo": true, "files":
+["tokenizer.json"], "optional_files": [the optional files it has]}]`.
+`size_bytes` is the sum of the known file sizes. The entry's disk state is read
+before it is listed, so files kept from an earlier add count at once.
+
+#### `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>`
+
+`POST` with `{"name": "..."}` renames (same name rule), at any time, also
+while the model downloads or is loaded: the slot and the download job go by
+id. Reply `{"now_ms", "catalogue_version", "checkpoint"}`.
+
+`DELETE`, with an optional body `{"keep_files": true}`, unlists the model.
+Under the files lock and the checkpoint feature's lock it finds the entry by
+id again, checks it (below; with files to delete also every path), saves the
+list without it, and only then deletes its files under the rules of
+`DELETE /api/checkpoints/<id>` (files another entry lists stay). So when the
+list cannot be saved, the entry stays listed and its files stay. It is refused
+like that DELETE: 409 `in_use` ("<name> is in use right now, so it cannot be
+removed. Wait until it is no longer busy (see Activity), then press Remove
+again.") while a load reserves it, loads it or holds it (the page unloads
+first through `/api/unload`), 409 `downloading` ("<name> is downloading. Press
+Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
+"catalogue_version", "removed", "freed_bytes"}`.
+
+Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
+("<name> comes with the program, so it cannot be renamed. Only the models you
+added can."); 500 `added_models_not_saved` when `added-models.json` cannot be
+written ("The change could not be saved to <file>, so the model list did not
+change. Free some disk space or check the folder's rights, then try again.").
+An add answers that too.
+
+#### `added-models.json`
+
+```json
+{"version": 1,
+ "models": [{"id": "added.hubtest.chat-sharded.v1", "name": "My Sharded",
+   "task": "chat", "family": "chat-engine",
+   "description": "A chat model from Hugging Face (hubtest/chat-sharded).",
+   "size_bytes": 3123, "licence": "Licence on Hugging Face: llama3.2.",
+   "sources": [{"repo": "hubtest/chat-sharded", "revision": "v1",
+     "model_repo": true, "files": ["tokenizer.json"],
+     "optional_files": ["chat_template.jinja"]}],
+   "maker": "hubtest", "added_by_user": true, "added_ms": 1797252815822}]}
+```
+
+In `<data>`, beside `engine-settings.json`, written to a `.tmp` file and
+renamed over the old one (`WriteFileReplacing`). The lpr reads it after the
+catalogue (`LoadAddedModels`) and prints "Models you added: <n>, listed from
+<file>." An item is read by the catalogue reader (`ReadCatalogueText` with the
+item's position): the fields above only, `added_by_user` true, `id` starting
+with `added.`, task `chat`; an error names the item (`model 3 ("<id>"), field
+"name" is empty. The model is left out of the list.`).
+A bad item gets one line at each start, is left out of the list and is saved
+back unchanged with the next change. An item whose id, or whose repository at
+that revision (letter case aside), an earlier item has is left out the same
+way (the first stays), but saved back with `"duplicate_id"` in place of
+`"id"`: it stays left out after the first is removed. A file that is not JSON,
+nests deeper than 64, is not an object, not `"version": 1` or has no `models`
+list is renamed to `added-models.json.unreadable` (or `.unreadable-2`, ...:
+never over an earlier one) with one line, and the next add starts a new file;
+when even the rename fails, changes answer `added_models_not_saved`. A file
+that cannot be read (rights, another program holding it) or is larger than
+32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;
+the models it holds are not listed and every change answers
+`added_models_not_saved` with the reason, so the file is never overwritten. When a later catalogue ships a repository the user
+added, both entries are listed and share the files; the user may remove theirs.
+
+#### The list while the server runs
+
+Requests, download jobs and compute jobs read the list while an add, rename
+or remove changes it. `TWebUICheckpointCatalogue` keeps the entries as an
+array that never changes once published (`Entries()` returns it under a short
+list lock), with the id index, the snapshot-folder index, `catalogue_version`
+and the `GET /api/catalogue` body. A change holds the scan lock (one change or
+rescan at a time), builds the new array, both indexes and the body, then swaps
+them under the state lock and the list lock (`PublishUserEntries`). An entry
+taken out of the list (removed) is freed only with the catalogue, so a job or
+request that holds it never sees freed memory. A rename changes the listed
+entry in place, so no object is retired and jobs see the new name: only
+`Name`, `GroupName` and `CatalogueObjectText` change. Each name is one pointer
+store, and the old name strings stay referenced (`FRetiredNames`, two short
+strings per rename), so a thread that read the old name holds a live string;
+`CatalogueObjectText` is read only under the scan lock the rename holds.
+`GET /api/catalogue` reads `catalogue_version` (its ETag) and the body in one
+list-lock section.
+Each entry keeps its `/api/catalogue` object as text (`CatalogueObjectText`),
+so the body is one join. The selftest measures one add and one remove at 3000
+entries: 52 to 72 ms and 42 to 87 ms on its 1-CPU machine (new arrays and
+indexes, the 1 MB body, the file written); readers wait only for the pointer
+swap.
+
 ### `POST /api/unload`
 
 `{"now_ms", "job"}`: a compute-lane job (`kind` `unload`, "Free memory") that
@@ -739,6 +984,14 @@ memory), `Loading <name>`, the engine's load notices
 without their brackets, then `Loaded <name>`. Unknown id: 404; an entry of
 another task or family: 400; not or partly downloaded: 409 with the
 `ResolveLocal` sentence ("<name> is not downloaded yet. Press Download, ...").
+A load that fails ends the job `failed` with two sentences: when the network
+builder refuses the kind of model (`EPretrainedImportError`, for example an
+unknown `model_type`), `CheckpointKindFailureText`: "<name> could not be
+loaded: this program cannot run this kind of model (<engine words>). Choose
+another model on the Models screen." Any other exception from the engine, or
+`LoadModel` answering false, gives `CheckpointLoadFailureText`: "<name> could
+not be loaded (<words>). If its files are damaged, delete it on the Models
+screen and download it again."
 
 ### `GET /api/chat/defaults/<id>`
 
@@ -1160,6 +1413,12 @@ last two arguments are the engine settings values the job read when it
 started and the settings the loader uses (`csWebUIChatEngineSettings`,
 `csWebUIOpenCLEngineSettings` or `[]`): the slot reloads the checkpoint
 when one of those differs from what it was built with.
+
+The list changes while the server runs (models the user adds): read it with
+`Catalogue.Entries()`, an array that never changes, or `FindById`; keep no
+position across calls. An entry object never changes and is never freed while
+the catalogue lives, so a job may keep it; a renamed model is a new object
+with the same id, so look an id up again when the name must be current.
 
 ```pascal
 function TChatFeature.BuildChat(Job: TWebUIJob;

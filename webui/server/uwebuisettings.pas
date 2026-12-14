@@ -88,12 +88,17 @@ const
 function ReadEngineSettingFields(Fields: TJSONObject; const IgnoredField: string;
   var Values: TWebUIEngineSettingValues; out Given: TWebUIEngineSettingSet;
   out ErrorCode, ErrorText: string): boolean;
+// Renames TempName over FileName, replacing it (MoveFileEx on Windows).
+function ReplaceFileWith(const TempName, FileName: string): boolean;
+// Writes Text to FileName.tmp (creating the folder), then ReplaceFileWith;
+// false, with no .tmp file left, when a step fails.
+function WriteFileReplacing(const FileName, Text: string): boolean;
 
 implementation
 
 uses
   {$IFDEF WINDOWS}Windows,{$ENDIF}
-  jsonparser;
+  jsonparser, uwebuihttp;
 
 const
   // The page's label of each setting, for the sentences the page shows.
@@ -132,22 +137,19 @@ begin
   Given := [];
   ErrorCode := '';
   ErrorText := '';
+  FieldName := FirstUnknownField(Fields, csWebUIEngineSettingNames,
+    IgnoredField);
+  if FieldName <> '' then
+    Exit(Refuse('unknown_setting', Format('"%s" is not a setting. The' +
+      ' settings are precision, use_graphics_card, prefill_window and' +
+      ' prefill_tail_window.', [FieldName])));
   for FieldPos := 0 to Fields.Count - 1 do
   begin
     FieldName := Fields.Names[FieldPos];
     if FieldName = IgnoredField then continue;
     Node := Fields.Items[FieldPos];
-    IsKnown := false;
     for Setting := Low(TWebUIEngineSetting) to High(TWebUIEngineSetting) do
-      if csWebUIEngineSettingNames[Setting] = FieldName then
-      begin
-        IsKnown := true;
-        break;
-      end;
-    if not IsKnown then
-      Exit(Refuse('unknown_setting', Format('"%s" is not a setting. The' +
-        ' settings are precision, use_graphics_card, prefill_window and' +
-        ' prefill_tail_window.', [FieldName])));
+      if csWebUIEngineSettingNames[Setting] = FieldName then break;
     case Setting of
       wesPrecision:
         begin
@@ -201,7 +203,6 @@ begin
   Result := true;
 end;
 
-// Renames TempName over FileName, replacing it (MoveFileEx on Windows).
 function ReplaceFileWith(const TempName, FileName: string): boolean;
 begin
   {$IFDEF WINDOWS}
@@ -210,6 +211,28 @@ begin
   {$ELSE}
   Result := RenameFile(TempName, FileName);
   {$ENDIF}
+end;
+
+function WriteFileReplacing(const FileName, Text: string): boolean;
+var
+  Lines: TStringList;
+  TempName: string;
+begin
+  TempName := FileName + '.tmp';
+  Lines := TStringList.Create;
+  try
+    Lines.Text := Text;
+    try
+      ForceDirectories(ExtractFileDir(FileName));
+      Lines.SaveToFile(TempName);
+      Result := ReplaceFileWith(TempName, FileName);
+    except
+      Result := false;
+    end;
+  finally
+    Lines.Free;
+  end;
+  if not Result then SysUtils.DeleteFile(TempName);
 end;
 
 { TWebUIEngineSettings }
@@ -369,13 +392,9 @@ end;
 procedure TWebUIEngineSettings.SaveFile();
 var
   Root: TJSONObject;
-  Lines: TStringList;
-  TempName: string;
   IsSaved: boolean;
 begin
-  TempName := FFileName + '.tmp';
   Root := TJSONObject.Create(['version', csWebUIEngineSettingsVersion]);
-  Lines := TStringList.Create;
   try
     if wesPrecision in FFileSettings then
       Root.Add(csWebUIEngineSettingNames[wesPrecision],
@@ -388,26 +407,15 @@ begin
     if wesPrefillTailWindow in FFileSettings then
       Root.Add(csWebUIEngineSettingNames[wesPrefillTailWindow],
         FFileValues.PrefillTailWindow);
-    Lines.Text := Root.FormatJSON();
-    try
-      ForceDirectories(ExtractFileDir(FFileName));
-      Lines.SaveToFile(TempName);
-      IsSaved := ReplaceFileWith(TempName, FFileName);
-    except
-      IsSaved := false;
-    end;
+    IsSaved := WriteFileReplacing(FFileName, Root.FormatJSON());
   finally
-    Lines.Free;
     Root.Free;
   end;
   if not IsSaved then
-  begin
-    SysUtils.DeleteFile(TempName);
     raise EWebUISettingsSaveError.Create('The new settings are in use, but' +
       ' they could not be saved to ' + FFileName + ', so the next start does' +
       ' not have them. Free some disk space or check the folder''s rights,' +
       ' then change the setting again.');
-  end;
 end;
 
 function TWebUIEngineSettings.SettingsJSON(

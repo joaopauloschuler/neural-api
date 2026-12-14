@@ -46,7 +46,8 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiselftest;
+  uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
+  uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -105,7 +106,8 @@ var
   Server: TChatHTTPServer;
   Catalogue: TWebUICheckpointCatalogue;
   OutputStore: TWebUIOutputStore;
-  OutputsDir, SettingsFileNote: string;
+  CheckpointFeature: TWebUICheckpointFeature;
+  OutputsDir, SettingsFileNote, AddedModelsNote: string;
   ArgPos, StaleTempCount, OrphanCount: integer;
 begin
   Args := TStringList.Create;
@@ -150,6 +152,9 @@ begin
       '; choose another with --data-dir');
     Halt(1);
   end;
+  // After the data folder exists: an unreadable file is renamed there.
+  AddedModelsNote := Catalogue.LoadAddedModels(
+    IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIAddedModelsFile);
   OutputStore := TWebUIOutputStore.Create(OutputsDir);
   // Left by a program that stopped while a job wrote its output.
   StaleTempCount := OutputStore.RemoveStaleTempFiles();
@@ -159,7 +164,10 @@ begin
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
     IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIEngineSettingsFile);
   if Opt.DebugEndpoints then Handler.AddFeature(TWebUIDebugFeature.Create);
-  Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue,
+  CheckpointFeature := TWebUICheckpointFeature.Create(Catalogue,
+    Opt.TestHubEndpoint);
+  Handler.AddFeature(CheckpointFeature);
+  Handler.AddFeature(TWebUIAddedModelsFeature.Create(CheckpointFeature,
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIChatFeature.Create(Catalogue));
   Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
@@ -185,6 +193,7 @@ begin
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
+    Write(AddedModelsNote);
     if Opt.TestHubEndpoint <> '' then
       WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
         ' (not huggingface.co)');

@@ -173,6 +173,9 @@ function ChatRequestTopic(RequestObject: TJSONObject): string;
 
 implementation
 
+uses
+  neuralpretrained;
+
 const
   // A cancel from the jobs list or the program stopping; also before the reply started.
   csCancelledReplyText = 'The answer was stopped before it was finished.' +
@@ -263,6 +266,7 @@ end;
 procedure TWebUIChatHTTPHandler.AddModelEntries(Models: TJSONArray);
 var
   Entry: TWebUICheckpointEntry;
+  List: TWebUICheckpointEntryArray;
   EntryPos: integer;
   BytesOnDisk: int64;
   ModelEntry: TJSONObject;
@@ -270,9 +274,10 @@ begin
   // Models another program downloaded or deleted count (at most one disk
   // scan per interval).
   Catalogue.RescanAll();
-  for EntryPos := 0 to Catalogue.Count - 1 do
+  List := Catalogue.Entries();
+  for EntryPos := 0 to High(List) do
   begin
-    Entry := Catalogue.EntryAt(EntryPos);
+    Entry := List[EntryPos];
     if not IsWebUIChatEntry(Entry) then continue;
     if Catalogue.StoredDiskState(Entry, BytesOnDisk) <> wdsOnDisk then continue;
     ModelEntry := ModelListEntry(Entry.Id);
@@ -314,6 +319,7 @@ var
   Engine: TChatEngine;
   Loaded: TWebUIChatCheckpoint;
   ErrorMsg: string;
+  IsLoaded: boolean;
 begin
   Opt := FChatOptions;
   Opt.ModelDir := Local.SourceDirs[0];
@@ -324,7 +330,21 @@ begin
   try
     Engine.OnNotice := @NoticeToPhase;
     try
-      if not Engine.LoadModel(Opt, ErrorMsg) then
+      try
+        IsLoaded := Engine.LoadModel(Opt, ErrorMsg);
+      except
+        // The network builder refuses a kind of model it cannot build: the
+        // files are fine, so not the damaged-files sentence.
+        on E: EPretrainedImportError do
+          raise Exception.Create(CheckpointKindFailureText(Local.Entry.Name,
+            E.Message));
+        on E: Exception do
+          if E is EWebUIJobCancelled then raise
+          else
+            raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
+              E.Message));
+      end;
+      if not IsLoaded then
       begin
         // LoadModel names the flag first when a prefill window is the cause.
         if Copy(ErrorMsg, 1, Length(csPrefillFlagPrefix)) = csPrefillFlagPrefix
@@ -693,7 +713,7 @@ var
   StopPos: integer;
   IsAccepted: boolean;
 begin
-  if not ParseJSONObjectBody(ARequest.Content, RequestObject, ErrMsg) then
+  if not ParseWebUIBody(ARequest.Content, RequestObject, ErrMsg) then
   begin
     SendError(AResponse, 400, ErrMsg);
     exit;

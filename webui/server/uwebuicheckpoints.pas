@@ -29,9 +29,10 @@ Coded by Claude (AI).
 // Later feature units load a checkpoint only through BeginCheckpointLoad, which
 // keeps DELETE away from it while it loads.
 //
-// The entries are read once, before the server starts, and never change, so
-// any thread reads them without a lock; their stored disk states are guarded
-// by the catalogue's state lock.
+// The catalogue path is read once, before the server starts; the models the
+// user adds (<data>/added-models.json) change the lists while it runs, which
+// swap as a whole (TWebUICheckpointCatalogue). An entry never changes once
+// listed; its stored disk state is guarded by the catalogue's state lock.
 // Files live where neuralhfhub puts them: {cache}/{repo}/{rev}/{file}.
 
 {$mode objfpc}{$H+}
@@ -43,7 +44,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
   neuralchathttp, neuralmusicgensession, neuralpretrained, neuralhfhub,
-  uwebuioptions, uwebuijobs, uwebuihttp;
+  uwebuioptions, uwebuijobs, uwebuihttp, uwebuisettings;
 
 const
   // Also the task folders of the catalogue folder, read in this order.
@@ -91,9 +92,23 @@ const
   csWebUIImageMaxSteps = 100;
   csWebUIImageMinGuidance = 1.0;     // 1 = no guidance
   csWebUIImageMaxGuidance = 20.0;
+  // Ids (and groups) of the models the user adds start with this; the
+  // catalogue path may not use it, so a later catalogue never collides.
+  csWebUIAddedIdPrefix = 'added.';
+  // The models the user adds, in the data folder; "version" of that file.
+  csWebUIAddedModelsFile = 'added-models.json';
+  csWebUIAddedModelsVersion = 1;
+  // The display name of a model the user adds, in characters.
+  csWebUIMaxAddedNameLength = 80;
+  // The largest size_bytes of a catalogue entry (100 TB).
+  csWebUIMaxCatalogueBytes = int64(100) * 1000 * 1000 * 1000 * 1000;
+  // added-models.json larger than this is not read at start.
+  csWebUIMaxAddedModelsFileBytes = 32 * 1024 * 1024;
 
 type
   EWebUICatalogueError = class(Exception);
+  // <data>/added-models.json could not be written; the list did not change.
+  EWebUIAddedModelsSaveError = class(Exception);
 
   // What differs between the image families before any checkpoint is read.
   TWebUIImageFamilyInfo = record
@@ -156,6 +171,7 @@ type
     Maker: string;                // '' = not stated (version 1)
     LicenceKind: string;          // one of csWebUILicenceKinds; '' = not stated
     IsAddedByUser: boolean;       // false: read from the catalogue path
+    AddedMs: int64;               // when the user added it (Unix ms)
     SourceName: string;           // the catalogue file the entry came from
     // The last disk state read, guarded by the catalogue's state lock.
     StoredDiskState: TWebUIDiskState;
@@ -192,6 +208,9 @@ type
     function HasVoice(const VoiceId: string): boolean;
     // The GET /api/catalogue object of the entry: no state, no disk access.
     function CatalogueJSON(): TJSONObject;
+  public
+    // CatalogueJSON as compressed text; set before the entry is listed.
+    CatalogueObjectText: string;
   end;
   TWebUICheckpointEntryArray = array of TWebUICheckpointEntry;
 
@@ -204,24 +223,40 @@ type
   // Test hook of TWebUICheckpointCatalogue.RescanAll (see OnScanRead).
   TWebUICatalogueHook = procedure;
 
-  // The entries are loaded only before the server starts: readers take no lock
-  // and jobs keep entry pointers, so adding entries while it runs (models the
-  // user adds) needs a snapshot swap first. Loads and DELETE of checkpoint
+  // The lists (entries, indexes, version, GET /api/catalogue body) change only
+  // as a whole: a change of the models the user adds holds the scan lock, then
+  // swaps them under the state and list locks; readers copy what they need
+  // under the list lock. An entry leaving the list is freed only with the
+  // catalogue, so jobs may keep entry pointers. Loads and DELETE of checkpoint
   // files take FilesLock, so a delete never removes files that a load is about
   // to read. Lock order: FilesLock, then a feature's lock, then the scan lock,
-  // then the state lock (both taken inside the state methods only).
+  // then the state lock, then the list lock (all three taken inside methods).
   TWebUICheckpointCatalogue = class(TObject)
   private
-    FEntries: TFPList;
+    // Never changed once listed, but for a rename (RenameUserEntry).
+    FEntries: TWebUICheckpointEntryArray;
+    FRetiredEntries: TFPList;     // entries taken out of the list
+    // The names a rename replaced: kept, so a thread that read Name or
+    // GroupName just before the rename still holds a live string.
+    FRetiredNames: TStringList;
     FIdIndex: TStringList;        // sorted ids; Objects = the entry
     // Sorted lower-case "repo@revision"; Objects = TWebUISnapshotFolder, with
     // the entries that have a source there (only they can share files).
     FRepoIndex: TStringList;
     FVersion: string;
+    FShippedVersion: string;      // the hash of the catalogue path's files
     FCatalogueText: string;
+    // Guards the reads of the lists above; changes hold the scan lock too.
+    FListLock: TCriticalSection;
+    FAddedFileName: string;       // '' until LoadAddedModels
+    // Why changes cannot be saved ('' = they can): the file could not be read.
+    FAddedSaveProblem: string;
+    FAddedObjects: TJSONArray;    // the listed added entries as saved
+    FKeptAddedItems: TJSONArray;  // skipped items, saved back as they are
     FFilesLock: TCriticalSection;
     FReservedIds: TStringList;    // one line per reservation; guarded by FFilesLock
-    FScanLock: TCriticalSection;  // one RescanAll at a time
+    // One RescanAll at a time; also serializes the changes of the lists.
+    FScanLock: TCriticalSection;
     FRescanMinIntervalMs: integer;
     FOnScanRead: TWebUICatalogueHook;
     // Guards the stored disk states and the fields below.
@@ -232,12 +267,30 @@ type
     FFolderBytes: int64;
     FEntryScanCount: int64;
     FGeneration: int64;           // grows with each refresh
-    procedure ClearIndexes();
     // Takes NewEntries and IdIndex (also on failure): checks the rules over
     // every file, then replaces the entries. HashText: every file read.
     procedure Commit(NewEntries: TFPList; IdIndex: TStringList;
       const SourceName, HashText: string);
     function IsScanned(): boolean;
+    // FShippedVersion, or a hash of it and Objects (the added entries).
+    function ListVersion(Objects: TJSONArray): string;
+    // An entry from item ItemPos of added-models.json; EWebUICatalogueError.
+    function ReadUserEntry(ItemObject: TJSONObject;
+      ItemPos: integer): TWebUICheckpointEntry;
+    // Caller holds FScanLock: writes Objects and FKeptAddedItems to
+    // FAddedFileName; raises EWebUIAddedModelsSaveError.
+    procedure SaveAddedModels(Objects: TJSONArray);
+    // Caller holds FScanLock: lists Added (may be nil) after the entries,
+    // unlists Removed (may be nil), takes NewObjects; rebuilds the version,
+    // the indexes and the GET /api/catalogue body.
+    procedure PublishUserEntries(Added: TFPList; Removed: TWebUICheckpointEntry;
+      NewObjects: TJSONArray);
+    // Caller holds FScanLock: a new unique id for RepoId at Revision.
+    function NewUserEntryId(const RepoId, Revision: string): string;
+    // The added-models.json item of Id in FAddedObjects; -1.
+    function AddedObjectPos(const Id: string): integer;
+    function GetVersion(): string;
+    function GetCatalogueText(): string;
   public
     constructor Create;
     destructor Destroy; override;
@@ -247,16 +300,36 @@ type
     procedure LoadFromFile(const FileName: string);
     // Every <task>/<group>.json below Folder (README "Model list" gives the order).
     procedure LoadFromFolder(const Folder: string);
-    // LoadFromFolder for a folder, else LoadFromFile.
+    // LoadFromFolder for a folder, else LoadFromFile. Drops the added entries:
+    // call LoadAddedModels after it.
     procedure LoadFromPath(const Path: string);
+    // Lists the models of FileName (<data>/added-models.json) after the
+    // catalogue path's; one line per problem (README "Models the user adds").
+    function LoadAddedModels(const FileName: string): string;
     function Count(): integer;
-    function EntryAt(EntryPos: integer): TWebUICheckpointEntry;
+    // The entries in list order; the array never changes (a change swaps it).
+    function Entries(): TWebUICheckpointEntryArray;
     function FindById(const Id: string): TWebUICheckpointEntry;
+    // The entry whose first source is RepoId at Revision, letter case aside.
+    function FindByRepo(const RepoId, Revision: string): TWebUICheckpointEntry;
     function Recommended(const Task: string): TWebUICheckpointEntry;
+    // Lists an added-models.json item (without "id": it gets a new one) and
+    // saves the file; nil with Existing when its repository is listed already.
+    function AddUserEntry(ItemObject: TJSONObject;
+      out Existing: TWebUICheckpointEntry): TWebUICheckpointEntry;
+    // Renames the added entry Id in place (the same object) and saves the
+    // file; nil when Id is not an added entry.
+    function RenameUserEntry(const Id, NewName: string): TWebUICheckpointEntry;
+    // Unlists the added entry Id and saves the file; false when it is not one.
+    function RemoveUserEntry(const Id: string): boolean;
     // The snapshot folders of an on-disk entry; false + a two-sentence
     // ErrorText for an unknown id or files that are not all downloaded.
     function ResolveLocal(const Id: string; out Local: TWebUICheckpointLocal;
       out ErrorText: string): boolean;
+    // False with UnsafePath when a file Entry has or may have lies outside the
+    // checkpoint folder or behind a link (IsSafeCheckpointPath).
+    function AreEntryFilesSafe(Entry: TWebUICheckpointEntry;
+      out UnsafePath: string): boolean;
     // Deletes Entry's files but ProtectedFiles, then the folders left empty;
     // deletes nothing and gives UnsafePath for a file outside or behind a link.
     function DeleteEntryFiles(Entry: TWebUICheckpointEntry;
@@ -289,11 +362,13 @@ type
       write FRescanMinIntervalMs;
     // Selftest only: runs between a scan's disk reads and storing them.
     property OnScanRead: TWebUICatalogueHook read FOnScanRead write FOnScanRead;
-    // A hash of every catalogue file read, in load order: changes whenever any
-    // field of any entry may have changed.
-    property Version: string read FVersion;
-    // The GET /api/catalogue body, built once per load.
-    property CatalogueText: string read FCatalogueText;
+    // A hash of every catalogue file read, in load order, and of the added
+    // entries: changes whenever any field of any entry may have changed.
+    property Version: string read GetVersion;
+    // The GET /api/catalogue body, built once per change of the lists.
+    property CatalogueText: string read GetCatalogueText;
+    // Version and CatalogueText of the same change (one lock section).
+    procedure ReadCatalogue(out AVersion, AText: string);
   end;
 
   // Builds the loaded checkpoint of Local on the compute lane (steps 7 to 10).
@@ -371,8 +446,15 @@ type
       const SlotState, SlotId: string): TJSONObject;
     // folder, folder_bytes, free_bytes, scanned_ms and loaded_checkpoint.
     function FolderStateJSON(): TJSONObject;
-    function FindEntryOr404(const Id: string;
-      AResponse: TFPHTTPConnectionResponse): TWebUICheckpointEntry;
+    // Caller holds FilesLock and FLock: false with Status, ErrorCode and
+    // ErrorText while Entry is in use or downloading, or (IsDeletingFiles) one
+    // of its files is unsafe. Changes nothing. Verb: "deleted", "removed".
+    function CheckFilesIdle(Entry: TWebUICheckpointEntry;
+      IsDeletingFiles: boolean; const Verb, ButtonLabel: string;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+    // Caller holds FilesLock and FLock, after CheckFilesIdle: deletes Entry's
+    // files that no other entry keeps; the bytes freed.
+    function DeleteIdleEntryFiles(Entry: TWebUICheckpointEntry): int64;
     procedure HandleCatalogue(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleStates(ARequest: TFPHTTPConnectionRequest;
@@ -396,6 +478,19 @@ type
     // The GET /api/checkpoint-states object without now_ms: the entries whose
     // state is not missing or that have a download_error.
     function StatesJSON(): TJSONObject;
+    // The listed entry Id; nil after sending a 404.
+    function FindEntryOr404(const Id: string;
+      AResponse: TFPHTTPConnectionResponse): TWebUICheckpointEntry;
+    // The "checkpoint" of GET /api/checkpoints/<id>; reads Entry's files first.
+    function DetailJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+    // The id of Entry's queued or running download job, else of a new one.
+    function StartDownload(Entry: TWebUICheckpointEntry): integer;
+    // Unlists the added entry Id under DELETE's rules: checks, saves the list
+    // without it, then deletes its files unless IsKeepingFiles; false with
+    // Status, ErrorCode and ErrorText (nothing changed then).
+    function RemoveAddedEntry(const Id: string; IsKeepingFiles: boolean;
+      out FreedBytes: int64; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
     property Catalogue: TWebUICheckpointCatalogue read FCatalogue;
   end;
 
@@ -476,6 +571,13 @@ function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
+// A display name of a model the user adds: valid UTF-8 of 1 to
+// csWebUIMaxAddedNameLength characters once trimmed, without control
+// characters, text-direction marks or lone surrogates; false with ErrorText.
+function CheckAddedModelName(const Name: string; out ErrorText: string): boolean;
+// The job error when the engine cannot build the kind of model Name is
+// (Reason: the engine's words); unlike the above, no damaged files.
+function CheckpointKindFailureText(const Name, Reason: string): string;
 // The two-sentence failure text of a download of Entry that raised E while
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
@@ -519,11 +621,15 @@ const
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
     'maker', 'variants');
+  // An item of added-models.json: one chat entry with its own group.
+  csAddedEntryFields: array[0..10] of string = ('id', 'name', 'task', 'family',
+    'description', 'size_bytes', 'licence', 'sources', 'maker',
+    'added_by_user', 'added_ms');
   csCatalogueFileExtension = '.json';
   // POST /api/checkpoints/<id> + this starts a download.
   csDownloadPathSuffix = '/download';
   // Sizes above 100 TB are typing mistakes.
-  csMaxCatalogueBytes = int64(100) * 1000 * 1000 * 1000 * 1000;
+  csMaxCatalogueBytes = csWebUIMaxCatalogueBytes;
   csSourceFields: array[0..6] of string = ('repo', 'revision', 'model_repo',
     'files', 'optional_files', 'weights', 'url_files');
 
@@ -888,6 +994,61 @@ begin
     ' delete it on the Models screen and download it again.', [Name, Reason]);
 end;
 
+function CheckAddedModelName(const Name: string; out ErrorText: string): boolean;
+var
+  CharPos, CharCount: integer;
+  CodeUnit: word;
+  Trimmed: string;
+  WideName: UnicodeString;
+begin
+  ErrorText := '';
+  Trimmed := Trim(Name);
+  WideName := UTF8Decode(Trimmed);
+  // Text that is not UTF-8 does not come back the same.
+  Result := (Trimmed <> '') and (UTF8Encode(WideName) = Trimmed);
+  CharCount := 0;
+  CharPos := 1;
+  while Result and (CharPos <= Length(WideName)) do
+  begin
+    CodeUnit := Ord(WideName[CharPos]);
+    if (CodeUnit >= $D800) and (CodeUnit <= $DBFF) then
+    begin
+      // A surrogate pair is one character.
+      Result := (CharPos < Length(WideName)) and
+        (Ord(WideName[CharPos + 1]) >= $DC00) and
+        (Ord(WideName[CharPos + 1]) <= $DFFF);
+      Inc(CharPos);
+    end
+    else
+      Result := not ((CodeUnit < 32) or ((CodeUnit >= 127) and
+        (CodeUnit < 160)) or ((CodeUnit >= $DC00) and (CodeUnit <= $DFFF)) or
+        (CodeUnit = $061C) or (CodeUnit = $200E) or (CodeUnit = $200F) or
+        ((CodeUnit >= $202A) and (CodeUnit <= $202E)) or
+        ((CodeUnit >= $2066) and (CodeUnit <= $2069)));
+    Inc(CharCount);
+    Inc(CharPos);
+  end;
+  Result := Result and (CharCount <= csWebUIMaxAddedNameLength);
+  if not Result then
+    ErrorText := Format('The name must have 1 to %d characters, with no line' +
+      ' breaks, control characters or text-direction marks. Type another' +
+      ' name.', [csWebUIMaxAddedNameLength]);
+end;
+
+function CheckpointKindFailureText(const Name, Reason: string): string;
+begin
+  Result := Format('%s could not be loaded: this program cannot run this kind' +
+    ' of model (%s). Choose another model on the Models screen.',
+    [Name, Reason]);
+end;
+
+// The 404 sentence of an id the list does not have.
+function NoSuchModelText(const Id: string): string;
+begin
+  Result := Format('There is no model "%s" in the model list. Reload the page' +
+    ' to see the current list.', [Id]);
+end;
+
 function TestHubURL(const Endpoint, URL: string): string;
 var
   SchemeEnd: integer;
@@ -905,15 +1066,6 @@ begin
   SetLength(Result, Length(Items) + 1);
   for ItemPos := 0 to High(Items) do Result[ItemPos] := Items[ItemPos];
   Result[High(Result)] := Item;
-end;
-
-function ContainsString(const Items: TStringArray; const Item: string): boolean;
-var
-  ItemPos: integer;
-begin
-  for ItemPos := 0 to High(Items) do
-    if Items[ItemPos] = Item then Exit(true);
-  Result := false;
 end;
 
 function IsSymbolicLink(const Path: string): boolean;
@@ -1128,7 +1280,7 @@ begin
     if Source.IsModelRepo then
       RequiredNames := AppendString(RequiredNames, HubConfigFileName);
     for NamePos := 0 to High(Source.FileNames) do
-      if not ContainsString(RequiredNames, Source.FileNames[NamePos]) then
+      if not IsStringInList(Source.FileNames[NamePos], RequiredNames) then
         RequiredNames := AppendString(RequiredNames, Source.FileNames[NamePos]);
     // AddItem may move ItemList: take the position first.
     for NamePos := 0 to High(RequiredNames) do
@@ -1153,9 +1305,9 @@ begin
       OptionalNames := AppendString(OptionalNames,
         Source.OptionalFileNames[NamePos]);
     for NamePos := 0 to High(OptionalNames) do
-      if not ContainsString(RequiredNames, OptionalNames[NamePos]) and
-        not ContainsString(Copy(OptionalNames, 0, NamePos),
-        OptionalNames[NamePos]) then
+      if not IsStringInList(OptionalNames[NamePos], RequiredNames) and
+        not IsStringInList(OptionalNames[NamePos],
+        Copy(OptionalNames, 0, NamePos)) then
       begin
         ItemPos := AddItem(wciOptional);
         ItemList[ItemPos].FileName := OptionalNames[NamePos];
@@ -1243,7 +1395,7 @@ end;
 
 function TWebUICheckpointEntry.HasVoice(const VoiceId: string): boolean;
 begin
-  Result := ContainsString(VoiceIds, VoiceId);
+  Result := IsStringInList(VoiceId, VoiceIds);
 end;
 
 // Text as a JSON string, null when it is ''.
@@ -1291,37 +1443,39 @@ begin
 end;
 
 // Adds the entries of one catalogue file to NewEntries and IdIndex: FolderTask
-// '' = a lone file (version 1), else the task folder that holds it (version 2).
+// '' = a lone file (version 1), else the task folder that holds it (version 2);
+// AddedPos >= 0: Text is that item of added-models.json (FolderTask unused).
 procedure ReadCatalogueText(const Text, SourceName, FolderTask: string;
-  NewEntries: TFPList; IdIndex: TStringList);
+  NewEntries: TFPList; IdIndex: TStringList; AddedPos: integer = -1);
 var
   Root: TJSONData;
   RootObject, EntryObject: TJSONObject;
   EntryPos: integer;
   Entry: TWebUICheckpointEntry;
-  ContextText, ContextWord: string;
+  ContextText, ContextWord, NameProblem: string;
   ExpectedVersion: integer;
+
+  // The sentence that ends every error: what the reader of the log may do.
+  function FixText(): string;
+  begin
+    if AddedPos >= 0 then Result := ' The model is left out of the list.'
+    else Result := ' Fix the file, or pass another with --catalogue.';
+  end;
 
   procedure Fail(const What: string);
   begin
     raise EWebUICatalogueError.Create(SourceName + ': ' + ContextText + What +
-      ' Fix the file, or pass another with --catalogue.');
+      FixText());
   end;
 
   procedure CheckKnownFields(Obj: TJSONObject; const Known: array of string;
     const Where: string);
   var
-    FieldPos, KnownPos: integer;
-    IsKnown: boolean;
+    Unknown: string;
   begin
-    for FieldPos := 0 to Obj.Count - 1 do
-    begin
-      IsKnown := false;
-      for KnownPos := 0 to High(Known) do
-        if Obj.Names[FieldPos] = Known[KnownPos] then IsKnown := true;
-      if not IsKnown then
-        Fail(Format('%sfield "%s" is not known.', [Where, Obj.Names[FieldPos]]));
-    end;
+    Unknown := FirstUnknownField(Obj, Known);
+    if Unknown <> '' then
+      Fail(Format('%sfield "%s" is not known.', [Where, Unknown]));
   end;
 
   function NeedString(Obj: TJSONObject; const Field, Where: string;
@@ -1572,7 +1726,7 @@ var
             ' 0-9 and _.', [VoicePos + 1, VoiceId]));
       Entry.VoiceIds := AppendString(Entry.VoiceIds, VoiceId);
     end;
-    if not ContainsString(Entry.VoiceIds, Entry.DefaultVoice) then
+    if not IsStringInList(Entry.DefaultVoice, Entry.VoiceIds) then
       Fail('voices, field "default" must be one of the "ids".');
     // The default voice is required, the others are optional (a 404 skips).
     for VoicePos := 0 to High(Entry.VoiceIds) do
@@ -1649,6 +1803,14 @@ var
           [Where, Field]));
     if (Value = '.') or (Value = '..') then
       Fail(Format('%sfield "%s" must not be "." or "..".', [Where, Field]));
+    if (AddedPos < 0) and (Copy(Value, 1, Length(csWebUIAddedIdPrefix)) =
+      csWebUIAddedIdPrefix) then
+      Fail(Format('%sfield "%s" must not start with "%s"; that is kept for the' +
+        ' models the user adds.', [Where, Field, csWebUIAddedIdPrefix]));
+    if (AddedPos >= 0) and (Copy(Value, 1, Length(csWebUIAddedIdPrefix)) <>
+      csWebUIAddedIdPrefix) then
+      Fail(Format('%sfield "%s" must start with "%s".', [Where, Field,
+        csWebUIAddedIdPrefix]));
   end;
 
   procedure ReadEntry();
@@ -1850,6 +2012,35 @@ var
     end;
   end;
 
+  // One model the user added: a chat entry in a group of its own.
+  procedure ReadAddedModel();
+  var
+    Node: TJSONData;
+  begin
+    ContextWord := 'model';
+    EntryPos := AddedPos;
+    ContextText := Format('model %d, ', [AddedPos + 1]);
+    if not (Root is TJSONObject) then Fail('must be an object.');
+    EntryObject := RootObject;
+    CheckKnownFields(EntryObject, csAddedEntryFields, '');
+    AddEntry();
+    if Entry.Task <> csWebUITaskNames[0] then
+      Fail(Format('field "task" must be "%s".', [csWebUITaskNames[0]]));
+    if not CheckAddedModelName(Entry.Name, NameProblem) then
+      Fail(Format('field "name" must have 1 to %d characters, with no' +
+        ' control characters or text-direction marks.',
+        [csWebUIMaxAddedNameLength]));
+    Entry.GroupId := Entry.Id;
+    Entry.GroupName := Entry.Name;
+    Entry.Maker := NeedString(EntryObject, 'maker', '', true);
+    Entry.IsAddedByUser := NeedBoolean(EntryObject, 'added_by_user', '');
+    if not Entry.IsAddedByUser then Fail('field "added_by_user" must be true.');
+    Node := EntryObject.Find('added_ms');
+    if not IsWholeNumberIn(Node, 0, High(int64)) then
+      Fail('field "added_ms" must be a whole number of milliseconds.');
+    Entry.AddedMs := Node.AsInt64;
+  end;
+
 begin
   ContextText := '';
   ContextWord := 'entry';
@@ -1859,9 +2050,15 @@ begin
   except
     on E: Exception do
       raise EWebUICatalogueError.Create(SourceName + ' is not valid JSON (' +
-        E.Message + '). Fix the file, or pass another with --catalogue.');
+        E.Message + ').' + FixText());
   end;
   try
+    if AddedPos >= 0 then
+    begin
+      RootObject := TJSONObject(Root);
+      ReadAddedModel();
+      exit;
+    end;
     if FolderTask = '' then ExpectedVersion := 1 else ExpectedVersion := 2;
     if not (Root is TJSONObject) then
       Fail(Format('the file must be a JSON object with "version": %d.',
@@ -1895,11 +2092,55 @@ begin
   Entries.Free;
 end;
 
-// An empty sorted, case-sensitive id list.
+// Sets the CatalogueObjectText of Entry.
+procedure StoreCatalogueObjectText(Entry: TWebUICheckpointEntry);
+var
+  EntryObject: TJSONObject;
+begin
+  EntryObject := Entry.CatalogueJSON();
+  try
+    Entry.CatalogueObjectText := EntryObject.FormatJSON(AsCompressedJSON);
+  finally
+    EntryObject.Free;
+  end;
+end;
+
+// The GET /api/catalogue body: the CatalogueObjectText of Entries, one copy.
+function CatalogueBodyText(const Version: string;
+  const Entries: TWebUICheckpointEntryArray): string;
+var
+  Head: string;
+  TextLength, EntryPos, WritePos: integer;
+
+  procedure Put(const Part: string);
+  begin
+    if Part <> '' then Move(Part[1], Result[WritePos], Length(Part));
+    Inc(WritePos, Length(Part));
+  end;
+
+begin
+  Head := '{"catalogue_version":"' + Version + '","checkpoints":[';
+  TextLength := Length(Head) + 2 + Max(0, Length(Entries) - 1);
+  for EntryPos := 0 to High(Entries) do
+    Inc(TextLength, Length(Entries[EntryPos].CatalogueObjectText));
+  SetLength(Result, TextLength);
+  WritePos := 1;
+  Put(Head);
+  for EntryPos := 0 to High(Entries) do
+  begin
+    if EntryPos > 0 then Put(',');
+    Put(Entries[EntryPos].CatalogueObjectText);
+  end;
+  Put(']}');
+end;
+
+// An empty sorted, case-sensitive id list in byte order (ids and keys are
+// ASCII; the locale's order would cost far more per comparison).
 function NewIdIndex(): TStringList;
 begin
   Result := TStringList.Create;
   Result.CaseSensitive := true;
+  Result.UseLocale := false;
   Result.Sorted := true;
 end;
 
@@ -2004,51 +2245,159 @@ begin
   end;
 end;
 
+// A sorted id list of Entries; Objects = the entry.
+function BuildIdIndex(const Entries: TWebUICheckpointEntryArray): TStringList;
+var
+  EntryPos: integer;
+begin
+  Result := TStringList.Create;
+  Result.CaseSensitive := true;
+  Result.UseLocale := false;
+  Result.Capacity := Length(Entries);
+  for EntryPos := 0 to High(Entries) do
+    Result.AddObject(Entries[EntryPos].Id, Entries[EntryPos]);
+  Result.Sorted := true;
+end;
+
+// The FRepoIndex of Entries: one TWebUISnapshotFolder per "repo@revision",
+// its entries in list order. StoredBytes and Generation are 0.
+function BuildRepoIndex(const Entries: TWebUICheckpointEntryArray): TStringList;
+var
+  Pairs: TStringList;
+  EntryPos, SourcePos, PairPos: integer;
+  Key, LastKey: string;
+  Entry: TWebUICheckpointEntry;
+  Snapshot: TWebUISnapshotFolder;
+begin
+  Result := NewIdIndex();
+  Pairs := TStringList.Create;
+  try
+    Pairs.CaseSensitive := true;
+    // Key, #0, then the list position, so the sort keeps the list order.
+    for EntryPos := 0 to High(Entries) do
+      for SourcePos := 0 to High(Entries[EntryPos].Sources) do
+        Pairs.AddObject(RepoIndexKey(Entries[EntryPos].Sources[SourcePos]) +
+          #0 + IntToHex(EntryPos, 8) + IntToHex(SourcePos, 4), Entries[EntryPos]);
+    Pairs.CustomSort(@CompareFileNames);
+    Result.Sorted := false;
+    LastKey := '';
+    Snapshot := nil;
+    for PairPos := 0 to Pairs.Count - 1 do
+    begin
+      Key := Copy(Pairs[PairPos], 1, Pos(#0, Pairs[PairPos]) - 1);
+      Entry := TWebUICheckpointEntry(Pairs.Objects[PairPos]);
+      if (Snapshot = nil) or (Key <> LastKey) then
+      begin
+        Snapshot := TWebUISnapshotFolder.Create;
+        Result.AddObject(Key, Snapshot);
+        LastKey := Key;
+      end;
+      if Snapshot.Entries.IndexOf(Entry) < 0 then Snapshot.Entries.Add(Entry);
+      SourcePos := StrToInt('$' + Copy(Pairs[PairPos], Length(Pairs[PairPos]) - 3, 4));
+      Snapshot.Dirs.Add(Entry.SnapshotDir(SourcePos));
+    end;
+    Result.Sorted := true;
+  finally
+    Pairs.Free;
+  end;
+end;
+
+// Frees a repo index and its snapshot folders.
+procedure FreeRepoIndex(RepoIndex: TStringList);
+var
+  KeyPos: integer;
+begin
+  if RepoIndex = nil then exit;
+  for KeyPos := 0 to RepoIndex.Count - 1 do RepoIndex.Objects[KeyPos].Free;
+  RepoIndex.Free;
+end;
+
 { TWebUICheckpointCatalogue }
 
 constructor TWebUICheckpointCatalogue.Create;
 begin
   inherited Create;
-  FEntries := TFPList.Create;
+  FEntries := nil;
+  FRetiredEntries := TFPList.Create;
+  FRetiredNames := TStringList.Create;
   FIdIndex := NewIdIndex();
   FRepoIndex := NewIdIndex();
+  FListLock := TCriticalSection.Create;
+  FAddedObjects := TJSONArray.Create;
+  FKeptAddedItems := TJSONArray.Create;
   FFilesLock := TCriticalSection.Create;
   FReservedIds := TStringList.Create;
   FScanLock := TCriticalSection.Create;
   FStateLock := TCriticalSection.Create;
   FRescanMinIntervalMs := csWebUIRescanMinIntervalMs;
+  FAddedSaveProblem := 'The models you add cannot be saved: the program has' +
+    ' no file for them.';
 end;
 
 destructor TWebUICheckpointCatalogue.Destroy;
+var
+  EntryPos: integer;
 begin
-  ClearIndexes();
-  FreeEntryList(FEntries);
+  FreeRepoIndex(FRepoIndex);
+  for EntryPos := 0 to High(FEntries) do FEntries[EntryPos].Free;
+  FEntries := nil;
+  FreeEntryList(FRetiredEntries);
+  FRetiredNames.Free;
   FIdIndex.Free;
-  FRepoIndex.Free;
+  FAddedObjects.Free;
+  FKeptAddedItems.Free;
   FReservedIds.Free;
   FFilesLock.Free;
   FScanLock.Free;
   FStateLock.Free;
+  FListLock.Free;
   inherited Destroy;
-end;
-
-procedure TWebUICheckpointCatalogue.ClearIndexes();
-var
-  KeyPos: integer;
-begin
-  for KeyPos := 0 to FRepoIndex.Count - 1 do FRepoIndex.Objects[KeyPos].Free;
-  FRepoIndex.Clear;
-  FIdIndex.Clear;
 end;
 
 function TWebUICheckpointCatalogue.Count(): integer;
 begin
-  Result := FEntries.Count;
+  Result := Length(Entries());
 end;
 
-function TWebUICheckpointCatalogue.EntryAt(EntryPos: integer): TWebUICheckpointEntry;
+function TWebUICheckpointCatalogue.Entries(): TWebUICheckpointEntryArray;
 begin
-  Result := TWebUICheckpointEntry(FEntries[EntryPos]);
+  FListLock.Enter;
+  try
+    Result := FEntries;
+  finally
+    FListLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.GetVersion(): string;
+begin
+  FListLock.Enter;
+  try
+    Result := FVersion;
+  finally
+    FListLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.GetCatalogueText(): string;
+begin
+  FListLock.Enter;
+  try
+    Result := FCatalogueText;
+  finally
+    FListLock.Leave;
+  end;
+end;
+
+procedure TWebUICheckpointCatalogue.ReadCatalogue(out AVersion, AText: string);
+begin
+  FListLock.Enter;
+  try
+    AVersion := FVersion;
+    AText := FCatalogueText;
+  finally
+    FListLock.Leave;
+  end;
 end;
 
 function TWebUICheckpointCatalogue.FindById(const Id: string): TWebUICheckpointEntry;
@@ -2056,18 +2405,39 @@ var
   IndexPos: integer;
 begin
   Result := nil;
-  if FIdIndex.Find(Id, IndexPos) then
-    Result := TWebUICheckpointEntry(FIdIndex.Objects[IndexPos]);
+  FListLock.Enter;
+  try
+    if FIdIndex.Find(Id, IndexPos) then
+      Result := TWebUICheckpointEntry(FIdIndex.Objects[IndexPos]);
+  finally
+    FListLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.FindByRepo(const RepoId, Revision: string):
+  TWebUICheckpointEntry;
+var
+  List: TWebUICheckpointEntryArray;
+  EntryPos: integer;
+begin
+  List := Entries();
+  for EntryPos := 0 to High(List) do
+    if SameText(List[EntryPos].Sources[0].RepoId, RepoId) and
+      SameText(List[EntryPos].Sources[0].Revision, Revision) then
+      Exit(List[EntryPos]);
+  Result := nil;
 end;
 
 function TWebUICheckpointCatalogue.Recommended(const Task: string):
   TWebUICheckpointEntry;
 var
+  List: TWebUICheckpointEntryArray;
   EntryPos: integer;
 begin
-  for EntryPos := 0 to FEntries.Count - 1 do
-    if (EntryAt(EntryPos).Task = Task) and EntryAt(EntryPos).IsRecommended then
-      Exit(EntryAt(EntryPos));
+  List := Entries();
+  for EntryPos := 0 to High(List) do
+    if (List[EntryPos].Task = Task) and List[EntryPos].IsRecommended then
+      Exit(List[EntryPos]);
   Result := nil;
 end;
 
@@ -2206,11 +2576,11 @@ end;
 procedure TWebUICheckpointCatalogue.Commit(NewEntries: TFPList;
   IdIndex: TStringList; const SourceName, HashText: string);
 var
-  TaskPos, EntryPos, SourcePos, RecommendedCount, KeyPos: integer;
+  TaskPos, EntryPos, RecommendedCount: integer;
   Entry: TWebUICheckpointEntry;
-  RecommendedText, EntriesText, Key: string;
-  EntryList: TJSONArray;
-  Snapshot: TWebUISnapshotFolder;
+  RecommendedText, NewVersion, NewText: string;
+  NewList, OldList: TWebUICheckpointEntryArray;
+  OldIdIndex, NewRepoIndex, OldRepoIndex: TStringList;
 begin
   try
     for TaskPos := 0 to High(csWebUITaskNames) do
@@ -2241,40 +2611,551 @@ begin
     IdIndex.Free;
     raise;
   end;
-  EntryList := TJSONArray.Create();
-  try
-    for EntryPos := 0 to NewEntries.Count - 1 do
-      EntryList.Add(TWebUICheckpointEntry(NewEntries[EntryPos]).CatalogueJSON());
-    EntriesText := EntryList.FormatJSON(AsCompressedJSON);
-  finally
-    EntryList.Free;
+  SetLength(NewList, NewEntries.Count);
+  for EntryPos := 0 to NewEntries.Count - 1 do
+  begin
+    NewList[EntryPos] := TWebUICheckpointEntry(NewEntries[EntryPos]);
+    StoreCatalogueObjectText(NewList[EntryPos]);
   end;
+  NewEntries.Free;
+  NewRepoIndex := BuildRepoIndex(NewList);
+  NewVersion := Copy(MD5Print(MD5String(HashText)), 1, 16);
+  NewText := CatalogueBodyText(NewVersion, NewList);
+  FScanLock.Enter;
+  try
+    FStateLock.Enter;
+    try
+      FListLock.Enter;
+      try
+        OldList := FEntries;
+        OldIdIndex := FIdIndex;
+        OldRepoIndex := FRepoIndex;
+        FEntries := NewList;
+        FIdIndex := IdIndex;
+        FRepoIndex := NewRepoIndex;
+        FShippedVersion := NewVersion;
+        FVersion := NewVersion;
+        FCatalogueText := NewText;
+        FAddedFileName := '';
+        FAddedSaveProblem := 'The models you add cannot be saved: the' +
+          ' program has no file for them.';
+        FAddedObjects.Clear;
+        FKeptAddedItems.Clear;
+      finally
+        FListLock.Leave;
+      end;
+      FIsScanned := false;
+    finally
+      FStateLock.Leave;
+    end;
+  finally
+    FScanLock.Leave;
+  end;
+  // Before the server starts: nothing else holds the old entries.
+  for EntryPos := 0 to High(OldList) do OldList[EntryPos].Free;
+  OldIdIndex.Free;
+  FreeRepoIndex(OldRepoIndex);
+end;
+
+function TWebUICheckpointCatalogue.ListVersion(Objects: TJSONArray): string;
+begin
+  if Objects.Count = 0 then Result := FShippedVersion
+  else Result := Copy(MD5Print(MD5String(FShippedVersion + #0 +
+    Objects.AsJSON)), 1, 16);
+end;
+
+function TWebUICheckpointCatalogue.ReadUserEntry(ItemObject: TJSONObject;
+  ItemPos: integer): TWebUICheckpointEntry;
+var
+  NewEntries: TFPList;
+  IdIndex: TStringList;
+  SourceName: string;
+begin
+  NewEntries := TFPList.Create;
+  IdIndex := NewIdIndex();
+  try
+    try
+      if FAddedFileName <> '' then SourceName := FAddedFileName
+      else SourceName := csWebUIAddedModelsFile;
+      ReadCatalogueText(ItemObject.AsJSON, SourceName, '', NewEntries,
+        IdIndex, ItemPos);
+    except
+      FreeEntryList(NewEntries);
+      NewEntries := nil;
+      raise;
+    end;
+    Result := TWebUICheckpointEntry(NewEntries[0]);
+    StoreCatalogueObjectText(Result);
+  finally
+    NewEntries.Free;
+    IdIndex.Free;
+  end;
+end;
+
+procedure TWebUICheckpointCatalogue.SaveAddedModels(Objects: TJSONArray);
+var
+  Root: TJSONObject;
+  Models: TJSONArray;
+  ItemPos: integer;
+  IsSaved: boolean;
+begin
+  if FAddedSaveProblem <> '' then
+    raise EWebUIAddedModelsSaveError.Create(FAddedSaveProblem);
+  Models := TJSONArray.Create;
+  Root := TJSONObject.Create(['version', csWebUIAddedModelsVersion,
+    'models', Models]);
+  try
+    for ItemPos := 0 to Objects.Count - 1 do
+      Models.Add(Objects.Items[ItemPos].Clone);
+    for ItemPos := 0 to FKeptAddedItems.Count - 1 do
+      Models.Add(FKeptAddedItems.Items[ItemPos].Clone);
+    IsSaved := WriteFileReplacing(FAddedFileName, Root.FormatJSON());
+  finally
+    Root.Free;
+  end;
+  if not IsSaved then
+    raise EWebUIAddedModelsSaveError.Create('The change could not be saved to ' +
+      FAddedFileName + ', so the model list did not change. Free some disk' +
+      ' space or check the folder''s rights, then try again.');
+end;
+
+procedure TWebUICheckpointCatalogue.PublishUserEntries(Added: TFPList;
+  Removed: TWebUICheckpointEntry; NewObjects: TJSONArray);
+var
+  NewList: TWebUICheckpointEntryArray;
+  NewIdIndex, NewRepoIndex, OldIdIndex, OldRepoIndex: TStringList;
+  OldObjects: TJSONArray;
+  NewVersion, NewText: string;
+  EntryPos, AddedPos, KeyPos, OldKeyPos, SourcePos, ListPos: integer;
+  Entry: TWebUICheckpointEntry;
+  Snapshot, OldSnapshot: TWebUISnapshotFolder;
+  IsNewKey: array of boolean;
+  BytesOnDisk: int64;
+begin
+  NewList := nil;
+  SetLength(NewList, Length(FEntries) + 1);
+  if Added <> nil then SetLength(NewList, Length(FEntries) + Added.Count);
+  ListPos := 0;
+  for EntryPos := 0 to High(FEntries) do
+  begin
+    Entry := FEntries[EntryPos];
+    if Entry = Removed then continue;
+    NewList[ListPos] := Entry;
+    Inc(ListPos);
+  end;
+  if Added <> nil then
+    for AddedPos := 0 to Added.Count - 1 do
+    begin
+      Entry := TWebUICheckpointEntry(Added[AddedPos]);
+      // Not listed yet: no other thread reads it.
+      Entry.StoredDiskState := Entry.DiskState(nil, BytesOnDisk);
+      Entry.StoredBytesOnDisk := BytesOnDisk;
+      NewList[ListPos] := Entry;
+      Inc(ListPos);
+    end;
+  SetLength(NewList, ListPos);
+  NewIdIndex := BuildIdIndex(NewList);
+  NewRepoIndex := BuildRepoIndex(NewList);
+  // FRepoIndex changes only under FScanLock, which the caller holds.
+  SetLength(IsNewKey, NewRepoIndex.Count);
+  for KeyPos := 0 to NewRepoIndex.Count - 1 do
+  begin
+    IsNewKey[KeyPos] := not FRepoIndex.Find(NewRepoIndex[KeyPos], OldKeyPos);
+    if IsNewKey[KeyPos] then
+      TWebUISnapshotFolder(NewRepoIndex.Objects[KeyPos]).StoredBytes :=
+        TWebUISnapshotFolder(NewRepoIndex.Objects[KeyPos]).FileBytes();
+  end;
+  NewVersion := ListVersion(NewObjects);
+  NewText := CatalogueBodyText(NewVersion, NewList);
   FStateLock.Enter;
   try
-    ClearIndexes();
-    FreeEntryList(FEntries);
-    FIdIndex.Free;
-    FEntries := NewEntries;
-    FIdIndex := IdIndex;
-    for EntryPos := 0 to FEntries.Count - 1 do
+    for KeyPos := 0 to NewRepoIndex.Count - 1 do
     begin
-      Entry := EntryAt(EntryPos);
-      for SourcePos := 0 to High(Entry.Sources) do
+      Snapshot := TWebUISnapshotFolder(NewRepoIndex.Objects[KeyPos]);
+      if IsNewKey[KeyPos] then
+        Snapshot.Generation := FGeneration
+      else if FRepoIndex.Find(NewRepoIndex[KeyPos], OldKeyPos) then
       begin
-        Key := RepoIndexKey(Entry.Sources[SourcePos]);
-        if not FRepoIndex.Find(Key, KeyPos) then
-          KeyPos := FRepoIndex.AddObject(Key, TWebUISnapshotFolder.Create);
-        Snapshot := TWebUISnapshotFolder(FRepoIndex.Objects[KeyPos]);
-        if Snapshot.Entries.IndexOf(Entry) < 0 then Snapshot.Entries.Add(Entry);
-        Snapshot.Dirs.Add(Entry.SnapshotDir(SourcePos));
+        OldSnapshot := TWebUISnapshotFolder(FRepoIndex.Objects[OldKeyPos]);
+        Snapshot.StoredBytes := OldSnapshot.StoredBytes;
+        Snapshot.Generation := OldSnapshot.Generation;
       end;
     end;
-    FVersion := Copy(MD5Print(MD5String(HashText)), 1, 16);
-    FCatalogueText := '{"catalogue_version":"' + FVersion + '","checkpoints":' +
-      EntriesText + '}';
-    FIsScanned := false;
+    if Removed <> nil then
+      // A folder another entry still uses now counts fewer files.
+      for SourcePos := 0 to High(Removed.Sources) do
+        if NewRepoIndex.Find(RepoIndexKey(Removed.Sources[SourcePos]),
+          KeyPos) then
+        begin
+          Snapshot := TWebUISnapshotFolder(NewRepoIndex.Objects[KeyPos]);
+          Snapshot.StoredBytes := Snapshot.FileBytes();
+          Snapshot.Generation := FGeneration;
+        end;
+    FListLock.Enter;
+    try
+      FEntries := NewList;
+      OldIdIndex := FIdIndex;
+      FIdIndex := NewIdIndex;
+      OldRepoIndex := FRepoIndex;
+      FRepoIndex := NewRepoIndex;
+      OldObjects := FAddedObjects;
+      FAddedObjects := NewObjects;
+      FVersion := NewVersion;
+      FCatalogueText := NewText;
+    finally
+      FListLock.Leave;
+    end;
   finally
     FStateLock.Leave;
+  end;
+  OldIdIndex.Free;
+  FreeRepoIndex(OldRepoIndex);
+  OldObjects.Free;
+  // Jobs and requests may still hold it: freed with the catalogue.
+  if Removed <> nil then FRetiredEntries.Add(Removed);
+end;
+
+function TWebUICheckpointCatalogue.AddedObjectPos(const Id: string): integer;
+begin
+  for Result := 0 to FAddedObjects.Count - 1 do
+    if TJSONObject(FAddedObjects.Items[Result]).Get('id', '') = Id then exit;
+  Result := -1;
+end;
+
+function TWebUICheckpointCatalogue.NewUserEntryId(const RepoId,
+  Revision: string): string;
+var
+  Base, Suffix: string;
+  Number, ItemPos: integer;
+
+  function IsTaken(const Id: string): boolean;
+  var
+    KeptPos: integer;
+  begin
+    Result := FindById(Id) <> nil;
+    for KeptPos := 0 to FKeptAddedItems.Count - 1 do
+      if (FKeptAddedItems.Items[KeptPos] is TJSONObject) and
+        (TJSONObject(FKeptAddedItems.Items[KeptPos]).Get('id', '') = Id) then
+        Result := true;
+  end;
+
+begin
+  // The repository's characters are a subset of the id's once lower case.
+  Base := LowerCase(csWebUIAddedIdPrefix + StringReplace(RepoId, '/', '.', []));
+  if Revision <> 'main' then Base := Base + '.' + LowerCase(Revision);
+  for ItemPos := 1 to Length(Base) do
+    if not (Base[ItemPos] in csIdChars) then Base[ItemPos] := '-';
+  Result := Copy(Base, 1, csMaxIdLength);
+  Number := 1;
+  while IsTaken(Result) do
+  begin
+    Inc(Number);
+    Suffix := '-' + IntToStr(Number);
+    Result := Copy(Base, 1, csMaxIdLength - Length(Suffix)) + Suffix;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.LoadAddedModels(const FileName: string): string;
+var
+  Lines, LoadedIds, LoadedRepos: TStringList;
+  FileStream: TFileStream;
+  FileText, ReadProblem, ParseProblem, UnreadableName, RepoKey: string;
+  Root, Models: TJSONData;
+  NewObjects: TJSONArray;
+  Added: TFPList;
+  ItemPos, IdPos, Number: integer;
+  FileSize: int64;
+  Entry: TWebUICheckpointEntry;
+
+  // Keeps item ItemPos for the file with "id" renamed "duplicate_id": left
+  // out at every start, even once the earlier model is removed.
+  procedure KeepAsDuplicate();
+  var
+    Kept: TJSONObject;
+    KeptId: string;
+  begin
+    Kept := TJSONObject(Models.Items[ItemPos].Clone);
+    KeptId := Kept.Get('id', '');
+    Kept.Delete('id');
+    Kept.Add('duplicate_id', KeptId);
+    FKeptAddedItems.Add(Kept);
+  end;
+
+begin
+  Lines := TStringList.Create;
+  Added := TFPList.Create;
+  LoadedIds := NewIdIndex();
+  LoadedRepos := NewIdIndex();
+  NewObjects := TJSONArray.Create;
+  Root := nil;
+  FScanLock.Enter;
+  try
+    FAddedFileName := FileName;
+    FAddedSaveProblem := '';
+    FKeptAddedItems.Clear;
+    if FileExists(FileName) then
+    begin
+      ReadProblem := '';
+      ParseProblem := '';
+      FileText := '';
+      FileSize := HubLocalFileSize(FileName);
+      if FileSize < 0 then ReadProblem := 'it cannot be opened'
+      else if FileSize > csWebUIMaxAddedModelsFileBytes then
+        ReadProblem := Format('it is larger than %d MB',
+          [csWebUIMaxAddedModelsFileBytes div (1024 * 1024)])
+      else
+        try
+          FileStream := TFileStream.Create(FileName, fmOpenRead or
+            fmShareDenyWrite);
+          try
+            SetLength(FileText, FileStream.Size);
+            if FileText <> '' then
+              FileStream.ReadBuffer(FileText[1], Length(FileText));
+          finally
+            FileStream.Free;
+          end;
+        except
+          on E: Exception do ReadProblem := E.Message;
+        end;
+      if ReadProblem = '' then
+      begin
+        if not IsJSONNestingWithin(FileText) then
+          ParseProblem := Format('its lists and objects nest deeper than %d' +
+            ' levels', [csWebUIMaxJSONDepth])
+        else
+          try
+            Root := GetJSON(FileText);
+          except
+            on E: Exception do ParseProblem := E.Message;
+          end;
+        if ParseProblem <> '' then
+        else if not (Root is TJSONObject) then
+          ParseProblem := 'it is not a JSON object'
+        else if not IsWholeNumberIn(TJSONObject(Root).Find('version'),
+          csWebUIAddedModelsVersion, csWebUIAddedModelsVersion) then
+          ParseProblem := Format('its "version" is not %d',
+            [csWebUIAddedModelsVersion])
+        else if not (TJSONObject(Root).Find('models') is TJSONArray) then
+          ParseProblem := 'it has no "models" list';
+      end;
+      if ReadProblem <> '' then
+      begin
+        // Perhaps only for now (rights, another program): left where it is.
+        FAddedSaveProblem := Format('The models you add cannot be saved: %s' +
+          ' could not be read at start (%s). Check the file and the rights' +
+          ' of its folder, then start the program again.', [FileName,
+          ReadProblem]);
+        Lines.Add(Format('%s could not be read (%s), so the models you added' +
+          ' are not listed and changes to them cannot be saved. The file is' +
+          ' left as it is: check it and the rights of its folder, then start' +
+          ' the program again.', [FileName, ReadProblem]));
+      end
+      else if ParseProblem <> '' then
+      begin
+        // Never over an earlier one.
+        UnreadableName := FileName + '.unreadable';
+        Number := 1;
+        while FileExists(UnreadableName) and (Number < 1000) do
+        begin
+          Inc(Number);
+          UnreadableName := FileName + '.unreadable-' + IntToStr(Number);
+        end;
+        if not FileExists(UnreadableName) and
+          RenameFile(FileName, UnreadableName) then
+          Lines.Add(Format('%s cannot be read (%s), so the models you added' +
+            ' are not listed. It is kept as %s; the next model you add starts' +
+            ' a new file.', [FileName, ParseProblem, UnreadableName]))
+        else
+        begin
+          FAddedSaveProblem := Format('The models you add cannot be saved:' +
+            ' %s could not be read at start (%s). Move that file away, then' +
+            ' start the program again.', [FileName, ParseProblem]);
+          Lines.Add(Format('%s cannot be read (%s), so the models you added' +
+            ' are not listed and new ones cannot be saved. Move the file' +
+            ' away, then start the program again.', [FileName, ParseProblem]));
+        end;
+      end
+      else
+      begin
+        Models := TJSONObject(Root).Find('models');
+        for ItemPos := 0 to Models.Count - 1 do
+        begin
+          if not (Models.Items[ItemPos] is TJSONObject) then
+          begin
+            Lines.Add(Format('%s: model %d must be an object. The model is' +
+              ' left out of the list.', [FileName, ItemPos + 1]));
+            FKeptAddedItems.Add(Models.Items[ItemPos].Clone);
+            continue;
+          end;
+          try
+            Entry := ReadUserEntry(TJSONObject(Models.Items[ItemPos]), ItemPos);
+          except
+            on E: EWebUICatalogueError do
+            begin
+              Lines.Add(E.Message);
+              FKeptAddedItems.Add(Models.Items[ItemPos].Clone);
+              continue;
+            end;
+          end;
+          RepoKey := RepoIndexKey(Entry.Sources[0]);
+          if (FindById(Entry.Id) <> nil) or LoadedIds.Find(Entry.Id, IdPos) then
+            Lines.Add(Format('%s: model %d ("%s"), field "id" is used by an' +
+              ' earlier model too. The model is left out of the list and' +
+              ' kept in the file with "duplicate_id".', [FileName, ItemPos + 1,
+              Entry.Id]))
+          else if LoadedRepos.Find(RepoKey, IdPos) then
+            Lines.Add(Format('%s: model %d ("%s") has the repository and' +
+              ' revision of an earlier model (%s). The model is left out of' +
+              ' the list and kept in the file with "duplicate_id".',
+              [FileName, ItemPos + 1, Entry.Id, RepoKey]))
+          else
+          begin
+            LoadedIds.Add(Entry.Id);
+            LoadedRepos.Add(RepoKey);
+            Added.Add(Entry);
+            NewObjects.Add(Models.Items[ItemPos].Clone);
+            continue;
+          end;
+          Entry.Free;
+          KeepAsDuplicate();
+        end;
+        Lines.Add(Format('Models you added: %d, listed from %s.',
+          [Added.Count, FileName]));
+      end;
+    end;
+    PublishUserEntries(Added, nil, NewObjects);
+    NewObjects := nil;
+    Result := Lines.Text;
+  finally
+    FScanLock.Leave;
+    NewObjects.Free;
+    Root.Free;
+    Added.Free;
+    LoadedIds.Free;
+    LoadedRepos.Free;
+    Lines.Free;
+  end;
+end;
+
+// The "repo" and "revision" of the first source of an added-models.json item.
+procedure ReadItemRepo(ItemObject: TJSONObject; out RepoId, Revision: string);
+var
+  Sources: TJSONData;
+begin
+  RepoId := '';
+  Revision := 'main';
+  Sources := ItemObject.Find('sources');
+  if (Sources is TJSONArray) and (Sources.Count > 0) and
+    (Sources.Items[0] is TJSONObject) then
+  begin
+    RepoId := TJSONObject(Sources.Items[0]).Get('repo', '');
+    Revision := TJSONObject(Sources.Items[0]).Get('revision', 'main');
+  end;
+end;
+
+function TWebUICheckpointCatalogue.AddUserEntry(ItemObject: TJSONObject;
+  out Existing: TWebUICheckpointEntry): TWebUICheckpointEntry;
+var
+  Item: TJSONObject;
+  NewObjects: TJSONArray;
+  Added: TFPList;
+  RepoId, Revision: string;
+  FieldPos: integer;
+begin
+  Result := nil;
+  FScanLock.Enter;
+  try
+    ReadItemRepo(ItemObject, RepoId, Revision);
+    Existing := FindByRepo(RepoId, Revision);
+    if Existing <> nil then exit;
+    Item := TJSONObject.Create(['id', NewUserEntryId(RepoId, Revision)]);
+    for FieldPos := 0 to ItemObject.Count - 1 do
+      if ItemObject.Names[FieldPos] <> 'id' then
+        Item.Add(ItemObject.Names[FieldPos], ItemObject.Items[FieldPos].Clone);
+    NewObjects := TJSONArray(FAddedObjects.Clone);
+    NewObjects.Add(Item);
+    Added := TFPList.Create;
+    try
+      try
+        Result := ReadUserEntry(Item, NewObjects.Count - 1);
+        Added.Add(Result);
+        SaveAddedModels(NewObjects);
+      except
+        Result.Free;
+        NewObjects.Free;
+        raise;
+      end;
+      PublishUserEntries(Added, nil, NewObjects);
+    finally
+      Added.Free;
+    end;
+  finally
+    FScanLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.RenameUserEntry(const Id,
+  NewName: string): TWebUICheckpointEntry;
+var
+  NewObjects: TJSONArray;
+  Renamed: TWebUICheckpointEntry;
+  ItemPos: integer;
+begin
+  FScanLock.Enter;
+  try
+    ItemPos := AddedObjectPos(Id);
+    Result := FindById(Id);
+    if (ItemPos < 0) or (Result = nil) then Exit(nil);
+    NewObjects := TJSONArray(FAddedObjects.Clone);
+    TJSONObject(NewObjects.Items[ItemPos]).Strings['name'] := NewName;
+    Renamed := nil;
+    try
+      // Checks the item as a start would; only its name and text are taken.
+      Renamed := ReadUserEntry(TJSONObject(NewObjects.Items[ItemPos]), ItemPos);
+      SaveAddedModels(NewObjects);
+    except
+      Renamed.Free;
+      NewObjects.Free;
+      raise;
+    end;
+    // In place: jobs and requests that hold the entry see the new name, and
+    // no entry object is retired. Only the names change, each in one store;
+    // the old strings stay referenced, so a reader never gets a freed one.
+    // CatalogueObjectText is read under FScanLock only, which this holds.
+    FRetiredNames.Add(Result.Name);
+    FRetiredNames.Add(Result.GroupName);
+    WriteBarrier();
+    Result.Name := Renamed.Name;
+    Result.GroupName := Renamed.GroupName;
+    Result.CatalogueObjectText := Renamed.CatalogueObjectText;
+    Renamed.Free;
+    PublishUserEntries(nil, nil, NewObjects);
+  finally
+    FScanLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.RemoveUserEntry(const Id: string): boolean;
+var
+  NewObjects: TJSONArray;
+  ItemPos: integer;
+begin
+  FScanLock.Enter;
+  try
+    ItemPos := AddedObjectPos(Id);
+    Result := ItemPos >= 0;
+    if not Result then exit;
+    NewObjects := TJSONArray(FAddedObjects.Clone);
+    NewObjects.Delete(ItemPos);
+    try
+      SaveAddedModels(NewObjects);
+    except
+      NewObjects.Free;
+      raise;
+    end;
+    PublishUserEntries(nil, FindById(Id), NewObjects);
+  finally
+    FScanLock.Leave;
   end;
 end;
 
@@ -2288,21 +3169,26 @@ begin
   Result := nil;
   SetLength(Result, 1);
   Result[0] := Entry;
-  for SourcePos := 0 to High(Entry.Sources) do
-  begin
-    if not FRepoIndex.Find(RepoIndexKey(Entry.Sources[SourcePos]), KeyPos) then
-      continue;
-    SharingEntries := TWebUISnapshotFolder(FRepoIndex.Objects[KeyPos]).Entries;
-    for SharingPos := 0 to SharingEntries.Count - 1 do
+  FListLock.Enter;
+  try
+    for SourcePos := 0 to High(Entry.Sources) do
     begin
-      IsListed := false;
-      for ResultPos := 0 to High(Result) do
-        if Pointer(Result[ResultPos]) = SharingEntries[SharingPos] then
-          IsListed := true;
-      if IsListed then continue;
-      SetLength(Result, Length(Result) + 1);
-      Result[High(Result)] := TWebUICheckpointEntry(SharingEntries[SharingPos]);
+      if not FRepoIndex.Find(RepoIndexKey(Entry.Sources[SourcePos]), KeyPos) then
+        continue;
+      SharingEntries := TWebUISnapshotFolder(FRepoIndex.Objects[KeyPos]).Entries;
+      for SharingPos := 0 to SharingEntries.Count - 1 do
+      begin
+        IsListed := false;
+        for ResultPos := 0 to High(Result) do
+          if Pointer(Result[ResultPos]) = SharingEntries[SharingPos] then
+            IsListed := true;
+        if IsListed then continue;
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := TWebUICheckpointEntry(SharingEntries[SharingPos]);
+      end;
     end;
+  finally
+    FListLock.Leave;
   end;
 end;
 
@@ -2324,9 +3210,12 @@ var
   EntryPos, KeyPos: integer;
   Entry: TWebUICheckpointEntry;
   Snapshot: TWebUISnapshotFolder;
+  List: TWebUICheckpointEntryArray;
 begin
+  // The lists change only under FScanLock, so they hold still while it is held.
   FScanLock.Enter;
   try
+    List := FEntries;
     FStateLock.Enter;
     try
       // Also a request that waited for the scan that just ended.
@@ -2336,10 +3225,10 @@ begin
     finally
       FStateLock.Leave;
     end;
-    SetLength(States, FEntries.Count);
-    SetLength(EntryBytes, FEntries.Count);
-    for EntryPos := 0 to FEntries.Count - 1 do
-      States[EntryPos] := EntryAt(EntryPos).DiskState(nil, EntryBytes[EntryPos]);
+    SetLength(States, Length(List));
+    SetLength(EntryBytes, Length(List));
+    for EntryPos := 0 to High(List) do
+      States[EntryPos] := List[EntryPos].DiskState(nil, EntryBytes[EntryPos]);
     SetLength(SnapshotBytes, FRepoIndex.Count);
     for KeyPos := 0 to FRepoIndex.Count - 1 do
       SnapshotBytes[KeyPos] :=
@@ -2349,9 +3238,9 @@ begin
     FStateLock.Enter;
     try
       // A refresh after ScanStart read the disk later than this scan did.
-      for EntryPos := 0 to FEntries.Count - 1 do
+      for EntryPos := 0 to High(List) do
       begin
-        Entry := EntryAt(EntryPos);
+        Entry := List[EntryPos];
         if Entry.StateGeneration > ScanStart then continue;
         Entry.StoredDiskState := States[EntryPos];
         Entry.StoredBytesOnDisk := EntryBytes[EntryPos];
@@ -2362,7 +3251,7 @@ begin
         if Snapshot.Generation <= ScanStart then
           Snapshot.StoredBytes := SnapshotBytes[KeyPos];
       end;
-      Inc(FEntryScanCount, FEntries.Count);
+      Inc(FEntryScanCount, Length(List));
       FFolderBytes := WalkedBytes;
       FScannedMs := WebUIUnixMs();
       FScanFinishedTick := GetTickCount64();
@@ -2492,6 +3381,29 @@ begin
   Result := true;
 end;
 
+function TWebUICheckpointCatalogue.AreEntryFilesSafe(
+  Entry: TWebUICheckpointEntry; out UnsafePath: string): boolean;
+var
+  OwnFiles: TStringList;
+  Root: string;
+  FilePos: integer;
+  BytesOnDisk: int64;
+begin
+  UnsafePath := '';
+  Root := ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir));
+  OwnFiles := TStringList.Create;
+  try
+    Entry.DiskState(OwnFiles, BytesOnDisk);
+    Entry.AddPossibleFiles(OwnFiles);
+    for FilePos := 0 to OwnFiles.Count - 1 do
+      if not IsSafeCheckpointPath(Root, OwnFiles[FilePos], UnsafePath) then
+        Exit(false);
+    Result := true;
+  finally
+    OwnFiles.Free;
+  end;
+end;
+
 function TWebUICheckpointCatalogue.DeleteEntryFiles(
   Entry: TWebUICheckpointEntry; ProtectedFiles: TStrings; out FreedBytes: int64;
   out UnsafePath: string): boolean;
@@ -2502,7 +3414,7 @@ var
   BytesOnDisk, FileBytes: int64;
 begin
   FreedBytes := 0;
-  UnsafePath := '';
+  if not AreEntryFilesSafe(Entry, UnsafePath) then Exit(false);
   Root := ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir));
   OwnFiles := TStringList.Create;
   KeptFolders := TStringList.Create;
@@ -2514,9 +3426,6 @@ begin
     Entry.DiskState(OwnFiles, BytesOnDisk);
     // Every possible file too, for its leftover .part file.
     Entry.AddPossibleFiles(OwnFiles);
-    for FilePos := 0 to OwnFiles.Count - 1 do
-      if not IsSafeCheckpointPath(Root, OwnFiles[FilePos], UnsafePath) then
-        Exit(false);
     // A folder that holds a protected file, or will hold one, stays.
     for FilePos := 0 to ProtectedFiles.Count - 1 do
     begin
@@ -2975,18 +3884,20 @@ var
   Entries: TJSONArray;
   EntryObject: TJSONObject;
   Entry: TWebUICheckpointEntry;
+  List: TWebUICheckpointEntryArray;
   EntryPos: integer;
   SlotState, SlotId: string;
   BytesOnDisk: int64;
 begin
   Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
   Entries := TJSONArray.Create();
+  List := FCatalogue.Entries();
   FLock.Enter;
   try
     ForgetFinishedDownloads();
-    for EntryPos := 0 to FCatalogue.Count - 1 do
+    for EntryPos := 0 to High(List) do
     begin
-      Entry := FCatalogue.EntryAt(EntryPos);
+      Entry := List[EntryPos];
       if (FCatalogue.StoredDiskState(Entry, BytesOnDisk) = wdsMissing) and
         not IsEntryInSlot(Entry, SlotState, SlotId) and
         (ActiveDownload(Entry.Id) = nil) and
@@ -3006,17 +3917,16 @@ function TWebUICheckpointFeature.FindEntryOr404(const Id: string;
   AResponse: TFPHTTPConnectionResponse): TWebUICheckpointEntry;
 begin
   Result := FCatalogue.FindById(Id);
-  if Result = nil then
-    SendError(AResponse, 404, Format('There is no model "%s" in the model' +
-      ' list. Reload the page to see the current list.', [Id]));
+  if Result = nil then SendError(AResponse, 404, NoSuchModelText(Id));
 end;
 
 procedure TWebUICheckpointFeature.HandleCatalogue(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
-  ETag: string;
+  ETag, Version, Body: string;
 begin
-  ETag := '"' + FCatalogue.Version + '"';
+  FCatalogue.ReadCatalogue(Version, Body);
+  ETag := '"' + Version + '"';
   AResponse.SetCustomHeader('ETag', ETag);
   AResponse.CacheControl := 'no-cache';
   if Pos(ETag, ARequest.GetFieldByName('If-None-Match')) > 0 then
@@ -3026,7 +3936,7 @@ begin
   end;
   AResponse.Code := 200;
   AResponse.ContentType := 'application/json';
-  AResponse.Content := FCatalogue.CatalogueText;
+  AResponse.Content := Body;
 end;
 
 procedure TWebUICheckpointFeature.HandleStates(ARequest: TFPHTTPConnectionRequest;
@@ -3052,7 +3962,7 @@ procedure TWebUICheckpointFeature.HandleDetail(ARequest: TFPHTTPConnectionReques
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Entry: TWebUICheckpointEntry;
-  SlotState, SlotId, Id: string;
+  Id: string;
   Reply: TJSONObject;
 begin
   if Pos('/', PathRest) > 0 then
@@ -3066,26 +3976,60 @@ begin
   end;
   Entry := FindEntryOr404(PathRest, AResponse);
   if Entry = nil then exit;
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
+  Reply.Add('checkpoint', DetailJSON(Entry));
+  SendJSON(AResponse, 200, Reply);
+end;
+
+function TWebUICheckpointFeature.DetailJSON(
+  Entry: TWebUICheckpointEntry): TJSONObject;
+var
+  SlotState, SlotId: string;
+begin
   // One entry: read its files now, so the detail is never staler than the states.
   FCatalogue.RefreshEntryDiskStates(Entry);
   Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
   FLock.Enter;
   try
     ForgetFinishedDownloads();
-    Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
-    Reply.Add('checkpoint', EntryJSON(Entry, SlotState, SlotId));
+    Result := EntryJSON(Entry, SlotState, SlotId);
   finally
     FLock.Leave;
   end;
-  SendJSON(AResponse, 200, Reply);
+end;
+
+function TWebUICheckpointFeature.StartDownload(
+  Entry: TWebUICheckpointEntry): integer;
+var
+  Job: TWebUIJob;
+  ErrorPos: integer;
+begin
+  FLock.Enter;
+  try
+    // The listed entry of that id: a rename lists a new one, a remove none.
+    Entry := FCatalogue.FindById(Entry.Id);
+    if Entry = nil then Exit(0);
+    ForgetFinishedDownloads();
+    Job := ActiveDownload(Entry.Id);
+    if Job = nil then
+    begin
+      ErrorPos := FDownloadErrors.IndexOfName(Entry.Id);
+      if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
+      Job := Handler.JobSystem.SubmitHeld(TWebUICheckpointDownloadJob.Create(
+        FCatalogue, Entry, FHubEndpoint));
+      FDownloadJobs.Add(Entry.Id, Job);
+    end;
+    Result := Job.Id;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 procedure TWebUICheckpointFeature.HandleAction(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Entry: TWebUICheckpointEntry;
-  Job: TWebUIJob;
-  ErrorPos: integer;
+  JobId: integer;
   SlotState, SlotId, Id: string;
   Reply: TJSONObject;
 begin
@@ -3097,21 +4041,17 @@ begin
   end;
   Entry := FindEntryOr404(Id, AResponse);
   if Entry = nil then exit;
+  JobId := StartDownload(Entry);
+  if JobId = 0 then
+  begin
+    FindEntryOr404(Id, AResponse);
+    exit;
+  end;
   Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
   FLock.Enter;
   try
-    ForgetFinishedDownloads();
-    Job := ActiveDownload(Entry.Id);
-    if Job = nil then
-    begin
-      ErrorPos := FDownloadErrors.IndexOfName(Entry.Id);
-      if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
-      Job := Handler.JobSystem.SubmitHeld(TWebUICheckpointDownloadJob.Create(
-        FCatalogue, Entry, FHubEndpoint));
-      FDownloadJobs.Add(Entry.Id, Job);
-    end;
     Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
-    Reply.Add('job', Handler.JobSystem.Jobs.SnapshotJSON(Job.Id));
+    Reply.Add('job', Handler.JobSystem.Jobs.SnapshotJSON(JobId));
     Reply.Add('checkpoint', EntryJSON(Entry, SlotState, SlotId));
   finally
     FLock.Leave;
@@ -3138,59 +4078,148 @@ begin
   end;
 end;
 
+function TWebUICheckpointFeature.CheckFilesIdle(
+  Entry: TWebUICheckpointEntry; IsDeletingFiles: boolean;
+  const Verb, ButtonLabel: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  SlotState, SlotId, UnsafePath, Root: string;
+begin
+  Result := false;
+  Status := 409;
+  ErrorCode := '';
+  ErrorText := '';
+  Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+  if FCatalogue.IsReserved(Entry.Id) or
+    IsEntryInSlot(Entry, SlotState, SlotId) then
+  begin
+    ErrorCode := 'in_use';
+    ErrorText := Format('%s is in use right now, so it cannot be %s. Wait' +
+      ' until it is no longer busy (see Activity), then press %s again.',
+      [Entry.Name, Verb, ButtonLabel]);
+    exit;
+  end;
+  ForgetFinishedDownloads();
+  if ActiveDownload(Entry.Id) <> nil then
+  begin
+    ErrorCode := 'downloading';
+    ErrorText := Format('%s is downloading. Press Cancel download first, then' +
+      ' %s it.', [Entry.Name, LowerCase(ButtonLabel)]);
+    exit;
+  end;
+  if IsDeletingFiles and not FCatalogue.AreEntryFilesSafe(Entry, UnsafePath) then
+  begin
+    Root := ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir));
+    ErrorCode := 'unsafe_path';
+    ErrorText := Format('%s was not %s: %s is a link to another place or' +
+      ' lies outside %s, and this program deletes only files inside that' +
+      ' folder. Delete the files by hand.', [Entry.Name, Verb, UnsafePath,
+      Root]);
+    exit;
+  end;
+  Result := true;
+end;
+
+function TWebUICheckpointFeature.DeleteIdleEntryFiles(
+  Entry: TWebUICheckpointEntry): int64;
+var
+  ProtectedFiles: TStringList;
+  UnsafePath: string;
+begin
+  ProtectedFiles := TStringList.Create;
+  try
+    ProtectedFiles.Sorted := true;
+    ProtectedFiles.Duplicates := dupIgnore;
+    CollectProtectedFiles(Entry, ProtectedFiles);
+    // Checked by CheckFilesIdle under the same locks; deletes nothing when a
+    // link appeared since.
+    FCatalogue.DeleteEntryFiles(Entry, ProtectedFiles, Result, UnsafePath);
+  finally
+    ProtectedFiles.Free;
+  end;
+end;
+
+function TWebUICheckpointFeature.RemoveAddedEntry(const Id: string;
+  IsKeepingFiles: boolean; out FreedBytes: int64; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Entry: TWebUICheckpointEntry;
+  ErrorPos: integer;
+begin
+  FreedBytes := 0;
+  // FilesLock first: a load reserves its id under it (BeginCheckpointLoad).
+  FCatalogue.FilesLock.Enter;
+  FLock.Enter;
+  try
+    // The entry listed under Id now, not one a request found earlier.
+    Entry := FCatalogue.FindById(Id);
+    if (Entry = nil) or not Entry.IsAddedByUser then
+    begin
+      Status := 404;
+      ErrorCode := '';
+      ErrorText := NoSuchModelText(Id);
+      Exit(false);
+    end;
+    Result := CheckFilesIdle(Entry, not IsKeepingFiles, 'removed', 'Remove',
+      Status, ErrorCode, ErrorText);
+    if not Result then exit;
+    // The list first: when it cannot be saved, the files are still there.
+    try
+      Result := FCatalogue.RemoveUserEntry(Id);
+    except
+      on E: EWebUIAddedModelsSaveError do
+      begin
+        Status := 500;
+        ErrorCode := 'added_models_not_saved';
+        ErrorText := E.Message;
+        Exit(false);
+      end;
+    end;
+    if not Result then
+    begin
+      Status := 404;
+      ErrorText := NoSuchModelText(Id);
+      exit;
+    end;
+    if not IsKeepingFiles then FreedBytes := DeleteIdleEntryFiles(Entry);
+    ErrorPos := FDownloadErrors.IndexOfName(Id);
+    if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
+  finally
+    FLock.Leave;
+    FCatalogue.FilesLock.Leave;
+  end;
+end;
+
 procedure TWebUICheckpointFeature.HandleDelete(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
   Entry: TWebUICheckpointEntry;
-  ProtectedFiles: TStringList;
-  SlotState, SlotId, UnsafePath, Root: string;
+  SlotState, SlotId, ErrorCode, ErrorText: string;
   FreedBytes: int64;
+  Status: integer;
   Reply: TJSONObject;
 begin
   Entry := FindEntryOr404(PathRest, AResponse);
   if Entry = nil then exit;
   Reply := nil;
-  ProtectedFiles := TStringList.Create;
   // FilesLock first: a load reserves its id under it (BeginCheckpointLoad).
   FCatalogue.FilesLock.Enter;
   FLock.Enter;
   try
+    if not CheckFilesIdle(Entry, true, 'deleted', 'Delete', Status, ErrorCode,
+      ErrorText) then
+    begin
+      SendError(AResponse, Status, ErrorText);
+      exit;
+    end;
+    FreedBytes := DeleteIdleEntryFiles(Entry);
     Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
-    if FCatalogue.IsReserved(Entry.Id) or
-      IsEntryInSlot(Entry, SlotState, SlotId) then
-    begin
-      SendError(AResponse, 409, Format('%s is in use right now, so it cannot' +
-        ' be deleted. Wait until it is no longer busy (see Activity), then' +
-        ' press Delete again.', [Entry.Name]));
-      exit;
-    end;
-    ForgetFinishedDownloads();
-    if ActiveDownload(Entry.Id) <> nil then
-    begin
-      SendError(AResponse, 409, Format('%s is downloading. Press Cancel' +
-        ' download first, then delete it.', [Entry.Name]));
-      exit;
-    end;
-    ProtectedFiles.Sorted := true;
-    ProtectedFiles.Duplicates := dupIgnore;
-    CollectProtectedFiles(Entry, ProtectedFiles);
-    if not FCatalogue.DeleteEntryFiles(Entry, ProtectedFiles, FreedBytes,
-      UnsafePath) then
-    begin
-      Root := ExcludeTrailingPathDelimiter(ExpandFileName(HubGetCacheDir));
-      SendError(AResponse, 409, Format('%s was not deleted: %s is a link to' +
-        ' another place or lies outside %s, and this program deletes only' +
-        ' files inside that folder. Delete the files by hand.',
-        [Entry.Name, UnsafePath, Root]));
-      exit;
-    end;
     Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
     Reply.Add('freed_bytes', TJSONInt64Number.Create(FreedBytes));
     Reply.Add('checkpoint', EntryJSON(Entry, SlotState, SlotId));
   finally
     FLock.Leave;
     FCatalogue.FilesLock.Leave;
-    ProtectedFiles.Free;
   end;
   SendJSON(AResponse, 200, Reply);
 end;

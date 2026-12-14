@@ -46,6 +46,9 @@ uses
 const
   // Larger request bodies get 413 without being read.
   csWebUIMaxRequestBodyBytes = 1024 * 1024;
+  // fpjson parses recursively without a limit: deeper text could overflow the
+  // stack, so JSON from a client or the hub nests at most this deep.
+  csWebUIMaxJSONDepth = 64;
   // Sent with every response: no framing, no type sniffing, no referrer, and
   // scripts, styles, images, media and requests from this server only.
   csWebUISecurityHeaders: array[0..3, 0..1] of string = (
@@ -202,6 +205,21 @@ function ParseByteRange(const RangeHeader: string; FileBytes: int64;
 // when missing or partial, 206/416 for a Range, else 200; no-cache.
 procedure ServeStaticFile(const RootDir, UrlPath: string;
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
+// True when Text's arrays and objects nest at most MaxDepth deep (brackets in
+// strings, escapes included, do not count). One pass, no parsing.
+function IsJSONNestingWithin(const Text: string;
+  MaxDepth: integer = csWebUIMaxJSONDepth): boolean;
+// ParseJSONObjectBody after IsJSONNestingWithin; false with ErrMsg.
+function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;
+  out ErrMsg: string): boolean;
+// True when Value is one of List.
+function IsStringInList(const Value: string; const List: array of string): boolean;
+// The first field of Obj that is not one of Known (IgnoredField aside); ''.
+function FirstUnknownField(Obj: TJSONObject; const Known: array of string;
+  const IgnoredField: string = ''): string;
+// True for '..' and for segments Windows maps to another file or a device: a
+// name ending in '.' or ' ', or CON, PRN, AUX, NUL, COM1-9, LPT1-9 (any case).
+function IsAliasedPathSegment(const Segment: string): boolean;
 // The JSON object in the request body ({} when empty); false after it sent 400.
 function ParseRequestObject(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; out RequestObject: TJSONObject): boolean;
@@ -387,8 +405,6 @@ begin
   Result := true;
 end;
 
-// True for '..' and for segments Windows maps to another file or a device: a
-// name ending in '.' or ' ', or CON, PRN, AUX, NUL, COM1-9, LPT1-9 (any case).
 function IsAliasedPathSegment(const Segment: string): boolean;
 const
   csDeviceNames: array[0..21] of string = ('CON', 'PRN', 'AUX', 'NUL', 'COM1',
@@ -589,6 +605,71 @@ begin
   end;
 end;
 
+function IsJSONNestingWithin(const Text: string; MaxDepth: integer): boolean;
+var
+  CharPos, Depth: integer;
+  IsInString: boolean;
+begin
+  Depth := 0;
+  IsInString := false;
+  CharPos := 1;
+  while CharPos <= Length(Text) do
+  begin
+    if IsInString then
+    begin
+      if Text[CharPos] = '\' then Inc(CharPos)
+      else if Text[CharPos] = '"' then IsInString := false;
+    end
+    else
+      case Text[CharPos] of
+        '"': IsInString := true;
+        '[', '{':
+          begin
+            Inc(Depth);
+            if Depth > MaxDepth then Exit(false);
+          end;
+        ']', '}': if Depth > 0 then Dec(Depth);
+      end;
+    Inc(CharPos);
+  end;
+  Result := true;
+end;
+
+function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;
+  out ErrMsg: string): boolean;
+begin
+  RequestObject := nil;
+  if not IsJSONNestingWithin(Body) then
+  begin
+    ErrMsg := Format('its arrays and objects nest deeper than %d levels',
+      [csWebUIMaxJSONDepth]);
+    Exit(false);
+  end;
+  Result := ParseJSONObjectBody(Body, RequestObject, ErrMsg);
+end;
+
+function IsStringInList(const Value: string; const List: array of string): boolean;
+var
+  ItemPos: integer;
+begin
+  for ItemPos := 0 to High(List) do
+    if Value = List[ItemPos] then Exit(true);
+  Result := false;
+end;
+
+function FirstUnknownField(Obj: TJSONObject; const Known: array of string;
+  const IgnoredField: string): string;
+var
+  FieldPos: integer;
+begin
+  for FieldPos := 0 to Obj.Count - 1 do
+  begin
+    Result := Obj.Names[FieldPos];
+    if (Result <> IgnoredField) and not IsStringInList(Result, Known) then exit;
+  end;
+  Result := '';
+end;
+
 function ParseRequestObject(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; out RequestObject: TJSONObject): boolean;
 var
@@ -599,7 +680,7 @@ begin
     RequestObject := TJSONObject.Create();
     Exit(true);
   end;
-  Result := ParseJSONObjectBody(ARequest.Content, RequestObject, ErrMsg);
+  Result := ParseWebUIBody(ARequest.Content, RequestObject, ErrMsg);
   if not Result then
     SendError(AResponse, 400, 'The request body is not usable (' + ErrMsg +
       '). Send a JSON object.');

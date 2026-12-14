@@ -42,7 +42,7 @@ uses
   fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
   neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
   uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech, uwebuimusic,
-  uwebuiimage;
+  uwebuiimage, uwebuiaddedmodels;
 
 type
   // Records how many probe jobs of each lane run at the same moment.
@@ -123,7 +123,8 @@ type
   end;
 
   // A stand-in for huggingface.co on 127.0.0.1: serves FakeHubBody's files
-  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL).
+  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL), and
+  // FakeHubAddedAnswer's model information and files of hubtest/*.
   TFakeHubThread = class(TThread)
   private
     FServer: TChatHTTPServer;
@@ -139,6 +140,11 @@ type
   public
     // slow.bin is answered only once this is set (or after 10 s).
     SlowGate: TEvent;
+    // Likewise the model information of hubtest/slow, and the weights of
+    // hubtest/Chat-One.
+    InspectGate, DownloadGate: TEvent;
+    // Where hubtest/unreachable redirects: a port nothing listens on.
+    ClosedURL: string;
     constructor Create(APort: word);
     destructor Destroy; override;
     procedure Stop();
@@ -401,6 +407,137 @@ begin
   else Result := '';
 end;
 
+const
+  csFakeLlamaConfig = '{"model_type":"llama"}';
+  csFakeShardIndex = '{"weight_map":{"a":"model-00001-of-00002.safetensors",' +
+    '"b":"model-00002-of-00002.safetensors"}}';
+
+// The model information the fake Hub gives for a repository: Id, the fields
+// in Extra (JSON text after a comma) and siblings Files ("name=size").
+function FakeHubInfo(const Id, Extra: string; const Files: array of string):
+  string;
+var
+  FilePos: integer;
+  Siblings: string;
+begin
+  Siblings := '';
+  for FilePos := 0 to High(Files) do
+  begin
+    if Siblings <> '' then Siblings := Siblings + ',';
+    Siblings := Siblings + Format('{"rfilename":"%s","size":%s}', [Copy(Files[FilePos],
+      1, Pos('=', Files[FilePos]) - 1), Copy(Files[FilePos],
+      Pos('=', Files[FilePos]) + 1, MaxInt)]);
+  end;
+  Result := '{"id":"' + Id + '","siblings":[' + Siblings + ']';
+  if Extra <> '' then Result := Result + ',' + Extra;
+  Result := Result + '}';
+end;
+
+// The fake Hub's answer for hubtest/* (model information without the query,
+// and files); Code 0 = not one of them.
+function FakeHubAddedAnswer(const Path: string; out Code: integer): string;
+const
+  csInfo = '/api/models/';
+var
+  Repo: string;
+begin
+  Code := 200;
+  Result := '';
+  Repo := LowerCase(Copy(Path, Length(csInfo) + 1, MaxInt));
+  if Copy(Path, 1, Length(csInfo)) <> csInfo then Repo := '';
+  if Repo = 'hubtest/chat-one' then
+    Result := FakeHubInfo('hubtest/Chat-One', '"gated":false,"pipeline_tag":' +
+      '"text-generation","cardData":{"license":"apache-2.0"}', ['config.json=22',
+      'model.safetensors=3000', 'tokenizer.json=2', 'tokenizer_config.json=2',
+      'generation_config.json=2', 'README.md=5'])
+  else if Repo = 'hubtest/chat-sharded/revision/v1' then
+    Result := FakeHubInfo('hubtest/chat-sharded', '"gated":false,"tags":' +
+      '["text-generation","license:llama3.2"]', ['config.json=22',
+      'model.safetensors.index.json=' + IntToStr(Length(csFakeShardIndex)),
+      'model-00001-of-00002.safetensors=1000',
+      'model-00002-of-00002.safetensors=2000', 'tokenizer.json=2',
+      'chat_template.jinja=5'])
+  else if Repo = 'hubtest/no-licence' then
+    Result := FakeHubInfo('hubtest/no-licence', '', ['config.json=22',
+      'model.safetensors=10', 'tokenizer.json=2'])
+  else if Repo = 'hubtest/shipped' then
+    Result := FakeHubInfo('hubtest/Shipped', '"cardData":{"license":"mit"}',
+      ['config.json=22', 'model.safetensors=10', 'tokenizer.json=2'])
+  else if Repo = 'hubtest/gated' then
+    Result := FakeHubInfo('hubtest/gated', '"gated":"manual","cardData":' +
+      '{"license":"gemma"}', ['config.json=22', 'model.safetensors=10',
+      'tokenizer.json=2'])
+  else if Repo = 'hubtest/neox' then
+    Result := FakeHubInfo('hubtest/neox', '', ['config.json=26',
+      'model.safetensors=10', 'tokenizer.json=2'])
+  else if Repo = 'hubtest/gguf-only' then
+    Result := FakeHubInfo('hubtest/gguf-only', '', ['model-q4.gguf=10',
+      'README.md=5'])
+  else if Repo = 'hubtest/pth-only' then
+    Result := FakeHubInfo('hubtest/pth-only', '', ['config.json=22',
+      'consolidated.pth=10', 'tokenizer.json=2'])
+  else if Repo = 'hubtest/diffusion' then
+    Result := FakeHubInfo('hubtest/diffusion', '', ['model_index.json=2',
+      'unet/config.json=2'])
+  else if Repo = 'hubtest/musicgen' then
+    Result := FakeHubInfo('hubtest/musicgen', '"pipeline_tag":"text-to-audio"',
+      ['config.json=22', 'model.safetensors=10'])
+  else if Repo = 'hubtest/no-tokenizer' then
+    Result := FakeHubInfo('hubtest/no-tokenizer', '', ['config.json=22',
+      'model.safetensors=10'])
+  else if Repo = 'hubtest/deep-info' then
+    Result := '{"id":"hubtest/deep-info","x":' + StringOfChar('[', 1000000) + '}'
+  else if (Repo = 'hubtest/deep-config') or (Repo = 'hubtest/odd-sizes') then
+    Result := FakeHubInfo(Repo, '"cardData":{"license":"<b>Mine</b>"}',
+      ['config.json=22', 'model.safetensors=1e300', 'tokenizer.json=-5'])
+  else if Repo = 'hubtest/deep-index' then
+    Result := FakeHubInfo(Repo, '', ['config.json=22',
+      'model.safetensors.index.json=10', 'tokenizer.json=2'])
+  else if Repo = 'hubtest/long-tag' then
+    Result := FakeHubInfo(Repo, '"pipeline_tag":"' + StringOfChar('z', 300) +
+      '"', ['config.json=22', 'model.safetensors=10', 'tokenizer.json=2'])
+  else if Repo = 'hubtest/broken' then
+  begin
+    Code := 500;
+    Result := 'internal error';
+  end
+  else if Repo = 'hubtest/slow' then
+  begin
+    Code := 404;
+    Result := 'not found';
+  end
+  else if Copy(Path, 1, 9) = '/hubtest/' then
+  begin
+    if Path = '/hubtest/gated/resolve/main/config.json' then
+    begin
+      Code := 403;
+      Result := 'access to this model is restricted';
+    end
+    else if Path = '/hubtest/neox/resolve/main/config.json' then
+      Result := '{"model_type":"gpt_neox"}'
+    else if Path = '/hubtest/deep-config/resolve/main/config.json' then
+      Result := StringOfChar('[', 1000000)
+    else if Path = '/hubtest/deep-index/resolve/main/model.safetensors.index.json'
+    then Result := '{"weight_map":' + StringOfChar('[', 1000000) + '}'
+    else if Path = '/hubtest/chat-sharded/resolve/v1/config.json' then
+      Result := '{"model_type":"qwen2"}'
+    else if Path = '/hubtest/chat-sharded/resolve/v1/model.safetensors.index.json'
+    then Result := csFakeShardIndex
+    else if ExtractFileName(Path) = 'config.json' then Result := csFakeLlamaConfig
+    else if Path = '/hubtest/Chat-One/resolve/main/model.safetensors' then
+      Result := StringOfChar('m', 3000)
+    else if (ExtractFileName(Path) = 'tokenizer.json') or
+      (ExtractFileName(Path) = 'tokenizer_config.json') or
+      (ExtractFileName(Path) = 'generation_config.json') then Result := '{}'
+    else
+    begin
+      Code := 404;
+      Result := 'not found';
+    end;
+  end
+  else Code := 0;
+end;
+
 constructor TFakeHubThread.Create(APort: word);
 begin
   inherited Create(true);
@@ -408,6 +545,8 @@ begin
   FLock := TCriticalSection.Create;
   FServedPaths := TStringList.Create;
   SlowGate := TEvent.Create(nil, true, false, '');
+  InspectGate := TEvent.Create(nil, true, false, '');
+  DownloadGate := TEvent.Create(nil, true, true, '');
   FServer := TChatHTTPServer.Create(nil);
   FServer.Address := '127.0.0.1';
   FServer.Port := APort;
@@ -422,6 +561,8 @@ begin
   FServer.Free;
   FServedPaths.Free;
   SlowGate.Free;
+  InspectGate.Free;
+  DownloadGate.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -450,7 +591,8 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
 var
-  Body: string;
+  Body, Path: string;
+  Code: integer;
 begin
   FLock.Enter;
   try
@@ -460,6 +602,33 @@ begin
   end;
   if ARequest.URI = csFakeHubPrefix + csFakeHubSlowFile then
     SlowGate.WaitFor(10000);
+  Path := ARequest.URI;
+  if Pos('?', Path) > 0 then Path := Copy(Path, 1, Pos('?', Path) - 1);
+  if Path = '/api/models/hubtest/slow' then InspectGate.WaitFor(10000);
+  if Path = '/hubtest/Chat-One/resolve/main/model.safetensors' then
+    DownloadGate.WaitFor(10000);
+  if Path = '/api/models/hubtest/unreachable' then
+  begin
+    AResponse.Code := 302;
+    AResponse.Location := ClosedURL;
+    exit;
+  end;
+  // Sends the request back to itself until the client gives up.
+  if Path = '/api/models/hubtest/loop' then
+  begin
+    AResponse.Code := 302;
+    AResponse.Location := Format('http://127.0.0.1:%d%s', [FServer.Port,
+      ARequest.URI]);
+    exit;
+  end;
+  Body := FakeHubAddedAnswer(Path, Code);
+  if Code <> 0 then
+  begin
+    AResponse.Code := Code;
+    AResponse.FreeContentStream := true;
+    AResponse.ContentStream := TStringStream.Create(Body);
+    exit;
+  end;
   Body := FakeHubBody(ARequest.URI);
   if Body = '' then
   begin
@@ -1858,8 +2027,8 @@ function RunWebUISelfTest(): integer;
         (QwenLargeEntry.Variant = '3B') and (QwenLargeEntry.Maker = 'Qwen') and
         (QwenLargeEntry.LicenceKind = 'non-commercial') and
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
-        (Catalogue.EntryAt(0) = QwenSmallEntry) and
-        (Catalogue.EntryAt(Catalogue.Count() - 1).Task = 'image') and
+        (Catalogue.Entries()[0] = QwenSmallEntry) and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'image') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
@@ -1928,7 +2097,12 @@ function RunWebUISelfTest(): integer;
       ErrorText, CatalogueBody, GoodText, BadFile: string;
     Code, Port, GroupPos: integer;
     StartTick: QWord;
-    LoadMs, FirstStatesMs, CatalogueMs, StatesMs, RescanMs: QWord;
+    LoadMs, FirstStatesMs, CatalogueMs, StatesMs, RescanMs, AddMs,
+      RemoveMs: QWord;
+    AddedItem: TJSONObject;
+    AddedEntry, ListedEntry: TWebUICheckpointEntry;
+    VersionBefore, TextBefore: string;
+    IsRemoved: boolean;
     ScanCount, FolderBytesBefore, FolderBytesAfter, PartBytes, ScannedMs: int64;
     CaseIndex: integer;
     AllMessages: boolean;
@@ -2052,8 +2226,8 @@ function RunWebUISelfTest(): integer;
     Entry := Catalogue.FindById('g0001-v2');
     OtherEntry := Catalogue.FindById('g0001-v1');
     Check((ErrorText = '') and (Catalogue.Count() = 3000) and
-      (Catalogue.EntryAt(0) = OtherEntry) and
-      (Catalogue.EntryAt(2999).Id = 'picture-v1') and (Entry <> nil) and
+      (Catalogue.Entries()[0] = OtherEntry) and
+      (Catalogue.Entries()[2999].Id = 'picture-v1') and (Entry <> nil) and
       (Entry.GroupId = 'g0001') and (Entry.GroupName = 'Group g0001') and
       (Entry.Variant = '2B') and (Entry.Maker = 'Maker') and
       (Entry.Description = 'A synthetic model.') and
@@ -2205,6 +2379,42 @@ function RunWebUISelfTest(): integer;
         Headers);
       Check((Code = 405) and (Pos('Allow: POST', Headers) > 0),
         'catalogue folder: GET of /api/checkpoints/<id>/download is 405');
+
+      // One added model at 3000 entries: the cost of one change of the lists.
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + 'data' + PathDelim +
+        csWebUIAddedModelsFile);
+      VersionBefore := Catalogue.Version;
+      TextBefore := Catalogue.CatalogueText;
+      AddedItem := ParseJSONObject('{"name": "Big List Model", "task": "chat",' +
+        ' "family": "chat-engine", "description": "d", "size_bytes": 10,' +
+        ' "licence": "l", "sources": [{"repo": "hubtest/Big-List", "model_repo":' +
+        ' true, "files": ["tokenizer.json"]}], "maker": "hubtest",' +
+        ' "added_by_user": true, "added_ms": 1}');
+      StartTick := GetTickCount64();
+      AddedEntry := Catalogue.AddUserEntry(AddedItem, ListedEntry);
+      AddMs := GetTickCount64() - StartTick;
+      AddedItem.Free;
+      Body := Catalogue.CatalogueText;
+      Check((AddedEntry <> nil) and (Catalogue.Count() = 3001) and
+        (Catalogue.Entries()[3000] = AddedEntry) and
+        (Catalogue.FindById('added.hubtest.big-list') = AddedEntry) and
+        (Catalogue.Version <> VersionBefore) and
+        (Pos('"id":"added.hubtest.big-list"', Body) > 0) and
+        (Pos('"catalogue_version":"' + Catalogue.Version + '"', Body) = 2),
+        Format('catalogue folder: adding a model at 3000 entries takes %d ms' +
+        ' (new lists and indexes, a %d-byte catalogue body, the file saved);' +
+        ' it is listed last with a new catalogue_version', [AddMs,
+        Length(Body)]));
+      StartTick := GetTickCount64();
+      IsRemoved := (AddedEntry <> nil) and
+        Catalogue.RemoveUserEntry(AddedEntry.Id);
+      RemoveMs := GetTickCount64() - StartTick;
+      Check(IsRemoved and (Catalogue.Count() = 3000) and
+        (Catalogue.FindById('added.hubtest.big-list') = nil) and
+        (Catalogue.Version = VersionBefore) and
+        (Catalogue.CatalogueText = TextBefore),
+        Format('catalogue folder: removing it takes %d ms and gives back the' +
+        ' same catalogue_version and body as before', [RemoveMs]));
     finally
       FreeAndNil(Reply);
       Handler.RequestStop();
@@ -2777,6 +2987,759 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // The models the user adds: name parsing, POST /api/hub/inspect against the
+  // fake Hub, add, rename, remove, added-models.json across restarts.
+  procedure AddedModelsChecks(const ClientDir: string);
+  const
+    csShippedChat = ',{"id": "shipped-chat", "name": "Shipped Chat", "task":' +
+      ' "chat", "family": "chat-engine", "description": "d", "recommended":' +
+      ' false, "size_bytes": 10, "sources": [{"repo": "hubtest/Shipped",' +
+      ' "model_repo": true, "files": ["tokenizer.json"]}]}';
+    // Text, then the repo and revision it gives ('' = refused, with that
+    // part of the sentence).
+    csNameCases: array[0..21, 0..2] of string = (
+      ('Qwen/Qwen2.5-0.5B-Instruct', 'Qwen/Qwen2.5-0.5B-Instruct', 'main'),
+      ('  hubtest/chat-one  ', 'hubtest/chat-one', 'main'),
+      ('https://huggingface.co/hubtest/chat-one', 'hubtest/chat-one', 'main'),
+      ('https://huggingface.co/hubtest/chat-one/', 'hubtest/chat-one', 'main'),
+      ('huggingface.co/hubtest/chat-one?library=x#top', 'hubtest/chat-one', 'main'),
+      ('https://hf.co/hubtest/chat-one/tree/v1', 'hubtest/chat-one', 'v1'),
+      ('https://huggingface.co/hubtest/chat-one/blob/dev_2/config.json',
+       'hubtest/chat-one', 'dev_2'),
+      ('', '', 'Type the name of a model'),
+      ('chat-one', '', 'has no owner'),
+      ('hubtest/chat-one/extra', '', 'is not a model name'),
+      ('https://example.com/hubtest/chat-one', '', 'is not a Hugging Face address'),
+      ('https://huggingface.co/datasets/hubtest/x', '', 'is a dataset, not a model'),
+      ('https://huggingface.co/spaces/hubtest/x', '', 'is a Space'),
+      ('hubtest/..etc', '', 'is not a valid Hugging Face model name'),
+      ('hubtest/-chat', '', 'is not a valid Hugging Face model name'),
+      ('https://huggingface.co/hubtest/chat-one/tree/a..b', '',
+       'is not a revision this program can use'),
+      ('https://huggingface.co/hubtest', '', 'the name of the model is missing'),
+      ('hubtest/', '', 'the name of the model is missing'),
+      ('https://huggingface.co/', '', 'names no model'),
+      ('hubtest/con', '', 'Windows keeps names such as con'),
+      ('Nul.x/chat', '', 'Windows keeps names such as con'),
+      ('https://huggingface.co/hubtest/chat-one/tree/lpt1', '',
+       'Windows keeps names such as con'));
+  var
+    Opt: TWebUIOptions;
+    Catalogue, Restarted: TWebUICheckpointCatalogue;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    CheckpointFeature: TWebUICheckpointFeature;
+    ServerThread: TServerThread;
+    FakeHub: TFakeHubThread;
+    Slow: array[0..1] of THttpCallThread;
+    TempRoot, CacheRoot, OldCacheDir, DataDir, AddedFile, OtherFile, BaseURL,
+      HubURL, Headers, Body, RepoId, Revision, ErrorText, Problems, Notes,
+      VersionBefore, OneId, ShardedId, OpenId: string;
+    Code, Port, HubPort, ClosedPort, CasePos, JobId, SlowPos: integer;
+    Reply, Item: TJSONObject;
+    IsSeen: boolean;
+    StartTick: QWord;
+    Entry, Existing: TWebUICheckpointEntry;
+    FileStream: TFileStream;
+
+    // POST Path with Request; Reply holds the parsed answer (nil when none).
+    function Call(const Method, Path, Request: string): integer;
+    begin
+      FreeAndNil(Reply);
+      Body := HttpCall(Method, BaseURL + Path, Request, Code, Headers);
+      Reply := ParseJSONObject(Body);
+      Result := Code;
+    end;
+
+    function ErrorCodeOf(): string;
+    begin
+      Result := '';
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Reply.Objects['error'].Get('code', '');
+    end;
+
+    function ErrorMessageOf(): string;
+    begin
+      Result := '';
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Reply.Objects['error'].Get('message', '');
+    end;
+
+    // The "checkpoint" of Reply; nil when it has none.
+    function Found(): TJSONObject;
+    begin
+      Result := nil;
+      if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) then
+        Result := Reply.Objects['checkpoint'];
+    end;
+
+    function Inspect(const ModelText: string): integer;
+    begin
+      Result := Call('POST', '/api/hub/inspect', '{"model": "' +
+        StringToJSONString(ModelText) + '"}');
+    end;
+
+    // POST /api/hub/inspect of ModelText refuses with Status and ErrorCode,
+    // its sentence holding Words.
+    function IsRefused(const ModelText: string; Status: integer;
+      const ErrorCodeText, Words: string): boolean;
+    begin
+      Inspect(ModelText);
+      Result := (Code = Status) and (ErrorCodeOf() = ErrorCodeText) and
+        (Pos(Words, ErrorMessageOf()) > 0);
+      if not Result then
+        WriteLn('  ', ModelText, ': ', Code, ' ', Body);
+    end;
+
+    function StateOf(const Id: string): string;
+    begin
+      Call('GET', '/api/checkpoints/' + Id, '');
+      if Found() = nil then Result := '' else Result := Found().Get('state', '');
+    end;
+
+    function SystemVersion(): string;
+    begin
+      Call('GET', '/api/system', '');
+      Result := '';
+      if Reply <> nil then Result := Reply.Get('catalogue_version', '');
+    end;
+
+    function WaitJob(Id: integer; const Wanted: string): boolean;
+    begin
+      StartTick := GetTickCount64();
+      repeat
+        Call('GET', '/api/jobs/' + IntToStr(Id), '');
+        if (Reply <> nil) and (Reply.Find('job') is TJSONObject) and
+          (Reply.Objects['job'].Get('state', '') = Wanted) then Exit(true);
+        Sleep(20);
+      until GetTickCount64() - StartTick > 10000;
+      Result := false;
+    end;
+
+    function OneFile(const FileName: string): string;
+    begin
+      Result := HubLocalPath('hubtest/Chat-One', FileName);
+    end;
+
+  begin
+    Reply := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-added-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    CacheRoot := UseTestCacheDir(TempRoot);
+    DataDir := TempRoot + PathDelim + 'data';
+    AddedFile := DataDir + PathDelim + csWebUIAddedModelsFile;
+    ForceDirectories(CacheRoot);
+    ForceDirectories(DataDir);
+
+    // Names and display names, no network.
+    Problems := '';
+    for CasePos := 0 to High(csNameCases) do
+    begin
+      IsSeen := ParseHubModelName(csNameCases[CasePos, 0], RepoId, Revision,
+        ErrorText);
+      if csNameCases[CasePos, 1] <> '' then
+        IsSeen := IsSeen and (RepoId = csNameCases[CasePos, 1]) and
+          (Revision = csNameCases[CasePos, 2])
+      else IsSeen := not IsSeen and (Pos(csNameCases[CasePos, 2], ErrorText) > 0);
+      if not IsSeen then
+        Problems := Problems + Format(' [%s: %s %s %s]', [csNameCases[CasePos, 0],
+          RepoId, Revision, ErrorText]);
+    end;
+    Check(Problems = '', Format('added models: %d names (owner/name, huggingface.co' +
+      ' and hf.co addresses with /tree/ or /blob/ revisions) are read or' +
+      ' refused in words%s', [Length(csNameCases), Problems]));
+    // U+1F600 is one character (two UTF-16 units); U+202E reverses text.
+    Check(CheckAddedModelName(StringOfChar('x', 79) + #$F0#$9F#$98#$80,
+      ErrorText) and
+      not CheckAddedModelName(StringOfChar('x', 80) + #$F0#$9F#$98#$80,
+      ErrorText) and
+      not CheckAddedModelName('a'#$E2#$80#$AE'b', ErrorText) and
+      not CheckAddedModelName('a'#$ED#$A0#$80'b', ErrorText) and
+      not CheckAddedModelName('a'#$FF'b', ErrorText) and
+      (Pos('text-direction marks', ErrorText) > 0) and
+      (SuggestedModelName('hubtest/' + StringOfChar('a', 96), 'v1') =
+      StringOfChar('a', 80)) and
+      (SuggestedModelName('hubtest/' + StringOfChar('b', 70), 'release-2') =
+      StringOfChar('b', 70) + ' (release-') and
+      (SuggestedModelName('hubtest/___', 'main') = '___'),
+      'added models: a name counts characters (a pair of UTF-16 units is one);' +
+      ' text-direction marks, lone surrogates and text that is not UTF-8 are' +
+      ' refused; a suggested name is cut to 80 characters');
+    Check(CheckAddedModelName(' My model ', ErrorText) and
+      CheckAddedModelName(StringOfChar('x', 79) + #$C3#$A9, ErrorText) and
+      not CheckAddedModelName('  ', ErrorText) and
+      not CheckAddedModelName(StringOfChar('x', 81), ErrorText) and
+      not CheckAddedModelName('a'#9'b', ErrorText) and
+      not CheckAddedModelName('a'#$C2#$85'b', ErrorText) and
+      (Pos('1 to 80 characters', ErrorText) > 0) and
+      (SuggestedModelName('hubtest/chat_one-x', 'v1') = 'chat one x (v1)') and
+      IsOpenLicenceTag('MIT') and not IsOpenLicenceTag('llama3.2') and
+      not IsOpenLicenceTag(''),
+      'added models: display names of 1 to 80 characters (UTF-8 counted as' +
+      ' characters) without control characters; suggested names; open licence' +
+      ' tags');
+    Check(Pos('must not start with "added."', CatalogueError(TestCatalogueText(
+      '', '"id": "fake-e"', '"id": "added.fake-e"'))) > 0,
+      'added models: a catalogue entry may not use the "added." id prefix' +
+      ' (kept for the models the user adds, so ids never collide)');
+
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Catalogue.LoadFromJSONText(TestCatalogueText(csShippedChat, '', ''),
+      'test.json');
+    Notes := Catalogue.LoadAddedModels(AddedFile);
+    Check((Notes = '') and (Catalogue.Count() = 6),
+      'added models: no added-models.json, no line, no model: ' + Notes);
+    Port := FindFreeLoopbackPort();
+    HubPort := FindFreeLoopbackPort();
+    ClosedPort := FindFreeLoopbackPort();
+    BaseURL := Format('http://127.0.0.1:%d', [Port]);
+    HubURL := Format('http://127.0.0.1:%d', [HubPort]);
+    FakeHub := TFakeHubThread.Create(HubPort);
+    FakeHub.ClosedURL := Format('http://127.0.0.1:%d/api/models/x/y', [ClosedPort]);
+    FakeHub.Start;
+    Opt := Default(TWebUIOptions);
+    Opt.Host := '127.0.0.1';
+    Opt.Port := Port;
+    Opt.DataDir := DataDir;
+    Opt.ClientDir := ClientDir;
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    CheckpointFeature := TWebUICheckpointFeature.Create(Catalogue, HubURL);
+    Handler.AddFeature(CheckpointFeature);
+    Handler.AddFeature(TWebUIAddedModelsFeature.Create(CheckpointFeature, HubURL));
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+    ServerThread.Start;
+    Slow[0] := nil;
+    Slow[1] := nil;
+    try
+      StartTick := GetTickCount64();
+      repeat
+        Call('GET', '/api/system', '');
+        if Code = 200 then break;
+        Sleep(50);
+      until GetTickCount64() - StartTick > 3000;
+
+      // Inspect.
+      Inspect('hubtest/chat-one');
+      Check((Code = 200) and (Found() <> nil) and
+        (Found().Get('repo', '') = 'hubtest/Chat-One') and
+        (Found().Get('revision', '') = 'main') and
+        (Found().Get('task', '') = 'chat') and
+        (Found().Get('family', '') = 'chat-engine') and
+        (Found().Get('model_type', '') = 'llama') and
+        (Found().Get('maker', '') = 'hubtest') and
+        (Found().Arrays['files'].Count = 5) and
+        (Found().Arrays['files'].Objects[1].Get('file', '') = 'model.safetensors') and
+        (Found().Arrays['files'].Objects[1].Get('size_bytes', 0) = 3000) and
+        (Found().Get('size_bytes', 0) = 22 + 3000 + 2 + 2 + 2) and
+        not Found().Get('gated', true) and
+        (Found().Get('licence_tag', '') = 'apache-2.0') and
+        Found().Get('licence_is_open', false) and
+        (Found().Get('licence', '') = 'Licence on Hugging Face: apache-2.0.') and
+        (Found().Get('suggested_name', '') = 'Chat One') and
+        (Found().Find('already_listed') is TJSONNull),
+        'added models: POST /api/hub/inspect of a one-file chat repository gives' +
+        ' the hub''s spelling, model_type, the files with sizes, the licence' +
+        ' tag (open) and a suggested name: ' + Body);
+      Inspect('https://huggingface.co/hubtest/chat-sharded/tree/v1');
+      Check((Code = 200) and (Found() <> nil) and
+        (Found().Get('revision', '') = 'v1') and
+        (Found().Get('model_type', '') = 'qwen2') and
+        (Found().Arrays['files'].Count = 6) and
+        (Found().Arrays['files'].Objects[2].Get('file', '') =
+        'model-00001-of-00002.safetensors') and
+        (Found().Get('size_bytes', 0) = 22 + Length(csFakeShardIndex) + 1000 +
+        2000 + 2 + 5) and
+        (Found().Get('licence_tag', '') = 'llama3.2') and
+        not Found().Get('licence_is_open', true) and
+        (Found().Get('suggested_name', '') = 'chat sharded (v1)') and
+        (FakeHub.ServedCount('/api/models/hubtest/chat-sharded/revision/v1' +
+        '?blobs=true') = 1),
+        'added models: inspect of a sharded repository at a revision (from a' +
+        ' /tree/ address) reads the index for the shards and takes the licence' +
+        ' from the tags: ' + Body);
+      Inspect('https://huggingface.co/hubtest/chat-sharded/blob/v1/config.json');
+      Check((Code = 200) and (Found() <> nil) and
+        (Found().Get('revision', '') = 'v1'),
+        'added models: a /blob/<rev>/<file> address gives the revision');
+      Inspect('hubtest/shipped');
+      Check((Code = 200) and (Found() <> nil) and
+        (Found().Find('already_listed') is TJSONObject) and
+        (Found().Objects['already_listed'].Get('id', '') = 'shipped-chat') and
+        not Found().Objects['already_listed'].Get('added_by_user', true),
+        'added models: inspect of a repository the list has names its entry');
+      Check(IsRefused('hubtest/absent', 404, 'repo_not_found', 'was not found') and
+        IsRefused('hubtest/chat-sharded', 404, 'repo_not_found', 'was not found') and
+        IsRefused('https://huggingface.co/hubtest/chat-one/tree/nope', 404,
+        'repo_not_found', 'or its revision nope') and
+        IsRefused('hubtest/gated', 403, 'gated', 'set HF_TOKEN') and
+        IsRefused('hubtest/neox', 422, 'unsupported_architecture', '"gpt_neox"') and
+        IsRefused('hubtest/gguf-only', 422, 'no_readable_weights', 'GGUF') and
+        IsRefused('hubtest/pth-only', 422, 'no_readable_weights',
+        'no weights this program can read') and
+        IsRefused('hubtest/diffusion', 422, 'not_chat_model', 'model_index.json') and
+        IsRefused('hubtest/musicgen', 422, 'not_chat_model', '"text-to-audio"') and
+        IsRefused('hubtest/no-tokenizer', 422, 'no_tokenizer', 'tokenizer.json') and
+        IsRefused('hubtest/broken', 502, 'hub_error', 'answered 500') and
+        IsRefused('hubtest/unreachable', 502, 'hub_unreachable', 'could not be' +
+        ' reached') and
+        IsRefused('chat-one', 400, 'invalid_repo', 'has no owner') and
+        IsRefused('https://huggingface.co/datasets/hubtest/x', 400,
+        'invalid_repo', 'This address is a dataset'),
+        'added models: inspect refuses in words with error codes: not found' +
+        ' (repository or revision), gated, architecture not supported, no' +
+        ' readable weights (GGUF, .pth), not a chat model (pipeline, tag), no' +
+        ' tokenizer, hub error, hub unreachable, bad name');
+      // What a hostile hub may send.
+      Check(IsRefused('hubtest/deep-info', 502, 'hub_error', 'cannot read') and
+        IsRefused('hubtest/deep-config', 502, 'hub_error', 'a config.json for') and
+        IsRefused('hubtest/deep-index', 502, 'hub_error',
+        'a model.safetensors.index.json for') and
+        (Inspect('hubtest/chat-one') = 200),
+        'added models: model information, a config.json (1 MB of "[") and an' +
+        ' index that nest deeper than 64 levels are refused as hub_error' +
+        ' without parsing; the server keeps answering');
+      Inspect('hubtest/odd-sizes');
+      Check((Code = 200) and (Found() <> nil) and
+        (Found().Arrays['files'].Objects[1].Find('size_bytes') is TJSONNull) and
+        (Found().Arrays['files'].Objects[2].Find('size_bytes') is TJSONNull) and
+        (Found().Get('size_bytes', 0) = 22) and
+        (Found().Get('licence_tag', '') = 'other'),
+        'added models: a size of 1e300 or -5 counts as not given; a licence tag' +
+        ' with other characters than a-z 0-9 . + _ - is "other": ' + Body);
+      Check(IsRefused('hubtest/long-tag', 422, 'not_chat_model',
+        StringOfChar('z', 61) + '..." model') and
+        (Pos(StringOfChar('z', 62), ErrorMessageOf()) = 0) and
+        IsRefused('hubtest/loop', 502, 'hub_error', 'cannot follow'),
+        'added models: hub text in a sentence is cut to 64 characters; a' +
+        ' redirect loop is hub_error with its own sentence (not "check the' +
+        ' internet connection")');
+      Call('POST', '/api/hub/inspect', '{"model": ' + StringOfChar('[', 100000) +
+        '}');
+      Check((Code = 400) and (Pos('nest deeper than 64 levels',
+        ErrorMessageOf()) > 0),
+        'added models: a request body nesting deeper than 64 levels is 400: ' +
+        Copy(Body, 1, 200));
+      Call('POST', '/api/hub/inspect', '{"model": "hubtest/chat-one", "x": 1}');
+      IsSeen := (Code = 400) and (ErrorCodeOf() = 'unknown_field');
+      Call('POST', '/api/hub/inspect', '{"model": 5}');
+      Check(IsSeen and (Code = 400) and (ErrorCodeOf() = 'invalid_field'),
+        'added models: an unknown field or a model that is not a text is 400');
+      FakeHub.InspectGate.ResetEvent;
+      for SlowPos := 0 to 1 do
+        Slow[SlowPos] := THttpCallThread.Create('POST', BaseURL +
+          '/api/hub/inspect', '{"model": "hubtest/slow"}');
+      StartTick := GetTickCount64();
+      while (FakeHub.ServedCount('/api/models/hubtest/slow?blobs=true') < 2) and
+        (GetTickCount64() - StartTick < 5000) do Sleep(10);
+      Inspect('hubtest/chat-one');
+      IsSeen := (Code = 429) and (ErrorCodeOf() = 'hub_busy');
+      FakeHub.InspectGate.SetEvent;
+      for SlowPos := 0 to 1 do
+      begin
+        Slow[SlowPos].WaitFor;
+        IsSeen := IsSeen and (Slow[SlowPos].Code = 404);
+        FreeAndNil(Slow[SlowPos]);
+      end;
+      Inspect('hubtest/chat-one');
+      Check(IsSeen and (Code = 200), Format('added models: while %d hub checks' +
+        ' wait for the hub, a third is 429 hub_busy; after them it runs',
+        [csWebUIMaxHubChecks]));
+
+      // Add.
+      VersionBefore := SystemVersion();
+      Call('POST', '/api/added-models', '{"model": "hubtest/chat-sharded/x"}');
+      IsSeen := (Code = 400) and (ErrorCodeOf() = 'invalid_repo');
+      Call('POST', '/api/added-models', '{"model":' +
+        ' "https://huggingface.co/hubtest/chat-sharded/tree/v1"}');
+      Check(IsSeen and (Code = 400) and (ErrorCodeOf() = 'licence_not_accepted') and
+        (Pos('"llama3.2"', ErrorMessageOf()) > 0) and
+        (Catalogue.Count() = 6) and (SystemVersion() = VersionBefore),
+        'added models: adding a model whose licence is not open needs' +
+        ' licence_accepted (400 with the tag); nothing changes');
+      Call('POST', '/api/added-models', '{"model":' +
+        ' "https://huggingface.co/hubtest/chat-sharded/tree/v1", "name":' +
+        ' "a'#9'b", "licence_accepted": true}');
+      Check((Code = 400) and (ErrorCodeOf() = 'name_invalid'),
+        'added models: a name with a control character is 400 name_invalid');
+      Call('POST', '/api/added-models', '{"model":' +
+        ' "https://huggingface.co/hubtest/chat-sharded/tree/v1", "name":' +
+        ' "  My Sharded  ", "licence_accepted": true}');
+      ShardedId := '';
+      if Found() <> nil then ShardedId := Found().Get('id', '');
+      Check((Code = 200) and (ShardedId = 'added.hubtest.chat-sharded.v1') and
+        (Found().Get('name', '') = 'My Sharded') and
+        Found().Get('added_by_user', false) and
+        not Found().Get('recommended', true) and
+        (Found().Find('licence_kind') is TJSONNull) and
+        (Found().Get('licence', '') = 'Licence on Hugging Face: llama3.2.') and
+        (Found().Get('maker', '') = 'hubtest') and
+        (Found().Get('group', '') = ShardedId) and
+        (Found().Get('state', '') = 'missing') and
+        (Reply.Find('job') is TJSONNull) and
+        (Reply.Get('catalogue_version', '') <> VersionBefore) and
+        (Reply.Get('catalogue_version', '') = SystemVersion()),
+        'added models: POST /api/added-models with licence_accepted lists the' +
+        ' model (id added.<owner>.<name>.<rev>, own group, maker = owner,' +
+        ' licence sentence, licence_kind null) with a new catalogue_version: ' +
+        Body);
+      Call('GET', '/api/catalogue', '');
+      Check((Code = 200) and (Pos('"id":"' + ShardedId + '"', Body) > 0) and
+        (Pos('"added_by_user":true', Body) > 0),
+        'added models: GET /api/catalogue lists it with added_by_user true');
+      Call('POST', '/api/added-models', '{"model": "hubtest/shipped"}');
+      Check((Code = 409) and (ErrorCodeOf() = 'already_listed') and
+        (Pos('Shipped Chat', ErrorMessageOf()) > 0),
+        'added models: a repository the catalogue ships is 409 already_listed');
+
+      // Add with download; another add while it downloads.
+      FakeHub.DownloadGate.ResetEvent;
+      Call('POST', '/api/added-models', '{"model": "hubtest/chat-one",' +
+        ' "download": true}');
+      OneId := '';
+      JobId := 0;
+      if Found() <> nil then OneId := Found().Get('id', '');
+      if Reply.Find('job') is TJSONObject then
+        JobId := Reply.Objects['job'].Get('id', 0);
+      Check((Code = 200) and (OneId = 'added.hubtest.chat-one') and (JobId > 0),
+        'added models: "download": true starts the download job: ' + Body);
+      StartTick := GetTickCount64();
+      while (FakeHub.ServedCount('/hubtest/Chat-One/resolve/main/' +
+        'model.safetensors') = 0) and (GetTickCount64() - StartTick < 5000) do
+        Sleep(10);
+      Call('DELETE', '/api/added-models/' + OneId, '');
+      Check((Code = 409) and (ErrorCodeOf() = 'downloading') and
+        (Pos('then remove it', ErrorMessageOf()) > 0),
+        'added models: while its download runs, an added model cannot be' +
+        ' removed (409 downloading)');
+      VersionBefore := SystemVersion();
+      Call('POST', '/api/added-models', '{"model": "hubtest/no-licence"}');
+      IsSeen := (Code = 400) and (ErrorCodeOf() = 'licence_not_accepted') and
+        (Pos('No licence is stated', ErrorMessageOf()) > 0);
+      Call('POST', '/api/added-models', '{"model": "hubtest/no-licence",' +
+        ' "licence_accepted": true}');
+      OpenId := '';
+      if Found() <> nil then OpenId := Found().Get('id', '');
+      Check(IsSeen and (Code = 200) and (OpenId = 'added.hubtest.no-licence') and
+        (Found().Get('name', '') = 'no licence') and
+        (Found().Get('licence', '') = 'No licence is stated on Hugging Face.') and
+        (Reply.Get('catalogue_version', '') <> VersionBefore) and
+        (StateOf(OneId) = 'downloading'),
+        'added models: while a download runs, another model is added (no' +
+        ' stated licence needs acceptance too; without a name the suggested' +
+        ' one is used; new catalogue_version); the download goes on');
+      VersionBefore := SystemVersion();
+      Call('POST', '/api/added-models/' + OpenId, '{"name": "Renamed Open"}');
+      IsSeen := (Code = 200) and (Found() <> nil) and
+        (Found().Get('name', '') = 'Renamed Open') and
+        (Reply.Get('catalogue_version', '') <> VersionBefore);
+      Call('POST', '/api/added-models', '{"model": "HubTest/No-Licence",' +
+        ' "licence_accepted": true}');
+      Check(IsSeen and (Code = 409) and (ErrorCodeOf() = 'already_listed') and
+        (Catalogue.Count() = 9) and (StateOf(OneId) = 'downloading'),
+        'added models: during the download another entry is renamed (new' +
+        ' catalogue_version); adding a listed repository in other letter case' +
+        ' is 409 already_listed');
+      FakeHub.DownloadGate.SetEvent;
+      Check(WaitJob(JobId, 'done') and (StateOf(OneId) = 'on_disk') and
+        FileExists(OneFile('model.safetensors')) and
+        FileExists(OneFile('tokenizer_config.json')),
+        'added models: the download of the added model ends on disk');
+      Call('POST', '/api/added-models', '{"model": "hubtest/chat-one"}');
+      Check((Code = 409) and (ErrorCodeOf() = 'already_listed'),
+        'added models: adding the same repository again is 409');
+
+      // Rename.
+      VersionBefore := SystemVersion();
+      Entry := Catalogue.FindById(OneId);
+      Call('POST', '/api/added-models/' + OneId, '{"name": "One, renamed"}');
+      Check((Code = 200) and (Catalogue.FindById(OneId) = Entry) and
+        (Entry.Name = 'One, renamed') and (Entry.GroupName = 'One, renamed'),
+        'added models: a rename changes the listed entry in place (no new' +
+        ' entry object, so none is retired)');
+      IsSeen := (Code = 200) and (Found() <> nil) and
+        (Found().Get('name', '') = 'One, renamed') and
+        (Found().Get('state', '') = 'on_disk') and
+        (Reply.Get('catalogue_version', '') <> VersionBefore);
+      Call('GET', '/api/catalogue', '');
+      Check(IsSeen and (Pos('"name":"One, renamed"', Body) > 0) and
+        (Catalogue.FindById(OneId).Name = 'One, renamed'),
+        'added models: POST /api/added-models/<id> renames it (state kept, new' +
+        ' catalogue_version)');
+      Call('POST', '/api/added-models/' + OneId, '{"name": ""}');
+      IsSeen := (Code = 400) and (ErrorCodeOf() = 'name_invalid');
+      Call('POST', '/api/added-models/' + OneId, '{"name": "a\u202eb"}');
+      IsSeen := IsSeen and (Code = 400) and (ErrorCodeOf() = 'name_invalid');
+      Call('POST', '/api/added-models/shipped-chat', '{"name": "x"}');
+      IsSeen := IsSeen and (Code = 409) and (ErrorCodeOf() = 'not_added_by_user')
+        and (Pos('cannot be renamed', ErrorMessageOf()) > 0);
+      Call('DELETE', '/api/added-models/shipped-chat', '');
+      IsSeen := IsSeen and (Code = 409) and (ErrorCodeOf() = 'not_added_by_user')
+        and (Pos('cannot be removed', ErrorMessageOf()) > 0);
+      Call('POST', '/api/added-models/nope', '{"name": "x"}');
+      Check(IsSeen and (Code = 404),
+        'added models: an empty name is 400; a shipped entry cannot be renamed' +
+        ' or removed (409 not_added_by_user); an unknown id is 404');
+
+      // Remove.
+      Catalogue.FilesLock.Enter;
+      Catalogue.Reserve(OneId);
+      Catalogue.FilesLock.Leave;
+      Call('DELETE', '/api/added-models/' + OneId, '');
+      Catalogue.Unreserve(OneId);
+      Check((Code = 409) and (ErrorCodeOf() = 'in_use') and
+        (Pos('press Remove again', ErrorMessageOf()) > 0),
+        'added models: removing a model that is loading is 409 in_use');
+      VersionBefore := SystemVersion();
+      Call('DELETE', '/api/added-models/' + OneId, '{"keep_files": true}');
+      Check((Code = 200) and (Reply.Get('removed', '') = OneId) and
+        (Reply.Get('freed_bytes', -1) = 0) and
+        (Reply.Get('catalogue_version', '') <> VersionBefore) and
+        (Catalogue.FindById(OneId) = nil) and
+        FileExists(OneFile('model.safetensors')),
+        'added models: DELETE with keep_files unlists it and keeps its files');
+      Call('POST', '/api/added-models', '{"model": "hubtest/chat-one"}');
+      Check((Code = 200) and (Found() <> nil) and
+        (Found().Get('id', '') = OneId) and
+        (Found().Get('state', '') = 'on_disk'),
+        'added models: added again, it finds its kept files at once (on_disk)');
+      Call('DELETE', '/api/added-models/' + OneId, '');
+      Check((Code = 200) and (Reply.Get('freed_bytes', 0) = 3000 + 22 + 2 + 2 + 2)
+        and not FileExists(OneFile('model.safetensors')) and
+        (Catalogue.FindById(OneId) = nil),
+        'added models: DELETE deletes its files by default: ' + Body);
+
+      // added-models.json across a restart.
+      Call('POST', '/api/added-models', '{"model": "hubtest/chat-one"}');
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText(csShippedChat, '', ''),
+          'test.json');
+        Notes := Restarted.LoadAddedModels(AddedFile);
+        Entry := Restarted.FindById(OpenId);
+        Check((Pos('Models you added: 3, listed from', Notes) > 0) and
+          (Restarted.Count() = 9) and (Restarted.Version = Catalogue.Version) and
+          (Restarted.CatalogueText = Catalogue.CatalogueText) and
+          (Entry <> nil) and Entry.IsAddedByUser and
+          (Entry.Name = 'Renamed Open') and (Entry.AddedMs > 0) and
+          (Restarted.Entries()[8].Id = OneId),
+          'added models: a restart lists the same models from' +
+          ' added-models.json, in order, with the same catalogue_version: ' +
+          Notes);
+      finally
+        Restarted.Free;
+      end;
+
+      // A catalogue update ships a repository the user added.
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText(csShippedChat + ',{"id":' +
+          ' "shipped-one", "name": "Shipped One", "task": "chat", "family":' +
+          ' "chat-engine", "description": "d", "recommended": false,' +
+          ' "size_bytes": 10, "sources": [{"repo": "hubtest/Chat-One",' +
+          ' "model_repo": true, "files": ["tokenizer.json"]}]}', '', ''),
+          'test.json');
+        Restarted.LoadAddedModels(AddedFile);
+        Check((Restarted.Count() = 10) and (Restarted.FindById(OneId) <> nil) and
+          (Length(Restarted.EntriesSharingFiles(Restarted.FindById(OneId))) = 2),
+          'added models: when a later catalogue ships a repository the user' +
+          ' added, both entries are listed and share the files');
+      finally
+        Restarted.Free;
+      end;
+
+      // A malformed file, bad items, an id collision.
+      OtherFile := DataDir + PathDelim + 'other' + PathDelim +
+        csWebUIAddedModelsFile;
+      WriteTextFile(OtherFile, '{"version": 1, "models": [');
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Notes := Restarted.LoadAddedModels(OtherFile);
+        Check((Pos('cannot be read', Notes) > 0) and (Restarted.Count() = 5) and
+          not FileExists(OtherFile) and FileExists(OtherFile + '.unreadable'),
+          'added models: a malformed added-models.json is kept as' +
+          ' .unreadable, one line says so, and the program starts: ' + Notes);
+      finally
+        Restarted.Free;
+      end;
+      WriteTextFile(OtherFile, '{"version": 1, "models": ' +
+        StringOfChar('[', 100) + '}');
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Notes := Restarted.LoadAddedModels(OtherFile);
+        Check((Pos('nest deeper than 64 levels', Notes) > 0) and
+          FileExists(OtherFile + '.unreadable') and
+          FileExists(OtherFile + '.unreadable-2') and not FileExists(OtherFile),
+          'added models: a second unreadable file (here nesting too deep) is' +
+          ' kept as .unreadable-2; the first is not overwritten: ' + Notes);
+      finally
+        Restarted.Free;
+      end;
+      // Too large to read: left in place, and changes are not saved.
+      FileStream := TFileStream.Create(OtherFile, fmCreate);
+      try
+        // Sparse on most file systems: no disk space used.
+        FileStream.Size := csWebUIMaxAddedModelsFileBytes + 1;
+      finally
+        FileStream.Free;
+      end;
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Notes := Restarted.LoadAddedModels(OtherFile);
+        IsSeen := false;
+        Item := ParseJSONObject('{"name": "Big", "task": "chat", "family":' +
+          ' "chat-engine", "description": "d", "size_bytes": 10, "licence": "l",' +
+          ' "sources": [{"repo": "hubtest/big", "model_repo": true,' +
+          ' "files": ["tokenizer.json"]}], "maker": "hubtest", "added_by_user":' +
+          ' true, "added_ms": 1}');
+        try
+          Restarted.AddUserEntry(Item, Existing);
+        except
+          on E: EWebUIAddedModelsSaveError do
+            IsSeen := Pos('could not be read at start', E.Message) > 0;
+        end;
+        Item.Free;
+        Check(IsSeen and (Pos('larger than 32 MB', Notes) > 0) and
+          FileExists(OtherFile) and not FileExists(OtherFile + '.unreadable-3') and
+          (Restarted.Count() = 5),
+          'added models: an added-models.json larger than 32 MB is not read nor' +
+          ' renamed; an add is refused (added_models_not_saved): ' + Notes);
+      finally
+        Restarted.Free;
+      end;
+      DeleteFile(OtherFile);
+      if CanDenyFileAccess('added models: an added-models.json that cannot be' +
+        ' read is left in place') then
+      begin
+        WriteTextFile(OtherFile, '{"version": 1, "models": []}');
+        SetFileMode(OtherFile, &000);
+        Restarted := TWebUICheckpointCatalogue.Create;
+        try
+          Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+          Notes := Restarted.LoadAddedModels(OtherFile);
+          Check((Pos('could not be read', Notes) > 0) and
+            (Pos('rights of its folder', Notes) > 0) and FileExists(OtherFile) and
+            not FileExists(OtherFile + '.unreadable-3'),
+            'added models: an added-models.json that cannot be read (rights) is' +
+            ' left in place, not renamed; one line says so: ' + Notes);
+        finally
+          Restarted.Free;
+          SetFileMode(OtherFile, &644);
+        end;
+      end;
+      Item := ParseJSONObject(FileBytes(AddedFile));
+      Item.Arrays['models'].Objects[1].Strings['name'] := '';
+      Item.Arrays['models'].Objects[2].Strings['id'] := 'shipped-chat';
+      WriteTextFile(OtherFile, '{"version": 1, "models": [' +
+        Item.Arrays['models'].Items[0].AsJSON + ', ' +
+        Item.Arrays['models'].Items[1].AsJSON + ', ' +
+        Item.Arrays['models'].Items[0].AsJSON + ', 7, ' +
+        StringReplace(Item.Arrays['models'].Items[0].AsJSON, ShardedId,
+        'added.repeat', []) + ', ' +
+        Item.Arrays['models'].Items[2].AsJSON + ']}');
+      Item.Free;
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText(csShippedChat, '', ''),
+          'test.json');
+        Notes := Restarted.LoadAddedModels(OtherFile);
+        Check((Restarted.Count() = 7) and
+          (Restarted.FindById(ShardedId) <> nil) and
+          (Pos('model 2 ("' + OpenId + '"), field "name" is empty', Notes)
+          > 0) and (Pos('model 3 ("' + ShardedId + '"), field "id" is used by' +
+          ' an earlier model', Notes) > 0) and
+          (Pos('model 4 must be an object', Notes) > 0) and
+          (Pos('model 5 ("added.repeat") has the repository and revision of' +
+          ' an earlier model', Notes) > 0) and
+          (Pos('model 6, field "id" must start with "added."', Notes) > 0) and
+          (Pos('Models you added: 1,', Notes) > 0),
+          'added models: each bad item gets one line and is left out; the good' +
+          ' one is listed: ' + Notes);
+        Item := ParseJSONObject('{"name": "Again", "task": "chat", "family":' +
+          ' "chat-engine", "description": "d", "size_bytes": 10, "licence": "l",' +
+          ' "sources": [{"repo": "hubtest/No-Licence", "model_repo": true,' +
+          ' "files": ["tokenizer.json"]}], "maker": "hubtest", "added_by_user":' +
+          ' true, "added_ms": 1}');
+        Entry := Restarted.AddUserEntry(Item, Existing);
+        Item.Free;
+        Item := ParseJSONObject(FileBytes(OtherFile));
+        Check((Entry <> nil) and (Entry.Id = OpenId + '-2') and (Item <> nil) and
+          (Item.Arrays['models'].Count = 7) and
+          (Item.Arrays['models'].Objects[3].Get('duplicate_id', '') = ShardedId) and
+          (Item.Arrays['models'].Objects[3].Find('id') = nil) and
+          (Item.Arrays['models'].Objects[5].Get('duplicate_id', '') =
+          'added.repeat'),
+          'added models: a new id never takes one a left-out item holds' +
+          ' (added.hubtest.no-licence-2); left-out items are saved back, a' +
+          ' repeated id or repository with "duplicate_id" instead of "id"');
+        Item.Free;
+        Restarted.RemoveUserEntry(ShardedId);
+      finally
+        Restarted.Free;
+      end;
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText(csShippedChat, '', ''),
+          'test.json');
+        Notes := Restarted.LoadAddedModels(OtherFile);
+        Check((Restarted.FindById(ShardedId) = nil) and
+          (Restarted.FindById('added.repeat') = nil) and
+          (Restarted.FindById(OpenId + '-2') <> nil),
+          'added models: once the first model is removed, the repeated items' +
+          ' stay left out at the next start: ' + Notes);
+      finally
+        Restarted.Free;
+      end;
+
+      // The data folder cannot be written.
+      if CanDenyFileAccess('added models: when added-models.json cannot be' +
+        ' saved, the add is 500 added_models_not_saved and nothing changes') then
+      begin
+        VersionBefore := SystemVersion();
+        OtherFile := HubLocalPath('hubtest/no-licence', 'config.json');
+        WriteTextFile(OtherFile, '{}');
+        SetFileMode(DataDir, &555);
+        Call('DELETE', '/api/added-models/' + OpenId, '');
+        SetFileMode(DataDir, &755);
+        Check((Code = 500) and (ErrorCodeOf() = 'added_models_not_saved') and
+          (Catalogue.FindById(OpenId) <> nil) and FileExists(OtherFile) and
+          (SystemVersion() = VersionBefore),
+          'added models: when added-models.json cannot be saved, a remove is' +
+          ' 500 added_models_not_saved and nothing changes: the entry is' +
+          ' listed and its files are still there: ' + Body);
+      end;
+    finally
+      FreeAndNil(Reply);
+      FakeHub.InspectGate.SetEvent;
+      FakeHub.DownloadGate.SetEvent;
+      for SlowPos := 0 to 1 do
+        if Slow[SlowPos] <> nil then
+        begin
+          Slow[SlowPos].WaitFor;
+          Slow[SlowPos].Free;
+        end;
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      FakeHub.Stop();
+      FakeHub.Free;
+      Handler.Free;
+      JobSystem.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(CacheRoot);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
   // GET/POST /api/settings, the settings file across restarts, flag
   // precedence and the OpenCL state; the reload is checked with the chat model.
   procedure EngineSettingsChecks(const ClientDir: string);
@@ -3263,6 +4226,14 @@ function RunWebUISelfTest(): integer;
         CopyFixture(FixtureDir + csTinyFiles[FilePos],
           HubLocalPath(csChatRepos[RepoPos], csSnapshotFiles[FilePos]));
     end;
+    // The tiny model with a model_type the network builder does not know.
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/odd-chat', 'config.json')));
+    for FilePos := 0 to High(csTinyFiles) do
+      CopyFixture(FixtureDir + csTinyFiles[FilePos],
+        HubLocalPath('test/odd-chat', csSnapshotFiles[FilePos]));
+    WriteTextFile(HubLocalPath('test/odd-chat', 'config.json'), StringReplace(
+      FileBytes(FixtureDir + 'tiny_qwen3_5_w32_config.json'),
+      '"model_type": "qwen3_5",', '"model_type": "odd_kind",', []));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
       '{"id": "tiny-chat", "name": "Tiny Chat", "task": "chat", "family":' +
@@ -3272,6 +4243,10 @@ function RunWebUISelfTest(): integer;
       '{"id": "tiny-chat-2", "name": "Tiny Chat Two", "task": "chat", "family":' +
       ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
       ' 300000, "sources": [{"repo": "test/tiny-chat-2", "model_repo": true,' +
+      ' "files": ["tokenizer.json"]}]},' +
+      '{"id": "odd-chat", "name": "Odd Chat", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
+      ' 300000, "sources": [{"repo": "test/odd-chat", "model_repo": true,' +
       ' "files": ["tokenizer.json"]}]},' +
       '{"id": "absent-chat", "name": "Absent Chat", "task": "chat", "family":' +
       ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
@@ -3316,9 +4291,10 @@ function RunWebUISelfTest(): integer;
       if IsSeen then
       begin
         Models := Reply.Arrays['data'];
-        IsSeen := (Models.Count = 2) and
+        IsSeen := (Models.Count = 3) and
           (Models.Objects[0].Get('id', '') = 'tiny-chat') and
           (Models.Objects[1].Get('id', '') = 'tiny-chat-2') and
+          (Models.Objects[2].Get('id', '') = 'odd-chat') and
           (Models.Objects[0].Get('name', '') = 'Tiny Chat');
       end;
       Check((Code = 200) and IsSeen, 'chat: GET /v1/models lists the chat' +
@@ -3342,6 +4318,22 @@ function RunWebUISelfTest(): integer;
       Body := PostJSON('/api/chat/load', '{"model": "absent-chat"}');
       Check((Code = 409) and (Pos('is not downloaded yet', Body) > 0),
         'chat: POST /api/chat/load of a missing model is 409');
+      Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "odd-chat"}'));
+      JobId := -1;
+      if (Code = 200) and (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      FreeAndNil(Reply);
+      StateText := '';
+      if (JobId > 0) and WaitJobState(JobId, 'failed', 30000) then
+        StateText := JobObject.Get('error', '');
+      Check((Pos('Odd Chat could not be loaded: this program cannot run this' +
+        ' kind of model (', StateText) = 1) and
+        (Pos('odd_kind', StateText) > 0) and
+        (Pos('Choose another model on the Models screen.', StateText) > 0) and
+        (Pos('download it again', StateText) = 0),
+        'chat: a model whose model_type the engine cannot build fails to load' +
+        ' with two plain sentences (engine words in brackets), not the' +
+        ' damaged-files advice: ' + StateText);
 
       Reply := ParseJSONObject(HttpCall('GET', BaseURL +
         '/api/chat/defaults/tiny-chat', '', Code, Headers));
@@ -5258,6 +6250,7 @@ begin
     CatalogueChecks();
     if ClientDir <> '' then CatalogueFolderChecks(ClientDir);
     if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
+    if ClientDir <> '' then AddedModelsChecks(ClientDir);
     if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
     OutputStoreChecks();
