@@ -5382,7 +5382,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
 - [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
       the server sends no `Content-Length`. Predates the web UI.
 - [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
-      as well. Predates the web UI.
+      as well. Predates the web UI. `HubCreateClient`
+      (`neural/neuralhfhub.pas` 536-550) adds `Authorization: Bearer
+      <HF_TOKEN>` with `AllowRedirect := True`, and `fphttpclient` keeps that
+      header on every redirect, to any host and scheme; the download GET in
+      `THubFetcher.FetchToPath` (686) and the web UI's Hub checks use that
+      client. Checked again 2026-12-14.
 - [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
       `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
       at 90% starts over). The page says so ("the file in progress starts
@@ -5403,7 +5408,12 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       frees the T5 decoder each time. Not measured. Options: rebuild the
       structure and copy weights from the net in memory, or keep the weight
       volumes and rebind them.
-- [ ] `ram_bytes` in `webui/checkpoints.json` is unmeasured. Stable Diffusion
+      Measured 2026-12-14 (Colab L4, OpenCL): two 5 s clips on one server,
+      "calm piano" then "fast drums" (same length, other seed). The first
+      took 79.9 s with 30.5 s of load; the second 84.1 s, of which 34.2 s
+      went to the phases "Reading the T5 text encoder" and "Reading the
+      MusicGen decoder", so the second request saved nothing.
+- [ ] `ram_bytes` in the catalogue (`webui/catalogue/<task>/<group>.json`) is unmeasured. Stable Diffusion
       1.5 carries the size of its FP32 weights (4266665305, a lower bound;
       the page says "at least about"). Qwen-Image 2.1 carries 13600000000,
       from the 12.7 GB measured in `examples/QwenImage/README.md` with int4,
@@ -5417,12 +5427,18 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       machine Generate most likely swaps heavily or the kernel kills
       `WebUIServer`; the page asks "Try anyway" first. Owner decision: a
       build-per-stage mode and/or `UNetInt8` for low-memory machines.
+      Since 2026-12-14 the web UI sets `UNetInt8` and `TextEncoderInt8`
+      (owner's decision); the VAE decoder stays FP32 and still sets the peak
+      (see "Found with real models").
 - [ ] PNG output is 16 bits per channel (`TFPWriterPNG.WordSized` defaults to
       true in FPC 3.2.2), which doubles every image file. Owner decision:
       `WordSized := false` in `SaveImageFromVolumeIntoPNGFile` changes the
       bytes, not the pixels, of every `.png` the library writes.
-- [ ] `FolderByteCount` over a large hub cache may make `GET /api/checkpoints`
-      slower than the page's 10 s timeout. Not measured.
+- [ ] `FolderByteCount` over a large hub cache (called by
+      `TWebUICheckpointCatalogue.RescanAll`, `webui/server/uwebuicheckpoints.pas`
+      about 3237) may make `GET /api/checkpoint-states` slower than the page's
+      10 s timeout. Not measured. (The list endpoint `GET /api/checkpoints` was
+      removed; the page reads `GET /api/catalogue` once and the states apart.)
 
 ### Defects and limits in `webui/`
 
@@ -5472,6 +5488,215 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       forbidden". Owner decision: whether outputs made with the
       non-commercial models (Qwen2.5 3B, MusicGen Small, Qwen-Image 2.1) need
       a note of their own.
+
+### Found with real models (Colab L4, 2026-12-14)
+
+Measured with `WebUIServer` built from this tree on a Google Colab VM: NVIDIA
+L4 (23 GB), 12 threads, 53 GB of RAM, OpenCL on "NVIDIA CUDA / NVIDIA L4".
+Chat runs used the page defaults (int4, graphics card on, prefill window 16,
+tail 0) unless an item says otherwise. Peak RSS is `VmHWM` of a fresh server
+per model; GPU memory is `nvidia-smi` sampled every 0.5 s. The two VM test
+patches named below were never applied to this tree.
+
+- [ ] Stable Diffusion 1.5 does not load: the VAE of
+      `stable-diffusion-v1-5/stable-diffusion-v1-5` uses diffusers' old
+      attention names (`decoder.mid_block.attentions.0.query`, `key`, `value`,
+      `proj_attn`; diffusers renames them when it loads), and
+      `LoadVaeAttention` (`neural/neuralpretrained.pas`, about 79553) reads
+      only `to_q`, `to_k`, `to_v` and `to_out.0`. Steps: download
+      `stable-diffusion-1.5` (the recommended image model), press Generate.
+      After 29.7 s the page says "The image was not made. Stable Diffusion 1.5
+      could not be loaded (Llama import: missing tensor
+      "decoder.mid_block.attentions.0.to_q.weight".). If its files are
+      damaged, delete it on the Models screen and download it again." The
+      sentence misleads twice: "Llama import:" for an image decoder, and the
+      advice to download again, which cannot help. Fix idea, tested on the VM
+      (patch 1): in `LoadVaeAttention`, before the reads, rename each old
+      tensor (`.weight` and `.bias`) to its new name with
+      `Reader.RenameTensor` when the old name exists and the new one does not;
+      the load then goes on.
+- [ ] Stable Diffusion 1.5 at 512 x 512 needs more than 53 GB of RAM: with
+      patch 1, while the phase is "Reading the image decoder", RSS rose from
+      19.9 GB to 55.5 GB and the kernel's out-of-memory killer ended
+      `WebUIServer` (cgroup `memory.events` `oom_kill 1`). Traced: the UNet
+      read ends near 15 GB, then building the VAE decoder for the whole
+      latent grid takes about 10 GB at 256 x 256 and about 40 GB at 512 x
+      512 (`TStableDiffusionPipeline.LoadComponents` about 111523,
+      `AcquireVaeDecoder` about 111750). Setting `VaeTileSize := 256` on the
+      pipeline (VM patch 2) did not change it: the decoder is built for the
+      full size before any tiled decode. With the int8 UNet and text encoder
+      (the web UI's setting since 2026-12-14) the same 512 x 512 request
+      still passed 48 GB during "Reading the image decoder" (the test killed
+      the server there); the UNet stage ended at 14.6 GB, so int8 does not
+      change this. At 256 x 256 the image is made (see the int8 note under
+      "int8 quality on a real SD 1.5 checkpoint").
+- [ ] The page says nothing when the server process dies during a job. In the
+      Stable Diffusion run above the kernel killed `WebUIServer`; the server
+      log has no line about it, and the page kept showing the job as running
+      with no message. The page could notice that the server stopped
+      answering and say so (what happened, and to start the program again).
+- [ ] MusicGen small (300M parameters) peaks at 19.7 GB of RAM for one 8 s
+      clip at the defaults (GPU 4,038 MiB) and still holds 19.2 GB after
+      `POST /api/unload`. The catalogue gives no `ram_bytes` for it, so the
+      page warns nobody; on a 16 GB computer it cannot run. Not investigated.
+- [ ] Memory is not given back after a model is unloaded (RSS, shown as
+      "Memory: x of 53 GB" in the status line): SmolLM2 1.7B 4.32 -> 3.01 GB,
+      Qwen2.5 3B 5.09 -> 3.88 GB, Qwen3.5 4B 6.55 -> 3.89 GB, Stable
+      Diffusion 1.5 (int8) 17.1 -> 6.1 GB, MusicGen small 19.7 -> 19.2 GB.
+      The kept memory is reused, not lost: after MusicGen and Qwen-Image had
+      run, RSS stayed at 18.54 GB with nothing loaded; four cycles of loading
+      and unloading Qwen2.5 0.5B gave 18.74 GB loaded and 18.54 GB unloaded
+      every time (no growth). The memory is only not returned to the system,
+      so the status line overstates what the program uses.
+- [ ] Chat answers lose single line breaks: a four-line poem, or "Red\nGreen\nBlue"
+      for "one per line", shows as one paragraph. Cause:
+      `webui/client/js/chat.js:491` calls `marked.parse` with `breaks: false`,
+      and no `white-space` rule keeps the breaks.
+- [ ] Qwen-Image 2.1: the provider's size is refused. Its model card's
+      text-to-image example uses 2048 x 2048; the web UI takes 1024 as the
+      native side (`csWebUIImageFamilies`, `webui/server/uwebuicheckpoints.pas`
+      about 780-787: `NativeSide: 1024`), offers at most 1024 x 1024, and the
+      API answers 400 `size_too_large` for 2048 x 2048. Owner decision.
+- [ ] Page defaults that differ from the providers' recommended settings
+      (model cards, read 2026-12-14): Stable Diffusion 1.5 25 steps against
+      50 (`pipe(prompt)`); Qwen-Image 2.1 18 steps and 1024 x 1024 against 40
+      steps and 2048 x 2048; MusicGen small 10 s against `duration=8`. Kokoro
+      matches (voice `af_heart`, speed 1). Owner decision.
+- [ ] Qwen3.5 0.8B and 4B have no `generation_config.json` on the Hub, so
+      `/api/chat/defaults` gives the built-in fallback (temperature 1.0, top-p
+      0.2, repetition penalty 1.05); the Qwen3.5 card recommends temperature
+      1.0, top-p 1.0, top-k 20, presence penalty 2.0 (non-thinking). SmolLM2
+      and TinyLlama get the same fallback. Answers were still sensible.
+- [ ] A load that fails because of the prefill window quotes command-line
+      flags: with `--ctx 48` and window 64 the page says "... could not be
+      loaded with the Prefill window under Speed and memory (--prefill-window
+      64: must be below the context of 48 tokens (raise it with --ctx N, or
+      pick a smaller window)). ..." The page user cannot see or set
+      `--prefill-window` or `--ctx`.
+- [ ] A download that waits behind another shows "Downloading · 0%" in its
+      pane and row, while Activity says "Waiting · Starts after ...".
+- [ ] Sizes are binary units labelled MB and GB (`webui/client/js/webui.js`
+      17-18: `MB = 1024 * 1024`): the Qwen2.5 0.5B download (995,137,675
+      bytes, "988 MB" on Hugging Face) shows as "949 MB", 56.9 GB of RAM as
+      "53 GB". The add dialog does the same ("Download size 692 MB" for
+      725,784,210 bytes).
+- [ ] `GET /api/settings` keeps `graphics_card.detail` "OpenCL on NVIDIA CUDA
+      / NVIDIA L4" after `use_graphics_card` is set to false and a model is
+      loaded on the CPU (`state` is "off"). The page shows no wrong text.
+- [ ] At 1280 px the chat model choice is cut: "Qwen2.5 0.5B Instruct (in",
+      "Qwen3.5 0.8B (in memory".
+- [ ] The narrow footer (status line) cuts the model name. Found by a code
+      review; not measured on the VM.
+- [ ] The memory warning does not change with the chat precision: the need
+      ("Needs about 2.3 GB of memory") comes from the catalogue's `ram_bytes`
+      whatever int4, int8 or fp32 is chosen under Speed and memory, although
+      fp32 Qwen2.5 0.5B peaked at 9.5 GB against 1.7 GB with int4.
+- [ ] Not a defect, figures for `ram_bytes`: peak RSS with the page defaults,
+      one fresh server per model: Qwen2.5 0.5B 1.68 GB, Qwen3 0.6B 7.13 GB
+      (the default context 32768: model and prefill twin caches hold 1.98
+      GB), Qwen3.5 0.8B 2.23 GB, TinyLlama 1.1B 1.32 GB, Qwen2.5 1.5B 3.38 GB,
+      SmolLM2 1.7B 4.32 GB, Qwen2.5 3B 5.09 GB, Qwen3.5 4B 6.55 GB, Kokoro
+      0.81 GB, Qwen-Image 2.1 at 1024 x 1024 10.3 GB, Stable Diffusion 1.5 at
+      256 x 256 17.0 GB with int8 (23.9 GB with fp32). Two catalogue values
+      are far off: Stable Diffusion 1.5 says 4.27 GB ("at least") against
+      more than 53 GB at 512 x 512; MusicGen small has none against 19.7 GB.
+      Every chat `ram_bytes` is above the measured peak. The owner said no
+      memory estimates for new entries.
+- [ ] GPT-2 runs past its 1024 positions and crashes. `ParseArgs`' context
+      default (`neural/neuralchatengine.pas` about 2577-2585) reads only
+      `max_position_embeddings`; GPT-2's `config.json` names it `n_positions`
+      (1024), so the context becomes 32768 ("context not set - defaulting to
+      32768 tokens"). Steps (`openai-community/gpt2` added with the inspect
+      check widened on the VM, page defaults): ask "What is the capital of
+      France?". The reply ran on for 7,206 tokens (no chat template, so the
+      model never ends the ChatML turn), the server log filled with 6,008
+      lines "Parallel inference worker failed: Access violation", then
+      "[error mid-stream] EInvalidOp: Invalid floating point operation", and
+      the page showed the message as failed with "Invalid floating point
+      operation". Up to that point the text was English (repetitive). Read
+      `n_positions` (and the other names configs use) as well; also cap
+      generation at the context.
+- [ ] Falcon: `tiiuae/falcon-rw-1b` (`model_type` `falcon`, `alibi: true`)
+      does not load: "falcon rw 1b could not be loaded: this program cannot run
+      this kind of model (Falcon import: config has alibi=true - this importer
+      only wires the RoPE form (every released Falcon uses RoPE).). Choose
+      another model on the Models screen." The sentence in brackets is wrong:
+      Falcon-RW 1B and 7B are released Falcon models with ALiBi
+      (`neural/neuralpretrained.pas` 64048-64052). Either wire ALiBi for Falcon
+      or say that Falcon-RW is not supported. No small RoPE Falcon (`model_type`
+      `falcon`, at most 4B) was found to test the RoPE path.
+- [ ] Mamba gives garbage with the page defaults (int4, graphics card on,
+      prefill window 16, tail 0). `state-spaces/mamba-130m-hf` (`model_type`
+      `mamba`, added with the inspect check widened on the VM) loads in 16.9 s
+      ("Model: mamba, 220797696 params, vocab 50280, context 32768") and
+      answers every chat turn with text like "braskabraskabraska8859885988598859
+      liament..." until 8,192 tokens; a plain continuation through
+      `POST /v1/completions` (temperature 0) of "The capital of France is"
+      gives " Naples in commemoration oforgetérationérationamaisamaisamais...".
+      GPT-2, Pythia and Phi-1.5 give English on the same server and settings.
+      Per the owner's rule the model was run with these settings only, so it
+      is not known whether int4, OpenCL or the prefill twin ("the prefill
+      twins run in their own OpenCL context") causes it. Peak RSS 1.17 GB.
+- [ ] The add dialog's architecture check (`webui/server/uwebuiaddedmodels.pas`
+      about 841: `PretrainedModelTypeCanBuildWeightTwin`) refuses `gpt2`,
+      `gpt_neox`, `phi`, `falcon` and `mamba`, which `BuildFromPretrained`
+      builds ("microsoft/phi-1_5 is a "phi" model, a kind this program cannot
+      run as chat. Choose a model of a kind it runs, such as Llama, Qwen,
+      Mistral, Gemma or Phi-3."). With the check widened on the VM (page
+      defaults): `openai-community/gpt2` crashes past 1024 tokens and
+      `state-spaces/mamba-130m-hf` gives garbage (items above),
+      `tiiuae/falcon-rw-1b` is refused by the loader (ALiBi, item above);
+      `EleutherAI/pythia-160m` (`gpt_neox`) and `microsoft/phi-1_5` (`phi`)
+      work as text continuers (Phi-1.5: "The capital of France is" ->
+      " Paris."; a correct short story), but they are not chat models: none of
+      the five has a chat template, so the engine falls back to ChatML, which
+      these models do not know. In the page they echo the question, show
+      "<|im_end|" and "<|im_start|>" as text and run on (Pythia used up its
+      2048-token context in one reply; the next turn said "This conversation
+      is longer than the model can read. ..."). So widening the check by type
+      alone would let in models the page cannot chat with; a check for a chat
+      template (`chat_template` in `tokenizer_config.json` or
+      `chat_template.jinja`) belongs with it. No catalogue entry was added.
+- [ ] Qwen-Image 2.1 reads its three parts again for every image, as designed
+      (README: one-shot, each part freed after its stage). Measured on the L4,
+      1024 x 1024, 8 steps, one server: the first image 206.6 s, of which
+      134.5 s before the first step; the second, other prompt and seed, 220.7 s
+      with 132.9 s of reading ("Reading the text encoder", "Reading the image
+      network", "Reading the image decoder"). Peak RSS 22.8 GB with MusicGen's
+      kept memory in the process. Owner decision: keep the parts when the
+      computer has the memory.
+- [ ] Add dialog, small: for a model already in the catalogue it says "Memory
+      use not known" while the model's pane says "Needs about 2.3 GB of
+      memory"; adding a model whose files are already on disk still says
+      "Download size 692 MB" (the pane then shows it as downloaded at once).
+
+### Open items from the code reviews of the web UI (2026-12-14)
+
+- [ ] JSON is parsed without a depth limit in `neural/`: fpjson parses
+      recursively, so a deeply nested file overflows the stack. Places:
+      `neural/neuralhfhub.pas` 375 (shard index), `neural/neuralsafetensors.pas`
+      621 (index) and 714 (safetensors header), the config readers in
+      `neural/neuralpretrained.pas`, `neural/neuralchatengine.pas` 1730, 1763
+      and 1798, `neural/neuralhftokenizer.pas` 1516 (`HFParseJSONRaw`),
+      `neural/neuralchat.pas` 559. The web UI checks its own request bodies and
+      the Hub replies first with `IsJSONNestingWithin` (`uwebuihttp`), but the
+      files of a downloaded model reach these parsers unchecked.
+- [ ] The whole-number flag reader exists twice: `TakeEngineSettingNumber`
+      (`webui/server/uwebuioptions.pas` about 269) and `NextInt` in
+      `ParseArgs` (`neural/neuralchatengine.pas` 1239).
+- [ ] `uwebuisettings.pas` and `uwebuiaddedmodels.pas` are not listed in
+      `webui/server/WebUIServer.lpi` (the other eleven `uwebui*.pas` units
+      are); the build finds them through the search path only.
+- [ ] Windows, never run on real Windows: the HTTPS downloads need the
+      OpenSSL 1.1 DLLs next to the program; the RAM figures
+      (`total_ram_bytes`, the process RSS) are empty; two servers can bind the
+      same port (no exclusive bind); deleting a model while it downloads (the
+      open `.part` file); the data folder location; OneDrive folders (reparse
+      points) in the checkpoint or data folder.
+- [ ] Design items not built yet: "Found on this computer" (models already in
+      the download cache but not in the list); adding image, music and speech
+      repositories (the add dialog takes chat models only); an "Added by you"
+      filter on the Models screen.
 
 ### Test plan with real checkpoints (no test covers these paths)
 
@@ -6135,6 +6360,19 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
             image, user's GPU box; `UNetInt8` / `TextEncoderInt8`, `--int8`),
             then int4 UNet weights (QuantizeWeightsInt4, the QwenImage --int4
             path) after the int8 check.
+            Note, 2026-12-14 (Colab L4, through `WebUIServer`, which now sets
+            `UNetInt8` and `TextEncoderInt8` for Stable Diffusion; OpenCL; a
+            VM-only rename of the old VAE attention names, see "Found with real
+            models" in the web UI section): 256 x 256, 50 PNDM steps, guidance
+            7.5, seed 42, "a photo of an astronaut riding a horse on mars".
+            int8: load 23.5 s, the 51 passes and the decode 14.1 s (about 0.28 s
+            per step), peak RSS 17.0 GB, GPU 4,302 MiB. FP32, the same request:
+            load about 32 s, about 0.45 s per step, 23.9 GB, 7,158 MiB. The two
+            pictures have the same layout (a reddish plain, a grey sky, a figure
+            on the right), but the int8 figure is harder to read as an astronaut
+            than the FP32 one. One seed at a quarter of the native size is not a
+            quality measure; 512 x 512 could not be run (the VAE decoder build
+            needs more than 48 GB). The int4 half is not started.
       - [ ] Kept-pipeline size-change follow-ups (weight owners,
             BuildWeightOwner):
         - [ ] --gpu: the owners stay on the host, so each size change uploads
