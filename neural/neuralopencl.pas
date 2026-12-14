@@ -44,7 +44,10 @@ type
   {$ELSE}
   TNeuralStrBuffer = array[0..999] of AnsiChar;
   TNeuralPChar     = PAnsiChar;
-  csize_t          = NativeUInt;
+
+  csize_t          = CL.TSize_t;
+  Pcsize_t         = CL.PSize_t;
+
   cl_ulong         = TCL_ulong;
   cl_bool          = TCL_bool;
   cl_int           = TCL_int;
@@ -58,6 +61,9 @@ type
   cl_mem_flags     = TCL_mem_flags;
   cl_mem           = PCL_mem ;
   cl_kernel        = PCL_kernel;
+
+  cl_event         = CL.PCL_event;
+  cl_command_queue_properties     = CL.TCL_command_queue_properties;
   {$ENDIF}
 
 const
@@ -347,7 +353,7 @@ type
       function PrepareKernel(kernelname: string = 'cai_dot_product'): integer;
       procedure UnprepareKernel();
     public
-      constructor Create(pCurrentPlatform: cl_platform_id; pCurrentDevice: cl_device_id; kernelname: string = 'cai_dot_product'; pHideMessages: boolean = false);
+      constructor Create(pCurrentPlatform: cl_platform_id; pCurrentDevice: cl_device_id; kernelname: string = 'cai_dot_product'; pHideMessages: boolean = false); reintroduce;
       // Binds a kernel entry point against the ALREADY-COMPILED program of a
       // shared kernel (e.g. the net-wide dot-product kernel) instead of
       // recompiling neural.cl. The context and program are borrowed from
@@ -696,7 +702,7 @@ type
 
     public
       constructor Create(DotProductKernel: TNeuralKernel;
-        pInt8Kernel: TNeuralKernel = nil; pFP16Kernel: TNeuralKernel = nil);
+        pInt8Kernel: TNeuralKernel = nil; pFP16Kernel: TNeuralKernel = nil); reintroduce;
       destructor Destroy(); override;
 
       procedure UnprepareForCompute();
@@ -2338,6 +2344,9 @@ var
   Magnitude, Exponent: LongWord;
   ScalePos: longint;
 begin
+  {$IFNDEF FPC}
+    {$POINTERMATH ON}
+  {$ENDIF}
   Result := false;
   Bits := PLongWord(pScales);
   for ScalePos := 0 to pCount - 1 do
