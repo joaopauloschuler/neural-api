@@ -606,6 +606,7 @@ var
   LayoutRoot: string;
   Req: TJSONObject;
   Msgs: TChatMessages;
+  ReqAtts: TRequestAttachments;
   ErrMsg: string;
   IgnoredStop, Stream, IncludeUsage: boolean;
   ServerArgs: TStringList;
@@ -1011,7 +1012,64 @@ begin
   try
     Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
       (Pos('image_url', ErrMsg) > 0),
-      'non-text content part rejected');
+      'an image_url that is not a data: URI rejected');
+  finally
+    Req.Free;
+  end;
+  // attachments: markers where the parts are, the parts in order
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},' +
+    '{"type":"input_audio","input_audio":{"data":"BBBB","format":"wav"}},' +
+    '{"type":"text","text":"What is it?"}]}]}');
+  try
+    Check(ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Length(ReqAtts) = 2) and (ReqAtts[0].Kind = cakImage) and
+      (ReqAtts[0].Ext = '.png') and (ReqAtts[0].Data64 = 'AAAA') and
+      (ReqAtts[1].Kind = cakAudio) and (ReqAtts[1].Data64 = 'BBBB') and
+      (Msgs[0].Content = '<|image|><|audio|>What is it?'),
+      'image_url + input_audio parts become markers and attachments');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"image_url","image_url":"data:image/webp;base64,AAAA"}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('webp', ErrMsg) > 0), 'an unsupported image type rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"input_audio","input_audio":{"data":"AAAA","format":"mp3"}}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('wav', ErrMsg) > 0), 'audio other than wav rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":' +
+    '[{"type":"video_url","video_url":{"url":"x"}}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
+      (Pos('video_url', ErrMsg) > 0), 'other part types rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":' +
+    '"look: <|image|>"}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
+      (Pos('reserved marker <|image|>', ErrMsg) > 0),
+      'a typed marker in string content rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"text","text":"hear <|audio|>"}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('content[0].text', ErrMsg) > 0),
+      'a typed marker in a text part rejected');
   finally
     Req.Free;
   end;

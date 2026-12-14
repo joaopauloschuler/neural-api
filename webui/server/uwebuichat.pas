@@ -228,6 +228,7 @@ var
   Messages: TJSONArray;
   Message: TJSONObject;
   MessagePos: integer;
+  Atts: TRequestAttachments;
   ErrMsg: string;
 begin
   Result := '';
@@ -240,7 +241,7 @@ begin
       Message := Messages.Objects[MessagePos];
       if Message.Get('role', '') <> 'user' then continue;
       if not ContentNodeToText(Message.Find('content'), MessagePos, Result,
-        ErrMsg) then Result := '';
+        Atts, ErrMsg) then Result := '';
       exit;
     end;
   end
@@ -633,6 +634,7 @@ function TWebUIChatFeature.IsValidCompletionRequest(RequestObject: TJSONObject;
   ChatMode: boolean; AResponse: TFPHTTPConnectionResponse): boolean;
 var
   Msgs: TChatMessages;
+  Atts: TRequestAttachments;
   GenOpt: TChatOptions;
   ErrMsg: string;
   IgnoredStop, Stream, IncludeUsage: boolean;
@@ -652,7 +654,16 @@ begin
         [csWebUIChatMaxRequestIdBytes]);
   end;
   if Result and ChatMode then
-    Result := ParseRequestMessages(RequestObject, Msgs, ErrMsg);
+  begin
+    Result := ParseRequestMessages(RequestObject, Msgs, Atts, ErrMsg);
+    // The web UI serves text only (TChatHTTPHandler would accept them).
+    if Result and (Length(Atts) > 0) then
+    begin
+      Result := false;
+      ErrMsg := 'image_url and input_audio parts are not supported here' +
+        ' (text only)';
+    end;
+  end;
   if Result and not ChatMode then
   begin
     Result := RequestObject.Find('prompt') is TJSONString;

@@ -165,6 +165,8 @@ type
       FMerges: TStringList;       // left#1right -> rank (Objects hold rank)
       FIdToToken: array of string;
       FAddedTokens: array of TNeuralAddedToken;
+      // Special ids Decode keeps even with SkipSpecialTokens (KeepOnDecode).
+      FDecodeKeptIds: array of integer;
       // id -> index into FAddedTokens (-1 = not an added token), sized
       // MaxAddedId+1. Replaces the per-id linear scan on the detokenize path,
       // which the chat engine re-runs for the whole sequence per emitted token.
@@ -473,6 +475,11 @@ type
       // Registers vocab entry Content as a special token, split out of the text
       // before BPE as HF special tokens are; returns its id (kept if added).
       function AddSpecialToken(const Content: string): integer;
+      // Decode keeps special token Id in the text even when it skips the
+      // other special tokens: delimiters a caller must still see, such as
+      // Gemma 4's '<|channel>' / '<channel|>' around a thought, which the
+      // chat template cuts from model history by their text.
+      procedure KeepOnDecode(Id: integer);
 
       property UnkId: integer read FUnkId; // -1 if none
       property BosId: integer read FBosId; // -1 if none
@@ -5269,6 +5276,15 @@ var
     AppendRange(S, 1, Length(S));
   end;
 
+  function KeptOnDecode(Id: integer): boolean;
+  var
+    KeptCnt: integer;
+  begin
+    for KeptCnt := 0 to High(FDecodeKeptIds) do
+      if FDecodeKeptIds[KeptCnt] = Id then exit(true);
+    Result := false;
+  end;
+
 begin
   Result := '';
   OutPos := 0;
@@ -5280,7 +5296,8 @@ begin
   begin
     if IsAddedTokenId(Ids[Cnt], TokenIndex) then
     begin
-      if not (SkipSpecialTokens and FAddedTokens[TokenIndex].Special) then
+      if not (SkipSpecialTokens and FAddedTokens[TokenIndex].Special and
+         not KeptOnDecode(Ids[Cnt])) then
       begin
         if FWordPiece and (OutPos > 0) then AppendStr(' ');
         AppendStr(FAddedTokens[TokenIndex].Content);
@@ -5474,6 +5491,16 @@ begin
   FAddedTokens[AddedHi + 1].Special := false;
   FAddedTokens[AddedHi + 1].Normalized := FClipPreTok;
   FAddedIdIndexBuilt := false;
+end;
+
+procedure TNeuralHFTokenizer.KeepOnDecode(Id: integer);
+var
+  Cnt: integer;
+begin
+  for Cnt := 0 to High(FDecodeKeptIds) do
+    if FDecodeKeptIds[Cnt] = Id then exit;
+  SetLength(FDecodeKeptIds, Length(FDecodeKeptIds) + 1);
+  FDecodeKeptIds[High(FDecodeKeptIds)] := Id;
 end;
 
 function TNeuralHFTokenizer.AddSpecialToken(const Content: string): integer;
