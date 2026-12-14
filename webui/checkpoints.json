@@ -93,6 +93,91 @@
       ]
     },
     {
+      "id": "qwen3-0.6b",
+      "name": "Qwen3 0.6B",
+      "task": "chat",
+      "family": "chat-engine",
+      "description": "A small chat model that can think before it answers.",
+      "recommended": false,
+      "size_bytes": 1514733679,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3-0.6B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    },
+    {
+      "id": "qwen3.5-0.8b",
+      "name": "Qwen3.5 0.8B",
+      "task": "chat",
+      "family": "chat-engine",
+      "description": "A small, newer chat model.",
+      "recommended": false,
+      "size_bytes": 1759828853,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3.5-0.8B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja"]
+        }
+      ]
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5 4B",
+      "task": "chat",
+      "family": "chat-engine",
+      "description": "A mid-size chat model with better answers; needs a computer with much memory.",
+      "recommended": false,
+      "size_bytes": 9332739901,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3.5-4B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja"]
+        }
+      ]
+    },
+    {
+      "id": "qwen3.6-27b",
+      "name": "Qwen3.6 27B",
+      "task": "chat",
+      "family": "chat-engine",
+      "description": "A very large chat model; needs a computer with a very large memory.",
+      "recommended": false,
+      "size_bytes": 55575948907,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3.6-27B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "generation_config.json"]
+        }
+      ]
+    },
+    {
+      "id": "qwen3.8-27b",
+      "name": "Qwen3.8 27B",
+      "task": "chat",
+      "family": "chat-engine",
+      "description": "A very large chat model, newer than Qwen3.6; needs a computer with a very large memory.",
+      "recommended": false,
+      "size_bytes": 55575951814,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3.8-27B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "generation_config.json"]
+        }
+      ]
+    },
+    {
       "id": "kokoro-82m",
       "name": "Kokoro 82M",
       "task": "speech",
