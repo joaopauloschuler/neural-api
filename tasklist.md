@@ -5355,6 +5355,154 @@ the code is wrong is not examined:
       (1/sigma) dL/dw_eff under the same constant-sigma rule.
 - Moved to "High priority tasks" at the top of this file: SentencePiece `precompiled_charsmap` (PC1-PC7).
 
+## Web UI (`webui/`) — open defects and untested paths
+
+Recorded on 2026-12-14, at the end of the work that added `webui/` (commits
+4e2af55f to a9c76329). The read-only review agents found these by reading
+code; file:line values are the agents' and were not re-checked unless an item
+says so. Every web UI check so far used tiny random-weight fixtures behind a
+local stand-in for huggingface.co: no real checkpoint was downloaded, loaded
+or run by `WebUIServer`, and the full `tests/RunTests` was not run.
+
+### Defects in `neural/` found during the web UI work
+
+- [ ] MusicGen guidance silently off. `TMusicGenModel.GenerateEx`
+      (neuralpretrained.pas, about 41657-41693): with guidance above 1,
+      `UseCache = false` and `TopK > 0`, the sampled path never blends the
+      unconditional logits. Confirmed by reading; predates the web UI. The web
+      UI keeps the KV cache on and never reaches it; `MusicGenText --no-cache`
+      does.
+- [ ] `TMusicGenModel.EnsureStepDecoder` (neuralpretrained.pas, about
+      41142-41150; the unconditional twin likewise) assigns `FStepDecoder`
+      before `CopyWeights`. An exception there (out of memory) leaves a twin
+      with zero weights that later calls reuse silently.
+      `TMusicGenSession.LoadTextEncoder` (neuralmusicgensession.pas, about
+      462-466) sets `FTextEncoderTokenCount` before `EnableOpenCL`. Fix: build
+      into a local variable and assign last.
+- [ ] `THubFetcher` (neuralhfhub.pas) does not detect a truncated body when
+      the server sends no `Content-Length`. Predates the web UI.
+- [ ] `THubFetcher` sends the Authorization token to the redirect (CDN) host
+      as well. Predates the web UI.
+- [ ] `THubFetcher` has no byte-range resume: an interrupted download deletes
+      `<file>.part` and restarts that file from byte 0 (a 3.4 GB UNet stopped
+      at 90% starts over). The page says so ("the file in progress starts
+      again").
+- [ ] `TChatEngine.LoadModel` has no cancel point: Stop during a chat load,
+      and Ctrl+C during a load, wait until the load ends.
+- [ ] `TQwenImage21VaeDecoder.Create` opens a single-file VAE only. If a
+      Qwen-Image repository shards `vae/`, the load fails. Unconfirmed for the
+      real `Qwen/Qwen-Image-2.1` layout.
+
+### Performance and memory (need a run with real checkpoints)
+
+- [ ] `TMusicGenSession` re-reads the T5 encoder and the MusicGen decoder from
+      disk whenever the prompt's token count or the clip length changes
+      (neuralmusicgensession.pas, about 452 and 498): both nets are built for
+      an exact token count, so almost every new prompt pays it, roughly 3 GB
+      read for `musicgen-small`. `BuildT5FromSafeTensors` also builds and
+      frees the T5 decoder each time. Not measured. Options: rebuild the
+      structure and copy weights from the net in memory, or keep the weight
+      volumes and rebind them.
+- [ ] `ram_bytes` in `webui/checkpoints.json` is unmeasured. Stable Diffusion
+      1.5 carries the size of its FP32 weights (4266665305, a lower bound;
+      the page says "at least about"). Qwen-Image 2.1 carries 13600000000,
+      from the 12.7 GB measured in `examples/QwenImage/README.md` with int4,
+      OpenCL and 12 threads; a CPU-only peak was never measured. The six chat
+      and speech figures (2.5e9, 7e9, 14e9, 7.5e9, 5e9, 0.7e9) have no
+      recorded source. Music's need is unknown: with guidance on, the decoder
+      weights are held up to three times, plus T5 and EnCodec. Measure peak
+      RSS per entry and replace the figures.
+- [ ] The web UI loads Stable Diffusion with `LoadComponents` in FP32 and keeps
+      every component (about 4.2 GB of weights plus activations). On a 4 GB
+      machine Generate most likely swaps heavily or the kernel kills
+      `WebUIServer`; the page asks "Try anyway" first. Owner decision: a
+      build-per-stage mode and/or `UNetInt8` for low-memory machines.
+- [ ] PNG output is 16 bits per channel (`TFPWriterPNG.WordSized` defaults to
+      true in FPC 3.2.2), which doubles every image file. Owner decision:
+      `WordSized := false` in `SaveImageFromVolumeIntoPNGFile` changes the
+      bytes, not the pixels, of every `.png` the library writes.
+- [ ] `FolderByteCount` over a large hub cache may make `GET /api/checkpoints`
+      slower than the page's 10 s timeout. Not measured.
+
+### Defects and limits in `webui/`
+
+- [ ] Static-file containment (`uwebuihttp.pas`) does not resolve symbolic
+      links: a link inside the client folder or `<data-dir>/outputs/` is
+      served. No request can create one.
+- [ ] With `--host 0.0.0.0`, a browser that uses the machine's LAN address
+      gets 403: the Host check accepts only the loopback names and the literal
+      `--host` value.
+- [ ] A reply body over 2 GiB is refused (`Content-Length` is an Integer in
+      fcl-web 3.2.2).
+- [ ] A non-streamed chat reply notices a closed connection only when the
+      generation has finished.
+- [ ] Chat: if another browser tab deletes the conversation this tab is
+      streaming into, later saves bring it back. With `reasoning` true, text
+      shows as the answer until `</think>` arrives.
+- [ ] Chat asks the memory question on Send only, not on regenerate or edit.
+- [ ] Music has no "Reuse settings" action (Image has one); `info.seed` and the
+      settings are stored with each clip.
+- [ ] Qwen-Image phase line can say "OpenCL on ..." when arming later fails:
+      arming happens per image and a failure only writes to stdout.
+- [ ] A queued job shows as "generating" with "Starts after ...", because
+      whether it needs a load is known only when it runs.
+- [ ] The vendored libraries reference source maps that are not shipped
+      (developer-tools noise only; removing the references would change the
+      sha256 values recorded in `webui/client/vendor/VENDORED.md`).
+
+### Structure (rules 3, 4 and 5 of the coding guide)
+
+- [ ] `uwebuicheckpoints.pas` knows every feature: Kokoro voice naming, music
+      limits and defaults, image families and geometry. Move them into
+      `uwebuispeech`, `uwebuimusic` and `uwebuiimage` behind a per-family hook
+      that a feature registers.
+- [ ] The OpenCL "select a device and describe it" block exists in
+      `uwebuiimage.pas` (about 316-342), `neuralmusicgensession.pas` (about
+      336-360) and `neuralkokorosession.pas`. One helper in `neural/`.
+- [ ] `neuralpretrained.pas` (about 19208 and 119872) keeps its own list of
+      shard-index suffixes and weight layouts; `neuralhfhub.pas` now exports
+      `HubModelWeightLayouts`, `HubIsShardIndexName` and `HubIndexShardPaths`.
+
+### Licences
+
+- [ ] `facebook/encodec_32khz`, which the `musicgen-small` entry downloads,
+      states no licence on its huggingface.co page (read 2026-12-14).
+- [ ] The list of uses that CreativeML OpenRAIL-M forbids was not read from
+      the licence page; the page shows only "harmful or illegal uses are
+      forbidden". Owner decision: whether outputs made with the
+      non-commercial models (Qwen2.5 3B, MusicGen Small, Qwen-Image 2.1) need
+      a note of their own.
+
+### Test plan with real checkpoints (no test covers these paths)
+
+- [ ] Downloads from huggingface.co by `WebUIServer`: `RemoteFileSize`,
+      redirects, the truncation check, sharded entries, speed and ETA.
+- [ ] Chat with each of the five chat entries: load, streaming, Stop, context
+      full, the queued and reload states behind another task.
+- [ ] Speak with `hexgrad/Kokoro-82M`: voices, American and British
+      dictionaries (the dictionary reload on an accent switch shows no
+      progress), non-English text, `truncated` and `skipped_symbols` (never
+      produced by the fixture).
+- [ ] Music with `facebook/musicgen-small`: time and memory per request, the
+      rebuild on a new prompt, 30 s clips.
+- [ ] Stable Diffusion 1.5: 512x512 and the 512x768 / 768x512 rebuild, the
+      real PNDM `scheduler_config.json`, CLIP BPE on the real vocabulary,
+      prompts over 75 CLIP tokens (multi-chunk embeds rebuild the UNet), 1
+      step, untiled VAE memory at 768.
+- [ ] Qwen-Image 2.1: the real BPE `processor/tokenizer.json` (the selftest
+      uses a WordPiece stand-in), sharded `text_encoder` and `transformer`,
+      int4 and int8 quantization at real size, 1024x1024 with VAE tiling (the
+      64x64 fixture is below the tile size), whether the alpha channel is
+      ever below 1.
+- [ ] OpenCL for chat, music and both image families, including the
+      Qwen-Image fallback when arming fails.
+- [ ] A real out-of-memory failure and the kernel's behaviour (the
+      `EOutOfMemory` sentence was tested through a dummy job only); a PNG or
+      WAV write on a full disk.
+- [ ] Firefox and Safari (only headless Chromium was run; Firefox's handling
+      of unreadable number input was not run), and a screen reader on the
+      progress live regions.
+
 ## Hardware Support
   - [ ] CUDA/HIP Support
     - [ ] Software Spec 
