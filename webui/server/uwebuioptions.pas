@@ -390,8 +390,8 @@ begin
   WriteLn('  --ctx N                context length in tokens (default: the model''s,');
   WriteLn('                         at most 32768)');
   WriteLn('  --max-threads N        CPU threads (default: all)');
-  WriteLn('  --gpu | --cpu          OpenCL offload on or off, also of the music');
-  WriteLn('                         model (default: on when built with OpenCL)');
+  WriteLn('  --gpu | --cpu          OpenCL offload on or off, also of the music and');
+  WriteLn('                         image models (default: on when built with OpenCL)');
   WriteLn('  --gpu-platform N, --gpu-device N  OpenCL platform and device (default 0)');
 end;
 

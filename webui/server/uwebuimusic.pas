@@ -41,8 +41,7 @@ uses
 type
   // How a music job runs the session; copied from the program's options.
   TWebUIMusicRunOptions = record
-    Gpu: boolean;            // T5 encoder and MusicGen decoder on OpenCL
-    GpuPlatform, GpuDevice: integer;
+    Gpu: TWebUIGpuOptions;   // T5 encoder and MusicGen decoder on OpenCL
     TestFrameRate: integer;  // > 0: frames per second asked (tiny test model)
   end;
 
@@ -56,7 +55,6 @@ type
     FRequest: TMusicGenRequest;
     FIsRequestResolved: boolean;
     FStepCount: integer;
-    FIsBuilding: boolean;  // reading weights: a failure gets the load's text
     // The request of Settings with the checkpoint's defaults and a seed.
     function ResolvedRequest(): TMusicGenRequest;
     // TMusicGenSession.OnStep: "Generated i of n seconds", test delay, cancel.
@@ -110,7 +108,7 @@ function MusicRequestFromSettings(Entry: TWebUICheckpointEntry;
 implementation
 
 uses
-  Math, neuralhftokenizer;
+  Math;
 
 function CheckMusicRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
@@ -119,33 +117,16 @@ function CheckMusicRequest(Catalogue: TWebUICheckpointCatalogue;
 var
   Node: TJSONData;
   Prompt: string;
-  CharCount: integer;
+  Seed: int64;
   Fields: TJSONObject;
-
-  // Under Advanced: the refusal of a value outside its range.
-  function RefuseAdvanced(const ACode, What: string): boolean;
-  begin
-    Result := WebUIRefuse(400, ACode, What + '. Change it under Advanced, or' +
-      ' empty the box to use the model''s default.', Status, ErrorCode,
-      ErrorText);
-  end;
-
 begin
   Settings := nil;
   if not FindGenerateEntry(Catalogue, RequestObject, 'music',
-    csWebUIMusicFamily, 'music model', Entry, Status, ErrorCode, ErrorText) then
+    [csWebUIMusicFamily], 'music model', Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
-  Node := RequestObject.Find('prompt');
-  if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
-    Exit(WebUIRefuse(400, 'prompt_empty', 'There is no description of the' +
-      ' music. Describe the music, then press Generate.', Status, ErrorCode,
-      ErrorText));
-  Prompt := Node.AsString;
-  CharCount := CodePointCount(Prompt);
-  if CharCount > csWebUIMusicMaxPromptChars then
-    Exit(WebUIRefuse(400, 'prompt_too_long', Format('The description has %d' +
-      ' characters; the limit is %d. Shorten it and press Generate again.',
-      [CharCount, csWebUIMusicMaxPromptChars]), Status, ErrorCode, ErrorText));
+  if not CheckRequestPrompt(RequestObject, 'music', csWebUIMusicMaxPromptChars,
+    Prompt, Status, ErrorCode, ErrorText) then
+    Exit(false);
   Fields := TJSONObject.Create(['prompt', Prompt]);
   try
     Node := FindRequestValue(RequestObject, 'seconds');
@@ -159,46 +140,25 @@ begin
         ' be from %d to %d seconds. Move the Length slider and press Generate' +
         ' again.', [csWebUIMusicMinSeconds, csWebUIMusicMaxSeconds]), Status,
         ErrorCode, ErrorText));
-    Node := FindRequestValue(RequestObject, 'guidance');
-    if Node <> nil then
-    begin
-      if not IsWebUINumberIn(Node, csWebUIMusicMinGuidance,
-        csWebUIMusicMaxGuidance, false) then
-        Exit(RefuseAdvanced('guidance_out_of_range', Format('Guidance must be' +
-          ' a number from %g to %g', [csWebUIMusicMinGuidance,
-          csWebUIMusicMaxGuidance])));
-      Fields.Add('guidance', Node.AsFloat);
-    end;
-    Node := FindRequestValue(RequestObject, 'top_k');
-    if Node <> nil then
-    begin
-      if not IsWebUINumberIn(Node, csWebUIMusicMinTopK, csWebUIMusicMaxTopK,
-        true) then
-        Exit(RefuseAdvanced('top_k_out_of_range', Format('Top-k must be a' +
-          ' whole number from %d to %d', [csWebUIMusicMinTopK,
-          csWebUIMusicMaxTopK])));
-      Fields.Add('top_k', Node.AsInteger);
-    end;
-    Node := FindRequestValue(RequestObject, 'temperature');
-    if Node <> nil then
-    begin
-      if not IsWebUINumberIn(Node, csWebUIMusicMinTemperature,
-        csWebUIMusicMaxTemperature, false) then
-        Exit(RefuseAdvanced('temperature_out_of_range', Format('Temperature' +
-          ' must be a number from %g to %g', [csWebUIMusicMinTemperature,
-          csWebUIMusicMaxTemperature])));
-      Fields.Add('temperature', Node.AsFloat);
-    end;
-    Node := FindRequestValue(RequestObject, 'seed');
-    if (Node is TJSONString) and (Node.AsString = 'random') then Node := nil;
-    if Node <> nil then
-    begin
-      if not IsWebUINumberIn(Node, 0, csWebUIMusicMaxSeed, true) then
-        Exit(WebUIRefuse(400, 'seed_invalid', Format('The seed must be a' +
-          ' whole number from 0 to %d. Change it under Advanced, or choose' +
-          ' Random.', [csWebUIMusicMaxSeed]), Status, ErrorCode, ErrorText));
-      Fields.Add('seed', Node.AsInt64);
-    end;
+    if not CheckAdvancedNumber(RequestObject, 'guidance', 'Guidance',
+      csWebUIMusicMinGuidance, csWebUIMusicMaxGuidance, false, Node, Status,
+      ErrorCode, ErrorText) then
+      Exit(false);
+    if Node <> nil then Fields.Add('guidance', Node.AsFloat);
+    if not CheckAdvancedNumber(RequestObject, 'top_k', 'Top-k',
+      csWebUIMusicMinTopK, csWebUIMusicMaxTopK, true, Node, Status, ErrorCode,
+      ErrorText) then
+      Exit(false);
+    if Node <> nil then Fields.Add('top_k', Node.AsInteger);
+    if not CheckAdvancedNumber(RequestObject, 'temperature', 'Temperature',
+      csWebUIMusicMinTemperature, csWebUIMusicMaxTemperature, false, Node,
+      Status, ErrorCode, ErrorText) then
+      Exit(false);
+    if Node <> nil then Fields.Add('temperature', Node.AsFloat);
+    if not CheckRequestSeed(RequestObject, Seed, Status, ErrorCode,
+      ErrorText) then
+      Exit(false);
+    if Seed >= 0 then Fields.Add('seed', Seed);
     Settings := Fields;
     Fields := nil;
     Result := true;
@@ -231,6 +191,8 @@ begin
     ASettings, 'wav', AStepDelayMs);
   FRunOptions := ARunOptions;
   FIsRequestResolved := false;
+  FDoingText := 'making the music';
+  FSmallerText := 'Choose a shorter length or a smaller model.';
 end;
 
 function TWebUIMusicJob.ResolvedRequest(): TMusicGenRequest;
@@ -238,12 +200,7 @@ begin
   if not FIsRequestResolved then
   begin
     FRequest := MusicRequestFromSettings(Entry, Settings);
-    if FRequest.Seed < 0 then
-    begin
-      // The compute thread owns RandSeed; GenerateCodes sets it from Seed.
-      Randomize();
-      FRequest.Seed := Random(csWebUIMusicMaxSeed);
-    end;
+    if FRequest.Seed < 0 then FRequest.Seed := PickWebUISeed();
     if FRunOptions.TestFrameRate > 0 then
       FRequest.Frames := Max(1, Round(FRequest.Seconds * FRunOptions.TestFrameRate));
     FIsRequestResolved := true;
@@ -253,7 +210,7 @@ end;
 
 procedure TWebUIMusicJob.BuildStep(const PartName: string);
 begin
-  FIsBuilding := true;
+  FIsReadingWeights := true;
   AddPhase('Reading the ' + PartName);
   ReportStep(-1, 0, 0, csWebUIMusicPreparingText);
 end;
@@ -264,7 +221,7 @@ var
   Detail: string;
 begin
   FStepCount := StepCount;
-  FIsBuilding := false;
+  FIsReadingWeights := false;
   // The ETA counts decode steps only, not the reading of rebuilt networks.
   if StepIndex = 0 then RestartGeneratingClock();
   Seconds := ResolvedRequest().Seconds;
@@ -289,32 +246,25 @@ begin
       ' on the Models screen.', [Local.Entry.Name]);
   Options := MusicGenSessionOptionsFromDirs(Local.SourceDirs[0],
     Local.SourceDirs[1], Local.SourceDirs[2]);
-  Options.Gpu := FRunOptions.Gpu;
-  Options.GpuPlatform := FRunOptions.GpuPlatform;
-  Options.GpuDevice := FRunOptions.GpuDevice;
+  Options.Gpu := FRunOptions.Gpu.Gpu;
+  Options.GpuPlatform := FRunOptions.Gpu.GpuPlatform;
+  Options.GpuDevice := FRunOptions.Gpu.GpuDevice;
   Session := nil;
   try
-    try
-      AddPhase('Reading the settings');
-      Session := TMusicGenSession.Create(Options);
-      AddPhase('Running on ' + Session.ComputeDescription);
-      Session.OnBuild := @BuildStep;
-      AddPhase('Reading the word list');
-      Session.LoadTokenizer();
-      CheckCancelled();
-      Session.LoadCodec();
-      // The networks of this request's sizes, so the first clip starts at once.
-      Request := ResolvedRequest();
-      TokenCount := Length(Session.TokenizePrompt(Settings.Get('prompt', '')));
-      Session.LoadTextEncoder(TokenCount);
-      Session.LoadMusicGenModel(TokenCount, Session.FrameCountFor(Request));
-      Session.OnBuild := nil;
-    except
-      on E: EWebUIJobCancelled do raise;
-      on E: Exception do
-        raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
-          E.Message));
-    end;
+    AddPhase('Reading the settings');
+    Session := TMusicGenSession.Create(Options);
+    AddPhase('Running on ' + Session.ComputeDescription);
+    Session.OnBuild := @BuildStep;
+    AddPhase('Reading the word list');
+    Session.LoadTokenizer();
+    CheckCancelled();
+    Session.LoadCodec();
+    // The networks of this request's sizes, so the first clip starts at once.
+    Request := ResolvedRequest();
+    TokenCount := Length(Session.TokenizePrompt(Settings.Get('prompt', '')));
+    Session.LoadTextEncoder(TokenCount);
+    Session.LoadMusicGenModel(TokenCount, Session.FrameCountFor(Request));
+    Session.OnBuild := nil;
   except
     Session.Free;
     raise;
@@ -334,7 +284,6 @@ begin
   Session := (Loaded as TWebUIMusicCheckpoint).Session;
   Request := ResolvedRequest();
   FStepCount := 0;
-  FIsBuilding := false;
   // Stop arrives through ReportStep in these events, never Session.Cancel:
   // its flag must not outlive this GenerateToWav call.
   Session.OnStep := @DecodeStep;
@@ -359,9 +308,6 @@ end;
 
 function TWebUIMusicJob.GenerateFailureText(const Reason: string): string;
 begin
-  // A network the session rebuilt for this request could not be read.
-  if FIsBuilding then
-    Exit(CheckpointLoadFailureText(Entry.Name, Reason));
   Result := 'The music could not be made (' + Reason + '). Change the' +
     ' description or choose a shorter length, then press Generate again.';
 end;
@@ -387,9 +333,7 @@ function TWebUIMusicFeature.CreateJob(Entry: TWebUICheckpointEntry;
 var
   RunOptions: TWebUIMusicRunOptions;
 begin
-  RunOptions.Gpu := Handler.Options.ChatOptions.Gpu;
-  RunOptions.GpuPlatform := Handler.Options.ChatOptions.GpuPlatform;
-  RunOptions.GpuDevice := Handler.Options.ChatOptions.GpuDevice;
+  RunOptions.Gpu := GpuOptions();
   RunOptions.TestFrameRate := Handler.Options.TestMusicFrameRate;
   Result := TWebUIMusicJob.Create(WebUIJobTitle('Music',
     Settings.Get('prompt', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,

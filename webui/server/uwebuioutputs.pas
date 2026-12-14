@@ -135,6 +135,12 @@ type
     procedure Unload(); override;
   end;
 
+  // The OpenCL choice of the music and image jobs, from the program's options.
+  TWebUIGpuOptions = record
+    Gpu: boolean;
+    GpuPlatform, GpuDevice: integer;
+  end;
+
   // A compute job of one output kind: loads its catalogue entry when needed,
   // runs Generate into a temporary file, publishes it. result.stage is
   // "loading" while a load runs, then "generating"; result.output is the
@@ -151,9 +157,16 @@ type
     FStepDelayMs: integer;
     function LoadThroughSubclass(Job: TWebUIJob;
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+    function OutOfMemoryText(const Doing: string): string;
   protected
+    // True while the subclass reads weights from disk: a failure then gets
+    // the load's text (the files may be damaged), not GenerateFailureText.
+    FIsReadingWeights: boolean;
+    // What Generate does and what makes it smaller, for the out-of-memory
+    // sentence: 'making the image', 'Choose a smaller size or a smaller model.'
+    FDoingText, FSmallerText: string;
     // Builds the loaded checkpoint; this class adds the phases "Loading
-    // <name>" before and "Loaded <name>" after. Raise a plain sentence.
+    // <name>" before and "Loaded <name>" after, and words what it raises.
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
       TWebUILoadedCheckpoint; virtual; abstract;
     // Writes the output to FileName (a .tmp name) and fills Info with the
@@ -161,7 +174,7 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); virtual; abstract;
     // The job's error when Generate raised Reason (not on a cancel, a write
-    // error or an EWebUIOutputError, whose sentence is shown as is).
+    // error, running out of memory, reading weights or an EWebUIOutputError).
     function GenerateFailureText(const Reason: string): string; virtual;
     // ReportProgress, then the test delay (--test-step-delay), then
     // CheckCancelled: call it once per step.
@@ -200,6 +213,7 @@ type
       virtual; abstract;
     function CreateJob(Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
+    function GpuOptions(): TWebUIGpuOptions;
   public
     // The catalogue and the store are not owned.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -216,17 +230,39 @@ function WebUIRefuse(AStatus: integer; const ACode, AText: string;
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
   TJSONData;
 // The entry of a generation request's "model" (absent or null: the
-// recommended entry of Task); false with Status, ErrorCode, ErrorText.
+// recommended entry of Task) of one of Families; false with Status,
+// ErrorCode, ErrorText.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
-  RequestObject: TJSONObject; const Task, Family, ModelWord: string;
+  RequestObject: TJSONObject; const Task: string;
+  const Families: array of string; const ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+// The request's "prompt": false with prompt_empty ("There is no description
+// of the <What>.") or prompt_too_long beyond MaxChars characters.
+function CheckRequestPrompt(RequestObject: TJSONObject; const What: string;
+  MaxChars: integer; out Prompt: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// The optional Advanced number Name: true with Node nil (absent or null) or
+// within Low..High; else "<Name>_out_of_range" naming Caption and the range.
+function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
+  Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The optional "seed" (absent, null or "random": Seed -1), else a whole
+// number 0..csWebUIMaxSeed; false with seed_invalid.
+function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// A seed for a request that gave none; call it on the compute thread, which
+// owns RandSeed.
+function PickWebUISeed(): int64;
 // The sentence for an output that could not be written into Folder.
 function WebUIOutputWriteFailureText(const Folder: string): string;
 // 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
 function IsWebUIOutputId(const Id: string): boolean;
 
 implementation
+
+uses
+  neuralhftokenizer;
 
 const
   csSidecarExtension = '.json';
@@ -265,14 +301,21 @@ begin
 end;
 
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
-  RequestObject: TJSONObject; const Task, Family, ModelWord: string;
+  RequestObject: TJSONObject; const Task: string;
+  const Families: array of string; const ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
   Local: TWebUICheckpointLocal;
-  Reason: string;
+  Reason, ModelPhrase: string;
+  IsFamilyKnown: boolean;
+  FamilyPos: integer;
 begin
+  // "a music model", "an image model".
+  if (ModelWord <> '') and (UpCase(ModelWord[1]) in ['A', 'E', 'I', 'O', 'U'])
+    then ModelPhrase := 'an ' + ModelWord
+    else ModelPhrase := 'a ' + ModelWord;
   Entry := nil;
   Status := 200;
   ErrorCode := '';
@@ -281,7 +324,7 @@ begin
   Node := FindRequestValue(RequestObject, 'model');
   if (Node <> nil) and not (Node is TJSONString) then
     Exit(WebUIRefuse(400, 'invalid_model', Format('"model" must be the id of' +
-      ' a %s. Choose a model on the Models screen.', [ModelWord]), Status,
+      ' %s. Choose a model on the Models screen.', [ModelPhrase]), Status,
       ErrorCode, ErrorText));
   if Node = nil then Entry := Catalogue.Recommended(Task)
   else Entry := Catalogue.FindById(Node.AsString);
@@ -295,10 +338,13 @@ begin
     Exit(WebUIRefuse(404, 'unknown_model', Reason, Status, ErrorCode,
       ErrorText));
   end;
-  if (Entry.Task <> Task) or (Entry.Family <> Family) then
+  IsFamilyKnown := false;
+  for FamilyPos := 0 to High(Families) do
+    IsFamilyKnown := IsFamilyKnown or (Entry.Family = Families[FamilyPos]);
+  if (Entry.Task <> Task) or not IsFamilyKnown then
   begin
-    Reason := Format('%s is not a %s. Choose a %s on the Models screen.',
-      [Entry.Name, ModelWord, ModelWord]);
+    Reason := Format('%s is not %s. Choose %s on the Models screen.',
+      [Entry.Name, ModelPhrase, ModelPhrase]);
     Entry := nil;
     Exit(WebUIRefuse(400, 'wrong_model', Reason, Status, ErrorCode, ErrorText));
   end;
@@ -309,6 +355,71 @@ begin
       ErrorText));
   end;
   Result := true;
+end;
+
+function CheckRequestPrompt(RequestObject: TJSONObject; const What: string;
+  MaxChars: integer; out Prompt: string; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  CharCount: integer;
+begin
+  Prompt := '';
+  Node := RequestObject.Find('prompt');
+  if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
+    Exit(WebUIRefuse(400, 'prompt_empty', Format('There is no description of' +
+      ' the %s. Describe the %s, then press Generate.', [What, What]), Status,
+      ErrorCode, ErrorText));
+  CharCount := CodePointCount(Node.AsString);
+  if CharCount > MaxChars then
+    Exit(WebUIRefuse(400, 'prompt_too_long', Format('The description has %d' +
+      ' characters; the limit is %d. Shorten it and press Generate again.',
+      [CharCount, MaxChars]), Status, ErrorCode, ErrorText));
+  Prompt := Node.AsString;
+  Result := true;
+end;
+
+function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
+  Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+const
+  csWholeWords: array[boolean] of string = ('', 'whole ');
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Node := FindRequestValue(RequestObject, Name);
+  if (Node = nil) or IsWebUINumberIn(Node, Low, High, IsWhole) then Exit(true);
+  Result := WebUIRefuse(400, Name + '_out_of_range', Format('%s must be a %snumber' +
+    ' from %g to %g. Change it under Advanced, or empty the box to use the' +
+    ' model''s default.', [Caption, csWholeWords[IsWhole], Low, High]), Status,
+    ErrorCode, ErrorText);
+end;
+
+function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+begin
+  Seed := -1;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Node := FindRequestValue(RequestObject, 'seed');
+  if (Node = nil) or ((Node is TJSONString) and (Node.AsString = 'random')) then
+    Exit(true);
+  if not IsWebUINumberIn(Node, 0, csWebUIMaxSeed, true) then
+    Exit(WebUIRefuse(400, 'seed_invalid', Format('The seed must be a whole' +
+      ' number from 0 to %d. Change it under Advanced, or choose Random.',
+      [csWebUIMaxSeed]), Status, ErrorCode, ErrorText));
+  Seed := Node.AsInt64;
+  Result := true;
+end;
+
+function PickWebUISeed(): int64;
+begin
+  Randomize();
+  Result := Random(csWebUIMaxSeed);
 end;
 
 function IsWebUIOutputId(const Id: string): boolean;
@@ -842,6 +953,8 @@ begin
   FInfo := TJSONObject.Create();
   FExtension := AExtension;
   FStepDelayMs := AStepDelayMs;
+  FDoingText := 'making the output';
+  FSmallerText := 'Choose smaller settings or a smaller model.';
 end;
 
 destructor TWebUIGenerateJob.Destroy;
@@ -849,6 +962,12 @@ begin
   FSettings.Free;
   FInfo.Free;
   inherited Destroy;
+end;
+
+function TWebUIGenerateJob.OutOfMemoryText(const Doing: string): string;
+begin
+  Result := 'This computer ran out of memory while ' + Doing + '. ' +
+    FSmallerText;
 end;
 
 function TWebUIGenerateJob.GenerateFailureText(const Reason: string): string;
@@ -878,7 +997,19 @@ begin
   // The test delay keeps a tiny checkpoint's load visible (UI checks).
   if FStepDelayMs > 0 then Sleep(FStepDelayMs);
   Job.CheckCancelled();
-  Result := LoadCheckpoint(Local);
+  FIsReadingWeights := false;
+  try
+    Result := LoadCheckpoint(Local);
+  except
+    on E: EWebUIJobCancelled do raise;
+    on E: EWebUIOutputError do raise;
+    on E: EOutOfMemory do
+      raise EWebUIOutputError.Create(OutOfMemoryText('loading ' +
+        Local.Entry.Name));
+    on E: Exception do
+      raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
+        E.Message));
+  end;
   try
     if FStepDelayMs > 0 then Sleep(FStepDelayMs);
     Job.CheckCancelled();
@@ -898,6 +1029,13 @@ begin
   FCatalogue := ACatalogue;
   FStore := AStore;
   FEndpoint := AEndpoint;
+end;
+
+function TWebUIGenerateFeature.GpuOptions(): TWebUIGpuOptions;
+begin
+  Result.Gpu := Handler.Options.ChatOptions.Gpu;
+  Result.GpuPlatform := Handler.Options.ChatOptions.GpuPlatform;
+  Result.GpuDevice := Handler.Options.ChatOptions.GpuDevice;
 end;
 
 procedure TWebUIGenerateFeature.RegisterRoutes();
@@ -956,6 +1094,7 @@ begin
   TempName := FStore.TempFileName(Kind, OutputId, FExtension);
   try
     try
+      FIsReadingWeights := false;
       Generate(Loaded, TempName, FInfo);
       CheckCancelled();
       Item := FStore.Publish(Kind, OutputId, FExtension, FEntry.Id,
@@ -966,6 +1105,11 @@ begin
       on E: Exception do
       begin
         if CancelRequested then raise EWebUIJobCancelled.Create('cancelled');
+        if E is EOutOfMemory then
+          raise EWebUIOutputError.Create(OutOfMemoryText(FDoingText));
+        if FIsReadingWeights then
+          raise Exception.Create(CheckpointLoadFailureText(FEntry.Name,
+            E.Message));
         if (E is EStreamError) or (E is EInOutError) then
           raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(
             FStore.KindDir(Kind)));

@@ -52,7 +52,7 @@ bin/x86_64-linux/bin/WebUIServer
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 with `--fp32` |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | OpenCL offload of chat models and of the music model (T5 encoder and MusicGen decoder) on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
+| `--gpu`, `--cpu` | OpenCL offload of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
 | `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
 | `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
@@ -219,7 +219,10 @@ for an unknown id, 409 when the job has already finished.
 Read once at start (`TWebUICheckpointCatalogue.LoadFromFile`). An unknown
 field is an error, so a typing mistake is not silently ignored; the top level
 holds only `version` (must be 1) and `checkpoints`. Sizes are whole numbers of
-bytes from 1 to 100 TB, `width` / `height` whole numbers from 16 to 8192, an
+bytes from 1 to 100 TB, `width` / `height` whole numbers from 16 to twice the
+family's native side, with at most twice its pixel count (`stable-diffusion`:
+multiples of 8 up to 1024, at most 524288 pixels; `qwen-image-2.1`: multiples
+of 32 up to 2048, at most 2097152 pixels; another family: up to 8192), an
 id is never `.` or `..`, and one source never lists the same file twice
 (across `files`, `optional_files`, `weights`, `url_files`, the voices, and
 `config.json` plus the weights layouts of `model_repo`).
@@ -233,7 +236,10 @@ id is never `.` or `..`, and one source never lists the same file twice
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
   "size_bytes": 1000000000,                // download size
-  "ram_bytes": 2500000000,                 // optional
+  "ram_bytes": 2500000000,                 // optional: memory needed while it
+                                           // works, an estimate (see below)
+  "ram_bytes_is_lower_bound": false,       // optional: true when ram_bytes
+                                           // counts only part of the use
   "licence": "CC-BY-NC: ...",              // optional; a short licence note
   "sources": [{
     "repo": "Qwen/Qwen2.5-0.5B-Instruct", "revision": "main",
@@ -253,7 +259,9 @@ id is never `.` or `..`, and one source never lists the same file twice
   "sizes": [{"name": "Square", "width": 512, "height": 512}],  // image, at most 3
   "defaults": {"steps": 25}     // free object, passed to the client; a music
                                 // entry gives only "seconds" (the server resolves
-                                // guidance, top_k and temperature)
+                                // guidance, top_k and temperature); an image
+                                // entry may give "steps" and "guidance" (the
+                                // loader checks their range)
 }]}
 ```
 
@@ -262,6 +270,33 @@ a URL file goes into the snapshot folder of its source. An entry is
 `on_disk` when every required file, URL file and weights group is present
 (a shard index counts only with all its shards), `partial` when some file is,
 else `missing`. Names ending in `.part` never count.
+
+#### Memory estimates (`ram_bytes`)
+
+`ram_bytes` is the memory a checkpoint needs while it makes an output, as an
+estimate; `ram_bytes_is_lower_bound` (default false) marks one that counts
+only part of the use. The client rounds it and `total_ram_bytes` of
+`GET /api/system` to GB as it shows them (one decimal below 10 GB, else
+whole) and compares those numbers, so the sentence never contradicts itself.
+When the estimate is larger it shows "<name> needs about <ram> GB of memory
+while it works (an estimate)." ("needs at least about <ram> GB of memory
+while it works." for a lower bound) followed by "This computer has <total>
+GB. The program may become very slow or stop. Choose a smaller model, or use
+a computer with more memory." in the checkpoint panel (before the download),
+on the entry's row of the Models screen, and above the submit button of each
+task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
+that checkpoint is the chosen one. Download, Send, Speak and Generate then
+ask once per model and page load through the confirm dialog ("Try anyway" /
+"Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
+for memory. Where the two image numbers come from:
+
+| Entry | `ram_bytes` | Source |
+| --- | --- | --- |
+| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder, the UNet and the VAE decoder in FP32 (`LoadComponents`), which hold nearly all of the downloaded weights; the UNet's activations at 512 x 512 come on top and are not measured, so the real need is higher |
+| `qwen-image-2.1` | 13600000000 | The peak RSS of 12.7 GB measured in `examples/QwenImage/README.md` ("Performance and memory"), read as GiB (the example prints RSS in MiB): one-shot loading, int4 transformer and int8 text encoder, 1024 x 1024, which is the mode the Image feature uses. That run had OpenCL for the transformer step pass and the VAE decode; a CPU-only run was not measured |
+
+The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
+came with the catalogue and have no recorded source.
 
 ### `GET /api/checkpoints`
 
@@ -287,6 +322,8 @@ it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 `disk_state` (`missing`, `partial`, `on_disk`). `download_error` is the
 sentence of the last failed download, cleared by the next one. `voices` and
 `default_voice` appear on speech entries, `sizes` on image entries.
+Image entries (families `stable-diffusion` and `qwen-image-2.1`) carry
+`limits` and resolved `defaults`, see `POST /api/image`.
 
 ### `POST /api/checkpoints/<id>/download`
 
@@ -515,9 +552,18 @@ length changes): the job then adds those phase lines and reports the detail
 cannot read its weights, the job fails with the load sentence
 (`CheckpointLoadFailureText`: "... could not be loaded (...). If its files
 are damaged, delete it on the Models screen and download it again.");
-another failure while generating says "The music could not be made (...).
-Change the description or choose a shorter length, then press Generate
-again."
+running out of memory says "This computer ran out of memory while making the
+music. Choose a shorter length or a smaller model."; another failure while
+generating says "The music could not be made (...). Change the description
+or choose a shorter length, then press Generate again."
+
+All three generation features share these failure rules in
+`TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "This
+computer ran out of memory while <loading the model | making the image |
+making the music | speaking the text>. <a smaller-settings advice>", never the
+damaged-download sentence; any other exception of `LoadCheckpoint`, or of
+`Generate` while the job's `FIsReadingWeights` is set, gives
+`CheckpointLoadFailureText`.
 
 
 Music entries in `GET /api/checkpoints` carry `limits`: `{"max_prompt_chars":
@@ -526,6 +572,93 @@ Music entries in `GET /api/checkpoints` carry `limits`: `{"max_prompt_chars":
 "temperature_max": 2, "seed_max": 2147483647}` (`MusicLimitsJSON`), and
 `defaults` with `seconds`, `guidance`, `top_k` and `temperature` resolved as
 above (`MusicDefaultsJSON`): the client holds none of these numbers.
+
+### `POST /api/image`
+
+Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
+"...", "width": 512, "height": 512, "steps": 25, "guidance": 7.5, "seed":
+42}`; only `prompt` is required; an absent (or `null`) field means the
+default. Instead of `width` and `height` the body may give `"size"`: the
+`name` of one of the entry's size presets (case ignored); without either the
+first preset is used. Text to image only. `seed` absent or `"random"`: the
+job picks one (`PickWebUISeed`, on the compute thread) and records it in
+`info.seed`. The HTTP thread checks the request:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `prompt_empty`, 400 `prompt_too_long` | As for music, with "image" and 1000 characters (`csWebUIImageMaxPromptChars`) |
+| 400 `negative_prompt_invalid`, 400 `negative_prompt_too_long` | `negative_prompt` is not text, or has more than 1000 characters |
+| 400 `size_invalid` | `size` names no preset, `size` comes with `width` or `height`, only one of `width` and `height`, or a side that is not a multiple of `size_multiple` from `side_min` to `side_max` |
+| 400 `size_too_large` | `width` times `height` is above `pixels_max` ("512 × 1024 pixels is more than this model makes well (at most 524288 pixels in all, twice its native size). Choose one of the sizes shown.") |
+| 400 `steps_out_of_range` | `steps` is not a whole number from `steps_min` to 100 |
+| 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 20 |
+| 400 `seed_invalid` | As for music |
+| 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
+
+Otherwise it submits a compute job of kind `image`, titled `Image · <start
+of the prompt>`; `result` holds `checkpoint`, `stage`,
+`generating_started_ms` and at the end `output`: `settings` are the checked
+request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
+`guidance`, `seed` when sent), `info` is `{"width", "height", "steps",
+"step_count", "guidance", "seed", "scheduler", "elapsed_seconds"}`:
+`steps` the steps asked, `step_count` the denoising passes the pipeline ran
+(`guidance` is the scale the pipeline applied: 1 when guidance was off)
+(PNDM runs one more than asked), `scheduler` the scheduler class of the
+checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
+pipeline names none), `elapsed_seconds` the time of the whole generation.
+The output is a PNG (`SaveImageFromVolumeIntoPNGFile`): RGB for Stable
+Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
+
+Progress: one step per denoising pass with the detail `Step i of n`, where
+`n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
+does not show as "Step 26 of 25"); `Reading the description` while the
+prompt is encoded; `Preparing the model for this request` while a part is
+read before the first step; `Preparing the image network for W × H` (also a
+phase line) while Stable Diffusion rebuilds its networks for a new size;
+`Finishing the image` during the VAE
+decode and the PNG write. `generating_started_ms` is set again at the first
+step. There is no step preview: neither pipeline offers a cheap one.
+
+Load phases: `Loading <name>`, `Reading the settings`, `Running on CPU` (or
+the OpenCL device), then the parts the family keeps, `Loaded <name>`. The
+two families differ only in a `TWebUIImagePipeline` subclass:
+
+| Family | Pipeline | Load | Per image |
+| --- | --- | --- | --- |
+| `stable-diffusion` | `TStableDiffusionPipeline`, FP32 | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing the image network for W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so Euler a and LCM draw the same noise again. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included, as `examples/QwenImage` does with `--negative-prompt ""` (it reads the text encoder a second time), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
+
+A part that cannot be read (also one read for an image, Qwen-Image) fails
+the job with `CheckpointLoadFailureText`; running out of memory says "This
+computer ran out of memory while making the image. Choose a smaller size or
+a smaller model."; another failure says "The image could not be made (...).
+Change the description or choose a smaller size, then press Generate again."
+
+Image entries in `GET /api/checkpoints` carry `limits`: `{"max_prompt_chars":
+1000, "negative_prompt": true, "negative_prompt_needs_guidance": true,
+"size_multiple": 8, "side_min": 8, "side_max": 1024, "pixels_max": 524288,
+"steps_min": 1, "steps_max": 100, "guidance_min": 1, "guidance_max": 20,
+"guidance_doubles_step_time": false, "seed_max": 2147483647}`
+(`ImageLimitsJSON`), and `defaults` `{"steps", "guidance", "width",
+"height"}` (`ImageDefaultsJSON`). The size multiple and the native side are
+read once per disk state of the entry (`ImageGeometry`, cached on the entry
+under a lock and read again when the entry's files change), not per request.
+Per family (`csWebUIImageFamilies` in `uwebuicheckpoints`):
+
+| | `stable-diffusion` | `qwen-image-2.1` |
+| --- | --- | --- |
+| `size_multiple` | The pipeline's `VaeScaleFactor` from `vae/config.json` when the checkpoint is on disk, else 8 | 32 (`csQwenImage21ImageSideMultiple`) |
+| `steps_min` | 1 | 2 (its README: `--steps 1` fails) |
+| default steps | 25 (`examples/StableDiffusion`) | 18 (`examples/QwenImage`) |
+| default guidance | 7.5 (the pipeline's `GuidanceScale`) | 1 (the pipeline's `GuidanceScale`: no guidance) |
+| native side | The pipeline's `DefaultImageSize` (UNet `sample_size` times `VaeScaleFactor`) when on disk, else 512 | 1024 (its README's default 1024x1024) |
+| `side_max`, `pixels_max` | 2 x the native side, 2 x its square | the same rule: 2048, 2097152 |
+| `negative_prompt_needs_guidance` | true (CFG only above guidance 1) | true (`GuidanceScale` > 1 turns on true CFG) |
+| `guidance_doubles_step_time` | false | true (two transformer passes per step) |
+
+The catalogue's `defaults.steps` / `defaults.guidance` replace the family's;
+`width` and `height` are the first size preset. The client holds none of
+these numbers.
 
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 
@@ -740,14 +873,18 @@ the body on the HTTP thread (true with the entry and the settings, else the
 status, `error.code` and sentence), `CreateJob` builds the job (which owns the
 settings); the base class parses the body, sends the refusal or submits the
 job and answers `{"now_ms", "job"}`. `FindGenerateEntry(Catalogue,
-RequestObject, Task, Family, ModelWord, ...)` is the shared `model` check
+RequestObject, Task, Families, ModelWord, ...)` is the shared `model` check
 (`invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded`;
 an absent or `null` `model` is the recommended entry). The checks set their
 refusal with `WebUIRefuse(Status, Code, Text, ...)` and read an optional
 field with `FindRequestValue` (`null` = absent); `IsWebUINumberIn`
-(`uwebuicheckpoints`) checks a number range. A loaded checkpoint that owns
+(`uwebuicheckpoints`) checks a number range. Music and Image share
+`CheckRequestPrompt` (`prompt_empty`, `prompt_too_long`),
+`CheckAdvancedNumber` (an optional Advanced number: `<name>_out_of_range`)
+and `CheckRequestSeed` (`seed_invalid`); `PickWebUISeed` picks the seed of a
+request without one. A loaded checkpoint that owns
 one session object is a `specialize TWebUISessionCheckpoint<TSession>`
-(`TWebUISpeechCheckpoint`, `TWebUIMusicCheckpoint`): `Unload` frees the
+(`TWebUISpeechCheckpoint`, `TWebUIMusicCheckpoint`, `TWebUIImageCheckpoint`): `Unload` frees the
 session. The family constants and `IsWebUISpeechEntry` / `IsWebUIMusicEntry`
 are in `uwebuicheckpoints`, next to the limits. A job whose `Generate` spends
 time before its first step (a rebuild) calls `RestartGeneratingClock` there,
@@ -798,6 +935,27 @@ the clip made before the Stop, byte for byte; and by
 `TestFailedBuildKeepsBuiltNetworks`: an exception from `OnBuild` leaves the
 earlier networks serving the earlier counts).
 
+**Image (`server/uwebuiimage.pas`)**: `TWebUIImageFeature` serves
+`POST /api/image`; `CheckImageRequest` holds the checks. One job class,
+`TWebUIImageJob`, drives one pipeline object through the small
+`TWebUIImagePipeline` abstraction (`Create(Folder, Options)` reads the configs
+and selects the OpenCL device, `Load`, `Generate(Prompt, NegativePrompt,
+Width, Height, StepCount, Guidance, Seed, Image)`, `SchedulerName`, and the
+events `OnStage` and `OnStep`); `TWebUIStableDiffusionPipeline` and
+`TWebUIQwenImagePipeline` translate their library pipeline's `OnPhase` and
+`OnStep` into those events (`CreateWebUIImagePipeline(Family, ...)` picks
+one). The job turns a stage into a phase line and a detail through
+`ReportStep` (so the test delay and Stop apply), restarts the generating
+clock at the first step, and writes the PNG with
+`SaveImageFromVolumeIntoPNGFile` (`neuraldatasets`), which writes PNG
+whatever the extension (the temporary name ends in `.png.tmp`;
+`SaveImageFromVolumeIntoFile` now calls it for `.png`). The selftest runs
+both families on the repository's tiny random-weight checkpoints
+(`tests/fixtures/tiny_sd15`, `tests/fixtures/tiny_qwenimage21`); the tiny
+Qwen-Image has no `processor/tokenizer.json`, so the selftest copies
+`tests/fixtures/tiny_wordpiece_tokenizer.json` there (255 ids, below its
+text encoder's 300): Qwen's own BPE tokenizer is not exercised.
+
 ## Browser side
 
 `client/js/webui.js` is a plain script (no modules, no build step) that
@@ -816,13 +974,14 @@ scripts loaded after it.
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
-| `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" box as `{value, isValid}`: `value` is `null` when the box is empty or invalid, and text the browser cannot read as a number ("1,5", `validity.badInput`) is invalid, not empty (an invalid box gets `is-invalid`); the plain reason for an invalid box from its label and `min`/`max` ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."). Chat's settings and Music's Advanced use them; both disable their submit button with that reason |
+| `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."). Chat's settings and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
+| `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
-| `webui.confirm({title, text, acceptLabel})` | Shared confirm dialog; resolves `true` on accept |
+| `webui.confirm({title, text, acceptLabel, cancelLabel})` | Shared confirm dialog; resolves `true` on accept, once the dialog has closed (an accept pressed while it still fades in closes it when it is shown) |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)` | Job texts used by the panel |
-| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
+| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading the …` or `Preparing the …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)` | A screen shows this job and announces its end itself; the jobs panel's announcement leaves it out |
 
 `client/js/checkpoints.js` (loaded after `webui.js`) adds:
@@ -874,7 +1033,7 @@ Image screens; `client/js/speak.js` is the first user. Element ids follow
 | `requestBody(values)` | The POST body; the component adds `model` (the selected checkpoint) |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
 | Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
-| Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`; Image will use the same): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
+| Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The download name (`speech-<id>.wav`) |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically.") |
 | Optional: `phaseRules`, `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
@@ -917,6 +1076,14 @@ Delete asks through `webui.confirm`.
 `.clipDuration(seconds)` ("0:06", at least 0:01), `.excerpt(text, maxChars)`
 (one line, at most 80 characters with "…") and `.playQuietly(player)` (a
 refused autoplay is ignored) serve the two audio screens.
+`webui.taskScreen.advancedSettings(prefix, fields)` serves Music and Image:
+the Advanced number boxes `fields` (`[{key, inputId, isInteger}]`; empty =
+the model's default) and the Random / Fixed seed (`#<prefix>-seed-random`,
+`-seed-fixed`, `-seed`). It returns `{applyLimits(limits, defaults)` (box
+ranges from `limits.<key>_min` / `_max`, the defaults as placeholders, the
+highest seed), `read(values)`, `write(values, isOtherSet)` (opens Advanced
+when a value is set), `reason(values)`, `addToBody(values, body)` (only the
+typed values; a Random seed is left out) and `useSeed(seed)}`.
 
 ```js
 var musicScreen = webui.createTaskScreen({
@@ -939,10 +1106,9 @@ var musicScreen = webui.createTaskScreen({
 webui.createTaskScreen({
   screen: 'image', task: 'image', kind: 'image', endpoint: '/api/image', ...,
   resultBodyId: 'image-result-figure', recentListId: 'image-gallery',
-  focusAfterDoneId: 'image-result-image',
+  focusAfterDoneId: 'image-download', seedLineId: 'image-result-seed',
   resultActionIds: { reuse: 'image-reuse-settings', remove: 'image-delete' },
-  settingsFromOutput: function (output) { return Object.assign({}, output.settings,
-    { checkpoint: output.checkpoint.id, seed: output.info.seed, seedMode: 'fixed' }); },
+  settingsFromOutput: settingsFromOutput,   // prompt, size, model, info's steps, guidance, seed
   renderItem: function (output) { var card = webui.cloneTemplate('tpl-image-card'); ...; return card; }
 });
 ```
@@ -958,6 +1124,32 @@ plays it, the download name is `speech-<id>.wav`, and a row shows the
 excerpt, the voice name and the duration. `#speak-result-note` ("Some
 characters could not be spoken and were skipped.") shows when the clip's
 `info` reports `truncated`, `skipped_symbols` or `unknown_word_count`.
+
+Image (`client/js/image.js`): the size buttons come from the chosen model's
+`sizes` (`tpl-image-size-option`; the outline class from the side ratio; a
+model without presets shows its default size), and a chosen size stays when
+another model has the same one. Steps and guidance are Advanced boxes and
+the seed control of `advancedSettings`; "Leave out of the image" is shown
+when `limits.negative_prompt` is true. While the form holds a negative
+description and the guidance it asks (the box, else the default) is 1 or
+less, `#image-negative-prompt-help` says "The negative description is used
+only when Guidance is above 1." (`negative_prompt_needs_guidance`); while
+guidance is above 1 for a model with `guidance_doubles_step_time`,
+`#image-guidance-help` says "Guidance above 1 about doubles the time for
+each step." The body sends the chosen
+preset as `width` and `height`. The progress text is the server's detail
+("Step 12 of 25"). The result figure sets the image's `width` and `height`
+from `info` before its `src`, so the page does not jump while it loads, `alt`
+to the prompt, the caption to the prompt and "512 × 512 · 25 steps · took 1
+min 12 s"; the seed line is the shared one. Reuse settings (the figure's
+button and each card's) selects the image's model when it is on disk and
+writes the prompt, the negative prompt, the size, `info.steps`,
+`info.guidance` and `info.seed` as Fixed; when that model is not on disk it
+writes only the prompt, the negative prompt and the seed and says so under
+the description (`#image-reuse-note`: "The model of this image is not on
+this computer; the other settings were left as they are."). A gallery card's image button
+(click, Enter or Space) shows that image in the figure and scrolls it into
+view. The download name is `image-<id>.png`.
 
 Music (`client/js/music.js`): the slider range and default length, the
 ranges of the Advanced boxes and their placeholders come from the entry's
@@ -981,6 +1173,4 @@ is logged to the console and the others and the polling go on.
 
 `webui.js` draws the job indicator, the jobs panel, `#job-announcer` and the
 status line by itself. They do not show `phases`; the screens that show a job's phases read them
-from the job. The `data-example` content of those global parts, of Chat, Speak and
-Music is gone from `index.html`; the Image examples stay for the step that
-wires that screen.
+from the job. No `data-example` content is left in `index.html`.

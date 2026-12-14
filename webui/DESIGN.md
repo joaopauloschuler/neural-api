@@ -15,16 +15,15 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui-shell.js` | Screen switching from the URL hash; sets `data-bs-theme` from the system colour mode |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
 | `client/js/chat.js` | The Chat screen |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak screen and the Music screen; see `README.md` "Task screens" |
-| `client/img/examples/*.svg` | Three placeholder pictures used only by `data-example` elements |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
 | `client/vendor/` | Bootstrap and `VENDORED.md` |
 
 ## Rules that hold for every screen
 
 ### Example content
 
-Every element that holds example values has the attribute `data-example`.
-Two cases:
+Every element that held example values had the attribute `data-example`;
+all of them are stripped now. Two cases:
 
 - A **repeated item** (`li`, `article`, `option`, `.checkpoint-panel`, the three
   `image-size` inputs and their labels, `.app-status-example`): delete the element.
@@ -287,7 +286,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-seed-random`, `#music-seed-fixed`, `#music-seed` | Radio pair; enable the number box only while Fixed is chosen |
 | `#music-progress-text` | "Generated 6 of 10 seconds"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
 | `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
-| An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; text the browser cannot read as a number ("1,5") counts as invalid, never as empty |
+| An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default.". The number boxes of Chat, Music and Image are text boxes (`inputmode="decimal"`, `"numeric"` for whole numbers) read by one rule: optional sign, digits, at most one "." or one "," as the decimal mark ("1,5" is 1.5); anything else, and a decimal mark in a whole-number box, counts as invalid, never as empty |
 | `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 
@@ -297,17 +296,20 @@ Same structure as Speak with the prefix `music-`. Differences:
 | --- | --- |
 | `#image-checkpoint-panel` | Slot for the checkpoint panel |
 | `#image-form`, `#image-prompt` | Description of the image |
-| `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint. Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline |
+| `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
+| `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk. Set `hidden` on `#image-checkpoint-choice` when fewer than two are on disk |
-| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"), `#image-steps`, `#image-guidance`, seed |
+| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` "The negative description is used only when Guidance is above 1." while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps`, `#image-guidance` (empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-help` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), seed |
+| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and the Models row show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
-| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "0:20 · about 40 s left" (not live), fraction |
+| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing the image network for 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; "0:20 · about 40 s left" (not live), fraction |
 | `#image-error`, `#image-error-title`, `#image-error-text` | Failure |
 | `#image-result-empty` | Remove `hidden` (and set `hidden` on `#image-result-figure`) while there is no image |
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
-| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · seed 421337 · took 1 min 12 s" |
+| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · took 1 min 12 s" |
+| `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
 | `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large |
 | `#image-recent`, `#image-gallery` | Image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |

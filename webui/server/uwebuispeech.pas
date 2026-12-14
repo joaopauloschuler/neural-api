@@ -55,6 +55,11 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor Create(const ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer);
   end;
 
   // POST /api/speech. The catalogue and the store are not owned.
@@ -94,7 +99,7 @@ var
 begin
   Settings := nil;
   if not FindGenerateEntry(Catalogue, RequestObject, 'speech',
-    csWebUISpeechFamily, 'voice model', Entry, Status, ErrorCode, ErrorText) then
+    [csWebUISpeechFamily], 'voice model', Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
   Node := RequestObject.Find('text');
   if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
@@ -152,6 +157,17 @@ end;
 
 { TWebUISpeechJob }
 
+constructor TWebUISpeechJob.Create(const ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  inherited Create('speech', ATitle, ACatalogue, ASlot, AStore, AEntry,
+    ASettings, 'wav', AStepDelayMs);
+  FDoingText := 'speaking the text';
+  FSmallerText := 'Shorten the text or choose a smaller model.';
+end;
+
 function TWebUISpeechJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
   TWebUILoadedCheckpoint;
 var
@@ -169,18 +185,11 @@ begin
   Options.VoiceName := Local.Entry.DefaultVoice;
   Session := nil;
   try
-    try
-      AddPhase('Reading the voice model');
-      Session := TKokoroSession.Create(Options);
-      CheckCancelled();
-      AddPhase('Reading the pronunciation dictionaries');
-      Session.CheckTextInput();
-    except
-      on E: EWebUIJobCancelled do raise;
-      on E: Exception do
-        raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
-          E.Message));
-    end;
+    AddPhase('Reading the voice model');
+    Session := TKokoroSession.Create(Options);
+    CheckCancelled();
+    AddPhase('Reading the pronunciation dictionaries');
+    Session.CheckTextInput();
   except
     Session.Free;
     raise;
@@ -298,9 +307,9 @@ end;
 function TWebUISpeechFeature.CreateJob(Entry: TWebUICheckpointEntry;
   Settings: TJSONObject): TWebUIGenerateJob;
 begin
-  Result := TWebUISpeechJob.Create('speech', WebUIJobTitle('Speak',
+  Result := TWebUISpeechJob.Create(WebUIJobTitle('Speak',
     Settings.Get('text', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,
-    FStore, Entry, Settings, 'wav', Handler.Options.TestStepDelayMs);
+    FStore, Entry, Settings, Handler.Options.TestStepDelayMs);
 end;
 
 end.

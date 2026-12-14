@@ -163,7 +163,15 @@
       return { state: 'missing', entry: this.recommended(task) };
     },
 
+    // Resolves null when the user cancelled at the memory question.
     download: function (id) {
+      var checkpointStore = this;
+      return confirmMemory(this.find(id)).then(function (isAccepted) {
+        return isAccepted ? checkpointStore.startDownload(id) : null;
+      });
+    },
+
+    startDownload: function (id) {
       var checkpointStore = this;
       delete this.requestErrors[id];
       return webui.api.post('/api/checkpoints/' + encodeURIComponent(id) + '/download').then(function (reply) {
@@ -243,6 +251,63 @@
     }
   };
 
+  var GB = 1024 * 1024 * 1024;
+  // Ids of the models the user chose "Try anyway" for, this page load.
+  var memoryConfirmedIds = {};
+
+  // Bytes in GB as shown: one decimal below 10 GB, else whole.
+  function shownGB(bytes) {
+    var gb = bytes / GB;
+    return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
+  }
+
+  // "Qwen-Image 2.1 needs about 13 GB of memory ..." when the entry's
+  // ram_bytes is above this computer's memory as both are shown; else ''.
+  function memoryWarning(entry) {
+    var system = webui.system;
+    if (!entry || !entry.ram_bytes || !system || !system.total_ram_bytes) {
+      return '';
+    }
+    var need = shownGB(entry.ram_bytes);
+    var have = shownGB(system.total_ram_bytes);
+    if (need <= have) {
+      return '';
+    }
+    return entry.name + (entry.ram_bytes_is_lower_bound
+      ? ' needs at least about ' + need + ' GB of memory while it works.'
+      : ' needs about ' + need + ' GB of memory while it works (an estimate).') +
+      ' This computer has ' + have + ' GB. The program may become very slow or stop.' +
+      ' Choose a smaller model, or use a computer with more memory.';
+  }
+
+  // Resolves true at once when the entry fits or the user already chose "Try
+  // anyway" for it; else asks through the confirm dialog.
+  function confirmMemory(entry) {
+    var text = memoryWarning(entry);
+    if (!text || memoryConfirmedIds[entry.id]) {
+      return Promise.resolve(true);
+    }
+    return webui.confirm({
+      title: entry.name + ' may not fit in this computer\'s memory',
+      text: text,
+      acceptLabel: 'Try anyway',
+      cancelLabel: 'Cancel'
+    }).then(function (isAccepted) {
+      if (isAccepted) {
+        memoryConfirmedIds[entry.id] = true;
+      }
+      return isAccepted;
+    });
+  }
+
+  function showMemoryWarning(element, entry) {
+    if (element) {
+      var text = memoryWarning(entry);
+      webui.setTextIfChanged(element, text);
+      element.hidden = text === '';
+    }
+  }
+
   function callListener(listener, checkpointStore) {
     try {
       listener(checkpointStore);
@@ -270,6 +335,7 @@
   }
 
   webui.checkpoints = store;
+  store.confirmMemory = confirmMemory;
 
   // ---------------------------------------------------------------- shared rendering
 
@@ -376,6 +442,7 @@
           error: entry.state === 'downloading' ? '' : store.errorText(entry)
         });
         webui.field(row, 'recommended').hidden = !entry.recommended;
+        showMemoryWarning(webui.field(row, 'memory-warning'), entry);
         if (entry.state === 'downloading') {
           fillDownloadProgress(row, entry);
         }
@@ -441,6 +508,9 @@
       var availability = store.availability(task);
       var entry = availability.entry;
       var screenState = screen.getAttribute('data-screen-state');
+      // Before generating: the screen's line; before downloading: the panel's.
+      showMemoryWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
+        availability.state === 'ready' ? entry : null);
       if (availability.state === 'ready') {
         if (screenState === 'missing' || screenState === 'downloading') {
           webui.setScreenState(screen, 'ready');
@@ -465,6 +535,7 @@
         error: store.errorText(entry)
       });
       webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
+      showMemoryWarning(webui.field(panel, 'memory-warning'), entry);
       if (availability.state === 'downloading') {
         fillDownloadProgress(panel, entry);
         setSubmitBlocked(submit.label + ' turns on when the download finishes.');
@@ -542,7 +613,15 @@
         store.notify();
       }
     });
+    var totalRamBytes = null;
     webui.onSystem(function (system) {
+      // The memory warnings compare with this number.
+      if (system.total_ram_bytes !== totalRamBytes) {
+        totalRamBytes = system.total_ram_bytes;
+        if (store.reply) {
+          store.notify();
+        }
+      }
       var key = slotKey(system);
       if (store.lastSlotKey !== null && key !== store.lastSlotKey) {
         store.fetch().catch(function () {});

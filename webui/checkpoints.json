@@ -145,7 +145,8 @@
       "description": "Draws a 512 by 512 picture from a description.",
       "recommended": true,
       "size_bytes": 4266665305,
-      "ram_bytes": 6000000000,
+      "ram_bytes": 4266665305,
+      "ram_bytes_is_lower_bound": true,
       "sources": [
         {
           "repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
@@ -167,8 +168,7 @@
         {"name": "Square", "width": 512, "height": 512},
         {"name": "Portrait", "width": 512, "height": 768},
         {"name": "Landscape", "width": 768, "height": 512}
-      ],
-      "defaults": {"steps": 25, "guidance": 7.5, "width": 512, "height": 512}
+      ]
     },
     {
       "id": "qwen-image-2.1",
@@ -178,7 +178,7 @@
       "description": "Draws detailed 1024 by 1024 pictures and writes text in them; it needs a large computer.",
       "recommended": false,
       "size_bytes": 33127139820,
-      "ram_bytes": 13000000000,
+      "ram_bytes": 13600000000,
       "licence": "qwen-research: the model weights are for research use only.",
       "sources": [
         {
@@ -199,8 +199,7 @@
         {"name": "Square", "width": 1024, "height": 1024},
         {"name": "Portrait", "width": 768, "height": 1024},
         {"name": "Landscape", "width": 1024, "height": 768}
-      ],
-      "defaults": {"steps": 18, "guidance": 1, "width": 1024, "height": 1024}
+      ]
     }
   ]
 }

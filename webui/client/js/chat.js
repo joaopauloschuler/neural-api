@@ -1190,11 +1190,24 @@
     input.focus();
   }
 
+  // Asks first when the chat model may not fit in memory (once per model).
   function sendMessage() {
     var text = input.value.trim();
     if (!text || activeRequest || sendButton.disabled) {
       return;
     }
+    webui.setDisabledReason(sendButton, 'memory-question', true);
+    webui.checkpoints.confirmMemory(webui.checkpoints.selected('chat')).then(function (isAccepted) {
+      webui.setDisabledReason(sendButton, 'memory-question', null);
+      if (isAccepted) {
+        sendText(text);
+      } else {
+        input.focus();
+      }
+    });
+  }
+
+  function sendText(text) {
     var conversation = openConversation() || createConversation();
     var message = { id: newId('m'), role: 'user', text: text };
     conversation.messages.push(message);

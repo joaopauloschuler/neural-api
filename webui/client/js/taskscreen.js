@@ -244,7 +244,16 @@
       }
       var hadFocus = document.activeElement === submitButton || form.contains(document.activeElement);
       webui.setDisabledReason(submitButton, 'sending', true);
-      webui.api.post(config.endpoint, body).then(function (reply) {
+      webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
+        if (!isAccepted) {
+          return null;
+        }
+        return webui.api.post(config.endpoint, body).then(onSubmitted, onSubmitFailed);
+      }).finally(function () {
+        webui.setDisabledReason(submitButton, 'sending', null);
+      });
+
+      function onSubmitted(reply) {
         if (!reply || !reply.job) {
           showError(config.failureTitle, 'The program did not start the job. Press ' +
             config.submitLabel + ' again.');
@@ -259,14 +268,14 @@
           byId(prefix + '-progress').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
         webui.jobs.refresh().catch(function () {});
-      }, function (error) {
+      }
+
+      function onSubmitFailed(error) {
         showError(config.failureTitle, error.message);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
-      }).finally(function () {
-        webui.setDisabledReason(submitButton, 'sending', null);
-      });
+      }
     }
 
     function stop() {
@@ -573,6 +582,115 @@
     };
   }
 
+  // ------------------------------------------------------------ advanced settings
+
+  // The Advanced boxes of screen prefix (empty = the model's default; fields:
+  // [{key, inputId, isInteger}], range from limits.<key>_min / _max) and its
+  // Random / Fixed seed (#<prefix>-seed-random, -seed-fixed, -seed).
+  function advancedSettings(prefix, fields) {
+    var details = byId(prefix + '-advanced');
+    var seedRandom = byId(prefix + '-seed-random');
+    var seedFixed = byId(prefix + '-seed-fixed');
+    var seedBox = byId(prefix + '-seed');
+
+    function showSeedMode() {
+      seedBox.disabled = !seedFixed.checked;
+    }
+
+    seedRandom.addEventListener('change', showSeedMode);
+    seedFixed.addEventListener('change', function () {
+      showSeedMode();
+      if (seedFixed.checked) {
+        seedBox.focus();
+      }
+    });
+    showSeedMode();
+
+    return {
+      // Box ranges, the defaults as placeholders and the highest seed.
+      applyLimits: function (limits, defaults) {
+        fields.forEach(function (fieldInfo) {
+          var box = byId(fieldInfo.inputId);
+          box.setAttribute('data-min', String(limits[fieldInfo.key + '_min']));
+          box.setAttribute('data-max', String(limits[fieldInfo.key + '_max']));
+          box.placeholder = typeof defaults[fieldInfo.key] === 'number'
+            ? webui.formatSettingValue(defaults[fieldInfo.key]) : 'Model default';
+        });
+        seedBox.setAttribute('data-max', String(limits.seed_max));
+      },
+      // Adds the box texts, seedMode and seed to values.
+      read: function (values) {
+        fields.forEach(function (fieldInfo) {
+          values[fieldInfo.key] = byId(fieldInfo.inputId).value.trim();
+        });
+        values.seedMode = seedFixed.checked ? 'fixed' : 'random';
+        values.seed = seedBox.value.trim();
+        return values;
+      },
+      // isOtherSet: a screen's own Advanced field is set, so Advanced opens too.
+      write: function (values, isOtherSet) {
+        fields.forEach(function (fieldInfo) {
+          var value = values[fieldInfo.key];
+          if (typeof value === 'string' || typeof value === 'number') {
+            byId(fieldInfo.inputId).value = String(value);
+          }
+        });
+        if (values.seedMode === 'fixed' || values.seedMode === 'random') {
+          seedFixed.checked = values.seedMode === 'fixed';
+          seedRandom.checked = !seedFixed.checked;
+        }
+        if (typeof values.seed === 'string' || typeof values.seed === 'number') {
+          seedBox.value = String(values.seed);
+        }
+        showSeedMode();
+        // Values the user set under Advanced stay in sight after a reload.
+        if (isOtherSet || seedFixed.checked || fields.some(function (fieldInfo) {
+          return byId(fieldInfo.inputId).value !== '';
+        })) {
+          details.open = true;
+        }
+      },
+      // The reason an Advanced value cannot be sent, or ''.
+      reason: function (values) {
+        var badField = fields.filter(function (fieldInfo) {
+          return !webui.readNumberBox(byId(fieldInfo.inputId), fieldInfo.isInteger).isValid;
+        })[0];
+        if (badField) {
+          return webui.numberBoxReason(byId(badField.inputId), badField.isInteger, 'under Advanced');
+        }
+        seedBox.classList.remove('is-invalid');
+        if (values.seedMode === 'fixed' && webui.readNumberBox(seedBox, true).value === null) {
+          seedBox.classList.add('is-invalid');
+          return 'Type a whole number as the seed under Advanced, or choose Random.';
+        }
+        return '';
+      },
+      // Only the values the user typed go into body; a Random seed is left out.
+      addToBody: function (values, body) {
+        fields.forEach(function (fieldInfo) {
+          var read = webui.readNumberBox(byId(fieldInfo.inputId), fieldInfo.isInteger);
+          if (read.value !== null) {
+            body[fieldInfo.key] = read.value;
+          }
+        });
+        var seed = webui.readNumberBox(seedBox, true).value;
+        if (values.seedMode === 'fixed' && seed !== null) {
+          body.seed = seed;
+        }
+        return body;
+      },
+      // "Use this seed": Fixed, with Seed, under Advanced; returns the seed box.
+      useSeed: function (seed) {
+        details.open = true;
+        seedFixed.checked = true;
+        seedRandom.checked = false;
+        seedBox.value = String(seed);
+        showSeedMode();
+        return seedBox;
+      }
+    };
+  }
+
   // ------------------------------------------------------------ audio helpers
 
   // "0:06" for a clip of seconds (at least 0:01 for a clip that exists).
@@ -608,6 +726,7 @@
 
   webui.createTaskScreen = createTaskScreen;
   webui.taskScreen = {
+    advancedSettings: advancedSettings,
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,
     excerpt: excerpt,

@@ -9,7 +9,6 @@
 <link rel="stylesheet" href="css/webui.css">
 </head>
 <body>
-<!-- Every element marked data-example holds example values for judging the design; strip them before wiring the server. -->
 
 <svg class="icon-sprite" aria-hidden="true" focusable="false">
   <symbol id="icon-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
@@ -204,6 +203,7 @@
 
         <form class="chat-composer" id="chat-form">
           <div class="chat-column">
+            <div class="alert alert-warning memory-warning" id="chat-memory-warning" hidden></div>
             <div class="chat-composer-row">
               <label class="visually-hidden" for="chat-input">Message</label>
               <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message" aria-describedby="chat-send-reason"></textarea>
@@ -241,13 +241,13 @@
               <summary>Advanced</summary>
               <p class="form-text" id="chat-advanced-help">An empty box uses the model's default, shown in grey. Empty a box to go back to it. Only one of top-p, top-k and min-p is used at a time: filling one in turns the other two off.</p>
               <div class="advanced-grid">
-                <div><label class="form-label" for="chat-max-tokens">Max tokens</label><input type="number" class="form-control" id="chat-max-tokens" min="1" max="8192" step="1" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="number" class="form-control" id="chat-top-p" min="0" max="1" step="0.01" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="number" class="form-control" id="chat-top-k" min="0" max="1000" step="1" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="number" class="form-control" id="chat-min-p" min="0" max="1" step="0.01" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="number" class="form-control" id="chat-repetition-penalty" min="1" max="2" step="0.01" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="number" class="form-control" id="chat-frequency-penalty" min="-2" max="2" step="0.1" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="number" class="form-control" id="chat-presence-penalty" min="-2" max="2" step="0.1" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-max-tokens">Max tokens</label><input type="text" inputmode="numeric" class="form-control" id="chat-max-tokens" data-min="1" data-max="8192" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-top-p" data-min="0" data-max="1" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="chat-top-k" data-min="0" data-max="1000" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-min-p" data-min="0" data-max="1" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-repetition-penalty" data-min="1" data-max="2" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-frequency-penalty" data-min="-2" data-max="2" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-presence-penalty" data-min="-2" data-max="2" aria-describedby="chat-advanced-help"></div>
               </div>
               <p class="form-text settings-invalid" id="chat-settings-invalid" role="status"></p>
             </details>
@@ -280,6 +280,7 @@
               <input type="range" class="form-range" id="speak-speed" min="0.5" max="2" step="0.1" value="1">
               <div class="slider-ends" aria-hidden="true"><span>Slower</span><span>Faster</span></div>
             </div>
+            <div class="alert alert-warning memory-warning" id="speak-memory-warning" hidden></div>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="speak-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="speak-submit-reason">
               <svg class="icon"><use href="#icon-speak"/></svg> Speak
             </button>
@@ -358,19 +359,20 @@
             <details class="advanced mb-3" id="music-advanced">
               <summary>Advanced</summary>
               <div class="advanced-grid">
-                <div><label class="form-label" for="music-guidance">Guidance</label><input type="number" class="form-control" id="music-guidance" step="any" inputmode="decimal" placeholder="Model default"></div>
-                <div><label class="form-label" for="music-top-k">Top-k</label><input type="number" class="form-control" id="music-top-k" step="1" inputmode="numeric" placeholder="Model default"></div>
-                <div><label class="form-label" for="music-temperature">Temperature</label><input type="number" class="form-control" id="music-temperature" step="any" inputmode="decimal" placeholder="Model default"></div>
+                <div><label class="form-label" for="music-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="music-guidance" placeholder="Model default"></div>
+                <div><label class="form-label" for="music-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="music-top-k" placeholder="Model default"></div>
+                <div><label class="form-label" for="music-temperature">Temperature</label><input type="text" inputmode="decimal" class="form-control" id="music-temperature" placeholder="Model default"></div>
                 <p class="form-text advanced-grid-full mb-0" id="music-advanced-help">An empty box uses the model's default.</p>
                 <fieldset class="advanced-grid-full seed-choice">
                   <legend class="form-label">Seed</legend>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="music-seed-mode" id="music-seed-random" value="random" checked><label class="form-check-label" for="music-seed-random">Random</label></div>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="music-seed-mode" id="music-seed-fixed" value="fixed"><label class="form-check-label" for="music-seed-fixed">Fixed</label></div>
                   <label class="visually-hidden" for="music-seed">Seed number</label>
-                  <input type="number" class="form-control" id="music-seed" min="0" step="1" placeholder="Seed number" disabled>
+                  <input type="text" inputmode="numeric" class="form-control" id="music-seed" data-min="0" placeholder="Seed number" disabled>
                 </fieldset>
               </div>
             </details>
+            <div class="alert alert-warning memory-warning" id="music-memory-warning" hidden></div>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="music-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="music-submit-reason">
               <svg class="icon"><use href="#icon-music"/></svg> Generate
             </button>
@@ -439,20 +441,14 @@
           <form class="task-form" id="image-form">
             <div class="mb-3">
               <label class="form-label" for="image-prompt">Describe the image</label>
-              <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting" data-example>A lighthouse on a cliff at dusk, oil painting</textarea>
+              <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting"></textarea>
+              <div class="form-text" id="image-reuse-note" hidden></div>
             </div>
-            <fieldset class="mb-3">
+            <fieldset class="mb-3" id="image-size" hidden>
               <legend class="form-label">Size</legend>
-              <div class="size-options" id="image-size-options">
-                <input type="radio" class="btn-check" name="image-size" id="image-size-square" value="512x512" data-width="512" data-height="512" checked data-example>
-                <label class="btn btn-outline-secondary" for="image-size-square" data-example><span class="size-shape size-shape-square" aria-hidden="true"></span>Square<small>512 × 512</small></label>
-                <input type="radio" class="btn-check" name="image-size" id="image-size-portrait" value="512x768" data-width="512" data-height="768" data-example>
-                <label class="btn btn-outline-secondary" for="image-size-portrait" data-example><span class="size-shape size-shape-portrait" aria-hidden="true"></span>Portrait<small>512 × 768</small></label>
-                <input type="radio" class="btn-check" name="image-size" id="image-size-landscape" value="768x512" data-width="768" data-height="512" data-example>
-                <label class="btn btn-outline-secondary" for="image-size-landscape" data-example><span class="size-shape size-shape-landscape" aria-hidden="true"></span>Landscape<small>768 × 512</small></label>
-              </div>
+              <div class="size-options" id="image-size-options"></div>
             </fieldset>
-            <div class="mb-3" id="image-checkpoint-choice">
+            <div class="mb-3" id="image-checkpoint-choice" hidden>
               <label class="form-label" for="image-checkpoint-select">Model</label>
               <select class="form-select" id="image-checkpoint-select">
               </select>
@@ -460,22 +456,26 @@
             <details class="advanced mb-3" id="image-advanced">
               <summary>Advanced</summary>
               <div class="advanced-grid">
-                <div class="advanced-grid-full">
+                <div class="advanced-grid-full" id="image-negative-prompt-box">
                   <label class="form-label" for="image-negative-prompt">Leave out of the image</label>
-                  <textarea class="form-control" id="image-negative-prompt" rows="2" placeholder="Example: text, blurry, extra fingers"></textarea>
+                  <textarea class="form-control" id="image-negative-prompt" rows="2" placeholder="Example: text, blurry, extra fingers" aria-describedby="image-negative-prompt-help"></textarea>
+                  <div class="form-text" id="image-negative-prompt-help" hidden>The negative description is used only when Guidance is above 1.</div>
                 </div>
-                <div><label class="form-label" for="image-steps">Steps</label><input type="number" class="form-control" id="image-steps" min="1" max="100" step="1" value="28"></div>
-                <div><label class="form-label" for="image-guidance">Guidance</label><input type="number" class="form-control" id="image-guidance" min="1" max="20" step="0.5" value="7.5"></div>
+                <div><label class="form-label" for="image-steps">Steps</label><input type="text" inputmode="numeric" class="form-control" id="image-steps" placeholder="Model default"></div>
+                <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help"></div>
+                <p class="form-text advanced-grid-full mb-0" id="image-guidance-help" hidden>Guidance above 1 about doubles the time for each step.</p>
+                <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default. More steps take longer.</p>
                 <fieldset class="advanced-grid-full seed-choice">
                   <legend class="form-label">Seed</legend>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-seed-mode" id="image-seed-random" value="random" checked><label class="form-check-label" for="image-seed-random">Random</label></div>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-seed-mode" id="image-seed-fixed" value="fixed"><label class="form-check-label" for="image-seed-fixed">Fixed</label></div>
                   <label class="visually-hidden" for="image-seed">Seed number</label>
-                  <input type="number" class="form-control" id="image-seed" min="0" step="1" placeholder="Seed number" disabled>
+                  <input type="text" inputmode="numeric" class="form-control" id="image-seed" data-min="0" placeholder="Seed number" disabled>
                 </fieldset>
               </div>
             </details>
-            <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" aria-describedby="image-submit-reason">
+            <div class="alert alert-warning memory-warning" id="image-memory-warning" hidden></div>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
               <svg class="icon"><use href="#icon-image"/></svg> Generate
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="image-stop" data-show-in="loading generating">
@@ -487,39 +487,36 @@
           <div class="task-output" data-show-in="loading ready generating failed">
             <div class="progress-panel" id="image-progress" data-show-in="loading generating">
               <div data-show-in="loading">
-                <h2 class="progress-panel-title">Loading <span id="image-loading-name" data-example>Stable Diffusion 1.5</span></h2>
-                <ol class="phase-log" id="image-phase-log" aria-live="polite">
-                  <li data-state="done" data-example>Unloaded Qwen2.5 0.5B Instruct</li>
-                  <li data-state="done" data-example>Read the text encoder</li>
-                  <li data-state="running" data-example>Reading the image network, 1.1 of 3.4 GB</li>
-                </ol>
+                <h2 class="progress-panel-title">Loading <span id="image-loading-name"></span></h2>
+                <ol class="phase-log" id="image-phase-log" aria-live="polite"></ol>
                 <details class="phase-details">
                   <summary>Details</summary>
                   <pre id="image-phase-details"></pre>
                 </details>
               </div>
               <div data-show-in="generating">
-                <div class="progress-caption"><span id="image-progress-text" aria-live="polite" data-example>Step 12 of 28</span><span id="image-progress-eta" data-example>about 40 s left</span></div>
-                <div class="progress" role="progressbar" aria-label="Image progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="43" id="image-progress-bar"><div class="progress-bar" style="width: 43%" data-example></div></div>
+                <div class="progress-caption"><span id="image-progress-text" aria-live="polite"></span><span id="image-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Image progress" aria-valuemin="0" aria-valuemax="100" id="image-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
               </div>
             </div>
 
             <div class="alert alert-danger screen-error" id="image-error" role="alert" data-show-in="failed">
               <svg class="icon"><use href="#icon-alert"/></svg>
               <div>
-                <strong id="image-error-title" data-example>The image was not made.</strong>
-                <span id="image-error-text" data-example>The computer ran out of free memory at step 3 of 28. Choose the Square size or close other programs, then press Generate again.</span>
+                <strong id="image-error-title"></strong>
+                <span id="image-error-text"></span>
               </div>
             </div>
 
             <div class="result-panel" id="image-result" data-show-in="ready failed">
-              <p class="empty-hint" id="image-result-empty" hidden>Your image appears here.</p>
-              <figure class="image-result" id="image-result-figure">
-                <img id="image-result-image" src="img/examples/example-lighthouse.svg" width="512" height="512" alt="A lighthouse on a cliff at dusk, oil painting" data-example>
+              <p class="empty-hint" id="image-result-empty">Your image appears here.</p>
+              <figure class="image-result" id="image-result-figure" hidden>
+                <img id="image-result-image" alt="">
                 <figcaption>
-                  <span class="result-caption" id="image-result-prompt" data-example>A lighthouse on a cliff at dusk, oil painting</span>
-                  <span class="result-detail" id="image-result-detail" data-example>512 × 512 · 28 steps · seed 421337 · took 1 min 12 s</span>
+                  <span class="result-caption" id="image-result-prompt"></span>
+                  <span class="result-detail" id="image-result-detail"></span>
                 </figcaption>
+                <p class="result-seed" id="image-result-seed" hidden><span id="image-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="image-result-seed-text">Use this seed</button></p>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="image-download" href="#" download="image.png"><svg class="icon"><use href="#icon-download"/></svg> Download</a>
                   <button type="button" class="btn btn-outline-secondary" id="image-reuse-settings"><svg class="icon"><use href="#icon-reuse"/></svg> Reuse settings</button>
@@ -528,36 +525,9 @@
               </figure>
             </div>
 
-            <section class="recent" id="image-recent" aria-labelledby="image-recent-heading">
+            <section class="recent" id="image-recent" aria-labelledby="image-recent-heading" hidden>
               <h2 class="recent-heading" id="image-recent-heading">Earlier images</h2>
               <ul class="image-gallery" id="image-gallery">
-                <li class="image-card" data-image-id="i3" data-example>
-                  <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" src="img/examples/example-lighthouse.svg" alt="" loading="lazy"></button>
-                  <p class="image-card-prompt" data-field="prompt">A lighthouse on a cliff at dusk, oil painting</p>
-                  <div class="image-card-actions">
-                    <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon"><use href="#icon-reuse"/></svg> Reuse settings</button>
-                    <a class="icon-button" data-action="download" href="#" download aria-label="Download image" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                    <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                  </div>
-                </li>
-                <li class="image-card" data-image-id="i2" data-example>
-                  <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" src="img/examples/example-forest.svg" alt="" loading="lazy"></button>
-                  <p class="image-card-prompt" data-field="prompt">Pine forest in morning fog, watercolour, soft green and grey tones</p>
-                  <div class="image-card-actions">
-                    <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon"><use href="#icon-reuse"/></svg> Reuse settings</button>
-                    <a class="icon-button" data-action="download" href="#" download aria-label="Download image" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                    <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                  </div>
-                </li>
-                <li class="image-card" data-image-id="i1" data-example>
-                  <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" src="img/examples/example-desert.svg" alt="" loading="lazy"></button>
-                  <p class="image-card-prompt" data-field="prompt">Desert road under a full moon</p>
-                  <div class="image-card-actions">
-                    <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon"><use href="#icon-reuse"/></svg> Reuse settings</button>
-                    <a class="icon-button" data-action="download" href="#" download aria-label="Download image" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                    <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                  </div>
-                </li>
               </ul>
               <p class="recent-note" id="image-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="image-recent-more" hidden>Show more</button>
@@ -656,6 +626,7 @@
     <div data-show-in="missing">
       <h2 class="checkpoint-panel-title" data-field="missing-title"></h2>
       <p data-field="description"></p>
+      <div class="alert alert-warning memory-warning" data-field="memory-warning" hidden></div>
       <div class="alert alert-danger" role="alert" data-field="error"></div>
       <div class="checkpoint-panel-actions">
         <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon"><use href="#icon-download"/></svg> Download <span data-field="name"></span> (<span data-field="size"></span>)</button>
@@ -679,6 +650,7 @@
     <div class="checkpoint-entry-text">
       <h3 class="checkpoint-entry-name"><span data-field="name"></span> <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span></h3>
       <p class="checkpoint-entry-description" data-field="description"></p>
+      <p class="checkpoint-entry-memory" data-field="memory-warning" hidden></p>
       <div class="checkpoint-entry-status">
         <span data-field="size"></span> ·
         <span data-show-when="not-downloaded">Not downloaded</span>
@@ -821,5 +793,6 @@
 <script src="js/taskscreen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
+<script src="js/image.js"></script>
 </body>
 </html>

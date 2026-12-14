@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs><linearGradient id="fog" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#dfe7e2"/><stop offset="1" stop-color="#9fb5a8"/></linearGradient></defs>
-  <rect width="512" height="512" fill="url(#fog)"/>
-  <g fill="#b3c6ba"><path d="M40 420l50-230 50 230z"/><path d="M190 420l45-260 45 260z"/><path d="M350 420l55-240 55 240z"/></g>
-  <g fill="#7f9c8b"><path d="M100 460l60-270 60 270z"/><path d="M270 460l55-300 55 300z"/><path d="M420 460l50-250 50 250z"/></g>
-  <g fill="#3f5c4c"><path d="M-20 512l80-330 80 330z"/><path d="M150 512l70-290 70 290z"/><path d="M330 512l80-350 80 350z"/></g>
-  <rect y="470" width="512" height="42" fill="#2f4639"/>
-</svg>

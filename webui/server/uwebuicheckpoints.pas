@@ -67,10 +67,40 @@ const
   csWebUIMusicMaxTopK = 2048;
   csWebUIMusicMinTemperature = 0.1;
   csWebUIMusicMaxTemperature = 2.0;
-  csWebUIMusicMaxSeed = 2147483647;
+  // The highest seed of a music or image request (a positive 32-bit integer).
+  csWebUIMaxSeed = 2147483647;
+  // The catalogue "families" of the Image feature (uwebuiimage).
+  csWebUIStableDiffusionFamily = 'stable-diffusion';
+  csWebUIQwenImageFamily = 'qwen-image-2.1';
+  // Image requests (POST /api/image checks them; "limits" sends them).
+  csWebUIImageMaxPromptChars = 1000;
+  // The largest side of a size preset of an entry whose family is not an
+  // image family (Qwen-Image README: /size); image families use their table.
+  csWebUIImageMaxSide = 8192;
+  csWebUIImageMaxSteps = 100;
+  csWebUIImageMinGuidance = 1.0;     // 1 = no guidance
+  csWebUIImageMaxGuidance = 20.0;
 
 type
   EWebUICatalogueError = class(Exception);
+
+  // What differs between the image families before any checkpoint is read.
+  TWebUIImageFamilyInfo = record
+    Family: string;
+    // Sides are multiples of this; Stable Diffusion's comes from its VAE
+    // config when the checkpoint is on disk (VaeScaleFactor).
+    SizeMultiple: integer;
+    MinSteps, DefaultSteps: integer;
+    DefaultGuidance: double;
+    // The negative prompt acts only when guidance is above 1.
+    IsNegativeGuided: boolean;
+    // Guidance above 1 runs the image network twice per step (shown as a hint).
+    IsGuidanceTwoPasses: boolean;
+    // The side the family's checkpoints are trained at (Stable Diffusion's
+    // comes from its UNet config when on disk); a side may be MaxSideScale
+    // times it and the pixel count MaxPixelScale times its square.
+    NativeSide, MaxSideScale, MaxPixelScale: integer;
+  end;
 
   // A file fetched from a full URL into the source's snapshot folder.
   TWebUIUrlFile = record
@@ -113,11 +143,17 @@ type
     Licence: string;              // '' = no licence note
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
+    IsRamLowerBound: boolean;     // RamBytes counts only part of the use
+    // ImageGeometry's cache, guarded by its lock: the disk stamp it was read
+    // at (-2: never), the side multiple and the native side.
+    ImageGeometryStamp: int64;
+    ImageMultiple, ImageNativeSide: integer;
     Sources: array of TWebUICheckpointSource;
     DefaultVoice: string;         // speech: voices/<id>.pt of source 0
     VoiceIds: TStringArray;
     Sizes: TJSONArray;            // image size presets; owned, may be nil
     Defaults: TJSONObject;        // generation defaults; owned, may be nil
+    constructor Create;
     destructor Destroy; override;
     // Download steps: per source the required files, URL files, weights
     // groups, then the optional files; a name appears once per source.
@@ -297,6 +333,31 @@ function IsWebUINumberIn(Node: TJSONData; Low, High: double;
 function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Music feature loads.
 function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
+// True for a catalogue entry the Image feature loads.
+function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
+// The family record of an image Family; false when it is not one.
+function FindWebUIImageFamily(const Family: string;
+  out Info: TWebUIImageFamilyInfo): boolean;
+// The side multiple and the native side of an image entry: from the
+// checkpoint's configs when on disk, else the family's; read once per disk state.
+procedure ImageGeometry(Entry: TWebUICheckpointEntry;
+  out Multiple, NativeSide: integer);
+function ImageSizeMultiple(Entry: TWebUICheckpointEntry): integer;
+// The largest side (a multiple of ImageSizeMultiple) and pixel count a
+// request of an image entry may ask.
+procedure ImageMaxSize(Entry: TWebUICheckpointEntry;
+  out MaxSide, MaxPixels: integer);
+// The steps and guidance a request without them runs: the entry's defaults
+// (the loader checked their range), else the family's.
+function ImageDefaultSteps(Entry: TWebUICheckpointEntry): integer;
+function ImageDefaultGuidance(Entry: TWebUICheckpointEntry): double;
+// The first size preset, else a square of the family's default side.
+procedure ImageDefaultSize(Entry: TWebUICheckpointEntry;
+  out Width, Height: integer);
+// {"max_prompt_chars", "negative_prompt", ... "seed_max"} of an image entry.
+function ImageLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+// The entry's "defaults" with steps, guidance, width and height resolved.
+function ImageDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // The entry's defaults.seconds (the loader checked its range), else 10.
 function MusicDefaultSeconds(Entry: TWebUICheckpointEntry): double;
 // The request a music entry runs when the user sets nothing: guidance, top-k
@@ -328,12 +389,17 @@ uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   Math;
 
+var
+  // Guards the ImageGeometry cache of every entry (HTTP threads read it).
+  ImageGeometryLock: TCriticalSection;
+
 const
   csIdChars = ['a'..'z', '0'..'9', '.', '_', '-'];
   csVoiceIdChars = ['a'..'z', '0'..'9', '_'];
   csMaxIdLength = 64;
-  csEntryFields: array[0..13] of string = ('id', 'name', 'task', 'family',
-    'description', 'recommended', 'size_bytes', 'ram_bytes', 'licence',
+  csEntryFields: array[0..14] of string = ('id', 'name', 'task', 'family',
+    'description', 'recommended', 'size_bytes', 'ram_bytes',
+    'ram_bytes_is_lower_bound', 'licence',
     'sources', 'sources_from', 'voices', 'sizes', 'defaults');
   csRootFields: array[0..1] of string = ('version', 'checkpoints');
   csCatalogueVersion = 1;
@@ -446,7 +512,184 @@ begin
     'top_k_max', csWebUIMusicMaxTopK,
     'temperature_min', csWebUIMusicMinTemperature,
     'temperature_max', csWebUIMusicMaxTemperature,
-    'seed_max', csWebUIMusicMaxSeed]);
+    'seed_max', csWebUIMaxSeed]);
+end;
+
+const
+  // Steps and guidance: the defaults of examples/StableDiffusion and
+  // examples/QwenImage; Qwen-Image's README: "--steps 1 fails".
+  // Native sides: Stable Diffusion 1.x's 512 (2.x's 768 comes from its UNet
+  // config on disk); Qwen-Image's README: the default 1024x1024.
+  csWebUIImageFamilies: array[0..1] of TWebUIImageFamilyInfo = (
+    (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
+     DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
+     IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2),
+    (Family: csWebUIQwenImageFamily;
+     SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
+     DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
+     IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2));
+  // A square of this side when an entry has no size presets.
+  csWebUIImageDefaultSide = 512;
+
+function FindWebUIImageFamily(const Family: string;
+  out Info: TWebUIImageFamilyInfo): boolean;
+var
+  FamilyPos: integer;
+begin
+  Info := Default(TWebUIImageFamilyInfo);
+  for FamilyPos := 0 to High(csWebUIImageFamilies) do
+    if csWebUIImageFamilies[FamilyPos].Family = Family then
+    begin
+      Info := csWebUIImageFamilies[FamilyPos];
+      Exit(true);
+    end;
+  Result := false;
+end;
+
+function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
+var
+  Info: TWebUIImageFamilyInfo;
+begin
+  Result := (Entry <> nil) and (Entry.Task = 'image') and
+    FindWebUIImageFamily(Entry.Family, Info);
+end;
+
+procedure ImageGeometry(Entry: TWebUICheckpointEntry;
+  out Multiple, NativeSide: integer);
+var
+  Info: TWebUIImageFamilyInfo;
+  BytesOnDisk, Stamp: int64;
+  Pipeline: TStableDiffusionPipeline;
+begin
+  FindWebUIImageFamily(Entry.Family, Info);
+  Stamp := -1;
+  if Entry.DiskState(nil, BytesOnDisk) = wdsOnDisk then Stamp := BytesOnDisk;
+  ImageGeometryLock.Enter;
+  try
+    if Entry.ImageGeometryStamp <> Stamp then
+    begin
+      Entry.ImageMultiple := Info.SizeMultiple;
+      Entry.ImageNativeSide := Info.NativeSide;
+      if (Entry.Family = csWebUIStableDiffusionFamily) and (Stamp >= 0) then
+      try
+        // The constructor reads the JSON configs only.
+        Pipeline := TStableDiffusionPipeline.Create(Entry.SnapshotDir(0));
+        try
+          if Pipeline.VaeScaleFactor > 0 then
+            Entry.ImageMultiple := Pipeline.VaeScaleFactor;
+          if Pipeline.DefaultImageSize > 0 then
+            Entry.ImageNativeSide := Pipeline.DefaultImageSize;
+        finally
+          Pipeline.Free;
+        end;
+      except
+        on E: Exception do ; // the load reports a damaged checkpoint
+      end;
+      Entry.ImageGeometryStamp := Stamp;
+    end;
+    Multiple := Entry.ImageMultiple;
+    NativeSide := Entry.ImageNativeSide;
+  finally
+    ImageGeometryLock.Leave;
+  end;
+end;
+
+function ImageSizeMultiple(Entry: TWebUICheckpointEntry): integer;
+var
+  NativeSide: integer;
+begin
+  ImageGeometry(Entry, Result, NativeSide);
+end;
+
+procedure ImageMaxSize(Entry: TWebUICheckpointEntry;
+  out MaxSide, MaxPixels: integer);
+var
+  Info: TWebUIImageFamilyInfo;
+  Multiple, NativeSide: integer;
+begin
+  FindWebUIImageFamily(Entry.Family, Info);
+  ImageGeometry(Entry, Multiple, NativeSide);
+  MaxSide := Max(Multiple, NativeSide * Info.MaxSideScale div Multiple *
+    Multiple);
+  MaxPixels := NativeSide * NativeSide * Info.MaxPixelScale;
+end;
+
+function ImageDefaultSteps(Entry: TWebUICheckpointEntry): integer;
+var
+  Info: TWebUIImageFamilyInfo;
+begin
+  FindWebUIImageFamily(Entry.Family, Info);
+  Result := Info.DefaultSteps;
+  if Entry.Defaults <> nil then Result := Entry.Defaults.Get('steps', Result);
+end;
+
+function ImageDefaultGuidance(Entry: TWebUICheckpointEntry): double;
+var
+  Info: TWebUIImageFamilyInfo;
+  Node: TJSONData;
+begin
+  FindWebUIImageFamily(Entry.Family, Info);
+  Result := Info.DefaultGuidance;
+  if Entry.Defaults = nil then exit;
+  Node := Entry.Defaults.Find('guidance');
+  if Node is TJSONNumber then Result := Node.AsFloat;
+end;
+
+procedure ImageDefaultSize(Entry: TWebUICheckpointEntry;
+  out Width, Height: integer);
+begin
+  Width := csWebUIImageDefaultSide;
+  Height := csWebUIImageDefaultSide;
+  if (Entry.Sizes = nil) or (Entry.Sizes.Count = 0) then exit;
+  Width := Entry.Sizes.Objects[0].Get('width', Width);
+  Height := Entry.Sizes.Objects[0].Get('height', Height);
+end;
+
+function ImageLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+var
+  Info: TWebUIImageFamilyInfo;
+  Multiple, MaxSide, MaxPixels: integer;
+begin
+  FindWebUIImageFamily(Entry.Family, Info);
+  Multiple := ImageSizeMultiple(Entry);
+  ImageMaxSize(Entry, MaxSide, MaxPixels);
+  Result := TJSONObject.Create([
+    'max_prompt_chars', csWebUIImageMaxPromptChars,
+    'negative_prompt', true,
+    'negative_prompt_needs_guidance', Info.IsNegativeGuided,
+    'size_multiple', Multiple,
+    'side_min', Multiple,
+    'side_max', MaxSide,
+    'pixels_max', MaxPixels,
+    'steps_min', Info.MinSteps,
+    'steps_max', csWebUIImageMaxSteps,
+    'guidance_min', csWebUIImageMinGuidance,
+    'guidance_max', csWebUIImageMaxGuidance,
+    'guidance_doubles_step_time', Info.IsGuidanceTwoPasses,
+    'seed_max', csWebUIMaxSeed]);
+end;
+
+function ImageDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+var
+  Width, Height: integer;
+  Defaults: TJSONObject;
+
+  procedure SetValue(const Name: string; Value: TJSONData);
+  begin
+    Defaults.Delete(Name);
+    Defaults.Add(Name, Value);
+  end;
+
+begin
+  if Entry.Defaults <> nil then Defaults := TJSONObject(Entry.Defaults.Clone)
+  else Defaults := TJSONObject.Create();
+  Result := Defaults;
+  ImageDefaultSize(Entry, Width, Height);
+  SetValue('steps', TJSONIntegerNumber.Create(ImageDefaultSteps(Entry)));
+  SetValue('guidance', TJSONFloatNumber.Create(
+    WebUISettingNumber(ImageDefaultGuidance(Entry))));
+  SetValue('width', TJSONIntegerNumber.Create(Width));
+  SetValue('height', TJSONIntegerNumber.Create(Height));
 end;
 
 function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
@@ -677,6 +920,12 @@ begin
 end;
 
 { TWebUICheckpointEntry }
+
+constructor TWebUICheckpointEntry.Create;
+begin
+  inherited Create;
+  ImageGeometryStamp := -2;
+end;
 
 destructor TWebUICheckpointEntry.Destroy;
 begin
@@ -1236,6 +1485,9 @@ var
     SizeObject: TJSONObject;
     SizePos: integer;
     Where: string;
+    FamilyInfo: TWebUIImageFamilyInfo;
+    IsImageFamily: boolean;
+    MaxSide, MaxPixels: integer;
   begin
     Node := Obj.Find('sizes');
     if Node = nil then exit;
@@ -1245,6 +1497,15 @@ var
       (Node.Count > csWebUIMaxSizePresets) then
       Fail(Format('field "sizes" must be a list of 1 to %d sizes.',
         [csWebUIMaxSizePresets]));
+    IsImageFamily := FindWebUIImageFamily(Entry.Family, FamilyInfo);
+    MaxSide := csWebUIImageMaxSide;
+    MaxPixels := MaxSide * MaxSide;
+    if IsImageFamily then
+    begin
+      MaxSide := FamilyInfo.NativeSide * FamilyInfo.MaxSideScale;
+      MaxPixels := FamilyInfo.NativeSide * FamilyInfo.NativeSide *
+        FamilyInfo.MaxPixelScale;
+    end;
     for SizePos := 0 to Node.Count - 1 do
     begin
       Where := Format('sizes item %d, ', [SizePos + 1]);
@@ -1252,10 +1513,18 @@ var
         Fail(Where + 'must be {"name", "width", "height"}.');
       SizeObject := TJSONObject(Node.Items[SizePos]);
       NeedString(SizeObject, 'name', Where, true);
-      if not IsWholeNumberIn(SizeObject.Find('width'), 16, 8192) or
-        not IsWholeNumberIn(SizeObject.Find('height'), 16, 8192) then
-        Fail(Where + 'fields "width" and "height" must be whole numbers from' +
-          ' 16 to 8192.');
+      if not IsWholeNumberIn(SizeObject.Find('width'), 16, MaxSide)
+        or not IsWholeNumberIn(SizeObject.Find('height'), 16, MaxSide) then
+        Fail(Where + Format('fields "width" and "height" must be whole numbers' +
+          ' from 16 to %d.', [MaxSide]));
+      if SizeObject.Integers['width'] * SizeObject.Integers['height'] >
+        MaxPixels then
+        Fail(Where + Format('"width" times "height" must be at most %d.',
+          [MaxPixels]));
+      if IsImageFamily and ((SizeObject.Integers['width'] mod FamilyInfo.SizeMultiple <> 0) or
+        (SizeObject.Integers['height'] mod FamilyInfo.SizeMultiple <> 0)) then
+        Fail(Where + Format('fields "width" and "height" must be multiples of' +
+          ' %d for family "%s".', [FamilyInfo.SizeMultiple, Entry.Family]));
     end;
     Entry.Sizes := TJSONArray(Node.Clone);
   end;
@@ -1265,6 +1534,7 @@ var
     CharPos, SourcePos: integer;
     Node: TJSONData;
     SourcesFrom: string;
+    FamilyInfo: TWebUIImageFamilyInfo;
   begin
     CheckKnownFields(EntryObject, csEntryFields, '');
     Entry.Id := NeedString(EntryObject, 'id', '', true);
@@ -1288,6 +1558,8 @@ var
     Entry.IsRecommended := NeedBoolean(EntryObject, 'recommended', '');
     Entry.SizeBytes := NeedBytes(EntryObject, 'size_bytes', true);
     Entry.RamBytes := NeedBytes(EntryObject, 'ram_bytes', false);
+    Entry.IsRamLowerBound := (EntryObject.Find('ram_bytes_is_lower_bound') <> nil)
+      and NeedBoolean(EntryObject, 'ram_bytes_is_lower_bound', '');
     SourcesFrom := NeedString(EntryObject, 'sources_from', '', false);
     if (SourcesFrom <> '') and (EntryObject.Find('sources') <> nil) then
       Fail('give either "sources" or "sources_from", not both.');
@@ -1313,6 +1585,20 @@ var
         csWebUIMusicMinSeconds, csWebUIMusicMaxSeconds, false) then
         Fail(Format('field "defaults", "seconds" must be a number from %d to' +
           ' %d.', [csWebUIMusicMinSeconds, csWebUIMusicMaxSeconds]));
+      if (Entry.Task = 'image') and
+        FindWebUIImageFamily(Entry.Family, FamilyInfo) then
+      begin
+        if (TJSONObject(Node).Find('steps') <> nil) and
+          not IsWholeNumberIn(TJSONObject(Node).Find('steps'),
+          FamilyInfo.MinSteps, csWebUIImageMaxSteps) then
+          Fail(Format('field "defaults", "steps" must be a whole number from' +
+            ' %d to %d.', [FamilyInfo.MinSteps, csWebUIImageMaxSteps]));
+        if (TJSONObject(Node).Find('guidance') <> nil) and
+          not IsWebUINumberIn(TJSONObject(Node).Find('guidance'),
+          csWebUIImageMinGuidance, csWebUIImageMaxGuidance, false) then
+          Fail(Format('field "defaults", "guidance" must be a number from %g' +
+            ' to %g.', [csWebUIImageMinGuidance, csWebUIImageMaxGuidance]));
+      end;
       Entry.Defaults := TJSONObject(Node.Clone);
     end;
   end;
@@ -1826,6 +2112,7 @@ begin
   if Entry.RamBytes > 0 then
     Result.Add('ram_bytes', TJSONInt64Number.Create(Entry.RamBytes))
   else Result.Add('ram_bytes', TJSONNull.Create());
+  Result.Add('ram_bytes_is_lower_bound', Entry.IsRamLowerBound);
   Result.Add('bytes_on_disk', TJSONInt64Number.Create(BytesOnDisk));
   if Job <> nil then Result.Add('job_id', Job.Id)
   else Result.Add('job_id', TJSONNull.Create());
@@ -1844,6 +2131,11 @@ begin
   begin
     Result.Add('limits', MusicLimitsJSON());
     Result.Add('defaults', MusicDefaultsJSON(Entry));
+  end
+  else if IsWebUIImageEntry(Entry) then
+  begin
+    Result.Add('limits', ImageLimitsJSON(Entry));
+    Result.Add('defaults', ImageDefaultsJSON(Entry));
   end
   else if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);
 end;
@@ -2022,4 +2314,8 @@ begin
     Handler.JobSystem.Jobs.SnapshotJSON(JobId));
 end;
 
+initialization
+  ImageGeometryLock := TCriticalSection.Create;
+finalization
+  ImageGeometryLock.Free;
 end.

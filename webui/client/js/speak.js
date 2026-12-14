@@ -9,12 +9,6 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // TWebUISpeechJob's load phases.
-  var PHASE_RULES = [
-    { pattern: /^Reading the voice model$/, text: 'Reading the voice model' },
-    { pattern: /^Reading the pronunciation dictionaries$/, text: 'Reading the pronunciation dictionaries' }
-  ];
-
   var textBox = byId('speak-text');
   var voiceSelect = byId('speak-voice');
   var speedSlider = byId('speak-speed');
@@ -127,8 +121,7 @@
     }
     var charCount = codePointCount(values.text);
     if (limits && charCount > limits.max_text_chars) {
-      return 'The text has ' + charCount.toLocaleString('en-US') + ' characters; the limit is ' +
-        limits.max_text_chars.toLocaleString('en-US') + '. Shorten the text.';
+      return webui.tooLongReason('The text', charCount, limits.max_text_chars, 'Shorten the text.');
     }
     if (!voiceSelect.value && webui.checkpoints.availability('speech').state === 'ready') {
       return 'No voice of this voice model is on this computer. Download the voice model again on the Models screen.';
@@ -189,7 +182,6 @@
       return 'This computer keeps your newest ' + maxKept + ' clips; older ones are deleted automatically.';
     },
     fileName: fileName,
-    phaseRules: PHASE_RULES,
     progressText: function (job) {
       if (job.state === 'running' && job.step_count > 0) {
         return 'Speaking part ' + job.step + ' of ' + job.step_count;

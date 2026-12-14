@@ -11,10 +11,8 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // TWebUIMusicJob's load phases.
+  // TWebUIMusicJob's load phases worded otherwise than the server's.
   var PHASE_RULES = [
-    { pattern: /^Reading the settings$/, text: 'Reading the settings' },
-    { pattern: /^Reading the word list$/, text: 'Reading the word list' },
     { pattern: /^Reading the EnCodec decoder$/, text: 'Reading the sound decoder' },
     { pattern: /^Reading the T5 text encoder$/, text: 'Reading the text encoder' },
     { pattern: /^Reading the MusicGen decoder$/, text: 'Reading the music decoder' }
@@ -34,9 +32,7 @@
     showLength();
   });
   var lengthValue = byId('music-length-value');
-  var seedRandom = byId('music-seed-random');
-  var seedFixed = byId('music-seed-fixed');
-  var seedBox = byId('music-seed');
+  var advanced = webui.taskScreen.advancedSettings('music', ADVANCED_FIELDS);
   var limits = null;            // "limits" of the music model in GET /api/checkpoints
   var taskScreen = null;
 
@@ -47,10 +43,6 @@
   // Empty until the range is known: the slider's own range is not the model's.
   function showLength() {
     lengthValue.textContent = limits ? secondsText(Number(lengthSlider.value)) : '';
-  }
-
-  function showSeedMode() {
-    seedBox.disabled = !seedFixed.checked;
   }
 
   // Slider range, box ranges, the default length and the placeholders.
@@ -68,27 +60,14 @@
       lengthDefault.setDefault(defaults.seconds);
     }
     showLength();
-    ADVANCED_FIELDS.forEach(function (fieldInfo) {
-      var box = byId(fieldInfo.inputId);
-      box.min = String(limits[fieldInfo.key + '_min']);
-      box.max = String(limits[fieldInfo.key + '_max']);
-      box.placeholder = typeof defaults[fieldInfo.key] === 'number'
-        ? webui.formatSettingValue(defaults[fieldInfo.key]) : 'Model default';
-    });
-    seedBox.max = String(limits.seed_max);
+    advanced.applyLimits(limits, defaults);
   }
 
   function readForm() {
-    var values = {
+    return advanced.read({
       prompt: promptBox.value,
-      seconds: Number(lengthSlider.value),
-      seedMode: seedFixed.checked ? 'fixed' : 'random',
-      seed: seedBox.value.trim()
-    };
-    ADVANCED_FIELDS.forEach(function (fieldInfo) {
-      values[fieldInfo.key] = byId(fieldInfo.inputId).value.trim();
+      seconds: Number(lengthSlider.value)
     });
-    return values;
   }
 
   function writeForm(values) {
@@ -98,27 +77,8 @@
     if (typeof values.seconds === 'number' && values.seconds > 0) {
       lengthDefault.setChosen(values.seconds);
     }
-    ADVANCED_FIELDS.forEach(function (fieldInfo) {
-      var value = values[fieldInfo.key];
-      if (typeof value === 'string' || typeof value === 'number') {
-        byId(fieldInfo.inputId).value = String(value);
-      }
-    });
-    if (values.seedMode === 'fixed' || values.seedMode === 'random') {
-      seedFixed.checked = values.seedMode === 'fixed';
-      seedRandom.checked = !seedFixed.checked;
-    }
-    if (typeof values.seed === 'string' || typeof values.seed === 'number') {
-      seedBox.value = String(values.seed);
-    }
+    advanced.write(values, false);
     showLength();
-    showSeedMode();
-    // Values the user set under Advanced stay in sight after a reload.
-    if (seedFixed.checked || ADVANCED_FIELDS.some(function (fieldInfo) {
-      return byId(fieldInfo.inputId).value !== '';
-    })) {
-      byId('music-advanced').open = true;
-    }
   }
 
   function validate(values) {
@@ -127,45 +87,13 @@
     }
     var charCount = Array.from(values.prompt).length;
     if (limits && charCount > limits.max_prompt_chars) {
-      return 'The description has ' + charCount.toLocaleString('en-US') + ' characters; the limit is ' +
-        limits.max_prompt_chars.toLocaleString('en-US') + '. Shorten it.';
+      return webui.tooLongReason('The description', charCount, limits.max_prompt_chars);
     }
-    var badField = ADVANCED_FIELDS.filter(function (fieldInfo) {
-      return !webui.readNumberBox(byId(fieldInfo.inputId), fieldInfo.isInteger).isValid;
-    })[0];
-    if (badField) {
-      return webui.numberBoxReason(byId(badField.inputId), badField.isInteger, 'under Advanced');
-    }
-    seedBox.classList.remove('is-invalid');
-    if (values.seedMode === 'fixed' && webui.readNumberBox(seedBox, true).value === null) {
-      seedBox.classList.add('is-invalid');
-      return 'Type a whole number as the seed under Advanced, or choose Random.';
-    }
-    return '';
+    return advanced.reason(values);
   }
 
-  // Only the Advanced values the user typed are sent; a Random seed is left out.
   function requestBody(values) {
-    var body = { prompt: values.prompt, seconds: values.seconds };
-    ADVANCED_FIELDS.forEach(function (fieldInfo) {
-      if (values[fieldInfo.key] !== '') {
-        body[fieldInfo.key] = Number(values[fieldInfo.key]);
-      }
-    });
-    if (values.seedMode === 'fixed' && values.seed !== '') {
-      body.seed = Number(values.seed);
-    }
-    return body;
-  }
-
-  // "Use this seed": Fixed, with the seed of the clip shown, under Advanced.
-  function useSeed(seed) {
-    byId('music-advanced').open = true;
-    seedFixed.checked = true;
-    seedRandom.checked = false;
-    seedBox.value = String(seed);
-    showSeedMode();
-    return seedBox;
+    return advanced.addToBody(values, { prompt: values.prompt, seconds: values.seconds });
   }
 
   function renderResult(output) {
@@ -179,15 +107,6 @@
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
     });
   }
-
-  seedRandom.addEventListener('change', showSeedMode);
-  seedFixed.addEventListener('change', function () {
-    showSeedMode();
-    if (seedFixed.checked) {
-      seedBox.focus();
-    }
-  });
-  showSeedMode();
 
   taskScreen = webui.createTaskScreen({
     screen: 'music',
@@ -223,7 +142,7 @@
     requestBody: requestBody,
     playerId: 'music-player',
     seedLineId: 'music-result-seed',
-    useSeed: useSeed,
+    useSeed: advanced.useSeed,
     renderResult: renderResult,
     renderItem: renderItem
   });

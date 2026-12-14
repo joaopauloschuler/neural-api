@@ -16,6 +16,13 @@
 
   // ---------------------------------------------------------------- formatting
 
+  // "<Subject> has 1,001 characters; the limit is 1,000. <Advice>" for a text
+  // box over its limit; Advice defaults to "Shorten it."
+  function tooLongReason(subject, charCount, limit, advice) {
+    return subject + ' has ' + charCount.toLocaleString('en-US') + ' characters; the limit is ' +
+      limit.toLocaleString('en-US') + '. ' + (advice || 'Shorten it.');
+  }
+
   // Sizes as DESIGN.md asks: MB below 1 GB, GB with one decimal below 10 GB.
   function formatBytes(bytes) {
     if (bytes === null || bytes === undefined || bytes < 0) {
@@ -99,16 +106,22 @@
     return offValue === value ? text + ' (off)' : text;
   }
 
-  // An "empty means the model's default" box: {value, isValid}. value is null
-  // when the box is empty or invalid; an invalid box is marked is-invalid.
+  // Optional sign and digits; a decimal number may hold one "." or one ","
+  // as its decimal mark ("1,5" is 1.5).
+  var WHOLE_NUMBER_TEXT = /^[+-]?\d+$/;
+  var DECIMAL_NUMBER_TEXT = /^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/;
+
+  // An "empty means the model's default" text box (data-min, data-max):
+  // {value, isValid}. value is null when the box is empty or invalid; an
+  // invalid box is marked is-invalid.
   function readNumberBox(box, isInteger) {
     var text = box.value.trim();
-    // Text the browser cannot read as a number ("1,5") leaves value empty.
-    var isBadInput = Boolean(box.validity && box.validity.badInput);
-    var isEmpty = text === '' && !isBadInput;
-    var value = Number(text);
-    var isValid = isEmpty || (!isBadInput && box.checkValidity() && isFinite(value) &&
-      (!isInteger || Number.isInteger(value)));
+    var value = Number(text.replace(',', '.'));
+    var min = box.getAttribute('data-min');
+    var max = box.getAttribute('data-max');
+    var isEmpty = text === '';
+    var isValid = isEmpty || ((isInteger ? WHOLE_NUMBER_TEXT : DECIMAL_NUMBER_TEXT).test(text) &&
+      isFinite(value) && (min === null || value >= Number(min)) && (max === null || value <= Number(max)));
     box.classList.toggle('is-invalid', !isValid);
     return { value: isEmpty || !isValid ? null : value, isValid: isValid };
   }
@@ -118,7 +131,9 @@
   // the model's default."
   function numberBoxReason(box, isInteger, where) {
     var label = document.querySelector('label[for="' + box.id + '"]');
-    var range = box.min !== '' && box.max !== '' ? ' from ' + box.min + ' to ' + box.max : '';
+    var min = box.getAttribute('data-min');
+    var max = box.getAttribute('data-max');
+    var range = min !== null && max !== null ? ' from ' + min + ' to ' + max : '';
     return (label ? label.textContent.trim() : 'A box') + ' ' + where + ' must be a ' +
       (isInteger ? 'whole ' : '') + 'number' + range + ', or empty for the model\'s default.';
   }
@@ -149,6 +164,7 @@
   webui.numberBoxReason = numberBoxReason;
   webui.defaultedSlider = defaultedSlider;
   webui.formatBytes = formatBytes;
+  webui.tooLongReason = tooLongReason;
   webui.formatBytesOf = formatBytesOf;
   webui.formatClock = formatClock;
   webui.formatDuration = formatDuration;
@@ -267,16 +283,28 @@
     byId('confirm-dialog-cancel').textContent = options.cancelLabel || 'Keep';
     return new Promise(function (resolve) {
       var isAccepted = false;
+      var isShown = false;
+      // Bootstrap ignores hide() while the dialog still fades in.
+      function onShown() {
+        isShown = true;
+        if (isAccepted) {
+          dialog.hide();
+        }
+      }
       function onAccept() {
         isAccepted = true;
-        dialog.hide();
+        if (isShown) {
+          dialog.hide();
+        }
       }
       function onHidden() {
         acceptButton.removeEventListener('click', onAccept);
+        dialogElement.removeEventListener('shown.bs.modal', onShown);
         dialogElement.removeEventListener('hidden.bs.modal', onHidden);
         resolve(isAccepted);
       }
       acceptButton.addEventListener('click', onAccept);
+      dialogElement.addEventListener('shown.bs.modal', onShown);
       dialogElement.addEventListener('hidden.bs.modal', onHidden);
       dialog.show();
     });
@@ -288,6 +316,8 @@
   // a screen puts its own rules before these.
   var DEFAULT_PHASE_LINES = 4;
   var COMMON_PHASE_RULES = [
+    // The servers' own plain lines ("Reading the text encoder") show as they are.
+    { pattern: /^((Reading|Preparing) the .+)$/, text: '$1' },
     { pattern: /^Unloaded (.+)$/, text: 'Taking $1 out of memory' },
     { pattern: /^Loaded (.+)$/, text: '$1 is ready' },
     { pattern: /^Loading (.+)$/, text: 'Starting' }

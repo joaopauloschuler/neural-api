@@ -1262,6 +1262,19 @@ summary:focus-visible {
   background: var(--bs-tertiary-bg);
 }
 
+/* "needs about 13 GB of memory ... (an estimate)": above Generate and in the panel. */
+.memory-warning {
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.checkpoint-entry-memory {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  color: var(--bs-warning-text-emphasis);
+}
+
 .image-gallery {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
