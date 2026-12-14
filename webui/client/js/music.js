@@ -3,7 +3,7 @@
  * Advanced settings (empty box = the model's default), and
  * webui.createTaskScreen for POST /api/music and the clips of
  * GET /api/outputs/music. Ranges and defaults come from the music model's
- * "limits" and "defaults" in GET /api/checkpoints.
+ * "limits" and "defaults" in GET /api/checkpoints/<id>.
  */
 (function () {
   'use strict';
@@ -33,7 +33,7 @@
   });
   var lengthValue = byId('music-length-value');
   var advanced = webui.taskScreen.advancedSettings('music', ADVANCED_FIELDS);
-  var limits = null;            // "limits" of the music model in GET /api/checkpoints
+  var limits = null;            // "limits" of the music model in GET /api/checkpoints/<id>
   var taskScreen = null;
 
   function secondsText(seconds) {

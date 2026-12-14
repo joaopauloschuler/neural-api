@@ -3,7 +3,7 @@
  * image model, the Advanced settings (empty box = the model's default), and
  * webui.createTaskScreen for POST /api/image and the gallery of
  * GET /api/outputs/image. Sizes, ranges and defaults come from the image
- * model's "sizes", "limits" and "defaults" in GET /api/checkpoints.
+ * model's "sizes", "limits" and "defaults" in GET /api/checkpoints/<id>.
  */
 (function () {
   'use strict';
@@ -29,7 +29,7 @@
   var sizeOptions = byId('image-size-options');
   var resultImage = byId('image-result-image');
   var advanced = webui.taskScreen.advancedSettings('image', ADVANCED_FIELDS);
-  var limits = null;            // "limits" of the image model in GET /api/checkpoints
+  var limits = null;            // "limits" of the image model in GET /api/checkpoints/<id>
   var defaults = {};            // its "defaults"
   var shownSizesKey = '';
   var wantedSize = '';          // "WxH" of a remembered or reused form, until shown

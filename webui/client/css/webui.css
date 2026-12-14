@@ -218,8 +218,10 @@ summary:focus-visible {
 }
 
 /* A screen's h1 takes the focus on a screen change so screen readers start
-   there; it is not a control, so it gets no focus ring. */
-h1[tabindex="-1"]:focus {
+   there (a Models group's h2 on #checkpoints/<task>); it is not a control, so
+   it gets no focus ring. */
+h1[tabindex="-1"]:focus,
+h2[tabindex="-1"]:focus {
   outline: none;
 }
 

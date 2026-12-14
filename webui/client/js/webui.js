@@ -480,11 +480,11 @@
     return String(text || '').replace(/^E[A-Za-z0-9_]*: /, '');
   }
 
-  // options.timeoutMs: abort after it (default 10 s; 0 = never, for requests
-  // that wait on a job). Every POST and DELETE is sent as application/json.
+  // options.timeoutMs: abort after it (default 10 s; 0 = never, for a job wait);
+  // options.cache: fetch cache mode (default no-store). POST/DELETE send JSON.
   function request(method, path, body, options) {
     var timeoutMs = options && options.timeoutMs !== undefined ? options.timeoutMs : REQUEST_TIMEOUT_MS;
-    var init = { method: method, headers: { Accept: 'application/json' }, cache: 'no-store' };
+    var init = { method: method, headers: { Accept: 'application/json' }, cache: (options && options.cache) || 'no-store' };
     var controller = window.AbortController ? new window.AbortController() : null;
     var timeoutTimer = null;
     if (method !== 'GET' && method !== 'HEAD') {

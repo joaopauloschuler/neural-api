@@ -26,7 +26,7 @@ Coded by Claude (AI).
 // The HTTP thread checks the request; a TWebUISpeechJob (a
 // TWebUIGenerateJob of kind "speech") loads the catalogue entry of family
 // "kokoro" into a TKokoroSession when needed and speaks the text into a WAV
-// of the output store. The voices of an entry are in GET /api/checkpoints.
+// of the output store. The voices of an entry are in GET /api/checkpoints/<id>.
 
 {$mode objfpc}{$H+}
 

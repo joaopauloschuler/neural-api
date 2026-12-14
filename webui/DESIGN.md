@@ -102,7 +102,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`). On a screen change (not on the first page load) its `h1` (`tabindex="-1"`) takes the focus |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load) its `h1` (`tabindex="-1"`) takes the focus |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -193,7 +193,7 @@ checkpoint of the task:
 | `data-field="download-label"`, `data-field="name"` | Button label "Download <name> (<size>)", or "Continue download (1.2 of 4.3 GB already here)" when some files are on disk ("Continue download (4.3 GB)" below half a megabyte, which would read "0 MB"); the downloading title |
 | `data-field="licence"` | The catalogue's licence sentence ("Licence: non-commercial use only (CC BY-NC 4.0)."), before the Download button; `hidden` when the entry has none |
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
-| `data-field="other-checkpoints"` | Link to the Checkpoints screen; remove `hidden` when the catalogue has more than one checkpoint for the task |
+| `data-field="other-checkpoints"` | Link to the task's group of the Checkpoints screen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
 | `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
 | `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
@@ -406,7 +406,8 @@ Advanced values including the seed as Fixed into the form),
 | --- | --- |
 | `#checkpoints-folder-path` | Absolute path of the checkpoint folder |
 | `#checkpoints-disk-use`, `#checkpoints-disk-free` | "5.3 GB used", "212 GB free" |
-| `#checkpoints-group-chat`, `-speech`, `-music`, `-image` | One group per task; set `hidden` on a group with no entry |
+| `#checkpoints-group-chat`, `-speech`, `-music`, `-image` | One group per task; set `hidden` on a group with no entry. `#checkpoints/<task>` scrolls to the group and focuses its heading (`h2`, `tabindex="-1"`) |
+| `#checkpoints-more-chat`, `-speech`, `-music`, `-image` | "Show more": a group lists its first 50 entries, each press 50 more; `hidden` once all are listed |
 
 Checkpoint entry, `data-task`: `chat` `speech` `music` `image`; `data-state`:
 
@@ -469,9 +470,10 @@ used for Image." is announced.
   licence kind (open, non-commercial, research, other) and whether the user
   added it. The list without state comes once (`GET /api/catalogue`, cached
   by its `catalogue_version`); the states come apart, only for the entries
-  that are not missing (`GET /api/checkpoint-states`, `?rescan=1` when the
-  Models screen opens); voices, sizes and limits per entry on request
-  (`GET /api/checkpoints/<id>`).
+  that are not missing (`GET /api/checkpoint-states`, `?rescan=1` at page
+  load and when the Models screen opens); voices, sizes, limits and defaults
+  per entry on request (`GET /api/checkpoints/<id>`, for the model each task
+  screen uses).
 - Per image checkpoint: up to three size presets (name, width, height).
 - Per speech checkpoint: the voice list (id, name, accent, gender).
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.

@@ -28,7 +28,7 @@ Coded by Claude (AI).
 // of kind "music") loads the catalogue entry of family "musicgen" (three
 // snapshot folders in MusicGenSessionFiles order) into a TMusicGenSession
 // when needed and writes the clip into a WAV of the output store. Limits and
-// resolved defaults of an entry are in GET /api/checkpoints.
+// resolved defaults of an entry are in GET /api/checkpoints/<id>.
 
 {$mode objfpc}{$H+}
 

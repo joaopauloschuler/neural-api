@@ -28,26 +28,50 @@
 
   // ---------------------------------------------------------------- store
 
+  var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error'];
+  // An entry absent from GET /api/checkpoint-states.
+  var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '' };
+  // The fields only GET /api/checkpoints/<id> gives.
+  var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults'];
+
+  // What the details of an entry read on disk; they are dropped when it changes.
+  function diskKey(entry) {
+    return entry.disk_state + ':' + entry.bytes_on_disk;
+  }
+
   var store = {
-    reply: null,          // the last GET /api/checkpoints
-    entries: [],
+    catalogueVersion: null,       // catalogue_version of the entries
+    wantedCatalogueVersion: null, // catalogue_version of the last GET /api/system
+    reply: null,          // the last GET /api/checkpoint-states
+    entries: [],          // catalogue order: catalogue fields, state fields, details when read
+    entryById: {},
+    entriesByTask: {},
+    recommendedByTask: {},
+    stateIds: {},         // id -> true for each entry whose state is not MISSING_STATE
+    detailRequests: {},   // id -> GET /api/checkpoints/<id> in flight
     requestErrors: {},    // id -> sentence of a failed download or delete request
     listeners: [],
     fetchPromise: null,
     isFetchWanted: false,
+    isRescanWanted: false,
     lastSlotKey: null,
 
-    // GET /api/checkpoints; a call during a fetch runs one more fetch after it.
-    fetch: function () {
+    // GET /api/catalogue when GET /api/system names another version, then GET
+    // /api/checkpoint-states (options.rescan: ?rescan=1); a call during a fetch runs one more after it.
+    fetch: function (options) {
       var checkpointStore = this;
+      this.isRescanWanted = this.isRescanWanted || Boolean(options && options.rescan);
       if (this.fetchPromise) {
         this.isFetchWanted = true;
         return this.fetchPromise;
       }
+      var statesPath = '/api/checkpoint-states' + (this.isRescanWanted ? '?rescan=1' : '');
       this.isFetchWanted = false;
-      this.fetchPromise = webui.api.get('/api/checkpoints').then(function (reply) {
-        checkpointStore.reply = reply;
-        checkpointStore.entries = reply.checkpoints;
+      this.isRescanWanted = false;
+      this.fetchPromise = this.fetchCatalogue().then(function () {
+        return webui.api.get(statesPath);
+      }).then(function (reply) {
+        checkpointStore.applyStates(reply);
         checkpointStore.notify();
         return checkpointStore;
       }).finally(function () {
@@ -59,31 +83,149 @@
       return this.fetchPromise;
     },
 
-    find: function (id) {
-      for (var entryPos = 0; entryPos < this.entries.length; entryPos++) {
-        if (this.entries[entryPos].id === id) {
-          return this.entries[entryPos];
-        }
+    // The browser asks with the ETag, so an unchanged catalogue costs a 304.
+    fetchCatalogue: function () {
+      var checkpointStore = this;
+      if (this.catalogueVersion !== null && (this.wantedCatalogueVersion === null ||
+        this.wantedCatalogueVersion === this.catalogueVersion)) {
+        return Promise.resolve();
       }
-      return null;
-    },
-
-    byTask: function (task) {
-      return this.entries.filter(function (entry) {
-        return entry.task === task;
+      return webui.api.get('/api/catalogue', { cache: 'no-cache' }).then(function (catalogue) {
+        checkpointStore.setCatalogue(catalogue);
       });
     },
 
+    // New entries, all missing and without details, and their indexes.
+    setCatalogue: function (catalogue) {
+      var checkpointStore = this;
+      this.catalogueVersion = catalogue.catalogue_version;
+      this.entries = catalogue.checkpoints.map(function (catalogueEntry) {
+        return Object.assign({}, catalogueEntry, MISSING_STATE);
+      });
+      this.entryById = {};
+      this.entriesByTask = {};
+      this.recommendedByTask = {};
+      this.stateIds = {};
+      this.detailRequests = {};
+      TASKS.forEach(function (task) {
+        checkpointStore.entriesByTask[task] = [];
+      });
+      this.entries.forEach(function (entry) {
+        checkpointStore.entryById[entry.id] = entry;
+        if (checkpointStore.entriesByTask[entry.task]) {
+          checkpointStore.entriesByTask[entry.task].push(entry);
+        }
+        if (entry.recommended) {
+          checkpointStore.recommendedByTask[entry.task] = entry;
+        }
+      });
+    },
+
+    // An entry the reply leaves out goes back to missing.
+    applyStates: function (reply) {
+      var checkpointStore = this;
+      var formerStateIds = this.stateIds;
+      this.stateIds = {};
+      this.reply = reply;
+      reply.checkpoints.forEach(function (stateFields) {
+        var entry = checkpointStore.entryById[stateFields.id];
+        if (entry) {
+          checkpointStore.applyState(entry, stateFields);
+          delete formerStateIds[stateFields.id];
+        }
+      });
+      Object.keys(formerStateIds).forEach(function (id) {
+        checkpointStore.applyState(checkpointStore.entryById[id], MISSING_STATE);
+      });
+    },
+
+    // Copies the state fields; drops details read from other files on disk.
+    applyState: function (entry, stateFields) {
+      STATE_FIELDS.forEach(function (name) {
+        entry[name] = stateFields[name] === undefined ? MISSING_STATE[name] : stateFields[name];
+      });
+      if (entry.state === 'missing' && !entry.download_error) {
+        delete this.stateIds[entry.id];
+      } else {
+        this.stateIds[entry.id] = true;
+      }
+      if (entry.detailKey !== undefined && entry.detailKey !== diskKey(entry)) {
+        DETAIL_FIELDS.forEach(function (name) {
+          delete entry[name];
+        });
+        delete entry.detailKey;
+      }
+    },
+
+    // A whole entry (GET /api/checkpoints/<id>, the download and delete replies).
+    applyDetails: function (checkpoint) {
+      var entry = this.entryById[checkpoint.id];
+      if (!entry) {
+        return;
+      }
+      this.applyState(entry, checkpoint);
+      DETAIL_FIELDS.forEach(function (name) {
+        if (checkpoint[name] === undefined) {
+          delete entry[name];
+        } else {
+          entry[name] = checkpoint[name];
+        }
+      });
+      entry.detailKey = diskKey(entry);
+    },
+
+    // True when the entry carries the DETAIL_FIELDS its task has.
+    hasDetails: function (entry) {
+      return entry.detailKey !== undefined;
+    },
+
+    // GET /api/checkpoints/<id> unless the details are here or on their way; resolves the entry.
+    fetchDetails: function (id) {
+      var checkpointStore = this;
+      var entry = this.entryById[id];
+      if (!entry || this.hasDetails(entry)) {
+        return Promise.resolve(entry || null);
+      }
+      if (!this.detailRequests[id]) {
+        var request = webui.api.get('/api/checkpoints/' + encodeURIComponent(id)).then(function (reply) {
+          checkpointStore.applyDetails(reply.checkpoint);
+          checkpointStore.notify();
+          return checkpointStore.entryById[id] || null;
+        }).finally(function () {
+          if (checkpointStore.detailRequests[id] === request) {
+            delete checkpointStore.detailRequests[id];
+          }
+        });
+        this.detailRequests[id] = request;
+      }
+      return this.detailRequests[id];
+    },
+
+    find: function (id) {
+      return this.entryById[id] || null;
+    },
+
+    // The task's entries in catalogue order (the store's own array: do not change it).
+    byTask: function (task) {
+      return this.entriesByTask[task] || [];
+    },
+
     recommended: function (task) {
-      return this.byTask(task).filter(function (entry) {
-        return entry.recommended;
-      })[0] || null;
+      return this.recommendedByTask[task] || null;
     },
 
     // Entries of the task with every file on disk (loaded ones included).
     onDisk: function (task) {
       return this.byTask(task).filter(function (entry) {
         return entry.disk_state === 'on_disk';
+      });
+    },
+
+    // True while a download of any entry is queued or running.
+    hasDownloads: function () {
+      var checkpointStore = this;
+      return Object.keys(this.stateIds).some(function (id) {
+        return checkpointStore.entryById[id].state === 'downloading';
       });
     },
 
@@ -172,7 +314,7 @@
       var checkpointStore = this;
       delete this.requestErrors[id];
       return webui.api.post('/api/checkpoints/' + encodeURIComponent(id) + '/download').then(function (reply) {
-        checkpointStore.replaceEntry(reply.checkpoint);
+        checkpointStore.applyDetails(reply.checkpoint);
         return webui.jobs.refresh().then(function () {
           checkpointStore.notify();
           return reply.job;
@@ -208,7 +350,7 @@
         checkpointStore.setNote(id, '');
         return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
       }).then(function (reply) {
-        checkpointStore.replaceEntry(reply.checkpoint);
+        checkpointStore.applyDetails(reply.checkpoint);
         webui.announce(reply.freed_bytes > 0
           ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
           : 'Deleted ' + reply.checkpoint.name + '.');
@@ -226,14 +368,6 @@
       if ((this.notes[id] || '') !== text) {
         this.notes[id] = text;
         this.notify();
-      }
-    },
-
-    replaceEntry: function (newEntry) {
-      for (var entryPos = 0; entryPos < this.entries.length; entryPos++) {
-        if (this.entries[entryPos].id === newEntry.id) {
-          this.entries[entryPos] = newEntry;
-        }
       }
     },
 
@@ -418,7 +552,12 @@
     loaded: 'loaded'
   };
 
+  // Rows a group shows at first and adds per "Show more".
+  var ROWS_PER_STEP = 50;
   var entryRows = {};
+  var shownRowCounts = { chat: ROWS_PER_STEP, speech: ROWS_PER_STEP, music: ROWS_PER_STEP, image: ROWS_PER_STEP };
+  // The task group #checkpoints/<task> asks for, until it is shown.
+  var routedTask = null;
   // Download job id -> entry id of downloads started on the Models screen.
   var modelsScreenDownloads = {};
 
@@ -462,8 +601,12 @@
     return row;
   }
 
+  // Only while the screen shows; each group lists its first shownRowCounts[task] entries.
   function renderModelsScreen() {
     var reply = store.reply;
+    if (!reply || byId('screen-checkpoints').hidden) {
+      return;
+    }
     byId('checkpoints-folder-path').textContent = reply.folder;
     byId('checkpoints-disk-use').textContent = webui.formatBytes(reply.folder_bytes) + ' used';
     byId('checkpoints-disk-free').textContent = reply.free_bytes === null ? 'free space unknown' : webui.formatBytes(reply.free_bytes) + ' free';
@@ -471,8 +614,10 @@
     TASKS.forEach(function (task) {
       var list = byId('checkpoints-list-' + task);
       var entries = store.byTask(task);
+      var shownEntries = entries.slice(0, shownRowCounts[task]);
       byId('checkpoints-group-' + task).hidden = entries.length === 0;
-      entries.forEach(function (entry) {
+      byId('checkpoints-more-' + task).hidden = shownEntries.length === entries.length;
+      shownEntries.forEach(function (entry, rowPos) {
         var row = entryRows[entry.id];
         if (!row) {
           row = createEntryRow(entry.id);
@@ -495,13 +640,43 @@
         if (entry.state === 'downloading') {
           fillDownloadProgress(row, entry);
         }
-        list.appendChild(row);
+        if (list.children[rowPos] !== row) {
+          list.insertBefore(row, list.children[rowPos] || null);
+        }
       });
     });
     Object.keys(entryRows).forEach(function (id) {
       if (!keptIds[id]) {
         entryRows[id].remove();
         delete entryRows[id];
+      }
+    });
+    showRoutedTask();
+  }
+
+  // Scrolls to the group of #checkpoints/<task> and focuses its heading, once.
+  function showRoutedTask() {
+    if (routedTask === null || byId('checkpoints-group-' + routedTask).hidden) {
+      return;
+    }
+    var heading = byId('checkpoints-group-' + routedTask + '-heading');
+    routedTask = null;
+    heading.scrollIntoView({ block: 'start' });
+    heading.focus({ preventScroll: true });
+  }
+
+  // #checkpoints/<task> shows that task's group; another sub-path the plain screen.
+  function onModelsRoute(subPath) {
+    routedTask = subPath.length === 1 && TASKS.indexOf(subPath[0]) >= 0 ? subPath[0] : null;
+    renderModelsScreen();
+  }
+
+  function attachShowMore(task) {
+    byId('checkpoints-more-' + task).addEventListener('click', function (event) {
+      shownRowCounts[task] += ROWS_PER_STEP;
+      renderModelsScreen();
+      if (event.currentTarget.hidden) {
+        byId('checkpoints-group-' + task + '-heading').focus();
       }
     });
   }
@@ -532,6 +707,7 @@
 
     function createPanel() {
       panel = webui.cloneTemplate('tpl-checkpoint-panel');
+      webui.field(panel, 'other-checkpoints').href = '#checkpoints/' + task;
       panel.querySelector('[data-action="download"]').addEventListener('click', function (event) {
         runAction(event.currentTarget, function () {
           return store.download(shownId);
@@ -551,18 +727,28 @@
       webui.setDisabledReason(byId(submit.button), 'checkpoint', reasonText || null);
     }
 
+    // webui:checkpoint goes out only once the entry's details are here, so the
+    // screen scripts never fill voices, sizes or defaults without them.
     function render() {
       var availability = store.availability(task);
       var entry = availability.entry;
+      var hasDetails = !entry || store.hasDetails(entry);
       var screenState = screen.getAttribute('data-screen-state');
+      if (!hasDetails) {
+        store.fetchDetails(entry.id).catch(function () {});
+      }
       // Before generating: the screen's line; before downloading: the panel's.
       showMemoryWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
         availability.state === 'ready' ? entry : null);
       if (availability.state === 'ready') {
+        // Without the details the screen keeps what it shows and its button waits.
+        setSubmitBlocked(hasDetails ? '' : true);
+        if (!hasDetails) {
+          return;
+        }
         if (screenState === 'missing' || screenState === 'downloading') {
           webui.setScreenState(screen, 'ready');
         }
-        setSubmitBlocked('');
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
         return;
       }
@@ -593,7 +779,9 @@
       if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
         webui.setScreenState(screen, availability.state);
       }
-      screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
+      if (hasDetails) {
+        screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
+      }
     }
 
     store.subscribe(render);
@@ -691,6 +879,14 @@
     TASKS.forEach(attachPanel);
     TASKS.forEach(attachChoice);
     TASKS.forEach(attachSwapNote);
+    TASKS.forEach(attachShowMore);
+    // Opening the Models screen reads every entry's files again (?rescan=1).
+    document.addEventListener('webui:route', function (event) {
+      if (event.detail.screenName === 'checkpoints') {
+        store.fetch({ rescan: true }).catch(function () {});
+        onModelsRoute(event.detail.subPath);
+      }
+    });
     document.addEventListener('webui:server-restart', function () {
       modelsScreenDownloads = {};
     });
@@ -704,9 +900,7 @@
       });
       if (isListChanged) {
         store.fetch().catch(function () {});
-      } else if (store.reply && store.entries.some(function (entry) {
-        return entry.state === 'downloading';
-      })) {
+      } else if (store.reply && store.hasDownloads()) {
         store.notify();
       }
     });
@@ -719,8 +913,10 @@
           store.notify();
         }
       }
+      store.wantedCatalogueVersion = system.catalogue_version;
       var key = slotKey(system);
-      if (store.lastSlotKey !== null && key !== store.lastSlotKey) {
+      var isCatalogueChanged = store.catalogueVersion !== null && system.catalogue_version !== store.catalogueVersion;
+      if (isCatalogueChanged || (store.lastSlotKey !== null && key !== store.lastSlotKey)) {
         store.fetch().catch(function () {});
       }
       store.lastSlotKey = key;
@@ -730,7 +926,11 @@
         store.fetch().catch(function () {});
       }
     });
-    store.fetch().catch(function () {});
+    var modelsScreen = byId('screen-checkpoints');
+    if (!modelsScreen.hidden) {
+      onModelsRoute(modelsScreen.dataset.route ? modelsScreen.dataset.route.split('/') : []);
+    }
+    store.fetch({ rescan: true }).catch(function () {});
   }
 
   if (document.readyState === 'loading') {

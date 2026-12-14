@@ -593,8 +593,8 @@ on meanwhile; a refresh made during the scan wins over what the scan read.
 One rescan runs at a time, and one asked for within 2 s
 (`csWebUIRescanMinIntervalMs`) of the end of the last reuses its result.
 These ask for a rescan: `GET /api/checkpoint-states?rescan=1` (the page
-should send it when the Models screen opens), and, until the page moves to
-the new endpoints, every `GET /api/checkpoints` and `GET /v1/models`.
+sends it at page load and when the Models screen opens), and every
+`GET /v1/models`.
 
 `folder_bytes` is exact after a rescan. In between it changes by the bytes
 of the snapshot folders a refresh reads again (every file any entry there may
@@ -678,16 +678,6 @@ Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
 `qwen-image-2.1`) carry `limits` and resolved `defaults`, see
 `POST /api/image`. Speech voices, music defaults and image limits read the
 entry's files (`voices/<id>.pt`, `generation_config.json`, the image configs).
-
-### `GET /api/checkpoints` (to be removed)
-
-The reply the current page reads: `{"now_ms", "folder", "folder_bytes",
-"free_bytes", "scanned_ms", "loaded_checkpoint", "checkpoints": [...]}` with
-EVERY entry in the `GET /api/checkpoints/<id>` form. Each request asks for a
-rescan first (above), so the current page, which never sends `?rescan=1`,
-sees files other programs changed; the speech, music and image details read
-files per entry too, and the reply grows with the catalogue. It goes away once the page uses `/api/catalogue`,
-`/api/checkpoint-states` and `/api/checkpoints/<id>`.
 
 ### `POST /api/checkpoints/<id>/download`
 
@@ -865,7 +855,7 @@ moves after stages A, B and the C decoder of each part. A text without
 words fails with "The text has no words that can be spoken. Type words in
 English, then press Speak again." (`EKokoroNoWords`).
 
-Speech entries in `GET /api/checkpoints` also carry `limits`:
+Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
 `{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
 (`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
 slider range, the text limit and (with `defaults.speed`) the default speed
@@ -937,7 +927,7 @@ damaged-download sentence; any other exception of `LoadCheckpoint`, or of
 `CheckpointLoadFailureText`.
 
 
-Music entries in `GET /api/checkpoints` carry `limits`: `{"max_prompt_chars":
+Music entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
 500, "seconds_min": 5, "seconds_max": 30, "guidance_min": 1, "guidance_max":
 10, "top_k_min": 0, "top_k_max": 2048, "temperature_min": 0.1,
 "temperature_max": 2, "seed_max": 2147483647}` (`MusicLimitsJSON`), and
@@ -1005,7 +995,7 @@ computer ran out of memory while making the image. Choose a smaller size or
 a smaller model."; another failure says "The image could not be made (...).
 Change the description or choose a smaller size, then press Generate again."
 
-Image entries in `GET /api/checkpoints` carry `limits`: `{"max_prompt_chars":
+Image entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
 1000, "negative_prompt": true, "negative_prompt_needs_guidance": true,
 "size_multiple": 8, "side_min": 8, "side_max": 1024, "pixels_max": 524288,
 "steps_min": 1, "steps_max": 100, "guidance_min": 1, "guidance_max": 20,
@@ -1303,7 +1293,7 @@ no test delay). An exception raised in either ends the call and leaves the
 model usable (`TestKokoroTinyChunkAndStageEvents` in
 `tests/TestNeuralPretrained.pas`), so Stop takes effect within one stage of
 one part. The voices of an entry (`voices` in
-`GET /api/checkpoints`, from `SpeechVoicesJSON`) carry display names by the
+`GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
 rest after `_` the name.
@@ -1358,7 +1348,7 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json`. Resolves the reply, rejects with `webui.ApiError` `{status, message, isConnectionError, isTimeout}` (`status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json`. `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304). Resolves the reply, rejects with `webui.ApiError` `{status, message, isConnectionError, isTimeout}` (`status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
 | `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
@@ -1380,12 +1370,27 @@ scripts loaded after it.
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out |
 
-`client/js/checkpoints.js` (loaded after `webui.js`) adds:
+`client/js/checkpoints.js` (loaded after `webui.js`) adds the store
+`webui.checkpoints`. Its entries merge three replies into one object per
+catalogue entry, in catalogue order:
+
+```js
+{ // GET /api/catalogue, read once per page load and again only when
+  // catalogue_version of GET /api/system changes:
+  id, group, group_name, variant, name, task, maker, description, size_bytes,
+  ram_bytes, ram_bytes_is_lower_bound, licence, licence_kind, recommended,
+  added_by_user, repo,
+  // GET /api/checkpoint-states; an entry the reply leaves out is missing:
+  state, disk_state, bytes_on_disk, job_id, download_error,
+  // GET /api/checkpoints/<id>, only once fetchDetails(id) has read them:
+  family, folders, voices, default_voice, sizes, limits, defaults, detailKey }
+```
 
 | Name | Does |
 | --- | --- |
-| `webui.checkpoints.fetch()` | `GET /api/checkpoints`; also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back |
-| `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)` | The last list; `onDisk` = `disk_state` `on_disk` (loaded ones included) |
+| `.fetch({rescan})` | `GET /api/catalogue` when `GET /api/system` names another `catalogue_version` (and at page load), then `GET /api/checkpoint-states` (`?rescan=1` at page load and each time the Models screen opens). It also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back; a call during a fetch runs one more after it |
+| `.fetchDetails(id)`, `.hasDetails(entry)` | `GET /api/checkpoints/<id>` unless its details are here or on their way (one request per id); resolves the entry. The details stay until `disk_state` or `bytes_on_disk` of the entry changes (`detailKey`), or the catalogue changes. The download and delete replies bring them too |
+| `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)`, `.hasDownloads()` | The merged entries; the last `GET /api/checkpoint-states` (folder, `folder_bytes`, `free_bytes`, `loaded_checkpoint`); lookups through the indexes by id and by task (`byTask` returns the store's own array); `onDisk` = `disk_state` `on_disk` (loaded ones included); true while a download is queued or running |
 | `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models row). A failed request's sentence goes to `.errorText(entry)` |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
@@ -1399,7 +1404,7 @@ the task on disk; Chat's sits in its header, the others above Advanced), the
 line `#<screen>-swap-note` above the submit button ("<name in memory> is in
 memory now. Generate first replaces it with <name>, so the first result takes
 longer.", shown in the `ready` state when another model is in memory,
-recomputed on every list and `GET /api/system`), and one panel per task
+recomputed on every store change and `GET /api/system`), and one panel per task
 screen in `#<screen>-checkpoint-panel` (licence line before the Download
 button; "Continue download (X of Y already here)" for a `partial` entry,
 "Continue download (Y)" while less than half a megabyte is on disk; a
@@ -1411,7 +1416,23 @@ and `generating` to the screen's job), disables the submit button with a
 reason while no model is on disk through `webui.setDisabledReason(button,
 'checkpoint', text)` (so it never enables a button another script disabled),
 and fires a `webui:checkpoint`
-event (`detail` = the availability) on the screen element after each render.
+event (`detail` = the availability) on the screen element after each render,
+but only once the entry's details are here: the panel asks for them
+(`fetchDetails`) for the entry each task screen shows, and while they are on
+their way a `ready` screen keeps what it shows and its submit button waits
+without a sentence, so a screen never fills voices, sizes, limits or
+defaults without them.
+
+Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
+`<screen>` and puts the sub-path in the screen's `data-route`; a hash that
+names no screen is Home. After each change it fires `webui:route` on
+`document` (`detail`: `{screenName, subPath, isScreenChange}`).
+`#checkpoints/chat`, `/speech`, `/music` and `/image` open the Models screen
+scrolled to that task's group with its heading focused (the panel's "Choose
+another model" link uses it); another sub-path is the plain Models screen.
+
+The Models screen builds its rows only while it shows, and each group lists
+its first 50 entries; "Show more" (`#checkpoints-more-<task>`) adds 50.
 
 `client/js/chat.js` (loaded after the vendored marked, DOMPurify and
 highlight.js) runs the Chat screen:
@@ -1555,7 +1576,7 @@ webui.createTaskScreen({
 ```
 
 Speak (`client/js/speak.js`): the voice list comes from the `webui:checkpoint`
-event's entry (`voices`; the default voice first; once the model is on disk
+event's entry (`voices` of its details; the default voice first; once the model is on disk
 only the voices whose file is on disk; a remembered voice that is not in that
 list gives way to the default voice, and the stored form is corrected), the
 slider range, the default speed and the text limit come from the entry's
@@ -1595,7 +1616,7 @@ view. The saved file's name is `image-<id>.png`.
 Music (`client/js/music.js`): the slider range and default length, the
 ranges of the Advanced boxes and their placeholders come from the entry's
 `limits` and `defaults` (a length the user moved, or a remembered one, is
-kept when the checkpoint list arrives again); the length shows as "10
+kept when the details arrive again); the length shows as "10
 seconds" with the hint "A longer clip takes longer to make." (the number of
 decode steps grows with the frames); an empty Advanced box is not sent, so
 the model's default applies; the seed box is enabled only while Fixed is

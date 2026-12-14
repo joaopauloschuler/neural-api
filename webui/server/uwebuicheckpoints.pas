@@ -24,7 +24,7 @@ Coded by Claude (AI).
 // uwebuicheckpoints -- the checkpoint catalogue of WebUIServer (the folder
 // webui/catalogue, or one catalogue file), the disk state of each entry read
 // from the checkpoint folder and stored, the download job, the delete rules and
-// the routes /api/catalogue, /api/checkpoint-states, /api/checkpoints[/<id>],
+// the routes /api/catalogue, /api/checkpoint-states, /api/checkpoints/<id>,
 // /api/checkpoints/<id>/download, DELETE /api/checkpoints/<id> and /api/unload.
 // Later feature units load a checkpoint only through BeginCheckpointLoad, which
 // keeps DELETE away from it while it loads.
@@ -345,9 +345,8 @@ type
     constructor Create(ASlot: TWebUICheckpointSlot);
   end;
 
-  // GET /api/catalogue, GET /api/checkpoint-states, GET /api/checkpoints (the
-  // old list, to be removed), GET /api/checkpoints/<id>, POST
-  // /api/checkpoints/<id>/download, DELETE /api/checkpoints/<id>, POST /api/unload.
+  // GET /api/catalogue, GET /api/checkpoint-states, GET /api/checkpoints/<id>,
+  // POST /api/checkpoints/<id>/download, DELETE /api/checkpoints/<id>, POST /api/unload.
   TWebUICheckpointFeature = class(TWebUIFeature)
   private
     FCatalogue: TWebUICheckpointCatalogue;
@@ -367,9 +366,6 @@ type
     // download_error of Entry (from its stored disk state) to Target.
     procedure AddEntryState(Target: TJSONObject; Entry: TWebUICheckpointEntry;
       const SlotState, SlotId: string);
-    // FolderStateJSON plus "checkpoints": every entry as EntryJSON, or (IsStates)
-    // id and state of those StatesJSON lists.
-    function EntriesReplyJSON(IsStates: boolean): TJSONObject;
     // Caller holds FLock: every field of Entry (GET /api/checkpoints/<id>).
     function EntryJSON(Entry: TWebUICheckpointEntry;
       const SlotState, SlotId: string): TJSONObject;
@@ -380,8 +376,6 @@ type
     procedure HandleCatalogue(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleStates(ARequest: TFPHTTPConnectionRequest;
-      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-    procedure HandleList(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleDetail(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
@@ -399,8 +393,6 @@ type
     procedure RegisterRoutes(); override;
     // catalogue_version.
     procedure AddSystemFields(Reply: TJSONObject); override;
-    // The GET /api/checkpoints object without now_ms (to be removed).
-    function ListJSON(): TJSONObject;
     // The GET /api/checkpoint-states object without now_ms: the entries whose
     // state is not missing or that have a download_error.
     function StatesJSON(): TJSONObject;
@@ -476,7 +468,7 @@ function MusicDefaultSeconds(Entry: TWebUICheckpointEntry): double;
 // The request of a music entry with nothing set: guidance, top-k, temperature
 // from its generation_config.json if valid, else MusicGen's; MusicDefaultSeconds.
 function MusicCheckpointRequest(Entry: TWebUICheckpointEntry): TMusicGenRequest;
-// {"max_prompt_chars", "seconds_min", ... "seed_max"} for GET /api/checkpoints.
+// {"max_prompt_chars", "seconds_min", ... "seed_max"} for GET /api/checkpoints/<id>.
 function MusicLimitsJSON(): TJSONObject;
 // The entry's "defaults" with seconds, guidance, top_k and temperature resolved.
 function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
@@ -2859,7 +2851,6 @@ procedure TWebUICheckpointFeature.RegisterRoutes();
 begin
   Handler.AddRoute('GET', '/api/catalogue', @HandleCatalogue);
   Handler.AddRoute('GET', '/api/checkpoint-states', @HandleStates);
-  Handler.AddRoute('GET', '/api/checkpoints', @HandleList);
   Handler.AddRoute('GET', '/api/checkpoints/', @HandleDetail);
   Handler.AddRoute('POST', '/api/checkpoints/', @HandleAction);
   Handler.AddRoute('DELETE', '/api/checkpoints/', @HandleDelete);
@@ -2979,7 +2970,7 @@ begin
   Result.Add('loaded_checkpoint', Handler.JobSystem.CheckpointSlot.SnapshotJSON());
 end;
 
-function TWebUICheckpointFeature.EntriesReplyJSON(IsStates: boolean): TJSONObject;
+function TWebUICheckpointFeature.StatesJSON(): TJSONObject;
 var
   Entries: TJSONArray;
   EntryObject: TJSONObject;
@@ -2996,11 +2987,6 @@ begin
     for EntryPos := 0 to FCatalogue.Count - 1 do
     begin
       Entry := FCatalogue.EntryAt(EntryPos);
-      if not IsStates then
-      begin
-        Entries.Add(EntryJSON(Entry, SlotState, SlotId));
-        continue;
-      end;
       if (FCatalogue.StoredDiskState(Entry, BytesOnDisk) = wdsMissing) and
         not IsEntryInSlot(Entry, SlotState, SlotId) and
         (ActiveDownload(Entry.Id) = nil) and
@@ -3014,16 +3000,6 @@ begin
   end;
   Result := FolderStateJSON();
   Result.Add('checkpoints', Entries);
-end;
-
-function TWebUICheckpointFeature.ListJSON(): TJSONObject;
-begin
-  Result := EntriesReplyJSON(false);
-end;
-
-function TWebUICheckpointFeature.StatesJSON(): TJSONObject;
-begin
-  Result := EntriesReplyJSON(true);
 end;
 
 function TWebUICheckpointFeature.FindEntryOr404(const Id: string;
@@ -3072,19 +3048,6 @@ begin
   SendJSON(AResponse, 200, Reply);
 end;
 
-procedure TWebUICheckpointFeature.HandleList(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-var
-  Reply: TJSONObject;
-begin
-  // The current page reads only this list: files another program changed
-  // show at its next request (at most one disk scan per interval).
-  FCatalogue.RescanAll();
-  Reply := ListJSON();
-  Reply.Add('now_ms', TJSONInt64Number.Create(WebUIUnixMs()));
-  SendJSON(AResponse, 200, Reply);
-end;
-
 procedure TWebUICheckpointFeature.HandleDetail(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 var
@@ -3103,7 +3066,7 @@ begin
   end;
   Entry := FindEntryOr404(PathRest, AResponse);
   if Entry = nil then exit;
-  // One entry: read its files now, so the detail is never staler than the list.
+  // One entry: read its files now, so the detail is never staler than the states.
   FCatalogue.RefreshEntryDiskStates(Entry);
   Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
   FLock.Enter;

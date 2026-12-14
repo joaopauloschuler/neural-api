@@ -20,7 +20,7 @@
   var resultNote = byId('speak-result-note');
   var wantedVoice = null;       // from the remembered form until the voice list arrives
   var shownVoicesKey = '';
-  var limits = null;            // "limits" of the voice model in GET /api/checkpoints
+  var limits = null;            // "limits" of the voice model in GET /api/checkpoints/<id>
   var taskScreen = null;
 
   function codePointCount(text) {
@@ -123,7 +123,8 @@
     if (limits && charCount > limits.max_text_chars) {
       return webui.tooLongReason('The text', charCount, limits.max_text_chars, 'Shorten the text.');
     }
-    if (!voiceSelect.value && webui.checkpoints.availability('speech').state === 'ready') {
+    // The voice list of a voice model on disk is shown and holds none.
+    if (!voiceSelect.value && shownVoicesKey === 'ready:') {
       return 'No voice of this voice model is on this computer. Download the voice model again on the Models screen.';
     }
     return '';

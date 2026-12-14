@@ -2156,11 +2156,10 @@ function RunWebUISelfTest(): integer;
       Catalogue.RescanMinIntervalMs := 60000;
       ScanCount := Catalogue.EntryScanCount();
       HttpCall('GET', BaseURL + '/api/checkpoint-states?rescan=1', '', Code, Headers);
-      HttpCall('GET', BaseURL + '/api/checkpoints', '', Code, Headers);
       Check((Code = 200) and not Catalogue.RescanAll() and
         (Catalogue.EntryScanCount() = ScanCount),
         'catalogue folder: a rescan asked for within the interval of the last' +
-        ' one (?rescan=1, the old list, RescanAll) reuses its result');
+        ' one (?rescan=1, RescanAll) reuses its result');
       Catalogue.RescanMinIntervalMs := 0;
       ScanHookCatalogue := Catalogue;
       ScanHookEntry := Catalogue.FindById('g0600-v1');
@@ -2356,7 +2355,7 @@ function RunWebUISelfTest(): integer;
     FakeDir: string;
     {$ENDIF}
     Code, Port, HubPort, FirstJobId, JobId, SecondId: integer;
-    Reply, JobObject, EntryObject: TJSONObject;
+    Reply, JobObject, EntryObject, StatesReply: TJSONObject;
     Fraction: double;
     StartTick: QWord;
     BytesOnDisk: int64;
@@ -2368,26 +2367,21 @@ function RunWebUISelfTest(): integer;
       Result := HubLocalPath(Repo, FileName);
     end;
 
-    // The entry Id of GET /api/checkpoints (owned by Reply, freed by the caller).
-    function ListEntry(const Id: string): TJSONObject;
-    var
-      Entries: TJSONArray;
-      EntryPos: integer;
+    // The entry of GET /api/checkpoints/<Id>, which reads its files first
+    // (owned by Reply, freed by the caller).
+    function DetailEntry(const Id: string): TJSONObject;
     begin
       Result := nil;
       FreeAndNil(Reply);
-      Reply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/checkpoints', '',
-        Code, Headers));
-      if (Reply = nil) or not (Reply.Find('checkpoints') is TJSONArray) then exit;
-      Entries := Reply.Arrays['checkpoints'];
-      for EntryPos := 0 to Entries.Count - 1 do
-        if Entries.Objects[EntryPos].Get('id', '') = Id then
-          Exit(Entries.Objects[EntryPos]);
+      Reply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/checkpoints/' + Id,
+        '', Code, Headers));
+      if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) then
+        Result := Reply.Objects['checkpoint'];
     end;
 
     function EntryState(const Id: string): string;
     begin
-      EntryObject := ListEntry(Id);
+      EntryObject := DetailEntry(Id);
       if EntryObject = nil then Result := '' else Result := EntryObject.Get('state', '');
     end;
 
@@ -2468,8 +2462,6 @@ function RunWebUISelfTest(): integer;
     ForceDirectories(OutsideDir);
     Catalogue := TWebUICheckpointCatalogue.Create;
     Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
-    // The old list reads files this test writes at every request.
-    Catalogue.RescanMinIntervalMs := 0;
     SlotEventLog := TStringList.Create;
     Loader := TBlockingLoader.Create;
     Port := FindFreeLoopbackPort();
@@ -2500,13 +2492,21 @@ function RunWebUISelfTest(): integer;
         if Code = 200 then break;
         Sleep(50);
       until GetTickCount64() - StartTick > 3000;
+      StatesReply := ParseJSONObject(HttpCall('GET', BaseURL +
+        '/api/checkpoint-states', '', Code, Headers));
       Check((EntryState('fake-a') = 'missing') and (EntryObject.Get('bytes_on_disk',
-        int64(-1)) = 0) and (Reply.Get('folder', '') = CacheRoot) and
-        (Reply.Get('free_bytes', int64(0)) > 0) and
+        int64(-1)) = 0) and (StatesReply <> nil) and
+        (StatesReply.Get('folder', '') = CacheRoot) and
+        (StatesReply.Get('free_bytes', int64(0)) > 0) and
         (EntryObject.Find('job_id') is TJSONNull) and
         (EntryObject.Arrays['folders'].Strings[0] =
         ExtractFileDir(FakePath('test/fake', 'config.json'))),
-        'models: GET /api/checkpoints: missing, 0 bytes, folder, free space, folders');
+        'models: GET /api/checkpoints/<id>: missing, 0 bytes, folders;' +
+        ' GET /api/checkpoint-states: folder, free space');
+      StatesReply.Free;
+      HttpCall('GET', BaseURL + '/api/checkpoints', '', Code, Headers);
+      Check(Code = 404, 'models: GET /api/checkpoints, the old list, is an' +
+        ' unknown address (404)');
       WriteTextFile(FakePath('test/fake', 'a.bin') + '.part', 'partial');
       Check((EntryState('fake-a') = 'missing') and
         (EntryObject.Get('bytes_on_disk', int64(-1)) = 0),
@@ -2514,7 +2514,7 @@ function RunWebUISelfTest(): integer;
       WriteTextFile(FakePath('test/fake', 'config.json'), '{}');
       Check(StatesText() = '', 'models: GET /api/checkpoint-states without' +
         ' ?rescan=1 does not show a file another program wrote (stored states);' +
-        ' the old list below does');
+        ' GET /api/checkpoints/<id> below does');
       IsSeen := (EntryState('fake-a') = 'partial') and
         (EntryState('fake-b') = 'partial');
       BytesOnDisk := EntryObject.Get('bytes_on_disk', int64(0));
@@ -2554,7 +2554,7 @@ function RunWebUISelfTest(): integer;
         Fraction]));
       Check((EntryState('fake-a') = 'downloading') and
         (EntryObject.Get('job_id', 0) = FirstJobId),
-        'models: the list shows downloading with the job id');
+        'models: GET /api/checkpoints/<id> shows downloading with the job id');
       Body := StatesText();
       Check(Pos('fake-a=downloading=;', Body) > 0,
         'models: GET /api/checkpoint-states shows the download: ' + Body);
@@ -2619,7 +2619,7 @@ function RunWebUISelfTest(): integer;
         'models: a failed download gives a plain sentence: ' + ErrorText);
       Check((EntryState('fake-d') = 'missing') and
         (Pos('absent.json', EntryObject.Get('download_error', '')) > 0),
-        'models: the list keeps the failure text in download_error');
+        'models: GET /api/checkpoints/<id> keeps the failure text in download_error');
       Body := StatesText();
       Check((Pos('fake-d=missing=', Body) > 0) and (Pos('fake-e', Body) = 0) and
         (Pos('fake-a=on_disk=;', Body) > 0),
@@ -4228,11 +4228,11 @@ function RunWebUISelfTest(): integer;
       Body := Server.Start('speech');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
         'speech: GET /api/outputs/speech answers an empty list: ' + Body);
-      Body := Server.Call('GET', '/api/checkpoints', '');
+      Body := Server.Call('GET', '/api/checkpoints/tiny-kokoro', '');
       Check((Pos('"name" : "Emma", "accent" : "British", "gender" : "female",' +
         ' "on_disk" : true', Body) > 0) and
         (Pos('"limits" : { "max_text_chars" : 2000, "speed_min" : ', Body) > 0),
-        'speech: GET /api/checkpoints lists the voices and limits of the entry');
+        'speech: GET /api/checkpoints/<id> lists the voices and limits of the entry');
 
       ErrorCodes := Server.Refusal('/api/speech', '{}') + ', ' + Server.Refusal('/api/speech', '{"text": "  \n "}') + ', ' +
         Server.Refusal('/api/speech', '{"text": "' + StringOfChar('a', csWebUISpeechMaxTextChars + 1) +
@@ -4530,13 +4530,13 @@ function RunWebUISelfTest(): integer;
       Body := Server.Start('music');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
         'music: GET /api/outputs/music answers an empty list');
-      Body := Server.Call('GET', '/api/checkpoints', '');
+      Body := Server.Call('GET', '/api/checkpoints/pico-musicgen', '');
       Check((Pos('"limits" : { "max_prompt_chars" : 500, "seconds_min" : 5,' +
         ' "seconds_max" : 30, "guidance_min" : ', Body) > 0) and
         (Pos('"defaults" : { "seconds" : 5.0000000000000000E+000, "guidance" :' +
         ' 2.5000000000000000E+000, "top_k" : 8, "temperature" :' +
         ' 9.0000000000000002E-001 }', Body) > 0),
-        'music: GET /api/checkpoints gives the limits and the defaults the' +
+        'music: GET /api/checkpoints/<id> gives the limits and the defaults the' +
         ' generation_config.json on disk resolves (guidance 2.5, top-k 8,' +
         ' temperature 0.9)');
 
@@ -4737,7 +4737,7 @@ function RunWebUISelfTest(): integer;
       // generation_config.json values outside the limits give way to the recipe.
       WriteTextFile(HubLocalPath(RepoFiles[0].RepoId, GenerationConfigFileName),
         '{"guidance_scale": 50, "top_k": -3, "temperature": 0}');
-      Body := Server.Call('GET', '/api/checkpoints', '');
+      Body := Server.Call('GET', '/api/checkpoints/pico-musicgen', '');
       Check(Pos('"defaults" : { "seconds" : 5.0000000000000000E+000, "guidance" :' +
         ' 3.0000000000000000E+000, "top_k" : 250, "temperature" :' +
         ' 1.0000000000000000E+000 }', Body) > 0,
@@ -4919,16 +4919,17 @@ function RunWebUISelfTest(): integer;
       Body := Server.Start('image');
       Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
         'image: GET /api/outputs/image answers an empty list');
-      Body := Server.Call('GET', '/api/checkpoints', '');
+      Body := Server.Call('GET', '/api/checkpoints/pico-sd', '');
       Check((Pos('"limits" : { "max_prompt_chars" : 1000, "negative_prompt" :' +
         ' true, "negative_prompt_needs_guidance" : true, "size_multiple" : 2,' +
         ' "side_min" : 2, "side_max" : 32, "pixels_max" : 512, "steps_min" : 1,' +
         ' "steps_max" : 100, "guidance_min" : ', Body) > 0) and
         (Pos('"defaults" : { "steps" : 25, "guidance" : 7.5000000000000000E+000,' +
         ' "width" : 16, "height" : 16 }', Body) > 0),
-        'image: GET /api/checkpoints gives the pico SD limits (side multiple 2' +
+        'image: GET /api/checkpoints/<id> gives the pico SD limits (side multiple 2' +
         ' from its VAE config, sides to twice its native 16 and pixels to twice' +
         ' 16 x 16) and defaults (25 steps, guidance 7.5, the first size)');
+      Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
       Check((Pos('"negative_prompt_needs_guidance" : true, "size_multiple" : 32,' +
         ' "side_min" : 32, "side_max" : 2048, "pixels_max" : 2097152,' +
         ' "steps_min" : 2,', Body) > 0) and
