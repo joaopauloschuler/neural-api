@@ -14,6 +14,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-shell.js` | Screen switching from the URL hash; sets `data-bs-theme` from the system colour mode |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
+| `client/js/chat.js` | The Chat screen |
+| `client/js/taskscreen.js`, `client/js/speak.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), and the Speak screen; see `README.md` "Task screens" |
 | `client/img/examples/*.svg` | Three placeholder pictures used only by `data-example` elements |
 | `client/vendor/` | Bootstrap and `VENDORED.md` |
 
@@ -164,7 +166,11 @@ checkpoint of the task:
 Phase log (`#chat-phase-log`, `#speak-phase-log`, `#music-phase-log`,
 `#image-phase-log`): append one `<li data-state="running">` per phase and set
 the previous one to `done` (`failed` on error). The first line names the
-checkpoint that the server unloaded, when there was one.
+checkpoint that the server unloaded, when there was one. At most the last 4
+lines show, in plain words; under each log a closed `<details
+class="phase-details">` ("Details", `#chat-phase-details`,
+`#speak-phase-details`, `#music-phase-details`, `#image-phase-details`) holds
+the server's own phase lines in a `<pre>`.
 `#chat-loading-name` and the three `#<screen>-loading-name` show the checkpoint name.
 
 On a phone the result area is below the form: after the user submits, scroll
@@ -253,12 +259,15 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-voice` | One `<option>` per voice of the checkpoint; label "Name · accent, gender" |
 | `#speak-speed`, `#speak-speed-value` | Range 0.5 to 2.0, shown as "1.0×" |
 | `#speak-submit`, `#speak-stop`, `#speak-submit-reason` | Disabled while the text is empty or no checkpoint is on disk |
-| `#speak-progress`, `#speak-loading-name`, `#speak-phase-log` | Loading |
-| `#speak-progress-text`, `#speak-progress-eta`, `#speak-progress-bar` | Generation progress |
+| `#speak-progress`, `#speak-loading-name`, `#speak-phase-log`, `#speak-phase-details` | Loading |
+| `#speak-progress-text`, `#speak-progress-eta`, `#speak-progress-bar` | Generation progress: "Speaking part 2 of 3" (the live region; "Stopping…" after Stop), then "0:04 · about 2 s left" (not live) |
 | `#speak-error`, `#speak-error-title`, `#speak-error-text` | Failure |
 | `#speak-result-empty` | Remove `hidden` (and set `hidden` on `#speak-result-clip`) while there is no clip |
 | `#speak-result-text`, `#speak-player`, `#speak-download` | The current clip: its text, the `<audio>` source, the file link |
+| `#speak-result-note` | "Some characters could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
 | `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
+| `#speak-recent-note` | "This computer keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
+| `#speak-recent-more` | "Show more": the next 20 clips; `hidden` once every kept clip is listed |
 
 Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
 (voice name), `data-field="duration"` ("0:06"), `data-action="play"` (puts the
@@ -275,7 +284,8 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-length`, `#music-length-value` | Range 5 to 30 seconds, shown as "10 seconds" |
 | `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed |
 | `#music-seed-random`, `#music-seed-fixed`, `#music-seed` | Radio pair; enable the number box only while Fixed is chosen |
-| `#music-progress-text` | "Generated 6 of 10 seconds" |
+| `#music-progress-text` | "Generated 6 of 10 seconds" (the live region; elapsed time and ETA go in `#music-progress-eta`) |
+| `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 
 ## Image (`#screen-image`)
@@ -290,13 +300,14 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
-| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28", "about 40 s left", fraction |
+| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "0:20 · about 40 s left" (not live), fraction |
 | `#image-error`, `#image-error-title`, `#image-error-text` | Failure |
 | `#image-result-empty` | Remove `hidden` (and set `hidden` on `#image-result-figure`) while there is no image |
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
 | `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · seed 421337 · took 1 min 12 s" |
 | `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large |
 | `#image-recent`, `#image-gallery` | Image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
+| `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
 Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two

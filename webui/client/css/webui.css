@@ -1114,6 +1114,22 @@ summary:focus-visible {
   font-weight: 500;
 }
 
+/* One plain line under a result or a recent list. */
+.result-note,
+.recent-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.recent-note:empty {
+  display: none;
+}
+
+.recent-more {
+  margin-top: 0.5rem;
+}
+
 .result-detail {
   display: block;
   color: var(--bs-secondary-color);

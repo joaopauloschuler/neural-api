@@ -272,13 +272,7 @@
             </div>
             <div class="mb-3">
               <label class="form-label" for="speak-voice">Voice</label>
-              <select class="form-select" id="speak-voice">
-                <option value="af_heart" selected data-example>Heart · American, female</option>
-                <option value="af_bella" data-example>Bella · American, female</option>
-                <option value="am_michael" data-example>Michael · American, male</option>
-                <option value="bf_emma" data-example>Emma · British, female</option>
-                <option value="bm_george" data-example>George · British, male</option>
-              </select>
+              <select class="form-select" id="speak-voice"></select>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="speak-speed"><span>Speed</span><output id="speak-speed-value" for="speak-speed">1.0×</output></label>
@@ -297,30 +291,32 @@
           <div class="task-output" data-show-in="loading ready generating failed">
             <div class="progress-panel" id="speak-progress" data-show-in="loading generating">
               <div data-show-in="loading">
-                <h2 class="progress-panel-title">Loading <span id="speak-loading-name" data-example>Kokoro 82M</span></h2>
-                <ol class="phase-log" id="speak-phase-log" aria-live="polite">
-                  <li data-state="done" data-example>Unloaded Qwen2.5 0.5B Instruct</li>
-                  <li data-state="running" data-example>Reading voice weights</li>
-                </ol>
+                <h2 class="progress-panel-title">Loading <span id="speak-loading-name"></span></h2>
+                <ol class="phase-log" id="speak-phase-log" aria-live="polite"></ol>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="speak-phase-details"></pre>
+                </details>
               </div>
               <div data-show-in="generating">
-                <div class="progress-caption"><span id="speak-progress-text" aria-live="polite" data-example>Speaking sentence 2 of 3</span><span id="speak-progress-eta" data-example>about 2 s left</span></div>
-                <div class="progress" role="progressbar" aria-label="Speech progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="60" id="speak-progress-bar"><div class="progress-bar" style="width: 60%" data-example></div></div>
+                <div class="progress-caption"><span id="speak-progress-text" aria-live="polite"></span><span id="speak-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Speech progress" aria-valuemin="0" aria-valuemax="100" id="speak-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
               </div>
             </div>
 
             <div class="alert alert-danger screen-error" id="speak-error" role="alert" data-show-in="failed">
               <svg class="icon"><use href="#icon-alert"/></svg>
               <div>
-                <strong id="speak-error-title" data-example>The clip was not made.</strong>
-                <span id="speak-error-text" data-example>The text is longer than this voice model can read in one go (limit 2,000 characters). Shorten the text and press Speak again.</span>
+                <strong id="speak-error-title"></strong>
+                <span id="speak-error-text"></span>
               </div>
             </div>
 
             <div class="result-panel" id="speak-result" data-show-in="ready failed">
-              <p class="empty-hint" id="speak-result-empty" hidden>Your clip appears here.</p>
-              <div id="speak-result-clip">
-                <p class="result-caption" id="speak-result-text" data-example>Welcome to the CAI Neural API. This voice runs entirely on your computer.</p>
+              <p class="empty-hint" id="speak-result-empty">Your clip appears here.</p>
+              <div id="speak-result-clip" hidden>
+                <p class="result-caption" id="speak-result-text"></p>
+                <p class="result-note" id="speak-result-note" hidden>Some characters could not be spoken and were skipped.</p>
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon"><use href="#icon-download"/></svg> Download</a>
@@ -328,28 +324,11 @@
               </div>
             </div>
 
-            <section class="recent" id="speak-recent" aria-labelledby="speak-recent-heading">
+            <section class="recent" id="speak-recent" aria-labelledby="speak-recent-heading" hidden>
               <h2 class="recent-heading" id="speak-recent-heading">Recent clips</h2>
-              <ul class="clip-list" id="speak-clip-list">
-                <li class="clip-row" data-clip-id="s2" data-example>
-                  <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid"><use href="#icon-play"/></svg></button>
-                  <div class="clip-text">
-                    <div class="clip-excerpt" data-field="excerpt">Welcome to the CAI Neural API. This voice runs entirely on your computer.</div>
-                    <div class="clip-detail"><span data-field="detail">Heart</span> · <span data-field="duration">0:06</span></div>
-                  </div>
-                  <a class="icon-button" data-action="download" href="#" download aria-label="Download clip" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                  <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                </li>
-                <li class="clip-row" data-clip-id="s1" data-example>
-                  <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid"><use href="#icon-play"/></svg></button>
-                  <div class="clip-text">
-                    <div class="clip-excerpt" data-field="excerpt">The meeting moves to Thursday at ten. Please bring the printed report.</div>
-                    <div class="clip-detail"><span data-field="detail">George</span> · <span data-field="duration">0:05</span></div>
-                  </div>
-                  <a class="icon-button" data-action="download" href="#" download aria-label="Download clip" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                  <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                </li>
-              </ul>
+              <ul class="clip-list" id="speak-clip-list"></ul>
+              <p class="recent-note" id="speak-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="speak-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -407,6 +386,10 @@
                   <li data-state="done" data-example>Read the text encoder</li>
                   <li data-state="running" data-example>Reading the music decoder</li>
                 </ol>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="music-phase-details"></pre>
+                </details>
               </div>
               <div data-show-in="generating">
                 <div class="progress-caption"><span id="music-progress-text" aria-live="polite" data-example>Generated 6 of 10 seconds</span><span id="music-progress-eta" data-example>about 25 s left</span></div>
@@ -455,6 +438,8 @@
                   <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
                 </li>
               </ul>
+              <p class="recent-note" id="music-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="music-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -526,6 +511,10 @@
                   <li data-state="done" data-example>Read the text encoder</li>
                   <li data-state="running" data-example>Reading the image network, 1.1 of 3.4 GB</li>
                 </ol>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="image-phase-details"></pre>
+                </details>
               </div>
               <div data-show-in="generating">
                 <div class="progress-caption"><span id="image-progress-text" aria-live="polite" data-example>Step 12 of 28</span><span id="image-progress-eta" data-example>about 40 s left</span></div>
@@ -588,6 +577,8 @@
                   </div>
                 </li>
               </ul>
+              <p class="recent-note" id="image-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="image-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -845,5 +836,7 @@
 <script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
 <script src="js/chat.js"></script>
+<script src="js/taskscreen.js"></script>
+<script src="js/speak.js"></script>
 </body>
 </html>

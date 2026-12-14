@@ -541,6 +541,8 @@ uses
 
 type
   EPretrainedImportError = class(Exception);
+  // TNNetKokoro.SynthesizeText: the text gives no phonemes (no words to speak).
+  EKokoroNoWords = class(EPretrainedImportError);
 
   TGPT2Config = record
     NLayers: integer;    // number of transformer blocks (n_layer)
@@ -5392,6 +5394,8 @@ const
   // Phonemes per chunk in kokoro KPipeline (max_position_embeddings 512 minus
   // the two wrapping 0s; the voice packs have 510 rows).
   KokoroMaxChunkPhonemes = 510;
+  // TNNetKokoro.Synthesize: stage A, stage B, the stage C decoder, the generator.
+  KokoroSynthesisStageCount = 4;
   // Generator.m_source (SourceModuleHnNSF): sine_amp, add_noise_std and
   // voiced_threshod as the kokoro package hard-codes them.
   KokoroHarmonicSineAmp = 0.1;
@@ -5574,6 +5578,14 @@ type
   // that checkpoint while a plain stage runs (Values is reused after).
   TKokoroPlainCheckpointProc = procedure(const CheckpointName: string;
     Values: TNNetVolume) of object;
+
+  // Fired by TNNetKokoro.SynthesizeText before chunk ChunkIndex (0-based) of
+  // ChunkCount; an exception raised here ends the call, the model stays usable.
+  TKokoroChunkEvent = procedure(ChunkIndex, ChunkCount: integer) of object;
+
+  // Fired by TNNetKokoro.Synthesize after stage StageIndex (1-based) of
+  // KokoroSynthesisStageCount; an exception ends the call, the model stays usable.
+  TKokoroStageEvent = procedure(StageIndex, StageCount: integer) of object;
 
   // Base of the plain-code Kokoro stages: the OnCheckpoint hook.
   TKokoroPlainStage = class
@@ -5799,6 +5811,8 @@ type
     // English G2P of the last text call (its accent) and its dictionary folder.
     FEnglishG2P: TNeuralEnglishG2P;
     FEnglishDictionaryDir: string;
+    FOnChunk: TKokoroChunkEvent;
+    FOnStage: TKokoroStageEvent;
     {$IFDEF OpenCL}
     // Set when the stage-A owner is armed in the OpenCL context.
     FStageAOwnerOnOpenCL: boolean;
@@ -5902,6 +5916,10 @@ type
       write SetEnglishDictionaryDir;
     // nil until the first text call.
     property EnglishG2P: TNeuralEnglishG2P read FEnglishG2P;
+    // Called by SynthesizeText before each chunk (progress, cancel).
+    property OnChunk: TKokoroChunkEvent read FOnChunk write FOnChunk;
+    // Called by Synthesize after stages A, B and the C decoder (progress, cancel).
+    property OnStage: TKokoroStageEvent read FOnStage write FOnStage;
     property StageAFrontOwner: TNNet read FStageAFrontOwner;
     property StageABlockOwner: TNNet read FStageABlockOwner;
     property StageATailOwner: TNNet read FStageATailOwner;
@@ -59459,9 +59477,12 @@ begin
       Durations);
     // Stage A's activations are the largest allocation of a line.
     ReleaseStageA();
+    if Assigned(FOnStage) then FOnStage(1, KokoroSynthesisStageCount);
     RunStageB(DurationFeatures, Durations, ProsodyStyle, F0Curve, NCurve);
+    if Assigned(FOnStage) then FOnStage(2, KokoroSynthesisStageCount);
     RunStageCDecoder(TextFeatures, Durations, F0Curve, NCurve, DecoderStyle,
       DecoderFeatures);
+    if Assigned(FOnStage) then FOnStage(3, KokoroSynthesisStageCount);
     ComputeHarmonicSpectrum(F0Curve, HarmonicSpectrum);
     RunStageCGenerator(DecoderFeatures, HarmonicSpectrum, DecoderStyle, Audio);
   finally
@@ -59548,7 +59569,7 @@ begin
     MaxChunkPhonemes(Voice));
   Report := nil;
   if Length(Chunks) = 0 then
-    ImportError('Kokoro: the text has no words to speak.');
+    raise EKokoroNoWords.Create('Kokoro: the text has no words to speak.');
   SetLength(Report, Length(Chunks));
   Samples := nil;
   SampleCount := 0;
@@ -59556,6 +59577,7 @@ begin
   try
     for ChunkPos := 0 to High(Chunks) do
     begin
+      if Assigned(FOnChunk) then FOnChunk(ChunkPos, Length(Chunks));
       Report[ChunkPos].G2PChunk := Chunks[ChunkPos];
       SynthesizePhonemes(Chunks[ChunkPos].Phonemes, Voice, Speed, ChunkAudio,
         Report[ChunkPos].SkippedSymbols);

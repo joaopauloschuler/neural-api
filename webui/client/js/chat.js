@@ -19,7 +19,6 @@
   var TITLE_MAX_LENGTH = 60;
   var STICK_TO_END_PX = 48;
   var COPIED_LABEL_MS = 1500;
-  var MAX_PHASE_LINES = 4;
   var DISABLED_KEY = 'chat';
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var THINK_OPEN = '<think>';
@@ -51,16 +50,14 @@
   var SAMPLER_KEYS = ['top_k', 'top_p', 'min_p'];
   // Fields whose value means "off" when it equals this.
   var OFF_VALUES = { top_p: 0, top_k: 0, min_p: 0, repetition_penalty: 1, frequency_penalty: 0, presence_penalty: 0 };
-  // Load-job phase lines that have a plain wording; the others show only under Details.
+  // The engine's load notices that have a plain wording (webui.renderPhaseLog
+  // adds the common ones); the others show only under Details.
   var PLAIN_PHASES = [
-    { pattern: /^Unloaded (.+)$/, text: 'Taking $1 out of memory' },
     { pattern: /^Tokenizer loaded/, text: 'Reading the word list' },
     { pattern: /^Loading .* \.\.\.$/, text: 'Reading the model files' },
     { pattern: /^Model loaded in/, text: 'Reading the model files' },
     { pattern: /^GPU weights uploaded/, text: 'Copying the model to the graphics card' },
-    { pattern: /^(Model: |int8 KV cache|KV-cache reuse|conversation slots|cache checkpoints)/, text: 'Preparing memory' },
-    { pattern: /^Loaded (.+)$/, text: '$1 is ready' },
-    { pattern: /^Loading (.+)$/, text: 'Starting' }
+    { pattern: /^(Model: |int8 KV cache|KV-cache reuse|conversation slots|cache checkpoints)/, text: 'Preparing memory' }
   ];
 
   var screen = byId('screen-chat');
@@ -903,47 +900,9 @@
     return pump();
   }
 
-  // The plain lines of the load phases, one per step, without repeats.
-  function plainPhaseLines(phases) {
-    var lines = [];
-    phases.forEach(function (phase) {
-      var plain = PLAIN_PHASES.filter(function (rule) {
-        return rule.pattern.test(phase);
-      })[0];
-      var text = plain ? phase.replace(plain.pattern, plain.text) : null;
-      if (plain && plain.text.indexOf('$1') < 0) {
-        text = plain.text;
-      }
-      if (text && lines[lines.length - 1] !== text) {
-        lines.push(text);
-      }
-    });
-    return lines;
-  }
-
-  // The last MAX_PHASE_LINES plain lines; the engine's own lines under Details.
+  // The last plain lines; the engine's own lines under Details.
   function renderPhases(job) {
-    var phaseLog = byId('chat-phase-log');
-    var phases = job.phases || [];
-    var lines = plainPhaseLines(phases);
-    var firstShownPos = Math.max(0, lines.length - MAX_PHASE_LINES);
-    var shownLines = lines.slice(firstShownPos);
-    var isFinished = job.state === 'done' || job.state === 'failed' || job.state === 'cancelled';
-    while (phaseLog.children.length > shownLines.length) {
-      phaseLog.lastElementChild.remove();
-    }
-    shownLines.forEach(function (line, linePos) {
-      var item = phaseLog.children[linePos];
-      if (!item) {
-        item = document.createElement('li');
-        phaseLog.appendChild(item);
-      }
-      webui.setTextIfChanged(item, line);
-      var isLast = linePos === shownLines.length - 1;
-      var state = !isLast ? 'done' : (job.state === 'failed' ? 'failed' : (isFinished ? 'done' : 'running'));
-      item.setAttribute('data-state', state);
-    });
-    webui.setTextIfChanged(byId('chat-phase-details'), phases.join('\n'));
+    webui.renderPhaseLog(byId('chat-phase-log'), byId('chat-phase-details'), job, PLAIN_PHASES);
   }
 
   // Polls the load job until it ends; resolves true when the model is ready.

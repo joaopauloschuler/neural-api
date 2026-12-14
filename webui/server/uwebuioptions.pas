@@ -62,6 +62,9 @@ type
     // Test hook: the chat job waits this long after each token and each
     // prompt window (UI checks).
     TestChatTokenDelayMs: integer;
+    // Test hook: a speech, music or image job waits this long after each
+    // generation step and twice while loading (UI checks of progress, Stop).
+    TestStepDelayMs: integer;
     DebugEndpoints: boolean;
     // Launch options of every chat checkpoint load (ModelDir empty).
     ChatOptions: TChatOptions;
@@ -158,6 +161,21 @@ var
       Opt.ErrorMsg := Flag + ' needs a value';
   end;
 
+  // The milliseconds (0 to 10000) after Flag; false with Opt.ErrorMsg.
+  function TakeDelayMs(out DelayMs: integer): boolean;
+  var
+    DelayText: string;
+  begin
+    DelayMs := 0;
+    Result := TakeValue(DelayText);
+    if not Result then exit;
+    DelayMs := StrToIntDef(DelayText, -1);
+    Result := (DelayMs >= 0) and (DelayMs <= 10000);
+    if not Result then
+      Opt.ErrorMsg := Flag + ' needs milliseconds from 0 to 10000, not "' +
+        DelayText + '"';
+  end;
+
   function IsListed(const Names: array of string): boolean;
   var
     NamePos: integer;
@@ -183,6 +201,7 @@ begin
     Opt.CatalogueFile := '';
     Opt.TestHubEndpoint := '';
     Opt.TestChatTokenDelayMs := 0;
+    Opt.TestStepDelayMs := 0;
     Opt.DebugEndpoints := false;
     Opt.ShowHelp := false;
     Opt.SelfTest := false;
@@ -261,14 +280,11 @@ begin
       end
       else if Flag = '--test-chat-token-delay' then
       begin
-        if not TakeValue(Value) then exit;
-        Opt.TestChatTokenDelayMs := StrToIntDef(Value, -1);
-        if (Opt.TestChatTokenDelayMs < 0) or (Opt.TestChatTokenDelayMs > 10000) then
-        begin
-          Opt.ErrorMsg := '--test-chat-token-delay needs milliseconds from 0 to' +
-            ' 10000, not "' + Value + '"';
-          exit;
-        end;
+        if not TakeDelayMs(Opt.TestChatTokenDelayMs) then exit;
+      end
+      else if Flag = '--test-step-delay' then
+      begin
+        if not TakeDelayMs(Opt.TestStepDelayMs) then exit;
       end
       else if IsListed(csWebUIChatFlags) then ChatArgs.Add(Flag)
       else if IsListed(csWebUIChatValueFlags) then
@@ -346,6 +362,8 @@ begin
   WriteLn('  --debug-endpoints      enable POST /api/debug/job (fake jobs for UI checks)');
   WriteLn('  --test-chat-token-delay MS  wait MS after each chat token and each');
   WriteLn('                         prompt window (for UI checks)');
+  WriteLn('  --test-step-delay MS   wait MS after each speech, music or image step');
+  WriteLn('                         and twice while loading (for UI checks)');
   WriteLn('  --selftest             run the offline checks and exit');
   WriteLn('  --help                 show this text');
   WriteLn;

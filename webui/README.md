@@ -55,6 +55,7 @@ bin/x86_64-linux/bin/WebUIServer
 | `--gpu`, `--cpu` | OpenCL offload of chat models on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
 | `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
+| `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
 | `--selftest` | Offline checks (no checkpoint, no internet); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
@@ -85,11 +86,31 @@ fphttpserver 3.2.2 hook the server reaches through `CreateConnection`.
 
 | Path | Holds |
 | --- | --- |
-| `<data>/outputs/` | Generated files (WAV, PNG). The server creates it at start and serves it under `/files/` |
+| `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`) or `image` (`.png`) |
+| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
 
-A job writes an output file as `<name>.tmp` and renames it to `<name>` when
-the file is complete. `/files/` answers 404 for names ending in `.tmp` or
-`.part`, so the browser never receives a half-written file.
+`TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
+`yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash
+(only `a-z`, `0-9`, `-`; at most 64 characters). A job writes
+`<id>.<ext>.tmp`; publishing writes `<id>.json.tmp`, renames the file to
+`<id>.<ext>`, then the sidecar to `<id>.json`, so a listed output always has
+its file. `/files/` answers 404 for names ending in `.tmp` or `.part`, so the
+browser never receives a half-written file. A job that fails or is cancelled
+deletes its `.tmp` files. At start the server deletes every `*.tmp` left in
+the kind folders, then every file whose id has no `<id>.json` (the program
+stopped between the two renames), and prints how many.
+
+**Cap**: at most 200 outputs per kind (`csWebUIMaxOutputsPerKind`); the
+server never refuses to generate. Each publish deletes the oldest outputs of
+that kind beyond 200 (file and sidecar), but never the output it publishes
+(a clock that stepped back can sort it last). The Speak screen says so under
+its list. Delete keeps nothing else: there is no recycle bin.
+
+**Write errors**: an `EStreamError` or `EInOutError` while the job writes its
+file or while it publishes ends the job with "The output could not be written
+to <folder>. Free some disk space or check the folder's rights, then try
+again." `GenerateFailureText` is only for errors of the model.
 
 ## Endpoints
 
@@ -376,6 +397,69 @@ say `"reasoning": true`: Qwen thinking templates end the generation prompt with
 outside a fenced code block), then the answer; the server sends the reply
 unchanged.
 
+### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
+
+One route set for the kinds `speech`, `music`, `image`; another kind is 404.
+
+```json
+{"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
+ "outputs": [{"id": "20261213-224219-566", "kind": "speech",
+   "file": "20261213-224219-566.wav", "url": "/files/speech/20261213-224219-566.wav",
+   "created_ms": 1797212539566, "bytes": 27644,
+   "checkpoint": {"id": "kokoro-82m", "name": "Kokoro 82M"},
+   "settings": {"text": "The quick brown fox.", "voice": "bf_emma", "speed": 1.3},
+   "info": {"duration_seconds": 0.575, "sample_rate": 24000, "part_count": 1,
+     "voice_name": "Emma", "truncated": false, "skipped_symbols": "",
+     "unknown_word_count": 0}}]}
+```
+
+Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
+50) from position `?offset=N` (default 0); another value is 400. `total` is
+the number of outputs kept. Speech `info`: `truncated` (a part was cut to the
+chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
+`unknown_word_count` (tokens with letters or digits the G2P left unknown;
+counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
+file, or whose file is missing is left out. `GET .../<id>` answers
+`{"now_ms", "output"}`; `DELETE .../<id>` deletes the file and the sidecar and
+answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
+and an output a job still writes, are 404.
+
+### `POST /api/speech`
+
+Body `{"text": "...", "voice": "af_heart", "speed": 1.0, "model": "kokoro-82m"}`;
+`voice`, `speed` and `model` are optional (the entry's default voice, its
+`defaults.speed` or 1, the recommended speech entry). The HTTP thread checks
+the request; a refusal is `{"error": {"message", "type", "code"}}`:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `text_empty` | `text` is missing, not a string, or only white space |
+| 400 `text_too_long` | More than 2000 characters (code points; `csWebUISpeechMaxTextChars`) |
+| 400 `voice_unknown` | `voice` is not one of the entry's voice ids |
+| 409 `voice_not_downloaded` | The voice file `voices/<id>.pt` is not on disk |
+| 400 `speed_out_of_range` | `speed` is not a number from 0.5 to 2.0 |
+| 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | `model` is unknown, not a `kokoro` speech entry, or not on disk |
+
+Otherwise it submits a compute job of kind `speech`, titled
+`Speak · <start of the text>`, and answers `{"now_ms", "job"}` at once. The
+job's `result` (see `GET /api/jobs/<id>`) holds
+`checkpoint: {id, name}`, `stage`: `loading` while the checkpoint loads, then
+`generating`, `generating_started_ms` (when the stage became `generating`;
+the client's ETA counts from it), and at the end `output` (the item above).
+While it speaks, the job reports `step` / `step_count` (one step per text part
+of at most 510 phonemes), the detail `Part i of n`, and a fraction that also
+moves after stages A, B and the C decoder of each part. A text without
+words fails with "The text has no words that can be spoken. Type words in
+English, then press Speak again." (`EKokoroNoWords`).
+
+Speech entries in `GET /api/checkpoints` also carry `limits`:
+`{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
+(`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
+slider range, the text limit and (with `defaults.speed`) the default speed
+from there. Load phases: `Loading <name>`,
+`Reading the voice model`, `Reading the pronunciation dictionaries`,
+`Loaded <name>`.
+
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 
 Body (all optional): `{"lane": "compute" | "download", "seconds": 5,
@@ -551,6 +635,66 @@ any other, so the next request prefills from a clean cache. Jobs and loaded chec
 copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
 so the feature may be freed before the job system.
 
+**Generation jobs (steps 8 to 10, `server/uwebuioutputs.pas`)**: a job that
+makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
+and the generate step; the base class does the rest in `Execute`: it calls
+`BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
+`Loaded <name>`), sets `result.stage`, allocates the output id, passes the
+temporary file name to `Generate`, publishes the file with its sidecar and
+puts it in `result.output`. A failure inside `Generate` becomes
+`GenerateFailureText(Reason)`; a cancel at any point leaves neither a
+published file nor a `.tmp` file.
+
+```pascal
+type
+  TWebUIMusicJob = class(TWebUIGenerateJob)
+  protected
+    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint; override;   // AddPhase per part; raise a plain sentence
+    procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
+      Info: TJSONObject); override;       // write FileName; fill Info
+    function GenerateFailureText(const Reason: string): string; override;
+  end;
+
+procedure TWebUIMusicJob.Generate(Loaded: TWebUILoadedCheckpoint;
+  const FileName: string; Info: TJSONObject);
+begin
+  // Settings: the request's checked settings; Entry: the catalogue entry.
+  for each decoder step: ReportStep(Fraction, StepIndex, StepCount, Detail);
+  ... write the WAV to FileName ...
+  Info.Add('duration_seconds', Seconds);
+end;
+
+// On the HTTP thread, after the checks (the job owns Settings):
+Handler.JobSystem.Submit(TWebUIMusicJob.Create('music', WebUIJobTitle('Music', Prompt),
+  FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings, 'wav',
+  Handler.Options.TestStepDelayMs));
+```
+
+`ReportStep` reports the progress, waits `--test-step-delay`, then raises
+`EWebUIJobCancelled` when Stop was pressed: call it from the library's
+per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
+the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
+(`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+
+**Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` registers
+`POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
+loads a `TKokoroSession` (`neuralkokorosession`, the configuration KokoroTTS
+uses: dictionaries in `<snapshot>/misaki`, voices in `<snapshot>/voices`),
+selects the voice, sets the speed and calls `SpeakTextToWav` on the temporary
+name. Progress and Stop use two events of `TNNetKokoro` (`neuralpretrained`):
+`OnChunk`, which `SynthesizeText` calls before each text part (with the test
+delay), and `OnStage`, which `Synthesize` calls after stage A, stage B and
+the stage C decoder (`StageIndex` 1 to 3 of `KokoroSynthesisStageCount` = 4;
+no test delay). An exception raised in either ends the call and leaves the
+model usable (`TestKokoroTinyChunkAndStageEvents` in
+`tests/TestNeuralPretrained.pas`), so Stop takes effect within one stage of
+one part. The voices of an entry (`voices` in
+`GET /api/checkpoints`, from `SpeechVoicesJSON`) carry display names by the
+KokoroTTS README rules: the first letter of the id is the accent (`a`
+American, `b` British), the second the gender (`f` female, `m` male), the
+rest after `_` the name.
+
 ## Browser side
 
 `client/js/webui.js` is a plain script (no modules, no build step) that
@@ -573,6 +717,8 @@ scripts loaded after it.
 | `webui.announce(text)` | Sentence for `#job-announcer` |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)` | Job texts used by the panel |
+| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>` |
+| `webui.jobs.follow(id)` | A screen shows this job and announces its end itself; the jobs panel's announcement leaves it out |
 
 `client/js/checkpoints.js` (loaded after `webui.js`) adds:
 
@@ -607,11 +753,109 @@ highlight.js) runs the Chat screen:
 | Rendering | `marked.parse`, then `DOMPurify.sanitize` (images, forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` |
 | Focus | After Send, Stop and the end of a reply, focus returns to `#chat-input` unless it is in the settings panel or the conversation list |
 
+### Task screens (`client/js/taskscreen.js`)
+
+`webui.createTaskScreen(config)` runs the shared part of the Speak, Music and
+Image screens; `client/js/speak.js` is the first user. Element ids follow
+`DESIGN.md` with the screen prefix (`speak-form`, `speak-submit`,
+`speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
+`speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
+`speak-result-empty`, `speak-result-clip`, `speak-recent`, `speak-clip-list`).
+
+| `config` key | Holds |
+| --- | --- |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`) |
+| `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
+| `requestBody(values)` | The POST body; the component adds `model` (the selected checkpoint) |
+| `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area) and `download` (an `<a>`: `href`, `download`), each when present |
+| `fileName(output)` | The download name (`speech-<id>.wav`) |
+| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically.") |
+| Optional: `phaseRules`, `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
+| Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
+| Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`); `#<screen>-download` is set for every shown output |
+| Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
+
+`createTaskScreen` returns `{validate, rememberForm, showResult(output, isNew),
+reuseSettings(output), deleteOutput(output, button), refreshRecent(),
+currentOutput(), outputs(), isBusy()}`.
+
+What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
+and restores it; validates on every input through
+`webui.setDisabledReason(submit, 'form', ...)` (no sentence of its own while
+the checkpoint panel shows one); Ctrl+Enter submits; posts, then polls
+`GET /api/jobs/<id>` every 300 ms (paused while the page is hidden, resumed on
+`visibilitychange`) and sets `data-screen-state` to `loading` or `generating`
+from `result.stage` (a queued job shows as `generating` with "starts after
+..."); a reply without a job shows a plain error. It shows the phase log, the
+step text in `#<screen>-progress-text` (the only live region of the progress),
+elapsed time and ETA in `#<screen>-progress-eta` (not live; the ETA counts
+from `generating_started_ms`), and the bar (indeterminate at 0). Stop cancels
+the job; while `cancel_requested` is set the step text reads `stoppingText`
+and Stop stays disabled. At the end: `ready` with the new output (and
+`renderResult(output, true)`), `failed` with the job's error sentence, or
+`ready` after a cancel; one announcement (the screen's own; `webui.jobs.follow`
+keeps the jobs panel quiet). Then it follows the next running job of its kind,
+if any. A request the server refuses, or a lost connection, shows the
+server's sentence in the error area. On a phone (below 768 px) it scrolls
+`#<screen>-progress` into view after submit. Focus: Stop after a submit from
+the form; after the job the player (`focusAfterDoneId`), or Speak after Stop
+or a failure; after a delete the next row (else the previous one, else the
+text box). After a reload (or in another tab) it finds the running job of its
+kind in `webui.jobs` and follows it; a job of its kind that another tab
+finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
+a time: "Show more" (`#<screen>-recent-more`) loads the next 20 until every
+kept output is listed; `#<screen>-recent-note` holds `keptText(max_kept)`.
+Delete asks through `webui.confirm`.
+`webui.taskScreen.audioClipRow(output, {excerpt, detail, duration}, onPlay)`,
+`.clipDuration(seconds)` ("0:06", at least 0:01) and `.playQuietly(player)`
+(a refused autoplay is ignored) serve the two audio screens.
+
+```js
+var musicScreen = webui.createTaskScreen({
+  screen: 'music', task: 'music', kind: 'music', endpoint: '/api/music',
+  submitLabel: 'Generate', failureTitle: 'The music was not made.',
+  deleteTitle: 'Delete this clip?', deleteText: function (output) { ... },
+  keptText: function (maxKept) { return 'This computer keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.'; },
+  fileName: function (output) { return 'music-' + output.id + '.wav'; },
+  readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
+  progressText: function (job) { return 'Generated ' + ... + ' of ' + ... + ' seconds'; },
+  renderResult: function (output, isNew) { ... player.src = output.url; ... },
+  renderItem: function (output) {
+    return webui.taskScreen.audioClipRow(output, {excerpt: ..., detail: output.checkpoint.name,
+      duration: webui.taskScreen.clipDuration(output.info.duration_seconds)},
+      function (clip) { musicScreen.showResult(clip, false); webui.taskScreen.playQuietly(player); });
+  }
+});
+
+// Image: cards with data-action="open", reuse from the whole output.
+webui.createTaskScreen({
+  screen: 'image', task: 'image', kind: 'image', endpoint: '/api/image', ...,
+  resultBodyId: 'image-result-figure', recentListId: 'image-gallery',
+  focusAfterDoneId: 'image-result-image',
+  resultActionIds: { reuse: 'image-reuse-settings', remove: 'image-delete' },
+  settingsFromOutput: function (output) { return Object.assign({}, output.settings,
+    { checkpoint: output.checkpoint.id, seed: output.info.seed, seedMode: 'fixed' }); },
+  renderItem: function (output) { var card = webui.cloneTemplate('tpl-image-card'); ...; return card; }
+});
+```
+
+Speak (`client/js/speak.js`): the voice list comes from the `webui:checkpoint`
+event's entry (`voices`; the default voice first; once the model is on disk
+only the voices whose file is on disk; a remembered voice that is not in that
+list gives way to the default voice, and the stored form is corrected), the
+slider range, the default speed and the text limit come from the entry's
+`limits` and `defaults`, the speed shows as "1.3×", the newest clip plays once
+when it is made, a row's play button shows that clip in the result area and
+plays it, the download name is `speech-<id>.wav`, and a row shows the
+excerpt, the voice name and the duration. `#speak-result-note` ("Some
+characters could not be spoken and were skipped.") shows when the clip's
+`info` reports `truncated`, `skipped_symbols` or `unknown_word_count`.
+
 Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.
 
 `webui.js` draws the job indicator, the jobs panel, `#job-announcer` and the
-status line by itself. They do not show `phases`; the screens of later steps
-that show a job's phases read them from the job. The `data-example` content of those global parts is
-gone from `index.html`; the per-screen examples stay for the steps that wire
-those screens.
+status line by itself. They do not show `phases`; the screens that show a job's phases read them
+from the job. The `data-example` content of those global parts, of Chat and
+of Speak is gone from `index.html`; the Music and Image examples stay for the
+steps that wire those screens.

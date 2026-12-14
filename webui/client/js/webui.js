@@ -224,6 +224,65 @@
     });
   }
 
+  // ---------------------------------------------------------------- phase lines
+
+  // Phase lines every load job writes (uwebuijobs, uwebuioutputs, uwebuichat);
+  // a screen puts its own rules before these.
+  var DEFAULT_PHASE_LINES = 4;
+  var COMMON_PHASE_RULES = [
+    { pattern: /^Unloaded (.+)$/, text: 'Taking $1 out of memory' },
+    { pattern: /^Loaded (.+)$/, text: '$1 is ready' },
+    { pattern: /^Loading (.+)$/, text: 'Starting' }
+  ];
+
+  // The plain lines of a job's phases, one per step, without repeats; lines no
+  // rule matches are left out (they show only under Details).
+  function plainPhaseLines(phases, screenRules) {
+    var rules = (screenRules || []).concat(COMMON_PHASE_RULES);
+    var lines = [];
+    phases.forEach(function (phase) {
+      var plain = rules.filter(function (rule) {
+        return rule.pattern.test(phase);
+      })[0];
+      var text = plain ? phase.replace(plain.pattern, plain.text) : null;
+      if (plain && plain.text.indexOf('$1') < 0) {
+        text = plain.text;
+      }
+      if (text && lines[lines.length - 1] !== text) {
+        lines.push(text);
+      }
+    });
+    return lines;
+  }
+
+  // The last maxLines (default 4) plain lines in phaseLog (done, then running
+  // or failed), and every raw line in detailsElement.
+  function renderPhaseLog(phaseLog, detailsElement, job, screenRules, maxLines) {
+    var phases = job.phases || [];
+    var lines = plainPhaseLines(phases, screenRules);
+    var shownLines = lines.slice(Math.max(0, lines.length - (maxLines || DEFAULT_PHASE_LINES)));
+    var isFinished = FINISHED_STATES[job.state] === true;
+    while (phaseLog.children.length > shownLines.length) {
+      phaseLog.lastElementChild.remove();
+    }
+    shownLines.forEach(function (line, linePos) {
+      var item = phaseLog.children[linePos];
+      if (!item) {
+        item = document.createElement('li');
+        phaseLog.appendChild(item);
+      }
+      setTextIfChanged(item, line);
+      var isLast = linePos === shownLines.length - 1;
+      var state = !isLast ? 'done' : (job.state === 'failed' ? 'failed' : (isFinished ? 'done' : 'running'));
+      item.setAttribute('data-state', state);
+    });
+    if (detailsElement) {
+      setTextIfChanged(detailsElement, phases.join('\n'));
+    }
+  }
+
+  webui.renderPhaseLog = renderPhaseLog;
+
   webui.byId = byId;
   webui.setScreenState = setScreenState;
   webui.cloneTemplate = cloneTemplate;
@@ -377,6 +436,7 @@
     clockOffsetMs: 0,         // server time minus browser time
     hasLoaded: false,
     clearedIds: {},
+    followedIds: {},          // jobs a screen follows and announces itself
     listeners: [],
     pollTimer: null,
     isFetching: false,
@@ -497,6 +557,12 @@
       }, delay);
     },
 
+    // A screen that shows this job and announces its end: the jobs panel's
+    // announcement leaves it out.
+    follow: function (jobId) {
+      this.followedIds[jobId] = true;
+    },
+
     cancel: function (jobId) {
       var store = this;
       return webui.api.post('/api/jobs/' + jobId + '/cancel').catch(function (error) {
@@ -561,7 +627,12 @@
     if (job.eta_seconds !== null && job.eta_seconds !== undefined) {
       return formatEta(job.eta_seconds);
     }
-    return formatEta(estimateSecondsLeft(jobElapsedMs(job), job.fraction));
+    // A generation job counts from its generating stage, not from its load.
+    var generatingStartMs = job.result && job.result.generating_started_ms;
+    var elapsedMs = generatingStartMs
+      ? jobsStore.serverNow() - generatingStartMs
+      : jobElapsedMs(job);
+    return formatEta(estimateSecondsLeft(elapsedMs, job.fraction));
   }
 
   webui.jobProgressText = jobProgressText;
@@ -675,6 +746,9 @@
     var sentences = [];
     changes.forEach(function (change) {
       var job = change.job;
+      if (store.followedIds[job.id]) {
+        return;
+      }
       if (job.state === 'running') {
         sentences.push(job.title + ' started.');
       } else if (job.state === 'done') {
@@ -717,6 +791,7 @@
   function noteServerStart(startedMs) {
     if (serverStartedMs !== null && startedMs !== serverStartedMs) {
       jobsStore.clearedIds = {};
+      jobsStore.followedIds = {};
       jobsStore.refresh().catch(function () {});
     }
     serverStartedMs = startedMs;

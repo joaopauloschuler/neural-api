@@ -48,6 +48,10 @@ const
   csWebUIMusicGenSourcesName = 'musicgen';
   // At most this many image size presets per entry (the design shows three).
   csWebUIMaxSizePresets = 3;
+  // Speech requests (POST /api/speech checks them; "limits" sends them).
+  csWebUISpeechMaxTextChars = 2000;
+  csWebUISpeechMinSpeed = 0.5;
+  csWebUISpeechMaxSpeed = 2.0;
 
 type
   EWebUICatalogueError = class(Exception);
@@ -110,6 +114,8 @@ type
       TWebUIDiskState;
     // Absolute paths of every file the entry may have, present or not.
     procedure AddPossibleFiles(Files: TStrings);
+    // True when VoiceId is one of VoiceIds.
+    function HasVoice(const VoiceId: string): boolean;
   end;
 
   // What a loader needs: the entry and its snapshot folder per source.
@@ -257,6 +263,19 @@ function FolderByteCount(const Folder: string): int64;
 function FreeDiskBytes(const Folder: string): int64;
 // voices/<VoiceId>.pt as a repo path (KokoroVoiceFileName's layout).
 function KokoroVoiceRepoPath(const VoiceId: string): string;
+// Display parts of a Kokoro voice id: af_heart -> Heart, American, female;
+// '' for an accent or gender letter the Kokoro README does not name.
+procedure KokoroVoiceDisplay(const VoiceId: string; out Name, Accent,
+  Gender: string);
+// True when voices/<VoiceId>.pt of Entry's first source is on disk.
+function IsVoiceOnDisk(Entry: TWebUICheckpointEntry; const VoiceId: string):
+  boolean;
+// The "voices" list of a speech entry: id, name, accent, gender, on_disk.
+function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
+// The "limits" of a speech entry: max_text_chars, speed_min, speed_max.
+function SpeechLimitsJSON(): TJSONObject;
+// The job error when the loader of Name raised Reason.
+function CheckpointLoadFailureText(const Name, Reason: string): string;
 // The two-sentence failure text of a download of Entry that raised E while
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
@@ -293,6 +312,59 @@ begin
   // KokoroVoiceFileName('/', Id) = '/voices/<id>.pt'.
   Result := StringReplace(Copy(KokoroVoiceFileName('/', VoiceId), 2, MaxInt),
     DirectorySeparator, '/', [rfReplaceAll]);
+end;
+
+procedure KokoroVoiceDisplay(const VoiceId: string; out Name, Accent,
+  Gender: string);
+begin
+  Name := UpperCase(Copy(VoiceId, 4, 1)) + Copy(VoiceId, 5, MaxInt);
+  Accent := '';
+  Gender := '';
+  if Length(VoiceId) < 2 then exit;
+  case VoiceId[1] of
+    'a': Accent := 'American';
+    'b': Accent := 'British';
+  end;
+  case VoiceId[2] of
+    'f': Gender := 'female';
+    'm': Gender := 'male';
+  end;
+end;
+
+function IsVoiceOnDisk(Entry: TWebUICheckpointEntry; const VoiceId: string):
+  boolean;
+begin
+  Result := (Length(Entry.Sources) > 0) and
+    FileExists(HubLocalPath(Entry.Sources[0].RepoId,
+    KokoroVoiceRepoPath(VoiceId), Entry.Sources[0].Revision));
+end;
+
+function SpeechLimitsJSON(): TJSONObject;
+begin
+  Result := TJSONObject.Create(['max_text_chars', csWebUISpeechMaxTextChars,
+    'speed_min', csWebUISpeechMinSpeed, 'speed_max', csWebUISpeechMaxSpeed]);
+end;
+
+function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
+var
+  VoicePos: integer;
+  VoiceId, VoiceName, Accent, Gender: string;
+begin
+  Result := TJSONArray.Create();
+  for VoicePos := 0 to High(Entry.VoiceIds) do
+  begin
+    VoiceId := Entry.VoiceIds[VoicePos];
+    KokoroVoiceDisplay(VoiceId, VoiceName, Accent, Gender);
+    Result.Add(TJSONObject.Create(['id', VoiceId, 'name', VoiceName,
+      'accent', Accent, 'gender', Gender,
+      'on_disk', IsVoiceOnDisk(Entry, VoiceId)]));
+  end;
+end;
+
+function CheckpointLoadFailureText(const Name, Reason: string): string;
+begin
+  Result := Format('%s could not be loaded (%s). If its files are damaged,' +
+    ' delete it on the Models screen and download it again.', [Name, Reason]);
 end;
 
 function TestHubURL(const Endpoint, URL: string): string;
@@ -636,6 +708,11 @@ begin
   finally
     Found.Free;
   end;
+end;
+
+function TWebUICheckpointEntry.HasVoice(const VoiceId: string): boolean;
+begin
+  Result := ContainsString(VoiceIds, VoiceId);
 end;
 
 procedure TWebUICheckpointEntry.AddPossibleFiles(Files: TStrings);
@@ -1590,9 +1667,8 @@ var
   BytesOnDisk: int64;
   Job: TWebUIJob;
   StateText: string;
-  Folders, Voices: TJSONArray;
-  SourcePos, VoicePos: integer;
-  VoiceId, Accent, Gender: string;
+  Folders: TJSONArray;
+  SourcePos: integer;
 begin
   DiskState := Entry.DiskState(nil, BytesOnDisk);
   Job := ActiveDownload(Entry.Id);
@@ -1626,27 +1702,8 @@ begin
   if Entry.DefaultVoice <> '' then
   begin
     Result.Add('default_voice', Entry.DefaultVoice);
-    Voices := TJSONArray.Create();
-    for VoicePos := 0 to High(Entry.VoiceIds) do
-    begin
-      VoiceId := Entry.VoiceIds[VoicePos];
-      case VoiceId[1] of
-        'a': Accent := 'American';
-        'b': Accent := 'British';
-      else Accent := '';
-      end;
-      case VoiceId[2] of
-        'f': Gender := 'female';
-        'm': Gender := 'male';
-      else Gender := '';
-      end;
-      Voices.Add(TJSONObject.Create(['id', VoiceId,
-        'name', UpperCase(Copy(VoiceId, 4, 1)) + Copy(VoiceId, 5, MaxInt),
-        'accent', Accent, 'gender', Gender,
-        'on_disk', FileExists(HubLocalPath(Entry.Sources[0].RepoId,
-        KokoroVoiceRepoPath(VoiceId), Entry.Sources[0].Revision))]));
-    end;
-    Result.Add('voices', Voices);
+    Result.Add('voices', SpeechVoicesJSON(Entry));
+    Result.Add('limits', SpeechLimitsJSON());
   end;
   if Entry.Sizes <> nil then Result.Add('sizes', Entry.Sizes.Clone);
   if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);

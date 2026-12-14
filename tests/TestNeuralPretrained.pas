@@ -1117,6 +1117,10 @@ type
     // TKokoroSession on a copy of the tiny fixture with the G2P subsets in
     // <folder>/misaki: two text lines, a voice switch to b*, refused switches.
     procedure TestKokoroSessionLinesAndVoiceSwitch;
+    // OnChunk and OnStage on the tiny fixture: call counts and counts passed;
+    // an exception raised in either ends the call and the next call matches.
+    // Text without words raises EKokoroNoWords.
+    procedure TestKokoroTinyChunkAndStageEvents;
     // Stage-C generator and the iSTFT on the real snapshot vs the real dump,
     // with its weight and peak buffer bytes and RSS; opt-in
     // (NEURAL_KOKORO82M_REAL_HEAVY=1).
@@ -29961,6 +29965,137 @@ begin
     F0Curve.Free; NCurve.Free;
     DecoderFeatures.Free; HarmonicSpectrum.Free;
     Reference.Free;
+    Kokoro.Free;
+  end;
+end;
+
+type
+  // Counts TNNetKokoro.OnChunk / OnStage calls; raises at one of them.
+  TKokoroEventProbe = class
+  public
+    ChunkCalls, StageCalls, LastChunkCount, BadStageCounts: integer;
+    ChunkCountMismatch: boolean;
+    RaiseAtChunk, RaiseAtStageCall: integer;   // -1 = never
+    constructor Create;
+    procedure Reset;
+    procedure Chunk(ChunkIndex, ChunkCount: integer);
+    procedure Stage(StageIndex, StageCount: integer);
+  end;
+
+constructor TKokoroEventProbe.Create;
+begin
+  inherited Create;
+  Reset;
+end;
+
+procedure TKokoroEventProbe.Reset;
+begin
+  ChunkCalls := 0;
+  StageCalls := 0;
+  LastChunkCount := -1;
+  BadStageCounts := 0;
+  ChunkCountMismatch := false;
+  RaiseAtChunk := -1;
+  RaiseAtStageCall := -1;
+end;
+
+procedure TKokoroEventProbe.Chunk(ChunkIndex, ChunkCount: integer);
+begin
+  if ChunkIndex <> ChunkCalls then ChunkCountMismatch := true;
+  if (LastChunkCount >= 0) and (LastChunkCount <> ChunkCount) then
+    ChunkCountMismatch := true;
+  LastChunkCount := ChunkCount;
+  Inc(ChunkCalls);
+  if ChunkIndex = RaiseAtChunk then raise EAbort.Create('stop at chunk');
+end;
+
+procedure TKokoroEventProbe.Stage(StageIndex, StageCount: integer);
+begin
+  if (StageCount <> KokoroSynthesisStageCount) or
+    (StageIndex <> StageCalls mod 3 + 1) then Inc(BadStageCounts);
+  Inc(StageCalls);
+  if StageCalls = RaiseAtStageCall then raise EAbort.Create('stop at stage');
+end;
+
+procedure TTestNeuralPretrained.TestKokoroTinyChunkAndStageEvents;
+const
+  cLongText = 'The quick brown fox jumps over the lazy dog.' + #10#10 +
+    'The sunflowerfield.';
+var
+  Kokoro: TNNetKokoro;
+  Voice: TKokoroVoicePack;
+  Audio, Expected: TNNetVolume;
+  Report: TKokoroTextReport;
+  Probe: TKokoroEventProbe;
+  IsRaised: boolean;
+begin
+  Kokoro := CreateTinyKokoro();
+  Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
+    DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
+    Kokoro.Config.StyleDim);
+  Audio := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Probe := TKokoroEventProbe.Create;
+  try
+    Kokoro.EnglishDictionaryDir := ExtractFileDir(FixturePath('g2p_english' +
+      DirectorySeparator + 'us_gold.json'));
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Expected, Report);
+    AssertTrue('several chunks', Length(Report) >= 3);
+    Kokoro.OnChunk := @Probe.Chunk;
+    Kokoro.OnStage := @Probe.Stage;
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    AssertEquals('one OnChunk call per chunk', Length(Report), Probe.ChunkCalls);
+    AssertEquals('ChunkCount passed', Length(Report), Probe.LastChunkCount);
+    AssertFalse('chunk index and count consistent', Probe.ChunkCountMismatch);
+    AssertEquals('three OnStage calls per chunk', 3 * Length(Report),
+      Probe.StageCalls);
+    AssertEquals('stage index 1..3 of KokoroSynthesisStageCount', 0,
+      Probe.BadStageCounts);
+    AssertEquals('events do not change the audio', 0,
+      MaxAbsVolumeDiff(Expected, Audio), 0);
+    // An exception in OnChunk at chunk 1 ends the call; the next call works.
+    Probe.Reset;
+    Probe.RaiseAtChunk := 1;
+    IsRaised := false;
+    try
+      Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    except
+      on E: EAbort do IsRaised := true;
+    end;
+    AssertTrue('OnChunk exception ends SynthesizeText', IsRaised);
+    AssertEquals('stopped before chunk 1 ran', 2, Probe.ChunkCalls);
+    Probe.Reset;
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    AssertEquals('after the chunk stop: same audio', 0,
+      MaxAbsVolumeDiff(Expected, Audio), 0);
+    // An exception in OnStage (after stage B of chunk 0) ends the call too.
+    Probe.Reset;
+    Probe.RaiseAtStageCall := 2;
+    IsRaised := false;
+    try
+      Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    except
+      on E: EAbort do IsRaised := true;
+    end;
+    AssertTrue('OnStage exception ends SynthesizeText', IsRaised);
+    AssertEquals('stopped inside chunk 0', 1, Probe.ChunkCalls);
+    Probe.Reset;
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    AssertEquals('after the stage stop: same audio', 0,
+      MaxAbsVolumeDiff(Expected, Audio), 0);
+    Kokoro.OnChunk := nil;
+    Kokoro.OnStage := nil;
+    IsRaised := false;
+    try
+      Kokoro.SynthesizeText('   ', Voice, 1.0, Audio, Report);
+    except
+      on E: EKokoroNoWords do IsRaised := true;
+    end;
+    AssertTrue('text without words raises EKokoroNoWords', IsRaised);
+  finally
+    Probe.Free;
+    Expected.Free;
+    Audio.Free;
     Kokoro.Free;
   end;
 end;

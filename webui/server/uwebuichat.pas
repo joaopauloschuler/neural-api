@@ -319,9 +319,8 @@ begin
     Engine.OnNotice := @NoticeToPhase;
     try
       if not Engine.LoadModel(Opt, ErrorMsg) then
-        raise Exception.CreateFmt('%s could not be loaded (%s). If its files' +
-          ' are damaged, delete it on the Models screen and download it again.',
-          [Local.Entry.Name, ErrorMsg]);
+        raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
+          ErrorMsg));
     finally
       // The job ends before the engine does.
       Engine.OnNotice := nil;
