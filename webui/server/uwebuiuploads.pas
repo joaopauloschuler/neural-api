@@ -29,7 +29,7 @@ Coded by Claude (AI).
 //                         one job takes it (at most csWebUIMaxWaitingUploads);
 //   TWebUIUploadsFeature  POST /api/uploads with the raw bytes of one image.
 // The checks exist because the fcl-image 3.2.2 readers trust their headers:
-// webui/README.md ("POST /api/uploads") lists what each check prevents.
+// webui/docs/SECURITY.md ("Uploaded images") lists what each check prevents.
 
 {$mode objfpc}{$H+}
 {$modeswitch nestedprocvars}

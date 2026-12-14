@@ -1,0 +1,949 @@
+# Web UI HTTP API
+
+Every HTTP endpoint of `WebUIServer`: the request and reply fields, the error
+codes and their sentences, the job records and the output records. The page
+in `client/` uses these endpoints; another program on this computer may use
+them too. The request checks every route passes are in
+[`SECURITY.md`](SECURITY.md#request-checks); the catalogue file format is in
+[`CATALOGUE.md`](CATALOGUE.md). Paths such as `server/` are relative to the
+`webui/` folder.
+
+## Contents
+
+- [Conventions](#conventions)
+- [Static files](#static-files)
+- [System and settings](#system-and-settings)
+- [Jobs](#jobs)
+- [Models](#models)
+- [Chat](#chat)
+- [Outputs](#outputs)
+- [Speak, Music and Image](#speak-music-and-image)
+- [Uploads](#uploads)
+- [Image Enlarge](#image-enlarge)
+- [Debug](#debug)
+
+## Conventions
+
+JSON replies are `application/json`. A known address asked with a method it
+does not accept is 405 with an `Allow` header (`POST /api/system` → `Allow:
+GET`); an unknown address is 404. Errors use the `neuralchathttp`
+envelope `{"error": {"message": "...", "type": "invalid_request_error" | "server_error"}}`;
+the message is two plain sentences (what happened, what to do next).
+Times are milliseconds since 1970-01-01 UTC (`Date.now()` scale); `now_ms` is
+the server clock, so the client measures elapsed time on the server's clock.
+
+A **model** is what the page offers for a task, such as "Qwen2.5 0.5B
+Instruct"; the files it is made of are its **checkpoint**. The code and this
+document say checkpoint (ids, classes, units); the visible text says model.
+In JSON, requests name a `model` (`"model": "<id>"`) and replies describe a
+`checkpoint` (`"checkpoint": {...}`, `"checkpoints": [...]`).
+
+## Static files
+
+| Request | Answer |
+| --- | --- |
+| `GET`/`HEAD /...` | File below the client folder; `/` and paths ending in `/` serve `index.html` |
+| `GET`/`HEAD /files/...` | File below `<data>/outputs/` |
+
+The checks on the path, the content types, ranges and size limits are in [`SECURITY.md`](SECURITY.md#files-served).
+
+## System and settings
+
+### `GET /api/system`
+
+```json
+{
+  "program": "WebUIServer", "version": "0.1.0",
+  "host": "127.0.0.1", "port": 8090,
+  "checkpoint_dir": "/home/user/.cache/neural-api/hub",
+  "data_dir": "/home/user/.local/share/neural-api/webui",
+  "outputs_dir": "/home/user/.local/share/neural-api/webui/outputs",
+  "cpu_threads": 8, "debug_endpoints": false,
+  "started_ms": 1797200401000, "now_ms": 1797200497878,
+  "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
+  "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
+  "catalogue_version": "3f0c2a9e5b1d7c44"
+}
+```
+
+`catalogue_version` is the one of `GET /api/catalogue` (a feature adds its
+fields through `TWebUIFeature.AddSystemFields`).
+`process_rss_bytes` and `total_ram_bytes` are `null` where `/proc` is missing
+(not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
+null) or `loaded`. `started_ms` is when this run of the program started; the
+client compares it to notice a restart (job ids then start at 1 again).
+
+### `GET /api/settings`, `POST /api/settings`
+
+```json
+{
+  "settings": {
+    "precision": {"value": "int4", "default": "int4", "allowed": ["int4", "int8", "fp32"], "flag": null},
+    "use_graphics_card": {"value": true, "default": true, "allowed": [true, false], "flag": "--cpu"},
+    "prefill_window": {"value": 16, "default": 16, "min": 0, "max": 256, "flag": null},
+    "prefill_tail_window": {"value": 0, "default": 0, "min": 0, "max": 15, "flag": null}
+  },
+  "graphics_card": {"state": "not_checked", "built_with_opencl": true, "detail": null},
+  "settings_file": "/home/user/.local/share/neural-api/webui/engine-settings.json",
+  "reload_pending": false, "loaded_checkpoint": null, "now_ms": 1797200497878
+}
+```
+
+`flag` is the start-up flag that gave the start value (null: none). The
+tail window's `max` is the window minus 1 (1 when the window is 2 or less);
+1 is also refused for `prefill_window`. `graphics_card.state` is `off` (the
+setting is off), `not_built` (built without OpenCL; the CPU is used),
+`not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
+`in_use` (`detail`: "OpenCL on <platform> / <device>" or the music or image
+session's description) or `unusable` (the last load found no usable device
+and used the CPU; `detail` says why). A program built without OpenCL
+reports `not_built` whatever the setting. `reload_pending` is true when the
+checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
+values of the settings it uses than the ones this reply shows.
+
+`POST /api/settings` takes any of the four fields, checks all of them
+together, applies them and answers like GET. An unknown field (400
+`unknown_setting`), a value of the wrong type (400 `setting_invalid`) or out
+of range (400 `setting_out_of_range`) changes nothing; the sentence names the
+setting with its label on the page and the allowed values ("Prefill window
+must be 0 or a whole number from 2 to 256."), since the page shows it inside
+Speed and memory. When the
+file cannot be written the new values are in force anyway and the reply is
+500 `settings_not_saved`. A change while a job runs is accepted (see "When they apply" in
+[`RUNNING.md`](RUNNING.md#engine-settings)).
+
+## Jobs
+
+### `GET /api/jobs`
+
+`{"now_ms": ..., "jobs": [job, ...]}`, newest first: queued, running and the
+last 50 finished jobs. A job:
+
+```json
+{
+  "id": 3, "kind": "music", "lane": "compute", "title": "Music · slow piano",
+  "state": "running", "fraction": 0.42, "step": 12, "step_count": 28,
+  "detail": "", "phases": ["Unloaded Qwen3 0.6B", "Loading MusicGen small"],
+  "error": "", "cancel_requested": false, "queue_position": 0,
+  "created_ms": 1797200497000, "started_ms": 1797200497100, "finished_ms": null,
+  "result": {}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `lane` | `compute` or `download` |
+| `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
+| `fraction` | 0..1, or `null` when unknown |
+| `step`, `step_count` | Step i of n; `step_count` 0 = the job counts no steps |
+| `detail` | Short text: current file, "96 tokens" |
+| `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
+| `queue_position` | 1 = next to start on its lane; 0 when not queued |
+| `error` | Failure sentence when `failed` |
+| `result` | Object the job fills: `output` (the published file), `checkpoint`, `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one |
+| `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
+| `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
+
+### `GET /api/jobs/<id>`
+
+`{"now_ms": ..., "job": job}`; 404 for an unknown id (`<id>` is decimal
+digits only) or a job pruned from the history.
+
+### `POST /api/jobs/<id>/cancel`
+
+`{"now_ms": ..., "job": job}`. A queued job ends as `cancelled` at once; a
+running job gets `cancel_requested`, its cancel target is called (first
+request only), and it ends at its next check. A cancel that arrives before the
+job finishes always ends it as `cancelled`, whatever `Execute` then does. 404
+for an unknown id, 409 when the job has already finished. The page shows
+the jobs as "Activity" and never uses the word "job".
+
+## Models
+
+### `GET /api/catalogue`
+
+Every entry without state, the same list until the catalogue changes;
+`Cache-Control: no-cache` and `ETag: "<catalogue_version>"`. A request with
+that value in `If-None-Match` gets 304 without a body. No file of an entry is
+read; the body is built once per change of the list (`CatalogueText`: at
+start, and when a model is added, renamed or removed). No `now_ms`, so the
+body stays the same.
+
+```json
+{"catalogue_version": "3f0c2a9e5b1d7c44",
+ "checkpoints": [{"id": "qwen2.5-3b-instruct", "group": "qwen2.5-instruct",
+   "group_name": "Qwen2.5 Instruct", "variant": "3B",
+   "name": "Qwen2.5 3B Instruct", "task": "chat", "maker": "Qwen",
+   "description": "...", "size_bytes": 6179002426, "ram_bytes": 14000000000,
+   "ram_bytes_is_lower_bound": false,
+   "licence": "Licence: research and non-commercial use only (Qwen Research).",
+   "licence_kind": "non-commercial", "recommended": false,
+   "added_by_user": false, "bundled": false, "repo": "Qwen/Qwen2.5-3B-Instruct"}]}
+```
+
+`catalogue_version` is the first 16 hex digits of the MD5 of every catalogue
+file read, in load order (name and text): it changes whenever any field of
+any entry may have changed, also those only in `GET /api/checkpoints/<id>`
+(sources, voices, sizes, defaults), and when a file is only reformatted.
+With models the user added, it is the first 16 hex digits of the MD5 of that
+value and their `added-models.json` items, so it changes on each add, rename
+and remove and comes back when they are all removed.
+`variant`, `maker`, `licence_kind` (version 1 files), `licence` and
+`ram_bytes` are null when not given. `repo` is the first source's repository,
+null for a model that is part of the program; `bundled` is true for such a
+model (see `bundled_file` in
+[`CATALOGUE.md`](CATALOGUE.md#models-that-are-part-of-the-program-bundled_file)): the page shows no Download or Delete button for
+it and says "Part of the program" instead of a download size.
+
+### `GET /api/checkpoint-states`
+
+The state of the entries that are not `missing` (on disk, partial,
+downloading, loading, loaded) or that have a `download_error`, from the
+stored disk states
+([`CATALOGUE.md`](CATALOGUE.md#disk-states-when-the-server-reads-the-checkpoint-folder)); `?rescan=1` re-reads every entry first, any other
+`rescan` value is 400.
+
+```json
+{"now_ms": ..., "folder": "/home/user/.cache/neural-api/hub",
+ "folder_bytes": 5300000000, "free_bytes": 212000000000,
+ "scanned_ms": 1797200401000,
+ "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
+ "checkpoints": [{"id": "qwen2.5-0.5b-instruct", "state": "downloading",
+   "disk_state": "partial", "bytes_on_disk": 170000000, "job_id": 12,
+   "download_error": ""}]}
+```
+
+`state`: `downloading` (a download job is queued or running; `job_id` names
+it), else `loading` / `loaded` when the checkpoint slot holds this id, else
+`disk_state` (`missing`, `partial`, `on_disk`, or `unusable` for a model
+that is part of the program whose file is missing or damaged; such an entry
+also carries `unusable_message`, the sentence of `model_not_downloaded`, here
+and in `GET /api/checkpoints/<id>`). `download_error` is the
+sentence of the last failed download, cleared by the next one. An entry not
+in the list is `missing`, with no download error. `scanned_ms` is when every
+entry was last read; `free_bytes` is asked of the file system
+on each request (null when unknown).
+
+### `GET /api/checkpoints/<id>`
+
+`{"now_ms", "checkpoint"}`: one entry with every field: those of
+`/api/catalogue`, `family`, those of `/api/checkpoint-states`, `folders`
+(the snapshot folder of each source), and per task `voices`,
+`default_voice`, `sizes`, `limits` and `defaults` (below). The entry's files
+are read again first. 404 for an unknown id; `GET .../<id>/download` is 405.
+
+```json
+{"now_ms": ..., "checkpoint": {"id": "kokoro-82m", "group": "kokoro", "...": "...",
+  "family": "kokoro", "state": "on_disk", "disk_state": "on_disk",
+  "bytes_on_disk": 354495768, "job_id": null, "download_error": "",
+  "folders": ["/home/.../hexgrad/Kokoro-82M/main"],
+  "voices": [{"id": "af_heart", "name": "Heart", "accent": "American",
+    "gender": "female", "on_disk": true}], "default_voice": "af_heart",
+  "limits": {...}, "defaults": {...}}}
+```
+
+Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
+`POST /api/music`. `voices` and `default_voice` appear on speech entries,
+`sizes` on image entries. Image entries (families `stable-diffusion` and
+`qwen-image-2.1`) carry `limits` and resolved `defaults`, see
+`POST /api/image`. Upscale entries (family `cai-super-resolution`) carry
+`limits`: `{"scale": 2, "pixels_max": 4194304, "side_max": 4096,
+"upload_bytes_max": 33554432}`, see `POST /api/upscale`. Speech voices, music
+defaults and image limits read the entry's files (`voices/<id>.pt`,
+`generation_config.json`, the image configs). A feature unit gives the limits
+of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale` does); new
+features use it, while the older limits stay written in `uwebuicheckpoints`.
+
+### `POST /api/checkpoints/<id>/download`
+
+`{"now_ms", "job", "checkpoint"}`. Starts a `download` job on the download
+lane, titled "Download <name>"; while one runs for the entry, the same job is
+returned. Files come one by one through one `THubFetcher` (a file in the
+cache is not fetched again, so a new download resumes after the files a
+cancelled or failed one finished); optional files that answer 404 are skipped.
+Progress: `fraction` over the entry's bytes (it never goes back), `detail`
+"File i of n: <name>" (the page shows "Part i of n" with the name as its
+tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
+measured over the last 8 s up to now, so it falls while the transfer stalls;
+the ETA divides max(`size_bytes`, finished bytes + size of the current file)
+minus the bytes done by it. Cancel through
+`POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); the file in
+transfer is dropped, finished files stay. `THubFetcher` writes a file to
+`<file>.part` from its start each time, so after a cancel, a failure or a
+stopped program "Continue download" fetches the missing files and the file
+that was in transfer again from its first byte. A failure is a two-sentence `error`
+(missing file, no weights in any layout tried, refused token, server error,
+connection, disk full), chosen from the class and `Status` of the
+`neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
+answered; `EHubNoWeights`, `EHubDiskError`), never from its message text. Before it starts, the
+job fails when the free space is below the bytes still missing. 404 for an
+unknown id.
+
+### `DELETE /api/checkpoints/<id>`
+
+`{"now_ms", "freed_bytes", "checkpoint"}`. 409 with a sentence while the entry
+is downloading, reserved by a load (`BeginCheckpointLoad`), loading or loaded
+(the client unloads first through `/api/unload`). Deletes the entry's files
+and leftover `.part` files, except files that another entry on disk, partly on
+disk or downloading also lists, then the folders that became empty, except
+folders that hold or will hold such a file. When any file of the entry lies
+outside the checkpoint folder or behind a symbolic link inside it (on Windows
+any reparse point, junctions too), nothing is deleted and the answer is 409
+with a sentence that names the link or path.
+404 for an unknown id. The server expands the checkpoint folder to an
+absolute path at start, so these comparisons hold for a relative
+`--checkpoint-dir`.
+
+### `POST /api/hub/inspect`
+
+`{"model": "Qwen/Qwen2.5-0.5B-Instruct"}` gives `{"now_ms", "checkpoint"}`;
+nothing changes on the server.
+
+```json
+{"now_ms": 1797252815627,
+ "checkpoint": {"repo": "hubtest/Chat-One", "revision": "main", "task": "chat",
+  "family": "chat-engine", "model_type": "llama", "maker": "hubtest",
+  "files": [{"file": "config.json", "size_bytes": 22},
+            {"file": "model.safetensors", "size_bytes": 3000},
+            {"file": "tokenizer.json", "size_bytes": 2},
+            {"file": "tokenizer_config.json", "size_bytes": 2},
+            {"file": "generation_config.json", "size_bytes": 2}],
+  "size_bytes": 3028, "gated": false, "licence_tag": "apache-2.0",
+  "licence_is_open": true, "licence": "Licence on Hugging Face: apache-2.0.",
+  "suggested_name": "Chat One", "already_listed": null}}
+```
+
+| Field | Holds |
+| --- | --- |
+| `repo`, `revision` | The repository as the Hub spells it, and the revision (`main` when none was given) |
+| `model_type` | From `config.json` |
+| `maker` | The owner, as written |
+| `files` | What a download fetches: `config.json`, the weights (the first layout of `HubModelWeightLayouts` the repository has, its shards after an index), `tokenizer.json`, then those of `tokenizer_config.json`, `chat_template.jinja` and `generation_config.json` it has; `size_bytes` null when the Hub gave none |
+| `size_bytes` | The sum of the known sizes |
+| `gated` | The Hub marks the model gated; the check got `config.json`, so this program has access |
+| `licence_tag` | Lower case, only `a-z 0-9 . + _ -` and at most 64 characters (else `other`); null when none is stated |
+| `licence_is_open` | The tag is one of `csWebUIOpenLicenceTags` (`apache-2.0`, `mit`, `bsd-2-clause`, `bsd-3-clause`, `cc0-1.0`, `unlicense`). Only decides whether the page must ask the user to accept the licence; it never sets `licence_kind` |
+| `licence` | The sentence the entry will show |
+| `suggested_name` | The name part with `-` and `_` as spaces, then ` (<rev>)` when the revision is not `main`, cut to 80 characters |
+| `already_listed` | null, or `{"id", "name", "added_by_user"}` of the entry whose first source is this repository at this revision (letter case aside) |
+
+Errors (`error.code`, the HTTP status, the sentence):
+
+| Code | Status | When; sentence |
+| --- | --- | --- |
+| `invalid_repo` | 400 | The name cannot be read ("Accepted names" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)). "Type the name of a model on Hugging Face. It looks like owner/name, for example Qwen/Qwen2.5-0.5B-Instruct." and one sentence pair per case |
+| `repo_not_found` | 404 | The Hub answers 404 or 401 for the model information. "<repo> was not found on Hugging Face. Check the spelling; a private model also needs HF_TOKEN set before the program starts." ("<repo> or its revision <rev> was not found ..." with a revision) |
+| `gated` | 403 | `config.json` (or the index) answers 401 or 403. "<repo> is gated: Hugging Face shares its files only after you accept its terms on the model page. Accept them, set HF_TOKEN to a token of your account, then start the program again." |
+| `unsupported_architecture` | 422 | `model_type` is not in the list of [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face) (Hub text quoted in a sentence, here and for `pipeline_tag`, is cut to 64 characters). "<repo> is a "<model_type>" model, a kind this program cannot run as chat. Choose a model of a kind it runs, such as Llama, Qwen, Mistral, Gemma or Phi-3." |
+| `no_readable_weights` | 422 | No weights layout, GGUF files only, an unreadable index or one naming a missing shard. "<repo> has no weights this program can read. It reads model.safetensors or pytorch_model.bin (one file or shards with an index), not GGUF or other formats." (and variants) |
+| `not_chat_model` | 422 | `model_index.json` (a diffusers pipeline), a `pipeline_tag` other than `text-generation`, `text2text-generation`, `conversational`, `image-text-to-text`, no `config.json`, or no `model_type`. "<repo> is a "text-to-audio" model, not a chat model. Only chat models can be added here." |
+| `no_tokenizer` | 422 | No `tokenizer.json`. "<repo> has no tokenizer.json, which this program needs to read and write text. Look for a copy of the model that has one." |
+| `hub_unreachable` | 502 | No HTTP answer: refused, timed out, cut off, or the secure connection failed (`fphttpclient` reports a failed TLS handshake as a failed connection). "Hugging Face (<hub>) could not be reached, or the secure connection to it failed (<words>). Check the internet connection; if it works, check that the computer's date and time are right, then try again." The OpenSSL library missing: "This program could not start a secure connection to Hugging Face (<hub>): <words>. Install OpenSSL, then start the program again." |
+| `hub_error` | 502 | Another status, a reply that is not JSON, nests too deep or is too large, too many files, or a redirect the client cannot follow (a loop, another scheme): "Hugging Face (<hub>) sent the request for the <what> of <repo> on in a way this program cannot follow (<words>). Try again in a few minutes; if it keeps happening, report it to the program's authors." Else "Hugging Face answered <status> when asked for the <what> of <repo>. Try again in a few minutes." An add whose entry breaks a rule of the model list: "Hugging Face sent details of <repo> that this program cannot list (<reason>). Choose another model or revision." |
+| `hub_busy` | 429 | Two checks run already. "2 Hugging Face checks are running already. Wait until one has finished, then try again." |
+| `unknown_field`, `invalid_field` | 400 | A field outside the request's list, or of the wrong type |
+
+### `POST /api/added-models`
+
+```
+{"model": "https://huggingface.co/hubtest/chat-sharded/tree/v1",
+ "name": "My Sharded", "licence_accepted": true, "download": false}
+```
+
+The server inspects the repository again (it never takes the client's word),
+then lists it. `name` is optional (default: `suggested_name`); it is trimmed
+and must be UTF-8 of 1 to 80 characters (code points: a surrogate pair is
+one) without control characters (C0, DEL, C1), text-direction marks (U+061C,
+U+200E, U+200F, U+202A-U+202E, U+2066-U+2069) or lone surrogates
+(`CheckAddedModelName`), else 400 `name_invalid`. fpjson drops a lone
+`\ud800` escape while parsing, so such a name arrives without it. `licence_accepted` must be true when
+`licence_is_open` is false (also when no licence is stated), else 400
+`licence_not_accepted` with the tag in the sentence. A repository the list has
+at that revision, shipped or added (letter case aside), is 409
+`already_listed`. `"download": true` starts the download job of
+`POST /api/checkpoints/<id>/download`. Reply `{"now_ms", "catalogue_version",
+"job" (null without download), "checkpoint"}`, the checkpoint as
+`GET /api/checkpoints/<id>`.
+
+The entry: `id` `added.<owner>.<name>[.<rev>]` in lower case (characters
+outside `a-z 0-9 . _ -` become `-`), cut to 64, then `-2`, `-3`, ... when that
+id is listed or held by a left-out item of the file; `group` = the id and
+`group_name` = the name (a group of its own); `variant` null; `task` `chat`,
+`family` `chat-engine`; `maker` = the owner as written; `description` "A chat
+model from Hugging Face (<repo>)."; `licence` "Licence on Hugging Face:
+<tag>." or "No licence is stated on Hugging Face."; `licence_kind` null;
+`ram_bytes` null; `recommended` false; `added_by_user` true; `sources` like a
+shipped chat entry: `[{"repo", "revision", "model_repo": true, "files":
+["tokenizer.json"], "optional_files": [the optional files it has]}]`.
+`size_bytes` is the sum of the known file sizes. The entry's disk state is read
+before it is listed, so files kept from an earlier add count at once.
+
+### `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>`
+
+`POST` with `{"name": "..."}` renames (same name rule), at any time, also
+while the model downloads or is loaded: the slot and the download job go by
+id. Reply `{"now_ms", "catalogue_version", "checkpoint"}`.
+
+`DELETE`, with an optional body `{"keep_files": true}`, unlists the model.
+Under the files lock and the checkpoint feature's lock it finds the entry by
+id again, checks it (below; with files to delete also every path), saves the
+list without it, and only then deletes its files under the rules of
+`DELETE /api/checkpoints/<id>` (files another entry lists stay). So when the
+list cannot be saved, the entry stays listed and its files stay. It is refused
+like that DELETE: 409 `in_use` ("<name> is in use right now, so it cannot be
+removed. Wait until it is no longer busy (see Activity), then press Remove
+from list again.") while a load reserves it, loads it or holds it (the page unloads
+first through `/api/unload`), 409 `downloading` ("<name> is downloading. Press
+Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
+"catalogue_version", "removed", "freed_bytes"}`.
+
+Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
+("<name> is in the program's model list, so it cannot be renamed. Only the
+models you added can."; the DELETE says "cannot be removed"); 500 `added_models_not_saved` when `added-models.json` cannot be
+written ("The change could not be saved to <file>, so the model list did not
+change. Free some disk space or check the folder's rights, then try again.").
+An add answers that too.
+
+### `POST /api/unload`
+
+`{"now_ms", "job"}`: a compute-lane job (`kind` `unload`, "Free memory") that
+empties the checkpoint slot. While another compute job runs it waits; the
+Models detail pane then says "Waiting for <title> to finish before freeing memory."
+
+## Chat
+
+### `POST /api/chat/load`
+
+Body `{"model": id}` (absent: the chat model in memory, else the recommended
+one). Loads a catalogue entry of family `chat-engine` on the compute lane.
+Replies `{"now_ms", "model": id, "loaded": true, "job": null}` when that model
+is already in memory with the engine settings in force, else `{"now_ms", "model", "loaded": false, "job"}` with
+the load job (`kind` `load`, title `Load <name>`); a second request while it
+runs returns the same job, unless that job's cancel was requested: then a new
+load job queues behind it. The job's `phases` are `Unloaded <name>` (when
+another model, or the same one built with other engine settings, was in
+memory), `Loading <name>`, the engine's load notices
+without their brackets, then `Loaded <name>`. Unknown id: 404; an entry of
+another task or family: 400; not or partly downloaded: 409 with the
+`ResolveLocal` sentence ("<name> is not downloaded yet. Press Download, ...").
+A load that fails ends the job `failed` with two sentences: when the network
+builder refuses the kind of model (`EPretrainedImportError`, for example an
+unknown `model_type`), `CheckpointKindFailureText`: "<name> could not be
+loaded: this program cannot run this kind of model (<engine words>). Choose
+another model on the Models screen." Any other exception from the engine, or
+`LoadModel` answering false, gives `CheckpointLoadFailureText`: "<name> could
+not be loaded (<words>). If its files are damaged, delete it on the Models
+screen and download it again."
+
+### `GET /api/chat/defaults/<id>`
+
+`{"now_ms", "model", "defaults": {"temperature", "top_p", "top_k", "min_p",
+"repetition_penalty", "frequency_penalty", "presence_penalty", "max_tokens"}}`:
+the values a reply of that chat model uses for the fields a request leaves
+out, resolved like `LoadModel` does (`ApplyModelSamplingDefaults`: the launch
+flags, then the model's `generation_config.json`, then the built-in fallback
+top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
+the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
+on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
+the model's chat template (or `--format`) writes a `<think>...</think>`
+section before the answer. Same 404 / 400 / 409 as `/api/chat/load`.
+
+### `POST /api/chat/stop`
+
+Body `{"request_id": id}`: cancels the job of the completion request that
+carried that `request_id` (a field the web UI adds; at most 100 bytes), whether
+it is queued, loading, reading the prompt or streaming. Reply `{"now_ms",
+"request_id", "stopped"}`; `stopped` is false when no such reply is queued or
+running. A `request_id` stopped before its request arrived is remembered (the
+last 64): that request then gets the 409 below and starts no job.
+
+### `POST /v1/chat/completions`, `POST /v1/completions`, `GET /v1/models`
+
+ChatServer's OpenAI-style endpoints (`neuralchathttp`, see
+`examples/ChatTerminal/ChatServer.md` for the request fields), served by the
+compute lane. The request's `model` is a catalogue id (absent: as for
+`/api/chat/load`), with the same 404 / 400 / 409 answers. The HTTP thread
+checks the whole request (messages or prompt, `stream`, `stream_options`, `n`,
+the sampling fields, `request_id`) with the handler's own parse routines before
+it submits a job, so a malformed request is a 400 that never unloads or loads a
+model. One call is enough for an outside client: the job loads the model first
+when it is not in memory. A prompt longer than the context window is a 400 with
+`error.code` `context_length_exceeded` (ChatServer adds the same field).
+Each request is one job: `kind` `chat`, title `Chat · <start of the last user
+message>` (`Complete · <prompt>` for `/v1/completions`), detail `N tokens`
+while it writes. Additions to ChatServer's replies, there too:
+`usage.time_to_first_token_ms` and `usage.tokens_per_second` (in the
+`stream_options.include_usage` chunk and in whole replies; `null` when not
+measured). How a request ends:
+
+| Event | Reply |
+| --- | --- |
+| Cancelled while queued, while loading, or while reading the prompt | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`; a job cancelled while queued never runs |
+| Failed before the reply started (load failure) | 500 with the job's sentence |
+| Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
+| The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
+| Submitted after the program began stopping | 503 "The program is stopping and takes no new work. Start it again to continue." (every job submit after `CancelAll` is refused this way) |
+
+A non-streamed reply notices a closed connection only when it is finished.
+`GET /v1/models` lists the chat entries that are on disk
+(`{"id", "object": "model", "created", "owned_by", "name"}`), answered on the
+HTTP thread without touching the engine.
+
+The client splits reasoning from the answer only for a model whose defaults
+say `"reasoning": true`: Qwen thinking templates end the generation prompt with
+`<think>\n`, so the streamed reply is reasoning, then `</think>` (the first one
+outside a fenced code block), then the answer; the server sends the reply
+unchanged.
+
+## Outputs
+
+### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
+
+One route set for the kinds `speech`, `music`, `image`, `upscale`; another
+kind is 404.
+
+```json
+{"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
+ "outputs": [{"id": "20261213-224219-566", "kind": "speech",
+   "file": "20261213-224219-566.wav", "url": "/files/speech/20261213-224219-566.wav",
+   "created_ms": 1797212539566, "bytes": 27644,
+   "checkpoint": {"id": "kokoro-82m", "name": "Kokoro 82M"},
+   "settings": {"text": "The quick brown fox.", "voice": "bf_emma", "speed": 1.3},
+   "info": {"duration_seconds": 0.575, "sample_rate": 24000, "part_count": 1,
+     "voice_name": "Emma", "truncated": false, "skipped_symbols": "",
+     "unknown_word_count": 0}}]}
+```
+
+Newest first (`created_ms`, then id), at most `?limit=N` (1 to 200, default
+50) from position `?offset=N` (default 0); another value is 400. `total` is
+the number of outputs kept. Speech `info`: `truncated` (a part was cut to the
+chunk limit), `skipped_symbols` (phoneme symbols outside the vocab),
+`unknown_word_count` (tokens with letters or digits the G2P left unknown;
+counted by the server from the report's `IsKnown`). A sidecar that cannot be read, names another id or
+file, or whose file is missing is left out. `GET .../<id>` answers
+`{"now_ms", "output"}`; `DELETE .../<id>` deletes the file and the sidecar and
+answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
+and an output a job still writes, are 404.
+
+**Companion files.** A job may write more files of one output beside it,
+`<id>.<extension>` (`TWebUIGenerateJob.AddCompanion`, `CompanionTempName`):
+`Publish` renames them from `.tmp` with the output before it writes the
+sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
+each listed file that is present adds `"<name>_url"` to the item (the Image
+Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`). `DELETE`, the
+cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
+`Discard` deletes every `<id>.*.tmp` of an unpublished id.
+
+## Speak, Music and Image
+
+### `POST /api/speech`
+
+Body `{"text": "...", "voice": "af_heart", "speed": 1.0, "model": "kokoro-82m"}`;
+`voice`, `speed` and `model` are optional (the entry's default voice, its
+`defaults.speed` or 1, the recommended speech entry). The HTTP thread checks
+the request; a refusal is `{"error": {"message", "type", "code"}}`:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `text_empty` | `text` is missing, not a string, or only white space |
+| 400 `text_too_long` | More than 2000 characters (code points; `csWebUISpeechMaxTextChars`) |
+| 400 `voice_unknown` | `voice` is not one of the entry's voice ids |
+| 409 `voice_not_downloaded` | The voice file `voices/<id>.pt` is not on disk |
+| 400 `speed_out_of_range` | `speed` is not a number from 0.5 to 2.0 |
+| 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | `model` is unknown, not a `kokoro` speech entry, or not on disk |
+
+Otherwise it submits a compute job of kind `speech`, titled
+`Speak · <start of the text>`, and answers `{"now_ms", "job"}` at once. The
+job's `result` (see `GET /api/jobs/<id>`) holds
+`checkpoint: {id, name}`, `stage`: `loading` while the checkpoint loads, then
+`generating`, `generating_started_ms` (when the stage became `generating`;
+the client's ETA counts from it), and at the end `output` (the item above).
+While it speaks, the job reports `step` / `step_count` (one step per text part
+of at most 510 phonemes), the detail `Part i of n`, and a fraction that also
+moves after stages A, B and the C decoder of each part. A text without
+words fails with "The text has no words that can be spoken. Type words in
+English, then press Speak again." (`EKokoroNoWords`).
+
+Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
+`{"max_text_chars": 2000, "speed_min": 0.5, "speed_max": 2.0}`
+(`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
+slider range, the text limit and (with `defaults.speed`) the default speed
+from there. Load phases: `Loading <name>`,
+`Reading the voice model`, `Reading the pronunciation dictionaries`,
+`Loaded <name>`.
+
+### `POST /api/music`
+
+Body `{"prompt": "...", "seconds": 10, "model": "musicgen-small", "guidance":
+3, "top_k": 250, "temperature": 1, "seed": 42}`; only `prompt` is required.
+An absent (or `null`) field, `model` included, means the default. The
+advanced defaults are resolved as `MusicGenText --download` does it:
+`CheckpointMusicGenRequest` over the `generation_config.json` of the MusicGen
+folder when it is on disk, else MusicGen's recipe (guidance 3, top-k 250,
+temperature 1); a value of that file outside the limits below gives way to
+the recipe's. An absent `seconds` is the entry's `defaults.seconds` (the
+catalogue loader refuses one outside 5..30), else 10 (`MusicDefaultSeconds`;
+the check does not read `generation_config.json`). `seed` absent or
+`"random"`: the job picks one (`Random` after `Randomize`, on the compute
+thread) and records it in `info.seed`, so sending it back makes the same clip
+again. The KV cache is always on. The HTTP thread checks the request:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `prompt_empty` | `prompt` is missing, not a string, or only white space |
+| 400 `prompt_too_long` | More than 500 characters (code points; `csWebUIMusicMaxPromptChars`) |
+| 400 `seconds_out_of_range` | `seconds` is not a number from 5 to 30 |
+| 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 10 |
+| 400 `top_k_out_of_range` | `top_k` is not a whole number from 0 (always the likeliest code) to 2048 |
+| 400 `temperature_out_of_range` | `temperature` is not a number from 0.1 to 2 |
+| 400 `seed_invalid` | `seed` is not a whole number from 0 to 2147483647 or `"random"` |
+| 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "music model" |
+
+Otherwise it submits a compute job of kind `music`, titled `Music · <start of
+the prompt>`, and answers `{"now_ms", "job"}`. `result` holds `checkpoint`,
+`stage` and `generating_started_ms` as for speech, and at the end `output`:
+`settings` are the checked request (`prompt`, `seconds`, and the advanced
+fields that were sent); `info` is `{"duration_seconds", "sample_rate",
+"frame_count", "step_count", "token_count", "seed", "guidance", "top_k",
+"temperature"}` with the values the session used. Progress: one step per
+MusicGen decode step (frames + codebooks - 1), detail `6 of 10 seconds of
+music made` (both numbers rounded), and after the last decode step `Finishing
+the clip` (EnCodec decode and the WAV). `generating_started_ms` is set again
+at the first decode step, so the time spent reading rebuilt networks does
+not count in the ETA. Load phases: `Loading <name>`, `Reading the settings`, `Running on
+CPU` (or the OpenCL device), `Reading the word list`, then `Reading the
+EnCodec decoder`, `Reading the T5 text encoder`, `Reading the MusicGen
+decoder` (the networks for this request's token and frame counts, so the
+first clip starts at once), `Loaded <name>`. A later request with another
+prompt token count or length makes the session read the T5 encoder and/or
+the MusicGen decoder again (whenever the prompt's token count or the clip
+length changes): the job then adds those phase lines and reports the detail
+`Preparing the model for this request` with no fraction. When such a rebuild
+cannot read its weights, the job fails with the load sentence
+(`CheckpointLoadFailureText`: "... could not be loaded (...). If its files
+are damaged, delete it on the Models screen and download it again.");
+running out of memory says "This computer ran out of memory while making the
+music. Choose a shorter length or a smaller model."; another failure while
+generating says "The music could not be made (...). Change the description
+or choose a shorter length, then press Generate again."
+
+All three generation features share these failure rules in
+`TWebUIGenerateJob`: `EOutOfMemory` is tested first and always gives "This
+computer ran out of memory while <loading the model | making the image |
+making the music | speaking the text>. <a smaller-settings advice>", never the
+damaged-download sentence; any other exception of `LoadCheckpoint`, or of
+`Generate` while the job's `FIsReadingWeights` is set, gives
+`CheckpointLoadFailureText`.
+
+
+Music entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
+500, "seconds_min": 5, "seconds_max": 30, "guidance_min": 1, "guidance_max":
+10, "top_k_min": 0, "top_k_max": 2048, "temperature_min": 0.1,
+"temperature_max": 2, "seed_max": 2147483647}` (`MusicLimitsJSON`), and
+`defaults` with `seconds`, `guidance`, `top_k` and `temperature` resolved as
+above (`MusicDefaultsJSON`): the client holds none of these numbers.
+
+### `POST /api/image`
+
+Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
+"...", "width": 512, "height": 512, "steps": 25, "guidance": 7.5, "seed":
+42, "sampler": "euler", "karras_sigmas": true}`; only `prompt` is required;
+an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
+`name` of one of the entry's size presets (case ignored); without either the
+first preset is used. Text to image only. `seed` absent or `"random"`: the
+job picks one (`PickWebUISeed`, on the compute thread) and records it in
+`info.seed`. The HTTP thread checks the request:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `prompt_empty`, 400 `prompt_too_long` | As for music, with "image" and 1000 characters (`csWebUIImageMaxPromptChars`) |
+| 400 `negative_prompt_invalid`, 400 `negative_prompt_too_long` | `negative_prompt` is not text, or has more than 1000 characters |
+| 400 `size_invalid` | `size` names no preset, `size` comes with `width` or `height`, only one of `width` and `height`, or a side that is not a multiple of `size_multiple` from `side_min` to `side_max` |
+| 400 `size_too_large` | `width` times `height` is above `pixels_max` ("512 × 1024 pixels is more than this model makes well (at most 524288 pixels in all, twice its native size). Choose one of the sizes shown.") |
+| 400 `steps_out_of_range` | `steps` is not a whole number from `steps_min` to 100 |
+| 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 20 |
+| 400 `seed_invalid` | As for music |
+| 400 `sampler_unknown` | `sampler` is not one of `"auto", "dpm++2m", "euler", "ddim", "pndm"` ('"sampler" must be "auto", "dpm++2m", "euler", "ddim" or "pndm". Choose a sampler under Advanced.'); `euler-a`, `dpm++2m-sde` and `lcm` are refused the same way |
+| 400 `karras_sigmas_invalid` | `karras_sigmas` is not true or false |
+| 400 `karras_sigmas_unused` | `karras_sigmas` is true and the sampler that would run does not use it ("DDIM does not use the Karras schedule. Turn "Karras schedule" off, or choose DPM++ 2M or Euler under Advanced."); false is always accepted |
+| 400 `sampler_not_offered` | `sampler` or `karras_sigmas` for a family without a sampler choice, Qwen-Image ("Qwen-Image 2.1 has no sampler choice. Leave "sampler" and "karras_sigmas" out for this model.") |
+| 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
+
+Sampler (Stable Diffusion only; the ids and names are the library's
+`csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
+--sampler` also reads; `csWebUIOfferedSamplerIds` in `uwebuicheckpoints` lists
+the offered ones in page order): `"auto"` is the model's own, the method its
+`scheduler_config.json` names (`TStableDiffusionPipeline.SelectSamplerFromConfig`;
+PNDM for Stable Diffusion 1.5); `dpm++2m`, `euler`, `ddim`, `pndm` choose that
+method. Not offered: `euler-a` and `dpm++2m-sde`, which made broken pictures
+on a real model (owner's decision; `tasklist.md`), and `lcm`, which needs an
+LCM-distilled model or an LCM-LoRA (a distilled model names it as its own).
+An older record that names one of them still shows its name. `sampler` absent: the
+entry's `defaults.sampler`, else `"auto"`. `karras_sigmas` absent: the
+entry's `defaults.karras_sigmas` when the sampler that runs is the entry's
+default sampler, else the model's own `use_karras_sigmas`
+(`ImageSamplerChoice`; as `examples/StableDiffusion --sampler` without
+`--karras-sigmas`). Of the offered ones only DPM++ 2M and Euler use it
+(`csNNetKarrasSamplerMethods`: the methods that step at continuous sigmas).
+The kept pipeline switches between images without reading a file
+(`TWebUIStableDiffusionPipeline.SelectSampler` sets the library pipeline's
+`Sampler` and `KarrasSigmas`, as the example does; no phase line).
+
+Otherwise it submits a compute job of kind `image`, titled `Image · <start
+of the prompt>`; `result` holds `checkpoint`, `stage`,
+`generating_started_ms` and at the end `output`: `settings` are the checked
+request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
+`guidance`, `seed`, `sampler`, `karras_sigmas` when sent), `info` is
+`{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
+"sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
+`steps` the steps asked, `step_count` the denoising passes the pipeline ran
+(`guidance` is the scale the pipeline applied: 1 when guidance was off)
+(PNDM runs one more than asked), `scheduler` the scheduler class of the
+checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
+pipeline names none), `sampler` the id of the method that ran ("auto" is
+recorded as the method it ran, e.g. `pndm`), `sampler_name` its name on the
+page ("DPM++ 2M"), `karras_sigmas` whether it sampled at Karras sigmas (the
+three only for Stable Diffusion), `elapsed_seconds` the time of the whole
+generation.
+The output is a PNG (`SaveImageFromVolumeIntoPNGFile`): RGB for Stable
+Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
+
+Progress: one step per denoising pass with the detail `Step i of n`, where
+`n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
+does not show as "Step 26 of 25"); `Reading the description` while the
+prompt is encoded; `Preparing the model for this request` while a part is
+read before the first step; `Preparing for the new size W × H` (also a
+phase line) while Stable Diffusion rebuilds its networks for a new size;
+`Finishing the image` during the VAE
+decode and the PNG write. `generating_started_ms` is set again at the first
+step. There is no step preview: neither pipeline offers a cheap one.
+
+Load phases: `Loading <name>`, `Reading the settings`, `Running on CPU` (or
+the OpenCL device), `Weights: <format of each part>`, then the parts the
+family keeps, `Loaded <name>`. The
+two families differ only in a `TWebUIImagePipeline` subclass:
+
+| Family | Pipeline | Load | Per image |
+| --- | --- | --- | --- |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included, as `examples/QwenImage` does with `--negative-prompt ""` (it reads the text encoder a second time), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
+
+A part that cannot be read (also one read for an image, Qwen-Image) fails
+the job with `CheckpointLoadFailureText`; running out of memory says "This
+computer ran out of memory while making the image. Choose a smaller size or
+a smaller model."; another failure says "The image could not be made (...).
+Change the description or choose a smaller size, then press Generate again."
+
+Image entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
+1000, "negative_prompt": true, "negative_prompt_needs_guidance": true,
+"size_multiple": 8, "side_min": 8, "side_max": 1024, "pixels_max": 524288,
+"steps_min": 1, "steps_max": 100, "guidance_min": 1, "guidance_max": 20,
+"guidance_doubles_step_time": false, "seed_max": 2147483647, "samplers":
+[{"id": "dpm++2m", "name": "DPM++ 2M", "uses_karras_sigmas": true}, ...],
+"model_sampler": {"id": "pndm", "name": "PNDM", "karras_sigmas": false,
+"notice": ""}}` (`ImageLimitsJSON`; `samplers` is `[]` and `model_sampler`
+absent for Qwen-Image; `model_sampler` is `null` until the checkpoint's
+configs are on disk; its `karras_sigmas` is the config's `use_karras_sigmas`,
+its `notice` the library's `SamplerNotice`, empty unless the config asks for
+something the sampler does not do, e.g. 'scheduler "KDPM2DiscreteScheduler"
+has no sampler here; sampling with DDIM'), and
+`defaults` `{"steps", "guidance", "width", "height"}`, with `"sampler"` and
+`"karras_sigmas"` (the Karras setting the default sampler runs with) for
+Stable Diffusion (`ImageDefaultsJSON`). The size multiple, the native side
+and the model's own sampler with its Karras flag and notice are read once per
+disk state of the entry (`ImageConfigFacts`, one record cached on the entry
+under a lock and read again when the entry's files change), not per request;
+each caller reads the record once.
+Per family (`csWebUIImageFamilies` in `uwebuicheckpoints`):
+
+| | `stable-diffusion` | `qwen-image-2.1` |
+| --- | --- | --- |
+| `size_multiple` | The pipeline's `VaeScaleFactor` from `vae/config.json` when the checkpoint is on disk, else 8 | 32 (`csQwenImage21ImageSideMultiple`) |
+| `steps_min` | 1 | 2 (its README: `--steps 1` fails) |
+| default steps | 25 (`examples/StableDiffusion`) | 18 (`examples/QwenImage`) |
+| default guidance | 7.5 (the pipeline's `GuidanceScale`) | 1 (the pipeline's `GuidanceScale`: no guidance) |
+| native side | The pipeline's `DefaultImageSize` (UNet `sample_size` times `VaeScaleFactor`) when on disk, else 512 | 1024 (its README's default 1024x1024) |
+| `side_max`, `pixels_max` | 2 x the native side, 2 x its square | the same rule: 2048, 2097152 |
+| `negative_prompt_needs_guidance` | true (CFG only above guidance 1) | true (`GuidanceScale` > 1 turns on true CFG) |
+| `guidance_doubles_step_time` | false | true (two transformer passes per step) |
+| `samplers` | DPM++ 2M, Euler, DDIM, PNDM, and the model's own (`"auto"`); Stable Diffusion 1.5's catalogue entry defaults to DPM++ 2M with Karras sigmas (owner's decision), its own is PNDM | none (`[]`) |
+
+The catalogue's `defaults.steps` / `defaults.guidance` replace the family's;
+`width` and `height` are the first size preset. `defaults.sampler` (an id
+above or `"auto"`) and `defaults.karras_sigmas` are read only for a family
+with samplers; the loader refuses them for Qwen-Image, refuses an unknown
+sampler (`euler-a` and `dpm++2m-sde` included), and refuses `karras_sigmas: true` unless the default sampler is one
+that uses it (`"auto"` does not count: the model's own is not known before
+download). The client holds none of
+these numbers.
+
+## Uploads
+
+### `POST /api/uploads`
+
+Sends one image for a later job. The body is the raw bytes of the image file,
+with `Content-Type: application/octet-stream` or `image/<anything>` and a
+`Content-Length`. The page must always set `Content-Type:
+application/octet-stream` itself: `fetch(url, {method: "POST", body: file})`
+sends no type when `file.type` is empty, and a missing type stays refused
+(415). Those two types are not CORS-safelisted, so another site's page could only
+send them after a preflight, which this server never answers; the `Origin`
+check applies too. `multipart/form-data` is refused (415) because a plain
+HTML form on another site can send it.
+
+Reply `{"now_ms": ..., "upload": {"id": "20261214-171702-123", "width": 640,
+"height": 480, "bytes": 81234, "format": "jpeg", "has_alpha": false}}`:
+`bytes` and `format` describe the file as it was sent; `has_alpha` is true
+when a pixel is not fully opaque (then the stored PNG is RGBA). The id uses
+the outputs scheme (`NewWebUITimeId` of `server/uwebuioutputs.pas`).
+
+**Limits** (`server/uwebuiuploads.pas`):
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `csWebUIMaxUploadBytes` | 32 MiB | Largest body; checked on `Content-Length` before the body is read |
+| `csWebUIMaxUploadSide` | 4096 | Longest side in pixels |
+| `csWebUIMaxUploadPixels` | 4,194,304 (2048 × 2048) | Most pixels |
+| `csWebUIMaxWaitingUploads` | 10 | Uploads kept until a job takes them; the oldest goes first |
+| `csWebUIUploadBodyTimeMs` | 120 s | The whole body must arrive within it (408 after); 32 MiB on 127.0.0.1 takes under a second, a remote browser needs about 2.3 Mbit/s |
+| `csWebUIMaxJPEGScans` | 100 | Most scans in a progressive JPEG (decode time; see [`SECURITY.md`](SECURITY.md#uploaded-images)) |
+
+One upload is received, checked and stored at a time: the route's body slot
+is taken before the body is read and given back when the request ends. The
+decode runs on the HTTP thread, not on the compute lane, so an upload never
+waits behind a model job. The pixel limits are a parameter of
+`DecodeUploadedImage` and `TWebUIUploadStore.Add`; a caller may pass smaller
+ones, never larger ones (the store uses the smaller of the two).
+
+**Answers**:
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 200 | Stored | |
+| 400 `upload_empty` | No body | "The request held no image. Choose an image file, then send it again." |
+| 400 `invalid_content_length` | `Content-Length` not plain digits | "The request stated its length in a form this program does not read. Send it again from this program's page." |
+| 400 `body_incomplete` | The body ended before its `Content-Length` | "The image did not arrive completely. Check the connection, then send the image again." |
+| 400 `not_an_image` | No known signature (text, TGA, anything else) | "This file is not an image this program can read. Choose a PNG, JPEG or BMP image." |
+| 400 `image_format_not_accepted` | A known format this program refuses ([`SECURITY.md`](SECURITY.md#uploaded-images)) | "<Kind> cannot be read by this program. Save the image as PNG or JPEG, then choose it again." |
+| 400 `image_damaged` | Structure check failed, or the reader raised | "This image file is damaged or incomplete, so this program cannot read it. Choose another file, or save this image again." |
+| 400 `too_many_pixels` | A side over 4096 | "This image is W × H pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first." |
+| 400 `too_many_pixels` | More than 4,194,304 pixels | "This image is W × H pixels, more than the 4,194,304 pixels (2048 × 2048) this program takes. Choose a smaller image, or make this one smaller first." |
+| 403 | Foreign `Host` or `Origin` | As every route |
+| 405 | Not POST | `Allow: POST` |
+| 411 `length_required` | No `Content-Length`, or chunked | "The request did not state its length. Send the file as one body with a Content-Length header." |
+| 408 `request_timeout` | No byte for 30 s, or the body not whole within 120 s | "The image took longer than 2 minutes to arrive. Choose a smaller image, or check the connection, then send it again." |
+| 413 `request_too_large` | `Content-Length` over 32 MiB | "This file is larger than 32 MB. Choose a smaller image, for example one saved as JPEG." ("MB" as the page writes sizes: 1024 × 1024 bytes) |
+| 415 | Another `Content-Type`, or none | "The image was sent in a form this program does not take. Reload the page, then send the image again." |
+| 429 `busy` | Another upload is in transfer | "Another image is being received. Wait until it has arrived, then send this one again." |
+| 500 `upload_not_saved` | The PNG could not be written | "The image could not be saved in <folder>. Free some disk space or check the folder's rights, then send the image again." |
+
+Which image formats are accepted, and why, is in [`SECURITY.md`](SECURITY.md#uploaded-images).
+
+**Store** (`TWebUIUploadStore`, storage only; the route's transfer slot
+belongs to `TWebUIUploadsFeature`): the image is decoded once, here, and
+written as `<id>.png.tmp`, then renamed to `<id>.png`. At start the server
+deletes the files of `<data>/uploads/` whose names the store writes
+(`<id>.png`, `<id>.png.tmp` with an id of the outputs shape; the names are
+collected first, then deleted) and prints how many; other files, folders and
+anything behind a linked `uploads` folder stay. `Take(Id, Upload)`
+hands an upload to a job once (the job deletes the file when it ends);
+`Discard(Id)` deletes one. Both are thread-safe.
+
+## Image Enlarge
+
+### `POST /api/upscale`
+
+Image Enlarge: makes a picture twice as wide and twice as tall with the CAI
+Super Resolution network (`server/uwebuiupscale.pas`), on the CPU (the
+graphics-card setting does not apply; a change of the engine settings does not
+reload this model, `EngineSettingKinds` is empty). Body, one source:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "cai-super-resolution-2x"}                            // optional
+{"output": {"kind": "image" | "upscale", "id": "<output id>"}, "model": "..."}
+```
+
+`model` absent or null: the recommended `upscale` entry. `name` is the file
+name the user chose, for display only (1 to 255 characters once trimmed, no
+control characters or text-direction marks); it is recorded with an upload
+source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
+compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
+from Image" and "Enlarge · enlarged image" for an output source). Refusals
+(`error.code`), checked in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
+| 400 | `name_invalid` | `name` is not a usable display name |
+| 400 | `source_missing` | neither `upload` nor `output`, or both |
+| 400 | `source_invalid` | `output` is not `{"kind": "image" or "upscale", "id"}`, or `upload` is not a text |
+| 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
+| 404 | `upload_unknown` | no such waiting upload: "This image is no longer on this computer. Choose the image again." |
+| 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
+
+The upload is taken (`TWebUIUploadStore.Take`) last; from then on it is used
+once and deleted when its job ends, whatever the outcome (done, failed,
+cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
+is refused after the take. An output source is copied, never changed.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+`Loaded <name>` (only when the model is not the loaded one: the loaded
+checkpoint keeps one network built at 128 × 128 with the weights, so a
+request reads no model file); each request adds `Reading the image` and
+`Saving the image`. Progress: `step` / `step_count` count the parts (tiles),
+`detail` "Enlarging part 12 of 48"; `generating_started_ms` is reset at the
+first part, so the ETA counts parts only. Stop ends the job at the next part
+and frees the image and the network of that request.
+
+How it computes (as `examples/SuperResolution`): the image is read as RGB(A)
+0..255, the colour mapped to x/64 − 2, the network run in 128 × 128 tiles
+(`TiledNetCompute`, pad 6 input pixels dropped on each inner tile side,
+overlap 0), mapped back with (y + 2) × 64, rounded and clamped to 0..255. Pad
+6 is more than the network's receptive radius of 4.5 input pixels (3 before
+its 2× step, 3 output pixels after it), so the tiles equal the whole-image
+result (the selftest checks 70 × 50 in tiles of 32 against the whole image to
+1e-4, and that pad 1 differs). A side below 128 gets a network of its own
+size with the same weights (no file read), so a small image is computed whole,
+never padded with pixels it does not have. Alpha: when a pixel is not fully
+opaque the alpha channel is resized bilinearly (`MergeColorAndResizedAlpha`,
+shared with `TRRDBNetUpscaler`) and the output is an RGBA PNG; else RGB.
+
+Output: `<id>.png` in `outputs/upscale/` and the decoded input beside it,
+`<id>.input.png` (written by the server: the upload store's PNG, moved, or the
+source output's PNG, copied; the uploaded bytes are never served). The item:
+
+```json
+{"id": "20261214-101500-123", "kind": "upscale", "file": "20261214-101500-123.png",
+ "url": "/files/upscale/20261214-101500-123.png",
+ "input_url": "/files/upscale/20261214-101500-123.input.png",
+ "companions": {"input": "20261214-101500-123.input.png"},
+ "checkpoint": {"id": "cai-super-resolution-2x", "name": "CAI Super Resolution 2×"},
+ "settings": {"source": {"kind": "upload", "name": "photo.jpg"}},
+ "info": {"input_width": 20, "input_height": 12, "width": 40, "height": 24,
+   "scale": 2, "tile_count": 1, "has_alpha": false, "elapsed_seconds": 0.05}}
+```
+
+`settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
+"upscale", "id"}` (an output enlarged again). The newest 200 are kept.
+Failures (job `error`): an image that cannot be read; "This computer ran out
+of memory while enlarging the image. Choose a smaller image."; a damaged or
+other model file ("<name> could not be loaded (the file holds another
+network). Its file <path> comes with this program and may be damaged: install
+the program again."). The loader checks the file's structure line against the
+layers `THistoricalNets.AddCAISuperResolution` builds (class and output size
+of each layer, for the file's input size) before it reads the weights.
+
+The page is described in [`CLIENT.md`](CLIENT.md#image-enlarge).
+
+## Debug
+
+### `POST /api/debug/job` (only with `--debug-endpoints`)
+
+Body (all optional): `{"lane": "compute" | "download", "seconds": 5,
+"fail": false, "indeterminate": false, "title": "..."}`. Creates a fake job
+that counts 100 ms ticks for `seconds` (at most 600) and can be cancelled. On
+the compute lane it reports steps, on the download lane a fraction and a file
+name; `indeterminate` reports neither; `fail` raises halfway. Reply
+`{"now_ms": ..., "job": job}`. Meant for manual and automated UI checks.

@@ -1,0 +1,372 @@
+# Web UI server architecture
+
+How `WebUIServer` is built: the words the code uses, the folders, the threads
+and the compute lane, how the model list changes while the server runs, and
+how to extend the server with a job, a loaded checkpoint or a route. The
+browser code is in [`CLIENT.md`](CLIENT.md). Paths such as `server/` and
+`client/` are relative to the `webui/` folder.
+
+## Contents
+
+- [Words and folders](#words-and-folders)
+- [Threading model](#threading-model)
+- [The model list while the server runs](#the-model-list-while-the-server-runs)
+- [Extending the server](#extending-the-server)
+
+## Words and folders
+
+A **model** is what the page offers for a task, such as "Qwen2.5 0.5B
+Instruct"; the files it is made of are its **checkpoint**. The code and this
+document say checkpoint (ids, classes, units); the visible text says model.
+In JSON, requests name a `model` (`"model": "<id>"`) and replies describe a
+`checkpoint` (`"checkpoint": {...}`, `"checkpoints": [...]`).
+
+`WebUIServer` (Pascal, in `server/`) serves the browser files of `client/` and
+a JSON API; it listens on 127.0.0.1 by default, so only this computer can
+reach it.
+
+| Folder | Holds |
+| --- | --- |
+| `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
+| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify and highlight.js; see [`../DESIGN.md`](../DESIGN.md) and [`CLIENT.md`](CLIENT.md) |
+| `catalogue/` | The model list the server offers: `<task>/<group>.json` (see [`CATALOGUE.md`](CATALOGUE.md)) |
+
+## Threading model
+
+1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
+2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
+3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale) strictly one at a time.
+4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
+5. One download worker thread runs download jobs, beside the compute job.
+
+## The model list while the server runs
+
+Requests, download jobs and compute jobs read the list while an add, rename
+or remove changes it. `TWebUICheckpointCatalogue` keeps the entries as an
+array that never changes once published (`Entries()` returns it under a short
+list lock), with the id index, the snapshot-folder index, `catalogue_version`
+and the `GET /api/catalogue` body. A change holds the scan lock (one change or
+rescan at a time), builds the new array, both indexes and the body, then swaps
+them under the state lock and the list lock (`PublishUserEntries`). An entry
+taken out of the list (removed) is freed only with the catalogue, so a job or
+request that holds it never sees freed memory. A rename changes the listed
+entry in place, so no object is retired and jobs see the new name: only
+`Name`, `GroupName` and `CatalogueObjectText` change. Each name is one pointer
+store, and the old name strings stay referenced (`FRetiredNames`, two short
+strings per rename), so a thread that read the old name holds a live string;
+`CatalogueObjectText` is read only under the scan lock the rename holds.
+`GET /api/catalogue` reads `catalogue_version` (its ETag) and the body in one
+list-lock section.
+Each entry keeps its `/api/catalogue` object as text (`CatalogueObjectText`),
+so the body is one join. The selftest measures one add and one remove at 3000
+entries: 52 to 72 ms and 42 to 87 ms on its 1-CPU machine (new arrays and
+indexes, the 1 MB body, the file written); readers wait only for the pointer
+swap.
+
+## Extending the server
+
+**A job that makes a file** (the usual case): subclass `TWebUIGenerateJob`
+(`server/uwebuioutputs.pas`, see "Generation jobs" below). It loads the
+checkpoint through `BeginCheckpointLoad`, so the slot, the reservation and the
+phases come with it; the subclass supplies only the loader and the step loop:
+
+```pascal
+type
+  TMusicJob = class(TWebUIGenerateJob)
+  protected
+    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint; override;    // builds the session from Local.SourceDirs
+    procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
+      Info: TJSONObject); override;
+  end;
+
+procedure TMusicJob.Generate(Loaded: TWebUILoadedCheckpoint;
+  const FileName: string; Info: TJSONObject);
+begin
+  for StepIndex := 1 to StepCount do
+    ReportStep(StepIndex / StepCount, StepIndex, StepCount, '');  // raises on Stop
+  ... write the WAV to FileName ...
+  Info.Add('seed', Seed);
+end;
+
+JobId := Handler.JobSystem.Submit(TMusicJob.Create('music', 'Music · ' + Prompt,
+  Catalogue, Handler.JobSystem.CheckpointSlot, Store, Entry, Settings, '.wav',
+  Handler.Options.TestStepDelayMs));
+```
+
+**Any other job**: subclass `TWebUIJob` (`server/uwebuijobs.pas`), override
+`Execute`, report with `ReportProgress` and stop at `CheckCancelled`.
+
+An exception ends the job as `failed` with its message. `MarkFinished`
+decides the final state under the job's lock: after a cancel request any
+ending (normal return, `EWebUIJobCancelled`, another exception) counts as
+`cancelled`, and a job cancelled between being taken from the queue and
+`Execute` never runs `Execute`.
+
+**Cancel target**: a job that blocks in a call (a download, a long
+generation) sets a quick `procedure of object` that aborts it:
+
+```pascal
+FFetcher := THubFetcher.Create(...);
+SetCancelTarget(@FFetcher.Cancel);   // called at once if a cancel came already
+try
+  FFetcher.FetchFiles(RepoId, FileNames);
+finally
+  ClearCancelTarget();                // before FFetcher is freed
+  FFetcher.Free;
+end;
+```
+
+`RequestCancel` calls the target under the job's lock, on the first cancel
+request only, so the target cannot run after `ClearCancelTarget` returns.
+
+**Waiting**: `WaitUntilFinished(TimeoutMs: longint): boolean` waits up to
+`TimeoutMs` (negative raises `EArgumentException`; capped at 1 hour); the
+finished event is manual-reset, so any number of threads may wait and every
+later wait returns at once. `WaitUntilFinishedForever()` loops it and returns
+only after the job finished: an HTTP thread that serves its job's reply (chat)
+MUST use it (or the same loop), never return while its job still runs.
+
+**Reusing a job per id**: `TWebUIHeldJobs` (`uwebuijobs`) keeps `SubmitHeld`
+jobs per key under the caller's lock: `ReleaseFinished` drops the finished
+ones (an event sees each first), `Active(Key, SkipCancelRequested)` returns the
+running or queued one to hand out again. The downloads (key: entry id; the
+event records the failure sentence) and the chat loads use it.
+
+**Holding a job**: `Handler.JobSystem.SubmitHeld(Job)` submits it and returns
+it with one extra reference for the caller; `Release` it when done. `Submit`
+returns only the id (the lane may finish and prune the job at once).
+`FindById` also adds a reference. After `Jobs.CancelAll` (the program
+stopping) both raise `EWebUIJobsStopping` and free the job; `HandleRequest`
+answers that exception with 503 and its sentence.
+
+**Job titles**: `WebUIJobTitle(Prefix, Text)` (`uwebuijobs`) gives
+`<Prefix> · <start of Text>`: control characters become spaces, the text is
+cut at a whole UTF-8 character after `csWebUIJobTitleBytes` (48) bytes, with
+`...` when cut.
+
+**The slot from any thread**: `CheckpointSlot.ReadState(StateName, Id)` gives
+the state name of `SnapshotJSON` and the checkpoint id (`''` when empty).
+
+**A loaded checkpoint**: subclass `TWebUILoadedCheckpoint`, free the session
+in `Unload` (safe to call twice; the slot calls `Unload`, then `Free`), and
+pass a factory method
+`function(Job: TWebUIJob; const CheckpointId: string): TWebUILoadedCheckpoint of object`
+to `CheckpointSlot.EnsureLoaded(Self, Id, @Factory)` from a compute job. The
+factory receives the running job, so it can `CheckCancelled`,
+`ReportProgress` and `AddPhase` while it loads.
+
+**Phases**: `AddPhase('Reading weights')` appends one line to the job's
+`phases` list. `EnsureLoaded` itself appends `Unloaded <name>` before it calls
+the factory, so the log always shows the unload before the new load.
+`LastUnloadedName` still names what the last `EnsureLoaded` unloaded.
+
+**Routes**: subclass `TWebUIFeature` (`server/uwebuihttp.pas`) and register in
+`RegisterRoutes`; `WebUIServer.lpr` adds it with `Handler.AddFeature(...)`
+before the server starts. A route is method + path; a path ending in `/` is a
+prefix and the handler receives the rest. The longest match wins.
+
+```pascal
+procedure TWebUICheckpointFeature.RegisterRoutes();
+begin
+  Handler.AddRoute('GET', '/api/catalogue', @HandleCatalogue);
+  Handler.AddRoute('POST', '/api/checkpoints/', @HandleAction);  // <id>/download
+end;
+```
+
+**Catalogue to folders**: the lpr owns one
+`TWebUICheckpointCatalogue` (`server/uwebuicheckpoints.pas`) and passes it to
+the features. A compute job MUST load a catalogue checkpoint through
+`BeginCheckpointLoad`, never through `ResolveLocal` and `EnsureLoaded` on
+their own: under `Catalogue.FilesLock` it reserves the id (a DELETE of it
+answers 409 until the load ends), then resolves the folders, then calls
+`Slot.EnsureLoaded` with the loader. The slot id is the catalogue id. The
+last two arguments are the engine settings values the job read when it
+started and the settings the loader uses (`csWebUIChatEngineSettings`,
+`csWebUIOpenCLEngineSettings` or `[]`): the slot reloads the checkpoint
+when one of those differs from what it was built with.
+
+The list changes while the server runs (models the user adds): read it with
+`Catalogue.Entries()`, an array that never changes, or `FindById`; keep no
+position across calls. An entry object never changes and is never freed while
+the catalogue lives, so a job may keep it; a renamed model is a new object
+with the same id, so look an id up again when the name must be current.
+
+```pascal
+function TChatFeature.BuildChat(Job: TWebUIJob;
+  const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+begin
+  // Local.Entry: the catalogue entry (Family, Defaults, VoiceIds, Sizes);
+  // Local.SourceDirs[i]: the snapshot folder of Local.Entry.Sources[i].
+  Result := TChatCheckpoint.Create(Local.Entry.Id, Local.Entry.Name, Local.SourceDirs[0]);
+end;
+
+procedure TChatJob.Execute();
+var
+  Chat: TChatCheckpoint;
+begin
+  // Raises "<Name> is not downloaded yet. Press Download, ..." when it is not.
+  Chat := TChatCheckpoint(BeginCheckpointLoad(Self, Catalogue,
+    Handler.JobSystem.CheckpointSlot, CheckpointId, @Feature.BuildChat,
+    WebUIDefaultEngineSettings(), []));
+  ...
+end;
+```
+
+Helpers for handlers: `SendJSON`, `SendError`, `ParseJSONObjectBody`
+(`neuralchathttp`; ChatServer parses its bodies with the same function),
+`ParseRequestObject`, `SendJSONWithTime`, `SendMethodNotAllowed`,
+`ServeStaticFile`.
+
+**Chat (`server/uwebuichat.pas`)**: `TWebUIChatFeature` registers the
+`/v1/` routes, `/api/chat/load` and `/api/chat/stop`. The `/v1/` handler checks
+the request and the model on the HTTP thread, hands the parsed request object
+to a `TWebUIChatJob` (which owns it), submits it with `SubmitHeld` and waits with
+`WaitUntilFinishedForever`: the compute lane is the one lock, and the engine
+runs on the compute thread that owns it. The job loads the entry through
+`BeginCheckpointLoad` (the loaded checkpoint is a `TWebUIChatCheckpoint` that
+owns its `TChatEngine`), then makes a `TWebUIChatHTTPHandler` (a
+`TChatHTTPHandler` whose `/v1/models` lists the chat entries on disk) for this
+one request and calls its `HandleChatCompletions` or `HandleCompletions` (the
+endpoint the outer router resolved), which writes the reply into the HTTP
+thread's response. `TChatHTTPHandler` keeps the state of
+one SSE stream in its fields, so one handler per request costs nothing and
+shares no state. The HTTP thread must not return before the job finished.
+When the job ends without having written anything (cancelled while queued,
+failed while loading), the HTTP thread writes the JSON error.
+
+Cancel reaches the engine through two events: `TChatEngine.OnPrefillStep`,
+called before each prefill forward (a window of prompt ids, or one id; the job
+shows the detail `Reading the message`), and `TChatEngine.OnDecodeStep`, called
+once per sampled token before its text reaches `OnToken` (the job counts tokens
+there, the `N tokens` detail). Both raise `EWebUIJobCancelled` when a cancel
+was requested; `GenerateFromIds` resets its live state on that exception as on
+any other, so the next request prefills from a clean cache. Jobs and loaded checkpoints keep
+copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
+so the feature may be freed before the job system.
+
+**Generation jobs (`server/uwebuioutputs.pas`)**: a job that
+makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
+and the generate step; the base class does the rest in `Execute`: it calls
+`BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
+`Loaded <name>`) with the engine settings in force when the job started and
+the settings its `EngineSettingKinds` names (default none; Music and Image:
+`use_graphics_card`, read in `LoadCheckpoint` through `OpenCLChoice` and
+reported back with `NoteOpenCLOutcome`), sets `result.stage`, allocates the output id, passes the
+temporary file name to `Generate`, publishes the file with its sidecar and
+puts it in `result.output`. A failure inside `Generate` becomes
+`GenerateFailureText(Reason)`; a cancel at any point leaves neither a
+published file nor a `.tmp` file.
+
+```pascal
+type
+  TWebUIMusicJob = class(TWebUIGenerateJob)
+  protected
+    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint; override;   // AddPhase per part; raise a plain sentence
+    procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
+      Info: TJSONObject); override;       // write FileName; fill Info
+    function GenerateFailureText(const Reason: string): string; override;
+  end;
+
+procedure TWebUIMusicJob.Generate(Loaded: TWebUILoadedCheckpoint;
+  const FileName: string; Info: TJSONObject);
+begin
+  // Settings: the request's checked settings; Entry: the catalogue entry.
+  for each decoder step: ReportStep(Fraction, StepIndex, StepCount, Detail);
+  ... write the WAV to FileName ...
+  Info.Add('duration_seconds', Seconds);
+end;
+
+```
+
+The POST route of such a job subclasses `TWebUIGenerateFeature`
+(`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
+the body on the HTTP thread (true with the entry and the settings, else the
+status, `error.code` and sentence), `CreateJob` builds the job (which owns the
+settings); the base class parses the body, sends the refusal or submits the
+job and answers `{"now_ms", "job"}`. `FindGenerateEntry(Catalogue,
+RequestObject, Task, ModelWord, ...)` is the shared `model` check
+(`invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded`;
+an absent or `null` `model` is the recommended entry). The checks set their
+refusal with `WebUIRefuse(Status, Code, Text, ...)` and read an optional
+field with `FindRequestValue` (`null` = absent); `IsWebUINumberIn`
+(`uwebuicheckpoints`) checks a number range. Speech, Music and Image share
+`CheckRequestPrompt(RequestObject, Field, EmptyText, TooLongFormat, MaxChars,
+...)` (`<field>_empty`, `<field>_too_long`; `DescriptionEmptyText` and
+`DescriptionTooLongFormat` give the wording of a description),
+`CheckAdvancedNumber` (an optional Advanced number: `<name>_out_of_range`)
+and `CheckRequestSeed` (`seed_invalid`); `PickWebUISeed` picks the seed of a
+request without one. A loaded checkpoint that owns
+one session object is a `specialize TWebUISessionCheckpoint<TSession>`
+(`TWebUISpeechCheckpoint`, `TWebUIMusicCheckpoint`, `TWebUIImageCheckpoint`): `Unload` frees the
+session. The family constants and `IsWebUISpeechEntry` / `IsWebUIMusicEntry`
+are in `uwebuicheckpoints`, next to the limits. A job whose `Generate` spends
+time before its first step (a rebuild) calls `RestartGeneratingClock` there,
+so the ETA counts steps only.
+
+`ReportStep` reports the progress, waits `--test-step-delay`, then raises
+`EWebUIJobCancelled` when Stop was pressed: call it from the library's
+per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
+the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
+(`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+
+**Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
+`TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
+loads a `TKokoroSession` (`neuralkokorosession`, the configuration KokoroTTS
+uses: dictionaries in `<snapshot>/misaki`, voices in `<snapshot>/voices`),
+selects the voice, sets the speed and calls `SpeakTextToWav` on the temporary
+name. Progress and Stop use two events of `TNNetKokoro` (`neuralpretrained`):
+`OnChunk`, which `SynthesizeText` calls before each text part (with the test
+delay), and `OnStage`, which `Synthesize` calls after stage A, stage B and
+the stage C decoder (`StageIndex` 1 to 3 of `KokoroSynthesisStageCount` = 4;
+no test delay). An exception raised in either ends the call and leaves the
+model usable (`TestKokoroTinyChunkAndStageEvents` in
+`tests/TestNeuralPretrained.pas`), so Stop takes effect within one stage of
+one part. The voices of an entry (`voices` in
+`GET /api/checkpoints/<id>`, from `SpeechVoicesJSON`) carry display names by the
+KokoroTTS README rules: the first letter of the id is the accent (`a`
+American, `b` British), the second the gender (`f` female, `m` male), the
+rest after `_` the name.
+
+**Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
+`POST /api/music`; `CheckMusicRequest` holds the checks and
+`MusicRequestFromSettings` turns the settings into a `TMusicGenRequest`
+(`MusicCheckpointRequest`, then the values sent). `TWebUIMusicJob` builds a
+`TMusicGenSession` (`neuralmusicgensession`) from the entry's three snapshot
+folders in `MusicGenSessionFiles` order (`MusicGenSessionOptionsFromDirs`),
+then calls `GenerateToWav` on the temporary name. Progress and Stop use two
+session events: `OnStep` (after each decode step: `ReportStep`, so the test
+delay and the cancel check) and `OnBuild` (before the session reads the
+weights of a part: a phase line, the `Preparing` detail and `ReportStep`;
+it also marks the job so a failure gets the load sentence).
+Stop never calls `TMusicGenSession.Cancel`: its flag is cleared only when a
+`Generate*` call exits, so a cancel target that fired between two requests
+would cancel the next one. `EWebUIJobCancelled` raised inside either event
+ends `GenerateToWav`, whose `finally` frees its buffers; the session keeps
+its built networks and the next request runs normally (covered by the
+selftest: the same 5 s seed-7 request after a Stop builds nothing and gives
+the clip made before the Stop, byte for byte; and by
+`TestFailedBuildKeepsBuiltNetworks`: an exception from `OnBuild` leaves the
+earlier networks serving the earlier counts).
+
+**Image (`server/uwebuiimage.pas`)**: `TWebUIImageFeature` serves
+`POST /api/image`; `CheckImageRequest` holds the checks. One job class,
+`TWebUIImageJob`, drives one pipeline object through the small
+`TWebUIImagePipeline` abstraction (`Create(Folder, Options)` reads the configs
+and selects the OpenCL device, `Load`, `Generate(Prompt, NegativePrompt,
+Width, Height, StepCount, Guidance, Seed, Image)`, `SchedulerName`, and the
+events `OnStage` and `OnStep`); `TWebUIStableDiffusionPipeline` and
+`TWebUIQwenImagePipeline` translate their library pipeline's `OnPhase` and
+`OnStep` into those events (`CreateWebUIImagePipeline(Family, ...)` picks
+one). The job turns a stage into a phase line and a detail through
+`ReportStep` (so the test delay and Stop apply), restarts the generating
+clock at the first step, and writes the PNG with
+`SaveImageFromVolumeIntoPNGFile` (`neuraldatasets`), which writes PNG
+whatever the extension (the temporary name ends in `.png.tmp`;
+`SaveImageFromVolumeIntoFile` calls it for `.png`). The selftest runs
+both families on the repository's tiny random-weight checkpoints
+(`tests/fixtures/tiny_sd15`, `tests/fixtures/tiny_qwenimage21`); the tiny
+Qwen-Image has no `processor/tokenizer.json`, so the selftest copies
+`tests/fixtures/tiny_wordpiece_tokenizer.json` there (255 ids, below its
+text encoder's 300): Qwen's own BPE tokenizer is not exercised.

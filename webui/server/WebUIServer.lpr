@@ -12,7 +12,7 @@ listens on 127.0.0.1 by default, so only this computer can reach it.
 The job system (webui/server/uwebuijobs.pas) runs compute jobs one at a time
 on one worker thread and downloads on a second one; the HTTP side
 (webui/server/uwebuihttp.pas) is threaded and only submits jobs and reads
-snapshots. webui/README.md lists the endpoints and their JSON.
+snapshots. webui/docs/API.md lists the endpoints and their JSON.
 
 Ctrl+C (SIGINT) or SIGTERM stops the program: running jobs are cancelled,
 then the server and the job threads end. A second Ctrl+C ends it at once.

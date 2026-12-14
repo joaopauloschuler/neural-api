@@ -14,12 +14,12 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
-| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `README.md` |
+| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `docs/CLIENT.md` |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
-| `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js` | The shared part of Speak, Music, Image and Image Enlarge (`webui.createTaskScreen`), the Speak, Music, Image and Image Enlarge screens; see `README.md` "Task screens" |
+| `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js` | The shared part of Speak, Music, Image and Image Enlarge (`webui.createTaskScreen`), the Speak, Music, Image and Image Enlarge screens; see `docs/CLIENT.md` "Task screens" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -734,7 +734,7 @@ screen opens from another screen, not on a move inside it.
   per entry on request (`GET /api/checkpoints/<id>`, for the model each task
   screen uses).
 - Per image checkpoint: up to three size presets (name, width, height).
-- Image Enlarge (`POST /api/upscale`, `webui/README.md`): the limits of the
+- Image Enlarge (`POST /api/upscale`, `webui/docs/API.md`): the limits of the
   input in pixels (`limits.pixels_max`, `side_max`) and the upload file size
   (`upload_bytes_max`), never memory; the result item with `url`,
   `input_url` and `info` (input and output sizes, `has_alpha`, `tile_count`,
@@ -748,8 +748,8 @@ screen opens from another screen, not on a move inside it.
   reasoning section from the answer at the first `</think>` outside a fenced
   code block (an opening `<think>` is optional, because Qwen thinking
   templates put it in the prompt).
-- Add a model from Hugging Face (chat only; `webui/README.md`, "Models the
-  user adds", has the examples and every sentence). The dialog asks for one
+- Add a model from Hugging Face (chat only; `webui/docs/API.md`, "Models", has the examples and every
+  sentence; `webui/docs/CATALOGUE.md`, "Models the user adds", the rules). The dialog asks for one
   text, the model name or the address of its Hugging Face page, and sends it
   as it was typed:
   - `POST /api/hub/inspect` `{"model"}` reads the repository and changes

@@ -3,7 +3,7 @@
  * form memory and validation, submit, the screen state while the job loads
  * and generates, progress, Stop, errors, the result area and the recent list
  * of GET /api/outputs/<kind>. Each screen script calls
- * webui.createTaskScreen(config) once; see README.md "Task screens".
+ * webui.createTaskScreen(config) once; see docs/CLIENT.md "Task screens".
  */
 (function () {
   'use strict';
@@ -16,7 +16,7 @@
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
 
-  // config: see README.md "Task screens"; every key not marked optional is required.
+  // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
     var prefix = config.screen;
     var screen = byId('screen-' + prefix);

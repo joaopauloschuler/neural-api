@@ -326,13 +326,13 @@ type
     // EWebUICatalogueError naming SourceName, the entry and the field.
     procedure LoadFromJSONText(const Text, SourceName: string);
     procedure LoadFromFile(const FileName: string);
-    // Every <task>/<group>.json below Folder (README "Model list" gives the order).
+    // Every <task>/<group>.json below Folder (docs/CATALOGUE.md gives the order).
     procedure LoadFromFolder(const Folder: string);
     // LoadFromFolder for a folder, else LoadFromFile. Drops the added entries:
     // call LoadAddedModels after it.
     procedure LoadFromPath(const Path: string);
     // Lists the models of FileName (<data>/added-models.json) after the
-    // catalogue path's; one line per problem (README "Models the user adds").
+    // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
