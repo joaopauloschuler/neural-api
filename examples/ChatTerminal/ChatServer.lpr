@@ -114,11 +114,6 @@ uses
   neuralvolume, neuralchat, neuralchatengine, neuralchathttp, neuralpretrained,
   neuraldecision, neuralanyjev, neuraldecisionheads;
 
-const
-  // Conversation slots when --kv-slots is not given: alternating clients
-  // resume their own conversation instead of re-prefilling it.
-  csChatServerDefaultKVSlots = 4;
-
 type
   // The --decision-* flags: which scorer answers /v1/systemone and how.
   TDecisionServerOptions = record
@@ -375,11 +370,10 @@ begin
       else ChatArgs.Add(Arg);
       Inc(ArgPos);
     end;
-    Result := ParseArgs(ChatArgs, Opt);
+    Result := ParseChatServerArgs(ChatArgs, Opt);
   finally
     ChatArgs.Free;
   end;
-  Opt.DefaultKVSlots := csChatServerDefaultKVSlots;
   if DecisionError = '' then
   begin
     if (DecisionOpt.AdapterDir <> '') and (AnyJevFlag <> '') then

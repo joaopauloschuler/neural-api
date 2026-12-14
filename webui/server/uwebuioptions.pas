@@ -29,7 +29,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils;
+  Classes, SysUtils, neuralchatengine;
 
 const
   csWebUIProgramName = 'WebUIServer';
@@ -42,6 +42,12 @@ const
   csWebUIOutputsFolder = 'outputs';
   // The checkpoint catalogue below the repository folder.
   csWebUICatalogueRelativePath = 'webui/checkpoints.json';
+  // ChatServer flags the web UI takes for every chat checkpoint it loads
+  // (ParseChatServerArgs reads them): without a value, then with one.
+  csWebUIChatFlags: array[0..6] of string = ('--fp32', '--int8', '--int4',
+    '--kv-int8', '--kv-fp32', '--gpu', '--cpu');
+  csWebUIChatValueFlags: array[0..3] of string = ('--ctx', '--max-threads',
+    '--gpu-platform', '--gpu-device');
 
 type
   TWebUIOptions = record
@@ -53,7 +59,12 @@ type
     CatalogueFile: string;   // absolute; the checkpoint catalogue
     // Test hook: downloads go to this server instead of huggingface.co.
     TestHubEndpoint: string;
+    // Test hook: the chat job waits this long after each token and each
+    // prompt window (UI checks).
+    TestChatTokenDelayMs: integer;
     DebugEndpoints: boolean;
+    // Launch options of every chat checkpoint load (ModelDir empty).
+    ChatOptions: TChatOptions;
     ShowHelp: boolean;
     SelfTest: boolean;
     ErrorMsg: string;        // set when ParseWebUIOptions returns false
@@ -147,127 +158,166 @@ var
       Opt.ErrorMsg := Flag + ' needs a value';
   end;
 
+  function IsListed(const Names: array of string): boolean;
+  var
+    NamePos: integer;
+  begin
+    for NamePos := 0 to High(Names) do
+      if Names[NamePos] = Flag then Exit(true);
+    Result := false;
+  end;
+
 var
   Value: string;
   PortNumber: integer;
+  ChatArgs: TStringList;
 begin
   Result := false;
-  Opt.Host := csWebUIDefaultHost;
-  Opt.Port := csWebUIDefaultPort;
-  Opt.CheckpointDir := '';
-  Opt.DataDir := '';
-  Opt.ClientDir := '';
-  Opt.CatalogueFile := '';
-  Opt.TestHubEndpoint := '';
-  Opt.DebugEndpoints := false;
-  Opt.ShowHelp := false;
-  Opt.SelfTest := false;
-  Opt.ErrorMsg := '';
-  ArgPos := 0;
-  while ArgPos < Args.Count do
-  begin
-    Flag := Args[ArgPos];
-    if (Flag = '--help') or (Flag = '-h') then Opt.ShowHelp := true
-    else if Flag = '--selftest' then Opt.SelfTest := true
-    else if Flag = '--debug-endpoints' then Opt.DebugEndpoints := true
-    else if Flag = '--host' then
+  ChatArgs := TStringList.Create;
+  try
+    Opt.Host := csWebUIDefaultHost;
+    Opt.Port := csWebUIDefaultPort;
+    Opt.CheckpointDir := '';
+    Opt.DataDir := '';
+    Opt.ClientDir := '';
+    Opt.CatalogueFile := '';
+    Opt.TestHubEndpoint := '';
+    Opt.TestChatTokenDelayMs := 0;
+    Opt.DebugEndpoints := false;
+    Opt.ShowHelp := false;
+    Opt.SelfTest := false;
+    Opt.ErrorMsg := '';
+    ArgPos := 0;
+    while ArgPos < Args.Count do
     begin
-      if not TakeValue(Value) then exit;
-      if Value = '' then
+      Flag := Args[ArgPos];
+      if (Flag = '--help') or (Flag = '-h') then Opt.ShowHelp := true
+      else if Flag = '--selftest' then Opt.SelfTest := true
+      else if Flag = '--debug-endpoints' then Opt.DebugEndpoints := true
+      else if Flag = '--host' then
       begin
-        Opt.ErrorMsg := '--host needs an address such as 127.0.0.1';
+        if not TakeValue(Value) then exit;
+        if Value = '' then
+        begin
+          Opt.ErrorMsg := '--host needs an address such as 127.0.0.1';
+          exit;
+        end;
+        Opt.Host := Value;
+      end
+      else if Flag = '--port' then
+      begin
+        if not TakeValue(Value) then exit;
+        PortNumber := StrToIntDef(Value, -1);
+        if (PortNumber < 1) or (PortNumber > 65535) then
+        begin
+          Opt.ErrorMsg := '--port must be a number from 1 to 65535, not "' +
+            Value + '"';
+          exit;
+        end;
+        Opt.Port := PortNumber;
+      end
+      else if Flag = '--checkpoint-dir' then
+      begin
+        if not TakeValue(Value) then exit;
+        Opt.CheckpointDir := ExpandFileName(Value);
+      end
+      else if Flag = '--data-dir' then
+      begin
+        if not TakeValue(Value) then exit;
+        Opt.DataDir := ExpandFileName(Value);
+      end
+      else if Flag = '--client-dir' then
+      begin
+        if not TakeValue(Value) then exit;
+        Opt.ClientDir := ExpandFileName(Value);
+        if not FileExists(IncludeTrailingPathDelimiter(Opt.ClientDir) +
+          'index.html') then
+        begin
+          Opt.ErrorMsg := '--client-dir ' + Opt.ClientDir +
+            ' has no index.html; give the webui/client folder of the repository';
+          exit;
+        end;
+      end
+      else if Flag = '--catalogue' then
+      begin
+        if not TakeValue(Value) then exit;
+        Opt.CatalogueFile := ExpandFileName(Value);
+        if not FileExists(Opt.CatalogueFile) then
+        begin
+          Opt.ErrorMsg := '--catalogue ' + Opt.CatalogueFile + ' does not exist';
+          exit;
+        end;
+      end
+      else if Flag = '--test-hub-endpoint' then
+      begin
+        if not TakeValue(Value) then exit;
+        if (Pos('http://', Value) <> 1) and (Pos('https://', Value) <> 1) then
+        begin
+          Opt.ErrorMsg := '--test-hub-endpoint needs an http:// address, not "' +
+            Value + '"';
+          exit;
+        end;
+        Opt.TestHubEndpoint := Value;
+      end
+      else if Flag = '--test-chat-token-delay' then
+      begin
+        if not TakeValue(Value) then exit;
+        Opt.TestChatTokenDelayMs := StrToIntDef(Value, -1);
+        if (Opt.TestChatTokenDelayMs < 0) or (Opt.TestChatTokenDelayMs > 10000) then
+        begin
+          Opt.ErrorMsg := '--test-chat-token-delay needs milliseconds from 0 to' +
+            ' 10000, not "' + Value + '"';
+          exit;
+        end;
+      end
+      else if IsListed(csWebUIChatFlags) then ChatArgs.Add(Flag)
+      else if IsListed(csWebUIChatValueFlags) then
+      begin
+        if not TakeValue(Value) then exit;
+        ChatArgs.Add(Flag);
+        ChatArgs.Add(Value);
+      end
+      else
+      begin
+        Opt.ErrorMsg := 'unknown option "' + Flag + '"';
         exit;
       end;
-      Opt.Host := Value;
-    end
-    else if Flag = '--port' then
+      Inc(ArgPos);
+    end;
+    if not ParseChatServerArgs(ChatArgs, Opt.ChatOptions) then
     begin
-      if not TakeValue(Value) then exit;
-      PortNumber := StrToIntDef(Value, -1);
-      if (PortNumber < 1) or (PortNumber > 65535) then
-      begin
-        Opt.ErrorMsg := '--port must be a number from 1 to 65535, not "' +
-          Value + '"';
-        exit;
-      end;
-      Opt.Port := PortNumber;
-    end
-    else if Flag = '--checkpoint-dir' then
-    begin
-      if not TakeValue(Value) then exit;
-      Opt.CheckpointDir := ExpandFileName(Value);
-    end
-    else if Flag = '--data-dir' then
-    begin
-      if not TakeValue(Value) then exit;
-      Opt.DataDir := ExpandFileName(Value);
-    end
-    else if Flag = '--client-dir' then
-    begin
-      if not TakeValue(Value) then exit;
-      Opt.ClientDir := ExpandFileName(Value);
-      if not FileExists(IncludeTrailingPathDelimiter(Opt.ClientDir) +
-        'index.html') then
-      begin
-        Opt.ErrorMsg := '--client-dir ' + Opt.ClientDir +
-          ' has no index.html; give the webui/client folder of the repository';
-        exit;
-      end;
-    end
-    else if Flag = '--catalogue' then
-    begin
-      if not TakeValue(Value) then exit;
-      Opt.CatalogueFile := ExpandFileName(Value);
-      if not FileExists(Opt.CatalogueFile) then
-      begin
-        Opt.ErrorMsg := '--catalogue ' + Opt.CatalogueFile + ' does not exist';
-        exit;
-      end;
-    end
-    else if Flag = '--test-hub-endpoint' then
-    begin
-      if not TakeValue(Value) then exit;
-      if (Pos('http://', Value) <> 1) and (Pos('https://', Value) <> 1) then
-      begin
-        Opt.ErrorMsg := '--test-hub-endpoint needs an http:// address, not "' +
-          Value + '"';
-        exit;
-      end;
-      Opt.TestHubEndpoint := Value;
-    end
-    else
-    begin
-      Opt.ErrorMsg := 'unknown option "' + Flag + '"';
+      Opt.ErrorMsg := Opt.ChatOptions.ErrorMsg;
       exit;
     end;
-    Inc(ArgPos);
-  end;
-  if Opt.DataDir = '' then Opt.DataDir := WebUIDefaultDataDir();
-  // --help and --selftest need no client folder.
-  if (Opt.ClientDir = '') and not (Opt.ShowHelp or Opt.SelfTest) then
-  begin
-    Opt.ClientDir := WebUIDefaultClientDir();
-    if Opt.ClientDir = '' then
+    if Opt.DataDir = '' then Opt.DataDir := WebUIDefaultDataDir();
+    // --help and --selftest need no client folder.
+    if (Opt.ClientDir = '') and not (Opt.ShowHelp or Opt.SelfTest) then
     begin
-      Opt.ErrorMsg := 'cannot find the browser files (webui/client/index.html)' +
-        ' below the current folder or the program''s folder; start the' +
-        ' program from the repository folder or pass --client-dir';
-      exit;
+      Opt.ClientDir := WebUIDefaultClientDir();
+      if Opt.ClientDir = '' then
+      begin
+        Opt.ErrorMsg := 'cannot find the browser files (webui/client/index.html)' +
+          ' below the current folder or the program''s folder; start the' +
+          ' program from the repository folder or pass --client-dir';
+        exit;
+      end;
     end;
-  end;
-  if (Opt.CatalogueFile = '') and not (Opt.ShowHelp or Opt.SelfTest) then
-  begin
-    Opt.CatalogueFile := WebUIDefaultCatalogueFile();
-    if Opt.CatalogueFile = '' then
+    if (Opt.CatalogueFile = '') and not (Opt.ShowHelp or Opt.SelfTest) then
     begin
-      Opt.ErrorMsg := 'cannot find the model list (' +
-        csWebUICatalogueRelativePath + ') below the current folder or the' +
-        ' program''s folder; start the program from the repository folder or' +
-        ' pass --catalogue';
-      exit;
+      Opt.CatalogueFile := WebUIDefaultCatalogueFile();
+      if Opt.CatalogueFile = '' then
+      begin
+        Opt.ErrorMsg := 'cannot find the model list (' +
+          csWebUICatalogueRelativePath + ') below the current folder or the' +
+          ' program''s folder; start the program from the repository folder or' +
+          ' pass --catalogue';
+        exit;
+      end;
     end;
+    Result := true;
+  finally
+    ChatArgs.Free;
   end;
-  Result := true;
 end;
 
 procedure PrintWebUIUsage();
@@ -294,8 +344,20 @@ begin
   WriteLn('  --test-hub-endpoint URL  download from this test server instead of');
   WriteLn('                         huggingface.co and GitHub (for UI checks)');
   WriteLn('  --debug-endpoints      enable POST /api/debug/job (fake jobs for UI checks)');
+  WriteLn('  --test-chat-token-delay MS  wait MS after each chat token and each');
+  WriteLn('                         prompt window (for UI checks)');
   WriteLn('  --selftest             run the offline checks and exit');
   WriteLn('  --help                 show this text');
+  WriteLn;
+  WriteLn('Chat model options (ChatServer''s flags and defaults; every chat model):');
+  WriteLn('  --int8 | --int4 | --fp32  weight storage (default int8)');
+  WriteLn('  --kv-int8 | --kv-fp32  KV cache storage (default: int8 unless --fp32)');
+  WriteLn('  --ctx N                context length in tokens (default: the model''s,');
+  WriteLn('                         at most 32768)');
+  WriteLn('  --max-threads N        CPU threads (default: all)');
+  WriteLn('  --gpu | --cpu          OpenCL offload on or off (default: on when built');
+  WriteLn('                         with OpenCL)');
+  WriteLn('  --gpu-platform N, --gpu-device N  OpenCL platform and device (default 0)');
 end;
 
 end.

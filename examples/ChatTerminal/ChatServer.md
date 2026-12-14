@@ -56,12 +56,19 @@ the server is text-only. With
 Server-Sent Events - one `data:` chunk per decoded token, a
 `finish_reason` chunk, then `data: [DONE]`.
 `"stream_options": {"include_usage": true}` appends the usage chunk.
+Every `usage` object (streamed or not) has the OpenAI fields
+`prompt_tokens`, `completion_tokens` and `total_tokens`, plus two of this
+server: `time_to_first_token_ms` (prompt prefill until the first reply token)
+and `tokens_per_second` (decode speed after the first token); each is `null`
+when the reply had too few tokens to measure it.
 Only a literal JSON boolean is accepted for `stream` (a `"true"` string
 is a 400, never a mis-parsed hang), and `"n"` other than 1 is rejected.
 Response headers go out with the first token, so pre-generation failures
-(bad template, context overflow) are still ordinary JSON 400s; if the
-client disconnects mid-stream, generation aborts and the engine
-invalidates its KV cache so the next request decodes cleanly.
+(bad template, context overflow) are still ordinary JSON 400s; a context
+overflow also carries `"code": "context_length_exceeded"` in its `error`
+object. If the client disconnects mid-stream (also while the headers are
+being written), generation aborts and the engine invalidates its KV cache
+so the next request decodes cleanly.
 Request fields `temperature`, `top_p`,
 `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`,
 `presence_penalty` and `max_tokens`/`max_completion_tokens` override the

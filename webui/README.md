@@ -48,6 +48,13 @@ bin/x86_64-linux/bin/WebUIServer
 | `--catalogue FILE` | The model list (below). Default: `webui/checkpoints.json`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the entry and the field |
 | `--debug-endpoints` | Enables `POST /api/debug/job` (below). Off by default |
 | `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
+| `--int8`, `--int4`, `--fp32` | Weight storage of every chat model the program loads. Default `--int8` (ChatServer's flags and defaults, parsed by `ParseChatServerArgs`) |
+| `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 with `--fp32` |
+| `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
+| `--max-threads N` | CPU threads of a chat reply. Default: all |
+| `--gpu`, `--cpu` | OpenCL offload of chat models on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
+| `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
+| `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
 | `--selftest` | Offline checks (no checkpoint, no internet); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
@@ -65,7 +72,7 @@ validation, not a login: anyone who can reach the port can use the UI.
 | Check | Answer |
 | --- | --- |
 | `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
-| Body over 1 MiB (`Content-Length`; the body is not read) | 413 |
+| Body over 1 MiB (`Content-Length`; the body is not read) | 413, `error.code` `request_too_large` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
 | Not GET/HEAD, a body, and a `Content-Type` that does not start with `application/json` | 415 |
 
@@ -295,6 +302,80 @@ absolute path at start, so these comparisons hold for a relative
 `{"now_ms", "job"}`: a compute-lane job (`kind` `load`, "Free memory") that
 empties the checkpoint slot.
 
+### `POST /api/chat/load`
+
+Body `{"model": id}` (absent: the chat model in memory, else the recommended
+one). Loads a catalogue entry of family `chat-engine` on the compute lane.
+Replies `{"now_ms", "model": id, "loaded": true, "job": null}` when that model
+is already in memory, else `{"now_ms", "model", "loaded": false, "job"}` with
+the load job (`kind` `load`, title `Load <name>`); a second request while it
+runs returns the same job, unless that job's cancel was requested: then a new
+load job queues behind it. The job's `phases` are `Unloaded <name>` (when
+another model was in memory), `Loading <name>`, the engine's load notices
+without their brackets, then `Loaded <name>`. Unknown id: 404; an entry of
+another task or family: 400; not or partly downloaded: 409 with the
+`ResolveLocal` sentence ("<name> is not downloaded yet. Press Download, ...").
+
+### `GET /api/chat/defaults/<id>`
+
+`{"now_ms", "model", "defaults": {"temperature", "top_p", "top_k", "min_p",
+"repetition_penalty", "frequency_penalty", "presence_penalty", "max_tokens"}}`:
+the values a reply of that chat model uses for the fields a request leaves
+out, resolved like `LoadModel` does (`ApplyModelSamplingDefaults`: the launch
+flags, then the model's `generation_config.json`, then the built-in fallback
+top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
+the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
+on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
+the model's chat template (or `--format`) writes a `<think>...</think>`
+section before the answer. Same 404 / 400 / 409 as `/api/chat/load`.
+
+### `POST /api/chat/stop`
+
+Body `{"request_id": id}`: cancels the job of the completion request that
+carried that `request_id` (a field the web UI adds; at most 100 bytes), whether
+it is queued, loading, reading the prompt or streaming. Reply `{"now_ms",
+"request_id", "stopped"}`; `stopped` is false when no such reply is queued or
+running. A `request_id` stopped before its request arrived is remembered (the
+last 64): that request then gets the 409 below and starts no job.
+
+### `POST /v1/chat/completions`, `POST /v1/completions`, `GET /v1/models`
+
+ChatServer's OpenAI-style endpoints (`neuralchathttp`, see
+`examples/ChatTerminal/ChatServer.md` for the request fields), served by the
+compute lane. The request's `model` is a catalogue id (absent: as for
+`/api/chat/load`), with the same 404 / 400 / 409 answers. The HTTP thread
+checks the whole request (messages or prompt, `stream`, `stream_options`, `n`,
+the sampling fields, `request_id`) with the handler's own parse routines before
+it submits a job, so a malformed request is a 400 that never unloads or loads a
+model. One call is enough for an outside client: the job loads the model first
+when it is not in memory. A prompt longer than the context window is a 400 with
+`error.code` `context_length_exceeded` (ChatServer adds the same field).
+Each request is one job: `kind` `chat`, title `Chat · <start of the last user
+message>` (`Complete · <prompt>` for `/v1/completions`), detail `N tokens`
+while it writes. Additions to ChatServer's replies, there too:
+`usage.time_to_first_token_ms` and `usage.tokens_per_second` (in the
+`stream_options.include_usage` chunk and in whole replies; `null` when not
+measured). How a request ends:
+
+| Event | Reply |
+| --- | --- |
+| Cancelled while queued, while loading, or while reading the prompt | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`; a job cancelled while queued never runs |
+| Failed before the reply started (load failure) | 500 with the job's sentence |
+| Cancelled from the jobs list or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
+| The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
+| Submitted after the program began stopping | 503 "The program is stopping and takes no new work. Start it again to continue." (every job submit after `CancelAll` is refused this way) |
+
+A non-streamed reply notices a closed connection only when it is finished.
+`GET /v1/models` lists the chat entries that are on disk
+(`{"id", "object": "model", "created", "owned_by", "name"}`), answered on the
+HTTP thread without touching the engine.
+
+The client splits reasoning from the answer only for a model whose defaults
+say `"reasoning": true`: Qwen thinking templates end the generation prompt with
+`<think>\n`, so the streamed reply is reasoning, then `</think>` (the first one
+outside a fenced code block), then the answer; the server sends the reply
+unchanged.
+
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 
 Body (all optional): `{"lane": "compute" | "download", "seconds": 5,
@@ -372,7 +453,17 @@ MUST use it (or the same loop), never return while its job still runs.
 **Holding a job**: `Handler.JobSystem.SubmitHeld(Job)` submits it and returns
 it with one extra reference for the caller; `Release` it when done. `Submit`
 returns only the id (the lane may finish and prune the job at once).
-`FindById` also adds a reference.
+`FindById` also adds a reference. After `Jobs.CancelAll` (the program
+stopping) both raise `EWebUIJobsStopping` and free the job; `HandleRequest`
+answers that exception with 503 and its sentence.
+
+**Job titles**: `WebUIJobTitle(Prefix, Text)` (`uwebuijobs`) gives
+`<Prefix> · <start of Text>`: control characters become spaces, the text is
+cut at a whole UTF-8 character after `csWebUIJobTitleBytes` (48) bytes, with
+`...` when cut.
+
+**The slot from any thread**: `CheckpointSlot.ReadState(StateName, Id)` gives
+the state name of `SnapshotJSON` and the checkpoint id (`''` when empty).
 
 **A loaded checkpoint**: subclass `TWebUILoadedCheckpoint`, free the session
 in `Unload` (safe to call twice; the slot calls `Unload`, then `Free`), and
@@ -433,16 +524,32 @@ Helpers for handlers: `SendJSON`, `SendError`, `ParseJSONObjectBody`
 `ParseRequestObject`, `SendJSONWithTime`, `SendMethodNotAllowed`,
 `ServeStaticFile`.
 
-**Chat (step 7)**: the web UI handler owns a `TChatHTTPHandler` instead of
-descending from it. `TChatHTTPHandler` keeps the state of one SSE stream in
-its fields and drives the single KV-cache session of its engine, so it serves
-one request at a time, while the web UI handler serves many threads at once
-and must work with no chat checkpoint loaded. Step 7 registers `/v1/` routes
-whose handler submits a compute job that calls
-`ChatHandler.RouteRequest(ARequest, AResponse)` and then waits with
+**Chat (`server/uwebuichat.pas`)**: `TWebUIChatFeature` registers the
+`/v1/` routes, `/api/chat/load` and `/api/chat/stop`. The `/v1/` handler checks
+the request and the model on the HTTP thread, hands the parsed request object
+to a `TWebUIChatJob` (which owns it), submits it with `SubmitHeld` and waits with
 `WaitUntilFinishedForever`: the compute lane is the one lock, and the engine
-runs on the compute thread that owns it. The HTTP thread must not return
-before the job finished, because the job writes into that thread's response.
+runs on the compute thread that owns it. The job loads the entry through
+`BeginCheckpointLoad` (the loaded checkpoint is a `TWebUIChatCheckpoint` that
+owns its `TChatEngine`), then makes a `TWebUIChatHTTPHandler` (a
+`TChatHTTPHandler` whose `/v1/models` lists the chat entries on disk) for this
+one request and calls its `HandleChatCompletions` or `HandleCompletions` (the
+endpoint the outer router resolved), which writes the reply into the HTTP
+thread's response. `TChatHTTPHandler` keeps the state of
+one SSE stream in its fields, so one handler per request costs nothing and
+shares no state. The HTTP thread must not return before the job finished.
+When the job ends without having written anything (cancelled while queued,
+failed while loading), the HTTP thread writes the JSON error.
+
+Cancel reaches the engine through two events: `TChatEngine.OnPrefillStep`,
+called before each prefill forward (a window of prompt ids, or one id; the job
+shows the detail `Reading the message`), and `TChatEngine.OnDecodeStep`, called
+once per sampled token before its text reaches `OnToken` (the job counts tokens
+there, the `N tokens` detail). Both raise `EWebUIJobCancelled` when a cancel
+was requested; `GenerateFromIds` resets its live state on that exception as on
+any other, so the next request prefills from a clean cache. Jobs and loaded checkpoints keep
+copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
+so the feature may be freed before the job system.
 
 ## Browser side
 
@@ -460,7 +567,7 @@ scripts loaded after it.
 | `webui.cloneTemplate(id)`, `webui.cloneTemplateElements(id)` | Copy of a `<template>`'s first element / all elements |
 | `webui.field(root, name)`, `webui.fillFields(root, {name: text})` | Find and fill `data-field` parts; text that did not change is not set again, so a `role="alert"` part is not read out again |
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
-| `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`); the button is disabled while any key has a reason, and the first reason set shows in the element its `aria-describedby` names. `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
+| `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
 | `webui.confirm({title, text, acceptLabel})` | Shared confirm dialog; resolves `true` on accept |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
@@ -488,6 +595,17 @@ reason while no model is on disk through `webui.setDisabledReason(button,
 'checkpoint', text)` (so it never enables a button another script disabled),
 and fires a `webui:checkpoint`
 event (`detail` = the availability) on the screen element after each render.
+
+`client/js/chat.js` (loaded after the vendored marked, DOMPurify and
+highlight.js) runs the Chat screen:
+
+| Part | Does |
+| --- | --- |
+| Conversations | One `localStorage` key per conversation, `webui.chat.conversation.v1.<id>` (`{id, title, isTitleSet, systemPrompt, createdMs, updatedMs, messages: [{id, role, text, state, error, tokenCount, tokensPerSecond, model, hasReasoning}]}`), and `webui.chat.open.v1` (the conversation open last). Each conversation and message is checked on load: bad messages are dropped, bad fields repaired, unreadable conversations removed. A reply saved while `streaming` (the partial text is saved every 3 s) loads as `stopped`. Another tab's change arrives through the `storage` event and replaces that conversation here, except the one this tab is writing a reply into. Newest first; title from the first user message until renamed. A full storage shows "This conversation was not saved." in `#chat-error`; a start-up that cannot read storage shows "The saved chats could not be read." with a "Reset chat storage" button |
+| Sending | `POST /api/chat/load` first (screen state `loading`; the panel shows at most 4 plain lines made from the job's `phases`, "Reading the model files", "Preparing memory", ..., and the engine's own lines under Details), then `fetch('/v1/chat/completions')` with `stream: true`, `stream_options.include_usage` and a new `request_id`, read with a stream reader that splits `data:` lines across chunks. Stop sends `POST /api/chat/stop` with that `request_id`, aborts the fetch and cancels a running load job; the reply ends `stopped` with its partial text and Regenerate. The history sent leaves out a question whose reply has no answer text (stopped before any, reasoning only, or failed), so user and assistant turns alternate. `context_length_exceeded` and `request_too_large` show "This conversation is longer than the model can read. ..." |
+| Settings | `localStorage` key `webui.chat.settings.v1`; only the values the user chose are sent (`temperature` from Creativity, `max_tokens`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`). The engine uses one sampler, top-k before top-p before min-p: filling one of the three boxes empties the other two, and the request sends those two as 0. Placeholders show `GET /api/chat/defaults/<id>` of the chosen model |
+| Rendering | `marked.parse`, then `DOMPurify.sanitize` (images, forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` |
+| Focus | After Send, Stop and the end of a reply, focus returns to `#chat-input` unless it is in the settings panel or the conversation list |
 
 Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.

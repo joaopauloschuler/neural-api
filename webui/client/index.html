@@ -149,24 +149,6 @@
             <svg class="icon"><use href="#icon-plus"/></svg> New chat
           </button>
           <ul class="conversation-list" id="chat-conversation-list" aria-label="Conversations">
-            <li class="conversation-row" data-conversation-id="c3" data-state="idle" aria-current="true" data-example>
-              <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span data-field="title">Reverse a string in Pascal</span></button>
-              <input type="text" class="form-control form-control-sm" data-field="title-input" data-show-when="renaming" aria-label="Conversation name" maxlength="80">
-              <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon"><use href="#icon-edit"/></svg></button>
-              <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-            </li>
-            <li class="conversation-row" data-conversation-id="c2" data-state="idle" data-example>
-              <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span data-field="title">Ideas for a science fair project</span></button>
-              <input type="text" class="form-control form-control-sm" data-field="title-input" data-show-when="renaming" aria-label="Conversation name" maxlength="80">
-              <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon"><use href="#icon-edit"/></svg></button>
-              <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-            </li>
-            <li class="conversation-row" data-conversation-id="c1" data-state="idle" data-example>
-              <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span data-field="title">Explain softmax simply</span></button>
-              <input type="text" class="form-control form-control-sm" data-field="title-input" data-show-when="renaming" aria-label="Conversation name" maxlength="80">
-              <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon"><use href="#icon-edit"/></svg></button>
-              <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-            </li>
           </ul>
         </div>
       </div>
@@ -176,7 +158,7 @@
           <button type="button" class="btn btn-sm btn-outline-secondary d-md-none" id="chat-sidebar-open" data-bs-toggle="offcanvas" data-bs-target="#chat-sidebar" aria-controls="chat-sidebar" aria-label="Conversations">
             <svg class="icon"><use href="#icon-menu"/></svg>
           </button>
-          <h2 class="chat-title" id="chat-conversation-title" data-example>Reverse a string in Pascal</h2>
+          <h2 class="chat-title" id="chat-conversation-title"></h2>
           <div class="chat-checkpoint-choice" id="chat-checkpoint-choice">
             <label class="visually-hidden" for="chat-checkpoint-select">Model used for chat</label>
             <select class="form-select form-select-sm" id="chat-checkpoint-select">
@@ -194,115 +176,26 @@
 
             <p class="empty-hint" id="chat-empty" data-show-in="ready" hidden>Type a message below to start.</p>
 
-            <div class="chat-messages" id="chat-messages" role="log" aria-label="Messages" aria-busy="true">
-
-              <article class="chat-message chat-message-user" data-message-id="m1" data-state="done" data-example>
-                <h3 class="visually-hidden">You</h3>
-                <div class="chat-message-text" data-field="text" data-show-when="done">Write a Pascal function that reverses a string.</div>
-                <form class="chat-message-edit" data-show-when="editing">
-                  <label class="visually-hidden" for="chat-edit-m1">Edit your message</label>
-                  <textarea class="form-control" id="chat-edit-m1" data-field="edit-input" rows="3"></textarea>
-                  <div class="chat-message-edit-actions">
-                    <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel-edit">Cancel</button>
-                    <button type="submit" class="btn btn-sm btn-primary" data-action="save-edit">Send again</button>
-                  </div>
-                </form>
-                <div class="chat-message-actions" data-show-when="done">
-                  <button type="button" class="text-button" data-action="copy"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-                  <button type="button" class="text-button" data-action="edit"><svg class="icon"><use href="#icon-edit"/></svg> Edit</button>
-                </div>
-              </article>
-
-              <article class="chat-message chat-message-assistant" data-message-id="m2" data-state="done" data-example>
-                <h3 class="visually-hidden">Answer</h3>
-                <details class="chat-reasoning" data-field="reasoning-block" hidden>
-                  <summary>Reasoning</summary>
-                  <div class="chat-reasoning-text" data-field="reasoning"></div>
-                </details>
-                <div class="markdown-body" data-field="text">
-                  <p>Here is a function that builds the reversed string one character at a time:</p>
-                  <div class="code-block">
-                    <div class="code-block-header">
-                      <span data-field="language">pascal</span>
-                      <button type="button" class="text-button" data-action="copy-code"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-                    </div>
-                    <pre><code class="language-pascal">function ReverseText(const Source: string): string;
-var
-  CharPos: integer;
-begin
-  SetLength(Result, Length(Source));
-  for CharPos := 1 to Length(Source) do
-    Result[CharPos] := Source[Length(Source) - CharPos + 1];
-end;</code></pre>
-                  </div>
-                  <p>Call it with <code>ReverseText('neural')</code> and it returns <code>laruen</code>.</p>
-                </div>
-                <div class="alert alert-danger chat-message-error" role="alert" data-show-when="failed">
-                  <span data-field="error"></span>
-                </div>
-                <div class="chat-message-footer" data-show-when="done failed">
-                  <span class="chat-message-stats" data-show-when="done"><span data-field="token-count">118</span> tokens · <span data-field="tokens-per-second">21.4</span> tokens per second</span>
-                  <span class="chat-message-actions">
-                    <button type="button" class="text-button" data-action="copy" data-show-when="done"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-                    <button type="button" class="text-button" data-action="regenerate"><svg class="icon"><use href="#icon-regenerate"/></svg> Regenerate</button>
-                  </span>
-                </div>
-              </article>
-
-              <article class="chat-message chat-message-user" data-message-id="m3" data-state="done" data-example>
-                <h3 class="visually-hidden">You</h3>
-                <div class="chat-message-text" data-field="text" data-show-when="done">Now make it reverse the string in place, without a second string.</div>
-                <form class="chat-message-edit" data-show-when="editing">
-                  <label class="visually-hidden" for="chat-edit-m3">Edit your message</label>
-                  <textarea class="form-control" id="chat-edit-m3" data-field="edit-input" rows="3"></textarea>
-                  <div class="chat-message-edit-actions">
-                    <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel-edit">Cancel</button>
-                    <button type="submit" class="btn btn-sm btn-primary" data-action="save-edit">Send again</button>
-                  </div>
-                </form>
-                <div class="chat-message-actions" data-show-when="done">
-                  <button type="button" class="text-button" data-action="copy"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-                  <button type="button" class="text-button" data-action="edit"><svg class="icon"><use href="#icon-edit"/></svg> Edit</button>
-                </div>
-              </article>
-
-              <article class="chat-message chat-message-assistant" data-message-id="m4" data-state="streaming" data-example>
-                <h3 class="visually-hidden">Answer</h3>
-                <details class="chat-reasoning" data-field="reasoning-block">
-                  <summary>Reasoning</summary>
-                  <div class="chat-reasoning-text" data-field="reasoning">The user wants an in-place version. A procedure with a var parameter can swap the first and last characters and move inward until the two positions meet.</div>
-                </details>
-                <div class="markdown-body" data-field="text">
-                  <p>To reverse in place, swap the first and last characters and move toward the middle. The loop stops when the two positions</p>
-                </div>
-                <div class="alert alert-danger chat-message-error" role="alert" data-show-when="failed">
-                  <span data-field="error"></span>
-                </div>
-                <div class="chat-message-footer" data-show-when="done failed">
-                  <span class="chat-message-stats" data-show-when="done"><span data-field="token-count">0</span> tokens · <span data-field="tokens-per-second">0</span> tokens per second</span>
-                  <span class="chat-message-actions">
-                    <button type="button" class="text-button" data-action="copy" data-show-when="done"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-                    <button type="button" class="text-button" data-action="regenerate"><svg class="icon"><use href="#icon-regenerate"/></svg> Regenerate</button>
-                  </span>
-                </div>
-              </article>
-
+            <div class="chat-messages" id="chat-messages" role="log" aria-label="Messages" aria-busy="false">
             </div>
 
             <div class="progress-panel" id="chat-loading" data-show-in="loading">
-              <h3 class="progress-panel-title">Loading <span id="chat-loading-name" data-example>Qwen2.5 0.5B Instruct</span></h3>
-              <ol class="phase-log" id="chat-phase-log" aria-live="polite">
-                <li data-state="done" data-example>Unloaded Stable Diffusion 1.5</li>
-                <li data-state="done" data-example>Read the tokenizer</li>
-                <li data-state="running" data-example>Reading weights, 290 of 494 MB</li>
-              </ol>
+              <h3 class="progress-panel-title">Loading <span id="chat-loading-name"></span></h3>
+              <ol class="phase-log" id="chat-phase-log" aria-live="polite"></ol>
+              <details class="phase-details">
+                <summary>Details</summary>
+                <pre id="chat-phase-details"></pre>
+              </details>
             </div>
 
             <div class="alert alert-danger screen-error" id="chat-error" role="alert" data-show-in="failed">
               <svg class="icon"><use href="#icon-alert"/></svg>
               <div>
-                <strong id="chat-error-title" data-example>The answer stopped early.</strong>
-                <span id="chat-error-text" data-example>The computer ran out of free memory while loading Qwen2.5 1.5B Instruct. Close other programs or choose a smaller model, then send the message again.</span>
+                <strong id="chat-error-title"></strong>
+                <span id="chat-error-text"></span>
+                <div id="chat-storage-reset" hidden>
+                  <button type="button" class="btn btn-sm btn-outline-danger mt-2" id="chat-storage-reset-button">Reset chat storage</button>
+                </div>
               </div>
             </div>
 
@@ -339,23 +232,26 @@ end;</code></pre>
               <div class="form-text" id="chat-system-prompt-help">The assistant follows these in every answer of this conversation.</div>
             </div>
             <div class="mb-4">
-              <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">0.7</output></label>
-              <input type="range" class="form-range" id="chat-creativity" min="0" max="1.5" step="0.1" value="0.7">
+              <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">Model default</output></label>
+              <input type="range" class="form-range" id="chat-creativity" min="0" max="1.5" step="0.1" value="0.7" aria-describedby="chat-creativity-help">
               <div class="slider-ends" aria-hidden="true"><span>Precise</span><span>Creative</span></div>
+              <div class="form-text" id="chat-creativity-help">Move the slider to choose. <button type="button" class="text-button" id="chat-creativity-default" hidden>Use the model's default</button></div>
             </div>
             <details class="advanced" id="chat-advanced">
               <summary>Advanced</summary>
+              <p class="form-text" id="chat-advanced-help">An empty box uses the model's default, shown in grey. Empty a box to go back to it. Only one of top-p, top-k and min-p is used at a time: filling one in turns the other two off.</p>
               <div class="advanced-grid">
-                <div><label class="form-label" for="chat-max-tokens">Max tokens</label><input type="number" class="form-control" id="chat-max-tokens" min="1" max="8192" step="1" value="512"></div>
-                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="number" class="form-control" id="chat-top-p" min="0" max="1" step="0.01" value="0.9"></div>
-                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="number" class="form-control" id="chat-top-k" min="0" max="1000" step="1" value="40"></div>
-                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="number" class="form-control" id="chat-min-p" min="0" max="1" step="0.01" value="0.05"></div>
-                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="number" class="form-control" id="chat-repetition-penalty" min="1" max="2" step="0.01" value="1.1"></div>
-                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="number" class="form-control" id="chat-frequency-penalty" min="-2" max="2" step="0.1" value="0"></div>
-                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="number" class="form-control" id="chat-presence-penalty" min="-2" max="2" step="0.1" value="0"></div>
+                <div><label class="form-label" for="chat-max-tokens">Max tokens</label><input type="number" class="form-control" id="chat-max-tokens" min="1" max="8192" step="1" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="number" class="form-control" id="chat-top-p" min="0" max="1" step="0.01" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="number" class="form-control" id="chat-top-k" min="0" max="1000" step="1" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="number" class="form-control" id="chat-min-p" min="0" max="1" step="0.01" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="number" class="form-control" id="chat-repetition-penalty" min="1" max="2" step="0.01" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="number" class="form-control" id="chat-frequency-penalty" min="-2" max="2" step="0.1" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="number" class="form-control" id="chat-presence-penalty" min="-2" max="2" step="0.1" aria-describedby="chat-advanced-help"></div>
               </div>
             </details>
-            <button type="button" class="btn btn-outline-secondary mt-4" id="chat-settings-reset">Reset to defaults</button>
+            <button type="button" class="btn btn-outline-secondary mt-4" id="chat-settings-reset">Use the model's defaults</button>
+            <p class="form-text" id="chat-settings-scope">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
           </form>
         </div>
       </div>
@@ -870,13 +766,14 @@ end;</code></pre>
       <div class="chat-reasoning-text" data-field="reasoning"></div>
     </details>
     <div class="markdown-body" data-field="text"></div>
-    <div class="alert alert-danger chat-message-error" role="alert" data-show-when="failed">
+    <div class="alert alert-danger chat-message-error" data-show-when="failed">
       <span data-field="error"></span>
     </div>
-    <div class="chat-message-footer" data-show-when="done failed">
-      <span class="chat-message-stats" data-show-when="done"><span data-field="token-count"></span> tokens · <span data-field="tokens-per-second"></span> tokens per second</span>
+    <div class="chat-message-footer" data-show-when="done failed stopped">
+      <span class="chat-message-stats" data-show-when="stopped">Stopped</span>
+      <span class="chat-message-stats" data-field="stats" data-show-when="done stopped"></span>
       <span class="chat-message-actions">
-        <button type="button" class="text-button" data-action="copy" data-show-when="done"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
+        <button type="button" class="text-button" data-action="copy" data-show-when="done stopped"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
         <button type="button" class="text-button" data-action="regenerate"><svg class="icon"><use href="#icon-regenerate"/></svg> Regenerate</button>
       </span>
     </div>
@@ -943,5 +840,10 @@ end;</code></pre>
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
 <script src="js/checkpoints.js"></script>
+<script src="vendor/marked-18.4.1/marked.umd.js"></script>
+<script src="vendor/dompurify-3.5.1/purify.min.js"></script>
+<script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>
+<script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
+<script src="js/chat.js"></script>
 </body>
 </html>

@@ -81,7 +81,8 @@ Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
 One exception: while the only cause is an empty `#chat-input`, `#chat-send-reason`
-stays empty, because the placeholder "Type a message" already says it.
+stays empty, because the placeholder "Type a message" already says it
+(`webui.setDisabledReason(button, key, true)` disables without a sentence).
 
 ### Errors
 
@@ -183,18 +184,30 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-checkpoint-panel` | Slot for the checkpoint panel |
 | `#chat-empty` | Remove `hidden` when the conversation has no message |
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
-| `#chat-loading`, `#chat-loading-name`, `#chat-phase-log` | Loading panel |
+| `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"), and the engine's own lines in a closed "Details" element |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
+| `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line; grow the box up to its CSS `max-height` |
-| `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the generation job |
+| `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply |
 | `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
 `#chat-creativity` (range 0 to 1.5, sent as temperature; mirror the value in
 `#chat-creativity-value`), and under `#chat-advanced`: `#chat-max-tokens`,
 `#chat-top-p`, `#chat-top-k`, `#chat-min-p`, `#chat-repetition-penalty`,
-`#chat-frequency-penalty`, `#chat-presence-penalty`. `#chat-settings-reset`
-restores the defaults in the HTML `value` attributes.
+`#chat-frequency-penalty`, `#chat-presence-penalty`. A setting the user did not
+choose is not sent, so the model's default applies: an empty Advanced box shows
+that default as its placeholder (from `GET /api/chat/defaults/<id>`), the
+creativity output reads "Model default (0.7)", and `#chat-creativity-default`
+("Use the model's default") appears once the slider was moved. Emptying a box
+returns it to the default; `#chat-settings-reset` ("Use the model's defaults")
+returns every setting. Only one of top-p, top-k and min-p is used at a time
+(the engine takes top-k, then top-p, then min-p): filling one empties the other
+two, their placeholders read "0 (off)", and `#chat-advanced-help` says so in one
+line. The instructions belong to the open conversation; the other settings
+apply to every conversation (`localStorage` keys
+`webui.chat.conversation.v1.<id>`, one per conversation, and
+`webui.chat.settings.v1`).
 
 Conversation row, `data-state`: `idle`, `renaming`.
 
@@ -214,17 +227,19 @@ User message, `data-state`: `done`, `editing`.
 | `data-action="save-edit"` | Replaces the message, deletes the messages after it, generates again |
 | `data-action="cancel-edit"` | Back to `done` |
 
-Assistant message, `data-state`: `streaming`, `done`, `failed`.
+Assistant message, `data-state`: `streaming`, `done`, `stopped` (Stop, or a
+reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 
 | Part | Shows / sends |
 | --- | --- |
 | `data-field="reasoning-block"` | `<details>`, closed; remove `hidden` when the reply has reasoning text |
 | `data-field="reasoning"` | Reasoning text, plain |
 | `data-field="text"` (`.markdown-body`) | Rendered Markdown. CSS draws the blinking cursor while `streaming` |
-| `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays |
-| `data-field="token-count"`, `data-field="tokens-per-second"` | Stats line, visible while `done` |
+| `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays. Not a live region: the page announces a new failure once through `#job-announcer` |
+| `data-field="stats"` | "12 tokens · 8.3 tokens per second" ("1 token"; without the rate when it is unknown; empty when no token came), visible while `done` or `stopped` |
 | `data-action="copy"` | Copies the Markdown source |
 | `data-action="regenerate"` | CSS shows it only on the last message of `#chat-messages` |
+| `.chat-message-actions` | With a mouse, transparent (`opacity: 0`) on older messages until hover or keyboard focus inside the message, so the buttons stay reachable by Tab |
 
 Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 `data-action="copy-code"`, and the `<code>` element for the code text.
@@ -337,4 +352,8 @@ Parts: `data-field="name"`, `description`, `size`, `partial-bytes`, `recommended
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.
 - Load progress: one phase line at a time, including the name of the checkpoint the server unloaded.
 - Process RAM in use and total RAM; checkpoint folder path, bytes used, bytes free.
-- Per chat reply: token count and tokens per second; reasoning text separate from answer text.
+- Per chat reply: token count and tokens per second (the usage chunk). For a
+  model whose defaults say `"reasoning": true`, the client splits a leading
+  reasoning section from the answer at the first `</think>` outside a fenced
+  code block (an opening `<think>` is optional, because Qwen thinking
+  templates put it in the prompt).

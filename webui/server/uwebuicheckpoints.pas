@@ -220,7 +220,6 @@ type
     function ActiveDownload(const Id: string): TWebUIJob;
     function EntryJSON(Entry: TWebUICheckpointEntry;
       const SlotState, SlotId: string): TJSONObject;
-    procedure ReadSlot(out SlotState, SlotId: string);
     function FindEntryOr404(const Id: string;
       AResponse: TFPHTTPConnectionResponse): TWebUICheckpointEntry;
     procedure HandleList(ARequest: TFPHTTPConnectionRequest;
@@ -1584,20 +1583,6 @@ begin
   if IsFinishedJobState(Result.State) then Result := nil;
 end;
 
-procedure TWebUICheckpointFeature.ReadSlot(out SlotState, SlotId: string);
-var
-  Snapshot: TJSONObject;
-begin
-  Snapshot := Handler.JobSystem.CheckpointSlot.SnapshotJSON();
-  try
-    SlotState := Snapshot.Get('state', 'empty');
-    SlotId := '';
-    if Snapshot.Find('id') is TJSONString then SlotId := Snapshot.Get('id', '');
-  finally
-    Snapshot.Free;
-  end;
-end;
-
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
   const SlotState, SlotId: string): TJSONObject;
 var
@@ -1673,7 +1658,7 @@ var
   EntryPos: integer;
   SlotState, SlotId, Folder: string;
 begin
-  ReadSlot(SlotState, SlotId);
+  Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
   Folder := ExcludeTrailingPathDelimiter(HubGetCacheDir);
   Entries := TJSONArray.Create();
   FLock.Enter;
@@ -1734,7 +1719,7 @@ begin
   Entry := FindEntryOr404(Copy(PathRest, 1, Length(PathRest) -
     Length(csDownloadSuffix)), AResponse);
   if Entry = nil then exit;
-  ReadSlot(SlotState, SlotId);
+  Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
   FLock.Enter;
   try
     ForgetFinishedDownloads();
@@ -1790,7 +1775,7 @@ begin
   FCatalogue.FilesLock.Enter;
   FLock.Enter;
   try
-    ReadSlot(SlotState, SlotId);
+    Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
     if FCatalogue.IsReserved(Entry.Id) or ((SlotId = Entry.Id) and
       ((SlotState = 'loading') or (SlotState = 'loaded'))) then
     begin

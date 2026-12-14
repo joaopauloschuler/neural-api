@@ -744,7 +744,7 @@ begin
   begin
     SendError(AResponse, 413, 'The request body is larger than ' +
       IntToStr(csWebUIMaxRequestBodyBytes div 1024) + ' KiB. Send a smaller' +
-      ' request.');
+      ' request.', 'request_too_large');
     exit;
   end;
   if (ARequest.Method <> 'GET') and (ARequest.Method <> 'HEAD') then
@@ -782,6 +782,8 @@ begin
         RequestPath(ARequest) + '.');
   except
     // Nothing may escape into the connection thread.
+    on E: EWebUIJobsStopping do
+      SendError(AResponse, 503, E.Message);
     on E: Exception do
       SendError(AResponse, 500, 'The program failed to answer (' +
         E.ClassName + ': ' + E.Message + '). Try again; if it keeps failing,' +

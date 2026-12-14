@@ -125,11 +125,16 @@ function ParseJSONObjectBody(const Body: string; out RequestObject: TJSONObject;
 // Serializes Obj into the response as application/json and frees it.
 procedure SendJSON(AResponse: TFPHTTPConnectionResponse; Code: integer;
   Obj: TJSONObject);
-// Sends the OpenAI error envelope {"error":{"message","type"}} and logs it.
+// Sends the OpenAI error envelope {"error":{"message","type"}} and logs it;
+// a non-empty ErrorCode adds the machine-readable "code" field.
 procedure SendError(AResponse: TFPHTTPConnectionResponse; Code: integer;
-  const Msg: string);
+  const Msg: string; const ErrorCode: string = '');
 // One /v1/models "data" entry naming Id.
 function ModelListEntry(const Id: string): TJSONObject;
+
+const
+  // The "code" of the error a prompt longer than the context window gets.
+  csContextLengthExceeded = 'context_length_exceeded';
 
 implementation
 
@@ -411,7 +416,7 @@ begin
 end;
 
 procedure SendError(AResponse: TFPHTTPConnectionResponse; Code: integer;
-  const Msg: string);
+  const Msg: string; const ErrorCode: string);
 var
   Root, Err: TJSONObject;
   Kind: string;
@@ -419,6 +424,7 @@ begin
   if Code >= 500 then Kind := 'server_error'
   else Kind := 'invalid_request_error';
   Err := TJSONObject.Create(['message', Msg, 'type', Kind]);
+  if ErrorCode <> '' then Err.Add('code', ErrorCode);
   Root := TJSONObject.Create(['error', Err]);
   SendJSON(AResponse, Code, Root);
   WriteLn('[error ', Code, '] ', Msg);
@@ -435,12 +441,21 @@ end;
 
 { TChatHTTPHandler }
 
+// The OpenAI usage fields plus two of this server (null when unmeasured):
+// time_to_first_token_ms and tokens_per_second (decode after the first token).
 function TChatHTTPHandler.UsageObject(): TJSONObject;
 begin
   Result := TJSONObject.Create([
     'prompt_tokens', Engine.LastPromptTokens,
     'completion_tokens', Engine.LastCompletionTokens,
     'total_tokens', Engine.LastPromptTokens + Engine.LastCompletionTokens]);
+  if Engine.LastCompletionTokens > 0 then
+    Result.Add('time_to_first_token_ms', TJSONInt64Number.Create(Engine.LastTTFTMs))
+  else Result.Add('time_to_first_token_ms', TJSONNull.Create());
+  if Engine.LastDecodeMs > 0 then
+    Result.Add('tokens_per_second',
+      Engine.LastDecodeTokens * 1000.0 / Engine.LastDecodeMs)
+  else Result.Add('tokens_per_second', TJSONNull.Create());
 end;
 
 // ---------------------------------------------------------------------------
@@ -514,8 +529,10 @@ begin
   SSEResp.ContentType := 'text/event-stream';
   SSEResp.SetCustomHeader('Cache-Control', 'no-cache');
   SSEResp.SetCustomHeader('Connection', 'close');
-  SSEResp.SendHeaders();
+  // Set first: a socket that fails these writes ends the reply like a client
+  // that left mid-stream, not as an error answer to nobody.
   SSEHeadersSent := true;
+  SSEResp.SendHeaders();
   // The first chat chunk carries the role so clients can build the
   // assistant message before any text arrives (api.openai.com does this).
   if SSEChat then StreamWrite(StreamChunkFrame('', true, ''));
@@ -641,7 +658,8 @@ begin
     SSEResp := nil;
     SendError(AResponse, 400, Format('prompt is %d tokens but the context' +
       ' window is %d - shorten the %s or relaunch with a larger --ctx',
-      [Engine.LastPromptTokens, Engine.SeqLen, What]));
+      [Engine.LastPromptTokens, Engine.SeqLen, What]),
+      csContextLengthExceeded);
     exit;
   end;
   StreamFinish();
@@ -701,7 +719,8 @@ begin
   begin
     SendError(AResponse, 400, Format('prompt is %d tokens but the context' +
       ' window is %d - shorten the conversation or relaunch with a larger' +
-      ' --ctx', [Engine.LastPromptTokens, Engine.SeqLen]));
+      ' --ctx', [Engine.LastPromptTokens, Engine.SeqLen]),
+      csContextLengthExceeded);
     exit;
   end;
   Inc(RequestCount);
@@ -768,7 +787,8 @@ begin
   begin
     SendError(AResponse, 400, Format('prompt is %d tokens but the context' +
       ' window is %d - shorten the prompt or relaunch with a larger --ctx',
-      [Engine.LastPromptTokens, Engine.SeqLen]));
+      [Engine.LastPromptTokens, Engine.SeqLen]),
+      csContextLengthExceeded);
     exit;
   end;
   Inc(RequestCount);

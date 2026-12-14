@@ -112,6 +112,9 @@ const
   csMaxCacheCheckpoints = 2048;
   // --kv-slots N: the cap on saved conversation slots.
   csMaxKVSlots = 64;
+  // Conversation slots of a chat server when --kv-slots is not given:
+  // alternating clients resume their own conversation instead of re-prefilling it.
+  csChatServerDefaultKVSlots = 4;
   // Start value of a token-prefix hash (the hash of the empty prefix).
   csTokenPrefixHashSeed = QWord($CBF29CE484222325);
   // Token ids a TTokenPrefixGuard keeps before its position.
@@ -236,7 +239,7 @@ type
                                  // (0 = off; at most 64). -1 = not given:
                                  // LoadModel uses DefaultKVSlots
     DefaultKVSlots: integer;     // slots when --kv-slots is not given (0 =
-                                 // off; ChatServer sets 4)
+                                 // off; ParseChatServerArgs sets 4)
     KVInt8: boolean;             // int8-quantized KV cache (~1/4 the KV RAM at
                                  // long context; logits not bit-exact). Follows
                                  // the weight mode (on with int8 weights, off
@@ -505,6 +508,14 @@ type
     // ChatTerminal printed its newline exactly here). Not fired on the
     // context-full/empty-prompt early exits. A server leaves it nil.
     OnReplyDone: TChatNotifyEvent;
+    // Fired once per sampled token (EOS and end-of-turn included), before the
+    // token's text reaches OnToken. A host may raise from it to cancel the
+    // call; the engine then resets its live state.
+    OnDecodeStep: TChatNotifyEvent;
+    // Fired before each prefill forward of FeedPrefillLadder (one window of
+    // prompt ids, or one id). A host may raise from it to cancel the call;
+    // the engine then resets its live state.
+    OnPrefillStep: TChatNotifyEvent;
     constructor Create();
     destructor Destroy(); override;
     // Loads tokenizer + model + KV-cache session from AOpt.ModelDir and
@@ -622,6 +633,9 @@ function ChatResumeRouteName(Route: TChatResumeRoute): string;
 // 'System', 'FirstHalf', 'AllButLastTwo', 'LastUser', 'PromptEnd', 'ReplyEnd'.
 function CacheCheckpointKindName(Kind: TCacheCheckpointKind): string;
 function ParseArgs(Args: TStringList; var Opt: TChatOptions): boolean;
+// ParseArgs plus the launch defaults of a chat server (ChatServer, WebUIServer,
+// PrefillBench's server runs): conversation slots on (csChatServerDefaultKVSlots).
+function ParseChatServerArgs(Args: TStringList; var Opt: TChatOptions): boolean;
 // The shared block of the --help text (every option ParseArgs understands
 // except the server-only --host/--port, which the server's usage adds).
 procedure PrintChatOptionsHelp();
@@ -672,6 +686,10 @@ function ReadConfigInt(const ConfigFile, Field: string;
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 procedure ApplySamplingDefaults(var Opt: TChatOptions;
   const Cfg: TGenConfigDefaults);
+// Reads Opt.ModelDir's generation_config.json into Cfg and applies it with
+// ApplySamplingDefaults: the sampling defaults LoadModel resolves.
+procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
+  out Cfg: TGenConfigDefaults);
 // A microsecond clock for timing spans shorter than GetTickCount64's
 // millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
 // gettimeofday (not monotonic) on other Unix. Only differences mean anything.
@@ -1445,6 +1463,12 @@ begin
   Result := true;
 end;
 
+function ParseChatServerArgs(Args: TStringList; var Opt: TChatOptions): boolean;
+begin
+  Result := ParseArgs(Args, Opt);
+  Opt.DefaultKVSlots := csChatServerDefaultKVSlots;
+end;
+
 // The end-of-turn marker the assistant reply terminates with in each format
 // (the token-id stop sequence; trimmed from the reply when matched).
 function EndOfTurnMarker(ChatFormat: TNeuralChatFormat): string;
@@ -1860,6 +1884,14 @@ begin
     end
     else Opt.TopP := csFallbackTopP;
   end;
+end;
+
+procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
+  out Cfg: TGenConfigDefaults);
+begin
+  Cfg := ReadGenerationConfig(
+    IncludeTrailingPathDelimiter(Opt.ModelDir) + 'generation_config.json');
+  ApplySamplingDefaults(Opt, Cfg);
 end;
 
 { TChatEngine }
@@ -2396,6 +2428,14 @@ procedure TChatEngine.FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
   out WindowsFed, TailWindowsFed: integer);
 var
   RungWindowsFed: array[0..2] of integer;
+
+  procedure StepWindow(StepSession: TNNetStreamingDecoder; Window: TNNetVolume;
+    FirstPos: integer);
+  begin
+    if Assigned(OnPrefillStep) then OnPrefillStep();
+    StepSession.StepForwardToHidden(Window, FirstPos);
+  end;
+
 begin
   RungWindowsFed[0] := 0;
   RungWindowsFed[1] := 0;
@@ -2403,7 +2443,7 @@ begin
   try
     neuraldecode.FeedPrefillLadder([WindowSession, TailSession, Session],
       [WindowIn, TailIn, InV], Tokens, FromPos, ToPos, SeqLen, TransferSnap,
-      ActiveSession, RungWindowsFed, OnFed);
+      ActiveSession, RungWindowsFed, OnFed, @StepWindow);
   finally
     // also after a raise: the windows fed before it
     WindowsFed := RungWindowsFed[0];
@@ -3148,9 +3188,7 @@ begin
   // Sampling defaults: explicit flag > the model's generation_config.json >
   // built-in fallback (top-p 0.2 + repetition-penalty 1.05); --greedy
   // overrides everything (deterministic argmax, the CPU/GPU parity mode).
-  GenCfg := ReadGenerationConfig(
-    IncludeTrailingPathDelimiter(Opt.ModelDir) + 'generation_config.json');
-  ApplySamplingDefaults(Opt, GenCfg);
+  ApplyModelSamplingDefaults(Opt, GenCfg);
   if Opt.Greedy then
     Notice('[sampling: greedy argmax (--greedy) - deterministic]')
   else
@@ -4044,6 +4082,7 @@ begin
       Inc(Len);
       Inc(Produced);
       if Produced = 1 then TFirst := GetTickCount64(); // TTFT boundary
+      if Assigned(OnDecodeStep) then OnDecodeStep();
       // Grow by doubling: an exact regrow per token copies the whole reply
       // again on every step.
       if GenCount >= GenCap then

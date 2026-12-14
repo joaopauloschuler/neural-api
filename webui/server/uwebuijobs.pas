@@ -47,6 +47,11 @@ const
   csWebUIRateSampleMs = 250;
   csWebUIRateWindowMs = 8000;
   csWebUIRateSampleCount = csWebUIRateWindowMs div csWebUIRateSampleMs + 1;
+  // Text bytes of a job title after its prefix (WebUIJobTitle).
+  csWebUIJobTitleBytes = 48;
+  // Why a job submitted after CancelAll is refused.
+  csWebUIStoppingText = 'The program is stopping and takes no new work.' +
+    ' Start it again to continue.';
 
 type
   TWebUIJobState = (wjsQueued, wjsRunning, wjsDone, wjsFailed, wjsCancelled);
@@ -56,6 +61,8 @@ type
   EWebUIJobCancelled = class(Exception);
   // Raised when a compute-lane-only method runs on another thread.
   EWebUIWrongThread = class(Exception);
+  // Raised by TWebUIJobList.Add after CancelAll (csWebUIStoppingText).
+  EWebUIJobsStopping = class(Exception);
 
   // Stops whatever a running job waits on (THubFetcher.Cancel, an abort flag).
   TWebUICancelTarget = procedure of object;
@@ -161,13 +168,15 @@ type
     FJobs: TFPList;
     FNextId: integer;
     FMaxFinishedJobs: integer;
+    FStopping: boolean;         // set by CancelAll, under FLock
     FLaneWake: array[TWebUIJobLane] of PRTLEvent;
     function IndexOfId(JobId: integer): integer;
     function QueuePosition(Job: TWebUIJob): integer;
   public
     constructor Create(AMaxFinishedJobs: integer);
     destructor Destroy; override;
-    // Takes ownership of Job, assigns its id and queues it on its lane.
+    // Takes ownership of Job, assigns its id and queues it on its lane;
+    // after CancelAll raises EWebUIJobsStopping and leaves Job to the caller.
     function Add(Job: TWebUIJob): integer;
     // The job with JobId with one more reference (Release it), or nil.
     function FindById(JobId: integer): TWebUIJob;
@@ -177,6 +186,7 @@ type
     function SnapshotAllJSON(): TJSONArray;
     // False when JobId is unknown; WasActive = it was queued or running.
     function RequestCancel(JobId: integer; out WasActive: boolean): boolean;
+    // Cancels every job; later Add calls are refused.
     procedure CancelAll();
     // Frees the oldest finished jobs beyond AMaxFinishedJobs.
     procedure PruneFinished();
@@ -247,6 +257,8 @@ type
     procedure Unload();
     // {"state":"empty|loading|loaded","id":..,"name":..}; any thread.
     function SnapshotJSON(): TJSONObject;
+    // The state name and checkpoint id of SnapshotJSON ('' when empty).
+    procedure ReadState(out StateName, CheckpointId: string);
     property Current: TWebUILoadedCheckpoint read GetCurrent;
     // Display name of the checkpoint the last EnsureLoaded unloaded, or ''.
     property LastUnloadedName: string read FLastUnloadedName;
@@ -262,6 +274,7 @@ type
     constructor Create(MaxFinishedJobs: integer = 50);
     // Cancels every job, waits for the lane workers, then unloads.
     destructor Destroy; override;
+    // Both free Job and raise EWebUIJobsStopping after Jobs.CancelAll.
     function Submit(Job: TWebUIJob): integer;
     // Submits Job and returns it with one more reference for the caller
     // (Release it); for a caller that waits on the job.
@@ -278,6 +291,9 @@ const
 // Milliseconds since 1970-01-01 UTC (the JavaScript Date.now() scale).
 function WebUIUnixMs(): int64;
 function IsFinishedJobState(State: TWebUIJobState): boolean;
+// A job title "<Prefix> · <start of Text>": Text on one line (control
+// characters become spaces), cut at a whole character, "..." when cut.
+function WebUIJobTitle(const Prefix, Text: string): string;
 
 implementation
 
@@ -289,6 +305,27 @@ end;
 function IsFinishedJobState(State: TWebUIJobState): boolean;
 begin
   Result := State in [wjsDone, wjsFailed, wjsCancelled];
+end;
+
+function WebUIJobTitle(const Prefix, Text: string): string;
+var
+  OneLine: string;
+  CharPos, CutLength: integer;
+begin
+  OneLine := Text;
+  for CharPos := 1 to Length(OneLine) do
+    if (OneLine[CharPos] < ' ') or (OneLine[CharPos] = #127) then
+      OneLine[CharPos] := ' ';
+  OneLine := Trim(OneLine);
+  if Length(OneLine) > csWebUIJobTitleBytes then
+  begin
+    // Back off over UTF-8 continuation bytes so the cut is between characters.
+    CutLength := csWebUIJobTitleBytes;
+    while (CutLength > 0) and ((Ord(OneLine[CutLength + 1]) and $C0) = $80) do
+      Dec(CutLength);
+    OneLine := TrimRight(Copy(OneLine, 1, CutLength)) + '...';
+  end;
+  Result := Prefix + ' · ' + OneLine;
 end;
 
 // JSON number for a time stamp, null for 0 (not yet).
@@ -729,6 +766,7 @@ begin
   JobLane := Job.FLane;
   FLock.Enter;
   try
+    if FStopping then raise EWebUIJobsStopping.Create(csWebUIStoppingText);
     Job.FId := FNextId;
     Inc(FNextId);
     FJobs.Add(Job);
@@ -818,6 +856,7 @@ begin
   try
     FLock.Enter;
     try
+      FStopping := true;
       for JobPos := 0 to FJobs.Count - 1 do
       begin
         TWebUIJob(FJobs[JobPos]).AddRef();
@@ -1075,6 +1114,18 @@ begin
   SetSnapshot(wcsLoaded, Result.Id, Result.DisplayName);
 end;
 
+procedure TWebUICheckpointSlot.ReadState(out StateName, CheckpointId: string);
+begin
+  FLock.Enter;
+  try
+    StateName := csWebUICheckpointSlotStateNames[FState];
+    if FState = wcsEmpty then CheckpointId := ''
+    else CheckpointId := FSnapshotId;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 function TWebUICheckpointSlot.SnapshotJSON(): TJSONObject;
 begin
   FLock.Enter;
@@ -1132,13 +1183,23 @@ end;
 
 function TWebUIJobSystem.Submit(Job: TWebUIJob): integer;
 begin
-  Result := Jobs.Add(Job);
+  try
+    Result := Jobs.Add(Job);
+  except
+    Job.Free;
+    raise;
+  end;
 end;
 
 function TWebUIJobSystem.SubmitHeld(Job: TWebUIJob): TWebUIJob;
 begin
   Job.AddRef();
-  Jobs.Add(Job);
+  try
+    Jobs.Add(Job);
+  except
+    Job.Free;
+    raise;
+  end;
   Result := Job;
 end;
 

@@ -45,8 +45,9 @@ uses
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, sockets, ssockets,
-  fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralmusicgensession, uwebuioptions, uwebuijobs,
-  uwebuihttp, uwebuidebug, uwebuicheckpoints;
+  fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
+  neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
+  uwebuicheckpoints, uwebuichat;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -153,6 +154,17 @@ type
     RunError: string;
   protected
     procedure Execute(); override;
+  end;
+
+  // One HttpCall on its own thread, for a request that waits on a job.
+  THttpCallThread = class(TThread)
+  protected
+    procedure Execute(); override;
+  public
+    Method, URL, RequestBody: string;
+    Code: integer;
+    ReplyText: string;
+    constructor Create(const AMethod, AURL, ARequestBody: string);
   end;
 
   // A stand-in for huggingface.co on 127.0.0.1: serves FakeHubBody's files
@@ -588,6 +600,24 @@ begin
   Result := HttpCallWithHeaders(Method, URL, RequestBody, [], Code, Headers);
 end;
 
+constructor THttpCallThread.Create(const AMethod, AURL, ARequestBody: string);
+begin
+  inherited Create(true);
+  FreeOnTerminate := false;
+  Method := AMethod;
+  URL := AURL;
+  RequestBody := ARequestBody;
+  Code := -1;
+  Start;
+end;
+
+procedure THttpCallThread.Execute();
+var
+  Headers: string;
+begin
+  ReplyText := HttpCall(Method, URL, RequestBody, Code, Headers);
+end;
+
 // Sends RequestText as is to 127.0.0.1:Port and returns the whole reply (the
 // server closes the connection after it); for headers TFPHTTPClient fixes.
 function RawHttpExchange(Port: integer; const RequestText: string): string;
@@ -726,6 +756,25 @@ procedure SelfTest();
       (Pos('index.html', Opt.ErrorMsg) > 0),
       'options: --client-dir without index.html is rejected');
     Check(ParseArgs(['--help'], '', Opt) and Opt.ShowHelp, 'options: --help');
+    Check(ParseArgs([], ClientDir, Opt) and
+      (Opt.ChatOptions.WeightMode = cwmInt8) and Opt.ChatOptions.KVInt8 and
+      (Opt.ChatOptions.DefaultKVSlots = csChatServerDefaultKVSlots) and
+      (Opt.ChatOptions.CtxLen = 0) and (Opt.TestChatTokenDelayMs = 0),
+      'options: chat defaults are ChatServer''s (int8, KV int8, 4 slots)');
+    Check(ParseArgs(['--fp32', '--ctx', '2048', '--max-threads', '3', '--cpu',
+      '--gpu-platform', '1', '--gpu-device', '2', '--test-chat-token-delay', '40'],
+      ClientDir, Opt) and (Opt.ChatOptions.WeightMode = cwmFP32) and
+      not Opt.ChatOptions.KVInt8 and (Opt.ChatOptions.CtxLen = 2048) and
+      (Opt.ChatOptions.MaxThreads = 3) and not Opt.ChatOptions.Gpu and
+      (Opt.ChatOptions.GpuPlatform = 1) and (Opt.ChatOptions.GpuDevice = 2) and
+      (Opt.TestChatTokenDelayMs = 40),
+      'options: chat flags --fp32 --ctx --max-threads --cpu --gpu-platform' +
+      ' --gpu-device and --test-chat-token-delay');
+    Check(ParseArgs(['--int4', '--kv-int8'], ClientDir, Opt) and
+      (Opt.ChatOptions.WeightMode = cwmInt4) and Opt.ChatOptions.KVInt8,
+      'options: --int4 --kv-int8');
+    Check(not ParseArgs(['--ctx', 'many'], ClientDir, Opt) and
+      (Opt.ErrorMsg <> ''), 'options: a bad --ctx value is rejected');
   end;
 
   procedure PathChecks(const RootDir: string);
@@ -1841,6 +1890,627 @@ procedure SelfTest();
     end;
   end;
 
+  // The chat feature end to end on tests/fixtures' tiny random-weight
+  // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
+  procedure ChatLoopbackChecks(const ClientDir: string);
+  const
+    csTinyFiles: array[0..2] of string = ('tiny_qwen3_5_w32.safetensors',
+      'tiny_qwen3_5_w32_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
+    csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
+      'tokenizer.json');
+    csChatRepos: array[0..1] of string = ('test/tiny-chat', 'test/tiny-chat-2');
+  var
+    Opt: TWebUIOptions;
+    Catalogue: TWebUICheckpointCatalogue;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    CallThread: THttpCallThread;
+    Socket: TInetSocket;
+    FixtureDir, TempRoot, CacheRoot, OldCacheDir, BaseURL, Headers, Body,
+      StreamText, ChunkText, RequestText, SlotState, SlotId, FreshReply,
+      LongText, GreedyBody: string;
+    Code, Port, FilePos, RepoPos, JobId, ProbeId, FrameCount, ReadCount,
+      WordPos: integer;
+    Reply, JobObject: TJSONObject;
+    Models: TJSONArray;
+    StartTick: QWord;
+    IsSeen, WasActive: boolean;
+    Buffer: array[0..1023] of char;
+
+    function PostJSON(const Path, RequestBody: string): string;
+    begin
+      Result := HttpCall('POST', BaseURL + Path, RequestBody, Code, Headers);
+    end;
+
+    // The newest job of Kind in GET /api/jobs (a copy), or nil.
+    function NewestJob(const Kind: string): TJSONObject;
+    var
+      JobsReply: TJSONObject;
+      Jobs: TJSONArray;
+      JobPos: integer;
+    begin
+      Result := nil;
+      JobsReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/jobs', '',
+        Code, Headers));
+      try
+        if (JobsReply = nil) or not (JobsReply.Find('jobs') is TJSONArray) then
+          exit;
+        Jobs := JobsReply.Arrays['jobs'];
+        for JobPos := 0 to Jobs.Count - 1 do
+          if Jobs.Objects[JobPos].Get('kind', '') = Kind then
+            Exit(TJSONObject(Jobs.Objects[JobPos].Clone));
+      finally
+        JobsReply.Free;
+      end;
+    end;
+
+    function JobSnapshot(Id: integer): TJSONObject;
+    var
+      JobReply: TJSONObject;
+    begin
+      Result := nil;
+      JobReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/jobs/' +
+        IntToStr(Id), '', Code, Headers));
+      if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
+        Result := TJSONObject(JobReply.Objects['job'].Clone);
+      JobReply.Free;
+    end;
+
+    // Waits until the job is in State; its last snapshot stays in JobObject.
+    function WaitJobState(Id: integer; const State: string;
+      TimeoutMs: integer): boolean;
+    begin
+      StartTick := GetTickCount64();
+      repeat
+        FreeAndNil(JobObject);
+        JobObject := JobSnapshot(Id);
+        if (JobObject <> nil) and (JobObject.Get('state', '') = State) then
+          Exit(true);
+        Sleep(20);
+      until GetTickCount64() - StartTick > QWord(TimeoutMs);
+      Result := false;
+    end;
+
+    function PhaseLog(): string;
+    begin
+      Result := '';
+      if (JobObject <> nil) and (JobObject.Find('phases') is TJSONArray) then
+        Result := JobObject.Arrays['phases'].AsJSON;
+    end;
+
+    procedure CopyFixture(const Source, Target: string);
+    var
+      SourceStream, TargetStream: TFileStream;
+    begin
+      SourceStream := TFileStream.Create(Source, fmOpenRead or fmShareDenyNone);
+      try
+        TargetStream := TFileStream.Create(Target, fmCreate);
+        try
+          TargetStream.CopyFrom(SourceStream, 0);
+        finally
+          TargetStream.Free;
+        end;
+      finally
+        SourceStream.Free;
+      end;
+    end;
+
+    // Title "<Prefix> · <Text>"; the separator is not compared (no codepage
+    // directive here, so a non-ASCII literal is not byte-exact).
+    function IsTitled(Job: TJSONObject; const Prefix, Text: string): boolean;
+    var
+      Title: string;
+    begin
+      Title := Job.Get('title', '');
+      Result := (Copy(Title, 1, Length(Prefix) + 1) = Prefix + ' ') and
+        (Copy(Title, Length(Title) - Length(Text) + 1, MaxInt) = Text) and
+        (Length(Title) <= Length(Prefix) + Length(Text) + 4);
+    end;
+
+    function ChatBody(const Extra, UserText: string): string;
+    begin
+      Result := '{' + Extra + '"messages": [{"role": "system", "content":' +
+        ' "Be brief."}, {"role": "user", "content": "' + UserText + '"}]}';
+    end;
+
+    // The number at the start of a chat job's detail ("12 tokens"), else -1.
+    function DetailTokens(Job: TJSONObject): integer;
+    var
+      Detail: string;
+    begin
+      Result := -1;
+      if Job = nil then exit;
+      Detail := Job.Get('detail', '');
+      if Pos(' tokens', Detail) > 0 then
+        Result := StrToIntDef(Copy(Detail, 1, Pos(' ', Detail) - 1), -1);
+    end;
+
+    // Waits for the newest chat job whose title holds UserText to reach a
+    // state, detail and token count; it stays in JobObject.
+    function WaitChatJob(const UserText, State, Detail: string;
+      MinTokens, TimeoutMs: integer): boolean;
+    begin
+      StartTick := GetTickCount64();
+      repeat
+        FreeAndNil(JobObject);
+        JobObject := NewestJob('chat');
+        if (JobObject <> nil) and (Pos(UserText, JobObject.Get('title', '')) > 0) and
+          ((State = '') or (JobObject.Get('state', '') = State)) and
+          ((Detail = '') or (JobObject.Get('detail', '') = Detail)) and
+          (DetailTokens(JobObject) >= MinTokens) then Exit(true);
+        Sleep(20);
+      until GetTickCount64() - StartTick > QWord(TimeoutMs);
+      Result := false;
+    end;
+
+    // The message content of a non-streamed chat reply, or '' on failure.
+    function ReplyContent(const ReplyBody: string): string;
+    var
+      ReplyObject: TJSONObject;
+    begin
+      Result := '';
+      ReplyObject := ParseJSONObject(ReplyBody);
+      try
+        if (ReplyObject <> nil) and (ReplyObject.Find('choices') is TJSONArray) then
+          Result := ReplyObject.Arrays['choices'].Objects[0].Objects['message'].Get(
+            'content', '');
+      finally
+        ReplyObject.Free;
+      end;
+    end;
+
+    // Cancels ProbeId when it is still in the list.
+    procedure EndProbe();
+    begin
+      if ProbeId > 0 then JobSystem.Jobs.RequestCancel(ProbeId, WasActive);
+      ProbeId := 0;
+    end;
+
+  begin
+    Reply := nil;
+    JobObject := nil;
+    ProbeId := 0;
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    IsSeen := true;
+    for FilePos := 0 to High(csTinyFiles) do
+      IsSeen := IsSeen and FileExists(FixtureDir + csTinyFiles[FilePos]);
+    Check(IsSeen, 'chat: the tiny qwen3_5 fixture files are in ' + FixtureDir);
+    if not IsSeen then exit;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-chat-%d', [GetProcessID()]);
+    CacheRoot := TempRoot + '/cache';
+    OldCacheDir := HubGetCacheDir;
+    HubSetCacheDir(CacheRoot);
+    for RepoPos := 0 to High(csChatRepos) do
+    begin
+      ForceDirectories(ExtractFileDir(HubLocalPath(csChatRepos[RepoPos],
+        'config.json')));
+      for FilePos := 0 to High(csTinyFiles) do
+        CopyFixture(FixtureDir + csTinyFiles[FilePos],
+          HubLocalPath(csChatRepos[RepoPos], csSnapshotFiles[FilePos]));
+    end;
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
+      '{"id": "tiny-chat", "name": "Tiny Chat", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
+      ' 300000, "sources": [{"repo": "test/tiny-chat", "model_repo": true,' +
+      ' "files": ["tokenizer.json"]}]},' +
+      '{"id": "tiny-chat-2", "name": "Tiny Chat Two", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
+      ' 300000, "sources": [{"repo": "test/tiny-chat-2", "model_repo": true,' +
+      ' "files": ["tokenizer.json"]}]},' +
+      '{"id": "absent-chat", "name": "Absent Chat", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
+      ' 300000, "sources": [{"repo": "test/absent-chat", "model_repo": true,' +
+      ' "files": ["tokenizer.json"]}]},' +
+      '{"id": "tiny-music", "name": "Tiny Music", "task": "music", "family":' +
+      ' "test", "description": "d", "recommended": true, "size_bytes": 1000,' +
+      ' "sources": [{"repo": "test/tiny-chat", "files": ["config.json"]}]},' +
+      '{"id": "absent-speech", "name": "Absent Speech", "task": "speech",' +
+      ' "family": "test", "description": "d", "recommended": true,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["config.json"]}], "voices": {"default": "af_heart", "ids":' +
+      ' ["af_heart"]}},' +
+      '{"id": "absent-image", "name": "Absent Image", "task": "image",' +
+      ' "family": "test", "description": "d", "recommended": true,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["config.json"]}], "sizes": [{"name": "Square", "width": 512,' +
+      ' "height": 512}]}]}', 'chat-test.json');
+    Check(ParseArgs(['--cpu', '--ctx', '2048', '--test-chat-token-delay', '30'],
+      ClientDir, Opt), 'chat: options --cpu --ctx 2048 --test-chat-token-delay 30');
+    Port := FindFreeLoopbackPort();
+    BaseURL := Format('http://127.0.0.1:%d', [Port]);
+    Opt.Port := Port;
+    Opt.DataDir := TempRoot + '/data';
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
+    Handler.AddFeature(TWebUIChatFeature.Create(Catalogue));
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+    ServerThread.Start;
+    try
+      StartTick := GetTickCount64();
+      repeat
+        Body := HttpCall('GET', BaseURL + '/v1/models', '', Code, Headers);
+        if Code = 200 then break;
+        Sleep(50);
+      until GetTickCount64() - StartTick > 3000;
+      Reply := ParseJSONObject(Body);
+      IsSeen := (Reply <> nil) and (Reply.Find('data') is TJSONArray);
+      if IsSeen then
+      begin
+        Models := Reply.Arrays['data'];
+        IsSeen := (Models.Count = 2) and
+          (Models.Objects[0].Get('id', '') = 'tiny-chat') and
+          (Models.Objects[1].Get('id', '') = 'tiny-chat-2') and
+          (Models.Objects[0].Get('name', '') = 'Tiny Chat');
+      end;
+      Check((Code = 200) and IsSeen, 'chat: GET /v1/models lists the chat' +
+        ' entries on disk only: ' + Body);
+      FreeAndNil(Reply);
+
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "absent-chat",',
+        'Hello'));
+      Check((Code = 409) and (Pos('Absent Chat is not downloaded yet. Press' +
+        ' Download, then try again when the download has finished.', Body) > 0),
+        'chat: a model that is not downloaded is 409 with the sentence: ' + Body);
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "nope",', 'Hi'));
+      Check((Code = 404) and (Pos('There is no model \"nope\"', Body) > 0),
+        'chat: an unknown model is 404: ' + Body);
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-music",',
+        'Hi'));
+      Check((Code = 400) and (Pos('Tiny Music is not a chat model', Body) > 0),
+        'chat: a model of another task is 400: ' + Body);
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": 7,', 'Hi'));
+      Check(Code = 400, 'chat: a model that is not a string is 400');
+      Body := PostJSON('/api/chat/load', '{"model": "absent-chat"}');
+      Check((Code = 409) and (Pos('is not downloaded yet', Body) > 0),
+        'chat: POST /api/chat/load of a missing model is 409');
+
+      Reply := ParseJSONObject(HttpCall('GET', BaseURL +
+        '/api/chat/defaults/tiny-chat', '', Code, Headers));
+      Check((Code = 200) and (Reply <> nil) and (Reply.Find('defaults') is
+        TJSONObject) and (Abs(Reply.Objects['defaults'].Get('top_p', 0.0) - 0.2) <
+        1e-6) and (Abs(Reply.Objects['defaults'].Get('repetition_penalty', 0.0) -
+        1.05) < 1e-6) and (Reply.Objects['defaults'].Get('top_k', -1) = 0) and
+        (Reply.Objects['defaults'].Get('max_tokens', 0) = 8192) and
+        (Reply.Find('reasoning') is TJSONBoolean),
+        'chat: GET /api/chat/defaults/<id> gives the fallback sampling (top-p' +
+        ' 0.2, repetition 1.05) of a model without generation_config.json,' +
+        ' and whether its format writes reasoning');
+      FreeAndNil(Reply);
+      HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
+      Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
+
+      // Load, then the same load again.
+      Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
+      JobId := -1;
+      if (Code = 200) and (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      FreeAndNil(Reply);
+      Check((JobId > 0) and WaitJobState(JobId, 'done', 30000) and
+        (JobObject.Get('kind', '') = 'load') and
+        (JobObject.Get('title', '') = 'Load Tiny Chat') and
+        (Pos('"Loading Tiny Chat"', PhaseLog()) > 0) and
+        (Pos('"Loaded Tiny Chat"', PhaseLog()) > 0) and
+        (Pos('Model: qwen3_5', PhaseLog()) > 0),
+        'chat: POST /api/chat/load runs a load job whose phases hold the engine' +
+        ' notices: ' + PhaseLog());
+      Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
+      Check((Code = 200) and (Reply <> nil) and Reply.Get('loaded', false) and
+        (Reply.Find('job') is TJSONNull),
+        'chat: POST /api/chat/load of the loaded model answers loaded: true');
+      FreeAndNil(Reply);
+
+      // A streamed round trip with the usage chunk.
+      StreamText := HttpCall('POST', BaseURL + '/v1/chat/completions',
+        ChatBody('"model": "tiny-chat", "stream": true, "stream_options":' +
+        ' {"include_usage": true}, "max_tokens": 6, "temperature": 0.5,',
+        'Hello there, how are you?'), Code, Headers);
+      FrameCount := 0;
+      ChunkText := StreamText;
+      while Pos('"delta" : { "content"', ChunkText) > 0 do
+      begin
+        Inc(FrameCount);
+        Delete(ChunkText, 1, Pos('"delta" : { "content"', ChunkText) + 5);
+      end;
+      Check((Code = 200) and (Pos('text/event-stream', Headers) > 0) and
+        (Pos('"role" : "assistant"', StreamText) > 0) and (FrameCount >= 1) and
+        (Pos('"completion_tokens" : 6', StreamText) > 0) and
+        (Pos('"time_to_first_token_ms" : ', StreamText) > 0) and
+        (Pos('"tokens_per_second" : ', StreamText) > 0) and
+        (Pos('"model" : "tiny-chat"', StreamText) > 0) and
+        (Pos('data: [DONE]', StreamText) > 0),
+        Format('chat: a streamed reply has the role chunk, %d content frames,' +
+        ' usage with time_to_first_token_ms and tokens_per_second, then [DONE]',
+        [FrameCount]));
+      JobObject := NewestJob('chat');
+      Check((JobObject <> nil) and (JobObject.Get('state', '') = 'done') and
+        IsTitled(JobObject, 'Chat', 'Hello there, how are you?') and
+        (JobObject.Get('detail', '') = '6 tokens'),
+        'chat: the jobs list shows the reply as a chat job with "6 tokens": ' +
+        JobObject.AsJSON);
+      FreeAndNil(JobObject);
+
+      // Without "model": the loaded chat model answers; not streamed.
+      Reply := ParseJSONObject(PostJSON('/v1/chat/completions',
+        ChatBody('"max_tokens": 4,', 'Hi')));
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Get('model', '') = 'tiny-chat') and
+        (Reply.Arrays['choices'].Objects[0].Objects['message'].Get('role', '') =
+        'assistant') and (Reply.Objects['usage'].Get('completion_tokens', 0) > 0),
+        'chat: a request without "model" gets a whole reply from the loaded model');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(PostJSON('/v1/completions',
+        '{"model": "tiny-chat", "prompt": "Once upon", "max_tokens": 3}'));
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Get('object', '') = 'text_completion'),
+        'chat: POST /v1/completions answers a text_completion');
+      FreeAndNil(Reply);
+      JobObject := NewestJob('chat');
+      Check((JobObject <> nil) and
+        IsTitled(JobObject, 'Complete', 'Once upon'),
+        'chat: a /v1/completions job is titled "Complete · <prompt>"');
+      FreeAndNil(JobObject);
+
+      // A malformed request is refused before its job could unload the model
+      // in memory; a query string does not change the route.
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat-2",' +
+        ' "n": 2,', 'Two please'));
+      JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+      Check((Code = 400) and (Pos('only \"n\": 1 is supported', Body) > 0) and
+        (SlotState = 'loaded') and (SlotId = 'tiny-chat'),
+        'chat: a request with "n": 2 is 400 and Tiny Chat stays in memory: ' + Body);
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat-2",' +
+        ' "stream": "yes",', 'Stream it'));
+      JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+      Check((Code = 400) and (SlotId = 'tiny-chat'),
+        'chat: a request with "stream": "yes" is 400 and loads nothing: ' + Body);
+      Body := PostJSON('/v1/completions', '{"model": "tiny-chat-2", "prompt": 5}');
+      JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
+      Check((Code = 400) and (SlotId = 'tiny-chat'),
+        'chat: a completion whose prompt is not a string is 400 and loads nothing');
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "request_id": 12,', 'Hi'));
+      Check(Code = 400, 'chat: a request_id that is not a text is 400');
+      Body := PostJSON('/v1/chat/completions?from=test', ChatBody('"model":' +
+        ' "tiny-chat", "max_tokens": 2,', 'Query'));
+      Check(Code = 200, 'chat: a query string after /v1/chat/completions is' +
+        ' served: ' + IntToStr(Code));
+
+      // Too long for the context window: 400 with a machine-readable code.
+      LongText := '';
+      for WordPos := 1 to 2500 do LongText := LongText + 'word ';
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 2,', LongText));
+      Check((Code = 400) and (Pos('"code" : "context_length_exceeded"', Body) > 0)
+        and (Pos('context window is 2048', Body) > 0),
+        'chat: a prompt longer than the context window is 400 with code' +
+        ' context_length_exceeded');
+      Body := RawHttpExchange(Port, 'POST /v1/chat/completions HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/json'#13#10 +
+        'Content-Length: 2000000'#13#10#13#10);
+      Check((RawStatusCode(Body) = 413) and
+        (Pos('"code" : "request_too_large"', Body) > 0),
+        'chat: a body over 1 MiB is 413 with code request_too_large');
+
+      // A request queued behind another job, cancelled before it runs. The
+      // probe holds the compute lane until it is cancelled.
+      ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
+      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 4,',
+        'Queued'));
+      try
+        IsSeen := WaitChatJob('Queued', 'queued', '', -1, 20000);
+        JobId := -1;
+        if IsSeen then JobId := JobObject.Get('id', -1);
+        if IsSeen then PostJSON('/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        EndProbe();
+        CallThread.WaitFor;
+        Check(IsSeen and (CallThread.Code = 409) and
+          (Pos('The answer was stopped before it was finished. Send the message' +
+          ' again to get a whole answer.', CallThread.ReplyText) > 0) and
+          WaitJobState(JobId, 'cancelled', 3000) and
+          (JobObject.Find('started_ms') is TJSONNull),
+          'chat: a request cancelled while queued gets a 409 JSON error and' +
+          ' never runs: ' + CallThread.ReplyText);
+      finally
+        EndProbe();
+        CallThread.Free;
+        FreeAndNil(JobObject);
+      end;
+
+      // POST /api/chat/stop of a queued reply, and of one not yet arrived.
+      ProbeId := JobSystem.Submit(TProbeJob.Create(wjlCompute, 120000));
+      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 4,' +
+        ' "request_id": "rq-queued",', 'Stopped in the queue'));
+      try
+        IsSeen := WaitChatJob('Stopped in the queue', 'queued', '', -1, 20000);
+        JobId := -1;
+        if IsSeen then JobId := JobObject.Get('id', -1);
+        Body := PostJSON('/api/chat/stop', '{"request_id": "rq-queued"}');
+        EndProbe();
+        CallThread.WaitFor;
+        Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
+          (CallThread.Code = 409) and WaitJobState(JobId, 'cancelled', 3000) and
+          (JobObject.Find('started_ms') is TJSONNull),
+          'chat: POST /api/chat/stop cancels a queued reply, which never runs: ' +
+          Body);
+      finally
+        EndProbe();
+        CallThread.Free;
+        FreeAndNil(JobObject);
+      end;
+      Body := PostJSON('/api/chat/stop', '{"request_id": "rq-early"}');
+      Check((Code = 200) and (Pos('"stopped" : false', Body) > 0),
+        'chat: POST /api/chat/stop of a reply that has not arrived answers' +
+        ' stopped: false');
+      JobObject := NewestJob('chat');
+      JobId := -1;
+      if JobObject <> nil then JobId := JobObject.Get('id', -1);
+      FreeAndNil(JobObject);
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "request_id": "rq-early",', 'Too late'));
+      ReadCount := Code;
+      JobObject := NewestJob('chat');
+      Check((ReadCount = 409) and (JobObject <> nil) and
+        (JobObject.Get('id', -1) = JobId),
+        'chat: a reply stopped before it arrived is 409 and starts no job: ' +
+        Body);
+      FreeAndNil(JobObject);
+
+      // A streamed reply cancelled from the jobs list stops at the next token.
+      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 400,',
+        'A long one'));
+      try
+        StartTick := GetTickCount64();
+        repeat
+          FreeAndNil(JobObject);
+          JobObject := NewestJob('chat');
+          if (JobObject <> nil) and IsTitled(JobObject, 'Chat', 'A long one')
+            and (StrToIntDef(Copy(JobObject.Get('detail', ''), 1,
+            Pos(' ', JobObject.Get('detail', '')) - 1), 0) >= 3) then break;
+          Sleep(20);
+        until GetTickCount64() - StartTick > 10000;
+        JobId := -1;
+        if JobObject <> nil then JobId := JobObject.Get('id', -1);
+        PostJSON('/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        StartTick := GetTickCount64();
+        CallThread.WaitFor;
+        Check((CallThread.Code = 200) and
+          (Pos('"delta" : { "content"', CallThread.ReplyText) > 0) and
+          (Pos('EWebUIJobCancelled: The answer was stopped before it was finished.',
+          CallThread.ReplyText) > 0)
+          and (Pos('[DONE]', CallThread.ReplyText) = 0) and
+          (GetTickCount64() - StartTick < 3000) and
+          WaitJobState(JobId, 'cancelled', 3000),
+          'chat: a cancel from the jobs list ends the stream with an error frame' +
+          ' and the job as cancelled');
+      finally
+        CallThread.Free;
+        FreeAndNil(JobObject);
+      end;
+
+      // A client that goes away mid-stream: the job ends at its next write.
+      RequestText := ChatBody('"model": "tiny-chat", "stream": true,' +
+        ' "max_tokens": 400,', 'Going away');
+      Socket := TInetSocket.Create('127.0.0.1', Port);
+      try
+        Socket.IOTimeout := 5000;
+        RequestText := 'POST /v1/chat/completions HTTP/1.1'#13#10 +
+          Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+          'Content-Type: application/json'#13#10 +
+          Format('Content-Length: %d'#13#10#13#10, [Length(RequestText)]) +
+          RequestText;
+        Socket.WriteBuffer(RequestText[1], Length(RequestText));
+        ReadCount := Socket.Read(Buffer, SizeOf(Buffer));
+      finally
+        Socket.Free;
+      end;
+      Sleep(100);
+      JobObject := NewestJob('chat');
+      JobId := -1;
+      if JobObject <> nil then JobId := JobObject.Get('id', -1);
+      Check((ReadCount > 0) and (JobObject <> nil) and
+        IsTitled(JobObject, 'Chat', 'Going away') and
+        WaitJobState(JobId, 'done', 3000) and
+        (StrToIntDef(Copy(JobObject.Get('detail', ''), 1,
+        Pos(' ', JobObject.Get('detail', '')) - 1), 400) < 100),
+        'chat: a client that disconnects mid-stream ends its job early: ' +
+        JobObject.Get('detail', ''));
+      FreeAndNil(JobObject);
+
+      // Another chat model: its load unloads the first one.
+      Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat-2"}'));
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      FreeAndNil(Reply);
+      Check(WaitJobState(JobId, 'done', 30000) and
+        (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat Two"', PhaseLog()) > 0),
+        'chat: loading another model starts with "Unloaded Tiny Chat"');
+      FreeAndNil(JobObject);
+      // On a fresh engine: the greedy reference reply.
+      GreedyBody := ChatBody('"model": "tiny-chat", "max_tokens": 8,' +
+        ' "top_k": 1,', 'Tell me a story');
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      FreshReply := ReplyContent(Body);
+      Check((Code = 200) and (FreshReply <> ''),
+        'chat: a reply from the unloaded model loads it again: ' + Body);
+
+      // Stopped while reading a long message (the prefill).
+      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 4,' +
+        ' "request_id": "rq-prefill",', 'Read this: ' + Copy(LongText, 1, 1000)));
+      try
+        IsSeen := WaitChatJob('Read this:', 'running',
+          'Reading the message', -1, 20000);
+        JobId := -1;
+        if IsSeen then JobId := JobObject.Get('id', -1);
+        Body := PostJSON('/api/chat/stop', '{"request_id": "rq-prefill"}');
+        StartTick := GetTickCount64();
+        CallThread.WaitFor;
+        Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
+          (CallThread.Code = 409) and (GetTickCount64() - StartTick < 3000) and
+          WaitJobState(JobId, 'cancelled', 3000) and
+          (JobObject.Get('detail', '') = 'Reading the message'),
+          'chat: POST /api/chat/stop during the prefill ends the reply before' +
+          ' its first token: ' + CallThread.ReplyText);
+      finally
+        CallThread.Free;
+        FreeAndNil(JobObject);
+      end;
+
+      // Stopped mid-stream, then the same greedy request: the same text.
+      CallThread := THttpCallThread.Create('POST', BaseURL + '/v1/chat/completions',
+        ChatBody('"model": "tiny-chat", "stream": true, "max_tokens": 400,' +
+        ' "top_k": 1, "request_id": "rq-story",', 'Tell me a story'));
+      try
+        IsSeen := WaitChatJob('Tell me a story', 'running', '', 3, 20000);
+        Body := PostJSON('/api/chat/stop', '{"request_id": "rq-story"}');
+        CallThread.WaitFor;
+        Check(IsSeen and (Pos('"stopped" : true', Body) > 0) and
+          (Pos('EWebUIJobCancelled', CallThread.ReplyText) > 0),
+          'chat: POST /api/chat/stop ends a streaming reply with the error frame');
+      finally
+        CallThread.Free;
+        FreeAndNil(JobObject);
+      end;
+      Body := PostJSON('/v1/chat/completions', GreedyBody);
+      Check((Code = 200) and (ReplyContent(Body) = FreshReply),
+        'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
+        ReplyContent(Body) + '" vs "' + FreshReply + '"');
+
+      // After CancelAll (the program stopping) a new request is refused.
+      JobSystem.Jobs.CancelAll();
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 2,', 'After stop'));
+      Check((Code = 503) and (Pos('The program is stopping and takes no new' +
+        ' work.', Body) > 0),
+        'chat: a request after CancelAll is 503 with the sentence: ' + Body);
+    finally
+      FreeAndNil(Reply);
+      FreeAndNil(JobObject);
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      Handler.Free;
+      JobSystem.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -1858,6 +2528,7 @@ begin
     if ClientDir <> '' then LoopbackChecks(ClientDir);
     CatalogueChecks();
     if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
+    if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
@@ -1929,6 +2600,7 @@ begin
   if Opt.DebugEndpoints then Handler.AddFeature(TWebUIDebugFeature.Create);
   Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue,
     Opt.TestHubEndpoint));
+  Handler.AddFeature(TWebUIChatFeature.Create(Catalogue));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   try
     WriteLn(Format('%s %s: open http://%s:%d/ in a browser (Ctrl+C stops)',

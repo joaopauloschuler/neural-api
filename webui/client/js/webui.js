@@ -148,7 +148,8 @@
   var disabledReasons = new WeakMap();
 
   // The one way to disable a button for a reason: key names the caller, text the reason
-  // (null or '' clears it). Disabled while any reason is set; the first shows in its aria-describedby element.
+  // (null or '' clears it; true = a cause the page already shows, no sentence). Disabled while
+  // any reason is set; the first sentence shows in its aria-describedby element.
   function setDisabledReason(button, key, text) {
     var reasons = disabledReasons.get(button);
     if (!reasons) {
@@ -156,7 +157,7 @@
       disabledReasons.set(button, reasons);
     }
     if (text) {
-      reasons.set(key, String(text));
+      reasons.set(key, text === true ? '' : String(text));
     } else {
       reasons.delete(key);
     }
@@ -164,7 +165,11 @@
     var reasonId = button.getAttribute('aria-describedby');
     var reasonElement = reasonId ? byId(reasonId) : null;
     if (reasonElement) {
-      setTextIfChanged(reasonElement, reasons.size > 0 ? reasons.values().next().value : '');
+      var shownText = '';
+      reasons.forEach(function (reasonText) {
+        shownText = shownText || reasonText;
+      });
+      setTextIfChanged(reasonElement, shownText);
     }
   }
 

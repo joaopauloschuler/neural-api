@@ -59,8 +59,6 @@ uses
   neuralvolume, neuralchat, neuralchatengine, neuralthread;
 
 const
-  // ChatServer's csChatServerDefaultKVSlots (ChatServer.lpr), mirrored here.
-  csServerDefaultKVSlots = 4;
   // Opens every filler message, so the reply is long enough to time decode.
   csRetellAsk = 'Retell the following text in your own words, at length,' +
     ' sentence by sentence:' + LineEnding;
@@ -499,9 +497,8 @@ begin
       Args := TStringList.Create();
       Args.AddStrings(BaseArgs);
       SplitFlags(ConfigFlags[ConfigPos], Args);
-      ParseArgs(Args, Opt);
+      ParseChatServerArgs(Args, Opt);
       Args.Free;
-      Opt.DefaultKVSlots := csServerDefaultKVSlots;
       Engine := TChatEngine.Create();
       Engine.OnNotice := @Sink.NoticeOut;
       if not Engine.LoadModel(Opt, ErrorMsg) then

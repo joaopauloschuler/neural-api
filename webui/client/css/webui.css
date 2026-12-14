@@ -30,6 +30,7 @@
 [data-state="cancelled"] [data-show-when]:not([data-show-when~="cancelled"]),
 [data-state="streaming"] [data-show-when]:not([data-show-when~="streaming"]),
 [data-state="editing"] [data-show-when]:not([data-show-when~="editing"]),
+[data-state="stopped"] [data-show-when]:not([data-show-when~="stopped"]),
 [data-field="error"]:empty,
 .alert:has(> [data-field="error"]:empty),
 .disabled-reason:empty,
@@ -838,10 +839,24 @@ summary:focus-visible {
   display: none;
 }
 
+/* Transparent, not hidden: the buttons stay in the tab order and show on focus. */
 @media (hover: hover) {
   .chat-message:not(:nth-last-child(-n+2)):not(:hover):not(:focus-within) .chat-message-actions {
-    visibility: hidden;
+    opacity: 0;
   }
+}
+
+.phase-details {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+}
+
+.phase-details pre {
+  max-height: 12rem;
+  margin: 0.25rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .chat-message-error {
@@ -916,6 +931,96 @@ summary:focus-visible {
   border-bottom: 1px solid var(--bs-border-color);
   color: var(--bs-secondary-color);
   font-size: 0.8rem;
+}
+
+/* highlight.js token colours (no vendored theme), light then dark. */
+.hljs-comment,
+.hljs-quote {
+  color: #6a737d;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-meta .hljs-keyword {
+  color: #a626a4;
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string {
+  color: #22863a;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-variable.constant_ {
+  color: #b35900;
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+  color: #005cc5;
+}
+
+.hljs-type,
+.hljs-title.class_,
+.hljs-attr,
+.hljs-attribute {
+  color: #986801;
+}
+
+.hljs-meta,
+.hljs-deletion {
+  color: #b31d28;
+}
+
+[data-bs-theme="dark"] .hljs-comment,
+[data-bs-theme="dark"] .hljs-quote {
+  color: #8b949e;
+}
+
+[data-bs-theme="dark"] .hljs-keyword,
+[data-bs-theme="dark"] .hljs-selector-tag,
+[data-bs-theme="dark"] .hljs-built_in,
+[data-bs-theme="dark"] .hljs-meta .hljs-keyword {
+  color: #d2a8ff;
+}
+
+[data-bs-theme="dark"] .hljs-string,
+[data-bs-theme="dark"] .hljs-regexp,
+[data-bs-theme="dark"] .hljs-addition,
+[data-bs-theme="dark"] .hljs-meta .hljs-string {
+  color: #7ee787;
+}
+
+[data-bs-theme="dark"] .hljs-number,
+[data-bs-theme="dark"] .hljs-literal,
+[data-bs-theme="dark"] .hljs-symbol,
+[data-bs-theme="dark"] .hljs-variable.constant_ {
+  color: #ffa657;
+}
+
+[data-bs-theme="dark"] .hljs-title,
+[data-bs-theme="dark"] .hljs-title.function_,
+[data-bs-theme="dark"] .hljs-section {
+  color: #79c0ff;
+}
+
+[data-bs-theme="dark"] .hljs-type,
+[data-bs-theme="dark"] .hljs-title.class_,
+[data-bs-theme="dark"] .hljs-attr,
+[data-bs-theme="dark"] .hljs-attribute {
+  color: #e3b341;
+}
+
+[data-bs-theme="dark"] .hljs-meta,
+[data-bs-theme="dark"] .hljs-deletion {
+  color: #ff7b72;
 }
 
 .markdown-body table {
