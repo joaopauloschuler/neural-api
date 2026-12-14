@@ -192,8 +192,8 @@ type
   procedure ListImageFilesInFolder(const Dir: string; FileNames: TStringList);
 
   {$IFDEF FPC}
-  // M.LoadFromFile, except netpbm (.ppm/.pgm/.pbm/.pnm) goes through a reader
-  // that works around the FPC 3.2 raw-PNM bug (pixel bytes lost to a buffer).
+  // M.LoadFromFile, but netpbm via a reader fixing the FPC 3.2 raw-PNM bug, and
+  // JPEG via the accurate IDCT without grayscale dithering: pixels equal PIL's.
   function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
   // Vol becomes (W,H,3) RGB, or (W,H,4) RGBA with pWithAlpha; 0..255 each. With
   // pFullPrecision a 16-bit image loads as sample / 257; 8-bit ones load the same.
@@ -958,7 +958,8 @@ implementation
 
 uses
   math, neuralthread,
-  {$IFDEF FPC}SysUtils,fileutil,fpjson,jsonparser{$ELSE}
+  {$IFDEF FPC}SysUtils,fileutil,fpjson,jsonparser,
+  JPEGLib,JmoreCfg,JError,JdAPImin,JdAPIstd,JDataSrc{$ELSE}
   SysUtils,
   IOUtils,
   Types
@@ -2867,10 +2868,20 @@ begin
   result := Self.List[ClassId].Count;
 end;
 
+// Extensions read as JPEG by LoadFPImageFromFile and listed by ListImageFilesInFolder.
+function IsJpegFileExtension(const LowerCaseExtension: string): boolean;
+begin
+  Result := (LowerCaseExtension = '.jpg') or (LowerCaseExtension = '.jpeg') or
+    (LowerCaseExtension = '.jpe') or (LowerCaseExtension = '.jfif');
+end;
+
 {$IFDEF FPC}
 type
-  // FPC 3.2 TFPReaderPNM reads the header through a 1 KB buffer and then reads
-  // raw rasters straight from the stream; this rewinds to the raster start.
+  // FPC 3.2.2 TFPReaderPNM reads the header through a 1 KB buffer and then
+  // reads raw rasters straight from the stream, losing the raster bytes left
+  // in that buffer. FPC 3.2.4 drains the buffer first, but then a raster that
+  // this reader rewound to its start is read twice. So the raw rows are read
+  // here from the raster start, with no call to the inherited ReadScanLine.
   TNNetReaderPNM = class(TFPReaderPNM)
   protected
     procedure InternalRead(Stream: TStream; Img: TFPCustomImage); override;
@@ -2926,7 +2937,7 @@ begin
   try
     for Row := 0 to FieldValues[1] - 1 do
     begin
-      ReadScanLine(Row, Stream);
+      Stream.ReadBuffer(FScanLine^, FScanLineSize);
       WriteScanLine(Row, Img);
     end;
   finally
@@ -2934,9 +2945,85 @@ begin
   end;
 end;
 
+type
+  // FPC 3.2 TFPReaderJPEG dithers grayscale output to 256 colours, moving
+  // pixels by 1 level (255 to 254); this decodes grayscale JPEG undithered.
+  TNNetReaderJPEG = class(TFPReaderJPEG)
+  protected
+    procedure InternalRead(Str: TStream; Img: TFPCustomImage); override;
+  end;
+
+procedure NNetJpegErrorExit(CurInfo: j_common_ptr);
+begin
+  raise FPImageException.CreateFmt('JPEG error %d', [CurInfo^.err^.msg_code]);
+end;
+
+procedure NNetJpegEmitMessage(CurInfo: j_common_ptr; MsgLevel: int);
+begin
+end;
+
+procedure TNNetReaderJPEG.InternalRead(Str: TStream; Img: TFPCustomImage);
+var
+  JpegStream: TMemoryStream;
+  Info: jpeg_decompress_struct;
+  ErrorManager: jpeg_error_mgr;
+  Row: JSAMPROW;
+  Color: TFPColor;
+  X, Y: integer;
+begin
+  JpegStream := TMemoryStream.Create;
+  try
+    JpegStream.CopyFrom(Str, Str.Size - Str.Position);
+    FillChar(Info, SizeOf(Info), 0);
+    jpeg_std_error(ErrorManager);
+    ErrorManager.error_exit := @NNetJpegErrorExit;
+    ErrorManager.emit_message := @NNetJpegEmitMessage;
+    Info.err := @ErrorManager;
+    jpeg_CreateDecompress(@Info, JPEG_LIB_VERSION, SizeOf(Info));
+    try
+      JpegStream.Position := 0;
+      jpeg_stdio_src(@Info, @JpegStream);
+      jpeg_read_header(@Info, true);
+      if Info.jpeg_color_space <> JCS_GRAYSCALE then
+      begin
+        inherited InternalRead(JpegStream, Img);
+        exit;
+      end;
+      if Performance = jpBestSpeed then Info.dct_method := JDCT_IFAST;
+      Info.do_block_smoothing := Smoothing;
+      jpeg_start_decompress(@Info);
+      Img.SetSize(Info.output_width, Info.output_height);
+      Color.Alpha := alphaOpaque;
+      GetMem(Row, Info.output_width);
+      try
+        while Info.output_scanline < Info.output_height do
+        begin
+          Y := Info.output_scanline;
+          jpeg_read_scanlines(@Info, JSAMPARRAY(@Row), 1);
+          for X := 0 to Info.output_width - 1 do
+          begin
+            Color.Red := Row^[X] shl 8;
+            Color.Green := Color.Red;
+            Color.Blue := Color.Red;
+            Img.Colors[X, Y] := Color;
+          end;
+        end;
+      finally
+        FreeMem(Row);
+      end;
+      jpeg_finish_decompress(@Info);
+    finally
+      jpeg_destroy_decompress(@Info);
+    end;
+  finally
+    JpegStream.Free;
+  end;
+end;
+
 function LoadFPImageFromFile(M: TFPMemoryImage; ImageFileName: string): boolean;
 var
   Reader: TNNetReaderPNM;
+  JpegReader: TNNetReaderJPEG;
   Ext: string;
 begin
   Ext := LowerCase(ExtractFileExt(ImageFileName));
@@ -2948,6 +3035,17 @@ begin
       Result := true;
     finally
       Reader.Free;
+    end;
+  end
+  else if IsJpegFileExtension(Ext) then
+  begin
+    JpegReader := TNNetReaderJPEG.Create;
+    try
+      JpegReader.Performance := jpBestQuality;
+      M.LoadFromFile(ImageFileName, JpegReader);
+      Result := true;
+    finally
+      JpegReader.Free;
     end;
   end
   else
@@ -3354,8 +3452,8 @@ begin
       if (Search.Attr and faDirectory) = 0 then
       begin
         Extension := LowerCase(ExtractFileExt(Search.Name));
-        if (Extension = '.png') or (Extension = '.jpg') or
-           (Extension = '.jpeg') or (Extension = '.ppm') then
+        if (Extension = '.png') or IsJpegFileExtension(Extension) or
+           (Extension = '.ppm') then
           FileNames.Add(Search.Name);
       end;
     until FindNext(Search) <> 0;

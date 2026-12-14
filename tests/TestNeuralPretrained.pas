@@ -24,7 +24,8 @@ uses
   neuralgguf, neuralmxfp4, neuralnf4, neuralpretrained, neuralhftokenizer, neuralaudio,
   neuralg2p, neuralfit,
   neuralchatengine, neuralchat, neuralkokorosession, neuraldecisionheads,
-  neuraldecode, neuraldiffusion, neuralthread, neuralimageresize;
+  neuraldecode, neuraldiffusion, neuralthread, neuralimageresize,
+  neuralgemma4mm;
 
 type
   // One greedy chat turn through TChatEngine, as the --prefill-window parity
@@ -38,6 +39,11 @@ type
   // What the kept pipeline of CheckSD15KeptSizeChange adds to the plain one.
   TSD15SizeChangeCase = (sccPlain, sccInt8, sccLoRA, sccControlNet,
     sccT2IAdapter, sccFreeU);
+
+  // The getter and setter of a process-wide boolean switch (the shape of
+  // OpenCLEventProfiling / SetOpenCLEventProfiling) for RunChatLogitAgreement.
+  TChatSwitchGetter = function(): boolean;
+  TChatSwitchSetter = procedure(pValue: boolean);
 
   TTestNeuralPretrained = class(TTestCase)
   private
@@ -331,6 +337,10 @@ type
       HiddenOnlyTokenCount: integer = 0);
     // Largest |A[i] - B[i]| over the rows FromRow.. of two (T,1,V) volumes.
     function MaxAbsRowDiffFrom(A, B: TNNetVolume; FromRow: integer): double;
+    // Twin1 (width 1) ends in final norm -> LM head -> TNNetSoftCapping: the
+    // hidden state is the final norm output, prefill to it skips the LM head.
+    procedure RunSoftCappedPrefillToHidden(Twin1, TwinW: TNNet;
+      WindowLen, HiddenSize: integer; const Tag: string);
     // Cache-checkpoint resume on one tiny_qwen3_5 width-1 session: run to p,
     // capture, run on, TruncateTo(p) + RestoreStateFrom, same tail bit for bit.
     procedure RunQwen35StateCheckpointResume(Int8KV, UseOpenCL: boolean);
@@ -348,9 +358,20 @@ type
     procedure RemoveChatModelDir(const Dir: string);
     // TChatEngine.OnNotice sink: every notice line appended to FNotices.
     procedure CaptureNotice(const S: string);
+    // Teacher-forced logits of a candidate flag set against a reference one at PositionCount points of the reference
+    // greedy reply; PromptText replaces PromptIds when set; a given switch is off for the reference, on for the candidate.
+    procedure RunChatLogitAgreement(const ModelDir: string;
+      const RefFlags, CandFlags: array of string; const PromptText: string;
+      const PromptIds: TNeuralIntegerArray; PositionCount, TokenCount: integer;
+      out MaxRelDrift: double; out ArgmaxAgree, FirstFreeRunDiff: integer;
+      SwitchGetter: TChatSwitchGetter = nil;
+      SwitchSetter: TChatSwitchSetter = nil);
     // Two greedy chat turns per --prefill-window value in {0, 4, 6}; every
     // value must produce the same tokens as the token-by-token prefill.
     procedure RunQwen35ChatPrefillWindowParity(const ExtraArgs: array of string);
+    // tiny_gemma4 (sliding window 3, two KV-shared layers, PLE): three greedy
+    // turns per window {0, 4 + tail 2, 6, the default}; same ids and logits.
+    procedure RunGemma4ChatPrefillWindowParity(const ExtraArgs: array of string);
     // Two greedy chat turns with --prefill-window 6 --prefill-tail-window 2
     // against the token-by-token prefill; per-stage window counts asserted.
     procedure RunQwen35ChatPrefillLadderParity(const ExtraArgs: array of string);
@@ -662,6 +683,13 @@ type
     procedure TestLlamaGGUFQ4_0DirectInt4Load;
     procedure TestLlamaInt4RowImportLoad;
     procedure TestLlamaChatInt4RowImport;
+    procedure TestChatLogitAgreementPico;
+    procedure TestChatReducedPrecisionRealCheckpoint;
+    // --profile-sync under --gpu with OpenCL event timing (subtask QG1).
+    procedure TestQwen35ChatProfileSyncReport;
+    // --int4 --gpu on tiny_qwen3_5_w32: chat-level agreement of each switch
+    // of the entry "qwen3_5 checkpoints under --int4 --gpu" (subtask QG2).
+    procedure TestQwen35ChatInt4OpenCLAgreement;
     procedure TestBuildFromGGUFQwen2RoundTrip;
     procedure TestBuildFromGGUFGemma2RoundTrip;
     procedure TestGGUFGemma2Q8AndF16ImportDrift;
@@ -821,6 +849,26 @@ type
     procedure TestEmbeddingGemma2HiddenStateParity;
     procedure TestEmbeddingGemma2SentenceEmbedding;
     procedure TestEmbeddingGemma2WeightOwnerTwin;
+    procedure TestGemma4ConfigFromJSONFile;
+    procedure TestGemma4LogitParity;
+    procedure TestGemma4StreamingTwinDecode;
+    procedure TestGemma4TextWindowedPrefill;
+    procedure TestGemma4SoftCappedPrefillToHidden;
+    procedure TestGemma2SoftCappedPrefillToHidden;
+    procedure TestRecurrentGemmaSoftCappedPrefillToHidden;
+    procedure TestGemma4ChatPrefillWindowParity;
+    procedure TestGemma4ChatPrefillWindowInt8Parity;
+    procedure TestGemma4ChatPrefillWindowOpenCLParity;
+    procedure TestGemma4ChatPrefillWindowInt4Parity;
+    procedure TestGemma4SplitPLETable;
+    procedure TestGemma4Int8Weights;
+    procedure TestGemma4SaveLoadRoundTrip;
+    procedure TestGemma4MultimodalPreprocess;
+    procedure TestGemma4MultimodalLogitParity;
+    procedure TestGemma4MultimodalStreamed;
+    procedure TestGemma4MultimodalWindowedPrefill;
+    procedure TestEmbeddingRowOverridesOneShot;
+    procedure TestGemma4MultimodalOpenCL;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -11330,8 +11378,10 @@ end;
 // Passing the same session twice is the plain width-1 reference stream.
 // HiddenOnlyTokenCount > 0 is the production prefill: those leading tokens
 // (every whole window, then the width-1 tail up to that count) step with
-// StepForwardToHidden, so the LM head of either net must not run - its
-// host Output keeps a sentinel until the first full step. Coded by Claude (AI).
+// StepForwardToHidden, so the LM head of either net must not run - the host
+// Output of every vocab-deep layer at the end of the net (the LM head and a
+// softcap / softmax after it) keeps a sentinel until the first full step.
+// Coded by Claude (AI).
 procedure TTestNeuralPretrained.RunWindowedPrefillStream(WindowSession,
   TailSession: TNNetStreamingDecoder; const Tokens: array of integer;
   StepTokens, PrefillTokenCount: integer; Logits: TNNetVolume;
@@ -11344,15 +11394,31 @@ var
   Pos, Row, Vocab, TokenCount, WindowCount, WindowPos: integer;
   MaxRowPos, MaxWindowPos: integer;
 
-  procedure AssertHeadUntouched(Net: TNNet; const What: string);
+  // Fills (or checks) the sentinel in the vocab-deep layers ending Net.
+  procedure SentinelLogitLayers(Net: TNNet; Check: boolean; const What: string);
   var
+    Layer: TNNetLayer;
     Head: TNNetVolume;
   begin
-    Head := Net.GetLastLayer().Output;
-    AssertEquals(What + ': the LM head ran during a hidden-only step (first)',
-      Sentinel, Head.FData[0], 0.0);
-    AssertEquals(What + ': the LM head ran during a hidden-only step (last)',
-      Sentinel, Head.FData[Head.Size - 1], 0.0);
+    Layer := Net.GetLastLayer();
+    while Assigned(Layer) and (Layer.Output.Depth = Vocab) do
+    begin
+      Head := Layer.Output;
+      if Check then
+      begin
+        AssertEquals(What + ': ' + Layer.ClassName + ' ran during a' +
+          ' hidden-only step (first)', Sentinel, Head.FData[0], 0.0);
+        AssertEquals(What + ': ' + Layer.ClassName + ' ran during a' +
+          ' hidden-only step (last)', Sentinel, Head.FData[Head.Size - 1], 0.0);
+      end
+      else Head.Fill(Sentinel);
+      Layer := Layer.PrevLayer;
+    end;
+  end;
+
+  procedure AssertHeadUntouched(Net: TNNet; const What: string);
+  begin
+    SentinelLogitLayers(Net, {Check=}true, What);
   end;
 
 begin
@@ -11375,8 +11441,8 @@ begin
     TailSession.Reset();
     if HiddenOnlyTokenCount > 0 then
     begin
-      WindowSession.Net.GetLastLayer().Output.Fill(Sentinel);
-      TailSession.Net.GetLastLayer().Output.Fill(Sentinel);
+      SentinelLogitLayers(WindowSession.Net, {Check=}false, '');
+      SentinelLogitLayers(TailSession.Net, {Check=}false, '');
     end;
     WindowCount := PrefillTokenCount div StepTokens;
     MaxWindowPos := WindowCount - 1;
@@ -11823,6 +11889,127 @@ begin
   finally
     Twin4.Free;
     Twin1.Free;
+  end;
+end;
+
+// HiddenLayer is the final norm (not the LM head), HiddenState has the
+// hidden depth; prefill to it (windows on TwinW when given, then width 1)
+// leaves the LM head unrun and the later full-step logits unchanged.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.RunSoftCappedPrefillToHidden(Twin1,
+  TwinW: TNNet; WindowLen, HiddenSize: integer; const Tag: string);
+const
+  SeqLen = 12;
+  PromptLen = 9;
+var
+  Session1, SessionW: TNNetStreamingDecoder;
+  LogitsRef, LogitsHidden: TNNetVolume;
+  LMHead, FinalNorm: TNNetLayer;
+  Toks: array[0..SeqLen - 1] of integer;
+  T, Vocab: integer;
+begin
+  Vocab := Twin1.GetLastLayer().Output.Depth;
+  for T := 0 to SeqLen - 1 do Toks[T] := (5 * T + 2) mod Vocab;
+  AssertTrue(Tag + 'the net ends in TNNetSoftCapping',
+    Twin1.GetLastLayer() is TNNetSoftCapping);
+  LMHead := Twin1.GetLastLayer().PrevLayer;
+  FinalNorm := LMHead.PrevLayer;
+  AssertTrue(Tag + 'the LM head is a TNNetPointwiseConvLinear',
+    LMHead is TNNetPointwiseConvLinear);
+  AssertTrue(Tag + 'the final norm feeds the LM head',
+    FinalNorm is TNNetTokenRMSNorm);
+  Session1 := TNNetStreamingDecoder.Create(Twin1, SeqLen);
+  SessionW := nil;
+  LogitsRef := TNNetVolume.Create();
+  LogitsHidden := TNNetVolume.Create();
+  try
+    AssertTrue(Tag + 'HiddenLayer is the final norm',
+      Session1.HiddenLayer() = FinalNorm);
+    RunWindowedPrefillStream(Session1, Session1, Toks, 1, SeqLen, LogitsRef);
+    AssertTrue(Tag + 'HiddenState is the final norm output',
+      Session1.HiddenState() = FinalNorm.Output);
+    AssertEquals(Tag + 'HiddenState depth', HiddenSize,
+      Session1.HiddenState().Depth);
+    RunWindowedPrefillStream(Session1, Session1, Toks, 1, PromptLen,
+      LogitsHidden, PromptLen);
+    AssertEquals(Tag + 'width-1 prefill to the hidden slot, then full steps',
+      0.0, MaxAbsRowDiffFrom(LogitsRef, LogitsHidden, PromptLen), 0.0);
+    if Assigned(TwinW) then
+    begin
+      SessionW := TNNetStreamingDecoder.Create(TwinW, SeqLen);
+      AssertTrue(Tag + 'the twin HiddenLayer is its final norm',
+        SessionW.HiddenLayer() = TwinW.GetLastLayer().PrevLayer.PrevLayer);
+      RunWindowedPrefillStream(SessionW, Session1, Toks, WindowLen, PromptLen,
+        LogitsHidden, PromptLen);
+      AssertEquals(Tag + 'windows + width-1 tail to the hidden slot, then' +
+        ' full steps', 0.0,
+        MaxAbsRowDiffFrom(LogitsRef, LogitsHidden, PromptLen), 1e-4);
+    end;
+  finally
+    LogitsHidden.Free;
+    LogitsRef.Free;
+    SessionW.Free;
+    Session1.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma4SoftCappedPrefillToHidden;
+var
+  NN, Twin4: TNNet;
+  Config, TwinConfig: TGemma4Config;
+begin
+  RandSeed := 424242;
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    Config, {SeqLen=}1, {pTrainable=}false,
+    FixturePath('tiny_gemma4_config.json'));
+  Twin4 := nil;
+  try
+    TwinConfig := Config;
+    Twin4 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinConfig, {SeqLen=}4,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    RunSoftCappedPrefillToHidden(NN, Twin4, 4, Config.HiddenSize, 'gemma4: ');
+  finally
+    Twin4.Free;
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma2SoftCappedPrefillToHidden;
+var
+  NN, Twin4: TNNet;
+  Config, TwinConfig: TLlamaConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildGemma2FromSafeTensorsEx(FixturePath('tiny_gemma2.safetensors'),
+    Config, {SeqLen=}1, {pTrainable=}false,
+    FixturePath('tiny_gemma2_config.json'));
+  Twin4 := nil;
+  try
+    Twin4 := BuildGemma2FromSafeTensorsEx(
+      FixturePath('tiny_gemma2.safetensors'), TwinConfig, {SeqLen=}4,
+      {pTrainable=}false, FixturePath('tiny_gemma2_config.json'));
+    RunSoftCappedPrefillToHidden(NN, Twin4, 4, Config.HiddenSize, 'gemma2: ');
+  finally
+    Twin4.Free;
+    NN.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestRecurrentGemmaSoftCappedPrefillToHidden;
+var
+  NN: TNNet;
+  Config: TRecurrentGemmaConfig;
+begin
+  RandSeed := 424242;
+  NN := BuildRecurrentGemmaFromSafeTensorsEx(
+    FixturePath('tiny_recurrentgemma.safetensors'), Config, {SeqLen=}1,
+    {pTrainable=}false, FixturePath('tiny_recurrentgemma_config.json'));
+  try
+    RunSoftCappedPrefillToHidden(NN, nil, 0, Config.HiddenSize,
+      'recurrent_gemma: ');
+  finally
+    NN.Free;
   end;
 end;
 
@@ -13673,6 +13860,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
       ParsedOK := ParseArgs(Args, Opt);
@@ -13839,6 +14030,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
       ParsedOK := ParseArgs(Args, Opt);
@@ -14357,6 +14552,7 @@ begin
     Args.Add('--serial');
     Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
     Args.Add('--max-new-tokens'); Args.Add('2');
+    Args.Add('--prefill-window'); Args.Add('0'); // token by token
     ParsedOK := ParseArgs(Args, Opt);
     AssertTrue(Tag + 'chat options parse: ' + Opt.ErrorMsg, ParsedOK);
     LoadedOK := Engine.LoadModel(Opt, ErrorMsg);
@@ -14450,6 +14646,8 @@ begin
     Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
     Args.Add('--max-new-tokens'); Args.Add('2');
     Args.Add('--kv-slots'); Args.Add(IntToStr(KVSlots));
+    // Token by token unless ExtraArgs (parsed after it) give a window.
+    Args.Add('--prefill-window'); Args.Add('0');
     for ArgPos := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[ArgPos]);
     ParsedOK := ParseArgs(Args, Opt);
     AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParsedOK);
@@ -15487,6 +15685,572 @@ begin
   end;
 end;
 
+procedure TTestNeuralPretrained.RunChatLogitAgreement(const ModelDir: string;
+  const RefFlags, CandFlags: array of string; const PromptText: string;
+  const PromptIds: TNeuralIntegerArray; PositionCount, TokenCount: integer;
+  out MaxRelDrift: double; out ArgmaxAgree, FirstFreeRunDiff: integer;
+  SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter);
+var
+  Prompt, RefIds, CandIds: TNeuralIntegerArray;
+  BranchLens: array of integer;
+  RefLogits, CandLogits, Row: TNNetVolume;
+  VocabSize, PositionPos, ReplyLen, LogitPos, RowStart: integer;
+  MaxAbsRef, MaxDiff: double;
+  SwitchWas: boolean;
+
+  // Loads one engine with Flags, returns its greedy reply ids (at most
+  // TokenCount) and the teacher-forced logit rows over RefIds into Logits.
+  function RunSide(const Flags: array of string; IsReference: boolean;
+    Logits: TNNetVolume): TNeuralIntegerArray;
+  var
+    Engine: TChatEngine;
+    Args: TStringList;
+    Opt: TChatOptions;
+    Msgs: TChatMessages;
+    ErrorMsg: string;
+    ArgPos, MaxPositionPos, BranchPos: integer;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.Add(ModelDir);
+      Args.Add('--greedy');
+      // One id more than TokenCount: the last produced id is never fed, so
+      // CachedTokens holds TokenCount reply ids.
+      Args.Add('--max-new-tokens'); Args.Add(IntToStr(TokenCount + 1));
+      for ArgPos := 0 to High(Flags) do Args.Add(Flags[ArgPos]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Engine.OnNotice := @CaptureNotice;
+      ErrorMsg := '';
+      AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+      if IsReference then
+      begin
+        if PromptText <> '' then
+        begin
+          SetLength(Msgs, 1);
+          Msgs[0] := ChatMessage('user', PromptText);
+          Prompt := EncodeChat(Engine.Tokenizer, Engine.ChatFormat, Msgs,
+            ChatTemplateOptions(true, false, Engine.Opt.ReasoningEffort));
+        end
+        else Prompt := Copy(PromptIds);
+      end;
+      Engine.GenerateFromIds(Prompt, Engine.Opt);
+      ReplyLen := Min(TokenCount, Length(Engine.CachedTokens) - Length(Prompt));
+      Result := Copy(Engine.CachedTokens, Length(Prompt), ReplyLen);
+      if IsReference then
+      begin
+        AssertTrue('the reference reply holds ' + IntToStr(ReplyLen) +
+          ' ids, fewer than the ' + IntToStr(PositionCount) + ' positions',
+          ReplyLen >= PositionCount);
+        VocabSize := Engine.VocabSize;
+        SetLength(BranchLens, PositionCount);
+        MaxPositionPos := PositionCount - 1;
+        for BranchPos := 0 to MaxPositionPos do
+          if PositionCount = 1 then BranchLens[BranchPos] := ReplyLen
+          else BranchLens[BranchPos] :=
+            1 + (BranchPos * (ReplyLen - 1)) div MaxPositionPos;
+        RefIds := Result;
+      end;
+      Logits.ReSize(PositionCount, 1, VocabSize);
+      Engine.PrefillDecisionPrefix(Prompt);
+      for BranchPos := 0 to PositionCount - 1 do
+      begin
+        Engine.ScoreDecisionBranch(Copy(RefIds, 0, BranchLens[BranchPos]),
+          nil, Row, nil);
+        AssertEquals('logit row width', VocabSize, Row.Size);
+        Move(Row.FData[0], Logits.FData[BranchPos * VocabSize],
+          VocabSize * csNeuralFloatSize);
+      end;
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+  function RowArgMax(Logits: TNNetVolume; PositionPos: integer): integer;
+  var
+    VocabPos: integer;
+  begin
+    RowStart := PositionPos * VocabSize;
+    Result := 0;
+    for VocabPos := 1 to VocabSize - 1 do
+      if Logits.FData[RowStart + VocabPos] > Logits.FData[RowStart + Result] then
+        Result := VocabPos;
+  end;
+
+begin
+  AssertEquals('a switch needs both its getter and its setter',
+    Assigned(SwitchGetter), Assigned(SwitchSetter));
+  SwitchWas := Assigned(SwitchGetter) and SwitchGetter();
+  RefLogits := TNNetVolume.Create();
+  CandLogits := TNNetVolume.Create();
+  Row := TNNetVolume.Create();
+  try
+    if Assigned(SwitchSetter) then SwitchSetter(false);
+    RefIds := RunSide(RefFlags, true, RefLogits);
+    if Assigned(SwitchSetter) then SwitchSetter(true);
+    CandIds := RunSide(CandFlags, false, CandLogits);
+    MaxAbsRef := 0;
+    MaxDiff := 0;
+    for LogitPos := 0 to RefLogits.Size - 1 do
+    begin
+      AssertFalse('candidate logit ' + IntToStr(LogitPos) + ' is not finite',
+        IsNan(CandLogits.FData[LogitPos]) or
+        IsInfinite(CandLogits.FData[LogitPos]));
+      MaxAbsRef := Max(MaxAbsRef, Abs(RefLogits.FData[LogitPos]));
+      MaxDiff := Max(MaxDiff,
+        Abs(CandLogits.FData[LogitPos] - RefLogits.FData[LogitPos]));
+    end;
+    AssertTrue('reference logits non-degenerate', MaxAbsRef > 0);
+    MaxRelDrift := MaxDiff / MaxAbsRef;
+    ArgmaxAgree := 0;
+    for PositionPos := 0 to PositionCount - 1 do
+      if RowArgMax(RefLogits, PositionPos) = RowArgMax(CandLogits, PositionPos)
+        then Inc(ArgmaxAgree);
+    if (Length(RefIds) = Length(CandIds)) and
+      (CommonPrefixLen(RefIds, CandIds) = Length(RefIds)) then
+      FirstFreeRunDiff := TokenCount
+    else FirstFreeRunDiff := CommonPrefixLen(RefIds, CandIds);
+  finally
+    if Assigned(SwitchSetter) then SwitchSetter(SwitchWas);
+    Row.Free;
+    CandLogits.Free;
+    RefLogits.Free;
+  end;
+end;
+
+// RunChatLogitAgreement on the tiny_llama fixture: --fp32 against itself is
+// exact; --int8 against --fp32 drifts, but within 5e-2 of max |logit|.
+procedure TTestNeuralPretrained.TestChatLogitAgreementPico;
+const
+  Ctx = 16;
+  PromptLen = 4;
+  TokenCount = 10;
+  PositionCount = 4;
+  Vocab = 11;
+var
+  Dir: string;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+begin
+  Dir := MakeChatModelDir('llama');
+  SetLength(Prompt, PromptLen);
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := (3 * TokenPos + 1) mod Vocab;
+  try
+    // No EOS id in the vocabulary: both replies run to the token cap.
+    WriteEndOfTurnTokenizer(Dir + 'tokenizer.json', '', 0);
+    RunChatLogitAgreement(Dir,
+      ['--fp32', '--cpu', '--serial', '--ctx', IntToStr(Ctx)],
+      ['--fp32', '--cpu', '--serial', '--ctx', IntToStr(Ctx)], '', Prompt,
+      PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+    AssertEquals('fp32 against itself: drift', 0.0, MaxRelDrift, 0.0);
+    AssertEquals('fp32 against itself: argmax agreement', PositionCount,
+      ArgmaxAgree);
+    AssertEquals('fp32 against itself: free runs agree', TokenCount,
+      FirstFreeRunDiff);
+    RunChatLogitAgreement(Dir,
+      ['--fp32', '--cpu', '--serial', '--ctx', IntToStr(Ctx)],
+      ['--int8', '--cpu', '--serial', '--ctx', IntToStr(Ctx)], '', Prompt,
+      PositionCount, TokenCount, MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+    AssertTrue('int8 against fp32: drift ' + FloatToStr(MaxRelDrift) +
+      ' in (0, 5e-2)', (MaxRelDrift > 0) and (MaxRelDrift < 5e-2));
+  finally
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+// Opt-in: NEURAL_CHAT_CHECK_DIR names a checkpoint folder; the flag sets and
+// limits come from NEURAL_CHAT_CHECK_{REF_FLAGS,FLAGS,MAX_DRIFT,MIN_AGREE}.
+procedure TTestNeuralPretrained.TestChatReducedPrecisionRealCheckpoint;
+const
+  PositionCount = 32;
+  TokenCount = 128;
+var
+  Dir: string;
+  RefFlags, CandFlags: TStringArray;
+  MaxDriftLimit, MaxRelDrift: double;
+  MinAgree, ArgmaxAgree, FirstFreeRunDiff: integer;
+
+  function EnvOrDefault(const Name, Default: string): string;
+  begin
+    Result := GetEnvironmentVariable(Name);
+    if Result = '' then Result := Default;
+  end;
+
+  // The space-separated flags of environment variable Name (Default when
+  // unset), after a --ctx that fits the prompt and TokenCount and after
+  // --prefill-window 0, so a --gpu side does not score through the window twin.
+  function EnvFlags(const Name, Default: string): TStringArray;
+  var
+    Words: TStringList;
+    WordPos: integer;
+  begin
+    Words := TStringList.Create();
+    try
+      Words.Delimiter := ' ';
+      Words.StrictDelimiter := true;
+      Words.DelimitedText := Trim(EnvOrDefault(Name, Default));
+      Result := nil;
+      SetLength(Result, 4);
+      Result[0] := '--ctx';
+      Result[1] := '512';
+      Result[2] := '--prefill-window';
+      Result[3] := '0';
+      for WordPos := 0 to Words.Count - 1 do
+        if Words[WordPos] <> '' then
+        begin
+          SetLength(Result, Length(Result) + 1);
+          Result[High(Result)] := Words[WordPos];
+        end;
+    finally
+      Words.Free;
+    end;
+  end;
+
+begin
+  Dir := GetEnvironmentVariable('NEURAL_CHAT_CHECK_DIR');
+  if Dir = '' then
+    Ignore('no checkpoint folder (set NEURAL_CHAT_CHECK_DIR)');
+  RefFlags := EnvFlags('NEURAL_CHAT_CHECK_REF_FLAGS', '--fp32 --cpu');
+  CandFlags := EnvFlags('NEURAL_CHAT_CHECK_FLAGS', '--int8 --cpu');
+  MaxDriftLimit := StrToFloat(EnvOrDefault(
+    'NEURAL_CHAT_CHECK_MAX_DRIFT', '5e-2'));
+  MinAgree := StrToInt(EnvOrDefault(
+    'NEURAL_CHAT_CHECK_MIN_AGREE', IntToStr(PositionCount)));
+  RunChatLogitAgreement(IncludeTrailingPathDelimiter(Dir), RefFlags, CandFlags,
+    'Explain in a few sentences why the sky is blue.', nil, PositionCount,
+    TokenCount, MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+  WriteLn(Format('chat check: MaxRelDrift=%.6e ArgmaxAgree=%d/%d ' +
+    'FirstFreeRunDiff=%d/%d', [MaxRelDrift, ArgmaxAgree, PositionCount,
+    FirstFreeRunDiff, TokenCount]));
+  AssertTrue('MaxRelDrift ' + FloatToStr(MaxRelDrift) + ' above ' +
+    FloatToStr(MaxDriftLimit), MaxRelDrift <= MaxDriftLimit);
+  AssertTrue('ArgmaxAgree ' + IntToStr(ArgmaxAgree) + ' below ' +
+    IntToStr(MinAgree), ArgmaxAgree >= MinAgree);
+end;
+
+// --gpu --profile-sync --greedy on tiny_qwen3_5 with event timing on: the
+// decode part of LastProfileReport has one row per linear shape in the group
+// table and in the residency table, and cai_gated_delta_net_slabs (the default
+// GDN shape) launched once per TNNetGatedDeltaNet per decode step. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35ChatProfileSyncReport;
+{$IFDEF OpenCL}
+const
+  Ctx = 16;
+  PromptLen = 7;
+  MaxNew = 4;
+  Vocab = 13;
+  GDNKernelName = 'cai_gated_delta_net_slabs';
+var
+  Dir, ErrorMsg, Report, DecodeReport, Line, Rest: string;
+  Engine: TChatEngine;
+  Opt: TChatOptions;
+  Args, DecodeLines, LinearNames: TStringList;
+  GroupNames: TStringArray;
+  Prompt: TNeuralIntegerArray;
+  TokenPos, LayerPos, LinePos, NamePos, RowCount, GDNLayerCount, Steps,
+    SyncPos, SpacePos: integer;
+  GDNLaunches: Int64;
+  ProfilingWas: boolean;
+  GDNSlabsWas: integer;
+begin
+  ProfilingWas := OpenCLEventProfiling();
+  SetOpenCLEventProfiling(true);
+  GDNSlabsWas := GatedDeltaNetSlabs();
+  SetGatedDeltaNetSlabs(0);
+  Dir := MakeQwen35ChatModelDir();
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  DecodeLines := TStringList.Create();
+  LinearNames := TStringList.Create();
+  try
+    Args.Add(Dir);
+    Args.Add('--greedy');
+    Args.Add('--fp32');
+    Args.Add('--gpu');
+    Args.Add('--profile-sync');
+    Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
+    Args.Add('--max-new-tokens'); Args.Add(IntToStr(MaxNew));
+    AssertTrue('chat options parse: ' + Opt.ErrorMsg, ParseArgs(Args, Opt));
+    AssertTrue('--profile-sync implies --profile', Opt.Profile and
+      Opt.ProfileSync);
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    if not Assigned(Engine.GpuCL) then
+    begin
+      AssertTrue('no OpenCL device: SKIP', true);
+      Exit;
+    end;
+    AssertTrue('LayerProfiling on', Engine.NN.LayerProfiling);
+    GDNLayerCount := 0;
+    for LayerPos := 0 to Engine.NN.GetLastLayerIdx() do
+      if Engine.NN.Layers[LayerPos] is TNNetGatedDeltaNet then
+        Inc(GDNLayerCount);
+    AssertTrue('the fixture has GDN layers', GDNLayerCount > 0);
+    GroupNames := LinearShapeGroupNames(Engine.NN);
+    LinearNames.Sorted := true;
+    LinearNames.Duplicates := dupIgnore;
+    for LayerPos := 0 to High(GroupNames) do
+      if GroupNames[LayerPos] <> '' then LinearNames.Add(GroupNames[LayerPos]);
+    AssertTrue('the fixture has linears', LinearNames.Count > 0);
+    SetLength(Prompt, PromptLen);
+    for TokenPos := 0 to PromptLen - 1 do
+      Prompt[TokenPos] := (5 * TokenPos + 2) mod Vocab;
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    Steps := Engine.LastCompletionTokens;
+    AssertTrue('decode steps ran', Steps > 0);
+    Report := Engine.LastProfileReport;
+    // The prefill report comes first; the decode report is the second
+    // synchronized group table.
+    SyncPos := Pos('Synchronized per layer', Report);
+    AssertTrue('prefill group table', SyncPos > 0);
+    DecodeReport := Copy(Report, SyncPos + 1, MaxInt);
+    SyncPos := Pos('Synchronized per layer', DecodeReport);
+    AssertTrue('decode group table', SyncPos > 0);
+    DecodeReport := Copy(DecodeReport, SyncPos, MaxInt);
+    AssertTrue('residency table',
+      Pos('OpenCL residency of the profiled forwards', DecodeReport) > 0);
+    DecodeLines.Text := DecodeReport;
+    for NamePos := 0 to LinearNames.Count - 1 do
+    begin
+      RowCount := 0;
+      for LinePos := 0 to DecodeLines.Count - 1 do
+        if Pos(LinearNames[NamePos] + ' ', DecodeLines[LinePos]) = 1 then
+          Inc(RowCount);
+      AssertEquals(LinearNames[NamePos] + ': a group row and a residency row',
+        2, RowCount);
+    end;
+    GDNLaunches := -1;
+    for LinePos := 0 to DecodeLines.Count - 1 do
+    begin
+      Line := DecodeLines[LinePos];
+      if Pos(GDNKernelName + ' ', Line) = 1 then
+      begin
+        Rest := TrimLeft(Copy(Line, Length(GDNKernelName) + 1, MaxInt));
+        SpacePos := Pos(' ', Rest);
+        GDNLaunches := StrToInt64Def(Copy(Rest, 1, SpacePos - 1), -2);
+      end;
+    end;
+    AssertEquals(GDNKernelName + ' launches = GDN layers x decode steps',
+      Int64(GDNLayerCount) * Steps, GDNLaunches);
+  finally
+    SetGatedDeltaNetSlabs(GDNSlabsWas);
+    SetOpenCLEventProfiling(ProfilingWas);
+    LinearNames.Free;
+    DecodeLines.Free;
+    Args.Free;
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+{$IFDEF OpenCL}
+// GatedDeltaNetSlabs as a boolean switch: on = the auto slab count (0), off =
+// one lane per state column (1).
+function GatedDeltaNetSlabsOn(): boolean;
+begin
+  Result := GatedDeltaNetSlabs() <> 1;
+end;
+
+procedure SetGatedDeltaNetSlabsOn(pValue: boolean);
+begin
+  if pValue then SetGatedDeltaNetSlabs(0) else SetGatedDeltaNetSlabs(1);
+end;
+{$ENDIF}
+
+// tiny_qwen3_5_w32 with its weights rounded to bf16 (so QG13's half block scales apply to every linear), --int4 --gpu:
+// linears int4 on OpenCL, exact against itself, --prefill-window 4 agrees. A later
+// subtask adds its switch as one line: AssertAgreement('QGn name', [], [], @Getter, @Setter). Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestQwen35ChatInt4OpenCLAgreement;
+{$IFDEF OpenCL}
+const
+  Ctx = 32;
+  PromptLen = 7;
+  TokenCount = 16;
+  PositionCount = 4;
+  // 3 GDN blocks x {in_proj_qkv, in_proj_zba, out_proj, gate|up, down} +
+  // 1 attention block x {q, k, v, o, gate|up, down} + the LM head.
+  LinearCount = 22;
+  MaxSwitchDrift = 1e-4;
+var
+  Dir, ErrorMsg: string;
+  Prompt: TNeuralIntegerArray;
+  Engine: TChatEngine;
+  Args: TStringList;
+  Opt: TChatOptions;
+  TokenPos, ArgmaxAgree, FirstFreeRunDiff: integer;
+  MaxRelDrift: double;
+  HalfScalesWas: boolean;
+
+  // Clears the 16 low bits of every F32 value of the safetensors file
+  // FileName (all of this fixture's tensors are F32): each weight becomes a
+  // bf16 value, as in the real checkpoints, so every int4 block scale (the
+  // block's extreme / -8) is exact in half and QG13 keeps half scales.
+  procedure RoundSafetensorsToBf16(const FileName: string);
+  var
+    Stream: TMemoryStream;
+    HeaderLen: QWord;
+    Bits: PLongWord;
+    WordPos, WordCount: int64;
+  begin
+    Stream := TMemoryStream.Create();
+    try
+      Stream.LoadFromFile(FileName);
+      HeaderLen := LEtoN(PQWord(Stream.Memory)^);
+      Bits := PLongWord(PByte(Stream.Memory) + 8 + HeaderLen);
+      WordCount := (Stream.Size - 8 - int64(HeaderLen)) div 4;
+      for WordPos := 0 to WordCount - 1 do
+        Bits[WordPos] := NtoLE(LEtoN(Bits[WordPos]) and $FFFF0000);
+      Stream.SaveToFile(FileName);
+    finally
+      Stream.Free;
+    end;
+  end;
+
+  // --int4 --ctx Ctx, then Device, then Extra.
+  function Int4Flags(const Device: string;
+    const Extra: array of string): TStringArray;
+  var
+    ExtraPos: integer;
+  begin
+    Result := nil;
+    SetLength(Result, 4 + Length(Extra));
+    Result[0] := '--int4';
+    Result[1] := '--ctx';
+    Result[2] := IntToStr(Ctx);
+    Result[3] := Device;
+    for ExtraPos := 0 to High(Extra) do Result[4 + ExtraPos] := Extra[ExtraPos];
+  end;
+
+  // Every linear of Net is int4 and ran on OpenCL (the LM head only when
+  // LMHeadRuns); returns the linear count.
+  function CheckInt4Linears(Net: TNNet; const NetName: string;
+    LMHeadRuns: boolean): integer;
+  var
+    Layer: TNNetLayer;
+    LayerPos, Int4Count: integer;
+  begin
+    Result := 0;
+    Int4Count := 0;
+    for LayerPos := 0 to Net.CountLayers() - 1 do
+    begin
+      Layer := Net.Layers[LayerPos];
+      if (Layer is TNNetLayerConcatedWeights) and
+        TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4 then
+        Inc(Int4Count);
+      if Layer is TNNetPointwiseConvLinear then
+      begin
+        Inc(Result);
+        AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) + ' is int4',
+          TNNetLayerConcatedWeights(Layer).WeightsQuantizedInt4);
+        if LMHeadRuns or (LayerPos < Net.GetLastLayerIdx()) then
+        begin
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' ran on OpenCL', Layer.ForwardGPUCnt > 0);
+          // QG13 on, bf16 weights: every scale is exact in half.
+          AssertTrue(NetName + ' linear ' + IntToStr(LayerPos) +
+            ' has half block scales', Layer.OpenCLHalfBlockScales());
+        end;
+      end;
+    end;
+    AssertEquals(NetName + ': int4 layers = linears', Result, Int4Count);
+  end;
+
+  // The rule of the entry for a switch or a flag: CandExtra (switch on)
+  // against RefExtra (switch off) under --int4 --gpu.
+  procedure AssertAgreement(const CaseName: string;
+    const RefExtra, CandExtra: array of string;
+    SwitchGetter: TChatSwitchGetter; SwitchSetter: TChatSwitchSetter);
+  begin
+    RunChatLogitAgreement(Dir, Int4Flags('--gpu', RefExtra),
+      Int4Flags('--gpu', CandExtra), '', Prompt, PositionCount, TokenCount,
+      MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff, SwitchGetter, SwitchSetter);
+    WriteLn(Format('  %s: MaxRelDrift=%.3e ArgmaxAgree=%d/%d ' +
+      'FirstFreeRunDiff=%d/%d', [CaseName, MaxRelDrift, ArgmaxAgree,
+      PositionCount, FirstFreeRunDiff, TokenCount]));
+    AssertTrue(CaseName + ': MaxRelDrift ' + FloatToStr(MaxRelDrift) +
+      ' above ' + FloatToStr(MaxSwitchDrift), MaxRelDrift <= MaxSwitchDrift);
+    AssertEquals(CaseName + ': argmax agreement', PositionCount, ArgmaxAgree);
+    AssertEquals(CaseName + ': greedy replies agree', TokenCount,
+      FirstFreeRunDiff);
+  end;
+
+begin
+  Dir := MakeChatModelDir('qwen3_5_w32');
+  RoundSafetensorsToBf16(Dir + 'model.safetensors');
+  HalfScalesWas := Int4HalfBlockScales();
+  SetInt4HalfBlockScales(true);
+  SetLength(Prompt, PromptLen);
+  // Ids 0 and 1 are the tokenizer's <|endoftext|> and <|im_end|>.
+  for TokenPos := 0 to PromptLen - 1 do
+    Prompt[TokenPos] := 2 + (37 * TokenPos + 11) mod 398;
+  Engine := TChatEngine.Create();
+  Args := TStringList.Create();
+  try
+    Args.Add(Dir);
+    Args.Add('--greedy');
+    Args.Add('--max-new-tokens'); Args.Add('4');
+    Args.AddStrings(Int4Flags('--gpu', ['--prefill-window', '4']));
+    AssertTrue('chat options parse', ParseArgs(Args, Opt));
+    ErrorMsg := '';
+    AssertTrue('LoadModel: ' + ErrorMsg, Engine.LoadModel(Opt, ErrorMsg));
+    if not Assigned(Engine.GpuCL) then
+    begin
+      AssertTrue('no OpenCL device: SKIP', true);
+      Exit;
+    end;
+    Engine.GenerateFromIds(Prompt, Engine.Opt);
+    AssertEquals('one prefill window fed', 1, Engine.LastPrefillWindows);
+    AssertEquals('linears of the net', LinearCount,
+      CheckInt4Linears(Engine.NN, 'net', true));
+    // The chat engine arms FuseOpenCLResidualSums: 'QG9 residual fusion' below
+    // compares a fusing net with one that does not.
+    AssertTrue('residual fusions planned on the net',
+      Engine.NN.OpenCLResidualFusionCount() > 0);
+    // StepForwardToHidden: a prefill window stops before the LM head.
+    AssertEquals('linears of the window twin', LinearCount,
+      CheckInt4Linears(Engine.WindowNN, 'window twin', false));
+    FreeAndNil(Engine);
+
+    AssertAgreement('int4 gpu against itself', [], [], nil, nil);
+    AssertEquals('int4 gpu against itself: drift', 0.0, MaxRelDrift, 0.0);
+    AssertAgreement('prefill window 4', [], ['--prefill-window', '4'],
+      nil, nil);
+    AssertAgreement('QG12 GDN slabs', [], [], @GatedDeltaNetSlabsOn,
+      @SetGatedDeltaNetSlabsOn);
+    AssertAgreement('QG13 int4 half scales', [], [], @Int4HalfBlockScales,
+      @SetInt4HalfBlockScales);
+    AssertAgreement('QG9 residual fusion', [], [], @OpenCLFuseResidual,
+      @SetOpenCLFuseResidual);
+
+    // The CPU int4 forward multiplies int8 input codes, the OpenCL one FP32
+    // inputs: the drift is printed, not limited.
+    RunChatLogitAgreement(Dir, Int4Flags('--cpu', []),
+      Int4Flags('--gpu', []), '', Prompt, PositionCount, TokenCount,
+      MaxRelDrift, ArgmaxAgree, FirstFreeRunDiff);
+    WriteLn(Format('  int4 gpu against int4 cpu: MaxRelDrift=%.3e ' +
+      'ArgmaxAgree=%d/%d FirstFreeRunDiff=%d/%d', [MaxRelDrift, ArgmaxAgree,
+      PositionCount, FirstFreeRunDiff, TokenCount]));
+  finally
+    SetInt4HalfBlockScales(HalfScalesWas);
+    Args.Free;
+    Engine.Free;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
 // The greedy net's first reply id after prompt [1 2 3] is made the format's
 // end-of-turn token; the reply must stop there instead of at the 6-token cap.
 procedure TTestNeuralPretrained.TestChatEndOfTurnMarkerStops;
@@ -15732,6 +16496,10 @@ var
       begin
         Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
         Args.Add('--prefill-tail-window'); Args.Add(IntToStr(TailLen));
+      end
+      else
+      begin
+        Args.Add('--prefill-window'); Args.Add('0'); // token by token
       end;
       ParsedOK := ParseArgs(Args, Opt);
       AssertTrue(Tag + 'chat options parse: ' + Opt.ErrorMsg, ParsedOK);
@@ -16345,9 +17113,53 @@ begin
     Engine := RunEngine(['--prefill-window', '4', '--prefill-tail-window', '4'],
       '--prefill-tail-window 4: must be below --prefill-window 4');
     Engine.Free;
+    // At --ctx 16 the default window of 16 is off, so a tail has no window.
     Engine := RunEngine(['--prefill-tail-window', '2'],
       '--prefill-tail-window 2: needs --prefill-window');
     Engine.Free;
+    Engine := RunEngine(['--ctx', '24', '--prefill-tail-window', '16'],
+      '--prefill-tail-window 16: must be below --prefill-window 16 (the default');
+    Engine.Free;
+    // No window flag: the default needs no error and no notice. At --ctx 16
+    // it turns itself off; above, it builds the width-16 twin and no tail.
+    Engine := RunEngine([]);
+    try
+      AssertTrue('default at --ctx 16: no twin', Engine.WindowNN = nil);
+      AssertEquals('default at --ctx 16: token by token', 0,
+        Engine.Opt.PrefillWindow);
+    finally
+      Engine.Free;
+    end;
+    Engine := RunEngine(['--ctx', '24']);
+    try
+      AssertTrue('default at --ctx 24: the width-16 twin',
+        Assigned(Engine.WindowNN));
+      AssertEquals('default window', 16, Engine.Opt.PrefillWindow);
+      AssertTrue('default: no tail twin', Engine.TailNN = nil);
+      AssertEquals('default: resolved to no tail twin', 1,
+        Engine.Opt.PrefillTailWindow);
+      AssertEquals('default: no tail-twin notice (' + FNotices + ')', 0,
+        Pos('no tail twin, the default tail width', FNotices));
+    finally
+      Engine.Free;
+    end;
+    // The same window typed keeps the notice.
+    Engine := RunEngine(['--ctx', '24', '--prefill-window', '16']);
+    try
+      AssertTrue('typed 16: the tail-twin notice',
+        Pos('no tail twin, the default tail width', FNotices) > 0);
+    finally
+      Engine.Free;
+    end;
+    // A tail typed alone runs under the default window.
+    Engine := RunEngine(['--ctx', '24', '--prefill-tail-window', '4']);
+    try
+      AssertEquals('tail under the default window', 16,
+        Engine.Opt.PrefillWindow);
+      AssertTrue('the width-4 tail twin', Assigned(Engine.TailNN));
+    finally
+      Engine.Free;
+    end;
     Engine := RunEngine(['--prefill-window', IntToStr(Ctx)],
       Format('--prefill-window %d: must be below the context of %d',
         [Ctx, Ctx]));
@@ -16392,6 +17204,18 @@ begin
     Args.Add('/tmp/model'); Args.Add('--prefill-window'); Args.Add('64');
     AssertTrue('--prefill-window 64 parses', ParseArgs(Args, Opt));
     AssertEquals('--prefill-window value', 64, Opt.PrefillWindow);
+    AssertTrue('a typed window is marked', Opt.PrefillWindowSet);
+    Args.Clear;
+    Args.Add('/tmp/model'); Args.Add('--prefill-window'); Args.Add('0');
+    AssertTrue('--prefill-window 0 parses', ParseArgs(Args, Opt));
+    AssertEquals('--prefill-window 0 is one token per forward', 0,
+      Opt.PrefillWindow);
+    Args.Clear;
+    Args.Add('/tmp/model');
+    AssertTrue('no window flag parses', ParseArgs(Args, Opt));
+    AssertEquals('the default window', 16, Opt.PrefillWindow);
+    AssertFalse('the default window is not marked typed',
+      Opt.PrefillWindowSet);
   finally
     Args.Free;
   end;
@@ -16438,7 +17262,7 @@ begin
   {$ENDIF}
 end;
 
-// A model_type outside the Llama builder (tiny_mamba) keeps the full second
+// A model_type without a weight-sharing twin (tiny_mamba) keeps the full second
 // build: LoadModel says so, the twin holds its own weights and borrows none,
 // and both prefill widths still produce the same greedy reply. Coded by Claude (AI).
 procedure TTestNeuralPretrained.TestMambaChatPrefillWindowFallback;
@@ -16450,7 +17274,7 @@ var
   Dir, ErrorMsg: string;
   Prompt: TNeuralIntegerArray;
   TokenPos: integer;
-  ReplyNoWindow, ReplyWindow: string;
+  ReplyNoWindow, ReplyWindow, ReplyDefault: string;
 
   function RunEngine(WindowLen: integer; out Reply: string): TChatEngine;
   var
@@ -16465,7 +17289,15 @@ var
       Args.Add('--serial');
       Args.Add('--ctx'); Args.Add(IntToStr(Ctx));
       Args.Add('--max-new-tokens'); Args.Add('2');
-      Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      // WindowLen -1: no window flag, at a --ctx the default window fits.
+      if WindowLen >= 0 then
+      begin
+        Args.Add('--prefill-window'); Args.Add(IntToStr(WindowLen));
+      end
+      else
+      begin
+        Args.Add('--ctx'); Args.Add('24');
+      end;
       // A tail width without a window is a load error, so only the windowed
       // run asks for one.
       if WindowLen > 0 then
@@ -16487,10 +17319,10 @@ var
   LayerPos: integer;
 begin
   RandSeed := 515151;
-  AssertFalse('mamba is outside the Llama builder',
-    PretrainedModelTypeCanBorrowWeights('mamba'));
-  AssertTrue('qwen3_5 is inside it',
-    PretrainedModelTypeCanBorrowWeights('qwen3_5'));
+  AssertFalse('mamba has no weight-sharing twin',
+    PretrainedModelTypeCanBuildWeightTwin('mamba'));
+  AssertTrue('qwen3_5 has one',
+    PretrainedModelTypeCanBuildWeightTwin('qwen3_5'));
   Dir := MakeChatModelDir('mamba');
   SetLength(Prompt, PromptLen);
   for TokenPos := 0 to PromptLen - 1 do
@@ -16502,6 +17334,20 @@ begin
     finally
       Engine.Free;
     end;
+    // The default window does not pay for a full second build: it turns
+    // itself off without a notice.
+    Engine := RunEngine(-1, ReplyDefault);
+    try
+      AssertTrue('default on mamba: no twin', Engine.WindowNN = nil);
+      AssertEquals('default on mamba: token by token', 0,
+        Engine.Opt.PrefillWindow);
+      AssertEquals('default on mamba: no full-second-build notice', 0,
+        Pos('full second build', FNotices));
+    finally
+      Engine.Free;
+    end;
+    AssertEquals('the default and token-by-token replies agree',
+      ReplyNoWindow, ReplyDefault);
     Engine := RunEngine(4, ReplyWindow);
     try
       AssertTrue('the fallback notice names the full second build',
@@ -18532,6 +19378,1385 @@ begin
   finally
     Owner.Free;
   end;
+end;
+
+// Gemma 4 (gemma4 / gemma4_text, e.g. google/medgemma-2-E4B-it) - the pico
+// fixture from tools/gemma4_tiny_fixture.py: layers [s,s,f,s,s,f], the last
+// two KV-shared, per-layer head_dim (sliding 4 / full 16), proportional
+// partial RoPE on the full layers, PLE, layer_scalar, softcap 3.
+procedure TTestNeuralPretrained.TestGemma4ConfigFromJSONFile;
+var
+  Config: TGemma4Config;
+begin
+  Config := ReadGemma4ConfigFromJSONFile(
+    FixturePath('tiny_gemma4_config.json'));
+  AssertEquals('model_type', 'gemma4', Config.ModelType);
+  AssertEquals('layers', 6, Config.NumLayers);
+  AssertEquals('hidden', 8, Config.HiddenSize);
+  AssertEquals('kv-shared layers', 2, Config.NumKVSharedLayers);
+  AssertTrue('layer 0 sliding', Config.LayerIsSliding[0]);
+  AssertFalse('layer 2 full', Config.LayerIsSliding[2]);
+  AssertFalse('last layer full', Config.LayerIsSliding[5]);
+  AssertEquals('sliding head_dim', 4, Config.LayerHeadDim[0]);
+  AssertEquals('full head_dim (per_layer_config)', 16,
+    Config.LayerHeadDim[2]);
+  AssertEquals('sliding kv heads', 1, Config.LayerNumKVHeads[0]);
+  AssertEquals('full kv heads', 2, Config.LayerNumKVHeads[5]);
+  AssertEquals('non-shared layer is its own source', 3,
+    Config.LayerKVSource[3]);
+  AssertEquals('shared sliding layer -> last sliding non-shared', 3,
+    Config.LayerKVSource[4]);
+  AssertEquals('shared full layer -> last full non-shared', 2,
+    Config.LayerKVSource[5]);
+  AssertEquals('full rotary dims (proportional 0.5 of 16)', 8,
+    Config.FullRotaryDims);
+  AssertEquals('sliding rotary dims (default)', 4, Config.SlidingRotaryDims);
+  AssertEquals('sliding window', 3, Config.SlidingWindow);
+  AssertEquals('ple', 4, Config.HiddenSizePerLayerInput);
+  AssertTrue('softcap', Abs(Config.FinalLogitSoftCap - 3.0) < 1e-9);
+end;
+
+procedure TTestNeuralPretrained.TestGemma4LogitParity;
+var
+  NN: TNNet;
+  Config: TGemma4Config;
+begin
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    Config, {SeqLen=}12, {pTrainable=}true,
+    FixturePath('tiny_gemma4_config.json'));
+  try
+    AssertEquals('prefix', 'model.language_model.', Config.Prefix);
+    AssertLogitParityWithFixture(NN, FixturePath('tiny_gemma4_logits.json'),
+      12, 13);
+  finally
+    NN.Free;
+  end;
+  // Config-driven route: BuildFromPretrained dispatches model_type "gemma4".
+  NN := BuildFromPretrained(FixturePath('tiny_gemma4.safetensors'),
+    {SeqLen=}12, {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+  try
+    AssertLogitParityWithFixture(NN, FixturePath('tiny_gemma4_logits.json'),
+      12, 13);
+  finally
+    NN.Free;
+  end;
+end;
+
+// E4B's PLE token table (262144 x 10752) passes the 32-bit volume size, so
+// the builder splits it into column parts of whole layers. Forced here on
+// the fixture (13 x 24 table, limit 104 -> 3 parts of 2 layers): FP32 parity
+// and a borrowing twin must be unchanged.
+procedure TTestNeuralPretrained.TestGemma4SplitPLETable;
+var
+  NN, Twin: TNNet;
+  Config, TwinConfig: TGemma4Config;
+  SavedLimit: int64;
+  LayerCnt, EmbCnt: integer;
+begin
+  SavedLimit := Gemma4PLEMaxTableElements;
+  Gemma4PLEMaxTableElements := 13 * 4 * 2;
+  NN := nil;
+  Twin := nil;
+  try
+    NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+      Config, {SeqLen=}12, {pTrainable=}false,
+      FixturePath('tiny_gemma4_config.json'));
+    EmbCnt := 0;
+    for LayerCnt := 0 to NN.CountLayers() - 1 do
+      if NN.Layers[LayerCnt] is TNNetEmbedding then Inc(EmbCnt);
+    AssertEquals('token embedding + 3 PLE table parts', 4, EmbCnt);
+    AssertLogitParityWithFixture(NN, FixturePath('tiny_gemma4_logits.json'),
+      12, 13);
+    TwinConfig := Config;
+    Twin := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinConfig, {SeqLen=}12,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    AssertLogitParityWithFixture(Twin,
+      FixturePath('tiny_gemma4_logits.json'), 12, 13);
+  finally
+    Gemma4PLEMaxTableElements := SavedLimit;
+    Twin.Free;
+    NN.Free;
+  end;
+end;
+
+// pQuantizeInt8, once with one PLE token table and once with the table split
+// into 3 parts. The pico fixture amplifies int8 noise past any useful logit
+// tolerance, so the dequantized rows and the embedding outputs are compared.
+procedure TTestNeuralPretrained.TestGemma4Int8Weights;
+var
+  NNFP32, NNQ: TNNet;
+  Config: TGemma4Config;
+  Input: TNNetVolume;
+  QLayer: TNNetLayerConcatedWeights;
+  SavedLimit: int64;
+  SplitCnt, LayerCnt, NeuronCnt, i, QuantLayers: integer;
+  RowMax, RowDiff: TNeuralFloat;
+  FW, QW: TNNetVolume;
+begin
+  SavedLimit := Gemma4PLEMaxTableElements;
+  NNFP32 := nil;
+  NNQ := nil;
+  Input := TNNetVolume.Create(12, 1, 1);
+  try
+    for i := 0 to 11 do Input.FData[i] := (5 * i + 3) mod 13;
+    for SplitCnt := 0 to 1 do
+    begin
+      if SplitCnt = 1 then Gemma4PLEMaxTableElements := 13 * 4 * 2;
+      FreeAndNil(NNFP32);
+      FreeAndNil(NNQ);
+      NNFP32 := BuildGemma4FromSafeTensorsEx(
+        FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+        {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+      NNQ := BuildGemma4FromSafeTensorsEx(
+        FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+        {pTrainable=}false, FixturePath('tiny_gemma4_config.json'),
+        {pQuantizeInt8=}true);
+      AssertEquals('layer count', NNFP32.CountLayers(), NNQ.CountLayers());
+      NNFP32.Compute(Input);
+      NNQ.Compute(Input);
+      QuantLayers := 0;
+      for LayerCnt := 0 to NNQ.CountLayers() - 1 do
+      begin
+        if NNQ.Layers[LayerCnt] is TNNetEmbedding then
+        begin
+          FW := NNFP32.Layers[LayerCnt].Output;
+          QW := NNQ.Layers[LayerCnt].Output;
+          RowDiff := 0;
+          for i := 0 to FW.Size - 1 do
+            RowDiff := Max(RowDiff, Abs(FW.FData[i] - QW.FData[i]));
+          AssertTrue('split=' + IntToStr(SplitCnt) + ' embedding layer ' +
+            IntToStr(LayerCnt) + ' output off by ' + FloatToStr(RowDiff),
+            RowDiff <= FW.GetMaxAbs() / 254 + 1e-7);
+          continue;
+        end;
+        if not (NNQ.Layers[LayerCnt] is TNNetLayerConcatedWeights) then
+          continue;
+        QLayer := TNNetLayerConcatedWeights(NNQ.Layers[LayerCnt]);
+        if not QLayer.WeightsQuantizedInt8 then continue;
+        Inc(QuantLayers);
+        QLayer.DequantizeWeightsInt8();
+        for NeuronCnt := 0 to QLayer.Neurons.Count - 1 do
+        begin
+          FW := NNFP32.Layers[LayerCnt].Neurons[NeuronCnt].Weights;
+          QW := QLayer.Neurons[NeuronCnt].Weights;
+          AssertEquals('row size', FW.Size, QW.Size);
+          RowMax := FW.GetMaxAbs();
+          RowDiff := 0;
+          for i := 0 to FW.Size - 1 do
+            RowDiff := Max(RowDiff, Abs(FW.FData[i] - QW.FData[i]));
+          AssertTrue('split=' + IntToStr(SplitCnt) + ' layer ' +
+            IntToStr(LayerCnt) + ' neuron ' + IntToStr(NeuronCnt) +
+            ': int8 row off by ' + FloatToStr(RowDiff),
+            RowDiff <= RowMax / 254 + 1e-7);
+        end;
+      end;
+      // 4 blocks x 8 + 2 KV-shared blocks x 6 linears + PLE projection +
+      // LM head.
+      AssertEquals('quantized layers', 46, QuantLayers);
+    end;
+  finally
+    Gemma4PLEMaxTableElements := SavedLimit;
+    Input.Free;
+    NNQ.Free;
+    NNFP32.Free;
+  end;
+end;
+
+// SaveToString / LoadFromString must keep the sliding window, the partial
+// RoPE, the PLE slices and the KV-shared wiring.
+procedure TTestNeuralPretrained.TestGemma4SaveLoadRoundTrip;
+var
+  NN, Reloaded: TNNet;
+  Config: TGemma4Config;
+begin
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    Config, {SeqLen=}12, {pTrainable=}false,
+    FixturePath('tiny_gemma4_config.json'));
+  Reloaded := TNNet.Create;
+  try
+    Reloaded.LoadFromString(NN.SaveToString());
+    AssertLogitParityWithFixture(Reloaded,
+      FixturePath('tiny_gemma4_logits.json'), 12, 13);
+  finally
+    Reloaded.Free;
+    NN.Free;
+  end;
+end;
+
+// Gemma 4 multimodal (tools/gemma4_mm_tiny_fixture.py): every stage vs the
+// HF float64 oracle. Coded by Claude (AI).
+function Gemma4MMRef(const Path: string): TJSONObject;
+var
+  SL: TStringList;
+begin
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(Path);
+    Result := TJSONObject(GetJSON(SL.Text));
+  finally
+    SL.Free;
+  end;
+end;
+
+// max |V - A| over a rows x cols (or flat) JSON array; -1 on a size mismatch.
+function Gemma4MMMaxDiff(V: TNNetVolume; A: TJSONArray): double;
+var
+  r, c, Cols: integer;
+begin
+  Result := 0;
+  if (A.Count > 0) and (A.Items[0] is TJSONArray) then
+  begin
+    Cols := A.Arrays[0].Count;
+    if V.Size <> A.Count * Cols then exit(-1);
+    for r := 0 to A.Count - 1 do
+      for c := 0 to Cols - 1 do
+        Result := Max(Result,
+          Abs(V.FData[r * Cols + c] - A.Arrays[r].Floats[c]));
+  end
+  else
+  begin
+    if V.Size <> A.Count then exit(-1);
+    for r := 0 to A.Count - 1 do
+      Result := Max(Result, Abs(V.FData[r] - A.Floats[r]));
+  end;
+end;
+
+procedure Gemma4MMLoadRows(V: TNNetVolume; A: TJSONArray);
+var
+  r, c, Cols: integer;
+begin
+  Cols := A.Arrays[0].Count;
+  V.ReSize(A.Count, 1, Cols);
+  for r := 0 to A.Count - 1 do
+    for c := 0 to Cols - 1 do
+      V.FData[r * Cols + c] := A.Arrays[r].Floats[c];
+end;
+
+// TNNetEmbedding.OverrideNextRows: the next Compute writes the row (fp32 and
+// int8 gathers, and over the token+position sum), the one after does not; an
+// overridden row sends no gradient to the vocab row of its input token.
+procedure TTestNeuralPretrained.TestEmbeddingRowOverridesOneShot;
+const
+  Src: array[0..2] of TNeuralFloat = (100, 200, 300);
+var
+  NN: TNNet;
+  Emb: TNNetEmbedding;
+  InV, Desired, WeightsBefore: TNNetVolume;
+  Pass, i, c: integer;
+  Tol: TNeuralFloat;
+
+  function VocabRowMoved(Row: integer): boolean;
+  var cc: integer;
+  begin
+    Result := false;
+    for cc := 0 to 2 do
+      if Emb.Neurons[0].Weights.FData[Row * 3 + cc] <>
+         WeightsBefore.FData[Row * 3 + cc] then Result := true;
+  end;
+
+begin
+  InV := TNNetVolume.Create(4, 1, 1);
+  try
+    for i := 0 to 3 do InV.FData[i] := i + 1;
+    for Pass := 0 to 2 do
+    begin
+      NN := TNNet.Create();
+      try
+        NN.AddLayer(TNNetInput.Create(4));
+        if Pass = 2 then
+          Emb := TNNetEmbedding(NN.AddLayer(
+            TNNetTokenAndPositionalEmbedding.Create(10, 3, {EncodeZero=}1)))
+        else
+        begin
+          Emb := TNNetEmbedding(NN.AddLayer(
+            TNNetEmbedding.Create(10, 3, {EncodeZero=}1)));
+          for i := 0 to Emb.Neurons[0].Weights.Size - 1 do
+            Emb.Neurons[0].Weights.FData[i] := i;
+        end;
+        Tol := 0;
+        if Pass = 1 then
+        begin
+          Emb.QuantizeWeightsInt8();
+          Tol := 0.2;   // 29/127/2: half a code step of the largest row
+        end;
+        Emb.OverrideNextRows([2], [@Src[0]]);
+        AssertEquals('pending', 1, Emb.PendingRowOverrides());
+        NN.Compute(InV);
+        AssertEquals('consumed', 0, Emb.PendingRowOverrides());
+        for c := 0 to 2 do
+          AssertEquals('overridden row', Src[c],
+            Emb.Output.FData[2 * 3 + c], 0);
+        if Pass < 2 then
+          for c := 0 to 2 do
+            AssertEquals('row 1 from the table', 2 * 3 + c,
+              Emb.Output.FData[1 * 3 + c], Tol);
+        NN.Compute(InV);
+        AssertTrue('next forward gathers the token again',
+          Abs(Emb.Output.FData[2 * 3] - Src[0]) > 1);
+        if Pass < 2 then
+          AssertEquals('row 2 from the table', 3 * 3,
+            Emb.Output.FData[2 * 3], Tol);
+        Emb.OverrideNextRows([0], [@Src[0]]);
+        Emb.ClearRowOverrides();
+        NN.Compute(InV);
+        AssertTrue('cleared override not applied',
+          Abs(Emb.Output.FData[0] - Src[0]) > 1);
+      finally
+        NN.Free;
+      end;
+    end;
+    // training step: tokens 1..4, row 2 (token 3) overridden
+    NN := TNNet.Create();
+    Desired := TNNetVolume.Create(4, 1, 3);
+    WeightsBefore := TNNetVolume.Create();
+    try
+      NN.AddLayer(TNNetInput.Create(4));
+      Emb := TNNetEmbedding(NN.AddLayer(TNNetEmbedding.Create(10, 3, 1)));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetBatchUpdate(false);
+      for i := 0 to Emb.Neurons[0].Weights.Size - 1 do
+        Emb.Neurons[0].Weights.FData[i] := i;
+      WeightsBefore.Copy(Emb.Neurons[0].Weights);
+      Desired.Fill(0);
+      Emb.OverrideNextRows([2], [@Src[0]]);
+      NN.Compute(InV);
+      NN.Backpropagate(Desired);
+      AssertTrue('token 2 row trained', VocabRowMoved(2));
+      AssertTrue('token 4 row trained', VocabRowMoved(4));
+      AssertFalse('overridden token 3 row untouched', VocabRowMoved(3));
+    finally
+      WeightsBefore.Free;
+      Desired.Free;
+      NN.Free;
+    end;
+  finally
+    InV.Free;
+  end;
+end;
+
+// The tiny multimodal decoder with EnableOpenCL: a text-only forward (the
+// OpenCL token gather may leave its rows in OpenCL memory), then the soft
+// tokens injected (host gather, OpenCL layers after it) against the HF
+// oracle, then the text-only forward again. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4MultimodalOpenCL;
+{$IFDEF OpenCL}
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  VisTok, AudTok, Logits, InV, Plain, PlainAgain: TNNetVolume;
+  Ids: array of integer;
+  NN: TNNet;
+  Emb: TNNetEmbedding;
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  i, ElementPos, EmbGPU, AfterGPU: integer;
+  MaxDiff: double;
+
+  function GPUForwardsAfterEmbedding(): integer;
+  var p: integer;
+  begin
+    Result := 0;
+    for p := 2 to NN.CountLayers() - 1 do
+      Inc(Result, NN.Layers[p].ForwardGPUCnt);
+  end;
+
+begin
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Logits := TNNetVolume.Create; Plain := TNNetVolume.Create;
+  PlainAgain := TNNetVolume.Create;
+  InV := nil; NN := nil;
+  try
+    Gemma4MMLoadRows(VisTok, Ref.Arrays['vision_tokens']);
+    Gemma4MMLoadRows(AudTok, Ref.Arrays['audio_tokens']);
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    InV := TNNetVolume.Create(Length(Ids), 1, 1);
+    for i := 0 to High(Ids) do
+      if Gemma4IsPlaceholder(Cfg, Ids[i]) then
+        InV.FData[i] := Cfg.Text.PadTokenId
+      else InV.FData[i] := Ids[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, Length(Ids),
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    NN.EnableOpenCL(PlatformId, DeviceId);
+    Emb := TNNetEmbedding(NN.Layers[1]);
+    NN.Compute(InV);
+    NN.GetOutput(Plain);
+    EmbGPU := Emb.ForwardGPUCnt;
+    WriteLn('  Gemma4 multimodal OpenCL: text-only token gather on OpenCL: ',
+      EmbGPU > 0);
+    AfterGPU := GPUForwardsAfterEmbedding();
+    Gemma4MultimodalRunLogits(NN, Ids, Cfg, VisTok, AudTok, Logits);
+    MaxDiff := Gemma4MMMaxDiff(Logits, Ref.Arrays['logits']);
+    WriteLn('  Gemma4 multimodal OpenCL logits vs oracle: max|diff|=',
+      MaxDiff:0:7);
+    AssertEquals('overridden forward used the host gather', EmbGPU,
+      Emb.ForwardGPUCnt);
+    AssertTrue('layers after the embedding ran on OpenCL',
+      GPUForwardsAfterEmbedding() > AfterGPU);
+    AssertEquals('OpenCL multimodal logits', 0, MaxDiff, 1e-4);
+    NN.Compute(InV);
+    NN.GetOutput(PlainAgain);
+    MaxDiff := 0;
+    for ElementPos := 0 to Plain.Size - 1 do
+      MaxDiff := Max(MaxDiff, Abs(Plain.FData[ElementPos] -
+        PlainAgain.FData[ElementPos]));
+    AssertEquals('text-only forward after the override', 0, MaxDiff, 1e-5);
+  finally
+    NN.Free; InV.Free;
+    VisTok.Free; AudTok.Free; Logits.Free; Plain.Free; PlainAgain.Free;
+    Ref.Free;
+  end;
+end;
+{$ELSE}
+begin
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestGemma4MultimodalPreprocess;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  Img, Patches, Wave, Mel: TNNetVolume;
+  ImgA, Pos: TJSONArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
+  x, y, ch, i, NumSoft: integer;
+  Raised: boolean;
+  SL: TStringList;
+  BidirPath: string;
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Img := TNNetVolume.Create;
+  Patches := TNNetVolume.Create;
+  Wave := TNNetVolume.Create;
+  Mel := TNNetVolume.Create;
+  try
+    Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+      FixturePath('tiny_gemma4mm_config.json'));
+    AssertTrue('vision', Cfg.HasVision);
+    AssertTrue('audio', Cfg.HasAudio);
+    AssertEquals('image id', 13, Cfg.ImageTokenId);
+    AssertEquals('audio id', 14, Cfg.AudioTokenId);
+    AssertEquals('audio chunk', 4, Cfg.Audio.ChunkSize);
+    ImgA := Ref.Arrays['image'];
+    Img.ReSize(ImgA.Arrays[0].Count, ImgA.Count, 3);
+    for y := 0 to ImgA.Count - 1 do
+      for x := 0 to ImgA.Arrays[y].Count - 1 do
+        for ch := 0 to 2 do
+          Img.FData[Img.GetRawPos(x, y, ch)] :=
+            ImgA.Arrays[y].Arrays[x].Integers[ch];
+    // aspect-preserving PIL bicubic resize 30x20 -> 120x72, patchify
+    Gemma4PreprocessImage(Img, Cfg.Vision.PatchSize,
+      Cfg.VisionSoftTokensPerImage, Cfg.Vision.PoolingKernelSize, Patches,
+      PosX, PosY, NumSoft);
+    AssertEquals('soft tokens', 60, NumSoft);
+    AssertEquals('pixel_values', 0,
+      Gemma4MMMaxDiff(Patches, Ref.Arrays['pixel_values']), 1e-6);
+    Pos := Ref.Arrays['positions'];
+    AssertEquals('patches', Pos.Count, Length(PosX));
+    for i := 0 to Pos.Count - 1 do
+    begin
+      AssertEquals('x', Pos.Arrays[i].Integers[0], PosX[i]);
+      AssertEquals('y', Pos.Arrays[i].Integers[1], PosY[i]);
+    end;
+    // 128-bin HTK log-mel, semicausal framing, sample-padding mask
+    Wave.ReSize(Ref.Arrays['wave'].Count, 1, 1);
+    for i := 0 to Wave.Size - 1 do
+      Wave.FData[i] := Ref.Arrays['wave'].Floats[i];
+    Gemma4AudioLogMel(Wave, Mel, Mask, {PadLeft=}false);
+    AssertEquals('mel', 0, Gemma4MMMaxDiff(Mel, Ref.Arrays['mel']), 1e-4);
+    AssertEquals('mask len', Ref.Arrays['mel_mask'].Count, Length(Mask));
+    for i := 0 to High(Mask) do
+      AssertEquals('mask', Ref.Arrays['mel_mask'].Integers[i] <> 0, Mask[i]);
+    AssertEquals('audio soft tokens', 9, Gemma4AudioSoftTokenCount(Mask));
+    // the shipped processor_config.json pads on the LEFT
+    Gemma4AudioLogMel(Wave, Mel, Mask);
+    AssertEquals('mel left', 0,
+      Gemma4MMMaxDiff(Mel, Ref.Arrays['mel_left']), 1e-4);
+    AssertEquals('mask left len', Ref.Arrays['mel_left_mask'].Count,
+      Length(Mask));
+    for i := 0 to High(Mask) do
+      AssertEquals('mask left', Ref.Arrays['mel_left_mask'].Integers[i] <> 0,
+        Mask[i]);
+    // HF accepts only the five soft-token budgets
+    Raised := false;
+    try
+      Gemma4PreprocessImage(Img, Cfg.Vision.PatchSize, 100,
+        Cfg.Vision.PoolingKernelSize, Patches, PosX, PosY, NumSoft);
+    except
+      on E: EPretrainedImportError do Raised := true;
+    end;
+    AssertTrue('budget 100 refused', Raised);
+    // bidirectional image blocks in the decoder are not imported
+    SL := TStringList.Create;
+    try
+      SL.LoadFromFile(FixturePath('tiny_gemma4mm_config.json'));
+      BidirPath := WriteTempJSON(StringReplace(SL.Text,
+        '"use_bidirectional_attention": null',
+        '"use_bidirectional_attention": "vision"', []));
+    finally
+      SL.Free;
+    end;
+    Raised := false;
+    try
+      try
+        ReadGemma4MultimodalConfigFromJSONFile(BidirPath);
+      except
+        on E: EPretrainedImportError do Raised := true;
+      end;
+    finally
+      DeleteFile(BidirPath);
+    end;
+    AssertTrue('use_bidirectional_attention "vision" refused', Raised);
+  finally
+    Img.Free; Patches.Free; Wave.Free; Mel.Free;
+    Ref.Free;
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma4MultimodalLogitParity;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  Reader: TNNetSafeTensorsReader;
+  Vision: TGemma4VisionTower;
+  Audio: TGemma4AudioTower;
+  Patches, Mel, VisTok, AudTok, Logits: TNNetVolume;
+  Pos: TJSONArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
+  Ids: array of integer;
+  NN: TNNet;
+  i: integer;
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Logits := TNNetVolume.Create;
+  Vision := nil; Audio := nil; NN := nil;
+  Reader := CreatePretrainedTensorReader(
+    FixturePath('tiny_gemma4mm.safetensors'));
+  try
+    Vision := TGemma4VisionTower.Create(Reader, Cfg);
+    Audio := TGemma4AudioTower.Create(Reader, Cfg);
+    FreeAndNil(Reader);
+    // vision tower on the oracle pixels: clipped linears, q/k gains, 2-D
+    // RoPE, bidirectional attention, pooling, embed_vision
+    Gemma4MMLoadRows(Patches, Ref.Arrays['pixel_values']);
+    Pos := Ref.Arrays['positions'];
+    SetLength(PosX, Pos.Count);
+    SetLength(PosY, Pos.Count);
+    for i := 0 to Pos.Count - 1 do
+    begin
+      PosX[i] := Pos.Arrays[i].Integers[0];
+      PosY[i] := Pos.Arrays[i].Integers[1];
+    end;
+    Vision.Encode(Patches, PosX, PosY, VisTok);
+    AssertEquals('vision tokens', 0,
+      Gemma4MMMaxDiff(VisTok, Ref.Arrays['vision_tokens']), 1e-4);
+    // audio tower on the oracle mel: subsampling, chunked relative-position
+    // attention, light conv, padding stripped, embed_audio
+    Gemma4MMLoadRows(Mel, Ref.Arrays['mel']);
+    SetLength(Mask, Ref.Arrays['mel_mask'].Count);
+    for i := 0 to High(Mask) do
+      Mask[i] := Ref.Arrays['mel_mask'].Integers[i] <> 0;
+    Audio.Encode(Mel, Mask, AudTok);
+    AssertEquals('audio tokens', 0,
+      Gemma4MMMaxDiff(AudTok, Ref.Arrays['audio_tokens']), 1e-4);
+    // decoder with the soft tokens injected at the placeholders
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, Length(Ids),
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    Gemma4MultimodalRunLogits(NN, Ids, Cfg, VisTok, AudTok, Logits);
+    AssertEquals('logits', 0,
+      Gemma4MMMaxDiff(Logits, Ref.Arrays['logits']), 1e-4);
+  finally
+    NN.Free; Vision.Free; Audio.Free; Reader.Free;
+    Patches.Free; Mel.Free; VisTok.Free; AudTok.Free; Logits.Free;
+    Ref.Free;
+  end;
+end;
+
+// The same prompt token by token through a SeqLen-1 TNNetStreamingDecoder
+// (the chat path): every logit row equals the full-sequence oracle.
+procedure TTestNeuralPretrained.TestGemma4MultimodalStreamed;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  Reader: TNNetSafeTensorsReader;
+  Vision: TGemma4VisionTower;
+  Audio: TGemma4AudioTower;
+  Patches, Mel, VisTok, AudTok: TNNetVolume;
+  Pos, RefLogits: TJSONArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
+  Ids: array of integer;
+  NN: TNNet;
+  Dec: TNNetStreamingDecoder;
+  i, c, ICur, ACur, Compared: integer;
+  MaxDiff: double;
+  ToHidden, Raised: boolean;
+  Short, Both: TNNetVolume;
+  SavedI, SavedA: integer;
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  Vision := nil; Audio := nil; NN := nil; Dec := nil;
+  Reader := CreatePretrainedTensorReader(
+    FixturePath('tiny_gemma4mm.safetensors'));
+  try
+    Vision := TGemma4VisionTower.Create(Reader, Cfg);
+    Audio := TGemma4AudioTower.Create(Reader, Cfg);
+    FreeAndNil(Reader);
+    Gemma4MMLoadRows(Patches, Ref.Arrays['pixel_values']);
+    Pos := Ref.Arrays['positions'];
+    SetLength(PosX, Pos.Count);
+    SetLength(PosY, Pos.Count);
+    for i := 0 to Pos.Count - 1 do
+    begin
+      PosX[i] := Pos.Arrays[i].Integers[0];
+      PosY[i] := Pos.Arrays[i].Integers[1];
+    end;
+    Vision.Encode(Patches, PosX, PosY, VisTok);
+    Gemma4MMLoadRows(Mel, Ref.Arrays['mel']);
+    SetLength(Mask, Ref.Arrays['mel_mask'].Count);
+    for i := 0 to High(Mask) do
+      Mask[i] := Ref.Arrays['mel_mask'].Integers[i] <> 0;
+    Audio.Encode(Mel, Mask, AudTok);
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, {SeqLen=}1,
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    Dec := TNNetStreamingDecoder.Create(NN, Length(Ids));
+    Dec.Reset();
+    ICur := 0;
+    ACur := 0;
+    RefLogits := Ref.Arrays['logits'];
+    MaxDiff := 0;
+    Compared := 0;
+    for i := 0 to High(Ids) do
+    begin
+      // every third step stops at the hidden state, as a chat prefill does:
+      // the KV cache must stay the same on both resume paths
+      ToHidden := (i mod 3 = 1) and (i < High(Ids));
+      Gemma4StreamStep(Dec, Ids, i, 1, Cfg, VisTok, AudTok, ICur, ACur,
+        ToHidden);
+      if ToHidden then continue;
+      Inc(Compared);
+      for c := 0 to Dec.Output().Size - 1 do
+        MaxDiff := Max(MaxDiff, Abs(Dec.Output().FData[c] -
+          RefLogits.Arrays[i].Floats[c]));
+    end;
+    AssertEquals('image tokens used', VisTok.SizeX, ICur);
+    AssertEquals('audio tokens used', AudTok.SizeX, ACur);
+    AssertTrue('compared rows', Compared > Length(Ids) div 2);
+    AssertEquals('streamed logits', 0, MaxDiff, 1e-4);
+    // video placeholders have no tower yet: refuse them instead of
+    // silently decoding the pad embedding
+    Dec.Reset();
+    Ids[0] := Cfg.VideoTokenId;
+    Raised := false;
+    SavedI := ICur;
+    SavedA := ACur;
+    try
+      Gemma4StreamStep(Dec, Ids, 0, 1, Cfg, VisTok, AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('video placeholder refused', Raised);
+    // a refused window arms nothing and leaves the cursors where they were
+    AssertEquals('image cursor kept', SavedI, ICur);
+    AssertEquals('audio cursor kept', SavedA, ACur);
+    AssertEquals('no override left', 0,
+      TNNetEmbedding(NN.Layers[1]).PendingRowOverrides());
+    // a placeholder past its soft tokens is refused the same way
+    Ids[0] := Cfg.ImageTokenId;
+    Raised := false;
+    try
+      Gemma4StreamStep(Dec, Ids, 0, 1, Cfg, VisTok, AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('placeholder past the soft tokens refused', Raised);
+    AssertEquals('image cursor kept after overflow', SavedI, ICur);
+    // several images in one prompt: soft tokens concatenated in prompt order
+    Both := TNNetVolume.Create;
+    try
+      Gemma4ConcatSoftTokens([VisTok, VisTok], Both);
+      AssertEquals('concat rows', 2 * VisTok.SizeX, Both.SizeX);
+      AssertEquals('concat second block', VisTok.FData[0],
+        Both.FData[VisTok.Size], 0);
+    finally
+      Both.Free;
+    end;
+    // clips of 1..128 samples give no frame (HF floor division)
+    Short := TNNetVolume.Create(100, 1, 1);
+    Raised := false;
+    try
+      try
+        Gemma4AudioLogMel(Short, Mel, Mask);
+      except
+        on E: Exception do Raised := true;
+      end;
+    finally
+      Short.Free;
+    end;
+    AssertTrue('too-short clip refused', Raised);
+  finally
+    Dec.Free; NN.Free; Vision.Free; Audio.Free; Reader.Free;
+    Patches.Free; Mel.Free; VisTok.Free; AudTok.Free;
+    Ref.Free;
+  end;
+end;
+
+// Gemma4StreamPrefill: the prompt through width-7 and width-3 twins sharing
+// the SeqLen-1 decoder's weights, the leftover ids through the decoder
+// itself. Windows wider and narrower than the sliding window (5), cut
+// mid-image and mid-audio; prefixes of every length class give the oracle's
+// logit row of their last id, and a prompt continued from FirstPos > 0
+// (state handed from the decode session back to the wide one) too. Also the
+// ladders [3, 1] and [1], and prefills after ones that failed mid-ladder.
+procedure TTestNeuralPretrained.TestGemma4MultimodalWindowedPrefill;
+var
+  Ref: TJSONObject;
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg, TwinCfg: TGemma4Config;
+  Reader: TNNetSafeTensorsReader;
+  Vision: TGemma4VisionTower;
+  Audio: TGemma4AudioTower;
+  Patches, Mel, VisTok, AudTok, ShortVis, ShortAud: TNNetVolume;
+  Pos, RefLogits: TJSONArray;
+  PosX, PosY: TNeuralIntegerArray;
+  Mask: TNeuralBooleanArray;
+  Ids, Sub: array of integer;
+  NN, Twin7, Twin3: TNNet;
+  S1, S3, S7: TNNetStreamingDecoder;
+  i, c, L, ICur, ACur, Fed: integer;
+  MaxDiff: double;
+  Raised: boolean;
+const
+  // L - 1 ids before the last one: every remainder mod 7 (0..6), shorter
+  // than either window, and cuts inside the image and audio spans
+  Cuts: array[0..12] of integer = (1, 2, 4, 7, 8, 9, 10, 11, 12, 13, 23, 64,
+    80);
+
+  function RowDiff(Row: integer): double;
+  var
+    k: integer;
+  begin
+    Result := 0;
+    for k := 0 to S1.Output().Size - 1 do
+      Result := Max(Result, Abs(S1.Output().FData[k] -
+        RefLogits.Arrays[Row].Floats[k]));
+  end;
+
+begin
+  Ref := Gemma4MMRef(FixturePath('tiny_gemma4mm_ref.json'));
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+  VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+  ShortVis := TNNetVolume.Create; ShortAud := TNNetVolume.Create;
+  Vision := nil; Audio := nil; NN := nil; Twin7 := nil; Twin3 := nil;
+  S1 := nil; S3 := nil; S7 := nil;
+  Reader := CreatePretrainedTensorReader(
+    FixturePath('tiny_gemma4mm.safetensors'));
+  try
+    Vision := TGemma4VisionTower.Create(Reader, Cfg);
+    Audio := TGemma4AudioTower.Create(Reader, Cfg);
+    FreeAndNil(Reader);
+    Gemma4MMLoadRows(Patches, Ref.Arrays['pixel_values']);
+    Pos := Ref.Arrays['positions'];
+    SetLength(PosX, Pos.Count);
+    SetLength(PosY, Pos.Count);
+    for i := 0 to Pos.Count - 1 do
+    begin
+      PosX[i] := Pos.Arrays[i].Integers[0];
+      PosY[i] := Pos.Arrays[i].Integers[1];
+    end;
+    Vision.Encode(Patches, PosX, PosY, VisTok);
+    Gemma4MMLoadRows(Mel, Ref.Arrays['mel']);
+    SetLength(Mask, Ref.Arrays['mel_mask'].Count);
+    for i := 0 to High(Mask) do
+      Mask[i] := Ref.Arrays['mel_mask'].Integers[i] <> 0;
+    Audio.Encode(Mel, Mask, AudTok);
+    SetLength(Ids, Ref.Arrays['ids'].Count);
+    for i := 0 to High(Ids) do Ids[i] := Ref.Arrays['ids'].Integers[i];
+    NN := BuildGemma4FromSafeTensorsEx(
+      FixturePath('tiny_gemma4mm.safetensors'), TextCfg, {SeqLen=}1,
+      {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+    TwinCfg := TextCfg;
+    Twin7 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4mm.safetensors'), TwinCfg, {SeqLen=}7,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    TwinCfg := TextCfg;
+    Twin3 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4mm.safetensors'), TwinCfg, {SeqLen=}3,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    S1 := TNNetStreamingDecoder.Create(NN, Length(Ids));
+    S3 := TNNetStreamingDecoder.Create(Twin3, Length(Ids));
+    S7 := TNNetStreamingDecoder.Create(Twin7, Length(Ids));
+    RefLogits := Ref.Arrays['logits'];
+    MaxDiff := 0;
+    for c := 0 to High(Cuts) do
+    begin
+      L := Cuts[c];
+      Sub := Copy(Ids, 0, L);
+      ICur := 0;
+      ACur := 0;
+      Fed := Gemma4StreamPrefill([S7, S3, S1], Sub, 0, Cfg, VisTok, AudTok,
+        ICur, ACur);
+      // windows of 7, then of 3, before the last id
+      AssertEquals('ids through the twins at ' + IntToStr(L),
+        ((L - 1) div 7) * 7 + (((L - 1) mod 7) div 3) * 3, Fed);
+      MaxDiff := Max(MaxDiff, RowDiff(L - 1));
+    end;
+    AssertEquals('image tokens used', VisTok.SizeX, ICur);
+    AssertEquals('audio tokens used', AudTok.SizeX, ACur);
+    AssertEquals('windowed prefill logits', 0, MaxDiff, 1e-4);
+    // a second turn: 30 ids prefilled, then the rest from FirstPos 30
+    Sub := Copy(Ids, 0, 30);
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S7, S3, S1], Sub, 0, Cfg, VisTok, AudTok, ICur, ACur);
+    Fed := Gemma4StreamPrefill([S7, S3, S1], Ids, 30, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    AssertEquals('continued ids through the twins', 49, Fed);
+    AssertEquals('continued image tokens used', VisTok.SizeX, ICur);
+    AssertEquals('continued audio tokens used', AudTok.SizeX, ACur);
+    AssertEquals('continued prefill logits', 0, RowDiff(79), 1e-4);
+    // other ladders: one width-3 twin, and the decode session alone
+    ICur := 0;
+    ACur := 0;
+    Fed := Gemma4StreamPrefill([S3, S1], Ids, 0, Cfg, VisTok, AudTok, ICur,
+      ACur);
+    AssertEquals('ids through the width-3 twin', 78, Fed);
+    AssertEquals('width-3 ladder logits', 0, RowDiff(79), 1e-4);
+    ICur := 0;
+    ACur := 0;
+    Fed := Gemma4StreamPrefill([S1], Copy(Ids, 0, 23), 0, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    AssertEquals('no twin, no ids through twins', 0, Fed);
+    AssertEquals('decode-session-only logits', 0, RowDiff(22), 1e-4);
+    // a window that runs out of image tokens fails mid-ladder, in a twin;
+    // the next prefill from position 0 matches the oracle again
+    ShortVis.ReSize(20, 1, VisTok.Depth);
+    Move(VisTok.FData[0], ShortVis.FData[0],
+      ShortVis.Size * SizeOf(TNeuralFloat));
+    Raised := false;
+    ICur := 0;
+    ACur := 0;
+    try
+      Gemma4StreamPrefill([S7, S3, S1], Ids, 0, Cfg, ShortVis, AudTok, ICur,
+        ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('too few image tokens refused', Raised);
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S7, S3, S1], Ids, 0, Cfg, VisTok, AudTok, ICur, ACur);
+    AssertEquals('prefill after a refused one', 0, RowDiff(79), 1e-4);
+    // the same failure from FirstPos 10, in a twin (image token 21 at id 24):
+    // the decode session keeps ids 0..9 and the cursors their entry values
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S7, S3, S1], Copy(Ids, 0, 10), 0, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    AssertEquals('image tokens of ids 0..9', 6, ICur);
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S7, S3, S1], Ids, 10, Cfg, ShortVis, AudTok, ICur,
+        ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('too few image tokens refused in a twin', Raised);
+    AssertEquals('image cursor back at entry', 6, ICur);
+    AssertEquals('audio cursor back at entry', 0, ACur);
+    AssertEquals('decode session back at ids 0..9', 10, S1.SDPACacheLength(0));
+    Gemma4StreamPrefill([S7, S3, S1], Ids, 10, Cfg, VisTok, AudTok, ICur, ACur);
+    AssertEquals('continued after a refusal in a twin', 0, RowDiff(79), 1e-4);
+    // a failure in the decode session's own steps: [3, 1] over 72 ids leaves
+    // ids 69..71 to it, and 3 audio tokens run out at id 70 (audio from 67)
+    ShortAud.ReSize(3, 1, AudTok.Depth);
+    Move(AudTok.FData[0], ShortAud.FData[0],
+      ShortAud.Size * SizeOf(TNeuralFloat));
+    ICur := 0;
+    ACur := 0;
+    Gemma4StreamPrefill([S3, S1], Copy(Ids, 0, 30), 0, Cfg, VisTok, AudTok,
+      ICur, ACur);
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S3, S1], Copy(Ids, 0, 72), 30, Cfg, VisTok, ShortAud,
+        ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('too few audio tokens refused in the decode session', Raised);
+    AssertEquals('image cursor of ids 0..29', 26, ICur);
+    AssertEquals('audio cursor of ids 0..29', 0, ACur);
+    AssertEquals('decode session cut back to ids 0..29', 30,
+      S1.SDPACacheLength(0));
+    Gemma4StreamPrefill([S3, S1], Ids, 30, Cfg, VisTok, AudTok, ICur, ACur);
+    AssertEquals('continued after a refusal in the decode session', 0,
+      RowDiff(79), 1e-4);
+    // an empty prompt has nothing to prefill
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S7, S3, S1], Copy(Ids, 0, 0), 0, Cfg, VisTok,
+        AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('an empty prompt refused', Raised);
+    // the decode session must come last
+    Raised := false;
+    ICur := 0;
+    ACur := 0;
+    try
+      Gemma4StreamPrefill([S1, S7], Ids, 0, Cfg, VisTok, AudTok, ICur, ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('a wide last session refused', Raised);
+  finally
+    S1.Free; S3.Free; S7.Free; Twin7.Free; Twin3.Free; NN.Free;
+    Vision.Free; Audio.Free; Reader.Free;
+    Patches.Free; Mel.Free; VisTok.Free; AudTok.Free; ShortVis.Free;
+    ShortAud.Free;
+    Ref.Free;
+  end;
+end;
+
+// The chat-engine shape: a SeqLen-1 twin borrowing the owner's weights,
+// driven token by token through TNNetStreamingDecoder's KV cache - checks
+// the sliding window, proportional RoPE offsets and the KV-shared layers'
+// cache in incremental mode against the full-sequence fixture logits.
+procedure TTestNeuralPretrained.TestGemma4StreamingTwinDecode;
+var
+  Owner, Twin: TNNet;
+  Config, TwinConfig: TGemma4Config;
+  Session: TNNetStreamingDecoder;
+  RefRoot: TJSONData;
+  RefText: TStringList;
+  Sequences, LogitsArr, RowArr: TJSONArray;
+  StepIn, Output: TNNetVolume;
+  SeqCnt, PosCnt, TokCnt: integer;
+  MaxDiff, Diff: double;
+begin
+  Owner := BuildGemma4FromSafeTensorsEx(
+    FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+    {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+  RefText := TStringList.Create;
+  StepIn := TNNetVolume.Create(1, 1, 1);
+  Output := TNNetVolume.Create;
+  RefRoot := nil;
+  Twin := nil;
+  Session := nil;
+  try
+    TwinConfig := Config;
+    Twin := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinConfig, {SeqLen=}1,
+      {pTrainable=}false, {pQuantizeInt8=}false, Owner);
+    AssertEquals('twin layer count', Owner.CountLayers(), Twin.CountLayers());
+    Session := TNNetStreamingDecoder.Create(Twin, 16);
+    RefText.LoadFromFile(FixturePath('tiny_gemma4_logits.json'));
+    RefRoot := GetJSON(RefText.Text);
+    Sequences := TJSONObject(RefRoot).Arrays['sequences'];
+    LogitsArr := TJSONObject(RefRoot).Arrays['logits'];
+    MaxDiff := 0;
+    for SeqCnt := 0 to Sequences.Count - 1 do
+    begin
+      Session.Reset();
+      for PosCnt := 0 to 11 do
+      begin
+        StepIn.FData[0] :=
+          TJSONArray(Sequences.Items[SeqCnt]).Items[PosCnt].AsInteger;
+        Session.StepForward(StepIn, PosCnt);
+        Twin.GetOutput(Output);
+        AssertEquals('step output size', 13, Output.Size);
+        RowArr := TJSONArray(TJSONArray(LogitsArr.Items[SeqCnt]
+          ).Items[PosCnt]);
+        for TokCnt := 0 to 12 do
+        begin
+          Diff := Abs(Output.FData[TokCnt] - RowArr.Items[TokCnt].AsFloat);
+          if Diff > MaxDiff then MaxDiff := Diff;
+        end;
+      end;
+    end;
+    AssertTrue('streamed twin parity: max |diff| = ' + FloatToStr(MaxDiff) +
+      ' must be < 1e-4', MaxDiff < 1e-4);
+  finally
+    Session.Free;
+    Twin.Free;
+    RefRoot.Free;
+    Output.Free;
+    StepIn.Free;
+    RefText.Free;
+    Owner.Free;
+  end;
+end;
+
+// Gemma4StreamPrefill on tiny_gemma4 (sliding window 3, two KV-shared layers,
+// PLE, softcap), text only: every prefix of the HF fixture sequences through
+// twins of width 4 and 2 gives HF's logit row of its last id, also continued
+// from FirstPos 5; a prompt longer than the session caches is refused.
+procedure TTestNeuralPretrained.TestGemma4TextWindowedPrefill;
+const
+  SeqLen = 12;
+var
+  NN, Twin4, Twin2: TNNet;
+  TextCfg, TwinCfg: TGemma4Config;
+  Cfg: TGemma4MultimodalConfig;
+  S1, S2, S4: TNNetStreamingDecoder;
+  RefRoot: TJSONData;
+  RefText: TStringList;
+  Sequences, LogitsArr: TJSONArray;
+  Ids: array of integer;
+  SeqCnt, L, TokCnt, ICur, ACur, Fed: integer;
+  MaxDiff: double;
+  Raised: boolean;
+
+  function RowDiff(Row: integer): double;
+  var
+    RowArr: TJSONArray;
+    LogitPos: integer;
+  begin
+    Result := 0;
+    RowArr := TJSONArray(TJSONArray(LogitsArr.Items[SeqCnt]).Items[Row]);
+    for LogitPos := 0 to S1.Output().Size - 1 do
+      Result := Max(Result, Abs(S1.Output().FData[LogitPos] -
+        RowArr.Items[LogitPos].AsFloat));
+  end;
+
+begin
+  NN := BuildGemma4FromSafeTensorsEx(FixturePath('tiny_gemma4.safetensors'),
+    TextCfg, {SeqLen=}1, {pTrainable=}false,
+    FixturePath('tiny_gemma4_config.json'));
+  RefText := TStringList.Create;
+  RefRoot := nil; Twin4 := nil; Twin2 := nil;
+  S1 := nil; S2 := nil; S4 := nil;
+  try
+    TwinCfg := TextCfg;
+    Twin4 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinCfg, {SeqLen=}4,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    TwinCfg := TextCfg;
+    Twin2 := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinCfg, {SeqLen=}2,
+      {pTrainable=}false, {pQuantizeInt8=}false, NN);
+    S1 := TNNetStreamingDecoder.Create(NN, SeqLen);
+    S2 := TNNetStreamingDecoder.Create(Twin2, SeqLen);
+    S4 := TNNetStreamingDecoder.Create(Twin4, SeqLen);
+    AssertEquals('session cache rows', SeqLen, S4.MaxCacheLen());
+    // no placeholder ids: every id is text
+    Cfg := Default(TGemma4MultimodalConfig);
+    Cfg.Text := TextCfg;
+    Cfg.ImageTokenId := -1;
+    Cfg.AudioTokenId := -1;
+    Cfg.VideoTokenId := -1;
+    RefText.LoadFromFile(FixturePath('tiny_gemma4_logits.json'));
+    RefRoot := GetJSON(RefText.Text);
+    Sequences := TJSONObject(RefRoot).Arrays['sequences'];
+    LogitsArr := TJSONObject(RefRoot).Arrays['logits'];
+    ICur := 0;
+    ACur := 0;
+    MaxDiff := 0;
+    for SeqCnt := 0 to Sequences.Count - 1 do
+    begin
+      SetLength(Ids, SeqLen);
+      for TokCnt := 0 to SeqLen - 1 do
+        Ids[TokCnt] :=
+          TJSONArray(Sequences.Items[SeqCnt]).Items[TokCnt].AsInteger;
+      for L := 1 to SeqLen do
+      begin
+        Fed := Gemma4StreamPrefill([S4, S2, S1], Copy(Ids, 0, L), 0, Cfg, nil,
+          nil, ICur, ACur);
+        AssertEquals('ids through the twins at ' + IntToStr(L),
+          ((L - 1) div 4) * 4 + (((L - 1) mod 4) div 2) * 2, Fed);
+        MaxDiff := Max(MaxDiff, RowDiff(L - 1));
+      end;
+      Gemma4StreamPrefill([S4, S2, S1], Copy(Ids, 0, 5), 0, Cfg, nil, nil,
+        ICur, ACur);
+      Fed := Gemma4StreamPrefill([S4, S2, S1], Ids, 5, Cfg, nil, nil, ICur,
+        ACur);
+      AssertEquals('continued ids through the twins', 6, Fed);
+      MaxDiff := Max(MaxDiff, RowDiff(SeqLen - 1));
+    end;
+    AssertEquals('windowed prefill logits vs HF', 0, MaxDiff, 1e-4);
+    // one id past the caches: refused before any session changes
+    Ids := Concat(Ids, [Ids[0]]);
+    Raised := false;
+    try
+      Gemma4StreamPrefill([S4, S2, S1], Ids, SeqLen, Cfg, nil, nil, ICur,
+        ACur);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('a prompt longer than the caches refused', Raised);
+    AssertEquals('decode session untouched', SeqLen, S1.SDPACacheLength(0));
+  finally
+    S1.Free; S2.Free; S4.Free;
+    Twin4.Free; Twin2.Free;
+    RefRoot.Free;
+    RefText.Free;
+    NN.Free;
+  end;
+end;
+
+// TChatEngine's windowed prefill on gemma4 (text only): the engine's twins,
+// SwitchTo snapshots and ladder over sliding-window, KV-shared and PLE
+// layers. Windows of 4 with a width-2 tail, 6, and the default (no flag)
+// must give the token-by-token run's ids and final logits. Three turns: the
+// second resumes the cached first, the third leaves the cache at id 11 (the
+// rewind path). Prompt ids are fed directly (the fixture vocab is 13 ids, the
+// tokenizer only decodes).
+procedure TTestNeuralPretrained.RunGemma4ChatPrefillWindowParity(
+  const ExtraArgs: array of string);
+const
+  Ctx = 40;
+  Turn1Len = 19;
+  Turn2Extra = 9;
+  Turn3SharedIds = 11;
+  Turn3Extra = 18;
+  MaxNew = 3;
+  Vocab = 13;
+  // -1: no --prefill-window flag (csDefaultPrefillWindow)
+  WindowChoices: array[0..3] of integer = (0, 4, 6, -1);
+var
+  Dir: string;
+  Reference, Current: array[0..2] of TChatTurnRecord;
+  ReferenceLogits, CurrentLogits: array[0..2] of TNNetVolume;
+  Choice, T: integer;
+  CompareLogits: boolean;
+
+  procedure RunEngine(WindowLen: integer; var Turns: array of TChatTurnRecord;
+    const Logits: array of TNNetVolume);
+  var
+    Engine: TChatEngine;
+    Opt: TChatOptions;
+    Args: TStringList;
+    Prompt: TNeuralIntegerArray;
+    TokenPos, Extra, LayerPos, NNInt4Layers, TwinBorrowedInt4Layers: integer;
+    ErrorMsg: string;
+    Loaded: boolean;
+  begin
+    Engine := TChatEngine.Create();
+    Args := TStringList.Create();
+    try
+      Args.AddStrings([Dir, '--greedy', '--fp32', '--cpu', '--ctx',
+        IntToStr(Ctx), '--max-new-tokens', IntToStr(MaxNew)]);
+      if WindowLen >= 0 then
+        Args.AddStrings(['--prefill-window', IntToStr(WindowLen)]);
+      if WindowLen = 4 then Args.AddStrings(['--prefill-tail-window', '2']);
+      for Extra := 0 to High(ExtraArgs) do Args.Add(ExtraArgs[Extra]);
+      AssertTrue('chat options parse', ParseArgs(Args, Opt));
+      FNotices := '';
+      Engine.OnNotice := @CaptureNotice;
+      Loaded := Engine.LoadModel(Opt, ErrorMsg);
+      AssertTrue('LoadModel: ' + ErrorMsg, Loaded);
+      CompareLogits := not Engine.Opt.Gpu;
+      if WindowLen < 0 then
+      begin
+        // the default window applies to gemma4: a borrowing twin, no notice
+        AssertEquals('the default window on gemma4', 16,
+          Engine.Opt.PrefillWindow);
+        AssertEquals('no full-second-build notice', 0,
+          Pos('full second build', FNotices));
+      end;
+      if WindowLen <> 0 then
+      begin
+        AssertTrue('the gemma4 twin borrows', Engine.WindowBorrowsWeights);
+        AssertWeightsLinked(Engine.WindowNN, Engine.NN, 'gemma4 engine twin');
+        AssertEquals('twin sized no weight storage of its own', 0,
+          Engine.WindowNN.WeightElementsSized());
+      end
+      else AssertTrue('no twin without a window', Engine.WindowNN = nil);
+      AssertEquals('a tail twin exactly with --prefill-tail-window 2',
+        WindowLen = 4, Assigned(Engine.TailNN));
+      if (Engine.Opt.WeightMode = cwmInt4) and Assigned(Engine.WindowNN) then
+      begin
+        // the twin's int4 layers are NN's, borrowed
+        NNInt4Layers := 0;
+        for LayerPos := 0 to Engine.NN.CountLayers() - 1 do
+          if (Engine.NN.Layers[LayerPos] is TNNetLayerConcatedWeights) and
+            TNNetLayerConcatedWeights(Engine.NN.Layers[LayerPos]
+              ).WeightsQuantizedInt4 then Inc(NNInt4Layers);
+        TwinBorrowedInt4Layers := 0;
+        for LayerPos := 0 to Engine.WindowNN.CountLayers() - 1 do
+          if (Engine.WindowNN.Layers[LayerPos] is TNNetLayerConcatedWeights) and
+            TNNetLayerConcatedWeights(Engine.WindowNN.Layers[LayerPos]
+              ).WeightsQuantizedInt4 and
+            (Engine.WindowNN.Layers[LayerPos].WeightOwner <> nil) then
+            Inc(TwinBorrowedInt4Layers);
+        AssertTrue('int4 layers in the gemma4 net', NNInt4Layers > 0);
+        AssertEquals('int4 layers the gemma4 twin borrows', NNInt4Layers,
+          TwinBorrowedInt4Layers);
+      end;
+      SetLength(Prompt, Turn1Len);
+      for TokenPos := 0 to Turn1Len - 1 do
+        Prompt[TokenPos] := (5 * TokenPos + 2) mod Vocab;
+      Turns[0].Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turns[0].Completion := Engine.LastCompletionTokens;
+      Turns[0].Cached := Copy(Engine.CachedTokens);
+      Logits[0].Copy(Engine.Session.Output());
+      // Turn1Len - 1 = 18 prefilled ids: 4 x 4 + one tail window of 2;
+      // 3 x 6; one window of 16 and 2 single steps
+      case WindowLen of
+        4: begin
+             AssertEquals('turn 1 windows of 4', 4, Engine.LastPrefillWindows);
+             AssertEquals('turn 1 tail windows of 2', 1,
+               Engine.LastPrefillTailWindows);
+           end;
+        6: AssertEquals('turn 1 windows of 6', 3, Engine.LastPrefillWindows);
+        -1: AssertEquals('turn 1 default windows', 1,
+              Engine.LastPrefillWindows);
+      else
+        AssertEquals('no windows without the twin', 0,
+          Engine.LastPrefillWindows);
+      end;
+      SetLength(Prompt, Length(Turns[0].Cached) + Turn2Extra);
+      for TokenPos := 0 to High(Turns[0].Cached) do
+        Prompt[TokenPos] := Turns[0].Cached[TokenPos];
+      for TokenPos := 0 to Turn2Extra - 1 do
+        Prompt[Length(Turns[0].Cached) + TokenPos] :=
+          (7 * TokenPos + 3) mod Vocab;
+      Turns[1].Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turns[1].Completion := Engine.LastCompletionTokens;
+      Turns[1].Cached := Copy(Engine.CachedTokens);
+      Logits[1].Copy(Engine.Session.Output());
+      AssertEquals('turn 2 resumes turn 1', Length(Turns[0].Cached),
+        Engine.LastReusedTokens);
+      // turn 3 keeps 11 cached ids, then 18 others: Session.TruncateTo(11)
+      // and 17 prefilled ids (4 x 4 + 1; 2 x 6 + 5; 16 + 1)
+      SetLength(Prompt, Turn3SharedIds + Turn3Extra);
+      for TokenPos := 0 to Turn3SharedIds - 1 do
+        Prompt[TokenPos] := Turns[1].Cached[TokenPos];
+      for TokenPos := 0 to Turn3Extra - 1 do
+        Prompt[Turn3SharedIds + TokenPos] := (3 * TokenPos + 1) mod Vocab;
+      Turns[2].Reply := Engine.GenerateFromIds(Prompt, Engine.Opt);
+      Turns[2].Completion := Engine.LastCompletionTokens;
+      Turns[2].Cached := Copy(Engine.CachedTokens);
+      Logits[2].Copy(Engine.Session.Output());
+      AssertEquals('turn 3 rewinds to the shared ids', Turn3SharedIds,
+        Engine.LastReusedTokens);
+      case WindowLen of
+        4: AssertEquals('turn 3 windows of 4', 4, Engine.LastPrefillWindows);
+        6: AssertEquals('turn 3 windows of 6', 2, Engine.LastPrefillWindows);
+        -1: AssertEquals('turn 3 default windows', 1,
+              Engine.LastPrefillWindows);
+      else
+        AssertEquals('turn 3 no windows without the twin', 0,
+          Engine.LastPrefillWindows);
+      end;
+      {$IFDEF OpenCL}
+      // Under --gpu the fused attention of every net must have stayed on the
+      // device; otherwise the run compares the host path with itself.
+      if Engine.Opt.Gpu then
+      begin
+        AssertAllOnDevice(Engine.NN, TNNetFusedSDPA, 'gemma4 width-1 net');
+        if Assigned(Engine.WindowNN) then
+        begin
+          AssertAllOnDevice(Engine.WindowNN, TNNetFusedSDPA,
+            'gemma4 window net');
+          AssertDeviceWeightsBorrowed(Engine.WindowNN, 'gemma4 window net');
+        end;
+        if Assigned(Engine.TailNN) then
+          AssertAllOnDevice(Engine.TailNN, TNNetFusedSDPA, 'gemma4 tail net');
+      end;
+      {$ENDIF}
+    finally
+      Args.Free;
+      Engine.Free;
+    end;
+  end;
+
+begin
+  RandSeed := 434343;
+  AssertTrue('gemma4 builds a weight twin',
+    PretrainedModelTypeCanBuildWeightTwin('gemma4'));
+  Dir := MakeChatModelDir('gemma4');
+  for T := 0 to 2 do
+  begin
+    ReferenceLogits[T] := TNNetVolume.Create();
+    CurrentLogits[T] := TNNetVolume.Create();
+  end;
+  try
+    RunEngine(WindowChoices[0], Reference, ReferenceLogits);
+    AssertTrue('the reference decoded past the prompt',
+      Length(Reference[1].Cached) > Turn1Len + Turn2Extra);
+    for Choice := 1 to High(WindowChoices) do
+    begin
+      RunEngine(WindowChoices[Choice], Current, CurrentLogits);
+      for T := 0 to 2 do
+      begin
+        AssertSameChatTurn(Reference[T], Current[T], 'window ' +
+          IntToStr(WindowChoices[Choice]) + ' turn ' + IntToStr(T + 1));
+        if CompareLogits then
+          AssertEquals('window ' + IntToStr(WindowChoices[Choice]) +
+            ' turn ' + IntToStr(T + 1) + ': final logits', 0,
+            MaxAbsVolumeDiff(ReferenceLogits[T], CurrentLogits[T]), 1e-5);
+      end;
+    end;
+  finally
+    for T := 0 to 2 do
+    begin
+      ReferenceLogits[T].Free;
+      CurrentLogits[T].Free;
+    end;
+    RemoveChatModelDir(Dir);
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestGemma4ChatPrefillWindowParity;
+begin
+  RunGemma4ChatPrefillWindowParity(['--kv-fp32']);
+end;
+
+procedure TTestNeuralPretrained.TestGemma4ChatPrefillWindowInt8Parity;
+begin
+  // int8 weights and the int8 KV cache, serial forward
+  RunGemma4ChatPrefillWindowParity(['--int8', '--kv-int8', '--serial']);
+end;
+
+procedure TTestNeuralPretrained.TestGemma4ChatPrefillWindowOpenCLParity;
+begin
+  {$IFDEF OpenCL}
+  RunGemma4ChatPrefillWindowParity(['--int8', '--kv-int8', '--serial',
+    '--gpu']);
+  {$ELSE}
+  AssertTrue('OpenCL not compiled in: SKIP', true);
+  {$ENDIF}
+end;
+
+procedure TTestNeuralPretrained.TestGemma4ChatPrefillWindowInt4Parity;
+begin
+  // int4 weights: the twins link NN's int4 tables (QuantizeWeightsInt4 runs
+  // on NN before the twins are built)
+  RunGemma4ChatPrefillWindowParity(['--int4', '--kv-int8', '--serial']);
 end;
 
 // The sentence-transformers head on top of the parity-checked encoder: mean

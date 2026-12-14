@@ -41,6 +41,9 @@ type
     // (1e-6); kinds >= pFirstInputGradKind also compare the input gradient.
     procedure CheckSetTrainableRoundTrip(const pKindName: array of string;
       pBuild: TRoundTripNetBuilder; pFirstInputGradKind: integer);
+    // Pad (token 0, EncodeZero=0) after token 7 at the same position: the
+    // error at the pad row must train no vocab row, in both update modes.
+    procedure CheckEmbeddingPadTrainsNoRow(pPositional: boolean);
   published
     procedure TestFullyConnectedForward;
     procedure TestFullConnectThreadingParity;
@@ -158,6 +161,8 @@ type
     procedure TestEmbeddingZeroPaddedRows;
     procedure TestEmbeddingInt8ZeroPaddedRows;
     procedure TestTokenAndPositionalEmbeddingZeroPaddedRows;
+    procedure TestEmbeddingPadTrainsNoRow;
+    procedure TestTokenAndPositionalEmbeddingPadTrainsNoRow;
     // Rectangular (W <> H) channel reductions + flip/padded-conv regressions
     procedure TestMaxChannelRectangular;
     procedure TestMeanChannelRectangular;
@@ -4630,6 +4635,98 @@ begin
     NN.Free;
     Input.Free;
   end;
+end;
+
+// Regression: Compute remembered the token of a gathered row for Backpropagate
+// but left the entry of a skipped pad untouched, so the pad's error trained the
+// token the previous forward had at that position. Coded by Claude (AI).
+procedure TTestNeuralLayers.CheckEmbeddingPadTrainsNoRow(pPositional: boolean);
+const
+  cVocab = 10;
+  cDim = 4;
+  cSeqLen = 3;
+  cStaleToken = 7;
+var
+  NN: TNNet;
+  Input, OutError: TNNetVolume;
+  Emb: TNNetEmbedding;
+  W, Delta, Output: TNNetVolume;
+  t, d: integer;
+  BatchUpdate: boolean;
+  Prefix: string;
+  StaleRow, Row0: array[0..cDim - 1] of TNeuralFloat;
+begin
+  for BatchUpdate := false to true do
+  begin
+    if pPositional then Prefix := 'TokenAndPositional' else Prefix := 'Embedding';
+    if BatchUpdate then Prefix := Prefix + ' batch: ' else Prefix := Prefix + ' immediate: ';
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(cSeqLen, 1, 1);
+    OutError := TNNetVolume.Create(cSeqLen, 1, cDim);
+    try
+      NN.AddLayer(TNNetInput.Create(cSeqLen, 1, 1));
+      if pPositional
+        then Emb := TNNetEmbedding(NN.AddLayer(
+          TNNetTokenAndPositionalEmbedding.Create(cVocab, cDim, {EncodeZero=}0)))
+        else Emb := TNNetEmbedding(NN.AddLayer(
+          TNNetEmbedding.Create(cVocab, cDim, {EncodeZero=}0)));
+      NN.SetLearningRate(0.1, 0);
+      NN.SetL2Decay(0);
+      NN.SetBatchUpdate(BatchUpdate);
+      W := Emb.Neurons[0].Weights;
+      Delta := Emb.Neurons[0].Delta;
+      for t := 0 to cVocab - 1 do
+        for d := 0 to cDim - 1 do
+          W[t, 0, d] := (t + 1) * 10 + d + 1;
+      Output := NN.GetLastLayer.Output;
+      // Step 1: token 7 at position 1, trained with a unit error on that row.
+      Input.Raw[0] := 3; Input.Raw[1] := cStaleToken; Input.Raw[2] := 5;
+      NN.Compute(Input);
+      OutError.Fill(0);
+      for d := 0 to cDim - 1 do OutError[1, 0, d] := 1;
+      NN.BackpropagateFromOutputError(OutError);
+      NN.ClearDeltas();
+      for d := 0 to cDim - 1 do
+      begin
+        StaleRow[d] := W[cStaleToken, 0, d];
+        Row0[d] := W[0, 0, d];
+      end;
+      // Step 2: a pad at position 1, with the same non-zero error on its row.
+      Input.Raw[0] := 3; Input.Raw[1] := 0; Input.Raw[2] := 5;
+      NN.Compute(Input);
+      // A pad gets neither the vocab row nor (positional variant) the
+      // positional row: its output row is exactly zero.
+      for d := 0 to cDim - 1 do
+        AssertEquals(Prefix + 'pad output row element ' + IntToStr(d),
+          0.0, Output[1, 0, d], 0.0);
+      NN.BackpropagateFromOutputError(OutError);
+      for d := 0 to cDim - 1 do
+      begin
+        AssertEquals(Prefix + 'row of the previous token, weight ' + IntToStr(d),
+          StaleRow[d], W[cStaleToken, 0, d], 0.0);
+        AssertEquals(Prefix + 'row 0, weight ' + IntToStr(d),
+          Row0[d], W[0, 0, d], 0.0);
+        AssertEquals(Prefix + 'row of the previous token, delta ' + IntToStr(d),
+          0.0, Delta[cStaleToken, 0, d], 0.0);
+        AssertEquals(Prefix + 'row 0, delta ' + IntToStr(d),
+          0.0, Delta[0, 0, d], 0.0);
+      end;
+    finally
+      OutError.Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+end;
+
+procedure TTestNeuralLayers.TestEmbeddingPadTrainsNoRow;
+begin
+  CheckEmbeddingPadTrainsNoRow(false);
+end;
+
+procedure TTestNeuralLayers.TestTokenAndPositionalEmbeddingPadTrainsNoRow;
+begin
+  CheckEmbeddingPadTrainsNoRow(true);
 end;
 
 // Regression: TNNetMaxChannel global max over a RECTANGULAR (SizeX <> SizeY)
