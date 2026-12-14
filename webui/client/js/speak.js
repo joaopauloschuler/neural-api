@@ -1,0 +1,208 @@
+/*
+ * speak.js -- the Speak screen: the voice list of the chosen voice model, the
+ * speed slider, and webui.createTaskScreen for POST /api/speech and the
+ * clips of GET /api/outputs/speech.
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+
+  var textBox = byId('speak-text');
+  var voiceSelect = byId('speak-voice');
+  var speedSlider = byId('speak-speed');
+  // The server's default speed until the user or the remembered form sets one.
+  var speedDefault = webui.defaultedSlider(speedSlider, function () {
+    showSpeed();
+  });
+  var speedValue = byId('speak-speed-value');
+  var resultNote = byId('speak-result-note');
+  var wantedVoice = null;       // from the remembered form until the voice list arrives
+  var shownVoicesKey = '';
+  var limits = null;            // "limits" of the voice model in GET /api/checkpoints/<id>
+  var taskScreen = null;
+
+  function codePointCount(text) {
+    return Array.from(text).length;
+  }
+
+  function showSpeed() {
+    speedValue.textContent = Number(speedSlider.value).toFixed(1) + '×';
+  }
+
+  function voiceLabel(voice) {
+    var parts = [voice.accent, voice.gender].filter(Boolean).join(', ');
+    return voice.name + (parts ? ' · ' + parts : '');
+  }
+
+  // The voices of the voice model, its default voice first: once it is on
+  // disk only the voices on disk (a missing optional voice file is skipped).
+  function fillVoices(entry, isReady) {
+    applyLimits(entry);
+    var voices = ((entry && entry.voices) || []).filter(function (voice) {
+      return voice.on_disk || !isReady;
+    });
+    voices.sort(function (voiceA, voiceB) {
+      return (voiceB.id === entry.default_voice) - (voiceA.id === entry.default_voice);
+    });
+    var key = (isReady ? 'ready:' : 'all:') + voices.map(function (voice) {
+      return voice.id;
+    }).join(',');
+    if (key === shownVoicesKey) {
+      return;
+    }
+    shownVoicesKey = key;
+    var keepVoice = wantedVoice || voiceSelect.value;
+    voiceSelect.textContent = '';
+    voices.forEach(function (voice) {
+      var option = document.createElement('option');
+      option.value = voice.id;
+      option.textContent = voiceLabel(voice);
+      voiceSelect.appendChild(option);
+    });
+    if (voices.some(function (voice) {
+      return voice.id === keepVoice;
+    })) {
+      voiceSelect.value = keepVoice;
+      wantedVoice = null;
+    } else if (voices.length > 0) {
+      // A remembered voice that is not on disk: the default voice instead.
+      wantedVoice = null;
+      voiceSelect.value = voices[0].id;
+      taskScreen.rememberForm();
+    }
+  }
+
+  // The slider range, its default and the text limit come from the server.
+  function applyLimits(entry) {
+    if (!entry || !entry.limits) {
+      return;
+    }
+    limits = entry.limits;
+    speedSlider.min = String(limits.speed_min);
+    speedSlider.max = String(limits.speed_max);
+    if (entry.defaults && typeof entry.defaults.speed === 'number') {
+      speedDefault.setDefault(entry.defaults.speed);
+    }
+    showSpeed();
+  }
+
+  function readForm() {
+    return {
+      text: textBox.value,
+      voice: wantedVoice || voiceSelect.value,
+      speed: Number(speedSlider.value)
+    };
+  }
+
+  function writeForm(values) {
+    if (typeof values.text === 'string') {
+      textBox.value = values.text;
+    }
+    if (typeof values.voice === 'string' && values.voice) {
+      wantedVoice = values.voice;
+      if (Array.prototype.some.call(voiceSelect.options, function (option) {
+        return option.value === values.voice;
+      })) {
+        voiceSelect.value = values.voice;
+        wantedVoice = null;
+      }
+    }
+    if (typeof values.speed === 'number' && values.speed > 0) {
+      speedDefault.setChosen(values.speed);
+    }
+    showSpeed();
+  }
+
+  function validate(values) {
+    if (values.text.trim() === '') {
+      return 'Type the text to speak first.';
+    }
+    var charCount = codePointCount(values.text);
+    if (limits && charCount > limits.max_text_chars) {
+      return webui.tooLongReason('The text', charCount, limits.max_text_chars, 'Shorten the text.');
+    }
+    // The voice list of a voice model on disk is shown and holds none.
+    if (!voiceSelect.value && shownVoicesKey === 'ready:') {
+      return 'No voice of this voice model is on this computer. Download the voice model again on the Models screen.';
+    }
+    return '';
+  }
+
+  function fileName(output) {
+    return 'speech-' + output.id + '.wav';
+  }
+
+  function voiceName(output) {
+    return (output.info && output.info.voice_name) || (output.settings && output.settings.voice) || '';
+  }
+
+  // True when the G2P cut, skipped or could not read part of the text.
+  function hasSkippedText(info) {
+    return !!(info && (info.truncated || info.skipped_symbols || info.unknown_word_count > 0));
+  }
+
+  // The player itself is filled by createTaskScreen (config.playerId).
+  function renderResult(output) {
+    var settings = output.settings || {};
+    webui.setTextIfChanged(byId('speak-result-text'), settings.text || '');
+    resultNote.hidden = !hasSkippedText(output.info);
+  }
+
+  function renderItem(output) {
+    return webui.taskScreen.audioClipRow(output, {
+      excerpt: webui.taskScreen.excerpt(output.settings && output.settings.text),
+      detail: voiceName(output),
+      duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
+    });
+  }
+
+  voiceSelect.textContent = '';
+  showSpeed();
+  voiceSelect.addEventListener('change', function () {
+    wantedVoice = null;
+  });
+
+  taskScreen = webui.createTaskScreen({
+    screen: 'speak',
+    task: 'speech',
+    kind: 'speech',
+    endpoint: '/api/speech',
+    submitLabel: 'Speak',
+    failureTitle: 'The clip was not made.',
+    doneAnnouncement: 'The clip is ready.',
+    deleteTitle: 'Delete this clip?',
+    deleteText: function (output) {
+      return '"' + webui.taskScreen.excerpt(output.settings && output.settings.text) + '" is deleted from this computer.';
+    },
+    deletedAnnouncement: 'Clip deleted.',
+    deleteFailureTitle: 'The clip was not deleted.',
+    stoppingText: 'Stopping…',
+    keptText: function (maxKept) {
+      return 'This computer keeps your newest ' + maxKept + ' clips; older ones are deleted automatically.';
+    },
+    fileName: fileName,
+    progressText: function (job) {
+      if (job.state === 'running' && job.step_count > 0) {
+        return 'Speaking part ' + job.step + ' of ' + job.step_count;
+      }
+      return '';
+    },
+    readForm: readForm,
+    writeForm: writeForm,
+    validate: validate,
+    requestBody: function (values) {
+      return { text: values.text, voice: values.voice, speed: values.speed };
+    },
+    playerId: 'speak-player',
+    resultActionIds: { remove: 'speak-delete' },
+    renderResult: renderResult,
+    renderItem: renderItem
+  });
+
+  byId('screen-speak').addEventListener('webui:checkpoint', function (event) {
+    fillVoices(event.detail.entry, event.detail.state === 'ready');
+    taskScreen.validate();
+  });
+})();

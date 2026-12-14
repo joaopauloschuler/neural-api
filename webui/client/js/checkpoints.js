@@ -1,0 +1,1059 @@
+// The checkpoint store (webui.checkpoints) on top of webui.api and webui.jobs, the
+// Home tiles, and per task screen the in-place checkpoint panel, the model choice
+// and the line about the model in memory. checkpoints-screen.js draws the Models screen.
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+
+  var TASKS = ['chat', 'speech', 'music', 'image'];
+  var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image' };
+  var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image' };
+  var MISSING_TITLE = {
+    chat: 'Chat needs a model',
+    speech: 'Speak needs a voice model',
+    music: 'Music needs a model',
+    image: 'Image needs a model'
+  };
+  // The submit button and the label the reason names (its reason element is its aria-describedby).
+  var SUBMIT = {
+    chat: { button: 'chat-send', label: 'Send' },
+    speech: { button: 'speak-submit', label: 'Speak' },
+    music: { button: 'music-submit', label: 'Generate' },
+    image: { button: 'image-submit', label: 'Generate' }
+  };
+  var STORAGE_PREFIX = 'webui.checkpoint.';
+  var RECENT_PREFIX = 'webui.checkpoint.recent.';
+  var RECENT_COUNT = 5;
+  // The word for the task's models in "Choose another chat model".
+  var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image' };
+  var UNLOAD_WAIT_MS = 10 * 60 * 1000;
+  // Below this many bytes on disk a count would read "0 MB".
+  var HALF_MB = 512 * 1024;
+
+  // A map keyed by catalogue text (ids, groups): ids such as "constructor" are its own keys.
+  function newMap() {
+    return Object.create(null);
+  }
+
+  // Bytes on disk as formatBytes shows them, "under 1 MB" where that would read "0 MB".
+  function diskBytesText(bytes) {
+    return bytes < HALF_MB ? 'under 1 MB' : webui.formatBytes(bytes);
+  }
+
+  // True for a repository id of the form owner/name, neither part "." or "..".
+  function isRepoId(repo) {
+    return typeof repo === 'string' && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo) &&
+      repo.split('/').every(function (segment) {
+        return segment !== '.' && segment !== '..';
+      });
+  }
+
+  // The name of a model the user added, trimmed as the server trims it.
+  function trimAddedName(name) {
+    return name.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+  }
+
+  // True when text has half of a UTF-16 pair without the other half (a loop: a
+  // regular expression would need a lookbehind, which older Safari cannot parse).
+  function hasLoneSurrogate(text) {
+    for (var i = 0; i < text.length; i += 1) {
+      var unit = text.charCodeAt(i);
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        var next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+        if (next < 0xdc00 || next > 0xdfff) {
+          return true;
+        }
+        i += 1;
+      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The server's rule for that name (CheckAddedModelName): '' when it has 1 to 80
+  // characters without control characters, text-direction marks or lone surrogates.
+  function addedNameProblem(name) {
+    var trimmed = trimAddedName(name);
+    var isValid = trimmed !== '' && Array.from(trimmed).length <= 80 && !hasLoneSurrogate(trimmed) &&
+      !/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(trimmed);
+    return isValid ? '' : 'The name must have 1 to 80 characters, with no line breaks, control characters or text-direction marks. Type another name.';
+  }
+
+  // ---------------------------------------------------------------- store
+
+  var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error'];
+  // An entry absent from GET /api/checkpoint-states.
+  var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '' };
+  // The fields only GET /api/checkpoints/<id> gives.
+  var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults'];
+
+  // What the details of an entry read on disk; they are dropped when it changes.
+  function diskKey(entry) {
+    return entry.disk_state + ':' + entry.bytes_on_disk;
+  }
+
+  var store = {
+    catalogueVersion: null,       // catalogue_version of the entries
+    wantedCatalogueVersion: null, // catalogue_version of the last GET /api/system
+    reply: null,          // the last GET /api/checkpoint-states
+    entries: [],          // catalogue order: catalogue fields, state fields, details when read
+    entryById: newMap(),
+    entriesByTask: newMap(),
+    recommendedByTask: newMap(),
+    stateIds: newMap(),         // id -> true for each entry whose state is not MISSING_STATE
+    entriesByGroup: newMap(),   // group (id for a version 1 entry) -> its entries in catalogue order
+    downloadEntryIds: newMap(), // download job id -> entry id, as the states named them
+    detailRequests: newMap(),   // id -> GET /api/checkpoints/<id> in flight
+    failedDetailIds: newMap(),  // id -> true when that request failed, until the next fetch
+    requestErrors: newMap(),    // id -> sentence of a failed download or delete request
+    notes: newMap(),            // id -> note about a running delete, such as the wait for a busy compute lane
+    statesCount: 0,             // GET /api/checkpoint-states replies applied so far
+    listeners: [],
+    fetchPromise: null,
+    isFetchWanted: false,
+    isRescanWanted: false,
+    lastSlotKey: null,
+
+    // GET /api/catalogue when GET /api/system names another version, then GET
+    // /api/checkpoint-states (options.rescan: ?rescan=1); a call during a fetch runs one more after it.
+    fetch: function (options) {
+      var checkpointStore = this;
+      this.isRescanWanted = this.isRescanWanted || Boolean(options && options.rescan);
+      if (this.fetchPromise) {
+        this.isFetchWanted = true;
+        return this.fetchPromise;
+      }
+      var statesPath = '/api/checkpoint-states' + (this.isRescanWanted ? '?rescan=1' : '');
+      this.isFetchWanted = false;
+      this.isRescanWanted = false;
+      this.failedDetailIds = newMap();
+      this.fetchPromise = this.fetchCatalogue().then(function () {
+        return webui.api.get(statesPath);
+      }).then(function (reply) {
+        checkpointStore.applyStates(reply);
+        checkpointStore.notify();
+        return checkpointStore;
+      }).finally(function () {
+        checkpointStore.fetchPromise = null;
+        if (checkpointStore.isFetchWanted) {
+          checkpointStore.fetch().catch(function () {});
+        }
+      });
+      return this.fetchPromise;
+    },
+
+    // The browser asks with the ETag, so an unchanged catalogue costs a 304.
+    fetchCatalogue: function () {
+      var checkpointStore = this;
+      if (this.catalogueVersion !== null && (this.wantedCatalogueVersion === null ||
+        this.wantedCatalogueVersion === this.catalogueVersion)) {
+        return Promise.resolve();
+      }
+      return webui.api.get('/api/catalogue', { cache: 'no-cache' }).then(function (catalogue) {
+        checkpointStore.setCatalogue(catalogue);
+      });
+    },
+
+    // New entries, all missing and without details, and their indexes; the version
+    // is set last, so a reply that fails halfway is asked for again. Once a list
+    // is here, a reply of another version than the one wanted is dropped: it was
+    // sent before a change (the next GET /api/system asks again if it was newer).
+    setCatalogue: function (catalogue) {
+      if (this.catalogueVersion !== null && this.wantedCatalogueVersion !== null &&
+          catalogue.catalogue_version !== this.wantedCatalogueVersion) {
+        return;
+      }
+      var entries = catalogue.checkpoints.map(function (catalogueEntry) {
+        return Object.assign({}, catalogueEntry, MISSING_STATE);
+      });
+      var entryById = newMap();
+      var entriesByTask = newMap();
+      var entriesByGroup = newMap();
+      var recommendedByTask = newMap();
+      TASKS.forEach(function (task) {
+        entriesByTask[task] = [];
+      });
+      entries.forEach(function (entry) {
+        var groupKey = entry.group || entry.id;
+        entryById[entry.id] = entry;
+        entriesByGroup[groupKey] = (entriesByGroup[groupKey] || []).concat(entry);
+        if (entriesByTask[entry.task]) {
+          entriesByTask[entry.task].push(entry);
+        }
+        if (entry.recommended) {
+          recommendedByTask[entry.task] = entry;
+        }
+      });
+      this.entries = entries;
+      this.entryById = entryById;
+      this.entriesByTask = entriesByTask;
+      this.entriesByGroup = entriesByGroup;
+      this.recommendedByTask = recommendedByTask;
+      this.stateIds = newMap();
+      this.detailRequests = newMap();
+      this.catalogueVersion = catalogue.catalogue_version;
+    },
+
+    // An entry the reply leaves out goes back to missing.
+    applyStates: function (reply) {
+      var checkpointStore = this;
+      var formerStateIds = this.stateIds;
+      this.stateIds = newMap();
+      this.reply = reply;
+      this.statesCount += 1;
+      reply.checkpoints.forEach(function (stateFields) {
+        var entry = checkpointStore.entryById[stateFields.id];
+        if (entry) {
+          checkpointStore.applyState(entry, stateFields);
+          delete formerStateIds[stateFields.id];
+        }
+      });
+      Object.keys(formerStateIds).forEach(function (id) {
+        checkpointStore.applyState(checkpointStore.entryById[id], MISSING_STATE);
+      });
+    },
+
+    // Copies the state fields; drops details read from other files on disk.
+    applyState: function (entry, stateFields) {
+      STATE_FIELDS.forEach(function (name) {
+        entry[name] = stateFields[name] === undefined ? MISSING_STATE[name] : stateFields[name];
+      });
+      if (entry.job_id !== null && entry.job_id !== undefined) {
+        this.downloadEntryIds[entry.job_id] = entry.id;
+      }
+      if (entry.state === 'missing' && !entry.download_error) {
+        delete this.stateIds[entry.id];
+      } else {
+        this.stateIds[entry.id] = true;
+      }
+      if (entry.detailKey !== undefined && entry.detailKey !== diskKey(entry)) {
+        DETAIL_FIELDS.forEach(function (name) {
+          delete entry[name];
+        });
+        delete entry.detailKey;
+      }
+    },
+
+    // A whole entry (GET /api/checkpoints/<id>, the download and delete replies).
+    // statesCount: this.statesCount when a GET was sent; when a states reply came
+    // meanwhile and names other files, the reply is older and is dropped.
+    applyDetails: function (checkpoint, statesCount) {
+      var entry = this.entryById[checkpoint.id];
+      if (!entry || (statesCount !== undefined && statesCount !== this.statesCount &&
+          diskKey(checkpoint) !== diskKey(entry))) {
+        return;
+      }
+      this.applyState(entry, checkpoint);
+      DETAIL_FIELDS.forEach(function (name) {
+        if (checkpoint[name] === undefined) {
+          delete entry[name];
+        } else {
+          entry[name] = checkpoint[name];
+        }
+      });
+      entry.detailKey = diskKey(entry);
+    },
+
+    // True when the entry carries the DETAIL_FIELDS its task has.
+    hasDetails: function (entry) {
+      return entry.detailKey !== undefined;
+    },
+
+    // GET /api/checkpoints/<id> unless the details are here, on their way, or failed
+    // since the last fetch; resolves the entry. A reply for another catalogue is dropped.
+    fetchDetails: function (id) {
+      var checkpointStore = this;
+      var entry = this.entryById[id];
+      if (!entry || this.hasDetails(entry) || this.failedDetailIds[id]) {
+        return Promise.resolve(entry || null);
+      }
+      if (!this.detailRequests[id]) {
+        var catalogueVersion = this.catalogueVersion;
+        var statesCount = this.statesCount;
+        var request = webui.api.get('/api/checkpoints/' + encodeURIComponent(id)).then(function (reply) {
+          if (checkpointStore.catalogueVersion === catalogueVersion) {
+            checkpointStore.applyDetails(reply.checkpoint, statesCount);
+            checkpointStore.notify();
+          }
+          return checkpointStore.entryById[id] || null;
+        }, function (error) {
+          if (checkpointStore.catalogueVersion === catalogueVersion) {
+            checkpointStore.failedDetailIds[id] = true;
+          }
+          throw error;
+        }).finally(function () {
+          if (checkpointStore.detailRequests[id] === request) {
+            delete checkpointStore.detailRequests[id];
+          }
+        });
+        this.detailRequests[id] = request;
+      }
+      return this.detailRequests[id];
+    },
+
+    find: function (id) {
+      return this.entryById[id] || null;
+    },
+
+    // The task's entries in catalogue order (the store's own array: do not change it).
+    byTask: function (task) {
+      return this.entriesByTask[task] || [];
+    },
+
+    // The entries of the entry's group in catalogue order (the store's own array).
+    groupOf: function (entry) {
+      return this.entriesByGroup[entry.group || entry.id] || [entry];
+    },
+
+    recommended: function (task) {
+      return this.recommendedByTask[task] || null;
+    },
+
+    // The entry the task's panel offers: the recommended one, or when it needs more
+    // memory than this computer has, the largest of its group known to fit.
+    offered: function (task) {
+      var recommendedEntry = this.recommended(task);
+      if (!recommendedEntry || !needsMoreMemory(recommendedEntry)) {
+        return recommendedEntry;
+      }
+      var fitting = this.groupOf(recommendedEntry).filter(function (entry) {
+        return entry.ram_bytes && !needsMoreMemory(entry);
+      }).sort(function (entryA, entryB) {
+        return entryB.size_bytes - entryA.size_bytes;
+      });
+      return fitting[0] || recommendedEntry;
+    },
+
+    // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%",
+    // "Downloaded", "Loading into memory", "Downloaded · in memory now".
+    stateText: function (entry) {
+      switch (entry.state) {
+        case 'downloading':
+          return 'Downloading · ' + webui.formatPercent(this.progress(entry).fraction || 0);
+        case 'partial':
+          return 'Partly downloaded · ' + diskBytesText(entry.bytes_on_disk) + ' here';
+        case 'on_disk':
+          return 'Downloaded';
+        case 'loading':
+          return 'Loading into memory';
+        case 'loaded':
+          return 'Downloaded · in memory now';
+        default:
+          return 'Not downloaded';
+      }
+    },
+
+    // The ids of the task's last used models on disk, newest first (at most RECENT_COUNT).
+    recent: function (task) {
+      var checkpointStore = this;
+      var ids = webui.storage.getJSON(RECENT_PREFIX + task);
+      return Array.isArray(ids) ? ids.filter(function (id) {
+        var entry = typeof id === 'string' ? checkpointStore.find(id) : null;
+        return entry !== null && entry.disk_state === 'on_disk';
+      }).slice(0, RECENT_COUNT) : [];
+    },
+
+    // Called when a reply starts or a result is asked for with this model.
+    noteUsed: function (task, id) {
+      var ids = this.recent(task);
+      if (ids[0] === id) {
+        return;
+      }
+      ids = [id].concat(ids.filter(function (other) {
+        return other !== id;
+      })).slice(0, RECENT_COUNT);
+      webui.storage.set(RECENT_PREFIX + task, JSON.stringify(ids));
+      this.notify();
+    },
+
+    // "#checkpoints/<task>/<id>" of a download job's entry, or null when unknown.
+    downloadJobHash: function (job) {
+      var entry = this.find((job.result && job.result.checkpoint_id) || this.downloadEntryIds[job.id] || '');
+      return entry ? '#checkpoints/' + entry.task + '/' + encodeURIComponent(entry.id) : null;
+    },
+
+    // Entries of the task with every file on disk (loaded ones included).
+    onDisk: function (task) {
+      return this.byTask(task).filter(function (entry) {
+        return entry.disk_state === 'on_disk';
+      });
+    },
+
+    // True while a download of any entry is queued or running.
+    hasDownloads: function () {
+      var checkpointStore = this;
+      return Object.keys(this.stateIds).some(function (id) {
+        return checkpointStore.entryById[id].state === 'downloading';
+      });
+    },
+
+    // The download job of the entry from webui.jobs, or null.
+    downloadJob: function (entry) {
+      if (entry.job_id === null || entry.job_id === undefined) {
+        return null;
+      }
+      return webui.jobs.find(entry.job_id);
+    },
+
+    // {fraction, bytesDone, bytesTotal, etaSeconds, file} of a downloading entry.
+    progress: function (entry) {
+      var job = this.downloadJob(entry);
+      if (!job) {
+        return { fraction: 0, bytesDone: entry.bytes_on_disk, bytesTotal: entry.size_bytes, etaSeconds: null, file: '' };
+      }
+      return {
+        fraction: job.fraction,
+        bytesDone: job.bytes_done === null ? entry.bytes_on_disk : job.bytes_done,
+        bytesTotal: job.bytes_total === null ? entry.size_bytes : job.bytes_total,
+        etaSeconds: job.eta_seconds,
+        file: job.state === 'running' ? job.detail : 'Waiting for another download to finish'
+      };
+    },
+
+    // The failure sentence to show for the entry, or ''.
+    errorText: function (entry) {
+      return this.requestErrors[entry.id] || entry.download_error || '';
+    },
+
+    // The model the task uses: the remembered choice, else the recommended one,
+    // else the first; only among models on disk. null when none is on disk.
+    selected: function (task) {
+      var onDisk = this.onDisk(task);
+      var rememberedId = webui.storage.get(STORAGE_PREFIX + task);
+      var pick = onDisk.filter(function (entry) {
+        return entry.id === rememberedId;
+      })[0] || onDisk.filter(function (entry) {
+        return entry.recommended;
+      })[0] || onDisk[0];
+      return pick || null;
+    },
+
+    select: function (task, id) {
+      webui.storage.set(STORAGE_PREFIX + task, id);
+      this.notify();
+    },
+
+    // {state: 'ready' | 'downloading' | 'missing', entry} for a task screen.
+    availability: function (task) {
+      var readyEntry = this.selected(task);
+      if (readyEntry) {
+        return { state: 'ready', entry: readyEntry };
+      }
+      var downloadingEntry = this.byTask(task).filter(function (entry) {
+        return entry.state === 'downloading';
+      })[0];
+      if (downloadingEntry) {
+        return { state: 'downloading', entry: downloadingEntry };
+      }
+      return { state: 'missing', entry: this.offered(task) };
+    },
+
+    // Resolves null when the user cancelled at the memory question.
+    download: function (id) {
+      var checkpointStore = this;
+      return confirmMemory(this.find(id)).then(function (isAccepted) {
+        return isAccepted ? checkpointStore.startDownload(id) : null;
+      });
+    },
+
+    startDownload: function (id) {
+      var checkpointStore = this;
+      delete this.requestErrors[id];
+      return webui.api.post('/api/checkpoints/' + encodeURIComponent(id) + '/download').then(function (reply) {
+        checkpointStore.applyDetails(reply.checkpoint);
+        return webui.jobs.refresh().then(function () {
+          checkpointStore.notify();
+          return reply.job;
+        });
+      }, function (error) {
+        checkpointStore.requestErrors[id] = error.message;
+        checkpointStore.notify();
+        throw error;
+      });
+    },
+
+    cancelDownload: function (id) {
+      var entry = this.find(id);
+      if (!entry || entry.job_id === null) {
+        return Promise.resolve();
+      }
+      return webui.jobs.cancel(entry.job_id);
+    },
+
+    // Frees the memory first when the entry is loaded, since the server refuses to
+    // delete it then; buttonLabel names the button in the sentence of a wait that took too long.
+    unloadIfLoaded: function (id, buttonLabel) {
+      var checkpointStore = this;
+      var entry = this.find(id);
+      if (!entry || entry.state !== 'loaded') {
+        return Promise.resolve();
+      }
+      return webui.api.post('/api/unload').then(function (reply) {
+        return waitForJob(reply.job.id, buttonLabel, function (job, jobsStore) {
+          checkpointStore.setNote(id, job.state === 'queued' ? waitingText(jobsStore, job) : '');
+        });
+      }).then(function () {
+        checkpointStore.setNote(id, '');
+      });
+    },
+
+    // Unloads the model first when it is in memory, then deletes its files.
+    remove: function (id) {
+      var checkpointStore = this;
+      delete this.requestErrors[id];
+      return this.unloadIfLoaded(id, 'Delete').then(function () {
+        return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
+      }).then(function (reply) {
+        checkpointStore.applyDetails(reply.checkpoint);
+        webui.announce(reply.freed_bytes > 0
+          ? 'Deleted ' + reply.checkpoint.name + '. ' + webui.formatBytes(reply.freed_bytes) + ' freed.'
+          : 'Deleted ' + reply.checkpoint.name + '.');
+        webui.refreshSystem().catch(function () {});
+        return checkpointStore.fetch();
+      }, function (error) {
+        checkpointStore.notes[id] = '';
+        checkpointStore.requestErrors[id] = error.message;
+        checkpointStore.notify();
+        throw error;
+      });
+    },
+
+    setNote: function (id, text) {
+      if ((this.notes[id] || '') !== text) {
+        this.notes[id] = text;
+        this.notify();
+      }
+    },
+
+    // After this page added, renamed or removed a model: reads the catalogue of
+    // reply.catalogue_version at once (not at the next GET /api/system), then the
+    // states; a fetch on its way finishes first. The server has done the change, so
+    // a failed read still resolves the reply (the next GET /api/system reads again).
+    applyListChange: function (reply) {
+      var checkpointStore = this;
+      this.wantedCatalogueVersion = reply.catalogue_version;
+      return Promise.resolve(this.fetchPromise).catch(function () {}).then(function () {
+        return checkpointStore.fetch();
+      }).then(function () {
+        if (reply.checkpoint) {
+          checkpointStore.applyDetails(reply.checkpoint);
+        }
+        return reply.job ? webui.jobs.refresh() : null;
+      }).catch(function (error) {
+        window.console.error('webui: the model list was not read again after the change', error);
+      }).then(function () {
+        checkpointStore.notify();
+        return reply;
+      });
+    },
+
+    // POST /api/added-models (body as the server takes it). Resolves the reply once
+    // the store lists the new entry (or failed to read the list again).
+    addModel: function (body) {
+      var checkpointStore = this;
+      return webui.api.post('/api/added-models', body, { timeoutMs: 0 }).then(function (reply) {
+        return checkpointStore.applyListChange(reply);
+      });
+    },
+
+    renameAdded: function (id, name) {
+      var checkpointStore = this;
+      return webui.api.post('/api/added-models/' + encodeURIComponent(id), { name: name }).then(function (reply) {
+        return checkpointStore.applyListChange(reply);
+      });
+    },
+
+    // Unlists a model the user added, deleting its files unless isKeepingFiles;
+    // frees the memory first when it is loaded. Announces "<name> was removed."
+    removeAdded: function (id, isKeepingFiles) {
+      var checkpointStore = this;
+      var name = this.find(id) ? this.find(id).name : id;
+      return this.unloadIfLoaded(id, 'Remove from list').then(function () {
+        return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : undefined);
+      }).then(function (reply) {
+        webui.announce(name + ' was removed.' + (reply.freed_bytes > 0 ? ' ' + diskBytesText(reply.freed_bytes) + ' freed.' : ''));
+        webui.refreshSystem().catch(function () {});
+        return checkpointStore.applyListChange(reply);
+      }, function (error) {
+        checkpointStore.setNote(id, '');
+        throw error;
+      });
+    },
+
+    // listener(store) after every change, including download progress.
+    subscribe: function (listener) {
+      var checkpointStore = this;
+      this.listeners.push(listener);
+      if (this.reply) {
+        webui.callListener('checkpoints', listener, [this]);
+      }
+      return function () {
+        checkpointStore.listeners = checkpointStore.listeners.filter(function (other) {
+          return other !== listener;
+        });
+      };
+    },
+
+    notify: function () {
+      var checkpointStore = this;
+      this.listeners.forEach(function (listener) {
+        webui.callListener('checkpoints', listener, [checkpointStore]);
+      });
+    }
+  };
+
+  // Ids of the models the user chose "Try anyway" for, this page load.
+  var memoryConfirmedIds = newMap();
+
+  // Bytes in GB as formatBytes shows them: one decimal below 10 GB, else whole.
+  function shownGB(bytes) {
+    var gb = bytes / webui.GB;
+    return gb < 10 ? Math.round(gb * 10) / 10 : Math.round(gb);
+  }
+
+  // True when the entry's ram_bytes is above this computer's memory as both are shown.
+  function needsMoreMemory(entry) {
+    var system = webui.system;
+    return Boolean(entry && entry.ram_bytes && system && system.total_ram_bytes &&
+      shownGB(entry.ram_bytes) > shownGB(system.total_ram_bytes));
+  }
+
+  // "Qwen-Image 2.1 needs about 13 GB of memory ..." when needsMoreMemory(entry); else ''.
+  function memoryWarning(entry) {
+    if (!needsMoreMemory(entry)) {
+      return '';
+    }
+    var need = webui.formatBytes(entry.ram_bytes);
+    var have = webui.formatBytes(webui.system.total_ram_bytes);
+    return entry.name + (entry.ram_bytes_is_lower_bound
+      ? ' needs at least about ' + need + ' of memory while it works.'
+      : ' needs about ' + need + ' of memory while it works (an estimate).') +
+      ' This computer has ' + have + '. The program may become very slow or stop.' +
+      ' Choose a smaller model, or use a computer with more memory.';
+  }
+
+  // Resolves true at once when the entry fits or the user already chose "Try
+  // anyway" for it; else asks through the confirm dialog.
+  function confirmMemory(entry) {
+    var text = memoryWarning(entry);
+    if (!text || memoryConfirmedIds[entry.id]) {
+      return Promise.resolve(true);
+    }
+    return webui.confirm({
+      title: entry.name + ' may not fit in this computer\'s memory',
+      text: text,
+      acceptLabel: 'Try anyway',
+      cancelLabel: 'Cancel'
+    }).then(function (isAccepted) {
+      if (isAccepted) {
+        memoryConfirmedIds[entry.id] = true;
+      }
+      return isAccepted;
+    });
+  }
+
+  function showMemoryWarning(element, entry) {
+    if (element) {
+      var text = memoryWarning(entry);
+      webui.setTextIfChanged(element, text);
+      element.hidden = text === '';
+    }
+  }
+
+  // "Waiting for <title> to finish before freeing memory." for a queued unload.
+  function waitingText(jobsStore, job) {
+    var runningJob = jobsStore.jobs.filter(function (other) {
+      return other.state === 'running' && other.lane === job.lane;
+    })[0];
+    return runningJob ? 'Waiting for ' + runningJob.title + ' to finish before freeing memory.' : '';
+  }
+
+  // Resolves when the job has finished (any final state); onChange(job, jobsStore) meanwhile.
+  function waitForJob(jobId, buttonLabel, onChange) {
+    return new Promise(function (resolve, reject) {
+      var startMs = Date.now();
+      webui.jobs.follow(jobId);
+      var unsubscribe = webui.jobs.subscribe(function (jobsStore) {
+        var job = jobsStore.find(jobId);
+        if (job && !webui.isActiveJob(job)) {
+          unsubscribe();
+          resolve(job);
+        } else if (Date.now() - startMs > UNLOAD_WAIT_MS) {
+          unsubscribe();
+          reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running task ends, then press ' +
+            buttonLabel + ' again.'));
+        } else if (job && onChange) {
+          onChange(job, jobsStore);
+        }
+      });
+      webui.jobs.refresh().catch(function () {});
+    });
+  }
+
+  webui.checkpoints = store;
+  store.confirmMemory = confirmMemory;
+  store.needsMoreMemory = needsMoreMemory;
+
+  // ---------------------------------------------------------------- shared rendering
+
+  // "Continue download (1.2 of 4.3 GB already here)"; below half a megabyte on
+  // disk (only small files) that count would read "0 MB", so the size alone.
+  function downloadLabel(entry) {
+    if (entry.disk_state !== 'partial') {
+      return 'Download ' + entry.name + ' (' + webui.formatBytes(entry.size_bytes) + ')';
+    }
+    if (entry.bytes_on_disk < HALF_MB) {
+      return 'Continue download (' + webui.formatBytes(entry.size_bytes) + ')';
+    }
+    return 'Continue download (' + webui.formatBytesOf(entry.bytes_on_disk, entry.size_bytes) + ' already here)';
+  }
+
+  // Fills the progress parts (progress, percent, bytes, eta, file) inside root;
+  // the server's "File 3 of 7: name" shows as "Part 3 of 7", the name as its title.
+  function fillDownloadProgress(root, entry) {
+    var progress = store.progress(entry);
+    var fileMatch = /^File (\d+) of (\d+): (.*)$/.exec(progress.file || '');
+    var fileElement = webui.field(root, 'file');
+    webui.setProgress(webui.field(root, 'progress'), progress.fraction);
+    webui.fillFields(root, {
+      percent: webui.formatPercent(progress.fraction || 0),
+      bytes: webui.formatBytesOf(progress.bytesDone, progress.bytesTotal),
+      eta: webui.formatEta(progress.etaSeconds),
+      file: fileMatch ? 'Part ' + fileMatch[1] + ' of ' + fileMatch[2] : progress.file
+    });
+    if (fileMatch) {
+      fileElement.title = fileMatch[3];
+    } else {
+      fileElement.removeAttribute('title');
+    }
+  }
+
+  // The licence sentence of the entry, shown only when the catalogue has one.
+  function showLicence(element, entry) {
+    webui.setTextIfChanged(element, entry.licence || '');
+    element.hidden = !entry.licence;
+  }
+
+  // The button stays disabled from the press (before any question) until the
+  // action has ended, so a second Enter never sends it twice.
+  function runAction(button, action) {
+    if (button.disabled) {
+      return;
+    }
+    button.disabled = true;
+    action().catch(function () {}).then(function () {
+      button.disabled = false;
+    });
+  }
+
+  function confirmDelete(entry) {
+    var freedText = entry.bytes_on_disk > 0
+      ? 'This frees up to ' + webui.formatBytes(entry.bytes_on_disk) + ' of disk space.'
+      : 'Its downloaded files are removed.';
+    return webui.confirm({
+      title: 'Delete ' + entry.name + '?',
+      text: freedText + ' You can download it again later.',
+      acceptLabel: 'Delete',
+      cancelLabel: 'Keep'
+    });
+  }
+
+  // The parts the Models screen (checkpoints-screen.js) shares with the panels.
+  webui.checkpointParts = {
+    fillDownloadProgress: fillDownloadProgress,
+    showMemoryWarning: showMemoryWarning,
+    runAction: runAction,
+    confirmDelete: confirmDelete,
+    diskBytesText: diskBytesText,
+    isRepoId: isRepoId,
+    trimAddedName: trimAddedName,
+    addedNameProblem: addedNameProblem,
+    newMap: newMap,
+    HALF_MB: HALF_MB,
+    TASKS: TASKS,
+    SCREEN_TITLE_OF_TASK: SCREEN_TITLE_OF_TASK,
+    TASK_WORD: TASK_WORD
+  };
+
+  // ---------------------------------------------------------------- Home tiles
+
+  function renderHomeTiles() {
+    document.querySelectorAll('.home-tile[data-task]').forEach(function (tile) {
+      var availability = store.availability(tile.getAttribute('data-task'));
+      tile.setAttribute('data-state', availability.state);
+      var entry = availability.entry;
+      webui.fillFields(tile, {
+        percent: availability.state === 'downloading' ? webui.formatPercent(store.progress(entry).fraction || 0) : ''
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- checkpoint panel
+
+  // The in-place panel of a task screen: the download of the offered model while
+  // none is on disk, its progress, and the screen state missing / downloading / ready.
+  function attachPanel(task) {
+    var screen = byId('screen-' + SCREEN_OF_TASK[task]);
+    var slot = byId(SCREEN_OF_TASK[task] + '-checkpoint-panel');
+    var submit = SUBMIT[task];
+    var panel = null;
+    var shownId = null;
+
+    function createPanel() {
+      panel = webui.cloneTemplate('tpl-checkpoint-panel');
+      webui.field(panel, 'other-checkpoints').href = '#checkpoints/' + task;
+      webui.field(panel, 'other-checkpoints').textContent = 'Choose another ' + TASK_WORD[task] + ' model';
+      panel.querySelector('[data-action="download"]').addEventListener('click', function (event) {
+        runAction(event.currentTarget, function () {
+          return store.download(shownId);
+        });
+      });
+      panel.querySelector('[data-action="cancel-download"]').addEventListener('click', function (event) {
+        runAction(event.currentTarget, function () {
+          return store.cancelDownload(shownId);
+        });
+      });
+      slot.textContent = '';
+      slot.appendChild(panel);
+    }
+
+    // The screen scripts add their own reasons under other keys.
+    function setSubmitBlocked(reasonText) {
+      webui.setDisabledReason(byId(submit.button), 'checkpoint', reasonText || null);
+    }
+
+    // webui:checkpoint goes out only once the entry's details are here, so the
+    // screen scripts never fill voices, sizes or defaults without them.
+    function render() {
+      var availability = store.availability(task);
+      var entry = availability.entry;
+      var hasDetails = !entry || store.hasDetails(entry);
+      var screenState = screen.getAttribute('data-screen-state');
+      if (!hasDetails) {
+        store.fetchDetails(entry.id).catch(function () {});
+      }
+      // Before generating: the screen's line; before downloading: the panel's.
+      showMemoryWarning(byId(SCREEN_OF_TASK[task] + '-memory-warning'),
+        availability.state === 'ready' ? entry : null);
+      if (availability.state === 'ready') {
+        // Without the details the screen keeps what it shows and its button waits.
+        setSubmitBlocked(hasDetails ? '' : true);
+        if (!hasDetails) {
+          return;
+        }
+        if (screenState === 'missing' || screenState === 'downloading') {
+          webui.setScreenState(screen, 'ready');
+        }
+        screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
+        return;
+      }
+      if (!entry) {
+        return;
+      }
+      if (!panel) {
+        createPanel();
+      }
+      shownId = entry.id;
+      panel.setAttribute('data-checkpoint-id', entry.id);
+      webui.fillFields(panel, {
+        'missing-title': MISSING_TITLE[task],
+        description: entry.description + ' It downloads once and stays on this computer.',
+        name: entry.name,
+        'download-label': downloadLabel(entry),
+        error: store.errorText(entry)
+      });
+      showLicence(webui.field(panel, 'licence'), entry);
+      webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
+      showMemoryWarning(webui.field(panel, 'memory-warning'), entry);
+      if (availability.state === 'downloading') {
+        fillDownloadProgress(panel, entry);
+        setSubmitBlocked(submit.label + ' turns on when the download finishes.');
+      } else {
+        setSubmitBlocked(task === 'speech' ? 'Download the voice model first.' : 'Download the model first.');
+      }
+      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
+        webui.setScreenState(screen, availability.state);
+      }
+      if (hasDetails) {
+        screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
+      }
+    }
+
+    store.subscribe(render);
+  }
+
+  // ---------------------------------------------------------------- model choice
+
+  // Options above this count are split into "Recently used" and "Downloaded".
+  var CHOICE_GROUPING_COUNT = 8;
+
+  // The task's models on disk in choice order: the one in memory, the recently
+  // used ones, the others by name. [{entry, label, isRecent}]
+  function choiceOptions(task) {
+    var onDisk = store.onDisk(task);
+    var recentIds = store.recent(task);
+    function rank(entry) {
+      if (entry.state === 'loaded') {
+        return -1;
+      }
+      var recentPos = recentIds.indexOf(entry.id);
+      return recentPos >= 0 ? recentPos : RECENT_COUNT;
+    }
+    return onDisk.slice().sort(function (entryA, entryB) {
+      return rank(entryA) - rank(entryB) || entryA.name.localeCompare(entryB.name);
+    }).map(function (entry) {
+      return {
+        entry: entry,
+        label: entry.name + (entry.state === 'loaded' ? ' (in memory)' : ''),
+        isRecent: rank(entry) < RECENT_COUNT
+      };
+    });
+  }
+
+  // Fills one choice box: hidden without a model on disk, "Model: <name>" with
+  // one (data-state="one"), the select with more ("many"); optgroups above 8.
+  function renderChoiceBox(box, select, options, selectedEntry) {
+    box.hidden = options.length === 0;
+    box.setAttribute('data-state', options.length === 1 ? 'one' : 'many');
+    webui.fillFields(box, { name: options.length > 0 ? options[0].entry.name : '' });
+    var isGrouped = options.length > CHOICE_GROUPING_COUNT;
+    var wantedKey = options.map(function (option) {
+      return option.entry.id + '\t' + option.label + '\t' + (isGrouped && option.isRecent);
+    }).join('\n');
+    if (select.getAttribute('data-options-key') !== wantedKey) {
+      select.setAttribute('data-options-key', wantedKey);
+      select.textContent = '';
+      var groups = { true: null, false: null };
+      options.forEach(function (option) {
+        var element = document.createElement('option');
+        element.value = option.entry.id;
+        element.textContent = option.label;
+        if (!isGrouped) {
+          select.appendChild(element);
+          return;
+        }
+        if (!groups[option.isRecent]) {
+          groups[option.isRecent] = document.createElement('optgroup');
+          groups[option.isRecent].label = option.isRecent ? 'Recently used' : 'Downloaded';
+          select.appendChild(groups[option.isRecent]);
+        }
+        groups[option.isRecent].appendChild(element);
+      });
+    }
+    if (selectedEntry) {
+      select.value = selectedEntry.id;
+    }
+  }
+
+  // The model choice #<screen>-checkpoint-choice with its select and "More
+  // models" link; Chat has a second one in its settings panel for narrow screens.
+  function attachChoice(task) {
+    var boxIds = [SCREEN_OF_TASK[task] + '-checkpoint-choice'].concat(task === 'chat' ? ['chat-settings-checkpoint-choice'] : []);
+    var boxes = boxIds.map(byId);
+    boxes.forEach(function (box) {
+      var select = box.querySelector('select');
+      select.addEventListener('change', function () {
+        store.select(task, select.value);
+      });
+      // The link in the settings panel also closes the panel.
+      box.querySelector('.checkpoint-choice-more').addEventListener('click', function () {
+        var panel = box.closest('.offcanvas');
+        if (panel && window.bootstrap.Offcanvas.getInstance(panel)) {
+          window.bootstrap.Offcanvas.getInstance(panel).hide();
+        }
+      });
+    });
+    store.subscribe(function () {
+      var options = choiceOptions(task);
+      var selectedEntry = store.selected(task);
+      boxes.forEach(function (box) {
+        renderChoiceBox(box, box.querySelector('select'), options, selectedEntry);
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- model in memory
+
+  // #<screen>-swap-note: when another model is in memory, the first result
+  // also takes it out and reads this screen's model.
+  function attachSwapNote(task) {
+    var screen = byId('screen-' + SCREEN_OF_TASK[task]);
+    var note = byId(SCREEN_OF_TASK[task] + '-swap-note');
+
+    function render() {
+      var slot = webui.system && webui.system.loaded_checkpoint;
+      var entry = store.reply ? store.selected(task) : null;
+      var isOther = slot && slot.state === 'loaded' && entry && slot.id !== entry.id;
+      var isShown = !!isOther && screen.getAttribute('data-screen-state') === 'ready';
+      webui.setTextIfChanged(note, isShown ? (slot.name || slot.id) + ' is in memory now. ' + SUBMIT[task].label +
+        ' first replaces it with ' + entry.name + ', so the first result takes longer.' : '');
+      note.hidden = !isShown;
+    }
+
+    store.subscribe(render);
+    webui.onSystem(render);
+    new MutationObserver(render).observe(screen, { attributes: true, attributeFilter: ['data-screen-state'] });
+  }
+
+  // ---------------------------------------------------------------- start
+
+  function slotKey(system) {
+    var slot = system.loaded_checkpoint || {};
+    return (slot.state || '') + ':' + (slot.id || '');
+  }
+
+  function start() {
+    store.subscribe(renderHomeTiles);
+    TASKS.forEach(attachPanel);
+    TASKS.forEach(attachChoice);
+    TASKS.forEach(attachSwapNote);
+    document.addEventListener('webui:server-restart', function () {
+      store.downloadEntryIds = newMap();
+    });
+    webui.jobs.subscribe(function (jobsStore, changes) {
+      // A download or load that started or ended changes the list; a running
+      // download only moves its progress.
+      var isListChanged = changes.some(function (change) {
+        var displayKind = webui.jobDisplayKind(change.job);
+        return displayKind === 'download' || displayKind === 'load' || !webui.isActiveJob(change.job);
+      });
+      if (isListChanged) {
+        store.fetch().catch(function () {});
+      } else if (store.reply && store.hasDownloads()) {
+        store.notify();
+      }
+    });
+    var totalRamBytes = null;
+    webui.onSystem(function (system) {
+      // The memory warnings compare with this number.
+      if (system.total_ram_bytes !== totalRamBytes) {
+        totalRamBytes = system.total_ram_bytes;
+        if (store.reply) {
+          store.notify();
+        }
+      }
+      store.wantedCatalogueVersion = system.catalogue_version;
+      var key = slotKey(system);
+      var isCatalogueChanged = store.catalogueVersion !== null && system.catalogue_version !== store.catalogueVersion;
+      if (isCatalogueChanged || (store.lastSlotKey !== null && key !== store.lastSlotKey)) {
+        store.fetch().catch(function () {});
+      }
+      store.lastSlotKey = key;
+    });
+    webui.connection.subscribe(function (isLost) {
+      if (!isLost) {
+        store.fetch().catch(function () {});
+      }
+    });
+    store.fetch({ rescan: true }).catch(function () {});
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();

@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "group": "qwen3",
+  "name": "Qwen3",
+  "maker": "Qwen",
+  "task": "chat",
+  "family": "chat-engine",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "qwen3-0.6b",
+      "variant": "0.6B",
+      "name": "Qwen3 0.6B",
+      "description": "A small chat model that can think before it answers.",
+      "recommended": false,
+      "size_bytes": 1514733679,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3-0.6B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    }
+  ]
+}

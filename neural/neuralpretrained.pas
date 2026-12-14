@@ -541,6 +541,8 @@ uses
 
 type
   EPretrainedImportError = class(Exception);
+  // TNNetKokoro.SynthesizeText: the text gives no phonemes (no words to speak).
+  EKokoroNoWords = class(EPretrainedImportError);
 
   TGPT2Config = record
     NLayers: integer;    // number of transformer blocks (n_layer)
@@ -4656,7 +4658,10 @@ type
     // Inverse: RVQ-decodes Codes (UseQuantizers stages, <=0 = all) and runs
     // the conv decoder, writing the reconstructed mono waveform to Waveform.
     procedure DecodeCodesToAudio(const Codes: TNNetIntArr2D;
-      out Waveform: TNeuralFloatDynArr; UseQuantizers: integer = 0);
+      out Waveform: TNeuralFloatDynArr; UseQuantizers: integer = 0); overload;
+    // Same, writing the waveform to Audio resized to (samples, 1, 1).
+    procedure DecodeCodesToAudio(const Codes: TNNetIntArr2D;
+      Audio: TNNetVolume; UseQuantizers: integer = 0); overload;
     // Convenience full round trip waveform -> codes -> waveform.
     procedure Reconstruct(const Waveform: array of TNeuralFloat;
       out ReconOut: TNeuralFloatDynArr);
@@ -4670,6 +4675,12 @@ type
 function ReadEnCodecConfigFromJSONFile(const FileName: string): TEnCodecConfig;
 
 function EnCodecConfigToString(const Config: TEnCodecConfig): string;
+
+// Samples per EnCodec frame: the product of upsampling_ratios.
+function EnCodecHopLength(const Config: TEnCodecConfig): integer;
+// EnCodec frames covering Seconds of audio, at least 1.
+function EnCodecFrameCountForSeconds(const Config: TEnCodecConfig;
+  Seconds: TNeuralFloat): integer;
 
 {$IFDEF OpenCL}
 // OPT-IN OpenCL offload for the channel-major conv1d inner loops of the
@@ -5383,6 +5394,8 @@ const
   // Phonemes per chunk in kokoro KPipeline (max_position_embeddings 512 minus
   // the two wrapping 0s; the voice packs have 510 rows).
   KokoroMaxChunkPhonemes = 510;
+  // TNNetKokoro.Synthesize: stage A, stage B, the stage C decoder, the generator.
+  KokoroSynthesisStageCount = 4;
   // Generator.m_source (SourceModuleHnNSF): sine_amp, add_noise_std and
   // voiced_threshod as the kokoro package hard-codes them.
   KokoroHarmonicSineAmp = 0.1;
@@ -5565,6 +5578,14 @@ type
   // that checkpoint while a plain stage runs (Values is reused after).
   TKokoroPlainCheckpointProc = procedure(const CheckpointName: string;
     Values: TNNetVolume) of object;
+
+  // Fired by TNNetKokoro.SynthesizeText before chunk ChunkIndex (0-based) of
+  // ChunkCount; an exception raised here ends the call, the model stays usable.
+  TKokoroChunkEvent = procedure(ChunkIndex, ChunkCount: integer) of object;
+
+  // Fired by TNNetKokoro.Synthesize after stage StageIndex (1-based) of
+  // KokoroSynthesisStageCount; an exception ends the call, the model stays usable.
+  TKokoroStageEvent = procedure(StageIndex, StageCount: integer) of object;
 
   // Base of the plain-code Kokoro stages: the OnCheckpoint hook.
   TKokoroPlainStage = class
@@ -5790,6 +5811,8 @@ type
     // English G2P of the last text call (its accent) and its dictionary folder.
     FEnglishG2P: TNeuralEnglishG2P;
     FEnglishDictionaryDir: string;
+    FOnChunk: TKokoroChunkEvent;
+    FOnStage: TKokoroStageEvent;
     {$IFDEF OpenCL}
     // Set when the stage-A owner is armed in the OpenCL context.
     FStageAOwnerOnOpenCL: boolean;
@@ -5893,6 +5916,10 @@ type
       write SetEnglishDictionaryDir;
     // nil until the first text call.
     property EnglishG2P: TNeuralEnglishG2P read FEnglishG2P;
+    // Called by SynthesizeText before each chunk (progress, cancel).
+    property OnChunk: TKokoroChunkEvent read FOnChunk write FOnChunk;
+    // Called by Synthesize after stages A, B and the C decoder (progress, cancel).
+    property OnStage: TKokoroStageEvent read FOnStage write FOnStage;
     property StageAFrontOwner: TNNet read FStageAFrontOwner;
     property StageABlockOwner: TNNet read FStageABlockOwner;
     property StageATailOwner: TNNet read FStageATailOwner;
@@ -6147,6 +6174,10 @@ type
     HasMaxLength: boolean;  MaxLength: integer;       // max_length
   end;
 
+  // Fired by TMusicGenModel after decode step StepIndex (0-based) of StepCount.
+  // An exception raised here ends the generation; the model stays usable.
+  TMusicGenStepEvent = procedure(StepIndex, StepCount: integer) of object;
+
   { TMusicGenModel }
   // Holds the imported MusicGen decoder: the K embedding tables, the
   // sinusoidal position table, enc_to_dec_proj, and the transformer-block
@@ -6175,6 +6206,7 @@ type
     // TNNetVolume.Create.
     FInEmb: TNNetVolume;
     FDecSeqLen, FEncSeqLen: integer;
+    FOnStep: TMusicGenStepEvent;
     {$IFDEF OpenCL}
     // OpenCL offload state. When FGpuEnabled the prefill decoder (FDecoder) is
     // already offloaded; the platform/device ids are retained so the lazily
@@ -6208,6 +6240,8 @@ type
     property Decoder: TNNet read FDecoder;
     property DecSeqLen: integer read FDecSeqLen;
     property EncSeqLen: integer read FEncSeqLen;
+    // Called by Generate, GenerateCFG and GenerateEx after every decode step.
+    property OnStep: TMusicGenStepEvent read FOnStep write FOnStep;
     {$IFDEF OpenCL}
     // Offloads the decoder conv/linear matmuls to the given OpenCL device. Must
     // be called AFTER the model is built (FDecoder assigned). Offloads the
@@ -41373,6 +41407,7 @@ begin
           Delayed[k_i][t] := best;
         end;
       end;
+      if Assigned(FOnStep) then FOnStep(step, Steps);
     end;
     // Undelay: code (row k, frame f) lives at delayed column f + Off + 1
     // (column 0 is the shared BOS prompt), Off = k div Chan.
@@ -41600,6 +41635,7 @@ begin
             Delayed[k_i][t] := SelectToken(GuidedLogits, base);
           end;
         end;
+        if Assigned(FOnStep) then FOnStep(step, Steps);
       end;
 
       if StepCount > 0 then
@@ -41689,6 +41725,7 @@ begin
             Delayed[k_i][t] := SelectToken(StepLogits, base);
           end;
         end;
+        if Assigned(FOnStep) then FOnStep(step, Steps);
       end;
       if StepCount > 0 then
         WriteLn('[decode] summary: ', StepCount, ' steps, ',
@@ -41809,6 +41846,7 @@ begin
           Delayed[k_i][t] := vbest;
         end;
       end;
+      if Assigned(FOnStep) then FOnStep(step, Steps);
     end;
     if StepCount > 0 then
       WriteLn('[decode] summary: ', StepCount, ' steps, ',
@@ -50002,6 +50040,23 @@ begin
     BoolToStr(Config.UseCausalConv, True) + ' norm=' + Config.NormType;
 end;
 
+function EnCodecHopLength(const Config: TEnCodecConfig): integer;
+var
+  RatioPos: integer;
+begin
+  Result := 1;
+  for RatioPos := 0 to Length(Config.UpsamplingRatios) - 1 do
+    Result := Result * Config.UpsamplingRatios[RatioPos];
+end;
+
+function EnCodecFrameCountForSeconds(const Config: TEnCodecConfig;
+  Seconds: TNeuralFloat): integer;
+begin
+  // frame rate = sampling_rate / product(upsampling_ratios)
+  Result := Max(1, Round(Seconds * Config.SamplingRate /
+    EnCodecHopLength(Config)));
+end;
+
 // --- ELU activation (alpha = 1), elementwise. ---
 function EnCodecELU(X: TNeuralFloat): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
 begin
@@ -51324,6 +51379,16 @@ begin
   SetLength(Waveform, Length(Sig[0]));
   SigLenM1 := Length(Sig[0]) - 1;
   Move(Sig[0][0], Waveform[0], Length(Sig[0]) * csNeuralFloatSize);
+end;
+
+procedure TEnCodecModel.DecodeCodesToAudio(const Codes: TNNetIntArr2D;
+  Audio: TNNetVolume; UseQuantizers: integer);
+var
+  Waveform: TNeuralFloatDynArr;
+begin
+  DecodeCodesToAudio(Codes, Waveform, UseQuantizers);
+  Audio.ReSize(Length(Waveform), 1, 1);
+  Audio.Copy(Waveform);
 end;
 
 procedure TEnCodecModel.Reconstruct(const Waveform: array of TNeuralFloat;
@@ -59412,9 +59477,12 @@ begin
       Durations);
     // Stage A's activations are the largest allocation of a line.
     ReleaseStageA();
+    if Assigned(FOnStage) then FOnStage(1, KokoroSynthesisStageCount);
     RunStageB(DurationFeatures, Durations, ProsodyStyle, F0Curve, NCurve);
+    if Assigned(FOnStage) then FOnStage(2, KokoroSynthesisStageCount);
     RunStageCDecoder(TextFeatures, Durations, F0Curve, NCurve, DecoderStyle,
       DecoderFeatures);
+    if Assigned(FOnStage) then FOnStage(3, KokoroSynthesisStageCount);
     ComputeHarmonicSpectrum(F0Curve, HarmonicSpectrum);
     RunStageCGenerator(DecoderFeatures, HarmonicSpectrum, DecoderStyle, Audio);
   finally
@@ -59501,7 +59569,7 @@ begin
     MaxChunkPhonemes(Voice));
   Report := nil;
   if Length(Chunks) = 0 then
-    ImportError('Kokoro: the text has no words to speak.');
+    raise EKokoroNoWords.Create('Kokoro: the text has no words to speak.');
   SetLength(Report, Length(Chunks));
   Samples := nil;
   SampleCount := 0;
@@ -59509,6 +59577,7 @@ begin
   try
     for ChunkPos := 0 to High(Chunks) do
     begin
+      if Assigned(FOnChunk) then FOnChunk(ChunkPos, Length(Chunks));
       Report[ChunkPos].G2PChunk := Chunks[ChunkPos];
       SynthesizePhonemes(Chunks[ChunkPos].Phonemes, Voice, Speed, ChunkAudio,
         Report[ChunkPos].SkippedSymbols);
@@ -113354,9 +113423,9 @@ begin
     // sigmas sample at continuous sigmas; image starts truncate that schedule.
     UseSigmaSchedule := (not IsInversion) and
       StepConditioner.AcceptsSigmaSchedule() and
-      (((FSampler in [smEuler, smEulerAncestral]) and (FKarrasSigmas or
-      (FScheduler.ConfigSpacing = tsUniform))) or
-      ((FSampler = smDPMSolverPP2M) and FKarrasSigmas));
+      (((FSampler in csNNetKarrasSamplerMethods) and FKarrasSigmas) or
+      ((FSampler in [smEuler, smEulerAncestral]) and
+      (FScheduler.ConfigSpacing = tsUniform)));
     if UseSigmaSchedule and StepConditioner.StartsFromImage() then
     begin
       SigmaSchedule := FScheduler.BuildImg2ImgSigmaSchedule(StepCount,

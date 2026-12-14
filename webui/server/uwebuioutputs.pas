@@ -1,0 +1,1153 @@
+unit uwebuioutputs;
+
+(*
+uwebuioutputs
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+// uwebuioutputs -- what the Speak, Music and Image features share:
+//   TWebUIOutputStore    the generated files under <data>/outputs/<kind>/:
+//                        <id>.<ext> plus the sidecar <id>.json, written as
+//                        .tmp files and published by rename;
+//   TWebUIOutputsFeature GET /api/outputs/<kind>[/<id>] and
+//                        DELETE /api/outputs/<kind>/<id> for every kind;
+//   TWebUIGenerateJob    a compute job that loads its catalogue checkpoint
+//                        through BeginCheckpointLoad, generates into a
+//                        temporary file with progress and cancel, then
+//                        publishes it and puts the output in its result;
+//   TWebUIGenerateFeature the POST route of one such job: checks the request
+//                        on the HTTP thread, submits the job, answers it.
+// The store is used by HTTP threads (list, delete) and the compute lane
+// (publish), so every method takes its lock.
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
+  neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints,
+  uwebuisettings;
+
+const
+  csWebUIOutputKinds: array[0..2] of string = ('speech', 'music', 'image');
+  // Publish keeps the newest this many outputs of a kind; older ones are deleted.
+  csWebUIMaxOutputsPerKind = 200;
+  // GET /api/outputs/<kind> lists this many by default, at most the maximum.
+  csWebUIOutputListDefault = 50;
+  csWebUIOutputListMax = 200;
+  csWebUIMaxOutputIdLength = 64;
+  // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
+  csWebUIFilesURL = '/files/';
+
+type
+  // Raised with a sentence for the user: TWebUIGenerateJob shows it as is.
+  EWebUIOutputError = class(Exception);
+
+  // The generated files of every kind below one outputs folder.
+  TWebUIOutputStore = class(TObject)
+  private
+    FLock: TCriticalSection;
+    FOutputsDir: string;
+    FMaxItemsPerKind: integer;
+    FPendingIds: TStringList;      // "<kind>/<id>" allocated, not yet published
+    // Caller holds FLock.
+    function IsIdTaken(const Kind, Id: string): boolean;
+    function ReadSidecar(const Kind, Id: string): TJSONObject;
+    function DeleteItemFiles(const Kind, Id: string): boolean;
+    // The readable sidecars of Kind, newest first; the caller frees the list
+    // and its objects. Caller holds FLock.
+    function ReadAllSidecars(const Kind: string): TFPList;
+    // Deletes the oldest items beyond the cap, never KeepId. Caller holds FLock.
+    procedure DeleteBeyondCap(const Kind, KeepId: string);
+  public
+    constructor Create(const AOutputsDir: string;
+      AMaxItemsPerKind: integer = csWebUIMaxOutputsPerKind);
+    destructor Destroy; override;
+    function KindDir(const Kind: string): string;
+    // A new id for Kind ("20261213-141502-123", "-2" .. on a clash); creates
+    // the kind folder. Publish or Discard it.
+    function AllocateId(const Kind: string): string;
+    // <kind folder>/<id>.<Extension>.tmp: where a job writes the output.
+    function TempFileName(const Kind, Id, Extension: string): string;
+    // Renames <id>.<Extension>.tmp, writes <id>.json (copies of Settings and
+    // Info), applies the cap; returns the item JSON (caller frees).
+    function Publish(const Kind, Id, Extension, CheckpointId,
+      CheckpointName: string; Settings, Info: TJSONObject): TJSONObject;
+    // Deletes the temporary files of an id that was not published.
+    procedure Discard(const Kind, Id, Extension: string);
+    // Items of Kind, newest first: at most MaxCount from position Offset;
+    // Total is the number of listed items of Kind.
+    function ListJSON(const Kind: string; Offset, MaxCount: integer;
+      out Total: integer): TJSONArray;
+    // One published item, or nil.
+    function ItemJSON(const Kind, Id: string): TJSONObject;
+    // Deletes the file and the sidecar; false when no such published item.
+    function Delete(const Kind, Id: string): boolean;
+    // Deletes every *.tmp file of every kind (left by a stopped program);
+    // returns how many. Call it before the job system starts.
+    function RemoveStaleTempFiles(): integer;
+    // Deletes every file of a kind folder whose id has no <id>.json (a
+    // program stopped between the two renames); returns how many.
+    function RemoveOrphanFiles(): integer;
+    property OutputsDir: string read FOutputsDir;
+    property MaxItemsPerKind: integer read FMaxItemsPerKind;
+  end;
+
+  // GET /api/outputs/<kind>[?limit=N], GET /api/outputs/<kind>/<id>,
+  // DELETE /api/outputs/<kind>/<id>. The store is not owned.
+  TWebUIOutputsFeature = class(TWebUIFeature)
+  private
+    FStore: TWebUIOutputStore;
+    // Splits "<kind>[/<id>]"; false after it sent 404.
+    function ParsePath(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string;
+      out Kind, Id: string): boolean;
+    procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  public
+    constructor Create(AStore: TWebUIOutputStore);
+    procedure RegisterRoutes(); override;
+  end;
+
+  // A loaded checkpoint that owns one session object (speech, music, image).
+  generic TWebUISessionCheckpoint<TSession: class> = class(TWebUILoadedCheckpoint)
+  public
+    Session: TSession;
+    destructor Destroy; override;
+    procedure Unload(); override;
+  end;
+
+  // A compute job of one output kind: loads its catalogue entry when needed,
+  // runs Generate into a temporary file, publishes it. result.stage is
+  // "loading" while a load runs, then "generating"; result.output is the
+  // published item. Subclasses supply LoadCheckpoint and Generate.
+  TWebUIGenerateJob = class(TWebUIJob)
+  private
+    FCatalogue: TWebUICheckpointCatalogue;
+    FSlot: TWebUICheckpointSlot;
+    FStore: TWebUIOutputStore;
+    FEntry: TWebUICheckpointEntry;
+    FSettings: TJSONObject;        // owned: the request settings
+    FInfo: TJSONObject;            // owned: what Generate measured
+    FExtension: string;
+    FStepDelayMs: integer;
+    FEngineSettings: TWebUIEngineSettings;   // not owned; nil: none
+    FEngineValues: TWebUIEngineSettingValues; // in force when the job started
+    function LoadThroughSubclass(Job: TWebUIJob;
+      const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+    function OutOfMemoryText(const Doing: string): string;
+  protected
+    // True while the subclass reads weights from disk: a failure then gets
+    // the load's text (the files may be damaged), not GenerateFailureText.
+    FIsReadingWeights: boolean;
+    // What Generate does and what makes it smaller, for the out-of-memory
+    // sentence: 'making the image', 'Choose a smaller size or a smaller model.'
+    FDoingText, FSmallerText: string;
+    // Builds the loaded checkpoint; this class adds the phases "Loading
+    // <name>" before and "Loaded <name>" after, and words what it raises.
+    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint; virtual; abstract;
+    // Writes the output to FileName (a .tmp name) and fills Info with the
+    // numbers the UI shows. Report steps through ReportStep.
+    procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
+      Info: TJSONObject); virtual; abstract;
+    // The job's error when Generate raised Reason (not on a cancel, a write
+    // error, running out of memory, reading weights or an EWebUIOutputError).
+    function GenerateFailureText(const Reason: string): string; virtual;
+    // ReportProgress, then the test delay (--test-step-delay), then
+    // CheckCancelled: call it once per step.
+    procedure ReportStep(Fraction: double; StepIndex, StepCount: integer;
+      const Detail: string);
+    // Sets result.generating_started_ms to now: call it at the first step
+    // when Generate first rebuilt networks, so the ETA counts only steps.
+    procedure RestartGeneratingClock();
+    // The engine settings LoadCheckpoint builds with (default: none).
+    function EngineSettingKinds(): TWebUIEngineSettingSet; virtual;
+    // The OpenCL choice of the engine settings in force when the job started
+    // (off without EngineSettings), and the report of what the load found.
+    function OpenCLChoice(): TWebUIOpenCLChoice;
+    procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
+    procedure Execute(); override;
+    property Entry: TWebUICheckpointEntry read FEntry;
+    property Settings: TJSONObject read FSettings;
+  public
+    // Takes ownership of ASettings. The job kind is the output kind.
+    constructor Create(const AKind, ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
+    destructor Destroy; override;
+    property EngineSettings: TWebUIEngineSettings write FEngineSettings;
+  end;
+
+  // POST <Endpoint> of one generation feature: CheckRequest on the HTTP
+  // thread, then CreateJob's job; answers {"now_ms", "job"} or the refusal.
+  TWebUIGenerateFeature = class(TWebUIFeature)
+  private
+    procedure HandleGenerate(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  protected
+    FCatalogue: TWebUICheckpointCatalogue;
+    FStore: TWebUIOutputStore;
+    FEndpoint: string;
+    // True with Entry and Settings (the job owns them), else false with
+    // Status, ErrorCode (error.code) and ErrorText.
+    function CheckRequest(RequestObject: TJSONObject;
+      out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+      virtual; abstract;
+    function CreateJob(Entry: TWebUICheckpointEntry;
+      Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
+  public
+    // The catalogue and the store are not owned.
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore; const AEndpoint: string);
+    procedure RegisterRoutes(); override;
+  end;
+
+function IsWebUIOutputKind(const Kind: string): boolean;
+// Sets the refusal of a request check and returns false:
+// Exit(WebUIRefuse(400, 'code', 'Sentence.', Status, ErrorCode, ErrorText)).
+function WebUIRefuse(AStatus: integer; const ACode, AText: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The field Name of a request; nil when absent or null (the default applies).
+function FindRequestValue(RequestObject: TJSONObject; const Name: string):
+  TJSONData;
+// The entry of a generation request's "model" (absent or null: the
+// recommended entry of Task); false with Status, ErrorCode, ErrorText.
+function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
+  RequestObject: TJSONObject; const Task, ModelWord: string;
+  out Entry: TWebUICheckpointEntry; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+// The text field Field: false with <Field>_empty (EmptyText) or, beyond
+// MaxChars characters, <Field>_too_long (TooLongFormat of the count and MaxChars).
+function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
+  TooLongFormat: string; MaxChars: integer; out Prompt: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The two sentences of an empty or too long description of What ('music').
+function DescriptionEmptyText(const What: string): string;
+function DescriptionTooLongFormat(): string;
+// The optional Advanced number Name: true with Node nil (absent or null) or
+// within Low..High; else "<Name>_out_of_range" naming Caption and the range.
+function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
+  Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The optional "seed" (absent, null or "random": Seed -1), else a whole
+// number 0..csWebUIMaxSeed; false with seed_invalid.
+function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// A seed for a request that gave none; call it on the compute thread, which
+// owns RandSeed.
+function PickWebUISeed(): int64;
+// The sentence for an output that could not be written into Folder.
+function WebUIOutputWriteFailureText(const Folder: string): string;
+// 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
+function IsWebUIOutputId(const Id: string): boolean;
+
+implementation
+
+uses
+  neuralhftokenizer;
+
+const
+  csSidecarExtension = '.json';
+  csTempExtension = '.tmp';
+
+function IsWebUIOutputKind(const Kind: string): boolean;
+var
+  KindPos: integer;
+begin
+  for KindPos := 0 to High(csWebUIOutputKinds) do
+    if csWebUIOutputKinds[KindPos] = Kind then Exit(true);
+  Result := false;
+end;
+
+function WebUIOutputWriteFailureText(const Folder: string): string;
+begin
+  Result := Format('The output could not be written to %s. Free some disk' +
+    ' space or check the folder''s rights, then try again.',
+    [ExcludeTrailingPathDelimiter(Folder)]);
+end;
+
+function WebUIRefuse(AStatus: integer; const ACode, AText: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := AStatus;
+  ErrorCode := ACode;
+  ErrorText := AText;
+  Result := false;
+end;
+
+function FindRequestValue(RequestObject: TJSONObject; const Name: string):
+  TJSONData;
+begin
+  Result := RequestObject.Find(Name);
+  if Result is TJSONNull then Result := nil;
+end;
+
+function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
+  RequestObject: TJSONObject; const Task, ModelWord: string;
+  out Entry: TWebUICheckpointEntry; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  Local: TWebUICheckpointLocal;
+  Reason, ModelPhrase: string;
+begin
+  // "a music model", "an image model".
+  if (ModelWord <> '') and (UpCase(ModelWord[1]) in ['A', 'E', 'I', 'O', 'U'])
+    then ModelPhrase := 'an ' + ModelWord
+    else ModelPhrase := 'a ' + ModelWord;
+  Entry := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Reason := '';
+  Node := FindRequestValue(RequestObject, 'model');
+  if (Node <> nil) and not (Node is TJSONString) then
+    Exit(WebUIRefuse(400, 'invalid_model', Format('"model" must be the id of' +
+      ' %s. Choose a model on the Models screen.', [ModelPhrase]), Status,
+      ErrorCode, ErrorText));
+  if Node = nil then Entry := Catalogue.Recommended(Task)
+  else Entry := Catalogue.FindById(Node.AsString);
+  if Entry = nil then
+  begin
+    if Node = nil then
+      Exit(WebUIRefuse(404, 'unknown_model', Format('There is no %s in the' +
+        ' model list. Add one to the model list (%s), then restart the' +
+        ' program.', [ModelWord, csWebUICatalogueRelativePath]), Status,
+        ErrorCode, ErrorText));
+    Catalogue.ResolveLocal(Node.AsString, Local, Reason);
+    Exit(WebUIRefuse(404, 'unknown_model', Reason, Status, ErrorCode,
+      ErrorText));
+  end;
+  // The catalogue loader allows only the families of the entry's task.
+  if Entry.Task <> Task then
+  begin
+    Reason := Format('%s is not %s. Choose %s on the Models screen.',
+      [Entry.Name, ModelPhrase, ModelPhrase]);
+    Entry := nil;
+    Exit(WebUIRefuse(400, 'wrong_model', Reason, Status, ErrorCode, ErrorText));
+  end;
+  if not Catalogue.ResolveLocal(Entry.Id, Local, Reason) then
+  begin
+    Entry := nil;
+    Exit(WebUIRefuse(409, 'model_not_downloaded', Reason, Status, ErrorCode,
+      ErrorText));
+  end;
+  Result := true;
+end;
+
+function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
+  TooLongFormat: string; MaxChars: integer; out Prompt: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  CharCount: integer;
+begin
+  Prompt := '';
+  Node := RequestObject.Find(Field);
+  if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
+    Exit(WebUIRefuse(400, Field + '_empty', EmptyText, Status, ErrorCode,
+      ErrorText));
+  CharCount := CodePointCount(Node.AsString);
+  if CharCount > MaxChars then
+    Exit(WebUIRefuse(400, Field + '_too_long', Format(TooLongFormat,
+      [CharCount, MaxChars]), Status, ErrorCode, ErrorText));
+  Prompt := Node.AsString;
+  Result := true;
+end;
+
+function DescriptionEmptyText(const What: string): string;
+begin
+  Result := Format('There is no description of the %s. Describe the %s, then' +
+    ' press Generate.', [What, What]);
+end;
+
+function DescriptionTooLongFormat(): string;
+begin
+  Result := 'The description has %d characters; the limit is %d. Shorten it' +
+    ' and press Generate again.';
+end;
+
+function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
+  Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+const
+  csWholeWords: array[boolean] of string = ('', 'whole ');
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Node := FindRequestValue(RequestObject, Name);
+  if (Node = nil) or IsWebUINumberIn(Node, Low, High, IsWhole) then Exit(true);
+  Result := WebUIRefuse(400, Name + '_out_of_range', Format('%s must be a %snumber' +
+    ' from %g to %g. Change it under Advanced, or empty the box to use the' +
+    ' model''s default.', [Caption, csWholeWords[IsWhole], Low, High]), Status,
+    ErrorCode, ErrorText);
+end;
+
+function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+begin
+  Seed := -1;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Node := FindRequestValue(RequestObject, 'seed');
+  if (Node = nil) or ((Node is TJSONString) and (Node.AsString = 'random')) then
+    Exit(true);
+  if not IsWebUINumberIn(Node, 0, csWebUIMaxSeed, true) then
+    Exit(WebUIRefuse(400, 'seed_invalid', Format('The seed must be a whole' +
+      ' number from 0 to %d. Change it under Advanced, or choose Random.',
+      [csWebUIMaxSeed]), Status, ErrorCode, ErrorText));
+  Seed := Node.AsInt64;
+  Result := true;
+end;
+
+function PickWebUISeed(): int64;
+begin
+  Randomize();
+  Result := Random(csWebUIMaxSeed);
+end;
+
+function IsWebUIOutputId(const Id: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := (Id <> '') and (Length(Id) <= csWebUIMaxOutputIdLength);
+  if not Result then exit;
+  for CharPos := 1 to Length(Id) do
+    if not (Id[CharPos] in ['a'..'z', '0'..'9', '-']) then Exit(false);
+end;
+
+// Newest first: created_ms, then id, both descending.
+function CompareSidecarsNewestFirst(Item1, Item2: Pointer): integer;
+var
+  Created1, Created2: int64;
+begin
+  Created1 := TJSONObject(Item1).Get('created_ms', int64(0));
+  Created2 := TJSONObject(Item2).Get('created_ms', int64(0));
+  if Created1 > Created2 then Result := -1
+  else if Created1 < Created2 then Result := 1
+  else Result := -CompareStr(TJSONObject(Item1).Get('id', ''),
+    TJSONObject(Item2).Get('id', ''));
+end;
+
+function FileByteSize(const FileName: string): int64;
+var
+  Info: TSearchRec;
+begin
+  Result := -1;
+  if FindFirst(FileName, faAnyFile, Info) = 0 then
+  begin
+    Result := Info.Size;
+    FindClose(Info);
+  end;
+end;
+
+procedure SaveTextFile(const FileName, Text: string);
+var
+  Stream: TFileStream;
+begin
+  Stream := TFileStream.Create(FileName, fmCreate);
+  try
+    if Text <> '' then Stream.WriteBuffer(Text[1], Length(Text));
+  finally
+    Stream.Free;
+  end;
+end;
+
+{ TWebUIOutputStore }
+
+constructor TWebUIOutputStore.Create(const AOutputsDir: string;
+  AMaxItemsPerKind: integer);
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FOutputsDir := IncludeTrailingPathDelimiter(ExpandFileName(AOutputsDir));
+  FMaxItemsPerKind := AMaxItemsPerKind;
+  FPendingIds := TStringList.Create;
+end;
+
+destructor TWebUIOutputStore.Destroy;
+begin
+  FPendingIds.Free;
+  FLock.Free;
+  inherited Destroy;
+end;
+
+function TWebUIOutputStore.KindDir(const Kind: string): string;
+begin
+  Result := FOutputsDir + Kind + DirectorySeparator;
+end;
+
+function TWebUIOutputStore.IsIdTaken(const Kind, Id: string): boolean;
+var
+  Info: TSearchRec;
+begin
+  Result := FPendingIds.IndexOf(Kind + '/' + Id) >= 0;
+  if Result then exit;
+  Result := FindFirst(KindDir(Kind) + Id + '.*', faAnyFile, Info) = 0;
+  FindClose(Info);
+end;
+
+function TWebUIOutputStore.AllocateId(const Kind: string): string;
+var
+  Stem: string;
+  Suffix: integer;
+begin
+  if not IsWebUIOutputKind(Kind) then
+    raise Exception.CreateFmt('"%s" is not an output kind.', [Kind]);
+  if not ForceDirectories(KindDir(Kind)) then
+    raise Exception.CreateFmt('The folder %s could not be created. Check' +
+      ' that the data folder is writable, then try again.', [KindDir(Kind)]);
+  Stem := FormatDateTime('yyyymmdd"-"hhnnss"-"zzz', Now);
+  FLock.Enter;
+  try
+    Result := Stem;
+    Suffix := 1;
+    while IsIdTaken(Kind, Result) do
+    begin
+      Inc(Suffix);
+      Result := Stem + '-' + IntToStr(Suffix);
+    end;
+    FPendingIds.Add(Kind + '/' + Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.TempFileName(const Kind, Id, Extension: string): string;
+begin
+  Result := KindDir(Kind) + Id + '.' + Extension + csTempExtension;
+end;
+
+function TWebUIOutputStore.ReadSidecar(const Kind, Id: string): TJSONObject;
+var
+  Lines: TStringList;
+  Parsed: TJSONData;
+  FileName: string;
+begin
+  Result := nil;
+  FileName := KindDir(Kind) + Id + csSidecarExtension;
+  if not FileExists(FileName) then exit;
+  Parsed := nil;
+  Lines := TStringList.Create;
+  try
+    try
+      Lines.LoadFromFile(FileName);
+      Parsed := GetJSON(Lines.Text);
+    except
+      // An unreadable sidecar hides its item; Delete still removes it.
+      exit;
+    end;
+  finally
+    Lines.Free;
+  end;
+  if (Parsed is TJSONObject) and (TJSONObject(Parsed).Get('id', '') = Id) and
+    (TJSONObject(Parsed).Get('file', '') <> '') and
+    (Copy(TJSONObject(Parsed).Get('file', ''), 1, Length(Id) + 1) = Id + '.') and
+    (ExtractFileName(TJSONObject(Parsed).Get('file', '')) =
+      TJSONObject(Parsed).Get('file', '')) and
+    FileExists(KindDir(Kind) + TJSONObject(Parsed).Get('file', '')) then
+  begin
+    Result := TJSONObject(Parsed);
+    Result.Delete('url');
+    Result.Add('url', csWebUIFilesURL + Kind + '/' + Result.Get('file', ''));
+  end
+  else Parsed.Free;
+end;
+
+function TWebUIOutputStore.ReadAllSidecars(const Kind: string): TFPList;
+var
+  Info: TSearchRec;
+  Id: string;
+  Sidecar: TJSONObject;
+begin
+  Result := TFPList.Create;
+  if FindFirst(KindDir(Kind) + '*' + csSidecarExtension, faAnyFile, Info) = 0 then
+  try
+    repeat
+      Id := Copy(Info.Name, 1, Length(Info.Name) - Length(csSidecarExtension));
+      if not IsWebUIOutputId(Id) then continue;
+      Sidecar := ReadSidecar(Kind, Id);
+      if Sidecar <> nil then Result.Add(Sidecar);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  Result.Sort(@CompareSidecarsNewestFirst);
+end;
+
+function TWebUIOutputStore.DeleteItemFiles(const Kind, Id: string): boolean;
+var
+  Info: TSearchRec;
+  Names: TStringList;
+  NamePos: integer;
+begin
+  Result := false;
+  Names := TStringList.Create;
+  try
+    if FindFirst(KindDir(Kind) + Id + '.*', faAnyFile, Info) = 0 then
+    try
+      repeat
+        if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+    for NamePos := 0 to Names.Count - 1 do
+      if DeleteFile(KindDir(Kind) + Names[NamePos]) then Result := true;
+  finally
+    Names.Free;
+  end;
+end;
+
+procedure TWebUIOutputStore.DeleteBeyondCap(const Kind, KeepId: string);
+var
+  Sidecars: TFPList;
+  ItemPos, KeptCount: integer;
+  Id: string;
+begin
+  Sidecars := ReadAllSidecars(Kind);
+  try
+    // KeepId counts first: a clock that stepped back may sort it last.
+    KeptCount := 1;
+    for ItemPos := 0 to Sidecars.Count - 1 do
+    begin
+      Id := TJSONObject(Sidecars[ItemPos]).Get('id', '');
+      if Id <> KeepId then
+      begin
+        if KeptCount >= FMaxItemsPerKind then DeleteItemFiles(Kind, Id)
+        else Inc(KeptCount);
+      end;
+      TJSONObject(Sidecars[ItemPos]).Free;
+    end;
+  finally
+    Sidecars.Free;
+  end;
+end;
+
+function TWebUIOutputStore.Publish(const Kind, Id, Extension, CheckpointId,
+  CheckpointName: string; Settings, Info: TJSONObject): TJSONObject;
+var
+  Sidecar: TJSONObject;
+  FileName, MediaName, SidecarName, SidecarTemp: string;
+begin
+  MediaName := Id + '.' + Extension;
+  FileName := KindDir(Kind) + MediaName;
+  SidecarName := KindDir(Kind) + Id + csSidecarExtension;
+  SidecarTemp := SidecarName + csTempExtension;
+  FLock.Enter;
+  try
+    if not FileExists(TempFileName(Kind, Id, Extension)) then
+      raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(KindDir(Kind)));
+    Sidecar := TJSONObject.Create(['id', Id, 'kind', Kind, 'file', MediaName,
+      'created_ms', WebUIUnixMs()]);
+    try
+      Sidecar.Add('bytes', TJSONInt64Number.Create(FileByteSize(
+        TempFileName(Kind, Id, Extension))));
+      Sidecar.Add('checkpoint', TJSONObject.Create(['id', CheckpointId,
+        'name', CheckpointName]));
+      if Settings <> nil then Sidecar.Add('settings', Settings.Clone)
+      else Sidecar.Add('settings', TJSONObject.Create());
+      if Info <> nil then Sidecar.Add('info', Info.Clone)
+      else Sidecar.Add('info', TJSONObject.Create());
+      SaveTextFile(SidecarTemp, Sidecar.FormatJSON());
+      if not RenameFile(TempFileName(Kind, Id, Extension), FileName) or
+        not RenameFile(SidecarTemp, SidecarName) then
+      begin
+        DeleteItemFiles(Kind, Id);
+        raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(KindDir(Kind)));
+      end;
+      Sidecar.Add('url', csWebUIFilesURL + Kind + '/' + MediaName);
+    except
+      Sidecar.Free;
+      raise;
+    end;
+    FPendingIds.Delete(FPendingIds.IndexOf(Kind + '/' + Id));
+    DeleteBeyondCap(Kind, Id);
+    Result := Sidecar;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIOutputStore.Discard(const Kind, Id, Extension: string);
+var
+  PendingPos: integer;
+begin
+  FLock.Enter;
+  try
+    PendingPos := FPendingIds.IndexOf(Kind + '/' + Id);
+    if PendingPos < 0 then exit;
+    FPendingIds.Delete(PendingPos);
+    DeleteFile(TempFileName(Kind, Id, Extension));
+    DeleteFile(KindDir(Kind) + Id + csSidecarExtension + csTempExtension);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.ListJSON(const Kind: string; Offset,
+  MaxCount: integer; out Total: integer): TJSONArray;
+var
+  Sidecars: TFPList;
+  ItemPos: integer;
+begin
+  Result := TJSONArray.Create();
+  FLock.Enter;
+  try
+    Sidecars := ReadAllSidecars(Kind);
+  finally
+    FLock.Leave;
+  end;
+  Total := Sidecars.Count;
+  try
+    for ItemPos := 0 to Sidecars.Count - 1 do
+      if (ItemPos >= Offset) and (ItemPos < Offset + MaxCount) then
+        Result.Add(TJSONObject(Sidecars[ItemPos]))
+      else TJSONObject(Sidecars[ItemPos]).Free;
+  finally
+    Sidecars.Free;
+  end;
+end;
+
+function TWebUIOutputStore.ItemJSON(const Kind, Id: string): TJSONObject;
+begin
+  Result := nil;
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then exit;
+  FLock.Enter;
+  try
+    Result := ReadSidecar(Kind, Id);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.Delete(const Kind, Id: string): boolean;
+begin
+  Result := false;
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) then exit;
+  FLock.Enter;
+  try
+    // A job still writes a pending id: only its .tmp files exist.
+    if FPendingIds.IndexOf(Kind + '/' + Id) >= 0 then exit;
+    Result := FileExists(KindDir(Kind) + Id + csSidecarExtension) and
+      DeleteItemFiles(Kind, Id);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.RemoveStaleTempFiles(): integer;
+var
+  Info: TSearchRec;
+  KindPos: integer;
+  Names: TStringList;
+  NamePos: integer;
+begin
+  Result := 0;
+  Names := TStringList.Create;
+  FLock.Enter;
+  try
+    for KindPos := 0 to High(csWebUIOutputKinds) do
+    begin
+      Names.Clear;
+      if FindFirst(KindDir(csWebUIOutputKinds[KindPos]) + '*' + csTempExtension,
+        faAnyFile, Info) = 0 then
+      try
+        repeat
+          if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
+        until FindNext(Info) <> 0;
+      finally
+        FindClose(Info);
+      end;
+      for NamePos := 0 to Names.Count - 1 do
+        if DeleteFile(KindDir(csWebUIOutputKinds[KindPos]) + Names[NamePos]) then
+          Inc(Result);
+    end;
+  finally
+    FLock.Leave;
+    Names.Free;
+  end;
+end;
+
+function TWebUIOutputStore.RemoveOrphanFiles(): integer;
+var
+  Info: TSearchRec;
+  KindPos, NamePos, DotPos: integer;
+  Names: TStringList;
+  Folder, Id: string;
+begin
+  Result := 0;
+  Names := TStringList.Create;
+  FLock.Enter;
+  try
+    for KindPos := 0 to High(csWebUIOutputKinds) do
+    begin
+      Folder := KindDir(csWebUIOutputKinds[KindPos]);
+      Names.Clear;
+      if FindFirst(Folder + '*', faAnyFile, Info) = 0 then
+      try
+        repeat
+          if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
+        until FindNext(Info) <> 0;
+      finally
+        FindClose(Info);
+      end;
+      for NamePos := 0 to Names.Count - 1 do
+      begin
+        DotPos := Pos('.', Names[NamePos]);
+        if DotPos <= 1 then continue;
+        Id := Copy(Names[NamePos], 1, DotPos - 1);
+        if IsWebUIOutputId(Id) and (FPendingIds.IndexOf(
+          csWebUIOutputKinds[KindPos] + '/' + Id) < 0) and
+          not FileExists(Folder + Id + csSidecarExtension) and
+          DeleteFile(Folder + Names[NamePos]) then Inc(Result);
+      end;
+    end;
+  finally
+    FLock.Leave;
+    Names.Free;
+  end;
+end;
+
+{ TWebUIOutputsFeature }
+
+constructor TWebUIOutputsFeature.Create(AStore: TWebUIOutputStore);
+begin
+  inherited Create;
+  FStore := AStore;
+end;
+
+procedure TWebUIOutputsFeature.RegisterRoutes();
+begin
+  Handler.AddRoute('GET', '/api/outputs/', @HandleGet);
+  Handler.AddRoute('DELETE', '/api/outputs/', @HandleDelete);
+end;
+
+function TWebUIOutputsFeature.ParsePath(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string;
+  out Kind, Id: string): boolean;
+var
+  SlashPos: integer;
+begin
+  Kind := PathRest;
+  Id := '';
+  SlashPos := Pos('/', PathRest);
+  if SlashPos > 0 then
+  begin
+    Kind := Copy(PathRest, 1, SlashPos - 1);
+    Id := Copy(PathRest, SlashPos + 1, MaxInt);
+  end;
+  Result := IsWebUIOutputKind(Kind);
+  if not Result then
+    SendError(AResponse, 404, Format('There are no outputs of the kind "%s".' +
+      ' Use speech, music or image.', [Kind]));
+end;
+
+procedure TWebUIOutputsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Kind, Id, LimitText, OffsetText: string;
+  MaxCount, Offset, Total: integer;
+  Outputs: TJSONArray;
+  Item, Reply: TJSONObject;
+begin
+  if not ParsePath(ARequest, AResponse, PathRest, Kind, Id) then exit;
+  if Id <> '' then
+  begin
+    Item := FStore.ItemJSON(Kind, Id);
+    if Item = nil then
+      SendError(AResponse, 404, 'There is no such output. Reload the page to' +
+        ' see the current list.')
+    else SendJSONWithTime(AResponse, 200, 'output', Item);
+    exit;
+  end;
+  MaxCount := csWebUIOutputListDefault;
+  LimitText := ARequest.QueryFields.Values['limit'];
+  if LimitText <> '' then
+  begin
+    if not IsDecimalDigits(LimitText, 4) or (StrToInt(LimitText) < 1) or
+      (StrToInt(LimitText) > csWebUIOutputListMax) then
+    begin
+      SendError(AResponse, 400, Format('"limit" must be a whole number from 1' +
+        ' to %d.', [csWebUIOutputListMax]));
+      exit;
+    end;
+    MaxCount := StrToInt(LimitText);
+  end;
+  Offset := 0;
+  OffsetText := ARequest.QueryFields.Values['offset'];
+  if OffsetText <> '' then
+  begin
+    if not IsDecimalDigits(OffsetText, 6) then
+    begin
+      SendError(AResponse, 400, '"offset" must be a whole number from 0.');
+      exit;
+    end;
+    Offset := StrToInt(OffsetText);
+  end;
+  Outputs := FStore.ListJSON(Kind, Offset, MaxCount, Total);
+  Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'kind', Kind,
+    'max_kept', FStore.MaxItemsPerKind, 'total', Total, 'offset', Offset]);
+  Reply.Add('outputs', Outputs);
+  SendJSON(AResponse, 200, Reply);
+end;
+
+procedure TWebUIOutputsFeature.HandleDelete(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Kind, Id: string;
+begin
+  if not ParsePath(ARequest, AResponse, PathRest, Kind, Id) then exit;
+  if not FStore.Delete(Kind, Id) then
+  begin
+    SendError(AResponse, 404, 'There is no such output; it may be deleted' +
+      ' already. Reload the page to see the current list.');
+    exit;
+  end;
+  SendJSON(AResponse, 200, TJSONObject.Create(['now_ms', WebUIUnixMs(),
+    'kind', Kind, 'id', Id, 'deleted', true]));
+end;
+
+{ TWebUISessionCheckpoint }
+
+destructor TWebUISessionCheckpoint.Destroy;
+begin
+  Unload();
+  inherited Destroy;
+end;
+
+procedure TWebUISessionCheckpoint.Unload();
+begin
+  FreeAndNil(Session);
+end;
+
+{ TWebUIGenerateJob }
+
+constructor TWebUIGenerateJob.Create(const AKind, ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
+begin
+  inherited Create(AKind, ATitle, wjlCompute);
+  FCatalogue := ACatalogue;
+  FSlot := ASlot;
+  FStore := AStore;
+  FEntry := AEntry;
+  FSettings := ASettings;
+  if FSettings = nil then FSettings := TJSONObject.Create();
+  FInfo := TJSONObject.Create();
+  FExtension := AExtension;
+  FStepDelayMs := AStepDelayMs;
+  FDoingText := 'making the output';
+  FSmallerText := 'Choose smaller settings or a smaller model.';
+end;
+
+destructor TWebUIGenerateJob.Destroy;
+begin
+  FSettings.Free;
+  FInfo.Free;
+  inherited Destroy;
+end;
+
+function TWebUIGenerateJob.OutOfMemoryText(const Doing: string): string;
+begin
+  Result := 'This computer ran out of memory while ' + Doing + '. ' +
+    FSmallerText;
+end;
+
+function TWebUIGenerateJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The output was not made (' + Reason + '). Change the settings' +
+    ' and try again.';
+end;
+
+procedure TWebUIGenerateJob.ReportStep(Fraction: double; StepIndex,
+  StepCount: integer; const Detail: string);
+begin
+  ReportProgress(Fraction, StepIndex, StepCount, Detail);
+  if FStepDelayMs > 0 then Sleep(FStepDelayMs);
+  CheckCancelled();
+end;
+
+procedure TWebUIGenerateJob.RestartGeneratingClock();
+begin
+  SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
+end;
+
+function TWebUIGenerateJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := [];
+end;
+
+function TWebUIGenerateJob.OpenCLChoice(): TWebUIOpenCLChoice;
+begin
+  if FEngineSettings <> nil then
+    Exit(FEngineSettings.OpenCLChoice(FEngineValues));
+  Result := Default(TWebUIOpenCLChoice);
+end;
+
+procedure TWebUIGenerateJob.NoteOpenCLOutcome(IsOnOpenCL: boolean;
+  const Detail: string);
+begin
+  if FEngineSettings <> nil then
+    FEngineSettings.NoteOpenCLOutcome(IsOnOpenCL, Detail);
+end;
+
+function TWebUIGenerateJob.LoadThroughSubclass(Job: TWebUIJob;
+  const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+begin
+  Job.AddPhase('Loading ' + Local.Entry.Name);
+  Job.ReportProgress(-1, 0, 0, 'Loading ' + Local.Entry.Name);
+  // The test delay keeps a tiny checkpoint's load visible (UI checks).
+  if FStepDelayMs > 0 then Sleep(FStepDelayMs);
+  Job.CheckCancelled();
+  FIsReadingWeights := false;
+  try
+    Result := LoadCheckpoint(Local);
+  except
+    on E: EWebUIJobCancelled do raise;
+    on E: EWebUIOutputError do raise;
+    on E: EOutOfMemory do
+      raise EWebUIOutputError.Create(OutOfMemoryText('loading ' +
+        Local.Entry.Name));
+    on E: Exception do
+      raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
+        E.Message));
+  end;
+  try
+    if FStepDelayMs > 0 then Sleep(FStepDelayMs);
+    Job.CheckCancelled();
+  except
+    Result.Free;
+    raise;
+  end;
+  Job.AddPhase('Loaded ' + Local.Entry.Name);
+end;
+
+{ TWebUIGenerateFeature }
+
+constructor TWebUIGenerateFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; const AEndpoint: string);
+begin
+  inherited Create;
+  FCatalogue := ACatalogue;
+  FStore := AStore;
+  FEndpoint := AEndpoint;
+end;
+
+procedure TWebUIGenerateFeature.RegisterRoutes();
+begin
+  Handler.AddRoute('POST', FEndpoint, @HandleGenerate);
+end;
+
+procedure TWebUIGenerateFeature.HandleGenerate(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+var
+  RequestObject, Settings, Snapshot: TJSONObject;
+  Entry: TWebUICheckpointEntry;
+  Job: TWebUIGenerateJob;
+  Status, JobId: integer;
+  ErrorCode, ErrorText: string;
+  IsAccepted: boolean;
+begin
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    IsAccepted := CheckRequest(RequestObject, Entry, Settings, Status,
+      ErrorCode, ErrorText);
+  finally
+    RequestObject.Free;
+  end;
+  if not IsAccepted then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  // The job owns Settings from here, also when the submit fails.
+  Job := CreateJob(Entry, Settings);
+  Job.EngineSettings := Handler.EngineSettings;
+  JobId := Handler.JobSystem.Submit(Job);
+  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
+  if Snapshot = nil then
+    SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
+  else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+procedure TWebUIGenerateJob.Execute();
+var
+  Loaded: TWebUILoadedCheckpoint;
+  OutputId, TempName: string;
+  Item: TJSONObject;
+begin
+  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
+    'name', FEntry.Name]));
+  if FEngineSettings <> nil then FEngineValues := FEngineSettings.Values()
+  else FEngineValues := WebUIDefaultEngineSettings();
+  if not FSlot.IsLoadedWith(FEntry.Id, FEngineValues) then
+    SetResultValue('stage', TJSONString.Create('loading'));
+  Loaded := BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
+    @LoadThroughSubclass, FEngineValues, EngineSettingKinds());
+  CheckCancelled();
+  SetResultValue('stage', TJSONString.Create('generating'));
+  // The client's ETA counts from here, not from the start of the load.
+  RestartGeneratingClock();
+  ReportProgress(-1, 0, 0, '');
+  OutputId := FStore.AllocateId(Kind);
+  TempName := FStore.TempFileName(Kind, OutputId, FExtension);
+  try
+    try
+      FIsReadingWeights := false;
+      Generate(Loaded, TempName, FInfo);
+      CheckCancelled();
+      Item := FStore.Publish(Kind, OutputId, FExtension, FEntry.Id,
+        FEntry.Name, FSettings, FInfo);
+    except
+      on E: EWebUIJobCancelled do raise;
+      on E: EWebUIOutputError do raise;
+      on E: Exception do
+      begin
+        if CancelRequested then raise EWebUIJobCancelled.Create('cancelled');
+        if E is EOutOfMemory then
+          raise EWebUIOutputError.Create(OutOfMemoryText(FDoingText));
+        if FIsReadingWeights then
+          raise Exception.Create(CheckpointLoadFailureText(FEntry.Name,
+            E.Message));
+        if (E is EStreamError) or (E is EInOutError) then
+          raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(
+            FStore.KindDir(Kind)));
+        raise Exception.Create(GenerateFailureText(E.Message));
+      end;
+    end;
+    SetResultValue('output', Item);
+  finally
+    FStore.Discard(Kind, OutputId, FExtension);
+  end;
+end;
+
+end.

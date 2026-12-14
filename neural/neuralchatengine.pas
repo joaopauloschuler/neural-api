@@ -112,6 +112,9 @@ const
   csMaxCacheCheckpoints = 2048;
   // --kv-slots N: the cap on saved conversation slots.
   csMaxKVSlots = 64;
+  // Conversation slots of a chat server when --kv-slots is not given:
+  // alternating clients resume their own conversation instead of re-prefilling it.
+  csChatServerDefaultKVSlots = 4;
   // Start value of a token-prefix hash (the hash of the empty prefix).
   csTokenPrefixHashSeed = QWord($CBF29CE484222325);
   // Token ids a TTokenPrefixGuard keeps before its position.
@@ -170,6 +173,11 @@ type
   // Weight storage the chat engine loads the checkpoint into.
   // cwmInt4 is int4 on the convolution/projection layers, int8 elsewhere.
   TChatWeightMode = (cwmFP32, cwmInt8, cwmInt4);
+
+  // The first rule a --prefill-window / --prefill-tail-window pair breaks:
+  // none, window not 0 or >= 2, tail negative, tail above 1 and not below window.
+  TPrefillWindowFault = (pwfNone, pwfWindowRange, pwfTailRange,
+    pwfTailNotBelowWindow);
 
   TChatOptions = record
     GrammarFile: string;         // --grammar FILE: GBNF grammar every reply has
@@ -238,7 +246,7 @@ type
                                  // (0 = off; at most 64). -1 = not given:
                                  // LoadModel uses DefaultKVSlots
     DefaultKVSlots: integer;     // slots when --kv-slots is not given (0 =
-                                 // off; ChatServer sets 4)
+                                 // off; ParseChatServerArgs sets 4)
     KVInt8: boolean;             // int8-quantized KV cache (~1/4 the KV RAM at
                                  // long context; logits not bit-exact). Follows
                                  // the weight mode (on with int8 weights, off
@@ -554,6 +562,14 @@ type
     // ChatTerminal printed its newline exactly here). Not fired on the
     // context-full/empty-prompt early exits. A server leaves it nil.
     OnReplyDone: TChatNotifyEvent;
+    // Fired once per sampled token (EOS and end-of-turn included), before the
+    // token's text reaches OnToken. A host may raise from it to cancel the
+    // call; the engine then resets its live state.
+    OnDecodeStep: TChatNotifyEvent;
+    // Fired before each prefill forward of FeedPrefillLadder (one window of
+    // prompt ids, or one id). A host may raise from it to cancel the call;
+    // the engine then resets its live state.
+    OnPrefillStep: TChatNotifyEvent;
     constructor Create();
     destructor Destroy(); override;
     // Loads tokenizer + model + KV-cache session from AOpt.ModelDir and
@@ -722,7 +738,16 @@ function DefaultChatOptions(): TChatOptions;
 function ChatResumeRouteName(Route: TChatResumeRoute): string;
 // 'System', 'FirstHalf', 'AllButLastTwo', 'LastUser', 'PromptEnd', 'ReplyEnd'.
 function CacheCheckpointKindName(Kind: TCacheCheckpointKind): string;
+// 'fp32' | 'int8' | 'int4', the name of the flag that selects the mode.
+function ChatWeightModeName(WeightMode: TChatWeightMode): string;
+// The prefill window rules that need no context length (LoadModel checks
+// the window against --ctx); a tail of 0 is automatic, 1 is none.
+function PrefillWindowFault(PrefillWindow,
+  PrefillTailWindow: integer): TPrefillWindowFault;
 function ParseArgs(Args: TStringList; var Opt: TChatOptions): boolean;
+// ParseArgs plus the launch defaults of a chat server (ChatServer, WebUIServer,
+// PrefillBench's server runs): conversation slots on (csChatServerDefaultKVSlots).
+function ParseChatServerArgs(Args: TStringList; var Opt: TChatOptions): boolean;
 // The shared block of the --help text (every option ParseArgs understands
 // except the server-only --host/--port, which the server's usage adds).
 procedure PrintChatOptionsHelp();
@@ -773,6 +798,10 @@ function ReadConfigInt(const ConfigFile, Field: string;
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 procedure ApplySamplingDefaults(var Opt: TChatOptions;
   const Cfg: TGenConfigDefaults);
+// Reads Opt.ModelDir's generation_config.json into Cfg and applies it with
+// ApplySamplingDefaults: the sampling defaults LoadModel resolves.
+procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
+  out Cfg: TGenConfigDefaults);
 // A microsecond clock for timing spans shorter than GetTickCount64's
 // millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
 // gettimeofday (not monotonic) on other Unix. Only differences mean anything.
@@ -1216,7 +1245,6 @@ begin
   WriteLn('  --help                this text');
 end;
 
-// 'fp32' | 'int8' | 'int4', the name of the flag that selects the mode.
 function ChatWeightModeName(WeightMode: TChatWeightMode): string;
 begin
   case WeightMode of
@@ -1224,6 +1252,16 @@ begin
     cwmInt4: Result := 'int4';
     else Result := 'int8';
   end;
+end;
+
+function PrefillWindowFault(PrefillWindow,
+  PrefillTailWindow: integer): TPrefillWindowFault;
+begin
+  if (PrefillWindow < 0) or (PrefillWindow = 1) then Result := pwfWindowRange
+  else if PrefillTailWindow < 0 then Result := pwfTailRange
+  else if (PrefillTailWindow > 1) and (PrefillTailWindow >= PrefillWindow) then
+    Result := pwfTailNotBelowWindow
+  else Result := pwfNone;
 end;
 
 function ChatResumeRouteName(Route: TChatResumeRoute): string;
@@ -1405,7 +1443,7 @@ begin
     else if Arg = '--prefill-window' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if (IVal < 0) or (IVal = 1) then
+      if PrefillWindowFault(IVal, 0) <> pwfNone then
       begin
         Opt.ErrorMsg := '--prefill-window: must be 0 (off) or at least 2';
         exit(false);
@@ -1416,7 +1454,8 @@ begin
     else if Arg = '--prefill-tail-window' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if IVal < 0 then
+      // Window 0 here: LoadModel checks the tail against the final window.
+      if PrefillWindowFault(0, IVal) = pwfTailRange then
       begin
         Opt.ErrorMsg := '--prefill-tail-window: must be 0 (auto), 1 (none)' +
           ' or a width below --prefill-window';
@@ -1601,6 +1640,12 @@ begin
   // and GPU (the cached decode path is the same code).
   if not Opt.KVInt8Set then Opt.KVInt8 := Opt.WeightMode <> cwmFP32;
   Result := true;
+end;
+
+function ParseChatServerArgs(Args: TStringList; var Opt: TChatOptions): boolean;
+begin
+  Result := ParseArgs(Args, Opt);
+  Opt.DefaultKVSlots := csChatServerDefaultKVSlots;
 end;
 
 // The end-of-turn marker the assistant reply terminates with in each format
@@ -2018,6 +2063,14 @@ begin
     end
     else Opt.TopP := csFallbackTopP;
   end;
+end;
+
+procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
+  out Cfg: TGenConfigDefaults);
+begin
+  Cfg := ReadGenerationConfig(
+    IncludeTrailingPathDelimiter(Opt.ModelDir) + 'generation_config.json');
+  ApplySamplingDefaults(Opt, Cfg);
 end;
 
 { TChatEngine }
@@ -2565,16 +2618,18 @@ procedure TChatEngine.FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
 var
   RungWindowsFed: array[0..2] of integer;
 
-  // Arms the attachment rows of the window (LoadPromptWindow) around the
-  // forward; text-only windows step as FeedPrefillLadder would.
-  procedure StepWindow(WSession: TNNetStreamingDecoder; Window: TNNetVolume;
+  // Fires OnPrefillStep, then arms the attachment rows of the window
+  // (LoadPromptWindow) around the forward; text-only windows only step.
+  procedure StepWindow(StepSession: TNNetStreamingDecoder; Window: TNNetVolume;
     FirstPos: integer);
   var
     Armed: TNNetEmbedding;
   begin
-    Armed := LoadPromptWindow(WSession, Window, Tokens, FirstPos, Window.SizeX);
+    if Assigned(OnPrefillStep) then OnPrefillStep();
+    Armed := LoadPromptWindow(StepSession, Window, Tokens, FirstPos,
+      Window.SizeX);
     try
-      WSession.StepForwardToHidden(Window, FirstPos);
+      StepSession.StepForwardToHidden(Window, FirstPos);
     finally
       if Assigned(Armed) then Armed.ClearRowOverrides();
     end;
@@ -2750,9 +2805,10 @@ begin
     exit;
   end;
   // The tail twin's width: below the window, or there is none (1).
-  if Opt.PrefillWindow = 0 then
+  if PrefillWindowFault(Opt.PrefillWindow, Opt.PrefillTailWindow) =
+    pwfTailNotBelowWindow then
   begin
-    if Opt.PrefillTailWindow > 1 then
+    if Opt.PrefillWindow = 0 then
     begin
       if PrefillWindowIsDefault then Line := Format(' (the default window' +
         ' %d is off: --ctx %d is not above it)',
@@ -2760,11 +2816,20 @@ begin
       else Line := '';
       ErrorMsg := Format('--prefill-tail-window %d: needs --prefill-window N' +
         ' with N above it%s', [Opt.PrefillTailWindow, Line]);
-      FreeAndNil(Tokenizer);
-      exit;
+    end
+    else
+    begin
+      if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
+        ' --prefill-window N, or 1 builds no tail twin)'
+      else Line := ' (1 builds no tail twin)';
+      ErrorMsg := Format('--prefill-tail-window %d: must be below' +
+        ' --prefill-window %d%s',
+        [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
     end;
-    Opt.PrefillTailWindow := 1;
-  end
+    FreeAndNil(Tokenizer);
+    exit;
+  end;
+  if Opt.PrefillWindow = 0 then Opt.PrefillTailWindow := 1
   else if Opt.PrefillTailWindow = 0 then
   begin
     Opt.PrefillTailWindow := DefaultPrefillTailWindow(Opt.PrefillWindow);
@@ -2773,17 +2838,6 @@ begin
       Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
         ' width %d is not below it (--prefill-tail-window T picks one)]',
         [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
-  end
-  else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
-  begin
-    if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
-      ' --prefill-window N, or 1 builds no tail twin)'
-    else Line := ' (1 builds no tail twin)';
-    ErrorMsg := Format('--prefill-tail-window %d: must be below' +
-      ' --prefill-window %d%s',
-      [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
-    FreeAndNil(Tokenizer);
-    exit;
   end;
   // One slot cannot hold both turn-boundary checkpoints, and a store past
   // the cap is a typo; both stop the load like the window flags.
@@ -3334,9 +3388,7 @@ begin
   // Sampling defaults: explicit flag > the model's generation_config.json >
   // built-in fallback (top-p 0.2 + repetition-penalty 1.05); --greedy
   // overrides everything (deterministic argmax, the CPU/GPU parity mode).
-  GenCfg := ReadGenerationConfig(
-    IncludeTrailingPathDelimiter(Opt.ModelDir) + 'generation_config.json');
-  ApplySamplingDefaults(Opt, GenCfg);
+  ApplyModelSamplingDefaults(Opt, GenCfg);
   if Opt.Greedy then
     Notice('[sampling: greedy argmax (--greedy) - deterministic]')
   else
@@ -4676,6 +4728,7 @@ begin
       Inc(Len);
       Inc(Produced);
       if Produced = 1 then TFirst := GetTickCount64(); // TTFT boundary
+      if Assigned(OnDecodeStep) then OnDecodeStep();
       // Grow by doubling: an exact regrow per token copies the whole reply
       // again on every step.
       if GenCount >= GenCap then

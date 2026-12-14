@@ -56,11 +56,9 @@ Coded by Claude (AI).
 uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
   Classes, SysUtils,
-  neuralvolume, neuralchat, neuralchatengine;
+  neuralvolume, neuralchat, neuralchatengine, neuralthread;
 
 const
-  // ChatServer's csChatServerDefaultKVSlots (ChatServer.lpr), mirrored here.
-  csServerDefaultKVSlots = 4;
   // Opens every filler message, so the reply is long enough to time decode.
   csRetellAsk = 'Retell the following text in your own words, at length,' +
     ' sentence by sentence:' + LineEnding;
@@ -282,28 +280,11 @@ end;
 // Peak resident set of this process (VmHWM) in MB; -1 where unreadable.
 function PeakRssMB(): double;
 var
-  Status: TStringList;
-  LinePos: integer;
-  Line: string;
+  Kilobytes: int64;
 begin
-  Result := -1;
-  if not FileExists('/proc/self/status') then exit;
-  Status := TStringList.Create();
-  try
-    Status.LoadFromFile('/proc/self/status');
-    for LinePos := 0 to Status.Count - 1 do
-    begin
-      Line := Status[LinePos];
-      if Pos('VmHWM:', Line) = 1 then
-      begin
-        Line := Trim(Copy(Line, 7, Length(Line)));
-        Line := Trim(Copy(Line, 1, Pos(' ', Line + ' ') - 1));
-        Result := StrToInt64Def(Line, -1024) / 1024;
-      end;
-    end;
-  finally
-    Status.Free;
-  end;
+  Kilobytes := ProcessStatusKB('VmHWM');
+  if Kilobytes < 0 then Result := -1
+  else Result := Kilobytes / 1024;
 end;
 
 function PrefillTokPerSec(const Turn: TTurnResult): double;
@@ -516,9 +497,8 @@ begin
       Args := TStringList.Create();
       Args.AddStrings(BaseArgs);
       SplitFlags(ConfigFlags[ConfigPos], Args);
-      ParseArgs(Args, Opt);
+      ParseChatServerArgs(Args, Opt);
       Args.Free;
-      Opt.DefaultKVSlots := csServerDefaultKVSlots;
       Engine := TChatEngine.Create();
       Engine.OnNotice := @Sink.NoticeOut;
       if not Engine.LoadModel(Opt, ErrorMsg) then

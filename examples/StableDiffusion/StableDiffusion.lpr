@@ -121,16 +121,6 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF}
 
 const
   PicoModelFolder = '../../tests/fixtures/tiny_sd15';
-  // --sampler names of the methods TStableDiffusionPipeline maps to.
-  SamplerOptionNames: array[0..6] of string =
-    ('ddim', 'pndm', 'euler', 'euler-a', 'dpm++2m', 'dpm++2m-sde', 'lcm');
-  SamplerOptionMethods: array[0..6] of TNNetSamplerMethod =
-    (smDDIM, smPNDM, smEuler, smEulerAncestral, smDPMSolverPP2M,
-     smDPMSolverPP2M, smLCM);
-  // The DPM-Solver++ algorithm of each name (read for dpm++2m* only).
-  SamplerOptionDPMAlgorithms: array[0..6] of TNNetDPMSolverAlgorithm =
-    (dpaDPMSolverPP, dpaDPMSolverPP, dpaDPMSolverPP, dpaDPMSolverPP,
-     dpaDPMSolverPP, dpaSDEDPMSolverPP, dpaDPMSolverPP);
   // --freeu presets of the FreeU paper (s1, s2, b1, b2).
   FreeUPresetNames: array[0..1] of string = ('sd15', 'sd21');
   FreeUPresetFactors: array[0..1, 0..3] of TNeuralFloat =
@@ -197,7 +187,7 @@ type
     // --lora files and their scales, in load order.
     LoRAFiles: array of string;
     LoRAScales: array of TNeuralFloat;
-    // 'auto' (the scheduler config's) or one of SamplerOptionNames.
+    // 'auto' (the scheduler config's) or an Id of csNNetSamplerOptions.
     SamplerName: string;
     // --karras-sigmas 1, --no-karras-sigmas 0, -1: the scheduler config's.
     KarrasSigmas: integer;
@@ -589,27 +579,15 @@ begin
   WriteLn('  --gpu-device N    OpenCL device index (default 0)');
 end;
 
-// Position of Name in SamplerOptionNames, or -1.
-function SamplerOptionIndex(const Name: string): integer;
-var
-  NamePos: integer;
-begin
-  Result := -1;
-  for NamePos := 0 to High(SamplerOptionNames) do
-    if SamplerOptionNames[NamePos] = Name then Result := NamePos;
-end;
-
+// The --sampler name of Method (csNNetSamplerOptions), else its number.
 function SamplerText(Method: TNNetSamplerMethod;
   DPMAlgorithm: TNNetDPMSolverAlgorithm): string;
 var
-  NamePos: integer;
+  OptionPos: integer;
 begin
-  Result := 'method ' + IntToStr(Ord(Method));
-  for NamePos := High(SamplerOptionMethods) downto 0 do
-    if (SamplerOptionMethods[NamePos] = Method) and
-      ((Method <> smDPMSolverPP2M) or
-      (SamplerOptionDPMAlgorithms[NamePos] = DPMAlgorithm)) then
-      Result := SamplerOptionNames[NamePos];
+  OptionPos := NNetSamplerOptionOf(Method, DPMAlgorithm);
+  if OptionPos < 0 then Result := 'method ' + IntToStr(Ord(Method))
+  else Result := csNNetSamplerOptions[OptionPos].Id;
 end;
 
 // --freeu value: a preset name or four comma-separated factors.
@@ -1029,7 +1007,7 @@ begin
     raise Exception.Create('--upscale-image sets the output size; drop ' +
       '--width / --height / --size');
   if (Opt.SamplerName <> 'auto') and
-    (SamplerOptionIndex(Opt.SamplerName) < 0) then
+    (FindNNetSamplerOption(Opt.SamplerName) < 0) then
     raise Exception.Create('unknown --sampler: ' + Opt.SamplerName);
   if ((Opt.InvertSteps <> -1) or (Opt.InvertGuidanceScale >= 0)) and
     (Opt.InvertImageFile = '') then
@@ -1440,8 +1418,8 @@ begin
         Pipeline.PanoramaWindowHeight);
     if Opt.SamplerName <> 'auto' then
       Pipeline.SelectSampler(
-        SamplerOptionMethods[SamplerOptionIndex(Opt.SamplerName)],
-        SamplerOptionDPMAlgorithms[SamplerOptionIndex(Opt.SamplerName)]);
+        csNNetSamplerOptions[FindNNetSamplerOption(Opt.SamplerName)].Method,
+        csNNetSamplerOptions[FindNNetSamplerOption(Opt.SamplerName)].Algorithm);
     if Opt.KarrasSigmas >= 0 then Pipeline.KarrasSigmas := Opt.KarrasSigmas = 1;
     StepCount := Opt.Steps;
     GuidanceScale := Opt.GuidanceScale;
@@ -1537,7 +1515,7 @@ begin
         Pipeline.Scheduler.DPMSolverAlgorithm), ' with the ',
         Pipeline.SchedulerClassName, ' config''s betas and timestep spacing');
     if Pipeline.KarrasSigmas and
-      (Pipeline.Sampler in [smEuler, smEulerAncestral, smDPMSolverPP2M]) then
+      (Pipeline.Sampler in csNNetKarrasSamplerMethods) then
       WriteLn('Sigmas:   Karras (rho 7)');
     if (Opt.SamplerName = 'auto') and (Pipeline.SamplerNotice <> '') then
       WriteLn('Notice:   ', Pipeline.SamplerNotice);

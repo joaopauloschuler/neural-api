@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "group": "kokoro",
+  "name": "Kokoro",
+  "maker": "hexgrad",
+  "task": "speech",
+  "family": "kokoro",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "kokoro-82m",
+      "variant": "82M",
+      "name": "Kokoro 82M",
+      "description": "Reads English text aloud in American and British voices.",
+      "recommended": true,
+      "size_bytes": 354495768,
+      "ram_bytes": 700000000,
+      "sources": [
+        {
+          "repo": "hexgrad/Kokoro-82M",
+          "files": ["config.json", "kokoro-v1_0.pth"],
+          "url_files": [
+            {"url": "https://huggingface.co/datasets/hexgrad/misaki/resolve/main/us_gold.json", "file": "misaki/us_gold.json"},
+            {"url": "https://huggingface.co/datasets/hexgrad/misaki/resolve/main/us_silver.json", "file": "misaki/us_silver.json"},
+            {"url": "https://huggingface.co/datasets/hexgrad/misaki/resolve/main/gb_gold.json", "file": "misaki/gb_gold.json"},
+            {"url": "https://huggingface.co/datasets/hexgrad/misaki/resolve/main/gb_silver.json", "file": "misaki/gb_silver.json"}
+          ]
+        }
+      ],
+      "voices": {
+        "default": "af_heart",
+        "ids": [
+          "af_heart", "af_alloy", "af_aoede", "af_bella", "af_jessica",
+          "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+          "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael",
+          "am_onyx", "am_puck", "am_santa", "bf_alice", "bf_emma", "bf_isabella",
+          "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis"
+        ]
+      },
+      "defaults": {"speed": 1.0}
+    }
+  ]
+}

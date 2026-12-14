@@ -1,0 +1,720 @@
+# Browser client: design hand-off
+
+For the agents that write the JavaScript and the Pascal server. The page is
+`webui/client/index.html`; styles are `webui/client/css/webui.css`.
+
+In ids, classes and this document the word is **checkpoint**. The visible text
+says **model** for the same thing. "Model" never means anything else here.
+
+## Files
+
+| File | Holds |
+| --- | --- |
+| `client/index.html` | All six screens, the Activity panel, the confirm dialog, the templates |
+| `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
+| `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
+| `client/js/webui-shell.js` | Screen switching from the URL hash |
+| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `README.md` |
+| `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
+| `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
+| `client/js/chat.js` | The Chat screen |
+| `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
+| `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
+
+## Rules that hold for every screen
+
+### Example content
+
+Every element that held example values had the attribute `data-example`;
+all of them are stripped now. Two cases:
+
+- A **repeated item** (`li`, `article`, `option`, `.checkpoint-panel`, the three
+  `image-size` inputs and their labels, `.app-status-example`): delete the element.
+- A **single element with an id** (`#status-ram`, `#image-result-image`,
+  `#speak-submit-reason`, ...): keep the element, replace its content.
+
+The four `.home-tile` elements are fixed, not repeated: keep them, set their state.
+Sizes, speeds, file names and voice names in the examples are invented.
+
+### State attributes
+
+The JavaScript sets one attribute; `webui.css` hides what does not belong.
+The JavaScript never toggles classes for visibility.
+
+| Attribute on the container | Children declare | Values |
+| --- | --- | --- |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` |
+| `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
+| `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
+
+A child without `data-show-in` / `data-show-when` is always visible.
+Elements that the JavaScript hides for other reasons use the `hidden` attribute.
+These hide themselves while empty: `[data-field="error"]`, `.disabled-reason`,
+`.form-error` (the sentence under a refused field), `#add-model-status`,
+`.progress-file`, `#job-indicator-count`, spans in `.job-row-detail`.
+
+### Templates
+
+Clone `template.content.firstElementChild`. Inside a clone, find parts by
+`data-field` (shows data) and `data-action` (button the user presses).
+The item id goes in the attribute named in the table.
+
+| Template | Append to | Id attribute |
+| --- | --- | --- |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
+| `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
+| `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
+| `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
+| `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
+| `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
+| `tpl-image-card` | `#image-gallery` | `data-image-id` |
+| `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
+| `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
+
+### Progress bars
+
+Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
+`.progress-bar` child. Set `aria-valuenow` (0 to 100) on the outer element and
+`style.width` on the child. For a job with no fraction, add class
+`is-indeterminate` to the child and set its width to 100%.
+
+### Disabled buttons
+
+A disabled submit button always has a sentence in its reason element
+(`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
+`#image-submit-reason`). Empty the reason element when the button is enabled.
+Every script sets and clears its cause through `webui.setDisabledReason(button,
+key, text)` and never writes `disabled` on a submit button itself: the button
+stays disabled while any script has a reason, and the first reason shows.
+The add dialog's Add buttons share `#add-model-add-reason`, and Remove from
+list in the Models pane has `#checkpoint-pane-remove-reason`.
+One exception: while the only cause is an empty `#chat-input`, `#chat-send-reason`
+stays empty, because the placeholder "Type a message (Enter sends, Shift+Enter
+starts a new line)" already says it
+(`webui.setDisabledReason(button, key, true)` disables without a sentence).
+
+### Errors
+
+An error appears inside the screen or item where it happened. Each error text
+has two parts: what happened, then what the user does next. The server sends
+both in plain words; the client does not show error codes, HTTP status texts,
+exception class names or stack traces. A failure without a sentence shows "The
+program could not do this. Try again; if it keeps failing, restart the
+program."; the details go to the browser console or the program's output.
+
+## Page frame
+
+| Element | Shows / does |
+| --- | --- |
+| `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
+| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
+| `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
+| `#job-indicator-count` | Number of running plus queued jobs; empty when that number is below 2 |
+| `#job-indicator-cancel` | Stops the job shown in the indicator. Visible from 1200 px width; its `aria-label` is "Stop <title>" ("Cancel download <title>" for a download) |
+| `#job-announcer` | Visually hidden `aria-live` text: write one sentence when a job starts, finishes or fails |
+| `#status-loaded-checkpoint` | Name of the checkpoint in memory, or "nothing" |
+| `#status-ram` | Memory used by the server process and total memory, "1.4 of 16 GB", after the label "Memory:" |
+| `#theme-toggle` | Text button at the right end of the status line: "Light colours" while the page is dark, "Dark colours" while it is light; the label names the action, so it has no `aria-pressed`. See "Colours" |
+| `#connection-lost` | Remove `hidden` when a request cannot reach the server (a slow answer alone does not count); `role="alert"`, its text is set again so it is spoken. `#connection-retry` reloads the page |
+| `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it; `#confirm-dialog-other` is a third choice, hidden unless asked for ("Remove but keep the files"). When it closes, the focus goes back to the element that had it, unless the caller moved it |
+
+Icons are decorative: every `svg.icon` has `aria-hidden="true"`; the text or
+`aria-label` beside it names the action. Smooth scrolling and the Home tile
+transition stop when the system asks for reduced motion.
+
+### Colours
+
+The page uses Bootstrap's dark theme by default (`data-bs-theme="dark"` in
+`index.html`, so it is dark even before any script runs); the light theme is
+Bootstrap's own. The user switches with `#theme-toggle`; `webui-theme.js`
+stores the choice in `localStorage` key `webui.theme` (`dark` or `light`;
+anything else means `dark`) and applies it from `<head>`, so a reload paints the
+stored theme first. The system's colour setting is not followed.
+`<meta name="theme-color">` follows the theme (`#212529`, Bootstrap's dark page
+colour, / `#ffffff`).
+
+New styles take colours from the Bootstrap variables, never fixed colours, so
+both themes work. A colour for the dark theme alone goes in a
+`[data-bs-theme="dark"]` rule; those in `webui.css` lift text that Bootstrap's
+dark theme leaves below 4.5:1 contrast: `.btn-outline-secondary` (`#ced4da`
+text), `.btn-outline-primary` (`--bs-primary-text-emphasis`, "New chat" on the
+grey chat list), `.btn-outline-danger` (`--bs-danger-text-emphasis`, "Reset chat
+storage" inside a red alert), the pixel size on the chosen image size button
+(not faded), and highlight.js comments (`#9198a1` on the code background).
+
+### Activity panel (`#jobs-panel`)
+
+The panel's heading is "Activity"; the visible text never says "job".
+
+`#jobs-active-list` holds running and queued jobs, `#jobs-recent-list` finished
+ones. `#jobs-active-empty` loses `hidden` when the first list is empty.
+`#jobs-clear-recent` empties the second list.
+
+Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
+`data-kind`: `download` `load` `generation`.
+
+| Part | Shows / sends |
+| --- | --- |
+| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen that also closes the panel: a download to its model's detail pane (`#checkpoints/<task>/<id>`, `#checkpoints` while the page does not know the model yet), "Free memory" to `#checkpoints` |
+| `data-field="progress"` | Progress bar, visible while `running` |
+| `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
+| `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
+| `data-field="eta"` | "about 2 min left", empty when unknown |
+| `data-field="error"` | Failure sentence, visible while `failed` |
+| `data-field="cancelled-text"` | "Stopped" ("Cancelled" for a download) while `cancelled` |
+| `data-action="cancel"` | "Stop" ("Cancel download" for a download); visible while `queued` or `running` |
+
+## Home (`#screen-home`)
+
+Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
+`#home-tile-image` are links to the screens. `data-state` on each tile:
+
+| State | Tile shows |
+| --- | --- |
+| `ready` | "Ready": a checkpoint for the task is on disk |
+| `missing` | "Needs a download" (no size: it depends on the model the user picks) |
+| `downloading` | "Downloading · <percent>": `data-field="percent"` |
+
+## Screen states shared by Chat, Speak, Music, Image
+
+| `data-screen-state` | Meaning | Visible |
+| --- | --- | --- |
+| `missing` | No checkpoint for this task on disk | Checkpoint panel with the Download button; the form; submit button disabled with reason |
+| `downloading` | The download for this task runs | Checkpoint panel with progress and Cancel download; the form; submit disabled with reason |
+| `loading` | The server loads the checkpoint | Phase log; Stop button in place of the submit button |
+| `ready` | The user can submit | Form, last result, recent items |
+| `generating` | The generation job for this screen runs or waits in the queue | Progress; Stop button in place of the submit button |
+| `failed` | The last load or generation failed | Error alert, form, last result, recent items; the user can submit again |
+
+Checkpoint panel (clone of `tpl-checkpoint-panel`), offered for the recommended
+checkpoint of the task; when that one needs more memory than this computer has
+(its known `ram_bytes` above `total_ram_bytes`, rounded as the memory warning
+rounds) and its group has a size known to fit, for the largest such size
+instead:
+
+| Part | Shows / sends |
+| --- | --- |
+| `data-field="missing-title"` | "Chat needs a model" |
+| `data-field="description"` | One or two sentences from the catalogue |
+| `data-field="download-label"`, `data-field="name"` | Button label "Download <name> (<size>)", or "Continue download (1.2 of 4.3 GB already here)" when some files are on disk ("Continue download (4.3 GB)" below half a megabyte, which would read "0 MB"); the downloading title |
+| `data-field="licence"` | The catalogue's licence sentence ("Licence: non-commercial use only (CC BY-NC 4.0)."), before the Download button; `hidden` when the entry has none |
+| `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
+| `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
+| `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
+| `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again." |
+| `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
+
+Phase log (`#chat-phase-log`, `#speak-phase-log`, `#music-phase-log`,
+`#image-phase-log`): append one `<li data-state="running">` per phase and set
+the previous one to `done` (`failed` on error). The first line names the
+checkpoint that the server unloaded, when there was one, and stays first. At
+most 4 lines show (that line and the last 3, else the last 4), in plain words; under each log a closed `<details
+class="phase-details">` ("Details", `#chat-phase-details`,
+`#speak-phase-details`, `#music-phase-details`, `#image-phase-details`) holds
+the server's own phase lines in a `<pre>`.
+`#chat-loading-name` and the three `#<screen>-loading-name` show the checkpoint name;
+`#chat-loading-elapsed` and `#<screen>-loading-elapsed` the time so far ("0:12",
+not a live region). The parts of a model show as "Reading the model (part 1 of
+3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
+
+Model choice: `#<screen>-checkpoint-choice` on all four screens, the models of
+the task on disk; `hidden` while none is. `data-state="one"`: a single model
+shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
+`data-field="name"`); `data-state="many"`: the native select
+`#<screen>-checkpoint-select`. The order: the model in memory first, its
+label ending " (in memory)"; then the last five used (newest first); then the
+other models on disk by name. With more than eight options they sit in two
+`<optgroup>`s, "Recently used" (the one in memory too) and "Downloaded". A
+link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
+beside it; the select never holds such an option. Chat keeps the choice in
+its header; Speak, Music and Image show it above Advanced (Speak: below Speed,
+labelled "Voice model"). Below 576 px the Chat header has no room for the
+link: the settings panel then shows `#chat-settings-checkpoint-choice`, a
+"Model" choice with the same options and the link (one implementation, two
+places; the link closes the panel).
+
+Model in memory: `#<screen>-swap-note`, a muted line above the submit button,
+while another model is in memory and the screen is `ready`: "Tiny Chat is in
+memory now. Generate first replaces it with Pico SD, so the first result
+takes longer." (the label of the screen's submit button).
+
+On a phone the result area is below the form: after the user submits, scroll
+`#<screen>-progress` into view.
+
+## Chat (`#screen-chat`)
+
+| Element | Shows / sends |
+| --- | --- |
+| `#chat-new-conversation` | Starts an empty conversation |
+| `#chat-conversation-list` | Conversation rows, newest first; the open one has `aria-current="true"` |
+| `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
+| `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
+| `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk, as "Model choice" above says; `#chat-settings-checkpoint-choice` is its copy in the settings panel below 576 px |
+| `#chat-settings-open`, `#chat-settings` | Settings offcanvas |
+| `#chat-scroll` | The scrolling element; keep it scrolled to the end while text streams unless the user scrolled up |
+| `#chat-checkpoint-panel` | Slot for the checkpoint panel |
+| `#chat-empty` | Remove `hidden` when the conversation has no message |
+| `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
+| `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
+| `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
+| `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
+| `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height` |
+| `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply |
+| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box, also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
+
+Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
+`#chat-creativity` (range 0 to 1.5, sent as temperature; mirror the value in
+`#chat-creativity-value`), and under `#chat-advanced`: `#chat-max-tokens`
+(label "Longest answer (tokens)"),
+`#chat-top-p`, `#chat-top-k`, `#chat-min-p`, `#chat-repetition-penalty`,
+`#chat-frequency-penalty`, `#chat-presence-penalty`. A setting the user did not
+choose is not sent, so the model's default applies: an empty Advanced box shows
+that default as its placeholder (from `GET /api/chat/defaults/<id>`), the
+creativity output reads "Model default (0.7)", and `#chat-creativity-default`
+("Use the model's default") appears once the slider was moved. Emptying a box
+returns it to the default; `#chat-settings-reset` ("Use the model's defaults")
+returns every setting. Only one of top-p, top-k and min-p is used at a time
+(the engine takes top-k, then top-p, then min-p): filling one empties the other
+two, their placeholders read "0 (off)", and `#chat-advanced-help` says so in one
+line. Each Advanced box has one short hint (`form-text`, tied by
+`aria-describedby`): top-p, top-k, min-p "Limits choices to the likeliest ones;
+lower is more predictable."; the penalties "Discourage repeated words.".
+The instructions belong to the open conversation; the other settings
+apply to every conversation (`localStorage` keys
+`webui.chat.conversation.v1.<id>`, one per conversation, and
+`webui.chat.settings.v1`).
+
+### Speed and memory (`#engine-settings`)
+
+The settings panel `#chat-settings` sits at page level. Chat's button opens
+all of it, titled "Chat settings", with this section last, under its own
+heading. The link "Speed and memory settings" (`.engine-settings-link`, with
+the settings icon, between Advanced and Generate) on Music and Image opens
+the same panel with `data-scope="engine"`: titled "Speed and memory", only
+this section; the chat parts carry `data-settings-part="chat"`. One
+implementation serves both.
+
+| Element | Shows / sends |
+| --- | --- |
+| Intro line | "These settings apply to the whole program. A change applies to the next message, piece of music or image; anything running now finishes with the old settings." |
+| `engine-precision` radios | Legend "Model precision": "Smallest (4-bit)" "Uses the least memory; answers can be slightly less accurate.", "Balanced (8-bit)" "About twice the memory of 4-bit, closer to the original model.", "Full (32-bit)" "The original model; about 8 times the memory of 4-bit and the slowest."; then "Applies to Chat only; Music and Image models keep their own precision." Arrow keys move the choice; each choice is sent at once |
+| `#engine-use-graphics-card` | Switch "Use the graphics card", hint "Usually much faster. Also applies to Music and Image." Under it `#engine-graphics-card-state`: "This computer has no usable graphics card; the CPU is used." after a load found none, "This copy of the program was built without graphics card support; the CPU is used." (the switch is then unchecked and disabled), "In use: OpenCL on <platform> / <device>." after a load used it; empty before any load |
+| `#engine-advanced` | "Advanced", closed: `#engine-prefill-window` "Prefill window (tokens)", hint "Before it answers, Chat reads your message this many tokens (word pieces) at a time; more starts the answer sooner and uses more memory, 0 reads one at a time. On some models a value other than 16 keeps a second full copy of the model in memory."; `#engine-prefill-tail-window` "Prefill tail window (tokens)", hint "The few tokens left after those windows are read this many at a time: 0 chooses for you, 1 means one at a time, a larger number must be below the prefill window." A box is sent when it loses the focus or on Enter; an invalid one keeps a red border and `#engine-settings-invalid` says why ("Prefill window (tokens) under Advanced in Speed and memory cannot be 1: use 0 to read one token at a time."); nothing is sent |
+| `#engine-flag-note` | "The program was started with --cpu; a change here lasts until the program stops." while a start-up flag gave a value; else `hidden` |
+| `#engine-reload-note` | "The model loads again with the next message." (from Music: "... with the next clip.", from Image: "... with the next image.") while the model in memory is one of that screen and was built with other settings; else `hidden`. It goes away by itself once the model loaded again |
+| `#engine-settings-error` | The server's sentence when a change was refused or could not be saved ("Prefill window must be 0 or a whole number from 2 to 256."); it stays until the next accepted change |
+| `#engine-settings-reset` | "Use the defaults": Smallest (4-bit), graphics card on, 16, 0 |
+
+The program keeps these settings (`<data>/engine-settings.json`), not the
+browser, so every tab and every browser sees the same values.
+
+Conversation row, `data-state`: `idle`, `renaming`.
+
+| Part | Shows / sends |
+| --- | --- |
+| `data-action="open"` with `data-field="title"` | Opens the conversation |
+| `data-action="rename"` | Sets state `renaming`: `data-field="title-input"` replaces the title; Enter saves, Escape cancels |
+| `data-action="delete"` | Asks through `#confirm-dialog`, then deletes |
+
+User message, `data-state`: `done`, `editing`.
+
+| Part | Shows / sends |
+| --- | --- |
+| `data-field="text"` | Plain text, not Markdown |
+| `data-action="copy"` | Copies the text |
+| `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text |
+| `data-action="save-edit"` | Replaces the message, deletes the messages after it, generates again (also Ctrl+Enter in the edit box) |
+| `data-action="cancel-edit"` | Back to `done` (also Escape); the focus returns to Edit |
+
+Assistant message, `data-state`: `streaming`, `done`, `stopped` (Stop, or a
+reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
+
+| Part | Shows / sends |
+| --- | --- |
+| `data-field="reasoning-block"` | `<details>`, closed; remove `hidden` when the reply has reasoning text |
+| `data-field="reasoning"` | Reasoning text, plain |
+| `data-field="wait"` | "Waiting for Image · cat to finish" while the reply's job waits behind another task; else `hidden` |
+| `data-field="text"` (`.markdown-body`) | Rendered Markdown. CSS draws the blinking cursor while `streaming` |
+| `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays. Not a live region: the page announces a new failure once through `#job-announcer` |
+| `data-field="stats"` | "12 tokens · 8.3 tokens per second" ("1 token"; without the rate when it is unknown; empty when no token came), visible while `done` or `stopped` |
+| `data-action="copy"` | Copies the Markdown source |
+| `data-action="regenerate"` | CSS shows it only on the last message of `#chat-messages` |
+| `.chat-message-actions` | With a mouse, transparent (`opacity: 0`) on older messages until hover or keyboard focus inside the message, so the buttons stay reachable by Tab |
+
+Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
+`data-action="copy-code"`, and the `<code>` element for the code text.
+
+## Speak (`#screen-speak`)
+
+| Element | Shows / sends |
+| --- | --- |
+| `#speak-checkpoint-panel` | Slot for the checkpoint panel |
+| `#speak-form`, `#speak-text` | Text to speak; the placeholder ends with "(Ctrl+Enter speaks it)" |
+| `#speak-voice` | One `<option>` per voice of the checkpoint; label "Name · accent, gender" |
+| `#speak-speed`, `#speak-speed-value` | Range 0.5 to 2.0, shown as "1.0×" |
+| `#speak-submit`, `#speak-stop`, `#speak-submit-reason` | Disabled while the text is empty or no checkpoint is on disk |
+| `#speak-progress`, `#speak-loading-name`, `#speak-phase-log`, `#speak-phase-details` | Loading |
+| `#speak-progress-text`, `#speak-progress-eta`, `#speak-progress-bar` | Generation progress: "Speaking part 2 of 3" (the live region; "Stopping…" after Stop), then "0:04 · about 2 s left" (not live) |
+| `#speak-error`, `#speak-error-title`, `#speak-error-text` | Failure |
+| `#speak-result-empty` | Remove `hidden` (and set `hidden` on `#speak-result-clip`) while there is no clip |
+| `#speak-result-text`, `#speak-player`, `#speak-download`, `#speak-delete` | The current clip: its text, the `<audio>` source, "Save" (the file link), "Delete" |
+| `#speak-result-note` | "Some words could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
+| `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
+| `#speak-recent-note` | "This computer keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
+| `#speak-recent-more` | "Show more": the next 20 clips; `hidden` once every kept clip is listed |
+
+Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
+(voice name), `data-field="duration"` ("0:06"), `data-action="play"` (puts the
+clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`
+labelled "Save clip": set `href` and `download`), `data-action="delete"`.
+
+## Music (`#screen-music`)
+
+Same structure as Speak with the prefix `music-`. Differences:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#music-prompt` | Description of the music; the placeholder ends with "(Ctrl+Enter generates)" |
+| `#music-length`, `#music-length-value` | Range and default from the server's `limits` and `defaults` (5 to 30 seconds), shown as "10 seconds"; `#music-length-min`, `#music-length-max` show the ends ("5 s") |
+| `#music-length-hint` | "A longer clip takes longer to make." |
+| `.engine-settings-link` | "Speed and memory settings": opens the settings panel with only Speed and memory (see Chat). Image has the same link |
+| `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed, each with one hint: Guidance "How closely the result follows the description.", Top-k "Limits choices to the likeliest ones; lower is more predictable.", Temperature "Higher gives more surprising results.", Seed "The same seed and settings make the same result again.". A box left empty is not sent, so the model's default applies; its placeholder shows that default; `#music-advanced-help` says so in one line. Opens by itself when a remembered form holds values |
+| `#music-seed-random`, `#music-seed-fixed`, `#music-seed` | Radio pair; enable the number box only while Fixed is chosen |
+| `#music-progress-text` | "6 of 10 seconds of music made"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
+| `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
+| An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default.". The number boxes of Chat, Music and Image are text boxes (`inputmode="decimal"`, `"numeric"` for whole numbers) read by one rule: optional sign, digits, at most one "." or one "," as the decimal mark ("1,5" is 1.5); anything else, and a decimal mark in a whole-number box, counts as invalid, never as empty |
+| `#music-download`, `#music-delete` | "Save" and "Delete" for the clip shown |
+| `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
+| Clip row `data-field="detail"` | Checkpoint name |
+
+## Image (`#screen-image`)
+
+| Element | Shows / sends |
+| --- | --- |
+| `#image-checkpoint-panel` | Slot for the checkpoint panel |
+| `#image-form`, `#image-prompt` | Description of the image; the placeholder ends with "(Ctrl+Enter generates)" |
+| `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
+| `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
+| `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
+| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), seed (hint as in Music) |
+| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
+| `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
+| `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
+| `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
+| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing for the new size 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; "0:20 · about 40 s left" (not live), fraction |
+| `#image-error`, `#image-error-title`, `#image-error-text` | Failure |
+| `#image-result-empty` | Remove `hidden` (and set `hidden` on `#image-result-figure`) while there is no image |
+| `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
+| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion) |
+| `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
+| `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Delete" |
+| `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
+| `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
+
+Image card: `data-action="open"` (shows the image large in `#image-result`),
+`data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
+lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
+Advanced values including the seed as Fixed into the form),
+`data-action="download"` ("Save image"), `data-action="delete"`.
+
+## Checkpoints (`#screen-checkpoints`)
+
+The visible title is "Models". A **group** is one model in several sizes; each
+size (a **variant**) is one catalogue entry. The screen lists groups, never
+entries; an entry's buttons are in the group's detail pane.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
+| `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
+| `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
+| `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
+| `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
+| `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder: <path>" |
+| `#checkpoints-result-count` | Visually hidden, `aria-live="polite"`: "24 models" after each change of the search or a filter |
+| `#checkpoints-local`, `#checkpoints-local-list` | "On this computer (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
+| `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
+| `#checkpoints-hidden-line` | While Fits this computer hides groups: "12 models are hidden because they need more memory than this computer has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
+| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters], and under it the link `#checkpoints-empty-add` "Not in the list? Add a model from Hugging Face" (`#checkpoints/add`; also under "No other model matches ..."; only with the task All or Chat, since only chat models can be added); 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
+
+The filters except the search text and the task stay in `localStorage`
+`webui.models.filters.v1` (`{downloadedOnly, fits, maker, size, licence,
+sort}`).
+
+Group row (`tpl-checkpoint-row`): one `button` (`data-action="open"`), named
+by its name, task and sizes (local rows: states) through `aria-labelledby` and
+described by the shown badges and the description, with
+`data-field="name"` and the badges `recommended` ("Recommended"),
+`non-commercial` ("Non-commercial", every size listed has licence kind
+non-commercial or research), `added-by-user` ("Added by you", when `added_by_user` is true),
+`memory-marker` ("Needs more memory than this computer has", every size
+listed is too large), then `task`. In `#checkpoints-all-list`: `variants`
+("0.5B to 3B", the sizes the filters leave), `size` ("1.0 to 6.2 GB") and
+`description` (that of the recommended size, else the first). In
+`#checkpoints-local-list`: `states`, one span per size not missing ("0.5B
+Downloaded · in memory now", "1.5B Downloaded"). The button of the open pane's
+row has `aria-current="true"`. From 768 px a row reads as columns, below as two or three
+short lines.
+
+Detail pane `#checkpoint-pane`: `data-pane="open"` on the screen shows it,
+`closed` hides it. From 992 px a 26rem column beside the list (sticky), with
+the close button `#checkpoint-pane-close`; below that it replaces the list,
+with `#checkpoint-pane-back` "Back to models". Escape closes it. A row opens
+it through its hash (a history entry, so Back closes it and a reload shows it
+again); closing goes Back when the row added that entry, else replaces the
+hash. Opening moves the focus to `#checkpoint-pane-heading` (the group name);
+closing, by the user or by Back, Forward or a catalogue without the group
+while the focus is in the pane, gives it back to the row (to the search box
+when the row is not listed). When an action's result hides its button
+(Download becomes Cancel download), the focus goes to the size's button now
+shown, else to the pane heading. It shows the
+badges, `#checkpoint-pane-description`, `#checkpoint-pane-meta` ("Made by Qwen
+· For Chat"), `#checkpoint-pane-licence` (the first size's licence sentence;
+"Licence: free for any use." for licence kind `open` without one), then one
+`tpl-checkpoint-variant` per size. Opening asks `GET /api/checkpoints/<id>`
+for each size.
+
+Size item (`tpl-checkpoint-variant`), `data-state`:
+
+| State | `data-field="state-text"` | Buttons |
+| --- | --- | --- |
+| `not-downloaded` | "Not downloaded" | Download |
+| `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte) | Continue download, plus a secondary "Delete files" |
+| `downloading` | "Downloading · 42%", plus bar, bytes, ETA, current file and the download note | Cancel download |
+| `on-disk` | "Downloaded" | Delete |
+| `loading` | "Loading into memory" | Delete |
+| `loaded` | "Downloaded · in memory now" | Delete |
+
+Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
+`memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
+memory" for a lower bound, "Memory use not known"), `description` (only when
+it differs from the group's), `details` (from the detail reply: "12 voices",
+"Image sizes: 512 × 512, 768 × 512"), `memory-warning`, `licence` (only when it
+differs from the pane's line), `progress`, `bytes`, `eta`, `file`, `note`
+("Waiting for Image · cat to finish before freeing memory."), `error`,
+`repo-line` with the link `repo` ("Model page: huggingface.co/<repo>",
+`target="_blank" rel="noopener noreferrer"`; only for a repository id of the
+form `owner/name`, neither part "." or ".."). Each action button's accessible
+name adds the size's name ("Download Alpha Chat 0.5B"); it stays disabled from
+the press until the action ends, the question included. Delete asks through `#confirm-dialog` (the text names the
+size the delete frees); Download asks first when the model may not fit
+(`confirmMemory`). A download started here that finishes becomes the model its
+screen uses: "Pico SD is now used for Image." is announced.
+
+A model the user added (`added_by_user`, a group of its own) has under its
+size `#checkpoint-pane-added` (`data-state` `idle` / `renaming`):
+
+| Element | Shows / sends |
+| --- | --- |
+| `#checkpoint-pane-rename` | "Rename" (accessible name "Rename <name>"), at any time: the field `#checkpoint-pane-rename-input` "Name in this program" with the name, focused and selected; Save (or Enter) sends `POST /api/added-models/<id>` (while it runs Save waits with "Saving the name…" in `#checkpoint-pane-rename-reason`), Cancel or Escape ends it (the pane stays); the focus goes back to Rename; "Renamed to <name>." is announced. A name the page refuses (1 to 80 characters after trimming, no control characters, text-direction marks or lone surrogates: the server's rule) and every refusal of the server show the server's sentence in `#checkpoint-pane-rename-error` (`role="alert"`); the typed name stays |
+| `#checkpoint-pane-remove` | "Remove from list" (accessible name "Remove from list <name>"). Disabled with a reason in `#checkpoint-pane-remove-reason` while the model downloads ("This model is downloading. Press Cancel download first.") or loads ("This model is loading into memory. Wait until it has loaded, then remove it."). Asks through `#confirm-dialog`: title "Remove <name> from the list?", text "This frees up to 1.2 GB of disk space. You can add it again later." when files are on disk ("up to": files another listed model uses stay, as with Delete; "This frees less than 1 MB of disk space." below half a megabyte), else "You can add it again later."; with " It is in memory now; the program frees that memory first." while it is loaded (the page frees it through `/api/unload`, as Delete does). Buttons Keep, "Remove but keep the files" (only with files; sends `{"keep_files": true}`), Remove. While the removal runs the button waits with "Removing <name>…". After the removal the pane closes, its hash goes, the focus goes to the search box and "<name> was removed." (with " 1.2 GB freed.") is announced; a refusal shows the server's sentence in `#checkpoint-pane-added-error` |
+
+A model that comes with the program has neither button.
+
+### Add a model from Hugging Face (`#add-model-dialog`)
+
+For chat models only. A Bootstrap modal from 576 px, a full-screen view
+below (`modal-fullscreen-sm-down`); Bootstrap keeps the focus inside, Escape
+and the close button close it. The route `#checkpoints/add` opens it (both
+entry points are links to it), so Back closes it on a phone; closing it goes
+Back (or replaces the hash when the page was loaded with it) and gives the
+focus back to the link that opened it. Step 1 starts with the search text
+when that looks like `owner/name` or a huggingface.co / hf.co address.
+
+Step 1 (`ask`, `checking`):
+
+```
+Add a model from Hugging Face
+Hugging Face model
+[ Qwen/Qwen3-0.6B  or  https://huggingface.co/Qwen/Qwen3-0.6B ]
+Paste the name shown at the top of the model's Hugging Face page.
+Only chat models can be added for now.
+                                                [Cancel] [Check]
+```
+
+Below 576 px the placeholder is "Qwen/Qwen3-0.6B or its address" (the
+address does not fit). Enter in `#add-model-input` presses Check. While
+checking, `#add-model-status` (`role="status"`) reads "Checking <text> on
+Hugging Face…", Check is disabled and the field read-only; Cancel closes
+the dialog and aborts the request, and a reply that still comes changes
+nothing. While a request runs, the status line ("Checking …", "Adding …")
+is the reason the buttons wait, so they have no sentence of their own. A refusal shows the server's two sentences in
+`#add-model-input-error` (`role="alert"`; the field gets a red border, the
+text stays, the focus returns to the field); typing clears it. Lost contact
+shows "This page lost contact with the program. Start the program again,
+then reload this page."
+
+Step 2 (`found`, `adding`; the focus goes to the heading `#add-model-repo`):
+
+```
+Qwen/Qwen3-0.6B                (" (v1)" after it for another revision)
+Chat model (qwen3). Download size 1.5 GB. Memory use not known.
+Name in this program  [ Qwen3 0.6B                ]
+Licence on Hugging Face: apache-2.0.  View the licence
+> More details        (closed: "Version: main" and "<file> · <size>" per file)
+                           [Back] [Add to list] [Add and download]
+```
+
+- The size reads "Download size at least 1.5 GB." when the Hub gave no size
+  for some file, "Download size not known." without any; a size below half a
+  megabyte reads "under 1 MB". The page shows no memory estimate.
+- `#add-model-licence` is the server's `licence` sentence ("No licence is
+  stated on Hugging Face." without one); the link `#add-model-licence-link`
+  opens `https://huggingface.co/<repo>` in a new tab: "View the licence", or
+  "View the model page" when no licence is stated. The page never guesses a
+  licence class.
+- When `licence_is_open` is false: `#add-model-accept` "I have read this
+  model's licence on Hugging Face and I accept it." Both Add buttons stay
+  disabled with "Accept the licence first." until it is ticked; the add sends
+  `licence_accepted`. With no licence stated (`licence_tag` null) the box reads
+  "No licence is stated on Hugging Face. I have looked at the model page and I
+  accept the risk of using this model." and the reason "Tick the box about the
+  model page first." The reason shows only in step 2 (`found`, `adding`).
+- `gated`: `#add-model-gated` "Hugging Face shares this model only with
+  accounts that accepted its terms. This program uses the HF_TOKEN it was
+  started with." (the check succeeds for a gated model only with that token).
+- `#add-model-name` starts with `suggested_name`; the page checks the
+  server's rule before sending and shows the server's sentence ("The name
+  must have 1 to 80 characters, with no line breaks, control characters or
+  text-direction marks. Type another name.") in `#add-model-name-error`.
+- Enter in the name field does nothing (it is outside the form; no button is
+  the obvious default).
+- Back returns to step 1 with the text kept. "Add to list" sends
+  `POST /api/added-models`; "Add and download" also `"download": true`, and
+  the download is followed as one started in the pane (Activity row,
+  progress in the pane; it becomes Chat's model when it ends). While adding,
+  `#add-model-status` reads "Adding <name>…"; Back and both Add buttons wait,
+  the name field is read-only and the box disabled. The add is never
+  cancelled: when the user closes the dialog (Escape, ×, phone Back) while it
+  runs, the download is still followed and "<name> was added." still
+  announced ("<name> was not added. " and the server's sentence on a
+  refusal). After success the dialog
+  closes, the pane of the new model opens (`#checkpoints/<task>/<id>`, `all`
+  when the list showed All; the focus goes to its heading) and "<name> was
+  added." is announced (" Download <name> started." after it).
+- A refusal of the add: `name_invalid` under the name (focus there),
+  `licence_not_accepted` under the box (`#add-model-accept-error`; under the
+  result when the box is hidden), any other (Hub errors of the new
+  check, `already_listed`, `added_models_not_saved`) in `#add-model-error`
+  under the result, the focus back on the pressed button; what the user
+  typed stays. The fields in error get `aria-invalid="true"`.
+
+Already listed (`listed`): the heading and facts, then `#add-model-listed`
+"<name> is already in the list." with [Back] and [Show it], which opens that
+model's pane (reading the list first when another tab added it); no name field, no Add buttons.
+
+Routes: `#checkpoints` (task All), `#checkpoints/<task>` (that task chosen;
+coming from another screen also empties the search: the "More models" links
+and the panel link), `#checkpoints/<task>/<id>` and `#checkpoints/all/<id>`
+(that task, or All, chosen; also opens the pane of that entry's group,
+whatever the filters show; rows and Activity's download rows). An id that
+does not decode counts as none. `#checkpoints/add` opens the add dialog over
+the list as it is (task, search and pane stay). `?rescan=1` goes out when the
+screen opens from another screen, not on a move inside it.
+
+## Wording rules for visible text
+
+- "Model" for a checkpoint. "Download", "Continue download", "Delete", "Stop",
+  "Cancel download": the button names the action. "Download" means fetching a
+  model only; an output file is saved with "Save" ("Save image", "Save clip").
+  "Stop" ends a generation or a load everywhere (buttons, rows, "… was
+  stopped."); "Cancel download" only a download.
+- The word "job" is not shown: the panel and the indicator are "Activity"
+  ("Nothing is running", "Stop <title>"); sentences say "the program did not
+  start it", "while <name> is busy".
+- One wording for a model's state, on the Models rows and pane: "Not
+  downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%",
+  "Downloaded", "Loading into memory", "Downloaded · in memory now"; the
+  model choice marks the one in memory with " (in memory)". Home tiles keep
+  "Needs a download" / "Ready" / "Downloading · 42%".
+- "Memory", not "RAM". "Part 3 of 7", not file names. "Reading the model
+  (part 1 of 3)", not network names. "Recent images", "Recent clips".
+- Queued text starts with a capital: "Starts after Image · cat", "Starts soon".
+- A licence line is the catalogue's whole sentence, shown only when there is one.
+- Each Advanced field has one short hint under it, tied by `aria-describedby`.
+- The model choice and the line about the model in memory use the model's name.
+- Sentence case. No exclamation marks. No "please".
+- Sizes: MB below 1 GB, otherwise GB with one decimal below 10 GB. Durations:
+  "0:06" for clips and elapsed time, "about 40 s left" / "about 2 min left" for an ETA.
+- A missing-checkpoint title is "<Screen> needs a model" (Speak: "a voice model").
+- An error is two sentences: what happened; what to do next. It names the
+  button to press with the label the button has.
+- Technical terms (tokens, top-p, guidance, seed, steps) appear only inside
+  Advanced, in the stats line under a reply, and in progress text. Two
+  exceptions outside Advanced: the seed line under a result ("Seed 123456",
+  "Use this seed") and the step count and sampler in an image's caption
+  ("25 steps · DPM++ 2M Karras"). Samplers keep their common names ("Euler",
+  "DPM++ 2M"), the ones other image programs show; the first option is
+  "Model's own", so a beginner can leave the choice alone.
+  Speed and memory names "4-bit", "8-bit", "32-bit", "graphics card" and
+  "CPU", each with its one-line hint; "prefill" and "tokens" stay in its
+  Advanced.
+- The negative prompt is labelled "Leave out of the image".
+
+## What the server must provide for this design
+
+- Per catalogue entry: id, display name, task, size in bytes, description, state,
+  and a flag for the recommended checkpoint of each task; for a catalogue of
+  thousands of entries also group and group name, variant (size), maker,
+  licence kind (open, non-commercial, research, other) and whether the user
+  added it. The list without state comes once (`GET /api/catalogue`, cached
+  by its `catalogue_version`); the states come apart, only for the entries
+  that are not missing (`GET /api/checkpoint-states`, `?rescan=1` at page
+  load and when the Models screen opens from another screen); voices, sizes, limits and defaults
+  per entry on request (`GET /api/checkpoints/<id>`, for the model each task
+  screen uses).
+- Per image checkpoint: up to three size presets (name, width, height).
+- Per speech checkpoint: the voice list (id, name, accent, gender).
+- Download progress: fraction, bytes done and total, current file name, file i of n, ETA.
+- Load progress: one phase line at a time, including the name of the checkpoint the server unloaded.
+- Process RAM in use and total RAM; checkpoint folder path, bytes used, bytes free.
+- Per chat reply: token count and tokens per second (the usage chunk). For a
+  model whose defaults say `"reasoning": true`, the client splits a leading
+  reasoning section from the answer at the first `</think>` outside a fenced
+  code block (an opening `<think>` is optional, because Qwen thinking
+  templates put it in the prompt).
+- Add a model from Hugging Face (chat only; `webui/README.md`, "Models the
+  user adds", has the examples and every sentence). The dialog asks for one
+  text, the model name or the address of its Hugging Face page, and sends it
+  as it was typed:
+  - `POST /api/hub/inspect` `{"model"}` reads the repository and changes
+    nothing. `checkpoint`: `repo` (the Hub's spelling), `revision`, `task`
+    (`chat`), `family`, `model_type`, `maker` (the owner), `files`
+    (`[{file, size_bytes}]`, size null when unknown), `size_bytes`, `gated`,
+    `licence_tag` (null when none is stated), `licence_is_open`, `licence`
+    (the sentence the entry will show), `suggested_name` (to prefill the
+    name field) and `already_listed` (null or `{id, name, added_by_user}`:
+    the dialog offers to open that entry instead of adding).
+  - `POST /api/added-models` `{"model", "name"?, "licence_accepted"?,
+    "download"?}` inspects again and lists the model. The dialog shows the
+    licence and a box to accept it when `licence_is_open` is false (no
+    stated licence included) and sends `licence_accepted` true once ticked;
+    `download` true also starts the download. Reply `{now_ms,
+    catalogue_version, job, checkpoint}`: `checkpoint` is the entry as
+    `GET /api/checkpoints/<id>` gives it (`added_by_user` true, `id`
+    `added.<owner>.<name>[.<rev>]`, a group of its own); the store re-reads
+    `/api/catalogue` for the new `catalogue_version`.
+  - `POST /api/added-models/<id>` `{"name"}` renames, at any time.
+    `DELETE /api/added-models/<id>` with optional `{"keep_files": true}`
+    removes it, deleting its files unless told to keep them; refused while
+    it downloads, loads or is loaded (unload first, as for Delete). Shipped
+    entries are refused for both.
+  - `error.code` values with their two-sentence `message`: `invalid_repo`
+    (400), `repo_not_found` (404), `gated` (403; the user accepts the terms
+    on the Hub, sets HF_TOKEN and starts the program again),
+    `unsupported_architecture` (422, names the `model_type`),
+    `no_readable_weights` (422), `not_chat_model` (422), `no_tokenizer`
+    (422), `hub_unreachable` (502), `hub_error` (502), `hub_busy` (429: two
+    checks run already), `name_invalid` (400: 1 to 80 characters, no control
+    characters or text-direction marks), `licence_not_accepted` (400), `already_listed` (409),
+    `not_added_by_user` (409), `in_use` (409), `downloading` (409),
+    `unsafe_path` (409), `added_models_not_saved` (500), `unknown_field` and
+    `invalid_field` (400). An inspect takes up to a few seconds (three Hub
+    requests at most, 15 s per read before `hub_unreachable`), so the dialog
+    shows that it is reading.

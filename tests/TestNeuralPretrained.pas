@@ -23,7 +23,8 @@ uses
   neuralvolume, neuralnetwork, neuralsafetensors, neuraltorchbin,
   neuralgguf, neuralmxfp4, neuralnf4, neuralpretrained, neuralhftokenizer, neuralaudio,
   neuralg2p, neuralfit,
-  neuralchatengine, neuralchat, neuralkokorosession, neuraldecisionheads,
+  neuralchatengine, neuralchat, neuralkokorosession, neuralmusicgensession,
+  neuraldecisionheads,
   neuraldecode, neuraldiffusion, neuralthread, neuralimageresize,
   neuralgemma4mm;
 
@@ -68,6 +69,12 @@ type
     // The latents after every step (SDCaptureEveryStep).
     FSDStepLatents: TNNetVolumeList;
     function FixturePath(const FileName: string): string;
+    // TMusicGenSession on the committed tiny_musicgen* fixtures.
+    function CreatePicoMusicGenSession(): TMusicGenSession;
+    // Runs the pico T5 encoder on Ids into EncStates; Config is the MusicGen
+    // config read by the session.
+    procedure EncodeMusicGenPrompt(const Ids: array of integer;
+      EncStates: TNNetVolume; out Config: TMusicGenConfig);
     // Decodes every case of tiny_cogvideox_vae_io.json's CasesKey array with
     // TCogVideoXVaeDecoder (tiled when the case has tile settings); each must
     // match diffusers < 1e-4.
@@ -1112,6 +1119,10 @@ type
     // TKokoroSession on a copy of the tiny fixture with the G2P subsets in
     // <folder>/misaki: two text lines, a voice switch to b*, refused switches.
     procedure TestKokoroSessionLinesAndVoiceSwitch;
+    // OnChunk and OnStage on the tiny fixture: call counts and counts passed;
+    // an exception raised in either ends the call and the next call matches.
+    // Text without words raises EKokoroNoWords.
+    procedure TestKokoroTinyChunkAndStageEvents;
     // Stage-C generator and the iSTFT on the real snapshot vs the real dump,
     // with its weight and peak buffer bytes and RSS; opt-in
     // (NEURAL_KOKORO82M_REAL_HEAVY=1).
@@ -2082,6 +2093,28 @@ begin
   if not FileExists(Result) then
     Fail('Fixture not found: ' + FileName +
       ' (run python3 tools/gpt2_tiny_fixture.py from the repo root).');
+end;
+
+function TTestNeuralPretrained.CreatePicoMusicGenSession(): TMusicGenSession;
+begin
+  Result := TMusicGenSession.Create(MusicGenPicoFixtureOptions(
+    ExtractFilePath(FixturePath('tiny_musicgen.safetensors'))));
+end;
+
+procedure TTestNeuralPretrained.EncodeMusicGenPrompt(
+  const Ids: array of integer; EncStates: TNNetVolume;
+  out Config: TMusicGenConfig);
+var
+  Session: TMusicGenSession;
+begin
+  Session := CreatePicoMusicGenSession();
+  try
+    Session.LoadTextEncoder(Length(Ids));
+    Session.EncodeText(Ids, EncStates);
+    Config := Session.MusicGenConfig;
+  finally
+    Session.Free;
+  end;
 end;
 
 function TTestNeuralPretrained.WriteTempSafeTensors(const HeaderJson: string;
@@ -29792,34 +29825,6 @@ begin
   end;
 end;
 
-// A /proc/self/status field in kB (VmRSS, VmHWM); -1 when unreadable.
-function ProcessStatusKB(const FieldName: string): int64;
-var
-  StatusLines: TStringList;
-  LinePos: integer;
-  FieldText: string;
-begin
-  Result := -1;
-  StatusLines := TStringList.Create;
-  try
-    try
-      StatusLines.LoadFromFile('/proc/self/status');
-    except
-      exit;
-    end;
-    for LinePos := 0 to StatusLines.Count - 1 do
-      if Pos(FieldName + ':', StatusLines[LinePos]) = 1 then
-      begin
-        FieldText := Trim(Copy(StatusLines[LinePos], Length(FieldName) + 2,
-          MaxInt));
-        Result := StrToInt64Def(Trim(Copy(FieldText, 1, Pos(' ', FieldText))),
-          -1);
-      end;
-  finally
-    StatusLines.Free;
-  end;
-end;
-
 procedure TTestNeuralPretrained.TestKokoroRealStageCDecoderParity;
 var
   ReferenceFile: string;
@@ -30434,6 +30439,137 @@ begin
     F0Curve.Free; NCurve.Free;
     DecoderFeatures.Free; HarmonicSpectrum.Free;
     Reference.Free;
+    Kokoro.Free;
+  end;
+end;
+
+type
+  // Counts TNNetKokoro.OnChunk / OnStage calls; raises at one of them.
+  TKokoroEventProbe = class
+  public
+    ChunkCalls, StageCalls, LastChunkCount, BadStageCounts: integer;
+    ChunkCountMismatch: boolean;
+    RaiseAtChunk, RaiseAtStageCall: integer;   // -1 = never
+    constructor Create;
+    procedure Reset;
+    procedure Chunk(ChunkIndex, ChunkCount: integer);
+    procedure Stage(StageIndex, StageCount: integer);
+  end;
+
+constructor TKokoroEventProbe.Create;
+begin
+  inherited Create;
+  Reset;
+end;
+
+procedure TKokoroEventProbe.Reset;
+begin
+  ChunkCalls := 0;
+  StageCalls := 0;
+  LastChunkCount := -1;
+  BadStageCounts := 0;
+  ChunkCountMismatch := false;
+  RaiseAtChunk := -1;
+  RaiseAtStageCall := -1;
+end;
+
+procedure TKokoroEventProbe.Chunk(ChunkIndex, ChunkCount: integer);
+begin
+  if ChunkIndex <> ChunkCalls then ChunkCountMismatch := true;
+  if (LastChunkCount >= 0) and (LastChunkCount <> ChunkCount) then
+    ChunkCountMismatch := true;
+  LastChunkCount := ChunkCount;
+  Inc(ChunkCalls);
+  if ChunkIndex = RaiseAtChunk then raise EAbort.Create('stop at chunk');
+end;
+
+procedure TKokoroEventProbe.Stage(StageIndex, StageCount: integer);
+begin
+  if (StageCount <> KokoroSynthesisStageCount) or
+    (StageIndex <> StageCalls mod 3 + 1) then Inc(BadStageCounts);
+  Inc(StageCalls);
+  if StageCalls = RaiseAtStageCall then raise EAbort.Create('stop at stage');
+end;
+
+procedure TTestNeuralPretrained.TestKokoroTinyChunkAndStageEvents;
+const
+  cLongText = 'The quick brown fox jumps over the lazy dog.' + #10#10 +
+    'The sunflowerfield.';
+var
+  Kokoro: TNNetKokoro;
+  Voice: TKokoroVoicePack;
+  Audio, Expected: TNNetVolume;
+  Report: TKokoroTextReport;
+  Probe: TKokoroEventProbe;
+  IsRaised: boolean;
+begin
+  Kokoro := CreateTinyKokoro();
+  Voice := LoadKokoroVoicePack(FixturePath('tiny_kokoro82m' +
+    DirectorySeparator + 'voices' + DirectorySeparator + 'af_heart.pt'),
+    Kokoro.Config.StyleDim);
+  Audio := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  Probe := TKokoroEventProbe.Create;
+  try
+    Kokoro.EnglishDictionaryDir := ExtractFileDir(FixturePath('g2p_english' +
+      DirectorySeparator + 'us_gold.json'));
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Expected, Report);
+    AssertTrue('several chunks', Length(Report) >= 3);
+    Kokoro.OnChunk := @Probe.Chunk;
+    Kokoro.OnStage := @Probe.Stage;
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    AssertEquals('one OnChunk call per chunk', Length(Report), Probe.ChunkCalls);
+    AssertEquals('ChunkCount passed', Length(Report), Probe.LastChunkCount);
+    AssertFalse('chunk index and count consistent', Probe.ChunkCountMismatch);
+    AssertEquals('three OnStage calls per chunk', 3 * Length(Report),
+      Probe.StageCalls);
+    AssertEquals('stage index 1..3 of KokoroSynthesisStageCount', 0,
+      Probe.BadStageCounts);
+    AssertEquals('events do not change the audio', 0,
+      MaxAbsVolumeDiff(Expected, Audio), 0);
+    // An exception in OnChunk at chunk 1 ends the call; the next call works.
+    Probe.Reset;
+    Probe.RaiseAtChunk := 1;
+    IsRaised := false;
+    try
+      Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    except
+      on E: EAbort do IsRaised := true;
+    end;
+    AssertTrue('OnChunk exception ends SynthesizeText', IsRaised);
+    AssertEquals('stopped before chunk 1 ran', 2, Probe.ChunkCalls);
+    Probe.Reset;
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    AssertEquals('after the chunk stop: same audio', 0,
+      MaxAbsVolumeDiff(Expected, Audio), 0);
+    // An exception in OnStage (after stage B of chunk 0) ends the call too.
+    Probe.Reset;
+    Probe.RaiseAtStageCall := 2;
+    IsRaised := false;
+    try
+      Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    except
+      on E: EAbort do IsRaised := true;
+    end;
+    AssertTrue('OnStage exception ends SynthesizeText', IsRaised);
+    AssertEquals('stopped inside chunk 0', 1, Probe.ChunkCalls);
+    Probe.Reset;
+    Kokoro.SynthesizeText(cLongText, Voice, 1.0, Audio, Report);
+    AssertEquals('after the stage stop: same audio', 0,
+      MaxAbsVolumeDiff(Expected, Audio), 0);
+    Kokoro.OnChunk := nil;
+    Kokoro.OnStage := nil;
+    IsRaised := false;
+    try
+      Kokoro.SynthesizeText('   ', Voice, 1.0, Audio, Report);
+    except
+      on E: EKokoroNoWords do IsRaised := true;
+    end;
+    AssertTrue('text without words raises EKokoroNoWords', IsRaised);
+  finally
+    Probe.Free;
+    Expected.Free;
+    Audio.Free;
     Kokoro.Free;
   end;
 end;
@@ -31566,56 +31702,39 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenTextWiring;
 
-  // Runs the full text->audio pipeline for a prompt id sequence and returns
-  // the generated code stack and the synthesized waveform.
+  // Runs the full text->audio pipeline (TMusicGenSession, un-cached greedy
+  // decode) for a prompt id sequence; returns the code stack and the waveform.
   procedure RunPipeline(const Ids: array of integer; NumFrames: integer;
     out Codes: TNNetIntArr2D; out Waveform: TNeuralFloatDynArr);
   var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Model: TMusicGenModel;
-    Config: TMusicGenConfig;
-    Codec: TEnCodecModel;
-    CodecCfg: TEnCodecConfig;
-    Tokens, EncStates: TNNetVolume;
-    EncSeq, DecSeq, i: integer;
+    Session: TMusicGenSession;
+    Request: TMusicGenRequest;
+    EncStates, Audio: TNNetVolume;
+    SamplePos: integer;
   begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil; Model := nil; Codec := nil;
-    Tokens := TNNetVolume.Create;
+    Session := CreatePicoMusicGenSession();
     EncStates := TNNetVolume.Create;
+    Audio := TNNetVolume.Create;
     try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
+      Request := DefaultMusicGenRequest();
+      Request.UseCache := false;
+      Session.LoadTextEncoder(Length(Ids));
+      Session.EncodeText(Ids, EncStates);
       AssertEquals('T5 d_model == MusicGen text_d_model',
-        Config.TextDModel, EncStates.Depth);
-      DecSeq := NumFrames + Config.NumCodebooks - 1 + 1;
-      Model := BuildMusicGenFromSafeTensors(
-        FixturePath('tiny_musicgen.safetensors'), Config, EncSeq, DecSeq,
-        {pTrainable=}false, FixturePath('tiny_musicgen_config.json'));
-      Model.Generate(EncStates, NumFrames, Codes);
-
-      Codec := BuildEnCodecFromSafeTensors(
-        FixturePath('tiny_musicgen_encodec.safetensors'), CodecCfg,
-        FixturePath('tiny_musicgen_encodec_config.json'));
+        Session.MusicGenConfig.TextDModel, EncStates.Depth);
+      Session.LoadMusicGenModel(Length(Ids), NumFrames);
+      Session.GenerateCodes(EncStates, NumFrames, Request, Codes);
+      Session.LoadCodec();
       AssertTrue('EnCodec has >= K quantizers for the code stack',
-        Codec.NumCodebooks >= Config.NumCodebooks);
-      Codec.DecodeCodesToAudio(Codes, Waveform, Config.NumCodebooks);
+        Session.Codec.NumCodebooks >= Session.MusicGenConfig.NumCodebooks);
+      Session.DecodeCodes(Codes, Audio);
+      SetLength(Waveform, Audio.Size);
+      for SamplePos := 0 to Audio.Size - 1 do
+        Waveform[SamplePos] := Audio.FData[SamplePos];
     finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Model.Free;
-      Codec.Free;
-      Tokens.Free;
+      Session.Free;
       EncStates.Free;
+      Audio.Free;
     end;
   end;
 
@@ -31667,35 +31786,6 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenCFG;
 
-  // Encodes Ids through the real T5 text encoder into EncStates.
-  procedure EncodePrompt(const Ids: array of integer; EncStates: TNNetVolume;
-    out Config: TMusicGenConfig);
-  var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Tokens: TNNetVolume;
-    EncSeq, i: integer;
-  begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil;
-    Tokens := TNNetVolume.Create;
-    try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
-    finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Tokens.Free;
-    end;
-  end;
-
 const
   NumFrames = 6;
 var
@@ -31712,10 +31802,10 @@ begin
   Zero := TNNetVolume.Create;
   Model := nil;
   try
-    EncodePrompt([3, 8, 1, 5, 2], Cond, Config);
+    EncodeMusicGenPrompt([3, 8, 1, 5, 2], Cond, Config);
     // A DIFFERENT prompt provides a non-trivial unconditional condition so the
     // blend demonstrably shifts the argmax.
-    EncodePrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
+    EncodeMusicGenPrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
     Zero.ReSize(Cond.SizeX, Cond.SizeY, Cond.Depth);
     Zero.Fill(0);
 
@@ -31772,34 +31862,6 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenGenerateEx;
 
-  procedure EncodePrompt(const Ids: array of integer; EncStates: TNNetVolume;
-    out Config: TMusicGenConfig);
-  var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Tokens: TNNetVolume;
-    EncSeq, i: integer;
-  begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil;
-    Tokens := TNNetVolume.Create;
-    try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
-    finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Tokens.Free;
-    end;
-  end;
-
 const
   NumFrames = 6;
 var
@@ -31816,7 +31878,7 @@ begin
   SampK1 := nil;
   SampTemp := nil;
   try
-    EncodePrompt([3, 8, 1, 5, 2], Cond, Config);
+    EncodeMusicGenPrompt([3, 8, 1, 5, 2], Cond, Config);
     DecSeq := NumFrames + Config.NumCodebooks - 1 + 1;
     Model := BuildMusicGenFromSafeTensors(
       FixturePath('tiny_musicgen.safetensors'), Config, Length([3, 8, 1, 5, 2]),
@@ -31879,34 +31941,6 @@ end;
 
 procedure TTestNeuralPretrained.TestMusicGenGuidedCache;
 
-  procedure EncodePrompt(const Ids: array of integer; EncStates: TNNetVolume;
-    out Config: TMusicGenConfig);
-  var
-    T5Enc, T5Dec: TNNet;
-    T5Cfg: TT5Config;
-    Tokens: TNNetVolume;
-    EncSeq, i: integer;
-  begin
-    EncSeq := Length(Ids);
-    T5Enc := nil; T5Dec := nil;
-    Tokens := TNNetVolume.Create;
-    try
-      BuildT5FromSafeTensors(FixturePath('tiny_musicgen_t5enc.safetensors'),
-        T5Enc, T5Dec, T5Cfg, EncSeq, 1, {pTrainable=}false,
-        FixturePath('tiny_musicgen_t5enc_config.json'));
-      Tokens.ReSize(EncSeq, 1, 1);
-      for i := 0 to EncSeq - 1 do Tokens.FData[i] := Ids[i];
-      T5Enc.Compute(Tokens);
-      EncStates.Copy(T5Enc.GetLastLayer.Output);
-      Config := ReadMusicGenConfigFromJSONFile(
-        FixturePath('tiny_musicgen_config.json'));
-    finally
-      T5Enc.Free;
-      T5Dec.Free;
-      Tokens.Free;
-    end;
-  end;
-
 const
   NumFrames = 6;
 var
@@ -31922,8 +31956,8 @@ begin
   Zero := TNNetVolume.Create;
   Model := nil;
   try
-    EncodePrompt([3, 8, 1, 5, 2], Cond, Config);
-    EncodePrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
+    EncodeMusicGenPrompt([3, 8, 1, 5, 2], Cond, Config);
+    EncodeMusicGenPrompt([9, 0, 4, 7, 6], Uncond, Cfg2);
     Zero.ReSize(Cond.SizeX, Cond.SizeY, Cond.Depth);
     Zero.Fill(0);
 
