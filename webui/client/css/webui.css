@@ -307,6 +307,18 @@ h1[tabindex="-1"]:focus {
   display: block;
 }
 
+/* Bootstrap's blue is below 4.5:1 contrast on the dark grey of the chat list. */
+[data-bs-theme="dark"] .btn-outline-primary {
+  --bs-btn-color: var(--bs-primary-text-emphasis);
+  --bs-btn-border-color: var(--bs-primary-text-emphasis);
+}
+
+/* Bootstrap's red is below 4.5:1 contrast on the dark red of an error alert. */
+[data-bs-theme="dark"] .btn-outline-danger {
+  --bs-btn-color: var(--bs-danger-text-emphasis);
+  --bs-btn-border-color: var(--bs-danger-text-emphasis);
+}
+
 /* Bootstrap's grey outline text is below 4.5:1 contrast on the dark background. */
 [data-bs-theme="dark"] .btn-outline-secondary {
   --bs-btn-color: #ced4da;
@@ -477,6 +489,7 @@ h1[tabindex="-1"]:focus {
 .app-status {
   grid-area: status;
   display: flex;
+  align-items: center;
   gap: 1.25rem;
   padding: 0.3rem 1rem;
   overflow: hidden;
@@ -485,6 +498,23 @@ h1[tabindex="-1"]:focus {
   color: var(--bs-secondary-color);
   font-size: 0.78rem;
   white-space: nowrap;
+}
+
+/* The theme toggle, at the right end of the status line. */
+.app-status-theme {
+  margin-left: auto;
+  flex: none;
+  min-height: 1.5rem;
+  padding: 0 0.4rem;
+  font-size: inherit;
+  color: var(--bs-body-color);
+}
+
+/* On a phone the toggle shares the line with the name of the model in memory. */
+@media (max-width: 575.98px) {
+  .app-status {
+    gap: 0.75rem;
+  }
 }
 
 .app-status-item {
@@ -1011,7 +1041,7 @@ h1[tabindex="-1"]:focus {
 
 [data-bs-theme="dark"] .hljs-comment,
 [data-bs-theme="dark"] .hljs-quote {
-  color: #8b949e;
+  color: #9198a1;
 }
 
 [data-bs-theme="dark"] .hljs-keyword,
@@ -1280,6 +1310,11 @@ h1[tabindex="-1"]:focus {
 .size-options small {
   font-size: 0.75rem;
   opacity: 0.85;
+}
+
+/* Faded, the pixel size of the chosen button is below 4.5:1 on Bootstrap's dark grey. */
+[data-bs-theme="dark"] .size-options small {
+  opacity: 1;
 }
 
 .size-shape {

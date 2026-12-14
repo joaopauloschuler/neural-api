@@ -514,7 +514,6 @@
       tile.setAttribute('data-state', availability.state);
       var entry = availability.entry;
       webui.fillFields(tile, {
-        size: entry ? webui.formatBytes(entry.size_bytes) : '',
         percent: availability.state === 'downloading' ? webui.formatPercent(store.progress(entry).fraction || 0) : ''
       });
     });

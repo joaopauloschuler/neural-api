@@ -1,12 +1,14 @@
 <!DOCTYPE html>
-<html lang="en" data-bs-theme="light">
+<html lang="en" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#212529">
 <title>CAI Neural API</title>
 <link rel="stylesheet" href="vendor/bootstrap-5.3.9/css/bootstrap.min.css">
 <link rel="stylesheet" href="css/webui.css">
+<script src="js/webui-theme.js"></script>
 </head>
 <body>
 
@@ -87,7 +89,7 @@
               <span class="home-tile-description">Ask questions and get written answers.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
@@ -99,7 +101,7 @@
               <span class="home-tile-description">Turn text into a spoken voice.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
@@ -111,7 +113,7 @@
               <span class="home-tile-description">Describe a tune and hear it.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
@@ -123,7 +125,7 @@
               <span class="home-tile-description">Describe a picture and see it.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
@@ -599,6 +601,7 @@
   <footer class="app-status" id="status-line" aria-label="Status">
     <span class="app-status-item"><span class="app-status-label">In memory:</span> <span id="status-loaded-checkpoint">nothing</span></span>
     <span class="app-status-item"><span class="app-status-label">Memory:</span> <span id="status-ram"></span></span>
+    <button type="button" class="text-button app-status-theme" id="theme-toggle">Light colours</button>
   </footer>
 
 </div>

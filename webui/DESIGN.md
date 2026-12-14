@@ -12,7 +12,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | --- | --- |
 | `client/index.html` | All six screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
-| `client/js/webui-shell.js` | Screen switching from the URL hash; sets `data-bs-theme` from the system colour mode |
+| `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
+| `client/js/webui-shell.js` | Screen switching from the URL hash |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
@@ -109,12 +110,33 @@ program."; the details go to the browser console or the program's output.
 | `#job-announcer` | Visually hidden `aria-live` text: write one sentence when a job starts, finishes or fails |
 | `#status-loaded-checkpoint` | Name of the checkpoint in memory, or "nothing" |
 | `#status-ram` | Memory used by the server process and total memory, "1.4 of 16 GB", after the label "Memory:" |
+| `#theme-toggle` | Text button at the right end of the status line: "Light colours" while the page is dark, "Dark colours" while it is light; the label names the action, so it has no `aria-pressed`. See "Colours" |
 | `#connection-lost` | Remove `hidden` when a request cannot reach the server (a slow answer alone does not count); `role="alert"`, its text is set again so it is spoken. `#connection-retry` reloads the page |
 | `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it. When it closes, the focus goes back to the element that had it, unless the caller moved it |
 
 Icons are decorative: every `svg.icon` has `aria-hidden="true"`; the text or
 `aria-label` beside it names the action. Smooth scrolling and the Home tile
 transition stop when the system asks for reduced motion.
+
+### Colours
+
+The page uses Bootstrap's dark theme by default (`data-bs-theme="dark"` in
+`index.html`, so it is dark even before any script runs); the light theme is
+Bootstrap's own. The user switches with `#theme-toggle`; `webui-theme.js`
+stores the choice in `localStorage` key `webui.theme` (`dark` or `light`;
+anything else means `dark`) and applies it from `<head>`, so a reload paints the
+stored theme first. The system's colour setting is not followed.
+`<meta name="theme-color">` follows the theme (`#212529`, Bootstrap's dark page
+colour, / `#ffffff`).
+
+New styles take colours from the Bootstrap variables, never fixed colours, so
+both themes work. A colour for the dark theme alone goes in a
+`[data-bs-theme="dark"]` rule; those in `webui.css` lift text that Bootstrap's
+dark theme leaves below 4.5:1 contrast: `.btn-outline-secondary` (`#ced4da`
+text), `.btn-outline-primary` (`--bs-primary-text-emphasis`, "New chat" on the
+grey chat list), `.btn-outline-danger` (`--bs-danger-text-emphasis`, "Reset chat
+storage" inside a red alert), the pixel size on the chosen image size button
+(not faded), and highlight.js comments (`#9198a1` on the code background).
 
 ### Activity panel (`#jobs-panel`)
 
@@ -146,7 +168,7 @@ Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 | State | Tile shows |
 | --- | --- |
 | `ready` | "Ready": a checkpoint for the task is on disk |
-| `missing` | "Needs a download · <size>": `data-field="size"` is the size of the recommended checkpoint |
+| `missing` | "Needs a download" (no size: it depends on the model the user picks) |
 | `downloading` | "Downloading · <percent>": `data-field="percent"` |
 
 ## Screen states shared by Chat, Speak, Music, Image

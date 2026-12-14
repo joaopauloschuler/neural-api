@@ -1,4 +1,4 @@
-// Presentation only: shows the screen named by the URL hash and follows the system colour mode.
+// Presentation only: shows the screen named by the URL hash.
 (function () {
   'use strict';
 
@@ -32,14 +32,6 @@
     }
   }
 
-  var darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
-
-  function applyColourMode() {
-    document.documentElement.setAttribute('data-bs-theme', darkScheme.matches ? 'dark' : 'light');
-  }
-
-  applyColourMode();
-  darkScheme.addEventListener('change', applyColourMode);
   window.addEventListener('hashchange', function () {
     showScreenFromHash(true);
   });
