@@ -16,6 +16,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
 | `client/js/chat.js` | The Chat screen |
+| `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
@@ -266,6 +267,30 @@ apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>`, one per conversation, and
 `webui.chat.settings.v1`).
 
+### Speed and memory (`#engine-settings`)
+
+The settings panel `#chat-settings` sits at page level. Chat's button opens
+all of it, titled "Chat settings", with this section last, under its own
+heading. The link "Speed and memory settings" (`.engine-settings-link`, with
+the settings icon, between Advanced and Generate) on Music and Image opens
+the same panel with `data-scope="engine"`: titled "Speed and memory", only
+this section; the chat parts carry `data-settings-part="chat"`. One
+implementation serves both.
+
+| Element | Shows / sends |
+| --- | --- |
+| Intro line | "These settings apply to the whole program. A change applies to the next message, piece of music or image; anything running now finishes with the old settings." |
+| `engine-precision` radios | Legend "Model precision": "Smallest (4-bit)" "Uses the least memory; answers can be slightly less accurate.", "Balanced (8-bit)" "About twice the memory of 4-bit, closer to the original model.", "Full (32-bit)" "The original model; about 8 times the memory of 4-bit and the slowest."; then "Applies to Chat only; Music and Image models keep their own precision." Arrow keys move the choice; each choice is sent at once |
+| `#engine-use-graphics-card` | Switch "Use the graphics card", hint "Usually much faster. Also applies to Music and Image." Under it `#engine-graphics-card-state`: "This computer has no usable graphics card; the CPU is used." after a load found none, "This copy of the program was built without graphics card support; the CPU is used." (the switch is then unchecked and disabled), "In use: OpenCL on <platform> / <device>." after a load used it; empty before any load |
+| `#engine-advanced` | "Advanced", closed: `#engine-prefill-window` "Prefill window (tokens)", hint "Before it answers, Chat reads your message this many tokens (word pieces) at a time; more starts the answer sooner and uses more memory, 0 reads one at a time. On some models a value other than 16 keeps a second full copy of the model in memory."; `#engine-prefill-tail-window` "Prefill tail window (tokens)", hint "The few tokens left after those windows are read this many at a time: 0 chooses for you, 1 means one at a time, a larger number must be below the prefill window." A box is sent when it loses the focus or on Enter; an invalid one keeps a red border and `#engine-settings-invalid` says why ("Prefill window (tokens) under Advanced in Speed and memory cannot be 1: use 0 to read one token at a time."); nothing is sent |
+| `#engine-flag-note` | "The program was started with --cpu; a change here lasts until the program stops." while a start-up flag gave a value; else `hidden` |
+| `#engine-reload-note` | "The model loads again with the next message." (from Music: "... with the next clip.", from Image: "... with the next image.") while the model in memory is one of that screen and was built with other settings; else `hidden`. It goes away by itself once the model loaded again |
+| `#engine-settings-error` | The server's sentence when a change was refused or could not be saved ("Prefill window must be 0 or a whole number from 2 to 256."); it stays until the next accepted change |
+| `#engine-settings-reset` | "Use the defaults": Smallest (4-bit), graphics card on, 16, 0 |
+
+The program keeps these settings (`<data>/engine-settings.json`), not the
+browser, so every tab and every browser sees the same values.
+
 Conversation row, `data-state`: `idle`, `renaming`.
 
 | Part | Shows / sends |
@@ -335,6 +360,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-prompt` | Description of the music; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#music-length`, `#music-length-value` | Range and default from the server's `limits` and `defaults` (5 to 30 seconds), shown as "10 seconds"; `#music-length-min`, `#music-length-max` show the ends ("5 s") |
 | `#music-length-hint` | "A longer clip takes longer to make." |
+| `.engine-settings-link` | "Speed and memory settings": opens the settings panel with only Speed and memory (see Chat). Image has the same link |
 | `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed, each with one hint: Guidance "How closely the result follows the description.", Top-k "Limits choices to the likeliest ones; lower is more predictable.", Temperature "Higher gives more surprising results.", Seed "The same seed and settings make the same result again.". A box left empty is not sent, so the model's default applies; its placeholder shows that default; `#music-advanced-help` says so in one line. Opens by itself when a remembered form holds values |
 | `#music-seed-random`, `#music-seed-fixed`, `#music-seed` | Radio pair; enable the number box only while Fixed is chosen |
 | `#music-progress-text` | "6 of 10 seconds of music made"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
@@ -430,6 +456,9 @@ used for Image." is announced.
   Advanced, in the stats line under a reply, and in progress text. Two
   exceptions outside Advanced: the seed line under a result ("Seed 123456",
   "Use this seed") and the step count in an image's caption ("25 steps").
+  Speed and memory names "4-bit", "8-bit", "32-bit", "graphics card" and
+  "CPU", each with its one-line hint; "prefill" and "tokens" stay in its
+  Advanced.
 - The negative prompt is labelled "Leave out of the image".
 
 ## What the server must provide for this design

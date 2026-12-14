@@ -46,7 +46,7 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuiimage, uwebuiselftest;
+  uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -105,7 +105,7 @@ var
   Server: TChatHTTPServer;
   Catalogue: TWebUICheckpointCatalogue;
   OutputStore: TWebUIOutputStore;
-  OutputsDir: string;
+  OutputsDir, SettingsFileNote: string;
   ArgPos, StaleTempCount, OrphanCount: integer;
 begin
   Args := TStringList.Create;
@@ -156,6 +156,8 @@ begin
   OrphanCount := OutputStore.RemoveOrphanFiles();
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+  SettingsFileNote := Handler.EngineSettings.LoadFromFile(
+    IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIEngineSettingsFile);
   if Opt.DebugEndpoints then Handler.AddFeature(TWebUIDebugFeature.Create);
   Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue,
     Opt.TestHubEndpoint));
@@ -175,6 +177,8 @@ begin
         ' computers can reach this program, and it has no login.', [Opt.Host]));
     WriteLn('Checkpoint folder: ', ExcludeTrailingPathDelimiter(HubGetCacheDir));
     WriteLn('Data folder:       ', Opt.DataDir);
+    WriteLn('Settings file:     ', Handler.EngineSettings.FileName);
+    if SettingsFileNote <> '' then WriteLn(SettingsFileNote);
     if StaleTempCount + OrphanCount > 0 then
       WriteLn('Outputs:           removed ', StaleTempCount + OrphanCount,
         ' unfinished file(s) of an earlier run');

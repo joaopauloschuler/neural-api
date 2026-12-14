@@ -40,7 +40,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
   neuralchathttp, neuralmusicgensession, neuralpretrained, neuralhfhub,
-  uwebuijobs, uwebuihttp;
+  uwebuioptions, uwebuijobs, uwebuihttp;
 
 const
   csWebUITaskNames: array[0..3] of string = ('chat', 'speech', 'music', 'image');
@@ -383,10 +383,12 @@ function CheckpointLoadFailureText(const Name, Reason: string): string;
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
 // Every catalogue load, on the compute lane: reserves Id (DELETE gets 409), then
-// Slot.EnsureLoaded with Loader; a plain sentence when it is not downloaded.
+// Slot.EnsureLoaded with Loader, Settings and Kinds; a sentence when not on disk.
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
-  const Id: string; Loader: TWebUICheckpointLoader): TWebUILoadedCheckpoint;
+  const Id: string; Loader: TWebUICheckpointLoader;
+  const Settings: TWebUIEngineSettingValues;
+  Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
 
 implementation
 
@@ -1840,7 +1842,9 @@ end;
 
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
-  const Id: string; Loader: TWebUICheckpointLoader): TWebUILoadedCheckpoint;
+  const Id: string; Loader: TWebUICheckpointLoader;
+  const Settings: TWebUIEngineSettingValues;
+  Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
 var
   Adapter: TWebUILoaderAdapter;
   ErrorText: string;
@@ -1858,7 +1862,7 @@ begin
     end;
     try
       if not IsResolved then raise Exception.Create(ErrorText);
-      Result := Slot.EnsureLoaded(Job, Id, @Adapter.Build);
+      Result := Slot.EnsureLoaded(Job, Id, @Adapter.Build, Settings, Kinds);
     finally
       Catalogue.Unreserve(Id);
     end;

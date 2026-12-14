@@ -294,18 +294,20 @@ var
   First: TWebUILoadedCheckpoint;
   Snapshot: TJSONObject;
   LoadFailed: boolean;
+  Defaults: TWebUIEngineSettingValues;
 begin
+  Defaults := WebUIDefaultEngineSettings();
   Snapshot := Slot.SnapshotJSON();
   Check((Snapshot.Get('state', '') = 'empty') and
     (Snapshot.Find('id') is TJSONNull), 'slot: starts empty (id null)');
   Snapshot.Free;
-  First := Slot.EnsureLoaded(Self, 'a', @Factory.Build);
+  First := Slot.EnsureLoaded(Self, 'a', @Factory.Build, Defaults, []);
   Check((First.Id = 'a') and (Slot.Current = First) and
     (Slot.LastUnloadedName = '') and (Factory.LastJob = Self),
     'slot: EnsureLoaded builds the first checkpoint; the factory gets the running job');
-  Check(Slot.EnsureLoaded(Self, 'a', @Factory.Build) = First,
+  Check(Slot.EnsureLoaded(Self, 'a', @Factory.Build, Defaults, []) = First,
     'slot: EnsureLoaded of the loaded id reuses it without the factory');
-  Slot.EnsureLoaded(Self, 'b', @Factory.Build);
+  Slot.EnsureLoaded(Self, 'b', @Factory.Build, Defaults, []);
   Check(SlotEventLog.CommaText = '"factory a","load a","unload a","factory b","load b"',
     'slot: the previous checkpoint is unloaded before the next is built (' +
     SlotEventLog.CommaText + ')');
@@ -320,7 +322,7 @@ begin
   Factory.FailNext := true;
   LoadFailed := false;
   try
-    Slot.EnsureLoaded(Self, 'c', @Factory.Build);
+    Slot.EnsureLoaded(Self, 'c', @Factory.Build, Defaults, []);
   except
     LoadFailed := true;
   end;
@@ -330,12 +332,12 @@ begin
     (Snapshot.Get('state', '') = 'empty'),
     'slot: a failed load leaves the slot empty after unloading the old one');
   Snapshot.Free;
-  Slot.EnsureLoaded(Self, 'd', @Factory.Build);
+  Slot.EnsureLoaded(Self, 'd', @Factory.Build, Defaults, []);
   Slot.Unload();
   Check((Slot.Current = nil) and (SlotEventLog[SlotEventLog.Count - 1] = 'unload d'),
     'slot: Unload frees the loaded checkpoint');
   // Left loaded on purpose: the job system's destructor must unload it.
-  Slot.EnsureLoaded(Self, 'e', @Factory.Build);
+  Slot.EnsureLoaded(Self, 'e', @Factory.Build, Defaults, []);
 end;
 
 constructor TCancelTargetJob.Create();
@@ -509,7 +511,8 @@ end;
 
 procedure TLoadAsJob.Execute();
 begin
-  BeginCheckpointLoad(Self, Catalogue, Slot, LoadId, @Loader.Load);
+  BeginCheckpointLoad(Self, Catalogue, Slot, LoadId, @Loader.Load,
+    WebUIDefaultEngineSettings(), []);
 end;
 
 // A free TCP port on 127.0.0.1 (bound once with port 0, then released); 0 on failure.
@@ -935,6 +938,15 @@ function RunWebUISelfTest(): integer;
     Opt: TWebUIOptions;
     IsParsed: boolean;
     ClientDir: string;
+
+    // The chat launch options of O's start values.
+    function LaunchOf(const O: TWebUIOptions): TChatOptions;
+    var
+      ErrorMsg: string;
+    begin
+      WebUIChatLaunchOptions(O, O.EngineSettings, Result, ErrorMsg);
+    end;
+
   begin
     ClientDir := FoundClientDir;
     if ClientDir = '' then ClientDir := '*';
@@ -966,21 +978,46 @@ function RunWebUISelfTest(): integer;
       'options: --client-dir without index.html is rejected');
     Check(ParseArgs(['--help'], '', Opt) and Opt.ShowHelp, 'options: --help');
     Check(ParseArgs([], ClientDir, Opt) and
-      (Opt.ChatOptions.WeightMode = cwmInt8) and Opt.ChatOptions.KVInt8 and
-      (Opt.ChatOptions.DefaultKVSlots = csChatServerDefaultKVSlots) and
-      (Opt.ChatOptions.CtxLen = 0) and (Opt.TestChatTokenDelayMs = 0),
-      'options: chat defaults are ChatServer''s (int8, KV int8, 4 slots)');
+      (LaunchOf(Opt).WeightMode = cwmInt4) and LaunchOf(Opt).KVInt8 and
+      (LaunchOf(Opt).DefaultKVSlots = csChatServerDefaultKVSlots) and
+      (LaunchOf(Opt).CtxLen = 0) and (Opt.TestChatTokenDelayMs = 0) and
+      LaunchOf(Opt).Gpu and (LaunchOf(Opt).PrefillWindow = 16) and
+      not LaunchOf(Opt).PrefillWindowSet and
+      (LaunchOf(Opt).PrefillTailWindow = 0) and (Opt.EngineSettingFlags = []),
+      'options: chat defaults are int4, the graphics card on, prefill window 16' +
+      ' (the engine''s default rule) and tail window 0, KV int8, 4 slots');
+    Check(ParseArgs(['--prefill-window', '16', '--prefill-tail-window', '0',
+      '--gpu', '--int4'], ClientDir, Opt) and
+      (Opt.EngineSettingFlags = [wesPrecision, wesUseOpenCL, wesPrefillWindow,
+      wesPrefillTailWindow]) and (Opt.EngineSettings.WeightMode = cwmInt4) and
+      Opt.EngineSettings.UseOpenCL and (Opt.EngineSettings.PrefillWindow = 16) and
+      (Opt.EngineSettings.PrefillTailWindow = 0) and
+      not LaunchOf(Opt).PrefillWindowSet,
+      'options: --prefill-window 16 --prefill-tail-window 0 --gpu --int4 are' +
+      ' engine setting flags');
+    Check(ParseArgs(['--prefill-window', '32', '--prefill-tail-window', '8'],
+      ClientDir, Opt) and (LaunchOf(Opt).PrefillWindow = 32) and
+      LaunchOf(Opt).PrefillWindowSet and (LaunchOf(Opt).PrefillTailWindow = 8),
+      'options: --prefill-window 32 reaches the engine as a typed window');
+    Check(not ParseArgs(['--prefill-window', '1'], ClientDir, Opt) and
+      (Pos('--prefill-window must be 0 or a whole number from 2 to 256',
+      Opt.ErrorMsg) > 0) and
+      not ParseArgs(['--prefill-window', '8', '--prefill-tail-window', '8'],
+      ClientDir, Opt) and (Pos('--prefill-tail-window must be', Opt.ErrorMsg) > 0)
+      and not ParseArgs(['--prefill-window', 'wide'], ClientDir, Opt),
+      'options: a prefill window of 1, a tail window not below the window and' +
+      ' a window that is not a number are rejected: ' + Opt.ErrorMsg);
     Check(ParseArgs(['--fp32', '--ctx', '2048', '--max-threads', '3', '--cpu',
       '--gpu-platform', '1', '--gpu-device', '2', '--test-chat-token-delay', '40'],
-      ClientDir, Opt) and (Opt.ChatOptions.WeightMode = cwmFP32) and
-      not Opt.ChatOptions.KVInt8 and (Opt.ChatOptions.CtxLen = 2048) and
-      (Opt.ChatOptions.MaxThreads = 3) and not Opt.ChatOptions.Gpu and
-      (Opt.ChatOptions.GpuPlatform = 1) and (Opt.ChatOptions.GpuDevice = 2) and
+      ClientDir, Opt) and (LaunchOf(Opt).WeightMode = cwmFP32) and
+      not LaunchOf(Opt).KVInt8 and (LaunchOf(Opt).CtxLen = 2048) and
+      (LaunchOf(Opt).MaxThreads = 3) and not LaunchOf(Opt).Gpu and
+      (LaunchOf(Opt).GpuPlatform = 1) and (LaunchOf(Opt).GpuDevice = 2) and
       (Opt.TestChatTokenDelayMs = 40),
       'options: chat flags --fp32 --ctx --max-threads --cpu --gpu-platform' +
       ' --gpu-device and --test-chat-token-delay');
     Check(ParseArgs(['--int4', '--kv-int8'], ClientDir, Opt) and
-      (Opt.ChatOptions.WeightMode = cwmInt4) and Opt.ChatOptions.KVInt8,
+      (LaunchOf(Opt).WeightMode = cwmInt4) and LaunchOf(Opt).KVInt8,
       'options: --int4 --kv-int8');
     Check(not ParseArgs(['--ctx', 'many'], ClientDir, Opt) and
       (Opt.ErrorMsg <> ''), 'options: a bad --ctx value is rejected');
@@ -2195,6 +2232,305 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // GET/POST /api/settings, the settings file across restarts, flag
+  // precedence and the OpenCL state; the reload is checked with the chat model.
+  procedure EngineSettingsChecks(const ClientDir: string);
+  var
+    Opt: TWebUIOptions;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    TempRoot, SettingsFile, BaseURL, Body, Headers, FileNote, FileText: string;
+    Code: integer;
+    IsRefused: boolean;
+    Reply: TJSONObject;
+    StartTick: QWord;
+
+    // A server with the options of Args whose settings file is SettingsFile;
+    // FileNote gets LoadFromFile's log line.
+    procedure StartServer(const Args: array of string);
+    begin
+      ParseArgs(Args, ClientDir, Opt);
+      Opt.Port := FindFreeLoopbackPort();
+      Opt.DataDir := TempRoot;
+      BaseURL := Format('http://127.0.0.1:%d', [Opt.Port]);
+      JobSystem := TWebUIJobSystem.Create(50);
+      Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+      FileNote := Handler.EngineSettings.LoadFromFile(SettingsFile);
+      ServerThread := TServerThread.Create(true);
+      ServerThread.FreeOnTerminate := false;
+      ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+      ServerThread.Start;
+      StartTick := GetTickCount64();
+      repeat
+        HttpCall('GET', BaseURL + '/api/settings', '', Code, Headers);
+        if Code = 200 then break;
+        Sleep(50);
+      until GetTickCount64() - StartTick > 3000;
+    end;
+
+    procedure StopServer();
+    begin
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      Handler.Free;
+      JobSystem.Free;
+    end;
+
+    // GET /api/settings into Reply.
+    procedure ReadSettings();
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/settings', '',
+        Code, Headers));
+    end;
+
+    // The JSON text of settings.<Name>.<Field> in Reply; '' when missing.
+    function SettingField(const Name, Field: string): string;
+    var
+      Node: TJSONData;
+    begin
+      Result := '';
+      if (Reply = nil) or not (Reply.Find('settings') is TJSONObject) or
+        not (Reply.Objects['settings'].Find(Name) is TJSONObject) then exit;
+      Node := Reply.Objects['settings'].Objects[Name].Find(Field);
+      if Node <> nil then Result := Node.AsJSON;
+    end;
+
+    // The four values in Reply: "int4,true,16,0".
+    function ValuesText(): string;
+    begin
+      Result := SettingField('precision', 'value') + ',' +
+        SettingField('use_graphics_card', 'value') + ',' +
+        SettingField('prefill_window', 'value') + ',' +
+        SettingField('prefill_tail_window', 'value');
+    end;
+
+    function GraphicsCardState(): string;
+    begin
+      Result := '';
+      if (Reply <> nil) and (Reply.Find('graphics_card') is TJSONObject) then
+        Result := Reply.Objects['graphics_card'].Get('state', '');
+    end;
+
+    function ReadFileText(): string;
+    begin
+      Result := '';
+      if not FileExists(SettingsFile) then exit;
+      with TStringList.Create do
+      try
+        LoadFromFile(SettingsFile);
+        Result := Text;
+      finally
+        Free;
+      end;
+    end;
+
+  begin
+    Reply := nil;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-settings-%d', [GetProcessID()]);
+    SettingsFile := IncludeTrailingPathDelimiter(TempRoot) +
+      csWebUIEngineSettingsFile;
+    RemoveTree(TempRoot);
+    try
+      StartServer([]);
+      try
+        ReadSettings();
+        Check((Code = 200) and (FileNote = '') and (ValuesText() =
+          '"int4",true,16,0') and (SettingField('precision', 'default') =
+          '"int4"') and (SettingField('precision', 'allowed') =
+          '["int4", "int8", "fp32"]') and
+          (SettingField('use_graphics_card', 'default') = 'true') and
+          (SettingField('prefill_window', 'min') = '0') and
+          (SettingField('prefill_window', 'max') = '256') and
+          (SettingField('prefill_tail_window', 'max') = '15') and
+          (SettingField('precision', 'flag') = 'null') and
+          (Reply.Get('settings_file', '') = SettingsFile) and
+          not Reply.Get('reload_pending', true) and (Reply.Find('now_ms') <> nil),
+          'settings: GET /api/settings without flags or file gives the defaults' +
+          ' (int4, graphics card on, prefill window 16, tail 0) with their ranges: '
+          + Reply.AsJSON);
+        {$IFDEF OpenCL}
+        Check(GraphicsCardState() = 'not_checked',
+          'settings: before any load the graphics card is "not_checked"' +
+          ' (GET loads no OpenCL)');
+        {$ELSE}
+        Check(GraphicsCardState() = 'not_built',
+          'settings: a build without OpenCL reports the graphics card "not_built"');
+        {$ENDIF}
+        Body := HttpCall('POST', BaseURL + '/api/settings', '{"precision":' +
+          ' "int8", "prefill_window": 32, "prefill_tail_window": 8,' +
+          ' "use_graphics_card": true}', Code, Headers);
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Body);
+        FileText := ReadFileText();
+        Check((Code = 200) and (ValuesText() = '"int8",true,32,8') and
+          (SettingField('prefill_tail_window', 'max') = '31') and
+          (Pos('"precision" : "int8"', FileText) > 0) and
+          (Pos('"prefill_window" : 32', FileText) > 0) and
+          (Pos('"prefill_tail_window" : 8', FileText) > 0) and
+          not FileExists(SettingsFile + '.tmp'),
+          'settings: POST /api/settings changes the values, answers like GET and' +
+          ' writes ' + csWebUIEngineSettingsFile + ' (no .tmp left): ' + FileText);
+        Body := HttpCall('POST', BaseURL + '/api/settings', '{"colour": "red"}',
+          Code, Headers);
+        Check((Code = 400) and (Pos('"code" : "unknown_setting"', Body) > 0) and
+          (Pos('\"colour\" is not a setting.', Body) > 0),
+          'settings: an unknown field is 400 unknown_setting: ' + Body);
+        Body := HttpCall('POST', BaseURL + '/api/settings', '{"precision":' +
+          ' "int3"}', Code, Headers);
+        Check((Code = 400) and (Pos('"code" : "setting_invalid"', Body) > 0) and
+          (Pos('"Model precision must be Smallest (4-bit), Balanced (8-bit) or' +
+          ' Full (32-bit): \"int4\", \"int8\" or \"fp32\"."', Body) > 0),
+          'settings: an unknown precision is 400 with the page''s label: ' + Body);
+        HttpCall('POST', BaseURL + '/api/settings', '{"use_graphics_card":' +
+          ' "yes"}', Code, Headers);
+        Check(Code = 400, 'settings: use_graphics_card "yes" is 400');
+        HttpCall('POST', BaseURL + '/api/settings', '{"prefill_window": 2.5}',
+          Code, Headers);
+        Check(Code = 400, 'settings: a prefill window of 2.5 is 400');
+        Body := HttpCall('POST', BaseURL + '/api/settings', '{"prefill_window":' +
+          ' 1}', Code, Headers);
+        Check((Code = 400) and (Pos('"code" : "setting_out_of_range"', Body) > 0)
+          and (Pos('"Prefill window must be 0 or a whole number from 2 to 256."',
+          Body) > 0),
+          'settings: a prefill window of 1 is 400 setting_out_of_range: ' + Body);
+        Body := HttpCall('POST', BaseURL + '/api/settings',
+          '{"prefill_tail_window": 40, "precision": "fp32"}', Code, Headers);
+        IsRefused := Code = 400;
+        ReadSettings();
+        Check(IsRefused and (Pos('"Prefill tail window must be 0 (automatic),' +
+          ' 1 (none) or a whole number from 2 to 31, below the prefill' +
+          ' window."', Body) > 0) and
+          (ValuesText() = '"int8",true,32,8'),
+          'settings: a tail window above the window is 400 and a refused request' +
+          ' changes no setting: ' + Body);
+        HttpCall('POST', BaseURL + '/api/settings', '[1]', Code, Headers);
+        Check(Code = 400, 'settings: a body that is not an object is 400');
+      finally
+        StopServer();
+      end;
+
+      StartServer([]);
+      try
+        ReadSettings();
+        Check((FileNote = '') and (ValuesText() = '"int8",true,32,8'),
+          'settings: the values of the file are back after a restart: ' +
+          ValuesText());
+      finally
+        StopServer();
+      end;
+
+      StartServer(['--cpu', '--fp32']);
+      try
+        ReadSettings();
+        Check((ValuesText() = '"fp32",false,32,8') and
+          (SettingField('precision', 'flag') = '"--fp32"') and
+          (SettingField('use_graphics_card', 'flag') = '"--cpu"') and
+          (SettingField('prefill_window', 'flag') = 'null') and
+          (GraphicsCardState() = 'off'),
+          'settings: a flag wins over the file at start and is named in "flag";' +
+          ' the graphics card is "off": ' + ValuesText());
+        HttpCall('POST', BaseURL + '/api/settings', '{"precision": "int4"}', Code,
+          Headers);
+        ReadSettings();
+        FileText := ReadFileText();
+        Check((Code = 200) and (ValuesText() = '"int4",false,32,8') and
+          (Pos('"precision" : "int4"', FileText) > 0) and
+          (Pos('"use_graphics_card" : true', FileText) > 0),
+          'settings: a change from the page wins over a flag and is saved; the' +
+          ' file keeps the page''s own graphics card choice, not --cpu: ' +
+          FileText);
+        Handler.EngineSettings.NoteOpenCLOutcome(false,
+          'CPU (no OpenCL platform found)');
+        HttpCall('POST', BaseURL + '/api/settings', '{"use_graphics_card": true}',
+          Code, Headers);
+        ReadSettings();
+        {$IFDEF OpenCL}
+        Check((GraphicsCardState() = 'unusable') and
+          (Reply.Objects['graphics_card'].Get('detail', '') =
+          'CPU (no OpenCL platform found)'),
+          'settings: after a load found no usable OpenCL device the graphics' +
+          ' card is "unusable" with the load''s reason');
+        {$ELSE}
+        Check(GraphicsCardState() = 'not_built',
+          'settings: without OpenCL the graphics card stays "not_built"');
+        {$ENDIF}
+      finally
+        StopServer();
+      end;
+
+      // The file keeps only what the page chose, also for the window pair.
+      SysUtils.DeleteFile(SettingsFile);
+      StartServer(['--prefill-tail-window', '8']);
+      try
+        HttpCall('POST', BaseURL + '/api/settings', '{"prefill_window": 32}',
+          Code, Headers);
+        FileText := ReadFileText();
+        Check((Code = 200) and (Pos('"prefill_window" : 32', FileText) > 0) and
+          (Pos('prefill_tail_window', FileText) = 0),
+          'settings: a window change saves the window, not the tail window of' +
+          ' --prefill-tail-window 8: ' + FileText);
+      finally
+        StopServer();
+      end;
+      SysUtils.DeleteFile(SettingsFile);
+      StartServer(['--prefill-window', '32']);
+      try
+        HttpCall('POST', BaseURL + '/api/settings', '{"prefill_tail_window": 8}',
+          Code, Headers);
+        FileText := ReadFileText();
+        Check((Code = 200) and (Pos('"prefill_tail_window" : 8', FileText) > 0) and
+          (Pos('"prefill_window"', FileText) = 0),
+          'settings: a tail window change saves the tail window, not the window' +
+          ' of --prefill-window 32: ' + FileText);
+      finally
+        StopServer();
+      end;
+      StartServer([]);
+      try
+        ReadSettings();
+        Check((FileNote = '') and (ValuesText() = '"int4",true,16,8'),
+          'settings: without the flag the next start uses the saved tail window' +
+          ' with the default window: ' + ValuesText());
+      finally
+        StopServer();
+      end;
+
+      WriteTextFile(SettingsFile, 'not json {');
+      StartServer([]);
+      try
+        ReadSettings();
+        Check((Pos('is not usable', FileNote) > 0) and
+          (Pos(SettingsFile, FileNote) > 0) and
+          (ValuesText() = '"int4",true,16,0'),
+          'settings: a malformed file is ignored with one log line and the' +
+          ' defaults are used: ' + FileNote);
+      finally
+        StopServer();
+      end;
+      WriteTextFile(SettingsFile, '{"version": 1, "precision": "fp32",' +
+        ' "colour": 1}');
+      StartServer([]);
+      try
+        ReadSettings();
+        Check((Pos('"colour" is not a setting', FileNote) > 0) and
+          (ValuesText() = '"int4",true,16,0'),
+          'settings: a file with an unknown field is ignored as a whole: ' +
+          FileNote);
+      finally
+        StopServer();
+      end;
+    finally
+      FreeAndNil(Reply);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
   // The chat feature end to end on tests/fixtures' tiny random-weight
   // qwen3_5 model (vocab 400), laid out like the Hub cache: no real checkpoint.
   procedure ChatLoopbackChecks(const ClientDir: string);
@@ -2205,6 +2541,7 @@ function RunWebUISelfTest(): integer;
       'tokenizer.json');
     csChatRepos: array[0..1] of string = ('test/tiny-chat', 'test/tiny-chat-2');
   var
+    IsReloaded: boolean;
     Opt: TWebUIOptions;
     Catalogue: TWebUICheckpointCatalogue;
     JobSystem: TWebUIJobSystem;
@@ -2787,6 +3124,56 @@ function RunWebUISelfTest(): integer;
       Check((Code = 200) and (ReplyContent(Body) = FreshReply),
         'chat: after stopped replies the greedy reply equals the fresh engine''s: "' +
         ReplyContent(Body) + '" vs "' + FreshReply + '"');
+
+      // A changed engine setting: the model in memory loads again before
+      // the next job, through the same unload/load path.
+      Body := PostJSON('/api/settings', '{"precision": "int8"}');
+      Check((Code = 200) and (Pos('"reload_pending" : true', Body) > 0),
+        'chat: after a precision change the model in memory is pending a reload');
+      Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      FreeAndNil(Reply);
+      IsReloaded := (JobId > 0) and WaitJobState(JobId, 'done', 30000);
+      Check(IsReloaded and
+        (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat"', PhaseLog()) > 0) and
+        (Pos('int8 weights', PhaseLog()) > 0),
+        'chat: POST /api/chat/load of the model in memory loads it again with' +
+        ' int8 weights: ' + PhaseLog());
+      FreeAndNil(JobObject);
+      Body := HttpCall('GET', BaseURL + '/api/settings', '', Code, Headers);
+      Check(Pos('"reload_pending" : false', Body) > 0,
+        'chat: after the reload no reload is pending');
+      PostJSON('/api/settings', '{"prefill_window": 8, "prefill_tail_window": 4}');
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 3,', 'Windows changed'));
+      JobObject := NewestJob('chat');
+      Check((Code = 200) and (ReplyContent(Body) <> '') and (JobObject <> nil) and
+        (Pos('"Unloaded Tiny Chat", "Loading Tiny Chat"', PhaseLog()) > 0) and
+        (Pos('width-8', PhaseLog()) > 0),
+        'chat: a reply after a prefill window change loads the model again with' +
+        ' the new window, then answers: ' + PhaseLog());
+      FreeAndNil(JobObject);
+      // The graphics card asked: OpenCL runs or the CPU takes over; never a failure.
+      PostJSON('/api/settings', '{"use_graphics_card": true}');
+      Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
+        ' "max_tokens": 3,', 'Graphics card'));
+      StateText := HttpCall('GET', BaseURL + '/api/settings', '', ReadCount,
+        Headers);
+      {$IFDEF OpenCL}
+      Check((Code = 200) and (ReplyContent(Body) <> '') and
+        ((Pos('"state" : "in_use"', StateText) > 0) or
+        (Pos('"state" : "unusable"', StateText) > 0)),
+        'chat: with the graphics card asked the reply comes (OpenCL or the CPU' +
+        ' fallback) and the state is reported: ' + Copy(StateText,
+        Pos('"graphics_card"', StateText), 160));
+      {$ELSE}
+      Check((Code = 200) and (ReplyContent(Body) <> '') and
+        (Pos('"state" : "not_built"', StateText) > 0),
+        'chat: with the graphics card asked a build without OpenCL answers on' +
+        ' the CPU and reports "not_built"');
+      {$ENDIF}
 
       // After CancelAll (the program stopping) a new request is refused.
       JobSystem.Jobs.CancelAll();
@@ -4309,6 +4696,7 @@ begin
     if ClientDir <> '' then LoopbackChecks(ClientDir);
     CatalogueChecks();
     if ClientDir <> '' then CheckpointLoopbackChecks(ClientDir);
+    if ClientDir <> '' then EngineSettingsChecks(ClientDir);
     if ClientDir <> '' then ChatLoopbackChecks(ClientDir);
     OutputStoreChecks();
     GenerateJobChecks();

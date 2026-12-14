@@ -39,7 +39,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
   neuralchat, neuralchatengine, neuralchathttp, uwebuioptions, uwebuijobs,
-  uwebuihttp, uwebuicheckpoints;
+  uwebuihttp, uwebuicheckpoints, uwebuisettings;
 
 const
   // Longest "request_id" a completion request may carry.
@@ -71,16 +71,18 @@ type
     FCatalogue: TWebUICheckpointCatalogue;
     FSlot: TWebUICheckpointSlot;
     FEntry: TWebUICheckpointEntry;
-    FChatOptions: TChatOptions;
+    FEngineSettings: TWebUIEngineSettings;   // not owned
+    FChatOptions: TChatOptions;    // of the engine settings when the job starts
     procedure NoticeToPhase(const S: string);
     function LoadChatCheckpoint(Job: TWebUIJob;
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
-    // The engine of FEntry, loaded through BeginCheckpointLoad when needed.
+    // The engine of FEntry built with the engine settings in force now,
+    // loaded (again) through BeginCheckpointLoad when needed.
     function EnsureEngine(): TChatEngine;
   public
     constructor Create(const AKind, ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
-      AEntry: TWebUICheckpointEntry; const AChatOptions: TChatOptions);
+      AEntry: TWebUICheckpointEntry; AEngineSettings: TWebUIEngineSettings);
     property Entry: TWebUICheckpointEntry read FEntry;
   end;
 
@@ -110,7 +112,7 @@ type
     // Takes ownership of ARequestObject.
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
-      AEntry: TWebUICheckpointEntry; const AChatOptions: TChatOptions;
+      AEntry: TWebUICheckpointEntry; AEngineSettings: TWebUIEngineSettings;
       ARequestObject: TJSONObject; AChatMode: boolean;
       AResponse: TFPHTTPConnectionResponse; ATokenDelayMs: integer);
     destructor Destroy; override;
@@ -129,6 +131,8 @@ type
     function FindChatEntry(const ModelId: string;
       AResponse: TFPHTTPConnectionResponse;
       out Entry: TWebUICheckpointEntry): boolean;
+    // The launch options of the engine settings in force.
+    function LaunchOptions(): TChatOptions;
     // Checks everything the endpoint reads before a job may unload or load a
     // checkpoint; false after it sent 400.
     function IsValidCompletionRequest(RequestObject: TJSONObject;
@@ -278,13 +282,13 @@ end;
 
 constructor TWebUIChatEngineJob.Create(const AKind, ATitle: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
-  AEntry: TWebUICheckpointEntry; const AChatOptions: TChatOptions);
+  AEntry: TWebUICheckpointEntry; AEngineSettings: TWebUIEngineSettings);
 begin
   inherited Create(AKind, ATitle, wjlCompute);
   FCatalogue := ACatalogue;
   FSlot := ASlot;
   FEntry := AEntry;
-  FChatOptions := AChatOptions;
+  FEngineSettings := AEngineSettings;
 end;
 
 // Engine notices are bracketed console lines; the phase log shows them bare.
@@ -300,6 +304,8 @@ end;
 
 function TWebUIChatEngineJob.LoadChatCheckpoint(Job: TWebUIJob;
   const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+const
+  csPrefillFlagPrefix = '--prefill-';
 var
   Opt: TChatOptions;
   Engine: TChatEngine;
@@ -316,8 +322,17 @@ begin
     Engine.OnNotice := @NoticeToPhase;
     try
       if not Engine.LoadModel(Opt, ErrorMsg) then
+      begin
+        // LoadModel names the flag first when a prefill window is the cause.
+        if Copy(ErrorMsg, 1, Length(csPrefillFlagPrefix)) = csPrefillFlagPrefix
+        then
+          raise Exception.Create(Format('%s could not be loaded with the' +
+            ' Prefill window under Speed and memory (%s). Choose a smaller' +
+            ' Prefill window there, or use the defaults, then try again.',
+            [Local.Entry.Name, ErrorMsg]));
         raise Exception.Create(CheckpointLoadFailureText(Local.Entry.Name,
           ErrorMsg));
+      end;
     finally
       // The job ends before the engine does.
       Engine.OnNotice := nil;
@@ -327,6 +342,17 @@ begin
     Engine.Free;
     raise;
   end;
+  {$IFDEF OpenCL}
+  if Opt.Gpu then
+  begin
+    if Assigned(Engine.GpuCL) then
+      FEngineSettings.NoteOpenCLOutcome(true, 'OpenCL on ' +
+        Engine.GpuCL.PlatformNames[Engine.Opt.GpuPlatform] + ' / ' +
+        Engine.GpuCL.DeviceNames[Engine.Opt.GpuDevice])
+    else
+      FEngineSettings.NoteOpenCLOutcome(false, 'no OpenCL device could be used');
+  end;
+  {$ENDIF}
   Loaded := TWebUIChatCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
   Loaded.Engine := Engine;
   Job.AddPhase('Loaded ' + Local.Entry.Name);
@@ -334,9 +360,14 @@ begin
 end;
 
 function TWebUIChatEngineJob.EnsureEngine(): TChatEngine;
+var
+  Values: TWebUIEngineSettingValues;
 begin
+  Values := FEngineSettings.Values();
+  FChatOptions := FEngineSettings.ChatLaunchOptions(Values);
   Result := (BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
-    @LoadChatCheckpoint) as TWebUIChatCheckpoint).Engine;
+    @LoadChatCheckpoint, Values, csWebUIChatEngineSettings) as
+    TWebUIChatCheckpoint).Engine;
 end;
 
 { TWebUIChatLoadJob }
@@ -351,11 +382,11 @@ end;
 
 constructor TWebUIChatJob.Create(const ATitle: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
-  AEntry: TWebUICheckpointEntry; const AChatOptions: TChatOptions;
+  AEntry: TWebUICheckpointEntry; AEngineSettings: TWebUIEngineSettings;
   ARequestObject: TJSONObject; AChatMode: boolean;
   AResponse: TFPHTTPConnectionResponse; ATokenDelayMs: integer);
 begin
-  inherited Create('chat', ATitle, ACatalogue, ASlot, AEntry, AChatOptions);
+  inherited Create('chat', ATitle, ACatalogue, ASlot, AEntry, AEngineSettings);
   FRequestObject := ARequestObject;
   // The page finds its reply's job in GET /api/jobs by this id.
   if FRequestObject.Find('request_id') is TJSONString then
@@ -453,6 +484,12 @@ begin
   Handler.AddRoute('GET', '/v1/models', @HandleModels);
 end;
 
+function TWebUIChatFeature.LaunchOptions(): TChatOptions;
+begin
+  Result := Handler.EngineSettings.ChatLaunchOptions(
+    Handler.EngineSettings.Values());
+end;
+
 function TWebUIChatFeature.FindChatEntry(const ModelId: string;
   AResponse: TFPHTTPConnectionResponse;
   out Entry: TWebUICheckpointEntry): boolean;
@@ -512,9 +549,9 @@ begin
   end;
   if not FindChatEntry(ModelId, AResponse, Entry) then exit;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
-  Reply.Add('defaults', ChatSamplingDefaultsJSON(WebUIChatLaunchOptions(Handler.Options),
+  Reply.Add('defaults', ChatSamplingDefaultsJSON(LaunchOptions(),
     Entry.SnapshotDir(0)));
-  Reply.Add('reasoning', ChatFormatHasReasoning(WebUIChatLaunchOptions(Handler.Options),
+  Reply.Add('reasoning', ChatFormatHasReasoning(LaunchOptions(),
     Entry.SnapshotDir(0)));
   SendJSON(AResponse, 200, Reply);
 end;
@@ -525,7 +562,6 @@ var
   RequestObject, Reply: TJSONObject;
   Entry: TWebUICheckpointEntry;
   Job: TWebUIJob;
-  SlotState, SlotId: string;
 begin
   if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
   try
@@ -535,8 +571,8 @@ begin
     RequestObject.Free;
   end;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
-  Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
-  if (SlotState = 'loaded') and (SlotId = Entry.Id) then
+  if Handler.JobSystem.CheckpointSlot.IsLoadedWith(Entry.Id,
+    Handler.EngineSettings.Values()) then
   begin
     Reply.Add('loaded', true);
     Reply.Add('job', TJSONNull.Create());
@@ -554,7 +590,7 @@ begin
     begin
       Job := Handler.JobSystem.SubmitHeld(TWebUIChatLoadJob.Create('load',
         'Load ' + Entry.Name, FCatalogue, Handler.JobSystem.CheckpointSlot,
-        Entry, WebUIChatLaunchOptions(Handler.Options)));
+        Entry, Handler.EngineSettings));
       FLoadJobs.Add(Entry.Id, Job);
     end;
     Reply.Add('loaded', false);
@@ -599,7 +635,7 @@ begin
     if not Result then ErrMsg := '"prompt" must be a string';
   end;
   if Result then
-    Result := OverlayRequestOptions(WebUIChatLaunchOptions(Handler.Options), RequestObject,
+    Result := OverlayRequestOptions(LaunchOptions(), RequestObject,
       GenOpt, ErrMsg, IgnoredStop, Stream, IncludeUsage);
   if not Result then SendError(AResponse, 400, ErrMsg);
 end;
@@ -691,7 +727,7 @@ begin
       // The job owns RequestObject from here, also when the submit fails.
       Job := Handler.JobSystem.SubmitHeld(TWebUIChatJob.Create(Title,
         FCatalogue, Handler.JobSystem.CheckpointSlot, Entry,
-        WebUIChatLaunchOptions(Handler.Options), RequestObject, ChatMode, AResponse,
+        Handler.EngineSettings, RequestObject, ChatMode, AResponse,
         Handler.Options.TestChatTokenDelayMs));
       if RequestId <> '' then FReplyJobs.AddObject(RequestId, Job);
     end;

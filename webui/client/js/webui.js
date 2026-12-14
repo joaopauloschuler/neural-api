@@ -130,13 +130,14 @@
 
   // The reason of an invalid number box from its label and range: "Top-k under
   // Advanced must be a whole number from 0 to 2048, or empty for the model's default."
-  function numberBoxReason(box, isInteger, where) {
+  function numberBoxReason(box, isInteger, where, emptyMeaning) {
     var label = document.querySelector('label[for="' + box.id + '"]');
     var min = box.getAttribute('data-min');
     var max = box.getAttribute('data-max');
     var range = min !== null && max !== null ? ' from ' + min + ' to ' + max : '';
     return (label ? label.textContent.trim() : 'A box') + ' ' + where + ' must be a ' +
-      (isInteger ? 'whole ' : '') + 'number' + range + ', or empty for the model\'s default.';
+      (isInteger ? 'whole ' : '') + 'number' + range + ', or empty for ' +
+      (emptyMeaning || 'the model\'s default') + '.';
   }
 
   // A slider whose default comes from the server: setDefault moves it only

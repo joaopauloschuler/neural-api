@@ -42,7 +42,8 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
-  neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints;
+  neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints,
+  uwebuisettings;
 
 const
   csWebUIOutputKinds: array[0..2] of string = ('speech', 'music', 'image');
@@ -149,6 +150,8 @@ type
     FInfo: TJSONObject;            // owned: what Generate measured
     FExtension: string;
     FStepDelayMs: integer;
+    FEngineSettings: TWebUIEngineSettings;   // not owned; nil: none
+    FEngineValues: TWebUIEngineSettingValues; // in force when the job started
     function LoadThroughSubclass(Job: TWebUIJob;
       const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
     function OutOfMemoryText(const Doing: string): string;
@@ -177,6 +180,12 @@ type
     // Sets result.generating_started_ms to now: call it at the first step
     // when Generate first rebuilt networks, so the ETA counts only steps.
     procedure RestartGeneratingClock();
+    // The engine settings LoadCheckpoint builds with (default: none).
+    function EngineSettingKinds(): TWebUIEngineSettingSet; virtual;
+    // The OpenCL choice of the engine settings in force when the job started
+    // (off without EngineSettings), and the report of what the load found.
+    function OpenCLChoice(): TWebUIOpenCLChoice;
+    procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
     procedure Execute(); override;
     property Entry: TWebUICheckpointEntry read FEntry;
     property Settings: TJSONObject read FSettings;
@@ -187,6 +196,7 @@ type
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; const AExtension: string; AStepDelayMs: integer);
     destructor Destroy; override;
+    property EngineSettings: TWebUIEngineSettings write FEngineSettings;
   end;
 
   // POST <Endpoint> of one generation feature: CheckRequest on the HTTP
@@ -990,6 +1000,25 @@ begin
   SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
 end;
 
+function TWebUIGenerateJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := [];
+end;
+
+function TWebUIGenerateJob.OpenCLChoice(): TWebUIOpenCLChoice;
+begin
+  if FEngineSettings <> nil then
+    Exit(FEngineSettings.OpenCLChoice(FEngineValues));
+  Result := Default(TWebUIOpenCLChoice);
+end;
+
+procedure TWebUIGenerateJob.NoteOpenCLOutcome(IsOnOpenCL: boolean;
+  const Detail: string);
+begin
+  if FEngineSettings <> nil then
+    FEngineSettings.NoteOpenCLOutcome(IsOnOpenCL, Detail);
+end;
+
 function TWebUIGenerateJob.LoadThroughSubclass(Job: TWebUIJob;
   const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
 begin
@@ -1043,6 +1072,7 @@ procedure TWebUIGenerateFeature.HandleGenerate(
 var
   RequestObject, Settings, Snapshot: TJSONObject;
   Entry: TWebUICheckpointEntry;
+  Job: TWebUIGenerateJob;
   Status, JobId: integer;
   ErrorCode, ErrorText: string;
   IsAccepted: boolean;
@@ -1060,7 +1090,9 @@ begin
     exit;
   end;
   // The job owns Settings from here, also when the submit fails.
-  JobId := Handler.JobSystem.Submit(CreateJob(Entry, Settings));
+  Job := CreateJob(Entry, Settings);
+  Job.EngineSettings := Handler.EngineSettings;
+  JobId := Handler.JobSystem.Submit(Job);
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
@@ -1075,10 +1107,12 @@ var
 begin
   SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
     'name', FEntry.Name]));
-  if (FSlot.Current = nil) or (FSlot.Current.Id <> FEntry.Id) then
+  if FEngineSettings <> nil then FEngineValues := FEngineSettings.Values()
+  else FEngineValues := WebUIDefaultEngineSettings();
+  if not FSlot.IsLoadedWith(FEntry.Id, FEngineValues) then
     SetResultValue('stage', TJSONString.Create('loading'));
   Loaded := BeginCheckpointLoad(Self, FCatalogue, FSlot, FEntry.Id,
-    @LoadThroughSubclass);
+    @LoadThroughSubclass, FEngineValues, EngineSettingKinds());
   CheckCancelled();
   SetResultValue('stage', TJSONString.Create('generating'));
   // The client's ETA counts from here, not from the start of the load.

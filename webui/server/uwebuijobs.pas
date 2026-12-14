@@ -35,7 +35,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, DateUtils, fpjson;
+  Classes, SysUtils, SyncObjs, DateUtils, fpjson, uwebuioptions;
 
 const
   // Longest single wait of TWebUIJob.WaitUntilFinished.
@@ -241,6 +241,9 @@ type
     FSnapshotId: string;
     FSnapshotName: string;
     FLastUnloadedName: string;
+    // The engine settings the checkpoint in the slot is built with.
+    FEngineSettings: TWebUIEngineSettingValues;
+    FEngineSettingKinds: TWebUIEngineSettingSet;
     procedure SetSnapshot(AState: TWebUICheckpointSlotState;
       const AId, AName: string);
     procedure CheckOwnerThread();
@@ -250,15 +253,24 @@ type
     constructor Create(AOwnerThreadId: TThreadID);
     // Unloads without the thread check: call it after the compute lane stopped.
     destructor Destroy; override;
-    // Returns the loaded CheckpointId. Another loaded checkpoint is unloaded
-    // first (Job gets "Unloaded <name>"), then Factory builds this one.
+    // Returns CheckpointId built with the Kinds of Settings. Another one, or
+    // this one built with other values, is unloaded first ("Unloaded <name>").
     function EnsureLoaded(Job: TWebUIJob; const CheckpointId: string;
-      Factory: TWebUICheckpointFactory): TWebUILoadedCheckpoint;
+      Factory: TWebUICheckpointFactory;
+      const Settings: TWebUIEngineSettingValues;
+      Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
     procedure Unload();
     // {"state":"empty|loading|loaded","id":..,"name":..}; any thread.
     function SnapshotJSON(): TJSONObject;
     // The state name and checkpoint id of SnapshotJSON ('' when empty).
     procedure ReadState(out StateName, CheckpointId: string);
+    // True when CheckpointId is loaded with Settings (its kinds); any thread.
+    function IsLoadedWith(const CheckpointId: string;
+      const Settings: TWebUIEngineSettingValues): boolean;
+    // True when the checkpoint the slot holds or is loading was built with
+    // other values than Settings (of its kinds); CheckpointId: its id or ''.
+    function IsBuiltWithOther(const Settings: TWebUIEngineSettingValues;
+      out CheckpointId: string): boolean;
     property Current: TWebUILoadedCheckpoint read GetCurrent;
     // Display name of the checkpoint the last EnsureLoaded unloaded, or ''.
     property LastUnloadedName: string read FLastUnloadedName;
@@ -1110,16 +1122,26 @@ begin
 end;
 
 function TWebUICheckpointSlot.EnsureLoaded(Job: TWebUIJob;
-  const CheckpointId: string; Factory: TWebUICheckpointFactory):
-  TWebUILoadedCheckpoint;
+  const CheckpointId: string; Factory: TWebUICheckpointFactory;
+  const Settings: TWebUIEngineSettingValues;
+  Kinds: TWebUIEngineSettingSet): TWebUILoadedCheckpoint;
 begin
   CheckOwnerThread();
   FLastUnloadedName := '';
-  if (FCurrent <> nil) and (FCurrent.Id = CheckpointId) then Exit(FCurrent);
+  if (FCurrent <> nil) and (FCurrent.Id = CheckpointId) and
+    (FEngineSettingKinds = Kinds) and
+    IsSameEngineSettings(FEngineSettings, Settings, Kinds) then Exit(FCurrent);
   if FCurrent <> nil then
   begin
     UnloadCurrent();
     Job.AddPhase('Unloaded ' + FLastUnloadedName);
+  end;
+  FLock.Enter;
+  try
+    FEngineSettings := Settings;
+    FEngineSettingKinds := Kinds;
+  finally
+    FLock.Leave;
   end;
   SetSnapshot(wcsLoading, CheckpointId, '');
   try
@@ -1142,6 +1164,31 @@ begin
     StateName := csWebUICheckpointSlotStateNames[FState];
     if FState = wcsEmpty then CheckpointId := ''
     else CheckpointId := FSnapshotId;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointSlot.IsLoadedWith(const CheckpointId: string;
+  const Settings: TWebUIEngineSettingValues): boolean;
+begin
+  FLock.Enter;
+  try
+    Result := (FState = wcsLoaded) and (FSnapshotId = CheckpointId) and
+      IsSameEngineSettings(FEngineSettings, Settings, FEngineSettingKinds);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointSlot.IsBuiltWithOther(
+  const Settings: TWebUIEngineSettingValues; out CheckpointId: string): boolean;
+begin
+  FLock.Enter;
+  try
+    CheckpointId := FSnapshotId;
+    Result := (FState <> wcsEmpty) and
+      not IsSameEngineSettings(FEngineSettings, Settings, FEngineSettingKinds);
   finally
     FLock.Leave;
   end;

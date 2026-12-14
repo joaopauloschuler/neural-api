@@ -222,44 +222,6 @@
           </div>
         </form>
       </div>
-
-      <div class="offcanvas offcanvas-end" tabindex="-1" id="chat-settings" aria-labelledby="chat-settings-heading">
-        <div class="offcanvas-header">
-          <h2 class="offcanvas-title h5" id="chat-settings-heading">Chat settings</h2>
-          <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
-        </div>
-        <div class="offcanvas-body">
-          <form id="chat-settings-form">
-            <div class="mb-4">
-              <label class="form-label" for="chat-system-prompt">Instructions for the assistant</label>
-              <textarea class="form-control" id="chat-system-prompt" rows="4" placeholder="Example: Answer briefly and in plain words." aria-describedby="chat-system-prompt-help"></textarea>
-              <div class="form-text" id="chat-system-prompt-help">The assistant follows these in every answer of this conversation.</div>
-            </div>
-            <div class="mb-4">
-              <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">Model default</output></label>
-              <input type="range" class="form-range" id="chat-creativity" min="0" max="1.5" step="0.1" value="0.7" aria-describedby="chat-creativity-help">
-              <div class="slider-ends" aria-hidden="true"><span>Precise</span><span>Creative</span></div>
-              <div class="form-text" id="chat-creativity-help">Move the slider to choose. <button type="button" class="text-button" id="chat-creativity-default" hidden>Use the model's default</button></div>
-            </div>
-            <details class="advanced" id="chat-advanced">
-              <summary>Advanced</summary>
-              <p class="form-text" id="chat-advanced-help">An empty box uses the model's default, shown in grey. Empty a box to go back to it. Only one of top-p, top-k and min-p is used at a time: filling one in turns the other two off.</p>
-              <div class="advanced-grid">
-                <div><label class="form-label" for="chat-max-tokens">Longest answer (tokens)</label><input type="text" inputmode="numeric" class="form-control" id="chat-max-tokens" data-min="1" data-max="8192" aria-describedby="chat-max-tokens-help"><div class="form-text" id="chat-max-tokens-help">The answer stops after this many tokens (word pieces).</div></div>
-                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-top-p" data-min="0" data-max="1" aria-describedby="chat-top-p-help"><div class="form-text" id="chat-top-p-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
-                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="chat-top-k" data-min="0" data-max="1000" aria-describedby="chat-top-k-help"><div class="form-text" id="chat-top-k-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
-                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-min-p" data-min="0" data-max="1" aria-describedby="chat-min-p-help"><div class="form-text" id="chat-min-p-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
-                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-repetition-penalty" data-min="1" data-max="2" aria-describedby="chat-repetition-penalty-help"><div class="form-text" id="chat-repetition-penalty-help">Discourage repeated words.</div></div>
-                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-frequency-penalty" data-min="-2" data-max="2" aria-describedby="chat-frequency-penalty-help"><div class="form-text" id="chat-frequency-penalty-help">Discourage repeated words.</div></div>
-                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-presence-penalty" data-min="-2" data-max="2" aria-describedby="chat-presence-penalty-help"><div class="form-text" id="chat-presence-penalty-help">Discourage repeated words.</div></div>
-              </div>
-              <p class="form-text settings-invalid" id="chat-settings-invalid" role="status"></p>
-            </details>
-            <button type="button" class="btn btn-outline-secondary mt-4" id="chat-settings-reset">Use the model's defaults</button>
-            <p class="form-text" id="chat-settings-scope">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
-          </form>
-        </div>
-      </div>
     </section>
 
     <!-- ============================== Speak ============================== -->
@@ -390,6 +352,7 @@
                 </fieldset>
               </div>
             </details>
+            <p class="engine-settings-link"><button type="button" class="text-button" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings" data-settings-scope="engine" data-settings-task="music"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg> Speed and memory settings</button></p>
             <div class="alert alert-warning memory-warning" id="music-memory-warning" hidden></div>
             <p class="swap-note" id="music-swap-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="music-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="music-submit-reason">
@@ -496,6 +459,7 @@
                 </fieldset>
               </div>
             </details>
+            <p class="engine-settings-link"><button type="button" class="text-button" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings" data-settings-scope="engine" data-settings-task="image"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg> Speed and memory settings</button></p>
             <div class="alert alert-warning memory-warning" id="image-memory-warning" hidden></div>
             <p class="swap-note" id="image-swap-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
@@ -604,6 +568,75 @@
     <button type="button" class="text-button app-status-theme" id="theme-toggle">Light colours</button>
   </footer>
 
+</div>
+
+<!-- ============================== Settings panel ============================== -->
+<!-- Chat settings, or only Speed and memory when a Music or Image link opens it. -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="chat-settings" aria-labelledby="chat-settings-heading">
+  <div class="offcanvas-header">
+    <h2 class="offcanvas-title h5" id="chat-settings-heading">Chat settings</h2>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body">
+    <form id="chat-settings-form">
+      <div class="mb-4" data-settings-part="chat">
+        <label class="form-label" for="chat-system-prompt">Instructions for the assistant</label>
+        <textarea class="form-control" id="chat-system-prompt" rows="4" placeholder="Example: Answer briefly and in plain words." aria-describedby="chat-system-prompt-help"></textarea>
+        <div class="form-text" id="chat-system-prompt-help">The assistant follows these in every answer of this conversation.</div>
+      </div>
+      <div class="mb-4" data-settings-part="chat">
+        <label class="form-label slider-label" for="chat-creativity"><span>Creativity</span><output id="chat-creativity-value" for="chat-creativity">Model default</output></label>
+        <input type="range" class="form-range" id="chat-creativity" min="0" max="1.5" step="0.1" value="0.7" aria-describedby="chat-creativity-help">
+        <div class="slider-ends" aria-hidden="true"><span>Precise</span><span>Creative</span></div>
+        <div class="form-text" id="chat-creativity-help">Move the slider to choose. <button type="button" class="text-button" id="chat-creativity-default" hidden>Use the model's default</button></div>
+      </div>
+      <details class="advanced" id="chat-advanced" data-settings-part="chat">
+        <summary>Advanced</summary>
+        <p class="form-text" id="chat-advanced-help">An empty box uses the model's default, shown in grey. Empty a box to go back to it. Only one of top-p, top-k and min-p is used at a time: filling one in turns the other two off.</p>
+        <div class="advanced-grid">
+          <div><label class="form-label" for="chat-max-tokens">Longest answer (tokens)</label><input type="text" inputmode="numeric" class="form-control" id="chat-max-tokens" data-min="1" data-max="8192" aria-describedby="chat-max-tokens-help"><div class="form-text" id="chat-max-tokens-help">The answer stops after this many tokens (word pieces).</div></div>
+          <div><label class="form-label" for="chat-top-p">Top-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-top-p" data-min="0" data-max="1" aria-describedby="chat-top-p-help"><div class="form-text" id="chat-top-p-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+          <div><label class="form-label" for="chat-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="chat-top-k" data-min="0" data-max="1000" aria-describedby="chat-top-k-help"><div class="form-text" id="chat-top-k-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+          <div><label class="form-label" for="chat-min-p">Min-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-min-p" data-min="0" data-max="1" aria-describedby="chat-min-p-help"><div class="form-text" id="chat-min-p-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+          <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-repetition-penalty" data-min="1" data-max="2" aria-describedby="chat-repetition-penalty-help"><div class="form-text" id="chat-repetition-penalty-help">Discourage repeated words.</div></div>
+          <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-frequency-penalty" data-min="-2" data-max="2" aria-describedby="chat-frequency-penalty-help"><div class="form-text" id="chat-frequency-penalty-help">Discourage repeated words.</div></div>
+          <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-presence-penalty" data-min="-2" data-max="2" aria-describedby="chat-presence-penalty-help"><div class="form-text" id="chat-presence-penalty-help">Discourage repeated words.</div></div>
+        </div>
+        <p class="form-text settings-invalid" id="chat-settings-invalid" role="status"></p>
+      </details>
+      <button type="button" class="btn btn-outline-secondary mt-4" id="chat-settings-reset" data-settings-part="chat">Use the model's defaults</button>
+      <p class="form-text" id="chat-settings-scope" data-settings-part="chat">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
+      <section class="engine-settings" id="engine-settings" aria-labelledby="engine-settings-heading">
+        <h3 class="engine-settings-heading h6" id="engine-settings-heading">Speed and memory</h3>
+        <p class="form-text">These settings apply to the whole program. A change applies to the next message, piece of music or image; anything running now finishes with the old settings.</p>
+        <fieldset class="mb-3">
+          <legend class="form-label">Model precision</legend>
+          <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-int4" value="int4" aria-describedby="engine-precision-int4-help"><label class="form-check-label" for="engine-precision-int4">Smallest (4-bit)</label><div class="form-text" id="engine-precision-int4-help">Uses the least memory; answers can be slightly less accurate.</div></div>
+          <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-int8" value="int8" aria-describedby="engine-precision-int8-help"><label class="form-check-label" for="engine-precision-int8">Balanced (8-bit)</label><div class="form-text" id="engine-precision-int8-help">About twice the memory of 4-bit, closer to the original model.</div></div>
+          <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-fp32" value="fp32" aria-describedby="engine-precision-fp32-help"><label class="form-check-label" for="engine-precision-fp32">Full (32-bit)</label><div class="form-text" id="engine-precision-fp32-help">The original model; about 8 times the memory of 4-bit and the slowest.</div></div>
+          <div class="form-text">Applies to Chat only; Music and Image models keep their own precision.</div>
+        </fieldset>
+        <div class="form-check form-switch mb-1">
+          <input class="form-check-input" type="checkbox" role="switch" id="engine-use-graphics-card" aria-describedby="engine-use-graphics-card-help engine-graphics-card-state">
+          <label class="form-check-label" for="engine-use-graphics-card">Use the graphics card</label>
+        </div>
+        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster. Also applies to Music and Image.</div>
+        <p class="form-text engine-graphics-card-state" id="engine-graphics-card-state"></p>
+        <details class="advanced mt-3" id="engine-advanced">
+          <summary>Advanced</summary>
+          <div class="advanced-grid">
+            <div class="advanced-grid-full"><label class="form-label" for="engine-prefill-window">Prefill window (tokens)</label><input type="text" inputmode="numeric" class="form-control" id="engine-prefill-window" data-min="0" data-max="256" aria-describedby="engine-prefill-window-help"><div class="form-text" id="engine-prefill-window-help">Before it answers, Chat reads your message this many tokens (word pieces) at a time; more starts the answer sooner and uses more memory, 0 reads one at a time. On some models a value other than 16 keeps a second full copy of the model in memory.</div></div>
+            <div class="advanced-grid-full"><label class="form-label" for="engine-prefill-tail-window">Prefill tail window (tokens)</label><input type="text" inputmode="numeric" class="form-control" id="engine-prefill-tail-window" data-min="0" data-max="255" aria-describedby="engine-prefill-tail-window-help"><div class="form-text" id="engine-prefill-tail-window-help">The few tokens left after those windows are read this many at a time: 0 chooses for you, 1 means one at a time, a larger number must be below the prefill window.</div></div>
+          </div>
+          <p class="form-text settings-invalid" id="engine-settings-invalid" role="status"></p>
+        </details>
+        <p class="form-text" id="engine-flag-note" hidden></p>
+        <p class="engine-reload-note" id="engine-reload-note" role="status" hidden>The model loads again with the next message.</p>
+        <p class="form-text settings-invalid" id="engine-settings-error" role="alert"></p>
+        <button type="button" class="btn btn-outline-secondary mt-2" id="engine-settings-reset">Use the defaults</button>
+      </section>
+    </form>
+  </div>
 </div>
 
 <!-- ============================== Jobs panel ============================== -->
@@ -822,6 +855,7 @@
 <script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
 <script src="js/chat.js"></script>
+<script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>

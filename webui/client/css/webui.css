@@ -1223,6 +1223,46 @@ h1[tabindex="-1"]:focus {
   display: none;
 }
 
+/* Speed and memory: below the chat settings, or alone when a Music or Image
+   link opens the panel (data-scope="engine" on #chat-settings). */
+.engine-settings {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+#chat-settings[data-scope="engine"] [data-settings-part="chat"] {
+  display: none;
+}
+
+#chat-settings[data-scope="engine"] .engine-settings-heading {
+  display: none;
+}
+
+#chat-settings[data-scope="engine"] .engine-settings {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.engine-settings legend {
+  float: none;
+  font-size: 1rem;
+}
+
+.engine-graphics-card-state:empty {
+  display: none;
+}
+
+.engine-reload-note {
+  margin: 0.75rem 0 0;
+  font-weight: 500;
+}
+
+.engine-settings-link {
+  margin: 0 0 0.75rem;
+}
+
 /* "Seed 123456" and its "Use this seed" button, under the caption. */
 .result-seed {
   display: flex;

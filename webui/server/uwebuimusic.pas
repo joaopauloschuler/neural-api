@@ -41,8 +41,8 @@ uses
 
 type
   // How a music job runs the session; copied from the program's options.
+  // The OpenCL choice (T5 encoder, MusicGen decoder) is the engine settings'.
   TWebUIMusicRunOptions = record
-    OpenCL: TWebUIOpenCLChoice;  // T5 encoder and MusicGen decoder
     TestFrameRate: integer;  // > 0: frames per second asked (tiny test model)
   end;
 
@@ -68,6 +68,7 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
+    function EngineSettingKinds(): TWebUIEngineSettingSet; override;
   public
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
@@ -238,6 +239,7 @@ function TWebUIMusicJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
   TWebUILoadedCheckpoint;
 var
   Options: TMusicGenSessionOptions;
+  OpenCL: TWebUIOpenCLChoice;
   Session: TMusicGenSession;
   Loaded: TWebUIMusicCheckpoint;
   Request: TMusicGenRequest;
@@ -251,14 +253,17 @@ begin
       Length(Local.SourceDirs), csWebUICatalogueRelativePath]);
   Options := MusicGenSessionOptionsFromDirs(Local.SourceDirs[0],
     Local.SourceDirs[1], Local.SourceDirs[2]);
-  Options.Gpu := FRunOptions.OpenCL.IsEnabled;
-  Options.GpuPlatform := FRunOptions.OpenCL.PlatformIndex;
-  Options.GpuDevice := FRunOptions.OpenCL.DeviceIndex;
+  OpenCL := OpenCLChoice();
+  Options.Gpu := OpenCL.IsEnabled;
+  Options.GpuPlatform := OpenCL.PlatformIndex;
+  Options.GpuDevice := OpenCL.DeviceIndex;
   Session := nil;
   try
     AddPhase('Reading the settings');
     Session := TMusicGenSession.Create(Options);
     AddPhase('Running on ' + Session.ComputeDescription);
+    if OpenCL.IsEnabled then
+      NoteOpenCLOutcome(Session.IsOnOpenCL, Session.ComputeDescription);
     Session.OnBuild := @BuildStep;
     AddPhase('Reading the word list');
     Session.LoadTokenizer();
@@ -311,6 +316,11 @@ begin
   Info.Add('temperature', WebUISettingNumber(Request.Temperature));
 end;
 
+function TWebUIMusicJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := csWebUIOpenCLEngineSettings;
+end;
+
 function TWebUIMusicJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := 'The music could not be made (' + Reason + '). Change the' +
@@ -338,7 +348,6 @@ function TWebUIMusicFeature.CreateJob(Entry: TWebUICheckpointEntry;
 var
   RunOptions: TWebUIMusicRunOptions;
 begin
-  RunOptions.OpenCL := Handler.Options.OpenCL;
   RunOptions.TestFrameRate := Handler.Options.TestMusicFrameRate;
   Result := TWebUIMusicJob.Create(WebUIJobTitle('Music',
     Settings.Get('prompt', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,

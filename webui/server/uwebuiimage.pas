@@ -84,6 +84,8 @@ type
     property AppliedGuidance: double read FAppliedGuidance;
     // The scheduler the checkpoint configures; '' when the pipeline names none.
     function SchedulerName(): string; virtual;
+    // True when Create selected an OpenCL device.
+    function IsOnOpenCL(): boolean;
     property ComputeDescription: string read FComputeDescription;
     property OnStage: TWebUIImageStageEvent read FOnStage write FOnStage;
     property OnStep: TWebUIImageStepEvent read FOnStep write FOnStep;
@@ -130,7 +132,6 @@ type
   // Draws Settings.prompt at Settings.width x Settings.height into a PNG.
   TWebUIImageJob = class(TWebUIGenerateJob)
   private
-    FRunOptions: TWebUIOpenCLChoice;
     FStepCount: integer;       // the denoising steps asked
     FRunStepCount: integer;    // the pipeline's steps (PNDM: one more)
     FHasStepped: boolean;
@@ -144,12 +145,13 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
+    function EngineSettingKinds(): TWebUIEngineSettingSet; override;
   public
+    // The OpenCL choice is the engine settings' (EngineSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-      ASettings: TJSONObject; AStepDelayMs: integer;
-      const ARunOptions: TWebUIOpenCLChoice);
+      ASettings: TJSONObject; AStepDelayMs: integer);
   end;
 
   // POST /api/image. The catalogue and the store are not owned.
@@ -366,6 +368,11 @@ begin
   Result := '';
 end;
 
+function TWebUIImagePipeline.IsOnOpenCL(): boolean;
+begin
+  Result := {$IFDEF OpenCL}FOpenCLDevices <> nil{$ELSE}false{$ENDIF};
+end;
+
 { TWebUIStableDiffusionPipeline }
 
 constructor TWebUIStableDiffusionPipeline.Create(const Folder: string;
@@ -516,12 +523,10 @@ end;
 constructor TWebUIImageJob.Create(const ATitle: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-  ASettings: TJSONObject; AStepDelayMs: integer;
-  const ARunOptions: TWebUIOpenCLChoice);
+  ASettings: TJSONObject; AStepDelayMs: integer);
 begin
   inherited Create('image', ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
-  FRunOptions := ARunOptions;
   FDoingText := 'making the image';
   FSmallerText := 'Choose a smaller size or a smaller model.';
 end;
@@ -574,14 +579,18 @@ function TWebUIImageJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
 var
   Pipeline: TWebUIImagePipeline;
   Loaded: TWebUIImageCheckpoint;
+  OpenCL: TWebUIOpenCLChoice;
 begin
   Pipeline := nil;
   FIsLoading := true;
   try
     AddPhase('Reading the settings');
+    OpenCL := OpenCLChoice();
     Pipeline := CreateWebUIImagePipeline(Local.Entry.Family,
-      Local.SourceDirs[0], FRunOptions);
+      Local.SourceDirs[0], OpenCL);
     AddPhase('Running on ' + Pipeline.ComputeDescription);
+    if OpenCL.IsEnabled then
+      NoteOpenCLOutcome(Pipeline.IsOnOpenCL(), Pipeline.ComputeDescription);
     Pipeline.OnStage := @PipelineStage;
     Pipeline.Load(Settings.Get('width', 0), Settings.Get('height', 0));
     Pipeline.OnStage := nil;
@@ -646,6 +655,11 @@ begin
     (GetTickCount64() - StartTick) / 1000));
 end;
 
+function TWebUIImageJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := csWebUIOpenCLEngineSettings;
+end;
+
 function TWebUIImageJob.GenerateFailureText(const Reason: string): string;
 begin
   Result := 'The image could not be made (' + Reason + '). Change the' +
@@ -673,7 +687,7 @@ function TWebUIImageFeature.CreateJob(Entry: TWebUICheckpointEntry;
 begin
   Result := TWebUIImageJob.Create(WebUIJobTitle('Image',
     Settings.Get('prompt', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,
-    FStore, Entry, Settings, Handler.Options.TestStepDelayMs, Handler.Options.OpenCL);
+    FStore, Entry, Settings, Handler.Options.TestStepDelayMs);
 end;
 
 end.

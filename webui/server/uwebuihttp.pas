@@ -40,7 +40,8 @@ interface
 
 uses
   Classes, SysUtils, fpjson, ssockets, httpdefs, httpprotocol, fphttpserver,
-  neuralthread, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs;
+  neuralthread, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
+  uwebuisettings;
 
 const
   // Larger request bodies get 413 without being read.
@@ -112,6 +113,10 @@ type
     function AllowedMethods(const PathPrefix: string): string;
     procedure HandleSystem(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleSettingsGet(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleSettingsPost(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleJobList(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleJobGet(ARequest: TFPHTTPConnectionRequest;
@@ -126,6 +131,8 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
     Options: TWebUIOptions;
+    // Owned; the start values of Options until LoadFromFile is called.
+    EngineSettings: TWebUIEngineSettings;
     JobSystem: TWebUIJobSystem;   // not owned
     OutputsDir: string;           // <data>/outputs, served under /files/
     // Printed once by the first AcceptIdle, when the port is bound.
@@ -153,6 +160,9 @@ type
       var ARequest: TFPHTTPConnectionRequest;
       var AResponse: TFPHTTPConnectionResponse);
     function SystemJSON(): TJSONObject;
+    // EngineSettings.SettingsJSON with now_ms, reload_pending and
+    // loaded_checkpoint (the id reload_pending is about, or null).
+    function SettingsReplyJSON(): TJSONObject;
     // TFPHTTPServer.OnAcceptIdle: prints ListeningText the first time; ends
     // the accept loop after RequestStop.
     procedure AcceptIdle(Sender: TObject);
@@ -631,6 +641,7 @@ constructor TWebUIHTTPHandler.Create(const AOptions: TWebUIOptions;
 begin
   inherited Create;
   Options := AOptions;
+  EngineSettings := TWebUIEngineSettings.Create(AOptions);
   JobSystem := AJobSystem;
   FStartedMs := WebUIUnixMs();
   OutputsDir := IncludeTrailingPathDelimiter(Options.DataDir) +
@@ -649,6 +660,8 @@ begin
   AddRoute('HEAD', '/files/', @HandleOutputFile);
   AddRoute('', '/api/', @HandleUnknownAPI);
   AddRoute('GET', '/api/system', @HandleSystem);
+  AddRoute('GET', '/api/settings', @HandleSettingsGet);
+  AddRoute('POST', '/api/settings', @HandleSettingsPost);
   AddRoute('GET', '/api/jobs', @HandleJobList);
   AddRoute('GET', '/api/jobs/', @HandleJobGet);
   AddRoute('POST', '/api/jobs/', @HandleJobPost);
@@ -662,6 +675,7 @@ begin
     TWebUIFeature(FFeatures[FeaturePos]).Free;
   FFeatures.Free;
   FAcceptedHosts.Free;
+  EngineSettings.Free;
   inherited Destroy;
 end;
 
@@ -884,6 +898,52 @@ procedure TWebUIHTTPHandler.HandleSystem(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; const PathRest: string);
 begin
   SendJSON(AResponse, 200, SystemJSON());
+end;
+
+function TWebUIHTTPHandler.SettingsReplyJSON(): TJSONObject;
+var
+  Shown: TWebUIEngineSettingValues;
+  CheckpointId: string;
+  IsReloadPending: boolean;
+begin
+  Result := EngineSettings.SettingsJSON(Shown);
+  Result.Add('now_ms', WebUIUnixMs());
+  IsReloadPending := JobSystem.CheckpointSlot.IsBuiltWithOther(Shown,
+    CheckpointId);
+  Result.Add('reload_pending', IsReloadPending);
+  if CheckpointId = '' then Result.Add('loaded_checkpoint', TJSONNull.Create())
+  else Result.Add('loaded_checkpoint', CheckpointId);
+end;
+
+procedure TWebUIHTTPHandler.HandleSettingsGet(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+begin
+  SendJSON(AResponse, 200, SettingsReplyJSON());
+end;
+
+procedure TWebUIHTTPHandler.HandleSettingsPost(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  RequestObject: TJSONObject;
+  ErrorCode, ErrorText: string;
+  IsAccepted: boolean;
+begin
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    try
+      IsAccepted := EngineSettings.Change(RequestObject, ErrorCode, ErrorText);
+    except
+      on E: EWebUISettingsSaveError do
+      begin
+        SendError(AResponse, 500, E.Message, 'settings_not_saved');
+        exit;
+      end;
+    end;
+  finally
+    RequestObject.Free;
+  end;
+  if IsAccepted then SendJSON(AResponse, 200, SettingsReplyJSON())
+  else SendError(AResponse, 400, ErrorText, ErrorCode);
 end;
 
 procedure TWebUIHTTPHandler.HandleJobList(ARequest: TFPHTTPConnectionRequest;

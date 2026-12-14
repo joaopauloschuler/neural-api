@@ -83,17 +83,78 @@ the port, the program stops with a sentence that says so and suggests
 | `--catalogue FILE` | The model list (below). Default: `webui/checkpoints.json`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the entry and the field |
 | `--debug-endpoints` | Enables `POST /api/debug/job` (below). Off by default |
 | `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
-| `--int8`, `--int4`, `--fp32` | Weight storage of every chat model the program loads. Default `--int8` (ChatServer's flags and defaults, parsed by `ParseChatServerArgs`) |
-| `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 with `--fp32` |
+| `--int4`, `--int8`, `--fp32` | Engine setting `precision`: weight storage of every chat model the program loads. Default `--int4` (ChatServer's default is `--int8`) |
+| `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 when the precision is fp32 |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | OpenCL offload (`TWebUIOptions.OpenCL`) of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
+| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
+| `--prefill-window N` | Engine setting `prefill_window`: chat prompt tokens per prefill forward (below). 0, or 2 to 256. Default 16 |
+| `--prefill-tail-window T` | Engine setting `prefill_tail_window`: 0 (automatic), 1 (no tail twin), or 2 to N-1. Default 0 |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
 | `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
 | `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
 | `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
 | `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
+
+The other chat flags of ChatServer (`--ctx`, `--max-threads`, `--kv-*`, ...)
+are parsed by `ParseChatServerArgs` too and are kept in
+`TWebUIOptions.ChatArgs`; every chat load parses them again with the engine
+settings in force (`WebUIChatLaunchOptions`).
+
+### Engine settings
+
+Four settings can be changed from the page (Chat settings, section "Speed
+and memory"; the Music and Image screens open the same section through the
+link "Speed and memory settings"): `precision`, `use_graphics_card`,
+`prefill_window` and `prefill_tail_window`. `server/uwebuisettings.pas`
+(`TWebUIEngineSettings`) holds them.
+
+**Start value**: a flag, else `<data>/engine-settings.json`, else the
+default (int4, graphics card on, 16, 0). A change from the page wins over a
+flag for the rest of the run and is saved; the next start uses the flag
+again. A file that is not JSON, has a version other than 1, an unknown field
+or a value outside its own range is ignored as a whole, with one `Warning:` line at
+start; the next change from the page writes it again. A tail window that
+does not fit the window in force at start goes back to 0. The file holds
+only the settings changed on the page: changing the window does not save
+the tail window a flag gave, and the reverse; a tail or window kept in the
+file from an earlier change that no longer fits is left out.
+
+**What they mean** (read from `neural/neuralchatengine.pas`):
+
+- `prefill_window` N: the engine reads the prompt N tokens per forward pass
+  on a width-N "twin" network that borrows the loaded weights (its own
+  activations, a second KV cache and a state copy cost memory); a family
+  that cannot borrow weights builds a full second copy instead. 0 = one
+  token per forward, no twin. 1 is not allowed. The value 16 is passed as
+  the engine's default (not typed), so it turns itself off without an error
+  when the context is 16 tokens or less or the family would need a full
+  second copy. Any other value is typed: on a family that cannot borrow the
+  weights the engine builds the full second copy (the checkpoint is read
+  twice and its weights are held twice; a notice says so, and there is no
+  tail twin), and a window that is not below the context stops the load. The
+  chat job then says "<name> could not be loaded with the Prefill window
+  under Speed and memory (<engine sentence>). Choose a smaller Prefill
+  window there, or use the defaults, then try again." (it recognises the
+  engine's sentence by its leading `--prefill-`).
+- `prefill_tail_window` T: a second twin of width T reads what the width-N
+  windows leave over; fewer than T tokens left go one at a time. 0 =
+  automatic (16 when that is below N, else none: with N=16 there is no tail
+  twin), 1 = none, otherwise 2 to N-1. With N=0 only 0 and 1 are allowed.
+- `precision`: weights of the chat model stored as int4, int8 or fp32. The
+  music and image models keep their own (Qwen-Image: int4 transformer, int8
+  text encoder; Stable Diffusion and MusicGen: fp32).
+- `use_graphics_card`: OpenCL for chat, music and image.
+
+**When they apply**: all four are read when a chat model loads; only
+`use_graphics_card` when a music or image model loads; speech uses none. A
+change is accepted at once, also while a job runs: the running job keeps the
+settings it started with, and the next job that needs the model in memory
+unloads it and loads it again with the new settings through the usual
+`Unloaded <name>`, `Loading <name>` phases (`TWebUICheckpointSlot` keeps the
+settings each checkpoint was built with). A job reads the settings when it
+starts on the compute thread, never while another job runs.
 
 Ctrl+C (SIGINT) or SIGTERM stops the program cleanly: the signal handler only
 sets a stop flag; within 250 ms the accept loop ends, then every job is
@@ -142,6 +203,7 @@ to stdout.
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
 | `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`) or `image` (`.png`) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
+| `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
 
 `TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
 `yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash
@@ -224,6 +286,45 @@ answers only GET, plugs into the `httproute`/module framework instead of
 (not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
 client compares it to notice a restart (job ids then start at 1 again).
+
+### `GET /api/settings`, `POST /api/settings`
+
+```json
+{
+  "settings": {
+    "precision": {"value": "int4", "default": "int4", "allowed": ["int4", "int8", "fp32"], "flag": null},
+    "use_graphics_card": {"value": true, "default": true, "allowed": [true, false], "flag": "--cpu"},
+    "prefill_window": {"value": 16, "default": 16, "min": 0, "max": 256, "flag": null},
+    "prefill_tail_window": {"value": 0, "default": 0, "min": 0, "max": 15, "flag": null}
+  },
+  "graphics_card": {"state": "not_checked", "built_with_opencl": true, "detail": null},
+  "settings_file": "/home/user/.local/share/neural-api/webui/engine-settings.json",
+  "reload_pending": false, "loaded_checkpoint": null, "now_ms": 1797200497878
+}
+```
+
+`flag` is the start-up flag that gave the start value (null: none). The
+tail window's `max` is the window minus 1 (1 when the window is 2 or less);
+1 is also refused for `prefill_window`. `graphics_card.state` is `off` (the
+setting is off), `not_built` (built without OpenCL; the CPU is used),
+`not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
+`in_use` (`detail`: "OpenCL on <platform> / <device>" or the music or image
+session's description) or `unusable` (the last load found no usable device
+and used the CPU; `detail` says why). A program built without OpenCL
+reports `not_built` whatever the setting. `reload_pending` is true when the
+checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
+values of the settings it uses than the ones this reply shows.
+
+`POST /api/settings` takes any of the four fields, checks all of them
+together, applies them and answers like GET. An unknown field (400
+`unknown_setting`), a value of the wrong type (400 `setting_invalid`) or out
+of range (400 `setting_out_of_range`) changes nothing; the sentence names the
+setting with its label on the page and the allowed values ("Prefill window
+must be 0 or a whole number from 2 to 256."), since the page shows it inside
+Speed and memory. When the
+file cannot be written the new values are in force anyway and the reply is
+500 `settings_not_saved`. A change while a job runs is accepted (see "When
+they apply" above).
 
 ### `GET /api/jobs`
 
@@ -466,11 +567,12 @@ Models row then says "Waiting for <title> to finish before freeing memory."
 Body `{"model": id}` (absent: the chat model in memory, else the recommended
 one). Loads a catalogue entry of family `chat-engine` on the compute lane.
 Replies `{"now_ms", "model": id, "loaded": true, "job": null}` when that model
-is already in memory, else `{"now_ms", "model", "loaded": false, "job"}` with
+is already in memory with the engine settings in force, else `{"now_ms", "model", "loaded": false, "job"}` with
 the load job (`kind` `load`, title `Load <name>`); a second request while it
 runs returns the same job, unless that job's cancel was requested: then a new
 load job queues behind it. The job's `phases` are `Unloaded <name>` (when
-another model was in memory), `Loading <name>`, the engine's load notices
+another model, or the same one built with other engine settings, was in
+memory), `Loading <name>`, the engine's load notices
 without their brackets, then `Loaded <name>`. Unknown id: 404; an entry of
 another task or family: 400; not or partly downloaded: 409 with the
 `ResolveLocal` sentence ("<name> is not downloaded yet. Press Download, ...").
@@ -770,7 +872,7 @@ name; `indeterminate` reports neither; `fail` raises halfway. Reply
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
 3. One compute worker thread runs compute jobs (load, chat, speech, music, image) strictly one at a time.
-4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first. `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
+4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
 
 ## Extending the server
@@ -890,7 +992,11 @@ the features. A compute job MUST load a catalogue checkpoint through
 `BeginCheckpointLoad`, never through `ResolveLocal` and `EnsureLoaded` on
 their own: under `Catalogue.FilesLock` it reserves the id (a DELETE of it
 answers 409 until the load ends), then resolves the folders, then calls
-`Slot.EnsureLoaded` with the loader. The slot id is the catalogue id.
+`Slot.EnsureLoaded` with the loader. The slot id is the catalogue id. The
+last two arguments are the engine settings values the job read when it
+started and the settings the loader uses (`csWebUIChatEngineSettings`,
+`csWebUIOpenCLEngineSettings` or `[]`): the slot reloads the checkpoint
+when one of those differs from what it was built with.
 
 ```pascal
 function TChatFeature.BuildChat(Job: TWebUIJob;
@@ -907,7 +1013,8 @@ var
 begin
   // Raises "<Name> is not downloaded yet. Press Download, ..." when it is not.
   Chat := TChatCheckpoint(BeginCheckpointLoad(Self, Catalogue,
-    Handler.JobSystem.CheckpointSlot, CheckpointId, @Feature.BuildChat));
+    Handler.JobSystem.CheckpointSlot, CheckpointId, @Feature.BuildChat,
+    WebUIDefaultEngineSettings(), []));
   ...
 end;
 ```
@@ -948,7 +1055,10 @@ so the feature may be freed before the job system.
 makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
-`Loaded <name>`), sets `result.stage`, allocates the output id, passes the
+`Loaded <name>`) with the engine settings in force when the job started and
+the settings its `EngineSettingKinds` names (default none; Music and Image:
+`use_graphics_card`, read in `LoadCheckpoint` through `OpenCLChoice` and
+reported back with `NoteOpenCLOutcome`), sets `result.stage`, allocates the output id, passes the
 temporary file name to `Generate`, publishes the file with its sidecar and
 puts it in `result.output`. A failure inside `Generate` becomes
 `GenerateFailureText(Reason)`; a cancel at any point leaves neither a
@@ -1087,7 +1197,7 @@ scripts loaded after it.
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
-| `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."). Chat's settings and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
+| `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where, emptyMeaning)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; `emptyMeaning` replaces "the model's default"). Chat's settings, Speed and memory and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
 | `webui.confirm({title, text, acceptLabel, cancelLabel})` | Shared confirm dialog; resolves `true` on accept, once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
@@ -1141,6 +1251,33 @@ highlight.js) runs the Chat screen:
 | Rendering | `marked.parse`, then `DOMPurify.sanitize` (images, forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` |
 | Focus | After Send, Stop and the end of a reply, focus returns to `#chat-input` unless it is in the settings panel or the conversation list |
 | Keys | Enter sends, Shift+Enter starts a new line (the box's placeholder says so); in a message being edited Ctrl+Enter sends it again and Escape leaves it as it was |
+
+`client/js/engine-settings.js` (loaded after `chat.js`) runs the Speed and
+memory section of the settings panel `#chat-settings`. The panel sits at
+page level, outside every screen. On `show.bs.offcanvas` the trigger's
+`data-settings-scope` picks the scope: `engine` (the "Speed and memory
+settings" link of Music and Image) sets `data-scope="engine"`, which hides
+the `[data-settings-part="chat"]` parts with CSS and titles the panel "Speed
+and memory"; any other trigger shows the whole panel, "Chat settings". Each
+opening reads `GET /api/settings`. A radio or the switch posts its one field
+at once; a prefill box posts on `change` after `readNumberBox` (range in
+`data-min` / `data-max`, the tail's `max` from the reply) and two rules of
+its own (the window is not 1; a tail of 2 or more is below the window); a
+smaller window that leaves the tail too large sends the tail as 0 with it.
+Changes are posted one after the other (one promise chain), so the last
+choice wins. The reply renders the values, the graphics card sentence (a
+program without OpenCL: the switch unchecked and disabled), the flags note
+("The program was started with --cpu; a change here lasts until the program
+stops.") and the reload note: "The model loads again with the next
+message." (Music: "... next clip.", Image: "... next image.", from the
+link's `data-settings-task`), only when `reload_pending` and
+`loaded_checkpoint` is a model of that screen's task. While the panel is
+open, each `GET /api/system` and each job state change reads the settings
+again, so the note goes once the model loaded again. "Use the defaults"
+posts every `default`. A refused change, or one that could not be saved,
+shows the server's sentence in `#engine-settings-error`, which stays until
+the next accepted change; the controls go back to the last values the
+program reported.
 
 ### Task screens (`client/js/taskscreen.js`)
 
