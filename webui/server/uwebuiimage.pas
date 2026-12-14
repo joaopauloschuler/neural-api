@@ -62,6 +62,7 @@ type
     FOpenCLPlatform, FOpenCLDevice: integer;
     {$ENDIF}
     FAppliedGuidance: double;
+    FWeightFormat: string;
     procedure DoStage(Stage: TWebUIImageStage);
     // The OnStep of both library pipelines.
     procedure PipelineStep(StepIndex, StepCount: integer; Timestep: double;
@@ -87,12 +88,14 @@ type
     // True when Create selected an OpenCL device.
     function IsOnOpenCL(): boolean;
     property ComputeDescription: string read FComputeDescription;
+    // The weight format of each part, set by the family's subclass.
+    property WeightFormat: string read FWeightFormat;
     property OnStage: TWebUIImageStageEvent read FOnStage write FOnStage;
     property OnStep: TWebUIImageStepEvent read FOnStep write FOnStep;
   end;
 
-  // Stable Diffusion 1.x/2.x: text encoder, UNet and VAE decoder stay loaded
-  // (FP32); a new size rebuilds the UNet and the VAE decoder from the weights.
+  // Stable Diffusion 1.x/2.x: int8 text encoder and UNet, FP32 VAE decoder, all
+  // kept loaded; a new size rebuilds the UNet and the VAE decoder from the weights.
   TWebUIStableDiffusionPipeline = class(TWebUIImagePipeline)
   private
     FPipeline: TStableDiffusionPipeline;
@@ -380,6 +383,10 @@ constructor TWebUIStableDiffusionPipeline.Create(const Folder: string;
 begin
   inherited Create(Folder, Options);
   FPipeline := TStableDiffusionPipeline.Create(Folder);
+  // int8 UNet and text encoder; the image decoder (VAE) runs fp32.
+  FPipeline.UNetInt8 := true;
+  FPipeline.TextEncoderInt8 := true;
+  FWeightFormat := 'int8 UNet and text encoder, fp32 image decoder';
   FPipeline.OnPhase := @PipelinePhase;
   FPipeline.OnStep := @PipelineStep;
   {$IFDEF OpenCL}
@@ -448,6 +455,7 @@ begin
   FPipeline := TQwenImage21Pipeline.Create(Folder);
   FPipeline.TransformerFormat := qiwInt4;
   FPipeline.TextEncoderInt8 := true;
+  FWeightFormat := 'int4 transformer, int8 text encoder, fp32 image decoder';
   FPipeline.OnPhase := @PipelinePhase;
   FPipeline.OnStep := @PipelineStep;
   {$IFDEF OpenCL}
@@ -589,6 +597,7 @@ begin
     Pipeline := CreateWebUIImagePipeline(Local.Entry.Family,
       Local.SourceDirs[0], OpenCL);
     AddPhase('Running on ' + Pipeline.ComputeDescription);
+    AddPhase('Weights: ' + Pipeline.WeightFormat);
     if OpenCL.IsEnabled then
       NoteOpenCLOutcome(Pipeline.IsOnOpenCL(), Pipeline.ComputeDescription);
     Pipeline.OnStage := @PipelineStage;

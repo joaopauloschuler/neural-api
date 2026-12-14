@@ -143,8 +143,11 @@ file from an earlier change that no longer fits is left out.
   automatic (16 when that is below N, else none: with N=16 there is no tail
   twin), 1 = none, otherwise 2 to N-1. With N=0 only 0 and 1 are allowed.
 - `precision`: weights of the chat model stored as int4, int8 or fp32. The
-  music and image models keep their own (Qwen-Image: int4 transformer, int8
-  text encoder; Stable Diffusion and MusicGen: fp32).
+  music and image models keep their own, set by the family's pipeline class
+  for every catalogue entry of that family: the Stable Diffusion family runs
+  an int8 UNet and text encoder, the Qwen-Image family an int4 transformer
+  and an int8 text encoder, and both run the image decoder in fp32; MusicGen
+  runs fp32.
 - `use_graphics_card`: OpenCL for chat, music and image.
 
 **When they apply**: all four are read when a chat model loads; only
@@ -569,7 +572,7 @@ for memory. Where the two image numbers come from:
 
 | Entry | `ram_bytes` | Source |
 | --- | --- | --- |
-| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder, the UNet and the VAE decoder in FP32 (`LoadComponents`), which hold nearly all of the downloaded weights; the UNet's activations at 512 x 512 come on top and are not measured, so the real need is higher |
+| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`); the UNet's activations at 512 x 512 come on top and are not measured, so the real need is higher |
 | `qwen-image-2.1` | 13600000000 | The peak RSS of 12.7 GB measured in `examples/QwenImage/README.md` ("Performance and memory"), read as GiB (the example prints RSS in MiB): one-shot loading, int4 transformer and int8 text encoder, 1024 x 1024, which is the mode the Image feature uses. That run had OpenCL for the transformer step pass and the VAE decode; a CPU-only run was not measured |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
@@ -1234,12 +1237,13 @@ decode and the PNG write. `generating_started_ms` is set again at the first
 step. There is no step preview: neither pipeline offers a cheap one.
 
 Load phases: `Loading <name>`, `Reading the settings`, `Running on CPU` (or
-the OpenCL device), then the parts the family keeps, `Loaded <name>`. The
+the OpenCL device), `Weights: <format of each part>`, then the parts the
+family keeps, `Loaded <name>`. The
 two families differ only in a `TWebUIImagePipeline` subclass:
 
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
-| `stable-diffusion` | `TStableDiffusionPipeline`, FP32 | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so Euler a and LCM draw the same noise again. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so Euler a and LCM draw the same noise again. CFG runs when guidance is above 1, with the negative prompt or an empty one |
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included, as `examples/QwenImage` does with `--negative-prompt ""` (it reads the text encoder a second time), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an image, Qwen-Image) fails

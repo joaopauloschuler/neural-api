@@ -5986,7 +5986,8 @@ function RunWebUISelfTest(): integer;
         'image: POST /api/image returns the image job titled after the prompt,' +
         ' and the pico Stable Diffusion makes an image ' + Phases);
       Check(IsDone and (Pos('["Loading Pico SD", "Reading the settings",' +
-        ' "Running on CPU", "Reading the text encoder", "Reading the image' +
+        ' "Running on CPU", "Weights: int8 UNet and text encoder, fp32 image' +
+        ' decoder", "Reading the text encoder", "Reading the image' +
         ' network", "Reading the image decoder", "Loaded Pico SD"]', Phases) = 1),
         'image: the load phases name each part the pipeline reads: ' + Phases);
       Output := Server.OutputOfJob();
@@ -6110,7 +6111,8 @@ function RunWebUISelfTest(): integer;
       if Server.JobObject <> nil then
         Phases := Server.JobObject.Arrays['phases'].AsJSON;
       Check(IsDone and (Pos('"Loading Pico Qwen", "Reading the settings",' +
-        ' "Running on CPU", "Loaded Pico Qwen", "Reading the text encoder",' +
+        ' "Running on CPU", "Weights: int4 transformer, int8 text encoder,' +
+        ' fp32 image decoder", "Loaded Pico Qwen", "Reading the text encoder",' +
         ' "Reading the image network", "Reading the image decoder"]', Phases) > 0),
         'image: Qwen-Image reads each part per image, after its load: ' + Phases);
       Check(IsDone and HasPreparingDetail and (PreparingClockMs > 0) and
