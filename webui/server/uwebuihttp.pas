@@ -45,6 +45,18 @@ uses
 const
   // Larger request bodies get 413 without being read.
   csWebUIMaxRequestBodyBytes = 1024 * 1024;
+  // Sent with every response: no framing, no type sniffing, no referrer, and
+  // scripts, styles, images, media and requests from this server only.
+  csWebUISecurityHeaders: array[0..3, 0..1] of string = (
+    ('X-Frame-Options', 'DENY'),
+    ('X-Content-Type-Options', 'nosniff'),
+    ('Referrer-Policy', 'no-referrer'),
+    ('Content-Security-Policy', 'default-src ''self''; script-src ''self'';' +
+      ' style-src ''self'' ''unsafe-inline''; img-src ''self'' data:;' +
+      ' media-src ''self''; connect-src ''self''; frame-ancestors ''none'''));
+  // The 500 sentence of a request that raised; the details go to stdout.
+  csWebUIInternalErrorText = 'The program could not do this. Try again; if it' +
+    ' keeps failing, restart the program.';
 
 type
   // Answers one routed request; PathRest is the request path after the
@@ -95,6 +107,7 @@ type
     FStopRequested: longint;
     FAcceptedHosts: TStringList;   // lower case "host:port"
     FStartedMs: int64;
+    FHasAnnouncedListening: boolean;
     function IsAcceptedHost(const HostPort: string): boolean;
     function AllowedMethods(const PathPrefix: string): string;
     procedure HandleSystem(ARequest: TFPHTTPConnectionRequest;
@@ -115,6 +128,8 @@ type
     Options: TWebUIOptions;
     JobSystem: TWebUIJobSystem;   // not owned
     OutputsDir: string;           // <data>/outputs, served under /files/
+    // Printed once by the first AcceptIdle, when the port is bound.
+    ListeningText: string;
     constructor Create(const AOptions: TWebUIOptions;
       AJobSystem: TWebUIJobSystem);
     destructor Destroy; override;
@@ -138,7 +153,8 @@ type
       var ARequest: TFPHTTPConnectionRequest;
       var AResponse: TFPHTTPConnectionResponse);
     function SystemJSON(): TJSONObject;
-    // TFPHTTPServer.OnAcceptIdle: ends the accept loop after RequestStop.
+    // TFPHTTPServer.OnAcceptIdle: prints ListeningText the first time; ends
+    // the accept loop after RequestStop.
     procedure AcceptIdle(Sender: TObject);
     // Any thread, signal handlers included: Server.Active := true returns
     // within AcceptIdleTimeout.
@@ -774,7 +790,12 @@ end;
 procedure TWebUIHTTPHandler.HandleRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
+var
+  HeaderPos: integer;
 begin
+  for HeaderPos := 0 to High(csWebUISecurityHeaders) do
+    AResponse.SetCustomHeader(csWebUISecurityHeaders[HeaderPos, 0],
+      csWebUISecurityHeaders[HeaderPos, 1]);
   try
     if not CheckRequestAllowed(ARequest, AResponse) then exit;
     if not RouteRequest(ARequest, AResponse) then
@@ -785,14 +806,25 @@ begin
     on E: EWebUIJobsStopping do
       SendError(AResponse, 503, E.Message);
     on E: Exception do
-      SendError(AResponse, 500, 'The program failed to answer (' +
-        E.ClassName + ': ' + E.Message + '). Try again; if it keeps failing,' +
-        ' restart the program.');
+    begin
+      WriteLn(Format('Error: %s %s failed: %s: %s', [ARequest.Method,
+        RequestPath(ARequest), E.ClassName, E.Message]));
+      SendError(AResponse, 500, csWebUIInternalErrorText);
+    end;
   end;
 end;
 
 procedure TWebUIHTTPHandler.AcceptIdle(Sender: TObject);
 begin
+  if not FHasAnnouncedListening then
+  begin
+    FHasAnnouncedListening := true;
+    if ListeningText <> '' then
+    begin
+      WriteLn(ListeningText);
+      Flush(Output);
+    end;
+  end;
   if StopRequested() and (Sender is TSocketServer) then
     TSocketServer(Sender).StopAccepting(false);
 end;
@@ -843,8 +875,8 @@ end;
 procedure SendNoSuchJob(AResponse: TFPHTTPConnectionResponse;
   const IdText: string);
 begin
-  SendError(AResponse, 404, 'There is no job ' + IdText +
-    '. Reload the page to see the current jobs.');
+  SendError(AResponse, 404, 'The program does not know the task ' + IdText +
+    ' (it may have restarted). Reload the page to see what is running.');
 end;
 
 // "<id>" of /api/jobs/<id> (decimal digits only); false after a 404.
@@ -909,8 +941,8 @@ begin
   end;
   if not WasActive then
   begin
-    SendError(AResponse, 409, 'This job has already finished. Nothing was' +
-      ' cancelled.');
+    SendError(AResponse, 409, 'This has already finished. Nothing was' +
+      ' stopped.');
     exit;
   end;
   // The lane may finish and prune the job in between.

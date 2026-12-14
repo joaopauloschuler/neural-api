@@ -281,6 +281,27 @@ type
     function SubmitHeld(Job: TWebUIJob): TWebUIJob;
   end;
 
+  // Called by TWebUIHeldJobs.ReleaseFinished for each job before its release.
+  TWebUIHeldJobEvent = procedure(const Key: string; Job: TWebUIJob) of object;
+
+  // Held jobs (SubmitHeld references) per key, such as a catalogue id, so a
+  // request reuses the active job of its key. The caller locks around it.
+  TWebUIHeldJobs = class(TObject)
+  private
+    FJobs: TStringList;          // key -> job (Objects), oldest first
+  public
+    constructor Create;
+    // Releases every job still held.
+    destructor Destroy; override;
+    // Releases the finished jobs; OnReleased (may be nil) sees each first.
+    procedure ReleaseFinished(OnReleased: TWebUIHeldJobEvent);
+    // The newest unfinished job of Key, or nil; with SkipCancelRequested a
+    // job whose cancel was requested does not count.
+    function Active(const Key: string; SkipCancelRequested: boolean): TWebUIJob;
+    // Keeps Job (the caller's SubmitHeld reference) under Key.
+    procedure Add(const Key: string; Job: TWebUIJob);
+  end;
+
 const
   csWebUIJobStateNames: array[TWebUIJobState] of string =
     ('queued', 'running', 'done', 'failed', 'cancelled');
@@ -1189,6 +1210,61 @@ begin
     Job.Free;
     raise;
   end;
+end;
+
+{ TWebUIHeldJobs }
+
+constructor TWebUIHeldJobs.Create;
+begin
+  inherited Create;
+  FJobs := TStringList.Create;
+end;
+
+destructor TWebUIHeldJobs.Destroy;
+var
+  JobPos: integer;
+begin
+  // A job never calls back into its holder, so it may still run after this.
+  for JobPos := 0 to FJobs.Count - 1 do
+    TWebUIJob(FJobs.Objects[JobPos]).Release();
+  FJobs.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIHeldJobs.ReleaseFinished(OnReleased: TWebUIHeldJobEvent);
+var
+  JobPos: integer;
+  Job: TWebUIJob;
+begin
+  for JobPos := FJobs.Count - 1 downto 0 do
+  begin
+    Job := TWebUIJob(FJobs.Objects[JobPos]);
+    if not IsFinishedJobState(Job.State) then continue;
+    if Assigned(OnReleased) then OnReleased(FJobs[JobPos], Job);
+    Job.Release();
+    FJobs.Delete(JobPos);
+  end;
+end;
+
+function TWebUIHeldJobs.Active(const Key: string;
+  SkipCancelRequested: boolean): TWebUIJob;
+var
+  JobPos: integer;
+begin
+  for JobPos := FJobs.Count - 1 downto 0 do
+  begin
+    if FJobs[JobPos] <> Key then continue;
+    Result := TWebUIJob(FJobs.Objects[JobPos]);
+    if IsFinishedJobState(Result.State) then continue;
+    if SkipCancelRequested and Result.CancelRequested then continue;
+    Exit;
+  end;
+  Result := nil;
+end;
+
+procedure TWebUIHeldJobs.Add(const Key: string; Job: TWebUIJob);
+begin
+  FJobs.AddObject(Key, Job);
 end;
 
 function TWebUIJobSystem.SubmitHeld(Job: TWebUIJob): TWebUIJob;

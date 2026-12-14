@@ -15,7 +15,6 @@
   var SETTINGS_KEY = 'webui.chat.settings.v1';
   var RENDER_INTERVAL_MS = 80;
   var PARTIAL_SAVE_MS = 3000;
-  var JOB_POLL_MS = 300;
   var TITLE_MAX_LENGTH = 60;
   var STICK_TO_END_PX = 48;
   var COPIED_LABEL_MS = 1500;
@@ -24,7 +23,6 @@
   var SETTINGS_DISABLED_KEY = 'chat-settings';
   var THINK_OPEN = '<think>';
   var THINK_CLOSE = '</think>';
-  var JOB_OWNED_SCREEN_STATES = { loading: true, generating: true };
   var MESSAGE_STATES = { streaming: true, done: true, stopped: true, failed: true };
   var CONTEXT_FULL_TEXT = 'This conversation is longer than the model can read. Start a new chat, or edit an earlier message: the messages after it are removed.';
   // Tags the rendered Markdown never needs; images would also load from other sites.
@@ -66,6 +64,7 @@
   var messageList = byId('chat-messages');
   var conversationList = byId('chat-conversation-list');
   var input = byId('chat-input');
+  var FULL_PLACEHOLDER = input.placeholder;
   var sendButton = byId('chat-send');
 
   var data = { openId: null, conversations: [] };
@@ -446,9 +445,8 @@
     return -1;
   }
 
-  // {reasoning, answer}. Only a reply of a format that writes reasoning has a
-  // leading reasoning section; Qwen templates open <think> in the prompt, so it
-  // may hold "reasoning</think>answer" with no opening tag.
+  // {reasoning, answer} of a reply whose format writes reasoning; Qwen templates open
+  // <think> in the prompt, so "reasoning</think>answer" has no opening tag.
   function splitReasoning(message) {
     var text = message.text;
     if (message.hasReasoning !== true) {
@@ -471,11 +469,6 @@
 
   function answerText(message) {
     return message.role === 'user' ? message.text : splitReasoning(message).answer;
-  }
-
-  // The server's error frame names the exception class first; people need only the sentence.
-  function plainServerMessage(text) {
-    return String(text || '').replace(/^E[A-Za-z0-9_]*: /, '');
   }
 
   // ---------------------------------------------------------------- rendering
@@ -544,9 +537,13 @@
       renderMarkdown(webui.field(element, 'text'), parts.answer);
     }
     element.setAttribute('data-state', message.state);
+    var waitText = activeRequest && activeRequest.message === message && message.state === 'streaming'
+      ? activeRequest.waitText : '';
+    webui.field(element, 'wait').hidden = !waitText;
     webui.fillFields(element, {
       error: message.state === 'failed' ? message.error || '' : '',
-      stats: statsText(message)
+      stats: statsText(message),
+      wait: waitText
     });
   }
 
@@ -666,7 +663,7 @@
   // Back from loading / generating to what the checkpoint store says.
   function settleScreenState() {
     var availability = webui.checkpoints && webui.checkpoints.reply ? webui.checkpoints.availability('chat').state : 'ready';
-    if (JOB_OWNED_SCREEN_STATES[screenState()] || screenState() === 'failed') {
+    if (webui.JOB_OWNED_SCREEN_STATES[screenState()] || screenState() === 'failed') {
       webui.setScreenState(screen, availability);
     }
   }
@@ -853,9 +850,8 @@
     this.message = text;
   }
 
-  // The chat messages the request carries: the instructions, then the turns
-  // before Until. A question whose reply was stopped before any answer text
-  // (or failed) is left out with that reply, so user and assistant alternate.
+  // The instructions, then the turns before until; a question whose reply failed or
+  // stopped before any text is left out with it, so user and assistant alternate.
   function requestMessages(conversation, until) {
     var messages = [];
     if (conversation.systemPrompt.trim()) {
@@ -918,34 +914,53 @@
     webui.renderPhaseLog(byId('chat-phase-log'), byId('chat-phase-details'), job, PLAIN_PHASES);
   }
 
-  // Polls the load job until it ends; resolves true when the model is ready.
+  // The loading panel of a load job, or of a reply job that loads the model
+  // again: what it waits for while queued, the phases, the time so far.
+  function renderLoading(job, entryName) {
+    var waitLine = byId('chat-loading-wait');
+    webui.setTextIfChanged(byId('chat-loading-name'), entryName);
+    webui.setTextIfChanged(waitLine, job.state === 'queued' ? webui.jobProgressText(job) : '');
+    waitLine.hidden = job.state !== 'queued';
+    webui.setTextIfChanged(byId('chat-loading-elapsed'), job.state === 'running' ? webui.jobElapsedText(job) : '');
+    renderPhases(job);
+  }
+
+  // Follows the load job until it ends; resolves true when the model is ready.
+  // Lost contact keeps waiting; the connection banner tells the user.
   function waitForLoad(request, jobId) {
     return new Promise(function (resolve, reject) {
-      function poll() {
-        if (request.isStopped) {
-          webui.jobs.cancel(jobId).catch(function () {});
-          resolve(false);
-          return;
-        }
-        webui.api.get('/api/jobs/' + jobId).then(function (reply) {
-          var job = reply.job;
-          renderPhases(job);
+      var watcher = webui.watchJob(jobId, {
+        onUpdate: function (job) {
+          renderLoading(job, request.entry.name);
+        },
+        onFinish: function (job) {
+          request.abandonLoad = null;
+          renderLoading(job, request.entry.name);
           if (job.state === 'done') {
             resolve(true);
           } else if (job.state === 'failed') {
             reject(new ReplyError(job.error));
-          } else if (job.state === 'cancelled') {
+          } else {
             if (!request.isStopped) {
               request.loadError = { title: 'The model was not loaded.',
-                text: 'Loading ' + request.entry.name + ' was cancelled before it finished. Send the message again to load it.' };
+                text: 'Loading ' + request.entry.name + ' was stopped before it finished. Send the message again to load it.' };
             }
             resolve(false);
-          } else {
-            request.pollTimer = window.setTimeout(poll, JOB_POLL_MS);
           }
-        }, reject);
-      }
-      poll();
+        },
+        onError: function (error) {
+          request.abandonLoad = null;
+          reject(error);
+        }
+      });
+      // The program restarted and forgot the job.
+      request.abandonLoad = function () {
+        watcher.stop();
+        request.abandonLoad = null;
+        request.loadError = { title: 'The model was not loaded.',
+          text: 'The program was restarted while it loaded ' + request.entry.name + '. Send the message again.' };
+        resolve(false);
+      };
     });
   }
 
@@ -956,12 +971,47 @@
         return !request.isStopped;
       }
       request.loadJobId = reply.job.id;
-      byId('chat-loading-name').textContent = request.entry.name;
+      webui.jobs.follow(reply.job.id);
       byId('chat-phase-log').textContent = '';
-      renderPhases(reply.job);
+      renderLoading(reply.job, request.entry.name);
       webui.setScreenState(screen, 'loading');
+      webui.jobs.refresh().catch(function () {});
       return waitForLoad(request, reply.job.id);
     });
+  }
+
+  // The reply's job (found by request_id): "Waiting for <title> to finish" in
+  // the reply while it is queued, the loading panel while it loads the model again.
+  function followReplyJob(request, store) {
+    var job = store.jobs.filter(function (other) {
+      return other.kind === 'chat' && other.result && other.result.request_id === request.requestId;
+    })[0];
+    if (!job || activeRequest !== request || !request.isStreaming) {
+      return;
+    }
+    store.follow(job.id);
+    var waitText = '';
+    if (job.state === 'queued') {
+      var runningJob = store.jobs.filter(function (other) {
+        return other.state === 'running' && other.lane === job.lane;
+      })[0];
+      waitText = runningJob ? 'Waiting for ' + runningJob.title + ' to finish' : 'Waiting to start';
+    }
+    if (waitText !== request.waitText) {
+      request.waitText = waitText;
+      renderMessageNow(request.message);
+    }
+    var isLoading = job.state === 'running' && job.result.stage === 'loading';
+    if (isLoading) {
+      renderLoading(job, request.entry.name);
+    }
+    var wantedState = isLoading ? 'loading' : 'generating';
+    if (webui.JOB_OWNED_SCREEN_STATES[screenState()] && screenState() !== wantedState) {
+      if (isLoading) {
+        byId('chat-phase-log').textContent = '';
+      }
+      webui.setScreenState(screen, wantedState);
+    }
   }
 
   // The sentence for a refused request: plain words for the known error codes.
@@ -971,9 +1021,10 @@
       return CONTEXT_FULL_TEXT;
     }
     if (error && error.message) {
-      return plainServerMessage(error.message);
+      return webui.api.plainMessage(error.message);
     }
-    return 'The program answered ' + response.status + ' ' + response.statusText + '. Press Regenerate to try again.';
+    window.console.error('webui: the chat reply was refused with ' + response.status + ' ' + response.statusText);
+    return webui.api.INTERNAL_ERROR_TEXT;
   }
 
   function streamReply(request) {
@@ -996,6 +1047,10 @@
     request.lastSaveMs = Date.now();
     webui.setScreenState(screen, 'generating');
     renderBusy();
+    request.unsubscribeJobs = webui.jobs.subscribe(function (store) {
+      followReplyJob(request, store);
+    });
+    webui.jobs.refresh().catch(function () {});
 
     function onData(payload) {
       if (sawDone || serverError !== null) {
@@ -1012,7 +1067,7 @@
         return;
       }
       if (frame.error) {
-        serverError = plainServerMessage(frame.error.message);
+        serverError = webui.api.plainMessage(frame.error.message);
         return;
       }
       if (frame.usage) {
@@ -1020,6 +1075,7 @@
       }
       var choice = frame.choices && frame.choices[0];
       if (choice && choice.delta && typeof choice.delta.content === 'string' && choice.delta.content) {
+        request.waitText = '';
         frameCount++;
         lastFrameMs = Date.now();
         firstFrameMs = firstFrameMs || lastFrameMs;
@@ -1086,7 +1142,10 @@
   // Updates only the reply's own element, so earlier messages are not read out again.
   function finishRequest(request) {
     window.clearTimeout(request.renderTimer);
-    window.clearTimeout(request.pollTimer);
+    if (request.unsubscribeJobs) {
+      request.unsubscribeJobs();
+    }
+    request.waitText = '';
     activeRequest = null;
     var message = request.message;
     var isKept = request.conversation.messages.indexOf(message) >= 0;
@@ -1131,7 +1190,9 @@
       isStopped: false,
       isStreaming: false,
       renderTimer: null,
-      pollTimer: null,
+      unsubscribeJobs: null,
+      abandonLoad: null,
+      waitText: '',
       lastSaveMs: 0,
       pendingError: null,
       loadError: null
@@ -1288,6 +1349,7 @@
     } else if (action === 'cancel-edit') {
       message.isEditing = false;
       updateMessageElement(element, message);
+      element.querySelector('[data-action="edit"]').focus();
     } else if (action === 'regenerate' && !activeRequest) {
       var messagePos = conversation.messages.indexOf(message);
       conversation.messages = conversation.messages.slice(0, messagePos);
@@ -1316,6 +1378,21 @@
     renderMessages();
     renderHeader();
     startReply(conversation);
+  }
+
+  // Ctrl+Enter sends the edited message again; Escape leaves it as it was.
+  function onEditKey(event) {
+    if (event.target.getAttribute('data-field') !== 'edit-input' || event.isComposing) {
+      return;
+    }
+    var form = event.target.closest('.chat-message-edit');
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      form.requestSubmit();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      form.querySelector('[data-action="cancel-edit"]').click();
+    }
   }
 
   // ---------------------------------------------------------------- wiring
@@ -1414,13 +1491,28 @@
     });
   }
 
+  // The full placeholder does not fit a phone's box (where Shift+Enter is rare).
+  function fitInputPlaceholder(narrowQuery) {
+    input.placeholder = narrowQuery.matches ? 'Type a message' : FULL_PLACEHOLDER;
+  }
+
   function start() {
+    var narrowQuery = window.matchMedia('(max-width: 575.98px)');
+    fitInputPlaceholder(narrowQuery);
+    narrowQuery.addEventListener('change', fitInputPlaceholder);
     byId('chat-new-conversation').addEventListener('click', startNewConversation);
     conversationList.addEventListener('click', onConversationListClick);
     conversationList.addEventListener('keydown', onConversationListKey);
     conversationList.addEventListener('focusout', onConversationListBlur);
     messageList.addEventListener('click', onMessageAction);
     messageList.addEventListener('submit', onEditSubmit);
+    messageList.addEventListener('keydown', onEditKey);
+    // The restarted program forgot the load job a reply waits for.
+    document.addEventListener('webui:server-restart', function () {
+      if (activeRequest && activeRequest.abandonLoad) {
+        activeRequest.abandonLoad();
+      }
+    });
     byId('chat-form').addEventListener('submit', function (event) {
       event.preventDefault();
       sendMessage();

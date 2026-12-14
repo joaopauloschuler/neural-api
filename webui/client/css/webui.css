@@ -211,6 +211,16 @@ summary:focus-visible {
   .chat-message[data-state="streaming"] .markdown-body > :last-child::after {
     animation: none;
   }
+
+  .home-tile {
+    transition: none;
+  }
+}
+
+/* A screen's h1 takes the focus on a screen change so screen readers start
+   there; it is not a control, so it gets no focus ring. */
+h1[tabindex="-1"]:focus {
+  outline: none;
 }
 
 .progress-panel,
@@ -562,9 +572,29 @@ summary:focus-visible {
   }
 }
 
-@media (min-width: 1200px) {
+/* From 576 px the short progress ("42%") or "Activity"; the title from 1200 px. */
+@media (min-width: 576px) {
   .job-indicator-text {
     display: inline;
+  }
+
+  #job-indicator-title {
+    display: none;
+  }
+}
+
+@media (min-width: 1200px) {
+  /* A long title gives way to the progress, which is cut last. */
+  .job-indicator-text {
+    max-width: 22rem;
+  }
+
+  #job-indicator-title {
+    display: inline-block;
+    max-width: 11rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
   }
 
   .job-indicator[data-state="running"] + .job-indicator-cancel {
@@ -1114,16 +1144,39 @@ summary:focus-visible {
   font-weight: 500;
 }
 
-/* One plain line under a result or a recent list. */
+/* One plain line under a result or a recent list, and the small muted lines
+   of the loading panels, the download panels and above the submit buttons. */
 .result-note,
-.recent-note {
+.recent-note,
+.swap-note,
+.progress-wait,
+.progress-elapsed,
+.download-note,
+.checkpoint-licence,
+.checkpoint-entry-note {
   margin: 0.5rem 0 0;
   font-size: 0.875rem;
   color: var(--bs-secondary-color);
 }
 
-.recent-note:empty {
+.recent-note:empty,
+.progress-elapsed:empty,
+.checkpoint-entry-note:empty {
   display: none;
+}
+
+.swap-note {
+  margin: 0 0 0.75rem;
+}
+
+.progress-wait {
+  margin: 0 0 0.5rem;
+}
+
+.chat-message-wait {
+  margin: 0 0 0.25rem;
+  color: var(--bs-secondary-color);
+  font-style: italic;
 }
 
 .recent-more {
@@ -1465,6 +1518,7 @@ summary:focus-visible {
 
 .job-row-title {
   min-width: 0;
+  color: inherit;
   font-weight: 500;
   overflow-wrap: anywhere;
 }

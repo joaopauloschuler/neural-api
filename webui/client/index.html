@@ -41,30 +41,29 @@
   <a class="app-brand" href="#home" data-screen-link="home" id="app-brand">CAI Neural API</a>
 
   <nav class="app-nav" id="screen-nav" aria-label="Screens">
-    <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon"><use href="#icon-home"/></svg><span>Home</span></a>
-    <a href="#chat" data-screen-link="chat"><svg class="icon"><use href="#icon-chat"/></svg><span>Chat</span></a>
-    <a href="#speak" data-screen-link="speak"><svg class="icon"><use href="#icon-speak"/></svg><span>Speak</span></a>
-    <a href="#music" data-screen-link="music"><svg class="icon"><use href="#icon-music"/></svg><span>Music</span></a>
-    <a href="#image" data-screen-link="image"><svg class="icon"><use href="#icon-image"/></svg><span>Image</span></a>
-    <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
+    <a href="#home" data-screen-link="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-home"/></svg><span>Home</span></a>
+    <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
+    <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
+    <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
+    <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
+    <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
   </nav>
 
   <div class="app-jobs">
-    <button type="button" class="job-indicator" id="job-indicator" data-state="idle"
+    <button type="button" class="job-indicator" id="job-indicator" data-state="idle" aria-label="Activity: nothing is running"
             data-bs-toggle="offcanvas" data-bs-target="#jobs-panel" aria-controls="jobs-panel">
       <span class="spinner-border spinner-border-sm" aria-hidden="true" data-show-when="running"></span>
       <svg class="icon" data-show-when="idle"><use href="#icon-job"/></svg>
-      <span class="job-indicator-text">
-        <span class="visually-hidden">Jobs: </span>
-        <span data-show-when="idle">Jobs</span>
+      <span class="job-indicator-text" aria-hidden="true">
+        <span data-show-when="idle">Activity</span>
         <span id="job-indicator-title" data-show-when="running"></span>
         <span id="job-indicator-progress" class="job-indicator-progress" data-show-when="running"></span>
       </span>
-      <span class="badge rounded-pill text-bg-primary" id="job-indicator-count"></span>
+      <span class="badge rounded-pill text-bg-primary" id="job-indicator-count" aria-hidden="true"></span>
       <span class="job-indicator-bar" data-show-when="running" aria-hidden="true"><span id="job-indicator-bar"></span></span>
     </button>
-    <button type="button" class="btn btn-sm btn-outline-secondary job-indicator-cancel" id="job-indicator-cancel" aria-label="Cancel the running job" title="Cancel the running job">
-      <svg class="icon"><use href="#icon-close"/></svg>
+    <button type="button" class="btn btn-sm btn-outline-secondary job-indicator-cancel" id="job-indicator-cancel" aria-label="Stop" title="Stop">
+      <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
     </button>
     <span class="visually-hidden" id="job-announcer" aria-live="polite"></span>
   </div>
@@ -72,59 +71,59 @@
   <main class="app-main" id="app-main">
 
     <div class="alert alert-danger connection-lost" id="connection-lost" role="alert" hidden>
-      <svg class="icon"><use href="#icon-alert"/></svg>
-      <span>This page lost contact with the program. Start the program again, then <button type="button" class="btn btn-link p-0 align-baseline" id="connection-retry">reload this page</button>.</span>
+      <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+      <span class="connection-lost-text">This page lost contact with the program. Start the program again, then <button type="button" class="btn btn-link p-0 align-baseline" id="connection-retry">reload this page</button>.</span>
     </div>
 
     <!-- ============================== Home ============================== -->
     <section class="screen screen-home" id="screen-home" data-screen="home" data-screen-title="Home" aria-labelledby="home-heading">
       <div class="screen-narrow">
-        <h1 id="home-heading" class="home-heading">What would you like to do?</h1>
+        <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
         <div class="home-tiles">
           <a class="home-tile" id="home-tile-chat" href="#chat" data-task="chat" data-state="loading">
-            <span class="home-tile-icon"><svg class="icon"><use href="#icon-chat"/></svg></span>
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Chat</span>
               <span class="home-tile-description">Ask questions and get written answers.</span>
               <span class="home-tile-status">
-                <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
           <a class="home-tile" id="home-tile-speak" href="#speak" data-task="speech" data-state="loading">
-            <span class="home-tile-icon"><svg class="icon"><use href="#icon-speak"/></svg></span>
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Speak</span>
               <span class="home-tile-description">Turn text into a spoken voice.</span>
               <span class="home-tile-status">
-                <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
           <a class="home-tile" id="home-tile-music" href="#music" data-task="music" data-state="loading">
-            <span class="home-tile-icon"><svg class="icon"><use href="#icon-music"/></svg></span>
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Music</span>
               <span class="home-tile-description">Describe a tune and hear it.</span>
               <span class="home-tile-status">
-                <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
           </a>
           <a class="home-tile" id="home-tile-image" href="#image" data-task="image" data-state="loading">
-            <span class="home-tile-icon"><svg class="icon"><use href="#icon-image"/></svg></span>
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Image</span>
               <span class="home-tile-description">Describe a picture and see it.</span>
               <span class="home-tile-status">
-                <span data-show-when="ready"><svg class="icon"><use href="#icon-check"/></svg> Ready</span>
-                <span data-show-when="missing"><svg class="icon"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download · <span data-field="size"></span></span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
             </span>
@@ -136,7 +135,7 @@
 
     <!-- ============================== Chat ============================== -->
     <section class="screen screen-chat" id="screen-chat" data-screen="chat" data-screen-title="Chat" data-screen-state="missing" aria-labelledby="chat-heading" hidden>
-      <h1 id="chat-heading" class="visually-hidden">Chat</h1>
+      <h1 tabindex="-1" id="chat-heading" class="visually-hidden">Chat</h1>
 
       <div class="offcanvas-md offcanvas-start chat-sidebar" tabindex="-1" id="chat-sidebar" aria-labelledby="chat-sidebar-heading">
         <div class="offcanvas-header d-md-none">
@@ -145,7 +144,7 @@
         </div>
         <div class="chat-sidebar-body">
           <button type="button" class="btn btn-outline-primary w-100" id="chat-new-conversation">
-            <svg class="icon"><use href="#icon-plus"/></svg> New chat
+            <svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> New chat
           </button>
           <ul class="conversation-list" id="chat-conversation-list" aria-label="Conversations">
           </ul>
@@ -155,7 +154,7 @@
       <div class="chat-main">
         <div class="chat-header">
           <button type="button" class="btn btn-sm btn-outline-secondary d-md-none" id="chat-sidebar-open" data-bs-toggle="offcanvas" data-bs-target="#chat-sidebar" aria-controls="chat-sidebar" aria-label="Conversations">
-            <svg class="icon"><use href="#icon-menu"/></svg>
+            <svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg>
           </button>
           <h2 class="chat-title" id="chat-conversation-title"></h2>
           <div class="chat-checkpoint-choice" id="chat-checkpoint-choice">
@@ -164,7 +163,7 @@
             </select>
           </div>
           <button type="button" class="btn btn-sm btn-outline-secondary" id="chat-settings-open" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings">
-            <svg class="icon"><use href="#icon-settings"/></svg><span class="d-none d-sm-inline"> Settings</span><span class="visually-hidden d-sm-none">Settings</span>
+            <svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="d-none d-sm-inline"> Settings</span><span class="visually-hidden d-sm-none">Settings</span>
           </button>
         </div>
 
@@ -180,7 +179,9 @@
 
             <div class="progress-panel" id="chat-loading" data-show-in="loading">
               <h3 class="progress-panel-title">Loading <span id="chat-loading-name"></span></h3>
+              <p class="progress-wait" id="chat-loading-wait" hidden></p>
               <ol class="phase-log" id="chat-phase-log" aria-live="polite"></ol>
+              <p class="progress-elapsed" id="chat-loading-elapsed"></p>
               <details class="phase-details">
                 <summary>Details</summary>
                 <pre id="chat-phase-details"></pre>
@@ -188,7 +189,7 @@
             </div>
 
             <div class="alert alert-danger screen-error" id="chat-error" role="alert" data-show-in="failed">
-              <svg class="icon"><use href="#icon-alert"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
               <div>
                 <strong id="chat-error-title"></strong>
                 <span id="chat-error-text"></span>
@@ -204,14 +205,15 @@
         <form class="chat-composer" id="chat-form">
           <div class="chat-column">
             <div class="alert alert-warning memory-warning" id="chat-memory-warning" hidden></div>
+            <p class="swap-note" id="chat-swap-note" hidden></p>
             <div class="chat-composer-row">
               <label class="visually-hidden" for="chat-input">Message</label>
-              <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message" aria-describedby="chat-send-reason"></textarea>
+              <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message (Enter sends, Shift+Enter starts a new line)" aria-describedby="chat-send-reason"></textarea>
               <button type="submit" class="btn btn-primary" id="chat-send" data-show-in="missing downloading ready failed" disabled aria-describedby="chat-send-reason">
-                <svg class="icon"><use href="#icon-send"/></svg> Send
+                <svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg> Send
               </button>
               <button type="button" class="btn btn-danger" id="chat-stop" data-show-in="loading generating">
-                <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
+                <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
               </button>
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
@@ -241,13 +243,13 @@
               <summary>Advanced</summary>
               <p class="form-text" id="chat-advanced-help">An empty box uses the model's default, shown in grey. Empty a box to go back to it. Only one of top-p, top-k and min-p is used at a time: filling one in turns the other two off.</p>
               <div class="advanced-grid">
-                <div><label class="form-label" for="chat-max-tokens">Max tokens</label><input type="text" inputmode="numeric" class="form-control" id="chat-max-tokens" data-min="1" data-max="8192" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-top-p" data-min="0" data-max="1" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="chat-top-k" data-min="0" data-max="1000" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-min-p" data-min="0" data-max="1" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-repetition-penalty" data-min="1" data-max="2" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-frequency-penalty" data-min="-2" data-max="2" aria-describedby="chat-advanced-help"></div>
-                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-presence-penalty" data-min="-2" data-max="2" aria-describedby="chat-advanced-help"></div>
+                <div><label class="form-label" for="chat-max-tokens">Longest answer (tokens)</label><input type="text" inputmode="numeric" class="form-control" id="chat-max-tokens" data-min="1" data-max="8192" aria-describedby="chat-max-tokens-help"><div class="form-text" id="chat-max-tokens-help">The answer stops after this many tokens (word pieces).</div></div>
+                <div><label class="form-label" for="chat-top-p">Top-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-top-p" data-min="0" data-max="1" aria-describedby="chat-top-p-help"><div class="form-text" id="chat-top-p-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+                <div><label class="form-label" for="chat-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="chat-top-k" data-min="0" data-max="1000" aria-describedby="chat-top-k-help"><div class="form-text" id="chat-top-k-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+                <div><label class="form-label" for="chat-min-p">Min-p</label><input type="text" inputmode="decimal" class="form-control" id="chat-min-p" data-min="0" data-max="1" aria-describedby="chat-min-p-help"><div class="form-text" id="chat-min-p-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+                <div><label class="form-label" for="chat-repetition-penalty">Repetition penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-repetition-penalty" data-min="1" data-max="2" aria-describedby="chat-repetition-penalty-help"><div class="form-text" id="chat-repetition-penalty-help">Discourage repeated words.</div></div>
+                <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-frequency-penalty" data-min="-2" data-max="2" aria-describedby="chat-frequency-penalty-help"><div class="form-text" id="chat-frequency-penalty-help">Discourage repeated words.</div></div>
+                <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="text" inputmode="decimal" class="form-control" id="chat-presence-penalty" data-min="-2" data-max="2" aria-describedby="chat-presence-penalty-help"><div class="form-text" id="chat-presence-penalty-help">Discourage repeated words.</div></div>
               </div>
               <p class="form-text settings-invalid" id="chat-settings-invalid" role="status"></p>
             </details>
@@ -261,7 +263,7 @@
     <!-- ============================== Speak ============================== -->
     <section class="screen screen-task" id="screen-speak" data-screen="speak" data-screen-title="Speak" data-screen-state="missing" aria-labelledby="speak-heading" hidden>
       <div class="screen-wide">
-        <h1 id="speak-heading" class="screen-heading">Speak</h1>
+        <h1 tabindex="-1" id="speak-heading" class="screen-heading">Speak</h1>
 
         <div id="speak-checkpoint-panel" data-show-in="missing downloading"></div>
 
@@ -269,7 +271,7 @@
           <form class="task-form" id="speak-form">
             <div class="mb-3">
               <label class="form-label" for="speak-text">Text to speak</label>
-              <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud"></textarea>
+              <textarea class="form-control" id="speak-text" rows="5" placeholder="Type or paste the text to read aloud&#10;(Ctrl+Enter speaks it)"></textarea>
             </div>
             <div class="mb-3">
               <label class="form-label" for="speak-voice">Voice</label>
@@ -280,12 +282,18 @@
               <input type="range" class="form-range" id="speak-speed" min="0.5" max="2" step="0.1" value="1">
               <div class="slider-ends" aria-hidden="true"><span>Slower</span><span>Faster</span></div>
             </div>
+            <div class="mb-3" id="speak-checkpoint-choice" hidden>
+              <label class="form-label" for="speak-checkpoint-select">Voice model</label>
+              <select class="form-select" id="speak-checkpoint-select">
+              </select>
+            </div>
             <div class="alert alert-warning memory-warning" id="speak-memory-warning" hidden></div>
+            <p class="swap-note" id="speak-swap-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="speak-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="speak-submit-reason">
-              <svg class="icon"><use href="#icon-speak"/></svg> Speak
+              <svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="speak-stop" data-show-in="loading generating">
-              <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
             </button>
             <div class="disabled-reason" id="speak-submit-reason"></div>
           </form>
@@ -295,6 +303,7 @@
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="speak-loading-name"></span></h2>
                 <ol class="phase-log" id="speak-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="speak-loading-elapsed"></p>
                 <details class="phase-details">
                   <summary>Details</summary>
                   <pre id="speak-phase-details"></pre>
@@ -307,7 +316,7 @@
             </div>
 
             <div class="alert alert-danger screen-error" id="speak-error" role="alert" data-show-in="failed">
-              <svg class="icon"><use href="#icon-alert"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
               <div>
                 <strong id="speak-error-title"></strong>
                 <span id="speak-error-text"></span>
@@ -318,10 +327,11 @@
               <p class="empty-hint" id="speak-result-empty">Your clip appears here.</p>
               <div id="speak-result-clip" hidden>
                 <p class="result-caption" id="speak-result-text"></p>
-                <p class="result-note" id="speak-result-note" hidden>Some characters could not be spoken and were skipped.</p>
+                <p class="result-note" id="speak-result-note" hidden>Some words could not be spoken and were skipped.</p>
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
-                  <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon"><use href="#icon-download"/></svg> Download</a>
+                  <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="speak-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
               </div>
             </div>
@@ -340,7 +350,7 @@
     <!-- ============================== Music ============================== -->
     <section class="screen screen-task" id="screen-music" data-screen="music" data-screen-title="Music" data-screen-state="missing" aria-labelledby="music-heading" hidden>
       <div class="screen-wide">
-        <h1 id="music-heading" class="screen-heading">Music</h1>
+        <h1 tabindex="-1" id="music-heading" class="screen-heading">Music</h1>
 
         <div id="music-checkpoint-panel" data-show-in="missing downloading"></div>
 
@@ -348,7 +358,7 @@
           <form class="task-form" id="music-form">
             <div class="mb-3">
               <label class="form-label" for="music-prompt">Describe the music</label>
-              <textarea class="form-control" id="music-prompt" rows="4" placeholder="Example: slow piano with soft rain in the background"></textarea>
+              <textarea class="form-control" id="music-prompt" rows="4" placeholder="Example: slow piano with soft rain in the background&#10;(Ctrl+Enter generates)"></textarea>
             </div>
             <div class="mb-3">
               <label class="form-label slider-label" for="music-length"><span>Length</span><output id="music-length-value" for="music-length"></output></label>
@@ -356,28 +366,35 @@
               <div class="slider-ends" aria-hidden="true"><span id="music-length-min"></span><span id="music-length-max"></span></div>
               <div class="form-text" id="music-length-hint">A longer clip takes longer to make.</div>
             </div>
+            <div class="mb-3" id="music-checkpoint-choice" hidden>
+              <label class="form-label" for="music-checkpoint-select">Model</label>
+              <select class="form-select" id="music-checkpoint-select">
+              </select>
+            </div>
             <details class="advanced mb-3" id="music-advanced">
               <summary>Advanced</summary>
               <div class="advanced-grid">
-                <div><label class="form-label" for="music-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="music-guidance" placeholder="Model default"></div>
-                <div><label class="form-label" for="music-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="music-top-k" placeholder="Model default"></div>
-                <div><label class="form-label" for="music-temperature">Temperature</label><input type="text" inputmode="decimal" class="form-control" id="music-temperature" placeholder="Model default"></div>
+                <div><label class="form-label" for="music-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="music-guidance" placeholder="Model default" aria-describedby="music-guidance-help"><div class="form-text" id="music-guidance-help">How closely the result follows the description.</div></div>
+                <div><label class="form-label" for="music-top-k">Top-k</label><input type="text" inputmode="numeric" class="form-control" id="music-top-k" placeholder="Model default" aria-describedby="music-top-k-help"><div class="form-text" id="music-top-k-help">Limits choices to the likeliest ones; lower is more predictable.</div></div>
+                <div><label class="form-label" for="music-temperature">Temperature</label><input type="text" inputmode="decimal" class="form-control" id="music-temperature" placeholder="Model default" aria-describedby="music-temperature-help"><div class="form-text" id="music-temperature-help">Higher gives more surprising results.</div></div>
                 <p class="form-text advanced-grid-full mb-0" id="music-advanced-help">An empty box uses the model's default.</p>
                 <fieldset class="advanced-grid-full seed-choice">
                   <legend class="form-label">Seed</legend>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="music-seed-mode" id="music-seed-random" value="random" checked><label class="form-check-label" for="music-seed-random">Random</label></div>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="music-seed-mode" id="music-seed-fixed" value="fixed"><label class="form-check-label" for="music-seed-fixed">Fixed</label></div>
                   <label class="visually-hidden" for="music-seed">Seed number</label>
-                  <input type="text" inputmode="numeric" class="form-control" id="music-seed" data-min="0" placeholder="Seed number" disabled>
+                  <input type="text" inputmode="numeric" class="form-control" id="music-seed" data-min="0" placeholder="Seed number" disabled aria-describedby="music-seed-help">
+                  <div class="form-text" id="music-seed-help">The same seed and settings make the same result again.</div>
                 </fieldset>
               </div>
             </details>
             <div class="alert alert-warning memory-warning" id="music-memory-warning" hidden></div>
+            <p class="swap-note" id="music-swap-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="music-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="music-submit-reason">
-              <svg class="icon"><use href="#icon-music"/></svg> Generate
+              <svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg> Generate
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="music-stop" data-show-in="loading generating">
-              <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
             </button>
             <div class="disabled-reason" id="music-submit-reason"></div>
           </form>
@@ -387,6 +404,7 @@
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="music-loading-name"></span></h2>
                 <ol class="phase-log" id="music-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="music-loading-elapsed"></p>
                 <details class="phase-details">
                   <summary>Details</summary>
                   <pre id="music-phase-details"></pre>
@@ -399,7 +417,7 @@
             </div>
 
             <div class="alert alert-danger screen-error" id="music-error" role="alert" data-show-in="failed">
-              <svg class="icon"><use href="#icon-alert"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
               <div>
                 <strong id="music-error-title"></strong>
                 <span id="music-error-text"></span>
@@ -413,7 +431,8 @@
                 <p class="result-seed" id="music-result-seed" hidden><span id="music-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="music-result-seed-text">Use this seed</button></p>
                 <audio class="audio-player" id="music-player" controls preload="none" aria-label="Generated music"></audio>
                 <div class="result-actions">
-                  <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon"><use href="#icon-download"/></svg> Download</a>
+                  <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="music-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
               </div>
             </div>
@@ -433,7 +452,7 @@
     <!-- ============================== Image ============================== -->
     <section class="screen screen-task" id="screen-image" data-screen="image" data-screen-title="Image" data-screen-state="missing" aria-labelledby="image-heading" hidden>
       <div class="screen-wide">
-        <h1 id="image-heading" class="screen-heading">Image</h1>
+        <h1 tabindex="-1" id="image-heading" class="screen-heading">Image</h1>
 
         <div id="image-checkpoint-panel" data-show-in="missing downloading"></div>
 
@@ -441,7 +460,7 @@
           <form class="task-form" id="image-form">
             <div class="mb-3">
               <label class="form-label" for="image-prompt">Describe the image</label>
-              <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting"></textarea>
+              <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting&#10;(Ctrl+Enter generates)"></textarea>
               <div class="form-text" id="image-reuse-note" hidden></div>
             </div>
             <fieldset class="mb-3" id="image-size" hidden>
@@ -459,27 +478,29 @@
                 <div class="advanced-grid-full" id="image-negative-prompt-box">
                   <label class="form-label" for="image-negative-prompt">Leave out of the image</label>
                   <textarea class="form-control" id="image-negative-prompt" rows="2" placeholder="Example: text, blurry, extra fingers" aria-describedby="image-negative-prompt-help"></textarea>
-                  <div class="form-text" id="image-negative-prompt-help" hidden>The negative description is used only when Guidance is above 1.</div>
+                  <div class="form-text" id="image-negative-prompt-help" hidden>"Leave out of the image" is used only when Guidance is above 1.</div>
                 </div>
-                <div><label class="form-label" for="image-steps">Steps</label><input type="text" inputmode="numeric" class="form-control" id="image-steps" placeholder="Model default"></div>
-                <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help"></div>
-                <p class="form-text advanced-grid-full mb-0" id="image-guidance-help" hidden>Guidance above 1 about doubles the time for each step.</p>
-                <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default. More steps take longer.</p>
+                <div><label class="form-label" for="image-steps">Steps</label><input type="text" inputmode="numeric" class="form-control" id="image-steps" placeholder="Model default" aria-describedby="image-steps-help"><div class="form-text" id="image-steps-help">More steps can add detail and take longer.</div></div>
+                <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help image-guidance-time"><div class="form-text" id="image-guidance-help">How closely the result follows the description.</div></div>
+                <p class="form-text advanced-grid-full mb-0" id="image-guidance-time" hidden>Guidance above 1 about doubles the time for each step.</p>
+                <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default.</p>
                 <fieldset class="advanced-grid-full seed-choice">
                   <legend class="form-label">Seed</legend>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-seed-mode" id="image-seed-random" value="random" checked><label class="form-check-label" for="image-seed-random">Random</label></div>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-seed-mode" id="image-seed-fixed" value="fixed"><label class="form-check-label" for="image-seed-fixed">Fixed</label></div>
                   <label class="visually-hidden" for="image-seed">Seed number</label>
-                  <input type="text" inputmode="numeric" class="form-control" id="image-seed" data-min="0" placeholder="Seed number" disabled>
+                  <input type="text" inputmode="numeric" class="form-control" id="image-seed" data-min="0" placeholder="Seed number" disabled aria-describedby="image-seed-help">
+                  <div class="form-text" id="image-seed-help">The same seed and settings make the same result again.</div>
                 </fieldset>
               </div>
             </details>
             <div class="alert alert-warning memory-warning" id="image-memory-warning" hidden></div>
+            <p class="swap-note" id="image-swap-note" hidden></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
-              <svg class="icon"><use href="#icon-image"/></svg> Generate
+              <svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="image-stop" data-show-in="loading generating">
-              <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
             </button>
             <div class="disabled-reason" id="image-submit-reason"></div>
           </form>
@@ -489,6 +510,7 @@
               <div data-show-in="loading">
                 <h2 class="progress-panel-title">Loading <span id="image-loading-name"></span></h2>
                 <ol class="phase-log" id="image-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="image-loading-elapsed"></p>
                 <details class="phase-details">
                   <summary>Details</summary>
                   <pre id="image-phase-details"></pre>
@@ -501,7 +523,7 @@
             </div>
 
             <div class="alert alert-danger screen-error" id="image-error" role="alert" data-show-in="failed">
-              <svg class="icon"><use href="#icon-alert"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
               <div>
                 <strong id="image-error-title"></strong>
                 <span id="image-error-text"></span>
@@ -518,15 +540,15 @@
                 </figcaption>
                 <p class="result-seed" id="image-result-seed" hidden><span id="image-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="image-result-seed-text">Use this seed</button></p>
                 <div class="result-actions">
-                  <a class="btn btn-outline-secondary" id="image-download" href="#" download="image.png"><svg class="icon"><use href="#icon-download"/></svg> Download</a>
-                  <button type="button" class="btn btn-outline-secondary" id="image-reuse-settings"><svg class="icon"><use href="#icon-reuse"/></svg> Reuse settings</button>
-                  <button type="button" class="btn btn-outline-secondary" id="image-delete"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
+                  <a class="btn btn-outline-secondary" id="image-download" href="#" download="image.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="image-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
               </figure>
             </div>
 
             <section class="recent" id="image-recent" aria-labelledby="image-recent-heading" hidden>
-              <h2 class="recent-heading" id="image-recent-heading">Earlier images</h2>
+              <h2 class="recent-heading" id="image-recent-heading">Recent images</h2>
               <ul class="image-gallery" id="image-gallery">
               </ul>
               <p class="recent-note" id="image-recent-note"></p>
@@ -540,32 +562,32 @@
     <!-- ============================== Checkpoints ============================== -->
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" aria-labelledby="checkpoints-heading" hidden>
       <div class="screen-narrow">
-        <h1 id="checkpoints-heading" class="screen-heading">Models</h1>
+        <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
         <div class="checkpoints-summary">
-          <div><svg class="icon"><use href="#icon-folder"/></svg> <span class="visually-hidden">Folder: </span><code id="checkpoints-folder-path"></code></div>
+          <div><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> <span class="visually-hidden">Folder: </span><code id="checkpoints-folder-path"></code></div>
           <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span></div>
         </div>
 
         <section class="checkpoint-group" id="checkpoints-group-chat" aria-labelledby="checkpoints-group-chat-heading">
-          <h2 class="checkpoint-group-heading" id="checkpoints-group-chat-heading"><svg class="icon"><use href="#icon-chat"/></svg> Chat</h2>
+          <h2 class="checkpoint-group-heading" id="checkpoints-group-chat-heading"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Chat</h2>
           <ul class="checkpoint-list" id="checkpoints-list-chat">
           </ul>
         </section>
 
         <section class="checkpoint-group" id="checkpoints-group-speech" aria-labelledby="checkpoints-group-speech-heading">
-          <h2 class="checkpoint-group-heading" id="checkpoints-group-speech-heading"><svg class="icon"><use href="#icon-speak"/></svg> Speak</h2>
+          <h2 class="checkpoint-group-heading" id="checkpoints-group-speech-heading"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</h2>
           <ul class="checkpoint-list" id="checkpoints-list-speech">
           </ul>
         </section>
 
         <section class="checkpoint-group" id="checkpoints-group-music" aria-labelledby="checkpoints-group-music-heading">
-          <h2 class="checkpoint-group-heading" id="checkpoints-group-music-heading"><svg class="icon"><use href="#icon-music"/></svg> Music</h2>
+          <h2 class="checkpoint-group-heading" id="checkpoints-group-music-heading"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg> Music</h2>
           <ul class="checkpoint-list" id="checkpoints-list-music">
           </ul>
         </section>
 
         <section class="checkpoint-group" id="checkpoints-group-image" aria-labelledby="checkpoints-group-image-heading">
-          <h2 class="checkpoint-group-heading" id="checkpoints-group-image-heading"><svg class="icon"><use href="#icon-image"/></svg> Image</h2>
+          <h2 class="checkpoint-group-heading" id="checkpoints-group-image-heading"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Image</h2>
           <ul class="checkpoint-list" id="checkpoints-list-image">
           </ul>
         </section>
@@ -576,7 +598,7 @@
 
   <footer class="app-status" id="status-line" aria-label="Status">
     <span class="app-status-item"><span class="app-status-label">In memory:</span> <span id="status-loaded-checkpoint">nothing</span></span>
-    <span class="app-status-item"><span class="app-status-label">RAM:</span> <span id="status-ram"></span></span>
+    <span class="app-status-item"><span class="app-status-label">Memory:</span> <span id="status-ram"></span></span>
   </footer>
 
 </div>
@@ -584,7 +606,7 @@
 <!-- ============================== Jobs panel ============================== -->
 <div class="offcanvas offcanvas-end jobs-panel" tabindex="-1" id="jobs-panel" aria-labelledby="jobs-panel-heading">
   <div class="offcanvas-header">
-    <h2 class="offcanvas-title h5" id="jobs-panel-heading">Jobs</h2>
+    <h2 class="offcanvas-title h5" id="jobs-panel-heading">Activity</h2>
     <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
   </div>
   <div class="offcanvas-body">
@@ -628,8 +650,9 @@
       <p data-field="description"></p>
       <div class="alert alert-warning memory-warning" data-field="memory-warning" hidden></div>
       <div class="alert alert-danger" role="alert" data-field="error"></div>
+      <p class="checkpoint-licence" data-field="licence" hidden></p>
       <div class="checkpoint-panel-actions">
-        <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon"><use href="#icon-download"/></svg> Download <span data-field="name"></span> (<span data-field="size"></span>)</button>
+        <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="download-label"></span></button>
         <a href="#checkpoints" data-field="other-checkpoints" hidden>Choose another model</a>
       </div>
     </div>
@@ -638,6 +661,7 @@
       <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
       <div class="progress-caption"><span><span data-field="percent"></span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
       <div class="progress-file" data-field="file"></div>
+      <p class="download-note">You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again.</p>
       <div class="checkpoint-panel-actions">
         <button type="button" class="btn btn-outline-secondary" data-action="cancel-download">Cancel download</button>
       </div>
@@ -651,26 +675,30 @@
       <h3 class="checkpoint-entry-name"><span data-field="name"></span> <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span></h3>
       <p class="checkpoint-entry-description" data-field="description"></p>
       <p class="checkpoint-entry-memory" data-field="memory-warning" hidden></p>
+      <p class="checkpoint-licence" data-field="licence" hidden></p>
       <div class="checkpoint-entry-status">
         <span data-field="size"></span> ·
         <span data-show-when="not-downloaded">Not downloaded</span>
-        <span data-show-when="partial">Not downloaded · <span data-field="partial-bytes"></span> downloaded</span>
+        <span data-show-when="partial">Partly downloaded · <span data-field="partial-bytes"></span> here</span>
         <span data-show-when="downloading">Downloading</span>
-        <span data-show-when="on-disk"><svg class="icon"><use href="#icon-check"/></svg> Downloaded</span>
+        <span data-show-when="on-disk"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Downloaded</span>
         <span data-show-when="loading">Loading into memory</span>
-        <span data-show-when="loaded"><svg class="icon"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
+        <span data-show-when="loaded"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
       </div>
       <div class="checkpoint-entry-download" data-show-when="downloading">
         <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
         <div class="progress-caption"><span><span data-field="percent"></span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
         <div class="progress-file" data-field="file"></div>
+        <p class="download-note">You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again.</p>
       </div>
+      <p class="checkpoint-entry-note" data-field="note" role="status"></p>
       <div class="alert alert-danger" role="alert" data-field="error"></div>
     </div>
     <div class="checkpoint-entry-action">
-      <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded partial"><svg class="icon"><use href="#icon-download"/></svg> Download</button>
+      <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download</button>
+      <button type="button" class="btn btn-primary" data-action="download" data-show-when="partial"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Continue download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
-      <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon"><use href="#icon-delete"/></svg> Delete</button>
+      <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
       <button type="button" class="btn btn-link btn-sm text-danger" data-action="delete" data-show-when="partial">Delete files</button>
     </div>
   </li>
@@ -680,8 +708,8 @@
   <li class="conversation-row" data-conversation-id="" data-state="idle">
     <button type="button" class="conversation-open" data-action="open" data-show-when="idle"><span data-field="title"></span></button>
     <input type="text" class="form-control form-control-sm" data-field="title-input" data-show-when="renaming" aria-label="Conversation name" maxlength="80">
-    <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon"><use href="#icon-edit"/></svg></button>
-    <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
+    <button type="button" class="icon-button" data-action="rename" aria-label="Rename conversation" title="Rename"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
+    <button type="button" class="icon-button" data-action="delete" aria-label="Delete conversation" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
 </template>
 
@@ -697,8 +725,8 @@
       </div>
     </form>
     <div class="chat-message-actions" data-show-when="done">
-      <button type="button" class="text-button" data-action="copy"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-      <button type="button" class="text-button" data-action="edit"><svg class="icon"><use href="#icon-edit"/></svg> Edit</button>
+      <button type="button" class="text-button" data-action="copy"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+      <button type="button" class="text-button" data-action="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
     </div>
   </article>
 </template>
@@ -710,6 +738,7 @@
       <summary>Reasoning</summary>
       <div class="chat-reasoning-text" data-field="reasoning"></div>
     </details>
+    <p class="chat-message-wait" data-field="wait" hidden></p>
     <div class="markdown-body" data-field="text"></div>
     <div class="alert alert-danger chat-message-error" data-show-when="failed">
       <span data-field="error"></span>
@@ -718,8 +747,8 @@
       <span class="chat-message-stats" data-show-when="stopped">Stopped</span>
       <span class="chat-message-stats" data-field="stats" data-show-when="done stopped"></span>
       <span class="chat-message-actions">
-        <button type="button" class="text-button" data-action="copy" data-show-when="done stopped"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
-        <button type="button" class="text-button" data-action="regenerate"><svg class="icon"><use href="#icon-regenerate"/></svg> Regenerate</button>
+        <button type="button" class="text-button" data-action="copy" data-show-when="done stopped"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
+        <button type="button" class="text-button" data-action="regenerate"><svg class="icon" aria-hidden="true"><use href="#icon-regenerate"/></svg> Regenerate</button>
       </span>
     </div>
   </article>
@@ -729,7 +758,7 @@
   <div class="code-block">
     <div class="code-block-header">
       <span data-field="language"></span>
-      <button type="button" class="text-button" data-action="copy-code"><svg class="icon"><use href="#icon-copy"/></svg> Copy</button>
+      <button type="button" class="text-button" data-action="copy-code"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy</button>
     </div>
     <pre><code></code></pre>
   </div>
@@ -737,13 +766,13 @@
 
 <template id="tpl-clip-row">
   <li class="clip-row" data-clip-id="">
-    <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid"><use href="#icon-play"/></svg></button>
+    <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-play"/></svg></button>
     <div class="clip-text">
       <div class="clip-excerpt" data-field="excerpt"></div>
       <div class="clip-detail"><span data-field="detail"></span> · <span data-field="duration"></span></div>
     </div>
-    <a class="icon-button" data-action="download" href="#" download aria-label="Download clip" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-    <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
+    <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+    <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
 </template>
 
@@ -752,9 +781,9 @@
     <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" alt="" loading="lazy"></button>
     <p class="image-card-prompt" data-field="prompt"></p>
     <div class="image-card-actions">
-      <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon"><use href="#icon-reuse"/></svg> Reuse settings</button>
-      <a class="icon-button" data-action="download" href="#" download aria-label="Download image" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-      <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
+      <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
+      <a class="icon-button" data-action="download" href="#" download aria-label="Save image" title="Save image"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+      <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
     </div>
   </li>
 </template>
@@ -767,12 +796,12 @@
 <template id="tpl-job-row">
   <li class="job-row" data-job-id="" data-kind="" data-state="queued">
     <div class="job-row-head">
-      <span class="job-row-title" data-field="title"></span>
-      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Cancel</button>
+      <a class="job-row-title" data-field="title" href="#home"></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running">Stop</button>
     </div>
     <div class="progress" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" data-field="progress" data-show-when="running"><div class="progress-bar" style="width: 0%"></div></div>
     <div class="job-row-detail">
-      <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled">Cancelled</span></span>
+      <span class="job-row-state"><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Done</span><span data-show-when="failed"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Failed</span><span data-show-when="cancelled" data-field="cancelled-text">Stopped</span></span>
       <span data-field="progress-text"></span>
       <span data-field="elapsed"></span>
       <span data-field="eta"></span>

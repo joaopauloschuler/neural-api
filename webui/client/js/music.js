@@ -11,11 +11,11 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // TWebUIMusicJob's load phases worded otherwise than the server's.
+  // TWebUIMusicJob's three model parts, in the order a load reads them.
   var PHASE_RULES = [
-    { pattern: /^Reading the EnCodec decoder$/, text: 'Reading the sound decoder' },
-    { pattern: /^Reading the T5 text encoder$/, text: 'Reading the text encoder' },
-    { pattern: /^Reading the MusicGen decoder$/, text: 'Reading the music decoder' }
+    { pattern: /^Reading the EnCodec decoder$/, text: 'Reading the model (part 1 of 3)' },
+    { pattern: /^Reading the T5 text encoder$/, text: 'Reading the model (part 2 of 3)' },
+    { pattern: /^Reading the MusicGen decoder$/, text: 'Reading the model (part 3 of 3)' }
   ];
 
   // The Advanced boxes; the range comes from limits.<key>_min / _max.
@@ -130,9 +130,8 @@
       return 'music-' + output.id + '.wav';
     },
     phaseRules: PHASE_RULES,
-    // The server words each step ("Generated 6 of 10 seconds"), a rebuild for
-    // another token count or length ("Preparing the model for this request")
-    // and the end ("Finishing the clip").
+    // The server's words: each step ("6 of 10 seconds of music made"), a rebuild
+    // ("Preparing the model for this request") and the end ("Finishing the clip").
     progressText: function (job) {
       return job.state === 'running' ? job.detail || '' : '';
     },
@@ -141,6 +140,7 @@
     validate: validate,
     requestBody: requestBody,
     playerId: 'music-player',
+    resultActionIds: { remove: 'music-delete' },
     seedLineId: 'music-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,

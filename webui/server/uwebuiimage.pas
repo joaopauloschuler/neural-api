@@ -39,7 +39,7 @@ interface
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralpretrained,
   {$IFDEF OpenCL}neuralopencl,{$ENDIF}
-  uwebuijobs, uwebuicheckpoints, uwebuioutputs;
+  uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs;
 
 type
   // What a pipeline is doing, in the words of the job. wisBuildImageNetwork:
@@ -70,7 +70,7 @@ type
     // Selects the OpenCL device when Options ask; a subclass then reads the
     // checkpoint's configs (no weights) from Folder.
     constructor Create(const Folder: string;
-      const Options: TWebUIGpuOptions); virtual;
+      const Options: TWebUIOpenCLChoice); virtual;
     destructor Destroy; override;
     // Reads the weights the pipeline keeps between images, built for the
     // first request's Width x Height.
@@ -98,7 +98,7 @@ type
     procedure PipelinePhase(Phase: TStableDiffusionPipelinePhase);
   public
     constructor Create(const Folder: string;
-      const Options: TWebUIGpuOptions); override;
+      const Options: TWebUIOpenCLChoice); override;
     destructor Destroy; override;
     procedure Load(Width, Height: integer); override;
     procedure Generate(const Prompt, NegativePrompt: string; Width, Height,
@@ -116,7 +116,7 @@ type
     procedure PipelinePhase(Phase: TQwenImage21PipelinePhase);
   public
     constructor Create(const Folder: string;
-      const Options: TWebUIGpuOptions); override;
+      const Options: TWebUIOpenCLChoice); override;
     destructor Destroy; override;
     procedure Load(Width, Height: integer); override;
     procedure Generate(const Prompt, NegativePrompt: string; Width, Height,
@@ -130,7 +130,7 @@ type
   // Draws Settings.prompt at Settings.width x Settings.height into a PNG.
   TWebUIImageJob = class(TWebUIGenerateJob)
   private
-    FRunOptions: TWebUIGpuOptions;
+    FRunOptions: TWebUIOpenCLChoice;
     FStepCount: integer;       // the denoising steps asked
     FRunStepCount: integer;    // the pipeline's steps (PNDM: one more)
     FHasStepped: boolean;
@@ -149,7 +149,7 @@ type
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; AStepDelayMs: integer;
-      const ARunOptions: TWebUIGpuOptions);
+      const ARunOptions: TWebUIOpenCLChoice);
   end;
 
   // POST /api/image. The catalogue and the store are not owned.
@@ -170,7 +170,7 @@ const
   csWebUIImagePreparingText = 'Preparing the model for this request';
   csWebUIImageEncodingText = 'Reading the description';
   // The phase line and detail of a Stable Diffusion rebuild for a new size.
-  csWebUIImageBuildingText = 'Preparing the image network for %d × %d';
+  csWebUIImageBuildingText = 'Preparing for the new size %d × %d';
   // The detail after the last step (image decoder, PNG write).
   csWebUIImageFinishingText = 'Finishing the image';
   // The phase line of each part a pipeline reads.
@@ -186,7 +186,7 @@ function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
   out ErrorCode, ErrorText: string): boolean;
 // The pipeline of an image Family on the snapshot folder Folder.
 function CreateWebUIImagePipeline(const Family, Folder: string;
-  const Options: TWebUIGpuOptions): TWebUIImagePipeline;
+  const Options: TWebUIOpenCLChoice): TWebUIImagePipeline;
 
 implementation
 
@@ -215,13 +215,13 @@ var
 
 begin
   Settings := nil;
-  if not FindGenerateEntry(Catalogue, RequestObject, 'image',
-    [csWebUIStableDiffusionFamily, csWebUIQwenImageFamily], 'image model',
+  if not FindGenerateEntry(Catalogue, RequestObject, 'image', 'image model',
     Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
   FindWebUIImageFamily(Entry.Family, Family);
-  if not CheckRequestPrompt(RequestObject, 'image', csWebUIImageMaxPromptChars,
-    Prompt, Status, ErrorCode, ErrorText) then
+  if not CheckRequestPrompt(RequestObject, 'prompt', DescriptionEmptyText('image'),
+    DescriptionTooLongFormat(), csWebUIImageMaxPromptChars, Prompt, Status,
+    ErrorCode, ErrorText) then
     Exit(false);
   NegativePrompt := '';
   Node := FindRequestValue(RequestObject, 'negative_prompt');
@@ -300,7 +300,7 @@ begin
 end;
 
 function CreateWebUIImagePipeline(const Family, Folder: string;
-  const Options: TWebUIGpuOptions): TWebUIImagePipeline;
+  const Options: TWebUIOpenCLChoice): TWebUIImagePipeline;
 begin
   if Family = csWebUIStableDiffusionFamily then
     Result := TWebUIStableDiffusionPipeline.Create(Folder, Options)
@@ -313,7 +313,7 @@ end;
 { TWebUIImagePipeline }
 
 constructor TWebUIImagePipeline.Create(const Folder: string;
-  const Options: TWebUIGpuOptions);
+  const Options: TWebUIOpenCLChoice);
 {$IFDEF OpenCL}
 var
   Problem: string;
@@ -323,9 +323,9 @@ begin
   FComputeDescription := 'CPU';
   FAppliedGuidance := 1;
   {$IFDEF OpenCL}
-  if not Options.Gpu then exit;
-  FOpenCLPlatform := Options.GpuPlatform;
-  FOpenCLDevice := Options.GpuDevice;
+  if not Options.IsEnabled then exit;
+  FOpenCLPlatform := Options.PlatformIndex;
+  FOpenCLDevice := Options.DeviceIndex;
   FOpenCLDevices := TEasyOpenCL.Create();
   if FOpenCLDevices.SelectPlatformAndDevice(FOpenCLPlatform, FOpenCLDevice,
     Problem) then
@@ -338,7 +338,7 @@ begin
     FComputeDescription := 'CPU (' + Problem + ')';
   end;
   {$ELSE}
-  if Options.Gpu then FComputeDescription := 'CPU (built without OpenCL)';
+  if Options.IsEnabled then FComputeDescription := 'CPU (built without OpenCL)';
   {$ENDIF}
 end;
 
@@ -369,7 +369,7 @@ end;
 { TWebUIStableDiffusionPipeline }
 
 constructor TWebUIStableDiffusionPipeline.Create(const Folder: string;
-  const Options: TWebUIGpuOptions);
+  const Options: TWebUIOpenCLChoice);
 begin
   inherited Create(Folder, Options);
   FPipeline := TStableDiffusionPipeline.Create(Folder);
@@ -434,7 +434,7 @@ end;
 { TWebUIQwenImagePipeline }
 
 constructor TWebUIQwenImagePipeline.Create(const Folder: string;
-  const Options: TWebUIGpuOptions);
+  const Options: TWebUIOpenCLChoice);
 begin
   inherited Create(Folder, Options);
   FFolder := IncludeTrailingPathDelimiter(Folder);
@@ -517,7 +517,7 @@ constructor TWebUIImageJob.Create(const ATitle: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer;
-  const ARunOptions: TWebUIGpuOptions);
+  const ARunOptions: TWebUIOpenCLChoice);
 begin
   inherited Create('image', ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
@@ -575,9 +575,6 @@ var
   Pipeline: TWebUIImagePipeline;
   Loaded: TWebUIImageCheckpoint;
 begin
-  if not IsWebUIImageEntry(Local.Entry) or (Length(Local.SourceDirs) < 1) then
-    raise EWebUIOutputError.CreateFmt('%s is not an image model. Choose an' +
-      ' image model on the Models screen.', [Local.Entry.Name]);
   Pipeline := nil;
   FIsLoading := true;
   try
@@ -676,7 +673,7 @@ function TWebUIImageFeature.CreateJob(Entry: TWebUICheckpointEntry;
 begin
   Result := TWebUIImageJob.Create(WebUIJobTitle('Image',
     Settings.Get('prompt', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,
-    FStore, Entry, Settings, Handler.Options.TestStepDelayMs, GpuOptions());
+    FStore, Entry, Settings, Handler.Options.TestStepDelayMs, Handler.Options.OpenCL);
 end;
 
 end.

@@ -10,13 +10,13 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All six screens, the jobs panel, the confirm dialog, the templates |
+| `client/index.html` | All six screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-shell.js` | Screen switching from the URL hash; sets `data-bs-theme` from the system colour mode |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
-| `client/vendor/` | Bootstrap and `VENDORED.md` |
+| `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
 
@@ -82,33 +82,43 @@ Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
 One exception: while the only cause is an empty `#chat-input`, `#chat-send-reason`
-stays empty, because the placeholder "Type a message" already says it
+stays empty, because the placeholder "Type a message (Enter sends, Shift+Enter
+starts a new line)" already says it
 (`webui.setDisabledReason(button, key, true)` disables without a sentence).
 
 ### Errors
 
 An error appears inside the screen or item where it happened. Each error text
 has two parts: what happened, then what the user does next. The server sends
-both in plain words; the client does not show error codes or stack traces.
+both in plain words; the client does not show error codes, HTTP status texts,
+exception class names or stack traces. A failure without a sentence shows "The
+program could not do this. Try again; if it keeps failing, restart the
+program."; the details go to the browser console or the program's output.
 
 ## Page frame
 
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`) |
-| `#job-indicator` | `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed) |
-| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`). On a screen change (not on the first page load) its `h1` (`tabindex="-1"`) takes the focus |
+| `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
+| `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
 | `#job-indicator-count` | Number of running plus queued jobs; empty when that number is below 2 |
-| `#job-indicator-cancel` | Cancels the job shown in the indicator. Visible from 1200 px width; set its `aria-label` to "Cancel <title>" |
+| `#job-indicator-cancel` | Stops the job shown in the indicator. Visible from 1200 px width; its `aria-label` is "Stop <title>" ("Cancel download <title>" for a download) |
 | `#job-announcer` | Visually hidden `aria-live` text: write one sentence when a job starts, finishes or fails |
 | `#status-loaded-checkpoint` | Name of the checkpoint in memory, or "nothing" |
-| `#status-ram` | RAM used by the server process and total RAM, "1.4 of 16 GB" |
-| `#connection-lost` | Remove `hidden` when the server stops answering. `#connection-retry` reloads the page |
-| `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it |
+| `#status-ram` | Memory used by the server process and total memory, "1.4 of 16 GB", after the label "Memory:" |
+| `#connection-lost` | Remove `hidden` when a request cannot reach the server (a slow answer alone does not count); `role="alert"`, its text is set again so it is spoken. `#connection-retry` reloads the page |
+| `#confirm-dialog` | Bootstrap modal shared by every delete: set `#confirm-dialog-title`, `#confirm-dialog-text`, label of `#confirm-dialog-accept`; `#confirm-dialog-cancel` closes it. When it closes, the focus goes back to the element that had it, unless the caller moved it |
 
-### Jobs panel (`#jobs-panel`)
+Icons are decorative: every `svg.icon` has `aria-hidden="true"`; the text or
+`aria-label` beside it names the action. Smooth scrolling and the Home tile
+transition stop when the system asks for reduced motion.
+
+### Activity panel (`#jobs-panel`)
+
+The panel's heading is "Activity"; the visible text never says "job".
 
 `#jobs-active-list` holds running and queued jobs, `#jobs-recent-list` finished
 ones. `#jobs-active-empty` loses `hidden` when the first list is empty.
@@ -119,13 +129,14 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>" |
+| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen (`#checkpoints` for downloads and "Free memory") that also closes the panel |
 | `data-field="progress"` | Progress bar, visible while `running` |
-| `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job, what it waits for |
+| `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
 | `data-field="eta"` | "about 2 min left", empty when unknown |
 | `data-field="error"` | Failure sentence, visible while `failed` |
-| `data-action="cancel"` | Visible while `queued` or `running` |
+| `data-field="cancelled-text"` | "Stopped" ("Cancelled" for a download) while `cancelled` |
+| `data-action="cancel"` | "Stop" ("Cancel download" for a download); visible while `queued` or `running` |
 
 ## Home (`#screen-home`)
 
@@ -156,10 +167,12 @@ checkpoint of the task:
 | --- | --- |
 | `data-field="missing-title"` | "Chat needs a model" |
 | `data-field="description"` | One or two sentences from the catalogue |
-| `data-field="name"` (two places), `data-field="size"` | Button label "Download <name> (<size>)" and the downloading title |
+| `data-field="download-label"`, `data-field="name"` | Button label "Download <name> (<size>)", or "Continue download (1.2 of 4.3 GB already here)" when some files are on disk ("Continue download (4.3 GB)" below half a megabyte, which would read "0 MB"); the downloading title |
+| `data-field="licence"` | The catalogue's licence sentence ("Licence: non-commercial use only (CC BY-NC 4.0)."), before the Download button; `hidden` when the entry has none |
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
 | `data-field="other-checkpoints"` | Link to the Checkpoints screen; remove `hidden` when the catalogue has more than one checkpoint for the task |
-| `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "File 3 of 7: <file name>" |
+| `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
+| `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
 
 Phase log (`#chat-phase-log`, `#speak-phase-log`, `#music-phase-log`,
@@ -170,7 +183,20 @@ most 4 lines show (that line and the last 3, else the last 4), in plain words; u
 class="phase-details">` ("Details", `#chat-phase-details`,
 `#speak-phase-details`, `#music-phase-details`, `#image-phase-details`) holds
 the server's own phase lines in a `<pre>`.
-`#chat-loading-name` and the three `#<screen>-loading-name` show the checkpoint name.
+`#chat-loading-name` and the three `#<screen>-loading-name` show the checkpoint name;
+`#chat-loading-elapsed` and `#<screen>-loading-elapsed` the time so far ("0:12",
+not a live region). The parts of a model show as "Reading the model (part 1 of
+3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
+
+Model choice: `#<screen>-checkpoint-choice` with `#<screen>-checkpoint-select`
+on all four screens, the models of the task on disk; `hidden` while fewer than
+two are. Chat keeps it in its header; Speak, Music and Image show it above
+Advanced (Speak: below Speed, labelled "Voice model").
+
+Model in memory: `#<screen>-swap-note`, a muted line above the submit button,
+while another model is in memory and the screen is `ready`: "Tiny Chat is in
+memory now. Generate first replaces it with Pico SD, so the first result
+takes longer." (the label of the screen's submit button).
 
 On a phone the result area is below the form: after the user submits, scroll
 `#<screen>-progress` into view.
@@ -189,16 +215,17 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-checkpoint-panel` | Slot for the checkpoint panel |
 | `#chat-empty` | Remove `hidden` when the conversation has no message |
 | `#chat-messages` | `role="log"`; set `aria-busy="true"` while a reply streams |
-| `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"), and the engine's own lines in a closed "Details" element |
+| `#chat-loading`, `#chat-loading-name`, `#chat-phase-log`, `#chat-phase-details` | Loading panel in the message column: while the load waits behind another task, one line `#chat-loading-wait` ("Starts after Image · cat (about 40 s left)"); at most the last 4 phases in plain words ("Reading the model files", "Preparing memory"); the time so far; the engine's own lines in a closed "Details" element. It shows too when a reply has to load the model again because another task took it out of memory |
 | `#chat-error`, `#chat-error-title`, `#chat-error-text` | Failure with no reply to attach it to (the load failed). A failure during a reply goes in that message instead |
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
-| `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line; grow the box up to its CSS `max-height` |
+| `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line (the placeholder says so; below 576 px it is only "Type a message", which fits the box); grow the box up to its CSS `max-height` |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply |
 | `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box, also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
 `#chat-creativity` (range 0 to 1.5, sent as temperature; mirror the value in
-`#chat-creativity-value`), and under `#chat-advanced`: `#chat-max-tokens`,
+`#chat-creativity-value`), and under `#chat-advanced`: `#chat-max-tokens`
+(label "Longest answer (tokens)"),
 `#chat-top-p`, `#chat-top-k`, `#chat-min-p`, `#chat-repetition-penalty`,
 `#chat-frequency-penalty`, `#chat-presence-penalty`. A setting the user did not
 choose is not sent, so the model's default applies: an empty Advanced box shows
@@ -209,7 +236,10 @@ returns it to the default; `#chat-settings-reset` ("Use the model's defaults")
 returns every setting. Only one of top-p, top-k and min-p is used at a time
 (the engine takes top-k, then top-p, then min-p): filling one empties the other
 two, their placeholders read "0 (off)", and `#chat-advanced-help` says so in one
-line. The instructions belong to the open conversation; the other settings
+line. Each Advanced box has one short hint (`form-text`, tied by
+`aria-describedby`): top-p, top-k, min-p "Limits choices to the likeliest ones;
+lower is more predictable."; the penalties "Discourage repeated words.".
+The instructions belong to the open conversation; the other settings
 apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>`, one per conversation, and
 `webui.chat.settings.v1`).
@@ -229,8 +259,8 @@ User message, `data-state`: `done`, `editing`.
 | `data-field="text"` | Plain text, not Markdown |
 | `data-action="copy"` | Copies the text |
 | `data-action="edit"` | Sets state `editing`; `data-field="edit-input"` gets the text |
-| `data-action="save-edit"` | Replaces the message, deletes the messages after it, generates again |
-| `data-action="cancel-edit"` | Back to `done` |
+| `data-action="save-edit"` | Replaces the message, deletes the messages after it, generates again (also Ctrl+Enter in the edit box) |
+| `data-action="cancel-edit"` | Back to `done` (also Escape); the focus returns to Edit |
 
 Assistant message, `data-state`: `streaming`, `done`, `stopped` (Stop, or a
 reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
@@ -239,6 +269,7 @@ reply cut by a reload; shows "Stopped" and Regenerate), `failed`.
 | --- | --- |
 | `data-field="reasoning-block"` | `<details>`, closed; remove `hidden` when the reply has reasoning text |
 | `data-field="reasoning"` | Reasoning text, plain |
+| `data-field="wait"` | "Waiting for Image · cat to finish" while the reply's job waits behind another task; else `hidden` |
 | `data-field="text"` (`.markdown-body`) | Rendered Markdown. CSS draws the blinking cursor while `streaming` |
 | `data-field="error"` | Failure sentence, visible while `failed`; the partial text stays. Not a live region: the page announces a new failure once through `#job-announcer` |
 | `data-field="stats"` | "12 tokens · 8.3 tokens per second" ("1 token"; without the rate when it is unknown; empty when no token came), visible while `done` or `stopped` |
@@ -254,7 +285,7 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | Element | Shows / sends |
 | --- | --- |
 | `#speak-checkpoint-panel` | Slot for the checkpoint panel |
-| `#speak-form`, `#speak-text` | Text to speak |
+| `#speak-form`, `#speak-text` | Text to speak; the placeholder ends with "(Ctrl+Enter speaks it)" |
 | `#speak-voice` | One `<option>` per voice of the checkpoint; label "Name · accent, gender" |
 | `#speak-speed`, `#speak-speed-value` | Range 0.5 to 2.0, shown as "1.0×" |
 | `#speak-submit`, `#speak-stop`, `#speak-submit-reason` | Disabled while the text is empty or no checkpoint is on disk |
@@ -262,16 +293,16 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-progress-text`, `#speak-progress-eta`, `#speak-progress-bar` | Generation progress: "Speaking part 2 of 3" (the live region; "Stopping…" after Stop), then "0:04 · about 2 s left" (not live) |
 | `#speak-error`, `#speak-error-title`, `#speak-error-text` | Failure |
 | `#speak-result-empty` | Remove `hidden` (and set `hidden` on `#speak-result-clip`) while there is no clip |
-| `#speak-result-text`, `#speak-player`, `#speak-download` | The current clip: its text, the `<audio>` source, the file link |
-| `#speak-result-note` | "Some characters could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
+| `#speak-result-text`, `#speak-player`, `#speak-download`, `#speak-delete` | The current clip: its text, the `<audio>` source, "Save" (the file link), "Delete" |
+| `#speak-result-note` | "Some words could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
 | `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
 | `#speak-recent-note` | "This computer keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
 | `#speak-recent-more` | "Show more": the next 20 clips; `hidden` once every kept clip is listed |
 
 Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
 (voice name), `data-field="duration"` ("0:06"), `data-action="play"` (puts the
-clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`: set
-`href` and `download`), `data-action="delete"`.
+clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`
+labelled "Save clip": set `href` and `download`), `data-action="delete"`.
 
 ## Music (`#screen-music`)
 
@@ -279,14 +310,15 @@ Same structure as Speak with the prefix `music-`. Differences:
 
 | Element | Shows / sends |
 | --- | --- |
-| `#music-prompt` | Description of the music |
+| `#music-prompt` | Description of the music; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#music-length`, `#music-length-value` | Range and default from the server's `limits` and `defaults` (5 to 30 seconds), shown as "10 seconds"; `#music-length-min`, `#music-length-max` show the ends ("5 s") |
 | `#music-length-hint` | "A longer clip takes longer to make." |
-| `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed. A box left empty is not sent, so the model's default applies; its placeholder shows that default; `#music-advanced-help` says so in one line. Opens by itself when a remembered form holds values |
+| `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed, each with one hint: Guidance "How closely the result follows the description.", Top-k "Limits choices to the likeliest ones; lower is more predictable.", Temperature "Higher gives more surprising results.", Seed "The same seed and settings make the same result again.". A box left empty is not sent, so the model's default applies; its placeholder shows that default; `#music-advanced-help` says so in one line. Opens by itself when a remembered form holds values |
 | `#music-seed-random`, `#music-seed-fixed`, `#music-seed` | Radio pair; enable the number box only while Fixed is chosen |
-| `#music-progress-text` | "Generated 6 of 10 seconds"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
+| `#music-progress-text` | "6 of 10 seconds of music made"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
 | `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
 | An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default.". The number boxes of Chat, Music and Image are text boxes (`inputmode="decimal"`, `"numeric"` for whole numbers) read by one rule: optional sign, digits, at most one "." or one "," as the decimal mark ("1,5" is 1.5); anything else, and a decimal mark in a whole-number box, counts as invalid, never as empty |
+| `#music-download`, `#music-delete` | "Save" and "Delete" for the clip shown |
 | `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 
@@ -295,30 +327,30 @@ Same structure as Speak with the prefix `music-`. Differences:
 | Element | Shows / sends |
 | --- | --- |
 | `#image-checkpoint-panel` | Slot for the checkpoint panel |
-| `#image-form`, `#image-prompt` | Description of the image |
+| `#image-form`, `#image-prompt` | Description of the image; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
 | `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk. Set `hidden` on `#image-checkpoint-choice` when fewer than two are on disk |
-| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` "The negative description is used only when Guidance is above 1." while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps`, `#image-guidance` (empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-help` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), seed |
+| `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), seed (hint as in Music) |
 | `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and the Models row show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
-| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing the image network for 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; "0:20 · about 40 s left" (not live), fraction |
+| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing for the new size 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; "0:20 · about 40 s left" (not live), fraction |
 | `#image-error`, `#image-error-title`, `#image-error-text` | Failure |
 | `#image-result-empty` | Remove `hidden` (and set `hidden` on `#image-result-figure`) while there is no image |
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
 | `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · took 1 min 12 s" |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
-| `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large |
-| `#image-recent`, `#image-gallery` | Image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
+| `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Delete" |
+| `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
 Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
 lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
 Advanced values including the seed as Fixed into the form),
-`data-action="download"`, `data-action="delete"`.
+`data-action="download"` ("Save image"), `data-action="delete"`.
 
 ## Checkpoints (`#screen-checkpoints`)
 
@@ -333,22 +365,39 @@ Checkpoint entry, `data-task`: `chat` `speech` `music` `image`; `data-state`:
 | State | Status text | Buttons |
 | --- | --- | --- |
 | `not-downloaded` | "Not downloaded" | Download |
-| `partial` | "Not downloaded · 1.2 GB downloaded" (some files of an earlier download are on disk) | Download, plus a secondary "Delete files" |
+| `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte; some files of an earlier download are on disk) | Continue download, plus a secondary "Delete files" |
 | `downloading` | "Downloading" plus bar, percent, bytes, ETA, current file | Cancel download |
 | `on-disk` | "Downloaded" | Delete |
 | `loading` | "Loading into memory" | Delete |
 | `loaded` | "Downloaded · in memory now" | Delete |
 
 Parts: `data-field="name"`, `description`, `size`, `partial-bytes`, `recommended` (badge; remove
-`hidden` for the checkpoint the task screens offer), `progress`, `percent`,
-`bytes`, `eta`, `file`, `error` (failed download; state stays `not-downloaded` or `partial`),
-`data-action="download"`, `cancel-download`, `delete` (asks through
-`#confirm-dialog`; the text names the size that the delete frees).
+`hidden` for the checkpoint the task screens offer), `licence` (as in the panel),
+`progress`, `percent`, `bytes`, `eta`, `file` (with the panel's note under it),
+`note` ("Waiting for Image · cat to finish before freeing memory." while a
+delete of the model in memory waits), `error` (failed download; state stays
+`not-downloaded` or `partial`), `data-action="download"` (two buttons:
+"Download" and "Continue download"), `cancel-download`, `delete` (asks through
+`#confirm-dialog`; the text names the size that the delete frees). A download
+started here that finishes becomes the model its screen uses: "Pico SD is now
+used for Image." is announced.
 
 ## Wording rules for visible text
 
-- "Model" for a checkpoint. "Download", "Delete", "Stop", "Cancel download":
-  the button names the action.
+- "Model" for a checkpoint. "Download", "Continue download", "Delete", "Stop",
+  "Cancel download": the button names the action. "Download" means fetching a
+  model only; an output file is saved with "Save" ("Save image", "Save clip").
+  "Stop" ends a generation or a load everywhere (buttons, rows, "… was
+  stopped."); "Cancel download" only a download.
+- The word "job" is not shown: the panel and the indicator are "Activity"
+  ("Nothing is running", "Stop <title>"); sentences say "the program did not
+  start it", "while <name> is busy".
+- "Memory", not "RAM". "Part 3 of 7", not file names. "Reading the model
+  (part 1 of 3)", not network names. "Recent images", "Recent clips".
+- Queued text starts with a capital: "Starts after Image · cat", "Starts soon".
+- A licence line is the catalogue's whole sentence, shown only when there is one.
+- Each Advanced field has one short hint under it, tied by `aria-describedby`.
+- The model choice and the line about the model in memory use the model's name.
 - Sentence case. No exclamation marks. No "please".
 - Sizes: MB below 1 GB, otherwise GB with one decimal below 10 GB. Durations:
   "0:06" for clips and elapsed time, "about 40 s left" / "about 2 min left" for an ETA.
@@ -356,7 +405,9 @@ Parts: `data-field="name"`, `description`, `size`, `partial-bytes`, `recommended
 - An error is two sentences: what happened; what to do next. It names the
   button to press with the label the button has.
 - Technical terms (tokens, top-p, guidance, seed, steps) appear only inside
-  Advanced, in the stats line under a reply, and in progress text.
+  Advanced, in the stats line under a reply, and in progress text. Two
+  exceptions outside Advanced: the seed line under a result ("Seed 123456",
+  "Use this seed") and the step count in an image's caption ("25 steps").
 - The negative prompt is labelled "Leave out of the image".
 
 ## What the server must provide for this design

@@ -5,7 +5,8 @@
   var DEFAULT_SCREEN = 'home';
   var APP_TITLE = 'CAI Neural API';
 
-  function showScreenFromHash() {
+  // isScreenChange: the user moved to another screen, so its h1 takes the focus.
+  function showScreenFromHash(isScreenChange) {
     var screenName = window.location.hash.replace('#', '');
     if (!document.querySelector('[data-screen="' + screenName + '"]')) {
       screenName = DEFAULT_SCREEN;
@@ -25,6 +26,10 @@
       }
     });
     document.getElementById('app-main').scrollTop = 0;
+    var heading = document.querySelector('[data-screen="' + screenName + '"] h1');
+    if (isScreenChange === true && heading) {
+      heading.focus({ preventScroll: true });
+    }
   }
 
   var darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
@@ -35,6 +40,8 @@
 
   applyColourMode();
   darkScheme.addEventListener('change', applyColourMode);
-  window.addEventListener('hashchange', showScreenFromHash);
-  showScreenFromHash();
+  window.addEventListener('hashchange', function () {
+    showScreenFromHash(true);
+  });
+  showScreenFromHash(false);
 })();

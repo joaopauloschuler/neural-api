@@ -38,11 +38,10 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
-  neuralchat, neuralchatengine, neuralchathttp, uwebuijobs, uwebuihttp, uwebuicheckpoints;
+  neuralchat, neuralchatengine, neuralchathttp, uwebuioptions, uwebuijobs,
+  uwebuihttp, uwebuicheckpoints;
 
 const
-  // The catalogue "family" this unit loads.
-  csWebUIChatFamily = 'chat-engine';
   // Longest "request_id" a completion request may carry.
   csWebUIChatMaxRequestIdBytes = 100;
   // Stop requests remembered for replies that have not arrived yet.
@@ -122,7 +121,7 @@ type
   private
     FCatalogue: TWebUICheckpointCatalogue;
     FLock: TCriticalSection;
-    FLoadJobs: TStringList;          // entry id -> held load job (Objects)
+    FLoadJobs: TWebUIHeldJobs;       // entry id -> held load job
     FReplyJobs: TStringList;         // request id -> job its HTTP thread holds
     FEarlyStops: TStringList;        // request ids stopped before they arrived
     // The chat entry the request names (or the default one); false after it
@@ -307,11 +306,9 @@ var
   Loaded: TWebUIChatCheckpoint;
   ErrorMsg: string;
 begin
-  if not IsWebUIChatEntry(Local.Entry) then
-    raise Exception.CreateFmt('%s is not a chat model. Choose a chat model in' +
-      ' the list above the conversation.', [Local.Entry.Name]);
   Opt := FChatOptions;
   Opt.ModelDir := Local.SourceDirs[0];
+  Job.SetResultValue('stage', TJSONString.Create('loading'));
   Job.AddPhase('Loading ' + Local.Entry.Name);
   Job.ReportProgress(-1, 0, 0, 'Loading ' + Local.Entry.Name);
   Engine := TChatEngine.Create();
@@ -360,6 +357,10 @@ constructor TWebUIChatJob.Create(const ATitle: string;
 begin
   inherited Create('chat', ATitle, ACatalogue, ASlot, AEntry, AChatOptions);
   FRequestObject := ARequestObject;
+  // The page finds its reply's job in GET /api/jobs by this id.
+  if FRequestObject.Find('request_id') is TJSONString then
+    SetResultValue('request_id', TJSONString.Create(
+      FRequestObject.Get('request_id', '')));
   FChatMode := AChatMode;
   FResponse := AResponse;
   FTokenDelayMs := ATokenDelayMs;
@@ -397,6 +398,7 @@ var
 begin
   Engine := EnsureEngine();
   CheckCancelled();
+  SetResultValue('stage', TJSONString.Create('generating'));
   ReportProgress(-1, 0, 0, '0 tokens');
   ChatHandler := TWebUIChatHTTPHandler.Create;
   try
@@ -427,17 +429,13 @@ begin
   inherited Create;
   FCatalogue := ACatalogue;
   FLock := TCriticalSection.Create;
-  FLoadJobs := TStringList.Create;
+  FLoadJobs := TWebUIHeldJobs.Create;
   FReplyJobs := TStringList.Create;
   FEarlyStops := TStringList.Create;
 end;
 
 destructor TWebUIChatFeature.Destroy;
-var
-  JobPos: integer;
 begin
-  for JobPos := 0 to FLoadJobs.Count - 1 do
-    TWebUIJob(FLoadJobs.Objects[JobPos]).Release();
   FLoadJobs.Free;
   FReplyJobs.Free;
   FEarlyStops.Free;
@@ -514,9 +512,9 @@ begin
   end;
   if not FindChatEntry(ModelId, AResponse, Entry) then exit;
   Reply := TJSONObject.Create(['now_ms', WebUIUnixMs(), 'model', Entry.Id]);
-  Reply.Add('defaults', ChatSamplingDefaultsJSON(Handler.Options.ChatOptions,
+  Reply.Add('defaults', ChatSamplingDefaultsJSON(WebUIChatLaunchOptions(Handler.Options),
     Entry.SnapshotDir(0)));
-  Reply.Add('reasoning', ChatFormatHasReasoning(Handler.Options.ChatOptions,
+  Reply.Add('reasoning', ChatFormatHasReasoning(WebUIChatLaunchOptions(Handler.Options),
     Entry.SnapshotDir(0)));
   SendJSON(AResponse, 200, Reply);
 end;
@@ -526,8 +524,7 @@ procedure TWebUIChatFeature.HandleLoad(ARequest: TFPHTTPConnectionRequest;
 var
   RequestObject, Reply: TJSONObject;
   Entry: TWebUICheckpointEntry;
-  Job, ListedJob: TWebUIJob;
-  JobPos: integer;
+  Job: TWebUIJob;
   SlotState, SlotId: string;
 begin
   if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
@@ -549,26 +546,16 @@ begin
   FLock.Enter;
   try
   try
-    // Release finished loads; reuse the active load of the same entry unless
-    // its cancel was requested (a new load then queues behind it).
-    Job := nil;
-    for JobPos := FLoadJobs.Count - 1 downto 0 do
-    begin
-      ListedJob := TWebUIJob(FLoadJobs.Objects[JobPos]);
-      if IsFinishedJobState(ListedJob.State) then
-      begin
-        ListedJob.Release();
-        FLoadJobs.Delete(JobPos);
-      end
-      else if (FLoadJobs[JobPos] = Entry.Id) and not ListedJob.CancelRequested then
-        Job := ListedJob;
-    end;
+    // Reuse the active load of the same entry unless its cancel was
+    // requested (a new load then queues behind it).
+    FLoadJobs.ReleaseFinished(nil);
+    Job := FLoadJobs.Active(Entry.Id, true);
     if Job = nil then
     begin
       Job := Handler.JobSystem.SubmitHeld(TWebUIChatLoadJob.Create('load',
         'Load ' + Entry.Name, FCatalogue, Handler.JobSystem.CheckpointSlot,
-        Entry, Handler.Options.ChatOptions));
-      FLoadJobs.AddObject(Entry.Id, Job);
+        Entry, WebUIChatLaunchOptions(Handler.Options)));
+      FLoadJobs.Add(Entry.Id, Job);
     end;
     Reply.Add('loaded', false);
     Reply.Add('job', Handler.JobSystem.Jobs.SnapshotJSON(Job.Id));
@@ -612,7 +599,7 @@ begin
     if not Result then ErrMsg := '"prompt" must be a string';
   end;
   if Result then
-    Result := OverlayRequestOptions(Handler.Options.ChatOptions, RequestObject,
+    Result := OverlayRequestOptions(WebUIChatLaunchOptions(Handler.Options), RequestObject,
       GenOpt, ErrMsg, IgnoredStop, Stream, IncludeUsage);
   if not Result then SendError(AResponse, 400, ErrMsg);
 end;
@@ -704,7 +691,7 @@ begin
       // The job owns RequestObject from here, also when the submit fails.
       Job := Handler.JobSystem.SubmitHeld(TWebUIChatJob.Create(Title,
         FCatalogue, Handler.JobSystem.CheckpointSlot, Entry,
-        Handler.Options.ChatOptions, RequestObject, ChatMode, AResponse,
+        WebUIChatLaunchOptions(Handler.Options), RequestObject, ChatMode, AResponse,
         Handler.Options.TestChatTokenDelayMs));
       if RequestId <> '' then FReplyJobs.AddObject(RequestId, Job);
     end;

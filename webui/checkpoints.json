@@ -46,6 +46,7 @@
       "recommended": false,
       "size_bytes": 6179002426,
       "ram_bytes": 14000000000,
+      "licence": "Licence: research and non-commercial use only (Qwen Research).",
       "sources": [
         {
           "repo": "Qwen/Qwen2.5-3B-Instruct",
@@ -133,7 +134,7 @@
       "description": "Makes short instrumental music from a description.",
       "recommended": true,
       "size_bytes": 3494237175,
-      "licence": "CC-BY-NC: the model weights may not be used commercially.",
+      "licence": "Licence: non-commercial use only (CC BY-NC 4.0).",
       "sources_from": "musicgen",
       "defaults": {"seconds": 10}
     },
@@ -147,6 +148,7 @@
       "size_bytes": 4266665305,
       "ram_bytes": 4266665305,
       "ram_bytes_is_lower_bound": true,
+      "licence": "Licence: CreativeML OpenRAIL-M; harmful or illegal uses are forbidden.",
       "sources": [
         {
           "repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
@@ -179,7 +181,7 @@
       "recommended": false,
       "size_bytes": 33127139820,
       "ram_bytes": 13600000000,
-      "licence": "qwen-research: the model weights are for research use only.",
+      "licence": "Licence: research and non-commercial use only (Qwen Research).",
       "sources": [
         {
           "repo": "Qwen/Qwen-Image-2.1",

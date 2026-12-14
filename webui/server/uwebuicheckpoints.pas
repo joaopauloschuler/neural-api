@@ -48,6 +48,8 @@ const
   csWebUIMusicGenSourcesName = 'musicgen';
   // At most this many image size presets per entry (the design shows three).
   csWebUIMaxSizePresets = 3;
+  // The catalogue "family" of the Chat feature (uwebuichat).
+  csWebUIChatFamily = 'chat-engine';
   // The catalogue "family" of the Speak feature (uwebuispeech).
   csWebUISpeechFamily = 'kokoro';
   // Speech requests (POST /api/speech checks them; "limits" sends them).
@@ -200,9 +202,8 @@ type
     // ErrorText for an unknown id or files that are not all downloaded.
     function ResolveLocal(const Id: string; out Local: TWebUICheckpointLocal;
       out ErrorText: string): boolean;
-    // Deletes Entry's files except those in ProtectedFiles (absolute paths),
-    // then the folders left empty that hold no protected file. Deletes nothing
-    // and gives UnsafePath when a file lies outside the folder or behind a link.
+    // Deletes Entry's files but ProtectedFiles, then the folders left empty;
+    // deletes nothing and gives UnsafePath for a file outside or behind a link.
     function DeleteEntryFiles(Entry: TWebUICheckpointEntry;
       ProtectedFiles: TStrings; out FreedBytes: int64;
       out UnsafePath: string): boolean;
@@ -267,13 +268,14 @@ type
     FCatalogue: TWebUICheckpointCatalogue;
     FHubEndpoint: string;
     FLock: TCriticalSection;
-    FDownloadJobs: TStringList;      // entry id -> held download job (Objects)
+    FDownloadJobs: TWebUIHeldJobs;   // entry id -> held download job
     FDownloadErrors: TStringList;    // entry id=failure sentence
     // Caller holds FLock: files and folders a DELETE of Entry must keep.
     procedure CollectProtectedFiles(Entry: TWebUICheckpointEntry;
       ProtectedFiles: TStrings);
     // Caller holds FLock: releases finished jobs and records their failure.
     procedure ForgetFinishedDownloads();
+    procedure NoteFinishedDownload(const EntryId: string; Job: TWebUIJob);
     // Caller holds FLock: the queued or running download of Id, or nil.
     function ActiveDownload(const Id: string): TWebUIJob;
     function EntryJSON(Entry: TWebUICheckpointEntry;
@@ -331,6 +333,8 @@ function IsWebUINumberIn(Node: TJSONData; Low, High: double;
   IsWhole: boolean): boolean;
 // True for a catalogue entry the Speak feature loads.
 function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
+// The "family" values Task accepts, quoted and joined with "or" for a message.
+function WebUITaskFamiliesText(const Task: string): string;
 // True for a catalogue entry the Music feature loads.
 function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Image feature loads.
@@ -360,9 +364,8 @@ function ImageLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function ImageDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // The entry's defaults.seconds (the loader checked its range), else 10.
 function MusicDefaultSeconds(Entry: TWebUICheckpointEntry): double;
-// The request a music entry runs when the user sets nothing: guidance, top-k
-// and temperature from its generation_config.json when on disk and within
-// the limits, else MusicGen's recipe; seconds from MusicDefaultSeconds.
+// The request of a music entry with nothing set: guidance, top-k, temperature
+// from its generation_config.json if valid, else MusicGen's; MusicDefaultSeconds.
 function MusicCheckpointRequest(Entry: TWebUICheckpointEntry): TMusicGenRequest;
 // {"max_prompt_chars", "seconds_min", ... "seed_max"} for GET /api/checkpoints.
 function MusicLimitsJSON(): TJSONObject;
@@ -376,8 +379,7 @@ function CheckpointLoadFailureText(const Name, Reason: string): string;
 // FileName was being fetched.
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
-// Every load of a catalogue checkpoint goes through this, on the compute lane:
-// reserves Id (DELETE answers 409), resolves its folders, then
+// Every catalogue load, on the compute lane: reserves Id (DELETE gets 409), then
 // Slot.EnsureLoaded with Loader; a plain sentence when it is not downloaded.
 function BeginCheckpointLoad(Job: TWebUIJob;
   Catalogue: TWebUICheckpointCatalogue; Slot: TWebUICheckpointSlot;
@@ -451,6 +453,37 @@ function IsWebUINumberIn(Node: TJSONData; Low, High: double;
 begin
   Result := (Node is TJSONNumber) and (Node.AsFloat >= Low) and
     (Node.AsFloat <= High) and ((not IsWhole) or (Frac(Node.AsFloat) = 0));
+end;
+
+const
+  // The "family" values of each task: the loaders of the four features.
+  csWebUITaskFamilies: array[0..4, 0..1] of string = (
+    ('chat', csWebUIChatFamily), ('speech', csWebUISpeechFamily),
+    ('music', csWebUIMusicFamily), ('image', csWebUIStableDiffusionFamily),
+    ('image', csWebUIQwenImageFamily));
+
+function WebUITaskFamiliesText(const Task: string): string;
+var
+  FamilyPos: integer;
+begin
+  Result := '';
+  for FamilyPos := 0 to High(csWebUITaskFamilies) do
+    if csWebUITaskFamilies[FamilyPos, 0] = Task then
+    begin
+      if Result <> '' then Result := Result + ' or ';
+      Result := Result + '"' + csWebUITaskFamilies[FamilyPos, 1] + '"';
+    end;
+end;
+
+// True when Family is one of the "family" values of Task.
+function IsWebUITaskFamily(const Task, Family: string): boolean;
+var
+  FamilyPos: integer;
+begin
+  for FamilyPos := 0 to High(csWebUITaskFamilies) do
+    if (csWebUITaskFamilies[FamilyPos, 0] = Task) and
+      (csWebUITaskFamilies[FamilyPos, 1] = Family) then Exit(true);
+  Result := false;
 end;
 
 function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
@@ -885,7 +918,7 @@ begin
     FileText := JoinWithOr(EHubNoWeights(E).TriedNames);
   if (E is EHubDiskError) or (E is EStreamError) or (E is EInOutError) then
     Result := Format('The download of %s stopped because %s could not be' +
-      ' written in %s. Free some disk space, then press Download to continue.',
+      ' written in %s. Free some disk space, then press Continue download.',
       [Entry.Name, FileText, ExcludeTrailingPathDelimiter(HubGetCacheDir)])
   else if Status = 404 then
     Result := Format('The download of %s stopped because the download server' +
@@ -896,16 +929,16 @@ begin
       ' This model may need a Hugging Face token: set HF_TOKEN, start the' +
       ' program again, then press Download.', [FileText, Entry.Name])
   else if Status >= 500 then
-    Result := Format('The download server failed (HTTP %d) while sending %s' +
-      ' of %s. Wait a few minutes, then press Download to continue.',
-      [Status, FileText, Entry.Name])
+    Result := Format('The download server had a problem (it could not send' +
+      ' %s of %s). Wait a few minutes, then press Continue download.',
+      [FileText, Entry.Name])
   else if Status = HubStatusConnection then
     Result := Format('The download of %s stopped because the connection to' +
       ' the download server failed. Check the internet connection, then press' +
-      ' Download to continue.', [Entry.Name])
+      ' Continue download.', [Entry.Name])
   else if Status > 0 then
-    Result := Format('The download server answered HTTP %d for the file %s' +
-      ' of %s. Press Download to try again.', [Status, FileText, Entry.Name])
+    Result := Format('The download server had a problem (it did not send %s' +
+      ' of %s). Press Download to try again.', [FileText, Entry.Name])
   else
     Result := Format('The download of %s stopped (%s). Press Download to' +
       ' try again.', [Entry.Name, E.Message]);
@@ -1022,9 +1055,8 @@ begin
     Sources[Item.SourcePos].Revision);
 end;
 
-// Adds the absolute paths of a weights group's files to Files: every file
-// of every layout (OnlyExisting false) or the present ones; true when one
-// layout is complete. Each index is read once (HubLocalLayoutFiles).
+// Adds a weights group's files to Files: every layout's (OnlyExisting false) or
+// the present ones; true when one layout is complete. Reads each index once.
 function AddWeightGroupFiles(const Source: TWebUICheckpointSource;
   const Layouts: TStringArray; OnlyExisting: boolean; Files: TStrings): boolean;
 var
@@ -1553,6 +1585,9 @@ var
       (Entry.Task <> csWebUITaskNames[3]) then
       Fail('field "task" must be "chat", "speech", "music" or "image".');
     Entry.Family := NeedString(EntryObject, 'family', '', true);
+    if not IsWebUITaskFamily(Entry.Task, Entry.Family) then
+      Fail(Format('field "family" must be %s for task "%s".',
+        [WebUITaskFamiliesText(Entry.Task), Entry.Task]));
     Entry.Description := NeedString(EntryObject, 'description', '', true);
     Entry.Licence := NeedString(EntryObject, 'licence', '', false);
     Entry.IsRecommended := NeedBoolean(EntryObject, 'recommended', '');
@@ -1686,8 +1721,8 @@ begin
       ErrorText := Format('%s is not downloaded yet. Press Download, then try' +
         ' again when the download has finished.', [Entry.Name]);
     wdsPartial:
-      ErrorText := Format('%s is only partly downloaded. Press Download to' +
-        ' finish it, then try again.', [Entry.Name]);
+      ErrorText := Format('%s is only partly downloaded. Press Continue' +
+        ' download to finish it, then try again.', [Entry.Name]);
   end;
   if ErrorText <> '' then Exit(false);
   Local.Entry := Entry;
@@ -1978,7 +2013,12 @@ begin
           raise EWebUIJobCancelled.Create('cancelled');
         on E: EWebUIJobCancelled do raise;
         on E: Exception do
+        begin
+          // The status number and class stay on stdout, not in the page.
+          WriteLn(Format('Download of %s failed at %s: %s: %s', [FEntry.Id,
+            FCurrentFileName, E.ClassName, E.Message]));
           raise Exception.Create(DownloadFailureText(FEntry, FCurrentFileName, E));
+        end;
       end;
     finally
       ClearCancelTarget();
@@ -1996,7 +2036,7 @@ end;
 
 constructor TWebUIUnloadJob.Create(ASlot: TWebUICheckpointSlot);
 begin
-  inherited Create('load', 'Free memory', wjlCompute);
+  inherited Create('unload', 'Free memory', wjlCompute);
   FSlot := ASlot;
 end;
 
@@ -2025,17 +2065,12 @@ begin
   FCatalogue := ACatalogue;
   FHubEndpoint := AHubEndpoint;
   FLock := TCriticalSection.Create;
-  FDownloadJobs := TStringList.Create;
+  FDownloadJobs := TWebUIHeldJobs.Create;
   FDownloadErrors := TStringList.Create;
 end;
 
 destructor TWebUICheckpointFeature.Destroy;
-var
-  JobPos: integer;
 begin
-  // A job never calls back into the feature, so it may still run after this.
-  for JobPos := 0 to FDownloadJobs.Count - 1 do
-    TWebUIJob(FDownloadJobs.Objects[JobPos]).Release();
   FDownloadJobs.Free;
   FDownloadErrors.Free;
   FLock.Free;
@@ -2050,34 +2085,25 @@ begin
   Handler.AddRoute('POST', '/api/unload', @HandleUnload);
 end;
 
-procedure TWebUICheckpointFeature.ForgetFinishedDownloads();
+procedure TWebUICheckpointFeature.NoteFinishedDownload(const EntryId: string;
+  Job: TWebUIJob);
 var
-  JobPos, ErrorPos: integer;
-  Job: TWebUIJob;
-  EntryId: string;
+  ErrorPos: integer;
 begin
-  for JobPos := FDownloadJobs.Count - 1 downto 0 do
-  begin
-    Job := TWebUIJob(FDownloadJobs.Objects[JobPos]);
-    if not IsFinishedJobState(Job.State) then continue;
-    EntryId := FDownloadJobs[JobPos];
-    ErrorPos := FDownloadErrors.IndexOfName(EntryId);
-    if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
-    if Job.State = wjsFailed then
-      FDownloadErrors.Add(EntryId + '=' + Job.ErrorText());
-    Job.Release();
-    FDownloadJobs.Delete(JobPos);
-  end;
+  ErrorPos := FDownloadErrors.IndexOfName(EntryId);
+  if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
+  if Job.State = wjsFailed then
+    FDownloadErrors.Add(EntryId + '=' + Job.ErrorText());
+end;
+
+procedure TWebUICheckpointFeature.ForgetFinishedDownloads();
+begin
+  FDownloadJobs.ReleaseFinished(@NoteFinishedDownload);
 end;
 
 function TWebUICheckpointFeature.ActiveDownload(const Id: string): TWebUIJob;
-var
-  JobPos: integer;
 begin
-  JobPos := FDownloadJobs.IndexOf(Id);
-  if JobPos < 0 then Exit(nil);
-  Result := TWebUIJob(FDownloadJobs.Objects[JobPos]);
-  if IsFinishedJobState(Result.State) then Result := nil;
+  Result := FDownloadJobs.Active(Id, false);
 end;
 
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
@@ -2218,7 +2244,7 @@ begin
       if ErrorPos >= 0 then FDownloadErrors.Delete(ErrorPos);
       Job := Handler.JobSystem.SubmitHeld(TWebUICheckpointDownloadJob.Create(
         Entry, FHubEndpoint));
-      FDownloadJobs.AddObject(Entry.Id, Job);
+      FDownloadJobs.Add(Entry.Id, Job);
     end;
     Reply := TJSONObject.Create(['now_ms', WebUIUnixMs()]);
     Reply.Add('job', Handler.JobSystem.Jobs.SnapshotJSON(Job.Id));
@@ -2267,9 +2293,9 @@ begin
     if FCatalogue.IsReserved(Entry.Id) or ((SlotId = Entry.Id) and
       ((SlotState = 'loading') or (SlotState = 'loaded'))) then
     begin
-      SendError(AResponse, 409, Format('%s is in use by a job, so it cannot be' +
-        ' deleted. Wait until the job ends, then press Delete again.',
-        [Entry.Name]));
+      SendError(AResponse, 409, Format('%s is in use right now, so it cannot' +
+        ' be deleted. Wait until it is no longer busy (see Activity), then' +
+        ' press Delete again.', [Entry.Name]));
       exit;
     end;
     ForgetFinishedDownloads();

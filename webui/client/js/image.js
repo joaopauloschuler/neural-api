@@ -17,6 +17,13 @@
     { key: 'guidance', inputId: 'image-guidance', isInteger: false }
   ];
 
+  // The three model parts of both pipelines, in the order a load reads them.
+  var PHASE_RULES = [
+    { pattern: /^Reading the text encoder$/, text: 'Reading the model (part 1 of 3)' },
+    { pattern: /^Reading the image network$/, text: 'Reading the model (part 2 of 3)' },
+    { pattern: /^Reading the image decoder$/, text: 'Reading the model (part 3 of 3)' }
+  ];
+
   var promptBox = byId('image-prompt');
   var negativeBox = byId('image-negative-prompt');
   var sizeOptions = byId('image-size-options');
@@ -110,7 +117,7 @@
     var isGuided = typeof guidance === 'number' && guidance > 1;
     byId('image-negative-prompt-help').hidden = !limits || !limits.negative_prompt_needs_guidance ||
       isGuided || values.negativePrompt.trim() === '';
-    byId('image-guidance-help').hidden = !limits || !limits.guidance_doubles_step_time || !isGuided;
+    byId('image-guidance-time').hidden = !limits || !limits.guidance_doubles_step_time || !isGuided;
   }
 
   function readForm() {
@@ -166,9 +173,8 @@
     return advanced.addToBody(values, body);
   }
 
-  // "Reuse settings": the prompt, size, model and every value the image was
-  // made with, the seed as Fixed. When its model is not on disk, only the
-  // prompts and the seed: sizes and ranges belong to a model.
+  // "Reuse settings": prompt, size, model, every value and the seed as Fixed; only
+  // the prompts and seed when its model is not on disk (sizes belong to a model).
   function settingsFromOutput(output) {
     var settings = output.settings || {};
     var info = output.info || {};
@@ -289,6 +295,7 @@
     settingsFromOutput: settingsFromOutput,
     resultBodyId: 'image-result-figure',
     recentListId: 'image-gallery',
+    phaseRules: PHASE_RULES,
     resultActionIds: { reuse: 'image-reuse-settings', remove: 'image-delete' },
     focusAfterDoneId: 'image-download',
     seedLineId: 'image-result-seed',

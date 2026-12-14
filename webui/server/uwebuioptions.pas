@@ -50,6 +50,13 @@ const
     '--gpu-platform', '--gpu-device');
 
 type
+  // The OpenCL offload of every model the program runs (--gpu / --cpu,
+  // --gpu-platform, --gpu-device): chat, music and image.
+  TWebUIOpenCLChoice = record
+    IsEnabled: boolean;
+    PlatformIndex, DeviceIndex: integer;
+  end;
+
   TWebUIOptions = record
     Host: string;
     Port: integer;
@@ -69,8 +76,10 @@ type
     // the length asked (0 = the codec's frame rate), so a tiny test model fits.
     TestMusicFrameRate: integer;
     DebugEndpoints: boolean;
-    // Launch options of every chat checkpoint load (ModelDir empty).
+    // Launch options of every chat checkpoint load (ModelDir empty); read
+    // them through WebUIChatLaunchOptions, which applies OpenCL.
     ChatOptions: TChatOptions;
+    OpenCL: TWebUIOpenCLChoice;
     ShowHelp: boolean;
     SelfTest: boolean;
     ErrorMsg: string;        // set when ParseWebUIOptions returns false
@@ -89,6 +98,8 @@ function WebUIDefaultCatalogueFile(): string;
 // Fills Opt from Args (ParamStr(1..)); false + Opt.ErrorMsg on a bad flag or
 // a client folder that cannot be found. Paths come back absolute.
 function ParseWebUIOptions(Args: TStrings; out Opt: TWebUIOptions): boolean;
+// Opt.ChatOptions with the OpenCL choice of Opt.OpenCL.
+function WebUIChatLaunchOptions(const Opt: TWebUIOptions): TChatOptions;
 procedure PrintWebUIUsage();
 
 implementation
@@ -320,6 +331,9 @@ begin
       Opt.ErrorMsg := Opt.ChatOptions.ErrorMsg;
       exit;
     end;
+    Opt.OpenCL.IsEnabled := Opt.ChatOptions.Gpu;
+    Opt.OpenCL.PlatformIndex := Opt.ChatOptions.GpuPlatform;
+    Opt.OpenCL.DeviceIndex := Opt.ChatOptions.GpuDevice;
     if Opt.DataDir = '' then Opt.DataDir := WebUIDefaultDataDir();
     // --help and --selftest need no client folder.
     if (Opt.ClientDir = '') and not (Opt.ShowHelp or Opt.SelfTest) then
@@ -351,6 +365,14 @@ begin
   end;
 end;
 
+function WebUIChatLaunchOptions(const Opt: TWebUIOptions): TChatOptions;
+begin
+  Result := Opt.ChatOptions;
+  Result.Gpu := Opt.OpenCL.IsEnabled;
+  Result.GpuPlatform := Opt.OpenCL.PlatformIndex;
+  Result.GpuDevice := Opt.OpenCL.DeviceIndex;
+end;
+
 procedure PrintWebUIUsage();
 begin
   WriteLn('Usage: ', csWebUIProgramName, ' [options]');
@@ -364,7 +386,7 @@ begin
   WriteLn('  --port N               listen port (default ', csWebUIDefaultPort, ')');
   WriteLn('  --checkpoint-dir DIR   checkpoint folder (default: the download cache,');
   WriteLn('                         NEURAL_API_HUB_CACHE or ~/.cache/neural-api/hub)');
-  WriteLn('  --data-dir DIR         folder for results and settings (default: ',
+  WriteLn('  --data-dir DIR         folder for the results (default: ',
     csWebUIDataEnvVar, ',');
   WriteLn('                         else $XDG_DATA_HOME/neural-api/webui,');
   WriteLn('                         else ~/.local/share/neural-api/webui)');

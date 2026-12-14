@@ -11,6 +11,9 @@
   var JOB_POLL_OFFLINE_MS = 3000;
   var SYSTEM_POLL_MS = 5000;
   var REQUEST_TIMEOUT_MS = 10000;
+  var JOB_WATCH_MS = 300;
+  // The sentence of a failed request whose reply names no reason.
+  var INTERNAL_ERROR_TEXT = 'The program could not do this. Try again; if it keeps failing, restart the program.';
   var MB = 1024 * 1024;
   var GB = 1024 * MB;
 
@@ -111,9 +114,8 @@
   var WHOLE_NUMBER_TEXT = /^[+-]?\d+$/;
   var DECIMAL_NUMBER_TEXT = /^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/;
 
-  // An "empty means the model's default" text box (data-min, data-max):
-  // {value, isValid}. value is null when the box is empty or invalid; an
-  // invalid box is marked is-invalid.
+  // An "empty means the model's default" box (data-min, data-max): {value, isValid};
+  // value is null when empty or invalid, and an invalid box gets is-invalid.
   function readNumberBox(box, isInteger) {
     var text = box.value.trim();
     var value = Number(text.replace(',', '.'));
@@ -126,9 +128,8 @@
     return { value: isEmpty || !isValid ? null : value, isValid: isValid };
   }
 
-  // The plain reason of an invalid number box, from its label and range:
-  // "Top-k under Advanced must be a whole number from 0 to 2048, or empty for
-  // the model's default."
+  // The reason of an invalid number box from its label and range: "Top-k under
+  // Advanced must be a whole number from 0 to 2048, or empty for the model's default."
   function numberBoxReason(box, isInteger, where) {
     var label = document.querySelector('label[for="' + box.id + '"]');
     var min = box.getAttribute('data-min');
@@ -221,9 +222,8 @@
 
   var disabledReasons = new WeakMap();
 
-  // The one way to disable a button for a reason: key names the caller, text the reason
-  // (null or '' clears it; true = a cause the page already shows, no sentence). Disabled while
-  // any reason is set; the first sentence shows in its aria-describedby element.
+  // Disables a button while any caller (key) has a reason (text; null or '' clears, true = shown
+  // elsewhere); the first sentence goes to its aria-describedby element.
   function setDisabledReason(button, key, text) {
     var reasons = disabledReasons.get(button);
     if (!reasons) {
@@ -272,8 +272,10 @@
     }, 50);
   }
 
-  // The shared confirm dialog. Resolves true when the user presses the accept button.
+  // The shared confirm dialog: resolves true when the user presses the accept button.
+  // Focus goes back where it was unless the caller moved it.
   function confirmAction(options) {
+    var openerElement = document.activeElement;
     var dialogElement = byId('confirm-dialog');
     var acceptButton = byId('confirm-dialog-accept');
     var dialog = window.bootstrap.Modal.getOrCreateInstance(dialogElement);
@@ -302,6 +304,15 @@
         dialogElement.removeEventListener('shown.bs.modal', onShown);
         dialogElement.removeEventListener('hidden.bs.modal', onHidden);
         resolve(isAccepted);
+        // After the callers' then-handlers, which may focus something else.
+        window.setTimeout(function () {
+          var focused = document.activeElement;
+          var isUnmoved = !focused || focused === document.body || dialogElement.contains(focused) || focused === openerElement;
+          if (isUnmoved && openerElement && openerElement.isConnected && openerElement !== document.body &&
+              !openerElement.disabled && typeof openerElement.focus === 'function') {
+            openerElement.focus();
+          }
+        }, 0);
       }
       acceptButton.addEventListener('click', onAccept);
       dialogElement.addEventListener('shown.bs.modal', onShown);
@@ -316,8 +327,8 @@
   // a screen puts its own rules before these.
   var DEFAULT_PHASE_LINES = 4;
   var COMMON_PHASE_RULES = [
-    // The servers' own plain lines ("Reading the text encoder") show as they are.
-    { pattern: /^((Reading|Preparing) the .+)$/, text: '$1' },
+    // The servers' own plain lines ("Reading the word list") show as they are.
+    { pattern: /^((Reading|Preparing) .+)$/, text: '$1' },
     { pattern: /^Unloaded (.+)$/, text: 'Taking $1 out of memory' },
     { pattern: /^Loaded (.+)$/, text: '$1 is ready' },
     { pattern: /^Loading (.+)$/, text: 'Starting' }
@@ -409,7 +420,21 @@
       return;
     }
     connection.isLost = isLost;
-    byId('connection-lost').hidden = !isLost;
+    var banner = byId('connection-lost');
+    banner.hidden = !isLost;
+    if (isLost) {
+      // role="alert" speaks a change of content, not a shown element: refill it.
+      var bannerText = banner.querySelector('.connection-lost-text');
+      var bannerContent = Array.prototype.slice.call(bannerText.childNodes);
+      bannerText.textContent = '';
+      window.setTimeout(function () {
+        bannerContent.forEach(function (node) {
+          bannerText.appendChild(node);
+        });
+      }, 50);
+    } else {
+      announce('Contact with the program is back.');
+    }
     connection.listeners.forEach(function (listener) {
       callListener('connection', listener, [isLost]);
     });
@@ -418,6 +443,10 @@
       refreshSystem();
     }
   }
+
+  webui.callListener = callListener;
+  // Screen states that a running load or generation owns; other code leaves them.
+  webui.JOB_OWNED_SCREEN_STATES = { loading: true, generating: true };
 
   webui.connection = {
     isLost: function () {
@@ -431,17 +460,24 @@
 
   // ---------------------------------------------------------------- API
 
-  // Every failed request rejects with this: status 0 = no answer from the server.
-  function ApiError(status, message) {
+  // Every failed request rejects with this: status 0 = no answer from the server
+  // (isTimeout: none within the time limit, which alone does not mean lost contact).
+  function ApiError(status, message, isTimeout) {
     this.name = 'ApiError';
     this.status = status;
     this.message = message;
     this.isConnectionError = status === 0;
+    this.isTimeout = isTimeout === true;
   }
   ApiError.prototype = Object.create(Error.prototype);
   ApiError.prototype.constructor = ApiError;
 
   var LOST_CONTACT_MESSAGE = 'This page lost contact with the program. Start the program again, then reload this page.';
+
+  // A server sentence without the exception class some error frames start with.
+  function plainServerMessage(text) {
+    return String(text || '').replace(/^E[A-Za-z0-9_]*: /, '');
+  }
 
   // options.timeoutMs: abort after it (default 10 s; 0 = never, for requests
   // that wait on a job). Every POST and DELETE is sent as application/json.
@@ -474,21 +510,25 @@
           }
         }
         if (!response.ok) {
-          var message = data && data.error && data.error.message
-            ? data.error.message
-            : 'The program answered ' + response.status + ' ' + response.statusText + '.';
-          throw new ApiError(response.status, message);
+          var message = data && data.error && data.error.message ? plainServerMessage(data.error.message) : '';
+          if (!message) {
+            window.console.error('webui: ' + method + ' ' + path + ' answered ' + response.status + ' ' +
+              response.statusText, text);
+          }
+          throw new ApiError(response.status, message || INTERNAL_ERROR_TEXT);
         }
         return data;
       }, function () {
         throw new ApiError(0, 'The answer of the program was cut off. Try again.');
       });
     }, function () {
-      setConnectionLost(true);
+      // A slow answer is not lost contact: the next request that fails to
+      // connect shows the banner, the next one that succeeds clears it.
       if (controller && controller.signal.aborted) {
         throw new ApiError(0, 'The program did not answer within ' + Math.round(timeoutMs / 1000) +
-          ' seconds. It may be busy; wait a moment, then try again.');
+          ' seconds. It may be busy; wait a moment, then try again.', true);
       }
+      setConnectionLost(true);
       throw new ApiError(0, LOST_CONTACT_MESSAGE);
     }).finally(function () {
       window.clearTimeout(timeoutTimer);
@@ -505,7 +545,9 @@
     },
     del: function (path, options) {
       return request('DELETE', path, undefined, options);
-    }
+    },
+    plainMessage: plainServerMessage,
+    INTERNAL_ERROR_TEXT: INTERNAL_ERROR_TEXT
   };
 
   // ---------------------------------------------------------------- jobs store
@@ -516,12 +558,27 @@
     return !FINISHED_STATES[job.state];
   }
 
-  // The design's three row kinds: download, load, generation.
+  // The design's three row kinds: download, load (freeing memory too), generation.
   function jobDisplayKind(job) {
     if (job.kind === 'download' || job.kind === 'load') {
       return job.kind;
     }
-    return 'generation';
+    return job.kind === 'unload' ? 'load' : 'generation';
+  }
+
+  // The screen hash a job belongs to: downloads and freeing memory to Models.
+  var SCREEN_HASH_OF_KIND = {
+    download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
+    speech: '#speak', music: '#music', image: '#image'
+  };
+
+  function jobScreenHash(job) {
+    return SCREEN_HASH_OF_KIND[job.kind] || '#home';
+  }
+
+  // "Stop" for generation and load, "Cancel download" for downloads.
+  function jobStopLabel(job) {
+    return job.kind === 'download' ? 'Cancel download' : 'Stop';
   }
 
   var jobsStore = {
@@ -656,6 +713,15 @@
       this.followedIds[jobId] = true;
     },
 
+    // Forgets every job: the program restarted and numbers its jobs from 1 again.
+    reset: function () {
+      this.jobs = [];
+      this.clearedIds = {};
+      this.followedIds = {};
+      this.hasLoaded = false;
+      this.notify([]);
+    },
+
     cancel: function (jobId) {
       var store = this;
       return webui.api.post('/api/jobs/' + jobId + '/cancel').catch(function (error) {
@@ -668,8 +734,93 @@
     }
   };
 
+  // Polls GET /api/jobs/<id>: handlers.onUpdate(job) while active, onFinish(job) once,
+  // onError(error) on a real failure (404); lost contact keeps polling. {stop, pollNow}.
+  function watchJob(jobId, handlers) {
+    var timer = null;
+    var isStopped = false;
+    var isPolling = false;
+    var wasOffline = false;
+
+    function schedule(delayMs) {
+      window.clearTimeout(timer);
+      timer = isStopped || document.hidden ? null : window.setTimeout(poll, delayMs);
+    }
+
+    // Back from lost contact: GET /api/system first, so a restarted program
+    // (which numbers its jobs from 1 again) is noticed before the id is asked.
+    function poll() {
+      timer = null;
+      if (isStopped || isPolling) {
+        return;
+      }
+      isPolling = true;
+      var ready = wasOffline ? refreshSystem().catch(function () {}) : Promise.resolve();
+      wasOffline = false;
+      ready.then(function () {
+        if (isStopped) {
+          isPolling = false;
+          return null;
+        }
+        return webui.api.get('/api/jobs/' + jobId).then(onReply, onFailure);
+      });
+    }
+
+    function onReply(reply) {
+      isPolling = false;
+      if (isStopped) {
+        return;
+      }
+      if (isActiveJob(reply.job)) {
+        handlers.onUpdate(reply.job);
+        schedule(JOB_WATCH_MS);
+      } else {
+        isStopped = true;
+        handlers.onFinish(reply.job);
+      }
+    }
+
+    function onFailure(error) {
+      isPolling = false;
+      if (isStopped) {
+        return;
+      }
+      if (error.isConnectionError) {
+        wasOffline = !error.isTimeout;
+        schedule(JOB_POLL_OFFLINE_MS);
+      } else {
+        isStopped = true;
+        handlers.onError(error);
+      }
+    }
+
+    function onVisibility() {
+      if (!document.hidden && timer === null) {
+        poll();
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibility);
+    poll();
+    return {
+      stop: function () {
+        isStopped = true;
+        window.clearTimeout(timer);
+        document.removeEventListener('visibilitychange', onVisibility);
+      },
+      pollNow: function () {
+        if (!isStopped) {
+          window.clearTimeout(timer);
+          poll();
+        }
+      }
+    };
+  }
+
   webui.jobs = jobsStore;
+  webui.watchJob = watchJob;
   webui.jobDisplayKind = jobDisplayKind;
+  webui.jobScreenHash = jobScreenHash;
   webui.isActiveJob = isActiveJob;
 
   // "42%", "Step 12 of 28", the job's detail ("96 tokens"), or for a queued job what it waits for.
@@ -678,7 +829,11 @@
       var runningJob = jobsStore.jobs.filter(function (other) {
         return other.state === 'running' && other.lane === job.lane;
       })[0];
-      return runningJob ? 'starts after ' + runningJob.title : 'starts soon';
+      if (!runningJob) {
+        return 'Starts soon';
+      }
+      var etaText = jobEtaText(runningJob);
+      return 'Starts after ' + runningJob.title + (etaText ? ' (' + etaText + ')' : '');
     }
     if (job.state === 'running' || job.state === 'failed') {
       if (job.step_count > 0) {
@@ -744,6 +899,8 @@
 
   var shownIndicatorJobId = null;
 
+  // The aria-label says it all ("Activity: Download MusicGen Small, 42%"); the
+  // visible text is shortened by the CSS on narrow screens.
   function renderJobIndicator(store) {
     var activeJobs = store.active();
     var shownJob = indicatorJob(activeJobs);
@@ -752,26 +909,24 @@
     var cancelButton = byId('job-indicator-cancel');
     indicator.setAttribute('data-state', shownJob ? 'running' : 'idle');
     shownIndicatorJobId = shownJob ? shownJob.id : null;
-    countElement.textContent = '';
-    if (activeJobs.length >= 2) {
-      countElement.textContent = String(activeJobs.length);
-      var countLabel = document.createElement('span');
-      countLabel.className = 'visually-hidden';
-      countLabel.textContent = ' jobs running or queued';
-      countElement.appendChild(countLabel);
-    }
+    countElement.textContent = activeJobs.length >= 2 ? String(activeJobs.length) : '';
     if (!shownJob) {
       byId('job-indicator-title').textContent = '';
       byId('job-indicator-progress').textContent = '';
-      cancelButton.setAttribute('aria-label', 'Cancel the running job');
-      cancelButton.title = 'Cancel the running job';
+      indicator.setAttribute('aria-label', 'Activity: nothing is running');
+      cancelButton.setAttribute('aria-label', 'Stop');
+      cancelButton.title = 'Stop';
       return;
     }
+    var progressText = shownJob.state === 'queued' ? 'Waiting' : jobProgressText(shownJob);
     byId('job-indicator-title').textContent = shownJob.title;
-    byId('job-indicator-progress').textContent = shownJob.state === 'queued' ? 'Waiting' : jobProgressText(shownJob);
+    byId('job-indicator-progress').textContent = progressText;
+    indicator.setAttribute('aria-label', 'Activity: ' + shownJob.title + (progressText ? ', ' + progressText : '') +
+      (activeJobs.length >= 2 ? '; ' + activeJobs.length + ' tasks running or waiting' : ''));
     setProgress(byId('job-indicator-bar'), shownJob.state === 'queued' ? null : shownJob.fraction);
-    cancelButton.setAttribute('aria-label', 'Cancel ' + shownJob.title);
-    cancelButton.title = 'Cancel ' + shownJob.title;
+    var stopLabel = jobStopLabel(shownJob) + ' ' + shownJob.title;
+    cancelButton.setAttribute('aria-label', stopLabel);
+    cancelButton.title = stopLabel;
   }
 
   // ---------------------------------------------------------------- jobs panel
@@ -782,8 +937,17 @@
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
+    var titleLink = field(row, 'title');
+    titleLink.setAttribute('href', jobScreenHash(job));
+    titleLink.addEventListener('click', function () {
+      var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
+      if (panel) {
+        panel.hide();
+      }
+    });
     var cancelButton = row.querySelector('[data-action="cancel"]');
-    cancelButton.setAttribute('aria-label', 'Cancel ' + job.title);
+    cancelButton.textContent = jobStopLabel(job);
+    cancelButton.setAttribute('aria-label', jobStopLabel(job) + ' ' + job.title);
     cancelButton.addEventListener('click', function () {
       cancelButton.disabled = true;
       jobsStore.cancel(job.id).catch(function () {}).then(function () {
@@ -800,7 +964,8 @@
       'progress-text': jobProgressText(job),
       elapsed: jobElapsedText(job),
       eta: jobEtaText(job),
-      error: job.state === 'failed' ? job.error : ''
+      error: job.state === 'failed' ? job.error : '',
+      'cancelled-text': job.kind === 'download' ? 'Cancelled' : 'Stopped'
     });
     setProgress(field(row, 'progress'), job.fraction);
   }
@@ -849,7 +1014,7 @@
       } else if (job.state === 'failed') {
         sentences.push(job.title + ' failed. ' + job.error);
       } else if (job.state === 'cancelled') {
-        sentences.push(job.title + ' was cancelled.');
+        sentences.push(job.title + (job.kind === 'download' ? ' was cancelled.' : ' was stopped.'));
       }
     });
     if (sentences.length > 0) {
@@ -867,10 +1032,13 @@
   function renderStatusLine(system) {
     var slot = system.loaded_checkpoint || { state: 'empty' };
     var loadedText = 'nothing';
+    // While it loads the slot may know only the id; the model list has the name.
+    var entry = !slot.name && slot.id && webui.checkpoints ? webui.checkpoints.find(slot.id) : null;
+    var slotName = slot.name || (entry ? entry.name : slot.id);
     if (slot.state === 'loaded') {
-      loadedText = slot.name || slot.id;
+      loadedText = slotName;
     } else if (slot.state === 'loading') {
-      loadedText = 'loading ' + (slot.name || slot.id);
+      loadedText = 'loading ' + slotName;
     }
     byId('status-loaded-checkpoint').textContent = loadedText;
     if (system.process_rss_bytes === null || system.total_ram_bytes === null) {
@@ -880,14 +1048,16 @@
     }
   }
 
-  // A restarted program numbers its jobs from 1 again: forget the cleared ids.
+  // A restarted program numbers its jobs from 1 again: forget every job, tell
+  // the screens (webui:server-restart), then read the new list.
   function noteServerStart(startedMs) {
-    if (serverStartedMs !== null && startedMs !== serverStartedMs) {
-      jobsStore.clearedIds = {};
-      jobsStore.followedIds = {};
+    var isRestart = serverStartedMs !== null && startedMs !== serverStartedMs;
+    serverStartedMs = startedMs;
+    if (isRestart) {
+      jobsStore.reset();
+      document.dispatchEvent(new CustomEvent('webui:server-restart'));
       jobsStore.refresh().catch(function () {});
     }
-    serverStartedMs = startedMs;
   }
 
   function scheduleSystemRefresh() {
@@ -937,7 +1107,11 @@
     jobsStore.subscribe(function (store, changes) {
       renderJobIndicator(store);
       renderJobsPanel(store);
-      announceJobChanges(store, changes);
+      // After the other listeners, so a screen that follows a job it just
+      // found (Chat's reply) keeps it out of the announcement.
+      window.setTimeout(function () {
+        announceJobChanges(store, changes);
+      }, 0);
       // A finished load or generation changes what is in memory.
       if (changes.some(function (change) {
         return !isActiveJob(change.job);

@@ -1,6 +1,6 @@
 // The checkpoint store (webui.checkpoints) on top of webui.api and webui.jobs,
-// the Models screen, the Home tiles, the in-place checkpoint panel of Chat,
-// Speak, Music and Image, and the model choice of Chat and Image.
+// the Models screen, the Home tiles, and per task screen the in-place
+// checkpoint panel, the model choice and the line about the model in memory.
 (function () {
   'use strict';
 
@@ -9,6 +9,7 @@
 
   var TASKS = ['chat', 'speech', 'music', 'image'];
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image' };
+  var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
@@ -22,13 +23,6 @@
     music: { button: 'music-submit', label: 'Generate' },
     image: { button: 'image-submit', label: 'Generate' }
   };
-  // Screens with a model choice: the select and the element hidden below two models.
-  var CHOICE = {
-    chat: { select: 'chat-checkpoint-select', box: 'chat-checkpoint-choice' },
-    image: { select: 'image-checkpoint-select', box: 'image-checkpoint-choice' }
-  };
-  // Screen states that a running load or generation owns; the panel leaves them.
-  var JOB_OWNED_SCREEN_STATES = { loading: true, generating: true };
   var STORAGE_PREFIX = 'webui.checkpoint.';
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
 
@@ -116,6 +110,9 @@
       };
     },
 
+    // Notes about a running delete, such as the wait for a busy compute lane.
+    notes: {},
+
     // The failure sentence to show for the entry, or ''.
     errorText: function (entry) {
       return this.requestErrors[entry.id] || entry.download_error || '';
@@ -202,10 +199,13 @@
       delete this.requestErrors[id];
       var unloaded = entry && entry.state === 'loaded'
         ? webui.api.post('/api/unload').then(function (reply) {
-          return waitForJob(reply.job.id);
+          return waitForJob(reply.job.id, function (job, jobsStore) {
+            checkpointStore.setNote(id, job.state === 'queued' ? waitingText(jobsStore, job) : '');
+          });
         })
         : Promise.resolve();
       return unloaded.then(function () {
+        checkpointStore.setNote(id, '');
         return webui.api.del('/api/checkpoints/' + encodeURIComponent(id));
       }).then(function (reply) {
         checkpointStore.replaceEntry(reply.checkpoint);
@@ -215,10 +215,18 @@
         webui.refreshSystem().catch(function () {});
         return checkpointStore.fetch();
       }, function (error) {
+        checkpointStore.notes[id] = '';
         checkpointStore.requestErrors[id] = error.message;
         checkpointStore.notify();
         throw error;
       });
+    },
+
+    setNote: function (id, text) {
+      if ((this.notes[id] || '') !== text) {
+        this.notes[id] = text;
+        this.notify();
+      }
     },
 
     replaceEntry: function (newEntry) {
@@ -234,7 +242,7 @@
       var checkpointStore = this;
       this.listeners.push(listener);
       if (this.reply) {
-        callListener(listener, this);
+        webui.callListener('checkpoints', listener, [this]);
       }
       return function () {
         checkpointStore.listeners = checkpointStore.listeners.filter(function (other) {
@@ -246,7 +254,7 @@
     notify: function () {
       var checkpointStore = this;
       this.listeners.forEach(function (listener) {
-        callListener(listener, checkpointStore);
+        webui.callListener('checkpoints', listener, [checkpointStore]);
       });
     }
   };
@@ -308,18 +316,19 @@
     }
   }
 
-  function callListener(listener, checkpointStore) {
-    try {
-      listener(checkpointStore);
-    } catch (error) {
-      window.console.error('webui: a checkpoints listener failed', error);
-    }
+  // "Waiting for <title> to finish before freeing memory." for a queued unload.
+  function waitingText(jobsStore, job) {
+    var runningJob = jobsStore.jobs.filter(function (other) {
+      return other.state === 'running' && other.lane === job.lane;
+    })[0];
+    return runningJob ? 'Waiting for ' + runningJob.title + ' to finish before freeing memory.' : '';
   }
 
-  // Resolves when the job has finished (any final state).
-  function waitForJob(jobId) {
+  // Resolves when the job has finished (any final state); onChange(job, jobsStore) meanwhile.
+  function waitForJob(jobId, onChange) {
     return new Promise(function (resolve, reject) {
       var startMs = Date.now();
+      webui.jobs.follow(jobId);
       var unsubscribe = webui.jobs.subscribe(function (jobsStore) {
         var job = jobsStore.find(jobId);
         if (job && !webui.isActiveJob(job)) {
@@ -327,7 +336,9 @@
           resolve(job);
         } else if (Date.now() - startMs > UNLOAD_WAIT_MS) {
           unsubscribe();
-          reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running job ends, then press Delete again.'));
+          reject(new webui.ApiError(0, 'Freeing the memory took too long. Wait until the running task ends, then press Delete again.'));
+        } else if (job && onChange) {
+          onChange(job, jobsStore);
         }
       });
       webui.jobs.refresh().catch(function () {});
@@ -339,16 +350,42 @@
 
   // ---------------------------------------------------------------- shared rendering
 
-  // Fills the progress parts (progress, percent, bytes, eta, file) inside root.
+  // Fills the progress parts (progress, percent, bytes, eta, file) inside root;
+  // the server's "File 3 of 7: name" shows as "Part 3 of 7", the name as its title.
+  // "Continue download (1.2 of 4.3 GB already here)"; below half a megabyte on
+  // disk (only small files) that count would read "0 MB", so the size alone.
+  function downloadLabel(entry) {
+    if (entry.disk_state !== 'partial') {
+      return 'Download ' + entry.name + ' (' + webui.formatBytes(entry.size_bytes) + ')';
+    }
+    if (entry.bytes_on_disk < 512 * 1024) {
+      return 'Continue download (' + webui.formatBytes(entry.size_bytes) + ')';
+    }
+    return 'Continue download (' + webui.formatBytesOf(entry.bytes_on_disk, entry.size_bytes) + ' already here)';
+  }
+
   function fillDownloadProgress(root, entry) {
     var progress = store.progress(entry);
+    var fileMatch = /^File (\d+) of (\d+): (.*)$/.exec(progress.file || '');
+    var fileElement = webui.field(root, 'file');
     webui.setProgress(webui.field(root, 'progress'), progress.fraction);
     webui.fillFields(root, {
       percent: webui.formatPercent(progress.fraction || 0),
       bytes: webui.formatBytesOf(progress.bytesDone, progress.bytesTotal),
       eta: webui.formatEta(progress.etaSeconds),
-      file: progress.file
+      file: fileMatch ? 'Part ' + fileMatch[1] + ' of ' + fileMatch[2] : progress.file
     });
+    if (fileMatch) {
+      fileElement.title = fileMatch[3];
+    } else {
+      fileElement.removeAttribute('title');
+    }
+  }
+
+  // The licence sentence of the entry, shown only when the catalogue has one.
+  function showLicence(element, entry) {
+    webui.setTextIfChanged(element, entry.licence || '');
+    element.hidden = !entry.licence;
   }
 
   function runAction(button, action) {
@@ -382,13 +419,23 @@
   };
 
   var entryRows = {};
+  // Download job id -> entry id of downloads started on the Models screen.
+  var modelsScreenDownloads = {};
 
   function createEntryRow(id) {
     var row = webui.cloneTemplate('tpl-checkpoint-entry');
     row.setAttribute('data-checkpoint-id', id);
-    row.querySelector('[data-action="download"]').addEventListener('click', function (event) {
-      runAction(event.currentTarget, function () {
-        return store.download(id);
+    row.querySelectorAll('[data-action="download"]').forEach(function (downloadButton) {
+      downloadButton.addEventListener('click', function (event) {
+        runAction(event.currentTarget, function () {
+          return store.download(id).then(function (job) {
+            if (job) {
+              modelsScreenDownloads[job.id] = id;
+              webui.jobs.follow(job.id);
+              webui.announce(job.title + ' started.');
+            }
+          });
+        });
       });
     });
     row.querySelector('[data-action="cancel-download"]').addEventListener('click', function (event) {
@@ -438,10 +485,12 @@
           name: entry.name,
           description: entry.description,
           size: webui.formatBytes(entry.size_bytes),
-          'partial-bytes': webui.formatBytes(entry.bytes_on_disk),
-          error: entry.state === 'downloading' ? '' : store.errorText(entry)
+          'partial-bytes': entry.bytes_on_disk < 512 * 1024 ? 'under 1 MB' : webui.formatBytes(entry.bytes_on_disk),
+          error: entry.state === 'downloading' ? '' : store.errorText(entry),
+          note: store.notes[entry.id] || ''
         });
         webui.field(row, 'recommended').hidden = !entry.recommended;
+        showLicence(webui.field(row, 'licence'), entry);
         showMemoryWarning(webui.field(row, 'memory-warning'), entry);
         if (entry.state === 'downloading') {
           fillDownloadProgress(row, entry);
@@ -473,9 +522,8 @@
 
   // ---------------------------------------------------------------- checkpoint panel
 
-  // The in-place panel of one task screen: offers the download of the
-  // recommended model while none of the task is on disk, shows its progress,
-  // and switches the screen between missing, downloading and ready.
+  // The in-place panel of a task screen: the download of the recommended model while
+  // none is on disk, its progress, and the screen state missing / downloading / ready.
   function attachPanel(task) {
     var screen = byId('screen-' + SCREEN_OF_TASK[task]);
     var slot = byId(SCREEN_OF_TASK[task] + '-checkpoint-panel');
@@ -531,9 +579,10 @@
         'missing-title': MISSING_TITLE[task],
         description: entry.description + ' It downloads once and stays on this computer.',
         name: entry.name,
-        size: webui.formatBytes(entry.size_bytes),
+        'download-label': downloadLabel(entry),
         error: store.errorText(entry)
       });
+      showLicence(webui.field(panel, 'licence'), entry);
       webui.field(panel, 'other-checkpoints').hidden = store.byTask(task).length < 2;
       showMemoryWarning(webui.field(panel, 'memory-warning'), entry);
       if (availability.state === 'downloading') {
@@ -542,7 +591,7 @@
       } else {
         setSubmitBlocked(task === 'speech' ? 'Download the voice model first.' : 'Download the model first.');
       }
-      if (!JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
+      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== availability.state) {
         webui.setScreenState(screen, availability.state);
       }
       screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
@@ -553,9 +602,11 @@
 
   // ---------------------------------------------------------------- model choice
 
+  // The select #<screen>-checkpoint-select in #<screen>-checkpoint-choice,
+  // hidden while fewer than two models of the task are on disk.
   function attachChoice(task) {
-    var select = byId(CHOICE[task].select);
-    var box = byId(CHOICE[task].box);
+    var select = byId(SCREEN_OF_TASK[task] + '-checkpoint-select');
+    var box = byId(SCREEN_OF_TASK[task] + '-checkpoint-choice');
     select.addEventListener('change', function () {
       store.select(task, select.value);
     });
@@ -584,6 +635,48 @@
     });
   }
 
+  // ---------------------------------------------------------------- model in memory
+
+  // #<screen>-swap-note: when another model is in memory, the first result
+  // also takes it out and reads this screen's model.
+  function attachSwapNote(task) {
+    var screen = byId('screen-' + SCREEN_OF_TASK[task]);
+    var note = byId(SCREEN_OF_TASK[task] + '-swap-note');
+
+    function render() {
+      var slot = webui.system && webui.system.loaded_checkpoint;
+      var entry = store.reply ? store.selected(task) : null;
+      var isOther = slot && slot.state === 'loaded' && entry && slot.id !== entry.id;
+      var isShown = !!isOther && screen.getAttribute('data-screen-state') === 'ready';
+      webui.setTextIfChanged(note, isShown ? (slot.name || slot.id) + ' is in memory now. ' + SUBMIT[task].label +
+        ' first replaces it with ' + entry.name + ', so the first result takes longer.' : '');
+      note.hidden = !isShown;
+    }
+
+    store.subscribe(render);
+    webui.onSystem(render);
+    new MutationObserver(render).observe(screen, { attributes: true, attributeFilter: ['data-screen-state'] });
+  }
+
+  // A download started on the Models screen that ends done: its model is now
+  // the one its task uses.
+  function useDownloadedModels(changes) {
+    changes.forEach(function (change) {
+      var id = modelsScreenDownloads[change.job.id];
+      if (id === undefined || webui.isActiveJob(change.job)) {
+        return;
+      }
+      delete modelsScreenDownloads[change.job.id];
+      var entry = store.find(id);
+      if (change.job.state === 'done' && entry) {
+        store.select(entry.task, id);
+        webui.announce(entry.name + ' is now used for ' + SCREEN_TITLE_OF_TASK[entry.task] + '.');
+      } else if (entry) {
+        webui.announce(change.job.title + (change.job.state === 'failed' ? ' failed. ' + change.job.error : ' was cancelled.'));
+      }
+    });
+  }
+
   // ---------------------------------------------------------------- start
 
   function slotKey(system) {
@@ -597,8 +690,13 @@
       renderHomeTiles();
     });
     TASKS.forEach(attachPanel);
-    Object.keys(CHOICE).forEach(attachChoice);
+    TASKS.forEach(attachChoice);
+    TASKS.forEach(attachSwapNote);
+    document.addEventListener('webui:server-restart', function () {
+      modelsScreenDownloads = {};
+    });
     webui.jobs.subscribe(function (jobsStore, changes) {
+      useDownloadedModels(changes);
       // A download or load that started or ended changes the list; a running
       // download only moves its progress.
       var isListChanged = changes.some(function (change) {

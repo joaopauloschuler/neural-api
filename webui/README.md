@@ -1,14 +1,32 @@
 # Web UI
 
-The browser user interface of the CAI Neural API: chat, speech, music and image
-generation on this computer, without a login. `WebUIServer` (Pascal, in
-`server/`) serves the browser files of `client/` and a JSON API; it listens on
-127.0.0.1 by default, so only this computer can reach it.
+A browser interface for chat, speech, music and images that runs on this
+computer, without a login.
+
+## Quick start
+
+1. Build: `lazbuild webui/server/WebUIServer.lpi` (from the repository folder).
+2. Run: `bin/x86_64-linux/bin/WebUIServer`; it prints `Ready: open
+   http://127.0.0.1:8090/ ...` once it listens.
+3. Open http://127.0.0.1:8090/ in a browser, choose a task, press Download for
+   its model once, then use it.
+
+## Words
+
+A **model** is what the page offers for a task, such as "Qwen2.5 0.5B
+Instruct"; the files it is made of are its **checkpoint**. The code and this
+document say checkpoint (ids, classes, units); the visible text says model.
+In JSON, requests name a `model` (`"model": "<id>"`) and replies describe a
+`checkpoint` (`"checkpoint": {...}`, `"checkpoints": [...]`).
+
+`WebUIServer` (Pascal, in `server/`) serves the browser files of `client/` and
+a JSON API; it listens on 127.0.0.1 by default, so only this computer can
+reach it.
 
 | Folder | Holds |
 | --- | --- |
 | `server/` | `WebUIServer.lpr`, `.lpi` and its units (`uwebui*.pas`) |
-| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap; see `DESIGN.md` |
+| `client/` | `index.html`, `css/`, `js/`, vendored Bootstrap, marked, DOMPurify and highlight.js; see `DESIGN.md` |
 | `checkpoints.json` | The model list the server offers (below) |
 
 ## Build
@@ -35,15 +53,19 @@ are found beside the `.lpr`. No LCL unit is used.
 
 ```bash
 bin/x86_64-linux/bin/WebUIServer
-# then open http://127.0.0.1:8090/
+# Ready: open http://127.0.0.1:8090/ in a browser (Ctrl+C stops)
 ```
+
+The `Ready` line comes only once the port is bound. When another program uses
+the port, the program stops with a sentence that says so and suggests
+`--port` with the next number.
 
 | Flag | Meaning |
 | --- | --- |
 | `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login |
 | `--port N` | Listen port. Default `8090` (ChatServer uses 8080) |
 | `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
-| `--data-dir DIR` | Data folder. Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
+| `--data-dir DIR` | Folder for the results (settings live in the browser). Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
 | `--catalogue FILE` | The model list (below). Default: `webui/checkpoints.json`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the entry and the field |
 | `--debug-endpoints` | Enables `POST /api/debug/job` (below). Off by default |
@@ -52,12 +74,12 @@ bin/x86_64-linux/bin/WebUIServer
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 with `--fp32` |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | OpenCL offload of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
+| `--gpu`, `--cpu` | OpenCL offload (`TWebUIOptions.OpenCL`) of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
 | `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
 | `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
 | `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
-| `--selftest` | Offline checks (no checkpoint, no internet); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
+| `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
 Ctrl+C (SIGINT) or SIGTERM stops the program cleanly: the signal handler only
@@ -82,6 +104,23 @@ A body-less POST (cancel) passes with no `Origin` or this page's `Origin`.
 No CORS header is ever sent, so other sites' pages cannot read replies. The
 1 MiB limit is applied in `TWebUIHTTPConnection.ReadRequestContent`, the
 fphttpserver 3.2.2 hook the server reaches through `CreateConnection`.
+
+Every response, refusals included, carries `csWebUISecurityHeaders`
+(`server/uwebuihttp.pas`):
+
+| Header | Value |
+| --- | --- |
+| `X-Frame-Options` | `DENY` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Referrer-Policy` | `no-referrer` |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'` |
+
+`'unsafe-inline'` styles are needed for the `style="width: ..."` of the
+progress bars that `webui.setProgress` sets; `data:` images for Bootstrap's
+icons in its CSS (select arrows, check marks, close buttons). A request that
+raises an exception answers 500 with "The program could not do this. Try
+again; if it keeps failing, restart the program."; the class and message go
+to stdout.
 
 ### Data folder layout
 
@@ -188,7 +227,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `chat`, `speech`, `music`, `image`, `debug`. The client shows `download` and `load` as themselves, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -197,7 +236,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills, e.g. output file URLs under `/files/` |
+| `result` | Object the job fills: `output` (the published file), `checkpoint`, `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -212,7 +251,8 @@ digits only) or a job pruned from the history.
 running job gets `cancel_requested`, its cancel target is called (first
 request only), and it ends at its next check. A cancel that arrives before the
 job finishes always ends it as `cancelled`, whatever `Execute` then does. 404
-for an unknown id, 409 when the job has already finished.
+for an unknown id, 409 when the job has already finished. The page shows
+the jobs as "Activity" and never uses the word "job".
 
 ### Model list (`webui/checkpoints.json`)
 
@@ -232,7 +272,7 @@ id is never `.` or `..`, and one source never lists the same file twice
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
   "task": "chat",                          // chat | speech | music | image
-  "family": "chat-engine",                 // which loader step 7..10 uses
+  "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
   "size_bytes": 1000000000,                // download size
@@ -240,7 +280,8 @@ id is never `.` or `..`, and one source never lists the same file twice
                                            // works, an estimate (see below)
   "ram_bytes_is_lower_bound": false,       // optional: true when ram_bytes
                                            // counts only part of the use
-  "licence": "CC-BY-NC: ...",              // optional; a short licence note
+  "licence": "Licence: ...",               // optional: the full sentence the
+                                           // page shows before Download
   "sources": [{
     "repo": "Qwen/Qwen2.5-0.5B-Instruct", "revision": "main",
     "model_repo": true,      // config.json + optional tokenizer.json + the first
@@ -264,6 +305,39 @@ id is never `.` or `..`, and one source never lists the same file twice
                                 // loader checks their range)
 }]}
 ```
+
+`family` must be one of the values of the entry's `task`; another value stops
+the program at start with a sentence that names the allowed ones:
+
+| `task` | `family` | Loaded by |
+| --- | --- | --- |
+| `chat` | `chat-engine` | `server/uwebuichat.pas` (`TChatEngine`) |
+| `speech` | `kokoro` | `server/uwebuispeech.pas` (`TKokoroSession`) |
+| `music` | `musicgen` | `server/uwebuimusic.pas` (`TMusicGenSession`) |
+| `image` | `stable-diffusion`, `qwen-image-2.1` | `server/uwebuiimage.pas` |
+
+`licence` is the whole sentence the page shows on the Models row and in the
+download panel ("Licence: non-commercial use only (CC BY-NC 4.0)."); an entry
+without one shows no line. The entries of `webui/checkpoints.json` give it
+for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
+`musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
+OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
+Apache 2.0 and have none. `facebook/encodec_32khz`, which `musicgen-small`
+also downloads, states no licence on its Hub page.
+
+### How to add a model
+
+1. Find the Hugging Face repository and the files the loader of its family
+   reads (the table above; `examples/` shows each loader in use).
+2. Add an entry to `webui/checkpoints.json` with a new `id`, its `task` and
+   `family`, a one-sentence `description`, `size_bytes` (the sum of the file
+   sizes) and `sources`; add `ram_bytes` and `licence` when known.
+3. Set `"recommended": true` on it only when it should replace the task's
+   current recommended entry (exactly one per task), and false there.
+4. Run `WebUIServer --selftest`: its last catalogue check loads
+   `webui/checkpoints.json` and names any entry and field it refuses.
+5. Start the program, open the Models screen, press Download on the new
+   entry, then use it on its screen.
 
 Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
 a URL file goes into the snapshot folder of its source. An entry is
@@ -314,7 +388,7 @@ came with the catalogue and have no recorded source.
    "sizes": [...], "defaults": {...}}]}
 ```
 
-`licence` is the catalogue's note or `null`; the client shows it nowhere yet.
+`licence` is the catalogue's sentence or `null`.
 Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
 `POST /api/music`.
 `state`: `downloading` (a download job is queued or running; `job_id` names
@@ -333,12 +407,16 @@ returned. Files come one by one through one `THubFetcher` (a file in the
 cache is not fetched again, so a new download resumes after the files a
 cancelled or failed one finished); optional files that answer 404 are skipped.
 Progress: `fraction` over the entry's bytes (it never goes back), `detail`
-"File i of n: <name>", and the `bytes_*` / `eta_seconds` fields. The speed is
+"File i of n: <name>" (the page shows "Part i of n" with the name as its
+tooltip), and the `bytes_*` / `eta_seconds` fields. The speed is
 measured over the last 8 s up to now, so it falls while the transfer stalls;
 the ETA divides max(`size_bytes`, finished bytes + size of the current file)
 minus the bytes done by it. Cancel through
 `POST /api/jobs/<id>/cancel` (`SetCancelTarget(@Fetcher.Cancel)`); the file in
-transfer is dropped, finished files stay. A failure is a two-sentence `error`
+transfer is dropped, finished files stay. `THubFetcher` writes a file to
+`<file>.part` from its start each time, so after a cancel, a failure or a
+stopped program "Continue download" fetches the missing files and the file
+that was in transfer again from its first byte. A failure is a two-sentence `error`
 (missing file, no weights in any layout tried, refused token, server error,
 connection, disk full), chosen from the class and `Status` of the
 `neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
@@ -362,8 +440,9 @@ absolute path at start, so these comparisons hold for a relative
 
 ### `POST /api/unload`
 
-`{"now_ms", "job"}`: a compute-lane job (`kind` `load`, "Free memory") that
-empties the checkpoint slot.
+`{"now_ms", "job"}`: a compute-lane job (`kind` `unload`, "Free memory") that
+empties the checkpoint slot. While another compute job runs it waits; the
+Models row then says "Waiting for <title> to finish before freeing memory."
 
 ### `POST /api/chat/load`
 
@@ -424,7 +503,7 @@ measured). How a request ends:
 | --- | --- |
 | Cancelled while queued, while loading, or while reading the prompt | 409 `{"error": {"message": "The answer was stopped before it was finished. Send the message again to get a whole answer."}}`; a job cancelled while queued never runs |
 | Failed before the reply started (load failure) | 500 with the job's sentence |
-| Cancelled from the jobs list or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
+| Cancelled from Activity (`POST /api/jobs/<id>/cancel`) or `POST /api/chat/stop`, or the program stops (Ctrl+C cancels every job), while streaming | The engine stops at the next token; the stream ends with `data: {"error": {"message": "EWebUIJobCancelled: The answer was stopped before it was finished. Send the message again to get a whole answer.", "type": "server_error"}}` and no `[DONE]`; the job ends `cancelled` |
 | The client closes the connection, also before the first token | The next write fails (the headers count), generation stops and the job ends `done` |
 | Submitted after the program began stopping | 503 "The program is stopping and takes no new work. Start it again to continue." (every job submit after `CancelAll` is refused this way) |
 
@@ -536,8 +615,8 @@ the prompt>`, and answers `{"now_ms", "job"}`. `result` holds `checkpoint`,
 fields that were sent); `info` is `{"duration_seconds", "sample_rate",
 "frame_count", "step_count", "token_count", "seed", "guidance", "top_k",
 "temperature"}` with the values the session used. Progress: one step per
-MusicGen decode step (frames + codebooks - 1), detail `Generated 6 of 10
-seconds` (both numbers rounded), and after the last decode step `Finishing
+MusicGen decode step (frames + codebooks - 1), detail `6 of 10 seconds of
+music made` (both numbers rounded), and after the last decode step `Finishing
 the clip` (EnCodec decode and the WAV). `generating_started_ms` is set again
 at the first decode step, so the time spent reading rebuilt networks does
 not count in the ETA. Load phases: `Loading <name>`, `Reading the settings`, `Running on
@@ -613,7 +692,7 @@ Progress: one step per denoising pass with the detail `Step i of n`, where
 `n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
 does not show as "Step 26 of 25"); `Reading the description` while the
 prompt is encoded; `Preparing the model for this request` while a part is
-read before the first step; `Preparing the image network for W × H` (also a
+read before the first step; `Preparing for the new size W × H` (also a
 phase line) while Stable Diffusion rebuilds its networks for a new size;
 `Finishing the image` during the VAE
 decode and the PNG write. `generating_started_ms` is set again at the first
@@ -625,7 +704,7 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
-| `stable-diffusion` | `TStableDiffusionPipeline`, FP32 | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing the image network for W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so Euler a and LCM draw the same noise again. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `stable-diffusion` | `TStableDiffusionPipeline`, FP32 | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so Euler a and LCM draw the same noise again. CFG runs when guidance is above 1, with the negative prompt or an empty one |
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included, as `examples/QwenImage` does with `--negative-prompt ""` (it reads the text encoder a second time), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an image, Qwen-Image) fails
@@ -677,32 +756,39 @@ name; `indeterminate` reports neither; `fail` raises halfway. Reply
 4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first. `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
 
-## Extending the server (steps 6 to 10)
+## Extending the server
 
-**A job**: subclass `TWebUIJob` (`server/uwebuijobs.pas`) and override `Execute`.
+**A job that makes a file** (the usual case): subclass `TWebUIGenerateJob`
+(`server/uwebuioutputs.pas`, see "Generation jobs" below). It loads the
+checkpoint through `BeginCheckpointLoad`, so the slot, the reservation and the
+phases come with it; the subclass supplies only the loader and the step loop:
 
 ```pascal
 type
-  TMusicJob = class(TWebUIJob)
+  TMusicJob = class(TWebUIGenerateJob)
   protected
-    procedure Execute(); override;   // runs on the compute lane
+    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint; override;    // builds the session from Local.SourceDirs
+    procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
+      Info: TJSONObject); override;
   end;
 
-procedure TMusicJob.Execute();
-var
-  Session: TMusicCheckpoint;
+procedure TMusicJob.Generate(Loaded: TWebUILoadedCheckpoint;
+  const FileName: string; Info: TJSONObject);
 begin
-  Session := TMusicCheckpoint(Slot.EnsureLoaded(Self, 'musicgen-small', @BuildMusicGen));
   for StepIndex := 1 to StepCount do
-  begin
-    CheckCancelled();                          // raises EWebUIJobCancelled
-    ReportProgress(StepIndex / StepCount, StepIndex, StepCount, '');
-  end;
-  SetResultValue('url', TJSONString.Create('/files/music/clip-3.wav'));
+    ReportStep(StepIndex / StepCount, StepIndex, StepCount, '');  // raises on Stop
+  ... write the WAV to FileName ...
+  Info.Add('seed', Seed);
 end;
 
-JobId := Handler.JobSystem.Submit(TMusicJob.Create('music', 'Music · ' + Prompt, wjlCompute));
+JobId := Handler.JobSystem.Submit(TMusicJob.Create('music', 'Music · ' + Prompt,
+  Catalogue, Handler.JobSystem.CheckpointSlot, Store, Entry, Settings, '.wav',
+  Handler.Options.TestStepDelayMs));
 ```
+
+**Any other job**: subclass `TWebUIJob` (`server/uwebuijobs.pas`), override
+`Execute`, report with `ReportProgress` and stop at `CheckCancelled`.
 
 An exception ends the job as `failed` with its message. `MarkFinished`
 decides the final state under the job's lock: after a cancel request any
@@ -731,8 +817,14 @@ request only, so the target cannot run after `ClearCancelTarget` returns.
 `TimeoutMs` (negative raises `EArgumentException`; capped at 1 hour); the
 finished event is manual-reset, so any number of threads may wait and every
 later wait returns at once. `WaitUntilFinishedForever()` loops it and returns
-only after the job finished: a step 7 HTTP thread that serves its job's reply
+only after the job finished: an HTTP thread that serves its job's reply (chat)
 MUST use it (or the same loop), never return while its job still runs.
+
+**Reusing a job per id**: `TWebUIHeldJobs` (`uwebuijobs`) keeps `SubmitHeld`
+jobs per key under the caller's lock: `ReleaseFinished` drops the finished
+ones (an event sees each first), `Active(Key, SkipCancelRequested)` returns the
+running or queued one to hand out again. The downloads (key: entry id; the
+event records the failure sentence) and the chat loads use it.
 
 **Holding a job**: `Handler.JobSystem.SubmitHeld(Job)` submits it and returns
 it with one extra reference for the caller; `Release` it when done. `Submit`
@@ -775,7 +867,7 @@ begin
 end;
 ```
 
-**Catalogue to folders (steps 7 to 10)**: the lpr owns one
+**Catalogue to folders**: the lpr owns one
 `TWebUICheckpointCatalogue` (`server/uwebuicheckpoints.pas`) and passes it to
 the features. A compute job MUST load a catalogue checkpoint through
 `BeginCheckpointLoad`, never through `ResolveLocal` and `EnsureLoaded` on
@@ -835,7 +927,7 @@ any other, so the next request prefills from a clean cache. Jobs and loaded chec
 copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
 so the feature may be freed before the job system.
 
-**Generation jobs (steps 8 to 10, `server/uwebuioutputs.pas`)**: a job that
+**Generation jobs (`server/uwebuioutputs.pas`)**: a job that
 makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
@@ -873,13 +965,15 @@ the body on the HTTP thread (true with the entry and the settings, else the
 status, `error.code` and sentence), `CreateJob` builds the job (which owns the
 settings); the base class parses the body, sends the refusal or submits the
 job and answers `{"now_ms", "job"}`. `FindGenerateEntry(Catalogue,
-RequestObject, Task, Families, ModelWord, ...)` is the shared `model` check
+RequestObject, Task, ModelWord, ...)` is the shared `model` check
 (`invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded`;
 an absent or `null` `model` is the recommended entry). The checks set their
 refusal with `WebUIRefuse(Status, Code, Text, ...)` and read an optional
 field with `FindRequestValue` (`null` = absent); `IsWebUINumberIn`
-(`uwebuicheckpoints`) checks a number range. Music and Image share
-`CheckRequestPrompt` (`prompt_empty`, `prompt_too_long`),
+(`uwebuicheckpoints`) checks a number range. Speech, Music and Image share
+`CheckRequestPrompt(RequestObject, Field, EmptyText, TooLongFormat, MaxChars,
+...)` (`<field>_empty`, `<field>_too_long`; `DescriptionEmptyText` and
+`DescriptionTooLongFormat` give the wording of a description),
 `CheckAdvancedNumber` (an optional Advanced number: `<name>_out_of_range`)
 and `CheckRequestSeed` (`seed_invalid`); `PickWebUISeed` picks the seed of a
 request without one. A loaded checkpoint that owns
@@ -964,10 +1058,12 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json`. Resolves the reply, rejects with `webui.ApiError` `{status, message, isConnectionError}` (`status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job) |
-| `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()` |
-| `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) clears the "cleared from the panel" job ids |
-| `webui.connection.subscribe(fn(isLost))` | `#connection-lost` shows while requests fail and hides at the next answer |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json`. Resolves the reply, rejects with `webui.ApiError` `{status, message, isConnectionError, isTimeout}` (`status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
+| `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
+| `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
+| `webui.connection.subscribe(fn(isLost))` | `#connection-lost` (role `alert`, its text set again so it is spoken) shows when a request cannot reach the program and hides at the next answer ("Contact with the program is back." is announced). A request that only timed out does not show it |
+| `webui.callListener(what, fn, args)`, `webui.JOB_OWNED_SCREEN_STATES` | Calls a listener so that its exception goes to the console and the other listeners still run; the screen states (`loading`, `generating`) a running job owns |
 | `webui.setScreenState(name, state)` | Sets `data-screen-state` on `#screen-<name>` |
 | `webui.cloneTemplate(id)`, `webui.cloneTemplateElements(id)` | Copy of a `<template>`'s first element / all elements |
 | `webui.field(root, name)`, `webui.fillFields(root, {name: text})` | Find and fill `data-field` parts; text that did not change is not set again, so a `role="alert"` part is not read out again |
@@ -977,12 +1073,12 @@ scripts loaded after it.
 | `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" text box (`type="text"`, `inputmode="decimal"` or `"numeric"` for whole numbers, range in `data-min` / `data-max`) as `{value, isValid}`: one rule for every box, an optional sign and digits with at most one "." or one "," as the decimal mark ("1,5" is 1.5; a whole-number box refuses a decimal mark); anything else is invalid, not empty, and gets `is-invalid`; `value` is `null` when the box is empty or invalid; the plain reason for an invalid box from its label and range ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."). Chat's settings and the Advanced boxes and seed boxes of Music and Image use them; each disables its submit button with that reason |
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
-| `webui.confirm({title, text, acceptLabel, cancelLabel})` | Shared confirm dialog; resolves `true` on accept, once the dialog has closed (an accept pressed while it still fades in closes it when it is shown) |
+| `webui.confirm({title, text, acceptLabel, cancelLabel})` | Shared confirm dialog; resolves `true` on accept, once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
-| `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)` | Job texts used by the panel |
-| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading the …` or `Preparing the …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
-| `webui.jobs.follow(id)` | A screen shows this job and announces its end itself; the jobs panel's announcement leaves it out |
+| `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Job texts used by the Activity panel ("Starts after Image · cat (about 40 s left)" for a queued job), and the screen a row links to (`#checkpoints` for downloads and freeing memory) |
+| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
+| `webui.jobs.follow(id)` | A screen shows this job and announces its end itself; the Activity panel's announcement leaves it out |
 
 `client/js/checkpoints.js` (loaded after `webui.js`) adds:
 
@@ -990,15 +1086,26 @@ scripts loaded after it.
 | --- | --- |
 | `webui.checkpoints.fetch()` | `GET /api/checkpoints`; also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back |
 | `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)` | The last list; `onDisk` = `disk_state` `on_disk` (loaded ones included) |
-| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory). A failed request's sentence goes to `.errorText(entry)` |
+| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models row). A failed request's sentence goes to `.errorText(entry)` |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
 | `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing', entry}` |
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
-It renders the Models screen, the Home tiles, `#chat-checkpoint-select` and
-`#image-checkpoint-select` (hidden below two models on disk), and one panel
-per task screen in `#<screen>-checkpoint-panel`. The panel sets
+It renders the Models screen (with the `licence` sentence and "Continue
+download" for a `partial` entry), the Home tiles, the model choice
+`#<screen>-checkpoint-select` of all four screens (hidden below two models of
+the task on disk; Chat's sits in its header, the others above Advanced), the
+line `#<screen>-swap-note` above the submit button ("<name in memory> is in
+memory now. Generate first replaces it with <name>, so the first result takes
+longer.", shown in the `ready` state when another model is in memory,
+recomputed on every list and `GET /api/system`), and one panel per task
+screen in `#<screen>-checkpoint-panel` (licence line before the Download
+button; "Continue download (X of Y already here)" for a `partial` entry,
+"Continue download (Y)" while less than half a megabyte is on disk; a
+sentence under the progress that the download goes on while the program
+runs). A download started on the Models screen that ends `done` becomes the
+model of its task and is announced ("<name> is now used for Speak."). The panel sets
 `data-screen-state` to `missing`, `downloading` or `ready` (it leaves `loading`
 and `generating` to the screen's job), disables the submit button with a
 reason while no model is on disk through `webui.setDisabledReason(button,
@@ -1012,10 +1119,11 @@ highlight.js) runs the Chat screen:
 | Part | Does |
 | --- | --- |
 | Conversations | One `localStorage` key per conversation, `webui.chat.conversation.v1.<id>` (`{id, title, isTitleSet, systemPrompt, createdMs, updatedMs, messages: [{id, role, text, state, error, tokenCount, tokensPerSecond, model, hasReasoning}]}`), and `webui.chat.open.v1` (the conversation open last). Each conversation and message is checked on load: bad messages are dropped, bad fields repaired, unreadable conversations removed. A reply saved while `streaming` (the partial text is saved every 3 s) loads as `stopped`. Another tab's change arrives through the `storage` event and replaces that conversation here, except the one this tab is writing a reply into. Newest first; title from the first user message until renamed. A full storage shows "This conversation was not saved." in `#chat-error`; a start-up that cannot read storage shows "The saved chats could not be read." with a "Reset chat storage" button |
-| Sending | `POST /api/chat/load` first (screen state `loading`; the panel shows at most 4 plain lines made from the job's `phases`, "Reading the model files", "Preparing memory", ..., and the engine's own lines under Details), then `fetch('/v1/chat/completions')` with `stream: true`, `stream_options.include_usage` and a new `request_id`, read with a stream reader that splits `data:` lines across chunks. Stop sends `POST /api/chat/stop` with that `request_id`, aborts the fetch and cancels a running load job; the reply ends `stopped` with its partial text and Regenerate. The history sent leaves out a question whose reply has no answer text (stopped before any, reasoning only, or failed), so user and assistant turns alternate. `context_length_exceeded` and `request_too_large` show "This conversation is longer than the model can read. ..." |
+| Sending | `POST /api/chat/load` first (screen state `loading`; the panel shows, while the load waits behind another task, "Starts after <title> (about 40 s left)" in `#chat-loading-wait`, then at most 4 plain lines made from the job's `phases`, "Reading the model files", "Preparing memory", ..., the time so far in `#chat-loading-elapsed`, and the engine's own lines under Details), then `fetch('/v1/chat/completions')` with `stream: true`, `stream_options.include_usage` and a new `request_id`, read with a stream reader that splits `data:` lines across chunks. The reply's job carries the `request_id` in `result`, so `chat.js` finds it in `webui.jobs`: while it is queued the reply reads "Waiting for <title> to finish"; while it loads the model again (another task took it out of memory) the loading panel shows its phases. The load and reply jobs are `follow`ed, so Activity does not announce them again. Stop sends `POST /api/chat/stop` with that `request_id`, aborts the fetch and cancels a running load job; the reply ends `stopped` with its partial text and Regenerate. The history sent leaves out a question whose reply has no answer text (stopped before any, reasoning only, or failed), so user and assistant turns alternate. `context_length_exceeded` and `request_too_large` show "This conversation is longer than the model can read. ..." |
 | Settings | `localStorage` key `webui.chat.settings.v1`; only the values the user chose are sent (`temperature` from Creativity, `max_tokens`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`). The engine uses one sampler, top-k before top-p before min-p: filling one of the three boxes empties the other two, and the request sends those two as 0. Placeholders show `GET /api/chat/defaults/<id>` of the chosen model |
 | Rendering | `marked.parse`, then `DOMPurify.sanitize` (images, forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` |
 | Focus | After Send, Stop and the end of a reply, focus returns to `#chat-input` unless it is in the settings panel or the conversation list |
+| Keys | Enter sends, Shift+Enter starts a new line (the box's placeholder says so); in a message being edited Ctrl+Enter sends it again and Escape leaves it as it was |
 
 ### Task screens (`client/js/taskscreen.js`)
 
@@ -1034,11 +1142,11 @@ Image screens; `client/js/speak.js` is the first user. Element ids follow
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
 | Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
-| `fileName(output)` | The download name (`speech-<id>.wav`) |
+| `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically.") |
 | Optional: `phaseRules`, `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
-| Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`); `#<screen>-download` is set for every shown output |
+| Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, showResult(output, isNew),
@@ -1048,11 +1156,16 @@ currentOutput(), outputs(), isBusy()}`.
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
 and restores it; validates on every input through
 `webui.setDisabledReason(submit, 'form', ...)` (no sentence of its own while
-the checkpoint panel shows one); Ctrl+Enter submits; posts, then polls
-`GET /api/jobs/<id>` every 300 ms (paused while the page is hidden, resumed on
-`visibilitychange`) and sets `data-screen-state` to `loading` or `generating`
-from `result.stage` (a queued job shows as `generating` with "starts after
-..."); a reply without a job shows a plain error. It shows the phase log, the
+the checkpoint panel shows one); Ctrl+Enter submits; posts, then follows the
+job with `webui.watchJob` (`GET /api/jobs/<id>` every 300 ms, paused while the
+page is hidden; lost contact keeps the job and polls again, only a real
+refusal such as 404 ends it) and sets `data-screen-state` to `loading` or
+`generating` from `result.stage` (a queued job shows as `generating` with
+"Starts after <title> (about 40 s left)"); the loading panel shows the time so
+far in `#<screen>-loading-elapsed` (not live); a reply without a job shows a
+plain error. On `webui:server-restart` it forgets its job and the jobs it saw
+end; a job it showed ends in the error area ("The program was restarted,
+which ended it. ..."). It shows the phase log, the
 step text in `#<screen>-progress-text` (the only live region of the progress),
 elapsed time and ETA in `#<screen>-progress-eta` (not live; the ETA counts
 from `generating_started_ms`), and the bar (indeterminate at 0). Stop cancels
@@ -1060,10 +1173,11 @@ the job; while `cancel_requested` is set the step text reads `stoppingText`
 and Stop stays disabled. At the end: `ready` with the new output (and
 `renderResult(output, true)`), `failed` with the job's error sentence, or
 `ready` after a cancel; one announcement (the screen's own; `webui.jobs.follow`
-keeps the jobs panel quiet). Then it follows the next running job of its kind,
+keeps the Activity panel quiet). Then it follows the next running job of its kind,
 if any. A request the server refuses, or a lost connection, shows the
 server's sentence in the error area. On a phone (below 768 px) it scrolls
-`#<screen>-progress` into view after submit. Focus: Stop after a submit from
+`#<screen>-progress` into view after submit (smoothly unless the system asks
+for reduced motion). Focus: Stop after a submit from
 the form; after the job the player (`focusAfterDoneId`), or Speak after Stop
 or a failure; after a delete the next row (else the previous one, else the
 text box). After a reload (or in another tab) it finds the running job of its
@@ -1120,9 +1234,9 @@ list gives way to the default voice, and the stored form is corrected), the
 slider range, the default speed and the text limit come from the entry's
 `limits` and `defaults`, the speed shows as "1.3×", the newest clip plays once
 when it is made, a row's play button shows that clip in the result area and
-plays it, the download name is `speech-<id>.wav`, and a row shows the
+plays it, the saved file's name is `speech-<id>.wav`, and a row shows the
 excerpt, the voice name and the duration. `#speak-result-note` ("Some
-characters could not be spoken and were skipped.") shows when the clip's
+words could not be spoken and were skipped.") shows when the clip's
 `info` reports `truncated`, `skipped_symbols` or `unknown_word_count`.
 
 Image (`client/js/image.js`): the size buttons come from the chosen model's
@@ -1132,10 +1246,10 @@ another model has the same one. Steps and guidance are Advanced boxes and
 the seed control of `advancedSettings`; "Leave out of the image" is shown
 when `limits.negative_prompt` is true. While the form holds a negative
 description and the guidance it asks (the box, else the default) is 1 or
-less, `#image-negative-prompt-help` says "The negative description is used
-only when Guidance is above 1." (`negative_prompt_needs_guidance`); while
+less, `#image-negative-prompt-help` says '"Leave out of the image" is used
+only when Guidance is above 1.' (`negative_prompt_needs_guidance`); while
 guidance is above 1 for a model with `guidance_doubles_step_time`,
-`#image-guidance-help` says "Guidance above 1 about doubles the time for
+`#image-guidance-time` says "Guidance above 1 about doubles the time for
 each step." The body sends the chosen
 preset as `width` and `height`. The progress text is the server's detail
 ("Step 12 of 25"). The result figure sets the image's `width` and `height`
@@ -1149,7 +1263,7 @@ writes only the prompt, the negative prompt and the seed and says so under
 the description (`#image-reuse-note`: "The model of this image is not on
 this computer; the other settings were left as they are."). A gallery card's image button
 (click, Enter or Space) shows that image in the figure and scrolls it into
-view. The download name is `image-<id>.png`.
+view. The saved file's name is `image-<id>.png`.
 
 Music (`client/js/music.js`): the slider range and default length, the
 ranges of the Advanced boxes and their placeholders come from the entry's
@@ -1161,16 +1275,19 @@ the model's default applies; the seed box is enabled only while Fixed is
 chosen, and Random sends no seed; Advanced opens by itself after a reload
 when it holds values. A box holding text that is not a number in range
 keeps Generate disabled with its reason. The progress text is the job's
-`detail` ("Generated 6 of 10 seconds", "Preparing the model for this
+`detail` ("6 of 10 seconds of music made", "Preparing the model for this
 request" whenever the prompt's token count or the length changes, "Finishing
 the clip"); the result shows "Seed 123456" with "Use this seed" (Advanced
 opens, Fixed is chosen, the seed box gets the number and the focus); a row
-shows the excerpt, the checkpoint name and the duration; the download name
-is `music-<id>.wav`. The design has no "Reuse settings" for Music.
+shows the excerpt, the checkpoint name and the duration; the saved file's
+name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
 Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.
 
-`webui.js` draws the job indicator, the jobs panel, `#job-announcer` and the
-status line by itself. They do not show `phases`; the screens that show a job's phases read them
+`webui.js` draws the job indicator (its `aria-label` always says it all:
+"Activity: Download MusicGen Small, 42%" / "Activity: nothing is running";
+the short progress shows from 576 px, the title from 1200 px), the Activity
+panel (each row's title links to its screen; "Stop" or "Cancel download"),
+`#job-announcer` and the status line by itself. They do not show `phases`; the screens that show a job's phases read them
 from the job. No `data-example` content is left in `index.html`.

@@ -36,12 +36,13 @@ interface
 
 uses
   Classes, SysUtils, fpjson,
-  neuralmusicgensession, uwebuijobs, uwebuicheckpoints, uwebuioutputs;
+  neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuicheckpoints,
+  uwebuioutputs;
 
 type
   // How a music job runs the session; copied from the program's options.
   TWebUIMusicRunOptions = record
-    Gpu: TWebUIGpuOptions;   // T5 encoder and MusicGen decoder on OpenCL
+    OpenCL: TWebUIOpenCLChoice;  // T5 encoder and MusicGen decoder
     TestFrameRate: integer;  // > 0: frames per second asked (tiny test model)
   end;
 
@@ -121,11 +122,12 @@ var
   Fields: TJSONObject;
 begin
   Settings := nil;
-  if not FindGenerateEntry(Catalogue, RequestObject, 'music',
-    [csWebUIMusicFamily], 'music model', Entry, Status, ErrorCode, ErrorText) then
+  if not FindGenerateEntry(Catalogue, RequestObject, 'music', 'music model',
+    Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
-  if not CheckRequestPrompt(RequestObject, 'music', csWebUIMusicMaxPromptChars,
-    Prompt, Status, ErrorCode, ErrorText) then
+  if not CheckRequestPrompt(RequestObject, 'prompt', DescriptionEmptyText('music'),
+    DescriptionTooLongFormat(), csWebUIMusicMaxPromptChars, Prompt, Status,
+    ErrorCode, ErrorText) then
     Exit(false);
   Fields := TJSONObject.Create(['prompt', Prompt]);
   try
@@ -227,7 +229,7 @@ begin
   Seconds := ResolvedRequest().Seconds;
   if StepIndex + 1 >= StepCount then Detail := csWebUIMusicFinishingText
   else
-    Detail := Format('Generated %d of %d seconds', [Round(Seconds *
+    Detail := Format('%d of %d seconds of music made', [Round(Seconds *
       (StepIndex + 1) / StepCount), Round(Seconds)]);
   ReportStep((StepIndex + 1) / StepCount, StepIndex + 1, StepCount, Detail);
 end;
@@ -241,14 +243,17 @@ var
   Request: TMusicGenRequest;
   TokenCount: integer;
 begin
-  if not IsWebUIMusicEntry(Local.Entry) or (Length(Local.SourceDirs) <> 3) then
-    raise Exception.CreateFmt('%s is not a music model. Choose a music model' +
-      ' on the Models screen.', [Local.Entry.Name]);
+  // The loader admits a "musicgen" entry with any number of sources.
+  if Length(Local.SourceDirs) <> 3 then
+    raise EWebUIOutputError.CreateFmt('%s names %d sources in the model list' +
+      ' (%s); a music model needs three: MusicGen, T5 and EnCodec. Fix the' +
+      ' entry, then restart the program.', [Local.Entry.Name,
+      Length(Local.SourceDirs), csWebUICatalogueRelativePath]);
   Options := MusicGenSessionOptionsFromDirs(Local.SourceDirs[0],
     Local.SourceDirs[1], Local.SourceDirs[2]);
-  Options.Gpu := FRunOptions.Gpu.Gpu;
-  Options.GpuPlatform := FRunOptions.Gpu.GpuPlatform;
-  Options.GpuDevice := FRunOptions.Gpu.GpuDevice;
+  Options.Gpu := FRunOptions.OpenCL.IsEnabled;
+  Options.GpuPlatform := FRunOptions.OpenCL.PlatformIndex;
+  Options.GpuDevice := FRunOptions.OpenCL.DeviceIndex;
   Session := nil;
   try
     AddPhase('Reading the settings');
@@ -333,7 +338,7 @@ function TWebUIMusicFeature.CreateJob(Entry: TWebUICheckpointEntry;
 var
   RunOptions: TWebUIMusicRunOptions;
 begin
-  RunOptions.Gpu := GpuOptions();
+  RunOptions.OpenCL := Handler.Options.OpenCL;
   RunOptions.TestFrameRate := Handler.Options.TestMusicFrameRate;
   Result := TWebUIMusicJob.Create(WebUIJobTitle('Music',
     Settings.Get('prompt', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,

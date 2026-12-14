@@ -11,9 +11,9 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var JOB_POLL_MS = 300;
   var RECENT_PAGE = 20;
   var PHONE_QUERY = '(max-width: 767.98px)';
+  var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
 
   // config: see README.md "Task screens"; every key not marked optional is required.
@@ -30,7 +30,7 @@
     var player = config.playerId ? byId(config.playerId) : null;
     var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
-    var tracked = null;           // {id, pollTimer, hasFocus}: the job this screen shows
+    var tracked = null;           // {id, watcher, hasFocus}: the job this screen shows
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
     var outputTotal = 0;          // how many the server keeps
     var maxKept = 0;
@@ -82,6 +82,10 @@
       return window.matchMedia && window.matchMedia(PHONE_QUERY).matches;
     }
 
+    function scrollBehavior() {
+      return window.matchMedia && window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth';
+    }
+
     function showError(title, text) {
       webui.setTextIfChanged(byId(prefix + '-error-title'), title);
       webui.setTextIfChanged(byId(prefix + '-error-text'), text);
@@ -131,6 +135,8 @@
       }
       webui.setDisabledReason(stopButton, 'stopping', job.cancel_requested ? true : null);
       webui.setTextIfChanged(byId(prefix + '-loading-name'), checkpoint.name || '');
+      webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
+        stage === 'loading' && job.state === 'running' ? webui.jobElapsedText(job) : '');
       webui.renderPhaseLog(byId(prefix + '-phase-log'), byId(prefix + '-phase-details'), job,
         config.phaseRules || []);
       (config.renderProgress || renderDefaultProgress)(job);
@@ -154,7 +160,7 @@
         moveFocusAfterJob(hadFocus, byId(config.focusAfterDoneId || prefix + '-player') || submitButton);
         refreshRecent();
       } else if (job.state === 'failed') {
-        showError(config.failureTitle, job.error || 'The job ended without a reason. Press ' +
+        showError(config.failureTitle, job.error || 'It ended without a reason. Press ' +
           config.submitLabel + ' again.');
         webui.announce(config.failureTitle + ' ' + (job.error || ''));
         moveFocusAfterJob(hadFocus, focusAfterStop());
@@ -169,51 +175,49 @@
 
     function stopTracking() {
       if (tracked) {
-        window.clearTimeout(tracked.pollTimer);
+        tracked.watcher.stop();
       }
       tracked = null;
     }
 
-    // No polling while the page is hidden; visibilitychange resumes it.
-    function schedulePoll() {
-      window.clearTimeout(tracked.pollTimer);
-      tracked.pollTimer = document.hidden ? null : window.setTimeout(poll, JOB_POLL_MS);
-    }
-
-    function poll() {
-      if (!tracked) {
-        return;
-      }
-      var jobId = tracked.id;
-      tracked.pollTimer = null;
-      webui.api.get('/api/jobs/' + jobId).then(function (reply) {
-        if (!tracked || tracked.id !== jobId) {
-          return;
-        }
-        tracked.hasFocus = tracked.hasFocus || document.activeElement === stopButton;
-        if (webui.isActiveJob(reply.job)) {
-          renderJob(reply.job);
-          schedulePoll();
-        } else {
-          finishJob(reply.job);
-        }
-      }, function (error) {
-        if (!tracked || tracked.id !== jobId) {
-          return;
-        }
-        stopTracking();
-        webui.setDisabledReason(stopButton, 'stopping', null);
-        showError(config.failureTitle, error.message);
-      });
-    }
-
+    // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
-      tracked = { id: job.id, pollTimer: null, hasFocus: hasFocus };
+      var jobTracked = { id: job.id, watcher: null, hasFocus: hasFocus };
+      tracked = jobTracked;
       webui.jobs.follow(job.id);
       byId(prefix + '-phase-log').textContent = '';
       renderJob(job);
-      schedulePoll();
+      jobTracked.watcher = webui.watchJob(job.id, {
+        onUpdate: function (polledJob) {
+          jobTracked.hasFocus = jobTracked.hasFocus || document.activeElement === stopButton;
+          renderJob(polledJob);
+        },
+        onFinish: function (polledJob) {
+          jobTracked.hasFocus = jobTracked.hasFocus || document.activeElement === stopButton;
+          finishJob(polledJob);
+        },
+        onError: function (error) {
+          stopTracking();
+          webui.setDisabledReason(stopButton, 'stopping', null);
+          showError(config.failureTitle, error.message);
+        }
+      });
+    }
+
+    // The restarted program lost its jobs: forget them; say so when one was shown.
+    function onServerRestart() {
+      var wasTracked = tracked !== null;
+      stopTracking();
+      finishedIds = {};
+      webui.setDisabledReason(stopButton, 'stopping', null);
+      if (wasTracked) {
+        showError(config.failureTitle, 'The program was restarted, which ended it. Press ' +
+          config.submitLabel + ' again.');
+      } else if (webui.JOB_OWNED_SCREEN_STATES[screenState()]) {
+        settleState('ready');
+      }
+      validate();
     }
 
     // A running job of this kind (another tab, or this page before a reload).
@@ -255,7 +259,7 @@
 
       function onSubmitted(reply) {
         if (!reply || !reply.job) {
-          showError(config.failureTitle, 'The program did not start the job. Press ' +
+          showError(config.failureTitle, 'The program did not start it. Press ' +
             config.submitLabel + ' again.');
           return;
         }
@@ -265,7 +269,7 @@
           tracked.hasFocus = true;
         }
         if (isPhone()) {
-          byId(prefix + '-progress').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          byId(prefix + '-progress').scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
         }
         webui.jobs.refresh().catch(function () {});
       }
@@ -534,11 +538,7 @@
     }
     wireResultActions();
     screen.addEventListener('webui:checkpoint', validate);
-    document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && tracked && tracked.pollTimer === null) {
-        poll();
-      }
-    });
+    document.addEventListener('webui:server-restart', onServerRestart);
     webui.jobs.subscribe(function (store, changes) {
       if (!hasRestored) {
         hasRestored = true;
@@ -584,9 +584,8 @@
 
   // ------------------------------------------------------------ advanced settings
 
-  // The Advanced boxes of screen prefix (empty = the model's default; fields:
-  // [{key, inputId, isInteger}], range from limits.<key>_min / _max) and its
-  // Random / Fixed seed (#<prefix>-seed-random, -seed-fixed, -seed).
+  // The Advanced boxes [{key, inputId, isInteger}] of screen prefix (empty = default,
+  // range limits.<key>_min / _max) and its seed (#<prefix>-seed-random, -fixed, -seed).
   function advancedSettings(prefix, fields) {
     var details = byId(prefix + '-advanced');
     var seedRandom = byId(prefix + '-seed-random');

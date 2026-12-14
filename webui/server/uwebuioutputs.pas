@@ -42,7 +42,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
-  neuralchathttp, uwebuijobs, uwebuihttp, uwebuicheckpoints;
+  neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints;
 
 const
   csWebUIOutputKinds: array[0..2] of string = ('speech', 'music', 'image');
@@ -135,12 +135,6 @@ type
     procedure Unload(); override;
   end;
 
-  // The OpenCL choice of the music and image jobs, from the program's options.
-  TWebUIGpuOptions = record
-    Gpu: boolean;
-    GpuPlatform, GpuDevice: integer;
-  end;
-
   // A compute job of one output kind: loads its catalogue entry when needed,
   // runs Generate into a temporary file, publishes it. result.stage is
   // "loading" while a load runs, then "generating"; result.output is the
@@ -213,7 +207,6 @@ type
       virtual; abstract;
     function CreateJob(Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
-    function GpuOptions(): TWebUIGpuOptions;
   public
     // The catalogue and the store are not owned.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -230,18 +223,19 @@ function WebUIRefuse(AStatus: integer; const ACode, AText: string;
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
   TJSONData;
 // The entry of a generation request's "model" (absent or null: the
-// recommended entry of Task) of one of Families; false with Status,
-// ErrorCode, ErrorText.
+// recommended entry of Task); false with Status, ErrorCode, ErrorText.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
-  RequestObject: TJSONObject; const Task: string;
-  const Families: array of string; const ModelWord: string;
+  RequestObject: TJSONObject; const Task, ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
-// The request's "prompt": false with prompt_empty ("There is no description
-// of the <What>.") or prompt_too_long beyond MaxChars characters.
-function CheckRequestPrompt(RequestObject: TJSONObject; const What: string;
-  MaxChars: integer; out Prompt: string; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+// The text field Field: false with <Field>_empty (EmptyText) or, beyond
+// MaxChars characters, <Field>_too_long (TooLongFormat of the count and MaxChars).
+function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
+  TooLongFormat: string; MaxChars: integer; out Prompt: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The two sentences of an empty or too long description of What ('music').
+function DescriptionEmptyText(const What: string): string;
+function DescriptionTooLongFormat(): string;
 // The optional Advanced number Name: true with Node nil (absent or null) or
 // within Low..High; else "<Name>_out_of_range" naming Caption and the range.
 function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
@@ -301,16 +295,13 @@ begin
 end;
 
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
-  RequestObject: TJSONObject; const Task: string;
-  const Families: array of string; const ModelWord: string;
+  RequestObject: TJSONObject; const Task, ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
   Local: TWebUICheckpointLocal;
   Reason, ModelPhrase: string;
-  IsFamilyKnown: boolean;
-  FamilyPos: integer;
 begin
   // "a music model", "an image model".
   if (ModelWord <> '') and (UpCase(ModelWord[1]) in ['A', 'E', 'I', 'O', 'U'])
@@ -332,16 +323,15 @@ begin
   begin
     if Node = nil then
       Exit(WebUIRefuse(404, 'unknown_model', Format('There is no %s in the' +
-        ' model list. Add one to the catalogue file, then restart the' +
-        ' program.', [ModelWord]), Status, ErrorCode, ErrorText));
+        ' model list. Add one to the model list (%s), then restart the' +
+        ' program.', [ModelWord, csWebUICatalogueRelativePath]), Status,
+        ErrorCode, ErrorText));
     Catalogue.ResolveLocal(Node.AsString, Local, Reason);
     Exit(WebUIRefuse(404, 'unknown_model', Reason, Status, ErrorCode,
       ErrorText));
   end;
-  IsFamilyKnown := false;
-  for FamilyPos := 0 to High(Families) do
-    IsFamilyKnown := IsFamilyKnown or (Entry.Family = Families[FamilyPos]);
-  if (Entry.Task <> Task) or not IsFamilyKnown then
+  // The catalogue loader allows only the families of the entry's task.
+  if Entry.Task <> Task then
   begin
     Reason := Format('%s is not %s. Choose %s on the Models screen.',
       [Entry.Name, ModelPhrase, ModelPhrase]);
@@ -357,26 +347,36 @@ begin
   Result := true;
 end;
 
-function CheckRequestPrompt(RequestObject: TJSONObject; const What: string;
-  MaxChars: integer; out Prompt: string; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
+  TooLongFormat: string; MaxChars: integer; out Prompt: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
   CharCount: integer;
 begin
   Prompt := '';
-  Node := RequestObject.Find('prompt');
+  Node := RequestObject.Find(Field);
   if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
-    Exit(WebUIRefuse(400, 'prompt_empty', Format('There is no description of' +
-      ' the %s. Describe the %s, then press Generate.', [What, What]), Status,
-      ErrorCode, ErrorText));
+    Exit(WebUIRefuse(400, Field + '_empty', EmptyText, Status, ErrorCode,
+      ErrorText));
   CharCount := CodePointCount(Node.AsString);
   if CharCount > MaxChars then
-    Exit(WebUIRefuse(400, 'prompt_too_long', Format('The description has %d' +
-      ' characters; the limit is %d. Shorten it and press Generate again.',
+    Exit(WebUIRefuse(400, Field + '_too_long', Format(TooLongFormat,
       [CharCount, MaxChars]), Status, ErrorCode, ErrorText));
   Prompt := Node.AsString;
   Result := true;
+end;
+
+function DescriptionEmptyText(const What: string): string;
+begin
+  Result := Format('There is no description of the %s. Describe the %s, then' +
+    ' press Generate.', [What, What]);
+end;
+
+function DescriptionTooLongFormat(): string;
+begin
+  Result := 'The description has %d characters; the limit is %d. Shorten it' +
+    ' and press Generate again.';
 end;
 
 function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
@@ -1029,13 +1029,6 @@ begin
   FCatalogue := ACatalogue;
   FStore := AStore;
   FEndpoint := AEndpoint;
-end;
-
-function TWebUIGenerateFeature.GpuOptions(): TWebUIGpuOptions;
-begin
-  Result.Gpu := Handler.Options.ChatOptions.Gpu;
-  Result.GpuPlatform := Handler.Options.ChatOptions.GpuPlatform;
-  Result.GpuDevice := Handler.Options.ChatOptions.GpuDevice;
 end;
 
 procedure TWebUIGenerateFeature.RegisterRoutes();

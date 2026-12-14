@@ -85,7 +85,7 @@ function CheckSpeechRequest(Catalogue: TWebUICheckpointCatalogue;
 implementation
 
 uses
-  neuralpretrained, neuralhftokenizer;
+  neuralpretrained;
 
 function CheckSpeechRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
@@ -95,23 +95,16 @@ var
   Node: TJSONData;
   Text, VoiceId, VoiceName, Accent, Gender: string;
   Speed: double;
-  CharCount: integer;
 begin
   Settings := nil;
-  if not FindGenerateEntry(Catalogue, RequestObject, 'speech',
-    [csWebUISpeechFamily], 'voice model', Entry, Status, ErrorCode, ErrorText) then
+  if not FindGenerateEntry(Catalogue, RequestObject, 'speech', 'voice model',
+    Entry, Status, ErrorCode, ErrorText) then
     Exit(false);
-  Node := RequestObject.Find('text');
-  if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
-    Exit(WebUIRefuse(400, 'text_empty', 'There is no text to speak. Type the' +
-      ' text, then press Speak.', Status, ErrorCode, ErrorText));
-  Text := Node.AsString;
-  CharCount := CodePointCount(Text);
-  if CharCount > csWebUISpeechMaxTextChars then
-    Exit(WebUIRefuse(400, 'text_too_long', Format('The text has %d' +
-      ' characters; this voice model reads at most %d in one go. Shorten the' +
-      ' text and press Speak again.', [CharCount, csWebUISpeechMaxTextChars]),
-      Status, ErrorCode, ErrorText));
+  if not CheckRequestPrompt(RequestObject, 'text', 'There is no text to speak.' +
+    ' Type the text, then press Speak.', 'The text has %d characters; this' +
+    ' voice model reads at most %d in one go. Shorten the text and press Speak' +
+    ' again.', csWebUISpeechMaxTextChars, Text, Status, ErrorCode, ErrorText) then
+    Exit(false);
   Node := FindRequestValue(RequestObject, 'voice');
   VoiceId := Entry.DefaultVoice;
   if Node <> nil then
@@ -175,9 +168,6 @@ var
   Session: TKokoroSession;
   Loaded: TWebUISpeechCheckpoint;
 begin
-  if not IsWebUISpeechEntry(Local.Entry) then
-    raise Exception.CreateFmt('%s is not a voice model. Choose a voice model' +
-      ' on the Models screen.', [Local.Entry.Name]);
   // KokoroTTS's defaults: dictionaries in <snapshot>/misaki, voices in
   // <snapshot>/voices, every CPU thread.
   Options := DefaultKokoroSessionOptions();
