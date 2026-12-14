@@ -154,7 +154,7 @@ begin
           IsKnown := false;
           if Node is TJSONString then
             for WeightMode := Low(TChatWeightMode) to High(TChatWeightMode) do
-              if csWebUIPrecisionNames[WeightMode] = Node.AsString then
+              if ChatWeightModeName(WeightMode) = Node.AsString then
               begin
                 Values.WeightMode := WeightMode;
                 IsKnown := true;
@@ -379,7 +379,7 @@ begin
   try
     if wesPrecision in FFileSettings then
       Root.Add(csWebUIEngineSettingNames[wesPrecision],
-        csWebUIPrecisionNames[FFileValues.WeightMode]);
+        ChatWeightModeName(FFileValues.WeightMode));
     if wesUseOpenCL in FFileSettings then
       Root.Add(csWebUIEngineSettingNames[wesUseOpenCL], FFileValues.UseOpenCL);
     if wesPrefillWindow in FFileSettings then
@@ -435,13 +435,13 @@ begin
       case Setting of
         wesPrecision:
           begin
-            Item.Add('value', csWebUIPrecisionNames[FValues.WeightMode]);
-            Item.Add('default', csWebUIPrecisionNames[Defaults.WeightMode]);
+            Item.Add('value', ChatWeightModeName(FValues.WeightMode));
+            Item.Add('default', ChatWeightModeName(Defaults.WeightMode));
             Allowed := TJSONArray.Create;
             for WeightMode := High(TChatWeightMode) downto Low(TChatWeightMode) do
-              Allowed.Add(csWebUIPrecisionNames[WeightMode]);
+              Allowed.Add(ChatWeightModeName(WeightMode));
             Item.Add('allowed', Allowed);
-            FlagText := '--' + csWebUIPrecisionNames[StartValues.WeightMode];
+            FlagText := '--' + ChatWeightModeName(StartValues.WeightMode);
           end;
         wesUseOpenCL:
           begin

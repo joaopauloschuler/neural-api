@@ -126,10 +126,11 @@ function ParseWebUIOptions(Args: TStrings; out Opt: TWebUIOptions): boolean;
 function WebUIChatLaunchOptions(const Opt: TWebUIOptions;
   const Values: TWebUIEngineSettingValues; out ChatOptions: TChatOptions;
   out ErrorMsg: string): boolean;
-// int4, the graphics card on, prefill window 16, tail window 0 (automatic).
+// int4, the graphics card on, and DefaultChatOptions' prefill window (16) and
+// tail window (0, automatic).
 function WebUIDefaultEngineSettings(): TWebUIEngineSettingValues;
-// False with the first setting out of range and its range ("must be 0 or a
-// whole number from 2 to 256").
+// False with the first setting out of range (PrefillWindowFault, or a window
+// above 256) and its range ("must be 0 or a whole number from 2 to 256").
 function IsEngineSettingInRange(const Values: TWebUIEngineSettingValues;
   out Setting: TWebUIEngineSetting; out RangeText: string): boolean;
 // True when A and B hold the same value for every setting of Settings.
@@ -144,9 +145,6 @@ const
   // The flag that sets each setting (the first of a pair).
   csWebUIEngineSettingFlags: array[TWebUIEngineSetting] of string =
     ('--int4', '--gpu', '--prefill-window', '--prefill-tail-window');
-  // "precision" values; also the weight flags without "--".
-  csWebUIPrecisionNames: array[TChatWeightMode] of string =
-    ('fp32', 'int8', 'int4');
   // The settings each kind of loaded checkpoint is built with.
   csWebUIChatEngineSettings: TWebUIEngineSettingSet = [wesPrecision,
     wesUseOpenCL, wesPrefillWindow, wesPrefillTailWindow];
@@ -243,6 +241,21 @@ var
         DelayText + '"';
   end;
 
+  // True when Flag is --int4, --int8 or --fp32 (ChatWeightModeName).
+  function IsWeightModeFlag(out WeightMode: TChatWeightMode): boolean;
+  var
+    Mode: TChatWeightMode;
+  begin
+    for Mode := Low(TChatWeightMode) to High(TChatWeightMode) do
+      if Flag = '--' + ChatWeightModeName(Mode) then
+      begin
+        WeightMode := Mode;
+        Exit(true);
+      end;
+    WeightMode := Low(TChatWeightMode);
+    Result := false;
+  end;
+
   function IsListed(const Names: array of string): boolean;
   var
     NamePos: integer;
@@ -272,6 +285,7 @@ var
   ChatArgs: TStringList;
   BadSetting: TWebUIEngineSetting;
   StartChatOptions: TChatOptions;
+  FlagWeightMode: TChatWeightMode;
 begin
   Result := false;
   ChatArgs := TStringList.Create;
@@ -384,11 +398,9 @@ begin
           exit;
         end;
       end
-      else if (Flag = '--int4') or (Flag = '--int8') or (Flag = '--fp32') then
+      else if IsWeightModeFlag(FlagWeightMode) then
       begin
-        if Flag = '--fp32' then Opt.EngineSettings.WeightMode := cwmFP32
-        else if Flag = '--int8' then Opt.EngineSettings.WeightMode := cwmInt8
-        else Opt.EngineSettings.WeightMode := cwmInt4;
+        Opt.EngineSettings.WeightMode := FlagWeightMode;
         Include(Opt.EngineSettingFlags, wesPrecision);
       end
       else if (Flag = '--gpu') or (Flag = '--cpu') then
@@ -473,7 +485,7 @@ begin
   Args := TStringList.Create;
   try
     for ArgPos := 0 to High(Opt.ChatArgs) do Args.Add(Opt.ChatArgs[ArgPos]);
-    Args.Add('--' + csWebUIPrecisionNames[Values.WeightMode]);
+    Args.Add('--' + ChatWeightModeName(Values.WeightMode));
     if Values.UseOpenCL then Args.Add('--gpu') else Args.Add('--cpu');
     // A typed window is an error where the engine cannot honour it; the
     // default one turns itself off there instead.
@@ -492,20 +504,26 @@ begin
 end;
 
 function WebUIDefaultEngineSettings(): TWebUIEngineSettingValues;
+var
+  ChatDefaults: TChatOptions;
 begin
+  ChatDefaults := DefaultChatOptions();
   Result.WeightMode := cwmInt4;
   Result.UseOpenCL := true;
-  Result.PrefillWindow := csDefaultPrefillWindow;
-  Result.PrefillTailWindow := 0;
+  Result.PrefillWindow := ChatDefaults.PrefillWindow;
+  Result.PrefillTailWindow := ChatDefaults.PrefillTailWindow;
 end;
 
 function IsEngineSettingInRange(const Values: TWebUIEngineSettingValues;
   out Setting: TWebUIEngineSetting; out RangeText: string): boolean;
+var
+  Fault: TPrefillWindowFault;
 begin
   Result := false;
   RangeText := '';
+  Fault := PrefillWindowFault(Values.PrefillWindow, Values.PrefillTailWindow);
   Setting := wesPrefillWindow;
-  if (Values.PrefillWindow < 0) or (Values.PrefillWindow = 1) or
+  if (Fault = pwfWindowRange) or
     (Values.PrefillWindow > csWebUIMaxPrefillWindow) then
   begin
     RangeText := Format('must be 0 or a whole number from 2 to %d',
@@ -513,8 +531,7 @@ begin
     exit;
   end;
   Setting := wesPrefillTailWindow;
-  if (Values.PrefillTailWindow < 0) or ((Values.PrefillTailWindow > 1) and
-    (Values.PrefillTailWindow >= Values.PrefillWindow)) then
+  if Fault <> pwfNone then
   begin
     if Values.PrefillWindow > 2 then
       RangeText := Format('must be 0 (automatic), 1 (none) or a whole number' +

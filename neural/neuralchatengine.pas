@@ -174,6 +174,11 @@ type
   // cwmInt4 is int4 on the convolution/projection layers, int8 elsewhere.
   TChatWeightMode = (cwmFP32, cwmInt8, cwmInt4);
 
+  // The first rule a --prefill-window / --prefill-tail-window pair breaks:
+  // none, window not 0 or >= 2, tail negative, tail above 1 and not below window.
+  TPrefillWindowFault = (pwfNone, pwfWindowRange, pwfTailRange,
+    pwfTailNotBelowWindow);
+
   TChatOptions = record
     GrammarFile: string;         // --grammar FILE: GBNF grammar every reply has
                                  // to follow ('' = none)
@@ -632,6 +637,12 @@ function DefaultChatOptions(): TChatOptions;
 function ChatResumeRouteName(Route: TChatResumeRoute): string;
 // 'System', 'FirstHalf', 'AllButLastTwo', 'LastUser', 'PromptEnd', 'ReplyEnd'.
 function CacheCheckpointKindName(Kind: TCacheCheckpointKind): string;
+// 'fp32' | 'int8' | 'int4', the name of the flag that selects the mode.
+function ChatWeightModeName(WeightMode: TChatWeightMode): string;
+// The prefill window rules that need no context length (LoadModel checks
+// the window against --ctx); a tail of 0 is automatic, 1 is none.
+function PrefillWindowFault(PrefillWindow,
+  PrefillTailWindow: integer): TPrefillWindowFault;
 function ParseArgs(Args: TStringList; var Opt: TChatOptions): boolean;
 // ParseArgs plus the launch defaults of a chat server (ChatServer, WebUIServer,
 // PrefillBench's server runs): conversation slots on (csChatServerDefaultKVSlots).
@@ -1089,7 +1100,6 @@ begin
   WriteLn('  --help                this text');
 end;
 
-// 'fp32' | 'int8' | 'int4', the name of the flag that selects the mode.
 function ChatWeightModeName(WeightMode: TChatWeightMode): string;
 begin
   case WeightMode of
@@ -1097,6 +1107,16 @@ begin
     cwmInt4: Result := 'int4';
     else Result := 'int8';
   end;
+end;
+
+function PrefillWindowFault(PrefillWindow,
+  PrefillTailWindow: integer): TPrefillWindowFault;
+begin
+  if (PrefillWindow < 0) or (PrefillWindow = 1) then Result := pwfWindowRange
+  else if PrefillTailWindow < 0 then Result := pwfTailRange
+  else if (PrefillTailWindow > 1) and (PrefillTailWindow >= PrefillWindow) then
+    Result := pwfTailNotBelowWindow
+  else Result := pwfNone;
 end;
 
 function ChatResumeRouteName(Route: TChatResumeRoute): string;
@@ -1277,7 +1297,7 @@ begin
     else if Arg = '--prefill-window' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if (IVal < 0) or (IVal = 1) then
+      if PrefillWindowFault(IVal, 0) <> pwfNone then
       begin
         Opt.ErrorMsg := '--prefill-window: must be 0 (off) or at least 2';
         exit(false);
@@ -1288,7 +1308,8 @@ begin
     else if Arg = '--prefill-tail-window' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if IVal < 0 then
+      // Window 0 here: LoadModel checks the tail against the final window.
+      if PrefillWindowFault(0, IVal) = pwfTailRange then
       begin
         Opt.ErrorMsg := '--prefill-tail-window: must be 0 (auto), 1 (none)' +
           ' or a width below --prefill-window';
@@ -2604,9 +2625,10 @@ begin
     exit;
   end;
   // The tail twin's width: below the window, or there is none (1).
-  if Opt.PrefillWindow = 0 then
+  if PrefillWindowFault(Opt.PrefillWindow, Opt.PrefillTailWindow) =
+    pwfTailNotBelowWindow then
   begin
-    if Opt.PrefillTailWindow > 1 then
+    if Opt.PrefillWindow = 0 then
     begin
       if PrefillWindowIsDefault then Line := Format(' (the default window' +
         ' %d is off: --ctx %d is not above it)',
@@ -2614,11 +2636,20 @@ begin
       else Line := '';
       ErrorMsg := Format('--prefill-tail-window %d: needs --prefill-window N' +
         ' with N above it%s', [Opt.PrefillTailWindow, Line]);
-      FreeAndNil(Tokenizer);
-      exit;
+    end
+    else
+    begin
+      if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
+        ' --prefill-window N, or 1 builds no tail twin)'
+      else Line := ' (1 builds no tail twin)';
+      ErrorMsg := Format('--prefill-tail-window %d: must be below' +
+        ' --prefill-window %d%s',
+        [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
     end;
-    Opt.PrefillTailWindow := 1;
-  end
+    FreeAndNil(Tokenizer);
+    exit;
+  end;
+  if Opt.PrefillWindow = 0 then Opt.PrefillTailWindow := 1
   else if Opt.PrefillTailWindow = 0 then
   begin
     Opt.PrefillTailWindow := DefaultPrefillTailWindow(Opt.PrefillWindow);
@@ -2627,17 +2658,6 @@ begin
       Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
         ' width %d is not below it (--prefill-tail-window T picks one)]',
         [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
-  end
-  else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
-  begin
-    if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
-      ' --prefill-window N, or 1 builds no tail twin)'
-    else Line := ' (1 builds no tail twin)';
-    ErrorMsg := Format('--prefill-tail-window %d: must be below' +
-      ' --prefill-window %d%s',
-      [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
-    FreeAndNil(Tokenizer);
-    exit;
   end;
   // One slot cannot hold both turn-boundary checkpoints, and a store past
   // the cap is a typo; both stop the load like the window flags.
