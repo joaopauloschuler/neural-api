@@ -465,6 +465,17 @@
                 <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help image-guidance-time"><div class="form-text" id="image-guidance-help">How closely the result follows the description.</div></div>
                 <p class="form-text advanced-grid-full mb-0" id="image-guidance-time" hidden>Guidance above 1 about doubles the time for each step.</p>
                 <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default.</p>
+                <div class="advanced-grid-full" id="image-sampler-box" hidden>
+                  <label class="form-label" for="image-sampler">Sampler</label>
+                  <select class="form-select" id="image-sampler" aria-describedby="image-sampler-help image-sampler-notice"></select>
+                  <div class="form-text" id="image-sampler-help">How each step removes noise. The default suits most images.</div>
+                  <div class="form-text" id="image-sampler-notice" hidden></div>
+                  <div class="form-check mt-2">
+                    <input class="form-check-input" type="checkbox" id="image-karras" aria-describedby="image-karras-help">
+                    <label class="form-check-label" for="image-karras">Karras schedule</label>
+                  </div>
+                  <div class="form-text" id="image-karras-help">Spends more of the steps on fine detail.</div>
+                </div>
                 <fieldset class="advanced-grid-full seed-choice">
                   <legend class="form-label">Seed</legend>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="image-seed-mode" id="image-seed-random" value="random" checked><label class="form-check-label" for="image-seed-random">Random</label></div>

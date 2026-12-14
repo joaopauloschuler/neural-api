@@ -44,7 +44,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
   neuralchathttp, neuralmusicgensession, neuralpretrained, neuralhfhub,
-  uwebuioptions, uwebuijobs, uwebuihttp, uwebuisettings;
+  neuraldiffusion, uwebuioptions, uwebuijobs, uwebuihttp, uwebuisettings;
 
 const
   // Also the task folders of the catalogue folder, read in this order.
@@ -126,6 +126,17 @@ type
     // comes from its UNet config when on disk); a side may be MaxSideScale
     // times it and the pixel count MaxPixelScale times its square.
     NativeSide, MaxSideScale, MaxPixelScale: integer;
+    // A request may choose the sampler (csWebUIOfferedSamplerIds).
+    HasSamplers: boolean;
+  end;
+
+  // What an image entry's configs say (the family's values while it is not
+  // on disk), read once per disk state by ImageConfigFacts.
+  TWebUIImageConfigFacts = record
+    Multiple, NativeSide: integer;  // side multiple, native side
+    ModelSamplerPos: integer;       // the scheduler config's; -1: not read
+    IsModelKarras: boolean;         // its use_karras_sigmas
+    ModelSamplerNotice: string;     // SamplerNotice: what the sampler does not do
   end;
 
   // A file fetched from a full URL into the source's snapshot folder.
@@ -182,10 +193,10 @@ type
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
     IsRamLowerBound: boolean;     // RamBytes counts only part of the use
-    // ImageGeometry's cache, guarded by its lock: the disk stamp it was read
-    // at (-2: never), the side multiple and the native side.
-    ImageGeometryStamp: int64;
-    ImageMultiple, ImageNativeSide: integer;
+    // ImageConfigFacts's cache, guarded by its lock: the disk stamp it was
+    // read at (-2: never) and the facts.
+    ImageFactsStamp: int64;
+    ImageFacts: TWebUIImageConfigFacts;
     Sources: array of TWebUICheckpointSource;
     DefaultVoice: string;         // speech: voices/<id>.pt of source 0
     VoiceIds: TStringArray;
@@ -498,6 +509,13 @@ type
 const
   csWebUIDiskStateNames: array[TWebUIDiskState] of string =
     ('missing', 'partial', 'on_disk');
+  // The request id of the model's own sampler (its scheduler config's).
+  csWebUIModelSamplerId = 'auto';
+  // The csNNetSamplerOptions a request may choose, in page order. The others
+  // are only named in records: Euler a and DPM++ 2M SDE made broken pictures
+  // (owner's decision, tasklist.md), LCM needs an LCM-distilled model.
+  csWebUIOfferedSamplerIds: array[0..3] of string =
+    ('dpm++2m', 'euler', 'ddim', 'pndm');
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
@@ -539,26 +557,41 @@ function IsWebUIImageEntry(Entry: TWebUICheckpointEntry): boolean;
 // The family record of an image Family; false when it is not one.
 function FindWebUIImageFamily(const Family: string;
   out Info: TWebUIImageFamilyInfo): boolean;
-// The side multiple and the native side of an image entry: from the
-// checkpoint's configs when on disk, else the family's; read once per disk state.
-procedure ImageGeometry(Entry: TWebUICheckpointEntry;
-  out Multiple, NativeSide: integer);
-function ImageSizeMultiple(Entry: TWebUICheckpointEntry): integer;
-// The largest side (a multiple of ImageSizeMultiple) and pixel count a
+// The facts of an image entry's configs: from the checkpoint when on disk,
+// else the family's; read once per disk state (a cache on the entry).
+function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
+// The largest side (a multiple of Facts.Multiple) and pixel count a
 // request of an image entry may ask.
 procedure ImageMaxSize(Entry: TWebUICheckpointEntry;
-  out MaxSide, MaxPixels: integer);
+  const Facts: TWebUIImageConfigFacts; out MaxSide, MaxPixels: integer);
 // The steps and guidance a request without them runs: the entry's defaults
 // (the loader checked their range), else the family's.
 function ImageDefaultSteps(Entry: TWebUICheckpointEntry): integer;
 function ImageDefaultGuidance(Entry: TWebUICheckpointEntry): double;
+// The csNNetSamplerOptions position of an offered sampler Id; -1 for
+// csWebUIModelSamplerId, -2 for any other text.
+function FindWebUIImageSampler(const Id: string): integer;
+// The offered samplers for a message, joined with "," and "or": quoted ids
+// ("auto" first) or, with IsNames, names; IsKarrasOnly: those using Karras.
+function WebUIImageSamplerListText(IsKarrasOnly, IsNames: boolean): string;
+// True when the sampler at SamplerPos (-1: the model's own) runs at Karras
+// sigmas when asked; the model's own counts only once its config was read.
+function ImageSamplerUsesKarras(const Facts: TWebUIImageConfigFacts;
+  SamplerPos: integer): boolean;
+// The sampler of Choice (a checked request or settings: "sampler",
+// "karras_sigmas"), else the entry's defaults; KarrasChoice -1: the model's own.
+procedure ImageSamplerChoice(Entry: TWebUICheckpointEntry; Choice: TJSONObject;
+  out SamplerPos, KarrasChoice: integer);
 // The first size preset, else a square of the family's default side.
 procedure ImageDefaultSize(Entry: TWebUICheckpointEntry;
   out Width, Height: integer);
 // {"max_prompt_chars", "negative_prompt", ... "seed_max"} of an image entry.
-function ImageLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
-// The entry's "defaults" with steps, guidance, width and height resolved.
-function ImageDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+function ImageLimitsJSON(Entry: TWebUICheckpointEntry;
+  const Facts: TWebUIImageConfigFacts): TJSONObject;
+// The entry's "defaults" with steps, guidance, width and height resolved,
+// and sampler and karras_sigmas for a family with samplers.
+function ImageDefaultsJSON(Entry: TWebUICheckpointEntry;
+  const Facts: TWebUIImageConfigFacts): TJSONObject;
 // The entry's defaults.seconds (the loader checked its range), else 10.
 function MusicDefaultSeconds(Entry: TWebUICheckpointEntry): double;
 // The request of a music entry with nothing set: guidance, top-k, temperature
@@ -780,11 +813,13 @@ const
   csWebUIImageFamilies: array[0..1] of TWebUIImageFamilyInfo = (
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
-     IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2),
+     IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
+     HasSamplers: true),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
-     IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2));
+     IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
+     HasSamplers: false));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
 
@@ -811,64 +846,142 @@ begin
     FindWebUIImageFamily(Entry.Family, Info);
 end;
 
-procedure ImageGeometry(Entry: TWebUICheckpointEntry;
-  out Multiple, NativeSide: integer);
+function ImageConfigFacts(Entry: TWebUICheckpointEntry): TWebUIImageConfigFacts;
 var
   Info: TWebUIImageFamilyInfo;
   BytesOnDisk, Stamp: int64;
   Pipeline: TStableDiffusionPipeline;
+  Facts: TWebUIImageConfigFacts;
 begin
   FindWebUIImageFamily(Entry.Family, Info);
   Stamp := -1;
   if Entry.DiskState(nil, BytesOnDisk) = wdsOnDisk then Stamp := BytesOnDisk;
   ImageGeometryLock.Enter;
   try
-    if Entry.ImageGeometryStamp <> Stamp then
+    if Entry.ImageFactsStamp <> Stamp then
     begin
-      Entry.ImageMultiple := Info.SizeMultiple;
-      Entry.ImageNativeSide := Info.NativeSide;
+      Facts := Default(TWebUIImageConfigFacts);
+      Facts.Multiple := Info.SizeMultiple;
+      Facts.NativeSide := Info.NativeSide;
+      Facts.ModelSamplerPos := -1;
       if (Entry.Family = csWebUIStableDiffusionFamily) and (Stamp >= 0) then
       try
         // The constructor reads the JSON configs only.
         Pipeline := TStableDiffusionPipeline.Create(Entry.SnapshotDir(0));
         try
           if Pipeline.VaeScaleFactor > 0 then
-            Entry.ImageMultiple := Pipeline.VaeScaleFactor;
+            Facts.Multiple := Pipeline.VaeScaleFactor;
           if Pipeline.DefaultImageSize > 0 then
-            Entry.ImageNativeSide := Pipeline.DefaultImageSize;
+            Facts.NativeSide := Pipeline.DefaultImageSize;
+          Facts.ModelSamplerPos := NNetSamplerOptionOf(Pipeline.Sampler,
+            Pipeline.Scheduler.DPMSolverAlgorithm);
+          Facts.IsModelKarras := Pipeline.KarrasSigmas;
+          Facts.ModelSamplerNotice := Pipeline.SamplerNotice;
         finally
           Pipeline.Free;
         end;
       except
         on E: Exception do ; // the load reports a damaged checkpoint
       end;
-      Entry.ImageGeometryStamp := Stamp;
+      Entry.ImageFacts := Facts;
+      Entry.ImageFactsStamp := Stamp;
     end;
-    Multiple := Entry.ImageMultiple;
-    NativeSide := Entry.ImageNativeSide;
+    Result := Entry.ImageFacts;
   finally
     ImageGeometryLock.Leave;
   end;
 end;
 
-function ImageSizeMultiple(Entry: TWebUICheckpointEntry): integer;
-var
-  NativeSide: integer;
-begin
-  ImageGeometry(Entry, Result, NativeSide);
-end;
-
 procedure ImageMaxSize(Entry: TWebUICheckpointEntry;
-  out MaxSide, MaxPixels: integer);
+  const Facts: TWebUIImageConfigFacts; out MaxSide, MaxPixels: integer);
 var
   Info: TWebUIImageFamilyInfo;
-  Multiple, NativeSide: integer;
 begin
   FindWebUIImageFamily(Entry.Family, Info);
-  ImageGeometry(Entry, Multiple, NativeSide);
-  MaxSide := Max(Multiple, NativeSide * Info.MaxSideScale div Multiple *
-    Multiple);
-  MaxPixels := NativeSide * NativeSide * Info.MaxPixelScale;
+  MaxSide := Max(Facts.Multiple, Facts.NativeSide * Info.MaxSideScale div
+    Facts.Multiple * Facts.Multiple);
+  MaxPixels := Facts.NativeSide * Facts.NativeSide * Info.MaxPixelScale;
+end;
+
+function FindWebUIImageSampler(const Id: string): integer;
+var
+  OfferedId: string;
+begin
+  if Id = csWebUIModelSamplerId then Exit(-1);
+  for OfferedId in csWebUIOfferedSamplerIds do
+    if OfferedId = Id then Exit(FindNNetSamplerOption(Id));
+  Result := -2;
+end;
+
+// "a, b or c".
+function JoinWithOr(const Names: TStringArray): string;
+var
+  NamePos: integer;
+begin
+  Result := '';
+  for NamePos := 0 to High(Names) do
+  begin
+    if NamePos = High(Names) then
+    begin
+      if NamePos > 0 then Result := Result + ' or ';
+    end
+    else if NamePos > 0 then Result := Result + ', ';
+    Result := Result + Names[NamePos];
+  end;
+end;
+
+function WebUIImageSamplerListText(IsKarrasOnly, IsNames: boolean): string;
+var
+  Items: TStringArray;
+  SamplerPos: integer;
+  OfferedId: string;
+begin
+  Items := nil;
+  if not (IsKarrasOnly or IsNames) then
+    Insert('"' + csWebUIModelSamplerId + '"', Items, Length(Items));
+  for OfferedId in csWebUIOfferedSamplerIds do
+  begin
+    SamplerPos := FindNNetSamplerOption(OfferedId);
+    if not IsKarrasOnly or (csNNetSamplerOptions[SamplerPos].Method in
+      csNNetKarrasSamplerMethods) then
+      if IsNames then
+        Insert(csNNetSamplerOptions[SamplerPos].Name, Items, Length(Items))
+      else
+        Insert('"' + OfferedId + '"', Items, Length(Items));
+  end;
+  Result := JoinWithOr(Items);
+end;
+
+function ImageSamplerUsesKarras(const Facts: TWebUIImageConfigFacts;
+  SamplerPos: integer): boolean;
+begin
+  if SamplerPos < 0 then SamplerPos := Facts.ModelSamplerPos;
+  Result := (SamplerPos >= 0) and
+    (csNNetSamplerOptions[SamplerPos].Method in csNNetKarrasSamplerMethods);
+end;
+
+procedure ImageSamplerChoice(Entry: TWebUICheckpointEntry; Choice: TJSONObject;
+  out SamplerPos, KarrasChoice: integer);
+var
+  DefaultPos: integer;
+  Node: TJSONData;
+begin
+  DefaultPos := -1;
+  if Entry.Defaults <> nil then
+    DefaultPos := FindWebUIImageSampler(Entry.Defaults.Get('sampler',
+      csWebUIModelSamplerId));
+  SamplerPos := DefaultPos;
+  Node := nil;
+  if Choice <> nil then Node := Choice.Find('sampler');
+  if Node is TJSONString then SamplerPos := FindWebUIImageSampler(Node.AsString);
+  // The Karras default belongs to the default sampler; another one keeps
+  // the model's own setting (as examples/StableDiffusion --sampler does).
+  KarrasChoice := -1;
+  Node := nil;
+  if Choice <> nil then Node := Choice.Find('karras_sigmas');
+  if (Node = nil) and (SamplerPos = DefaultPos) and (Entry.Defaults <> nil) then
+    Node := Entry.Defaults.Find('karras_sigmas');
+  if Node is TJSONBoolean then KarrasChoice := Ord(Node.AsBoolean);
 end;
 
 function ImageDefaultSteps(Entry: TWebUICheckpointEntry): integer;
@@ -902,14 +1015,17 @@ begin
   Height := Entry.Sizes.Objects[0].Get('height', Height);
 end;
 
-function ImageLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+function ImageLimitsJSON(Entry: TWebUICheckpointEntry;
+  const Facts: TWebUIImageConfigFacts): TJSONObject;
 var
   Info: TWebUIImageFamilyInfo;
-  Multiple, MaxSide, MaxPixels: integer;
+  Multiple, MaxSide, MaxPixels, SamplerPos: integer;
+  Samplers: TJSONArray;
+  OfferedId: string;
 begin
   FindWebUIImageFamily(Entry.Family, Info);
-  Multiple := ImageSizeMultiple(Entry);
-  ImageMaxSize(Entry, MaxSide, MaxPixels);
+  Multiple := Facts.Multiple;
+  ImageMaxSize(Entry, Facts, MaxSide, MaxPixels);
   Result := TJSONObject.Create([
     'max_prompt_chars', csWebUIImageMaxPromptChars,
     'negative_prompt', true,
@@ -924,12 +1040,31 @@ begin
     'guidance_max', csWebUIImageMaxGuidance,
     'guidance_doubles_step_time', Info.IsGuidanceTwoPasses,
     'seed_max', csWebUIMaxSeed]);
+  Samplers := TJSONArray.Create;
+  Result.Add('samplers', Samplers);
+  if not Info.HasSamplers then exit;
+  for OfferedId in csWebUIOfferedSamplerIds do
+  begin
+    SamplerPos := FindNNetSamplerOption(OfferedId);
+    Samplers.Add(TJSONObject.Create(['id', OfferedId, 'name',
+      csNNetSamplerOptions[SamplerPos].Name, 'uses_karras_sigmas',
+      ImageSamplerUsesKarras(Facts, SamplerPos)]));
+  end;
+  SamplerPos := Facts.ModelSamplerPos;
+  if SamplerPos < 0 then Result.Add('model_sampler', TJSONNull.Create)
+  else
+    Result.Add('model_sampler', TJSONObject.Create(['id',
+      csNNetSamplerOptions[SamplerPos].Id, 'name',
+      csNNetSamplerOptions[SamplerPos].Name, 'karras_sigmas',
+      Facts.IsModelKarras, 'notice', Facts.ModelSamplerNotice]));
 end;
 
-function ImageDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+function ImageDefaultsJSON(Entry: TWebUICheckpointEntry;
+  const Facts: TWebUIImageConfigFacts): TJSONObject;
 var
-  Width, Height: integer;
+  Width, Height, SamplerPos, KarrasChoice: integer;
   Defaults: TJSONObject;
+  Info: TWebUIImageFamilyInfo;
 
   procedure SetValue(const Name: string; Value: TJSONData);
   begin
@@ -947,6 +1082,15 @@ begin
     WebUISettingNumber(ImageDefaultGuidance(Entry))));
   SetValue('width', TJSONIntegerNumber.Create(Width));
   SetValue('height', TJSONIntegerNumber.Create(Height));
+  FindWebUIImageFamily(Entry.Family, Info);
+  if not Info.HasSamplers then exit;
+  ImageSamplerChoice(Entry, nil, SamplerPos, KarrasChoice);
+  if SamplerPos >= 0 then
+    SetValue('sampler', TJSONString.Create(csNNetSamplerOptions[SamplerPos].Id))
+  else SetValue('sampler', TJSONString.Create(csWebUIModelSamplerId));
+  SetValue('karras_sigmas', TJSONBoolean.Create(
+    ImageSamplerUsesKarras(Facts, SamplerPos) and ((KarrasChoice = 1) or
+    ((KarrasChoice < 0) and Facts.IsModelKarras))));
 end;
 
 function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
@@ -1162,23 +1306,6 @@ begin
     CurrentFolder := ExcludeTrailingPathDelimiter(ExtractFileDir(CurrentFolder));
 end;
 
-// "a, b or c".
-function JoinWithOr(const Names: TStringArray): string;
-var
-  NamePos: integer;
-begin
-  Result := '';
-  for NamePos := 0 to High(Names) do
-  begin
-    if NamePos = High(Names) then
-    begin
-      if NamePos > 0 then Result := Result + ' or ';
-    end
-    else if NamePos > 0 then Result := Result + ', ';
-    Result := Result + Names[NamePos];
-  end;
-end;
-
 function DownloadFailureText(Entry: TWebUICheckpointEntry;
   const FileName: string; E: Exception): string;
 var
@@ -1232,7 +1359,7 @@ end;
 constructor TWebUICheckpointEntry.Create;
 begin
   inherited Create;
-  ImageGeometryStamp := -2;
+  ImageFactsStamp := -2;
 end;
 
 destructor TWebUICheckpointEntry.Destroy;
@@ -1814,6 +1941,39 @@ var
         csWebUIAddedIdPrefix]));
   end;
 
+  // defaults.sampler (an offered id or "auto") and defaults.karras_sigmas
+  // (true only with a sampler that uses Karras sigmas) of an image entry.
+  procedure CheckSamplerDefaults(Defaults: TJSONObject;
+    const FamilyInfo: TWebUIImageFamilyInfo);
+  var
+    SamplerNode, KarrasNode: TJSONData;
+    SamplerPos: integer;
+  begin
+    SamplerNode := Defaults.Find('sampler');
+    KarrasNode := Defaults.Find('karras_sigmas');
+    if (SamplerNode = nil) and (KarrasNode = nil) then exit;
+    if not FamilyInfo.HasSamplers then
+      Fail(Format('fields "defaults", "sampler" and "karras_sigmas" do not' +
+        ' belong to family "%s", which has no sampler choice.', [Entry.Family]));
+    SamplerPos := -1;
+    if SamplerNode <> nil then
+    begin
+      if SamplerNode is TJSONString then
+        SamplerPos := FindWebUIImageSampler(SamplerNode.AsString)
+      else SamplerPos := -2;
+      if SamplerPos = -2 then
+        Fail('field "defaults", "sampler" must be ' +
+          WebUIImageSamplerListText(false, false) + '.');
+    end;
+    if (KarrasNode <> nil) and not (KarrasNode is TJSONBoolean) then
+      Fail('field "defaults", "karras_sigmas" must be true or false.');
+    if (KarrasNode <> nil) and KarrasNode.AsBoolean and ((SamplerPos < 0) or
+      not (csNNetSamplerOptions[SamplerPos].Method in
+      csNNetKarrasSamplerMethods)) then
+      Fail('field "defaults", "karras_sigmas" true needs a "sampler" that uses' +
+        ' Karras sigmas: ' + WebUIImageSamplerListText(true, false) + '.');
+  end;
+
   procedure ReadEntry();
   var
     SourcePos, KindPos: integer;
@@ -1888,6 +2048,7 @@ var
           csWebUIImageMinGuidance, csWebUIImageMaxGuidance, false) then
           Fail(Format('field "defaults", "guidance" must be a number from %g' +
             ' to %g.', [csWebUIImageMinGuidance, csWebUIImageMaxGuidance]));
+        CheckSamplerDefaults(TJSONObject(Node), FamilyInfo);
       end;
       Entry.Defaults := TJSONObject(Node.Clone);
     end;
@@ -3835,6 +3996,7 @@ function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
 var
   Folders: TJSONArray;
   SourcePos: integer;
+  Facts: TWebUIImageConfigFacts;
 begin
   Result := Entry.CatalogueJSON();
   Result.Add('family', Entry.Family);
@@ -3857,8 +4019,9 @@ begin
   end
   else if IsWebUIImageEntry(Entry) then
   begin
-    Result.Add('limits', ImageLimitsJSON(Entry));
-    Result.Add('defaults', ImageDefaultsJSON(Entry));
+    Facts := ImageConfigFacts(Entry);
+    Result.Add('limits', ImageLimitsJSON(Entry, Facts));
+    Result.Add('defaults', ImageDefaultsJSON(Entry, Facts));
   end
   else if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);
 end;

@@ -5562,6 +5562,10 @@ patches named below were never applied to this tree.
       50 (`pipe(prompt)`); Qwen-Image 2.1 18 steps and 1024 x 1024 against 40
       steps and 2048 x 2048; MusicGen small 10 s against `duration=8`. Kokoro
       matches (voice `af_heart`, speed 1). Owner decision.
+      Sampler: by the owner's decision the Stable Diffusion 1.5 entry's
+      default sampler is now DPM++ 2M with Karras sigmas
+      (`webui/catalogue/image/stable-diffusion-1.5.json` `defaults`); the
+      card's `pipe(prompt)` runs its own PNDM. The default steps stay 25.
 - [ ] Qwen3.5 0.8B and 4B have no `generation_config.json` on the Hub, so
       `/api/chat/defaults` gives the built-in fallback (temperature 1.0, top-p
       0.2, repetition penalty 1.05); the Qwen3.5 card recommends temperature
@@ -5682,6 +5686,65 @@ patches named below were never applied to this tree.
       that pin the per-image reads (`uwebuiselftest.pas`, the Pico Qwen
       checks), an unload of the slot after `EOutOfMemory` as the example ends
       its session there, and the `ram_bytes` of the entry.
+- [ ] Stable Diffusion sampler "Euler a" (`euler-a`, `smEulerAncestral`)
+      gives a broken picture with the real Stable Diffusion 1.5: repeated
+      horizontal bands and coloured streaks across the image, with only a
+      small part of the scene recognisable. Measured 2026-12-14 on a Colab
+      L4 through the web UI's `POST /api/image`: `stable-diffusion-v1-5/
+      stable-diffusion-v1-5`, 256 x 256, 25 steps, guidance 7.5, seed 42,
+      prompt "a photo of an astronaut riding a horse on mars", int8 UNet and
+      text encoder, OpenCL, 0.264 s per step. With the same request Euler,
+      DDIM, PNDM (50 steps) and DPM++ 2M Karras gave coherent pictures. Cause
+      not found: it may be the 256 x 256 size (512 x 512 cannot run, see the
+      VAE decoder memory item), the way the web UI drives the sampler
+      (`TWebUIStableDiffusionPipeline.Generate`, `webui/server/
+      uwebuiimage.pas`: `RandSeed`, `SelectSampler`, `KarrasSigmas`), or the
+      library (`neural/neuraldiffusion.pas`, the Euler-ancestral step about
+      1668 and 2113, and the denoise loop of `TStableDiffusionPipeline`).
+      Euler a adds fresh noise at every step, as DPM++ 2M SDE does (next
+      item); the samplers that add none are fine. To settle it: run
+      `examples/StableDiffusion --sampler euler-a` with the same settings,
+      and compare with diffusers' `EulerAncestralDiscreteScheduler` at the
+      same seed. The web UI does not offer this sampler until it is fixed
+      (owner's decision, 2026-12-14).
+      Checked 2026-12-14: the web UI drives it as the example does (same
+      `RandSeed := Seed xor $9E3779B9` before Generate, `SelectSampler` does
+      not touch the RNG, same Karras rule, neither sets `OnAncestralNoise`),
+      and by reading the library's noise draw and scaling look right
+      (`EulerAncestralUpdate`, `neural/neuraldiffusion.pas` about 2175).
+      The unmodified example (`--sampler euler-a`, same model, size, steps,
+      seed, guidance and prompt, OpenCL on the L4) also gives a broken
+      picture, int8 (37.6 s) and FP32 (52.2 s) alike: a dark sky over a
+      flat red ground with a toy-like red figure, no astronaut or horse, and
+      odd shapes. DPM++ 2M Karras from the same build
+      is coherent and matches the web UI's to 4/255. So the fault is in the
+      library or the 256 x 256 size, not the web UI nor int8. The example's
+      Euler a noise is not the web UI's for the same seed (different
+      picture, both broken): the example encodes the prompt before setting
+      `RandSeed` and calls `GenerateFromEmbeds`, the web UI calls
+      `Generate(Prompt, ...)` after it; whether the encode draws from the RNG
+      was not checked.
+- [ ] Stable Diffusion sampler DPM++ 2M SDE (`dpm++2m-sde`,
+      `smDPMSolverPP2M` with `dpaSDEDPMSolverPP`), with Karras sigmas, gives
+      no picture with the real Stable Diffusion 1.5: abstract coloured
+      shapes and a grid-like texture, nothing of the prompt. Same run,
+      model, size, steps, seed and settings as the item above, 0.264 s per
+      step. DPM++ 2M with Karras sigmas (no SDE) at the same settings is
+      coherent, so the fault is in the part the SDE variant adds: the noise
+      drawn at each step, its scale, or its shape. Cause not found; the same
+      three places to look, and the same two runs to settle it (the example
+      with `--sampler dpm++2m-sde --karras-sigmas`, and diffusers'
+      `DPMSolverMultistepScheduler` with `algorithm_type="sde-dpmsolver++"`).
+      The web UI does not offer this sampler until it is fixed (owner's
+      decision, 2026-12-14).
+      Checked 2026-12-14: the web UI drives it as the example does (as in
+      the item above), and by reading the SDE noise draw and its
+      sigma_next*sqrt(1-exp(-2h)) scale look right (`DPMSolverPP2MUpdate`,
+      `neural/neuraldiffusion.pas` about 2229). The unmodified example
+      (`--sampler dpm++2m-sde --karras-sigmas`, same settings, OpenCL on the
+      L4) also gives no picture, int8 (37.2 s) and FP32 (52.4 s) alike: a
+      black top half over a repeated pink and purple texture. So the fault is in the
+      library or the 256 x 256 size, not the web UI nor int8.
 - [ ] Stable Diffusion has no "high res fix" for plain text to image:
       generate at the model's size, enlarge, then a partial image-to-image
       pass at the larger size, as one call. The parts exist

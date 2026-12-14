@@ -23,8 +23,8 @@ Coded by Claude (AI).
 
 // uwebuiimage -- the Image feature of WebUIServer (text to image):
 //   POST /api/image  {"prompt", "model"?, "negative_prompt"?, "size"? |
-//                     "width"? + "height"?, "steps"?, "guidance"?, "seed"?}
-//                    -> the job
+//                     "width"? + "height"?, "steps"?, "guidance"?, "seed"?,
+//                     "sampler"?, "karras_sigmas"?}  -> the job
 // The HTTP thread checks the request; a TWebUIImageJob (a TWebUIGenerateJob
 // of kind "image") loads the catalogue entry into the image pipeline of its
 // family when needed and writes a PNG into the output store. The families
@@ -37,7 +37,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralvolume, neuralpretrained,
+  Classes, SysUtils, fpjson, neuralvolume, neuralpretrained, neuraldiffusion,
   {$IFDEF OpenCL}neuralopencl,{$ENDIF}
   uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs;
 
@@ -85,6 +85,13 @@ type
     property AppliedGuidance: double read FAppliedGuidance;
     // The scheduler the checkpoint configures; '' when the pipeline names none.
     function SchedulerName(): string; virtual;
+    // The sampler of the next Generate: a csNNetSamplerOptions position (-1:
+    // the model's own); KarrasChoice 0 or 1, -1 the model's own. Base: none.
+    procedure SelectSampler(SamplerPos, KarrasChoice: integer); virtual;
+    // The sampler the next Generate runs (-1: the family has no choice) and
+    // whether it samples at Karras sigmas.
+    function CurrentSamplerPos(): integer; virtual;
+    function IsKarrasSampling(): boolean; virtual;
     // True when Create selected an OpenCL device.
     function IsOnOpenCL(): boolean;
     property ComputeDescription: string read FComputeDescription;
@@ -100,6 +107,10 @@ type
   private
     FPipeline: TStableDiffusionPipeline;
     FIsLoaded: boolean;
+    // The scheduler config's choice, which SelectSampler(-1, -1) restores.
+    FModelSampler: TNNetSamplerMethod;
+    FModelAlgorithm: TNNetDPMSolverAlgorithm;
+    FIsModelKarras: boolean;
     procedure PipelinePhase(Phase: TStableDiffusionPipelinePhase);
   public
     constructor Create(const Folder: string;
@@ -110,6 +121,10 @@ type
       StepCount: integer; Guidance: double; Seed: cardinal; Image: TNNetVolume);
       override;
     function SchedulerName(): string; override;
+    // Sets the pipeline's Sampler and KarrasSigmas; no file is read.
+    procedure SelectSampler(SamplerPos, KarrasChoice: integer); override;
+    function CurrentSamplerPos(): integer; override;
+    function IsKarrasSampling(): boolean; override;
   end;
 
   // Qwen-Image 2.1 as its README measures it: int4 transformer, int8 text
@@ -208,7 +223,53 @@ var
   Width, Height, Multiple, SizePos, CharCount, MaxSide, MaxPixels: integer;
   Seed: int64;
   Family: TWebUIImageFamilyInfo;
+  Facts: TWebUIImageConfigFacts;
   Fields: TJSONObject;
+
+  // "sampler" and "karras_sigmas", copied into Fields when given.
+  function CheckSampler(Fields: TJSONObject): boolean;
+  var
+    SamplerNode, KarrasNode: TJSONData;
+    SamplerPos, KarrasChoice: integer;
+    SamplerName: string;
+  begin
+    SamplerNode := FindRequestValue(RequestObject, 'sampler');
+    KarrasNode := FindRequestValue(RequestObject, 'karras_sigmas');
+    if (SamplerNode = nil) and (KarrasNode = nil) then Exit(true);
+    if not Family.HasSamplers then
+      Exit(WebUIRefuse(400, 'sampler_not_offered', Format('%s has no sampler' +
+        ' choice. Leave "sampler" and "karras_sigmas" out for this model.',
+        [Entry.Name]), Status, ErrorCode, ErrorText));
+    if SamplerNode <> nil then
+    begin
+      if not (SamplerNode is TJSONString) or
+        (FindWebUIImageSampler(SamplerNode.AsString) = -2) then
+        Exit(WebUIRefuse(400, 'sampler_unknown', '"sampler" must be ' +
+          WebUIImageSamplerListText(false, false) + '. Choose a sampler under' +
+          ' Advanced.', Status, ErrorCode, ErrorText));
+      Fields.Add('sampler', SamplerNode.AsString);
+    end;
+    if KarrasNode <> nil then
+    begin
+      if not (KarrasNode is TJSONBoolean) then
+        Exit(WebUIRefuse(400, 'karras_sigmas_invalid', '"karras_sigmas" must' +
+          ' be true or false. Change "Karras schedule" under Advanced.', Status,
+          ErrorCode, ErrorText));
+      Fields.Add('karras_sigmas', KarrasNode.AsBoolean);
+    end;
+    ImageSamplerChoice(Entry, Fields, SamplerPos, KarrasChoice);
+    if (KarrasNode <> nil) and (KarrasChoice = 1) and
+      not ImageSamplerUsesKarras(Facts, SamplerPos) then
+    begin
+      if SamplerPos >= 0 then SamplerName := csNNetSamplerOptions[SamplerPos].Name
+      else SamplerName := 'The model''s own sampler';
+      Exit(WebUIRefuse(400, 'karras_sigmas_unused', Format('%s does not use' +
+        ' the Karras schedule. Turn "Karras schedule" off, or choose %s under' +
+        ' Advanced.', [SamplerName, WebUIImageSamplerListText(true, true)]),
+        Status, ErrorCode, ErrorText));
+    end;
+    Result := true;
+  end;
 
   function RefuseSize(): boolean;
   begin
@@ -242,8 +303,9 @@ begin
       ' Advanced.', [CharCount, csWebUIImageMaxPromptChars]), Status,
       ErrorCode, ErrorText));
   // Size: a preset name, else width and height, else the first preset.
-  Multiple := ImageSizeMultiple(Entry);
-  ImageMaxSize(Entry, MaxSide, MaxPixels);
+  Facts := ImageConfigFacts(Entry);
+  Multiple := Facts.Multiple;
+  ImageMaxSize(Entry, Facts, MaxSide, MaxPixels);
   ImageDefaultSize(Entry, Width, Height);
   Node := FindRequestValue(RequestObject, 'size');
   WidthNode := FindRequestValue(RequestObject, 'width');
@@ -296,6 +358,7 @@ begin
       ErrorText) then
       Exit(false);
     if Seed >= 0 then Fields.Add('seed', Seed);
+    if not CheckSampler(Fields) then Exit(false);
     Settings := Fields;
     Fields := nil;
     Result := true;
@@ -371,6 +434,20 @@ begin
   Result := '';
 end;
 
+procedure TWebUIImagePipeline.SelectSampler(SamplerPos, KarrasChoice: integer);
+begin
+end;
+
+function TWebUIImagePipeline.CurrentSamplerPos(): integer;
+begin
+  Result := -1;
+end;
+
+function TWebUIImagePipeline.IsKarrasSampling(): boolean;
+begin
+  Result := false;
+end;
+
 function TWebUIImagePipeline.IsOnOpenCL(): boolean;
 begin
   Result := {$IFDEF OpenCL}FOpenCLDevices <> nil{$ELSE}false{$ENDIF};
@@ -389,6 +466,9 @@ begin
   FWeightFormat := 'int8 UNet and text encoder, fp32 image decoder';
   FPipeline.OnPhase := @PipelinePhase;
   FPipeline.OnStep := @PipelineStep;
+  FModelSampler := FPipeline.Sampler;
+  FModelAlgorithm := FPipeline.Scheduler.DPMSolverAlgorithm;
+  FIsModelKarras := FPipeline.KarrasSigmas;
   {$IFDEF OpenCL}
   if FOpenCLDevices <> nil then
     FPipeline.EnableOpenCL(FOpenCLDevices.PlatformIds[FOpenCLPlatform],
@@ -432,8 +512,8 @@ procedure TWebUIStableDiffusionPipeline.Generate(const Prompt,
 begin
   FPipeline.GuidanceScale := Guidance;
   FPipeline.NegativePrompt := NegativePrompt;
-  // As examples/StableDiffusion: Euler a and LCM draw noise from the global
-  // RNG, the initial latents from Seed itself.
+  // As examples/StableDiffusion: the samplers that add noise each step (Euler
+  // a, DPM++ 2M SDE, LCM) draw it from the global RNG, the latents from Seed.
   RandSeed := Seed xor $9E3779B9;
   FPipeline.Generate(Prompt, Width, Height, StepCount, Seed, Image);
   // CFG runs when the scale is above 1 (an LCM UNet: never).
@@ -443,6 +523,30 @@ end;
 function TWebUIStableDiffusionPipeline.SchedulerName(): string;
 begin
   Result := FPipeline.SchedulerClassName;
+end;
+
+procedure TWebUIStableDiffusionPipeline.SelectSampler(SamplerPos,
+  KarrasChoice: integer);
+begin
+  // As examples/StableDiffusion: SelectSampler, then KarrasSigmas.
+  if SamplerPos < 0 then FPipeline.SelectSampler(FModelSampler, FModelAlgorithm)
+  else
+    FPipeline.SelectSampler(csNNetSamplerOptions[SamplerPos].Method,
+      csNNetSamplerOptions[SamplerPos].Algorithm);
+  if KarrasChoice < 0 then FPipeline.KarrasSigmas := FIsModelKarras
+  else FPipeline.KarrasSigmas := KarrasChoice = 1;
+end;
+
+function TWebUIStableDiffusionPipeline.CurrentSamplerPos(): integer;
+begin
+  Result := NNetSamplerOptionOf(FPipeline.Sampler,
+    FPipeline.Scheduler.DPMSolverAlgorithm);
+end;
+
+function TWebUIStableDiffusionPipeline.IsKarrasSampling(): boolean;
+begin
+  Result := FPipeline.KarrasSigmas and
+    (FPipeline.Sampler in csNNetKarrasSamplerMethods);
 end;
 
 { TWebUIQwenImagePipeline }
@@ -619,7 +723,7 @@ procedure TWebUIImageJob.Generate(Loaded: TWebUILoadedCheckpoint;
 var
   Pipeline: TWebUIImagePipeline;
   Image: TNNetVolume;
-  Width, Height: integer;
+  Width, Height, SamplerPos, KarrasChoice: integer;
   Guidance: double;
   Seed: int64;
   StartTick: QWord;
@@ -631,6 +735,8 @@ begin
   Guidance := Settings.Get('guidance', ImageDefaultGuidance(Entry));
   Seed := Settings.Get('seed', int64(-1));
   if Seed < 0 then Seed := PickWebUISeed();
+  ImageSamplerChoice(Entry, Settings, SamplerPos, KarrasChoice);
+  Pipeline.SelectSampler(SamplerPos, KarrasChoice);
   FRunStepCount := 0;
   FHasStepped := false;
   FHasBuildPhase := false;
@@ -660,6 +766,13 @@ begin
   Info.Add('seed', Seed);
   if Pipeline.SchedulerName() <> '' then
     Info.Add('scheduler', Pipeline.SchedulerName());
+  SamplerPos := Pipeline.CurrentSamplerPos();
+  if SamplerPos >= 0 then
+  begin
+    Info.Add('sampler', csNNetSamplerOptions[SamplerPos].Id);
+    Info.Add('sampler_name', csNNetSamplerOptions[SamplerPos].Name);
+    Info.Add('karras_sigmas', Pipeline.IsKarrasSampling());
+  end;
   Info.Add('elapsed_seconds', WebUISettingNumber(
     (GetTickCount64() - StartTick) / 1000));
 end;

@@ -484,7 +484,9 @@ id is never `.` or `..`, and one source never lists the same file twice
                                 // entry gives only "seconds" (the server resolves
                                 // guidance, top_k and temperature); an image
                                 // entry may give "steps" and "guidance" (the
-                                // loader checks their range)
+                                // loader checks their range) and, for a family
+                                // with samplers, "sampler" and "karras_sigmas"
+                                // (see POST /api/image)
 }]}
 ```
 
@@ -1194,8 +1196,8 @@ above (`MusicDefaultsJSON`): the client holds none of these numbers.
 
 Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 "...", "width": 512, "height": 512, "steps": 25, "guidance": 7.5, "seed":
-42}`; only `prompt` is required; an absent (or `null`) field means the
-default. Instead of `width` and `height` the body may give `"size"`: the
+42, "sampler": "euler", "karras_sigmas": true}`; only `prompt` is required;
+an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
 first preset is used. Text to image only. `seed` absent or `"random"`: the
 job picks one (`PickWebUISeed`, on the compute thread) and records it in
@@ -1210,19 +1212,48 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `steps_out_of_range` | `steps` is not a whole number from `steps_min` to 100 |
 | 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 20 |
 | 400 `seed_invalid` | As for music |
+| 400 `sampler_unknown` | `sampler` is not one of `"auto", "dpm++2m", "euler", "ddim", "pndm"` ('"sampler" must be "auto", "dpm++2m", "euler", "ddim" or "pndm". Choose a sampler under Advanced.'); `euler-a`, `dpm++2m-sde` and `lcm` are refused the same way |
+| 400 `karras_sigmas_invalid` | `karras_sigmas` is not true or false |
+| 400 `karras_sigmas_unused` | `karras_sigmas` is true and the sampler that would run does not use it ("DDIM does not use the Karras schedule. Turn "Karras schedule" off, or choose DPM++ 2M or Euler under Advanced."); false is always accepted |
+| 400 `sampler_not_offered` | `sampler` or `karras_sigmas` for a family without a sampler choice, Qwen-Image ("Qwen-Image 2.1 has no sampler choice. Leave "sampler" and "karras_sigmas" out for this model.") |
 | 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
+
+Sampler (Stable Diffusion only; the ids and names are the library's
+`csNNetSamplerOptions` in `neuraldiffusion`, which `examples/StableDiffusion
+--sampler` also reads; `csWebUIOfferedSamplerIds` in `uwebuicheckpoints` lists
+the offered ones in page order): `"auto"` is the model's own, the method its
+`scheduler_config.json` names (`TStableDiffusionPipeline.SelectSamplerFromConfig`;
+PNDM for Stable Diffusion 1.5); `dpm++2m`, `euler`, `ddim`, `pndm` choose that
+method. Not offered: `euler-a` and `dpm++2m-sde`, which made broken pictures
+on a real model (owner's decision; `tasklist.md`), and `lcm`, which needs an
+LCM-distilled model or an LCM-LoRA (a distilled model names it as its own).
+An older record that names one of them still shows its name. `sampler` absent: the
+entry's `defaults.sampler`, else `"auto"`. `karras_sigmas` absent: the
+entry's `defaults.karras_sigmas` when the sampler that runs is the entry's
+default sampler, else the model's own `use_karras_sigmas`
+(`ImageSamplerChoice`; as `examples/StableDiffusion --sampler` without
+`--karras-sigmas`). Of the offered ones only DPM++ 2M and Euler use it
+(`csNNetKarrasSamplerMethods`: the methods that step at continuous sigmas).
+The kept pipeline switches between images without reading a file
+(`TWebUIStableDiffusionPipeline.SelectSampler` sets the library pipeline's
+`Sampler` and `KarrasSigmas`, as the example does; no phase line).
 
 Otherwise it submits a compute job of kind `image`, titled `Image · <start
 of the prompt>`; `result` holds `checkpoint`, `stage`,
 `generating_started_ms` and at the end `output`: `settings` are the checked
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
-`guidance`, `seed` when sent), `info` is `{"width", "height", "steps",
-"step_count", "guidance", "seed", "scheduler", "elapsed_seconds"}`:
+`guidance`, `seed`, `sampler`, `karras_sigmas` when sent), `info` is
+`{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
+"sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
 `steps` the steps asked, `step_count` the denoising passes the pipeline ran
 (`guidance` is the scale the pipeline applied: 1 when guidance was off)
 (PNDM runs one more than asked), `scheduler` the scheduler class of the
 checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
-pipeline names none), `elapsed_seconds` the time of the whole generation.
+pipeline names none), `sampler` the id of the method that ran ("auto" is
+recorded as the method it ran, e.g. `pndm`), `sampler_name` its name on the
+page ("DPM++ 2M"), `karras_sigmas` whether it sampled at Karras sigmas (the
+three only for Stable Diffusion), `elapsed_seconds` the time of the whole
+generation.
 The output is a PNG (`SaveImageFromVolumeIntoPNGFile`): RGB for Stable
 Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
 
@@ -1243,7 +1274,7 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 
 | Family | Pipeline | Load | Per image |
 | --- | --- | --- | --- |
-| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so Euler a and LCM draw the same noise again. CFG runs when guidance is above 1, with the negative prompt or an empty one |
+| `stable-diffusion` | `TStableDiffusionPipeline`, int8 UNet and text encoder, FP32 VAE decoder | `LoadComponents(Width, Height)` at the first request's size, so the first image does not build twice: `Reading the text encoder`, `Reading the image network` (UNet), `Reading the image decoder` (VAE decoder); they stay loaded | Another size rebuilds the UNet and the VAE decoder from the weights in memory (one phase line `Preparing for the new size W × H`; no file is read, `WeightFileLoadCount` stays). A prompt longer than the text encoder's window reads the text encoder again (`Reading the text encoder`). `RandSeed := Seed xor $9E3779B9` first, as `examples/StableDiffusion` does, so the samplers that add noise at each step (Euler a, DPM++ 2M SDE, LCM; none is offered now) would draw the same noise again for the same seed. CFG runs when guidance is above 1, with the negative prompt or an empty one |
 | `qwen-image-2.1` | `TQwenImage21Pipeline`, int4 transformer, int8 text encoder | Only checks `processor/tokenizer.json` | One-shot, as measured in its README: `Reading the text encoder`, `Reading the image network` (transformer), `Reading the image decoder`, each freed after its stage. Guidance above 1 encodes the negative prompt, an empty one included, as `examples/QwenImage` does with `--negative-prompt ""` (it reads the text encoder a second time), and each step then runs the transformer on both prompts; at guidance 1 a negative prompt is ignored. Stop takes effect between stages and at each step, not inside the read of a part |
 
 A part that cannot be read (also one read for an image, Qwen-Image) fails
@@ -1256,11 +1287,22 @@ Image entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars
 1000, "negative_prompt": true, "negative_prompt_needs_guidance": true,
 "size_multiple": 8, "side_min": 8, "side_max": 1024, "pixels_max": 524288,
 "steps_min": 1, "steps_max": 100, "guidance_min": 1, "guidance_max": 20,
-"guidance_doubles_step_time": false, "seed_max": 2147483647}`
-(`ImageLimitsJSON`), and `defaults` `{"steps", "guidance", "width",
-"height"}` (`ImageDefaultsJSON`). The size multiple and the native side are
-read once per disk state of the entry (`ImageGeometry`, cached on the entry
-under a lock and read again when the entry's files change), not per request.
+"guidance_doubles_step_time": false, "seed_max": 2147483647, "samplers":
+[{"id": "dpm++2m", "name": "DPM++ 2M", "uses_karras_sigmas": true}, ...],
+"model_sampler": {"id": "pndm", "name": "PNDM", "karras_sigmas": false,
+"notice": ""}}` (`ImageLimitsJSON`; `samplers` is `[]` and `model_sampler`
+absent for Qwen-Image; `model_sampler` is `null` until the checkpoint's
+configs are on disk; its `karras_sigmas` is the config's `use_karras_sigmas`,
+its `notice` the library's `SamplerNotice`, empty unless the config asks for
+something the sampler does not do, e.g. 'scheduler "KDPM2DiscreteScheduler"
+has no sampler here; sampling with DDIM'), and
+`defaults` `{"steps", "guidance", "width", "height"}`, with `"sampler"` and
+`"karras_sigmas"` (the Karras setting the default sampler runs with) for
+Stable Diffusion (`ImageDefaultsJSON`). The size multiple, the native side
+and the model's own sampler with its Karras flag and notice are read once per
+disk state of the entry (`ImageConfigFacts`, one record cached on the entry
+under a lock and read again when the entry's files change), not per request;
+each caller reads the record once.
 Per family (`csWebUIImageFamilies` in `uwebuicheckpoints`):
 
 | | `stable-diffusion` | `qwen-image-2.1` |
@@ -1273,9 +1315,15 @@ Per family (`csWebUIImageFamilies` in `uwebuicheckpoints`):
 | `side_max`, `pixels_max` | 2 x the native side, 2 x its square | the same rule: 2048, 2097152 |
 | `negative_prompt_needs_guidance` | true (CFG only above guidance 1) | true (`GuidanceScale` > 1 turns on true CFG) |
 | `guidance_doubles_step_time` | false | true (two transformer passes per step) |
+| `samplers` | DPM++ 2M, Euler, DDIM, PNDM, and the model's own (`"auto"`); Stable Diffusion 1.5's catalogue entry defaults to DPM++ 2M with Karras sigmas (owner's decision), its own is PNDM | none (`[]`) |
 
 The catalogue's `defaults.steps` / `defaults.guidance` replace the family's;
-`width` and `height` are the first size preset. The client holds none of
+`width` and `height` are the first size preset. `defaults.sampler` (an id
+above or `"auto"`) and `defaults.karras_sigmas` are read only for a family
+with samplers; the loader refuses them for Qwen-Image, refuses an unknown
+sampler (`euler-a` and `dpm++2m-sde` included), and refuses `karras_sigmas: true` unless the default sampler is one
+that uses it (`"auto"` does not count: the model's own is not known before
+download). The client holds none of
 these numbers.
 
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
@@ -1909,15 +1957,42 @@ less, `#image-negative-prompt-help` says '"Leave out of the image" is used
 only when Guidance is above 1.' (`negative_prompt_needs_guidance`); while
 guidance is above 1 for a model with `guidance_doubles_step_time`,
 `#image-guidance-time` says "Guidance above 1 about doubles the time for
-each step." The body sends the chosen
+each step." For a model whose `limits.samplers` is not empty,
+`#image-sampler-box` shows the select `#image-sampler` ("Model's own (PNDM)"
+first, then the offered samplers by `name`; the option of `defaults.sampler`
+ends with " (default)", the model's own then reads "Model's own: PNDM
+(default)"). An offered sampler that runs exactly as the model's own (its id
+is `model_sampler.id` and it does not use Karras sigmas, e.g. PNDM for
+Stable Diffusion 1.5) is not listed again; a stored or reused choice of it
+shows as the model's own (the API still takes the id). While the model's own
+is shown and `model_sampler.notice` is not empty, `#image-sampler-notice`
+says "This model's own settings ask for more than this program does
+(<notice>)." The checkbox `#image-karras` is enabled only for a sampler whose
+`uses_karras_sigmas` is true; it shows the user's choice, else the Karras
+setting the server applies (`defaults.karras_sigmas` for the default
+sampler, the model's own for another). The user's Karras choice belongs to
+the sampler it was made for: it is dropped when the shown sampler changes
+(another sampler, another model, new catalogue defaults), and a choice equal
+to what the server would apply is no choice, so all-default settings do not
+open Advanced. The body sends `sampler` only when it is not the default and
+`karras_sigmas` only for a kept choice. The form remembers `sampler`,
+`karras` ('' = the default) and `karrasSampler` (the sampler the choice was
+made for). The body sends the chosen
 preset as `width` and `height`. The progress text is the server's detail
 ("Step 12 of 25"). The result figure sets the image's `width` and `height`
 from `info` before its `src`, so the page does not jump while it loads, `alt`
-to the prompt, the caption to the prompt and "512 × 512 · 25 steps · took 1
-min 12 s"; the seed line is the shared one. Reuse settings (the figure's
+to the prompt, the caption to the prompt and "512 × 512 · 25 steps · DPM++
+2M Karras · took 1 min 12 s" (`info.sampler_name`, " Karras" when
+`info.karras_sigmas`); the seed line is the shared one. Reuse settings (the figure's
 button and each card's) selects the image's model when it is on disk and
 writes the prompt, the negative prompt, the size, `info.steps`,
-`info.guidance` and `info.seed` as Fixed; when that model is not on disk it
+`info.guidance`, `info.sampler`, `info.karras_sigmas` and `info.seed` as Fixed
+(a record without `info.sampler` but with `info.scheduler` was made before
+samplers were recorded, with the model's own, so it chooses "Model's own";
+a record naming a sampler that is no longer offered, e.g. Euler a, chooses
+the default sampler and says so in `#image-reuse-note`: "This image was made
+with Euler a, which is no longer offered; Sampler under Advanced was set to
+the default."); when that model is not on disk it
 writes only the prompt, the negative prompt and the seed and says so under
 the description (`#image-reuse-note`: "The model of this image is not on
 this computer; the other settings were left as they are."). A gallery card's image button

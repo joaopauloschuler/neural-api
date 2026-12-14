@@ -1,6 +1,7 @@
 /*
  * image.js -- the Image screen: the description, the size presets of the
- * image model, the Advanced settings (empty box = the model's default), and
+ * image model, the Advanced settings (empty box = the model's default; the
+ * sampler of a Stable Diffusion model starts on its default), and
  * webui.createTaskScreen for POST /api/image and the gallery of
  * GET /api/outputs/image. Sizes, ranges and defaults come from the image
  * model's "sizes", "limits" and "defaults" in GET /api/checkpoints/<id>.
@@ -28,11 +29,18 @@
   var negativeBox = byId('image-negative-prompt');
   var sizeOptions = byId('image-size-options');
   var resultImage = byId('image-result-image');
+  var samplerSelect = byId('image-sampler');
+  var karrasBox = byId('image-karras');
   var advanced = webui.taskScreen.advancedSettings('image', ADVANCED_FIELDS);
   var limits = null;            // "limits" of the image model in GET /api/checkpoints/<id>
   var defaults = {};            // its "defaults"
   var shownSizesKey = '';
   var wantedSize = '';          // "WxH" of a remembered or reused form, until shown
+  var chosenSampler = '';       // a sampler id the user chose; '' = the model's default
+  var karrasOverride = null;    // true or false the user set for karrasSampler
+  var karrasSampler = '';       // the sampler id karrasOverride was set for
+  var reusedSamplerName = '';   // the sampler of a reused image, until the select shows
+  var shownSamplersKey = '';
   var taskScreen = null;
 
   function sizeValue(width, height) {
@@ -92,6 +100,151 @@
     byId('image-size').hidden = false;
   }
 
+  // ------------------------------------------------------------ sampler
+
+  function offeredSamplers() {
+    return limits && limits.samplers ? limits.samplers : [];
+  }
+
+  // An explicit sampler that runs exactly as the model's own (same method, and
+  // it ignores Karras) is not listed; its id stands for 'auto'.
+  function canonicalSampler(id) {
+    var modelSampler = limits && limits.model_sampler;
+    return modelSampler && id === modelSampler.id && !usesKarras(id) ? 'auto' : id;
+  }
+
+  function defaultSamplerId() {
+    return canonicalSampler(defaults.sampler || 'auto');
+  }
+
+  // The sampler the select shows ('auto': the model's own).
+  function shownSamplerId() {
+    return chosenSampler || defaultSamplerId();
+  }
+
+  function samplerOf(id) {
+    var modelSampler = limits && limits.model_sampler;
+    var lookupId = id === 'auto' && modelSampler ? modelSampler.id : id;
+    return offeredSamplers().filter(function (sampler) {
+      return sampler.id === lookupId;
+    })[0] || null;
+  }
+
+  function usesKarras(id) {
+    var sampler = samplerOf(id);
+    return Boolean(sampler && sampler.uses_karras_sigmas);
+  }
+
+  // What the server applies without "karras_sigmas": the default sampler's
+  // Karras default, for another sampler the model's own setting.
+  function defaultKarras(id) {
+    if (!usesKarras(id)) {
+      return false;
+    }
+    if (id === defaultSamplerId()) {
+      return Boolean(defaults.karras_sigmas);
+    }
+    return Boolean(limits.model_sampler && limits.model_sampler.karras_sigmas);
+  }
+
+  // The Karras choice belongs to the sampler it was made for; one equal to
+  // the default is no choice.
+  function normalizeKarras() {
+    if (karrasOverride !== null && (canonicalSampler(karrasSampler) !== shownSamplerId() ||
+        karrasOverride === defaultKarras(shownSamplerId()))) {
+      karrasOverride = null;
+    }
+    if (karrasOverride === null) {
+      karrasSampler = '';
+    }
+  }
+
+  function samplerLabel(id) {
+    var modelSampler = limits && limits.model_sampler;
+    var isDefault = id === defaultSamplerId();
+    if (id !== 'auto') {
+      return samplerOf(id).name + (isDefault ? ' (default)' : '');
+    }
+    if (!modelSampler) {
+      return "Model's own" + (isDefault ? ' (default)' : '');
+    }
+    return isDefault ? "Model's own: " + modelSampler.name + ' (default)'
+      : "Model's own (" + modelSampler.name + ')';
+  }
+
+  function showKarras() {
+    var id = shownSamplerId();
+    var isUsed = usesKarras(id);
+    var help = 'Spends more of the steps on fine detail.';
+    var modelSampler = limits && limits.model_sampler;
+    var notice = id === 'auto' && modelSampler && modelSampler.notice ? modelSampler.notice : '';
+    karrasBox.disabled = !isUsed;
+    karrasBox.checked = isUsed && (karrasOverride !== null ? karrasOverride : defaultKarras(id));
+    if (!isUsed) {
+      help += ' ' + (id !== 'auto' ? samplerOf(id).name : modelSampler ? modelSampler.name
+        : "The model's own sampler") + ' does not use it.';
+    }
+    webui.setTextIfChanged(byId('image-karras-help'), help);
+    webui.setTextIfChanged(byId('image-sampler-notice'), notice
+      ? "This model's own settings ask for more than this program does (" + notice + ').' : '');
+    byId('image-sampler-notice').hidden = notice === '';
+  }
+
+  // The select: the model's own first, then the offered samplers; hidden
+  // for a model without a sampler choice.
+  function renderSamplers() {
+    var offered = offeredSamplers();
+    byId('image-sampler-box').hidden = offered.length === 0;
+    if (offered.length === 0) {
+      return;
+    }
+    if (chosenSampler !== '') {
+      var id = canonicalSampler(chosenSampler);
+      var isOffered = id === 'auto' || offered.some(function (sampler) {
+        return sampler.id === id;
+      });
+      chosenSampler = isOffered && id !== defaultSamplerId() ? id : '';
+      if (!isOffered && reusedSamplerName !== '') {
+        var note = byId('image-reuse-note');
+        webui.setTextIfChanged(note, 'This image was made with ' + reusedSamplerName +
+          ', which is no longer offered; Sampler under Advanced was set to the default.');
+        note.hidden = false;
+        webui.announce(note.textContent);
+      }
+    }
+    reusedSamplerName = '';
+    normalizeKarras();
+    var samplersKey = JSON.stringify([offered, limits.model_sampler, defaults.sampler, defaults.karras_sigmas]);
+    if (samplersKey !== shownSamplersKey) {
+      shownSamplersKey = samplersKey;
+      samplerSelect.textContent = '';
+      ['auto'].concat(offered.map(function (sampler) { return sampler.id; })).forEach(function (id) {
+        if (id !== 'auto' && canonicalSampler(id) === 'auto') {
+          return;
+        }
+        var option = document.createElement('option');
+        option.value = id;
+        option.textContent = samplerLabel(id);
+        samplerSelect.appendChild(option);
+      });
+    }
+    samplerSelect.value = shownSamplerId();
+    showKarras();
+  }
+
+  samplerSelect.addEventListener('change', function () {
+    chosenSampler = samplerSelect.value === defaultSamplerId() ? '' : samplerSelect.value;
+    normalizeKarras();
+    showKarras();
+  });
+  karrasBox.addEventListener('change', function () {
+    karrasOverride = karrasBox.checked;
+    karrasSampler = shownSamplerId();
+    normalizeKarras();
+  });
+
+  // ------------------------------------------------------------ form
+
   // Sizes, box ranges and the placeholders.
   function applyEntry(entry) {
     if (!entry || !entry.limits) {
@@ -101,6 +254,7 @@
     defaults = entry.defaults || {};
     renderSizes(entry);
     advanced.applyLimits(limits, defaults);
+    renderSamplers();
     byId('image-negative-prompt-box').hidden = !limits.negative_prompt;
   }
 
@@ -125,7 +279,10 @@
     return advanced.read({
       prompt: promptBox.value,
       negativePrompt: negativeBox.value,
-      size: size ? size.value : wantedSize
+      size: size ? size.value : wantedSize,
+      sampler: chosenSampler,
+      karras: karrasOverride === null ? '' : karrasOverride,
+      karrasSampler: karrasSampler
     });
   }
 
@@ -139,7 +296,18 @@
     if (typeof values.size === 'string' && values.size !== '' && !checkSize(values.size)) {
       wantedSize = values.size;
     }
-    advanced.write(values, negativeBox.value.trim() !== '');
+    if (typeof values.sampler === 'string') {
+      chosenSampler = values.sampler;
+    }
+    if (typeof values.karras === 'boolean' || values.karras === '') {
+      karrasOverride = values.karras === '' ? null : values.karras;
+      karrasSampler = typeof values.karrasSampler === 'string' ? values.karrasSampler : '';
+    }
+    reusedSamplerName = values.reusedSamplerName || '';
+    if (limits) {
+      renderSamplers();
+    }
+    advanced.write(values, negativeBox.value.trim() !== '' || chosenSampler !== '' || karrasOverride !== null);
   }
 
   function validate(values) {
@@ -169,6 +337,14 @@
     }
     if (values.negativePrompt.trim() !== '' && !byId('image-negative-prompt-box').hidden) {
       body.negative_prompt = values.negativePrompt;
+    }
+    if (!byId('image-sampler-box').hidden) {
+      if (chosenSampler !== '') {
+        body.sampler = chosenSampler;
+      }
+      if (karrasOverride !== null && !karrasBox.disabled) {
+        body.karras_sigmas = karrasOverride;
+      }
     }
     return advanced.addToBody(values, body);
   }
@@ -203,12 +379,17 @@
       size: sizeValue(info.width || settings.width, info.height || settings.height),
       steps: typeof info.steps === 'number' ? info.steps : (settings.steps || ''),
       guidance: typeof info.guidance === 'number' ? info.guidance : (settings.guidance || ''),
+      // A record from before samplers were recorded ran the model's own.
+      sampler: info.sampler || (info.scheduler ? 'auto' : ''),
+      karras: typeof info.karras_sigmas === 'boolean' ? info.karras_sigmas : '',
+      karrasSampler: info.sampler || '',
+      reusedSamplerName: info.sampler_name || '',
       seedMode: Number.isInteger(info.seed) ? 'fixed' : 'random',
       seed: Number.isInteger(info.seed) ? info.seed : ''
     };
   }
 
-  // "512 × 512 · 25 steps · took 1 min 12 s".
+  // "512 × 512 · 25 steps · DPM++ 2M Karras · took 1 min 12 s".
   function detailText(output) {
     var info = output.info || {};
     var parts = [];
@@ -217,6 +398,9 @@
     }
     if (info.steps) {
       parts.push(info.steps + (info.steps === 1 ? ' step' : ' steps'));
+    }
+    if (info.sampler_name) {
+      parts.push(info.sampler_name + (info.karras_sigmas ? ' Karras' : ''));
     }
     if (typeof info.elapsed_seconds === 'number') {
       parts.push('took ' + webui.formatDuration(info.elapsed_seconds * 1000));

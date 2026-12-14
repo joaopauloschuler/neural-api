@@ -5753,8 +5753,11 @@ function RunWebUISelfTest(): integer;
     Server: TGenerateTestServer;
     FixtureDir, TempRoot, OldCacheDir, Body, ImageDir, FirstId, FirstBytes,
       ErrorCodes, Phases, RandomSeedText, SdDir, QwenDir, QwenTokenizerFile,
-      QwenVaeFile, SdBytes, QwenGuidedBytes, WideBytes, WideRequest: string;
-    JobId, HighestRunningStep, RunningStepCount, PngWidth, PngHeight: integer;
+      QwenVaeFile, SdBytes, QwenGuidedBytes, WideBytes, WideRequest,
+      SdDpmDefaults, SamplerBytes, SamplerRequest, SamplerFailures,
+      DpmBytes: string;
+    JobId, HighestRunningStep, RunningStepCount, PngWidth, PngHeight,
+      SamplerPos: integer;
     PreparingClockMs: int64;
     Output, Info: TJSONObject;
     IsDone, IsFixturePresent, AreAnswersRight, HasPreparingDetail: boolean;
@@ -5785,6 +5788,15 @@ function RunWebUISelfTest(): integer;
       ' ["model_index.json"]}], "sizes": [{"name": "Square", "width": 64,' +
       ' "height": 64}, {"name": "Wide", "width": 64, "height": 32}],' +
       ' "defaults": ' + QwenDefaults + '},' +
+      '{"id": "pico-sd-dpm", "name": "Pico SD DPM", "task": "image", "family":' +
+      ' "stable-diffusion", "description": "d", "recommended": false,' +
+      ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd", "files":' +
+      ' ["model_index.json"]}], "sizes": [{"name": "Square", "width": 16,' +
+      ' "height": 16}], "defaults": ' + SdDpmDefaults + '},' +
+      '{"id": "pico-sd-odd", "name": "Pico SD Odd", "task": "image", "family":' +
+      ' "stable-diffusion", "description": "d", "recommended": false,' +
+      ' "size_bytes": 100000, "sources": [{"repo": "test/pico-sd-odd", "files":' +
+      ' ["model_index.json"]}]},' +
       '{"id": "absent-sd", "name": "Absent SD", "task": "image", "family":' +
       ' "stable-diffusion", "description": "d", "recommended": false,' +
       ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
@@ -5826,6 +5838,16 @@ function RunWebUISelfTest(): integer;
       if Server.JobObject <> nil then
         Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
           Server.JobObject.Get('error', '');
+    end;
+
+    // The PNG of pico SD's "a red cat", 3 steps, seed 7 with the extra JSON
+    // fields Fields; '' when the job failed or a part was read for it.
+    function SamplerImage(const Fields: string): string;
+    begin
+      Result := '';
+      if GenerateImage('{"prompt": "a red cat", "steps": 3, "seed": 7' + Fields +
+        '}', 'done') and (Server.JobObject.Arrays['phases'].Count = 0) then
+        Result := ServedPng(Server.OutputOfJob(), PngWidth, PngHeight);
     end;
 
     // Submits RequestBody, waits until step 2 runs, presses Stop; true when
@@ -5871,6 +5893,7 @@ function RunWebUISelfTest(): integer;
     Check(IsFixturePresent, 'image: the tiny Stable Diffusion and Qwen-Image' +
       ' 2.1 fixtures and a WordPiece tokenizer are in ' + FixtureDir);
     if not IsFixturePresent then exit;
+    SdDpmDefaults := '{"sampler": "dpm++2m", "karras_sigmas": true}';
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-image-%d', [GetProcessID()]);
     OldCacheDir := HubGetCacheDir;
@@ -5878,6 +5901,14 @@ function RunWebUISelfTest(): integer;
     SdDir := ExtractFileDir(HubLocalPath('test/pico-sd', 'model_index.json'));
     QwenDir := ExtractFileDir(HubLocalPath('test/pico-qwen', 'model_index.json'));
     CopyFixtureTree(FixtureDir + 'tiny_sd15', SdDir);
+    // A scheduler the library has no sampler for: it runs DDIM and says so.
+    Body := ExtractFileDir(HubLocalPath('test/pico-sd-odd', 'model_index.json'));
+    CopyFixtureTree(FixtureDir + 'tiny_sd15', Body);
+    WriteTextFile(Body + '/scheduler/scheduler_config.json',
+      '{"_class_name": "KDPM2DiscreteScheduler", "beta_end": 0.012,' +
+      ' "beta_schedule": "scaled_linear", "beta_start": 0.00085,' +
+      ' "num_train_timesteps": 1000, "prediction_type": "epsilon",' +
+      ' "steps_offset": 1, "timestep_spacing": "leading"}');
     CopyFixtureTree(FixtureDir + 'tiny_qwenimage21', QwenDir);
     // Test seam: the pico Qwen-Image has no word list; a WordPiece one whose
     // 255 ids fit its 300-id text encoder stands in for Qwen's BPE tokenizer.
@@ -5901,6 +5932,44 @@ function RunWebUISelfTest(): integer;
       CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
       ' "height": 16}]', '{"steps": 1}'))) > 0,
       'image: the catalogue loader refuses Qwen-Image defaults.steps 1');
+    SdDpmDefaults := '{"sampler": "dpm++3m"}';
+    Body := CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
+      ' "height": 16}]', '{}'));
+    SdDpmDefaults := '{"sampler": "ddim", "karras_sigmas": true}';
+    ErrorCodes := CatalogueError(ImageCatalogueText('[{"name": "Square",' +
+      ' "width": 16, "height": 16}]', '{}'));
+    SdDpmDefaults := '{"karras_sigmas": true}';
+    Check((Pos('field "defaults", "sampler" must be "auto", "dpm++2m", "euler",' +
+      ' "ddim" or "pndm".', Body) > 0) and
+      (Pos('field "defaults", "karras_sigmas" true needs a "sampler" that uses' +
+      ' Karras sigmas: "dpm++2m" or "euler".',
+      ErrorCodes) > 0) and (Pos('"karras_sigmas" true needs a "sampler"',
+      CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
+      ' "height": 16}]', '{}'))) > 0),
+      'image: the catalogue loader refuses an unknown defaults.sampler and' +
+      ' defaults.karras_sigmas true with DDIM or with the model''s own: ' + Body +
+      ' / ' + ErrorCodes);
+    SdDpmDefaults := '{"sampler": "dpm++2m", "karras_sigmas": true}';
+    Check(Pos('fields "defaults", "sampler" and "karras_sigmas" do not belong to' +
+      ' family "qwen-image-2.1", which has no sampler choice.',
+      CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
+      ' "height": 16}]', '{"sampler": "euler"}'))) > 0,
+      'image: the catalogue loader refuses a sampler default for Qwen-Image');
+    SdDpmDefaults := '{"sampler": "euler-a"}';
+    Body := CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
+      ' "height": 16}]', '{}'));
+    SdDpmDefaults := '{"sampler": "dpm++2m-sde", "karras_sigmas": true}';
+    ErrorCodes := CatalogueError(ImageCatalogueText('[{"name": "Square",' +
+      ' "width": 16, "height": 16}]', '{}'));
+    SdDpmDefaults := '{"karras_sigmas": false}';
+    Check((Pos('field "defaults", "sampler" must be', Body) > 0) and
+      (Pos('field "defaults", "sampler" must be', ErrorCodes) > 0) and
+      (CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
+      ' "height": 16}]', '{}')) = ''),
+      'image: the catalogue loader refuses Euler a and DPM++ 2M SDE as a default' +
+      ' sampler (not offered), and accepts defaults.karras_sigmas false without' +
+      ' a sampler');
+    SdDpmDefaults := '{"sampler": "dpm++2m", "karras_sigmas": true}';
     Catalogue.LoadFromJSONText(ImageCatalogueText('[{"name": "Square", "width":' +
       ' 16, "height": 16}, {"name": "Wide", "width": 32, "height": 16}]',
       '{"steps": 2}'), 'image-test.json');
@@ -5917,11 +5986,38 @@ function RunWebUISelfTest(): integer;
         ' "side_min" : 2, "side_max" : 32, "pixels_max" : 512, "steps_min" : 1,' +
         ' "steps_max" : 100, "guidance_min" : ', Body) > 0) and
         (Pos('"defaults" : { "steps" : 25, "guidance" : 7.5000000000000000E+000,' +
-        ' "width" : 16, "height" : 16 }', Body) > 0),
+        ' "width" : 16, "height" : 16, "sampler" : "auto", "karras_sigmas" :' +
+        ' false }', Body) > 0),
         'image: GET /api/checkpoints/<id> gives the pico SD limits (side multiple 2' +
         ' from its VAE config, sides to twice its native 16 and pixels to twice' +
         ' 16 x 16) and defaults (25 steps, guidance 7.5, the first size)');
+      Check(Pos('"samplers" : [{ "id" : "dpm++2m", "name" : "DPM++ 2M",' +
+        ' "uses_karras_sigmas" : true }, { "id" : "euler", "name" : "Euler",' +
+        ' "uses_karras_sigmas" : true }, { "id" : "ddim", "name" : "DDIM",' +
+        ' "uses_karras_sigmas" : false }, { "id" : "pndm", "name" : "PNDM",' +
+        ' "uses_karras_sigmas" : false }], "model_sampler" : { "id" : "ddim",' +
+        ' "name" : "DDIM", "karras_sigmas" : false, "notice" : "" } }', Body) > 0,
+        'image: the pico SD details offer four samplers (no Euler a, DPM++ 2M' +
+        ' SDE or LCM) and name the' +
+        ' model''s own, DDIM from its scheduler config; its defaults are the' +
+        ' model''s own ("auto") without Karras sigmas: ' + Body);
+      Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
+      Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
+        ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
+        ' "dpm++2m", "karras_sigmas" : true }', Body) > 0,
+        'image: an entry whose catalogue defaults name DPM++ 2M with Karras' +
+        ' sigmas reports them as its defaults: ' + Body);
+      Body := Server.Call('GET', '/api/checkpoints/pico-sd-odd', '');
+      Check(Pos('"model_sampler" : { "id" : "ddim", "name" : "DDIM",' +
+        ' "karras_sigmas" : false, "notice" : "scheduler \"KDPM2DiscreteScheduler\"' +
+        ' has no sampler here; sampling with DDIM" }', Body) > 0,
+        'image: a scheduler config the library has no sampler for runs DDIM' +
+        ' as the model''s own, and the details carry the library''s notice: ' +
+        Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
+      Check((Pos('"samplers" : [] }', Body) > 0) and (Pos('"model_sampler"',
+        Body) = 0) and (Pos('"sampler" :', Body) = 0),
+        'image: the Qwen-Image details offer no sampler: ' + Body);
       Check((Pos('"negative_prompt_needs_guidance" : true, "size_multiple" : 32,' +
         ' "side_min" : 32, "side_max" : 2048, "pixels_max" : 2097152,' +
         ' "steps_min" : 2,', Body) > 0) and
@@ -5976,6 +6072,31 @@ function RunWebUISelfTest(): integer;
         ' 400 wrong_model, 409 model_not_downloaded, 400 invalid_model',
         'image: POST /api/image refuses bad requests on the HTTP thread: ' +
         ErrorCodes);
+      ErrorCodes := Server.Refusal('/api/image', '{"prompt": "x", "sampler":' +
+        ' "dpm++3m"}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "sampler": 5}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "sampler": "lcm"}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "sampler": "euler-a"}') +
+        ', ' + Server.Refusal('/api/image', '{"prompt": "x", "sampler":' +
+        ' "dpm++2m-sde", "karras_sigmas": true}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "karras_sigmas": "yes"}') +
+        ', ' + Server.Refusal('/api/image', '{"prompt": "x", "sampler": "ddim",' +
+        ' "karras_sigmas": true}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "karras_sigmas": true}') +
+        ', ' + Server.Refusal('/api/image', '{"prompt": "x", "model":' +
+        ' "pico-qwen", "sampler": "euler"}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "model": "pico-qwen",' +
+        ' "karras_sigmas": false}');
+      Check(ErrorCodes = '400 sampler_unknown, 400 sampler_unknown,' +
+        ' 400 sampler_unknown, 400 sampler_unknown, 400 sampler_unknown,' +
+        ' 400 karras_sigmas_invalid,' +
+        ' 400 karras_sigmas_unused, 400 karras_sigmas_unused,' +
+        ' 400 sampler_not_offered, 400 sampler_not_offered',
+        'image: POST /api/image refuses an unknown sampler (LCM, Euler a and' +
+        ' DPM++ 2M SDE are not offered),' +
+        ' a karras_sigmas that is not true or false, Karras sigmas with DDIM or' +
+        ' with the model''s own (DDIM), and any sampler field for Qwen-Image: ' +
+        ErrorCodes);
       Check(Server.JobSystem.Jobs.Count() = 0, 'image: no refused request made a job');
 
       // Stable Diffusion: the pico checkpoint, 3 DDIM steps.
@@ -6025,6 +6146,88 @@ function RunWebUISelfTest(): integer;
         (Server.JobObject.Arrays['phases'].Count = 0),
         'image: the same seed again gives identical PNG bytes with no load;' +
         ' null fields mean the defaults ' + Phases);
+
+      // Samplers on the kept pipeline: no part is read for a change.
+      Check((SdBytes <> '') and (SamplerImage(', "sampler": "auto"') = SdBytes) and
+        (SamplerImage(', "sampler": "ddim", "karras_sigmas": false') = SdBytes),
+        'image: "auto" and DDIM (pico SD''s own) give the default image byte for' +
+        ' byte ' + Phases);
+      Body := '';
+      SamplerFailures := '';
+      for SamplerPos := 0 to High(csWebUIOfferedSamplerIds) do
+        if csWebUIOfferedSamplerIds[SamplerPos] <> 'ddim' then
+        begin
+          SamplerRequest := ', "sampler": "' + csWebUIOfferedSamplerIds[SamplerPos] +
+            '"';
+          SamplerBytes := SamplerImage(SamplerRequest);
+          if (SamplerBytes = '') or (SamplerBytes = SdBytes) or
+            (SamplerImage(SamplerRequest) <> SamplerBytes) or
+            (Pos(SamplerBytes, Body) > 0) then
+            SamplerFailures := SamplerFailures + ' ' +
+              csWebUIOfferedSamplerIds[SamplerPos];
+          Body := Body + SamplerBytes;
+        end;
+      Check((SdBytes <> '') and (SamplerFailures = ''), 'image: DPM++ 2M,' +
+        ' Euler and PNDM each make an image other than the' +
+        ' default and than each other, the same again for the same seed, and' +
+        ' switch without reading a part; failed:' + SamplerFailures + ' ' + Phases);
+      SamplerBytes := SamplerImage(', "sampler": "euler", "karras_sigmas": true');
+      Body := SamplerImage(', "sampler": "dpm++2m", "karras_sigmas": true');
+      DpmBytes := SamplerImage(', "sampler": "dpm++2m"');
+      Check((SamplerBytes <> '') and (Body <> '') and (DpmBytes <> '') and
+        (SamplerBytes <> SamplerImage(', "sampler": "euler", "karras_sigmas":' +
+        ' false')) and (Body <> DpmBytes) and
+        (SamplerImage(', "sampler": "dpm++2m", "karras_sigmas": true') = Body),
+        'image: Karras sigmas on and off give other images with Euler and with' +
+        ' DPM++ 2M; the same again for the same seed ' + Phases);
+      Output := Server.OutputOfJob();
+      Check((Output <> nil) and (Output.Objects['info'].Get('sampler', '') =
+        'dpm++2m') and (Output.Objects['info'].Get('sampler_name', '') =
+        'DPM++ 2M') and Output.Objects['info'].Get('karras_sigmas', false) and
+        (Output.Objects['info'].Get('step_count', 0) = 3) and
+        (Output.Objects['settings'].AsJSON = '{ "prompt" : "a red cat", "width"' +
+        ' : 16, "height" : 16, "steps" : 3, "seed" : 7, "sampler" : "dpm++2m",' +
+        ' "karras_sigmas" : true }'),
+        'image: info names the sampler, its name on the page and the Karras' +
+        ' sigmas; settings keep the fields sent: ' + Output.AsJSON);
+      IsDone := GenerateImage('{"prompt": "a red cat", "steps": 3, "seed": 7,' +
+        ' "sampler": "pndm"}', 'done');
+      Check(IsDone and (Server.OutputOfJob().Objects['info'].Get('sampler', '') =
+        'pndm') and not Server.OutputOfJob().Objects['info'].Get('karras_sigmas',
+        true) and (Server.OutputOfJob().Objects['info'].Get('step_count', 0) = 4),
+        'image: PNDM records karras_sigmas false and runs one step more than' +
+        ' asked ' + Phases);
+      IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-sd-dpm",' +
+        ' "steps": 3, "seed": 7}', 'done');
+      Check(IsDone and (Server.OutputOfJob().Objects['info'].Get('sampler', '') =
+        'dpm++2m') and Server.OutputOfJob().Objects['info'].Get('karras_sigmas',
+        false) and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = Body) and
+        (Server.OutputOfJob().Objects['settings'].Find('sampler') = nil),
+        'image: a request without a sampler runs the entry''s default (DPM++ 2M' +
+        ' with Karras sigmas): the same image as asking for it ' + Phases);
+      IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-sd-dpm",' +
+        ' "steps": 3, "seed": 7, "sampler": "auto"}', 'done');
+      Check(IsDone and (Server.OutputOfJob().Objects['info'].Get('sampler', '') =
+        'ddim') and not Server.OutputOfJob().Objects['info'].Get('karras_sigmas',
+        true) and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) = SdBytes),
+        'image: "auto" on that entry runs the model''s own DDIM without the' +
+        ' entry''s Karras default ' + Phases);
+      IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-sd-dpm",' +
+        ' "steps": 3, "seed": 7, "sampler": "euler"}', 'done');
+      Check(IsDone and (Server.OutputOfJob().Objects['info'].Get('sampler', '') =
+        'euler') and not Server.OutputOfJob().Objects['info'].Get('karras_sigmas',
+        true), 'image: Euler on that entry keeps the model''s own Karras setting' +
+        ' (off), not the default sampler''s ' + Phases);
+      IsDone := GenerateImage('{"prompt": "a red cat", "model": "pico-sd-dpm",' +
+        ' "steps": 3, "seed": 7, "karras_sigmas": false}', 'done');
+      Check(IsDone and (Server.OutputOfJob().Objects['info'].Get('sampler', '') =
+        'dpm++2m') and not Server.OutputOfJob().Objects['info'].Get('karras_sigmas',
+        true) and (ServedPng(Server.OutputOfJob(), PngWidth, PngHeight) =
+        DpmBytes), 'image: karras_sigmas false on that entry runs its default' +
+        ' DPM++ 2M without Karras sigmas: the image of pico SD''s DPM++ 2M ' +
+        Phases);
+      // Back to pico SD for the checks below, which expect it loaded.
+      GenerateImage(csSevenSeedRequest, 'done');
 
       IsDone := GenerateImage('{"prompt": "a red cat", "steps": 3, "seed": 7,' +
         ' "negative_prompt": "blurry"}', 'done');
