@@ -860,6 +860,7 @@ type
     procedure TestGemma4ChatPrefillWindowInt8Parity;
     procedure TestGemma4ChatPrefillWindowOpenCLParity;
     procedure TestGemma4ChatPrefillWindowInt4Parity;
+    procedure TestGemma4KVSharedCache;
     procedure TestGemma4SplitPLETable;
     procedure TestGemma4Int8Weights;
     procedure TestGemma4SaveLoadRoundTrip;
@@ -869,6 +870,7 @@ type
     procedure TestGemma4MultimodalWindowedPrefill;
     procedure TestEmbeddingRowOverridesOneShot;
     procedure TestGemma4MultimodalOpenCL;
+    procedure TestGemma4ChatAttachments;
     procedure TestDebertaV2ConfigFromJSONFile;
     procedure TestDebertaV2HiddenStateParity;
     procedure TestDebertaV2SeqClassificationParity;
@@ -20351,6 +20353,268 @@ begin
   end;
 end;
 
+// TChatEngine with attachments on the tiny_gemma4mm checkpoint: a picture
+// and a sound clip go in as one placeholder id each and come out as the
+// oracle's reply (towers + Gemma4StreamPrefill + greedy steps). The cache is
+// keyed by content: the same attachments again resume the whole prompt and
+// encode nothing, another picture diverges at its first row, another clip
+// at its first row with the picture in the reused prefix never re-encoded.
+// A conversation slot resumes a picture's conversation after another one
+// ran; the windowed prefill gives the same ids; markers and attachments that
+// do not pair up are refused. Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4ChatAttachments;
+const
+  MaxNew = 6;
+  Prompt: array[0..8] of integer = (2, 5, 7, 13, 9, 14, 4, 11, 6);
+var
+  Cfg: TGemma4MultimodalConfig;
+  TextCfg: TGemma4Config;
+  Dir: string;
+  ImgA, ImgB, WaveA, WaveB: TNNetVolume;
+  Engine, Fresh: TChatEngine;
+  KeyIds: TNeuralIntegerArray;
+  i: integer;
+  Raised: boolean;
+
+  // The oracle: towers, the expanded prompt, its prefill and greedy steps.
+  procedure Oracle(Img, Wave: TNNetVolume; out Ids, Gen: TNeuralIntegerArray);
+  var
+    Reader: TNNetSafeTensorsReader;
+    Vision: TGemma4VisionTower;
+    Audio: TGemma4AudioTower;
+    Patches, Mel, VisTok, AudTok, StepIn: TNNetVolume;
+    PosX, PosY: TNeuralIntegerArray;
+    Mask: TNeuralBooleanArray;
+    NN: TNNet;
+    Dec: TNNetStreamingDecoder;
+    k, NumSoft, ICur, ACur: integer;
+  begin
+    Patches := TNNetVolume.Create; Mel := TNNetVolume.Create;
+    VisTok := TNNetVolume.Create; AudTok := TNNetVolume.Create;
+    StepIn := TNNetVolume.Create(1, 1, 1);
+    Vision := nil; Audio := nil; NN := nil; Dec := nil;
+    Reader := CreatePretrainedTensorReader(
+      FixturePath('tiny_gemma4mm.safetensors'));
+    try
+      Vision := TGemma4VisionTower.Create(Reader, Cfg);
+      Audio := TGemma4AudioTower.Create(Reader, Cfg);
+      FreeAndNil(Reader);
+      Gemma4PreprocessImage(Img, Cfg.Vision.PatchSize,
+        Cfg.VisionSoftTokensPerImage, Cfg.Vision.PoolingKernelSize, Patches,
+        PosX, PosY, NumSoft);
+      Vision.Encode(Patches, PosX, PosY, VisTok);
+      Gemma4AudioLogMel(Wave, Mel, Mask);
+      Audio.Encode(Mel, Mask, AudTok);
+      Ids := [2, 5, 7, Cfg.BoiTokenId];
+      for k := 1 to VisTok.SizeX do Ids := Concat(Ids, [Cfg.ImageTokenId]);
+      Ids := Concat(Ids, [Cfg.EoiTokenId, 9, Cfg.BoaTokenId]);
+      for k := 1 to AudTok.SizeX do Ids := Concat(Ids, [Cfg.AudioTokenId]);
+      Ids := Concat(Ids, [Cfg.EoaTokenId, 4, 11, 6]);
+      NN := BuildGemma4FromSafeTensorsEx(
+        FixturePath('tiny_gemma4mm.safetensors'), TextCfg, {SeqLen=}1,
+        {pTrainable=}false, FixturePath('tiny_gemma4mm_config.json'));
+      Dec := TNNetStreamingDecoder.Create(NN, Length(Ids) + MaxNew + 1);
+      ICur := 0;
+      ACur := 0;
+      Gemma4StreamPrefill([Dec], Ids, 0, Cfg, VisTok, AudTok, ICur, ACur);
+      SetLength(Gen, 0);
+      for k := 0 to MaxNew - 1 do
+      begin
+        Gen := Concat(Gen, [Dec.Output().GetClassOnPixel(0, 0)]);
+        StepIn.FData[0] := Gen[k];
+        Dec.StepForward(StepIn, Length(Ids) + k);
+      end;
+    finally
+      Dec.Free; NN.Free; Vision.Free; Audio.Free; Reader.Free;
+      Patches.Free; Mel.Free; VisTok.Free; AudTok.Free; StepIn.Free;
+    end;
+  end;
+
+  // The last user message is taken to end before id 7 (11): past both
+  // attachments, so a conversation slot can resume there.
+  function Turn(E: TChatEngine; Img, Wave: TNNetVolume): string;
+  begin
+    Result := E.GenerateFromIdsWithAttachments(Prompt,
+      [ChatAttachment(cakImage, Img), ChatAttachment(cakAudio, Wave)], E.Opt,
+      {SystemPromptTokenCount=}0, {LastUserTokenCount=}7);
+  end;
+
+  // E's last turn against the oracle of (Img, Wave): the cached prompt has
+  // the oracle's ids, a negative key at every placeholder, and the reply's
+  // ids follow (the last reply id is never fed, so never cached).
+  procedure CheckTurn(E: TChatEngine; Img, Wave: TNNetVolume;
+    const What: string);
+  var
+    Ids, Gen: TNeuralIntegerArray;
+    k, Len: integer;
+  begin
+    Oracle(Img, Wave, Ids, Gen);
+    Len := Length(Ids);
+    AssertEquals(What + ': prompt tokens', Len, E.LastPromptTokens);
+    AssertTrue(What + ': a reply', E.LastCompletionTokens >= 1);
+    AssertEquals(What + ': cached ids', Len + E.LastCompletionTokens - 1,
+      Length(E.CachedTokens));
+    for k := 0 to Len - 1 do
+      if (Ids[k] = Cfg.ImageTokenId) or (Ids[k] = Cfg.AudioTokenId) then
+        AssertTrue(What + ': key at placeholder ' + IntToStr(k),
+          E.CachedTokens[k] < 0)
+      else
+        AssertEquals(What + ': prompt id ' + IntToStr(k), Ids[k],
+          E.CachedTokens[k]);
+    for k := 0 to E.LastCompletionTokens - 2 do
+      AssertEquals(What + ': reply id ' + IntToStr(k), Gen[k],
+        E.CachedTokens[Len + k]);
+  end;
+
+  function FirstKeyAt(E: TChatEngine): integer;
+  begin
+    Result := 0;
+    while (Result < Length(E.CachedTokens)) and
+      (E.CachedTokens[Result] >= 0) do Inc(Result);
+  end;
+
+  function FirstAudioKeyAt(E: TChatEngine): integer;
+  begin
+    // past the image rows and its end marker
+    Result := FirstKeyAt(E);
+    while E.CachedTokens[Result] < 0 do Inc(Result);
+    while E.CachedTokens[Result] >= 0 do Inc(Result);
+  end;
+
+begin
+  Cfg := ReadGemma4MultimodalConfigFromJSONFile(
+    FixturePath('tiny_gemma4mm_config.json'));
+  AssertEquals('fixture image id', 13, Cfg.ImageTokenId);
+  AssertEquals('fixture audio id', 14, Cfg.AudioTokenId);
+  // a 30x20 test pattern, a variant with one pixel changed, a 0.37 s
+  // two-tone clip and one with another tone
+  ImgA := TNNetVolume.Create(30, 20, 3);
+  for i := 0 to ImgA.Size - 1 do ImgA.FData[i] := (i * 37) mod 256;
+  ImgB := TNNetVolume.Create;
+  ImgB.Copy(ImgA);
+  ImgB.FData[100] := 255 - ImgB.FData[100];
+  WaveA := TNNetVolume.Create(5920, 1, 1);
+  WaveB := TNNetVolume.Create(5920, 1, 1);
+  for i := 0 to WaveA.Size - 1 do
+  begin
+    WaveA.FData[i] := 0.4 * Sin(2 * Pi * 440 * i / 16000) +
+      0.2 * Sin(2 * Pi * 97 * i / 16000);
+    WaveB.FData[i] := 0.4 * Sin(2 * Pi * 660 * i / 16000);
+  end;
+  Dir := MakeChatModelDir('gemma4mm');
+  Engine := nil;
+  Fresh := nil;
+  try
+    FNotices := '';
+    Engine := NewChatSlotEngine(Dir, 256, 2,
+      ['--max-new-tokens', IntToStr(MaxNew)]);
+    AssertTrue('attachments on', Engine.HasMM);
+    AssertTrue('attachments announced', Pos('[attachments:', FNotices) > 0);
+    // the test tokenizer has no <|image|>: ids only
+    AssertFalse('markers need the checkpoint tokenizer', Engine.MMMarkersOK);
+
+    // turn 1: picture A, clip A, against the oracle
+    Turn(Engine, ImgA, WaveA);
+    CheckTurn(Engine, ImgA, WaveA, 'A+A');
+    AssertEquals('turn 1 encodes both', 2, Engine.LastEncodedAttachments);
+    AssertTrue('towers loaded once', Pos('vision tower loaded', FNotices) > 0);
+
+    // the same again: the whole prompt but its last id comes from the cache
+    Turn(Engine, ImgA, WaveA);
+    CheckTurn(Engine, ImgA, WaveA, 'A+A again');
+    AssertEquals('same attachments resumed', Engine.LastPromptTokens - 1,
+      Engine.LastReusedTokens);
+    AssertEquals('nothing encoded on a resume', 0,
+      Engine.LastEncodedAttachments);
+
+    // picture B: one pixel off - the cache must stop at its first row
+    Turn(Engine, ImgB, WaveA);
+    CheckTurn(Engine, ImgB, WaveA, 'B+A');
+    AssertEquals('another picture diverges at its first row',
+      FirstKeyAt(Engine), Engine.LastPrefixTokens);
+    AssertEquals('both encoded after the picture', 2,
+      Engine.LastEncodedAttachments);
+
+    // clip B with picture B: the picture is in the reused prefix
+    Turn(Engine, ImgB, WaveB);
+    CheckTurn(Engine, ImgB, WaveB, 'B+B');
+    AssertEquals('another clip diverges at its first row',
+      FirstAudioKeyAt(Engine), Engine.LastPrefixTokens);
+    AssertEquals('only the clip encoded', 1, Engine.LastEncodedAttachments);
+
+    // A+A again: its conversation was saved to a slot when B+A left it
+    Turn(Engine, ImgA, WaveA);
+    CheckTurn(Engine, ImgA, WaveA, 'A+A from its slot');
+    AssertEquals('resumed from the slot', Ord(crrSlot),
+      Ord(Engine.LastResumeRoute));
+    AssertEquals('slot resume encodes nothing', 0,
+      Engine.LastEncodedAttachments);
+    // the last-user count moved past both expansions
+    AssertEquals('slot point at id 7 of the prompt as given',
+      Engine.LastPromptTokens - 2, Engine.LastReusedTokens);
+
+    // the windowed prefill gives the same ids
+    Fresh := NewChatSlotEngine(Dir, 256, 0, ['--max-new-tokens',
+      IntToStr(MaxNew), '--prefill-window', '8', '--prefill-tail-window', '3']);
+    Turn(Fresh, ImgB, WaveB);
+    CheckTurn(Fresh, ImgB, WaveB, 'windowed B+B');
+    AssertTrue('windows used', Fresh.LastPrefillWindows > 0);
+    AssertEquals('windows of 8', Fresh.LastPrefillTokens div 8,
+      Fresh.LastPrefillWindows);
+    AssertEquals('tail windows of 3', (Fresh.LastPrefillTokens mod 8) div 3,
+      Fresh.LastPrefillTailWindows);
+
+    // markers and attachments that do not pair up are refused
+    Raised := false;
+    try
+      Fresh.GenerateFromIdsWithAttachments(Prompt,
+        [ChatAttachment(cakAudio, WaveA), ChatAttachment(cakImage, ImgA)],
+        Fresh.Opt);
+    except
+      on E: ENeuralChatError do Raised := true;
+    end;
+    AssertTrue('attachments out of order refused', Raised);
+    Raised := false;
+    try
+      Fresh.GenerateFromIdsWithAttachments(Prompt,
+        [ChatAttachment(cakImage, ImgA)], Fresh.Opt);
+    except
+      on E: ENeuralChatError do Raised := true;
+    end;
+    AssertTrue('a marker without its attachment refused', Raised);
+    Raised := false;
+    try
+      Fresh.GenerateFromIdsWithAttachments(Prompt,
+        [ChatAttachment(cakImage, ImgA), ChatAttachment(cakAudio, WaveA),
+         ChatAttachment(cakAudio, WaveA)], Fresh.Opt);
+    except
+      on E: ENeuralChatError do Raised := true;
+    end;
+    AssertTrue('an attachment without its marker refused', Raised);
+    // a refused call leaves the cache usable
+    Turn(Fresh, ImgB, WaveB);
+    CheckTurn(Fresh, ImgB, WaveB, 'after the refusals');
+    // and an attachment key fed without its attachment is refused (the
+    // changed second id makes the prefill reach the keys)
+    Raised := false;
+    KeyIds := Copy(Fresh.CachedTokens);
+    KeyIds[1] := 8;
+    try
+      Fresh.GenerateFromIds(KeyIds, Fresh.Opt);
+    except
+      on E: ENeuralChatError do Raised := true;
+    end;
+    AssertTrue('a key without its attachment refused', Raised);
+    AssertEquals('no override left', 0,
+      TNNetEmbedding(Fresh.NN.Layers[1]).PendingRowOverrides());
+  finally
+    Engine.Free;
+    Fresh.Free;
+    RemoveChatModelDir(Dir);
+    ImgA.Free; ImgB.Free; WaveA.Free; WaveB.Free;
+  end;
+end;
+
 // The chat-engine shape: a SeqLen-1 twin borrowing the owner's weights,
 // driven token by token through TNNetStreamingDecoder's KV cache - checks
 // the sliding window, proportional RoPE offsets and the KV-shared layers'
@@ -20757,6 +21021,216 @@ begin
   // int4 weights: the twins link NN's int4 tables (QuantizeWeightsInt4 runs
   // on NN before the twins are built)
   RunGemma4ChatPrefillWindowParity(['--int4', '--kv-int8', '--serial']);
+end;
+
+// Cross-layer KV sharing in TNNetStreamingDecoder: on tiny_gemma4 (its last
+// two layers reuse the K/V of earlier ones) those layers read their source
+// layer's cache instead of holding a copy. Steps, windows, parallel and int8
+// forwards, snapshots (also restored across shared and unshared sessions)
+// and truncation give the logits of one cache per layer bit for bit; the
+// cache bytes drop, and an alias refuses cache-state operations of its own.
+// Coded by Claude (AI).
+procedure TTestNeuralPretrained.TestGemma4KVSharedCache;
+const
+  Ids: array[0..11] of integer = (1, 5, 7, 2, 9, 3, 11, 4, 6, 8, 10, 12);
+var
+  Owner, A1, B1, A4, B4: TNNet;
+  Config, TwinCfg: TGemma4Config;
+  SA1, SB1, SA4, SB4, SX: TNNetStreamingDecoder;
+  SnapA, SnapB: TNNetDecoderSessionSnapshot;
+  StepIn, WinIn, K, V: TNNetVolume;
+  Rec: array[0..11] of TNNetVolume;
+  Alias: TNNetFusedSDPA;
+  p, i: integer;
+  BytesA, BytesB: int64;
+  Raised: boolean;
+
+  function Twin(SeqLen: integer): TNNet;
+  begin
+    TwinCfg := Config;
+    Result := BuildGemma4FromSafeTensorsWithConfig(
+      FixturePath('tiny_gemma4.safetensors'), TwinCfg, SeqLen,
+      {pTrainable=}false, {pQuantizeInt8=}false, Owner);
+  end;
+
+  procedure Step(S: TNNetStreamingDecoder; Pos: integer);
+  begin
+    StepIn.FData[0] := Ids[Pos];
+    S.StepForward(StepIn, Pos);
+  end;
+
+  procedure Window(S: TNNetStreamingDecoder; Pos: integer);
+  var
+    j: integer;
+  begin
+    for j := 0 to 3 do WinIn.FData[j] := Ids[Pos + j];
+    S.StepForward(WinIn, Pos);
+  end;
+
+  procedure AssertSame(const What: string; X, Y: TNNetVolume);
+  var
+    j: integer;
+  begin
+    AssertEquals(What + ' size', Y.Size, X.Size);
+    for j := 0 to X.Size - 1 do
+      if X.FData[j] <> Y.FData[j] then
+        Fail(What + ': logit ' + IntToStr(j) + ' differs (' +
+          FloatToStr(X.FData[j]) + ' vs ' + FloatToStr(Y.FData[j]) + ')');
+  end;
+
+  function CacheBytes(NN: TNNet): int64;
+  var
+    j: integer;
+  begin
+    Result := 0;
+    for j := 0 to NN.Layers.Count - 1 do
+      if NN.Layers[j] is TNNetScaledDotProductAttention then
+        Inc(Result, NN.Layers[j].NonWeightBytes());
+  end;
+
+begin
+  Owner := BuildGemma4FromSafeTensorsEx(
+    FixturePath('tiny_gemma4.safetensors'), Config, {SeqLen=}12,
+    {pTrainable=}false, FixturePath('tiny_gemma4_config.json'));
+  A1 := nil; B1 := nil; A4 := nil; B4 := nil;
+  SA1 := nil; SB1 := nil; SA4 := nil; SB4 := nil;
+  SnapA := nil; SnapB := nil;
+  StepIn := TNNetVolume.Create(1, 1, 1);
+  WinIn := TNNetVolume.Create(4, 1, 1);
+  K := TNNetVolume.Create; V := TNNetVolume.Create;
+  for p := 0 to 11 do Rec[p] := TNNetVolume.Create;
+  try
+    A1 := Twin(1); B1 := Twin(1); A4 := Twin(4); B4 := Twin(4);
+    SA1 := TNNetStreamingDecoder.Create(A1, 16);
+    SA4 := TNNetStreamingDecoder.Create(A4, 16);
+    NeuralShareKVCaches := false;
+    try
+      SB1 := TNNetStreamingDecoder.Create(B1, 16);
+      SB4 := TNNetStreamingDecoder.Create(B4, 16);
+    finally
+      NeuralShareKVCaches := true;
+    end;
+    AssertEquals('shared layers bound', 2, SA1.KVAliasCount());
+    AssertEquals('shared layers bound (window twin)', 2, SA4.KVAliasCount());
+    AssertEquals('opt-out keeps one cache per layer', 0, SB1.KVAliasCount());
+    BytesA := CacheBytes(A1);
+    BytesB := CacheBytes(B1);
+    AssertTrue('the aliases hold no K/V rows: ' + IntToStr(BytesA) + ' < ' +
+      IntToStr(BytesB), BytesA < BytesB);
+    // token by token, recording the unshared logits
+    for p := 0 to 11 do
+    begin
+      Step(SA1, p);
+      Step(SB1, p);
+      Rec[p].Copy(SB1.Output());
+      AssertSame('step ' + IntToStr(p), SA1.Output(), Rec[p]);
+      AssertEquals('alias length follows', SA1.SDPACacheLength(0),
+        SA1.SDPACacheLength(SA1.SDPACount - 1));
+      if p = 5 then
+      begin
+        SnapA := SA1.Snapshot();
+        SnapB := SB1.Snapshot();
+      end;
+    end;
+    // snapshots restored across shared and unshared sessions continue alike
+    SA1.RestoreSnapshot(SnapB);
+    SB1.RestoreSnapshot(SnapA);
+    for p := 6 to 11 do
+    begin
+      Step(SA1, p);
+      AssertSame('shared from unshared snapshot, step ' + IntToStr(p),
+        SA1.Output(), Rec[p]);
+      Step(SB1, p);
+      AssertSame('unshared from shared snapshot, step ' + IntToStr(p),
+        SB1.Output(), Rec[p]);
+    end;
+    // truncation rewinds the owners and the aliases follow
+    SA1.TruncateTo(4);
+    for p := 4 to 11 do
+    begin
+      Step(SA1, p);
+      AssertSame('after TruncateTo, step ' + IntToStr(p), SA1.Output(), Rec[p]);
+    end;
+    // windows of 4 (serial, then parallel), handed to the 1-token sessions
+    SA4.Reset(); SB4.Reset();
+    Window(SA4, 0); Window(SB4, 0);
+    AssertSame('window 0..3', SA4.Output(), SB4.Output());
+    SA4.Parallel := true;
+    Window(SA4, 4); Window(SB4, 4);
+    AssertSame('parallel window 4..7', SA4.Output(), SB4.Output());
+    SA4.SnapshotInto(SnapA);
+    SB4.SnapshotInto(SnapB);
+    SA1.RestoreSnapshot(SnapA);
+    SB1.RestoreSnapshot(SnapB);
+    SA1.Parallel := true;
+    for p := 8 to 11 do
+    begin
+      Step(SA1, p);
+      Step(SB1, p);
+      AssertSame('after windows, parallel step ' + IntToStr(p), SA1.Output(),
+        SB1.Output());
+    end;
+    SA1.Parallel := false;
+    // int8 caches: the aliases read the owners' codes
+    SA1.Reset(); SB1.Reset();
+    SA1.EnableInt8KVCache(); SB1.EnableInt8KVCache();
+    for p := 0 to 11 do
+    begin
+      Step(SA1, p);
+      Step(SB1, p);
+      AssertSame('int8 step ' + IntToStr(p), SA1.Output(), SB1.Output());
+    end;
+    SA1.Reset();
+    SA1.DisableInt8KVCache();
+    // an alias keeps no cache state of its own
+    Alias := nil;
+    for i := 0 to A1.Layers.Count - 1 do
+      if (A1.Layers[i] is TNNetFusedSDPA) and
+         Assigned(TNNetFusedSDPA(A1.Layers[i]).KVCacheOwner) then
+        Alias := TNNetFusedSDPA(A1.Layers[i]);
+    AssertTrue('an alias layer', Assigned(Alias));
+    K.ReSize(1, 1, Alias.KVHeads * Alias.Dk);
+    V.ReSize(1, 1, Alias.KVHeads * Alias.Dk);
+    Raised := false;
+    try
+      Alias.AppendCacheRowsFrom(K, V);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('external rows refused on an alias', Raised);
+    Step(SA1, 0);
+    Raised := false;
+    try
+      SA1.EnableEviction(1, 4);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('eviction refused once a shared session holds tokens', Raised);
+    // an owner cannot be re-armed under its aliases
+    Raised := false;
+    try
+      Alias.KVCacheOwner.BeginIncrementalDecode(16);
+    except
+      on E: Exception do Raised := true;
+    end;
+    AssertTrue('owner re-arm refused while aliases are bound', Raised);
+    // a new session on the same net binds again from scratch
+    SX := TNNetStreamingDecoder.Create(A1, 16);
+    try
+      AssertEquals('rebound in a second session', 2, SX.KVAliasCount());
+      Step(SX, 0);
+      AssertSame('second session, step 0', SX.Output(), Rec[0]);
+    finally
+      SX.Free;
+    end;
+  finally
+    SA1.Free; SB1.Free; SA4.Free; SB4.Free;
+    SnapA.Free; SnapB.Free;
+    A1.Free; B1.Free; A4.Free; B4.Free;
+    for p := 0 to 11 do Rec[p].Free;
+    K.Free; V.Free; StepIn.Free; WinIn.Free;
+    Owner.Free;
+  end;
 end;
 
 // The sentence-transformers head on top of the parity-checked encoder: mean

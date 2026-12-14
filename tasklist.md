@@ -5407,9 +5407,15 @@ the code is wrong is not examined:
         `Gemma4StreamStep`); pico parity
         TestGemma4Multimodal{Preprocess,LogitParity,Streamed} < 1e-4 vs
         float64 HF; example `examples/Gemma4MultimodalChat`.
-  - [ ] Video (frames as images + timestamps) and the multimodal chat
-        path in `neuralchatengine` (attachments per message; the prompt
-        cache must key placeholders by their content).
+  - [x] Multimodal chat path in `neuralchatengine`: attachments per
+        message (`ChatReply(Msgs, Attachments, GenOpt)`, markers in the
+        text), placeholder rows keyed by content hash in the prompt cache
+        (reuse, KV slots, windowed / ladder prefill), towers loaded at
+        first use; ChatTerminal `--image/--audio`, `/image`, `/audio`;
+        ChatServer `image_url` (data: URI) and `input_audio` (wav) parts
+        (`TestGemma4ChatAttachments`). The towers share one clamp scratch
+        (peak RSS of an 1102-token image turn 19.5 -> 14.9 GB).
+  - [ ] Video (frames as images + timestamps).
   - [x] Multimodal prefill in windows wider than 1: `Gemma4StreamPrefill`
         over width-N twins sharing the decoder's weights, the KV state moved
         to the SeqLen-1 session by snapshot (`TestGemma4MultimodalWindowedPrefill`;
@@ -5421,9 +5427,24 @@ the code is wrong is not examined:
         overrides applied by the host gather, OpenCL-safe, no partial
         forward), replacing a split streaming step that could not resume
         when outputs are shared by liveness.
-  - [ ] Thinking mode (enable_thinking) as a cfGemma4 reasoning control.
-  - [ ] KV-shared layers reuse the source layer cache instead of caching
-        their own copy in streaming mode (memory only; output is exact).
+  - [x] Thinking mode (enable_thinking) as a cfGemma4 reasoning control:
+        any reasoning effort but off puts '<|think|>' atop the system turn;
+        the new reDefault effort (the default) keeps each template's HF
+        default, off for Gemma 4 and xhigh for Qwen. The tokenizer keeps the
+        '<|channel>' / '<channel|>' delimiters in the reply
+        (`TNeuralHFTokenizer.KeepOnDecode`), so the next turn's history drops
+        the thought as the template does. MedGemma 2 E4B: thinks, answers,
+        and the second-turn prompt is HF's to the token (41 / 91 ids).
+  - [x] KV-shared layers reuse the source layer cache instead of caching
+        their own copy in streaming mode (memory only; output is exact):
+        TNNetStreamingDecoder binds a TNNetFusedSDPA whose K/V sources are an
+        earlier one's (`CanShareKVCacheOf`) as a KV alias
+        (`BeginIncrementalDecodeSharing`): no K/V storage of its own, its
+        queries scored over the owner's rows (FP32 or int8). Snapshots hold
+        the rows once and restore across shared and unshared sessions;
+        truncation follows the owner; eviction, OpenCL and external appends
+        keep one cache per layer. `NeuralShareKVCaches := false` opts out.
+        `TestGemma4KVSharedCache`: logits bit-identical to one cache per layer.
 - [ ] MiniCPM importer follow-ups (`BuildMiniCPMFromSafeTensors[Ex]` LANDED,
       model_type `minicpm`; OpenBMB μP-style scale_emb / per-sublayer
       scale_depth / dim_model_base logits folds on the core Llama path +
