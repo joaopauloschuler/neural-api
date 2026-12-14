@@ -15,7 +15,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/webui-shell.js` | Screen switching from the URL hash; sets `data-bs-theme` from the system colour mode |
 | `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
 | `client/js/chat.js` | The Chat screen |
-| `client/js/taskscreen.js`, `client/js/speak.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), and the Speak screen; see `README.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak screen and the Music screen; see `README.md` "Task screens" |
 | `client/img/examples/*.svg` | Three placeholder pictures used only by `data-example` elements |
 | `client/vendor/` | Bootstrap and `VENDORED.md` |
 
@@ -166,8 +166,8 @@ checkpoint of the task:
 Phase log (`#chat-phase-log`, `#speak-phase-log`, `#music-phase-log`,
 `#image-phase-log`): append one `<li data-state="running">` per phase and set
 the previous one to `done` (`failed` on error). The first line names the
-checkpoint that the server unloaded, when there was one. At most the last 4
-lines show, in plain words; under each log a closed `<details
+checkpoint that the server unloaded, when there was one, and stays first. At
+most 4 lines show (that line and the last 3, else the last 4), in plain words; under each log a closed `<details
 class="phase-details">` ("Details", `#chat-phase-details`,
 `#speak-phase-details`, `#music-phase-details`, `#image-phase-details`) holds
 the server's own phase lines in a `<pre>`.
@@ -195,7 +195,7 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-storage-reset`, `#chat-storage-reset-button` | Shown with `#chat-error` only when the saved chats could not be read: "Reset chat storage" asks, deletes them and reloads |
 | `#chat-form`, `#chat-input` | Message box; Enter sends, Shift+Enter adds a line; grow the box up to its CSS `max-height` |
 | `#chat-send`, `#chat-stop` | Send is disabled while the box is empty or the state is `missing` / `downloading`. Stop cancels the reply's job on the server, queued, loading, reading or streaming. Focus returns to `#chat-input` after Send, Stop and the end of a reply |
-| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box |
+| `#chat-send-reason` | Reason while Send is disabled for a cause other than an empty box, also a settings box that holds text that is not a number in range ("Top-p in Chat settings must be a number from 0 to 1, or empty for the model's default."; the box keeps a red border and its text until fixed or emptied; the same sentence shows in `#chat-settings-invalid` under the Advanced boxes, since the panel covers the composer) |
 
 Settings, all inside `#chat-settings-form`: `#chat-system-prompt`,
 `#chat-creativity` (range 0 to 1.5, sent as temperature; mirror the value in
@@ -281,10 +281,13 @@ Same structure as Speak with the prefix `music-`. Differences:
 | Element | Shows / sends |
 | --- | --- |
 | `#music-prompt` | Description of the music |
-| `#music-length`, `#music-length-value` | Range 5 to 30 seconds, shown as "10 seconds" |
-| `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed |
+| `#music-length`, `#music-length-value` | Range and default from the server's `limits` and `defaults` (5 to 30 seconds), shown as "10 seconds"; `#music-length-min`, `#music-length-max` show the ends ("5 s") |
+| `#music-length-hint` | "A longer clip takes longer to make." |
+| `#music-advanced` | `#music-guidance`, `#music-top-k`, `#music-temperature`, seed. A box left empty is not sent, so the model's default applies; its placeholder shows that default; `#music-advanced-help` says so in one line. Opens by itself when a remembered form holds values |
 | `#music-seed-random`, `#music-seed-fixed`, `#music-seed` | Radio pair; enable the number box only while Fixed is chosen |
-| `#music-progress-text` | "Generated 6 of 10 seconds" (the live region; elapsed time and ETA go in `#music-progress-eta`) |
+| `#music-progress-text` | "Generated 6 of 10 seconds"; "Preparing the model for this request" while the server reads networks again, which happens whenever the prompt's token count or the clip length changes; "Finishing the clip" after the last step (the live region; elapsed time and ETA go in `#music-progress-eta`) |
+| `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
+| An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."; text the browser cannot read as a number ("1,5") counts as invalid, never as empty |
 | `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 

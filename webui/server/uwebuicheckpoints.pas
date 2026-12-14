@@ -48,10 +48,26 @@ const
   csWebUIMusicGenSourcesName = 'musicgen';
   // At most this many image size presets per entry (the design shows three).
   csWebUIMaxSizePresets = 3;
+  // The catalogue "family" of the Speak feature (uwebuispeech).
+  csWebUISpeechFamily = 'kokoro';
   // Speech requests (POST /api/speech checks them; "limits" sends them).
   csWebUISpeechMaxTextChars = 2000;
   csWebUISpeechMinSpeed = 0.5;
   csWebUISpeechMaxSpeed = 2.0;
+  // The catalogue "family" of the Music feature (uwebuimusic).
+  csWebUIMusicFamily = 'musicgen';
+  // Music requests (POST /api/music checks them; "limits" sends them).
+  csWebUIMusicMaxPromptChars = 500;
+  csWebUIMusicMinSeconds = 5;
+  csWebUIMusicMaxSeconds = 30;
+  csWebUIMusicDefaultSeconds = 10;
+  csWebUIMusicMinGuidance = 1.0;     // 1 = no guidance
+  csWebUIMusicMaxGuidance = 10.0;
+  csWebUIMusicMinTopK = 0;           // 0 = always the likeliest code
+  csWebUIMusicMaxTopK = 2048;
+  csWebUIMusicMinTemperature = 0.1;
+  csWebUIMusicMaxTemperature = 2.0;
+  csWebUIMusicMaxSeed = 2147483647;
 
 type
   EWebUICatalogueError = class(Exception);
@@ -274,6 +290,25 @@ function IsVoiceOnDisk(Entry: TWebUICheckpointEntry; const VoiceId: string):
 function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
 // The "limits" of a speech entry: max_text_chars, speed_min, speed_max.
 function SpeechLimitsJSON(): TJSONObject;
+// True when Node is a JSON number from Low to High, whole when IsWhole.
+function IsWebUINumberIn(Node: TJSONData; Low, High: double;
+  IsWhole: boolean): boolean;
+// True for a catalogue entry the Speak feature loads.
+function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
+// True for a catalogue entry the Music feature loads.
+function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
+// The entry's defaults.seconds (the loader checked its range), else 10.
+function MusicDefaultSeconds(Entry: TWebUICheckpointEntry): double;
+// The request a music entry runs when the user sets nothing: guidance, top-k
+// and temperature from its generation_config.json when on disk and within
+// the limits, else MusicGen's recipe; seconds from MusicDefaultSeconds.
+function MusicCheckpointRequest(Entry: TWebUICheckpointEntry): TMusicGenRequest;
+// {"max_prompt_chars", "seconds_min", ... "seed_max"} for GET /api/checkpoints.
+function MusicLimitsJSON(): TJSONObject;
+// The entry's "defaults" with seconds, guidance, top_k and temperature resolved.
+function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+// Value rounded to 4 decimals: a single-precision setting as the user typed it.
+function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
 // The two-sentence failure text of a download of Entry that raised E while
@@ -343,6 +378,99 @@ function SpeechLimitsJSON(): TJSONObject;
 begin
   Result := TJSONObject.Create(['max_text_chars', csWebUISpeechMaxTextChars,
     'speed_min', csWebUISpeechMinSpeed, 'speed_max', csWebUISpeechMaxSpeed]);
+end;
+
+function IsWebUINumberIn(Node: TJSONData; Low, High: double;
+  IsWhole: boolean): boolean;
+begin
+  Result := (Node is TJSONNumber) and (Node.AsFloat >= Low) and
+    (Node.AsFloat <= High) and ((not IsWhole) or (Frac(Node.AsFloat) = 0));
+end;
+
+function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
+begin
+  Result := (Entry <> nil) and (Entry.Task = 'speech') and
+    (Entry.Family = csWebUISpeechFamily);
+end;
+
+function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
+begin
+  Result := (Entry <> nil) and (Entry.Task = 'music') and
+    (Entry.Family = csWebUIMusicFamily);
+end;
+
+function MusicDefaultSeconds(Entry: TWebUICheckpointEntry): double;
+var
+  Node: TJSONData;
+begin
+  Result := csWebUIMusicDefaultSeconds;
+  if Entry.Defaults = nil then exit;
+  Node := Entry.Defaults.Find('seconds');
+  if Node is TJSONNumber then Result := Node.AsFloat;
+end;
+
+function MusicCheckpointRequest(Entry: TWebUICheckpointEntry): TMusicGenRequest;
+var
+  Recipe: TMusicGenRequest;
+begin
+  Recipe := CheckpointMusicGenRequest(Default(TGenerationDefaults));
+  Result := CheckpointMusicGenRequest(ReadGenerationDefaultsFromDir(
+    Entry.SnapshotDir(0)));
+  // A generation_config.json value outside the limits gives way to the recipe.
+  if not ((Result.GuidanceScale >= csWebUIMusicMinGuidance) and
+    (Result.GuidanceScale <= csWebUIMusicMaxGuidance)) then
+    Result.GuidanceScale := Recipe.GuidanceScale;
+  if (Result.TopK < csWebUIMusicMinTopK) or (Result.TopK > csWebUIMusicMaxTopK)
+  then
+    Result.TopK := Recipe.TopK;
+  if not ((Result.Temperature >= csWebUIMusicMinTemperature) and
+    (Result.Temperature <= csWebUIMusicMaxTemperature)) then
+    Result.Temperature := Recipe.Temperature;
+  Result.Seconds := MusicDefaultSeconds(Entry);
+end;
+
+function WebUISettingNumber(Value: double): double;
+begin
+  Result := Round(Value * 10000) / 10000;
+end;
+
+function MusicLimitsJSON(): TJSONObject;
+begin
+  Result := TJSONObject.Create([
+    'max_prompt_chars', csWebUIMusicMaxPromptChars,
+    'seconds_min', csWebUIMusicMinSeconds,
+    'seconds_max', csWebUIMusicMaxSeconds,
+    'guidance_min', csWebUIMusicMinGuidance,
+    'guidance_max', csWebUIMusicMaxGuidance,
+    'top_k_min', csWebUIMusicMinTopK,
+    'top_k_max', csWebUIMusicMaxTopK,
+    'temperature_min', csWebUIMusicMinTemperature,
+    'temperature_max', csWebUIMusicMaxTemperature,
+    'seed_max', csWebUIMusicMaxSeed]);
+end;
+
+function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+var
+  Request: TMusicGenRequest;
+  Defaults: TJSONObject;
+
+  procedure SetValue(const Name: string; Value: TJSONData);
+  begin
+    Defaults.Delete(Name);
+    Defaults.Add(Name, Value);
+  end;
+
+begin
+  Request := MusicCheckpointRequest(Entry);
+  if Entry.Defaults <> nil then Defaults := TJSONObject(Entry.Defaults.Clone)
+  else Defaults := TJSONObject.Create();
+  SetValue('seconds', TJSONFloatNumber.Create(WebUISettingNumber(Request.Seconds)));
+  SetValue('guidance', TJSONFloatNumber.Create(
+    WebUISettingNumber(Request.GuidanceScale)));
+  SetValue('top_k', TJSONIntegerNumber.Create(Request.TopK));
+  SetValue('temperature', TJSONFloatNumber.Create(
+    WebUISettingNumber(Request.Temperature)));
+  Result := Defaults;
 end;
 
 function SpeechVoicesJSON(Entry: TWebUICheckpointEntry): TJSONArray;
@@ -1179,6 +1307,12 @@ var
     begin
       if not (Node is TJSONObject) then
         Fail('field "defaults" must be an object.');
+      if (Entry.Task = 'music') and
+        (TJSONObject(Node).Find('seconds') <> nil) and
+        not IsWebUINumberIn(TJSONObject(Node).Find('seconds'),
+        csWebUIMusicMinSeconds, csWebUIMusicMaxSeconds, false) then
+        Fail(Format('field "defaults", "seconds" must be a number from %d to' +
+          ' %d.', [csWebUIMusicMinSeconds, csWebUIMusicMaxSeconds]));
       Entry.Defaults := TJSONObject(Node.Clone);
     end;
   end;
@@ -1706,7 +1840,12 @@ begin
     Result.Add('limits', SpeechLimitsJSON());
   end;
   if Entry.Sizes <> nil then Result.Add('sizes', Entry.Sizes.Clone);
-  if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);
+  if IsWebUIMusicEntry(Entry) then
+  begin
+    Result.Add('limits', MusicLimitsJSON());
+    Result.Add('defaults', MusicDefaultsJSON(Entry));
+  end
+  else if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);
 end;
 
 function TWebUICheckpointFeature.ListJSON(): TJSONObject;

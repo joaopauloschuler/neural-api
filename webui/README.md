@@ -52,10 +52,11 @@ bin/x86_64-linux/bin/WebUIServer
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 with `--fp32` |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | OpenCL offload of chat models on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
+| `--gpu`, `--cpu` | OpenCL offload of chat models and of the music model (T5 encoder and MusicGen decoder) on or off. Default: on when the program was built with OpenCL (it falls back to the CPU with a phase line when no device works) |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
 | `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
-| `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
+| `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
+| `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
 | `--selftest` | Offline checks (no checkpoint, no internet); prints `PASS`/`FAIL` lines, then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
@@ -250,7 +251,9 @@ id is never `.` or `..`, and one source never lists the same file twice
   "voices": {"default": "af_heart", "ids": ["af_heart", "bf_emma"]},  // speech:
                                 // voices/<id>.pt; the default is required
   "sizes": [{"name": "Square", "width": 512, "height": 512}],  // image, at most 3
-  "defaults": {"steps": 25}     // free object, passed to the client
+  "defaults": {"steps": 25}     // free object, passed to the client; a music
+                                // entry gives only "seconds" (the server resolves
+                                // guidance, top_k and temperature)
 }]}
 ```
 
@@ -277,6 +280,8 @@ else `missing`. Names ending in `.part` never count.
 ```
 
 `licence` is the catalogue's note or `null`; the client shows it nowhere yet.
+Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
+`POST /api/music`.
 `state`: `downloading` (a download job is queued or running; `job_id` names
 it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 `disk_state` (`missing`, `partial`, `on_disk`). `download_error` is the
@@ -459,6 +464,68 @@ slider range, the text limit and (with `defaults.speed`) the default speed
 from there. Load phases: `Loading <name>`,
 `Reading the voice model`, `Reading the pronunciation dictionaries`,
 `Loaded <name>`.
+
+### `POST /api/music`
+
+Body `{"prompt": "...", "seconds": 10, "model": "musicgen-small", "guidance":
+3, "top_k": 250, "temperature": 1, "seed": 42}`; only `prompt` is required.
+An absent (or `null`) field, `model` included, means the default. The
+advanced defaults are resolved as `MusicGenText --download` does it:
+`CheckpointMusicGenRequest` over the `generation_config.json` of the MusicGen
+folder when it is on disk, else MusicGen's recipe (guidance 3, top-k 250,
+temperature 1); a value of that file outside the limits below gives way to
+the recipe's. An absent `seconds` is the entry's `defaults.seconds` (the
+catalogue loader refuses one outside 5..30), else 10 (`MusicDefaultSeconds`;
+the check does not read `generation_config.json`). `seed` absent or
+`"random"`: the job picks one (`Random` after `Randomize`, on the compute
+thread) and records it in `info.seed`, so sending it back makes the same clip
+again. The KV cache is always on. The HTTP thread checks the request:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `prompt_empty` | `prompt` is missing, not a string, or only white space |
+| 400 `prompt_too_long` | More than 500 characters (code points; `csWebUIMusicMaxPromptChars`) |
+| 400 `seconds_out_of_range` | `seconds` is not a number from 5 to 30 |
+| 400 `guidance_out_of_range` | `guidance` is not a number from 1 (no guidance) to 10 |
+| 400 `top_k_out_of_range` | `top_k` is not a whole number from 0 (always the likeliest code) to 2048 |
+| 400 `temperature_out_of_range` | `temperature` is not a number from 0.1 to 2 |
+| 400 `seed_invalid` | `seed` is not a whole number from 0 to 2147483647 or `"random"` |
+| 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "music model" |
+
+Otherwise it submits a compute job of kind `music`, titled `Music · <start of
+the prompt>`, and answers `{"now_ms", "job"}`. `result` holds `checkpoint`,
+`stage` and `generating_started_ms` as for speech, and at the end `output`:
+`settings` are the checked request (`prompt`, `seconds`, and the advanced
+fields that were sent); `info` is `{"duration_seconds", "sample_rate",
+"frame_count", "step_count", "token_count", "seed", "guidance", "top_k",
+"temperature"}` with the values the session used. Progress: one step per
+MusicGen decode step (frames + codebooks - 1), detail `Generated 6 of 10
+seconds` (both numbers rounded), and after the last decode step `Finishing
+the clip` (EnCodec decode and the WAV). `generating_started_ms` is set again
+at the first decode step, so the time spent reading rebuilt networks does
+not count in the ETA. Load phases: `Loading <name>`, `Reading the settings`, `Running on
+CPU` (or the OpenCL device), `Reading the word list`, then `Reading the
+EnCodec decoder`, `Reading the T5 text encoder`, `Reading the MusicGen
+decoder` (the networks for this request's token and frame counts, so the
+first clip starts at once), `Loaded <name>`. A later request with another
+prompt token count or length makes the session read the T5 encoder and/or
+the MusicGen decoder again (whenever the prompt's token count or the clip
+length changes): the job then adds those phase lines and reports the detail
+`Preparing the model for this request` with no fraction. When such a rebuild
+cannot read its weights, the job fails with the load sentence
+(`CheckpointLoadFailureText`: "... could not be loaded (...). If its files
+are damaged, delete it on the Models screen and download it again.");
+another failure while generating says "The music could not be made (...).
+Change the description or choose a shorter length, then press Generate
+again."
+
+
+Music entries in `GET /api/checkpoints` carry `limits`: `{"max_prompt_chars":
+500, "seconds_min": 5, "seconds_max": 30, "guidance_min": 1, "guidance_max":
+10, "top_k_min": 0, "top_k_max": 2048, "temperature_min": 0.1,
+"temperature_max": 2, "seed_max": 2147483647}` (`MusicLimitsJSON`), and
+`defaults` with `seconds`, `guidance`, `top_k` and `temperature` resolved as
+above (`MusicDefaultsJSON`): the client holds none of these numbers.
 
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 
@@ -665,11 +732,26 @@ begin
   Info.Add('duration_seconds', Seconds);
 end;
 
-// On the HTTP thread, after the checks (the job owns Settings):
-Handler.JobSystem.Submit(TWebUIMusicJob.Create('music', WebUIJobTitle('Music', Prompt),
-  FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings, 'wav',
-  Handler.Options.TestStepDelayMs));
 ```
+
+The POST route of such a job subclasses `TWebUIGenerateFeature`
+(`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
+the body on the HTTP thread (true with the entry and the settings, else the
+status, `error.code` and sentence), `CreateJob` builds the job (which owns the
+settings); the base class parses the body, sends the refusal or submits the
+job and answers `{"now_ms", "job"}`. `FindGenerateEntry(Catalogue,
+RequestObject, Task, Family, ModelWord, ...)` is the shared `model` check
+(`invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded`;
+an absent or `null` `model` is the recommended entry). The checks set their
+refusal with `WebUIRefuse(Status, Code, Text, ...)` and read an optional
+field with `FindRequestValue` (`null` = absent); `IsWebUINumberIn`
+(`uwebuicheckpoints`) checks a number range. A loaded checkpoint that owns
+one session object is a `specialize TWebUISessionCheckpoint<TSession>`
+(`TWebUISpeechCheckpoint`, `TWebUIMusicCheckpoint`): `Unload` frees the
+session. The family constants and `IsWebUISpeechEntry` / `IsWebUIMusicEntry`
+are in `uwebuicheckpoints`, next to the limits. A job whose `Generate` spends
+time before its first step (a rebuild) calls `RestartGeneratingClock` there,
+so the ETA counts steps only.
 
 `ReportStep` reports the progress, waits `--test-step-delay`, then raises
 `EWebUIJobCancelled` when Stop was pressed: call it from the library's
@@ -677,8 +759,8 @@ per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
 the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
 (`uwebuicheckpoints`) is the shared sentence for a loader that fails.
 
-**Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` registers
-`POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
+**Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
+`TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
 loads a `TKokoroSession` (`neuralkokorosession`, the configuration KokoroTTS
 uses: dictionaries in `<snapshot>/misaki`, voices in `<snapshot>/voices`),
 selects the voice, sets the speed and calls `SpeakTextToWav` on the temporary
@@ -694,6 +776,27 @@ one part. The voices of an entry (`voices` in
 KokoroTTS README rules: the first letter of the id is the accent (`a`
 American, `b` British), the second the gender (`f` female, `m` male), the
 rest after `_` the name.
+
+**Music (`server/uwebuimusic.pas`)**: `TWebUIMusicFeature` serves
+`POST /api/music`; `CheckMusicRequest` holds the checks and
+`MusicRequestFromSettings` turns the settings into a `TMusicGenRequest`
+(`MusicCheckpointRequest`, then the values sent). `TWebUIMusicJob` builds a
+`TMusicGenSession` (`neuralmusicgensession`) from the entry's three snapshot
+folders in `MusicGenSessionFiles` order (`MusicGenSessionOptionsFromDirs`),
+then calls `GenerateToWav` on the temporary name. Progress and Stop use two
+session events: `OnStep` (after each decode step: `ReportStep`, so the test
+delay and the cancel check) and `OnBuild` (before the session reads the
+weights of a part: a phase line, the `Preparing` detail and `ReportStep`;
+it also marks the job so a failure gets the load sentence).
+Stop never calls `TMusicGenSession.Cancel`: its flag is cleared only when a
+`Generate*` call exits, so a cancel target that fired between two requests
+would cancel the next one. `EWebUIJobCancelled` raised inside either event
+ends `GenerateToWav`, whose `finally` frees its buffers; the session keeps
+its built networks and the next request runs normally (covered by the
+selftest: the same 5 s seed-7 request after a Stop builds nothing and gives
+the clip made before the Stop, byte for byte; and by
+`TestFailedBuildKeepsBuiltNetworks`: an exception from `OnBuild` leaves the
+earlier networks serving the earlier counts).
 
 ## Browser side
 
@@ -713,11 +816,13 @@ scripts loaded after it.
 | `webui.setTextIfChanged(element, text)` | The same rule for one element |
 | `webui.setDisabledReason(button, key, textOrNull)` | The only way to disable a submit button. Each caller uses its own `key` (the checkpoint panel uses `checkpoint`, the Chat screen `chat`); the button is disabled while any key has a reason, and the first reason sentence shows in the element its `aria-describedby` names. `true` disables without a sentence (a cause the page already shows, such as an empty message box). `null` clears the caller's reason. A button that is `disabled` in `index.html` stays so until the first call |
 | `webui.setProgress(element, fraction)` | Progress bar; `null` = indeterminate |
+| `webui.formatSettingValue(value, offValue)`, `webui.readNumberBox(box, isInteger)`, `webui.numberBoxReason(box, isInteger, where)` | Placeholder text of a model default ("0.7", "0 (off)" when it equals `offValue`); an "empty means the model's default" box as `{value, isValid}`: `value` is `null` when the box is empty or invalid, and text the browser cannot read as a number ("1,5", `validity.badInput`) is invalid, not empty (an invalid box gets `is-invalid`); the plain reason for an invalid box from its label and `min`/`max` ("Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default."). Chat's settings and Music's Advanced use them; both disable their submit button with that reason |
+| `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
 | `webui.confirm({title, text, acceptLabel})` | Shared confirm dialog; resolves `true` on accept |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)` | Job texts used by the panel |
-| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>` |
+| `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
 | `webui.jobs.follow(id)` | A screen shows this job and announces its end itself; the jobs panel's announcement leaves it out |
 
 `client/js/checkpoints.js` (loaded after `webui.js`) adds:
@@ -767,7 +872,9 @@ Image screens; `client/js/speak.js` is the first user. Element ids follow
 | `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`) |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body; the component adds `model` (the selected checkpoint) |
-| `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area) and `download` (an `<a>`: `href`, `download`), each when present |
+| `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
+| Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
+| Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`; Image will use the same): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The download name (`speech-<id>.wav`) |
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically.") |
 | Optional: `phaseRules`, `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
@@ -806,9 +913,10 @@ finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
 a time: "Show more" (`#<screen>-recent-more`) loads the next 20 until every
 kept output is listed; `#<screen>-recent-note` holds `keptText(max_kept)`.
 Delete asks through `webui.confirm`.
-`webui.taskScreen.audioClipRow(output, {excerpt, detail, duration}, onPlay)`,
-`.clipDuration(seconds)` ("0:06", at least 0:01) and `.playQuietly(player)`
-(a refused autoplay is ignored) serve the two audio screens.
+`webui.taskScreen.audioClipRow(output, {excerpt, detail, duration})`,
+`.clipDuration(seconds)` ("0:06", at least 0:01), `.excerpt(text, maxChars)`
+(one line, at most 80 characters with "…") and `.playQuietly(player)` (a
+refused autoplay is ignored) serve the two audio screens.
 
 ```js
 var musicScreen = webui.createTaskScreen({
@@ -818,12 +926,12 @@ var musicScreen = webui.createTaskScreen({
   keptText: function (maxKept) { return 'This computer keeps your newest ' + maxKept + ' music clips; older ones are deleted automatically.'; },
   fileName: function (output) { return 'music-' + output.id + '.wav'; },
   readForm: ..., writeForm: ..., validate: ..., requestBody: ...,
-  progressText: function (job) { return 'Generated ' + ... + ' of ' + ... + ' seconds'; },
-  renderResult: function (output, isNew) { ... player.src = output.url; ... },
+  progressText: function (job) { return job.state === 'running' ? job.detail || '' : ''; },
+  playerId: 'music-player',
+  renderResult: function (output) { /* the caption; the component fills the player */ },
   renderItem: function (output) {
-    return webui.taskScreen.audioClipRow(output, {excerpt: ..., detail: output.checkpoint.name,
-      duration: webui.taskScreen.clipDuration(output.info.duration_seconds)},
-      function (clip) { musicScreen.showResult(clip, false); webui.taskScreen.playQuietly(player); });
+    return webui.taskScreen.audioClipRow(output, {excerpt: webui.taskScreen.excerpt(output.settings.prompt),
+      detail: output.checkpoint.name, duration: webui.taskScreen.clipDuration(output.info.duration_seconds)});
   }
 });
 
@@ -851,11 +959,28 @@ excerpt, the voice name and the duration. `#speak-result-note` ("Some
 characters could not be spoken and were skipped.") shows when the clip's
 `info` reports `truncated`, `skipped_symbols` or `unknown_word_count`.
 
+Music (`client/js/music.js`): the slider range and default length, the
+ranges of the Advanced boxes and their placeholders come from the entry's
+`limits` and `defaults` (a length the user moved, or a remembered one, is
+kept when the checkpoint list arrives again); the length shows as "10
+seconds" with the hint "A longer clip takes longer to make." (the number of
+decode steps grows with the frames); an empty Advanced box is not sent, so
+the model's default applies; the seed box is enabled only while Fixed is
+chosen, and Random sends no seed; Advanced opens by itself after a reload
+when it holds values. A box holding text that is not a number in range
+keeps Generate disabled with its reason. The progress text is the job's
+`detail` ("Generated 6 of 10 seconds", "Preparing the model for this
+request" whenever the prompt's token count or the length changes, "Finishing
+the clip"); the result shows "Seed 123456" with "Use this seed" (Advanced
+opens, Fixed is chosen, the seed box gets the number and the focus); a row
+shows the excerpt, the checkpoint name and the duration; the download name
+is `music-<id>.wav`. The design has no "Reuse settings" for Music.
+
 Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.
 
 `webui.js` draws the job indicator, the jobs panel, `#job-announcer` and the
 status line by itself. They do not show `phases`; the screens that show a job's phases read them
-from the job. The `data-example` content of those global parts, of Chat and
-of Speak is gone from `index.html`; the Music and Image examples stay for the
-steps that wire those screens.
+from the job. The `data-example` content of those global parts, of Chat, Speak and
+Music is gone from `index.html`; the Image examples stay for the step that
+wires that screen.

@@ -90,6 +90,64 @@
     return (elapsedMs / 1000) * (1 - fraction) / fraction;
   }
 
+  // A setting as a placeholder shows it: "0.7", "250", "0 (off)" when it equals offValue.
+  function formatSettingValue(value, offValue) {
+    if (value === null || value === undefined) {
+      return '';
+    }
+    var text = Number.isInteger(value) ? String(value) : String(Math.round(value * 1000) / 1000);
+    return offValue === value ? text + ' (off)' : text;
+  }
+
+  // An "empty means the model's default" box: {value, isValid}. value is null
+  // when the box is empty or invalid; an invalid box is marked is-invalid.
+  function readNumberBox(box, isInteger) {
+    var text = box.value.trim();
+    // Text the browser cannot read as a number ("1,5") leaves value empty.
+    var isBadInput = Boolean(box.validity && box.validity.badInput);
+    var isEmpty = text === '' && !isBadInput;
+    var value = Number(text);
+    var isValid = isEmpty || (!isBadInput && box.checkValidity() && isFinite(value) &&
+      (!isInteger || Number.isInteger(value)));
+    box.classList.toggle('is-invalid', !isValid);
+    return { value: isEmpty || !isValid ? null : value, isValid: isValid };
+  }
+
+  // The plain reason of an invalid number box, from its label and range:
+  // "Top-k under Advanced must be a whole number from 0 to 2048, or empty for
+  // the model's default."
+  function numberBoxReason(box, isInteger, where) {
+    var label = document.querySelector('label[for="' + box.id + '"]');
+    var range = box.min !== '' && box.max !== '' ? ' from ' + box.min + ' to ' + box.max : '';
+    return (label ? label.textContent.trim() : 'A box') + ' ' + where + ' must be a ' +
+      (isInteger ? 'whole ' : '') + 'number' + range + ', or empty for the model\'s default.';
+  }
+
+  // A slider whose default comes from the server: setDefault moves it only
+  // until the user moved it or setChosen wrote a remembered value.
+  function defaultedSlider(slider, onInput) {
+    var isChosen = false;
+    slider.addEventListener('input', function () {
+      isChosen = true;
+      onInput();
+    });
+    return {
+      setDefault: function (value) {
+        if (!isChosen) {
+          slider.value = String(value);
+        }
+      },
+      setChosen: function (value) {
+        slider.value = String(value);
+        isChosen = true;
+      }
+    };
+  }
+
+  webui.formatSettingValue = formatSettingValue;
+  webui.readNumberBox = readNumberBox;
+  webui.numberBoxReason = numberBoxReason;
+  webui.defaultedSlider = defaultedSlider;
   webui.formatBytes = formatBytes;
   webui.formatBytesOf = formatBytesOf;
   webui.formatClock = formatClock;
@@ -260,7 +318,12 @@
   function renderPhaseLog(phaseLog, detailsElement, job, screenRules, maxLines) {
     var phases = job.phases || [];
     var lines = plainPhaseLines(phases, screenRules);
-    var shownLines = lines.slice(Math.max(0, lines.length - (maxLines || DEFAULT_PHASE_LINES)));
+    var lineCount = maxLines || DEFAULT_PHASE_LINES;
+    var shownLines = lines.slice(Math.max(0, lines.length - lineCount));
+    // The line naming the checkpoint taken out of memory stays first (DESIGN.md).
+    if (lines.length > lineCount && /^Unloaded /.test(phases[0] || '')) {
+      shownLines = [lines[0]].concat(lines.slice(lines.length - lineCount + 1));
+    }
     var isFinished = FINISHED_STATES[job.state] === true;
     while (phaseLog.children.length > shownLines.length) {
       phaseLog.lastElementChild.remove();

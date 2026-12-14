@@ -22,6 +22,9 @@ type
     FLastStepIndex, FLastStepTotal: integer;
     FCancelAtStep: integer;
     FSession: TMusicGenSession;
+    FBuiltParts: string;
+    FFailingPart: string;  // RecordBuild raises before building this part
+    procedure RecordBuild(const PartName: string);
     function FixturePath(const FileName: string): string;
     function PicoOptions(): TMusicGenSessionOptions;
     procedure CountStep(StepIndex, StepCount: integer);
@@ -51,6 +54,8 @@ type
     procedure TestStepEventAndCancelUncachedGreedy;
     procedure TestSameCountsDoNotRebuild;
     procedure TestRebuildForOtherCounts;
+    procedure TestBuildEventNamesEachBuild;
+    procedure TestFailedBuildKeepsBuiltNetworks;
   end;
 
 implementation
@@ -491,6 +496,88 @@ begin
     RunDirectChain(OtherIds, PicoFrames + 2, Request, ExpectedCodes, Expected);
     AssertSameAudio('other token and frame counts', Expected, Actual);
   finally
+    Session.Free;
+    Expected.Free;
+    Actual.Free;
+  end;
+end;
+
+procedure TTestNeuralMusicGenSession.RecordBuild(const PartName: string);
+begin
+  if PartName = FFailingPart then
+    raise Exception.Create('test failure before building ' + PartName);
+  FBuiltParts := FBuiltParts + PartName + ';';
+end;
+
+procedure TTestNeuralMusicGenSession.TestBuildEventNamesEachBuild;
+var
+  Request: TMusicGenRequest;
+  Audio: TNNetVolume;
+  Session: TMusicGenSession;
+begin
+  Audio := TNNetVolume.Create;
+  Session := TMusicGenSession.Create(PicoOptions());
+  try
+    Session.OnBuild := @RecordBuild;
+    Request := DefaultMusicGenRequest();
+    Request.Frames := PicoFrames;
+    FBuiltParts := '';
+    Session.GenerateAudioFromIds(PicoIds, Request, Audio);
+    AssertEquals('first use builds the three parts',
+      'T5 text encoder;MusicGen decoder;EnCodec decoder;', FBuiltParts);
+    FBuiltParts := '';
+    Session.GenerateAudioFromIds(PicoIds, Request, Audio);
+    AssertEquals('same counts build nothing', '', FBuiltParts);
+    Request.Frames := PicoFrames + 1;
+    Session.GenerateAudioFromIds(PicoIds, Request, Audio);
+    AssertEquals('another frame count rebuilds the decoder only',
+      'MusicGen decoder;', FBuiltParts);
+    FBuiltParts := '';
+    Session.GenerateAudioFromIds([9, 0, 4], Request, Audio);
+    AssertEquals('another token count rebuilds T5 and the decoder',
+      'T5 text encoder;MusicGen decoder;', FBuiltParts);
+  finally
+    Session.Free;
+    Audio.Free;
+  end;
+end;
+
+procedure TTestNeuralMusicGenSession.TestFailedBuildKeepsBuiltNetworks;
+var
+  Request: TMusicGenRequest;
+  Expected, Actual: TNNetVolume;
+  Session: TMusicGenSession;
+  IsRaised: boolean;
+begin
+  Expected := TNNetVolume.Create;
+  Actual := TNNetVolume.Create;
+  Session := TMusicGenSession.Create(PicoOptions());
+  try
+    Session.OnBuild := @RecordBuild;
+    FFailingPart := '';
+    Request := DefaultMusicGenRequest();
+    Request.Frames := PicoFrames;
+    Request.Seed := 7;
+    Session.GenerateAudioFromIds(PicoIds, Request, Expected);
+    // A request with another frame count fails before its decoder is built.
+    FFailingPart := 'MusicGen decoder';
+    Request.Frames := PicoFrames + 2;
+    IsRaised := false;
+    try
+      Session.GenerateAudioFromIds(PicoIds, Request, Actual);
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('the build event''s exception ends the call', IsRaised);
+    FFailingPart := '';
+    FBuiltParts := '';
+    Request.Frames := PicoFrames;
+    Session.GenerateAudioFromIds(PicoIds, Request, Actual);
+    AssertEquals('the earlier counts build nothing', '', FBuiltParts);
+    AssertSameAudio('the earlier networks make the earlier clip', Expected,
+      Actual);
+  finally
+    FFailingPart := '';
     Session.Free;
     Expected.Free;
     Actual.Free;

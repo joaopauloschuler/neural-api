@@ -47,7 +47,7 @@ uses
   Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser, sockets, ssockets,
   fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
   neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
-  uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech;
+  uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech, uwebuimusic;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -669,6 +669,21 @@ begin
   end;
 end;
 
+// The whole file as raw bytes.
+function FileBytes(const FileName: string): string;
+var
+  FileStream: TFileStream;
+begin
+  Result := '';
+  FileStream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, FileStream.Size);
+    if FileStream.Size > 0 then FileStream.ReadBuffer(Result[1], FileStream.Size);
+  finally
+    FileStream.Free;
+  end;
+end;
+
 function ParseJSONObject(const Text: string): TJSONObject;
 var
   Parsed: TJSONData;
@@ -731,6 +746,144 @@ begin
   TempFileSeen := FileExists(FileName) and
     (ExtractFileExt(FileName) = '.tmp');
   Info.Add('duration_seconds', 1.5);
+end;
+
+type
+  // A WebUIServer on a free loopback port with the checkpoint and outputs
+  // features of Catalogue (not owned), and the calls the generation checks make.
+  TGenerateTestServer = class(TObject)
+  private
+    FServerThread: TServerThread;
+  public
+    Store: TWebUIOutputStore;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    BaseURL, Headers: string;
+    Code: integer;
+    Reply: TJSONObject;       // the last Submit's answer
+    JobObject: TJSONObject;   // the last WaitJob's snapshot
+    // Add a feature through Handler.AddFeature, then call Start.
+    constructor Create(const ClientDir, DataDir: string;
+      Catalogue: TWebUICheckpointCatalogue);
+    destructor Destroy; override;
+    // Starts listening; waits until GET /api/outputs/<Kind> answers 200.
+    function Start(const Kind: string): string;
+    function Call(const Method, Path, RequestBody: string): string;
+    // "<status> <error.code>" of a refused POST.
+    function Refusal(const Path, RequestBody: string): string;
+    // The id of the job a POST started, else -1; the answer stays in Reply.
+    function Submit(const Path, RequestBody: string): integer;
+    // Polls until job Id is in State (true) or TimeoutMs passed (false).
+    function WaitJob(Id: integer; const State: string; TimeoutMs: integer): boolean;
+    // result.output of JobObject, or nil.
+    function OutputOfJob(): TJSONObject;
+  end;
+
+constructor TGenerateTestServer.Create(const ClientDir, DataDir: string;
+  Catalogue: TWebUICheckpointCatalogue);
+var
+  Opt: TWebUIOptions;
+begin
+  inherited Create;
+  Opt := Default(TWebUIOptions);
+  Opt.Host := '127.0.0.1';
+  Opt.Port := FindFreeLoopbackPort();
+  Opt.DataDir := DataDir;
+  Opt.ClientDir := ClientDir;
+  BaseURL := Format('http://127.0.0.1:%d', [Opt.Port]);
+  Store := TWebUIOutputStore.Create(Opt.DataDir + '/' + csWebUIOutputsFolder);
+  JobSystem := TWebUIJobSystem.Create(50);
+  Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+  Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
+  Handler.AddFeature(TWebUIOutputsFeature.Create(Store));
+end;
+
+destructor TGenerateTestServer.Destroy;
+begin
+  FreeAndNil(Reply);
+  FreeAndNil(JobObject);
+  Handler.RequestStop();
+  if FServerThread <> nil then
+  begin
+    FServerThread.WaitFor;
+    JobSystem.Jobs.CancelAll();
+    FServerThread.Server.Free;
+    FServerThread.Free;
+  end
+  else JobSystem.Jobs.CancelAll();
+  Handler.Free;
+  JobSystem.Free;
+  Store.Free;
+  inherited Destroy;
+end;
+
+function TGenerateTestServer.Start(const Kind: string): string;
+var
+  StartTick: QWord;
+begin
+  FServerThread := TServerThread.Create(true);
+  FServerThread.FreeOnTerminate := false;
+  FServerThread.Server := CreateWebUIHTTPServer(Handler, Handler.Options.Host,
+    Handler.Options.Port);
+  FServerThread.Start;
+  StartTick := GetTickCount64();
+  repeat
+    Result := Call('GET', '/api/outputs/' + Kind, '');
+    if Code = 200 then break;
+    Sleep(50);
+  until GetTickCount64() - StartTick > 3000;
+end;
+
+function TGenerateTestServer.Call(const Method, Path, RequestBody: string): string;
+begin
+  Result := HttpCall(Method, BaseURL + Path, RequestBody, Code, Headers);
+end;
+
+function TGenerateTestServer.Refusal(const Path, RequestBody: string): string;
+var
+  RefusalReply: TJSONObject;
+begin
+  RefusalReply := ParseJSONObject(Call('POST', Path, RequestBody));
+  Result := IntToStr(Code);
+  if (RefusalReply <> nil) and (RefusalReply.Find('error') is TJSONObject) then
+    Result := Result + ' ' + RefusalReply.Objects['error'].Get('code', '');
+  RefusalReply.Free;
+end;
+
+function TGenerateTestServer.Submit(const Path, RequestBody: string): integer;
+begin
+  Result := -1;
+  FreeAndNil(Reply);
+  Reply := ParseJSONObject(Call('POST', Path, RequestBody));
+  if (Code = 200) and (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+    Result := Reply.Objects['job'].Get('id', -1);
+end;
+
+function TGenerateTestServer.WaitJob(Id: integer; const State: string;
+  TimeoutMs: integer): boolean;
+var
+  JobReply: TJSONObject;
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64();
+  repeat
+    FreeAndNil(JobObject);
+    JobReply := ParseJSONObject(Call('GET', '/api/jobs/' + IntToStr(Id), ''));
+    if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
+      JobObject := TJSONObject(JobReply.Objects['job'].Clone);
+    JobReply.Free;
+    if (JobObject <> nil) and (JobObject.Get('state', '') = State) then Exit(true);
+    Sleep(20);
+  until GetTickCount64() - StartTick > QWord(TimeoutMs);
+  Result := false;
+end;
+
+function TGenerateTestServer.OutputOfJob(): TJSONObject;
+begin
+  Result := nil;
+  if (JobObject <> nil) and (JobObject.Find('result') is TJSONObject) and
+    (JobObject.Objects['result'].Find('output') is TJSONObject) then
+    Result := JobObject.Objects['result'].Objects['output'];
 end;
 
 procedure SelfTest();
@@ -825,6 +978,11 @@ procedure SelfTest();
       'options: --int4 --kv-int8');
     Check(not ParseArgs(['--ctx', 'many'], ClientDir, Opt) and
       (Opt.ErrorMsg <> ''), 'options: a bad --ctx value is rejected');
+    Check(ParseArgs(['--test-music-frame-rate', '2'], ClientDir, Opt) and
+      (Opt.TestMusicFrameRate = 2) and
+      not ParseArgs(['--test-music-frame-rate', '0'], ClientDir, Opt) and
+      (Pos('--test-music-frame-rate', Opt.ErrorMsg) > 0),
+      'options: --test-music-frame-rate 2 is taken, 0 is rejected');
   end;
 
   procedure PathChecks(const RootDir: string);
@@ -2947,77 +3105,19 @@ procedure SelfTest();
       ('g2p_english/us_silver.json', 'misaki/us_silver.json'),
       ('g2p_english/gb_gold.json', 'misaki/gb_gold.json'));
   var
-    Opt: TWebUIOptions;
     Catalogue: TWebUICheckpointCatalogue;
-    Store: TWebUIOutputStore;
-    JobSystem: TWebUIJobSystem;
-    Handler: TWebUIHTTPHandler;
-    ServerThread: TServerThread;
-    FixtureDir, TempRoot, CacheRoot, OldCacheDir, BaseURL, Headers, Body,
+    Server: TGenerateTestServer;
+    FixtureDir, TempRoot, CacheRoot, OldCacheDir, Body,
       FirstId, SecondId, SpeechDir, Url, ErrorCodes: string;
-    Code, Port, FilePos, JobId: integer;
-    Reply, JobObject, Output: TJSONObject;
+    FilePos, JobId: integer;
+    Output: TJSONObject;
     Voices: TJSONArray;
     StartTick: QWord;
     IsFixturePresent, IsDone, AreAnswersRight: boolean;
     HighestRunningStep, RunningStepCount: integer;
     WavBytes: int64;
 
-    function PostSpeech(const RequestBody: string): string;
-    begin
-      Result := HttpCall('POST', BaseURL + '/api/speech', RequestBody, Code, Headers);
-    end;
-
-    // "<status> <error.code>" of a refused request.
-    function Refusal(const RequestBody: string): string;
-    var
-      RefusalReply: TJSONObject;
-    begin
-      RefusalReply := ParseJSONObject(PostSpeech(RequestBody));
-      Result := IntToStr(Code);
-      if (RefusalReply <> nil) and (RefusalReply.Find('error') is TJSONObject) then
-        Result := Result + ' ' + RefusalReply.Objects['error'].Get('code', '');
-      RefusalReply.Free;
-    end;
-
-    function SubmitSpeech(const RequestBody: string): integer;
-    begin
-      Result := -1;
-      FreeAndNil(Reply);
-      Reply := ParseJSONObject(PostSpeech(RequestBody));
-      if (Code = 200) and (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
-        Result := Reply.Objects['job'].Get('id', -1);
-    end;
-
-    // Polls until the job is in State (or ends); its snapshot stays in JobObject.
-    function WaitJob(Id: integer; const State: string; TimeoutMs: integer): boolean;
-    var
-      JobReply: TJSONObject;
-    begin
-      StartTick := GetTickCount64();
-      repeat
-        FreeAndNil(JobObject);
-        JobReply := ParseJSONObject(HttpCall('GET', BaseURL + '/api/jobs/' +
-          IntToStr(Id), '', Code, Headers));
-        if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
-          JobObject := TJSONObject(JobReply.Objects['job'].Clone);
-        JobReply.Free;
-        if (JobObject <> nil) and (JobObject.Get('state', '') = State) then Exit(true);
-        Sleep(20);
-      until GetTickCount64() - StartTick > QWord(TimeoutMs);
-      Result := false;
-    end;
-
-    function OutputOfJob(): TJSONObject;
-    begin
-      Result := nil;
-      if (JobObject <> nil) and (JobObject.Objects['result'].Find('output') is TJSONObject) then
-        Result := JobObject.Objects['result'].Objects['output'];
-    end;
-
   begin
-    Reply := nil;
-    JobObject := nil;
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
     IsFixturePresent := true;
@@ -3052,78 +3152,58 @@ procedure SelfTest();
       'speech: the voices of a temp catalogue entry, with names and what is on disk: ' +
       Voices.AsJSON);
     Voices.Free;
-    Opt := Default(TWebUIOptions);
-    Port := FindFreeLoopbackPort();
-    BaseURL := Format('http://127.0.0.1:%d', [Port]);
-    Opt.Host := '127.0.0.1';
-    Opt.Port := Port;
-    Opt.DataDir := TempRoot + '/data';
-    Opt.ClientDir := ClientDir;
-    Store := TWebUIOutputStore.Create(Opt.DataDir + '/' + csWebUIOutputsFolder);
-    SpeechDir := Store.KindDir('speech');
-    JobSystem := TWebUIJobSystem.Create(50);
-    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
-    Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
-    Handler.AddFeature(TWebUIOutputsFeature.Create(Store));
-    Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, Store));
-    ServerThread := TServerThread.Create(true);
-    ServerThread.FreeOnTerminate := false;
-    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
-    ServerThread.Start;
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
     try
-      StartTick := GetTickCount64();
-      repeat
-        Body := HttpCall('GET', BaseURL + '/api/outputs/speech', '', Code, Headers);
-        if Code = 200 then break;
-        Sleep(50);
-      until GetTickCount64() - StartTick > 3000;
-      Check((Code = 200) and (Pos('"outputs" : []', Body) > 0),
+      Server.Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, Server.Store));
+      SpeechDir := Server.Store.KindDir('speech');
+      Body := Server.Start('speech');
+      Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
         'speech: GET /api/outputs/speech answers an empty list: ' + Body);
-      Body := HttpCall('GET', BaseURL + '/api/checkpoints', '', Code, Headers);
+      Body := Server.Call('GET', '/api/checkpoints', '');
       Check((Pos('"name" : "Emma", "accent" : "British", "gender" : "female",' +
         ' "on_disk" : true', Body) > 0) and
         (Pos('"limits" : { "max_text_chars" : 2000, "speed_min" : ', Body) > 0),
         'speech: GET /api/checkpoints lists the voices and limits of the entry');
 
-      ErrorCodes := Refusal('{}') + ', ' + Refusal('{"text": "  \n "}') + ', ' +
-        Refusal('{"text": "' + StringOfChar('a', csWebUISpeechMaxTextChars + 1) +
-        '"}') + ', ' + Refusal('{"text": "Hi.", "voice": "xx_none"}') + ', ' +
-        Refusal('{"text": "Hi.", "voice": "am_adam"}') + ', ' +
-        Refusal('{"text": "Hi.", "speed": 3}') + ', ' +
-        Refusal('{"text": "Hi.", "speed": "fast"}') + ', ' +
-        Refusal('{"text": "Hi.", "model": "nope"}') + ', ' +
-        Refusal('{"text": "Hi.", "model": "gen-music"}') + ', ' +
-        Refusal('{"text": "Hi.", "model": "absent-kokoro"}') + ', ' +
-        Refusal('{"text": 5}');
+      ErrorCodes := Server.Refusal('/api/speech', '{}') + ', ' + Server.Refusal('/api/speech', '{"text": "  \n "}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "' + StringOfChar('a', csWebUISpeechMaxTextChars + 1) +
+        '"}') + ', ' + Server.Refusal('/api/speech', '{"text": "Hi.", "voice": "xx_none"}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "Hi.", "voice": "am_adam"}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "Hi.", "speed": 3}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "Hi.", "speed": "fast"}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "Hi.", "model": "nope"}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "Hi.", "model": "gen-music"}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": "Hi.", "model": "absent-kokoro"}') + ', ' +
+        Server.Refusal('/api/speech', '{"text": 5}');
       Check(ErrorCodes = '400 text_empty, 400 text_empty, 400 text_too_long,' +
         ' 400 voice_unknown, 409 voice_not_downloaded, 400 speed_out_of_range,' +
         ' 400 speed_out_of_range, 404 unknown_model, 400 wrong_model,' +
         ' 409 model_not_downloaded, 400 text_empty',
         'speech: POST /api/speech refuses bad requests on the HTTP thread: ' +
         ErrorCodes);
-      Body := PostSpeech('{"text": "' + StringOfChar('a', csWebUISpeechMaxTextChars + 1) + '"}');
+      Body := Server.Call('POST', '/api/speech', '{"text": "' + StringOfChar('a', csWebUISpeechMaxTextChars + 1) + '"}');
       Check(Pos('The text has 2001 characters; this voice model reads at most 2000' +
         ' in one go. Shorten the text and press Speak again.', Body) > 0,
         'speech: the too-long sentence names the limit and the next step');
-      Check(JobSystem.Jobs.Count() = 0, 'speech: no refused request made a job');
+      Check(Server.JobSystem.Jobs.Count() = 0, 'speech: no refused request made a job');
 
-      JobId := SubmitSpeech('{"text": "The quick brown fox.", "voice": "af_heart",' +
+      JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox.", "voice": "af_heart",' +
         ' "speed": 1.0, "model": "tiny-kokoro"}');
-      Check((JobId > 0) and (Reply.Objects['job'].Get('kind', '') = 'speech') and
-        (Pos('Speak ', Reply.Objects['job'].Get('title', '')) = 1) and
-        (Pos('The quick brown fox.', Reply.Objects['job'].Get('title', '')) > 0),
+      Check((JobId > 0) and (Server.Reply.Objects['job'].Get('kind', '') = 'speech') and
+        (Pos('Speak ', Server.Reply.Objects['job'].Get('title', '')) = 1) and
+        (Pos('The quick brown fox.', Server.Reply.Objects['job'].Get('title', '')) > 0),
         'speech: POST /api/speech returns the speech job titled after the text');
-      IsDone := WaitJob(JobId, 'done', 120000);
+      IsDone := Server.WaitJob(JobId, 'done', 120000);
       Body := '';
-      if JobObject <> nil then Body := JobObject.Get('error', '');
+      if Server.JobObject <> nil then Body := Server.JobObject.Get('error', '');
       Check(IsDone, 'speech: the tiny Kokoro fixture speaks the text (job' +
         ' done) ' + Body);
-      Output := OutputOfJob();
+      Output := Server.OutputOfJob();
       Body := '';
-      if JobObject <> nil then Body := JobObject.Arrays['phases'].AsJSON;
+      if Server.JobObject <> nil then Body := Server.JobObject.Arrays['phases'].AsJSON;
       Check((Output <> nil) and (Pos('"Loading Tiny Kokoro", "Reading the voice' +
         ' model", "Reading the pronunciation dictionaries", "Loaded Tiny Kokoro"',
-        JobObject.Arrays['phases'].AsJSON) > 0) and
+        Server.JobObject.Arrays['phases'].AsJSON) > 0) and
         (Output.Objects['settings'].Get('voice', '') = 'af_heart') and
         (Output.Objects['info'].Get('voice_name', '') = 'Heart') and
         (Output.Objects['info'].Get('duration_seconds', 0.0) > 0) and
@@ -3136,122 +3216,470 @@ procedure SelfTest();
       begin
         FirstId := Output.Get('id', '');
         Url := Output.Get('url', '');
-        Body := HttpCall('GET', BaseURL + Url, '', Code, Headers);
+        Body := Server.Call('GET', Url, '');
         WavBytes := Length(Body);
-        Check((Code = 200) and (Copy(Body, 1, 4) = 'RIFF') and
-          (Copy(Body, 9, 4) = 'WAVE') and (Pos('audio/wav', Headers) > 0) and
+        Check((Server.Code = 200) and (Copy(Body, 1, 4) = 'RIFF') and
+          (Copy(Body, 9, 4) = 'WAVE') and (Pos('audio/wav', Server.Headers) > 0) and
           (Abs((WavBytes - 44) / 2 / 24000 -
           Output.Objects['info'].Get('duration_seconds', 0.0)) < 0.001),
           Format('speech: GET %s serves the WAV (%d bytes) and its duration' +
           ' matches the samples', [Url, WavBytes]));
       end;
 
-      JobId := SubmitSpeech('{"text": "The quick brown fox jumps over the lazy' +
+      JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox jumps over the lazy' +
         ' dog. The sunflowerfield.", "voice": "bf_emma", "speed": 1.5}');
-      IsDone := WaitJob(JobId, 'done', 120000);
-      Check(IsDone and (OutputOfJob() <> nil) and
-        (JobObject.Arrays['phases'].Count = 0) and
-        (JobObject.Get('step_count', 0) >= 2) and
-        (JobObject.Get('step', 0) = JobObject.Get('step_count', 0)) and
-        (OutputOfJob().Objects['info'].Get('voice_name', '') = 'Emma') and
-        (OutputOfJob().Objects['info'].Get('part_count', 0) =
-        JobObject.Get('step_count', 0)),
+      IsDone := Server.WaitJob(JobId, 'done', 120000);
+      Check(IsDone and (Server.OutputOfJob() <> nil) and
+        (Server.JobObject.Arrays['phases'].Count = 0) and
+        (Server.JobObject.Get('step_count', 0) >= 2) and
+        (Server.JobObject.Get('step', 0) = Server.JobObject.Get('step_count', 0)) and
+        (Server.OutputOfJob().Objects['info'].Get('voice_name', '') = 'Emma') and
+        (Server.OutputOfJob().Objects['info'].Get('part_count', 0) =
+        Server.JobObject.Get('step_count', 0)),
         'speech: a longer text in another voice reports its parts as steps' +
         ' (step = step_count >= 2) with no load phase');
-      if OutputOfJob() <> nil then SecondId := OutputOfJob().Get('id', '');
+      if Server.OutputOfJob() <> nil then SecondId := Server.OutputOfJob().Get('id', '');
 
-      Body := HttpCall('GET', BaseURL + '/api/outputs/speech', '', Code, Headers);
-      FreeAndNil(Reply);
-      Reply := ParseJSONObject(Body);
-      Check((Code = 200) and (Reply <> nil) and (Reply.Arrays['outputs'].Count = 2)
-        and (Reply.Arrays['outputs'].Objects[0].Get('id', '') = SecondId) and
-        (Reply.Arrays['outputs'].Objects[1].Get('id', '') = FirstId) and
-        (Reply.Get('max_kept', 0) = csWebUIMaxOutputsPerKind),
+      Body := Server.Call('GET', '/api/outputs/speech', '');
+      FreeAndNil(Server.Reply);
+      Server.Reply := ParseJSONObject(Body);
+      Check((Server.Code = 200) and (Server.Reply <> nil) and (Server.Reply.Arrays['outputs'].Count = 2)
+        and (Server.Reply.Arrays['outputs'].Objects[0].Get('id', '') = SecondId) and
+        (Server.Reply.Arrays['outputs'].Objects[1].Get('id', '') = FirstId) and
+        (Server.Reply.Get('max_kept', 0) = csWebUIMaxOutputsPerKind),
         'speech: GET /api/outputs/speech lists both clips, newest first');
-      Body := HttpCall('GET', BaseURL + '/api/outputs/speech?limit=1&offset=1',
-        '', Code, Headers);
-      AreAnswersRight := (Code = 200) and (Pos('"total" : 2', Body) > 0) and
+      Body := Server.Call('GET', '/api/outputs/speech?limit=1&offset=1',
+        '');
+      AreAnswersRight := (Server.Code = 200) and (Pos('"total" : 2', Body) > 0) and
         (Pos(FirstId, Body) > 0) and (Pos(SecondId, Body) = 0);
-      HttpCall('GET', BaseURL + '/api/outputs/speech?limit=0', '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 400);
-      HttpCall('GET', BaseURL + '/api/outputs/speech?offset=-1', '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 400);
-      HttpCall('GET', BaseURL + '/api/outputs/video', '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 404);
-      HttpCall('GET', BaseURL + '/api/outputs/speech/' + FirstId, '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 200);
+      Server.Call('GET', '/api/outputs/speech?limit=0', '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 400);
+      Server.Call('GET', '/api/outputs/speech?offset=-1', '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 400);
+      Server.Call('GET', '/api/outputs/video', '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 404);
+      Server.Call('GET', '/api/outputs/speech/' + FirstId, '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 200);
       Check(AreAnswersRight, 'speech: ?limit=1&offset=1 gives the older clip' +
         ' and the total, limit=0 and offset=-1 are 400, an unknown kind is 404,' +
         ' /api/outputs/speech/<id> gives one');
 
-      Handler.Options.TestStepDelayMs := 400;
-      JobId := SubmitSpeech('{"text": "The quick brown fox jumps over the lazy' +
+      Server.Handler.Options.TestStepDelayMs := 400;
+      JobId := Server.Submit('/api/speech', '{"text": "The quick brown fox jumps over the lazy' +
         ' dog. The sunflowerfield. The quick brown fox."}');
       HighestRunningStep := 0;
       RunningStepCount := 0;
       StartTick := GetTickCount64();
       repeat
-        WaitJob(JobId, 'running', 5000);
-        if JobObject <> nil then
+        Server.WaitJob(JobId, 'running', 5000);
+        if Server.JobObject <> nil then
         begin
-          HighestRunningStep := Max(HighestRunningStep, JobObject.Get('step', 0));
-          RunningStepCount := JobObject.Get('step_count', 0);
+          HighestRunningStep := Max(HighestRunningStep, Server.JobObject.Get('step', 0));
+          RunningStepCount := Server.JobObject.Get('step_count', 0);
         end;
         if HighestRunningStep >= 1 then break;
         Sleep(20);
       until GetTickCount64() - StartTick > 60000;
-      HttpCall('POST', BaseURL + '/api/jobs/' + IntToStr(JobId) + '/cancel', '',
-        Code, Headers);
-      AreAnswersRight := Code = 200;
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      AreAnswersRight := Server.Code = 200;
       // Every snapshot until the end: the job must not reach its last part.
       StartTick := GetTickCount64();
       repeat
-        IsDone := WaitJob(JobId, 'cancelled', 50);
-        if (JobObject <> nil) and (JobObject.Get('state', '') = 'running') then
-          HighestRunningStep := Max(HighestRunningStep, JobObject.Get('step', 0));
+        IsDone := Server.WaitJob(JobId, 'cancelled', 50);
+        if (Server.JobObject <> nil) and (Server.JobObject.Get('state', '') = 'running') then
+          HighestRunningStep := Max(HighestRunningStep, Server.JobObject.Get('step', 0));
       until IsDone or (GetTickCount64() - StartTick > 10000);
       Check(AreAnswersRight and IsDone and (RunningStepCount >= 3) and
         (HighestRunningStep < RunningStepCount) and
-        (OutputOfJob() = nil) and (FilesIn(SpeechDir, '.tmp') = '') and
+        (Server.OutputOfJob() = nil) and (FilesIn(SpeechDir, '.tmp') = '') and
         (FilesIn(SpeechDir, '.wav') = FirstId + '.wav,' + SecondId + '.wav'),
         Format('speech: Stop between parts ends the job cancelled at part %d' +
         ' of %d; no clip and no .tmp file stay (%s)', [HighestRunningStep,
         RunningStepCount, FilesIn(SpeechDir, '')]));
-      Handler.Options.TestStepDelayMs := 0;
+      Server.Handler.Options.TestStepDelayMs := 0;
 
-      JobId := SubmitSpeech('{"text": "#"}');
-      IsDone := WaitJob(JobId, 'failed', 60000);
-      Check(IsDone and (JobObject.Get('error', '') = 'The text has no words' +
+      JobId := Server.Submit('/api/speech', '{"text": "#", "model": null,' +
+        ' "voice": null, "speed": null}');
+      IsDone := Server.WaitJob(JobId, 'failed', 60000);
+      Check(IsDone and (Server.JobObject.Get('error', '') = 'The text has no words' +
         ' that can be spoken. Type words in English, then press Speak again.') and
         (FilesIn(SpeechDir, '.wav') = FirstId + '.wav,' + SecondId + '.wav'),
         'speech: a text without words (EKokoroNoWords) fails with its own' +
-        ' sentence and no clip');
+        ' sentence and no clip (null model, voice and speed mean the defaults)');
 
-      Body := HttpCall('DELETE', BaseURL + '/api/outputs/speech/' + FirstId, '',
-        Code, Headers);
-      AreAnswersRight := (Code = 200) and (Pos('"deleted" : true', Body) > 0);
-      HttpCall('GET', BaseURL + Url, '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 404);
-      HttpCall('DELETE', BaseURL + '/api/outputs/speech/' + FirstId, '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 404);
-      HttpCall('DELETE', BaseURL + '/api/outputs/speech/..%2F..%2Fx', '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 404);
-      HttpCall('DELETE', BaseURL + '/api/outputs/video/' + SecondId, '', Code, Headers);
-      AreAnswersRight := AreAnswersRight and (Code = 404) and
+      Body := Server.Call('DELETE', '/api/outputs/speech/' + FirstId, '');
+      AreAnswersRight := (Server.Code = 200) and (Pos('"deleted" : true', Body) > 0);
+      Server.Call('GET', Url, '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 404);
+      Server.Call('DELETE', '/api/outputs/speech/' + FirstId, '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 404);
+      Server.Call('DELETE', '/api/outputs/speech/..%2F..%2Fx', '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 404);
+      Server.Call('DELETE', '/api/outputs/video/' + SecondId, '');
+      AreAnswersRight := AreAnswersRight and (Server.Code = 404) and
         FileExists(SpeechDir + SecondId + '.wav');
       Check(AreAnswersRight, 'speech: DELETE removes the clip (its URL is then 404), a' +
         ' second DELETE, an unsafe id and an unknown kind are 404');
     finally
-      FreeAndNil(Reply);
-      FreeAndNil(JobObject);
-      Handler.RequestStop();
-      ServerThread.WaitFor;
-      JobSystem.Jobs.CancelAll();
-      ServerThread.Server.Free;
-      ServerThread.Free;
-      Handler.Free;
-      JobSystem.Free;
-      Store.Free;
+      Server.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
+  procedure MusicChecks(const ClientDir: string);
+  const
+    // Per MusicGenSessionFiles source: config.json and model.safetensors.
+    csPicoFiles: array[0..2, 0..1] of string = (
+      ('tiny_musicgen_config.json', 'tiny_musicgen.safetensors'),
+      ('tiny_musicgen_t5enc_config.json', 'tiny_musicgen_t5enc.safetensors'),
+      ('tiny_musicgen_encodec_config.json', 'tiny_musicgen_encodec.safetensors'));
+    // The pico T5 has 40 ids; the unigram fixture's first 40 pieces fit.
+    csPicoT5VocabSize = 40;
+    csSevenSeedRequest = '{"prompt": "the cat", "seconds": 5, "seed": 7}';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    RepoFiles: TMusicGenRepoFilesArray;
+    Tokenizer: TJSONObject;
+    FixtureDir, TempRoot, OldCacheDir, Body, MusicDir, FirstId, FirstBytes,
+      SeedSevenBytes, ErrorCodes, Phases, RandomSeedText, T5WeightsFile,
+      T5Weights: string;
+    RepoPos, JobId, HighestRunningStep, RunningStepCount,
+      FirstTokenCount: integer;
+    PreparingClockMs: int64;
+    Output, Info: TJSONObject;
+    IsDone, IsFixturePresent, AreAnswersRight, HasPreparingDetail: boolean;
+    StartTick: QWord;
+
+    // The catalogue of these checks; PicoDefaults: the pico entry's defaults.
+    function MusicCatalogueText(const PicoDefaults: string): string;
+    begin
+      Result := '{"version": 1, "checkpoints": [' +
+      '{"id": "absent-chat", "name": "Absent Chat", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
+      ' 1000, "sources": [{"repo": "test/absent", "files": ["x.json"]}]},' +
+      '{"id": "absent-speech", "name": "Absent Speech", "task": "speech",' +
+      ' "family": "test", "description": "d", "recommended": true,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["y.json"]}], "voices": {"default": "af_heart", "ids": ["af_heart"]}},' +
+      '{"id": "absent-image", "name": "Absent Image", "task": "image",' +
+      ' "family": "test", "description": "d", "recommended": true,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["z.json"]}]},' +
+      '{"id": "pico-musicgen", "name": "Pico MusicGen", "task": "music",' +
+      ' "family": "musicgen", "description": "d", "recommended": true,' +
+      ' "size_bytes": 100000, "sources_from": "musicgen",' +
+      ' "defaults": ' + PicoDefaults + '},' +
+      '{"id": "other-music", "name": "Other Music", "task": "music", "family":' +
+      ' "test", "description": "d", "recommended": false, "size_bytes": 1000,' +
+      ' "sources": [{"repo": "facebook/musicgen-small", "files":' +
+      ' ["config.json"]}]},' +
+      '{"id": "absent-musicgen", "name": "Absent MusicGen", "task": "music",' +
+      ' "family": "musicgen", "description": "d", "recommended": false,' +
+      ' "size_bytes": 1000, "sources": [{"repo": "test/absent", "files":' +
+      ' ["config.json"]}, {"repo": "test/absent2", "files": ["config.json"]},' +
+      ' {"repo": "test/absent3", "files": ["config.json"]}]}]}';
+    end;
+
+    // The job's result.generating_started_ms; 0 when there is none.
+    function GeneratingClock(): int64;
+    begin
+      Result := 0;
+      if (Server.JobObject <> nil) and
+        (Server.JobObject.Find('result') is TJSONObject) then
+        Result := Server.JobObject.Objects['result'].Get(
+          'generating_started_ms', int64(0));
+    end;
+
+    // The bytes of the WAV of Output, '' when it is not served.
+    function ServedWav(ServedOutput: TJSONObject): string;
+    begin
+      Result := '';
+      if ServedOutput = nil then exit;
+      Result := Server.Call('GET', ServedOutput.Get('url', ''), '');
+      if Server.Code <> 200 then Result := '';
+    end;
+
+    // Submits RequestBody and waits until the job is done; false otherwise.
+    function GenerateClip(const RequestBody: string): boolean;
+    begin
+      JobId := Server.Submit('/api/music', RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000) and
+        (Server.OutputOfJob() <> nil);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '');
+    end;
+
+  begin
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    IsFixturePresent := FileExists(FixtureDir + 'tiny_unigram_tokenizer.json');
+    for RepoPos := 0 to High(csPicoFiles) do
+      IsFixturePresent := IsFixturePresent and
+        FileExists(FixtureDir + csPicoFiles[RepoPos, 0]) and
+        FileExists(FixtureDir + csPicoFiles[RepoPos, 1]);
+    Check(IsFixturePresent, 'music: the pico MusicGen, T5 and EnCodec' +
+      ' fixtures and a unigram tokenizer are in ' + FixtureDir);
+    if not IsFixturePresent then exit;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-music-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    HubSetCacheDir(TempRoot + '/cache');
+    // The three source folders of "sources_from": "musicgen", in their order.
+    RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
+    for RepoPos := 0 to High(RepoFiles) do
+    begin
+      ForceDirectories(ExtractFileDir(HubLocalPath(RepoFiles[RepoPos].RepoId,
+        HubConfigFileName)));
+      CopyFixture(FixtureDir + csPicoFiles[RepoPos, 0],
+        HubLocalPath(RepoFiles[RepoPos].RepoId, HubConfigFileName));
+      CopyFixture(FixtureDir + csPicoFiles[RepoPos, 1],
+        HubLocalPath(RepoFiles[RepoPos].RepoId, HubSafeTensorsFileName));
+    end;
+    Tokenizer := ParseJSONObject(FileBytes(FixtureDir +
+      'tiny_unigram_tokenizer.json'));
+    while Tokenizer.Objects['model'].Arrays['vocab'].Count > csPicoT5VocabSize do
+      Tokenizer.Objects['model'].Arrays['vocab'].Delete(csPicoT5VocabSize);
+    WriteTextFile(HubLocalPath(RepoFiles[1].RepoId, HubTokenizerJsonFileName),
+      Tokenizer.AsJSON);
+    Tokenizer.Free;
+    WriteTextFile(HubLocalPath(RepoFiles[0].RepoId, GenerationConfigFileName),
+      '{"do_sample": true, "guidance_scale": 2.5, "top_k": 8,' +
+      ' "temperature": 0.9}');
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Check(Pos('field "defaults", "seconds" must be a number from 5 to 30.',
+      CatalogueError(MusicCatalogueText('{"seconds": 40}'))) > 0,
+      'music: the catalogue loader refuses a defaults.seconds outside 5..30');
+    Catalogue.LoadFromJSONText(MusicCatalogueText('{"seconds": 5}'),
+      'music-test.json');
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, Server.Store));
+      // 2 frames per second asked: 5 s are 10 pico frames, 6 s are 12.
+      Server.Handler.Options.TestMusicFrameRate := 2;
+      MusicDir := Server.Store.KindDir('music');
+      Body := Server.Start('music');
+      Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
+        'music: GET /api/outputs/music answers an empty list');
+      Body := Server.Call('GET', '/api/checkpoints', '');
+      Check((Pos('"limits" : { "max_prompt_chars" : 500, "seconds_min" : 5,' +
+        ' "seconds_max" : 30, "guidance_min" : ', Body) > 0) and
+        (Pos('"defaults" : { "seconds" : 5.0000000000000000E+000, "guidance" :' +
+        ' 2.5000000000000000E+000, "top_k" : 8, "temperature" :' +
+        ' 9.0000000000000002E-001 }', Body) > 0),
+        'music: GET /api/checkpoints gives the limits and the defaults the' +
+        ' generation_config.json on disk resolves (guidance 2.5, top-k 8,' +
+        ' temperature 0.9)');
+
+      ErrorCodes := Server.Refusal('/api/music', '{}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": " \n "}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "' + StringOfChar('a',
+        csWebUIMusicMaxPromptChars + 1) + '"}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "seconds": 4}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "seconds": "long"}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "guidance": 11}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "top_k": 2.5}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "temperature": 0}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "seed": -1}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "seed": "abc"}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "model": "nope"}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "model": "other-music"}') + ', ' +
+        Server.Refusal('/api/music', '{"prompt": "x", "model": "absent-musicgen"}') +
+        ', ' + Server.Refusal('/api/music', '{"prompt": "x", "model": 5}');
+      Check(ErrorCodes = '400 prompt_empty, 400 prompt_empty, 400 prompt_too_long,' +
+        ' 400 seconds_out_of_range, 400 seconds_out_of_range,' +
+        ' 400 guidance_out_of_range, 400 top_k_out_of_range,' +
+        ' 400 temperature_out_of_range, 400 seed_invalid, 400 seed_invalid,' +
+        ' 404 unknown_model, 400 wrong_model, 409 model_not_downloaded,' +
+        ' 400 invalid_model',
+        'music: POST /api/music refuses bad requests on the HTTP thread: ' +
+        ErrorCodes);
+      Check(Server.JobSystem.Jobs.Count() = 0, 'music: no refused request made a job');
+
+      IsDone := GenerateClip(csSevenSeedRequest);
+      Check(IsDone and (Server.Reply.Objects['job'].Get('kind', '') = 'music') and
+        (Pos('Music ', Server.Reply.Objects['job'].Get('title', '')) = 1) and
+        (Pos(' the cat', Server.Reply.Objects['job'].Get('title', '')) > 0),
+        'music: POST /api/music returns the music job titled after the prompt,' +
+        ' and the pico checkpoint makes a clip ' + Phases);
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Pos('"Loading Pico MusicGen", "Reading the settings",' +
+        ' "Running on CPU", "Reading the word list", "Reading the EnCodec' +
+        ' decoder", "Reading the T5 text encoder", "Reading the MusicGen' +
+        ' decoder", "Loaded Pico MusicGen"', Phases) > 0),
+        'music: the load phases name each part the session reads: ' + Phases);
+      if Output <> nil then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+        FirstTokenCount := Info.Get('token_count', 0);
+        FirstBytes := ServedWav(Output);
+        Check((Info.Get('seed', 0) = 7) and (Info.Get('guidance', 0.0) = 2.5) and
+          (Info.Get('top_k', 0) = 8) and
+        (Abs(Info.Get('temperature', 0.0) - 0.9) < 1e-9) and
+          (Info.Get('frame_count', 0) = 10) and (Info.Get('sample_rate', 0) = 8000) and
+          (Info.Get('step_count', 0) > 0) and
+          (Info.Get('step_count', 0) = Server.JobObject.Get('step', -1)) and
+          (Info.Get('step_count', 0) = Server.JobObject.Get('step_count', -1)) and
+          (Output.Objects['settings'].AsJSON = '{ "prompt" : "the cat", "seconds"' +
+          ' : 5.0000000000000000E+000, "seed" : 7 }'),
+          'music: info holds the resolved seed, guidance, top-k, temperature,' +
+          ' frames and steps (step = step_count), settings what was asked: ' +
+          Output.AsJSON);
+        Check((Copy(FirstBytes, 1, 4) = 'RIFF') and (Copy(FirstBytes, 9, 4) = 'WAVE')
+          and (Length(FirstBytes) > 44) and
+          (Abs((Length(FirstBytes) - 44) / 2 / 8000 -
+          Info.Get('duration_seconds', 0.0)) < 1e-6),
+          Format('music: GET %s serves the WAV (%d bytes) and its duration' +
+          ' matches the samples', [Output.Get('url', ''), Length(FirstBytes)]));
+      end;
+
+      SeedSevenBytes := FirstBytes;
+      IsDone := GenerateClip('{"prompt": "the cat", "seconds": 5, "seed": 7,' +
+        ' "model": null, "guidance": null, "top_k": null, "temperature": null}');
+      Check(IsDone and (FirstBytes <> '') and
+        (ServedWav(Server.OutputOfJob()) = FirstBytes) and
+        (Server.JobObject.Arrays['phases'].Count = 0),
+        'music: the same seed again gives identical WAV bytes, with no load or' +
+        ' rebuild; null fields (model too) mean the defaults ' + Phases);
+
+      IsDone := GenerateClip('{"prompt": "the cat", "seconds": 5, "guidance": 1,' +
+        ' "top_k": 0, "temperature": 1.5}');
+      AreAnswersRight := IsDone;
+      if IsDone then
+      begin
+        Info := Server.OutputOfJob().Objects['info'];
+        RandomSeedText := IntToStr(Info.Get('seed', -1));
+        AreAnswersRight := (Info.Get('guidance', 0.0) = 1) and
+          (Info.Get('top_k', -1) = 0) and (Info.Get('temperature', 0.0) = 1.5) and
+          (Info.Get('seed', -1) >= 0) and
+          (Server.OutputOfJob().Objects['settings'].Find('seed') = nil);
+        FirstBytes := ServedWav(Server.OutputOfJob());
+      end;
+      Check(AreAnswersRight, 'music: the Advanced values reach the session, and' +
+        ' without a seed the server picks one and records it (' +
+        RandomSeedText + ')');
+      IsDone := GenerateClip('{"prompt": "the cat", "seconds": 5, "guidance": 1,' +
+        ' "top_k": 0, "temperature": 1.5, "seed": ' + RandomSeedText + '}');
+      Check(IsDone and (ServedWav(Server.OutputOfJob()) = FirstBytes),
+        'music: the recorded seed makes the same clip again');
+
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit('/api/music', '{"prompt": "the cat", "seconds": 6,' +
+        ' "seed": 7}');
+      HasPreparingDetail := false;
+      PreparingClockMs := 0;
+      StartTick := GetTickCount64();
+      repeat
+        IsDone := Server.WaitJob(JobId, 'done', 10);
+        if (Server.JobObject <> nil) and (Server.JobObject.Get('detail', '') =
+          csWebUIMusicPreparingText) then
+        begin
+          HasPreparingDetail := true;
+          PreparingClockMs := GeneratingClock();
+        end;
+      until IsDone or (GetTickCount64() - StartTick > 60000);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON;
+      Check(IsDone and HasPreparingDetail and
+        (Phases = '["Reading the MusicGen decoder"]') and
+        (Server.OutputOfJob().Objects['info'].Get('frame_count', 0) = 12),
+        'music: another length rebuilds only the decoder, with the detail "' +
+        csWebUIMusicPreparingText + '" while it reads: ' + Phases);
+      Check(IsDone and (PreparingClockMs > 0) and
+        (GeneratingClock() >= PreparingClockMs + 150),
+        Format('music: generating_started_ms restarts at the first decode step,' +
+        ' after the rebuild (%d ms later)', [GeneratingClock() -
+        PreparingClockMs]));
+      Check(IsDone and (Server.JobObject.Get('detail', '') =
+        csWebUIMusicFinishingText),
+        'music: after the last decode step the detail is "' +
+        csWebUIMusicFinishingText + '"');
+      Server.Handler.Options.TestStepDelayMs := 0;
+
+      IsDone := GenerateClip('{"prompt": "a dog and a bird", "seconds": 6,' +
+        ' "seed": 7}');
+      Check(IsDone and (Pos('["Reading the T5 text encoder", "Reading the' +
+        ' MusicGen decoder"]', Phases) = 1) and
+        (Server.OutputOfJob().Objects['info'].Get('token_count', 0) <>
+        FirstTokenCount),
+        Format('music: another prompt token count (%d, was %d) rebuilds the T5' +
+        ' encoder and the decoder: %s', [Server.OutputOfJob().Objects['info'].Get(
+        'token_count', 0), FirstTokenCount, Phases]));
+
+      // A rebuild inside the request that cannot read its weights is a load
+      // failure, not a request failure.
+      T5WeightsFile := HubLocalPath(RepoFiles[1].RepoId, HubSafeTensorsFileName);
+      T5Weights := FileBytes(T5WeightsFile);
+      WriteTextFile(T5WeightsFile, 'not safetensors');
+      JobId := Server.Submit('/api/music', '{"prompt": "x", "seconds": 6}');
+      IsDone := Server.WaitJob(JobId, 'failed', 60000);
+      Body := '';
+      if Server.JobObject <> nil then Body := Server.JobObject.Get('error', '');
+      WriteTextFile(T5WeightsFile, T5Weights);
+      Check(IsDone and (Pos('Pico MusicGen could not be loaded (', Body) = 1) and
+        (Server.OutputOfJob() = nil),
+        'music: a rebuild that cannot read its weights fails with the load' +
+        ' sentence: ' + Body);
+
+      // Stop a 5 s seed-7 clip while it decodes: the request rebuilds both
+      // networks for "the cat" at 10 frames, then stops at step 2.
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit('/api/music', csSevenSeedRequest);
+      HighestRunningStep := 0;
+      RunningStepCount := 0;
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 5000);
+        if Server.JobObject <> nil then
+        begin
+          HighestRunningStep := Max(HighestRunningStep, Server.JobObject.Get('step', 0));
+          RunningStepCount := Server.JobObject.Get('step_count', 0);
+        end;
+        if HighestRunningStep >= 2 then break;
+        Sleep(20);
+      until GetTickCount64() - StartTick > 60000;
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      AreAnswersRight := Server.Code = 200;
+      StartTick := GetTickCount64();
+      repeat
+        IsDone := Server.WaitJob(JobId, 'cancelled', 50);
+        if (Server.JobObject <> nil) and (Server.JobObject.Get('state', '') = 'running') then
+          HighestRunningStep := Max(HighestRunningStep, Server.JobObject.Get('step', 0));
+      until IsDone or (GetTickCount64() - StartTick > 10000);
+      Body := FilesIn(MusicDir, '.wav');
+      Check(AreAnswersRight and IsDone and (RunningStepCount > 3) and
+        (HighestRunningStep < RunningStepCount) and (Server.OutputOfJob() = nil) and
+        (FilesIn(MusicDir, '.tmp') = '') and (Pos(FirstId + '.wav', Body) > 0) and
+        (Length(Body) - Length(StringReplace(Body, ',', '', [rfReplaceAll])) = 5),
+        Format('music: Stop at step %d of %d ends the job cancelled; no clip and' +
+        ' no .tmp file stay (%s)', [HighestRunningStep, RunningStepCount,
+        FilesIn(MusicDir, '')]));
+      Server.Handler.Options.TestStepDelayMs := 0;
+
+      IsDone := GenerateClip(csSevenSeedRequest);
+      Check(IsDone and (Server.JobObject.Arrays['phases'].Count = 0) and
+        (ServedWav(Server.OutputOfJob()) = SeedSevenBytes),
+        'music: after Stop the same request reuses the stopped decoder (no' +
+        ' build) and makes the clip made before the Stop, byte for byte ' +
+        Phases);
+
+      // generation_config.json values outside the limits give way to the recipe.
+      WriteTextFile(HubLocalPath(RepoFiles[0].RepoId, GenerationConfigFileName),
+        '{"guidance_scale": 50, "top_k": -3, "temperature": 0}');
+      Body := Server.Call('GET', '/api/checkpoints', '');
+      Check(Pos('"defaults" : { "seconds" : 5.0000000000000000E+000, "guidance" :' +
+        ' 3.0000000000000000E+000, "top_k" : 250, "temperature" :' +
+        ' 1.0000000000000000E+000 }', Body) > 0,
+        'music: generation_config.json values outside the limits fall back to' +
+        ' guidance 3, top-k 250, temperature 1');
+    finally
+      Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
       RemoveTree(TempRoot);
@@ -3279,6 +3707,7 @@ begin
     OutputStoreChecks();
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
+    if ClientDir <> '' then MusicChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;
@@ -3358,6 +3787,7 @@ begin
   Handler.AddFeature(TWebUIChatFeature.Create(Catalogue));
   Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   try
     WriteLn(Format('%s %s: open http://%s:%d/ in a browser (Ctrl+C stops)',

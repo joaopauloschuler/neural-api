@@ -60,6 +60,10 @@ type
   // Raised by TMusicGenSession after Cancel; the session stays usable.
   EMusicGenCancelled = class(Exception);
 
+  // Fired before the session reads the weights of PartName ('T5 text encoder',
+  // 'MusicGen decoder', 'EnCodec decoder'); an exception here ends the call.
+  TMusicGenBuildEvent = procedure(const PartName: string) of object;
+
   // Hub repo ids of the three checkpoints.
   TMusicGenRepos = record
     MusicGen: string;
@@ -124,10 +128,12 @@ type
     FOpenCLProblem: string;
     FCancelRequested: longint; // 0 or 1; set with InterLockedExchange
     FOnStep: TMusicGenStepEvent;
+    FOnBuild: TMusicGenBuildEvent;
     {$IFDEF OpenCL}
     FOpenCLDevices: TEasyOpenCL;
     {$ENDIF}
     procedure RaiseIfCancelled();
+    procedure NotifyBuild(const PartName: string);
     // TMusicGenModel.OnStep handler: raises after Cancel, then calls OnStep.
     procedure MusicGenModelStep(StepIndex, StepCount: integer);
     // GenerateAudioFromIds without clearing a Cancel on exit.
@@ -189,6 +195,9 @@ type
     property OpenCLProblem: string read FOpenCLProblem;
     // Runs on the generating thread after every decode step.
     property OnStep: TMusicGenStepEvent read FOnStep write FOnStep;
+    // Runs on the calling thread before each network (re)build: the first
+    // use, and a request with another token or frame count.
+    property OnBuild: TMusicGenBuildEvent read FOnBuild write FOnBuild;
   end;
 
 function DefaultMusicGenRepos(): TMusicGenRepos;
@@ -372,6 +381,11 @@ begin
     raise EMusicGenCancelled.Create('MusicGen: generation cancelled.');
 end;
 
+procedure TMusicGenSession.NotifyBuild(const PartName: string);
+begin
+  if Assigned(FOnBuild) then FOnBuild(PartName);
+end;
+
 procedure TMusicGenSession.Cancel();
 begin
   InterLockedExchange(FCancelRequested, 1);
@@ -437,6 +451,7 @@ begin
   RaiseIfCancelled();
   if Assigned(FTextEncoder) and (FTextEncoderTokenCount = TokenCount) then
     exit;
+  NotifyBuild('T5 text encoder');
   FreeAndNil(FTextEncoder);
   T5Decoder := nil;
   BuildT5FromSafeTensors(FOptions.T5WeightsFile, FTextEncoder, T5Decoder,
@@ -482,6 +497,7 @@ begin
   DecSeqLen := FrameCount + FMusicGenConfig.NumCodebooks - 1 + 1;
   if Assigned(FMusicGenModel) and (FMusicGenModel.EncSeqLen = TokenCount) and
     (FMusicGenModel.DecSeqLen = DecSeqLen) then exit;
+  NotifyBuild('MusicGen decoder');
   FreeAndNil(FMusicGenModel);
   FMusicGenModel := BuildMusicGenFromSafeTensors(FOptions.MusicGenWeightsFile,
     FMusicGenConfig, TokenCount, DecSeqLen, {pTrainable=}false,
@@ -541,6 +557,7 @@ procedure TMusicGenSession.LoadCodec();
 begin
   RaiseIfCancelled();
   if Assigned(FCodec) then exit;
+  NotifyBuild('EnCodec decoder');
   FCodec := BuildEnCodecFromSafeTensors(FOptions.EnCodecWeightsFile,
     FCodecConfig, FOptions.EnCodecConfigFile);
 end;

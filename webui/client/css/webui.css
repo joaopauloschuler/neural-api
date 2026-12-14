@@ -1130,6 +1130,27 @@ summary:focus-visible {
   margin-top: 0.5rem;
 }
 
+/* The reason an Advanced box of Chat settings holds no usable number. */
+.settings-invalid {
+  margin: 0.75rem 0 0;
+  color: var(--bs-form-invalid-color);
+}
+
+.settings-invalid:empty {
+  display: none;
+}
+
+/* "Seed 123456" and its "Use this seed" button, under the caption. */
+.result-seed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin: -0.25rem 0 0.5rem;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
 .result-detail {
   display: block;
   color: var(--bs-secondary-color);

@@ -27,6 +27,8 @@
     var recentList = byId(config.recentListId || prefix + '-clip-list');
     var recentNote = byId(prefix + '-recent-note');
     var moreButton = byId(prefix + '-recent-more');
+    var player = config.playerId ? byId(config.playerId) : null;
+    var seedLine = config.seedLineId ? byId(config.seedLineId) : null;
     var storageKey = STORAGE_PREFIX + prefix + '.form.v1';
     var tracked = null;           // {id, pollTimer, hasFocus}: the job this screen shows
     var outputs = [];             // newest first, as GET /api/outputs/<kind> sends them
@@ -309,6 +311,34 @@
       if (output) {
         setDownloadLink(byId(prefix + '-download'), output);
         config.renderResult(output, isNew);
+        renderSeedLine(output);
+        if (player && player.getAttribute('src') !== output.url) {
+          player.src = output.url;
+        }
+        if (player && isNew) {
+          playQuietly(player);
+        }
+      }
+    }
+
+    // "Seed 123456" when the output recorded the seed it was made with.
+    function renderSeedLine(output) {
+      if (!seedLine) {
+        return;
+      }
+      var seed = output.info && output.info.seed;
+      var hasSeed = Number.isInteger(seed) && seed >= 0;
+      seedLine.hidden = !hasSeed;
+      webui.setTextIfChanged(seedLine.querySelector('[data-field="seed"]'), hasSeed ? 'Seed ' + seed : '');
+    }
+
+    // The player keeps a deleted clip's URL; take it out before the server
+    // answers 404 for it.
+    function forgetPlayerClip(output) {
+      if (player && player.getAttribute('src') === output.url) {
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
       }
     }
 
@@ -320,11 +350,18 @@
         item.setAttribute('data-output-id', output.id);
         setDownloadLink(item.querySelector('[data-action="download"]'), output);
         var openButton = item.querySelector('[data-action="open"]');
+        var playButton = item.querySelector('[data-action="play"]');
         var reuseButton = item.querySelector('[data-action="reuse-settings"]');
         var deleteButton = item.querySelector('[data-action="delete"]');
         if (openButton) {
           openButton.addEventListener('click', function () {
             showResult(output, false);
+          });
+        }
+        if (playButton && player) {
+          playButton.addEventListener('click', function () {
+            showResult(output, false);
+            playQuietly(player);
           });
         }
         if (reuseButton) {
@@ -421,6 +458,7 @@
           });
           outputTotal = Math.max(0, outputTotal - 1);
           var next = outputs[listPos] || outputs[listPos - 1] || null;
+          forgetPlayerClip(output);
           if (config.onDelete) {
             config.onDelete(output);
           }
@@ -439,6 +477,18 @@
     // Optional buttons of the result panel that act on the output shown there.
     function wireResultActions() {
       var ids = config.resultActionIds || {};
+      if (seedLine) {
+        seedLine.querySelector('[data-action="use-seed"]').addEventListener('click', function () {
+          var output = findOutput(currentId);
+          if (output && output.info && Number.isInteger(output.info.seed)) {
+            var target = config.useSeed(output.info.seed);
+            onFormChange();
+            if (target) {
+              target.focus();
+            }
+          }
+        });
+      }
       if (ids.reuse) {
         byId(ids.reuse).addEventListener('click', function () {
           var output = findOutput(currentId);
@@ -530,15 +580,22 @@
     return webui.formatClock(Math.max(1, Math.round(seconds || 0)) * 1000);
   }
 
-  // A tpl-clip-row for an output of an audio kind; play calls onPlay(output).
-  function audioClipRow(output, values, onPlay) {
+  // A tpl-clip-row for an output of an audio kind; createTaskScreen wires its
+  // play button to config.playerId.
+  function audioClipRow(output, values) {
     var row = webui.cloneTemplate('tpl-clip-row');
     row.setAttribute('data-clip-id', output.id);
     webui.fillFields(row, values);
-    row.querySelector('[data-action="play"]').addEventListener('click', function () {
-      onPlay(output);
-    });
     return row;
+  }
+
+  // Text on one line, cut to maxChars characters (default 80) with "…".
+  function excerpt(text, maxChars) {
+    var limit = maxChars || 80;
+    var characters = Array.from((text || '').replace(/\s+/g, ' ').trim());
+    return characters.length > limit
+      ? characters.slice(0, limit - 1).join('') + '…'
+      : characters.join('');
   }
 
   // Browsers refuse play() without a user gesture; the controls stay usable.
@@ -553,6 +610,7 @@
   webui.taskScreen = {
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,
+    excerpt: excerpt,
     playQuietly: playQuietly
   };
 })();

@@ -135,7 +135,7 @@
       "size_bytes": 3494237175,
       "licence": "CC-BY-NC: the model weights may not be used commercially.",
       "sources_from": "musicgen",
-      "defaults": {"seconds": 10, "guidance": 3, "top_k": 250, "temperature": 1}
+      "defaults": {"seconds": 10}
     },
     {
       "id": "stable-diffusion-1.5",

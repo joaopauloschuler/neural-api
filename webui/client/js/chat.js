@@ -21,6 +21,7 @@
   var COPIED_LABEL_MS = 1500;
   var DISABLED_KEY = 'chat';
   var STORAGE_DISABLED_KEY = 'chat-storage';
+  var SETTINGS_DISABLED_KEY = 'chat-settings';
   var THINK_OPEN = '<think>';
   var THINK_CLOSE = '</think>';
   var JOB_OWNED_SCREEN_STATES = { loading: true, generating: true };
@@ -705,11 +706,7 @@
   }
 
   function formatSettingValue(key, value) {
-    if (value === null || value === undefined) {
-      return '';
-    }
-    var text = Number.isInteger(value) ? String(value) : String(Math.round(value * 1000) / 1000);
-    return OFF_VALUES[key] === value ? text + ' (off)' : text;
+    return webui.formatSettingValue(value, OFF_VALUES[key]);
   }
 
   function modelDefault(key) {
@@ -747,9 +744,9 @@
         defaultValue = OFF_VALUES[fieldInfo.key];
       }
       box.placeholder = defaultValue === null ? 'Model default' : formatSettingValue(fieldInfo.key, defaultValue);
-      if (document.activeElement !== box) {
+      // A box holding text that is not a number keeps it until fixed.
+      if (document.activeElement !== box && !box.classList.contains('is-invalid')) {
         box.value = value === null ? '' : String(value);
-        box.classList.remove('is-invalid');
       }
     });
   }
@@ -758,14 +755,27 @@
     writeStored(SETTINGS_KEY, settings);
   }
 
+  // Send waits while a settings box holds something that is not a usable number.
+  function updateSettingsBlocked() {
+    var badField = SAMPLING_FIELDS.filter(function (fieldInfo) {
+      return byId(fieldInfo.inputId).classList.contains('is-invalid');
+    })[0];
+    var reasonText = badField
+      ? webui.numberBoxReason(byId(badField.inputId), badField.isInteger, 'in Chat settings') : '';
+    webui.setDisabledReason(sendButton, SETTINGS_DISABLED_KEY, reasonText || null);
+    // The same sentence inside the open settings panel, next to the boxes.
+    webui.setTextIfChanged(byId('chat-settings-invalid'), reasonText);
+  }
+
   function readSamplingBox(fieldInfo) {
-    var box = byId(fieldInfo.inputId);
-    var text = box.value.trim();
-    var value = Number(text);
-    var isValid = text === '' || (box.checkValidity() && isFinite(value) &&
-      (!fieldInfo.isInteger || Number.isInteger(value)));
-    box.classList.toggle('is-invalid', !isValid);
-    if (text === '' || !isValid) {
+    var read = webui.readNumberBox(byId(fieldInfo.inputId), fieldInfo.isInteger);
+    var value = read.value;
+    if (!read.isValid) {
+      // The saved setting stays; Send waits until the box is fixed.
+      updateSettingsBlocked();
+      return;
+    }
+    if (value === null) {
       delete settings[fieldInfo.key];
     } else {
       settings[fieldInfo.key] = value;
@@ -774,14 +784,17 @@
         SAMPLER_KEYS.forEach(function (key) {
           if (key !== fieldInfo.key) {
             delete settings[key];
-            byId(SAMPLING_FIELDS.filter(function (other) {
+            var otherBox = byId(SAMPLING_FIELDS.filter(function (other) {
               return other.key === key;
-            })[0].inputId).value = '';
+            })[0].inputId);
+            otherBox.value = '';
+            otherBox.classList.remove('is-invalid');
           }
         });
       }
     }
     saveSettings();
+    updateSettingsBlocked();
   }
 
   // GET /api/chat/defaults/<id> once per selected model.
@@ -1377,7 +1390,11 @@
     byId('chat-settings-reset').addEventListener('click', function () {
       settings = {};
       saveSettings();
+      SAMPLING_FIELDS.forEach(function (fieldInfo) {
+        byId(fieldInfo.inputId).classList.remove('is-invalid');
+      });
       renderSettings();
+      updateSettingsBlocked();
     });
     byId('chat-settings-form').addEventListener('submit', function (event) {
       event.preventDefault();

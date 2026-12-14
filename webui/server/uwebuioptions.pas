@@ -65,6 +65,9 @@ type
     // Test hook: a speech, music or image job waits this long after each
     // generation step and twice while loading (UI checks of progress, Stop).
     TestStepDelayMs: integer;
+    // Test hook: a music job decodes this many EnCodec frames per second of
+    // the length asked (0 = the codec's frame rate), so a tiny test model fits.
+    TestMusicFrameRate: integer;
     DebugEndpoints: boolean;
     // Launch options of every chat checkpoint load (ModelDir empty).
     ChatOptions: TChatOptions;
@@ -202,6 +205,7 @@ begin
     Opt.TestHubEndpoint := '';
     Opt.TestChatTokenDelayMs := 0;
     Opt.TestStepDelayMs := 0;
+    Opt.TestMusicFrameRate := 0;
     Opt.DebugEndpoints := false;
     Opt.ShowHelp := false;
     Opt.SelfTest := false;
@@ -286,6 +290,17 @@ begin
       begin
         if not TakeDelayMs(Opt.TestStepDelayMs) then exit;
       end
+      else if Flag = '--test-music-frame-rate' then
+      begin
+        if not TakeValue(Value) then exit;
+        Opt.TestMusicFrameRate := StrToIntDef(Value, -1);
+        if (Opt.TestMusicFrameRate < 1) or (Opt.TestMusicFrameRate > 100) then
+        begin
+          Opt.ErrorMsg := '--test-music-frame-rate needs a number from 1 to' +
+            ' 100, not "' + Value + '"';
+          exit;
+        end;
+      end
       else if IsListed(csWebUIChatFlags) then ChatArgs.Add(Flag)
       else if IsListed(csWebUIChatValueFlags) then
       begin
@@ -364,6 +379,8 @@ begin
   WriteLn('                         prompt window (for UI checks)');
   WriteLn('  --test-step-delay MS   wait MS after each speech, music or image step');
   WriteLn('                         and twice while loading (for UI checks)');
+  WriteLn('  --test-music-frame-rate N  a music job makes N frames per second asked');
+  WriteLn('                         (a tiny test model stands in for MusicGen)');
   WriteLn('  --selftest             run the offline checks and exit');
   WriteLn('  --help                 show this text');
   WriteLn;
@@ -373,8 +390,8 @@ begin
   WriteLn('  --ctx N                context length in tokens (default: the model''s,');
   WriteLn('                         at most 32768)');
   WriteLn('  --max-threads N        CPU threads (default: all)');
-  WriteLn('  --gpu | --cpu          OpenCL offload on or off (default: on when built');
-  WriteLn('                         with OpenCL)');
+  WriteLn('  --gpu | --cpu          OpenCL offload on or off, also of the music');
+  WriteLn('                         model (default: on when built with OpenCL)');
   WriteLn('  --gpu-platform N, --gpu-device N  OpenCL platform and device (default 0)');
 end;
 

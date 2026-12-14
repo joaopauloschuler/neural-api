@@ -9,8 +9,6 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var EXCERPT_CHARS = 80;
-
   // TWebUISpeechJob's load phases.
   var PHASE_RULES = [
     { pattern: /^Reading the voice model$/, text: 'Reading the voice model' },
@@ -20,11 +18,13 @@
   var textBox = byId('speak-text');
   var voiceSelect = byId('speak-voice');
   var speedSlider = byId('speak-speed');
+  // The server's default speed until the user or the remembered form sets one.
+  var speedDefault = webui.defaultedSlider(speedSlider, function () {
+    showSpeed();
+  });
   var speedValue = byId('speak-speed-value');
-  var player = byId('speak-player');
   var resultNote = byId('speak-result-note');
   var wantedVoice = null;       // from the remembered form until the voice list arrives
-  var hasSavedSpeed = false;    // the remembered form set the speed
   var shownVoicesKey = '';
   var limits = null;            // "limits" of the voice model in GET /api/checkpoints
   var taskScreen = null;
@@ -88,8 +88,8 @@
     limits = entry.limits;
     speedSlider.min = String(limits.speed_min);
     speedSlider.max = String(limits.speed_max);
-    if (!hasSavedSpeed && entry.defaults && typeof entry.defaults.speed === 'number') {
-      speedSlider.value = String(entry.defaults.speed);
+    if (entry.defaults && typeof entry.defaults.speed === 'number') {
+      speedDefault.setDefault(entry.defaults.speed);
     }
     showSpeed();
   }
@@ -116,8 +116,7 @@
       }
     }
     if (typeof values.speed === 'number' && values.speed > 0) {
-      speedSlider.value = String(values.speed);
-      hasSavedSpeed = true;
+      speedDefault.setChosen(values.speed);
     }
     showSpeed();
   }
@@ -137,13 +136,6 @@
     return '';
   }
 
-  function excerpt(text) {
-    var characters = Array.from((text || '').replace(/\s+/g, ' ').trim());
-    return characters.length > EXCERPT_CHARS
-      ? characters.slice(0, EXCERPT_CHARS - 1).join('') + '…'
-      : characters.join('');
-  }
-
   function fileName(output) {
     return 'speech-' + output.id + '.wav';
   }
@@ -157,45 +149,23 @@
     return !!(info && (info.truncated || info.skipped_symbols || info.unknown_word_count > 0));
   }
 
-  function renderResult(output, isNew) {
+  // The player itself is filled by createTaskScreen (config.playerId).
+  function renderResult(output) {
     var settings = output.settings || {};
     webui.setTextIfChanged(byId('speak-result-text'), settings.text || '');
     resultNote.hidden = !hasSkippedText(output.info);
-    if (player.getAttribute('src') !== output.url) {
-      player.src = output.url;
-    }
-    if (isNew) {
-      webui.taskScreen.playQuietly(player);
-    }
-  }
-
-  // A row's play button: that clip goes into the result area and plays.
-  function playOutput(output) {
-    taskScreen.showResult(output, false);
-    webui.taskScreen.playQuietly(player);
   }
 
   function renderItem(output) {
     return webui.taskScreen.audioClipRow(output, {
-      excerpt: excerpt(output.settings && output.settings.text),
+      excerpt: webui.taskScreen.excerpt(output.settings && output.settings.text),
       detail: voiceName(output),
       duration: webui.taskScreen.clipDuration(output.info && output.info.duration_seconds)
-    }, playOutput);
-  }
-
-  // The player keeps a deleted clip's URL; take it out before the server
-  // answers 404 for it.
-  function onDelete(output) {
-    if (player.getAttribute('src') === output.url) {
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
-    }
+    });
   }
 
   voiceSelect.textContent = '';
   showSpeed();
-  speedSlider.addEventListener('input', showSpeed);
   voiceSelect.addEventListener('change', function () {
     wantedVoice = null;
   });
@@ -210,7 +180,7 @@
     doneAnnouncement: 'The clip is ready.',
     deleteTitle: 'Delete this clip?',
     deleteText: function (output) {
-      return '"' + excerpt(output.settings && output.settings.text) + '" is deleted from this computer.';
+      return '"' + webui.taskScreen.excerpt(output.settings && output.settings.text) + '" is deleted from this computer.';
     },
     deletedAnnouncement: 'Clip deleted.',
     deleteFailureTitle: 'The clip was not deleted.',
@@ -232,9 +202,9 @@
     requestBody: function (values) {
       return { text: values.text, voice: values.voice, speed: values.speed };
     },
+    playerId: 'speak-player',
     renderResult: renderResult,
-    renderItem: renderItem,
-    onDelete: onDelete
+    renderItem: renderItem
   });
 
   byId('screen-speak').addEventListener('webui:checkpoint', function (event) {

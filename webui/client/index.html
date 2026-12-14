@@ -214,7 +214,7 @@
                 <svg class="icon icon-solid"><use href="#icon-stop"/></svg> Stop
               </button>
             </div>
-            <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading"></div>
+            <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
           </div>
         </form>
       </div>
@@ -249,6 +249,7 @@
                 <div><label class="form-label" for="chat-frequency-penalty">Frequency penalty</label><input type="number" class="form-control" id="chat-frequency-penalty" min="-2" max="2" step="0.1" aria-describedby="chat-advanced-help"></div>
                 <div><label class="form-label" for="chat-presence-penalty">Presence penalty</label><input type="number" class="form-control" id="chat-presence-penalty" min="-2" max="2" step="0.1" aria-describedby="chat-advanced-help"></div>
               </div>
+              <p class="form-text settings-invalid" id="chat-settings-invalid" role="status"></p>
             </details>
             <button type="button" class="btn btn-outline-secondary mt-4" id="chat-settings-reset">Use the model's defaults</button>
             <p class="form-text" id="chat-settings-scope">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
@@ -346,19 +347,21 @@
           <form class="task-form" id="music-form">
             <div class="mb-3">
               <label class="form-label" for="music-prompt">Describe the music</label>
-              <textarea class="form-control" id="music-prompt" rows="4" placeholder="Example: slow piano with soft rain in the background" data-example>Upbeat acoustic guitar with hand claps, sunny and light</textarea>
+              <textarea class="form-control" id="music-prompt" rows="4" placeholder="Example: slow piano with soft rain in the background"></textarea>
             </div>
             <div class="mb-3">
-              <label class="form-label slider-label" for="music-length"><span>Length</span><output id="music-length-value" for="music-length">10 seconds</output></label>
-              <input type="range" class="form-range" id="music-length" min="5" max="30" step="1" value="10">
-              <div class="slider-ends" aria-hidden="true"><span>5 s</span><span>30 s</span></div>
+              <label class="form-label slider-label" for="music-length"><span>Length</span><output id="music-length-value" for="music-length"></output></label>
+              <input type="range" class="form-range" id="music-length" step="1" aria-describedby="music-length-hint">
+              <div class="slider-ends" aria-hidden="true"><span id="music-length-min"></span><span id="music-length-max"></span></div>
+              <div class="form-text" id="music-length-hint">A longer clip takes longer to make.</div>
             </div>
             <details class="advanced mb-3" id="music-advanced">
               <summary>Advanced</summary>
               <div class="advanced-grid">
-                <div><label class="form-label" for="music-guidance">Guidance</label><input type="number" class="form-control" id="music-guidance" min="1" max="10" step="0.5" value="3"></div>
-                <div><label class="form-label" for="music-top-k">Top-k</label><input type="number" class="form-control" id="music-top-k" min="1" max="2048" step="1" value="250"></div>
-                <div><label class="form-label" for="music-temperature">Temperature</label><input type="number" class="form-control" id="music-temperature" min="0.1" max="2" step="0.1" value="1"></div>
+                <div><label class="form-label" for="music-guidance">Guidance</label><input type="number" class="form-control" id="music-guidance" step="any" inputmode="decimal" placeholder="Model default"></div>
+                <div><label class="form-label" for="music-top-k">Top-k</label><input type="number" class="form-control" id="music-top-k" step="1" inputmode="numeric" placeholder="Model default"></div>
+                <div><label class="form-label" for="music-temperature">Temperature</label><input type="number" class="form-control" id="music-temperature" step="any" inputmode="decimal" placeholder="Model default"></div>
+                <p class="form-text advanced-grid-full mb-0" id="music-advanced-help">An empty box uses the model's default.</p>
                 <fieldset class="advanced-grid-full seed-choice">
                   <legend class="form-label">Seed</legend>
                   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="music-seed-mode" id="music-seed-random" value="random" checked><label class="form-check-label" for="music-seed-random">Random</label></div>
@@ -380,35 +383,32 @@
           <div class="task-output" data-show-in="loading ready generating failed">
             <div class="progress-panel" id="music-progress" data-show-in="loading generating">
               <div data-show-in="loading">
-                <h2 class="progress-panel-title">Loading <span id="music-loading-name" data-example>MusicGen small</span></h2>
-                <ol class="phase-log" id="music-phase-log" aria-live="polite">
-                  <li data-state="done" data-example>Unloaded Qwen2.5 0.5B Instruct</li>
-                  <li data-state="done" data-example>Read the text encoder</li>
-                  <li data-state="running" data-example>Reading the music decoder</li>
-                </ol>
+                <h2 class="progress-panel-title">Loading <span id="music-loading-name"></span></h2>
+                <ol class="phase-log" id="music-phase-log" aria-live="polite"></ol>
                 <details class="phase-details">
                   <summary>Details</summary>
                   <pre id="music-phase-details"></pre>
                 </details>
               </div>
               <div data-show-in="generating">
-                <div class="progress-caption"><span id="music-progress-text" aria-live="polite" data-example>Generated 6 of 10 seconds</span><span id="music-progress-eta" data-example>about 25 s left</span></div>
-                <div class="progress" role="progressbar" aria-label="Music progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="60" id="music-progress-bar"><div class="progress-bar" style="width: 60%" data-example></div></div>
+                <div class="progress-caption"><span id="music-progress-text" aria-live="polite"></span><span id="music-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Music progress" aria-valuemin="0" aria-valuemax="100" id="music-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
               </div>
             </div>
 
             <div class="alert alert-danger screen-error" id="music-error" role="alert" data-show-in="failed">
               <svg class="icon"><use href="#icon-alert"/></svg>
               <div>
-                <strong id="music-error-title" data-example>The music was not made.</strong>
-                <span id="music-error-text" data-example>The computer ran out of free memory at second 14 of 30. Choose a shorter length and press Generate again.</span>
+                <strong id="music-error-title"></strong>
+                <span id="music-error-text"></span>
               </div>
             </div>
 
             <div class="result-panel" id="music-result" data-show-in="ready failed">
-              <p class="empty-hint" id="music-result-empty" hidden>Your music appears here.</p>
-              <div id="music-result-clip">
-                <p class="result-caption" id="music-result-text" data-example>Slow piano with soft rain in the background</p>
+              <p class="empty-hint" id="music-result-empty">Your music appears here.</p>
+              <div id="music-result-clip" hidden>
+                <p class="result-caption" id="music-result-text"></p>
+                <p class="result-seed" id="music-result-seed" hidden><span id="music-result-seed-text" data-field="seed"></span><button type="button" class="text-button" data-action="use-seed" aria-describedby="music-result-seed-text">Use this seed</button></p>
                 <audio class="audio-player" id="music-player" controls preload="none" aria-label="Generated music"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon"><use href="#icon-download"/></svg> Download</a>
@@ -416,27 +416,9 @@
               </div>
             </div>
 
-            <section class="recent" id="music-recent" aria-labelledby="music-recent-heading">
+            <section class="recent" id="music-recent" aria-labelledby="music-recent-heading" hidden>
               <h2 class="recent-heading" id="music-recent-heading">Recent clips</h2>
               <ul class="clip-list" id="music-clip-list">
-                <li class="clip-row" data-clip-id="u2" data-example>
-                  <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid"><use href="#icon-play"/></svg></button>
-                  <div class="clip-text">
-                    <div class="clip-excerpt" data-field="excerpt">Slow piano with soft rain in the background</div>
-                    <div class="clip-detail"><span data-field="detail">MusicGen small</span> · <span data-field="duration">0:10</span></div>
-                  </div>
-                  <a class="icon-button" data-action="download" href="#" download aria-label="Download clip" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                  <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                </li>
-                <li class="clip-row" data-clip-id="u1" data-example>
-                  <button type="button" class="icon-button clip-play" data-action="play" aria-label="Play clip" title="Play"><svg class="icon icon-solid"><use href="#icon-play"/></svg></button>
-                  <div class="clip-text">
-                    <div class="clip-excerpt" data-field="excerpt">Eighties synth pop with a strong bass line</div>
-                    <div class="clip-detail"><span data-field="detail">MusicGen small</span> · <span data-field="duration">0:20</span></div>
-                  </div>
-                  <a class="icon-button" data-action="download" href="#" download aria-label="Download clip" title="Download"><svg class="icon"><use href="#icon-download"/></svg></a>
-                  <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon"><use href="#icon-delete"/></svg></button>
-                </li>
               </ul>
               <p class="recent-note" id="music-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="music-recent-more" hidden>Show more</button>
@@ -838,5 +820,6 @@
 <script src="js/chat.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/speak.js"></script>
+<script src="js/music.js"></script>
 </body>
 </html>

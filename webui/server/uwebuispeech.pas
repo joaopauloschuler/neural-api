@@ -37,18 +37,9 @@ uses
   neuralkokorosession, neuralchathttp, uwebuijobs, uwebuihttp,
   uwebuicheckpoints, uwebuioutputs;
 
-const
-  // The catalogue "family" this unit loads.
-  csWebUISpeechFamily = 'kokoro';
-
 type
   // A loaded speech checkpoint: owns its session.
-  TWebUISpeechCheckpoint = class(TWebUILoadedCheckpoint)
-  public
-    Session: TKokoroSession;
-    destructor Destroy; override;
-    procedure Unload(); override;
-  end;
+  TWebUISpeechCheckpoint = specialize TWebUISessionCheckpoint<TKokoroSession>;
 
   // Speaks Settings.text with Settings.voice at Settings.speed into a WAV.
   TWebUISpeechJob = class(TWebUIGenerateJob)
@@ -67,20 +58,18 @@ type
   end;
 
   // POST /api/speech. The catalogue and the store are not owned.
-  TWebUISpeechFeature = class(TWebUIFeature)
-  private
-    FCatalogue: TWebUICheckpointCatalogue;
-    FStore: TWebUIOutputStore;
-    procedure HandleSpeak(ARequest: TFPHTTPConnectionRequest;
-      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  TWebUISpeechFeature = class(TWebUIGenerateFeature)
+  protected
+    function CheckRequest(RequestObject: TJSONObject;
+      out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+    function CreateJob(Entry: TWebUICheckpointEntry;
+      Settings: TJSONObject): TWebUIGenerateJob; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore);
-    procedure RegisterRoutes(); override;
   end;
 
-// True for a catalogue entry this unit can load.
-function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
 // Checks a POST /api/speech body: true with Entry and Settings (text, voice,
 // speed; caller frees), else false with Status, ErrorCode and ErrorText.
 function CheckSpeechRequest(Catalogue: TWebUICheckpointCatalogue;
@@ -93,116 +82,72 @@ implementation
 uses
   neuralpretrained, neuralhftokenizer;
 
-function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
-begin
-  Result := (Entry <> nil) and (Entry.Task = 'speech') and
-    (Entry.Family = csWebUISpeechFamily);
-end;
-
 function CheckSpeechRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
   out Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
   Node: TJSONData;
-  Local: TWebUICheckpointLocal;
   Text, VoiceId, VoiceName, Accent, Gender: string;
   Speed: double;
   CharCount: integer;
-
-  function Refuse(AStatus: integer; const ACode, AText: string): boolean;
-  begin
-    Status := AStatus;
-    ErrorCode := ACode;
-    ErrorText := AText;
-    Result := false;
-  end;
-
 begin
-  Entry := nil;
   Settings := nil;
-  Status := 200;
-  ErrorCode := '';
-  ErrorText := '';
-  Node := RequestObject.Find('model');
-  if (Node <> nil) and not (Node is TJSONString) then
-    Exit(Refuse(400, 'invalid_model', '"model" must be the id of a voice' +
-      ' model. Choose a model on the Models screen.'));
-  if Node = nil then Entry := Catalogue.Recommended('speech')
-  else Entry := Catalogue.FindById(Node.AsString);
-  if Entry = nil then
-  begin
-    if Node = nil then
-      Exit(Refuse(404, 'unknown_model', 'There is no voice model in the model' +
-        ' list. Add one to the catalogue file, then restart the program.'));
-    Catalogue.ResolveLocal(Node.AsString, Local, ErrorText);
-    Exit(Refuse(404, 'unknown_model', ErrorText));
-  end;
-  if not IsWebUISpeechEntry(Entry) then
-    Exit(Refuse(400, 'wrong_model', Format('%s is not a voice model. Choose' +
-      ' a voice model on the Models screen.', [Entry.Name])));
-  if not Catalogue.ResolveLocal(Entry.Id, Local, ErrorText) then
-    Exit(Refuse(409, 'model_not_downloaded', ErrorText));
+  if not FindGenerateEntry(Catalogue, RequestObject, 'speech',
+    csWebUISpeechFamily, 'voice model', Entry, Status, ErrorCode, ErrorText) then
+    Exit(false);
   Node := RequestObject.Find('text');
   if (Node = nil) or not (Node is TJSONString) or (Trim(Node.AsString) = '') then
-    Exit(Refuse(400, 'text_empty', 'There is no text to speak. Type the text,' +
-      ' then press Speak.'));
+    Exit(WebUIRefuse(400, 'text_empty', 'There is no text to speak. Type the' +
+      ' text, then press Speak.', Status, ErrorCode, ErrorText));
   Text := Node.AsString;
   CharCount := CodePointCount(Text);
   if CharCount > csWebUISpeechMaxTextChars then
-    Exit(Refuse(400, 'text_too_long', Format('The text has %d characters;' +
-      ' this voice model reads at most %d in one go. Shorten the text and' +
-      ' press Speak again.', [CharCount, csWebUISpeechMaxTextChars])));
-  Node := RequestObject.Find('voice');
+    Exit(WebUIRefuse(400, 'text_too_long', Format('The text has %d' +
+      ' characters; this voice model reads at most %d in one go. Shorten the' +
+      ' text and press Speak again.', [CharCount, csWebUISpeechMaxTextChars]),
+      Status, ErrorCode, ErrorText));
+  Node := FindRequestValue(RequestObject, 'voice');
   VoiceId := Entry.DefaultVoice;
   if Node <> nil then
   begin
     if not (Node is TJSONString) then
-      Exit(Refuse(400, 'voice_unknown', '"voice" must be a voice name such as' +
-        ' af_heart. Choose a voice in the list and press Speak again.'));
+      Exit(WebUIRefuse(400, 'voice_unknown', '"voice" must be a voice name' +
+        ' such as af_heart. Choose a voice in the list and press Speak again.',
+        Status, ErrorCode, ErrorText));
     VoiceId := Node.AsString;
   end;
   if (Length(VoiceId) > 64) or not Entry.HasVoice(VoiceId) then
-    Exit(Refuse(400, 'voice_unknown', Format('"%s" is not a voice of %s.' +
+    Exit(WebUIRefuse(400, 'voice_unknown', Format('"%s" is not a voice of %s.' +
       ' Choose a voice in the list and press Speak again.',
-      [Copy(VoiceId, 1, 64), Entry.Name])));
+      [Copy(VoiceId, 1, 64), Entry.Name]), Status, ErrorCode, ErrorText));
   if not IsVoiceOnDisk(Entry, VoiceId) then
   begin
     KokoroVoiceDisplay(VoiceId, VoiceName, Accent, Gender);
-    Exit(Refuse(409, 'voice_not_downloaded', Format('The voice %s is not on' +
-      ' this computer. Choose another voice and press Speak again.',
-      [VoiceName])));
+    Exit(WebUIRefuse(409, 'voice_not_downloaded', Format('The voice %s is not' +
+      ' on this computer. Choose another voice and press Speak again.',
+      [VoiceName]), Status, ErrorCode, ErrorText));
   end;
   Speed := 1;
   if Entry.Defaults <> nil then Speed := Entry.Defaults.Get('speed', 1.0);
-  Node := RequestObject.Find('speed');
+  Node := FindRequestValue(RequestObject, 'speed');
   if Node <> nil then
   begin
     if not (Node is TJSONNumber) then
-      Exit(Refuse(400, 'speed_out_of_range', '"speed" must be a number. Move' +
-        ' the Speed slider and press Speak again.'));
+      Exit(WebUIRefuse(400, 'speed_out_of_range', '"speed" must be a number.' +
+        ' Move the Speed slider and press Speak again.', Status, ErrorCode,
+        ErrorText));
     Speed := Node.AsFloat;
   end;
-  if not ((Speed >= csWebUISpeechMinSpeed) and (Speed <= csWebUISpeechMaxSpeed)) then
-    Exit(Refuse(400, 'speed_out_of_range', Format('The speed must be from' +
-      ' %.1f to %.1f. Move the Speed slider and press Speak again.',
-      [csWebUISpeechMinSpeed, csWebUISpeechMaxSpeed])));
+  if not ((Speed >= csWebUISpeechMinSpeed) and
+    (Speed <= csWebUISpeechMaxSpeed)) then
+    Exit(WebUIRefuse(400, 'speed_out_of_range', Format('The speed must be' +
+      ' from %.1f to %.1f. Move the Speed slider and press Speak again.',
+      [csWebUISpeechMinSpeed, csWebUISpeechMaxSpeed]), Status, ErrorCode,
+      ErrorText));
   Settings := TJSONObject.Create(['text', Text, 'voice', VoiceId,
     'speed', Speed]);
   Result := true;
-end;
-
-{ TWebUISpeechCheckpoint }
-
-destructor TWebUISpeechCheckpoint.Destroy;
-begin
-  Unload();
-  inherited Destroy;
-end;
-
-procedure TWebUISpeechCheckpoint.Unload();
-begin
-  FreeAndNil(Session);
 end;
 
 { TWebUISpeechJob }
@@ -339,47 +284,23 @@ end;
 constructor TWebUISpeechFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
   AStore: TWebUIOutputStore);
 begin
-  inherited Create;
-  FCatalogue := ACatalogue;
-  FStore := AStore;
+  inherited Create(ACatalogue, AStore, '/api/speech');
 end;
 
-procedure TWebUISpeechFeature.RegisterRoutes();
+function TWebUISpeechFeature.CheckRequest(RequestObject: TJSONObject;
+  out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
 begin
-  Handler.AddRoute('POST', '/api/speech', @HandleSpeak);
+  Result := CheckSpeechRequest(FCatalogue, RequestObject, Entry, Settings,
+    Status, ErrorCode, ErrorText);
 end;
 
-procedure TWebUISpeechFeature.HandleSpeak(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
-var
-  RequestObject: TJSONObject;
-  Entry: TWebUICheckpointEntry;
-  Settings, Snapshot: TJSONObject;
-  Status, JobId: integer;
-  ErrorCode, ErrorText: string;
-  IsAccepted: boolean;
+function TWebUISpeechFeature.CreateJob(Entry: TWebUICheckpointEntry;
+  Settings: TJSONObject): TWebUIGenerateJob;
 begin
-  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
-  try
-    IsAccepted := CheckSpeechRequest(FCatalogue, RequestObject, Entry,
-      Settings, Status, ErrorCode, ErrorText);
-  finally
-    RequestObject.Free;
-  end;
-  if not IsAccepted then
-  begin
-    SendError(AResponse, Status, ErrorText, ErrorCode);
-    exit;
-  end;
-  // The job owns Settings from here, also when the submit fails.
-  JobId := Handler.JobSystem.Submit(TWebUISpeechJob.Create('speech',
-    WebUIJobTitle('Speak', Settings.Get('text', '')), FCatalogue,
-    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings, 'wav',
-    Handler.Options.TestStepDelayMs));
-  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
-  if Snapshot = nil then
-    SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
-  else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+  Result := TWebUISpeechJob.Create('speech', WebUIJobTitle('Speak',
+    Settings.Get('text', '')), FCatalogue, Handler.JobSystem.CheckpointSlot,
+    FStore, Entry, Settings, 'wav', Handler.Options.TestStepDelayMs);
 end;
 
 end.

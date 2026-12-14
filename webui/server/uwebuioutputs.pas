@@ -30,7 +30,9 @@ Coded by Claude (AI).
 //   TWebUIGenerateJob    a compute job that loads its catalogue checkpoint
 //                        through BeginCheckpointLoad, generates into a
 //                        temporary file with progress and cancel, then
-//                        publishes it and puts the output in its result.
+//                        publishes it and puts the output in its result;
+//   TWebUIGenerateFeature the POST route of one such job: checks the request
+//                        on the HTTP thread, submits the job, answers it.
 // The store is used by HTTP threads (list, delete) and the compute lane
 // (publish), so every method takes its lock.
 
@@ -125,6 +127,14 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+  // A loaded checkpoint that owns one session object (speech, music, image).
+  generic TWebUISessionCheckpoint<TSession: class> = class(TWebUILoadedCheckpoint)
+  public
+    Session: TSession;
+    destructor Destroy; override;
+    procedure Unload(); override;
+  end;
+
   // A compute job of one output kind: loads its catalogue entry when needed,
   // runs Generate into a temporary file, publishes it. result.stage is
   // "loading" while a load runs, then "generating"; result.output is the
@@ -157,6 +167,9 @@ type
     // CheckCancelled: call it once per step.
     procedure ReportStep(Fraction: double; StepIndex, StepCount: integer;
       const Detail: string);
+    // Sets result.generating_started_ms to now: call it at the first step
+    // when Generate first rebuilt networks, so the ETA counts only steps.
+    procedure RestartGeneratingClock();
     procedure Execute(); override;
     property Entry: TWebUICheckpointEntry read FEntry;
     property Settings: TJSONObject read FSettings;
@@ -169,7 +182,45 @@ type
     destructor Destroy; override;
   end;
 
+  // POST <Endpoint> of one generation feature: CheckRequest on the HTTP
+  // thread, then CreateJob's job; answers {"now_ms", "job"} or the refusal.
+  TWebUIGenerateFeature = class(TWebUIFeature)
+  private
+    procedure HandleGenerate(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  protected
+    FCatalogue: TWebUICheckpointCatalogue;
+    FStore: TWebUIOutputStore;
+    FEndpoint: string;
+    // True with Entry and Settings (the job owns them), else false with
+    // Status, ErrorCode (error.code) and ErrorText.
+    function CheckRequest(RequestObject: TJSONObject;
+      out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean;
+      virtual; abstract;
+    function CreateJob(Entry: TWebUICheckpointEntry;
+      Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
+  public
+    // The catalogue and the store are not owned.
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore; const AEndpoint: string);
+    procedure RegisterRoutes(); override;
+  end;
+
 function IsWebUIOutputKind(const Kind: string): boolean;
+// Sets the refusal of a request check and returns false:
+// Exit(WebUIRefuse(400, 'code', 'Sentence.', Status, ErrorCode, ErrorText)).
+function WebUIRefuse(AStatus: integer; const ACode, AText: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The field Name of a request; nil when absent or null (the default applies).
+function FindRequestValue(RequestObject: TJSONObject; const Name: string):
+  TJSONData;
+// The entry of a generation request's "model" (absent or null: the
+// recommended entry of Task); false with Status, ErrorCode, ErrorText.
+function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
+  RequestObject: TJSONObject; const Task, Family, ModelWord: string;
+  out Entry: TWebUICheckpointEntry; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
 // The sentence for an output that could not be written into Folder.
 function WebUIOutputWriteFailureText(const Folder: string): string;
 // 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
@@ -195,6 +246,69 @@ begin
   Result := Format('The output could not be written to %s. Free some disk' +
     ' space or check the folder''s rights, then try again.',
     [ExcludeTrailingPathDelimiter(Folder)]);
+end;
+
+function WebUIRefuse(AStatus: integer; const ACode, AText: string;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := AStatus;
+  ErrorCode := ACode;
+  ErrorText := AText;
+  Result := false;
+end;
+
+function FindRequestValue(RequestObject: TJSONObject; const Name: string):
+  TJSONData;
+begin
+  Result := RequestObject.Find(Name);
+  if Result is TJSONNull then Result := nil;
+end;
+
+function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
+  RequestObject: TJSONObject; const Task, Family, ModelWord: string;
+  out Entry: TWebUICheckpointEntry; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Node: TJSONData;
+  Local: TWebUICheckpointLocal;
+  Reason: string;
+begin
+  Entry := nil;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Reason := '';
+  Node := FindRequestValue(RequestObject, 'model');
+  if (Node <> nil) and not (Node is TJSONString) then
+    Exit(WebUIRefuse(400, 'invalid_model', Format('"model" must be the id of' +
+      ' a %s. Choose a model on the Models screen.', [ModelWord]), Status,
+      ErrorCode, ErrorText));
+  if Node = nil then Entry := Catalogue.Recommended(Task)
+  else Entry := Catalogue.FindById(Node.AsString);
+  if Entry = nil then
+  begin
+    if Node = nil then
+      Exit(WebUIRefuse(404, 'unknown_model', Format('There is no %s in the' +
+        ' model list. Add one to the catalogue file, then restart the' +
+        ' program.', [ModelWord]), Status, ErrorCode, ErrorText));
+    Catalogue.ResolveLocal(Node.AsString, Local, Reason);
+    Exit(WebUIRefuse(404, 'unknown_model', Reason, Status, ErrorCode,
+      ErrorText));
+  end;
+  if (Entry.Task <> Task) or (Entry.Family <> Family) then
+  begin
+    Reason := Format('%s is not a %s. Choose a %s on the Models screen.',
+      [Entry.Name, ModelWord, ModelWord]);
+    Entry := nil;
+    Exit(WebUIRefuse(400, 'wrong_model', Reason, Status, ErrorCode, ErrorText));
+  end;
+  if not Catalogue.ResolveLocal(Entry.Id, Local, Reason) then
+  begin
+    Entry := nil;
+    Exit(WebUIRefuse(409, 'model_not_downloaded', Reason, Status, ErrorCode,
+      ErrorText));
+  end;
+  Result := true;
 end;
 
 function IsWebUIOutputId(const Id: string): boolean;
@@ -698,6 +812,19 @@ begin
     'kind', Kind, 'id', Id, 'deleted', true]));
 end;
 
+{ TWebUISessionCheckpoint }
+
+destructor TWebUISessionCheckpoint.Destroy;
+begin
+  Unload();
+  inherited Destroy;
+end;
+
+procedure TWebUISessionCheckpoint.Unload();
+begin
+  FreeAndNil(Session);
+end;
+
 { TWebUIGenerateJob }
 
 constructor TWebUIGenerateJob.Create(const AKind, ATitle: string;
@@ -738,6 +865,11 @@ begin
   CheckCancelled();
 end;
 
+procedure TWebUIGenerateJob.RestartGeneratingClock();
+begin
+  SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
+end;
+
 function TWebUIGenerateJob.LoadThroughSubclass(Job: TWebUIJob;
   const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
 begin
@@ -757,6 +889,52 @@ begin
   Job.AddPhase('Loaded ' + Local.Entry.Name);
 end;
 
+{ TWebUIGenerateFeature }
+
+constructor TWebUIGenerateFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; const AEndpoint: string);
+begin
+  inherited Create;
+  FCatalogue := ACatalogue;
+  FStore := AStore;
+  FEndpoint := AEndpoint;
+end;
+
+procedure TWebUIGenerateFeature.RegisterRoutes();
+begin
+  Handler.AddRoute('POST', FEndpoint, @HandleGenerate);
+end;
+
+procedure TWebUIGenerateFeature.HandleGenerate(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+var
+  RequestObject, Settings, Snapshot: TJSONObject;
+  Entry: TWebUICheckpointEntry;
+  Status, JobId: integer;
+  ErrorCode, ErrorText: string;
+  IsAccepted: boolean;
+begin
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    IsAccepted := CheckRequest(RequestObject, Entry, Settings, Status,
+      ErrorCode, ErrorText);
+  finally
+    RequestObject.Free;
+  end;
+  if not IsAccepted then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  // The job owns Settings from here, also when the submit fails.
+  JobId := Handler.JobSystem.Submit(CreateJob(Entry, Settings));
+  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
+  if Snapshot = nil then
+    SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
+  else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
 procedure TWebUIGenerateJob.Execute();
 var
   Loaded: TWebUILoadedCheckpoint;
@@ -772,7 +950,7 @@ begin
   CheckCancelled();
   SetResultValue('stage', TJSONString.Create('generating'));
   // The client's ETA counts from here, not from the start of the load.
-  SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
+  RestartGeneratingClock();
   ReportProgress(-1, 0, 0, '');
   OutputId := FStore.AllocateId(Kind);
   TempName := FStore.TempFileName(Kind, OutputId, FExtension);
