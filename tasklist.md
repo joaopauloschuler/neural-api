@@ -5682,6 +5682,31 @@ patches named below were never applied to this tree.
       that pin the per-image reads (`uwebuiselftest.pas`, the Pico Qwen
       checks), an unload of the slot after `EOutOfMemory` as the example ends
       its session there, and the `ram_bytes` of the entry.
+- [ ] Stable Diffusion has no "high res fix" for plain text to image:
+      generate at the model's size, enlarge, then a partial image-to-image
+      pass at the larger size, as one call. The parts exist
+      (`TStableDiffusionPipeline`, `examples/StableDiffusion`): image-to-image
+      with a strength (`--init-image`, `--strength`); `--tile-upscale N`
+      (bicubic enlargement, then image-to-image over overlapping windows at
+      strength 0.35, optionally with a tile ControlNet); `--upscale-image`
+      for the separate `stabilityai/stable-diffusion-x4-upscaler` model. The
+      only ready highres pass is inside the IC-Light relighting pipeline
+      (`HighResScale` 1.5, `HighResStrength` 0.5, `ICLightHighResSide`,
+      `neural/neuralpretrained.pas` about 14214), reachable only with
+      `--relight`. Missing:
+      - [ ] Library and example: one call or flag that runs text to image,
+            enlarges by a scale and refines at a strength, with the kept
+            pipeline rebuilt for the second size from the weights in memory.
+            Decide between a whole-image second pass (as IC-Light does) and
+            the windowed one (`--tile-upscale`), which needs less memory.
+      - [ ] Web UI: none of image-to-image, tile upscale, the x4 upscaler or
+            a high res fix is offered; the Image screen does text to image
+            only. A high res fix there needs the item above and the VAE
+            decoder memory bug (Stable Diffusion 1.5 at 512 x 512 needs more
+            than 53 GB), or the windowed route. Decide whether it is an
+            option of the Image screen or part of Super Resolution.
+      Read from the code and the example's help on 2026-12-14; none of it
+      was run.
 - [ ] Add dialog, small: for a model already in the catalogue it says "Memory
       use not known" while the model's pane says "Needs about 2.3 GB of
       memory"; adding a model whose files are already on disk still says
