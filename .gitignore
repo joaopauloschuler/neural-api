@@ -136,3 +136,5 @@ examples/ObjectTracking/*.gif
 examples/ObjectTracking/tracking_smoke_frames/
 examples/ObjectTracking/tracking_smoke_out/
 examples/GaussianSplatView/gaussian_splat_frames/
+# Lazarus session files (window layout, open files): per user
+*.lps
