@@ -35,6 +35,8 @@
   <symbol id="icon-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></symbol>
   <symbol id="icon-job" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
   <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -159,10 +161,12 @@
             <svg class="icon" aria-hidden="true"><use href="#icon-menu"/></svg>
           </button>
           <h2 class="chat-title" id="chat-conversation-title"></h2>
-          <div class="chat-checkpoint-choice" id="chat-checkpoint-choice">
-            <label class="visually-hidden" for="chat-checkpoint-select">Model used for chat</label>
-            <select class="form-select form-select-sm" id="chat-checkpoint-select">
+          <div class="chat-checkpoint-choice checkpoint-choice" id="chat-checkpoint-choice" data-state="many" hidden>
+            <label class="visually-hidden" for="chat-checkpoint-select" data-show-when="many">Model used for chat</label>
+            <select class="form-select form-select-sm" id="chat-checkpoint-select" data-show-when="many">
             </select>
+            <span class="checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+            <a class="checkpoint-choice-more" href="#checkpoints/chat">More models</a>
           </div>
           <button type="button" class="btn btn-sm btn-outline-secondary" id="chat-settings-open" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings">
             <svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span class="d-none d-sm-inline"> Settings</span><span class="visually-hidden d-sm-none">Settings</span>
@@ -246,9 +250,13 @@
               <input type="range" class="form-range" id="speak-speed" min="0.5" max="2" step="0.1" value="1">
               <div class="slider-ends" aria-hidden="true"><span>Slower</span><span>Faster</span></div>
             </div>
-            <div class="mb-3" id="speak-checkpoint-choice" hidden>
-              <label class="form-label" for="speak-checkpoint-select">Voice model</label>
-              <select class="form-select" id="speak-checkpoint-select">
+            <div class="mb-3 checkpoint-choice" id="speak-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="speak-checkpoint-select" data-show-when="many">Voice model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Voice model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/speech">More models</a>
+              </div>
+              <select class="form-select" id="speak-checkpoint-select" data-show-when="many">
               </select>
             </div>
             <div class="alert alert-warning memory-warning" id="speak-memory-warning" hidden></div>
@@ -330,9 +338,13 @@
               <div class="slider-ends" aria-hidden="true"><span id="music-length-min"></span><span id="music-length-max"></span></div>
               <div class="form-text" id="music-length-hint">A longer clip takes longer to make.</div>
             </div>
-            <div class="mb-3" id="music-checkpoint-choice" hidden>
-              <label class="form-label" for="music-checkpoint-select">Model</label>
-              <select class="form-select" id="music-checkpoint-select">
+            <div class="mb-3 checkpoint-choice" id="music-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="music-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/music">More models</a>
+              </div>
+              <select class="form-select" id="music-checkpoint-select" data-show-when="many">
               </select>
             </div>
             <details class="advanced mb-3" id="music-advanced">
@@ -432,9 +444,13 @@
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
             </fieldset>
-            <div class="mb-3" id="image-checkpoint-choice" hidden>
-              <label class="form-label" for="image-checkpoint-select">Model</label>
-              <select class="form-select" id="image-checkpoint-select">
+            <div class="mb-3 checkpoint-choice" id="image-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="image-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/image">More models</a>
+              </div>
+              <select class="form-select" id="image-checkpoint-select" data-show-when="many">
               </select>
             </div>
             <details class="advanced mb-3" id="image-advanced">
@@ -526,40 +542,98 @@
     </section>
 
     <!-- ============================== Checkpoints ============================== -->
-    <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" aria-labelledby="checkpoints-heading" hidden>
-      <div class="screen-narrow">
-        <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
-        <div class="checkpoints-summary">
-          <div><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg> <span class="visually-hidden">Folder: </span><code id="checkpoints-folder-path"></code></div>
-          <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span></div>
+    <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
+      <div class="checkpoints-layout">
+        <div class="checkpoints-main">
+          <h1 tabindex="-1" id="checkpoints-heading" class="screen-heading">Models</h1>
+
+          <div class="checkpoints-search-row">
+            <div class="checkpoints-search">
+              <label class="visually-hidden" for="checkpoints-search">Search models</label>
+              <input type="search" class="form-control" id="checkpoints-search" placeholder="Search models" autocomplete="off" spellcheck="false" aria-keyshortcuts="/">
+            </div>
+            <div class="checkpoints-sort">
+              <label for="checkpoints-sort">Sort:</label>
+              <select class="form-select" id="checkpoints-sort">
+                <option value="recommended">Recommended first</option>
+                <option value="name">Name</option>
+                <option value="size">Smallest first</option>
+              </select>
+            </div>
+          </div>
+
+          <fieldset class="checkpoints-tasks">
+            <legend>Task:</legend>
+            <div class="checkpoints-task-options">
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-all" value="all" checked><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-all">All <span class="checkpoints-task-count" data-field="count-all"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-chat" value="chat"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-chat">Chat <span class="checkpoints-task-count" data-field="count-chat"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-speech" value="speech"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-speech">Speak <span class="checkpoints-task-count" data-field="count-speech"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-music" value="music"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-music">Music <span class="checkpoints-task-count" data-field="count-music"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-image" value="image"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-image">Image <span class="checkpoints-task-count" data-field="count-image"></span></label>
+            </div>
+          </fieldset>
+
+          <div class="checkpoints-filter-row">
+            <div class="checkpoints-filters">
+              <div class="form-check"><input class="form-check-input" type="checkbox" id="checkpoints-downloaded-only"><label class="form-check-label" for="checkpoints-downloaded-only">Downloaded only</label></div>
+              <div class="form-check"><input class="form-check-input" type="checkbox" id="checkpoints-fits" checked><label class="form-check-label" for="checkpoints-fits">Fits this computer</label></div>
+              <details class="checkpoints-more-filters" id="checkpoints-more-filters">
+                <summary>More filters<span id="checkpoints-more-filters-count"></span></summary>
+                <div class="checkpoints-more-grid">
+                  <div><label class="form-label" for="checkpoints-maker">Made by</label><select class="form-select form-select-sm" id="checkpoints-maker"><option value="">Any</option></select></div>
+                  <div><label class="form-label" for="checkpoints-size">Download size</label><select class="form-select form-select-sm" id="checkpoints-size">
+                    <option value="any">Any</option><option value="under1">Under 1 GB</option><option value="1to5">1 to 5 GB</option><option value="5to20">5 to 20 GB</option><option value="over20">Over 20 GB</option>
+                  </select></div>
+                  <div><label class="form-label" for="checkpoints-licence">Licence</label><select class="form-select form-select-sm" id="checkpoints-licence">
+                    <option value="any">Any</option><option value="open">Free for any use</option><option value="restricted">Non-commercial or research only</option><option value="other">Other terms</option>
+                  </select></div>
+                </div>
+              </details>
+            </div>
+            <div class="checkpoints-summary">
+              <div><span id="checkpoints-disk-use"></span> · <span id="checkpoints-disk-free"></span></div>
+              <div class="checkpoints-folder">Folder: <code id="checkpoints-folder-path"></code></div>
+            </div>
+          </div>
+          <p class="form-text checkpoints-fits-reason" id="checkpoints-fits-reason" hidden>This computer did not say how much memory it has, so models cannot be checked against it.</p>
+          <p class="visually-hidden" id="checkpoints-result-count" aria-live="polite"></p>
+
+          <section class="checkpoints-block" id="checkpoints-local" aria-labelledby="checkpoints-local-heading" hidden>
+            <h2 class="checkpoints-block-heading" id="checkpoints-local-heading">On this computer <span class="checkpoints-block-count" id="checkpoints-local-count"></span></h2>
+            <ul class="checkpoint-row-list" id="checkpoints-local-list"></ul>
+          </section>
+
+          <div class="checkpoints-empty" id="checkpoints-empty" hidden>
+            <p id="checkpoints-empty-text"></p>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="checkpoints-empty-action" hidden></button>
+          </div>
+
+          <section class="checkpoints-block" id="checkpoints-all" aria-labelledby="checkpoints-all-heading">
+            <div class="checkpoints-block-head">
+              <h2 class="checkpoints-block-heading" id="checkpoints-all-heading" tabindex="-1">All models <span class="checkpoints-block-count" id="checkpoints-all-count"></span></h2>
+              <p class="checkpoints-hidden-line" id="checkpoints-hidden-line" hidden><span id="checkpoints-hidden-text"></span> <button type="button" class="text-button" id="checkpoints-show-hidden">Show them</button></p>
+            </div>
+            <ul class="checkpoint-row-list" id="checkpoints-all-list"></ul>
+            <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="checkpoints-more" hidden>Show more</button>
+          </section>
         </div>
 
-        <section class="checkpoint-group" id="checkpoints-group-chat" aria-labelledby="checkpoints-group-chat-heading">
-          <h2 tabindex="-1" class="checkpoint-group-heading" id="checkpoints-group-chat-heading"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg> Chat</h2>
-          <ul class="checkpoint-list" id="checkpoints-list-chat">
-          </ul>
-          <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="checkpoints-more-chat" hidden>Show more</button>
-        </section>
-
-        <section class="checkpoint-group" id="checkpoints-group-speech" aria-labelledby="checkpoints-group-speech-heading">
-          <h2 tabindex="-1" class="checkpoint-group-heading" id="checkpoints-group-speech-heading"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg> Speak</h2>
-          <ul class="checkpoint-list" id="checkpoints-list-speech">
-          </ul>
-          <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="checkpoints-more-speech" hidden>Show more</button>
-        </section>
-
-        <section class="checkpoint-group" id="checkpoints-group-music" aria-labelledby="checkpoints-group-music-heading">
-          <h2 tabindex="-1" class="checkpoint-group-heading" id="checkpoints-group-music-heading"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg> Music</h2>
-          <ul class="checkpoint-list" id="checkpoints-list-music">
-          </ul>
-          <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="checkpoints-more-music" hidden>Show more</button>
-        </section>
-
-        <section class="checkpoint-group" id="checkpoints-group-image" aria-labelledby="checkpoints-group-image-heading">
-          <h2 tabindex="-1" class="checkpoint-group-heading" id="checkpoints-group-image-heading"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Image</h2>
-          <ul class="checkpoint-list" id="checkpoints-list-image">
-          </ul>
-          <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="checkpoints-more-image" hidden>Show more</button>
+        <section class="checkpoint-pane" id="checkpoint-pane" aria-labelledby="checkpoint-pane-heading">
+          <div class="checkpoint-pane-top">
+            <button type="button" class="btn btn-outline-secondary btn-sm checkpoint-pane-back" id="checkpoint-pane-back"><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to models</button>
+            <button type="button" class="btn-close checkpoint-pane-close" id="checkpoint-pane-close" aria-label="Close"></button>
+          </div>
+          <h2 tabindex="-1" class="checkpoint-pane-heading" id="checkpoint-pane-heading"></h2>
+          <p class="checkpoint-badges" id="checkpoint-pane-badges">
+            <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
+            <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
+            <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+            <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
+          </p>
+          <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
+          <p class="checkpoint-pane-meta" id="checkpoint-pane-meta"></p>
+          <p class="checkpoint-licence" id="checkpoint-pane-licence"></p>
+          <ul class="checkpoint-variant-list" id="checkpoint-pane-variants" aria-label="Sizes"></ul>
         </section>
       </div>
     </section>
@@ -583,6 +657,15 @@
   </div>
   <div class="offcanvas-body">
     <form id="chat-settings-form">
+      <div class="mb-4 checkpoint-choice chat-settings-checkpoint-choice" id="chat-settings-checkpoint-choice" data-settings-part="chat" data-state="many" hidden>
+        <div class="checkpoint-choice-head">
+          <label class="form-label" for="chat-settings-checkpoint-select" data-show-when="many">Model</label>
+          <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+          <a class="checkpoint-choice-more" href="#checkpoints/chat">More models</a>
+        </div>
+        <select class="form-select" id="chat-settings-checkpoint-select" data-show-when="many">
+        </select>
+      </div>
       <div class="mb-4" data-settings-part="chat">
         <label class="form-label" for="chat-system-prompt">Instructions for the assistant</label>
         <textarea class="form-control" id="chat-system-prompt" rows="4" placeholder="Example: Answer briefly and in plain words." aria-describedby="chat-system-prompt-help"></textarea>
@@ -693,7 +776,7 @@
       <p class="checkpoint-licence" data-field="licence" hidden></p>
       <div class="checkpoint-panel-actions">
         <button type="button" class="btn btn-primary btn-lg" data-action="download"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="download-label"></span></button>
-        <a href="#checkpoints" data-field="other-checkpoints" hidden>Choose another model</a>
+        <a href="#checkpoints" data-field="other-checkpoints" hidden></a>
       </div>
     </div>
     <div data-show-in="downloading">
@@ -709,38 +792,50 @@
   </div>
 </template>
 
-<template id="tpl-checkpoint-entry">
-  <li class="checkpoint-entry" data-checkpoint-id="" data-task="" data-state="not-downloaded">
-    <div class="checkpoint-entry-text">
-      <h3 class="checkpoint-entry-name"><span data-field="name"></span> <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span></h3>
-      <p class="checkpoint-entry-description" data-field="description"></p>
-      <p class="checkpoint-entry-memory" data-field="memory-warning" hidden></p>
-      <p class="checkpoint-licence" data-field="licence" hidden></p>
-      <div class="checkpoint-entry-status">
-        <span data-field="size"></span> ·
-        <span data-show-when="not-downloaded">Not downloaded</span>
-        <span data-show-when="partial">Partly downloaded · <span data-field="partial-bytes"></span> here</span>
-        <span data-show-when="downloading">Downloading</span>
-        <span data-show-when="on-disk"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Downloaded</span>
-        <span data-show-when="loading">Loading into memory</span>
-        <span data-show-when="loaded"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Downloaded · in memory now</span>
-      </div>
-      <div class="checkpoint-entry-download" data-show-when="downloading">
-        <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
-        <div class="progress-caption"><span><span data-field="percent"></span> · <span data-field="bytes"></span></span><span data-field="eta"></span></div>
-        <div class="progress-file" data-field="file"></div>
-        <p class="download-note">You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again.</p>
-      </div>
-      <p class="checkpoint-entry-note" data-field="note" role="status"></p>
-      <div class="alert alert-danger" role="alert" data-field="error"></div>
+<template id="tpl-checkpoint-row">
+  <li class="checkpoint-row" data-group="" data-block="all">
+    <button type="button" class="checkpoint-row-open" data-action="open">
+      <span class="checkpoint-row-title"><span class="checkpoint-row-name" data-field="name"></span>
+        <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
+        <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
+        <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+        <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
+      </span>
+      <span class="checkpoint-row-task" data-field="task"></span>
+      <span class="checkpoint-row-variants" data-field="variants"></span>
+      <span class="checkpoint-row-size" data-field="size"></span>
+      <span class="checkpoint-row-states" data-field="states"></span>
+      <span class="checkpoint-row-description" data-field="description"></span>
+      <svg class="icon checkpoint-row-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg>
+    </button>
+  </li>
+</template>
+
+<template id="tpl-checkpoint-variant">
+  <li class="checkpoint-variant" data-checkpoint-id="" data-state="not-downloaded">
+    <h3 class="checkpoint-variant-name"><span data-field="name"></span> <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span></h3>
+    <p class="checkpoint-variant-facts"><span data-field="size"></span> · <span data-field="memory-need"></span></p>
+    <p class="checkpoint-variant-description" data-field="description"></p>
+    <p class="checkpoint-variant-details" data-field="details"></p>
+    <p class="checkpoint-variant-state" data-field="state-text"></p>
+    <div class="alert alert-warning memory-warning" data-field="memory-warning" hidden></div>
+    <p class="checkpoint-licence" data-field="licence" hidden></p>
+    <div class="checkpoint-variant-download" data-show-when="downloading">
+      <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-field="progress"><div class="progress-bar" style="width: 0%"></div></div>
+      <div class="progress-caption"><span data-field="bytes"></span><span data-field="eta"></span></div>
+      <div class="progress-file" data-field="file"></div>
+      <p class="download-note">You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again.</p>
     </div>
-    <div class="checkpoint-entry-action">
+    <p class="checkpoint-entry-note" data-field="note" role="status"></p>
+    <div class="alert alert-danger" role="alert" data-field="error"></div>
+    <div class="checkpoint-variant-actions">
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="not-downloaded"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download</button>
       <button type="button" class="btn btn-primary" data-action="download" data-show-when="partial"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Continue download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="cancel-download" data-show-when="downloading">Cancel download</button>
       <button type="button" class="btn btn-outline-secondary" data-action="delete" data-show-when="on-disk loading loaded"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
       <button type="button" class="btn btn-link btn-sm text-danger" data-action="delete" data-show-when="partial">Delete files</button>
     </div>
+    <p class="checkpoint-variant-repo" data-field="repo-line" hidden>Model page: <a data-field="repo" href="#" target="_blank" rel="noopener noreferrer"></a></p>
   </li>
 </template>
 
@@ -854,6 +949,7 @@
 <script src="js/webui-shell.js"></script>
 <script src="js/webui.js"></script>
 <script src="js/checkpoints.js"></script>
+<script src="js/checkpoints-screen.js"></script>
 <script src="vendor/marked-18.4.1/marked.umd.js"></script>
 <script src="vendor/dompurify-3.5.1/purify.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>

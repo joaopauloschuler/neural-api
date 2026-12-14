@@ -14,7 +14,8 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
-| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and Models screen; see `README.md` |
+| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `README.md` |
+| `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
@@ -59,7 +60,8 @@ The item id goes in the attribute named in the table.
 | Template | Append to | Id attribute |
 | --- | --- | --- |
 | `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel` (one each) | `data-checkpoint-id` |
-| `tpl-checkpoint-entry` | `#checkpoints-list-chat`, `-speech`, `-music`, `-image` | `data-checkpoint-id` |
+| `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
+| `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
@@ -102,7 +104,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load) its `h1` (`tabindex="-1"`) takes the focus |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -152,7 +154,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen (`#checkpoints` for downloads and "Free memory") that also closes the panel |
+| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen that also closes the panel: a download to its model's detail pane (`#checkpoints/<task>/<id>`, `#checkpoints` while the page does not know the model yet), "Free memory" to `#checkpoints` |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
@@ -184,7 +186,10 @@ Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 | `failed` | The last load or generation failed | Error alert, form, last result, recent items; the user can submit again |
 
 Checkpoint panel (clone of `tpl-checkpoint-panel`), offered for the recommended
-checkpoint of the task:
+checkpoint of the task; when that one needs more memory than this computer has
+(its known `ram_bytes` above `total_ram_bytes`, rounded as the memory warning
+rounds) and its group has a size known to fit, for the largest such size
+instead:
 
 | Part | Shows / sends |
 | --- | --- |
@@ -193,7 +198,7 @@ checkpoint of the task:
 | `data-field="download-label"`, `data-field="name"` | Button label "Download <name> (<size>)", or "Continue download (1.2 of 4.3 GB already here)" when some files are on disk ("Continue download (4.3 GB)" below half a megabyte, which would read "0 MB"); the downloading title |
 | `data-field="licence"` | The catalogue's licence sentence ("Licence: non-commercial use only (CC BY-NC 4.0)."), before the Download button; `hidden` when the entry has none |
 | `data-field="error"` | Sentence shown after a failed download; the screen state goes back to `missing` |
-| `data-field="other-checkpoints"` | Link to the task's group of the Checkpoints screen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
+| `data-field="other-checkpoints"` | "Choose another chat model" ("voice", "music", "image"): link to the Models screen with the task chosen (`#checkpoints/<task>`); remove `hidden` when the catalogue has more than one checkpoint for the task |
 | `data-field="progress"`, `percent`, `bytes`, `eta`, `file` | Download progress: bar, "42%", "1.0 GB of 2.4 GB", "about 2 min left", "Part 3 of 7" (the file name as its `title`) |
 | `.download-note` | Under the progress: "You can leave this page; the download goes on while the program runs. If the program stops, press Continue download; the file in progress starts again." |
 | `data-action="download"`, `data-action="cancel-download"` | Start / cancel the download job |
@@ -211,10 +216,21 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-Model choice: `#<screen>-checkpoint-choice` with `#<screen>-checkpoint-select`
-on all four screens, the models of the task on disk; `hidden` while fewer than
-two are. Chat keeps it in its header; Speak, Music and Image show it above
-Advanced (Speak: below Speed, labelled "Voice model").
+Model choice: `#<screen>-checkpoint-choice` on all four screens, the models of
+the task on disk; `hidden` while none is. `data-state="one"`: a single model
+shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
+`data-field="name"`); `data-state="many"`: the native select
+`#<screen>-checkpoint-select`. The order: the model in memory first, its
+label ending " (in memory)"; then the last five used (newest first); then the
+other models on disk by name. With more than eight options they sit in two
+`<optgroup>`s, "Recently used" (the one in memory too) and "Downloaded". A
+link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
+beside it; the select never holds such an option. Chat keeps the choice in
+its header; Speak, Music and Image show it above Advanced (Speak: below Speed,
+labelled "Voice model"). Below 576 px the Chat header has no room for the
+link: the settings panel then shows `#chat-settings-checkpoint-choice`, a
+"Model" choice with the same options and the link (one implementation, two
+places; the link closes the panel).
 
 Model in memory: `#<screen>-swap-note`, a muted line above the submit button,
 while another model is in memory and the screen is `ready`: "Tiny Chat is in
@@ -232,7 +248,7 @@ On a phone the result area is below the form: after the user submits, scroll
 | `#chat-conversation-list` | Conversation rows, newest first; the open one has `aria-current="true"` |
 | `#chat-sidebar`, `#chat-sidebar-open` | The list is a column from 768 px; below that Bootstrap shows it as an offcanvas. Close it after the user opens a conversation |
 | `#chat-conversation-title` | Title of the open conversation (hidden below 768 px) |
-| `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk. Set `hidden` on `#chat-checkpoint-choice` when fewer than two are on disk |
+| `#chat-checkpoint-choice`, `#chat-checkpoint-select` | Chat checkpoints on disk, as "Model choice" above says; `#chat-settings-checkpoint-choice` is its copy in the settings panel below 576 px |
 | `#chat-settings-open`, `#chat-settings` | Settings offcanvas |
 | `#chat-scroll` | The scrolling element; keep it scrolled to the end while text streams unless the user scrolled up |
 | `#chat-checkpoint-panel` | Slot for the checkpoint panel |
@@ -378,9 +394,9 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-form`, `#image-prompt` | Description of the image; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
 | `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
-| `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk. Set `hidden` on `#image-checkpoint-choice` when fewer than two are on disk |
+| `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
 | `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), seed (hint as in Music) |
-| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and the Models row show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
+| `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
@@ -402,34 +418,96 @@ Advanced values including the seed as Fixed into the form),
 
 ## Checkpoints (`#screen-checkpoints`)
 
-| Element | Shows |
+The visible title is "Models". A **group** is one model in several sizes; each
+size (a **variant**) is one catalogue entry. The screen lists groups, never
+entries; an entry's buttons are in the group's detail pane.
+
+| Element | Shows / sends |
 | --- | --- |
-| `#checkpoints-folder-path` | Absolute path of the checkpoint folder |
-| `#checkpoints-disk-use`, `#checkpoints-disk-free` | "5.3 GB used", "212 GB free" |
-| `#checkpoints-group-chat`, `-speech`, `-music`, `-image` | One group per task; set `hidden` on a group with no entry. `#checkpoints/<task>` scrolls to the group and focuses its heading (`h2`, `tabindex="-1"`) |
-| `#checkpoints-more-chat`, `-speech`, `-music`, `-image` | "Show more": a group lists its first 50 entries, each press 50 more; `hidden` once all are listed |
+| `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
+| `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
+| `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
+| `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
+| `#checkpoints-disk-use`, `#checkpoints-disk-free`, `#checkpoints-folder-path` | "5.3 GB used", "212 GB free", "Folder: <path>" |
+| `#checkpoints-result-count` | Visually hidden, `aria-live="polite"`: "24 models" after each change of the search or a filter |
+| `#checkpoints-local`, `#checkpoints-local-list` | "On this computer (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
+| `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
+| `#checkpoints-hidden-line` | While Fits this computer hides groups: "12 models are hidden because they need more memory than this computer has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
+| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters]; 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
 
-Checkpoint entry, `data-task`: `chat` `speech` `music` `image`; `data-state`:
+The filters except the search text and the task stay in `localStorage`
+`webui.models.filters.v1` (`{downloadedOnly, fits, maker, size, licence,
+sort}`).
 
-| State | Status text | Buttons |
+Group row (`tpl-checkpoint-row`): one `button` (`data-action="open"`), named
+by its name, task and sizes (local rows: states) through `aria-labelledby` and
+described by the shown badges and the description, with
+`data-field="name"` and the badges `recommended` ("Recommended"),
+`non-commercial` ("Non-commercial", every size listed has licence kind
+non-commercial or research), `added-by-user` ("Added by you", when `added_by_user` is true),
+`memory-marker` ("Needs more memory than this computer has", every size
+listed is too large), then `task`. In `#checkpoints-all-list`: `variants`
+("0.5B to 3B", the sizes the filters leave), `size` ("1.0 to 6.2 GB") and
+`description` (that of the recommended size, else the first). In
+`#checkpoints-local-list`: `states`, one span per size not missing ("0.5B
+Downloaded · in memory now", "1.5B Downloaded"). The button of the open pane's
+row has `aria-current="true"`. From 768 px a row reads as columns, below as two or three
+short lines.
+
+Detail pane `#checkpoint-pane`: `data-pane="open"` on the screen shows it,
+`closed` hides it. From 992 px a 26rem column beside the list (sticky), with
+the close button `#checkpoint-pane-close`; below that it replaces the list,
+with `#checkpoint-pane-back` "Back to models". Escape closes it. A row opens
+it through its hash (a history entry, so Back closes it and a reload shows it
+again); closing goes Back when the row added that entry, else replaces the
+hash. Opening moves the focus to `#checkpoint-pane-heading` (the group name);
+closing, by the user or by Back, Forward or a catalogue without the group
+while the focus is in the pane, gives it back to the row (to the search box
+when the row is not listed). When an action's result hides its button
+(Download becomes Cancel download), the focus goes to the size's button now
+shown, else to the pane heading. It shows the
+badges, `#checkpoint-pane-description`, `#checkpoint-pane-meta` ("Made by Qwen
+· For Chat"), `#checkpoint-pane-licence` (the first size's licence sentence;
+"Licence: free for any use." for licence kind `open` without one), then one
+`tpl-checkpoint-variant` per size. Opening asks `GET /api/checkpoints/<id>`
+for each size.
+
+Size item (`tpl-checkpoint-variant`), `data-state`:
+
+| State | `data-field="state-text"` | Buttons |
 | --- | --- | --- |
 | `not-downloaded` | "Not downloaded" | Download |
-| `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte; some files of an earlier download are on disk) | Continue download, plus a secondary "Delete files" |
-| `downloading` | "Downloading" plus bar, percent, bytes, ETA, current file | Cancel download |
+| `partial` | "Partly downloaded · 1.2 GB here" ("under 1 MB here" below half a megabyte) | Continue download, plus a secondary "Delete files" |
+| `downloading` | "Downloading · 42%", plus bar, bytes, ETA, current file and the download note | Cancel download |
 | `on-disk` | "Downloaded" | Delete |
 | `loading` | "Loading into memory" | Delete |
 | `loaded` | "Downloaded · in memory now" | Delete |
 
-Parts: `data-field="name"`, `description`, `size`, `partial-bytes`, `recommended` (badge; remove
-`hidden` for the checkpoint the task screens offer), `licence` (as in the panel),
-`progress`, `percent`, `bytes`, `eta`, `file` (with the panel's note under it),
-`note` ("Waiting for Image · cat to finish before freeing memory." while a
-delete of the model in memory waits), `error` (failed download; state stays
-`not-downloaded` or `partial`), `data-action="download"` (two buttons:
-"Download" and "Continue download"), `cancel-download`, `delete` (asks through
-`#confirm-dialog`; the text names the size that the delete frees). A download
-started here that finishes becomes the model its screen uses: "Pico SD is now
-used for Image." is announced.
+Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
+`memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
+memory" for a lower bound, "Memory use not known"), `description` (only when
+it differs from the group's), `details` (from the detail reply: "12 voices",
+"Image sizes: 512 × 512, 768 × 512"), `memory-warning`, `licence` (only when it
+differs from the pane's line), `progress`, `bytes`, `eta`, `file`, `note`
+("Waiting for Image · cat to finish before freeing memory."), `error`,
+`repo-line` with the link `repo` ("Model page: huggingface.co/<repo>",
+`target="_blank" rel="noopener noreferrer"`; only for a repository id of the
+form `owner/name`, neither part "." or ".."). Each action button's accessible
+name adds the size's name ("Download Alpha Chat 0.5B"); it stays disabled from
+the press until the action ends, the question included. Delete asks through `#confirm-dialog` (the text names the
+size the delete frees); Download asks first when the model may not fit
+(`confirmMemory`). A download started here that finishes becomes the model its
+screen uses: "Pico SD is now used for Image." is announced.
+
+Routes: `#checkpoints` (task All), `#checkpoints/<task>` (that task chosen;
+coming from another screen also empties the search: the "More models" links
+and the panel link), `#checkpoints/<task>/<id>` and `#checkpoints/all/<id>`
+(that task, or All, chosen; also opens the pane of that entry's group,
+whatever the filters show; rows and Activity's download rows). An id that
+does not decode counts as none. `?rescan=1` goes out when the screen opens
+from another screen, not on a move inside it.
 
 ## Wording rules for visible text
 
@@ -441,6 +519,11 @@ used for Image." is announced.
 - The word "job" is not shown: the panel and the indicator are "Activity"
   ("Nothing is running", "Stop <title>"); sentences say "the program did not
   start it", "while <name> is busy".
+- One wording for a model's state, on the Models rows and pane: "Not
+  downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%",
+  "Downloaded", "Loading into memory", "Downloaded · in memory now"; the
+  model choice marks the one in memory with " (in memory)". Home tiles keep
+  "Needs a download" / "Ready" / "Downloading · 42%".
 - "Memory", not "RAM". "Part 3 of 7", not file names. "Reading the model
   (part 1 of 3)", not network names. "Recent images", "Recent clips".
 - Queued text starts with a capital: "Starts after Image · cat", "Starts soon".
@@ -471,7 +554,7 @@ used for Image." is announced.
   added it. The list without state comes once (`GET /api/catalogue`, cached
   by its `catalogue_version`); the states come apart, only for the entries
   that are not missing (`GET /api/checkpoint-states`, `?rescan=1` at page
-  load and when the Models screen opens); voices, sizes, limits and defaults
+  load and when the Models screen opens from another screen); voices, sizes, limits and defaults
   per entry on request (`GET /api/checkpoints/<id>`, for the model each task
   screen uses).
 - Per image checkpoint: up to three size presets (name, width, height).

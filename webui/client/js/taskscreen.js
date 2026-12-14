@@ -264,6 +264,9 @@
           return;
         }
         track(reply.job, false);
+        if (entry) {
+          webui.checkpoints.noteUsed(config.task, entry.id);
+        }
         if (hadFocus) {
           stopButton.focus({ preventScroll: true });
           tracked.hasFocus = true;

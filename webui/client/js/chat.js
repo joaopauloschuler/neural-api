@@ -1175,6 +1175,7 @@
       showScreenError('There is no chat model on this computer.', 'Press Download above, then send the message again.');
       return;
     }
+    webui.checkpoints.noteUsed('chat', entry.id);
     var hasReasoning = defaultsReply && defaultsReply.model === entry.id ? defaultsReply.reasoning === true : false;
     var message = { id: newId('m'), role: 'assistant', text: '', state: 'streaming', model: entry.id, hasReasoning: hasReasoning };
     conversation.messages.push(message);

@@ -501,7 +501,7 @@ the program at start with a sentence that names the allowed ones:
 | `music` | `musicgen` | `server/uwebuimusic.pas` (`TMusicGenSession`) |
 | `image` | `stable-diffusion`, `qwen-image-2.1` | `server/uwebuiimage.pas` |
 
-`licence` is the whole sentence the page shows on the Models row and in the
+`licence` is the whole sentence the page shows in the Models detail pane and in the
 download panel ("Licence: non-commercial use only (CC BY-NC 4.0)."); an entry
 without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
@@ -535,8 +535,8 @@ mirror).
    there.
 4. Run `WebUIServer --selftest`: its catalogue check loads `webui/catalogue`
    and names any file, entry and field it refuses.
-5. Start the program, open the Models screen, press Download on the new
-   entry, then use it on its screen.
+5. Start the program, open the Models screen, open the new model's row,
+   press Download in its detail pane, then use it on its screen.
 
 Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
 a URL file goes into the snapshot folder of its source. An entry is
@@ -556,7 +556,7 @@ while it works (an estimate)." ("needs at least about <ram> GB of memory
 while it works." for a lower bound) followed by "This computer has <total>
 GB. The program may become very slow or stop. Choose a smaller model, or use
 a computer with more memory." in the checkpoint panel (before the download),
-on the entry's row of the Models screen, and above the submit button of each
+for the entry's size in the Models detail pane, and above the submit button of each
 task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
 that checkpoint is the chosen one. Download, Send, Speak and Generate then
 ask once per model and page load through the confirm dialog ("Try anyway" /
@@ -593,7 +593,7 @@ on meanwhile; a refresh made during the scan wins over what the scan read.
 One rescan runs at a time, and one asked for within 2 s
 (`csWebUIRescanMinIntervalMs`) of the end of the last reuses its result.
 These ask for a rescan: `GET /api/checkpoint-states?rescan=1` (the page
-sends it at page load and when the Models screen opens), and every
+sends it at page load and when the Models screen opens from another screen), and every
 `GET /v1/models`.
 
 `folder_bytes` is exact after a rescan. In between it changes by the bytes
@@ -723,7 +723,7 @@ absolute path at start, so these comparisons hold for a relative
 
 `{"now_ms", "job"}`: a compute-lane job (`kind` `unload`, "Free memory") that
 empties the checkpoint slot. While another compute job runs it waits; the
-Models row then says "Waiting for <title> to finish before freeing memory."
+Models detail pane then says "Waiting for <title> to finish before freeing memory."
 
 ### `POST /api/chat/load`
 
@@ -1365,6 +1365,8 @@ scripts loaded after it.
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
 | `webui.confirm({title, text, acceptLabel, cancelLabel})` | Shared confirm dialog; resolves `true` on accept, once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
+| `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
+| `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
 | `webui.formatBytes`, `formatBytesOf`, `formatClock`, `formatDuration`, `formatEta`, `formatPercent`, `estimateSecondsLeft` | Text as `DESIGN.md` words it |
 | `webui.jobProgressText(job)`, `jobElapsedText(job)`, `jobEtaText(job)`, `jobDisplayKind(job)`, `jobScreenHash(job)` | Job texts used by the Activity panel ("Starts after Image · cat (about 40 s left)" for a queued job), and the screen a row links to (`#checkpoints` for downloads and freeing memory) |
 | `webui.renderPhaseLog(list, detailsPre, job, screenRules, maxLines)` | Plain lines of the job's `phases` (the screen's rules `{pattern, text}` first, then the common ones: a server line `Reading …` or `Preparing …` as it is, `Unloaded X` → "Taking X out of memory", `Loaded X` → "X is ready", `Loading X` → "Starting"; a line no rule matches is left out, a repeat is dropped): the last `maxLines` (default 4) in the phase log (`data-state` done / running / failed), every raw line in the Details `<pre>`. When the log is longer than `maxLines` and its first phase is `Unloaded X`, that line stays first and the last `maxLines - 1` follow |
@@ -1388,19 +1390,24 @@ catalogue entry, in catalogue order:
 
 | Name | Does |
 | --- | --- |
-| `.fetch({rescan})` | `GET /api/catalogue` when `GET /api/system` names another `catalogue_version` (and at page load), then `GET /api/checkpoint-states` (`?rescan=1` at page load and each time the Models screen opens). It also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back; a call during a fetch runs one more after it |
-| `.fetchDetails(id)`, `.hasDetails(entry)` | `GET /api/checkpoints/<id>` unless its details are here or on their way (one request per id); resolves the entry. The details stay until `disk_state` or `bytes_on_disk` of the entry changes (`detailKey`), or the catalogue changes. The download and delete replies bring them too |
+| `.fetch({rescan})` | `GET /api/catalogue` when `GET /api/system` names another `catalogue_version` (and at page load), then `GET /api/checkpoint-states` (`?rescan=1` at page load and each time the Models screen opens from another screen). It also runs when a download or load job starts or ends, when the slot changes in `GET /api/system`, and when the connection comes back; a call during a fetch runs one more after it |
+| `.fetchDetails(id)`, `.hasDetails(entry)` | `GET /api/checkpoints/<id>` unless its details are here, on their way (one request per id) or failed since the last `.fetch`; resolves the entry. A reply sent under another `catalogue_version` is dropped; one whose disk state differs from a states reply that came while it was on its way is older and dropped too (the next render asks again). The details stay until `disk_state` or `bytes_on_disk` of the entry changes (`detailKey`), or the catalogue changes. The download and delete replies bring them too |
 | `.entries`, `.reply`, `.find(id)`, `.byTask(task)`, `.recommended(task)`, `.onDisk(task)`, `.hasDownloads()` | The merged entries; the last `GET /api/checkpoint-states` (folder, `folder_bytes`, `free_bytes`, `loaded_checkpoint`); lookups through the indexes by id and by task (`byTask` returns the store's own array); `onDisk` = `disk_state` `on_disk` (loaded ones included); true while a download is queued or running |
-| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models row). A failed request's sentence goes to `.errorText(entry)` |
+| `.download(id)`, `.cancelDownload(id)`, `.remove(id)` | Start / cancel the download job; delete (unloads first when the entry is in memory; while the unload waits for another task, `.notes[id]` holds "Waiting for <title> to finish before freeing memory." for the Models detail pane). A failed request's sentence goes to `.errorText(entry)` |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
-| `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing', entry}` |
+| `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing', entry}`; for `missing` the entry is `.offered(task)` |
+| `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
+| `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of `DESIGN.md` ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
+| `.recent(task)`, `.noteUsed(task, id)` | The ids of the last five models used for the task that are still listed and on disk, newest first (`localStorage` key `webui.checkpoint.recent.<task>`); Chat notes its model when a reply starts, Speak, Music and Image when the server accepted the request |
+| `.downloadJobHash(job)` | `#checkpoints/<task>/<id>` of a download job's entry (from `result.checkpoint_id`, or the `job_id` an earlier state reply named), else null; the Activity row links there |
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
-It renders the Models screen (with the `licence` sentence and "Continue
-download" for a `partial` entry), the Home tiles, the model choice
-`#<screen>-checkpoint-select` of all four screens (hidden below two models of
-the task on disk; Chat's sits in its header, the others above Advanced), the
+It renders the Home tiles, the model choice `#<screen>-checkpoint-choice` of
+all four screens (`DESIGN.md` "Model choice": hidden without a model on disk,
+plain text with one, a select with more, ordered in memory / recently used /
+by name, a "More models" link; Chat's sits in its header and, below 576 px,
+also in the settings panel), the
 line `#<screen>-swap-note` above the submit button ("<name in memory> is in
 memory now. Generate first replaces it with <name>, so the first result takes
 longer.", shown in the `ready` state when another model is in memory,
@@ -1409,8 +1416,7 @@ screen in `#<screen>-checkpoint-panel` (licence line before the Download
 button; "Continue download (X of Y already here)" for a `partial` entry,
 "Continue download (Y)" while less than half a megabyte is on disk; a
 sentence under the progress that the download goes on while the program
-runs). A download started on the Models screen that ends `done` becomes the
-model of its task and is announced ("<name> is now used for Speak."). The panel sets
+runs). The panel sets
 `data-screen-state` to `missing`, `downloading` or `ready` (it leaves `loading`
 and `generating` to the screen's job), disables the submit button with a
 reason while no model is on disk through `webui.setDisabledReason(button,
@@ -1427,12 +1433,29 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 `<screen>` and puts the sub-path in the screen's `data-route`; a hash that
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
-`#checkpoints/chat`, `/speech`, `/music` and `/image` open the Models screen
-scrolled to that task's group with its heading focused (the panel's "Choose
-another model" link uses it); another sub-path is the plain Models screen.
+`isScreenChange` is true only when the screen itself changed; then its `h1`
+takes the focus and the page scrolls to the top. `#checkpoints/chat`,
+`/speech`, `/music` and `/image` open the Models screen with that task chosen
+(from another screen the search is emptied: "More models" and the panel's
+"Choose another chat model" use it); `#checkpoints/<task>/<id>` and
+`#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
+that hash, so Back closes the pane); another sub-path is the plain Models
+screen with the task All.
 
-The Models screen builds its rows only while it shows, and each group lists
-its first 50 entries; "Show more" (`#checkpoints-more-<task>`) adds 50.
+`client/js/checkpoints-screen.js` (loaded after `checkpoints.js`) runs the
+Models screen as `DESIGN.md` describes it: one list of groups (one group per
+`group` of the catalogue, its entries the sizes). Per `catalogue_version` it
+builds the groups once, each size with its lower-case search text, and one array
+per sort order; a search or filter change then walks one of those arrays (no
+sorting) and builds DOM only for the rows shown: the first 50 (plus 50 per
+"Show more") and the local groups; rows are kept per group and reused. A store
+change (download progress each second) redraws only the local rows, the disk
+line and the open pane; a new catalogue or a new `total_ram_bytes` filters
+again. The search waits 150 ms after the last key. The screen does nothing
+while it is hidden. Filters other than the search and the task stay in
+`localStorage` `webui.models.filters.v1`. A download started in the pane that
+ends `done` becomes the model of its task and is announced ("<name> is now
+used for Speak.").
 
 `client/js/chat.js` (loaded after the vendored marked, DOMPurify and
 highlight.js) runs the Chat screen:

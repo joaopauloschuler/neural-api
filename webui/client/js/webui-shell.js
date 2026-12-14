@@ -15,11 +15,15 @@
     return isKnown ? { screenName: parts[0], subPath: parts.slice(1) } : { screenName: DEFAULT_SCREEN, subPath: [] };
   }
 
-  // isScreenChange: the user moved to another screen, so its h1 takes the focus.
+  var shownScreenName = null;
+
+  // isHashChange: the user moved; when the screen changed too, its h1 takes the focus.
   // The shown screen's data-route holds the sub-path ("music"); webui:route follows.
-  function showScreenFromHash(isScreenChange) {
+  function showScreenFromHash(isHashChange) {
     var route = parseHash();
     var screenName = route.screenName;
+    var isScreenChange = isHashChange === true && screenName !== shownScreenName;
+    shownScreenName = screenName;
     document.querySelectorAll('[data-screen]').forEach(function (screen) {
       var isCurrent = screen.dataset.screen === screenName;
       screen.hidden = !isCurrent;
@@ -35,13 +39,15 @@
         link.removeAttribute('aria-current');
       }
     });
-    document.getElementById('app-main').scrollTop = 0;
     var heading = document.querySelector('[data-screen="' + screenName + '"] h1');
-    if (isScreenChange === true && heading) {
+    if (isScreenChange || isHashChange !== true) {
+      document.getElementById('app-main').scrollTop = 0;
+    }
+    if (isScreenChange && heading) {
       heading.focus({ preventScroll: true });
     }
     document.dispatchEvent(new CustomEvent('webui:route', {
-      detail: { screenName: screenName, subPath: route.subPath, isScreenChange: isScreenChange === true }
+      detail: { screenName: screenName, subPath: route.subPath, isScreenChange: isScreenChange }
     }));
   }
 

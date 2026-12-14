@@ -166,6 +166,7 @@
   webui.numberBoxReason = numberBoxReason;
   webui.defaultedSlider = defaultedSlider;
   webui.formatBytes = formatBytes;
+  webui.GB = GB;
   webui.tooLongReason = tooLongReason;
   webui.formatBytesOf = formatBytesOf;
   webui.formatClock = formatClock;
@@ -388,6 +389,32 @@
 
   webui.renderPhaseLog = renderPhaseLog;
 
+  // localStorage that never throws: private windows may refuse it, and then a
+  // choice lasts until reload; getJSON gives null for an absent or broken value.
+  webui.storage = {
+    get: function (key) {
+      try {
+        return window.localStorage.getItem(key);
+      } catch (storageError) {
+        return null;
+      }
+    },
+    getJSON: function (key) {
+      try {
+        return JSON.parse(window.localStorage.getItem(key) || 'null');
+      } catch (storageError) {
+        return null;
+      }
+    },
+    set: function (key, text) {
+      try {
+        window.localStorage.setItem(key, text);
+      } catch (storageError) {
+        return;
+      }
+    }
+  };
+
   webui.byId = byId;
   webui.setScreenState = setScreenState;
   webui.cloneTemplate = cloneTemplate;
@@ -573,8 +600,10 @@
     speech: '#speak', music: '#music', image: '#image'
   };
 
+  // A download goes to its model's pane (#checkpoints/<task>/<id>) once the store knows the entry.
   function jobScreenHash(job) {
-    return SCREEN_HASH_OF_KIND[job.kind] || '#home';
+    var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
+    return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
 
   // "Stop" for generation and load, "Cancel download" for downloads.
@@ -934,15 +963,35 @@
 
   var jobRows = {};
 
+  // Bootstrap gives the focus back to the opener once the panel is hidden; this keeps
+  // the focus the link's screen gave meanwhile (its heading or a detail pane).
+  function keepFocusAfterHide(panelElement) {
+    var focused = null;
+    function remember(event) {
+      if (!panelElement.contains(event.target)) {
+        focused = event.target;
+      }
+    }
+    document.addEventListener('focusin', remember);
+    document.addEventListener('hidden.bs.offcanvas', function () {
+      document.removeEventListener('focusin', remember);
+    }, { capture: true, once: true });
+    panelElement.addEventListener('hidden.bs.offcanvas', function () {
+      if (focused && focused.isConnected && document.activeElement !== focused) {
+        focused.focus({ preventScroll: true });
+      }
+    }, { once: true });
+  }
+
   function createJobRow(job) {
     var row = cloneTemplate('tpl-job-row');
     row.setAttribute('data-job-id', String(job.id));
     row.setAttribute('data-kind', jobDisplayKind(job));
     var titleLink = field(row, 'title');
-    titleLink.setAttribute('href', jobScreenHash(job));
     titleLink.addEventListener('click', function () {
       var panel = window.bootstrap.Offcanvas.getInstance(byId('jobs-panel'));
       if (panel) {
+        keepFocusAfterHide(byId('jobs-panel'));
         panel.hide();
       }
     });
@@ -960,6 +1009,10 @@
 
   function updateJobRow(row, job) {
     row.setAttribute('data-state', job.state);
+    var titleLink = field(row, 'title');
+    if (titleLink.getAttribute('href') !== jobScreenHash(job)) {
+      titleLink.setAttribute('href', jobScreenHash(job));
+    }
     fillFields(row, {
       title: job.title,
       'progress-text': jobProgressText(job),
