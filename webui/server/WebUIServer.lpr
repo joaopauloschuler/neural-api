@@ -47,7 +47,7 @@ uses
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
-  uwebuiselftest;
+  uwebuiuploads, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -106,9 +106,10 @@ var
   Server: TChatHTTPServer;
   Catalogue: TWebUICheckpointCatalogue;
   OutputStore: TWebUIOutputStore;
+  UploadStore: TWebUIUploadStore;
   CheckpointFeature: TWebUICheckpointFeature;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
-  ArgPos, StaleTempCount, OrphanCount: integer;
+  ArgPos, StaleTempCount, OrphanCount, OldUploadCount: integer;
 begin
   Args := TStringList.Create;
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
@@ -159,6 +160,10 @@ begin
   // Left by a program that stopped while a job wrote its output.
   StaleTempCount := OutputStore.RemoveStaleTempFiles();
   OrphanCount := OutputStore.RemoveOrphanFiles();
+  // An upload lives only until its job ends: none survives a restart.
+  UploadStore := TWebUIUploadStore.Create(IncludeTrailingPathDelimiter(
+    Opt.DataDir) + csWebUIUploadsFolder);
+  OldUploadCount := UploadStore.RemoveAllFiles();
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -174,6 +179,7 @@ begin
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -190,6 +196,9 @@ begin
     if StaleTempCount + OrphanCount > 0 then
       WriteLn('Outputs:           removed ', StaleTempCount + OrphanCount,
         ' unfinished file(s) of an earlier run');
+    if OldUploadCount > 0 then
+      WriteLn('Uploads:           removed ', OldUploadCount,
+        ' file(s) of an earlier run');
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
@@ -229,5 +238,6 @@ begin
     // generation jobs at the output store too.
     Catalogue.Free;
     OutputStore.Free;
+    UploadStore.Free;
   end;
 end.

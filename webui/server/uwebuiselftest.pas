@@ -23,7 +23,8 @@ Coded by Claude (AI).
 
 // uwebuiselftest -- the offline checks of WebUIServer --selftest (no
 // checkpoint, no internet): options, paths, jobs, the slot, the HTTP server
-// on a loopback port, the catalogue, chat, outputs, speech, music and image.
+// on a loopback port, the catalogue, chat, outputs, speech, music, image and
+// uploads.
 
 {$mode objfpc}{$H+}
 {$WARN SYMBOL_PLATFORM OFF}
@@ -42,7 +43,9 @@ uses
   fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
   neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
   uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech, uwebuimusic,
-  uwebuiimage, uwebuiaddedmodels;
+  uwebuiimage, uwebuiaddedmodels, uwebuiuploads, neuralthread, FPImage,
+  FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
+  paszlib;
 
 type
   // Records how many probe jobs of each lane run at the same moment.
@@ -6436,6 +6439,924 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // POST /api/uploads, its body rule, the upload store and the image checks.
+  procedure UploadChecks(const ClientDir: string);
+  const
+    csImageWidth = 37;
+    csImageHeight = 23;
+    csUploadTypes: array[0..1] of string = ('application/octet-stream',
+      'image/png');
+    csRefusedUploadTypes: array[0..3] of string = ('application/json',
+      'text/plain', 'multipart/form-data; boundary=x',
+      'application/x-www-form-urlencoded');
+    // Content-Length texts fcl-web's StrToIntDef reads as 16.
+    csOddLengths: array[0..3] of string = ('$10', '+16', '0x10',
+      '000000000000000000016');
+    // Escapes that would reach <data>/uploads from <data>/outputs.
+    csParentEscapes: array[0..4] of string = ('%2e%2e/', '..%2f', '.%2e/',
+      '%2e%2e%2f', '%2E%2E/');
+  type
+    TSampleFile = record
+      Name, Format, Bytes: string;
+      HasAlpha: boolean;
+    end;
+  var
+    Opt: TWebUIOptions;
+    JobSystem: TWebUIJobSystem;
+    Handler: TWebUIHTTPHandler;
+    ServerThread: TServerThread;
+    Store, StartStore: TWebUIUploadStore;
+    TempRoot, BaseURL, Body, Headers, RawReply, ReplyCode, FirstId, StoredBytes,
+      HalfRequest, Flipped, Problems: string;
+    Samples: array of TSampleFile;
+    Code, Port, SamplePos, CutPos, FlipPos, UploadPos: integer;
+    Upload: TWebUIUpload;
+    Reply: TJSONObject;
+    Ids: TStringList;
+    Socket: TInetSocket;
+    IsAllRefused, IsAllAnswered: boolean;
+    UploadStream: TMemoryStream;
+    DecodedFormat: TWebUIImageFormat;
+    PNMWriter: TFPWriterPNM;
+    JPEGWriter: TFPWriterJPEG;
+    UploadsFeature: TWebUIUploadsFeature;
+    TypePos, ScanPos, WaitingBefore: integer;
+    Cuts: array[0..3] of integer;
+    SortedIds: TStringList;
+    LinkedDir, OtherDir, Escape: string;
+    StartMs: QWord;
+    {$IFDEF LINUX}
+    RSSBeforeKB, PeakKB: int64;
+    {$ENDIF}
+
+    // A csImageWidth x csImageHeight gradient; with alpha a transparent corner.
+    function SampleImage(WithAlpha: boolean): TFPMemoryImage;
+    var
+      X, Y: integer;
+      Colour: TFPColor;
+    begin
+      Result := TFPMemoryImage.Create(csImageWidth, csImageHeight);
+      for Y := 0 to csImageHeight - 1 do
+        for X := 0 to csImageWidth - 1 do
+        begin
+          Colour.Red := X * 1700;
+          Colour.Green := Y * 2800;
+          Colour.Blue := (X + Y) * 1000;
+          Colour.Alpha := alphaOpaque;
+          if WithAlpha and (X < 5) and (Y < 5) then Colour.Alpha := $4000;
+          Result.Colors[X, Y] := Colour;
+        end;
+    end;
+
+    // The file Writer makes of a sample image; frees Writer.
+    function Encoded(Writer: TFPCustomImageWriter; WithAlpha: boolean): string;
+    var
+      Image: TFPMemoryImage;
+      Output: TMemoryStream;
+    begin
+      Image := SampleImage(WithAlpha);
+      Output := TMemoryStream.Create;
+      try
+        Image.SaveToStream(Output, Writer);
+        SetString(Result, PChar(Output.Memory), Output.Size);
+      finally
+        Output.Free;
+        Image.Free;
+        Writer.Free;
+      end;
+    end;
+
+    procedure AddSample(const Name, Format, Bytes: string; HasAlpha: boolean);
+    begin
+      SetLength(Samples, Length(Samples) + 1);
+      Samples[High(Samples)].Name := Name;
+      Samples[High(Samples)].Format := Format;
+      Samples[High(Samples)].Bytes := Bytes;
+      Samples[High(Samples)].HasAlpha := HasAlpha;
+    end;
+
+    // A P3 (colour) or P1 (black and white) file of the sample image, made
+    // here: TFPWriterPNM 3.2.2 writes a byte past its line buffer in text mode.
+    function TextPNM(const Kind: string): string;
+    var
+      Image: TFPMemoryImage;
+      X, Y: integer;
+      Colour: TFPColor;
+    begin
+      Image := SampleImage(false);
+      try
+        Result := Format('%s'#10'# sample'#10'%d %d'#10, [Kind, csImageWidth,
+          csImageHeight]);
+        if Kind = 'P3' then Result := Result + '255'#10;
+        for Y := 0 to csImageHeight - 1 do
+        begin
+          for X := 0 to csImageWidth - 1 do
+          begin
+            Colour := Image.Colors[X, Y];
+            if Kind = 'P3' then
+              Result := Result + Format('%d %d %d ', [Colour.Red shr 8,
+                Colour.Green shr 8, Colour.Blue shr 8])
+            else
+              Result := Result + IntToStr(Ord(Colour.Red < $8000)) + ' ';
+          end;
+          Result := Result + #10;
+        end;
+      finally
+        Image.Free;
+      end;
+    end;
+
+    procedure AddSamples();
+    var
+      PNGWriter: TFPWriterPNG;
+      BMPWriter: TFPWriterBMP;
+    begin
+      PNGWriter := TFPWriterPNG.Create;
+      PNGWriter.UseAlpha := false;
+      AddSample('PNG', 'png', Encoded(PNGWriter, false), false);
+      PNGWriter := TFPWriterPNG.Create;
+      PNGWriter.UseAlpha := true;
+      AddSample('PNG with alpha', 'png', Encoded(PNGWriter, true), true);
+      AddSample('JPEG', 'jpeg', Encoded(TFPWriterJPEG.Create, false), false);
+      AddSample('BMP 24-bit', 'bmp', Encoded(TFPWriterBMP.Create, false), false);
+      BMPWriter := TFPWriterBMP.Create;
+      BMPWriter.BitsPerPixel := 32;
+      AddSample('BMP 32-bit', 'bmp', Encoded(BMPWriter, true), false);
+      AddSample('PNM P3', 'pnm', TextPNM('P3'), false);
+      AddSample('PNM P1', 'pnm', TextPNM('P1'), false);
+      AddSample('PCX', 'pcx', Encoded(TFPWriterPCX.Create, false), false);
+    end;
+
+    function RawUpload(const FileBytes, ContentType, ExtraHeaders: string): string;
+    begin
+      Result := RawHttpExchange(Port, 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) + ExtraHeaders +
+        'Content-Type: ' + ContentType + #13#10 +
+        Format('Content-Length: %d'#13#10#13#10, [Length(FileBytes)]) +
+        FileBytes);
+    end;
+
+    // The JSON object after the head of a raw reply, or nil.
+    function RawReplyJSON(const Raw: string): TJSONObject;
+    var
+      BodyPos: integer;
+    begin
+      BodyPos := Pos(#13#10#13#10, Raw);
+      if BodyPos = 0 then Exit(nil);
+      Result := ParseJSONObject(Copy(Raw, BodyPos + 4, MaxInt));
+    end;
+
+    // "<status> <error.code>" of an upload ("200 " when accepted); the
+    // accepted upload stays in Reply, the error sentence in Body.
+    function UploadAnswer(const FileBytes: string;
+      const ContentType: string = 'application/octet-stream'): string;
+    begin
+      FreeAndNil(Reply);
+      Body := '';
+      RawReply := RawUpload(FileBytes, ContentType, '');
+      Reply := RawReplyJSON(RawReply);
+      Result := IntToStr(RawStatusCode(RawReply)) + ' ';
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+      begin
+        Result := Result + Reply.Objects['error'].Get('code', '');
+        Body := Reply.Objects['error'].Get('message', '');
+      end;
+    end;
+
+    function UploadField(const Name: string): string;
+    begin
+      Result := '';
+      if (Reply <> nil) and (Reply.Find('upload') is TJSONObject) and
+        (Reply.Objects['upload'].Find(Name) <> nil) then
+        Result := Reply.Objects['upload'].Find(Name).AsString;
+    end;
+
+    function FileCountIn(const Folder: string): integer;
+    var
+      Info: TSearchRec;
+    begin
+      Result := 0;
+      if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*', faAnyFile,
+        Info) = 0 then
+      try
+        repeat
+          if (Info.Attr and faDirectory) = 0 then Inc(Result);
+        until FindNext(Info) <> 0;
+      finally
+        FindClose(Info);
+      end;
+    end;
+
+    // True when FileName is an 8-bit RGB (or RGBA) PNG of Width x Height.
+    function IsServerPNG(const FileName: string; Width, Height: integer;
+      HasAlpha: boolean): boolean;
+    var
+      Bytes: string;
+      Image: TFPMemoryImage;
+      Reader: TFPReaderPNG;
+      ColourType: integer;
+    begin
+      Result := false;
+      if not FileExists(FileName) then exit;
+      Bytes := FileBytes(FileName);
+      if (Length(Bytes) < 33) or (Copy(Bytes, 13, 4) <> 'IHDR') then exit;
+      ColourType := 2;
+      if HasAlpha then ColourType := 6;
+      if (Ord(Bytes[25]) <> 8) or (Ord(Bytes[26]) <> ColourType) then exit;
+      Image := TFPMemoryImage.Create(0, 0);
+      Reader := TFPReaderPNG.Create;
+      try
+        try
+          Image.LoadFromFile(FileName, Reader);
+        except
+          exit;
+        end;
+        Result := (Image.Width = Width) and (Image.Height = Height);
+      finally
+        Reader.Free;
+        Image.Free;
+      end;
+    end;
+
+    function LE16Text(Value: integer): string;
+    begin
+      Result := Chr(Value and $FF) + Chr((Value shr 8) and $FF);
+    end;
+
+    function LE32Text(Value: int64): string;
+    begin
+      Result := LE16Text(Value and $FFFF) + LE16Text((Value shr 16) and $FFFF);
+    end;
+
+    function BE32Text(Value: int64): string;
+    begin
+      Result := Chr((Value shr 24) and $FF) + Chr((Value shr 16) and $FF) +
+        Chr((Value shr 8) and $FF) + Chr(Value and $FF);
+    end;
+
+    // A PNG of an IHDR claiming Width x Height and an IEND (no pixels).
+    function ClaimedPNG(Width, Height: int64): string;
+    begin
+      Result := #$89'PNG'#13#10#$1A#10 + BE32Text(13) + 'IHDR' +
+        BE32Text(Width) + BE32Text(Height) + #8#2#0#0#0 + BE32Text(0) +
+        BE32Text(0) + 'IEND' + BE32Text(0);
+    end;
+
+    // One PNG chunk: length, type, data and CRC.
+    function PNGChunk(const Kind, Data: string): string;
+    var
+      Crc: cardinal;
+    begin
+      Crc := paszlib.crc32(0, nil, 0);
+      Crc := paszlib.crc32(Crc, PChar(Kind + Data), Length(Kind) + Length(Data));
+      Result := BE32Text(Length(Data)) + Kind + Data + BE32Text(Crc);
+    end;
+
+    // Raw compressed as one zlib stream.
+    function ZlibOf(const Raw: string): string;
+    var
+      OutLength: cardinal;
+    begin
+      OutLength := Length(Raw) + 64;
+      SetLength(Result, OutLength);
+      paszlib.compress(PChar(Result), OutLength, PChar(Raw), Length(Raw));
+      SetLength(Result, OutLength);
+    end;
+
+    // A 4 x 4 PNG of ColourType (2: RGB, 3: palette) whose chunks after IHDR
+    // are Middle; its raw rows are RawBytes zero bytes.
+    function CraftedPNG(ColourType: integer; const Middle: string): string;
+    begin
+      Result := #$89'PNG'#13#10#$1A#10 + PNGChunk('IHDR', BE32Text(4) +
+        BE32Text(4) + #8 + Chr(ColourType) + #0#0#0) + Middle +
+        PNGChunk('IEND', '');
+    end;
+
+    // The JPEG Bytes with the byte at Offset after the first Marker changed.
+    function PatchedJPEG(const Bytes, Marker: string; Offset: integer;
+      Value: byte): string;
+    begin
+      Result := Bytes;
+      if Pos(Marker, Result) > 0 then
+        Result[Pos(Marker, Result) + Offset] := Chr(Value);
+    end;
+
+    // Opens a socket and sends the head of an upload of Total bytes plus
+    // Part of its body.
+    function StartUpload(Total: integer; const Part: string): TInetSocket;
+    var
+      Text: string;
+    begin
+      Result := TInetSocket.Create('127.0.0.1', Port);
+      Result.IOTimeout := 5000;
+      Text := 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/octet-stream'#13#10 +
+        Format('Content-Length: %d'#13#10#13#10, [Total]) + Part;
+      Result.WriteBuffer(Text[1], Length(Text));
+    end;
+
+    function ReplyOf(Socket: TInetSocket): string;
+    begin
+      Result := '';
+      try
+        RawReadUntil(Socket, Result, '');
+      except
+        on E: Exception do Result := Result + ' read failed: ' + E.Message;
+      end;
+    end;
+
+    // A request to Path with the Content-Length header LengthText and Body.
+    function RawWithLength(const Path, ContentType, LengthText,
+      BodyText: string): string;
+    begin
+      Result := RawHttpExchange(Port, 'POST ' + Path + ' HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: ' + ContentType + #13#10 +
+        'Content-Length: ' + LengthText + #13#10#13#10 + BodyText);
+    end;
+
+    {$IFDEF LINUX}
+    // Sets VmHWM back to the current RSS (Linux 4.0 and later).
+    function ResetPeakRSS(): boolean;
+    var
+      ClearRefs: TFileStream;
+      Command: string;
+    begin
+      Result := false;
+      Command := '5';
+      try
+        ClearRefs := TFileStream.Create('/proc/self/clear_refs', fmOpenWrite);
+        try
+          ClearRefs.WriteBuffer(Command[1], 1);
+          Result := true;
+        finally
+          ClearRefs.Free;
+        end;
+      except
+        Result := false;
+      end;
+    end;
+    {$ENDIF}
+
+    // A claimed-size file is refused as too_many_pixels naming SizeText, and
+    // (Linux) the peak RSS of the request stays within 16 MiB.
+    procedure CheckClaimedSize(const Name, FileBytes, SizeText: string);
+    begin
+      {$IFDEF LINUX}
+      RSSBeforeKB := ProcessStatusKB('VmRSS');
+      if not ResetPeakRSS() then RSSBeforeKB := -1;
+      {$ENDIF}
+      ReplyCode := UploadAnswer(FileBytes);
+      Check((ReplyCode = '400 too_many_pixels') and (Pos(SizeText, Body) > 0),
+        'uploads: a ' + Name + ' whose header claims ' + SizeText +
+        ' pixels is refused before decoding: ' + ReplyCode + ' ' + Body);
+      {$IFDEF LINUX}
+      PeakKB := ProcessStatusKB('VmHWM');
+      if RSSBeforeKB > 0 then
+        Check(PeakKB - RSSBeforeKB < 16 * 1024, Format('uploads: the %s' +
+          ' claiming %s did not raise the peak memory (%d KB above the' +
+          ' %d KB before)', [Name, SizeText, PeakKB - RSSBeforeKB, RSSBeforeKB]))
+      else
+        Skip('uploads: the ' + Name + ' claiming ' + SizeText +
+          ' did not raise the peak memory', 'cannot reset VmHWM here');
+      {$ELSE}
+      Skip('uploads: the ' + Name + ' claiming ' + SizeText +
+        ' did not raise the peak memory', 'peak memory is read from /proc on Linux');
+      {$ENDIF}
+    end;
+
+  begin
+    Port := FindFreeLoopbackPort();
+    if Port <= 0 then
+    begin
+      Check(false, 'uploads: found a free port');
+      exit;
+    end;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-uploads-%d', [GetProcessID()]);
+    Opt := Default(TWebUIOptions);
+    Opt.Host := '127.0.0.1';
+    Opt.Port := Port;
+    Opt.DataDir := TempRoot;
+    Opt.ClientDir := ClientDir;
+    BaseURL := Format('http://127.0.0.1:%d', [Port]);
+    Reply := nil;
+    Samples := nil;
+    Ids := TStringList.Create;
+
+    // Cleanup at start: only the names the store writes go.
+    ForceDirectories(TempRoot + '/' + csWebUIUploadsFolder + '/keep');
+    ForceDirectories(TempRoot + '/' + csWebUIOutputsFolder);
+    with TStringList.Create do
+    try
+      Text := 'left over';
+      SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/20261214-101010-123.png');
+      SaveToFile(TempRoot + '/' + csWebUIUploadsFolder +
+        '/20261214-101010-123-2.png.tmp');
+      SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/notes.txt');
+      SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/old.png');
+      SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/20261214-101010-123.jpg');
+    finally
+      Free;
+    end;
+    StartStore := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder);
+    Check((StartStore.RemoveAllFiles() = 2) and
+      (FileCountIn(StartStore.UploadsDir) = 3) and
+      DirectoryExists(StartStore.UploadsDir + 'keep'),
+      'uploads: RemoveAllFiles deletes <id>.png and <id>.png.tmp only; other' +
+      ' files and folders stay');
+    StartStore.Free;
+    {$IFDEF UNIX}
+    OtherDir := TempRoot + '/elsewhere';
+    LinkedDir := TempRoot + '/linked-uploads';
+    ForceDirectories(OtherDir);
+    with TStringList.Create do
+    try
+      Text := 'not ours';
+      SaveToFile(OtherDir + '/20261214-101010-124.png');
+    finally
+      Free;
+    end;
+    if fpSymlink(PChar(OtherDir), PChar(LinkedDir)) = 0 then
+    begin
+      StartStore := TWebUIUploadStore.Create(LinkedDir);
+      Check((StartStore.RemoveAllFiles() = 0) and
+        FileExists(OtherDir + '/20261214-101010-124.png'),
+        'uploads: RemoveAllFiles deletes nothing through a linked folder');
+      StartStore.Free;
+    end
+    else
+      Check(false, 'uploads: made a linked uploads folder');
+    {$ELSE}
+    Skip('uploads: RemoveAllFiles deletes nothing through a linked folder',
+      'makes the link with fpSymlink');
+    {$ENDIF}
+    RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
+
+    Store := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder);
+    JobSystem := TWebUIJobSystem.Create(50);
+    Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Handler.AddFeature(TWebUIDebugFeature.Create);
+    UploadsFeature := TWebUIUploadsFeature.Create(Store);
+    // Short test limits: a pause of 1.5 s, a whole body in 2.2 s.
+    UploadsFeature.BodyTimeMs := 2200;
+    Handler.AddFeature(UploadsFeature);
+    ServerThread := TServerThread.Create(true);
+    ServerThread.FreeOnTerminate := false;
+    ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+    TWebUIHTTPServer(ServerThread.Server).ReceiveTimeoutMs := 1500;
+    ServerThread.Start;
+    try
+      UploadPos := 0;
+      repeat
+        HttpCall('GET', BaseURL + '/api/system', '', Code, Headers);
+        Inc(UploadPos);
+        if Code <= 0 then Sleep(50);
+      until (Code > 0) or (UploadPos > 60);
+      AddSamples();
+
+      // The body rules: the JSON routes keep theirs.
+      RawReply := RawHttpExchange(Port, 'POST /api/debug/job HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/json'#13#10 +
+        'Content-Length: 2097152'#13#10#13#10);
+      Check((RawStatusCode(RawReply) = 413) and
+        (Pos('"code" : "request_too_large"', RawReply) > 0) and
+        (Pos('larger than 1024 KiB', RawReply) > 0),
+        'upload rules: a 2 MiB JSON body to another route is still 413 (1024 KiB)');
+      for TypePos := 0 to High(csUploadTypes) do
+      begin
+        HttpCallWithHeaders('POST', BaseURL + '/api/debug/job', '{"seconds":0.1}',
+          ['Content-Type: ' + csUploadTypes[TypePos]], Code, Headers);
+        Check(Code = 415, Format('upload rules: another route still refuses a' +
+          ' %s body with 415 (%d)', [csUploadTypes[TypePos], Code]));
+      end;
+      for TypePos := 0 to High(csRefusedUploadTypes) do
+        Check(Copy(UploadAnswer(Samples[0].Bytes, csRefusedUploadTypes[TypePos]),
+          1, 3) = '415', 'upload rules: POST /api/uploads refuses ' +
+          csRefusedUploadTypes[TypePos] + ' with 415');
+      Check(UploadAnswer(Samples[0].Bytes, 'image/png') = '200 ',
+        'upload rules: POST /api/uploads takes Content-Type image/png');
+      RawReply := RawHttpExchange(Port, 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/octet-stream'#13#10 +
+        Format('Content-Length: %d'#13#10#13#10, [33 * 1024 * 1024]));
+      Check((RawStatusCode(RawReply) = 413) and
+        (Pos('larger than 32 MB', RawReply) > 0) and
+        (FileCountIn(Store.UploadsDir) = 1),
+        'upload rules: a 33 MiB upload is 413 "larger than 32 MB", unread and' +
+        ' not stored');
+      RawReply := RawHttpExchange(Port, 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/octet-stream'#13#10 +
+        'Transfer-Encoding: chunked'#13#10#13#10);
+      Check((RawStatusCode(RawReply) = 411) and
+        (Pos('"length_required"', RawReply) > 0),
+        'upload rules: a chunked upload without Content-Length is 411');
+      Check(Copy(UploadAnswer(''), 1, 16) = '400 upload_empty',
+        'upload rules: an empty upload is 400 upload_empty');
+      RawReply := RawUpload(Samples[0].Bytes, 'application/octet-stream',
+        'Origin: http://attacker.example'#13#10);
+      Check(RawStatusCode(RawReply) = 403,
+        'upload rules: an upload from a foreign Origin is 403');
+      RawReply := RawHttpExchange(Port, 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: attacker.example:%d'#13#10, [Port]) +
+        'Content-Type: application/octet-stream'#13#10 +
+        Format('Content-Length: %d'#13#10#13#10, [Length(Samples[0].Bytes)]) +
+        Samples[0].Bytes);
+      Check(RawStatusCode(RawReply) = 403,
+        'upload rules: an upload addressed to a foreign Host is 403');
+      HttpCall('GET', BaseURL + '/api/uploads', '', Code, Headers);
+      Check((Code = 405) and (Pos('Allow: POST', Headers) > 0),
+        'upload rules: GET /api/uploads is 405 with Allow: POST');
+
+      // Every sample format: 200 with its size, format and alpha, stored as
+      // a PNG the server wrote.
+      for SamplePos := 0 to High(Samples) do
+      begin
+        ReplyCode := UploadAnswer(Samples[SamplePos].Bytes);
+        Upload := Default(TWebUIUpload);
+        Check((ReplyCode = '200 ') and (UploadField('width') = '37') and
+          (UploadField('height') = '23') and
+          (UploadField('format') = Samples[SamplePos].Format) and
+          (Reply.Objects['upload'].Get('has_alpha', not
+          Samples[SamplePos].HasAlpha) = Samples[SamplePos].HasAlpha) and
+          (UploadField('bytes') = IntToStr(Length(Samples[SamplePos].Bytes))) and
+          (Reply.Get('now_ms', int64(0)) > 0),
+          'uploads: a ' + Samples[SamplePos].Name + ' is 200 with 37 x 23, ' +
+          Samples[SamplePos].Format + ', has_alpha and bytes: ' + ReplyCode + Body);
+        Check(Store.Take(UploadField('id'), Upload) and
+          IsServerPNG(Upload.FileName, 37, 23, Samples[SamplePos].HasAlpha) and
+          (FileBytes(Upload.FileName) <> Samples[SamplePos].Bytes) and
+          (ExtractFilePath(Upload.FileName) = Store.UploadsDir),
+          'uploads: the ' + Samples[SamplePos].Name + ' is stored as an 8-bit ' +
+          'PNG the server wrote, not the bytes sent');
+        DeleteFile(Upload.FileName);
+      end;
+
+      // Formats and files this program does not read.
+      ReplyCode := UploadAnswer('GIF89a'#1#0#1#0#0#0#0',' + StringOfChar(#0, 20));
+      Check((ReplyCode = '400 image_format_not_accepted') and
+        (Pos('GIF images', Body) > 0), 'uploads: a GIF is refused, naming' +
+        ' GIF: ' + Body);
+      ReplyCode := UploadAnswer('II*'#0 + StringOfChar(#0, 40));
+      Check(ReplyCode = '400 image_format_not_accepted',
+        'uploads: a TIFF is refused: ' + Body);
+      ReplyCode := UploadAnswer('RIFF'#0#0#0#0'WEBPVP8 ' + StringOfChar(#0, 20));
+      Check(ReplyCode = '400 image_format_not_accepted',
+        'uploads: a WebP is refused: ' + Body);
+      StoredBytes := Samples[3].Bytes;
+      StoredBytes[29] := #8;
+      ReplyCode := UploadAnswer(StoredBytes);
+      Check(ReplyCode = '400 image_format_not_accepted',
+        'uploads: an 8-bit (palette) BMP is refused: ' + Body);
+      PNMWriter := TFPWriterPNM.Create;
+      PNMWriter.BinaryFormat := true;
+      PNMWriter.ColorDepth := pcdRGB;
+      ReplyCode := UploadAnswer(Encoded(PNMWriter, false));
+      Check(ReplyCode = '400 image_format_not_accepted', 'uploads: a binary' +
+        ' PNM (P6) is refused (the 3.2.2 reader cannot read one): ' + Body);
+      ReplyCode := UploadAnswer('Hello, this is a text file and not an image.'#10);
+      Check(ReplyCode = '400 not_an_image',
+        'uploads: text bytes are 400 not_an_image: ' + Body);
+      ReplyCode := UploadAnswer(#0#0#2#0#0#0#0#0#0#0#0#0#16#0#16#0#24#0 +
+        StringOfChar(#7, 768));
+      Check(ReplyCode = '400 not_an_image',
+        'uploads: a TGA (no signature) is 400 not_an_image');
+
+      // Crafted files the readers would take with unset memory or a leak.
+      ReplyCode := UploadAnswer(CraftedPNG(3, PNGChunk('PLTE', #1#2#3) +
+        PNGChunk('PLTE', #4#5#6) + PNGChunk('IDAT', ZlibOf(StringOfChar(#0,
+        20)))));
+      Check(ReplyCode = '400 image_damaged', 'uploads: a PNG with two PLTE' +
+        ' chunks is refused: ' + ReplyCode);
+      ReplyCode := UploadAnswer(CraftedPNG(3, PNGChunk('PLTE', #1#2#3) +
+        PNGChunk('IDAT', ZlibOf(StringOfChar(#0, 20))) +
+        PNGChunk('PLTE', #4#5#6)));
+      Check(ReplyCode = '400 image_damaged', 'uploads: a PNG with a PLTE after' +
+        ' its IDAT is refused: ' + ReplyCode);
+      ReplyCode := UploadAnswer(CraftedPNG(3, PNGChunk('PLTE', #1#2#3) +
+        PNGChunk('IDAT', ZlibOf(StringOfChar(#0, 20)))));
+      Check(ReplyCode = '200 ', 'uploads: the same palette PNG with one PLTE' +
+        ' is taken: ' + ReplyCode + Body);
+      ReplyCode := UploadAnswer(CraftedPNG(2, PNGChunk('IDAT',
+        ZlibOf(StringOfChar(#0, 26)))));
+      Check(ReplyCode = '400 image_damaged', 'uploads: a PNG whose zlib data' +
+        ' ends after 2 of its 4 rows is refused: ' + ReplyCode);
+      ReplyCode := UploadAnswer(CraftedPNG(2, PNGChunk('IDAT',
+        ZlibOf(StringOfChar(#0, 53)))));
+      Check(ReplyCode = '400 image_damaged', 'uploads: a PNG whose zlib data' +
+        ' holds more than its rows is refused: ' + ReplyCode);
+      ReplyCode := UploadAnswer(CraftedPNG(2, PNGChunk('IDAT',
+        ZlibOf(StringOfChar(#0, 52)))));
+      Check(ReplyCode = '200 ', 'uploads: the same PNG with all 4 rows is' +
+        ' taken: ' + ReplyCode + Body);
+      // FF DA, length (2), count, then id and tables per component.
+      ReplyCode := UploadAnswer(PatchedJPEG(Samples[2].Bytes, #$FF#$DA, 7,
+        Ord(Samples[2].Bytes[Pos(#$FF#$DA, Samples[2].Bytes) + 5])));
+      Check(ReplyCode = '400 image_damaged', 'uploads: a JPEG scan that names' +
+        ' a component twice is refused: ' + ReplyCode);
+      ReplyCode := UploadAnswer(PatchedJPEG(Samples[2].Bytes, #$FF#$DA, 5, 200));
+      Check(ReplyCode = '400 image_damaged', 'uploads: a JPEG scan that names' +
+        ' a component the frame lacks is refused: ' + ReplyCode);
+      ReplyCode := UploadAnswer(PatchedJPEG(Samples[2].Bytes, #$FF#$C0, 1, $C3));
+      Check((ReplyCode = '400 image_format_not_accepted') and
+        (Pos('This kind of JPEG image', Body) > 0), 'uploads: a lossless' +
+        ' (SOF3) JPEG is refused as a kind this program cannot read: ' +
+        ReplyCode + ' ' + Body);
+      ReplyCode := UploadAnswer(PatchedJPEG(Samples[2].Bytes, #$FF#$C0, 1, $C9));
+      Check(ReplyCode = '400 image_format_not_accepted', 'uploads: an' +
+        ' arithmetic-coded (SOF9) JPEG is refused as a kind: ' + ReplyCode);
+      JPEGWriter := TFPWriterJPEG.Create;
+      JPEGWriter.ProgressiveEncoding := true;
+      StoredBytes := Encoded(JPEGWriter, false);
+      Flipped := Copy(StoredBytes, 1, Length(StoredBytes) - 2);
+      // The last scan, repeated until there are csWebUIMaxJPEGScans + 1.
+      CutPos := Length(Flipped);
+      while (CutPos > 1) and (Copy(Flipped, CutPos, 2) <> #$FF#$DA) do Dec(CutPos);
+      Body := Copy(Flipped, CutPos, MaxInt);
+      ScanPos := 0;
+      for FlipPos := 1 to Length(Flipped) - 1 do
+        if Copy(Flipped, FlipPos, 2) = #$FF#$DA then Inc(ScanPos);
+      for FlipPos := ScanPos + 1 to csWebUIMaxJPEGScans + 1 do
+        Flipped := Flipped + Body;
+      Check((UploadAnswer(StoredBytes) = '200 ') and
+        (UploadAnswer(Flipped + #$FF#$D9) = '400 image_damaged'),
+        Format('uploads: a progressive JPEG (%d scans) is taken; with %d scans' +
+        ' it is refused', [ScanPos, csWebUIMaxJPEGScans + 1]));
+
+      // Headers that claim a huge image: refused before any pixel memory.
+      CheckClaimedSize('PNG', ClaimedPNG(100000, 100000), '100,000 × 100,000');
+      CheckClaimedSize('JPEG', #$FF#$D8#$FF#$C0#0#17#8#$FF#$FF#$FF#$FF#3 +
+        #1#$11#0#2#$11#0#3#$11#0#$FF#$D9, '65,535 × 65,535');
+      CheckClaimedSize('BMP', 'BM' + LE32Text(54) + LE32Text(0) + LE32Text(54) +
+        LE32Text(40) + LE32Text(100000) + LE32Text(100000) + LE16Text(1) +
+        LE16Text(24) + StringOfChar(#0, 24), '100,000 × 100,000');
+      CheckClaimedSize('PNM', 'P3'#10'100000 100000'#10'255'#10'1 2 3'#10,
+        '100,000 × 100,000');
+      CheckClaimedSize('PCX', #10#5#1#8 + LE16Text(0) + LE16Text(0) +
+        LE16Text(65534) + LE16Text(65534) + StringOfChar(#0, 53) + #3 +
+        LE16Text(65535) + LE16Text(1) + StringOfChar(#0, 58), '65,535 × 65,535');
+      ReplyCode := UploadAnswer(ClaimedPNG(3000, 3000));
+      Check((ReplyCode = '400 too_many_pixels') and
+        (Pos('3,000 × 3,000 pixels', Body) > 0) and
+        (Pos('4,194,304 pixels (2048 × 2048)', Body) > 0),
+        'uploads: 3000 x 3000 names its size and the limit in pixels: ' + Body);
+      ReplyCode := UploadAnswer(ClaimedPNG(5000, 10));
+      Check((ReplyCode = '400 too_many_pixels') and
+        (Pos('5,000 × 10 pixels', Body) > 0) and
+        (Pos('at most 4,096 pixels', Body) > 0),
+        'uploads: a side over 4096 names the side limit: ' + Body);
+      UploadStream := TMemoryStream.Create;
+      try
+        UploadStream.WriteBuffer(Samples[0].Bytes[1], Length(Samples[0].Bytes));
+        try
+          DecodeUploadedImage(UploadStream, 4096, 100, DecodedFormat).Free;
+          ReplyCode := 'decoded';
+        except
+          on E: EWebUIImageRefused do ReplyCode := E.Code;
+        end;
+      finally
+        UploadStream.Free;
+      end;
+      Check(ReplyCode = 'too_many_pixels', 'uploads: DecodeUploadedImage takes' +
+        ' a caller''s smaller limit (37 x 23 over 100 pixels)');
+
+      // Truncated files: 400 for every format.
+      for SamplePos := 0 to High(Samples) do
+      begin
+        Problems := '';
+        Cuts[0] := 10;
+        Cuts[1] := 30;
+        Cuts[2] := Length(Samples[SamplePos].Bytes) div 2;
+        Cuts[3] := Length(Samples[SamplePos].Bytes) - 8;
+        for CutPos in Cuts do
+        begin
+          ReplyCode := UploadAnswer(Copy(Samples[SamplePos].Bytes, 1, CutPos));
+          if Copy(ReplyCode, 1, 3) <> '400' then
+            Problems := Problems + Format(' %d bytes: %s;', [CutPos, ReplyCode]);
+        end;
+        Check(Problems = '', 'uploads: a ' + Samples[SamplePos].Name +
+          ' cut at 10, 30, half and all but 8 bytes is 400' + Problems);
+      end;
+
+      // Bit flips: never a 500 or a crash; a PNG (CRC) is always refused.
+      for SamplePos := 0 to High(Samples) do
+      begin
+        IsAllRefused := true;
+        IsAllAnswered := true;
+        for FlipPos := 0 to 47 do
+        begin
+          Flipped := Samples[SamplePos].Bytes;
+          CutPos := 1 + FlipPos * Length(Flipped) div 48;
+          Flipped[CutPos] := Chr(Ord(Flipped[CutPos]) xor (1 shl (FlipPos mod 8)));
+          ReplyCode := UploadAnswer(Flipped);
+          if Copy(ReplyCode, 1, 3) <> '400' then IsAllRefused := false;
+          if (Copy(ReplyCode, 1, 3) <> '400') and (ReplyCode <> '200 ') then
+            IsAllAnswered := false;
+        end;
+        Check(IsAllAnswered, 'uploads: 48 bit flips of a ' +
+          Samples[SamplePos].Name + ' each answer 200 or 400');
+        if Samples[SamplePos].Format = 'png' then
+          Check(IsAllRefused, 'uploads: every bit flip of a ' +
+            Samples[SamplePos].Name + ' is 400 (CRC)');
+      end;
+      HttpCall('GET', BaseURL + '/api/system', '', Code, Headers);
+      Check(Code = 200, 'uploads: the server answers after the damaged files');
+
+      // One upload in transfer at a time: a second is 429 meanwhile.
+      HalfRequest := 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/octet-stream'#13#10 +
+        Format('Content-Length: %d'#13#10#13#10, [Length(Samples[0].Bytes)]);
+      Socket := TInetSocket.Create('127.0.0.1', Port);
+      try
+        Socket.IOTimeout := 5000;
+        Body := HalfRequest + Copy(Samples[0].Bytes, 1, 20);
+        Socket.WriteBuffer(Body[1], Length(Body));
+        Sleep(300);
+        // Sent whole: a refused body this small is read and dropped first.
+        RawReply := RawHttpExchange(Port, HalfRequest + Samples[0].Bytes);
+        Check((RawStatusCode(RawReply) = 429) and
+          (Pos('"code" : "busy"', RawReply) > 0) and
+          (Pos('Another image is being received', RawReply) > 0),
+          'uploads: a second upload while one is in transfer is 429 busy');
+        Body := Copy(Samples[0].Bytes, 21, MaxInt);
+        Socket.WriteBuffer(Body[1], Length(Body));
+        RawReply := '';
+        RawReadUntil(Socket, RawReply, '');
+        Check(RawStatusCode(RawReply) = 200,
+          'uploads: the first upload, finished after the 429, is 200');
+      finally
+        Socket.Free;
+      end;
+      Check(Copy(UploadAnswer(Samples[0].Bytes), 1, 4) = '200 ',
+        'uploads: after it, the next upload is taken again');
+
+      // Reading has time limits; a short or stalled body is dropped.
+      WaitingBefore := Store.WaitingCount();
+      Socket := StartUpload(Length(Samples[0].Bytes), Copy(Samples[0].Bytes, 1,
+        Length(Samples[0].Bytes) div 2));
+      try
+        fpShutdown(Socket.Handle, 1);
+        RawReply := ReplyOf(Socket);
+      finally
+        Socket.Free;
+      end;
+      Check((RawStatusCode(RawReply) = 400) and
+        (Pos('"body_incomplete"', RawReply) > 0) and
+        (Store.WaitingCount() = WaitingBefore),
+        'uploads: a body that ends before its Content-Length is 400' +
+        ' body_incomplete and nothing is stored');
+      StartMs := GetTickCount64();
+      Socket := StartUpload(Length(Samples[0].Bytes), Copy(Samples[0].Bytes, 1,
+        10));
+      try
+        RawReply := ReplyOf(Socket);
+      finally
+        Socket.Free;
+      end;
+      Check((RawStatusCode(RawReply) = 408) and
+        (Pos('"request_timeout"', RawReply) > 0) and
+        (GetTickCount64() - StartMs < 4000),
+        Format('uploads: a stalled upload ends with 408 after the receive' +
+        ' timeout (%d ms)', [GetTickCount64() - StartMs]));
+      Check(Copy(UploadAnswer(Samples[0].Bytes), 1, 4) = '200 ',
+        'uploads: after the stalled one, an upload is taken (the slot is free)');
+      // One byte each 500 ms: no pause reaches 1.5 s, the whole passes 2.2 s.
+      Socket := StartUpload(Length(Samples[0].Bytes), Samples[0].Bytes[1]);
+      try
+        for FlipPos := 2 to 6 do
+        begin
+          Sleep(500);
+          Socket.WriteBuffer(Samples[0].Bytes[FlipPos], 1);
+        end;
+        RawReply := ReplyOf(Socket);
+      finally
+        Socket.Free;
+      end;
+      Check((RawStatusCode(RawReply) = 408) and
+        (Pos('took longer than 2 seconds', RawReply) > 0),
+        'uploads: a trickling upload ends with 408 at the body time limit');
+      for TypePos := 0 to High(csOddLengths) do
+      begin
+        Escape := csOddLengths[TypePos];
+        RawReply := RawWithLength('/api/debug/job', 'application/json', Escape,
+          '{"seconds":0.1}');
+        Check((RawStatusCode(RawReply) = 400) and
+          (Pos('"invalid_content_length"', RawReply) > 0),
+          'upload rules: Content-Length "' + Escape + '" on a JSON route is 400');
+        RawReply := RawWithLength(csWebUIUploadsPath, 'application/octet-stream',
+          Escape, StringOfChar('x', 16));
+        Check((RawStatusCode(RawReply) = 400) and
+          (Pos('"invalid_content_length"', RawReply) > 0),
+          'upload rules: Content-Length "' + Escape + '" on the upload route is 400');
+      end;
+      RawReply := RawWithLength('/api/debug/job', 'application/json',
+        '2147483647', '');
+      Check(RawStatusCode(RawReply) = 413, 'upload rules: a Content-Length of' +
+        ' 2^31 - 1 on a JSON route is 413');
+      RawReply := RawHttpExchange(Port, 'POST /api/uploads HTTP/1.1'#13#10 +
+        Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
+        'Content-Type: application/octet-stream'#13#10#13#10);
+      Check(RawStatusCode(RawReply) = 411, 'upload rules: an upload with' +
+        ' neither Content-Length nor Transfer-Encoding is 411');
+      RawReply := RawUpload(Samples[0].Bytes, 'application/octet-stream',
+        Format('Origin: http://127.0.0.1:%d'#13#10, [Port]));
+      Check(RawStatusCode(RawReply) = 200,
+        'upload rules: an upload with the page''s own Origin is 200');
+      RawReply := RawUpload(Samples[0].Bytes, 'text/plain', '');
+      Check((RawStatusCode(RawReply) = 415) and
+        (Pos('Reload the page, then send the image again.', RawReply) > 0),
+        'upload rules: the upload 415 sentence is plain');
+
+      // Take, Discard and the cap of waiting uploads.
+      FirstId := UploadField('id');
+      Check(Store.Take(FirstId, Upload) and FileExists(Upload.FileName) and
+        not Store.Take(FirstId, Upload),
+        'uploads: Take gives an upload once; a second Take of its id fails');
+      DeleteFile(Upload.FileName);
+      UploadAnswer(Samples[0].Bytes);
+      FirstId := UploadField('id');
+      Check(Store.Discard(FirstId) and not Store.Take(FirstId, Upload),
+        'uploads: Discard removes a waiting upload');
+      // Empties the store of the uploads the checks above left.
+      Store.RemoveAllFiles();
+      for UploadPos := 1 to csWebUIMaxWaitingUploads + 2 do
+      begin
+        UploadAnswer(Samples[0].Bytes);
+        Ids.Add(UploadField('id'));
+      end;
+      Check((Store.WaitingCount() = csWebUIMaxWaitingUploads) and
+        (FileCountIn(Store.UploadsDir) = csWebUIMaxWaitingUploads) and
+        not Store.Take(Ids[0], Upload) and not Store.Take(Ids[1], Upload) and
+        Store.Take(Ids[2], Upload),
+        Format('uploads: 12 uploads keep the newest %d; the 2 oldest are' +
+        ' gone (%d waiting, %d files)', [csWebUIMaxWaitingUploads,
+        Store.WaitingCount(), FileCountIn(Store.UploadsDir)]));
+      SortedIds := TStringList.Create;
+      try
+        SortedIds.Assign(Ids);
+        SortedIds.Sort;
+        Problems := '';
+        for UploadPos := 1 to SortedIds.Count - 1 do
+          if SortedIds[UploadPos] = SortedIds[UploadPos - 1] then
+            Problems := Problems + ' ' + SortedIds[UploadPos];
+        Check((SortedIds.Count = 12) and (Problems = ''),
+          'uploads: the 12 ids are all different' + Problems);
+      finally
+        SortedIds.Free;
+      end;
+
+      // Never under outputs/, never served.
+      Check(FileCountIn(Handler.OutputsDir) = 0,
+        'uploads: nothing is written under outputs/');
+      // Each path names the real stored file if /files/ resolved it wrongly.
+      Check(FileExists(Store.UploadsDir + Ids[5] + '.png'),
+        'uploads: the upload the /files/ checks ask for is on disk');
+      for TypePos := 0 to High(csParentEscapes) do
+      begin
+        Escape := csParentEscapes[TypePos];
+        RawReply := RawHttpExchange(Port, 'GET /files/' + Escape + 'uploads/' +
+          Ids[5] + '.png HTTP/1.1'#13#10 + Format('Host: 127.0.0.1:%d'#13#10#13#10,
+          [Port]));
+        Code := RawStatusCode(RawReply);
+        Check((Code = 400) or (Code = 403) or (Code = 404), Format('uploads:' +
+          ' /files/%suploads/<id>.png does not serve the upload (%d)',
+          [Escape, RawStatusCode(RawReply)]));
+      end;
+
+      // A store that cannot write: 500 upload_not_saved, nothing kept.
+      WaitingBefore := Store.WaitingCount();
+      RemoveTree(Store.UploadsDir);
+      with TStringList.Create do
+      try
+        Text := 'a file where the folder should be';
+        SaveToFile(ExcludeTrailingPathDelimiter(Store.UploadsDir));
+      finally
+        Free;
+      end;
+      ReplyCode := UploadAnswer(Samples[0].Bytes);
+      Check((ReplyCode = '500 upload_not_saved') and
+        (Store.WaitingCount() = WaitingBefore), 'uploads: an upload the store' +
+        ' cannot write is 500 upload_not_saved: ' + ReplyCode + ' ' + Body);
+      DeleteFile(ExcludeTrailingPathDelimiter(Store.UploadsDir));
+    finally
+      FreeAndNil(Reply);
+      Ids.Free;
+      Handler.RequestStop();
+      ServerThread.WaitFor;
+      JobSystem.Jobs.CancelAll();
+      ServerThread.Server.Free;
+      ServerThread.Free;
+      Handler.Free;
+      JobSystem.Free;
+      Store.Free;
+      RemoveTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -6463,6 +7384,7 @@ begin
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
+    if ClientDir <> '' then UploadChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

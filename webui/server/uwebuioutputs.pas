@@ -37,6 +37,7 @@ Coded by Claude (AI).
 // (publish), so every method takes its lock.
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -59,6 +60,8 @@ const
 type
   // Raised with a sentence for the user: TWebUIGenerateJob shows it as is.
   EWebUIOutputError = class(Exception);
+
+  TWebUIIsIdTaken = function(const Id: string): boolean is nested;
 
   // The generated files of every kind below one outputs folder.
   TWebUIOutputStore = class(TObject)
@@ -262,6 +265,11 @@ function PickWebUISeed(): int64;
 function WebUIOutputWriteFailureText(const Folder: string): string;
 // 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
 function IsWebUIOutputId(const Id: string): boolean;
+// The local time as an id ("20261213-141502-123"), with "-2", "-3", ... while
+// IsTaken says the id is in use.
+function NewWebUITimeId(IsTaken: TWebUIIsIdTaken): string;
+// True for an id NewWebUITimeId can return: yyyymmdd-hhnnss-zzz[-n].
+function IsWebUITimeId(const Id: string): boolean;
 
 implementation
 
@@ -513,26 +521,59 @@ begin
   FindClose(Info);
 end;
 
-function TWebUIOutputStore.AllocateId(const Kind: string): string;
+function NewWebUITimeId(IsTaken: TWebUIIsIdTaken): string;
 var
   Stem: string;
   Suffix: integer;
+begin
+  Stem := FormatDateTime('yyyymmdd"-"hhnnss"-"zzz', Now);
+  Result := Stem;
+  Suffix := 1;
+  while IsTaken(Result) do
+  begin
+    Inc(Suffix);
+    Result := Stem + '-' + IntToStr(Suffix);
+  end;
+end;
+
+function IsWebUITimeId(const Id: string): boolean;
+const
+  csShape = '99999999-999999-999';
+var
+  CharPos: integer;
+begin
+  Result := (Length(Id) >= Length(csShape)) and (Length(Id) <= 32);
+  if not Result then exit;
+  for CharPos := 1 to Length(Id) do
+    if CharPos <= Length(csShape) then
+    begin
+      if (csShape[CharPos] = '9') <> (Id[CharPos] in ['0'..'9']) then
+        Exit(false);
+      if (csShape[CharPos] = '-') and (Id[CharPos] <> '-') then Exit(false);
+    end
+    else if CharPos = Length(csShape) + 1 then
+    begin
+      if (Id[CharPos] <> '-') or (Length(Id) = CharPos) then Exit(false);
+    end
+    else if not (Id[CharPos] in ['0'..'9']) then Exit(false);
+end;
+
+function TWebUIOutputStore.AllocateId(const Kind: string): string;
+
+  function IsKindIdTaken(const Id: string): boolean;
+  begin
+    Result := IsIdTaken(Kind, Id);
+  end;
+
 begin
   if not IsWebUIOutputKind(Kind) then
     raise Exception.CreateFmt('"%s" is not an output kind.', [Kind]);
   if not ForceDirectories(KindDir(Kind)) then
     raise Exception.CreateFmt('The folder %s could not be created. Check' +
       ' that the data folder is writable, then try again.', [KindDir(Kind)]);
-  Stem := FormatDateTime('yyyymmdd"-"hhnnss"-"zzz', Now);
   FLock.Enter;
   try
-    Result := Stem;
-    Suffix := 1;
-    while IsIdTaken(Kind, Result) do
-    begin
-      Inc(Suffix);
-      Result := Stem + '-' + IntToStr(Suffix);
-    end;
+    Result := NewWebUITimeId(@IsKindIdTaken);
     FPendingIds.Add(Kind + '/' + Result);
   finally
     FLock.Leave;
