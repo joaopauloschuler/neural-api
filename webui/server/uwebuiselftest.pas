@@ -6739,6 +6739,14 @@ function RunWebUISelfTest(): integer;
       Body := Server.Call('GET', '/api/checkpoints/upscale-missing', '');
       Check(Pos('"disk_state" : "unusable"', Body) > 0,
         'upscale: a bundled entry whose file is missing is "unusable"');
+      Check((Pos('"unusable_message" : "Enlarge Missing is part of this program,' +
+        ' but its file ', Body) > 0) and (Pos('Install the program again to get' +
+        ' the file back."', Body) > 0) and (Pos('"unusable_message"',
+        Server.Call('GET', '/api/checkpoint-states', '')) > 0) and
+        (Pos('"unusable_message"', Server.Call('GET',
+        '/api/checkpoints/upscale-main', '')) = 0),
+        'upscale: an unusable bundled entry carries its sentence in' +
+        ' "unusable_message" (details and states), a usable one has none: ' + Body);
       Body := Server.Call('DELETE', '/api/checkpoints/upscale-main', '');
       ErrorText := IntToStr(Server.Code);
       Check((Server.Code = 409) and (Pos('"code" : "bundled"', Body) > 0) and
@@ -6858,6 +6866,8 @@ function RunWebUISelfTest(): integer;
         Server.JobObject.Arrays['phases'].AsJSON) > 0);
       IsDone := IsDone and RunUpscale('{"output": {"kind": "upscale", "id": "' +
         FirstId + '"}}', 'done');
+      ErrorText := '';
+      if Server.JobObject <> nil then ErrorText := Server.JobObject.Get('title', '');
       Output := Server.OutputOfJob();
       Check(IsDone and (Pos('"Unloaded Gen Music"', Phases) > 0) and
         (Pos('"Reading the model"', Phases) > 0) and
@@ -6866,9 +6876,12 @@ function RunWebUISelfTest(): integer;
         (Output.Objects['settings'].Objects['source'].AsJSON =
         '{ "kind" : "upscale", "id" : "' + FirstId + '" }') and
         FileExists(UpscaleDir + FirstId + '.png') and
-        FileExists(UpscaleDir + Output.Get('id', '') + '.input.png'),
+        FileExists(UpscaleDir + Output.Get('id', '') + '.input.png') and
+        (Pos('Enlarge', ErrorText) = 1) and (Pos(' enlarged image', ErrorText) > 0) and
+        (Pos(FirstId, ErrorText) = 0),
         'upscale: another task''s model swaps it out (Unloaded), and an output' +
-        ' is enlarged again (40 x 24 -> 80 x 48), its file kept: ' + Phases);
+        ' is enlarged again (40 x 24 -> 80 x 48, titled "' + ErrorText +
+        '"), its file kept: ' + Phases);
 
       UploadId := PostUpload(SamplePng(300, 40, false));
       Server.Handler.Options.TestStepDelayMs := 150;

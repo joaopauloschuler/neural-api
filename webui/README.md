@@ -727,11 +727,8 @@ and remove and comes back when they are all removed.
 `variant`, `maker`, `licence_kind` (version 1 files), `licence` and
 `ram_bytes` are null when not given. `repo` is the first source's repository,
 null for a model that is part of the program; `bundled` is true for such a
-model (see `bundled_file`): the page of step 3 shows no Download or Delete
-button for it and says "Part of the program" instead of a download size. The
-present page does not read `bundled` yet: its Models screen lists the upscale
-entry with a Delete button, which answers 409 `bundled` until step 3 changes
-the page.
+model (see `bundled_file`): the page shows no Download or Delete button for
+it and says "Part of the program" instead of a download size.
 
 ### `GET /api/checkpoint-states`
 
@@ -753,7 +750,9 @@ stored disk states (above); `?rescan=1` re-reads every entry first, any other
 `state`: `downloading` (a download job is queued or running; `job_id` names
 it), else `loading` / `loaded` when the checkpoint slot holds this id, else
 `disk_state` (`missing`, `partial`, `on_disk`, or `unusable` for a model
-that is part of the program whose file is missing or damaged). `download_error` is the
+that is part of the program whose file is missing or damaged; such an entry
+also carries `unusable_message`, the sentence of `model_not_downloaded`, here
+and in `GET /api/checkpoints/<id>`). `download_error` is the
 sentence of the last failed download, cleared by the next one. An entry not
 in the list is `missing`, with no download error. `scanned_ms` is when every
 entry was last read; `free_bytes` is asked of the file system
@@ -1552,7 +1551,8 @@ reload this model, `EngineSettingKinds` is empty). Body, one source:
 name the user chose, for display only (1 to 255 characters once trimmed, no
 control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
-compute job of kind `upscale` titled "Enlarge · <name>". Refusals
+compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
+from Image" and "Enlarge · enlarged image" for an output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1617,18 +1617,20 @@ the program again."). The loader checks the file's structure line against the
 layers `THistoricalNets.AddCAISuperResolution` builds (class and output size
 of each layer, for the file's input size) before it reads the weights.
 
-**What the page (step 3) must do.** A tile "Image Enlarge" on the home
-screen; the screen lets the user choose an image (send it with `POST
-/api/uploads`, then `POST /api/upscale` with its `upload` id and the file
-`name`), or pick an output of `image` or `upscale` (`output`). It reads
-`limits.pixels_max`, `side_max` and `upload_bytes_max` of `GET
-/api/checkpoints/<id>` to warn before sending, shown in pixels and MB of file,
-never memory; it shows the job like the other tasks (step / step_count,
-detail, ETA, Stop), then the result from `url` beside the input from
-`input_url`, with the sizes from `info`, and an "Enlarge again" action that
-posts `{"output": {"kind": "upscale", "id"}}`. On the Models screen an entry
-with `bundled: true` shows "Part of the program" and no Download or Delete;
-`disk_state` `unusable` shows the `model_not_downloaded` sentence.
+**The page** (`client/js/enlarge.js`, `DESIGN.md` "Image Enlarge"): a tile
+"Image Enlarge" on Home and the screen `#enlarge`. The user chooses one image
+(button, drop or paste); PNG and JPEG files go to `POST /api/uploads` as they
+are, any other image the browser can open is drawn into a canvas and sent as
+PNG, then `POST /api/upscale` gets the `upload` id and the file `name`. The
+page refuses an image above `limits.pixels_max` or `side_max`, or a file above
+`upload_bytes_max`, before any upload, with a sentence in pixels (and MB of
+file), never memory. "Enlarge" on an image of the Image screen and "Enlarge
+again" on a result post `{"output": {"kind": "image" | "upscale", "id"}}`.
+The job shows like the other tasks (detail, ETA, Stop); the input from
+`input_url` lies over the result with a slider that wipes between them, and
+the sizes come from `info`. On the Models screen an entry with `bundled: true`
+shows "Part of the program" and no Download or Delete; `disk_state`
+`unusable` shows the entry's `unusable_message`.
 
 ### `POST /api/debug/job` (only with `--debug-endpoints`)
 
@@ -1963,7 +1965,7 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller. Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (Image Enlarge's upload). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller. Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
 | `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
@@ -2013,7 +2015,8 @@ catalogue entry, in catalogue order:
 | `.addModel(body, signal)`, `.renameAdded(id, name)`, `.removeAdded(id, isKeepingFiles)` | `POST /api/added-models`, `POST /api/added-models/<id>`, `DELETE /api/added-models/<id>` (`{"keep_files": true}` with `isKeepingFiles`; unloads first like `.remove`; announces "<name> was removed." and the freed size). Each then calls `.applyListChange(reply)`: it reads `GET /api/catalogue` of the reply's `catalogue_version` at once (not at the next `GET /api/system`; a fetch on its way finishes first, and once a list is here, a catalogue reply of another version than the wanted one is dropped), then the states, applies `reply.checkpoint` and, with a `job`, reads `webui.jobs`; it resolves the reply once the store lists the change. The server has done the change by then, so when that reading fails the reply still resolves (the error goes to the console) and the next `GET /api/system` reads the list again; the Models pane of a route whose id is not listed yet waits for that newer list Recents and the remembered choice keep a removed id in `localStorage`, but `.recent` and `.selected` look ids up in the list, so it is skipped |
 | `.progress(entry)` | `{fraction, bytesDone, bytesTotal, etaSeconds, file}` from the download job in `webui.jobs` |
 | `.selected(task)`, `.select(task, id)` | The model the task uses, among those on disk: the remembered choice (`localStorage` key `webui.checkpoint.<task>`), else the recommended one, else the first; `null` when none |
-| `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing', entry}`; for `missing` the entry is `.offered(task)` |
+| `.availability(task)` | `{state: 'ready' \| 'downloading' \| 'missing' \| 'unusable', entry}`; for `missing` the entry is `.offered(task)`; `unusable` when no model is on disk and the offered one is part of the program (`bundled`) |
+| `.unusableText(entry)` | The entry's `unusable_message` (a bundled entry whose file is missing or damaged), a fixed sentence when the reply has none |
 | `.groupOf(entry)`, `.offered(task)` | The entries of the entry's group (`group`; a version 1 entry is its own group); the entry the task's panel offers: the recommended one, or when it `needsMoreMemory` and its group has a size whose known `ram_bytes` fits, the largest of those (by download size) |
 | `.needsMoreMemory(entry)`, `.stateText(entry)` | True when `ram_bytes` is above `total_ram_bytes`, both rounded to GB as the warning shows them (false when either is unknown); the state sentence of `DESIGN.md` ("Downloading · 42%", "Partly downloaded · 1.2 GB here", ...) |
 | `.recent(task)`, `.noteUsed(task, id)` | The ids of the last five models used for the task that are still listed and on disk, newest first (`localStorage` key `webui.checkpoint.recent.<task>`); Chat notes its model when a reply starts, Speak, Music and Image when the server accepted the request |
@@ -2021,7 +2024,7 @@ catalogue entry, in catalogue order:
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
 It renders the Home tiles, the model choice `#<screen>-checkpoint-choice` of
-all four screens (`DESIGN.md` "Model choice": hidden without a model on disk,
+Chat, Speak, Music and Image (Image Enlarge has none) (`DESIGN.md` "Model choice": hidden without a model on disk,
 plain text with one, a select with more, ordered in memory / recently used /
 by name, a "More models" link; Chat's sits in its header and, below 576 px,
 also in the settings panel), the
@@ -2052,7 +2055,7 @@ names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
 takes the focus and the page scrolls to the top. `#checkpoints/chat`,
-`/speech`, `/music` and `/image` open the Models screen with that task chosen
+`/speech`, `/music`, `/image` and `/upscale` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
@@ -2138,8 +2141,8 @@ program reported.
 
 ### Task screens (`client/js/taskscreen.js`)
 
-`webui.createTaskScreen(config)` runs the shared part of the Speak, Music and
-Image screens; `client/js/speak.js` is the first user. Element ids follow
+`webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
+Image and Image Enlarge screens; `client/js/speak.js` is the first user. Element ids follow
 `DESIGN.md` with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -2149,7 +2152,8 @@ Image screens; `client/js/speak.js` is the first user. Element ids follow
 | --- | --- |
 | `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`) |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
-| `requestBody(values)` | The POST body; the component adds `model` (the selected checkpoint) |
+| `requestBody(values)` | The POST body, or a promise of it (Image Enlarge uploads the image first; a rejection shows its message in the error area); the component adds `model` (the selected checkpoint) |
+| Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
 | `renderResult(output, isNew)`, `renderItem(output)` | Fill the result area; return one list element. In the element the component wires `data-action="delete"`, `reuse-settings`, `open` (shows it in the result area), `play` (with `playerId`) and `download` (an `<a>`: `href`, `download`), each when present |
 | Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
@@ -2160,9 +2164,12 @@ Image screens; `client/js/speak.js` is the first user. Element ids follow
 | Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
-`createTaskScreen` returns `{validate, rememberForm, showResult(output, isNew),
-reuseSettings(output), deleteOutput(output, button), refreshRecent(),
-currentOutput(), outputs(), isBusy()}`.
+`createTaskScreen` returns `{validate, rememberForm, showError(title, text),
+sendBody(body), showResult(output, isNew), reuseSettings(output),
+deleteOutput(output, button), refreshRecent(), currentOutput(), outputs(),
+isBusy()}`. `sendBody` starts a job with that body, not from the form (Enlarge
+again); a job the screen shows gives way to the new one, and its result is
+listed when it ends.
 
 What it does: remembers the form in `localStorage` (`webui.taskscreen.<screen>.form.v1`)
 and restores it; validates on every input through
@@ -2319,6 +2326,19 @@ the clip"); the result shows "Seed 123456" with "Use this seed" (Advanced
 opens, Fixed is chosen, the seed box gets the number and the focus); a row
 shows the excerpt, the checkpoint name and the duration; the saved file's
 name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
+
+Image Enlarge (`client/js/enlarge.js`): no form values; the chosen file is read with `createImageBitmap` (size, and a
+preview of at most 1024 px drawn into a canvas and shown as a `data:` URL,
+since the page's `img-src` does not allow `blob:`); its first bytes decide
+whether it goes as it is (PNG, a JPEG without an Exif orientation other
+than 1) or as PNG from a canvas (the bitmap is already upright). The limits
+come from the `webui:checkpoint` event's entry. The progress text is the
+job's `detail`. The result figure lays `input_url` over `url`; the range
+input sets `--enlarge-wipe`, which cuts the input with `clip-path`. It sets
+`webui.enlarge.enlargeOutput(kind, output)`, which `image.js` calls for
+"Enlarge" (`#image-enlarge` and each card's `data-action="enlarge"`): it
+switches to `#enlarge` and sends `{"output": {kind, id}}`. A saved file is
+named after the chosen file ("photo-enlarged.png").
 
 Listeners (jobs, system, connection) run inside `try`/`catch`: one that throws
 is logged to the console and the others and the polling go on.

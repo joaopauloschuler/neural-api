@@ -403,7 +403,7 @@
       parts.push(info.sampler_name + (info.karras_sigmas ? ' Karras' : ''));
     }
     if (typeof info.elapsed_seconds === 'number') {
-      parts.push('took ' + webui.formatDuration(info.elapsed_seconds * 1000));
+      parts.push(webui.taskScreen.tookText(info.elapsed_seconds));
     }
     return parts.join(' · ');
   }
@@ -431,19 +431,19 @@
     webui.setTextIfChanged(webui.field(card, 'prompt'), prompt);
     var openButton = card.querySelector('[data-action="open"]');
     openButton.setAttribute('aria-label', 'Show this image large: ' + webui.taskScreen.excerpt(prompt, 60));
-    // On a phone the large image is above the gallery, out of sight.
-    openButton.addEventListener('click', function () {
-      byId('image-result').scrollIntoView({ block: 'nearest' });
+    var enlargeButton = card.querySelector('[data-action="enlarge"]');
+    enlargeButton.addEventListener('click', function () {
+      webui.enlarge.enlargeOutput('image', output);
     });
+    showEnlargeBlock(enlargeButton);
     return card;
   }
 
-  // A deleted image must not stay in the result figure while the server
-  // answers 404 for it.
-  function forgetImage(output) {
-    if (resultImage.getAttribute('src') === output.url) {
-      resultImage.removeAttribute('src');
-    }
+  // "Enlarge" waits with Image Enlarge's sentence while its model file is not usable.
+  function showEnlargeBlock(button) {
+    var availability = webui.checkpoints.availability('upscale');
+    webui.setDisabledReason(button, 'enlarge', availability.state === 'unusable'
+      ? webui.checkpoints.unusableText(availability.entry) : null);
   }
 
   taskScreen = webui.createTaskScreen({
@@ -485,8 +485,19 @@
     seedLineId: 'image-result-seed',
     useSeed: advanced.useSeed,
     renderResult: renderResult,
-    renderItem: renderItem,
-    onDelete: forgetImage
+    renderItem: renderItem
+  });
+
+  // Image Enlarge (enlarge.js) takes the image shown large and shows the job on its screen.
+  webui.checkpoints.subscribe(function () {
+    showEnlargeBlock(byId('image-enlarge'));
+    document.querySelectorAll('#image-gallery [data-action="enlarge"]').forEach(showEnlargeBlock);
+  });
+  byId('image-enlarge').addEventListener('click', function () {
+    var output = taskScreen.currentOutput();
+    if (output) {
+      webui.enlarge.enlargeOutput('image', output);
+    }
   });
 
   byId('screen-image').addEventListener('webui:checkpoint', function (event) {

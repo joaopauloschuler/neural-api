@@ -37,6 +37,7 @@
     var currentId = null;         // the output in the result area
     var hasRestored = false;
     var finishedIds = {};         // jobs this screen saw end (the jobs list may lag)
+    var isSending = false;        // a send() is on its way, until the server answered
 
     // ------------------------------------------------------------ form
 
@@ -106,8 +107,13 @@
       }
     }
 
+    // The form's own control for the focus: its text box, or config.formFocus().
+    function formFocusTarget() {
+      return config.formFocus ? config.formFocus() : form.querySelector('textarea');
+    }
+
     function focusAfterStop() {
-      return submitButton.disabled ? form.querySelector('textarea') : submitButton;
+      return submitButton.disabled ? formFocusTarget() : submitButton;
     }
 
     // ------------------------------------------------------------ progress
@@ -237,23 +243,34 @@
 
     function submit(event) {
       event.preventDefault();
-      if (submitButton.disabled || tracked) {
+      if (submitButton.disabled || tracked || isSending) {
         return;
       }
       var values = config.readForm();
-      var entry = webui.checkpoints.selected(config.task);
-      var body = config.requestBody(values);
-      if (entry) {
-        body.model = entry.id;
-      }
       var hadFocus = document.activeElement === submitButton || form.contains(document.activeElement);
+      send(function () {
+        return config.requestBody(values);
+      }, hadFocus);
+    }
+
+    // makeBody() returns the body or a promise of it (Image Enlarge uploads first);
+    // a refusal on the way shows in the error area. A running job gives way to the new one.
+    function send(makeBody, hadFocus) {
+      var entry = webui.checkpoints.selected(config.task);
+      isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
-      webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
+      return webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
         if (!isAccepted) {
           return null;
         }
-        return webui.api.post(config.endpoint, body).then(onSubmitted, onSubmitFailed);
+        return Promise.resolve().then(makeBody).then(function (body) {
+          if (entry) {
+            body.model = entry.id;
+          }
+          return webui.api.post(config.endpoint, body);
+        }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
+        isSending = false;
         webui.setDisabledReason(submitButton, 'sending', null);
       });
 
@@ -358,6 +375,17 @@
       }
     }
 
+    // A deleted output's pictures must not stay in the result area while the
+    // server answers 404 for them.
+    function forgetShownImages(output) {
+      byId(config.resultBodyId || prefix + '-result-clip').querySelectorAll('img').forEach(function (image) {
+        var source = image.getAttribute('src');
+        if (source && (source === output.url || source === output.input_url)) {
+          image.removeAttribute('src');
+        }
+      });
+    }
+
     function renderRecent() {
       recentSection.hidden = outputs.length === 0;
       recentList.textContent = '';
@@ -370,8 +398,10 @@
         var reuseButton = item.querySelector('[data-action="reuse-settings"]');
         var deleteButton = item.querySelector('[data-action="delete"]');
         if (openButton) {
+          // On a phone the result area is above the list, out of sight.
           openButton.addEventListener('click', function () {
             showResult(output, false);
+            byId(prefix + '-result').scrollIntoView({ block: 'nearest' });
           });
         }
         if (playButton && player) {
@@ -447,7 +477,7 @@
     function focusAfterDelete(nextId) {
       var item = nextId ? recentList.querySelector('[data-output-id="' + nextId + '"]') : null;
       var target = item && (item.querySelector('[data-action="delete"]') || item.querySelector('button, a'));
-      (target || form.querySelector('textarea') || submitButton).focus();
+      (target || formFocusTarget() || submitButton).focus();
     }
 
     function deleteOutput(output, button) {
@@ -475,6 +505,7 @@
           outputTotal = Math.max(0, outputTotal - 1);
           var next = outputs[listPos] || outputs[listPos - 1] || null;
           forgetPlayerClip(output);
+          forgetShownImages(output);
           if (config.onDelete) {
             config.onDelete(output);
           }
@@ -569,6 +600,20 @@
     return {
       validate: validate,
       rememberForm: rememberForm,
+      showError: showError,
+      // Starts a job with this body, not from the form (Enlarge again); the
+      // focus goes to Stop, since the pressed button goes away. Nothing while a send runs.
+      sendBody: function (body) {
+        if (isSending) {
+          return Promise.resolve(null);
+        }
+        return send(function () {
+          return body;
+        }, true);
+      },
+      isSending: function () {
+        return isSending;
+      },
       showResult: showResult,
       reuseSettings: reuseSettings,
       deleteOutput: deleteOutput,
@@ -693,6 +738,11 @@
     };
   }
 
+  // "took 1 min 12 s"; "took under 1 s" where the rounded time would read "0 s".
+  function tookText(seconds) {
+    return seconds < 0.5 ? 'took under 1 s' : 'took ' + webui.formatDuration(seconds * 1000);
+  }
+
   // ------------------------------------------------------------ audio helpers
 
   // "0:06" for a clip of seconds (at least 0:01 for a clip that exists).
@@ -732,6 +782,7 @@
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,
     excerpt: excerpt,
+    tookText: tookText,
     playQuietly: playQuietly
   };
 })();

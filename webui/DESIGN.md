@@ -10,7 +10,7 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All six screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | All seven screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
@@ -19,7 +19,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js` | The shared part of Speak, Music, Image and Image Enlarge (`webui.createTaskScreen`), the Speak, Music, Image and Image Enlarge screens; see `README.md` "Task screens" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -34,7 +34,7 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-The four `.home-tile` elements are fixed, not repeated: keep them, set their state.
+The five `.home-tile` elements are fixed, not repeated: keep them, set their state.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -44,7 +44,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 
@@ -70,6 +70,7 @@ The item id goes in the attribute named in the table.
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
+| `tpl-enlarge-card` | `#enlarge-gallery` | `data-image-id` |
 | `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
 | `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
 
@@ -84,7 +85,8 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
-`#image-submit-reason`). Empty the reason element when the button is enabled.
+`#image-submit-reason`, `#enlarge-submit-reason`; "Enlarge again" has
+`#enlarge-again-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -109,7 +111,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -171,28 +173,29 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 ## Home (`#screen-home`)
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
-`#home-tile-image` are links to the screens. `data-state` on each tile:
+`#home-tile-image`, `#home-tile-enlarge` are links to the screens. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
 | `ready` | "Ready": a checkpoint for the task is on disk |
 | `missing` | "Needs a download" (no size: it depends on the model the user picks) |
 | `downloading` | "Downloading · <percent>": `data-field="percent"` |
+| `unusable` | "Model file missing" (Image Enlarge only) |
 
-Planned fifth tile (step 3 builds it; not in `index.html` yet):
-`#home-tile-enlarge`, title "Image Enlarge", text "Make an image twice as
+`#home-tile-enlarge`: title "Image Enlarge", text "Make an image twice as
 wide and twice as tall.". Its model is part of the program (catalogue
 `bundled: true`), so it is never `missing` or `downloading`: `ready` while
-the model's `disk_state` is `on_disk`, else `unusable` ("Model file missing":
-the program was installed without it or the file was changed). On the
-Image Enlarge screen `unusable` shows the error alert with the server's
-sentence ("CAI Super Resolution 2× is part of this program, but its file
-<path> is missing or damaged. Install the program again to get the file
-back."), the image choice stays usable, and Enlarge is disabled with that
-reason; there is no Download button. In the Models detail pane such an entry
-shows "Part of the program" in place of the download size and no
-Download or Delete button. Here `bundled` means the file is part of the
-program; every other catalogue entry is downloaded.
+the model's `disk_state` is `on_disk`, else `unusable` (the program was
+installed without the file or the file was changed). On the Image Enlarge
+screen `unusable` shows the error alert, titled "Image Enlarge cannot run.",
+with the entry's `unusable_message` ("CAI Super Resolution 2× is part of this program,
+but its file <path> is missing or damaged. Install the program again to get
+the file back."), the image choice stays usable, and Enlarge is disabled with
+that sentence as its reason; there is no Download button. In the Models
+detail pane such an entry shows "Part of the program" in place of the
+download size and no Download or Delete button (see "Checkpoints"). Here
+`bundled` means the file is part of the program; every other catalogue entry
+is downloaded.
 
 ## Screen states shared by Chat, Speak, Music, Image
 
@@ -236,7 +239,8 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-Model choice: `#<screen>-checkpoint-choice` on all four screens, the models of
+Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music and Image
+(Image Enlarge has one model and no choice, no swap note), the models of
 the task on disk; `hidden` while none is. `data-state="one"`: a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -426,7 +430,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
 | `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion) |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
-| `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Delete" |
+| `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Delete" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
@@ -434,7 +438,50 @@ Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
 lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
 Advanced values including the seed as Fixed into the form),
+`data-action="enlarge"` (icon button "Enlarge image", as `#image-enlarge`),
 `data-action="download"` ("Save image"), `data-action="delete"`.
+
+## Image Enlarge (`#screen-enlarge`)
+
+No settings: choose an image, press Enlarge. The screen title and the Home
+tile say "Image Enlarge"; the navigation link says "Enlarge" (seven links fit
+the phone tab bar only with short words).
+
+| Element | Shows / sends |
+| --- | --- |
+| `#enlarge-drop` | The drop area, `data-state` `empty` / `chosen`. `empty`: "Drop an image here, or paste one." and `#enlarge-choose` "Choose an image" (opens the hidden `#enlarge-file`, `accept="image/*"`). A file dropped anywhere on the screen, or pasted (Ctrl+V) while it shows, is chosen too; while a file is dragged over the screen the area has `data-drop-over="true"` (primary border). `chosen`: a preview `#enlarge-choice-image` (at most 1024 px on a side, drawn in the page), the name `#enlarge-choice-name`, `#enlarge-choice-size` "640 × 480 → 1280 × 960" ("Reading the image…" while the browser opens it) and the text button `#enlarge-choose-other` "Choose another image". After a choice by a Choose button the focus goes to Enlarge (to "Choose another image" when Enlarge is disabled) and "photo.jpg: 640 × 480 pixels, enlarged to 1280 × 960." (or the refusal) is announced |
+| `#enlarge-send-status` | `role="status"`: "Preparing the image…" while the page converts it to PNG, "Sending the image…" during `POST /api/uploads`; empty otherwise |
+| `#enlarge-submit`, `#enlarge-stop`, `#enlarge-submit-reason` | "Enlarge" / "Stop". Reasons: "Choose an image first."; "This browser cannot open "x.heic" as an image. Choose a PNG or JPEG image."; over the limits of `GET /api/checkpoints/<id>` (before any upload): "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first.", "This image is 3000 × 2000 pixels, more than the 4,194,304 pixels (2048 × 2048) Image Enlarge takes. ...", "This file is larger than 32 MB; Image Enlarge takes files up to that size. Choose a smaller image, for example one saved as JPEG."; while `unusable` the server's sentence |
+| `#enlarge-progress`, `#enlarge-loading-name`, `#enlarge-phase-log`, `#enlarge-phase-details` | Loading, as the other task screens |
+| `#enlarge-progress-text`, `#enlarge-progress-eta`, `#enlarge-progress-bar` | The job's detail: "Reading the image", "Enlarging part 12 of 48", "Saving the image" (the live region); "Starts after Image · cat (about 40 s left)" while it waits in the queue; elapsed time and ETA (not live); fraction |
+| `#enlarge-error`, `#enlarge-error-title`, `#enlarge-error-text` | "The image was not enlarged." and the server's sentence (an upload or request refusal, a failed job, lost contact); "Image Enlarge cannot run." while `unusable` |
+| `#enlarge-result-empty` | "Your enlarged image appears here." while there is no result |
+| `#enlarge-compare` | The result `#enlarge-result-image` (`width`, `height` from `info`, `alt` "Enlarged: <name>") with the input `#enlarge-input-image` (`input_url`, `aria-hidden`) over it at the same displayed size (plain browser scaling), cut at `--enlarge-wipe`; `data-compare="off"` without `input_url` |
+| `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
+| `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
+| `#enlarge-download`, `#enlarge-again`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
+| `#enlarge-recent-note`, `#enlarge-recent-more` | "This computer keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
+
+Card (`tpl-enlarge-card`): `data-action="open"` (shows it large with the
+comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
+`data-action="enlarge-again"` (hidden when the result is above the limits),
+`download`, `delete`. Announcements: "The enlarged image is ready.",
+"Stopped.", "Image deleted.", the failure title and sentence. Formats: PNG
+and JPEG files are sent as they are; any other image the browser can open
+(WebP, GIF, AVIF, BMP, ...) is drawn into a canvas and sent as PNG. The
+focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
+again" and the Image screen's "Enlarge". A choice by drop or paste does not
+move the focus; one by a Choose button does (see `#enlarge-drop`). While the
+chosen file is being sent, a new choice is ignored and both Choose buttons
+wait with "Wait until the image has been sent." (`#enlarge-choose-reason`).
+A JPEG with an Exif orientation other than 1 goes as PNG, upright as the
+preview shows it. Cards show the input picture (`input_url`, a quarter of the
+pixels); the large view shows the result. While Image Enlarge is `unusable`,
+the Image screen's "Enlarge" (`#image-enlarge`, reason in
+`#image-enlarge-reason`, and each card's) is disabled with the same sentence.
+A Models row of an unusable entry is not "On this computer", and the
+"Download size" filter leaves models that are part of the program in the list.
 
 ## Checkpoints (`#screen-checkpoints`)
 
@@ -447,7 +494,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -505,6 +552,8 @@ Size item (`tpl-checkpoint-variant`), `data-state`:
 | `on-disk` | "Downloaded" | Delete |
 | `loading` | "Loading into memory" | Delete |
 | `loaded` | "Downloaded · in memory now" | Delete |
+| `bundled` | "Ready" ("Loading into memory", "Ready · in memory now"): a model that is part of the program; `size` reads "Part of the program" (also the size column of its row) | none |
+| `unusable` | "Model file missing"; `error` holds the entry's `unusable_message` ("... Install the program again to get the file back.") | none |
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of

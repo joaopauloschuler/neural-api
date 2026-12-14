@@ -7,27 +7,31 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image'];
-  var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image' };
-  var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image' };
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale'];
+  var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge' };
+  var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
     music: 'Music needs a model',
     image: 'Image needs a model'
   };
+  // The tasks whose screen has a model choice and the line about the model in
+  // memory; Image Enlarge has one model and no settings.
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
     speech: { button: 'speak-submit', label: 'Speak' },
     music: { button: 'music-submit', label: 'Generate' },
-    image: { button: 'image-submit', label: 'Generate' }
+    image: { button: 'image-submit', label: 'Generate' },
+    upscale: { button: 'enlarge-submit', label: 'Enlarge' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
   var RECENT_PREFIX = 'webui.checkpoint.recent.';
   var RECENT_COUNT = 5;
   // The word for the task's models in "Choose another chat model".
-  var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image' };
+  var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // Below this many bytes on disk a count would read "0 MB".
   var HALF_MB = 512 * 1024;
@@ -84,9 +88,10 @@
 
   // ---------------------------------------------------------------- store
 
-  var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error'];
+  var STATE_FIELDS = ['state', 'disk_state', 'bytes_on_disk', 'job_id', 'download_error', 'unusable_message'];
   // An entry absent from GET /api/checkpoint-states.
-  var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '' };
+  var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '',
+    unusable_message: '' };
   // The fields only GET /api/checkpoints/<id> gives.
   var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults'];
 
@@ -327,9 +332,13 @@
       return fitting[0] || recommendedEntry;
     },
 
-    // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%",
-    // "Downloaded", "Loading into memory", "Downloaded · in memory now".
+    // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%", "Downloaded", "Loading into
+    // memory", "Downloaded · in memory now"; part of the program: "Ready", "Ready · in memory now", "Model file missing".
     stateText: function (entry) {
+      if (entry.bundled) {
+        return entry.state === 'unusable' ? 'Model file missing' : entry.state === 'loading'
+          ? 'Loading into memory' : entry.state === 'loaded' ? 'Ready · in memory now' : 'Ready';
+      }
       switch (entry.state) {
         case 'downloading':
           return 'Downloading · ' + webui.formatPercent(this.progress(entry).fraction || 0);
@@ -436,11 +445,16 @@
       this.notify();
     },
 
-    // {state: 'ready' | 'downloading' | 'missing', entry} for a task screen.
+    // {state: 'ready' | 'downloading' | 'missing' | 'unusable', entry} for a task
+    // screen; unusable: its model is part of the program and its file is not usable.
     availability: function (task) {
       var readyEntry = this.selected(task);
       if (readyEntry) {
         return { state: 'ready', entry: readyEntry };
+      }
+      var offeredEntry = this.offered(task);
+      if (offeredEntry && offeredEntry.bundled) {
+        return { state: 'unusable', entry: offeredEntry };
       }
       var downloadingEntry = this.byTask(task).filter(function (entry) {
         return entry.state === 'downloading';
@@ -448,7 +462,14 @@
       if (downloadingEntry) {
         return { state: 'downloading', entry: downloadingEntry };
       }
-      return { state: 'missing', entry: this.offered(task) };
+      return { state: 'missing', entry: offeredEntry };
+    },
+
+    // The server's "unusable_message" for a bundled entry whose file is missing or
+    // damaged; a fixed sentence when the reply has none.
+    unusableText: function (entry) {
+      return entry.unusable_message || entry.name + ' is part of this program, but its file is missing or' +
+        ' damaged. Install the program again to get the file back.';
     },
 
     // Resolves null when the user cancelled at the memory question.
@@ -844,13 +865,17 @@
         if (!hasDetails) {
           return;
         }
-        if (screenState === 'missing' || screenState === 'downloading') {
+        if (screenState === 'missing' || screenState === 'downloading' || screenState === 'unusable') {
           webui.setScreenState(screen, 'ready');
         }
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
         return;
       }
       if (!entry) {
+        return;
+      }
+      if (availability.state === 'unusable') {
+        renderUnusable(entry, screenState, hasDetails);
         return;
       }
       if (!panel) {
@@ -879,6 +904,21 @@
       }
       if (hasDetails) {
         screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: availability }));
+      }
+    }
+
+    // A model that is part of the program cannot be downloaded: the error alert
+    // shows the server's sentence and the submit button waits with it.
+    function renderUnusable(entry, screenState, hasDetails) {
+      var text = store.unusableText(entry);
+      setSubmitBlocked(text);
+      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-title'), SCREEN_TITLE_OF_TASK[task] + ' cannot run.');
+      webui.setTextIfChanged(byId(SCREEN_OF_TASK[task] + '-error-text'), text);
+      if (!webui.JOB_OWNED_SCREEN_STATES[screenState] && screenState !== 'unusable') {
+        webui.setScreenState(screen, 'unusable');
+      }
+      if (hasDetails) {
+        screen.dispatchEvent(new CustomEvent('webui:checkpoint', { detail: { state: 'unusable', entry: entry } }));
       }
     }
 
@@ -1008,8 +1048,8 @@
   function start() {
     store.subscribe(renderHomeTiles);
     TASKS.forEach(attachPanel);
-    TASKS.forEach(attachChoice);
-    TASKS.forEach(attachSwapNote);
+    CHOICE_TASKS.forEach(attachChoice);
+    CHOICE_TASKS.forEach(attachSwapNote);
     document.addEventListener('webui:server-restart', function () {
       store.downloadEntryIds = newMap();
     });

@@ -591,7 +591,9 @@ begin
   Source := TJSONObject(Settings.Objects['source']);
   if Source.Get('kind', '') = 'upload' then
     TitleText := Source.Get('name', 'image')
-  else TitleText := Source.Get('kind', '') + ' ' + Source.Get('id', '');
+  else if Source.Get('kind', '') = 'image' then
+    TitleText := 'image from Image'
+  else TitleText := 'enlarged image';
   Result := TWebUIUpscaleJob.Create(WebUIJobTitle('Enlarge', TitleText),
     FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
     Handler.Options.TestStepDelayMs);

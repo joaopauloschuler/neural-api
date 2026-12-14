@@ -13,6 +13,7 @@
 [data-screen-state="ready"] [data-show-in]:not([data-show-in~="ready"]),
 [data-screen-state="generating"] [data-show-in]:not([data-show-in~="generating"]),
 [data-screen-state="failed"] [data-show-in]:not([data-show-in~="failed"]),
+[data-screen-state="unusable"] [data-show-in]:not([data-show-in~="unusable"]),
 [data-state="not-downloaded"] [data-show-when]:not([data-show-when~="not-downloaded"]),
 [data-state="partial"] [data-show-when]:not([data-show-when~="partial"]),
 [data-state="downloading"] [data-show-when]:not([data-show-when~="downloading"]),
@@ -21,6 +22,10 @@
 [data-state="loaded"] [data-show-when]:not([data-show-when~="loaded"]),
 [data-state="missing"] [data-show-when]:not([data-show-when~="missing"]),
 [data-state="ready"] [data-show-when]:not([data-show-when~="ready"]),
+[data-state="unusable"] [data-show-when]:not([data-show-when~="unusable"]),
+[data-state="bundled"] [data-show-when]:not([data-show-when~="bundled"]),
+[data-state="empty"] [data-show-when]:not([data-show-when~="empty"]),
+[data-state="chosen"] [data-show-when]:not([data-show-when~="chosen"]),
 [data-state="idle"] [data-show-when]:not([data-show-when~="idle"]),
 [data-state="renaming"] [data-show-when]:not([data-show-when~="renaming"]),
 [data-state="queued"] [data-show-when]:not([data-show-when~="queued"]),
@@ -384,7 +389,7 @@ h3[tabindex="-1"]:focus {
 .app-nav {
   grid-area: nav;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   height: var(--webui-tabbar-height);
   border-top: 1px solid var(--bs-border-color);
 }
@@ -732,6 +737,10 @@ h3[tabindex="-1"]:focus {
 
 .home-tile[data-state="ready"] .home-tile-status {
   color: var(--bs-success-text-emphasis);
+}
+
+.home-tile[data-state="unusable"] .home-tile-status {
+  color: var(--bs-danger-text-emphasis);
 }
 
 .home-note {
@@ -1484,6 +1493,123 @@ h3[tabindex="-1"]:focus {
 .image-card-actions .icon-button {
   width: 2rem;
   height: 2rem;
+}
+
+/* ---------- Image Enlarge ---------- */
+
+.enlarge-drop {
+  padding: 1.25rem;
+  border: 2px dashed var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  background: var(--bs-tertiary-bg);
+  text-align: center;
+}
+
+.enlarge-drop[data-drop-over="true"] {
+  border-color: var(--bs-primary);
+  background: var(--bs-primary-bg-subtle);
+}
+
+.enlarge-drop-icon {
+  font-size: 2rem;
+  color: var(--bs-secondary-color);
+}
+
+.enlarge-drop-text {
+  margin: 0.5rem 0 0.75rem;
+  color: var(--bs-secondary-color);
+}
+
+.enlarge-choice {
+  margin: 0;
+}
+
+.enlarge-choice img {
+  display: block;
+  max-width: 100%;
+  max-height: 16rem;
+  margin: 0 auto 0.5rem;
+  border-radius: 0.5rem;
+}
+
+.enlarge-choice figcaption {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The live region stays rendered while empty, so its next sentence is spoken. */
+.enlarge-send-status:empty {
+  margin: 0;
+}
+
+.enlarge-result {
+  margin: 0;
+}
+
+/* The original lies over the result at the same displayed size; the slider wipes it. */
+.enlarge-compare {
+  --enlarge-wipe: 50%;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin-bottom: 0.5rem;
+  overflow: hidden;
+  border-radius: var(--webui-radius);
+  background: var(--bs-tertiary-bg);
+  vertical-align: top;
+}
+
+.enlarge-compare img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+}
+
+.enlarge-compare .enlarge-compare-before {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  clip-path: inset(0 calc(100% - var(--enlarge-wipe)) 0 0);
+}
+
+.enlarge-compare-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--enlarge-wipe);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--bs-body-bg);
+  box-shadow: 0 0 0 1px var(--bs-border-color);
+}
+
+.enlarge-compare[data-compare="off"] .enlarge-compare-before,
+.enlarge-compare[data-compare="off"] .enlarge-compare-line {
+  display: none;
+}
+
+.enlarge-compare-control {
+  margin-bottom: 0.5rem;
+}
+
+.enlarge-compare-control .form-label {
+  margin-bottom: 0;
+  font-weight: 500;
+}
+
+.enlarge-compare-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--bs-secondary-color);
+  font-size: 0.85rem;
+}
+
+.enlarge-card-size {
+  color: var(--bs-secondary-color);
 }
 
 @media (min-width: 992px) {

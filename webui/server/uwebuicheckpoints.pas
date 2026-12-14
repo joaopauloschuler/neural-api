@@ -4154,6 +4154,8 @@ begin
   if Job <> nil then Target.Add('job_id', Job.Id)
   else Target.Add('job_id', TJSONNull.Create());
   Target.Add('download_error', FDownloadErrors.Values[Entry.Id]);
+  if DiskState = wdsUnusable then
+    Target.Add('unusable_message', BundledFileUnusableText(Entry));
 end;
 
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
