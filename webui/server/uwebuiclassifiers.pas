@@ -190,7 +190,7 @@ type
     procedure AfterStep(Sender: TObject);
     procedure EpochBegan();
     procedure Evaluated(Epoch: integer; HeldOutLoss, HeldOutAccuracy: double);
-    // "93.8% on 23 of 24 pictures".
+    // "95.8% on 24 of 24 pictures".
     function HeldOutAccuracyText(Accuracy: double): string;
     // The kept classifier's folder name below <data>/classifiers: lists it.
     function Publish(const PartialFolder, FolderName: string; Threads,
@@ -893,14 +893,13 @@ begin
       TrainingList := ListPart(TrainingFolders, wdpTraining);
       HeldOutList := ListPart(HeldOutFolders, wdpHeldOut);
       CheckCancelled();
-      // One thread: a worker that draws the last picture of its range loads
-      // picture 0 (GetTrainingProc); two at once fail to open it and hang the fit.
-      Threads := 1;
+      // As AllocateMemory: each worker takes BatchSize div Threads pictures of a
+      // batch from its own range of the training list, so each needs one picture.
+      Threads := Max(1, Min(NeuralDefaultThreadCount, Min(FSettings.BatchSize,
+        TrainingList.Count)));
       BatchSize := (FSettings.BatchSize div Threads) * Threads;
-      // TNeuralDataLoadingFit.TestNNThread leaves out the last picture of each
-      // thread's block and the remainder of the division.
       FHeldOutCount := HeldOutList.Count;
-      FHeldOutCounted := Max(0, Threads * (FHeldOutCount div Threads - 1));
+      FHeldOutCounted := FHeldOutCount;
       FBatchesPerEpoch := Max(1, TrainingList.Count div BatchSize);
       SetResultValue('threads', TJSONIntegerNumber.Create(Threads));
       SetResultValue('settings', SettingsJSON(FSettings, BatchSize));
@@ -941,7 +940,6 @@ begin
       FFit.AddCallback(Callback);
       ReportProgress(0, 0, FBatchesPerEpoch, Format('Epoch 1 of %d',
         [FSettings.Epochs]));
-      // Also ends a batch that never returns (its worker threads poll it).
       SetCancelTarget(@QuitFit);
       try
         FFit.FitLoading(FNN, csWebUIClassifierInputSide,

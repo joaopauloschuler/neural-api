@@ -518,7 +518,8 @@ advice), reserves the dataset and submits a `TWebUIClassifierTrainingJob`
 dataset's two parts with the library's folder loader, builds the network
 with `THistoricalNets.AddSimpleImageClassifier` (the library's copy of the
 plant-leaf example's layers, which that example and the malaria example
-build too; C10 replaces it for a layer list), and runs `TNeuralImageLoadingFit.FitLoading` with messages hidden and
+build too; C10 replaces it for a layer list), and runs `TNeuralImageLoadingFit.FitLoading` on min(CPU threads, batch size,
+training pictures) threads, with messages hidden and
 the library's best-model file pointed into the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
 `ShouldQuit`, except from an epoch's last batch to its held-out result, so a
@@ -571,9 +572,8 @@ with dropouts off, the names, and a `TNeuralImageLoadingFit` set from the
 record's `held_out_pass`. `Classify` shrinks the picture as the dataset store
 does (`ShrinkDatasetPicture` of `uwebuidatasets`, now shared with
 `ReadDatasetPicture`), stretches and encodes it as the training loader
-(`CopyResizing`, `RgbImgToNeuronalInput(csEncodeRGB)`), zeroes the network's
-last output (the library's `ClassifyImage` starts its average from it) and
-calls `ClassifyImage`; the job fails with a sentence when an output is not a
+(`CopyResizing`, `RgbImgToNeuronalInput(csEncodeRGB)`) and calls
+`ClassifyImage`; the job fails with a sentence when an output is not a
 number, lists the top outputs highest first (equal ones in category order)
 and writes them with `RoundedNumberJSON` of `uwebuihttp` (a
 `TWebUIPlainNumber`, plain decimals instead of fpjson's `Str` form). The

@@ -335,7 +335,8 @@ The routes are in [`API.md`](API.md#classifier-training).
   4 bytes a value), then
   shrinks it to 64 on the longest side and holds one network and one 64 × 64
   input; `top` is at most the category count (at most 1,000). The memory is that of the network and the
-  library's per-thread copies, bounded by the thread count; nothing scales
+  library's per-thread copies, bounded by the thread count (the server's CPU
+  threads, at most the batch size); nothing scales
   with the dataset but the file lists and the training picture cache the
   library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
 

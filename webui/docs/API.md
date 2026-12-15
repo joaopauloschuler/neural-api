@@ -1987,27 +1987,27 @@ and no model loads while it trains.
 | 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
 
-**Threads and batch.** The job trains with one thread for now. With more,
-`TNeuralImageLoadingFit.GetTrainingProc` loads picture 0 whenever a worker
-draws the last picture of its own range (`GetSmallestIdxInRange` with length
-0 answers 0); two workers then open that file at once, FPC's `FileOpen` takes
-`LOCK_EX or LOCK_NB` for it, the second fails ("Try again"), and the other
-workers wait for it in `ReduceThreadDeltas` for ever. An epoch is `training
-pictures div batch` batches. The result gives `threads` and the batch used
-(`settings.batch_size`).
+**Threads and batch.** The job trains with min(CPU threads of the server,
+`batch_size`, training pictures) threads (at least 1). The library's
+`TNeuralDataLoadingFit.AllocateMemory` makes the same choice from the CPU
+threads and the batch: each thread takes `batch_size` div `threads` pictures
+of a batch, drawn from its own range of the training list
+(`TNeuralThreadList.CalculateWorkingRange`), so a thread needs at least one
+training picture; `batch_size_too_large` already keeps the batch within the
+training pictures. The batch used is `batch_size` rounded down to a multiple
+of `threads`. An epoch is `training pictures div batch` batches. The result
+gives `threads` and the batch used (`settings.batch_size`). A thread that
+fails (a picture file that cannot be opened, for example) ends the fit with
+its error; the job then fails with "The training failed (<the error>), so nothing
+was kept.".
 
 **Counted held-out pictures.** The library's held-out pass
 (`TNeuralDataLoadingFit.TestNNThread`) splits the held-out list into one block
-per thread and measures each block but its last picture; the remainder of the
-division is not measured either. `held_out_counted` is therefore
-max(0, `threads` × (`held_out_pictures` div `threads` − 1)) of
-`held_out_pictures`; with one thread, every picture but the last of the list.
-The list is in category order (folders sorted by name), so the picture left
-out is the last held-out picture of the last category: with 2 categories of 1
-held-out picture each, only category 0 is measured, and 100% may be a network
-that always answers category 0. Every accuracy the job gives is over the
-counted pictures, and the summary, the record and the catalogue description
-say how many: "held-out accuracy 100% on 1 of 2 pictures".
+per thread, the last thread also taking the remainder of the division, and
+measures every picture once: `held_out_counted` equals `held_out_pictures`.
+Every accuracy the job gives is over those pictures, and the summary, the
+record and the catalogue description say how many: "held-out accuracy 100% on
+2 of 2 pictures".
 
 **Progress.** `step` / `step_count`: batch i of the epoch's n; `detail`
 "Epoch k of E"; `fraction` over all the batches of all epochs (the held-out
@@ -2016,7 +2016,7 @@ a little short). The `result` while it runs and after:
 
 ```json
 {"dataset": {"id": "20261215-120501-123", "name": "Shapes"},
- "epoch_count": 6, "threads": 1, "held_out_counted": 23,
+ "epoch_count": 6, "threads": 8, "held_out_counted": 24,
  "held_out_pictures": 24,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
@@ -2039,7 +2039,7 @@ are not rounded: they are given to 7 significant digits, all the library's
 single-precision values hold (0.00004 stays 0.00004). `classifier` is
 `{"id", "name"}` of the listed model once the job kept one, else null;
 `summary` is one sentence for the page: "Trained 6 epochs. Kept the network
-of epoch 5 (held-out accuracy 95.7% on 23 of 24 pictures) as \"Shapes\"."
+of epoch 5 (held-out accuracy 95.8% on 24 of 24 pictures) as \"Shapes\"."
 
 **The kept network.** After each held-out pass the network as it is then
 (`AvgWeightEpochCount` 1: no average over epochs) is written when it is the
@@ -2053,7 +2053,7 @@ held-out pass, which then counts (the cancel target does not cut a pass). The
 job ends `cancelled` (every cancelled job does), with `stopped` true. When at
 least one epoch ended, the best network so far is kept and listed like a
 finished one ("Stopped after 1 of 6 epochs. Kept the network of epoch 1
-(held-out accuracy 62.5% on 23 of 24 pictures) as \"Shapes\"."); the epoch
+(held-out accuracy 62.5% on 24 of 24 pictures) as \"Shapes\"."); the epoch
 whose batches were cut counts for nothing. A Stop after the last epoch's
 held-out pass began is too late: the job ends `done` and complete ("Trained 6
 epochs. ...", `stopped` false), and a Stop after that answers 409 "This has
@@ -2090,7 +2090,7 @@ folder alone). The start prints how many of each it deleted.
 "depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
 (v − 128) / 64, the picture stretched to side × side, nearest pixel).
 `held_out_pass` says how the accuracies were measured: `{"pictures_counted":
-23, "pictures": 24, "averaged": ["picture", "flip", "centre_crop"],
+24, "pictures": 24, "averaged": ["picture", "flip", "centre_crop"],
 "crop_size": 8}`: each answer is the average of the network's outputs for the
 picture, its left-right flip (only when `flip` was on) and its centre crop
 (the picture less `crop_size` pixels across, `crop_size` / 2 off each edge,
@@ -2098,7 +2098,7 @@ stretched back to side × side), after `TNNet.EnableDropouts(false)`.
 
 The `added-models.json` item: `name`, `task` `classify`, `family`
 `cai-image-classifier`, a `description` ("Trained on <dataset>: 4 classes, 6
-epochs, held-out accuracy 95.7% on 23 of 24 pictures."), `size_bytes` (of `classifier.nn`),
+epochs, held-out accuracy 95.8% on 24 of 24 pictures."), `size_bytes` (of `classifier.nn`),
 `sources` `[{"trained_classifier": "<folder>"}]`, `added_by_user` true,
 `added_ms`; the id is `added.trained-<folder>`. See
 [`CATALOGUE.md`](CATALOGUE.md#added-modelsjson) for the item rules. The model
@@ -2158,11 +2158,11 @@ from the folder (absent when its files cannot be read); `top_default` is the
 ```json
 "classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
   "input_side": 64, "dataset_name": "Shapes", "held_out_accuracy": 1,
-  "held_out_counted": 23, "held_out_pictures": 24, "epochs_done": 5,
+  "held_out_counted": 24, "held_out_pictures": 24, "epochs_done": 5,
   "top_default": 4, "trained_ms": 1797344217797}
 ```
 
-so a page shows "100% on 23 of 24 pictures", the dataset and the time without
+so a page shows "100% on 24 of 24 pictures", the dataset and the time without
 a second request.
 
 Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
@@ -2193,10 +2193,8 @@ classifier whose dataset stored its pictures at 64 pixels or less; for one
 trained on larger stored pictures, a large picture is resized differently than
 in training (bilinear, then nearest pixel, instead of nearest pixel only), and
 its answers can differ from what the held-out pass would give for the same
-file. Before each call the job sets the network's last output to 0,
-because `ClassifyImage` starts its sum from that output (see the library
-fault in `tasklist.md`, C3). The probabilities are the softmax outputs,
-averaged, so over all categories they sum to 1.
+file. The probabilities are the softmax outputs, averaged, so over all
+categories they sum to 1.
 
 Output: the picture itself as `<id>.png` in `outputs/classify/` (the upload
 moved, or an output copied; no `input_url`); the answer is in `info`. A

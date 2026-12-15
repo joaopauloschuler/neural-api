@@ -192,8 +192,6 @@ begin
   ShrinkDatasetPicture(Picture, FInputSide);
   FInput.CopyResizing(Picture, FInputSide, FInputSide);
   FInput.RgbImgToNeuronalInput(csEncodeRGB);
-  // ClassifyImage starts its average from this output (neuralfit.pas).
-  FNN.GetLastLayer().Output.Fill(0);
   FFit.ClassifyImage(FNN, FInput, Probabilities);
 end;
 

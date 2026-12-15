@@ -9502,7 +9502,7 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
 
 ## Library fix queued by the owner on 2026-12-15: ClassifyImage
 
-- [ ] L1. `TNeuralFitWithImageBase.ClassifyImage` (`neural/neuralfit.pas`,
+- [x] L1. `TNeuralFitWithImageBase.ClassifyImage` (`neural/neuralfit.pas`,
       about lines 4100-4150) starts its average from a copy of the
       network's previous output (`TNNetVolume.Create(Original)` copies
       the values), so every answer carries part of the previous
@@ -9513,7 +9513,13 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       precaution in `webui/server/uwebuiclassify.pas` (the zeroing of
       the last output before each call) and its comment. One coding
       agent, then the read-only review; runs after C4 is committed.
-- [ ] L2. Three faults of the loading fit, queued by the owner on
+      Done 2026-12-15 (commit to come): `sumOutput.Fill(0)` after its
+      creation (`neural/neuralfit.pas` 4112); the precaution and its comment
+      left `uwebuiclassify.pas`. Test
+      `TTestNeuralFit.TestClassifyImageIgnoresThePreviousAnswer` (B after A
+      equals B on a clone made before any compute; sum 1): failed before the
+      fix (0.1738 for 0.1488), passes after.
+- [x] L2. Three faults of the loading fit, queued by the owner on
       2026-12-15, in one task with L1's agent or the next one (same
       file, `neural/neuralfit.pas`), then the read-only review:
       1. The training loader leaves its thread's range
@@ -9546,6 +9552,71 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       Not authorised: the smaller faults of the C3 entry below (clean-up
       skipped when `FitLoading` raises, messages printed with `Verbose`
       off, an unreadable picture loaded as a 1 x 1 volume).
+      Done 2026-12-15 (commit to come), all in `neural/neuralfit.pas`:
+      1. `Min(MaxLen + 1, 100)` at 1091 and 1112. The draw lies in
+         [StartPos, FinishPos] of `CalculateWorkingRange` and MaxLen =
+         FinishPos - draw, so `GetSmallestIdxInRange` searches draw ..
+         FinishPos (length at least 1) and stays in the range, also for the
+         last thread and a range of one picture. Only a thread with an empty
+         range (fewer training pictures than threads) still gets picture 0;
+         the web UI never runs more threads than training pictures. The other
+         caller, `TNeuralImageFit.RunNNThread`, draws over the whole list
+         with length 100 and has no range: not the same fault. Seen meanwhile:
+         the loading fit never increments `FTrainingSampleProcessedCnt`, so
+         the call answers the drawn picture itself.
+      2. `TNeuralFitBase.RunWorkers` / `RunWorkerOrQuit` (2680-2707; declared
+         461-464): every worker start (`RunAccumulatedTrainingBatch`, both
+         `TestNNThread` starts of `TNeuralDataLoadingFit` and the two of
+         `TNeuralImageFit.Fit`, whose `RunNNThread` waits the same way) goes
+         through a wrapper that sets `FShouldQuit` and re-raises, so workers
+         waiting for its count leave `ReduceThreadDeltas` (a worker that
+         raised while holding `FCritSec` would still block; locking not
+         changed). Once all workers ended, `RunWorkers` puts `FShouldQuit`
+         back to its value before the start, and a failed training batch
+         clears `FNN`'s deltas (`TNNet.ClearDeltas`, 2668-2675) so no partial
+         batch reaches a later `Optimize()`. What a caller sees:
+         `FitLoading` / `Fit` / `RunTrainingBatch` / `RunValidationBatch` /
+         `RunTestBatch` raise the failing worker's own exception object (same
+         class and message; the lowest failing thread when several fail),
+         `ShouldQuit` as before the call, the network's deltas zero after a
+         training failure, and, as before, `Running` true until the caller
+         calls `FreeMemory`. Without `HASTHREADS` one worker runs in the
+         caller's thread and nothing waits.
+      3. `TestNNThread` 2116-2117: `FinishPos := BlockSize * (index + 1)`,
+         the last thread to `FTestSize`; every picture once, for any N and
+         T (N < T: only the last thread measures). Accuracy is hits / (hits
+         + misses), so it is now over all N. With `MakeQuick` the last
+         thread still takes everything after the shortened blocks, as
+         `CalculateWorkingRange` does (not changed).
+      4. L2.4, authorised by the owner on 2026-12-15 ("Yes please for the one
+         line fix"): `TNeuralImageFit.TestNNThread` gave its last thread the
+         remainder but looped to `FinishPos - 1`, skipping the last picture of
+         each block. It now loops to `FinishPos` (4011; `FinishPosM1` gone),
+         so every validation/test picture counts once; the rates divide by
+         hits + misses, now all the pictures.
+      Tests (`tests/TestNeuralFit.pas`, 0.7 s together on Colab T4):
+      `TestLoadingFitDrawsOnlyItsOwnRange` (12/3, 7/3, 4/4, 5/4 pictures /
+      threads, 200 draws a thread of 2 x 2 PNGs), `TestFailingWorkerEndsTheFit`
+      (4 threads, thread 1 raises in training, then in the held-out pass;
+      10 s bound, then `ShouldQuit`; after the error `ShouldQuit` is false
+      and, for training, the last layer's deltas are 0),
+      `TestHeldOutPassCountsEveryPicture` and
+      `TestImageFitHeldOutPassCountsEveryPicture` (8/4, 10/4, 5/4, 3/4, 7/3,
+      1/2, 9/1). Against the code before the fixes: the range test failed
+      (thread 0 never drew picture 3); the training case of the worker test
+      failed (FitLoading still ran after 10 s), its held-out case passed
+      (nobody waits there; `WaitForProc` already re-raised); without the
+      `ShouldQuit` restore it failed on `ShouldQuit`, without the delta
+      clearing on deltas 0.00053; both held-out count tests failed (picture
+      1 of 8 never asked for; block of thread 0 counted 1 of 2). All pass
+      after. Web UI:
+      threads = min(CPU threads, batch, training pictures);
+      `held_out_counted` = `held_out_pictures`. Shapes 4 x 60 over HTTP,
+      5 epochs, batch 64, 8 threads, 5 runs: all ended, 13.6 to 16.7 s,
+      epochs 1.9 to 3.2 s, 24 of 24 counted, final held-out accuracy 1.0
+      each; 8 new pictures classified right. VmHWM 295 MB (111 MB with 1
+      thread). After the review points and L2.4: 2 more runs, 13.9 and
+      14.6 s, 24 of 24, final 1.0; selftest OK 663 PASS, 4 SKIP.
 
 ## Web UI: Home in 4 columns, MP3, Video Enlarge, Video Frame Interpolation (approved by the owner on 2026-12-15)
 
@@ -9612,7 +9683,105 @@ that need it are shown disabled with a reason sentence.
       plays in the page, a format with transparency. The original sound
       is kept. First check to report: one short clip with a person.
 
-## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V4)
+## Synth: the music and sound effect synthesizer of schu-video-generator in Pascal (queued by the owner on 2026-12-15)
+
+Goal (the owner): give AI agents a way to produce music and sound
+effects. Source: `../schu-video-generator` (Python, MIT, same authors),
+the score-file renderer `src/vidgen/studio`, its building blocks in
+`src/vidgen/music.py` and `src/vidgen/sfx.py`, and `loudness.py`. Port
+from commit `d809763` (2026-11-30) of the source; a task that needs a
+later commit says so.
+
+Owner's decisions of 2026-12-15:
+- The port does not need to be compatible with the original. So: no
+  YAML reader and no copy of numpy's random generator. A score is JSON
+  with the same structure as the original's YAML (same keys, sections,
+  tracks); random numbers come from a small seeded generator of our own;
+  the same score and seed give the same samples in this program.
+- `Double` is allowed in the synthesizer units (the original computes in
+  float64, and a `Single` cannot hold the running phase of a long note).
+- The name is "Synth" (screen, output kind, units): "Music" already
+  means the neural MusicGen model in the web UI.
+- First version: tasks S1 to S7, then the check report S8. Orchestral
+  instruments, ambience and the full studio screen are not queued.
+
+How it is checked, since sample equality with Python is not the aim:
+parts without randomness (filters, tones, fades, loudness, chords and
+note events of a score) are compared with the Python original within a
+tolerance, through fixtures made by a Python tool; everything else by
+properties, as the original's own tests mostly do (loudness on target,
+pitch in cents, share of energy per band, same output for the same
+seed). At the end of S7 the same few scores are rendered by both
+programs for the owner to listen to side by side.
+
+Where the code lives: units in `neural/` with no network dependency
+(`neuralsynth*.pas`), a command-line program in `examples/`, one unit
+in `webui/server`. Each ported unit carries the repository's usual
+header plus one line saying it is ported from the MIT-licensed
+schu-video-generator by the same authors. Each task is one Opus coding
+agent, then the read-only review. They run after V1-V5 above.
+
+- [ ] S1. Fixture tool and score conversion (Python, `tools/`): from the
+      source at the pinned commit, write small fixtures (`.npz` or JSON
+      in `tests/fixtures`) for the parts without randomness: the filter
+      responses, tone, fades, loudness of given arrays, and for each
+      score file the parsed structure and its note events. Convert the
+      17 templates (`studio/beds/*.yaml`) and the example scores to
+      JSON, anchors and aliases resolved. The tool records the source
+      commit. Float64 fixtures: `neuralnumpy` reads every dtype as
+      `Single`, so use JSON or add a `Double` read.
+- [ ] S2. DSP unit in `Double`: whole-array FFT filters (lowpass,
+      highpass, band; power-of-two and circular any-length forms), tone
+      from a frequency curve, fades, the band sweep, K-weighting and
+      BS.1770 integrated loudness, the finishing step, a stereo 16-bit
+      48 kHz WAV writer, and the seeded random generator (uniform,
+      normal, integers, permutation, choice) with seeds made from text.
+      Reuses the FFT plans of `neural/neuralvolume.pas` (one plan per
+      thread: a plan is not thread-safe). Checked against S1's fixtures
+      within a tolerance, and by properties for the generator.
+- [ ] S3. Score model: the JSON score reader, keys and chords and
+      voicing, step patterns, dynamics and curves, and the problem list
+      with the place of each problem and "did you mean" (the original's
+      `score_file.py`, `patterns.py`, `theory.py`, `events.py`). Checked:
+      structure and note events equal to S1's fixtures; the refusal
+      sentences for bad scores.
+- [ ] S4. Classic instruments: the non-orchestral instruments, the pads
+      and the lead (the original's `instruments.py`, `additive.py`,
+      `patches.py` and the building blocks of `music.py`), with the list
+      of instruments, their settings and ranges as data. An orchestral
+      instrument named in a score is refused with a clear sentence, it
+      does not play silence. Checked by properties per instrument
+      (pitch, length, level, band shares, same seed same samples).
+- [ ] S5. Render pipeline and the 10 effects (`render.py`,
+      `effects.py`): canvas, hits, held chords, loop wrap, tails, a range
+      of bars, master filter and level; volume, pan, spread, width,
+      lowpass, highpass, duck, gate, echo, reverb. Checked: the JSON
+      templates render; loudness on target; the loop seam; determinism;
+      the limits (512 bars, 600 s) as software rules. Report time and
+      peak memory for a 60 s piece as an observation on one machine.
+- [ ] S6. Sound effects: the 41 named sounds with duration, pitch and
+      intensity, and their descriptions (`sfx.py`). Checked by the
+      original's properties (pitch follows the setting, intensity
+      changes the level, same seed same samples).
+- [ ] S7. What an AI agent calls, and the screen. A command-line program
+      in `examples/` (render a score, render a sound effect, list
+      instruments and effects, list and write templates; `--json`
+      answers; problems as sentences with their place). In the web UI: a
+      generate job that needs no model (split the base class so a job
+      can run without a catalogue entry), a route that takes the score
+      text or a sound effect name, an output kind `synth`, a selftest
+      case, and a simple "Synth" screen (score text box, template
+      picker, Render, player, recent list, problem list) built from the
+      existing task screen parts. The docs for agents: the score format
+      and a short cookbook in `examples/` beside the program. Then the
+      side-by-side renders for the owner.
+- [ ] S8. The check report in words, for agents that cannot listen
+      (`studio/check.py`, `measure.py`): loudness, voice-band share,
+      per-track shares, build and lift, seam, advice; in the
+      command-line program and the route. Two agents if S7 shows it is
+      too large for one.
+
+## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
 
 The owner: "If is there a further optimization of Stable Diffusion that
 you see value in doing it, please queue this task." One coding agent,
@@ -9820,7 +9989,7 @@ slot); C13 is not built unless he says so.
       dataset store (none open after sending and finishing), the training
       cache (`TrainingVolumeCacheEnabled` is false by default), an earlier hung
       job (each run had a new dataset; the server was restarted).
-      Workaround applied: the job trains with 1 thread. Smallest `neural/`
+      Workaround applied: the job trains with 1 thread (several again since L2). Smallest `neural/`
       fix (not applied): `Min(MaxLen + 1, 100)` at both calls in
       `GetTrainingProc`, which also ends a bias for every user of the loading
       fit (picture 0 drawn too often, each range's last picture never);
@@ -9828,7 +9997,9 @@ slot); C13 is not built unless he says so.
       `FShouldQuit` when it raises. Until then a worker that fails hangs the
       job until Stop (the cancel target sets `ShouldQuit`); at shutdown
       `CancelAll` does the same, so the program still ends.
-      Library faults found (reported, not changed in `neural/`): (1) the two
+      Library faults found: (1), (2) and (6) are fixed by L1 and L2 above
+      (commit to come); (3), (4) and (5) are left as they are by the owner's
+      decision. (1) the two
       items above. (2) `TNeuralDataLoadingFit.TestNNThread`
       (`neural/neuralfit.pas` 2109-2117):
       `BlockSize := (FTestSize div FThreadNum)`,
@@ -9867,7 +10038,8 @@ slot); C13 is not built unless he says so.
       8 and the averaging) with `HasFlipX` from the record's `flip`;
       `NN.EnableDropouts(false)` once after loading (the pass does it; a
       loaded `TNNetDropout` is enabled); and, until fault (6) is fixed,
-      `NN.GetLastLayer().Output.Fill(0)` before each `ClassifyImageFromFile`.
+      `NN.GetLastLayer().Output.Fill(0)` before each `ClassifyImageFromFile`
+      (fault (6) fixed by L1; the job no longer zeroes the output).
       For C5: result
       fields in API.md; `summary` is the sentence to show; a stopped job ends
       `cancelled` with `stopped` true and maybe a `classifier`. For C6: task
@@ -9910,9 +10082,9 @@ slot); C13 is not built unless he says so.
       (`TVolume.Create(Original)` calls `Copy`), the sum then adds the
       picture, flip and crop outputs and divides by 3, while
       `TNeuralDataLoadingFit.TestNNThread` starts from the picture's output.
-      The job zeroes the last layer's output before each call (one comment
-      line); the selftest's sum-to-1 check on a second picture would catch
-      it. Otherwise `ClassifyImage` equals the pass (both crop the flipped
+      The job zeroed the last layer's output before each call until L1 fixed
+      the library (commit to come); the selftest's sum-to-1 check on a
+      second picture would catch it. Otherwise `ClassifyImage` equals the pass (both crop the flipped
       picture), but only for datasets stored at 64 or less: training
       stretches whatever the store kept by nearest pixel, classify shrinks a
       larger picture bilinearly first (API.md "How it computes"). Details of
