@@ -68,6 +68,11 @@ type
     FSDFirstStepLatents: TNNetVolume;
     // The latents after every step (SDCaptureEveryStep).
     FSDStepLatents: TNNetVolumeList;
+    // SDRecordHighResStep: the pipeline it reads, its log and the pass whose
+    // first step raises EAbort (-1: none).
+    FSDHighResPipeline: TStableDiffusionPipeline;
+    FSDHighResStepLog: string;
+    FSDHighResStopPass: integer;
     function FixturePath(const FileName: string): string;
     // TMusicGenSession on the committed tiny_musicgen* fixtures.
     function CreatePicoMusicGenSession(): TMusicGenSession;
@@ -125,6 +130,9 @@ type
     procedure SDCaptureFirstStep(StepIndex, StepCount: integer;
       Timestep: double; Latents: TNNetVolume);
     procedure SDCaptureEveryStep(StepIndex, StepCount: integer;
+      Timestep: double; Latents: TNNetVolume);
+    // Logs "pass:step/count+offset/total " of FSDHighResPipeline.
+    procedure SDRecordHighResStep(StepIndex, StepCount: integer;
       Timestep: double; Latents: TNNetVolume);
     // Img2Img on tiny_sd15_img2img_io.json's image, sample noise, prompt and
     // guidance (FSD15Oracle loaded); Initial := its unit noise.
@@ -1575,6 +1583,8 @@ type
     procedure TestStableDiffusionICLightParity;
     procedure TestStableDiffusionICLightBackgroundParity;
     procedure TestStableDiffusionICLightHighRes;
+    procedure TestStableDiffusionHighResFix;
+    procedure TestStableDiffusionHighResFixCancel;
     procedure TestStableDiffusionTextualInversionTokens;
     procedure TestStableDiffusionTextualInversionEmbeds;
     procedure TestStableDiffusionTextualInversionRejects;
@@ -55003,7 +55013,7 @@ begin
   end;
 end;
 
-// The highres pass: ICLightHighResSide as the reference rounds it,
+// The highres pass: HighResSide as the reference rounds it,
 // EncodeInitImage (Lanczos byte resize without crop, / 127 - 1, latent mode)
 // vs diffusers float64, then a whole Relight at 48x48 -> 64x64.
 procedure TTestNeuralPretrained.TestStableDiffusionICLightHighRes;
@@ -55016,11 +55026,11 @@ var
   ICLight: TStableDiffusionICLight;
   Foreground, Matte, Background, Noise, Embeds, Image: TNNetVolume;
 begin
-  AssertEquals('48 * 1.5', 64, ICLightHighResSide(48, 1.5, 64));
-  AssertEquals('512 * 1.5', 768, ICLightHighResSide(512, 1.5, 64));
-  AssertEquals('640 * 1.5', 960, ICLightHighResSide(640, 1.5, 64));
-  AssertEquals('40 * 1.5', 64, ICLightHighResSide(40, 1.5, 64));
-  AssertEquals('104 * 1.5', 128, ICLightHighResSide(104, 1.5, 64));
+  AssertEquals('48 * 1.5', 64, HighResSide(48, 1.5, 64));
+  AssertEquals('512 * 1.5', 768, HighResSide(512, 1.5, 64));
+  AssertEquals('640 * 1.5', 960, HighResSide(640, 1.5, 64));
+  AssertEquals('40 * 1.5', 64, HighResSide(40, 1.5, 64));
+  AssertEquals('104 * 1.5', 128, HighResSide(104, 1.5, 64));
   AssertEquals('highres steps', 50, ICLightStepCount(25, 0.5));
   OffsetFile := WriteICLightOffsetFile(8);
   Pipeline := CreateSDPipeline('tiny_sd15');
@@ -55066,6 +55076,172 @@ begin
     ICLight.Free;
     Pipeline.Free;
     DeleteFile(OffsetFile);
+  end;
+end;
+
+procedure TTestNeuralPretrained.SDRecordHighResStep(StepIndex,
+  StepCount: integer; Timestep: double; Latents: TNNetVolume);
+begin
+  FSDHighResStepLog := FSDHighResStepLog + Format('%d:%d/%d+%d/%d ',
+    [FSDHighResPipeline.GeneratePassIndex, StepIndex + 1, StepCount,
+    FSDHighResPipeline.GenerateStepOffset,
+    FSDHighResPipeline.GenerateStepCount]);
+  if FSDHighResPipeline.GeneratePassIndex = FSDHighResStopPass then
+    raise EAbort.Create('stop in the highres pass');
+end;
+
+// Highres fix, kept pipeline: 16x16 -> 32x32, 4 + 2 DDIM steps, repeatable,
+// scale 1 is plain Generate, refusals, then Euler with Karras sigmas.
+procedure TTestNeuralPretrained.TestStableDiffusionHighResFix;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Img2Img: TStableDiffusionImg2Img;
+  Plain, Image, Repeated: TNNetVolume;
+  LoadCount: integer;
+  IsRaised: boolean;
+begin
+  Pipeline := CreateSD15Pipeline();
+  Img2Img := TStableDiffusionImg2Img.Create();
+  Plain := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Repeated := TNNetVolume.Create;
+  try
+    Pipeline.Sampler := smDDIM;
+    Pipeline.LoadComponents(16, 16);
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Plain);
+    LoadCount := Pipeline.WeightFileLoadCount;
+    Pipeline.HighResScale := 2;
+    FSDHighResPipeline := Pipeline;
+    FSDHighResStepLog := '';
+    FSDHighResStopPass := -1;
+    Pipeline.OnStep := @SDRecordHighResStep;
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    AssertEquals('width', 32, Image.SizeX);
+    AssertEquals('height', 32, Image.SizeY);
+    AssertEquals('channels', 3, Image.Depth);
+    AssertTrue('in [0, 1]', (Image.GetMin() >= 0) and (Image.GetMax() <= 1));
+    AssertEquals('steps', '0:1/4+0/6 0:2/4+0/6 0:3/4+0/6 0:4/4+0/6 ' +
+      '1:1/2+4/6 1:2/2+4/6 ', FSDHighResStepLog);
+    AssertEquals('guided passes of both passes', 2 * (4 + 2),
+      Pipeline.ImageStats.UNetPassCount);
+    AssertTrue('conditioner restored', Pipeline.Conditioner = nil);
+    AssertEquals('pass count reset', 1, Pipeline.GeneratePassCount);
+    // The VAE encoder's weights are read once; the 32x32 nets borrow.
+    AssertEquals('weight files read', LoadCount + 1,
+      Pipeline.WeightFileLoadCount);
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Repeated);
+    AssertEquals('same seed, same picture', 0, MaxAbsVolumeDiff(Image,
+      Repeated), 0);
+    AssertEquals('no weight file read again', LoadCount + 1,
+      Pipeline.WeightFileLoadCount);
+    Pipeline.HighResScale := 1;
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Repeated);
+    AssertEquals('scale 1 is plain Generate', 0, MaxAbsVolumeDiff(Plain,
+      Repeated), 0);
+    IsRaised := false;
+    try
+      Pipeline.HighResScale := 0.5;
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('scale below 1 refused', IsRaised);
+    IsRaised := false;
+    try
+      Pipeline.HighResScale := 5;
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('scale above 4 refused', IsRaised);
+    IsRaised := false;
+    try
+      Pipeline.HighResStrength := 0;
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('strength 0 refused', IsRaised);
+    Pipeline.HighResScale := 2;
+    // Trunc(4 * 0.2) = 0 steps: refused before pass 1 runs a step.
+    Pipeline.HighResStrength := 0.2;
+    FSDHighResStepLog := '';
+    IsRaised := false;
+    try
+      Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('no highres step refused', IsRaised);
+    AssertEquals('refused before pass 1', '', FSDHighResStepLog);
+    Pipeline.HighResStrength := 0.5;
+    // Euler with Karras sigmas: the sigma schedule's img2img start.
+    Pipeline.Sampler := smEuler;
+    Pipeline.KarrasSigmas := true;
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    AssertEquals('Euler Karras steps', '0:1/4+0/6 0:2/4+0/6 0:3/4+0/6 ' +
+      '0:4/4+0/6 1:1/2+4/6 1:2/2+4/6 ', FSDHighResStepLog);
+    AssertEquals('Euler Karras width', 32, Image.SizeX);
+    AssertTrue('Euler Karras in [0, 1]', (Image.GetMin() >= 0) and
+      (Image.GetMax() <= 1));
+    Img2Img.SetImage(Plain);
+    Pipeline.Conditioner := Img2Img;
+    IsRaised := false;
+    try
+      Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('a conditioner refused', IsRaised);
+  finally
+    Repeated.Free;
+    Image.Free;
+    Plain.Free;
+    Pipeline.Free;
+    Img2Img.Free;
+  end;
+end;
+
+// EAbort from OnStep in the highres pass ends Generate and leaves the kept
+// pipeline usable: the next highres image matches a build-per-stage one.
+procedure TTestNeuralPretrained.TestStableDiffusionHighResFixCancel;
+var
+  Kept, Fresh: TStableDiffusionPipeline;
+  Expected, Image: TNNetVolume;
+  IsRaised: boolean;
+  Diff: double;
+begin
+  Kept := CreateSD15Pipeline();
+  Fresh := CreateSD15Pipeline();
+  Expected := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  try
+    Fresh.HighResScale := 1.5;
+    Fresh.Generate('a red cube', 16, 16, 4, 7, Expected);
+    AssertEquals('24 wide', 24, Expected.SizeX);
+    Kept.HighResScale := 1.5;
+    Kept.LoadComponents(16, 16);
+    FSDHighResPipeline := Kept;
+    FSDHighResStepLog := '';
+    FSDHighResStopPass := 1;
+    Kept.OnStep := @SDRecordHighResStep;
+    IsRaised := false;
+    try
+      Kept.Generate('a red cube', 16, 16, 4, 7, Image);
+    except
+      on E: EAbort do IsRaised := true;
+    end;
+    AssertTrue('stopped', IsRaised);
+    AssertTrue('stopped in the highres pass', Pos('1:1/', FSDHighResStepLog) > 0);
+    AssertTrue('conditioner restored', Kept.Conditioner = nil);
+    AssertEquals('pass count reset', 1, Kept.GeneratePassCount);
+    FSDHighResStopPass := -1;
+    Kept.Generate('a red cube', 16, 16, 4, 7, Image);
+    Diff := MaxAbsVolumeDiff(Image, Expected);
+    AssertTrue('after the stop: kept vs fresh max|diff| ' + FloatToStr(Diff) +
+      ' must be < 1e-5', Diff < 1e-5);
+  finally
+    Image.Free;
+    Expected.Free;
+    Fresh.Free;
+    Kept.Free;
   end;
 end;
 

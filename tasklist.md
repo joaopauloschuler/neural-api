@@ -5821,23 +5821,58 @@ patches named below were never applied to this tree.
       strength 0.35, optionally with a tile ControlNet); `--upscale-image`
       for the separate `stabilityai/stable-diffusion-x4-upscaler` model. The
       only ready highres pass is inside the IC-Light relighting pipeline
-      (`HighResScale` 1.5, `HighResStrength` 0.5, `ICLightHighResSide`,
+      (`HighResScale` 1.5, `HighResStrength` 0.5, `HighResSide`,
       `neural/neuralpretrained.pas` about 14214), reachable only with
       `--relight`. Missing:
-      - [ ] Library and example: one call or flag that runs text to image,
-            enlarges by a scale and refines at a strength, with the kept
-            pipeline rebuilt for the second size from the weights in memory.
-            Decide between a whole-image second pass (as IC-Light does) and
-            the windowed one (`--tile-upscale`), which needs less memory.
+      - [x] Library and example (2026-12-15): `TStableDiffusionPipeline`
+            properties `HighResScale` (1..4, default 1 = off) and
+            `HighResStrength` ((0, 1], default 0.5), read by `Generate` and
+            `GenerateFromEmbeds`: pass 1 at the asked size;
+            `StartHighResPass` (shared with the IC-Light highres pass)
+            decodes it to truncated bytes and enlarges it with PIL Lanczos
+            rounded to bytes to `HighResSizeFor` (`HighResSide`, sides
+            rounded to the VAE factor); the pipeline encodes it (latent
+            mean) and frees the kept encoder net before pass 2 builds its
+            UNet; a `TStableDiffusionImg2Img` given those latents
+            (`SetImageLatents`) runs the last Trunc(steps * strength) steps
+            from noise of seed + 1, same prompt, guidance and sampler, its
+            step noise seeded from pass 1's stream. Whole-image second
+            pass; `--tile-upscale` stays a separate feature. Refused: a
+            `Conditioner`, per-step unconditional embeds, and a size whose
+            largest VAE activation passes 2147483647 values. The VAE encoder
+            shares host outputs under `ShareHostOutputs` (quant_conv and the
+            mean split pinned). Example: `--highres-scale S` and
+            `--highres-strength D` without `--relight`. Tests
+            `TestStableDiffusionHighResFix` and
+            `TestStableDiffusionHighResFixCancel` (tiny_sd15).
       - [ ] Web UI: none of image-to-image, tile upscale, the x4 upscaler or
             a high res fix is offered; the Image screen does text to image
-            only. A high res fix there needs the item above, and either a
-            whole-image second pass (the VAE decoder memory bug that blocked
-            512 x 512 was fixed on 2026-12-15; a larger second size was not
-            measured) or the windowed route. Decide whether it is an
+            only. For a high res fix: set `Pipeline.HighResScale` (and
+            `HighResStrength`) before `Generate`; the image comes back at
+            `HighResSizeFor(Width, Height)`. In `OnStep`,
+            `GeneratePassIndex` (0, 1), `GeneratePassCount` (2) and the
+            step out of both passes (`GenerateStepOffset + StepIndex + 1` of
+            `GenerateStepCount`; PNDM 20 steps: 21 + 11 = 32) say where it
+            is; an exception raised from `OnStep` stops it in either pass.
+            `OnPhase` fires `sdphLoadVae` / `sdphDecode` after pass 1 too
+            (the page must not show "Finishing" then); the VAE encode
+            between the passes fires no phase. `ImageStats` adds both
+            passes. Kept components: the first highres image reads the VAE
+            file once for the encoder's weights, then nothing; each size
+            change rebuilds UNet and VAE nets from the kept weights
+            (`AcquireUNet` frees the old net first). Measured once each with
+            the example (not the kept path: every stage read its file), SD
+            1.5, int8 UNet, OpenCL on the L4, 20 steps, seed 42: 256 -> 512
+            74.6 s, peak RSS 11.84 GB (before the memory changes); 512 ->
+            768 126.6 s, peak RSS 26.81 GB (32.06 GB before them; which
+            stage sets the peak was not traced). Decide whether it is an
             option of the Image screen or part of Super Resolution.
-      Read from the code and the example's help on 2026-12-14; none of it
-      was run.
+      - [ ] IC-Light highres pass: `MakeInitialLatents` restores `RandSeed`
+            after its draw, so the pass-2 step noise of DPM++ 2M SDE (the
+            relight default) restarts the global stream where pass 1's
+            started. Left as it is (pictures unchanged); the plain highres
+            fix seeds its pass 2 from pass 1's stream instead.
+      Read from the code and the example's help on 2026-12-14.
 - [ ] Add dialog, small: for a model already in the catalogue it says "Memory
       use not known" while the model's pane says "Needs about 2.3 GB of
       memory"; adding a model whose files are already on disk still says

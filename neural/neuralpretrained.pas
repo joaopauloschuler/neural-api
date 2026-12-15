@@ -13295,6 +13295,11 @@ type
     // DecodeLatents tile side in pixels (0: one decode of the whole image).
     FVaeTileSize: integer;
     FShareHostOutputs: boolean;
+    FHighResScale, FHighResStrength: double;
+    // During GenerateFromEmbeds: the pass running, the passes, the steps of
+    // all passes and of the passes before the running one.
+    FGeneratePassIndex, FGeneratePassCount: integer;
+    FGenerateStepCount, FGenerateStepOffset: integer;
     {$IFDEF OpenCL}
     FUseOpenCL: boolean;
     FOpenCLPlatform: cl_platform_id;
@@ -13431,6 +13436,23 @@ type
       StepCount: integer; Latents: TNNetVolume; IsInversion: boolean;
       Edit: TSDPromptToPromptEdit = nil; EditEmbeds: TNNetVolume = nil;
       EditLatents: TNNetVolume = nil; UncondEmbeds: TNNetVolumeList = nil);
+    // The schedule RunSteps walks for StepCount steps of StepConditioner (its
+    // image start and strength); returns the steps it runs (PNDM: one more).
+    function PlanSteps(StepCount: integer; IsInversion: boolean;
+      StepConditioner: TStableDiffusionConditioner;
+      out UseSigmaSchedule: boolean; out Schedule: TNeuralIntegerArray;
+      out SigmaSchedule: TNNetSigmaSchedule): integer;
+    // Between the passes of a highres fix: Image := the decode of Latents in
+    // truncated bytes, PIL Lanczos to the highres size; Latents := noise of Seed + 1.
+    procedure StartHighResPass(Latents: TNNetVolume; Width, Height,
+      HighResWidth, HighResHeight: integer; Seed: cardinal; Image: TNNetVolume);
+    // Frees the kept VAE encoder net (its weights stay in FVaeEncoderOwner).
+    procedure ReleaseVaeEncoder();
+    // Values in the largest activation of the VAE nets for a GridX x GridY
+    // latent: per resolution level, its widest channel count times its area.
+    function VaeLargestLayerSize(GridX, GridY: integer): int64;
+    procedure SetHighResScale(Value: double);
+    procedure SetHighResStrength(Value: double);
     // Plans FPanoramaWindows / FPanoramaPixelWindows over a Width x Height
     // image (both nil when the panorama window is off).
     procedure PlanPanorama(Width, Height: integer);
@@ -13568,9 +13590,14 @@ type
     // true. Else false and Window is untouched.
     function PanoramaWindowOf(Canvas, Window: TNNetVolume): boolean;
     // Denoise + DecodeLatents; InitialLatents (noise) = nil draws it from Seed.
+    // HighResScale > 1 adds the highres pass: Image is then HighResSizeFor's size.
     procedure GenerateFromEmbeds(PromptEmbeds: TNNetVolume; Width, Height,
       StepCount: integer; Seed: cardinal; Image: TNNetVolume;
       InitialLatents: TNNetVolume = nil; UncondEmbeds: TNNetVolumeList = nil);
+    // The image size GenerateFromEmbeds makes for Width x Height: each side
+    // times HighResScale, rounded to a multiple of VaeScaleFactor.
+    procedure HighResSizeFor(Width, Height: integer; out HighResWidth,
+      HighResHeight: integer);
     // Encodes Prompt (and the negative prompt, in the same text encoder load).
     procedure Generate(const Prompt: string; Width, Height, StepCount: integer;
       Seed: cardinal; Image: TNNetVolume);
@@ -13695,9 +13722,22 @@ type
     // (default): one decode / encode.
     property VaeTileSize: integer read FVaeTileSize write FVaeTileSize;
     // TNNet.ShareHostOutputsByLiveness on the UNet (not with DeepCache) and the
-    // VAE decoder; true unless NEURAL_SHARE_HOST_OUTPUTS=0. Read at each use.
+    // VAE nets; true unless NEURAL_SHARE_HOST_OUTPUTS=0. Read at each use.
     property ShareHostOutputs: boolean read FShareHostOutputs
       write FShareHostOutputs;
+    // Highres fix of GenerateFromEmbeds, 1..4 (1, default: off): decode, PIL
+    // Lanczos to HighResSizeFor, then img2img; ImageStats adds both passes.
+    property HighResScale: double read FHighResScale write SetHighResScale;
+    // The img2img strength of that pass, (0, 1] (default 0.5): it runs the
+    // last Trunc(StepCount * HighResStrength) of StepCount steps.
+    property HighResStrength: double read FHighResStrength
+      write SetHighResStrength;
+    // For OnStep in GenerateFromEmbeds (else 0, 1, 0, 0): the pass (1: highres),
+    // passes, steps of all (0 with a Conditioner) and of the earlier passes.
+    property GeneratePassIndex: integer read FGeneratePassIndex;
+    property GeneratePassCount: integer read FGeneratePassCount;
+    property GenerateStepCount: integer read FGenerateStepCount;
+    property GenerateStepOffset: integer read FGenerateStepOffset;
   end;
 
 // A1111 / lpw_stable_diffusion parse_prompt_attention: "(a:1.3)", "(a)" x 1.1,
@@ -13911,9 +13951,11 @@ procedure DiffusersDepthToLatentGrid(Depth: TNNetVolume; GridX, GridY: integer;
 // IC-Light's img2img step count: int(round(StepCount / Strength)), so that
 // about StepCount steps run at Strength.
 function ICLightStepCount(StepCount: integer; Strength: double): integer;
-// IC-Light's highres side: int(round(Side * Scale / Multiple)) * Multiple.
-function ICLightHighResSide(Side: integer; Scale: double;
-  Multiple: integer): integer;
+// A highres pass side (IC-Light's rounding): int(round(Side * Scale /
+// Multiple)) * Multiple; raises below Multiple.
+function HighResSide(Side: integer; Scale: double; Multiple: integer): integer;
+// Raises "<Context> X is outside (0, 1]." unless 0 < Value <= 1.
+procedure CheckDenoiseStrength(const Context: string; Value: double);
 
 type
   // diffusers StableDiffusionControlNetPipeline: a ControlNetModel folder
@@ -14019,6 +14061,8 @@ type
     // From BeginDenoise: encodes VaeImage, the image ResizeSourceImage made,
     // into FImageLatents (see there) and any other per-run inputs.
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); virtual; abstract;
+    // True: BeginDenoise neither resizes nor encodes an image (base: false).
+    function HasImageLatents(): boolean; virtual;
     // Noise := standard-normal (SizeX, SizeY, Depth) unless IsSupplied, when
     // it must already hold that many values.
     procedure PrepareUnitNoise(Noise: TNNetVolume; IsSupplied: boolean;
@@ -14050,6 +14094,9 @@ type
     FImageSampleNoise: TNNetVolume;
     FHasSampleNoise: boolean;
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+    // True when BeginDenoise prepares the sample noise (base: unless
+    // HasImageLatents); false draws nothing from the global RNG.
+    function DrawsSampleNoise(): boolean; virtual;
   public
     constructor Create();
     destructor Destroy(); override;
@@ -14069,8 +14116,11 @@ type
     FStrength: double;
     // Scratch: the image latents at one step's noise level.
     FNoisedImageLatents: TNNetVolume;
+    // SetImageLatents' latents (empty: encode the image).
+    FGivenImageLatents: TNNetVolume;
     procedure SetStrength(Value: double);
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+    function HasImageLatents(): boolean; override;
     // Where Mask is 0, Latents := the image latents noised by the run's unit
     // noise to SqrtAb, SqrtOneMinusAb (InpaintBlend); 1 keeps Latents.
     procedure BlendNoisedImageLatents(Latents, Mask: TNNetVolume;
@@ -14084,6 +14134,9 @@ type
     function StartsFromImage(): boolean; override;
     procedure NoiseImageLatents(Latents: TNNetVolume;
       SqrtAb, SqrtOneMinusAb: TNeuralFloat); override;
+    // Plain img2img only: start from these VAE latents (grid, latent channels)
+    // instead of encoding an image; nil clears.
+    procedure SetImageLatents(Latents: TNNetVolume);
     // diffusers strength in (0, 1]; 1 still starts from the noised image.
     property Strength: double read FStrength write SetStrength;
   end;
@@ -14200,6 +14253,8 @@ type
     // The foreground on gray 127 by its matte, resize_and_center_crop, / 127 - 1.
     procedure ResizeSourceImage(Latents, VaeImage: TNNetVolume); override;
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+    // False: EncodeImage takes the latent mean, so no sample noise is drawn.
+    function DrawsSampleNoise(): boolean; override;
   public
     constructor Create();
     destructor Destroy(); override;
@@ -14217,10 +14272,6 @@ type
       Image: TNNetVolume; Width, Height: integer);
     function AcceptsUNetInChannels(InChannels,
       LatentChannels: integer): boolean; override;
-    // Zero-fills the inherited sample noise so BeginDenoise draws none from the
-    // global RNG; EncodeImage never reads it, so SetSampleNoise has no effect.
-    procedure BeginDenoise(Pipeline: TStableDiffusionPipeline;
-      Latents: TNNetVolume; TextSeqLen: integer); override;
     // Strength (default 0.9) when StartsFromImage, else 1.
     function DenoiseStrength(): double; override;
     // True with init latents or a light direction.
@@ -14242,7 +14293,7 @@ type
     // SetInitLatents / EncodeInitImage's latents; empty when cleared.
     property InitLatents: TNNetVolume read FInitLatents;
     // highres_scale (1.5; <= 0 skips the pass): each side becomes
-    // ICLightHighResSide(side, HighResScale, HighResMultiple).
+    // HighResSide(side, HighResScale, HighResMultiple).
     property HighResScale: double read FHighResScale write FHighResScale;
     // highres_denoise (0.5), the strength of the highres pass.
     property HighResStrength: double read FHighResStrength
@@ -111437,6 +111488,9 @@ begin
   FPlainConditioner := TStableDiffusionConditioner.Create();
   FPanoramaWindowIdx := -1;
   FShareHostOutputs := DefaultShareHostOutputs();
+  FHighResScale := 1;
+  FHighResStrength := 0.5;
+  FGeneratePassCount := 1;
   IndexFile := FModelFolder + 'model_index.json';
   TokenizerConfigFile := ComponentFolder('tokenizer') + 'tokenizer_config.json';
   SpecialTokensFile := ComponentFolder('tokenizer') + 'special_tokens_map.json';
@@ -111865,11 +111919,19 @@ begin
   EncoderConfig.LatentGrid := GridX;
   EncoderConfig.LatentGridY := GridY;
   if pWeightOwner <> nil then
-    exit(BuildVaeEncoder(nil, EncoderConfig, {pTrainable=}false, pWeightOwner));
-  Inc(FWeightFileLoadCount);
-  Result := BuildVaeEncoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
-    ComponentFolder('vae'), 'diffusion_pytorch_model'), EncoderConfig,
-    {pTrainable=}false);
+    Result := BuildVaeEncoder(nil, EncoderConfig, {pTrainable=}false,
+      pWeightOwner)
+  else
+  begin
+    Inc(FWeightFileLoadCount);
+    Result := BuildVaeEncoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
+      ComponentFolder('vae'), 'diffusion_pytorch_model'), EncoderConfig,
+      {pTrainable=}false);
+  end;
+  // EncodeVaeImage reads quant_conv (the moments) and the mean split after
+  // Compute: they keep their outputs when the others share theirs.
+  Result.Layers[Result.GetLastLayerIdx() - 2].OutputPinned := true;
+  Result.Layers[Result.GetLastLayerIdx() - 1].OutputPinned := true;
 end;
 
 function TStableDiffusionPipeline.AcquireVaeDecoder(GridX,
@@ -111940,6 +112002,7 @@ begin
   Net := AcquireVaeEncoder(GridX, GridY);
   TiledMoments := nil;
   try
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
     if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
     else LatentScale := 1;
     // BuildVaeEncoder ends quant_conv (mean | logvar), mean split, scale.
@@ -113454,6 +113517,45 @@ begin
   end;
 end;
 
+function TStableDiffusionPipeline.PlanSteps(StepCount: integer;
+  IsInversion: boolean; StepConditioner: TStableDiffusionConditioner;
+  out UseSigmaSchedule: boolean; out Schedule: TNeuralIntegerArray;
+  out SigmaSchedule: TNNetSigmaSchedule): integer;
+begin
+  Schedule := nil;
+  SigmaSchedule := Default(TNNetSigmaSchedule);
+  // diffusers Euler / Euler a (linspace: fractional timesteps) and Karras
+  // sigmas sample at continuous sigmas; image starts truncate that schedule.
+  UseSigmaSchedule := (not IsInversion) and
+    StepConditioner.AcceptsSigmaSchedule() and
+    (((FSampler in csNNetKarrasSamplerMethods) and FKarrasSigmas) or
+    ((FSampler in [smEuler, smEulerAncestral]) and
+    (FScheduler.ConfigSpacing = tsUniform)));
+  if UseSigmaSchedule then
+  begin
+    if StepConditioner.StartsFromImage() then
+      SigmaSchedule := FScheduler.BuildImg2ImgSigmaSchedule(StepCount,
+        FScheduler.ConfigSpacing, FSampler, FKarrasSigmas,
+        StepConditioner.DenoiseStrength())
+    else SigmaSchedule := FScheduler.BuildSigmaSchedule(StepCount,
+      FScheduler.ConfigSpacing, FSampler, FKarrasSigmas);
+    exit(Length(SigmaSchedule.ModelTimesteps));
+  end;
+  if IsInversion then
+  begin
+    Schedule := FScheduler.BuildInversionSchedule(StepCount,
+      FScheduler.ConfigSpacing);
+    // The inversion schedule has no clean-image anchor to step to.
+    exit(Length(Schedule));
+  end;
+  if StepConditioner.StartsFromImage() then
+    Schedule := FScheduler.BuildImg2ImgSchedule(StepCount,
+      FScheduler.ConfigSpacing, FSampler, StepConditioner.DenoiseStrength())
+  else Schedule := FScheduler.BuildSamplerSchedule(StepCount,
+    FScheduler.ConfigSpacing, FSampler);
+  Result := Length(Schedule) - 1;
+end;
+
 procedure TStableDiffusionPipeline.RunSteps(PromptEmbeds: TNNetVolume;
   Width, Height, StepCount: integer; Latents: TNNetVolume;
   IsInversion: boolean; Edit: TSDPromptToPromptEdit; EditEmbeds,
@@ -113559,46 +113661,30 @@ begin
       IPAdapterFile <> '', WithAdapter, WithControl, GLIGENFile <> '');
     StepConditioner.CollectConditioners(FPassConditioners);
     DoPhase(sdphDenoise);
-    // diffusers Euler / Euler a (linspace: fractional timesteps) and Karras
-    // sigmas sample at continuous sigmas; image starts truncate that schedule.
-    UseSigmaSchedule := (not IsInversion) and
-      StepConditioner.AcceptsSigmaSchedule() and
-      (((FSampler in csNNetKarrasSamplerMethods) and FKarrasSigmas) or
-      ((FSampler in [smEuler, smEulerAncestral]) and
-      (FScheduler.ConfigSpacing = tsUniform)));
+    FStepCount := PlanSteps(StepCount, IsInversion, StepConditioner,
+      UseSigmaSchedule, Schedule, SigmaSchedule);
+    MaxStepPos := FStepCount - 1;
     if UseSigmaSchedule and StepConditioner.StartsFromImage() then
     begin
-      SigmaSchedule := FScheduler.BuildImg2ImgSigmaSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler, FKarrasSigmas,
-        StepConditioner.DenoiseStrength());
       FScheduler.AlphaBarRootsAtSigma(SigmaSchedule.Sigmas[0], SqrtAb,
         SqrtOneMinusAb);
       StepConditioner.NoiseImageLatents(Latents, SqrtAb, SqrtOneMinusAb);
     end
     else if UseSigmaSchedule then
     begin
-      SigmaSchedule := FScheduler.BuildSigmaSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler, FKarrasSigmas);
       NoiseScale := FScheduler.InitialNoiseScaleAtSigma(FSampler,
         FScheduler.ConfigSpacing, SigmaSchedule.Sigmas[0]);
       if NoiseScale <> 1 then Latents.Mul(NoiseScale);
     end
-    else if IsInversion then
-      Schedule := FScheduler.BuildInversionSchedule(StepCount,
-        FScheduler.ConfigSpacing)
-    else if StepConditioner.StartsFromImage() then
+    else if (not IsInversion) and StepConditioner.StartsFromImage() then
     begin
       // Start from the image latents noised to the first timestep of the
       // strength schedule (no init sigma).
-      Schedule := FScheduler.BuildImg2ImgSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler, StepConditioner.DenoiseStrength());
       FScheduler.AlphaBarRootsAt(Schedule[0] - 1, SqrtAb, SqrtOneMinusAb);
       StepConditioner.NoiseImageLatents(Latents, SqrtAb, SqrtOneMinusAb);
     end
-    else
+    else if not IsInversion then
     begin
-      Schedule := FScheduler.BuildSamplerSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler);
       // diffusers scales the given latents by init_noise_sigma.
       NoiseScale := FScheduler.InitialNoiseScale(FSampler,
         FScheduler.ConfigSpacing, Schedule[0]);
@@ -113610,11 +113696,6 @@ begin
     if (not IsInversion) and FScheduler.StepTakesNoise(FSampler) and
       Assigned(FOnAncestralNoise) then
       StepNoise := TNNetVolume.Create(Latents);
-    if UseSigmaSchedule then MaxStepPos := High(SigmaSchedule.ModelTimesteps)
-    // The inversion schedule has no clean-image anchor to step to.
-    else if IsInversion then MaxStepPos := High(Schedule)
-    else MaxStepPos := Length(Schedule) - 2;
-    FStepCount := MaxStepPos + 1;
     if Assigned(UncondEmbeds) then
     begin
       if IsInversion or (FSampler <> smDDIM) then
@@ -113876,10 +113957,54 @@ procedure TStableDiffusionPipeline.GenerateFromEmbeds(
   Seed: cardinal; Image: TNNetVolume; InitialLatents: TNNetVolume;
   UncondEmbeds: TNNetVolumeList);
 var
-  Latents: TNNetVolume;
+  Latents, ImageLatents: TNNetVolume;
+  HighResImg2Img: TStableDiffusionImg2Img;
+  FirstPassStats: TStableDiffusionImageStats;
+  HighResWidth, HighResHeight, HighResGridX, HighResGridY,
+    PassStepCount: integer;
+  StepNoiseSeed: cardinal;
+  UseSigmaSchedule: boolean;
+  Schedule: TNeuralIntegerArray;
+  SigmaSchedule: TNNetSigmaSchedule;
+  Phase: TStableDiffusionPipelinePhase;
 begin
+  HighResSizeFor(Width, Height, HighResWidth, HighResHeight);
+  HighResImg2Img := nil;
+  if FHighResScale > 1 then
+  begin
+    if Assigned(FConditioner) then
+      ImportError('TStableDiffusionPipeline: the highres fix runs plain text ' +
+        'to image; it does not combine with a Conditioner (' +
+        FConditioner.ClassName + ': ControlNet, adapters, image inputs).');
+    if Assigned(UncondEmbeds) then
+      ImportError('TStableDiffusionPipeline: the highres fix does not ' +
+        'combine with per-step unconditional embeds (null-text inversion).');
+    LatentGridFor(HighResWidth, HighResHeight, HighResGridX, HighResGridY);
+    VaeNetGridFor(HighResGridX, HighResGridY);
+    if VaeLargestLayerSize(HighResGridX, HighResGridY) > High(integer) then
+      ImportError('TStableDiffusionPipeline: a ' + IntToStr(HighResWidth) +
+        'x' + IntToStr(HighResHeight) + ' highres image needs a VAE layer ' +
+        'of ' + IntToStr(VaeLargestLayerSize(HighResGridX, HighResGridY)) +
+        ' values, more than a volume holds; set VaeTileSize or lower ' +
+        'HighResScale.');
+    HighResImg2Img := TStableDiffusionImg2Img.Create();
+    HighResImg2Img.Strength := FHighResStrength;
+  end;
   Latents := TNNetVolume.Create();
+  ImageLatents := TNNetVolume.Create();
   try
+    // Both passes are planned first: a strength that leaves no step raises
+    // here. A conditioner may set its strength only in BeginDenoise.
+    if FConditioner = nil then
+      FGenerateStepCount := PlanSteps(StepCount, false, FPlainConditioner,
+        UseSigmaSchedule, Schedule, SigmaSchedule);
+    PassStepCount := FGenerateStepCount;
+    if Assigned(HighResImg2Img) then
+    begin
+      FGeneratePassCount := 2;
+      Inc(FGenerateStepCount, PlanSteps(StepCount, false, HighResImg2Img,
+        UseSigmaSchedule, Schedule, SigmaSchedule));
+    end;
     if Assigned(InitialLatents) then
     begin
       Latents.ReSize(InitialLatents);
@@ -113887,11 +114012,135 @@ begin
     end
     else MakeInitialLatents(Width, Height, Seed, Latents);
     Denoise(PromptEmbeds, Width, Height, StepCount, Latents, UncondEmbeds);
-    DecodeLatents(Latents, Width, Height, Image);
+    if Assigned(HighResImg2Img) then
+    begin
+      // MakeInitialLatents restarts the global stream at its saved seed: pass 2's
+      // step noise continues pass 1's through a seed drawn from it.
+      StepNoiseSeed := cardinal(Random(High(integer)));
+      StartHighResPass(Latents, Width, Height, HighResWidth, HighResHeight,
+        Seed, Image);
+      FirstPassStats := FImageStats;
+      // Encoded (the latent mean) before pass 2 builds its UNet.
+      try
+        EncodeImageLatents(Image, HighResWidth, HighResHeight, ImageLatents,
+          nil);
+      finally
+        ReleaseVaeEncoder();
+      end;
+      HighResImg2Img.SetImageLatents(ImageLatents);
+      RestartRandSeed(StepNoiseSeed);
+      FGeneratePassIndex := 1;
+      FGenerateStepOffset := PassStepCount;
+      FConditioner := HighResImg2Img;
+      Denoise(PromptEmbeds, HighResWidth, HighResHeight, StepCount, Latents);
+    end;
+    DecodeLatents(Latents, HighResWidth, HighResHeight, Image);
+    if Assigned(HighResImg2Img) then
+    begin
+      // Each pass clears the UNet and VAE phases it runs: pass 1's are added.
+      for Phase := sdphLoadUNet to sdphDecode do
+      begin
+        FImageStats.PhaseMs[Phase] := FImageStats.PhaseMs[Phase] +
+          FirstPassStats.PhaseMs[Phase];
+        Inc(FImageStats.PhaseUploadBytes[Phase],
+          FirstPassStats.PhaseUploadBytes[Phase]);
+        Inc(FImageStats.PhaseDownloadBytes[Phase],
+          FirstPassStats.PhaseDownloadBytes[Phase]);
+      end;
+      Inc(FImageStats.UNetPassCount, FirstPassStats.UNetPassCount);
+      Inc(FImageStats.UNetCachedPassCount,
+        FirstPassStats.UNetCachedPassCount);
+      Inc(FImageStats.ControlNetShallowRunCount,
+        FirstPassStats.ControlNetShallowRunCount);
+    end;
     DoPhase(sdphDone);
   finally
+    if Assigned(HighResImg2Img) then FConditioner := nil;
+    FGeneratePassIndex := 0;
+    FGeneratePassCount := 1;
+    FGenerateStepCount := 0;
+    FGenerateStepOffset := 0;
+    ImageLatents.Free;
     Latents.Free;
+    HighResImg2Img.Free;
   end;
+end;
+
+procedure TStableDiffusionPipeline.HighResSizeFor(Width, Height: integer;
+  out HighResWidth, HighResHeight: integer);
+begin
+  HighResWidth := Width;
+  HighResHeight := Height;
+  if FHighResScale = 1 then exit;
+  HighResWidth := HighResSide(Width, FHighResScale, VaeScaleFactor);
+  HighResHeight := HighResSide(Height, FHighResScale, VaeScaleFactor);
+end;
+
+procedure TStableDiffusionPipeline.StartHighResPass(Latents: TNNetVolume;
+  Width, Height, HighResWidth, HighResHeight: integer; Seed: cardinal;
+  Image: TNNetVolume);
+var
+  Enlarged: TNNetVolume;
+  HighResSeed: cardinal;
+  ValuePos, MaxValuePos: integer;
+begin
+  DecodeLatents(Latents, Width, Height, Image);
+  // pytorch2numpy: the decoded image as bytes.
+  Image.Mul(255);
+  MaxValuePos := Image.Size - 1;
+  for ValuePos := 0 to MaxValuePos do
+    Image.FData[ValuePos] := Trunc(Image.FData[ValuePos]);
+  Enlarged := TNNetVolume.Create();
+  try
+    ResizeImagePIL(Image, Enlarged, HighResWidth, HighResHeight, irfLanczos,
+      {RoundToBytes=}true);
+    Image.ReSize(Enlarged);
+    Image.Copy(Enlarged);
+  finally
+    Enlarged.Free;
+  end;
+  if Seed = High(cardinal) then HighResSeed := 0
+  else HighResSeed := Seed + 1;
+  MakeInitialLatents(HighResWidth, HighResHeight, HighResSeed, Latents);
+end;
+
+procedure TStableDiffusionPipeline.ReleaseVaeEncoder();
+begin
+  FreeAndNil(FVaeEncoder);
+end;
+
+function TStableDiffusionPipeline.VaeLargestLayerSize(GridX,
+  GridY: integer): int64;
+var
+  LevelPos, MaxLevelPos, Channels: integer;
+  LevelArea: int64;
+begin
+  Result := 0;
+  MaxLevelPos := FVaeConfig.NumBlockOut - 1;
+  for LevelPos := 0 to MaxLevelPos do
+  begin
+    // A level also holds the next level's channels, upsampled into it.
+    Channels := FVaeConfig.BlockOutChannels[LevelPos];
+    if LevelPos < MaxLevelPos then
+      Channels := Max(Channels, FVaeConfig.BlockOutChannels[LevelPos + 1]);
+    LevelArea := int64(GridX * VaeScaleFactor shr LevelPos) *
+      (GridY * VaeScaleFactor shr LevelPos);
+    Result := Max(Result, Channels * LevelArea);
+  end;
+end;
+
+procedure TStableDiffusionPipeline.SetHighResScale(Value: double);
+begin
+  if not ((Value >= 1) and (Value <= 4)) then
+    ImportError('TStableDiffusionPipeline: highres scale ' +
+      FloatToStr(Value) + ' is outside [1, 4] (1: off).');
+  FHighResScale := Value;
+end;
+
+procedure TStableDiffusionPipeline.SetHighResStrength(Value: double);
+begin
+  CheckDenoiseStrength('TStableDiffusionPipeline: highres strength', Value);
+  FHighResStrength := Value;
 end;
 
 procedure TStableDiffusionPipeline.Generate(const Prompt: string; Width,
@@ -114295,15 +114544,20 @@ begin
   Result := Round(StepCount / Strength);
 end;
 
-function ICLightHighResSide(Side: integer; Scale: double;
-  Multiple: integer): integer;
+procedure CheckDenoiseStrength(const Context: string; Value: double);
+begin
+  if not ((Value > 0) and (Value <= 1)) then
+    ImportError(Context + ' ' + FloatToStr(Value) + ' is outside (0, 1].');
+end;
+
+function HighResSide(Side: integer; Scale: double; Multiple: integer): integer;
 begin
   if Multiple < 1 then
-    ImportError('ICLightHighResSide: multiple ' + IntToStr(Multiple) +
+    ImportError('HighResSide: multiple ' + IntToStr(Multiple) +
       ' must be positive.');
   Result := Round(Side * Scale / Multiple) * Multiple;
   if Result < Multiple then
-    ImportError('ICLightHighResSide: ' + IntToStr(Side) + ' times ' +
+    ImportError('HighResSide: ' + IntToStr(Side) + ' times ' +
       FloatToStr(Scale) + ' rounds to no multiple of ' + IntToStr(Multiple) +
       '.');
 end;
@@ -115535,6 +115789,7 @@ var
   VaeImage: TNNetVolume;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  if HasImageLatents() then exit;
   if FSourceImage.Size = 0 then
     ImportError(ClassName + ': call SetImage first.');
   VaeImage := TNNetVolume.Create();
@@ -115545,6 +115800,11 @@ begin
   finally
     VaeImage.Free;
   end;
+end;
+
+function TStableDiffusionImageConditioner.HasImageLatents(): boolean;
+begin
+  Result := false;
 end;
 
 constructor TStableDiffusionSampledImageConditioner.Create();
@@ -115571,9 +115831,15 @@ procedure TStableDiffusionSampledImageConditioner.BeginDenoise(
   Pipeline: TStableDiffusionPipeline; Latents: TNNetVolume;
   TextSeqLen: integer);
 begin
-  PrepareUnitNoise(FImageSampleNoise, FHasSampleNoise, Latents.SizeX,
-    Latents.SizeY, Latents.Depth);
+  if DrawsSampleNoise() then
+    PrepareUnitNoise(FImageSampleNoise, FHasSampleNoise, Latents.SizeX,
+      Latents.SizeY, Latents.Depth);
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+end;
+
+function TStableDiffusionSampledImageConditioner.DrawsSampleNoise(): boolean;
+begin
+  Result := not HasImageLatents();
 end;
 
 procedure TStableDiffusionSampledImageConditioner.EncodeImage(VaeImage,
@@ -115587,11 +115853,15 @@ begin
   inherited Create();
   FNoise := TNNetVolume.Create();
   FNoisedImageLatents := TNNetVolume.Create();
+  FGivenImageLatents := TNNetVolume.Create();
+  // Empty: no given latents.
+  FGivenImageLatents.ReSize(0, 0, 0);
   FStrength := 0.8;
 end;
 
 destructor TStableDiffusionImg2Img.Destroy();
 begin
+  FGivenImageLatents.Free;
   FNoisedImageLatents.Free;
   FNoise.Free;
   inherited Destroy();
@@ -115599,10 +115869,26 @@ end;
 
 procedure TStableDiffusionImg2Img.SetStrength(Value: double);
 begin
-  if not ((Value > 0) and (Value <= 1)) then
-    ImportError(ClassName + ': strength ' + FloatToStr(Value) +
-      ' is outside (0, 1].');
+  CheckDenoiseStrength(ClassName + ': strength', Value);
   FStrength := Value;
+end;
+
+procedure TStableDiffusionImg2Img.SetImageLatents(Latents: TNNetVolume);
+begin
+  if ClassType <> TStableDiffusionImg2Img then
+    ImportError(ClassName + ': SetImageLatents is for plain img2img only.');
+  if Latents = nil then
+  begin
+    FGivenImageLatents.ReSize(0, 0, 0);
+    exit;
+  end;
+  FGivenImageLatents.ReSize(Latents);
+  FGivenImageLatents.Copy(Latents);
+end;
+
+function TStableDiffusionImg2Img.HasImageLatents(): boolean;
+begin
+  Result := FGivenImageLatents.Size > 0;
 end;
 
 procedure TStableDiffusionImg2Img.BeginDenoise(
@@ -115610,6 +115896,19 @@ procedure TStableDiffusionImg2Img.BeginDenoise(
   TextSeqLen: integer);
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  if HasImageLatents() then
+  begin
+    if not FGivenImageLatents.SameSize(Latents) then
+      ImportError(ClassName + ': the image latents are ' +
+        IntToStr(FGivenImageLatents.SizeX) + 'x' +
+        IntToStr(FGivenImageLatents.SizeY) + 'x' +
+        IntToStr(FGivenImageLatents.Depth) + ', the run ' +
+        IntToStr(Latents.SizeX) + 'x' + IntToStr(Latents.SizeY) + 'x' +
+        IntToStr(Latents.Depth) + '.');
+    FImageLatents.ReSize(FGivenImageLatents);
+    FImageLatents.Copy(FGivenImageLatents);
+    FNoisedImageLatents.ReSize(FImageLatents);
+  end;
   FNoise.ReSize(Latents);
   FNoise.Copy(Latents);
 end;
@@ -115928,9 +116227,7 @@ end;
 
 procedure TStableDiffusionICLight.SetHighResStrength(Value: double);
 begin
-  if not ((Value > 0) and (Value <= 1)) then
-    ImportError(ClassName + ': highres strength ' + FloatToStr(Value) +
-      ' is outside (0, 1].');
+  CheckDenoiseStrength(ClassName + ': highres strength', Value);
   FHighResStrength := Value;
 end;
 
@@ -116060,15 +116357,9 @@ begin
   else FImageLatents.ReSize(0, 0, 0);
 end;
 
-procedure TStableDiffusionICLight.BeginDenoise(
-  Pipeline: TStableDiffusionPipeline; Latents: TNNetVolume;
-  TextSeqLen: integer);
+function TStableDiffusionICLight.DrawsSampleNoise(): boolean;
 begin
-  // IC-Light encodes the latent mode: the img2img sample noise stays unused.
-  FImageSampleNoise.ReSize(Latents.SizeX, Latents.SizeY, Latents.Depth);
-  FImageSampleNoise.Fill(0);
-  FHasSampleNoise := true;
-  inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Result := false;
 end;
 
 function TStableDiffusionICLight.DenoiseStrength(): double;
@@ -116098,8 +116389,7 @@ var
   SavedConditioner: TStableDiffusionConditioner;
   SavedStrength: double;
   Latents: TNNetVolume;
-  PassStepCount, HighResWidth, HighResHeight, ValuePos, MaxValuePos: integer;
-  HighResSeed: cardinal;
+  PassStepCount, HighResWidth, HighResHeight: integer;
 begin
   SavedConditioner := Pipeline.Conditioner;
   SavedStrength := FStrength;
@@ -116113,22 +116403,19 @@ begin
     Pipeline.Denoise(PromptEmbeds, Width, Height, PassStepCount, Latents);
     if FHighResScale > 0 then
     begin
-      HighResWidth := ICLightHighResSide(Width, FHighResScale,
+      HighResWidth := HighResSide(Width, FHighResScale,
         FHighResMultiple);
-      HighResHeight := ICLightHighResSide(Height, FHighResScale,
+      HighResHeight := HighResSide(Height, FHighResScale,
         FHighResMultiple);
-      Pipeline.DecodeLatents(Latents, Width, Height, Image);
-      // pytorch2numpy: the decoded image as bytes.
-      Image.Mul(255);
-      MaxValuePos := Image.Size - 1;
-      for ValuePos := 0 to MaxValuePos do
-        Image.FData[ValuePos] := Trunc(Image.FData[ValuePos]);
-      EncodeInitImage(Pipeline, Image, HighResWidth, HighResHeight);
+      Pipeline.StartHighResPass(Latents, Width, Height, HighResWidth,
+        HighResHeight, Seed, Image);
+      // Image has the highres size already: EncodeInitImage resizes nothing.
+      try
+        EncodeInitImage(Pipeline, Image, HighResWidth, HighResHeight);
+      finally
+        Pipeline.ReleaseVaeEncoder();
+      end;
       FStrength := FHighResStrength;
-      if Seed = High(cardinal) then HighResSeed := 0
-      else HighResSeed := Seed + 1;
-      Pipeline.MakeInitialLatents(HighResWidth, HighResHeight, HighResSeed,
-        Latents);
       Pipeline.Denoise(PromptEmbeds, HighResWidth, HighResHeight,
         ICLightStepCount(StepCount, FHighResStrength), Latents);
       Width := HighResWidth;
