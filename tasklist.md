@@ -5597,6 +5597,59 @@ patches named below were never applied to this tree.
             Diffusion path).
       - [ ] Behaviour change: a `VaeTileSize` that is not a multiple of the
             VAE scale factor now raises at `LoadComponents`, not at decode.
+- [ ] Stable Diffusion memory, second task (2026-12-15):
+      - [x] Step 1: attention maps only when read. Each UNet attention head
+            is a `TNNetScaledDotProductAttention`; its `SetPrevLayer` sized
+            `FAttn` (SeqLen x SeqLen FP32) per head, although the OpenCL flash
+            forward never uses it: about 2.9 GB at 512 x 512 and 14 GB at
+            768 x 768 by layer sizes. Now, for that exact class
+            (`AttentionWeightsSizedPerForward`), `SetPrevLayer` leaves `FAttn`
+            at 1 element; the host forwards (`Compute`, `ComputeOpenCL`) size
+            it first and, on an inference-only layer without
+            `KeepAttentionWeights`, `FreeUnreadAttentionWeights` collapses it
+            after the forward (the flash and tiled forwards collapse it too).
+            Trainable layers keep it for `Backpropagate`; SAG and
+            Prompt-to-Prompt set `KeepAttentionWeights` and keep theirs. The
+            subclasses and `TNNetFusedSDPA` size it as before. The
+            cross-attention map (`TNNetCrossAttention`, 77 x SeqLen per head,
+            about 66 MB at 512 x 512 for the 128 heads) was left alone.
+            Covered by `TestAttentionWeightsOnDemand`. Measured with the
+            StableDiffusion example on the Colab L4 (int8 UNet, OpenCL, seed
+            42, 25 steps, 512 x 512): peak host memory (`ru_maxrss`) 10.68 GB
+            before, 8.02 GB after; card peak 5494 MiB both; 54 s both; the
+            same picture byte for byte (the very first run of the unchanged
+            build, just after the web UI server stopped, gave pixels up to 1
+            level apart; a second run of that build matched the changed one).
+            512 -> 768 with the high res fix after the change: 13.32 GB host,
+            14736 MiB card, 124 s (one-shot run, no `--repeat`; the 20.3 GB
+            card peak above came from the kept-components path, `--repeat 2`,
+            20 steps, so the two are not comparable). Not measured: the web
+            UI. `Backpropagate` now reports through `FErrorProc` and skips
+            the backward when the map is smaller than the sequence needs (no
+            host forward since `SetPrevLayer` or `EndIncrementalDecode`, or
+            `SkipAttentionScores` on). Both cases of
+            `TestAttentionWeightsOnDemand` (CPU and OpenCL, flash path asserted
+            through `WillOpenCL` and `ForwardGPUCnt`) were compiled with
+            `-dOpenCL` and passed on the L4 (1/1 in 0.29 s).
+            `EnableTiledForward` with `KeepAttentionWeights` on now leaves a
+            1-element map after a tiled forward (no caller in the tree does
+            this).
+      - [ ] Open, not measured: the per-forward cost on the CPU. An
+            inference-only layer of the exact base class allocates its map
+            (zero-filled by `SetLength`), uses it and frees it on every host
+            forward. Paths that go there: the Whisper encoder (1500 frames),
+            the Bart / Marian / Pegasus stacks, ModernBert, EmbeddingGemma,
+            Moonshine, SeamlessM4T, BLIP, the per-head LLM builders on
+            forwards without the KV cache, the SD UNet and VAE attention on
+            CPU-only runs, and OpenCL forwards that cannot take the flash
+            kernel (`ComputeOpenCL`). A later remedy: one scratch map shared
+            per net.
+      - [ ] `TNNetFusedSDPA` still sizes `FAttn` for all its heads in
+            `SetPrevLayer` (LLM prefill on OpenCL does not read it).
+      - [ ] int8 UNet weights while reading the file (no FP32 build first).
+      - [ ] Card-side output sharing for the UNet and the VAE (see the
+            `ShareOpenCLOutputsByLiveness` item).
+      - [ ] Tiled VAE decode above 512, with smaller tiles on failure.
 - [ ] The page says nothing when the server process dies during a job. In the
       Stable Diffusion run above the kernel killed `WebUIServer`; the server
       log has no line about it, and the page kept showing the job as running
