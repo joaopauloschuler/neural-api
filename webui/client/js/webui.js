@@ -721,7 +721,7 @@
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
-    cutout: '#cutout', classify: '#classifiers/classify'
+    cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video'
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3

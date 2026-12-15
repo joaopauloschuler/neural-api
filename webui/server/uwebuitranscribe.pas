@@ -156,7 +156,7 @@ type
     function GenerateFailureText(const Reason: string): string; override;
     procedure Finished(); override;
   public
-    // ASettings carries the source (CheckAudioSourceRequest); the
+    // ASettings carries the source (CheckUploadSourceRequest); the
     // constructor takes its file out (TakeSourceFileSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
@@ -526,8 +526,9 @@ begin
   if Node <> nil then Settings.Add('language', Node.AsString)
   else Settings.Add('language', TJSONNull.Create());
   // Last: it takes the upload.
-  Result := CheckAudioSourceRequest(RequestObject, FUploads, 'transcribe',
-    'Transcribe', Settings, Source, Upload, Status, ErrorCode, ErrorText);
+  Result := CheckUploadSourceRequest(RequestObject, FUploads, wukAudio,
+    'transcribe', 'Transcribe', Settings, Source, Upload, Status, ErrorCode,
+    ErrorText);
   if not Result then FreeAndNil(Settings);
 end;
 

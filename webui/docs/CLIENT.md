@@ -257,6 +257,7 @@ Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
 | Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
+| Optional: `onStarted(body)` | Called with the body the server accepted, once the job started (Video Enlarge marks its upload as taken) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, showError(title, text),
@@ -575,6 +576,50 @@ from `info`. A saved file is named after the chosen file ("photo-enlarged.png").
 On the Models screen an entry with `bundled: true` shows "Part of the program"
 and no Download or Delete; `disk_state` `unusable` shows the entry's
 `unusable_message`.
+
+**Video mode** (`client/js/enlarge-video.js`). The screen section is
+`#enlarge-screen` (`data-screen="enlarge"`, no state of its own) with the h1,
+a two-link switch "Picture" (`#enlarge`) / "Video" (`#enlarge/video`;
+`aria-current="page"` on the shown one) and two parts, each with its own
+`data-screen-state`: `#screen-enlarge` (the picture screen above, unchanged)
+and `#screen-enlarge-video`. The script shows the part of the route on
+`webui:route` and hides both when another screen shows (the file choice takes
+drops and pastes only while its part is not hidden). The video part is a
+task screen (`createTaskScreen`, prefix `enlarge-video`, task `upscale`, kind
+`video_upscale`, `POST /api/upscale/video`) with a file choice
+(`createFileChoice`) whose `read` sends the file at once to
+`POST /api/uploads/video` (no local preview: no `blob:` URL) and keeps the
+server's facts, or its refusal sentence as the file's problem; a file above
+`limits.video.upload_bytes_max` is refused before sending. A new choice
+aborts the video still being sent (and sends again, up to 5 times a second
+apart, while the server's one video slot answers 429); "Cancel sending"
+(`#enlarge-video-cancel-send`, shown while sending) aborts it and clears the
+choice. An upload that is replaced, cleared, arrives after another choice,
+or is left behind (another screen or mode, the page closed: `keepalive`
+fetch) is deleted with `DELETE /api/uploads/<id>`, unless a started job took
+it; the upload counts as taken only when the server accepted the start (the
+task screen's new optional `onStarted(body)`), so a refused start sends the
+same upload id again. The progress text is not a live region here: the page
+announces "Enlarging the video: Frame 1 of 72." at the first frame, then the
+frame text at most once a minute, and the end as the other screens. The choice shows
+"256 × 144 · 0:01 · 24 frames at 24 frames a second · with sound · becomes
+512 × 288" and, before Start, the note "A video takes long: each of its 24
+frames is enlarged as one picture of 256 × 144, so it takes about 24 times as
+long as Image Enlarge takes for one such picture." The new file-choice hook
+`takeUpload(item)` gives that upload's id to the first Start; a later Start
+sends the file again. Progress is the job's `detail` ("Frame 12 of 72") and
+its ETA; under Stop: "Stop ends the enlarging; nothing of this video is
+kept." The result is a `<video controls>` (`src` the output's `/files/` URL,
+`poster` its `poster_url`; CSP `media-src 'self'` covers the video and
+`img-src 'self'` the poster) with "Save video" ("clip-enlarged.mp4") and
+Delete (a result above 2 GB hides Save and names its file in the data
+folder, since `/files/` sends such a file only by ranges); the recent list uses
+`tpl-video-card` (poster, name, size and length). The model's state comes from
+the `webui:checkpoint` event of `#screen-enlarge` (unusable: "Video Enlarge
+cannot run." and the model's sentence); `ffmpeg.video_unavailable_text`
+(`webui.onSystem`) disables "Choose a video" and drops with its sentence in
+`#enlarge-video-choose-reason`. `video_upscale` jobs link to `#enlarge/video`
+in the Activity panel.
 
 ## Cut Out
 

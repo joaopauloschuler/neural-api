@@ -404,12 +404,50 @@ while the output's sidecar exists (a `DELETE` during the encode leaves
 nothing). The MP3 is an `<id>.*` file, so delete, cap and start-up clean-up
 need no change. An encode of a clip these features make takes well under a
 second, so no job and no lane is used and nothing waits behind a model job.
-For V3 to V5 (video): reuse `TWebUIFfmpeg` and `TWebUIFfmpegRun` from a
-compute job (frames out, a routine per frame, frames in), with
-`SetCancelTarget(@Run.Cancel)` and a time limit derived from the clip's
-length; give each input with `FfmpegInputArguments` and a fixed demuxer
-(`mov` for MP4) and add an encoder check like `HasMp3Encoder` for the video
-encoder used.
+`TWebUIFfmpeg` also checks `libx264`, `aac` and the `ffprobe` beside the
+ffmpeg (`ProbePath`, `VideoUnavailableText`). A run can be piped
+(`TWebUIFfmpegRun.Start` instead of `Execute`): stdin and stdout are the
+caller's (`ReadStdout`, `WriteStdin`, `CloseStdin`; the stdin pipe is
+non-blocking on Unix, so neither call ever blocks: 0 means "not now"),
+stderr is read apart by `Service` (which also applies the time limit,
+`RestartTimeLimit`, and the stop), `Wait` ends it. Freeing a run that still
+runs kills it. `CreateWithFlags` runs another program of the installation
+(ffprobe) with its own fixed flags.
+
+**Video Enlarge and the frame loop (`server/uwebuivideo.pas`)**:
+`TWebUIVideoProber` (a `TWebUIVideoProbe` of `uwebuiuploads`, so the upload
+store calls it without knowing ffmpeg) runs ffprobe on a stored upload (a
+piped run: stdout only; `StopCheck` makes it stoppable from a job) and fills
+`TWebUIVideoInfo` (upright size, frame rate as N/D, frame count, seconds,
+rotation, stream indexes, sound codec, sample aspect ratio), every number
+range-checked, or raises the refusal; its limits are fields, so the selftest
+lowers them. `TWebUIStopCheck` moved to `uwebuijobs`. The frame loop's
+failures all go through `Fail`: after a Stop they raise `EWebUIJobCancelled`
+(the job ends cancelled), else `EWebUIOutputError`. A route that is off
+(Video uploads without ffmpeg) sets `OffText` in its `TWebUIBodyRule`, so it
+is refused before the body is read; `TWebUIJobList.ActiveCount(Kind)`
+bounds the video jobs. `TWebUIVideoFrameLoop` is the
+shared part of V3 to V5: `Create(Ffmpeg, Video, Info, OutWidth, OutHeight,
+MaxFrames, OutFile, StopCheck)`, optional `OutFrameRate` (V4 writes its
+higher rate here before `Start`), `Start` (two piped runs: the frame reader
+and the H.264 encoder, which also takes the sound from the upload),
+`ReadFrame(Volume): boolean` (one frame as a `TNNetVolume` of W × H × 3,
+values 0..255, the layout `TWebUIUpscaler.Upscale` reads), `WriteFrame(Volume)`
+(rounded and clamped), `Finish`; freeing it before `Finish` ends both runs.
+The caller's loop decides how many frames it writes per frame read, so V4
+(RIFE) keeps the previous frame and writes frame, middle frames, ...; V5
+(RVM) keeps its recurrent state in its own job across `ReadFrame` calls and
+resets it per job (one job is one video). Frames never touch the disk.
+`TWebUIVideoUpscaleJob` (a `TWebUIImageSourceJob` with extension `mp4`, the
+checkpoint class and session of Image Enlarge through `CreateUpscaleSession`,
+so the loaded model is shared with the picture mode) re-probes the upload,
+reads, enlarges with `TWebUIUpscaler.Upscale` and writes each frame
+(`ReportStep` per frame: "Frame N of M"; the tile callback checks Stop), saves
+the first enlarged frame as the `poster` companion, and finishes. The
+upload store got `wukVideo`, `AddVideo(Data, Prober)` (box check, write,
+probe; a refusal from the writer is passed on by `Keep`),
+`CheckUploadSourceRequest` (the audio-only check, now for any kind) and
+`TWebUIAttachmentKind` (image and sound only, for chat attachments).
 
 **Image (`server/uwebuiimage.pas`)**: `TWebUIImageFeature` serves
 `POST /api/image`; `CheckImageRequest` holds the checks. One job class,
@@ -465,7 +503,7 @@ and Classify. `limits.edit` of the details reply is added by
 `TWebUITranscribeFeature` serves `POST /api/transcribe` for the entries of
 task `transcribe` (family `whisper`). It checks the model
 (`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, then
-the source with `CheckAudioSourceRequest`, last because it takes the upload.
+the source with `CheckUploadSourceRequest`, last because it takes the upload.
 The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
 and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,
 `/api/uploads/audio`), a body slot, an extension and the check that runs on

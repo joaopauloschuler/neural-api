@@ -117,6 +117,10 @@ type
     WrongTypeText: string;    // the 415 sentence; '' = one naming the types
     IncompleteText: string;   // 400 body_incomplete: the sender stopped early
     TooSlowText: string;      // 408 request_timeout: MaxBodyMs or a pause passed
+    // A route that is off: every request gets OffStatus, OffCode and OffText
+    // before its body is read ('' = on).
+    OffText, OffCode: string;
+    OffStatus: integer;
   end;
 
   // How the body of a request arrived.
@@ -800,6 +804,7 @@ begin
   else if (Extension = '.jpg') or (Extension = '.jpeg') then Result := 'image/jpeg'
   else if Extension = '.wav' then Result := 'audio/wav'
   else if Extension = '.mp3' then Result := 'audio/mpeg'
+  else if Extension = '.mp4' then Result := 'video/mp4'
   else if Extension = '.ico' then Result := 'image/x-icon'
   else if Extension = '.txt' then Result := 'text/plain; charset=utf-8'
   else Result := 'application/octet-stream';
@@ -891,7 +896,14 @@ begin
       exit;
     end;
     BodyBytes := LastByte - FirstByte + 1;
-    // fcl-web 3.2.2 keeps Content-Length in an Integer.
+    // fcl-web 3.2.2 keeps Content-Length in an Integer: a range beyond 2 GiB
+    // gets its first 2 GiB less a byte, as a partial answer may (a video
+    // element then asks for the rest); a whole file beyond it is refused.
+    if (BodyBytes > High(longint)) and (RangeKind = brkRange) then
+    begin
+      BodyBytes := High(longint);
+      LastByte := FirstByte + BodyBytes - 1;
+    end;
     if BodyBytes > High(longint) then
     begin
       SendPlainText(AResponse, 500, 'This file is larger than 2 GiB, which' +
@@ -1253,6 +1265,8 @@ begin
       [rfReplaceAll]) + '; this one was addressed to "' +
       ARequest.Host + '". Open http://127.0.0.1:' + IntToStr(Options.Port) +
       '/ instead.', ''));
+  if Rule.OffText <> '' then
+    Exit(Refuse(Rule.OffStatus, Rule.OffText, Rule.OffCode));
   // fcl-web reads Content-Length with StrToIntDef ("$10", "+5", 32 bits):
   // only plain digits pass, and the larger of both readings is checked.
   LengthText := Trim(ARequest.GetFieldByName('Content-Length'));

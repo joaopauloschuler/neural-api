@@ -18,6 +18,7 @@ are relative to the `webui/` folder.
 - [Trained classifiers](#trained-classifiers)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
+- [Uploaded videos](#uploaded-videos)
 
 ## Who can reach the program
 
@@ -353,8 +354,10 @@ follows a redirect to another host; see
 (`server/uwebuiffmpeg.pas`) found at start, given by `--ffmpeg` or found on
 the `PATH` of the server (the person who starts the server chooses both; on
 the `PATH` only absolute folders count, and only a file this user may run).
-It runs twice at start (`-version`, `-encoders`) and once per MP3
-(`POST /api/outputs/<kind>/<id>/mp3`). `TWebUIFfmpegRun` gives the program
+It runs twice at start (`-version`, `-encoders`), once per MP3
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video (below);
+`ffprobe` from the same folder runs once at start (`-version`) and on each
+video. `TWebUIFfmpegRun` gives the program
 an argument list through `TProcess.Parameters`: no shell, no command string,
 so no quoting, splitting or `$(...)` happens to any argument. The MP3 run is,
 in this order:
@@ -422,3 +425,93 @@ the run is built for a hostile file:
 **Paths sent to the page.** `GET /api/system` has the path of the ffmpeg
 used, as it already has the data and checkpoint folders.
 
+## Uploaded videos
+
+The request, its limits and its answers are in
+[`API.md`](API.md#post-apiuploadsvideo). A video is the one file ffmpeg reads
+that this program did not write, so it is treated as hostile; every rule of
+[The program ffmpeg](#the-program-ffmpeg) applies, and these runs are made
+(`server/uwebuiffmpeg.pas`: `FfprobeVideoArguments`,
+`FfmpegRawFramesOutArguments`, `FfmpegH264FromRawFramesArguments`).
+
+**Before any program reads it.** The body is refused while it arrives when
+its `Content-Length` is above 512 MiB (413, nothing read), and the bytes must
+be a QuickTime box structure (`CheckUploadedVideo`: first box `ftyp`,
+`moov`, `mdat`, `free`, `skip`, `wide` or `pnot`; every top-level box with a
+printable type, a size inside the file, at most 100,000 boxes, exactly one
+`moov`); a text file named `.mp4` is refused there. The bytes are then
+written as `<uploads>/<id>.mp4.tmp`, a name the server made.
+
+**ffprobe** (60 s limit; its stdout only, stderr read apart, so a warning
+never spoils the JSON; an answer above 4 MiB is refused as damaged; the JSON
+is parsed with the nesting check of every request body; Stop ends it):
+
+```
+-hide_banner -loglevel error
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4.tmp
+-show_streams -show_format -of json
+```
+
+**The frame reader** (frames as raw RGB on stdout; ffmpeg turns them upright
+as the rotation says; `fps=N/D` repeats or drops frames to the fixed rate;
+the scale to the server's own W:H makes every frame exactly the size the
+reader expects, even in a file whose frames change size; at most
+`frames_max` + 1 frames, so a file longer than its index said is stopped and
+refused):
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4
+-map 0:<video stream index> -an -sn -dn
+-vf fps=<N>/<D>,scale=<W>:<H>:flags=bicubic,setsar=1,format=rgb24
+-frames:v <frames_max + 1> -f rawvideo -pix_fmt rgb24 pipe:1
+```
+
+**The encoder** (raw RGB frames from the server on stdin; the sound stream is
+the only thing it reads of the upload):
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-f rawvideo -pixel_format rgb24 -video_size <W>x<H> -framerate <N>/<D> -i pipe:0
+-t <frames × D / N in microseconds>us -protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4   (only with sound)
+-map 0:v:0 -map 1:<sound stream index> -c:a copy | -c:a aac -b:a 192k  (only with sound)
+-map_metadata -1 -map_chapters -1
+-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=<n>/<d>
+-c:v libx264 -preset medium -crf 18 -colorspace bt709 -color_primaries bt709
+-color_trc bt709 -color_range tv -movflags +faststart
+-f mp4 -y file:<outputs>/video_upscale/<id>.mp4.tmp
+```
+
+Every value in these lists is a number the server computed from ffprobe's
+answer (stream indexes, sizes, the frame rate and the sample aspect ratio as
+two integers each), a fixed word, or a path the server made; the file name
+the user chose is never in an argument. ffprobe's answer is data: every
+number is range-checked before it becomes an integer (stream index 0..65535,
+sides up to 1,000,000, frame and pixel-shape fractions of positive integers,
+pixel shape up to 10000:1, rotation within ±360, frames and seconds clamped
+just above their limits; a NaN, a negative or a non-number is "damaged"),
+then the limits apply (1 to 120 frames a second, the picture limits of Image
+Enlarge, 600 s, 36,000 frames) before any frame is read, and the frame loop
+reads exactly width × height × 3 bytes per frame into a buffer of that size.
+Any other failure while reading the answer is refused as `video_not_read`.
+
+**Pipes.** The server reads the frame reader's stdout and writes the
+encoder's stdin itself; each child's stderr is read apart and only its last
+8 KiB kept. The encoder's stdin is non-blocking on Unix, and while it waits on
+one program the server keeps reading both stderr streams, so neither program
+can stall the other. What ends the runs: a step that waits more than 300 s
+(`csWebUIVideoStepTimeLimitMs`) gets SIGTERM, then SIGKILL 2 s later, and
+fails with ffmpeg's sentence; on Stop, and on any failure of the job (a
+model error, a refused frame), the job frees the loop, which sends SIGKILL to
+each run still going and waits for it to end (no SIGTERM first: nothing of
+the output is kept). SIGPIPE is ignored by the program from its start
+(`IgnoreBrokenPipes` in `WebUIServer.lpr`, before the selftest too), so a
+write to an encoder that ended is an error sentence, not the end of the
+server. No frame is written to disk: the only files are the
+upload, the output's `.tmp` and its poster's `.tmp`, deleted on failure and
+Stop, and at start (`*.tmp` of the outputs, every upload).
+
+**What stays a risk.** ffmpeg's and ffprobe's H.264, HEVC, AAC and other
+decoders run on the uploaded bytes; a fault in one runs as the server's
+user (a separate process, so not inside the server's memory). Keep ffmpeg
+updated from the system's packages.

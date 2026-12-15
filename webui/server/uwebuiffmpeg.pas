@@ -22,12 +22,16 @@ Coded by Claude (AI).
 *)
 
 
-// uwebuiffmpeg -- the program ffmpeg, called by command line (no linking):
-//   TWebUIFfmpeg        found once at start (--ffmpeg, else the PATH), its
-//                       version and whether it has the MP3 encoder libmp3lame;
+// uwebuiffmpeg -- the programs ffmpeg and ffprobe, called by command line (no
+// linking):
+//   TWebUIFfmpeg        found once at start (--ffmpeg, else the PATH; ffprobe
+//                       beside it), its version and whether it has the
+//                       encoders libmp3lame (MP3), libx264 (H.264) and aac;
 //   TWebUIFfmpegRun     one run: an argument list given to the process
 //                       directly (no shell), stdin closed, the output read
 //                       and bounded, a time limit, Cancel, a failure sentence;
+//                       or piped (Start): stdin and stdout are the caller's
+//                       (raw frames), stderr is read and bounded;
 //   TWebUIFfmpegFeature the "ffmpeg" field of GET /api/system and
 //                       POST /api/outputs/<kind>/<id>/mp3 (an MP3 kept beside
 //                       a stored WAV output, made once).
@@ -40,11 +44,21 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, process, fpjson, fphttpserver, neuralchathttp,
-  uwebuihttp, uwebuioutputs;
+  uwebuihttp, uwebuijobs, uwebuioutputs;
 
 const
   // ffmpeg's MP3 encoder (LAME); some builds leave it out.
   csWebUIMp3EncoderName = 'libmp3lame';
+  // The H.264 encoder Video Enlarge needs (browsers play H.264 in MP4), and
+  // the AAC encoder for a sound that MP4 cannot take as it is.
+  csWebUIH264EncoderName = 'libx264';
+  csWebUIAacEncoderName = 'aac';
+  // x264's quality (constant rate factor; 18 keeps the enlarged fine detail,
+  // x264's default 23 smooths it) and its default speed preset.
+  csWebUIVideoH264Crf = '18';
+  csWebUIVideoH264Preset = 'medium';
+  // A sound MP4 cannot take as it is becomes AAC at this rate.
+  csWebUIVideoAacBitrate = '192k';
   // A hung ffmpeg is stopped after this. The longest WAV the features make
   // (Speak: 2000 characters at half speed, a few minutes) encodes in seconds.
   csWebUIMp3TimeLimitMs = 300 * 1000;
@@ -56,34 +70,44 @@ const
   csWebUIFfmpegProbeOutputBytes = 4 * 1024 * 1024;
   // After SIGTERM a run waits this long for the program, then sends SIGKILL.
   csWebUIFfmpegTermWaitMs = 2000;
+  // The global flags of every ffprobe run: no banner, only errors.
+  csWebUIFfprobeGlobalFlags: array[0..2] of string = ('-hide_banner',
+    '-loglevel', 'error');
 
 type
-  TWebUIStopCheck = function(): boolean of object;
-
   // The ffmpeg program this run of the server uses; read-only after Create.
   TWebUIFfmpeg = class(TObject)
   private
     FPath: string;              // absolute; '' when none can be used
     FVersion: string;           // "6.1.1-3ubuntu5"; '' when it did not run
-    FHasMp3Encoder: boolean;
+    FProbePath: string;         // ffprobe beside FPath; '' when none can be used
+    FHasMp3Encoder, FHasH264Encoder, FHasAacEncoder: boolean;
     FUnavailableText: string;   // why it cannot be used; '' when it can
     FMp3UnavailableText: string;
+    FVideoUnavailableText: string;
+    // "The ffmpeg on this computer (...) cannot make Things: it was built
+    // without EncoderWords EncoderName. Install ...".
+    function MissingEncoderText(const Things, EncoderWords,
+      EncoderName: string): string;
   public
     // OptionPath: --ffmpeg ('' = search SearchPath, the PATH's folder list).
-    // Runs ffmpeg -version and -encoders; never raises.
+    // Runs ffmpeg -version and -encoders, ffprobe -version; never raises.
     constructor Create(const OptionPath, SearchPath: string);
     function IsAvailable(): boolean;
-    // The start-up line: found (path, version, MP3 encoder) or what is off.
+    // The start-up line: found (path, version, encoders, ffprobe) or what is off.
     function StartLine(): string;
-    // {"available", "version", "path", "mp3_encoder", "unavailable_text",
-    //  "mp3_unavailable_text"}; caller frees.
+    // GET /api/system "ffmpeg" (docs/API.md); caller frees.
     function StatusJSON(): TJSONObject;
     property Path: string read FPath;
     property Version: string read FVersion;
+    property ProbePath: string read FProbePath;
     property HasMp3Encoder: boolean read FHasMp3Encoder;
     property UnavailableText: string read FUnavailableText;
     // '' when MP3 files can be made, else the sentence of the refusal.
     property Mp3UnavailableText: string read FMp3UnavailableText;
+    // '' when videos can be read (ffprobe) and made (libx264, aac), else the
+    // sentence of the refusal.
+    property VideoUnavailableText: string read FVideoUnavailableText;
   end;
 
   // One run of the program at ExePath: a fixed set of global flags plus
@@ -96,23 +120,56 @@ type
     FCancelRequested: longint;
     FOutput: string;
     FIsTimedOut, FIsCancelled: boolean;
+    FChild: TProcess;           // nil before Start and after Wait
+    FIsPiped: boolean;
+    FIsStopping: boolean;       // SIGTERM sent; SIGKILL at FStopTick
+    FStopTick: QWord;           // the time limit, then the SIGKILL time
+    FBuffer: string;
     procedure KeepOutput(const Chunk: string);
     // OnForkEvent: in the child, between fork and exec.
     procedure CloseInheritedFiles(Sender: TObject);
+    // Starts the child (piped: stdin and stdout apart from stderr); false with
+    // FailureText when it could not be started.
+    function StartChild(const What, Advice: string; AIsPiped: boolean;
+      out FailureText: string): boolean;
+    // What the program wrote to the kept stream (stderr when piped) into Output.
+    procedure ReadAvailableOutput();
   public
     // Polled during the run; true stops it as a cancel (nil: none).
     StopCheck: TWebUIStopCheck;
     // The last bytes of the output kept (default csWebUIFfmpegKeptOutputBytes).
     KeptOutputBytes: integer;
+    // Global flags of ffmpeg before Arguments.
     constructor Create(const AExePath: string; const Arguments: array of string;
       ATimeLimitMs: integer);
+    // GlobalFlags instead of ffmpeg's (ffprobe takes other ones).
+    constructor CreateWithFlags(const AExePath: string; const GlobalFlags,
+      Arguments: array of string; ATimeLimitMs: integer);
     destructor Destroy; override;
     // True when the program exited by itself with code 0; else false with
     // FailureText: What ('The MP3 was not made'), the cause and Advice.
     function Execute(const What, Advice: string; out FailureText: string): boolean;
+    // Piped run: starts the program with its stdin and stdout for ReadStdout
+    // and WriteStdin; Wait ends it. False with FailureText when not started.
+    function Start(const What, Advice: string; out FailureText: string): boolean;
+    // Reads stderr, then applies Cancel, StopCheck and the time limit
+    // (SIGTERM, SIGKILL 2 s later). Call it while waiting on the program.
+    procedure Service();
+    // The time limit counts again from now (a piped run's wait for one step).
+    procedure RestartTimeLimit();
+    // Up to Count bytes of stdout without blocking: how many, 0 when none is
+    // there yet, -1 at its end.
+    function ReadStdout(var Buffer; Count: integer): integer;
+    // Up to Count bytes to stdin without blocking (Unix): how many, 0 when the
+    // pipe is full, -1 when the program no longer reads.
+    function WriteStdin(const Buffer; Count: integer): integer;
+    procedure CloseStdin();
+    // Waits for the end of a started run (stdout read and dropped meanwhile);
+    // the result and FailureText as Execute's.
+    function Wait(const What, Advice: string; out FailureText: string): boolean;
     // Any thread: stops the running program (a job's cancel target).
     procedure Cancel();
-    // stdout and stderr together, at most the last KeptOutputBytes.
+    // stdout and stderr together (piped: stderr), at most the last KeptOutputBytes.
     property Output: string read FOutput;
     property IsCancelled: boolean read FIsCancelled;
   end;
@@ -149,11 +206,25 @@ function FfmpegInputArguments(const Demuxer, FileName: string): TStringArray;
 function FfmpegOutputArguments(const Muxer, FileName: string): TStringArray;
 // The MP3 arguments for WavFileName to Mp3TempName (VBR quality 2).
 function FfmpegMp3Arguments(const WavFileName, Mp3TempName: string): TStringArray;
+// ffprobe's arguments: the streams and the container of the MP4/MOV FileName
+// as JSON on stdout.
+function FfprobeVideoArguments(const FileName: string): TStringArray;
+// Stream StreamIndex of the MP4/MOV FileName, upright, at FrameRate ("N/D"),
+// as at most MaxFrames raw RGB frames of exactly Width x Height on stdout.
+function FfmpegRawFramesOutArguments(const FileName: string;
+  StreamIndex: integer; const FrameRate: string; Width, Height,
+  MaxFrames: integer): TStringArray;
+// Raw RGB frames from stdin, and the first SoundSeconds ("1000000us") of the
+// sound AudioStreamIndex (-1: none) of SoundFileName, into the MP4 OutFileName.
+function FfmpegH264FromRawFramesArguments(Width, Height: integer;
+  const FrameRate, SampleAspect, SoundFileName, SoundSeconds: string;
+  AudioStreamIndex: integer; IsSoundCopied: boolean;
+  const OutFileName: string): TStringArray;
 
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF}{$IFDEF LINUX} syscall,{$ENDIF} uwebuijobs;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}{$IFDEF LINUX} syscall,{$ENDIF} Math, pipes;
 
 const
   // Before every caller's arguments: no banner, no reading of stdin, no
@@ -210,6 +281,62 @@ begin
     FfmpegOutputArguments('mp3', Mp3TempName)]);
 end;
 
+function FfprobeVideoArguments(const FileName: string): TStringArray;
+begin
+  Result := JoinArrays([FfmpegInputArguments('mov', FileName),
+    TStringArray.Create('-show_streams', '-show_format', '-of', 'json')]);
+end;
+
+function FfmpegRawFramesOutArguments(const FileName: string;
+  StreamIndex: integer; const FrameRate: string; Width, Height,
+  MaxFrames: integer): TStringArray;
+begin
+  // The scale fixes every frame's size even where the stream changes its own,
+  // so the reader never falls out of step with the bytes.
+  Result := JoinArrays([FfmpegInputArguments('mov', FileName),
+    TStringArray.Create('-map', '0:' + IntToStr(StreamIndex), '-an', '-sn',
+      '-dn', '-vf', 'fps=' + FrameRate + ',scale=' + IntToStr(Width) + ':' +
+      IntToStr(Height) + ':flags=bicubic,setsar=1,format=rgb24', '-frames:v',
+      IntToStr(MaxFrames), '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1')]);
+end;
+
+function FfmpegH264FromRawFramesArguments(Width, Height: integer;
+  const FrameRate, SampleAspect, SoundFileName, SoundSeconds: string;
+  AudioStreamIndex: integer; IsSoundCopied: boolean;
+  const OutFileName: string): TStringArray;
+var
+  SoundInput, SoundOutput: TStringArray;
+begin
+  SoundInput := nil;
+  SoundOutput := nil;
+  if AudioStreamIndex >= 0 then
+  begin
+    // -t on the sound's input, not -shortest: ffmpeg 6.1's -shortest drops
+    // the last frame of the picture.
+    SoundInput := JoinArrays([TStringArray.Create('-t', SoundSeconds),
+      FfmpegInputArguments('mov', SoundFileName)]);
+    SoundOutput := TStringArray.Create('-map', '1:' + IntToStr(AudioStreamIndex),
+      '-c:a', 'copy');
+    if not IsSoundCopied then
+      SoundOutput := TStringArray.Create('-map', '1:' +
+        IntToStr(AudioStreamIndex), '-c:a', csWebUIAacEncoderName, '-b:a',
+        csWebUIVideoAacBitrate);
+  end;
+  // BT.709 limited-range 4:2:0, tagged so (what browsers expect of H.264),
+  // the upload's pixel shape kept; none of its metadata or chapters.
+  Result := JoinArrays([TStringArray.Create('-f', 'rawvideo',
+    '-pixel_format', 'rgb24', '-video_size', IntToStr(Width) + 'x' +
+    IntToStr(Height), '-framerate', FrameRate, '-i', 'pipe:0'), SoundInput,
+    TStringArray.Create('-map', '0:v:0'), SoundOutput,
+    TStringArray.Create('-map_metadata', '-1', '-map_chapters', '-1',
+      '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=' +
+      SampleAspect,
+      '-c:v', csWebUIH264EncoderName, '-preset', csWebUIVideoH264Preset,
+      '-crf', csWebUIVideoH264Crf, '-colorspace', 'bt709', '-color_primaries',
+      'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags',
+      '+faststart'), FfmpegOutputArguments('mp4', OutFileName)]);
+end;
+
 // The last line of Text that is not empty, at most 300 characters.
 function LastOutputLine(const Text: string): string;
 var
@@ -236,6 +363,12 @@ end;
 
 constructor TWebUIFfmpegRun.Create(const AExePath: string;
   const Arguments: array of string; ATimeLimitMs: integer);
+begin
+  CreateWithFlags(AExePath, csGlobalFlags, Arguments, ATimeLimitMs);
+end;
+
+constructor TWebUIFfmpegRun.CreateWithFlags(const AExePath: string;
+  const GlobalFlags, Arguments: array of string; ATimeLimitMs: integer);
 var
   ArgPos: integer;
 begin
@@ -244,12 +377,26 @@ begin
   FTimeLimitMs := ATimeLimitMs;
   KeptOutputBytes := csWebUIFfmpegKeptOutputBytes;
   FArguments := TStringList.Create;
-  for ArgPos := 0 to High(csGlobalFlags) do FArguments.Add(csGlobalFlags[ArgPos]);
+  for ArgPos := 0 to High(GlobalFlags) do FArguments.Add(GlobalFlags[ArgPos]);
   for ArgPos := 0 to High(Arguments) do FArguments.Add(Arguments[ArgPos]);
 end;
 
 destructor TWebUIFfmpegRun.Destroy;
 begin
+  // A piped run its caller left (Stop, a failure): ended, never left running.
+  if FChild <> nil then
+  begin
+    if FChild.Running then
+    begin
+      {$IFDEF UNIX}
+      fpKill(FChild.ProcessID, SIGKILL);
+      {$ELSE}
+      FChild.Terminate(1);
+      {$ENDIF}
+      FChild.WaitOnExit();
+    end;
+    FChild.Free;
+  end;
   FArguments.Free;
   inherited Destroy;
 end;
@@ -288,98 +435,191 @@ begin
 end;
 {$ENDIF}
 
+function TWebUIFfmpegRun.StartChild(const What, Advice: string;
+  AIsPiped: boolean; out FailureText: string): boolean;
+var
+  EnvPos: integer;
+begin
+  FailureText := '';
+  FOutput := '';
+  FIsTimedOut := false;
+  FIsCancelled := false;
+  FIsStopping := false;
+  FIsPiped := AIsPiped;
+  SetLength(FBuffer, 4096);
+  FChild := TProcess.Create(nil);
+  FChild.Executable := FExePath;
+  FChild.Parameters.Assign(FArguments);
+  // Not piped: one pipe for both streams, read in one loop, so a full pipe
+  // never blocks the program.
+  if FIsPiped then FChild.Options := [poUsePipes, poNoConsole]
+  else FChild.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
+  FChild.OnForkEvent := @CloseInheritedFiles;
+  FChild.Environment.Add('LC_ALL=C');
+  for EnvPos := 0 to High(csKeptEnvironment) do
+    if GetEnvironmentVariable(csKeptEnvironment[EnvPos]) <> '' then
+      FChild.Environment.Add(csKeptEnvironment[EnvPos] + '=' +
+        GetEnvironmentVariable(csKeptEnvironment[EnvPos]));
+  try
+    FChild.Execute();
+  except
+    on E: Exception do
+    begin
+      FreeAndNil(FChild);
+      FailureText := Format('%s: the program %s could not be started (%s).',
+        [What, FExePath, E.Message]) + Advice;
+      Exit(false);
+    end;
+  end;
+  if FIsPiped then
+  begin
+    {$IFDEF UNIX}
+    // WriteStdin never blocks: a full pipe returns 0 and the caller reads
+    // stderr meanwhile.
+    fpFcntl(FChild.Input.Handle, F_SETFL, fpFcntl(FChild.Input.Handle,
+      F_GETFL) or O_NONBLOCK);
+    {$ENDIF}
+  end
+  else FChild.CloseInput();
+  RestartTimeLimit();
+  Result := true;
+end;
+
+procedure TWebUIFfmpegRun.ReadAvailableOutput();
+var
+  Stream: TInputPipeStream;
+  ReadCount: integer;
+begin
+  if FIsPiped then Stream := FChild.Stderr else Stream := FChild.Output;
+  while Stream.NumBytesAvailable > 0 do
+  begin
+    ReadCount := Stream.Read(FBuffer[1], Length(FBuffer));
+    if ReadCount <= 0 then break;
+    KeepOutput(Copy(FBuffer, 1, ReadCount));
+  end;
+end;
+
+procedure TWebUIFfmpegRun.RestartTimeLimit();
+begin
+  if not FIsStopping then
+    FStopTick := GetTickCount64() + QWord(FTimeLimitMs);
+end;
+
+procedure TWebUIFfmpegRun.Service();
+begin
+  if FChild = nil then exit;
+  ReadAvailableOutput();
+  if not FIsStopping then
+  begin
+    if (InterLockedExchangeAdd(FCancelRequested, 0) <> 0) or
+      (Assigned(StopCheck) and StopCheck()) then FIsCancelled := true
+    else if GetTickCount64() > FStopTick then FIsTimedOut := true;
+    if FIsCancelled or FIsTimedOut then
+    begin
+      FIsStopping := true;
+      FStopTick := GetTickCount64() + csWebUIFfmpegTermWaitMs;
+      {$IFDEF UNIX}
+      // ffmpeg ends at its next step on SIGTERM; SIGKILL follows below.
+      fpKill(FChild.ProcessID, SIGTERM);
+      {$ELSE}
+      FChild.Terminate(1);
+      {$ENDIF}
+    end;
+  end
+  {$IFDEF UNIX}
+  else if GetTickCount64() > FStopTick then
+  begin
+    fpKill(FChild.ProcessID, SIGKILL);
+    FStopTick := High(QWord);
+  end
+  {$ENDIF};
+end;
+
+function TWebUIFfmpegRun.Start(const What, Advice: string;
+  out FailureText: string): boolean;
+begin
+  Result := StartChild(What, Advice, true, FailureText);
+end;
+
+function TWebUIFfmpegRun.ReadStdout(var Buffer; Count: integer): integer;
+var
+  AvailableCount: integer;
+begin
+  // Running first: what the program wrote before it ended is still readable.
+  if FChild.Running then Result := 0 else Result := -1;
+  AvailableCount := FChild.Output.NumBytesAvailable;
+  if AvailableCount > 0 then
+    Result := FChild.Output.Read(Buffer, Min(Count, AvailableCount));
+end;
+
+function TWebUIFfmpegRun.WriteStdin(const Buffer; Count: integer): integer;
+begin
+  if FChild.Input = nil then Exit(-1);
+  {$IFDEF UNIX}
+  Result := fpWrite(FChild.Input.Handle, Buffer, Count);
+  if Result < 0 then
+  begin
+    if fpGetErrno() = ESysEAGAIN then Result := 0 else Result := -1;
+  end;
+  {$ELSE}
+  // Blocking; ffmpeg's few error lines fit the stderr pipe meanwhile.
+  try
+    Result := FChild.Input.Write(Buffer, Count);
+  except
+    Result := -1;
+  end;
+  {$ENDIF}
+end;
+
+procedure TWebUIFfmpegRun.CloseStdin();
+begin
+  if (FChild <> nil) and (FChild.Input <> nil) then FChild.CloseInput();
+end;
+
 function TWebUIFfmpegRun.Execute(const What, Advice: string;
   out FailureText: string): boolean;
-var
-  Child: TProcess;
-  Buffer: string;
-  StopTick: QWord;
-  ReadCount, EnvPos, ExitCode: integer;
-  IsStopping, IsSignalled: boolean;
+begin
+  Result := StartChild(What, Advice, false, FailureText) and
+    Wait(What, Advice, FailureText);
+end;
 
-  procedure ReadAvailable();
+function TWebUIFfmpegRun.Wait(const What, Advice: string;
+  out FailureText: string): boolean;
+var
+  ExitCode: integer;
+  IsSignalled: boolean;
+
+  function HasPendingOutput(): boolean;
   begin
-    while Child.Output.NumBytesAvailable > 0 do
-    begin
-      ReadCount := Child.Output.Read(Buffer[1], Length(Buffer));
-      if ReadCount <= 0 then break;
-      KeepOutput(Copy(Buffer, 1, ReadCount));
-    end;
+    Result := (FChild.Output.NumBytesAvailable > 0) or (FIsPiped and
+      (FChild.Stderr.NumBytesAvailable > 0));
   end;
 
 begin
   Result := false;
   FailureText := '';
-  FOutput := '';
-  FIsTimedOut := false;
-  FIsCancelled := false;
   IsSignalled := false;
-  SetLength(Buffer, 4096);
-  Child := TProcess.Create(nil);
   try
-    Child.Executable := FExePath;
-    Child.Parameters.Assign(FArguments);
-    // One pipe for both streams: read in one loop, no deadlock on a full pipe.
-    Child.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
-    Child.OnForkEvent := @CloseInheritedFiles;
-    Child.Environment.Add('LC_ALL=C');
-    for EnvPos := 0 to High(csKeptEnvironment) do
-      if GetEnvironmentVariable(csKeptEnvironment[EnvPos]) <> '' then
-        Child.Environment.Add(csKeptEnvironment[EnvPos] + '=' +
-          GetEnvironmentVariable(csKeptEnvironment[EnvPos]));
-    try
-      Child.Execute();
-    except
-      on E: Exception do
-      begin
-        FailureText := Format('%s: the program %s could not be started (%s).',
-          [What, FExePath, E.Message]) + Advice;
-        exit;
-      end;
-    end;
-    Child.CloseInput();
-    StopTick := GetTickCount64() + QWord(FTimeLimitMs);
-    IsStopping := false;
-    while Child.Running do
+    while FChild.Running do
     begin
-      ReadAvailable();
-      if not IsStopping then
-      begin
-        if (InterLockedExchangeAdd(FCancelRequested, 0) <> 0) or
-          (Assigned(StopCheck) and StopCheck()) then FIsCancelled := true
-        else if GetTickCount64() > StopTick then FIsTimedOut := true;
-        if FIsCancelled or FIsTimedOut then
-        begin
-          IsStopping := true;
-          StopTick := GetTickCount64() + csWebUIFfmpegTermWaitMs;
-          {$IFDEF UNIX}
-          // ffmpeg ends at its next step on SIGTERM; SIGKILL follows below.
-          fpKill(Child.ProcessID, SIGTERM);
-          {$ELSE}
-          Child.Terminate(1);
-          {$ENDIF}
-        end;
-      end
-      {$IFDEF UNIX}
-      else if GetTickCount64() > StopTick then
-      begin
-        fpKill(Child.ProcessID, SIGKILL);
-        StopTick := High(QWord);
-      end
-      {$ENDIF};
-      if Child.Output.NumBytesAvailable = 0 then Sleep(10);
+      // A piped program's stdout nobody reads any more must not block it.
+      if FIsPiped then
+        while FChild.Output.NumBytesAvailable > 0 do
+          if FChild.Output.Read(FBuffer[1], Length(FBuffer)) <= 0 then break;
+      Service();
+      if not HasPendingOutput() then Sleep(10);
     end;
-    ReadAvailable();
+    ReadAvailableOutput();
     // TProcess.ExitCode is 0 for a program a signal ended: read the status.
     {$IFDEF UNIX}
-    IsSignalled := not wifexited(Child.ExitStatus);
-    if IsSignalled then ExitCode := wtermsig(Child.ExitStatus)
-    else ExitCode := wexitstatus(Child.ExitStatus);
+    IsSignalled := not wifexited(FChild.ExitStatus);
+    if IsSignalled then ExitCode := wtermsig(FChild.ExitStatus)
+    else ExitCode := wexitstatus(FChild.ExitStatus);
     {$ELSE}
-    ExitCode := Child.ExitStatus;
+    ExitCode := FChild.ExitStatus;
     {$ENDIF}
   finally
-    Child.Free;
+    FreeAndNil(FChild);
   end;
   if FIsCancelled then FailureText := What + ': it was stopped.'
   else if FIsTimedOut then
@@ -444,12 +684,22 @@ begin
   Result := '';
 end;
 
+// True when a line of ffmpeg -encoders names the encoder Name.
+function IsEncoderListed(Lines: TStrings; const Name: string): boolean;
+var
+  LinePos: integer;
+begin
+  for LinePos := 0 to Lines.Count - 1 do
+    if Pos(' ' + Name + ' ', Lines[LinePos] + ' ') > 0 then Exit(true);
+  Result := false;
+end;
+
 constructor TWebUIFfmpeg.Create(const OptionPath, SearchPath: string);
 var
   Run: TWebUIFfmpegRun;
   FailureText, FirstLine: string;
   Lines: TStringList;
-  LinePos, CopyrightPos: integer;
+  CopyrightPos: integer;
   IsListed: boolean;
 begin
   inherited Create;
@@ -513,12 +763,13 @@ begin
   if FVersion = '' then
   begin
     FMp3UnavailableText := FUnavailableText;
+    FVideoUnavailableText := FUnavailableText;
     exit;
   end;
   Run := TWebUIFfmpegRun.Create(FPath, ['-encoders'],
     csWebUIFfmpegProbeTimeLimitMs);
   try
-    // The whole list: libmp3lame need not be among its last lines.
+    // The whole list: an encoder need not be among its last lines.
     Run.KeptOutputBytes := csWebUIFfmpegProbeOutputBytes;
     IsListed := Run.Execute('ffmpeg -encoders failed', '', FailureText);
     if IsListed then
@@ -526,9 +777,9 @@ begin
       Lines := TStringList.Create;
       try
         Lines.Text := Run.Output;
-        for LinePos := 0 to Lines.Count - 1 do
-          if Pos(' ' + csWebUIMp3EncoderName + ' ', Lines[LinePos] + ' ') > 0
-            then FHasMp3Encoder := true;
+        FHasMp3Encoder := IsEncoderListed(Lines, csWebUIMp3EncoderName);
+        FHasH264Encoder := IsEncoderListed(Lines, csWebUIH264EncoderName);
+        FHasAacEncoder := IsEncoderListed(Lines, csWebUIAacEncoderName);
       finally
         Lines.Free;
       end;
@@ -537,16 +788,65 @@ begin
     Run.Free;
   end;
   if not IsListed then
+  begin
     FMp3UnavailableText := Format('The ffmpeg on this computer (%s, version' +
       ' %s) did not list its encoders, so this program cannot tell whether it' +
       ' makes MP3 files (%s). Start this program again; if it happens again,' +
-      ' install ffmpeg again.', [FPath, FVersion, FailureText])
-  else if not FHasMp3Encoder then
-    FMp3UnavailableText := Format('The ffmpeg on this computer (%s, version' +
-      ' %s) cannot make MP3 files: it was built without the MP3 encoder %s.' +
-      ' Install an ffmpeg that has %s (most packages do), then start this' +
-      ' program again.', [FPath, FVersion, csWebUIMp3EncoderName,
-      csWebUIMp3EncoderName]);
+      ' install ffmpeg again.', [FPath, FVersion, FailureText]);
+    FVideoUnavailableText := StringReplace(FMp3UnavailableText, 'MP3 files',
+      'videos', []);
+    exit;
+  end;
+  if not FHasMp3Encoder then
+    FMp3UnavailableText := MissingEncoderText('MP3 files', 'the MP3 encoder',
+      csWebUIMp3EncoderName);
+  if not FHasH264Encoder then
+    FVideoUnavailableText := MissingEncoderText('H.264 videos',
+      'the H.264 encoder', csWebUIH264EncoderName)
+  else if not FHasAacEncoder then
+    FVideoUnavailableText := MissingEncoderText('the sound of videos',
+      'the AAC encoder', csWebUIAacEncoderName)
+  else
+  begin
+    // ffprobe of the same installation: the one in ffmpeg's folder.
+    FProbePath := ExtractFilePath(FPath) +
+      {$IFDEF WINDOWS}'ffprobe.exe'{$ELSE}'ffprobe'{$ENDIF};
+    if not IsRunnableFile(FProbePath) then
+      FailureText := 'it is not there'
+    else
+    begin
+      Run := TWebUIFfmpegRun.CreateWithFlags(FProbePath,
+        csWebUIFfprobeGlobalFlags, ['-version'], csWebUIFfmpegProbeTimeLimitMs);
+      try
+        if Run.Execute('it did not run', '', FailureText) and
+          (Pos('ffprobe version ', Run.Output) <> 1) then
+          FailureText := Format('it does not answer -version as ffprobe does' +
+            ' ("%s").', [LastOutputLine(Copy(Run.Output, 1, 300))]);
+      finally
+        Run.Free;
+      end;
+    end;
+    if (FailureText <> '') and (FailureText[Length(FailureText)] = '.') then
+      SetLength(FailureText, Length(FailureText) - 1);
+    if FailureText <> '' then
+    begin
+      FVideoUnavailableText := Format('Video Enlarge needs the program' +
+        ' ffprobe, which comes with ffmpeg, but %s could not be used: %s.' +
+        ' Install ffmpeg with its ffprobe (the system''s ffmpeg package has' +
+        ' both), then start this program again.', [FProbePath,
+        FailureText]);
+      FProbePath := '';
+    end;
+  end;
+end;
+
+function TWebUIFfmpeg.MissingEncoderText(const Things, EncoderWords,
+  EncoderName: string): string;
+begin
+  Result := Format('The ffmpeg on this computer (%s, version %s) cannot make' +
+    ' %s: it was built without %s %s. Install an ffmpeg that has %s (most' +
+    ' packages do), then start this program again.', [FPath, FVersion, Things,
+    EncoderWords, EncoderName, EncoderName]);
 end;
 
 function TWebUIFfmpeg.IsAvailable(): boolean;
@@ -557,12 +857,15 @@ end;
 function TWebUIFfmpeg.StartLine(): string;
 begin
   if not IsAvailable() then
-    Exit('ffmpeg:            cannot be used; Save as MP3 is off. ' +
-      FUnavailableText);
+    Exit('ffmpeg:            cannot be used; Save as MP3 and Video Enlarge' +
+      ' are off. ' + FUnavailableText);
   Result := Format('ffmpeg:            %s (version %s)', [FPath, FVersion]);
   if FHasMp3Encoder then Result := Result + ', MP3 encoder ' +
     csWebUIMp3EncoderName
   else Result := Result + '; Save as MP3 is off. ' + FMp3UnavailableText;
+  if FVideoUnavailableText = '' then Result := Result + ', H.264 encoder ' +
+    csWebUIH264EncoderName + ', ffprobe ' + FProbePath
+  else Result := Result + '; Video Enlarge is off. ' + FVideoUnavailableText;
 end;
 
 function TWebUIFfmpeg.StatusJSON(): TJSONObject;
@@ -580,6 +883,9 @@ begin
   Result.Add('path', TextOrNull(FPath));
   Result.Add('unavailable_text', TextOrNull(FUnavailableText));
   Result.Add('mp3_unavailable_text', TextOrNull(FMp3UnavailableText));
+  Result.Add('ffprobe_path', TextOrNull(FProbePath));
+  Result.Add('video_encoder', FHasH264Encoder);
+  Result.Add('video_unavailable_text', TextOrNull(FVideoUnavailableText));
 end;
 
 { TWebUIFfmpegFeature }

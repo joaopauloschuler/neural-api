@@ -48,7 +48,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuiselftest;
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -64,8 +64,7 @@ begin
   if SignalStopHandler <> nil then SignalStopHandler.RequestStop();
 end;
 
-// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills);
-// SIGPIPE is ignored so a browser closing a connection cannot end the program.
+// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills).
 procedure InstallStopSignals();
 var
   Action: SigActionRec;
@@ -76,6 +75,14 @@ begin
   fpSigEmptySet(Action.sa_mask);
   fpSigAction(SIGINT, @Action, nil);
   fpSigAction(SIGTERM, @Action, nil);
+end;
+
+// Before the selftest and the server: a browser closing a connection, or an
+// ffmpeg that ended while frames were written to it, is an error, not the end.
+procedure IgnoreBrokenPipes();
+var
+  Action: SigActionRec;
+begin
   FillChar(Action, SizeOf(Action), 0);
   Action.sa_handler := SigActionHandler(SIG_IGN);
   fpSigEmptySet(Action.sa_mask);
@@ -94,6 +101,10 @@ procedure InstallStopSignals();
 begin
   SysSetCtrlBreakHandler(@HandleCtrlBreak);
 end;
+
+procedure IgnoreBrokenPipes();
+begin
+end;
 {$ENDIF}
 
 // ---------------------------------------------------------------------------
@@ -111,11 +122,13 @@ var
   DatasetStore: TWebUIDatasetStore;
   CheckpointFeature: TWebUICheckpointFeature;
   Ffmpeg: TWebUIFfmpeg;
+  VideoProber: TWebUIVideoProber;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
   ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
     UnreadableDatasetCount, PartialClassifierCount,
     UnlistedClassifierCount: integer;
 begin
+  IgnoreBrokenPipes();
   Args := TStringList.Create;
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
   if not ParseWebUIOptions(Args, Opt) then
@@ -180,6 +193,7 @@ begin
     PartialClassifierCount, UnlistedClassifierCount);
   // Found once; when missing only what needs it is off.
   Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
+  VideoProber := TWebUIVideoProber.Create(Ffmpeg);
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -195,7 +209,7 @@ begin
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
-  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore));
+  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIImageEditFeature.Create(Catalogue, OutputStore,
@@ -210,6 +224,8 @@ begin
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
+  Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -289,6 +305,7 @@ begin
     OutputStore.Free;
     UploadStore.Free;
     DatasetStore.Free;
+    VideoProber.Free;
     Ffmpeg.Free;
   end;
 end.

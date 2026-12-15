@@ -27,6 +27,7 @@
   <symbol id="icon-regenerate" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3"/><path d="M20 20v-4h-4"/></symbol>
   <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></symbol>
   <symbol id="icon-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+  <symbol id="icon-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></symbol>
   <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
   <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
@@ -147,7 +148,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Image Enlarge</span>
-              <span class="home-tile-description">Make an image twice as wide and twice as tall.</span>
+              <span class="home-tile-description">Make an image or a video twice as wide and twice as tall.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="unusable"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Model file missing</span>
@@ -670,10 +671,15 @@
     </section>
 
     <!-- ============================== Image Enlarge ============================== -->
-    <section class="screen screen-task" id="screen-enlarge" data-screen="enlarge" data-screen-title="Image Enlarge" data-screen-state="ready" aria-labelledby="enlarge-heading" hidden>
+    <section class="screen screen-task" id="enlarge-screen" data-screen="enlarge" data-screen-title="Image Enlarge" aria-labelledby="enlarge-heading" hidden>
       <div class="screen-wide">
         <h1 tabindex="-1" id="enlarge-heading" class="screen-heading">Image Enlarge</h1>
+        <nav class="enlarge-modes" aria-label="What to enlarge">
+          <a class="enlarge-mode" id="enlarge-mode-picture" href="#enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Picture</a>
+          <a class="enlarge-mode" id="enlarge-mode-video" href="#enlarge/video"><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Video</a>
+        </nav>
 
+        <div id="screen-enlarge" data-screen-state="ready" hidden>
         <div class="task-layout">
           <form class="task-form" id="enlarge-form">
             <div class="file-choice-drop mb-3" id="enlarge-drop" data-state="empty">
@@ -766,6 +772,92 @@
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="enlarge-recent-more" hidden>Show more</button>
             </section>
           </div>
+        </div>
+        </div>
+
+        <div id="screen-enlarge-video" data-screen-state="ready" hidden>
+        <div class="task-layout">
+          <form class="task-form" id="enlarge-video-form">
+            <div class="file-choice-drop mb-3" id="enlarge-video-drop" data-state="empty">
+              <input type="file" id="enlarge-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="file-choice-text">Drop an MP4 or MOV video here.</p>
+                <button type="button" class="btn btn-outline-primary" id="enlarge-video-choose" aria-describedby="enlarge-video-choose-reason">Choose a video</button>
+              </div>
+              <div class="video-choice" data-show-when="chosen">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="video-choice-text">
+                  <span class="result-caption" id="enlarge-video-choice-name"></span>
+                  <span class="result-detail" id="enlarge-video-choice-size"></span>
+                </p>
+                <button type="button" class="text-button" id="enlarge-video-choose-other" aria-describedby="enlarge-video-choose-reason">Choose another video</button>
+                <button type="button" class="text-button" id="enlarge-video-cancel-send" hidden>Cancel sending</button>
+              </div>
+              <div class="disabled-reason" id="enlarge-video-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="enlarge-video-send-status" role="status"></p>
+            <p class="form-text" id="enlarge-video-time-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-video-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-video-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="enlarge-video-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <p class="form-text" id="enlarge-video-stop-note" data-show-in="loading generating">Stop ends the enlarging; nothing of this video is kept.</p>
+            <div class="disabled-reason" id="enlarge-video-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed unusable">
+            <div class="progress-panel" id="enlarge-video-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="enlarge-video-loading-name"></span></h2>
+                <ol class="phase-log" id="enlarge-video-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="enlarge-video-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="enlarge-video-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="enlarge-video-progress-text"></span><span id="enlarge-video-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Video Enlarge progress" aria-valuemin="0" aria-valuemax="100" id="enlarge-video-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="enlarge-video-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="enlarge-video-error-title"></strong>
+                <span id="enlarge-video-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="enlarge-video-result" data-show-in="ready failed unusable">
+              <p class="empty-hint" id="enlarge-video-result-empty">Your enlarged video appears here.</p>
+              <figure class="video-result" id="enlarge-video-result-body" hidden>
+                <video id="enlarge-video-player" controls preload="metadata" playsinline aria-label="Enlarged video"></video>
+                <figcaption>
+                  <span class="result-caption" id="enlarge-video-result-name"></span>
+                  <span class="result-detail" id="enlarge-video-result-detail"></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="enlarge-video-download" href="#" download="enlarged.mp4"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save video</a>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-video-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="form-text" id="enlarge-video-large-note" hidden></p>
+              </figure>
+            </div>
+
+            <section class="recent" id="enlarge-video-recent" aria-labelledby="enlarge-video-recent-heading" hidden>
+              <h2 class="recent-heading" id="enlarge-video-recent-heading">Recent enlarged videos</h2>
+              <ul class="image-gallery" id="enlarge-video-gallery">
+              </ul>
+              <p class="recent-note" id="enlarge-video-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="enlarge-video-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
         </div>
       </div>
     </section>
@@ -1816,6 +1908,17 @@
   </li>
 </template>
 
+<template id="tpl-video-card">
+  <li class="image-card" data-video-id="">
+    <button type="button" class="image-card-open" data-action="open" aria-label="Show this video"><img data-field="thumbnail" alt="" loading="lazy"></button>
+    <p class="image-card-prompt"><span data-field="name"></span><br><span class="picture-card-size" data-field="size"></span></p>
+    <div class="image-card-actions">
+      <a class="icon-button" data-action="download" href="#" download aria-label="Save video" title="Save video"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+      <button type="button" class="icon-button" data-action="delete" aria-label="Delete video" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    </div>
+  </li>
+</template>
+
 <template id="tpl-transcript-row">
   <li class="clip-row" data-transcript-id="">
     <button type="button" class="transcript-row-open" data-action="open">
@@ -1936,6 +2039,7 @@
 <script src="js/music.js"></script>
 <script src="js/image.js"></script>
 <script src="js/enlarge.js"></script>
+<script src="js/enlarge-video.js"></script>
 <script src="js/cutout.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>

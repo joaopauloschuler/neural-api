@@ -1706,7 +1706,7 @@ h3[tabindex="-1"]:focus {
   height: 2rem;
 }
 
-/* ---------- File choice (Image Enlarge, Image edit, Transcribe) and compare view ---------- */
+/* ---------- File choice (Image Enlarge, Video Enlarge, Image edit, Transcribe) and compare view ---------- */
 
 .file-choice-drop {
   padding: 1.25rem;
@@ -1815,6 +1815,62 @@ h3[tabindex="-1"]:focus {
 
 .picture-result {
   margin: 0;
+}
+
+/* ---------- Image Enlarge: Picture and Video modes ---------- */
+
+.enlarge-modes {
+  display: inline-flex;
+  margin: -0.5rem 0 1.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  overflow: hidden;
+}
+
+.enlarge-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 1rem;
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
+.enlarge-mode + .enlarge-mode {
+  border-left: 1px solid var(--bs-border-color);
+}
+
+.enlarge-mode:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.enlarge-mode[aria-current="page"] {
+  background: var(--bs-primary);
+  color: var(--bs-white);
+}
+
+.video-choice-text {
+  display: flex;
+  flex-direction: column;
+  margin: 0.5rem 0;
+}
+
+.video-result {
+  margin: 0;
+}
+
+.video-result video {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin-bottom: 0.5rem;
+  border-radius: var(--webui-radius);
+  background: #000;
+}
+
+.video-result figcaption {
+  display: flex;
+  flex-direction: column;
 }
 
 /* The original lies over the result at the same displayed size; the slider wipes it. */

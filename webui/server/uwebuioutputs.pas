@@ -47,8 +47,8 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..6] of string = ('speech', 'music', 'image',
-    'upscale', 'transcript', 'cutout', 'classify');
+  csWebUIOutputKinds: array[0..7] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout', 'classify', 'video_upscale');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.

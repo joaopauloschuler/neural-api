@@ -19,7 +19,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those six screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/enlarge-video.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those screens (`enlarge-video.js`: the Video mode of Image Enlarge); see `docs/CLIENT.md` "Task screens" |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
@@ -50,7 +50,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-enlarge-video`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 | `data-state` on `#classifiers-pictures` | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `saved` |
@@ -211,8 +211,8 @@ centred on it, at every width. `data-state` on each tile:
 | `downloading` | "Downloading · <percent>": `data-field="percent"` |
 | `unusable` | "Model file missing" (Image Enlarge only) |
 
-`#home-tile-enlarge`: title "Image Enlarge", text "Make an image twice as
-wide and twice as tall.". Its model is part of the program (catalogue
+`#home-tile-enlarge`: title "Image Enlarge", text "Make an image or a video
+twice as wide and twice as tall.". Its model is part of the program (catalogue
 `bundled: true`), so it is never `missing` or `downloading`: `ready` while
 the model's `disk_state` is `on_disk`, else `unusable` (the program was
 installed without the file or the file was changed). On the Image Enlarge
@@ -651,6 +651,33 @@ the "Enlarge" of a large view (`#image-enlarge`, reason in
 disabled with the same sentence and each card's "Enlarge" is hidden.
 A Models row of an unusable entry is not "On this computer", and the
 "Download size" filter leaves models that are part of the program in the list.
+
+### Video mode (`#enlarge/video`, `#screen-enlarge-video`)
+
+Under the heading a switch of two links, "Picture" (`#enlarge-mode-picture`,
+`#enlarge`) and "Video" (`#enlarge-mode-video`, `#enlarge/video`), the shown
+one filled (`aria-current="page"`). No new navigation link and no new Home
+tile: the Home tile's text says "Make an image or a video twice as wide and
+twice as tall." The picture mode is the screen above, unchanged
+(`#screen-enlarge` is now the part inside `#enlarge-screen`).
+
+| Element | Shows / sends |
+| --- | --- |
+| `#enlarge-video-drop` | `empty`: "Drop an MP4 or MOV video here." and "Choose a video" (`#enlarge-video-file`, `accept` MP4, M4V, MOV). The file is sent at once (`POST /api/uploads/video`): "Sending the video…" in `#enlarge-video-choice-size`, then the server's facts "256 × 144 · 0:01 · 24 frames at 24 frames a second · with sound · becomes 512 × 288", or the server's refusal as the reason of Enlarge video (not a video, damaged, no fixed frame rate, too large, too long, too many frames, each with its limit) |
+| `#enlarge-video-cancel-send` | "Cancel sending", shown while the video is being sent: stops it and clears the choice ("Sending stopped."). A new choice also stops the one being sent; a replaced or left video is deleted on the server |
+| `#enlarge-video-time-note` | Before Start: "A video takes long: each of its 24 frames is enlarged as one picture of 256 × 144, so it takes about 24 times as long as Image Enlarge takes for one such picture." (no invented time) |
+| `#enlarge-video-submit`, `#enlarge-video-stop`, `#enlarge-video-stop-note`, `#enlarge-video-submit-reason` | "Enlarge video" / "Stop" with "Stop ends the enlarging; nothing of this video is kept." under it. Reasons: "Choose a video first.", "Wait until the video has been sent.", the refusal of the file, "This file is larger than 512 MB. Choose a shorter video, or cut this one first." (before sending), the model's sentence while `unusable` |
+| `#enlarge-video-choose-reason` | `ffmpeg.video_unavailable_text` while ffmpeg, its H.264 encoder or ffprobe is missing (both Choose buttons disabled; drops ignored) |
+| `#enlarge-video-progress-text`, `-eta`, `-bar` | "Reading the video", "Frame 12 of 72", "Finishing the video"; elapsed time and ETA (frames only); after Stop "Stopping… nothing of this video is kept." |
+| `#enlarge-video-error` | "The video was not enlarged." and the server's sentence; "Video Enlarge cannot run." while `unusable` |
+| `#enlarge-video-result-body`, `#enlarge-video-player` | `<video controls>` of the result (poster: its first enlarged frame), the name, "512 × 288 from 256 × 144 · 0:01 · 24 frames at 24 frames a second · sound kept · took 1 min 37 s (4.1 s a frame)" |
+| `#enlarge-video-download`, `#enlarge-video-delete` | "Save video" ("clip-enlarged.mp4", else "enlarged-video-<id>.mp4"), "Delete" ("Delete this enlarged video?") |
+| `#enlarge-video-recent`, `#enlarge-video-gallery` | "Recent enlarged videos": `tpl-video-card` (poster, name, "512 × 288 · 0:01", Save, Delete); "This computer keeps your newest 200 enlarged videos; older ones are deleted automatically. The videos you choose are not kept." |
+
+Focus and announcements as the picture mode ("The enlarged video is ready.",
+"Video deleted."); after the result the focus goes to the player. The frame
+text is not a live region: "Enlarging the video: Frame 1 of 72." is read at
+the first frame, then the frame text at most once a minute.
 
 ## Transcribe (`#screen-transcribe`)
 

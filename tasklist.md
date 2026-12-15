@@ -9707,7 +9707,7 @@ that need it are shown disabled with a reason sentence.
       by this program, so the whitelist and the fixed demuxer matter
       there (checked on the VM: an HLS playlist naming `http://` is
       refused with "Protocol 'http' not on whitelist 'file'").
-- [ ] V3. Video Enlarge. An MP4 comes in through the upload store (its
+- [x] V3. Video Enlarge. An MP4 comes in through the upload store (its
       own size limit and a type check by content); `ffmpeg` exports the
       frames, the Image Enlarge model of the slot enlarges each one
       (the per-picture routine of `uwebuiupscale.pas`, called, not
@@ -9720,6 +9720,58 @@ that need it are shown disabled with a reason sentence.
       video out) as the shared part that V4 calls. First check to
       report: one short clip, and whether fine detail flickers between
       frames (each frame is enlarged by itself).
+      Done (2026-12-15): new `webui/server/uwebuivideo.pas`
+      (`TWebUIVideoProber`, `TWebUIVideoFrameLoop`, `TWebUIVideoUpscaleJob`,
+      `TWebUIVideoUpscaleFeature`), `POST /api/uploads/video` (512 MiB,
+      refused by `Content-Length` before reading; QuickTime box check;
+      ffprobe; 10 min, 36,000 frames, 1 to 120 fps fixed rate, Image
+      Enlarge's picture limits; 2 waiting videos) and
+      `POST /api/upscale/video` (output kind `video_upscale`: H.264 libx264
+      CRF 18 preset medium, yuv420p BT.709, `+faststart`, the exact N/D
+      frame rate, twice the upright size, sound copied when AAC or MP3,
+      else AAC 192k, metadata dropped, a poster PNG). Frames go through
+      pipes (raw RGB), never to disk; the only temporary files are the
+      output's and its poster's `.tmp`. ffmpeg needs `libx264`, `aac` and
+      the `ffprobe` beside it, else the Video mode is off with a sentence.
+      Client: Picture / Video switch on the Enlarge screen (`#enlarge`,
+      `#enlarge/video`), `client/js/enlarge-video.js`; the file is sent
+      when chosen and the server's facts are shown; no new nav link or
+      Home tile. Measured on the Colab T4 VM (8 CPU threads; the model runs
+      on the CPU): a 256 × 144, 24-frame, 24 fps clip with AAC sound
+      (testsrc2) took 4.1 s per frame, 97 s in the job; result 512 × 288,
+      24 frames at 24/1, AAC copied, 90,038 bytes, plays in Chromium; peak
+      temporary files 124 KB; server VmHWM 1.33 GB. Three consecutive
+      result frames side by side show no visible change of the still
+      edges (this clip has little fine texture). The model loads once per
+      job, not per frame (phases: one load, then "Reading the video",
+      "Enlarging the frames", "Finishing the video"). Selftest: 11 new
+      PASS lines (681 PASS, 4 SKIP), 4.5 s. After review (same day): a
+      new choice aborts the video being sent, "Cancel sending", replaced
+      or left uploads deleted, the upload counted as taken only once the
+      start is accepted; Stop ends the job as cancelled in every phase
+      (ffprobe included); the frame reader scales to the probed W:H; the
+      probe reads stdout only and range-checks every number (own
+      `video_not_read` sentence); the sound is cut with `-t` on its input
+      (`-shortest` dropped the last frame: 5 frames became 4); at most 2
+      video jobs queued or running (429 `video_jobs_busy`); the video
+      upload route is refused before the body when ffmpeg is missing; the
+      stream with the most frames is the picture, its pixel shape kept;
+      progress read out at the first frame, then once a minute. A Big
+      Buck Bunny clip (test-videos.co.uk, 360p, CC BY Blender Foundation;
+      24 frames of grass and foliage at 256 × 144, 30 fps) took 4.0 s per
+      frame; three consecutive result frames at 200 % show the grass
+      blades and leaves moving with the camera, with no blade or edge
+      seen to change shape or brightness between frames (stills only; the
+      source is soft). Open: `/files/` sends a result above 2 GiB only by
+      byte ranges (playback), so Save is hidden for it and the file named
+      in the data folder; 200 videos are kept per kind, with no space
+      accounting; no free-disk check (the store has none).
+      Notes for V4/V5: use `TWebUIVideoFrameLoop` (docs/ARCHITECTURE.md
+      "Video Enlarge and the frame loop"): set `OutFrameRate` before
+      `Start` for RIFE's higher rate and write several frames per frame
+      read; for RVM keep the recurrent state in the job across
+      `ReadFrame` calls (one job is one video). The sound and
+      `-map_metadata -1` come with the loop.
 - [ ] V4. Video Frame Interpolation with RIFE. The library has the
       importer `BuildRIFEFromSafeTensors` (`neural/neuralpretrained.pas`)
       and the example `examples/VideoFrameInterpolation` (2x, 4x, 8x

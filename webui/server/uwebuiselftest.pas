@@ -45,7 +45,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, neuralthread,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -7165,7 +7165,10 @@ function RunWebUISelfTest(): integer;
       Check(Server.Code = 200, 'upscale: GET /api/outputs/upscale answers');
       Body := Server.Call('GET', '/api/checkpoints/upscale-main', '');
       Check((Pos('"limits" : { "scale" : 2, "pixels_max" : 4194304,' +
-        ' "side_max" : 4096, "upload_bytes_max" : 33554432 }', Body) > 0) and
+        ' "side_max" : 4096, "upload_bytes_max" : 33554432, "video" : {' +
+        ' "upload_bytes_max" : 536870912, "seconds_max" : 600, "frames_max" :' +
+        ' 36000, "frame_rate_min" : 1, "frame_rate_max" : 120, "pixels_max" :' +
+        ' 4194304, "side_max" : 4096 } }', Body) > 0) and
         (Pos('"bundled" : true', Body) > 0) and
         (Pos('"disk_state" : "on_disk"', Body) > 0),
         'upscale: GET /api/checkpoints/<id> gives the limits in pixels, bundled' +
@@ -10847,6 +10850,228 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // Video Enlarge: the box check, the argument lists, and with ffmpeg,
+  // ffprobe and libx264 on the PATH a 5-frame clip through the routes.
+  procedure VideoChecks(const ClientDir: string);
+  const
+    csHostileName = '/d/"; rm -rf ~; -i http://127.0.0.1:9/x $(id).mp4';
+  var
+    Ffmpeg, Missing: TWebUIFfmpeg;
+    Prober, MissingProber: TWebUIVideoProber;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Run: TWebUIFfmpegRun;
+    Arguments: TStringArray;
+    Output, Info: TJSONObject;
+    ProbedInfo: TWebUIVideoInfo;
+    TempRoot, ClipSound, ClipQuiet, UploadId, ErrorText, Body, VideoDir,
+      ResultFile: string;
+    ArgPos, FileArgCount, JobId: integer;
+    IsDone: boolean;
+    StartTick, ChecksStartTick: QWord;
+
+    // Refused upload of Bytes on the video route: "<status> <error.code>".
+    function VideoUploadRefusal(const Bytes: string): string;
+    var
+      UploadCode: integer;
+      UploadHeaders: string;
+      Reply: TJSONObject;
+    begin
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
+        csWebUIVideoUploadsPath, Bytes, ['Content-Type: application/octet-stream'],
+        UploadCode, UploadHeaders));
+      Result := IntToStr(UploadCode) + ' ';
+      if (Reply <> nil) and (Reply.FindPath('error.code') <> nil) then
+        Result := Result + Reply.FindPath('error.code').AsString;
+      Reply.Free;
+    end;
+
+    // A test clip of FrameCount frames, 48 x 32 at 24 per second, made by ffmpeg.
+    function MakeClip(const FileName: string; HasSound: boolean): boolean;
+    var
+      SoundArguments: TStringArray;
+    begin
+      SoundArguments := nil;
+      if HasSound then
+        SoundArguments := TStringArray.Create('-f', 'lavfi', '-i',
+          'sine=frequency=440:duration=0.25', '-c:a', 'aac');
+      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(TStringArray.Create(
+        '-f', 'lavfi', '-i', 'testsrc=size=48x32:rate=24'), SoundArguments,
+        TStringArray.Create('-frames:v', '5', '-c:v', 'libx264', '-pix_fmt',
+        'yuv420p', '-f', 'mp4', '-y', FileName)), 60000);
+      try
+        Result := Run.Execute('test clip', '', ErrorText);
+      finally
+        Run.Free;
+      end;
+    end;
+
+  begin
+    ChecksStartTick := GetTickCount64();
+    // The box structure decides, not the name.
+    ErrorText := '';
+    try
+      CheckUploadedVideo(PByte(PChar('This is text, named clip.mp4.')), 29);
+    except
+      on E: EWebUIUploadRefused do ErrorText := E.Code;
+    end;
+    try
+      Body := #0#0#0#16'ftypisom'#0#0#0#0#0#0#1#0'moov';
+      CheckUploadedVideo(PByte(PChar(Body)), Length(Body));
+    except
+      on E: EWebUIUploadRefused do ErrorText := ErrorText + ' ' + E.Code;
+    end;
+    Check(ErrorText = 'video_format_not_accepted video_damaged', 'video: a' +
+      ' text file is not a video; a box running past the end is damaged: ' +
+      ErrorText);
+    // Every name stays one "file:" argument after a fixed "-f mov".
+    Arguments := Concat(FfprobeVideoArguments(csHostileName),
+      FfmpegRawFramesOutArguments(csHostileName, 0, '24/1', 48, 32, 10),
+      FfmpegH264FromRawFramesArguments(96, 64, '24/1', '1/1', csHostileName,
+      '1.000000', 1, true, csHostileName));
+    FileArgCount := 0;
+    for ArgPos := 0 to High(Arguments) do
+      if Arguments[ArgPos] = 'file:' + csHostileName then
+      begin
+        Inc(FileArgCount);
+        if (ArgPos < 5) or (Arguments[ArgPos - 1] <> '-i') or
+          (Arguments[ArgPos - 2] <> 'mov') or (Arguments[ArgPos - 5] <>
+          '-protocol_whitelist') then
+          if Arguments[ArgPos - 1] <> '-y' then FileArgCount := -100;
+      end;
+    Check(FileArgCount = 4, 'video: ffprobe, the frame reader and the encoder' +
+      ' give each path as one "file:" argument, inputs after -protocol_whitelist' +
+      ' file -f mov: ' + string.Join(' ', Arguments));
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Missing := TWebUIFfmpeg.Create('/nonexistent/ffmpeg-' +
+      IntToStr(GetProcessID()), '');
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
+    MissingProber := TWebUIVideoProber.Create(Missing);
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-video-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Check((MissingProber.UnavailableText() = Missing.UnavailableText) and
+        (Missing.VideoUnavailableText = Missing.UnavailableText), 'video:' +
+        ' without ffmpeg Video Enlarge is off with ffmpeg''s sentence');
+      if Prober.UnavailableText() <> '' then
+      begin
+        Skip('video: a 5-frame clip with and without sound enlarged through' +
+          ' the routes, its refusals and Stop', 'no ffmpeg with ffprobe,' +
+          ' libx264 and aac on the PATH: ' + Prober.UnavailableText());
+        exit;
+      end;
+      Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
+      Server.Start(csWebUIVideoUpscaleKind);
+      VideoDir := Server.Store.KindDir(csWebUIVideoUpscaleKind);
+      ClipSound := TempRoot + '/sound.mp4';
+      ClipQuiet := TempRoot + '/quiet.mp4';
+      ForceDirectories(TempRoot);
+      ErrorText := '';
+      IsDone := MakeClip(ClipSound, true) and MakeClip(ClipQuiet, false);
+      Check(IsDone, 'video: ffmpeg makes two 5-frame test clips: ' + ErrorText);
+      if not IsDone then exit;
+      // Refusals: a text named .mp4, a clip beyond a lowered limit, no ffmpeg.
+      ErrorText := VideoUploadRefusal('This is text, named clip.mp4.');
+      Prober.MaxFrames := 3;
+      ErrorText := ErrorText + '|' + VideoUploadRefusal(FileBytes(ClipQuiet));
+      Prober.MaxFrames := csWebUIMaxVideoFrames;
+      Check((ErrorText = '400 video_format_not_accepted|400' +
+        ' video_too_many_frames') and (FilesIn(Uploads.UploadsDir, '') = ''),
+        'video: a text file named .mp4 and a clip beyond a lowered frame limit' +
+        ' (3) are refused, nothing kept: ' + ErrorText);
+      UploadId := Server.PostUpload(FileBytes(ClipSound), csWebUIVideoUploadsPath);
+      Check(UploadId <> '', 'video: POST /api/uploads/video takes the clip');
+      ErrorText := '';
+      try
+        MissingProber.Probe(ClipQuiet, ProbedInfo);
+      except
+        on E: EWebUIUploadRefused do
+          ErrorText := IntToStr(E.Status) + ' ' + E.Code;
+      end;
+      Check(ErrorText = '409 ffmpeg_missing', 'video: without ffmpeg a video' +
+        ' is refused as 409 ffmpeg_missing: ' + ErrorText);
+      // Enlarge the clip with sound.
+      StartTick := GetTickCount64();
+      JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+        '", "name": "clip.mp4"}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+      Output := Server.OutputOfJob();
+      Info := nil;
+      if IsDone and (Output <> nil) then Info := Output.Objects['info'];
+      ResultFile := '';
+      if Info <> nil then
+        ResultFile := VideoDir + Output.Get('file', '');
+      ProbedInfo := Default(TWebUIVideoInfo);
+      ErrorText := '';
+      if ResultFile <> '' then
+        try
+          Prober.Probe(ResultFile, ProbedInfo);
+        except
+          on E: Exception do ErrorText := E.Message;
+        end;
+      Check(IsDone and (Info <> nil) and (Info.Get('frames', 0) = 5) and
+        (Info.Get('width', 0) = 96) and (Info.Get('height', 0) = 64) and
+        (Info.Get('frame_rate', '') = '24/1') and (Info.Get('sound', '') =
+        'copied') and (ProbedInfo.Width = 96) and (ProbedInfo.Height = 64) and
+        (ProbedInfo.FrameCount = 5) and (VideoFrameRateText(ProbedInfo) = '24/1') and
+        ProbedInfo.HasAudio and (ProbedInfo.AudioCodec = 'aac') and
+        (Output.Get('poster_url', '') <> '') and
+        not FileExists(Uploads.UploadsDir + UploadId + '.mp4') and
+        (FilesIn(VideoDir, '.tmp') = ''), Format('video: a 48 x 32 clip of 5' +
+        ' frames with sound becomes a 96 x 64 H.264 MP4 of 5 frames at 24/1' +
+        ' with its AAC sound copied (read back with ffprobe), a poster, the' +
+        ' upload gone; %d ms %s', [GetTickCount64() - StartTick, ErrorText]));
+      if not IsDone then
+        Check(false, 'video: the job: ' + Copy(Server.Call('GET', '/api/jobs/' +
+          IntToStr(JobId), ''), 1, 1500));
+      if Server.JobObject <> nil then
+        Check(Pos('"Enlarging the frames"', Server.JobObject.Arrays[
+          'phases'].AsJSON) > 0, 'video: the phases: ' +
+          Server.JobObject.Arrays['phases'].AsJSON);
+      Body := Server.Call('GET', '/files/' + csWebUIVideoUpscaleKind + '/' +
+        ExtractFileName(ResultFile), '');
+      Check((Server.Code = 200) and (Pos('video/mp4', Server.Headers) > 0) and
+        (Copy(Body, 5, 4) = 'ftyp'), 'video: /files/ serves the MP4 as video/mp4');
+      // Without sound; Stop half-way leaves no output and no temporary file.
+      UploadId := Server.PostUpload(FileBytes(ClipQuiet), csWebUIVideoUploadsPath);
+      Server.Handler.Options.TestStepDelayMs := 400;
+      JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+        '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(50);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Frame 2 of 5', Body) > 0) or (GetTickCount64() - StartTick > 20000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 20000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (Pos('Frame 2 of 5', Body) > 0) and
+        (FilesIn(VideoDir, '.tmp') = '') and (FilesIn(VideoDir, '.mp4') =
+        ExtractFileName(ResultFile)) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'video: Stop' +
+        ' at frame 2 of 5 ends the job as cancelled, keeps no output, no' +
+        ' temporary file and no upload: ' + FilesIn(VideoDir, '') + Format(
+        ' (the video checks took %d ms)', [GetTickCount64() - ChecksStartTick]));
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      MissingProber.Free;
+      Prober.Free;
+      Missing.Free;
+      Ffmpeg.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -10874,6 +11099,7 @@ begin
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
     if ClientDir <> '' then FfmpegChecks(ClientDir);
+    if ClientDir <> '' then VideoChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);

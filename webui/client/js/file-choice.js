@@ -1,9 +1,10 @@
 /*
  * file-choice.js -- the file a task starts from, shared by the picture choice
- * (image-choice.js: Image Enlarge, Image edit) and the sound choice of
- * Transcribe: one file chosen by button, drop or paste (or an earlier result),
- * read in the page, checked, converted when needed and uploaded, with the
- * guards against a second choice during an upload and against late reads.
+ * (image-choice.js: Image Enlarge, Image edit), the sound choice of
+ * Transcribe and the video choice of Video Enlarge: one file chosen by button,
+ * drop or paste (or an earlier result), read in the page, checked, converted
+ * when needed and uploaded, with the guards against a second choice during an
+ * upload and against late reads.
  * See docs/CLIENT.md "File choice".
  */
 (function () {
@@ -236,6 +237,11 @@
       var item = chosen;
       if (item.output) {
         return Promise.resolve({ output: { kind: item.output.kind, id: item.output.id } });
+      }
+      // A file the server already holds (Video Enlarge uploads it when chosen) goes once by its id.
+      var uploadId = config.takeUpload ? config.takeUpload(item) : '';
+      if (uploadId) {
+        return Promise.resolve(item.name ? { upload: uploadId, name: item.name } : { upload: uploadId });
       }
       setUploading(true);
       showSendStatus(config.isConverted(item) ? words.preparing : words.sending);

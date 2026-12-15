@@ -113,7 +113,11 @@ type
 
 // The upscaler of Entry's family; raises with the reason.
 function CreateWebUIUpscaler(Entry: TWebUICheckpointEntry): TWebUIUpscaler;
-// {"scale", "pixels_max", "side_max", "upload_bytes_max"} of an upscale entry.
+// The session of a TWebUIUpscaleCheckpoint for Local's entry (Image Enlarge
+// and Video Enlarge); raises EWebUIOutputError with the load's sentence.
+function CreateUpscaleSession(const Local: TWebUICheckpointLocal): TObject;
+// {"scale", "pixels_max", "side_max", "upload_bytes_max", "video": {...}} of
+// an upscale entry; "video" holds the limits of Video Enlarge.
 function UpscaleLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 
 implementation
@@ -126,7 +130,26 @@ begin
   Result := TJSONObject.Create(['scale', csWebUICAISuperResolutionScale,
     'pixels_max', csWebUIUpscaleMaxPixels,
     'side_max', csWebUIUpscaleMaxSide,
-    'upload_bytes_max', csWebUIMaxUploadBytes]);
+    'upload_bytes_max', csWebUIMaxUploadBytes,
+    'video', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadVideoBytes,
+      'seconds_max', csWebUIMaxVideoSeconds,
+      'frames_max', csWebUIMaxVideoFrames,
+      'frame_rate_min', csWebUIMinVideoFrameRate,
+      'frame_rate_max', csWebUIMaxVideoFrameRate,
+      'pixels_max', csWebUIUpscaleMaxPixels,
+      'side_max', csWebUIUpscaleMaxSide])]);
+end;
+
+function CreateUpscaleSession(const Local: TWebUICheckpointLocal): TObject;
+begin
+  try
+    Result := CreateWebUIUpscaler(Local.Entry);
+  except
+    on E: EOutOfMemory do raise;
+    on E: Exception do
+      raise EWebUIOutputError.Create(BundledLoadFailureText(Local.Entry,
+        E.Message));
+  end;
 end;
 
 function CreateWebUIUpscaler(Entry: TWebUICheckpointEntry): TWebUIUpscaler;
@@ -263,14 +286,7 @@ end;
 function TWebUIUpscaleJob.CreateSession(const Local: TWebUICheckpointLocal):
   TObject;
 begin
-  try
-    Result := CreateWebUIUpscaler(Local.Entry);
-  except
-    on E: EOutOfMemory do raise;
-    on E: Exception do
-      raise EWebUIOutputError.Create(BundledLoadFailureText(Local.Entry,
-        E.Message));
-  end;
+  Result := CreateUpscaleSession(Local);
 end;
 
 procedure TWebUIUpscaleJob.TileStep(TileIndex, TileCount: integer);

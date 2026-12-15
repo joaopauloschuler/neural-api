@@ -56,6 +56,8 @@ const
 type
   TWebUIJobState = (wjsQueued, wjsRunning, wjsDone, wjsFailed, wjsCancelled);
   TWebUIJobLane = (wjlCompute, wjlDownload);
+  // True when a long wait (an ffmpeg run, ffprobe) should stop now.
+  TWebUIStopCheck = function(): boolean of object;
 
   // Raised by TWebUIJob.CheckCancelled; the job ends as cancelled.
   EWebUIJobCancelled = class(Exception);
@@ -202,8 +204,8 @@ type
     function TakeNextQueued(Lane: TWebUIJobLane): TWebUIJob;
     procedure WaitForWork(Lane: TWebUIJobLane; TimeoutMs: cardinal);
     procedure WakeLane(Lane: TWebUIJobLane);
-    // Jobs queued or running.
-    function ActiveCount(): integer;
+    // Jobs queued or running; of that Kind only when Kind is not ''.
+    function ActiveCount(const Kind: string = ''): integer;
     function Count(): integer;
   end;
 
@@ -1044,7 +1046,7 @@ begin
   RTLEventSetEvent(FLaneWake[Lane]);
 end;
 
-function TWebUIJobList.ActiveCount(): integer;
+function TWebUIJobList.ActiveCount(const Kind: string): integer;
 var
   JobPos: integer;
 begin
@@ -1052,7 +1054,8 @@ begin
   FLock.Enter;
   try
     for JobPos := 0 to FJobs.Count - 1 do
-      if not IsFinishedJobState(TWebUIJob(FJobs[JobPos]).State) then
+      if not IsFinishedJobState(TWebUIJob(FJobs[JobPos]).State) and
+        ((Kind = '') or (TWebUIJob(FJobs[JobPos]).Kind = Kind)) then
         Inc(Result);
   finally
     FLock.Leave;

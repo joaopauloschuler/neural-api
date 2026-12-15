@@ -19,7 +19,7 @@ them too. The request checks every route passes are in
 - [Outputs](#outputs)
 - [Speak, Music and Image](#speak-music-and-image)
 - [Uploads](#uploads)
-- [Image Enlarge](#image-enlarge)
+- [Image Enlarge](#image-enlarge) (and Video Enlarge)
 - [Image Edit](#image-edit)
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out)
@@ -69,7 +69,9 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
   "catalogue_version": "3f0c2a9e5b1d7c44",
   "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
-    "path": "/usr/bin/ffmpeg", "unavailable_text": null, "mp3_unavailable_text": null}
+    "path": "/usr/bin/ffmpeg", "unavailable_text": null, "mp3_unavailable_text": null,
+    "ffprobe_path": "/usr/bin/ffprobe", "video_encoder": true,
+    "video_unavailable_text": null}
 }
 ```
 
@@ -89,7 +91,13 @@ line), `path` (the program used; null when none), `mp3_encoder` (its
 `-encoders` list has `libmp3lame`). `unavailable_text` says why ffmpeg cannot
 be used and `mp3_unavailable_text` why MP3 files cannot be made (no ffmpeg,
 or no `libmp3lame`); both are null when nothing is missing. The page shows
-`mp3_unavailable_text` under its disabled "Save as MP3".
+`mp3_unavailable_text` under its disabled "Save as MP3". Video Enlarge needs
+more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
+too) and `ffprobe_path` (the `ffprobe` in the folder of the ffmpeg used,
+answering `-version` with "ffprobe version "; null when it does not);
+`video_unavailable_text` is the sentence when any of the three is missing
+(ffmpeg's own sentence when ffmpeg is missing), null otherwise. The page shows
+it under the disabled "Choose a video".
 
 ### `GET /api/settings`, `POST /api/settings`
 
@@ -284,7 +292,10 @@ Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
 the limits an entry already has) and `defaults.edit_pixels` and
 `defaults.edit_steps`. Upscale entries (family `cai-super-resolution`) carry
 `limits`: `{"scale": 2, "pixels_max": 4194304, "side_max": 4096,
-"upload_bytes_max": 33554432}`, see `POST /api/upscale`. Transcribe entries
+"upload_bytes_max": 33554432, "video": {"upload_bytes_max": 536870912,
+"seconds_max": 600, "frames_max": 36000, "frame_rate_min": 1,
+"frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
+`POST /api/upscale` and `POST /api/upscale/video`. Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
@@ -708,7 +719,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`; another kind is 404.
+`transcript`, `cutout`, `classify`, `video_upscale`; another kind is 404.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -1234,6 +1245,58 @@ shorter recording.", "The sound could not be saved in <folder>..."):
 | 400 `audio_too_long` | Longer than 600 s | "This recording is 12 minutes 5 seconds long; this program takes at most 10 minutes. Choose a shorter recording, or cut this one first." |
 | 415 | Another `Content-Type`, or none | "The sound was sent in a form this program does not take. Reload the page, then send the sound again." |
 
+### `POST /api/uploads/video`
+
+Sends one video for Video Enlarge. The body is the raw bytes of an MP4 or MOV
+file (`Content-Type: application/octet-stream` or `video/<anything>`, with a
+`Content-Length`); the request rules of `POST /api/uploads`, with the video
+limits: at most `csWebUIMaxUploadVideoBytes` (512 MiB; the server holds a
+request body in memory, so one video arrives at a time: its own body slot,
+429 for a second), 10 minutes to arrive (`csWebUIVideoUploadBodyTimeMs`), and
+at most 2 waiting video uploads (`csWebUIMaxWaitingVideoUploads`; a third
+drops the oldest). A larger `Content-Length` is 413 before the body is read
+("This file is larger than 512 MB. Choose a shorter video, or cut this one
+first.").
+
+Checks, in order (`server/uwebuiuploads.pas` `CheckUploadedVideo`, then
+`server/uwebuivideo.pas` `TWebUIVideoProber`): the bytes are a QuickTime box
+structure (the first box is `ftyp`, `moov`, `mdat`, `free`, `skip`, `wide` or
+`pnot`; every top-level box has a printable type and a size inside the file;
+one `moov`; at most 100,000 boxes); the file is written as `<id>.mp4.tmp`,
+read by `ffprobe` (arguments in [`SECURITY.md`](SECURITY.md#uploaded-videos);
+its stdout only), then renamed `<id>.mp4`; every number ffprobe gives is
+range-checked and the facts must keep within the limits below. A refused file
+is deleted. While ffmpeg, its encoders or ffprobe are missing, every request
+is refused with 409 `ffmpeg_missing` before its body is read.
+
+The picture is the video stream with the most frames (`nb_frames`, else
+duration × rate), cover pictures (`attached_pic`) left out; on a tie the one
+flagged default, then the first. The first sound stream is the sound.
+
+Reply `{"now_ms": ..., "upload": {"id": "...", "bytes": 36620, "format": "mp4",
+"width": 256, "height": 144, "frame_rate": "24/1", "frame_rate_value": 24,
+"frame_count": 24, "duration_seconds": 1, "rotation": 0, "has_audio": true,
+"audio_codec": "aac"}}`. `width` and `height` are the upright size (a video
+with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
+`frame_rate` is ffprobe's `r_frame_rate` as a fraction, kept exactly;
+`frame_count` is the stream's `nb_frames`, else duration × rate. The
+`sample_aspect_ratio` of the stream (anamorphic video) is kept in the result.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 200 | Stored | |
+| 400 `upload_empty` | No body | "The request held no video. Choose a video file, then send it again." |
+| 400 `video_format_not_accepted` | Not a QuickTime box structure (a text file named `.mp4`, WebM, AVI, ...) | "This file is not an MP4 or MOV video, the kinds this program reads. Choose an MP4 video (phones and cameras make them), or save this one as MP4 first." |
+| 400 `video_damaged` | A box that does not add up; ffprobe fails or gives no size or frames | "This video file is damaged or incomplete, so this program cannot read it. Choose another file, or save this video again." (or ffprobe's reason) |
+| 400 `video_no_picture` | No video stream (a cover picture does not count) | "This file holds no moving picture, only sound or data. Choose a video file." |
+| 400 `video_frame_rate` | `r_frame_rate` outside 1..120, or more than 1 % from `avg_frame_rate` (a variable rate) | "This video has no fixed frame rate between 1 and 120 frames a second, so this program cannot keep its timing. Save it again with a fixed frame rate (for example 30 frames a second), then choose it again." |
+| 400 `video_too_large` | A side above 4,096 or more than 4,194,304 pixels (Image Enlarge's picture limits) | "This video is 5,000 × 3,000 pixels; Video Enlarge takes frames of at most 4,096 pixels a side and 4,194,304 pixels in all, as Image Enlarge does for a picture. Choose a smaller video." |
+| 400 `video_too_long` | Longer than 600 s (`csWebUIMaxVideoSeconds`) | "This video is longer than 10 minutes; Video Enlarge takes at most that. Choose a shorter video, or cut this one first." |
+| 400 `video_too_many_frames` | More than 36,000 frames (`csWebUIMaxVideoFrames`: 10 minutes at 60 frames a second) | "This video has more than 36,000 frames, the most Video Enlarge takes (each frame is enlarged as one picture). Choose a shorter video, or cut this one first." |
+| 500 `video_not_read` | ffprobe could not be started, or its answer could not be taken in | "ffprobe could not be started to read the video: ... Try again; if it fails again, start this program again." / "This video could not be read (...). Try again; if it fails again, choose another video." |
+| 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
+| 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
+
 ## Image Enlarge
 
 ### `POST /api/upscale`
@@ -1324,6 +1387,72 @@ layers `THistoricalNets.AddCAISuperResolution` builds (class and output size
 of each layer, for the file's input size) before it reads the weights.
 
 The page is described in [`CLIENT.md`](CLIENT.md#image-enlarge).
+
+### `POST /api/upscale/video`
+
+Video Enlarge (`server/uwebuivideo.pas`): every frame of a video upload is
+enlarged by the Image Enlarge model, as `POST /api/upscale` enlarges one
+picture (`TWebUIUpscaler.Upscale`, called per frame). Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
+ "model": "cai-super-resolution-2x"}                                  // optional
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `video_upscale` titled
+"Enlarge video · <name>". Refusals, in this order: the model refusals of
+`POST /api/upscale`; 409 `ffmpeg_missing` (the sentence of
+`video_unavailable_text`); 429 `video_jobs_busy` when 2 video jobs are
+queued or running (`csWebUIMaxActiveVideoJobs`: each holds its upload of up
+to 512 MiB on disk until it ends; "2 videos are already being enlarged or
+waiting. Wait until one is done, or stop one, then press Enlarge video
+again."); `name_invalid`; 400 `source_missing` ("Give the
+video to enlarge as "upload" (the id that POST /api/uploads/video gave).
+Choose a video, then press Enlarge."), `source_invalid`; 404
+`upload_unknown`. The upload is taken last and deleted when the job ends,
+whatever the outcome.
+
+The job: the model loads once per job (the phases `Loading <name>` ...
+`Loaded <name>` only when it is not the loaded model), then `Reading the
+video` (ffprobe again on the stored file), `Enlarging the frames` with
+`detail` "Frame 12 of 72" (`step` / `step_count`; `generating_started_ms` is
+set at the first frame, so the ETA counts frames), `Finishing the video`.
+Stop is checked while ffprobe reads the video, between the tiles of each
+frame and while waiting on ffmpeg, in every phase; the job then ends as
+cancelled (never failed), both ffmpeg runs are killed and nothing is kept.
+
+Output: `<id>.mp4` in `outputs/video_upscale/`, H.264 (libx264, CRF 18,
+preset medium) yuv420p BT.709 limited range, `+faststart`, the frame rate of
+the upload exactly, twice the upright size (even, as twice any size is), the
+upload's sample aspect ratio, the sound stream copied when it is AAC or MP3
+(else made AAC 192 kb/s) and cut at the picture's length (`-t` on the sound's
+input: the probed frames × D / N in whole microseconds; `-shortest` drops the
+last frame in ffmpeg 6.1), no
+metadata or chapters of the upload; and `<id>.poster.png`, the first enlarged
+frame (both written as `.tmp` and renamed when the job is done). `/files/`
+sends a file above 2 GiB only by byte ranges (a range is cut to 2 GiB − 1
+byte, which a video element follows with the next one); a whole-file request
+for it is 500, so the page hides Save for such a result and names its file in
+the data folder. The item:
+
+```json
+{"id": "20261215-180008-171", "kind": "video_upscale", "file": "20261215-180008-171.mp4",
+ "url": "/files/video_upscale/20261215-180008-171.mp4",
+ "poster_url": "/files/video_upscale/20261215-180008-171.poster.png",
+ "settings": {"source": {"kind": "upload", "name": "clip.mp4"}},
+ "info": {"frames": 24, "input_width": 256, "input_height": 144, "width": 512,
+   "height": 288, "scale": 2, "frame_rate": "24/1", "frame_rate_value": 24,
+   "duration_seconds": 1, "sound": "copied", "bytes": 90038,
+   "seconds_per_frame": 4.077, "elapsed_seconds": 97.4}}
+```
+
+`sound` is `none`, `copied` or `aac`. Failures (job `error`): the video
+reader's or the encoder's sentence ("The video could not be read: ffmpeg
+stopped with exit code 1 ("..."). Choose another file, or save this video
+again.", "The enlarged video was not made: ..."); a video with more frames
+than its index said and more than `frames_max`; "This video holds no
+frames."; no step of ffmpeg may wait more than 300 s
+(`csWebUIVideoStepTimeLimitMs`).
 
 ## Image Edit
 
@@ -1500,7 +1629,7 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
 | 400 | `source_invalid` | `upload` is not a text |
 | 404 | `upload_unknown` | no such waiting sound upload (an image upload id included): "This sound file is no longer on this computer. Choose the sound file again." |
 
-The source is checked by `CheckAudioSourceRequest` (`server/uwebuiuploads.pas`,
+The source is checked by `CheckUploadSourceRequest` (`server/uwebuiuploads.pas`,
 beside the image one) and the upload taken last; from then on it is used
 once and deleted when its job ends, whatever the outcome (done, failed,
 cancelled, cancelled while queued, or a job the job system could not

@@ -283,6 +283,7 @@
     // a refusal on the way shows in the error area. A running job gives way to the new one.
     function send(makeBody, hadFocus) {
       var entry = webui.checkpoints.selected(config.task);
+      var sentBody = null;
       isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
       return webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
@@ -293,6 +294,7 @@
           if (entry) {
             body.model = entry.id;
           }
+          sentBody = body;
           return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
         }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
@@ -307,6 +309,9 @@
           return;
         }
         track(reply.job, false);
+        if (config.onStarted) {
+          config.onStarted(sentBody);
+        }
         if (entry) {
           webui.checkpoints.noteUsed(config.task, entry.id);
         }
