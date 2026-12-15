@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "title": "Calm (template)",
+  "description": "Slow ambient pad in D major, no beat - warm chords of 7.5 s over a sub, an airy layer swelling twice a minute.",
+  "key": "D major",
+  "tempo": 64,
+  "seed": 1,
+  "bars": 16,
+  "chord_bars": 2,
+  "progression": [
+    {
+      "chord": "Dmaj9",
+      "notes": [
+        "D3",
+        "A3",
+        "C#4",
+        "E4",
+        "F#4"
+      ],
+      "bass": "D2"
+    },
+    {
+      "chord": "Bm9",
+      "notes": [
+        "B2",
+        "F#3",
+        "A3",
+        "C#4",
+        "D4"
+      ],
+      "bass": "B1"
+    },
+    {
+      "chord": "Gmaj9",
+      "notes": [
+        "G3",
+        "B3",
+        "D4",
+        "F#4",
+        "A4"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "A6sus2",
+      "notes": [
+        "E3",
+        "A3",
+        "B3",
+        "E4",
+        "F#4"
+      ],
+      "bass": "A2"
+    },
+    {
+      "chord": "F#m7",
+      "notes": [
+        "F#3",
+        "A3",
+        "C#4",
+        "E4",
+        "A4"
+      ],
+      "bass": "F#2"
+    },
+    {
+      "chord": "Em9",
+      "notes": [
+        "E3",
+        "G3",
+        "B3",
+        "D4",
+        "F#4"
+      ],
+      "bass": "E2"
+    },
+    {
+      "chord": "Gmaj7#11",
+      "notes": [
+        "G3",
+        "B3",
+        "D4",
+        "F#4",
+        "C#5"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "Asus4",
+      "notes": [
+        "E3",
+        "A3",
+        "D4",
+        "E4",
+        "A4"
+      ],
+      "bass": "A2"
+    }
+  ],
+  "master": {
+    "lowpass": 16000,
+    "highpass": 10
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 3800,
+        "air": 0.35,
+        "swell": 8,
+        "sub": 0.55
+      }
+    }
+  }
+}

@@ -7556,15 +7556,21 @@ header plus one line saying it is ported from the MIT-licensed
 schu-video-generator by the same authors. Each task is one Opus coding
 agent, then the read-only review. They run after V1-V5 above.
 
-- [ ] S1. Fixture tool and score conversion (Python, `tools/`): from the
-      source at the pinned commit, write small fixtures (`.npz` or JSON
-      in `tests/fixtures`) for the parts without randomness: the filter
-      responses, tone, fades, loudness of given arrays, and for each
-      score file the parsed structure and its note events. Convert the
-      17 templates (`studio/beds/*.yaml`) and the example scores to
-      JSON, anchors and aliases resolved. The tool records the source
-      commit. Float64 fixtures: `neuralnumpy` reads every dtype as
-      `Single`, so use JSON or add a `Double` read.
+- [x] S1. Done: `tools/synth_score_to_json.py --all` converted the 17
+      templates and 12 example scores to `tests/fixtures/synth/scores/`
+      (29/29 give the same score and events through the original's reader);
+      `tools/synth_fixture.py` wrote `dsp.json`, `parsed/` (19 non-orchestral
+      scores), `instruments-table.json`, `sounds.json`, `instruments.json`
+      (JSON, 1.2 MB). Format and fixtures: `tests/fixtures/synth/README.md`.
+      For S2: inputs are formulas (README); loudness `null` is -inf; some responses
+      are exactly 0 (highpass, K-weighting at 0 Hz): no division by zero there.
+      For S3: track order is JSON key order. Besides its listed sources S3 needs
+      the instrument table as data (`instruments-table.json`: 27 instruments; S4
+      adds the sound to the same table), from `effects.py` 209-346 the curve and
+      duck/gate/echo/reverb parsing with `is_off` and `EFFECTS`, and from
+      `render.py` `_track_events`, `_Voicer`, `_Skipped`, `_slot_at`, `_sub_note`
+      (imported by `events.py`). An orchestral instrument name is refused by the
+      reader with one sentence (the 10 marked scores in `scores/manifest.json`).
 - [ ] S2. DSP unit in `Double`: whole-array FFT filters (lowpass,
       highpass, band; power-of-two and circular any-length forms), tone
       from a frequency curve, fades, the band sweep, K-weighting and

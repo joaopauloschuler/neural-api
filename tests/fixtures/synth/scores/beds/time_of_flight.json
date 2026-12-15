@@ -1,0 +1,199 @@
+{
+  "version": 1,
+  "title": "Time of Flight",
+  "description": "Tech-documentary loop in B minor at 108 BPM - a quiet intro with satellite pings, a build that opens an arpeggio's filter, a lift with a soft lead, a settle that loops back.",
+  "key": "B minor",
+  "tempo": 108,
+  "seed": 1,
+  "chord_bars": 2,
+  "progression": "i(add9) v7 VImaj7 iv9",
+  "sections": [
+    {
+      "name": "intro",
+      "bars": 4
+    },
+    {
+      "name": "build",
+      "bars": 8
+    },
+    {
+      "name": "lift",
+      "bars": 8,
+      "progression": "VImaj7 VII i(add9) III"
+    },
+    {
+      "name": "settle",
+      "bars": 4,
+      "progression": "VImaj7 Vsus4"
+    }
+  ],
+  "master": {
+    "lowpass": 4500
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 2600,
+        "air": 0.3,
+        "swell": 12,
+        "sub": 0.55
+      },
+      "volume": -3,
+      "duck": {
+        "to": "beat",
+        "depth": 0.45,
+        "release": 0.14
+      },
+      "lowpass": 1200,
+      "sections": {
+        "build": {
+          "volume": {
+            "from": -3,
+            "to": 0
+          },
+          "lowpass": {
+            "from": 1200,
+            "to": 2600
+          }
+        },
+        "lift": {
+          "volume": 1.5,
+          "lowpass": "none"
+        },
+        "settle": {
+          "volume": {
+            "from": 0,
+            "to": -3
+          },
+          "lowpass": {
+            "from": 2600,
+            "to": 1200
+          }
+        }
+      }
+    },
+    "kick": {
+      "instrument": "kick",
+      "settings": {
+        "high": 100,
+        "low": 50,
+        "decay": 0.14,
+        "click": 0.08
+      },
+      "steps": "x... x... x... x...",
+      "rest": [
+        "intro"
+      ]
+    },
+    "clap": {
+      "instrument": "clap",
+      "steps": "....x.......x...",
+      "only": [
+        "lift"
+      ]
+    },
+    "hat": {
+      "instrument": "hat",
+      "steps": "ooXo ooXo ooXo ooXo",
+      "spread": 0.25,
+      "only": [
+        "build",
+        "lift"
+      ]
+    },
+    "arp": {
+      "instrument": "fm_pluck",
+      "octave": 3,
+      "steps": "1 5 8 5 3' 8 5 8 1 5 8 9 8 5 3' 5",
+      "accent": "4+4+2+3+3",
+      "volume": -2,
+      "spread": 0.2,
+      "settings": {
+        "decay": 0.12,
+        "index": 1.2,
+        "ring": 0.2
+      },
+      "lowpass": 700,
+      "sections": {
+        "build": {
+          "lowpass": [
+            [
+              0,
+              700
+            ],
+            [
+              8,
+              3000
+            ]
+          ]
+        },
+        "lift": {
+          "lowpass": 3200
+        },
+        "settle": {
+          "lowpass": {
+            "from": 3200,
+            "to": 700
+          }
+        }
+      }
+    },
+    "bass": {
+      "instrument": "synth_bass",
+      "steps": ".x.x.x.x",
+      "settings": {
+        "decay": 0.1,
+        "tone": 550,
+        "ring": 0
+      },
+      "rest": [
+        "intro"
+      ]
+    },
+    "ping": {
+      "instrument": "tick",
+      "only": [
+        "intro",
+        "settle"
+      ],
+      "settings": {
+        "tone": 4800
+      },
+      "volume": 8,
+      "steps": "X... .... .... .... | .... .... x.x. ....",
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.4,
+        "repeats": 3
+      }
+    },
+    "lead": {
+      "instrument": "soft_lead",
+      "only": [
+        "lift"
+      ],
+      "volume": 3,
+      "settings": {
+        "attack": 0.08,
+        "vibrato": 10,
+        "tone": 2200,
+        "ring": 0.6
+      },
+      "reverb": {
+        "size": 2.6,
+        "mix": 0.3
+      },
+      "steps": "F#5 - - - . . D5 - | E5 - - - - - . . | C#5 - - - E5 - - - | A5 - - - - - . . | B5 - - - F#5 - - - | D6 - - - C#6 - B5 - | A5 - - - F#5 - - - | E5 - - - - - . ."
+    },
+    "riser": {
+      "instrument": "riser",
+      "only": [
+        "build"
+      ],
+      "steps": ". | . | . | . | . | . | x | -",
+      "volume": -1.3
+    }
+  }
+}
