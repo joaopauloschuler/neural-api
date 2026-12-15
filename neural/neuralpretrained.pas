@@ -12378,10 +12378,11 @@ function LatentGridYOf(const Config: TVaeDecoderConfig): integer; overload;
 // every weight layer borrows its weights and Reader may be nil.
 function BuildVaeDecoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeDecoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeDecoderFromSafeTensors(const FileName: string;
   out Config: TVaeDecoderConfig; pTrainable: boolean = true;
@@ -12677,15 +12678,16 @@ type
   // B = LayersPerBlock runs both blocks whole. Empty for a 1-block UNet.
   TSDUNetDeepCacheLayout = array of TSDUNetDeepCacheSplit;
 
-// BuildSDUNet that also returns the DeepCache split of every branch; it raises
-// when a shallow layer would read a deep one.
+// BuildSDUNet that also returns the DeepCache split of every branch (raises if
+// a shallow layer reads a deep one); pShareHostOutputs: ShareHostOutputsByLiveness.
 function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   const Config: TSDUNetConfig; out DeepCacheLayout: TSDUNetDeepCacheLayout;
   pTrainable: boolean = true; pWithControl: boolean = false;
   pWithAdapter: boolean = false;
   IPAdapterReader: TNNetSafeTensorsReader = nil;
   pWeightOwner: TNNet = nil;
-  GLIGENReader: TNNetSafeTensorsReader = nil): TNNet; overload;
+  GLIGENReader: TNNetSafeTensorsReader = nil;
+  pShareHostOutputs: boolean = false): TNNet; overload;
 
 // IPAdapterFile '' builds no IP-Adapter attention.
 function BuildSDUNetFromSafeTensorsEx(const FileName: string;
@@ -13292,6 +13294,7 @@ type
     FPanoramaTimestep: TNeuralFloat;
     // DecodeLatents tile side in pixels (0: one decode of the whole image).
     FVaeTileSize: integer;
+    FShareHostOutputs: boolean;
     {$IFDEF OpenCL}
     FUseOpenCL: boolean;
     FOpenCLPlatform: cl_platform_id;
@@ -13322,6 +13325,9 @@ type
     // The VaeTileSize tile in latent cells for a GridX x GridY latent, 0 when
     // one VAE pass covers it; raises on a VaeTileSize off the VAE factor.
     function VaeTileCellsFor(GridX, GridY: integer): integer;
+    // GridX x GridY becomes the grid of the VAE net that runs it: one tile's
+    // when VaeTileSize tiles it.
+    procedure VaeNetGridFor(var GridX, GridY: integer);
     function UNetStepConfig(GridX, GridY, TextSeqLen: integer): TSDUNetConfig;
     // The kept net of that shape, or a new one (kept when ComponentsLoaded)
     // after starting its load phase; ReleaseComponent ends its use.
@@ -13329,6 +13335,7 @@ type
     function AcquireUNet(GridX, GridY, TextSeqLen: integer;
       WithControl, WithAdapter: boolean; const IPAdapterFile,
       GLIGENFile: string; out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
+    // The VAE net for a GridX x GridY latent (VaeNetGridFor).
     function AcquireVaeDecoder(GridX, GridY: integer): TNNet;
     function AcquireVaeEncoder(GridX, GridY: integer): TNNet;
     // The UNet / VAE nets read from their weights file (WeightFileLoadCount);
@@ -13346,6 +13353,7 @@ type
     // Zeroes the control / adapter inputs, then FPassConditioners fill them.
     procedure FillUNetInputs(Latents, Embeds: TNNetVolume;
       Timestep: TNeuralFloat; Inputs: TStableDiffusionPassInputs);
+    // Frees Net, or (kept) frees its shared activations (TNNet.ReleaseHostOutputs).
     procedure ReleaseComponent(Net: TNNet);
     procedure FreeKeptComponents();
     // Builds text_encoder/ once for every list; Embeds[i] := its hidden state
@@ -13686,6 +13694,10 @@ type
     // VaeScaleFactor), overlap 0.25 as diffusers enable_vae_tiling. 0
     // (default): one decode / encode.
     property VaeTileSize: integer read FVaeTileSize write FVaeTileSize;
+    // TNNet.ShareHostOutputsByLiveness on the UNet (not with DeepCache) and the
+    // VAE decoder; true unless NEURAL_SHARE_HOST_OUTPUTS=0. Read at each use.
+    property ShareHostOutputs: boolean read FShareHostOutputs
+      write FShareHostOutputs;
   end;
 
 // A1111 / lpw_stable_diffusion parse_prompt_attention: "(a:1.3)", "(a)" x 1.1,
@@ -19204,6 +19216,13 @@ uses
 procedure ImportError(const Msg: string);
 begin
   raise EPretrainedImportError.Create(Msg);
+end;
+
+// The default of the importers' ShareHostOutputs: true unless the environment
+// sets NEURAL_SHARE_HOST_OUTPUTS=0.
+function DefaultShareHostOutputs(): boolean;
+begin
+  Result := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
 end;
 
 // Loads the text file FileName into JsonText; a Git LFS pointer file raises
@@ -59151,7 +59170,7 @@ begin
   FConfig := Config;
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
   FShareOpenCLOutputs :=
     GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
@@ -79572,11 +79591,12 @@ end;
 
 // Adds (architecture) one diffusers ResnetBlock2D with GroupNorm norms.
 procedure AddVaeResnetBlock(NN: TNNet; const Config: TVaeDecoderConfig;
-  InCh, OutCh: integer; out Refs: TVaeResnetLayers);
+  InCh, OutCh: integer; out Refs: TVaeResnetLayers;
+  pTrainable: boolean = true);
 begin
   AddVaeResnetBlockWithNorms(NN, InCh, OutCh,
     CreateGroupNorm(Config.NormNumGroups, Config.NormEps),
-    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs);
+    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs, pTrainable);
 end;
 
 // Loads Prefix norm1/conv1/norm2/conv2 and, when present, the 1x1 shortcut
@@ -79608,7 +79628,7 @@ procedure AddVaeAttentionWithNorm(NN: TNNet; Channels: integer;
   Norm: TNNetLayer; out Refs: TVaeAttnLayers; pTrainable: boolean = true);
 var
   ResidualIn: TNNetLayer;
-  H, W: integer;
+  H, W, LayerPos, MaxLayerPos: integer;
 begin
   ResidualIn := NN.GetLastLayer();
   H := ResidualIn.Output.SizeY;
@@ -79621,6 +79641,14 @@ begin
   Refs.QKV := NN.AddLayer( VaeLayerTrainable(
     TNNetPointwiseConvLinear.Create(3 * Channels), pTrainable) );
   Refs.AttnOut := NN.AddMultiHeadSelfAttention({Heads=}1, {CausalMask=}false);
+  // AddMultiHeadSelfAttention attaches its layers trainable: drop their error
+  // buffers now rather than at the end of the build.
+  if not pTrainable then
+  begin
+    MaxLayerPos := NN.GetLastLayerIdx();
+    for LayerPos := Refs.QKV.LayerIdx + 1 to MaxLayerPos do
+      NN.Layers[LayerPos].SetTrainable(false);
+  end;
   // Fold the tokens back to the (W, H, C) grid (SizeX=W, SizeY=H).
   NN.AddLayer( VaeLayerTrainable(TNNetReshape.Create(W, H, Channels),
     pTrainable) );
@@ -79631,10 +79659,10 @@ end;
 // Adds the MID spatial self-attention (diffusers AttentionBlock / Attention)
 // with a GroupNorm before it; the residual branch is the norm's INPUT.
 procedure AddVaeAttention(NN: TNNet; const Config: TVaeDecoderConfig;
-  Channels: integer; out Refs: TVaeAttnLayers);
+  Channels: integer; out Refs: TVaeAttnLayers; pTrainable: boolean = true);
 begin
   AddVaeAttentionWithNorm(NN, Channels,
-    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs);
+    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs, pTrainable);
 end;
 
 procedure LoadVaeAttention(Reader: TNNetSafeTensorsReader;
@@ -79658,7 +79686,7 @@ end;
 
 function BuildVaeDecoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 var
   NN: TNNet;
   PostQuant, ConvIn, NormOut, ConvOut: TNNetLayer;
@@ -79683,20 +79711,23 @@ begin
   SetLength(UpConv, Config.NumBlockOut);
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
     // ---------------- Architecture ----------------
     NN.AddLayer( TNNetInput.Create(Config.LatentGrid, LatentGridYOf(Config),
       Config.LatentChannels) );
     // Undo the SD latent scaling, then post_quant_conv (1x1) + conv_in (3x3).
-    NN.AddLayer( TNNetMulByConstant.Create(1.0 / Config.ScalingFactor) );
+    NN.AddLayer( VaeLayerTrainable(
+      TNNetMulByConstant.Create(1.0 / Config.ScalingFactor), pTrainable) );
     PostQuant := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.LatentChannels, 1, 0, 1, 0).SetTrainable(pTrainable) );
     ConvIn := NN.AddLayer(
       TNNetConvolutionLinear.Create(TopC, 3, 1, 1, 0).SetTrainable(pTrainable) );
     // MID: resnet -> attention -> resnet (all at width TopC).
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1);
-    AddVaeAttention(NN, Config, TopC, MidAttn);
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1, pTrainable);
+    AddVaeAttention(NN, Config, TopC, MidAttn, pTrainable);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2, pTrainable);
     // UP blocks: REVERSED block_out_channels. Block r (0..N-1) maps from the
     // previous width to BlockOutChannels[reversed]; the FIRST up block's input
     // is TopC. Each has nResnet ResNet blocks; every block EXCEPT the last
@@ -79710,13 +79741,13 @@ begin
       for m := 0 to nResnetM1 do
       begin
         if m = 0 then b := InCh else b := OutCh;
-        AddVaeResnetBlock(NN, Config, b, OutCh, UpRes[r][m]);
+        AddVaeResnetBlock(NN, Config, b, OutCh, UpRes[r][m], pTrainable);
       end;
       InCh := OutCh;
       if r < Config.NumBlockOut - 1 then
       begin
         // Nearest 2x upsample (TNNetDeMaxPool spacing 0) + 3x3 conv.
-        NN.AddLayer( TNNetDeMaxPool.Create(2) );
+        NN.AddLayer( VaeLayerTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
         UpConv[r] := NN.AddLayer(
           TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
       end
@@ -79724,8 +79755,9 @@ begin
         UpConv[r] := nil;
     end;
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> RGB).
-    NormOut := NN.AddLayer( CreateGroupNorm(Config.NormNumGroups, Config.NormEps) );
-    NN.AddLayer( TNNetSiLU.Create() );
+    NormOut := NN.AddLayer( VaeLayerTrainable(
+      CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
+    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
@@ -79779,13 +79811,15 @@ begin
 end;
 
 function BuildVaeDecoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 var
   Reader: TNNetSafeTensorsReader;
 begin
   Reader := CreatePretrainedTensorReader(FileName);
   try
-    Result := BuildVaeDecoder(Reader, Config, pTrainable);
+    Result := BuildVaeDecoder(Reader, Config, pTrainable, nil,
+      pShareHostOutputs);
   finally
     Reader.Free;
   end;
@@ -81112,7 +81146,7 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   FConfig := Config;
   LoadFromReader(Reader);
 end;
@@ -81231,7 +81265,7 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
   FShareOpenCLOutputs :=
     GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
@@ -81253,7 +81287,7 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
   FShareOpenCLOutputs :=
     GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
@@ -82600,7 +82634,8 @@ function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   pWithAdapter: boolean = false;
   IPAdapterReader: TNNetSafeTensorsReader = nil;
   pWeightOwner: TNNet = nil;
-  GLIGENReader: TNNetSafeTensorsReader = nil): TNNet;
+  GLIGENReader: TNNetSafeTensorsReader = nil;
+  pShareHostOutputs: boolean = false): TNNet;
 var
   NN: TNNet;
   IPKeyInput, IPValueInput, GLIGENObjects: TNNetLayer;
@@ -82676,6 +82711,8 @@ begin
   if n >= 2 then SetLength(DeepCacheLayout, NumResnet + 1);
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no planned activations.
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
     SetLength(DownRes, n);
     SetLength(DownAttn, n);
@@ -83137,7 +83174,7 @@ function BuildSDUNetFromSafeTensorsWithLayout(const FileName: string;
   out DeepCacheLayout: TSDUNetDeepCacheLayout; pWithControl,
   pWithAdapter: boolean; const IPAdapterFile: string;
   pTrainable: boolean = false; const GLIGENFile: string = '';
-  const OffsetFile: string = ''): TNNet;
+  const OffsetFile: string = ''; pShareHostOutputs: boolean = false): TNNet;
 var
   Reader, IPAdapterReader, GLIGENReader: TNNetSafeTensorsReader;
 begin
@@ -83155,7 +83192,8 @@ begin
     if GLIGENFile <> '' then
       GLIGENReader := CreatePretrainedTensorReader(GLIGENFile);
     Result := BuildSDUNet(Reader, Config, DeepCacheLayout, pTrainable,
-      pWithControl, pWithAdapter, IPAdapterReader, nil, GLIGENReader);
+      pWithControl, pWithAdapter, IPAdapterReader, nil, GLIGENReader,
+      pShareHostOutputs);
   finally
     GLIGENReader.Free;
     IPAdapterReader.Free;
@@ -86423,7 +86461,7 @@ begin
       for m := 0 to nResnetM1 do
       begin
         if m = 0 then b := InCh else b := OutCh;
-        AddVaeResnetBlock(NN, Config, b, OutCh, DownRes[d][m]);
+        AddVaeResnetBlock(NN, Config, b, OutCh, DownRes[d][m], pTrainable);
       end;
       InCh := OutCh;
       if d < Config.NumBlockOut - 1 then
@@ -86434,21 +86472,24 @@ begin
         DownConv[d] := nil;
     end;
     // MID: resnet -> attention -> resnet (all at width TopC).
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1);
-    AddVaeAttention(NN, Config, TopC, MidAttn);
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1, pTrainable);
+    AddVaeAttention(NN, Config, TopC, MidAttn, pTrainable);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2, pTrainable);
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> 2*lat) ->
     // quant_conv (1x1).
-    NormOut := NN.AddLayer( CreateGroupNorm(Config.NormNumGroups, Config.NormEps) );
-    NN.AddLayer( TNNetSiLU.Create() );
+    NormOut := NN.AddLayer( VaeLayerTrainable(
+      CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
+    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 3, 1, 1, 0).SetTrainable(pTrainable) );
     QuantConv := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 1, 0, 1, 0).SetTrainable(pTrainable) );
     // DiagonalGaussianDistribution deterministic latent: take the mean (first
     // LatentChannels channels) and apply the SD scaling_factor.
-    NN.AddLayer( TNNetSplitChannels.Create(0, Config.LatentChannels) );
-    NN.AddLayer( TNNetMulByConstant.Create(Config.ScalingFactor) );
+    NN.AddLayer( VaeLayerTrainable(
+      TNNetSplitChannels.Create(0, Config.LatentChannels), pTrainable) );
+    NN.AddLayer( VaeLayerTrainable(
+      TNNetMulByConstant.Create(Config.ScalingFactor), pTrainable) );
     if not pTrainable then NN.SetTrainable();
 
     if pWeightOwner <> nil then
@@ -111395,6 +111436,7 @@ begin
   FOpenPhase := sdphDone;
   FPlainConditioner := TStableDiffusionConditioner.Create();
   FPanoramaWindowIdx := -1;
+  FShareHostOutputs := DefaultShareHostOutputs();
   IndexFile := FModelFolder + 'model_index.json';
   TokenizerConfigFile := ComponentFolder('tokenizer') + 'tokenizer_config.json';
   SpecialTokensFile := ComponentFolder('tokenizer') + 'special_tokens_map.json';
@@ -111633,7 +111675,8 @@ end;
 
 procedure TStableDiffusionPipeline.ReleaseComponent(Net: TNNet);
 begin
-  if not FKeepComponents then Net.Free;
+  if FKeepComponents then Net.ReleaseHostOutputs()
+  else Net.Free;
 end;
 
 function TStableDiffusionPipeline.UNetStepConfig(GridX, GridY,
@@ -111712,7 +111755,7 @@ begin
       ComponentFolder('unet'), 'diffusion_pytorch_model'),
       UNetStepConfig(GridX, GridY, TextSeqLen), FLoRAFiles, FLoRAScales,
       DeepCacheLayout, WithControl, WithAdapter, IPAdapterFile,
-      pTrainable, GLIGENFile, FUNetOffsetFile));
+      pTrainable, GLIGENFile, FUNetOffsetFile, FShareHostOutputs));
   end;
   IPAdapterReader := nil;
   GLIGENReader := nil;
@@ -111723,7 +111766,7 @@ begin
       GLIGENReader := CreatePretrainedTensorReader(GLIGENFile);
     Result := BuildSDUNet(nil, UNetStepConfig(GridX, GridY, TextSeqLen),
       DeepCacheLayout, {pTrainable=}false, WithControl, WithAdapter,
-      IPAdapterReader, pWeightOwner, GLIGENReader);
+      IPAdapterReader, pWeightOwner, GLIGENReader, FShareHostOutputs);
   finally
     GLIGENReader.Free;
     IPAdapterReader.Free;
@@ -111804,11 +111847,12 @@ begin
   DecoderConfig.LatentGrid := GridX;
   DecoderConfig.LatentGridY := GridY;
   if pWeightOwner <> nil then
-    exit(BuildVaeDecoder(nil, DecoderConfig, {pTrainable=}false, pWeightOwner));
+    exit(BuildVaeDecoder(nil, DecoderConfig, {pTrainable=}false, pWeightOwner,
+      FShareHostOutputs));
   Inc(FWeightFileLoadCount);
   Result := BuildVaeDecoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
     ComponentFolder('vae'), 'diffusion_pytorch_model'), DecoderConfig,
-    {pTrainable=}false);
+    {pTrainable=}false, FShareHostOutputs);
 end;
 
 function TStableDiffusionPipeline.BuildVaeEncoderNet(GridX, GridY: integer;
@@ -111831,6 +111875,7 @@ end;
 function TStableDiffusionPipeline.AcquireVaeDecoder(GridX,
   GridY: integer): TNNet;
 begin
+  VaeNetGridFor(GridX, GridY);
   if Assigned(FVaeDecoder) and (FVaeGridX = GridX) and (FVaeGridY = GridY) then
     exit(FVaeDecoder);
   DoPhase(sdphLoadVae);
@@ -111857,6 +111902,7 @@ end;
 function TStableDiffusionPipeline.AcquireVaeEncoder(GridX,
   GridY: integer): TNNet;
 begin
+  VaeNetGridFor(GridX, GridY);
   if Assigned(FVaeEncoder) and (FVaeEncoderGridX = GridX) and
     (FVaeEncoderGridY = GridY) then exit(FVaeEncoder);
   FreeAndNil(FVaeEncoder);
@@ -111891,8 +111937,7 @@ var
 begin
   LatentGridFor(VaeImage.SizeX, VaeImage.SizeY, GridX, GridY);
   TileCells := VaeTileCellsFor(GridX, GridY);
-  if TileCells > 0 then Net := AcquireVaeEncoder(TileCells, TileCells)
-  else Net := AcquireVaeEncoder(GridX, GridY);
+  Net := AcquireVaeEncoder(GridX, GridY);
   TiledMoments := nil;
   try
     if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
@@ -111975,6 +112020,16 @@ function TStableDiffusionPipeline.VaeTileCellsFor(GridX,
 begin
   Result := VaeTileCellsForGrid(FVaeTileSize, VaeScaleFactor, GridX, GridY,
     'TStableDiffusionPipeline');
+end;
+
+procedure TStableDiffusionPipeline.VaeNetGridFor(var GridX, GridY: integer);
+var
+  TileCells: integer;
+begin
+  TileCells := VaeTileCellsFor(GridX, GridY);
+  if TileCells = 0 then exit;
+  GridX := TileCells;
+  GridY := TileCells;
 end;
 
 function TStableDiffusionPipeline.GetVaeScaleFactor(): integer;
@@ -113088,7 +113143,8 @@ begin
   LatentGridFor(Width, Height, GridX, GridY);
   Latents.ReSize(GridX, GridY, FVaeConfig.LatentChannels);
   SavedSeed := RandSeed;
-  RandSeed := Seed;
+  // Not RandSeed := Seed: FPC skips that reseed after some earlier seed histories.
+  RestartRandSeed(Seed);
   Latents.RandomizeGaussian(1.0);
   RandSeed := SavedSeed;
 end;
@@ -113493,6 +113549,9 @@ begin
         FDeepCaches[CachePos].Reset();
       end;
     end;
+    // DeepCache runs suffix forwards, which shared outputs refuse.
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs and
+      (FDeepCacheInterval <= 1);
     PreparePerturbedGuidance(Net);
     PrepareSelfAttentionGuidance(Net, PassGridX, PassGridY, FSAGScale > 0);
     StepConditioner.BeginDenoise(Self, Latents, PromptEmbeds.SizeX);
@@ -113782,9 +113841,9 @@ begin
   LatentGridFor(Width, Height, GridX, GridY);
   TileCells := VaeTileCellsFor(GridX, GridY);
   ClearPhaseStats([sdphLoadVae, sdphDecode]);
-  if TileCells > 0 then Net := AcquireVaeDecoder(TileCells, TileCells)
-  else Net := AcquireVaeDecoder(GridX, GridY);
+  Net := AcquireVaeDecoder(GridX, GridY);
   try
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
     DoPhase(sdphDecode);
     // The decoder applies 1/scaling_factor; diffusers postprocess is
     // (x / 2 + 0.5) clamped to [0, 1].
@@ -116974,7 +117033,7 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   FConfig := Config;
   FProcessor := Processor;
   if Config.Depth < 1 then

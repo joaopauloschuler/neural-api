@@ -5428,8 +5428,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `WebUIServer`; the page asks "Try anyway" first. Owner decision: a
       build-per-stage mode and/or `UNetInt8` for low-memory machines.
       Since 2026-12-14 the web UI sets `UNetInt8` and `TextEncoderInt8`
-      (owner's decision); the VAE decoder stays FP32 and still sets the peak
-      (see "Found with real models").
+      (owner's decision); the VAE decoder stays FP32. After the 2026-12-15
+      fix the 256 x 256 peak fell from 17.03 to 7.23 GB (which stage sets it
+      now was not identified; see "Stable Diffusion 1.5 at 512 x 512" under
+      "Found with real models").
 - [ ] PNG output is 16 bits per channel (`TFPWriterPNG.WordSized` defaults to
       true in FPC 3.2.2), which doubles every image file. Owner decision:
       `WordSized := false` in `SaveImageFromVolumeIntoPNGFile` changes the
@@ -5515,21 +5517,86 @@ patches named below were never applied to this tree.
       tensor (`.weight` and `.bias`) to its new name with
       `Reader.RenameTensor` when the old name exists and the new one does not;
       the load then goes on.
-- [ ] Stable Diffusion 1.5 at 512 x 512 needs more than 53 GB of RAM: with
-      patch 1, while the phase is "Reading the image decoder", RSS rose from
+- [x] Stable Diffusion 1.5 at 512 x 512 needed more than 53 GB of RAM: with
+      patch 1, while the phase was "Reading the image decoder", RSS rose from
       19.9 GB to 55.5 GB and the kernel's out-of-memory killer ended
-      `WebUIServer` (cgroup `memory.events` `oom_kill 1`). Traced: the UNet
-      read ends near 15 GB, then building the VAE decoder for the whole
-      latent grid takes about 10 GB at 256 x 256 and about 40 GB at 512 x
-      512 (`TStableDiffusionPipeline.LoadComponents` about 111523,
-      `AcquireVaeDecoder` about 111750). Setting `VaeTileSize := 256` on the
-      pipeline (VM patch 2) did not change it: the decoder is built for the
-      full size before any tiled decode. With the int8 UNet and text encoder
-      (the web UI's setting since 2026-12-14) the same 512 x 512 request
-      still passed 48 GB during "Reading the image decoder" (the test killed
-      the server there); the UNet stage ended at 14.6 GB, so int8 does not
-      change this. At 256 x 256 the image is made (see the int8 note under
-      "int8 quality on a real SD 1.5 checkpoint").
+      `WebUIServer` (cgroup `memory.events` `oom_kill 1`); `VaeTileSize := 256`
+      (VM patch 2) did not help, and int8 did not change it.
+      Cause (read in the code): `BuildVaeDecoder` attached the layers of
+      `AddVaeResnetBlock` and `AddVaeAttention` (and the bare GroupNorm, SiLU,
+      upsample and scale layers) as trainable and made them inference-only
+      only after the last layer. So each layer sized `OutputError` and
+      `OutputErrorDeriv` at its full output size during the build, and each
+      3x3 convolution of a resnet block sized its trainable im2col
+      (`FInputPrepared`, 9 x input channels per output position), which
+      `SetTrainable(false)` never frees, and that an OpenCL forward gathers on
+      the graphics card instead.
+      `LoadComponents` also built the decoder for the whole latent grid
+      when `VaeTileSize` asked for tiles.
+      Fixed 2026-12-15 in `neural/neuralpretrained.pas`: `AddVaeResnetBlock`
+      and `AddVaeAttention` take `pTrainable`, and `BuildVaeDecoder` and
+      `BuildVaeEncoder` attach every layer inference-only except two groups:
+      the input layer, and the layers `TNNet.AddMultiHeadSelfAttention` adds
+      in the mid attention (it has no trainable parameter), which
+      `AddVaeAttentionWithNorm` makes inference-only right after the call;
+      `BuildVaeDecoder`, `BuildSDUNet` and `BuildSDUNetFromSafeTensorsWithLayout`
+      take `pShareHostOutputs` (set before the first layer); `TStableDiffusionPipeline.ShareHostOutputs` (default true,
+      `NEURAL_SHARE_HOST_OUTPUTS=0` turns it off) turns
+      `TNNet.ShareHostOutputsByLiveness` on for the UNet (off for a run with
+      DeepCache, whose suffix forwards it refuses) and the VAE decoder;
+      `ReleaseComponent` calls `ReleaseHostOutputs` on a kept net after its
+      stage; `AcquireVaeDecoder` and `AcquireVaeEncoder` build the net of
+      one tile when `VaeTileSize` tiles the image (`VaeNetGridFor`; tiling
+      stays off by default).
+      Measured through the web UI on the Colab L4 (OpenCL on, 25 steps, seed
+      42, patch 1 applied): a fresh server's 256 x 256 image peaked at 17.03
+      GB before and 7.23 GB after (`VmHWM`), with byte-identical pixels; the
+      same server then made a 512 x 512 image in 37 s at a peak of 14.81 GB
+      (a picture of an astronaut on a horse). Not measured: a 512 x 512 image
+      on a fresh server, and a CPU-only run.
+- [x] Stable Diffusion images depended on what the process ran before
+      (found and fixed 2026-12-15): `MakeInitialLatents` set `RandSeed := Seed`,
+      which FPC 3.2.2 does not reseed when its last-seed marker already equals
+      Seed. `TestStableDiffusionPanoramaOneWindowParity` sets `RandSeed := 7`
+      and does not restore it; after it and the 6 tests that follow it,
+      `Generate` with seed 7 kept drawing from an old stream (two calls of one
+      fresh `tiny_sd15` pipeline gave pictures up to 1.0 apart, both differing
+      from a fresh process). Fix: `RestartRandSeed(Seed)`, as the Qwen-Image
+      2.1 initial latents already do. Not fixed, same pattern: the Marigold
+      ensemble noise (`RandSeed := Seed` in `neuralpretrained.pas`) and the
+      seeded draws in `neuralnetwork.pas` (`if FSeed <> 0 then RandSeed :=
+      FSeed`, `RandSeed := FSeed`).
+- [ ] Stable Diffusion memory left after the 2026-12-15 fix (read in the code,
+      not measured unless said):
+      - [ ] A fresh server reaches 6.6 GB at the end of "Reading the image
+            network" (UNet) for 256 x 256, with int8 weights of about 0.9 GB
+            for the UNet's 860M parameters. Where the rest goes (the FP32 read
+            before `QuantizeWeightsInt8`, the tensor reader, heap kept after
+            frees) was not traced.
+      - [ ] `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
+            `AddSDTransformer2D` and `BuildSDUNet` attach their weightless
+            layers (GroupNorm, SiLU, FiLM, Sum, split, concat, attention,
+            reshape, upsample) as trainable, so during the UNet build each
+            sizes `OutputError` and `OutputErrorDeriv` at its output size
+            until the final `SetTrainable` frees them, and its output is not
+            released by the sharing plan while it builds. The VAE fix
+            (inference-only before attach) would apply here too.
+      - [ ] On the CPU (no OpenCL), `TNNetConvolution` keeps its forward
+            scratch per layer after each pass: the im2col `FInputPrepared`,
+            the padded `FInputCopy`, `FOutputRaw` and `FBiasOutput`, all at
+            full size. `ShareHostOutputsByLiveness` shares `FOutput` only. For
+            the VAE decoder at 512 x 512 the im2col alone adds up to roughly
+            20 GB by layer sizes. On OpenCL the im2col is gathered on the
+            graphics card.
+      - [ ] The VAE encoder (image to image, inpainting) does not share
+            outputs: `EncodeVaeImage` and `TiledVaeEncode` read the two layers
+            before the last after `Compute`; they would need `OutputPinned`.
+      - [ ] The text encoder does not share outputs (77 tokens; small).
+      - [ ] The VQ-VAE builders call `AddVaeResnetBlock` and `AddVaeAttention`
+            without `pTrainable` (same build-time cost; not on the Stable
+            Diffusion path).
+      - [ ] Behaviour change: a `VaeTileSize` that is not a multiple of the
+            VAE scale factor now raises at `LoadComponents`, not at decode.
 - [ ] The page says nothing when the server process dies during a job. In the
       Stable Diffusion run above the kernel killed `WebUIServer`; the server
       log has no line about it, and the page kept showing the job as running
@@ -5764,9 +5831,10 @@ patches named below were never applied to this tree.
             the windowed one (`--tile-upscale`), which needs less memory.
       - [ ] Web UI: none of image-to-image, tile upscale, the x4 upscaler or
             a high res fix is offered; the Image screen does text to image
-            only. A high res fix there needs the item above and the VAE
-            decoder memory bug (Stable Diffusion 1.5 at 512 x 512 needs more
-            than 53 GB), or the windowed route. Decide whether it is an
+            only. A high res fix there needs the item above, and either a
+            whole-image second pass (the VAE decoder memory bug that blocked
+            512 x 512 was fixed on 2026-12-15; a larger second size was not
+            measured) or the windowed route. Decide whether it is an
             option of the Image screen or part of Super Resolution.
       Read from the code and the example's help on 2026-12-14; none of it
       was run.

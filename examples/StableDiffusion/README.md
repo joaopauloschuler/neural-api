@@ -1269,6 +1269,9 @@ StableDiffusion [--model DIR] [options]
   --gpu-device N    OpenCL device index (default 0)
 ```
 
+Environment: `NEURAL_SHARE_HOST_OUTPUTS=0` turns off `ShareHostOutputs` (the
+UNet and VAE decoder layers reuse dead layers' output memory; default on).
+
 ```
 StableDiffusion --model ~/models/stable-diffusion-v1-5 \
   --prompt "a watercolor painting of a lighthouse at dawn" --gpu

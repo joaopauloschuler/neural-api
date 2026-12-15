@@ -306,7 +306,7 @@ for memory. Where the two image numbers come from:
 
 | Entry | `ram_bytes` | Source |
 | --- | --- | --- |
-| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`); the UNet's activations at 512 x 512 come on top and are not measured, so the real need is higher |
+| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`); activations come on top, so the real need is higher. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.2 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
 | `qwen-image-2.1` | 13600000000 | The peak RSS of 12.7 GB measured in `examples/QwenImage/README.md` ("Performance and memory"), read as GiB (the example prints RSS in MiB): one-shot loading, int4 transformer and int8 text encoder, 1024 x 1024, which is the mode the Image feature uses. That run had OpenCL for the transformer step pass and the VAE decode; a CPU-only run was not measured |
 
 The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)

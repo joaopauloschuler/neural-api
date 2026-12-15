@@ -1600,6 +1600,9 @@ type
     // A ControlNet under DeepCache: shallow passes run only the residuals the
     // shallow branch reads, bit-identical to running the whole ControlNet.
     procedure TestStableDiffusionControlNetDeepCache;
+    // ShareHostOutputs on gives the images of off (plain, DeepCache, tiled VAE,
+    // ControlNet, DeepCache toggled on a kept pipeline); likewise the decoder.
+    procedure TestStableDiffusionShareHostOutputsImageIdentical;
     // SDUNetDenoise's DeepCache split on a forced-OpenCL UNet vs the CPU.
     procedure TestStableDiffusionDeepCacheOpenCL;
     // SDUNetSelfAttentionNames / SDUNetPAGLayerIndices on tiny_sd15: diffusers'
@@ -56341,6 +56344,151 @@ begin
     ControlImage.Free;
     Pipeline.Free;
     FullControlNet.Free;
+    ControlNet.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+type
+  // The plain conditioner that records the most UNet layers sharing output
+  // storage after a pass.
+  TSDSharedOutputsProbe = class(TStableDiffusionConditioner)
+  public
+    MaxSharedLayerCount: integer;
+    procedure PredictNoise(UNet: TNNet; const Config: TSDUNetConfig;
+      Latents, Embeds: TNNetVolume; Timestep: TNeuralFloat;
+      Inputs: TStableDiffusionPassInputs; Pred: TNNetVolume); override;
+  end;
+
+procedure TSDSharedOutputsProbe.PredictNoise(UNet: TNNet;
+  const Config: TSDUNetConfig; Latents, Embeds: TNNetVolume;
+  Timestep: TNeuralFloat; Inputs: TStableDiffusionPassInputs;
+  Pred: TNNetVolume);
+begin
+  inherited PredictNoise(UNet, Config, Latents, Embeds, Timestep, Inputs, Pred);
+  MaxSharedLayerCount := Max(MaxSharedLayerCount,
+    UNet.HostSharedOutputLayerCount());
+end;
+
+procedure TTestNeuralPretrained.TestStableDiffusionShareHostOutputsImageIdentical;
+const
+  StepCount = 3;
+  CaseNames: array[0..3] of string = ('plain', 'DeepCache', 'tiled VAE',
+    'ControlNet');
+  // The kept pipeline's runs: plain, DeepCache 2, plain (case 0, 1, 0).
+  ToggleCases: array[0..2] of integer = (0, 1, 0);
+  Prompt = 'a red cube on a table';
+var
+  Pipelines: array[boolean] of TStableDiffusionPipeline;
+  Decoders: array[boolean] of TNNet;
+  DecoderConfig: TVaeDecoderConfig;
+  ControlNet: TStableDiffusionControlNet;
+  Probe: TSDSharedOutputsProbe;
+  ControlImage, Shared, Latent: TNNetVolume;
+  UnsharedImages: array[0..3] of TNNetVolume;
+  IsShared: boolean;
+  ImageSide, CasePos, RunPos: integer;
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sd15_controlnet_io.json');
+  Pipelines[false] := nil;
+  Pipelines[true] := nil;
+  Decoders[false] := nil;
+  Decoders[true] := nil;
+  ControlNet := TStableDiffusionControlNet.Create(ExtractFileDir(
+    FixturePath('tiny_sd15_controlnet/config.json')));
+  Probe := TSDSharedOutputsProbe.Create();
+  ControlImage := TNNetVolume.Create;
+  Shared := TNNetVolume.Create;
+  Latent := TNNetVolume.Create(8, 8, 4);
+  for CasePos := 0 to High(UnsharedImages) do
+    UnsharedImages[CasePos] := TNNetVolume.Create;
+  try
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['control_image'],
+      false, ControlImage);
+    ControlImage.Mul(255);
+    ControlNet.SetControlImage(ControlImage);
+    ControlNet.ConditioningScale := 0.5;
+    ImageSide := TJSONObject(FSD15Oracle).Get('image_size', 0);
+    for CasePos := 0 to High(CaseNames) do
+    begin
+      for IsShared := false to true do
+      begin
+        FreeAndNil(Pipelines[IsShared]);
+        Pipelines[IsShared] := CreateSD15Pipeline();
+        Pipelines[IsShared].ShareHostOutputs := IsShared;
+        if CasePos = 1 then Pipelines[IsShared].DeepCacheInterval := 2;
+        if CasePos = 2 then
+          Pipelines[IsShared].VaeTileSize := ImageSide div 2;
+        if CasePos = 3 then Pipelines[IsShared].Conditioner := ControlNet;
+        Pipelines[IsShared].LoadComponents(ImageSide, ImageSide);
+      end;
+      if CasePos = 0 then Pipelines[true].Conditioner := Probe;
+      Pipelines[false].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        UnsharedImages[CasePos]);
+      // The second run starts from the activations the first released.
+      for RunPos := 0 to 1 do
+      begin
+        Probe.MaxSharedLayerCount := 0;
+        Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+          Shared);
+        AssertEquals(CaseNames[CasePos] + ' run ' + IntToStr(RunPos) +
+          ': shared equals unshared', 0,
+          MaxAbsVolumeDiff(Shared, UnsharedImages[CasePos]), 0);
+        if CasePos = 0 then
+          AssertTrue('plain run ' + IntToStr(RunPos) + ': UNet outputs shared',
+            Probe.MaxSharedLayerCount > 0);
+      end;
+    end;
+    // One kept pipeline switching DeepCache on and off between images.
+    FreeAndNil(Pipelines[true]);
+    Pipelines[true] := CreateSD15Pipeline();
+    Pipelines[true].ShareHostOutputs := true;
+    Pipelines[true].Conditioner := Probe;
+    Pipelines[true].LoadComponents(ImageSide, ImageSide);
+    for RunPos := 0 to High(ToggleCases) do
+    begin
+      CasePos := ToggleCases[RunPos];
+      if CasePos = 1 then Pipelines[true].DeepCacheInterval := 2
+      else Pipelines[true].DeepCacheInterval := 1;
+      Probe.MaxSharedLayerCount := 0;
+      Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        Shared);
+      AssertEquals('kept run ' + IntToStr(RunPos) + ' (' + CaseNames[CasePos] +
+        '): shared equals unshared', 0,
+        MaxAbsVolumeDiff(Shared, UnsharedImages[CasePos]), 0);
+      AssertEquals('kept run ' + IntToStr(RunPos) + ': UNet sharing on',
+        CasePos = 0, Probe.MaxSharedLayerCount > 0);
+    end;
+    DecoderConfig := ReadVaeDecoderConfigFromJSONFile(
+      FixturePath('tiny_sd15/vae/config.json'));
+    DecoderConfig.LatentGrid := Latent.SizeX;
+    RandSeed := 31;
+    Latent.RandomizeGaussian();
+    for IsShared := false to true do
+    begin
+      Decoders[IsShared] := BuildVaeDecoderFromSafeTensorsEx(
+        FixturePath('tiny_sd15/vae/diffusion_pytorch_model.safetensors'),
+        DecoderConfig, {pTrainable=}false, IsShared);
+      Decoders[IsShared].Compute(Latent);
+    end;
+    Decoders[false].GetOutput(UnsharedImages[0]);
+    Decoders[true].GetOutput(Shared);
+    AssertEquals('unshared decoder shares no output', 0,
+      Decoders[false].HostSharedOutputLayerCount());
+    AssertTrue('shared decoder shares outputs',
+      Decoders[true].HostSharedOutputLayerCount() > 0);
+    AssertEquals('decoder: shared equals unshared', 0,
+      MaxAbsVolumeDiff(Shared, UnsharedImages[0]), 0);
+  finally
+    Decoders[true].Free;
+    Decoders[false].Free;
+    for CasePos := 0 to High(UnsharedImages) do UnsharedImages[CasePos].Free;
+    Latent.Free;
+    Pipelines[true].Free;
+    Pipelines[false].Free;
+    Shared.Free;
+    ControlImage.Free;
+    Probe.Free;
     ControlNet.Free;
     FreeAndNil(FSD15Oracle);
   end;
