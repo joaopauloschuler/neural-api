@@ -48,6 +48,8 @@ const
   csSynthPeakCeilingDb = -9.0;
   // dB from intensity 0 to 1, centred on 0.5.
   csSynthIntensityDb = 6.0;
+  // Pi as a Double: a bare Pi is Extended and pulls an expression into Extended arithmetic.
+  csSynthPi: Double = Pi;
 
 type
   TSynthSignal = array of Double;
@@ -110,6 +112,24 @@ function SynthTonePhase(const Hz: TSynthSignal): TSynthSignal; overload;
 function SynthFades(Count: integer; FadeIn, FadeOut: Double): TSynthSignal;
 // numpy.hanning(Count).
 function SynthHann(Count: integer): TSynthSignal;
+// int(Seconds * 48000) as the original: Seconds is a Double here, so a literal argument
+// is rounded to Double before the product (an Extended product can fall one sample short).
+function SynthSampleCount(Seconds: Double): integer; overload;
+// int((Seconds + MoreSeconds) * 48000) with the sum in Double, as the original adds two floats.
+function SynthSampleCount(Seconds, MoreSeconds: Double): integer; overload;
+// X's last FadeCount samples (all when shorter) times numpy.linspace(1, 0, FadeCount).
+procedure SynthLinearFadeOut(var X: TSynthSignal; FadeCount: integer);
+// max |X| (0 for an empty X).
+function SynthPeak(const X: TSynthSignal): Double;
+// sqrt(mean(X^2)) (0 for an empty X).
+function SynthRms(const X: TSynthSignal): Double;
+// X divided by max(peak, Floor), in place.
+procedure SynthScaleToPeak(var X: TSynthSignal; Floor: Double = 0);
+
+// Bins 0..n div 2 of the forward DFT of X (numpy.fft.rfft), any length n >= 1.
+procedure SynthRealFFT(var Fft: TSynthFFT; const X: TSynthSignal; out Re, Im: TSynthSignal);
+// numpy.fft.irfft(spectrum, Size): Re/Im hold bins 0..Size div 2; Im of DC and Nyquist ignored.
+function SynthInverseRealFFT(var Fft: TSynthFFT; const Re, Im: TSynthSignal; Size: integer): TSynthSignal;
 
 // Loudest 400 ms (windows every 10 ms) in LUFS; under 400 ms is padded with silence.
 function SynthLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double; overload;
@@ -159,7 +179,6 @@ uses
   crc, neuralaudio;
 
 const
-  csSynthPi: Double = Pi;
   csLufsOffset: Double = -0.691;
   csSweepWeightFloor: Double = 1e-3;
   csSynthPlanCacheSize = 4;
@@ -455,6 +474,89 @@ begin
   Result[Count - 1] := 0.0;
 end;
 
+function SynthSampleCount(Seconds: Double): integer;
+begin
+  Result := Trunc(Seconds * csSynthRate);
+end;
+
+function SynthSampleCount(Seconds, MoreSeconds: Double): integer;
+var
+  Sum: Double;
+begin
+  Sum := Seconds + MoreSeconds;
+  Result := SynthSampleCount(Sum);
+end;
+
+function SynthRms(const X: TSynthSignal): Double;
+var
+  SamplePos: integer;
+begin
+  Result := 0;
+  if Length(X) = 0 then Exit;
+  for SamplePos := 0 to High(X) do Result := Result + Sqr(X[SamplePos]);
+  Result := Sqrt(Result / Length(X));
+end;
+
+procedure SynthLinearFadeOut(var X: TSynthSignal; FadeCount: integer);
+var
+  FadePos, FirstPos: integer;
+  Step: Double;
+begin
+  FadeCount := Min(FadeCount, Length(X));
+  if FadeCount < 2 then Exit; // linspace(1, 0, 1) is [1]
+  FirstPos := Length(X) - FadeCount;
+  Step := -1.0 / (FadeCount - 1);
+  for FadePos := 0 to FadeCount - 2 do
+    X[FirstPos + FadePos] := X[FirstPos + FadePos] * (FadePos * Step + 1.0);
+  X[High(X)] := X[High(X)] * 0.0;
+end;
+
+function SynthPeak(const X: TSynthSignal): Double;
+var
+  SamplePos: integer;
+begin
+  Result := 0;
+  for SamplePos := 0 to High(X) do
+    if Abs(X[SamplePos]) > Result then Result := Abs(X[SamplePos]);
+end;
+
+procedure SynthScaleToPeak(var X: TSynthSignal; Floor: Double);
+var
+  SamplePos: integer;
+  Peak: Double;
+begin
+  Peak := Max(SynthPeak(X), Floor);
+  for SamplePos := 0 to High(X) do
+    X[SamplePos] := X[SamplePos] / Peak;
+end;
+
+procedure SynthRealFFT(var Fft: TSynthFFT; const X: TSynthSignal; out Re, Im: TSynthSignal);
+var
+  PlanPos, BinCount: integer;
+begin
+  if Length(X) = 0 then
+    raise Exception.Create('SynthRealFFT: no samples.');
+  PlanPos := PlanIndex(Fft, Length(X));
+  BinCount := Length(X) div 2 + 1;
+  RealFFTForward(Fft.Plans[PlanPos], X, Fft.SpecRe, Fft.SpecIm);
+  Re := Copy(Fft.SpecRe, 0, BinCount);
+  Im := Copy(Fft.SpecIm, 0, BinCount);
+end;
+
+function SynthInverseRealFFT(var Fft: TSynthFFT; const Re, Im: TSynthSignal; Size: integer): TSynthSignal;
+var
+  PlanPos, BinCount: integer;
+begin
+  BinCount := Size div 2 + 1;
+  if (Size < 1) or (Length(Re) < BinCount) or (Length(Im) < BinCount) then
+    raise Exception.Create('SynthInverseRealFFT: the spectrum needs Size div 2 + 1 bins.');
+  PlanPos := PlanIndex(Fft, Size);
+  Move(Re[0], Fft.SpecRe[0], BinCount * SizeOf(Double));
+  Move(Im[0], Fft.SpecIm[0], BinCount * SizeOf(Double));
+  SetLength(Result, Size);
+  RealFFTInverse(Fft.Plans[PlanPos], Fft.SpecRe, Fft.SpecIm, Result);
+end;
+
 function SynthHann(Count: integer): TSynthSignal;
 var
   SamplePos: integer;
@@ -632,10 +734,7 @@ begin
   else
   begin
     Gain := Power(10, (csSynthSoundLufs - Level + (Intensity - 0.5) * csSynthIntensityDb) / 20);
-    Peak := 0;
-    for SamplePos := 0 to SampleCount - 1 do
-      Peak := Max(Peak, Abs(Shaped[SamplePos]));
-    Peak := Peak * Gain;
+    Peak := SynthPeak(Shaped) * Gain;
     Ceiling := Power(10, csSynthPeakCeilingDb / 20);
     if Peak > Ceiling then
       Gain := Gain * (Ceiling / Peak);

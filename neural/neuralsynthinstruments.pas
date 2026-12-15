@@ -19,10 +19,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 // The instrument table of Synth scores, as data: each instrument's name, kind
 // (drum, note, pad), family, level, octave, pad harmonics and settings (default,
-// range, words, named choices), in catalogue order. The score reader checks a
-// score against it; the sound of each instrument joins the same entries (task
-// S4: a field of TSynthInstrument set in AddCatalogue). The 17 orchestral
-// instruments are listed by name only; a score that names one is refused.
+// range, words, named choices) and sound, in catalogue order. The score reader
+// checks a score against it; a renderer asks an instrument for a hit (drum), a
+// note or the waves of a pad (TSynthInstrument.Hit, Note, PadLayers). The 17
+// orchestral instruments are listed by name only; a score that names one is refused.
 // Ported from the MIT-licensed schu-video-generator by the same authors.
 // Coded by Claude (AI).
 unit neuralsynthinstruments;
@@ -32,17 +32,23 @@ unit neuralsynthinstruments;
 {$IFDEF FPC}
 {$H+}
 {$ENDIF}
+{$modeswitch nestedprocvars}
 {$Q-}{$R-}
-// Float literals as Double: beside integers only (1.0 / HarmonicPos) FPC computes in Single.
+// Literals that Single holds exactly (1.0, 0.5) count as Double, so 1.0 / HarmonicPos is not
+// computed in Single; a literal no Double holds exactly (0.03) stays Extended.
 {$MINFPCONSTPREC 64}
 
 interface
 
 uses
-  Classes, SysUtils, Math;
+  Classes, SysUtils, Math, neuralsynthdsp, neuralsynthadditive;
 
 const
   csSynthNoOctave = -1;
+  // PadLayers: no sub note (the chord has none).
+  csSynthNoSubNote = -1;
+  // Samples of a pad's periodic waves (render.py PAD_TABLE).
+  csSynthPadTable = 262144;
   // Not in the table yet (task S4b adds them with their sound).
   csSynthOrchestralNames: array[0..16] of string = (
     'trumpet', 'horn', 'low_brass', 'organ', 'violins', 'violas', 'cellos', 'double_basses',
@@ -59,6 +65,23 @@ type
   TSynthSlurCheck = function(const Settings: TSynthSettingValues): string;
   // The settings an instrument plays a note with Db louder than an unmarked one.
   TSynthDynamicResponse = procedure(var Settings: TSynthSettingValues; Db: Double);
+
+  TSynthInstrument = class;
+  { A drum's hit held Held seconds; SeedShift 0 draws with the original's seeds,
+    another value moves every generator of the hit (other draws, for tests). }
+  TSynthHitSound = function(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+    Held: Double; SeedShift: integer): TSynthChannels;
+  { A note of SampleCount samples at Hz. SeedText: the player of a seeded instrument
+    (the orchestral ones, S4b); Phrase: the notes slurred to it (one that can slur). }
+  TSynthNoteSound = function(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+    const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+
+  { A pad's waves, csSynthPadTable samples per channel (2), read in a loop:
+    Wave, and the airy layer apart in Airy when the pad swells (else nil). }
+  // Coded by Claude (AI).
+  TSynthPadLayers = record
+    Wave, Airy: TSynthChannels;
+  end;
 
   { A setting: its default, range and what it changes. Choices: names for the
     whole numbers from 0; ReadValue: a reader for its own notation (nil: a number). }
@@ -83,14 +106,30 @@ type
     Words: string;
     Level: Double;
     Octave: integer;
-    Harmonics: array of Double;
+    Harmonics: TSynthSignal;
     Settings: array of TSynthSetting;
     SlurCheck: TSynthSlurCheck;
     Respond: TSynthDynamicResponse;
+    // The sound of a drum (HitSound) or of a note instrument (NoteSound); a pad's is PadLayers.
+    HitSound: TSynthHitSound;
+    NoteSound: TSynthNoteSound;
     // -1 when it has no setting Name.
     function SettingIndex(const SettingName: string): integer;
     function SettingNames: TStringArray;
     function DefaultSettings: TSynthSettingValues;
+    // The value of setting SettingName in Settings; raises when it has no such setting.
+    function SettingValue(const Values: TSynthSettingValues; const SettingName: string): Double;
+    { A drum's hit held Held seconds: mono or stereo channels. Raises for another kind.
+      SeedShift is for tests only (other draws); a renderer leaves it 0. }
+    function Hit(var Fft: TSynthFFT; const Values: TSynthSettingValues; Held: Double;
+      SeedShift: integer = 0): TSynthChannels;
+    // A note of SampleCount samples at Hz (held steps plus ring): mono or stereo. Raises for another kind.
+    function Note(var Fft: TSynthFFT; Hz: Double; SampleCount: integer; const Values: TSynthSettingValues;
+      const SeedText: string = ''; const Phrase: TSynthPhrase = nil): TSynthChannels;
+    { A pad's waves of the MIDI Notes (render.py _pad_layers): channel c drawn from
+      SeedText + ':' + c; a sub on SubNote (csSynthNoSubNote: none). Raises for another kind. }
+    function PadLayers(var Fft: TSynthFFT; const Values: TSynthSettingValues; const Notes: array of integer;
+      SubNote: integer; const SeedText: string): TSynthPadLayers;
   end;
 
 const
@@ -101,19 +140,26 @@ function SynthInstrumentCount: integer;
 function SynthInstrumentAt(InstrumentPos: integer): TSynthInstrument;
 // nil when the table has no instrument Name.
 function SynthFindInstrument(const Name: string): TSynthInstrument;
+// The instrument Name; raises a sentence naming the problem when the table has none.
+function SynthInstrumentNamed(const Name: string): TSynthInstrument;
 function SynthInstrumentNames: TStringArray;
 // The names of the pads (the instruments that can hold chords).
 function SynthPadNames: TStringArray;
 // The names of the instruments that can slur.
 function SynthSlurringNames: TStringArray;
 function SynthIsOrchestral(const Name: string): boolean;
-// Adds an instrument at the end of the table; it owns its settings.
+// Adds an instrument at the end of the table; it owns its settings. Start-up only
+// (AddCatalogue): renderers on several threads read the table without a lock.
 function SynthAddInstrument(const Name: string; Kind: TSynthInstrumentKind; const Group: string;
   Level: Double; Octave: integer; const Words: string): TSynthInstrument;
+// Start-up only, as SynthAddInstrument.
 procedure SynthAddSetting(Instrument: TSynthInstrument; const Name: string; DefaultValue, LowValue, HighValue: Double;
   const Words: string; const Choices: array of string);
 
 implementation
+
+uses
+  neuralsynthblocks;
 
 var
   Instruments: array of TSynthInstrument;
@@ -145,6 +191,138 @@ begin
   for SettingPos := 0 to High(Settings) do Result[SettingPos] := Settings[SettingPos].Default;
 end;
 
+function TSynthInstrument.SettingValue(const Values: TSynthSettingValues; const SettingName: string): Double;
+var
+  SettingPos: integer;
+begin
+  SettingPos := SettingIndex(SettingName);
+  if (SettingPos < 0) or (SettingPos > High(Values)) then
+    raise Exception.Create(Name + ' has no setting ''' + SettingName + '''.');
+  Result := Values[SettingPos];
+end;
+
+// Raises unless Settings holds one value per setting of Instrument and it can make a Kind sound.
+procedure CheckSoundCall(Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Kind: TSynthInstrumentKind; HasSound: boolean);
+begin
+  if Instrument.Kind <> Kind then
+    raise Exception.Create(Instrument.Name + ' is a ' + csSynthKindNames[Instrument.Kind] + ', not a ' +
+      csSynthKindNames[Kind] + '.');
+  if not HasSound then
+    raise Exception.Create(Instrument.Name + ' has no sound.');
+  if Length(Settings) <> Length(Instrument.Settings) then
+    raise Exception.Create(Format('%s takes %d settings, not %d.', [Instrument.Name, Length(Instrument.Settings),
+      Length(Settings)]));
+end;
+
+function TSynthInstrument.Hit(var Fft: TSynthFFT; const Values: TSynthSettingValues; Held: Double;
+  SeedShift: integer): TSynthChannels;
+begin
+  CheckSoundCall(Self, Values, sikDrum, Assigned(HitSound));
+  Result := HitSound(Fft, Self, Values, Held, SeedShift);
+end;
+
+function TSynthInstrument.Note(var Fft: TSynthFFT; Hz: Double; SampleCount: integer;
+  const Values: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+var
+  Reason: string;
+begin
+  CheckSoundCall(Self, Values, sikNote, Assigned(NoteSound));
+  if Length(Phrase) > 0 then
+  begin
+    if not Assigned(SlurCheck) then
+      raise Exception.Create(Name + ' cannot slur.');
+    Reason := SlurCheck(Values);
+    if Reason <> '' then
+      raise Exception.Create(Name + ' cannot slur here: ' + Reason);
+  end;
+  Result := NoteSound(Fft, Self, Hz, SampleCount, Values, SeedText, Phrase);
+end;
+
+function TSynthInstrument.PadLayers(var Fft: TSynthFFT; const Values: TSynthSettingValues;
+  const Notes: array of integer; SubNote: integer; const SeedText: string): TSynthPadLayers;
+const
+  csAiryWidthCents = 30.0;
+  csSubWidthCents = 4.0;
+  csSubHarmonics: array[0..1] of Double = (1.0, 0.15);
+var
+  Rng: TSynthRandom;
+  NoteValues, UpperValues, AiryHarmonics, Layer, SubWave, OwnSub: TSynthSignal;
+  Tone, Air, Sub, SubWidth: Double;
+  Swells: boolean;
+  ChannelPos, NotePos, SamplePos: integer;
+
+  // Wave += Scale * Added.
+  procedure AddScaled(var Wave: TSynthSignal; const Added: TSynthSignal; Scale: Double);
+  var
+    AddPos: integer;
+  begin
+    for AddPos := 0 to High(Wave) do Wave[AddPos] := Wave[AddPos] + Scale * Added[AddPos];
+  end;
+
+begin
+  CheckSoundCall(Self, Values, sikPad, true);
+  if Length(Notes) = 0 then
+    raise Exception.Create(Name + ': a pad needs at least one note.');
+  Tone := SettingValue(Values, 'tone');
+  Air := SettingValue(Values, 'air');
+  Sub := SettingValue(Values, 'sub');
+  SubWidth := SettingValue(Values, 'sub_width');
+  Swells := SettingValue(Values, 'swell') > 0;
+  SetLength(NoteValues, Length(Notes));
+  for NotePos := 0 to High(Notes) do NoteValues[NotePos] := Notes[NotePos];
+  // The airy layer: the chord without its lowest note (when it has more than one), an octave up.
+  if Length(Notes) > 1 then
+    UpperValues := Copy(NoteValues, 1, Length(Notes) - 1)
+  else
+    UpperValues := Copy(NoteValues);
+  for NotePos := 0 to High(UpperValues) do UpperValues[NotePos] := UpperValues[NotePos] + 12;
+  AiryHarmonics := SynthPowerHarmonics(12, 1.1);
+  SetLength(Result.Wave, 2);
+  Result.Airy := nil;
+  if Swells then
+  begin
+    SetLength(Result.Airy, 2);
+    for ChannelPos := 0 to 1 do SetLength(Result.Airy[ChannelPos], csSynthPadTable);
+  end;
+  SubWave := nil;
+  for ChannelPos := 0 to 1 do
+  begin
+    SynthRandomInit(Rng, SeedText + ':' + IntToStr(ChannelPos));
+    Result.Wave[ChannelPos] := SynthPadWave(Fft, Rng, NoteValues, csSynthPadTable, Harmonics,
+      SettingValue(Values, 'detune'), Tone);
+    if Air > 0 then
+    begin
+      Layer := SynthPadWave(Fft, Rng, UpperValues, csSynthPadTable, AiryHarmonics, csAiryWidthCents, Tone);
+      if Swells then
+        for SamplePos := 0 to csSynthPadTable - 1 do Result.Airy[ChannelPos][SamplePos] := Air * Layer[SamplePos]
+      else
+        AddScaled(Result.Wave[ChannelPos], Layer, Air);
+    end;
+    if (Sub > 0) and (SubNote <> csSynthNoSubNote) then
+    begin
+      // The sub is one wave on both sides; with sub_width the right side fades towards its own phases.
+      if SubWave = nil then
+      begin
+        SubWave := SynthPadWave(Fft, Rng, [SubNote], csSynthPadTable, csSubHarmonics, csSubWidthCents, Tone);
+        AddScaled(Result.Wave[ChannelPos], SubWave, Sub);
+      end
+      else if SubWidth = 0 then
+        AddScaled(Result.Wave[ChannelPos], SubWave, Sub)
+      else
+      begin
+        OwnSub := SynthPadWave(Fft, Rng, [SubNote], csSynthPadTable, csSubHarmonics, csSubWidthCents, Tone);
+        if SubWidth = 1 then
+          AddScaled(Result.Wave[ChannelPos], OwnSub, Sub)
+        else
+          for SamplePos := 0 to csSynthPadTable - 1 do
+            Result.Wave[ChannelPos][SamplePos] := Result.Wave[ChannelPos][SamplePos] +
+              (1 - SubWidth) * (Sub * SubWave[SamplePos]) + SubWidth * (Sub * OwnSub[SamplePos]);
+      end;
+    end;
+  end;
+end;
+
 function SynthInstrumentCount: integer;
 begin
   Result := Length(Instruments);
@@ -162,6 +340,15 @@ begin
   Result := nil;
   for InstrumentPos := 0 to High(Instruments) do
     if Instruments[InstrumentPos].Name = Name then Exit(Instruments[InstrumentPos]);
+end;
+
+function SynthInstrumentNamed(const Name: string): TSynthInstrument;
+begin
+  Result := SynthFindInstrument(Name);
+  if Result <> nil then Exit;
+  if SynthIsOrchestral(Name) then
+    raise Exception.Create('''' + Name + ''' is an orchestral instrument, which this version of Synth does not play yet.');
+  raise Exception.Create('Synth has no instrument ''' + Name + '''.');
 end;
 
 function SynthInstrumentNames: TStringArray;
@@ -269,19 +456,6 @@ begin
   SynthAddSetting(Instrument, 'fade', Fade, 0.05, 4.0, 'play: chords: seconds of the cross-fade from one chord to the next', []);
 end;
 
-// Harmonic h (1 to Count) at 1 / h^Power, as the original's pad waves.
-procedure SetPowerHarmonics(Instrument: TSynthInstrument; Count: integer; Power: Double);
-var
-  HarmonicPos: integer;
-begin
-  SetLength(Instrument.Harmonics, Count);
-  for HarmonicPos := 1 to Count do
-    if Power = 1 then
-      Instrument.Harmonics[HarmonicPos - 1] := 1.0 / HarmonicPos
-    else
-      Instrument.Harmonics[HarmonicPos - 1] := 1.0 / Math.Power(HarmonicPos, Power);
-end;
-
 function AddDrum(const Name, Words: string; Level: Double; const Group: string): TSynthInstrument;
 begin
   Result := SynthAddInstrument(Name, sikDrum, Group, Level, csSynthNoOctave, Words);
@@ -297,42 +471,343 @@ begin
   Result := SynthAddInstrument(Name, sikPad, 'pads', Level, Octave, Words);
 end;
 
+// ----- the sounds of drums and notes (the original's instruments.py) -----
+
+{ Rng for a hit whose original draws from numpy's default_rng(OriginalSeed): the
+  same number seeds it; SeedShift <> 0 mixes in another (other draws, for tests). }
+procedure InitHitRandom(var Rng: TSynthRandom; OriginalSeed: QWord; SeedShift: integer);
+begin
+  if SeedShift = 0 then
+    SynthRandomInit(Rng, OriginalSeed)
+  else
+    SynthRandomInit(Rng, OriginalSeed xor RolQWord(QWord(Int64(SeedShift)) * QWord($D1B54A32D192ED03), 29));
+end;
+
+function Mono(const X: TSynthSignal): TSynthChannels;
+begin
+  SetLength(Result, 1);
+  Result[0] := X;
+end;
+
+function KickHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 7, SeedShift);
+  Result := Mono(SynthKick(Fft, Rng, Instrument.SettingValue(Settings, 'high'), Instrument.SettingValue(Settings, 'low'),
+    Instrument.SettingValue(Settings, 'decay'), Instrument.SettingValue(Settings, 'click'), 0.5));
+end;
+
+function BoomHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 7, SeedShift);
+  Result := Mono(SynthKick(Fft, Rng, 70.0, Instrument.SettingValue(Settings, 'low'),
+    Instrument.SettingValue(Settings, 'decay'), 0.02, 2.4));
+end;
+
+function ClapHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 21, SeedShift);
+  Result := Mono(SynthClap(Fft, Rng, Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function HatHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 3, SeedShift);
+  Result := Mono(SynthHat(Fft, Rng, Instrument.SettingValue(Settings, 'decay'), Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function OpenHatHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 5, SeedShift);
+  Result := Mono(SynthHat(Fft, Rng, Instrument.SettingValue(Settings, 'decay'), Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function GatedSnareHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 91, SeedShift);
+  Result := SynthGatedSnare(Fft, Rng, Instrument.SettingValue(Settings, 'gate'), Instrument.SettingValue(Settings, 'body'));
+end;
+
+function SnapHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 31, SeedShift);
+  Result := Mono(SynthSnap(Fft, Rng, Instrument.SettingValue(Settings, 'tone'), Instrument.SettingValue(Settings, 'decay')));
+end;
+
+function TickHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 11, SeedShift);
+  Result := Mono(SynthClock(Fft, Rng, Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function RiserHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 5, SeedShift);
+  Result := Mono(SynthRiser(Fft, Rng, Max(Held, 0.1), Instrument.SettingValue(Settings, 'low'),
+    Instrument.SettingValue(Settings, 'high')));
+end;
+
+function PulsarHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+begin
+  InitHitRandom(Rng, 61, SeedShift);
+  Result := Mono(SynthPulsarPulse(Fft, Rng, Instrument.SettingValue(Settings, 'high'), Instrument.SettingValue(Settings, 'low'),
+    Instrument.SettingValue(Settings, 'sweep'), Instrument.SettingValue(Settings, 'noise'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+// Static for its held steps: a sine fade-in and, after them, a cosine fade-out of `fade` s
+// (back-to-back hits join at constant power); stereo.
+function StaticHit(var Fft: TSynthFFT; Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  Held: Double; SeedShift: integer): TSynthChannels;
+var
+  Rng: TSynthRandom;
+  BodyCount, FadeCount, ChannelPos, SamplePos: integer;
+  Envelope: Double;
+begin
+  InitHitRandom(Rng, 77, SeedShift);
+  BodyCount := Max(SynthSampleCount(Held), 1);
+  FadeCount := Max(SynthSampleCount(Instrument.SettingValue(Settings, 'fade')), 1);
+  Result := SynthStatic(Fft, Rng, BodyCount + FadeCount, Instrument.SettingValue(Settings, 'low'),
+    Instrument.SettingValue(Settings, 'high'), Instrument.SettingValue(Settings, 'wander'));
+  for SamplePos := 0 to BodyCount + FadeCount - 1 do
+  begin
+    Envelope := Sin(0.5 * csSynthPi * EnsureRange((SamplePos + 0.5) / FadeCount, 0.0, 1.0)) *
+      Cos(0.5 * csSynthPi * EnsureRange((SamplePos - BodyCount) / FadeCount, 0.0, 1.0));
+    for ChannelPos := 0 to 1 do
+      Result[ChannelPos][SamplePos] := Result[ChannelPos][SamplePos] * Envelope;
+  end;
+end;
+
+function SynthBassNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthSynthBass(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function AnalogBassNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthAnalogBass(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone'), Instrument.SettingValue(Settings, 'closed'),
+    Instrument.SettingValue(Settings, 'snap'), Instrument.SettingValue(Settings, 'detune')));
+end;
+
+// A sine-like sub: the note, its second harmonic and, when `third` > 0, its third.
+function SubBassNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+var
+  SubPartials: TSynthPartials;
+  Third: Double;
+begin
+  Third := Instrument.SettingValue(Settings, 'third');
+  if Third > 0 then SetLength(SubPartials, 3) else SetLength(SubPartials, 2);
+  SubPartials[0].Ratio := 1.0;
+  SubPartials[0].Amp := 1.0;
+  SubPartials[0].DecayShare := 1.0;
+  SubPartials[1].Ratio := 2.0;
+  SubPartials[1].Amp := Instrument.SettingValue(Settings, 'second');
+  SubPartials[1].DecayShare := 0.6;
+  if Third > 0 then
+  begin
+    SubPartials[2].Ratio := 3.0;
+    SubPartials[2].Amp := Third;
+    SubPartials[2].DecayShare := 0.4;
+  end;
+  Result := Mono(SynthPartialsNote(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'), 0.012, SubPartials,
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function PluckNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthPluck(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'bright'), Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function FmPluckNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthFmPluck(Fft, Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'index'), Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function SquarePluckNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthSquarePluck(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function PizzicatoNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthPizzicato(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function MusicBoxNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthMusicBox(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+// Always 60 ms, whatever SampleCount asks.
+function WoodblockNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthWoodblock(Hz, Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function BellNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthBell(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+function PianoNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+begin
+  Result := Mono(SynthPiano(Hz, SampleCount, Instrument.SettingValue(Settings, 'decay'),
+    Instrument.SettingValue(Settings, 'tone')));
+end;
+
+{ A mellow saw-like tone (harmonics at 1/h^1.5 shaped at `tone`) with a vibrato fading
+  in over 0.35 s from `vibrato_delay`, an `attack` and a cosine release over its last `ring` s. }
+function SoftLeadNote(var Fft: TSynthFFT; Instrument: TSynthInstrument; Hz: Double; SampleCount: integer;
+  const Settings: TSynthSettingValues; const SeedText: string; const Phrase: TSynthPhrase): TSynthChannels;
+var
+  ToneHz, Phase, Pitch, Lead: TSynthSignal;
+  Vibrato, VibratoSpeed, VibratoDelay, ToneCutoff, Attack, Wobble, Seconds, Fall: Double;
+  SamplePos, ReleaseCount: integer;
+
+  // The note Semitones above Hz over samples First..Last-1, read along the phrase's phase.
+  function Voiced(Semitones: Double; First, Last: integer): TSynthSignal;
+  var
+    VoiceHz, Amp: Double;
+    HarmonicPos, VoicePos: integer;
+  begin
+    if Semitones <> 0 then VoiceHz := Hz * Power(2, Semitones / 12) else VoiceHz := Hz;
+    Result := nil; // a managed result may arrive holding the caller's old array
+    SetLength(Result, Last - First);
+    for HarmonicPos := 1 to 16 do
+    begin
+      if VoiceHz * HarmonicPos > 2 * ToneCutoff then Break;
+      Amp := SynthShape(VoiceHz * HarmonicPos, ToneCutoff) / Power(HarmonicPos, 1.5);
+      for VoicePos := 0 to Last - First - 1 do
+        Result[VoicePos] := Result[VoicePos] + Amp * Sin(HarmonicPos * Phase[First + VoicePos]);
+    end;
+  end;
+
+begin
+  Vibrato := Instrument.SettingValue(Settings, 'vibrato');
+  VibratoSpeed := Instrument.SettingValue(Settings, 'vibrato_speed');
+  VibratoDelay := Instrument.SettingValue(Settings, 'vibrato_delay');
+  ToneCutoff := Instrument.SettingValue(Settings, 'tone');
+  Attack := Instrument.SettingValue(Settings, 'attack');
+  SampleCount := Max(SampleCount, 0);
+  if Length(Phrase) > 0 then
+    Pitch := SynthPhrasePitch(SampleCount, Phrase)
+  else
+    SetLength(Pitch, SampleCount);
+  SetLength(ToneHz, SampleCount);
+  for SamplePos := 0 to SampleCount - 1 do
+  begin
+    Seconds := SamplePos / csSynthRate;
+    Wobble := Vibrato / 1200 * Sin(2 * csSynthPi * VibratoSpeed * Seconds) * EnsureRange((Seconds - VibratoDelay) / 0.35, 0.0, 1.0);
+    ToneHz[SamplePos] := Hz * Power(2, Wobble + Pitch[SamplePos] / 12);
+  end;
+  Phase := SynthTonePhase(ToneHz);
+  if Length(Phrase) > 0 then
+    Lead := SynthPhraseTone(SampleCount, Phrase, 0, @Voiced)
+  else
+    Lead := Voiced(0.0, 0, SampleCount);
+  ReleaseCount := Max(SynthSampleCount(Instrument.SettingValue(Settings, 'ring')), 1);
+  for SamplePos := 0 to SampleCount - 1 do
+  begin
+    Fall := Cos(0.5 * csSynthPi * EnsureRange((SamplePos - (SampleCount - ReleaseCount)) / ReleaseCount, 0.0, 1.0));
+    Lead[SamplePos] := Lead[SamplePos] * (1 - Exp(-(SamplePos / csSynthRate) / Attack)) * Fall / 1.6;
+  end;
+  Result := Mono(Lead);
+end;
+
 // The 27 non-orchestral instruments of the original's INSTRUMENTS, in its order.
 procedure AddCatalogue;
 var
   Instrument: TSynthInstrument;
 begin
   Instrument := AddDrum('kick', 'a soft electronic kick: a sine gliding from `high` to `low` Hz, a faint click', 0.75, 'drums');
+  Instrument.HitSound := @KickHit;
   SynthAddSetting(Instrument, 'high', 92.0, 60.0, 160.0, 'start pitch in Hz', []);
   SynthAddSetting(Instrument, 'low', 47.0, 35.0, 70.0, 'end pitch in Hz', []);
   SynthAddSetting(Instrument, 'decay', 0.16, 0.05, 0.6, csDecayWords, []);
   SynthAddSetting(Instrument, 'click', 0.06, 0.0, 0.3, 'level of the click', []);
   Instrument := AddDrum('clap', 'a soft clap: noise around `tone` Hz with a short low body', 0.13, 'drums');
+  Instrument.HitSound := @ClapHit;
   SynthAddSetting(Instrument, 'tone', 1300.0, 600.0, 3000.0, 'centre of the noise in Hz', []);
   Instrument := AddDrum('hat', 'a soft closed hi-hat: a short noise burst, 4.5-9 kHz', 0.06, 'drums');
+  Instrument.HitSound := @HatHit;
   SynthAddSetting(Instrument, 'decay', 0.022, 0.008, 0.08, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 6500.0, 4500.0, 9000.0, 'centre in Hz', []);
   Instrument := AddDrum('open_hat', 'an open hi-hat: a longer noise burst, 4.5-9 kHz', 0.07, 'drums');
+  Instrument.HitSound := @OpenHatHit;
   SynthAddSetting(Instrument, 'decay', 0.05, 0.02, 0.2, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 7000.0, 4500.0, 9000.0, 'centre in Hz', []);
   Instrument := AddDrum('gated_snare', 'an 80s gated-reverb snare: a crack, a falling body tone and a wide noise room ' +
     'cut off after `gate` s (stereo)', 0.12, 'drums');
+  Instrument.HitSound := @GatedSnareHit;
   SynthAddSetting(Instrument, 'gate', 0.24, 0.08, 0.6, 'seconds the room is held before it is cut', []);
   SynthAddSetting(Instrument, 'body', 190.0, 120.0, 320.0, 'pitch of the body in Hz', []);
   Instrument := AddDrum('snap', 'a soft snare-like snap: a short noise burst around `tone` Hz', 0.08, 'drums');
+  Instrument.HitSound := @SnapHit;
   SynthAddSetting(Instrument, 'tone', 1800.0, 800.0, 4000.0, 'centre of the noise in Hz', []);
   SynthAddSetting(Instrument, 'decay', 0.012, 0.004, 0.05, csDecayWords, []);
   Instrument := AddDrum('tick', 'a clock tick: a 4 ms click with a little ring at `tone` Hz', 0.04, 'drums');
+  Instrument.HitSound := @TickHit;
   SynthAddSetting(Instrument, 'tone', 3600.0, 1500.0, 6000.0, 'pitch of the ring in Hz', []);
   Instrument := AddDrum('boom', 'a deep low boom (2.4 s) to mark a lift', 0.5, 'drums');
+  Instrument.HitSound := @BoomHit;
   SynthAddSetting(Instrument, 'low', 38.0, 30.0, 60.0, 'pitch in Hz', []);
   SynthAddSetting(Instrument, 'decay', 0.8, 0.2, 2.0, csDecayWords, []);
   Instrument := AddDrum('riser', 'a noise riser: noise sweeping from `low` to `high` Hz and swelling until its held steps end',
     0.07, 'noises');
+  Instrument.HitSound := @RiserHit;
   SynthAddSetting(Instrument, 'low', 300.0, 100.0, 2000.0, 'start in Hz', []);
   SynthAddSetting(Instrument, 'high', 2500.0, 800.0, 6000.0, 'end in Hz', []);
   Instrument := AddDrum('pulsar', 'a pulsar tick: a radio pulsar''s pulse as sound, a short chirp falling from `high` to ' +
     '`low` Hz with a burst of static', 0.15, 'noises');
+  Instrument.HitSound := @PulsarHit;
   SynthAddSetting(Instrument, 'high', 1400.0, 300.0, 3000.0, 'start of the chirp in Hz', []);
   SynthAddSetting(Instrument, 'low', 160.0, 60.0, 600.0, 'end of the chirp in Hz', []);
   SynthAddSetting(Instrument, 'sweep', 0.035, 0.01, 0.15, 'seconds of the chirp', []);
@@ -340,17 +815,20 @@ begin
   SynthAddSetting(Instrument, 'tone', 1800.0, 800.0, 5000.0, csToneWords, []);
   Instrument := AddDrum('static', 'soft stereo radio static for its held steps (hold it: "x | - | - | -"), its level ' +
     'wandering slowly', 0.008, 'noises');
+  Instrument.HitSound := @StaticHit;
   SynthAddSetting(Instrument, 'low', 1800.0, 200.0, 4000.0, 'lowest frequency in Hz', []);
   SynthAddSetting(Instrument, 'high', 4200.0, 1000.0, 9000.0, 'highest frequency in Hz', []);
   SynthAddSetting(Instrument, 'wander', 1.5, 0.2, 6.0, 'seconds over which the level wanders', []);
   SynthAddSetting(Instrument, 'fade', 0.3, 0.02, 3.0, 'seconds of fade in and out', []);
 
   Instrument := AddVoice('synth_bass', 'a warm saw-like synth bass whose upper harmonics die first', 0.45, 2, 'basses');
+  Instrument.NoteSound := @SynthBassNote;
   SynthAddSetting(Instrument, 'decay', 0.1, 0.03, 1.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 600.0, 200.0, 2000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 0.05, 0.0, 2.0, csRingWords, []);
   Instrument := AddVoice('analog_bass', 'an analog-style bass: two detuned saws through a low-pass closing from `tone` to ' +
     '`closed` Hz', 0.32, 2, 'basses');
+  Instrument.NoteSound := @AnalogBassNote;
   SynthAddSetting(Instrument, 'decay', 0.12, 0.03, 1.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 1400.0, 300.0, 4000.0, 'filter cutoff at the attack in Hz', []);
   SynthAddSetting(Instrument, 'closed', 260.0, 80.0, 1500.0, 'filter cutoff it closes to in Hz', []);
@@ -358,45 +836,55 @@ begin
   SynthAddSetting(Instrument, 'detune', 7.0, 0.0, 30.0, 'cents between the two saws', []);
   SynthAddSetting(Instrument, 'ring', 0.05, 0.0, 2.0, csRingWords, []);
   Instrument := AddVoice('sub', 'a deep sine-like sub bass with a little second harmonic', 0.5, 1, 'basses');
+  Instrument.NoteSound := @SubBassNote;
   SynthAddSetting(Instrument, 'decay', 0.3, 0.05, 2.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 600.0, 200.0, 1500.0, csToneWords, []);
   SynthAddSetting(Instrument, 'second', 0.18, 0.0, 1.0, 'level of the second harmonic', []);
   SynthAddSetting(Instrument, 'third', 0.0, 0.0, 1.0, 'level of the third harmonic', []);
   SynthAddSetting(Instrument, 'ring', 0.1, 0.0, 2.0, csRingWords, []);
   Instrument := AddVoice('pluck', 'a soft plucked synth note: a sine with a little second and third harmonic', 0.35, 4, 'plucks and keys');
+  Instrument.NoteSound := @PluckNote;
   SynthAddSetting(Instrument, 'decay', 0.22, 0.05, 1.5, csDecayWords, []);
   SynthAddSetting(Instrument, 'bright', 0.5, 0.0, 1.0, 'level of the upper harmonics', []);
   SynthAddSetting(Instrument, 'tone', 3000.0, 800.0, 6000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 0.8, 0.0, 4.0, csRingWords, []);
   Instrument := AddVoice('fm_pluck', 'a bright electronic FM pluck that settles into a sine', 0.2, 4, 'plucks and keys');
+  Instrument.NoteSound := @FmPluckNote;
   SynthAddSetting(Instrument, 'decay', 0.16, 0.05, 1.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'index', 1.6, 0.0, 5.0, 'brightness of the blip', []);
   SynthAddSetting(Instrument, 'tone', 2600.0, 800.0, 6000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 0.4, 0.0, 3.0, csRingWords, []);
   Instrument := AddVoice('square_pluck', 'a retro square-ish pluck: odd harmonics, the upper ones dying first', 0.09, 5, 'plucks and keys');
+  Instrument.NoteSound := @SquarePluckNote;
   SynthAddSetting(Instrument, 'decay', 0.09, 0.03, 1.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 2200.0, 800.0, 6000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 0.2, 0.0, 2.0, csRingWords, []);
   Instrument := AddVoice('pizzicato', 'a plucked string (pizzicato): a woody body of five harmonics', 0.3, 4, 'plucks and keys');
+  Instrument.NoteSound := @PizzicatoNote;
   SynthAddSetting(Instrument, 'decay', 0.25, 0.05, 1.5, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 2400.0, 800.0, 6000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 0.5, 0.0, 3.0, csRingWords, []);
   Instrument := AddVoice('music_box', 'a music-box tine with a slow shimmer and a faint high ping', 0.18, 5, 'plucks and keys');
+  Instrument.NoteSound := @MusicBoxNote;
   SynthAddSetting(Instrument, 'decay', 0.6, 0.1, 3.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 4000.0, 1000.0, 8000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 1.5, 0.0, 6.0, csRingWords, []);
   Instrument := AddVoice('woodblock', 'a small woodblock tock (60 ms) at the note''s pitch', 0.15, 5, 'plucks and keys');
+  Instrument.NoteSound := @WoodblockNote;
   SynthAddSetting(Instrument, 'tone', 3000.0, 800.0, 6000.0, csToneWords, []);
   Instrument := AddVoice('bell', 'a soft glockenspiel-like bell', 0.22, 5, 'plucks and keys');
+  Instrument.NoteSound := @BellNote;
   SynthAddSetting(Instrument, 'decay', 0.5, 0.1, 3.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 3000.0, 1000.0, 6000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 1.6, 0.0, 6.0, csRingWords, []);
   Instrument := AddVoice('piano', 'a soft piano-like note with slightly stretched harmonics', 0.26, 4, 'plucks and keys');
+  Instrument.NoteSound := @PianoNote;
   SynthAddSetting(Instrument, 'decay', 0.7, 0.1, 3.0, csDecayWords, []);
   SynthAddSetting(Instrument, 'tone', 2400.0, 800.0, 6000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'ring', 2.2, 0.0, 6.0, csRingWords, []);
   Instrument := AddVoice('soft_lead', 'a soft, mellow lead for melodies: a saw-like tone with a gentle vibrato; it sustains ' +
     'while held', 0.15, 5, 'leads');
+  Instrument.NoteSound := @SoftLeadNote;
   Instrument.SlurCheck := @SlursAlways;
   SynthAddSetting(Instrument, 'attack', 0.03, 0.003, 1.0, 'seconds to fade in', []);
   SynthAddSetting(Instrument, 'vibrato', 12.0, 0.0, 50.0, 'vibrato depth in cents', []);
@@ -408,13 +896,13 @@ begin
   SynthAddSetting(Instrument, 'glide', 0.05, 0.01, 1.0, csGlideWords, []);
 
   Instrument := AddPad('pad', 'a warm, wide synthesizer-string pad (PADsynth), with an optional airy layer and sub', 0.3, 3);
-  SetPowerHarmonics(Instrument, 8, 1.6);
+  Instrument.Harmonics := SynthPowerHarmonics(8, 1.6);
   AddPadSettings(Instrument, 2600.0, 0.25, 18.0, 1.6);
   Instrument := AddPad('supersaw', 'supersaw-like chords: a cloud of detuned saws, wide (sweep it with lowpass, gate it, duck it)', 0.2, 3);
-  SetPowerHarmonics(Instrument, 24, 1.0);
+  Instrument.Harmonics := SynthPowerHarmonics(24, 1.0);
   AddPadSettings(Instrument, 2400.0, 0.0, 28.0, 1.6);
   Instrument := AddPad('saw_pad', 'a softer saw pad: warm, slightly hollow synthwave strings', 0.24, 3);
-  SetPowerHarmonics(Instrument, 16, 1.35);
+  Instrument.Harmonics := SynthPowerHarmonics(16, 1.35);
   AddPadSettings(Instrument, 1700.0, 0.0, 24.0, 0.5);
   Instrument := AddPad('glass', 'a glassy shimmer: chords as near-sines spread wide, high and quiet', 0.06, 5);
   SetLength(Instrument.Harmonics, 3);

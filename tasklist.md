@@ -7596,13 +7596,22 @@ agent, then the read-only review. They run after V1-V5 above.
       `csSynthOrchestralNames` / `SynthIsOrchestral` and `InstrumentRefusal` in `neuralsynthscore`.
       For S5: `SynthLoadScore` gives `TSynthScore`; effects and settings are in `TSynthTrackPart` (curve off:
       no points); `SynthTrackStepEvents` = `_track_events`, `TSynthVoicer`, `SynthScoreNotes` = `events.py`.
-- [ ] S4. Classic instruments: the non-orchestral instruments, the pads
-      and the lead (the original's `instruments.py`, `additive.py`,
-      `patches.py` and the building blocks of `music.py`), with the list
-      of instruments, their settings and ranges as data. An orchestral
-      instrument named in a score is refused with a clear sentence, it
-      does not play silence. Checked by properties per instrument
-      (pitch, length, level, band shares, same seed same samples).
+- [x] S4. Done: the sound of the 27 (`neuralsynthblocks` = music.py's blocks, `neuralsynthadditive` = phrases,
+      the sounds and `_pad_layers` in `neuralsynthinstruments`). `tests/TestNeuralSynthInstruments.pas`: 12 exact
+      within `exact_rule` (largest 3.4e-10), 12 non-default notes against the original, 15 random inside the widened
+      range (3 seeds), pitch, length, level, seeds, every setting end, slurs, reused result variables. No cache.
+      A sum such as `gate + 0.03` with a non-Double literal is Extended and can fall one sample short: tail
+      literals are typed Double and counts go through `SynthSampleCount(A, B)` (adds in Double); use `csSynthPi`.
+      For S4b: set `HitSound` / `NoteSound` in `AddCatalogue`; `Note` calls `SlurCheck(Values)`; `TSynthPhraseNote`
+      has no place yet for the choir's (syllable, vowel): add it. Same Double rules for literals.
+      For S5: `Hit(Fft, Settings, Held)`, `Note(Fft, Hz, n, Settings, SeedText, Phrase)`, `PadLayers(.., SubNote, text)`;
+      held := length / 48000 in Double, then n := `SynthSampleCount(held, ring)` as the original's int((held + ring) * RATE).
+      Pad seed text is Python's `str(tuple)`: `studio:<seed>:<track>:(57, 60, 64)`, `(57,)` for one note, or `:span<n>`.
+      Returned arrays may be shared (`Mono` does not copy): never scale a cached sound in place. No global state;
+      a per-track cache (render.py's `drums`, and for low analog basses, costly uncached) is S5's. Call
+      `SynthFFTRelease` after pads (about 17 MB per thread) and long notes. The table is filled at start-up only.
+      For S6: `SynthMeasuresOf`, `SynthExactErrors`, `SynthRangeCheck` in `tests/SynthMeasures.pas` (loudness
+      included); sample counts of `duration + tail` through `SynthSampleCount(A, B)`.
 - [ ] S4b. Orchestral instruments (added by the owner on 2026-12-15, so
       that all 44 instruments of the original are ported). Runs after S4
       and before S5. The 17 orchestral instruments with their playing
