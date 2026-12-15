@@ -5745,7 +5745,95 @@ patches named below were never applied to this tree.
             Not run: the web UI kept-components path, CPU-only builds beyond
             compiling the plain test program, ControlNet / IP-Adapter / GLIGEN
             on OpenCL with sharing.
-      - [ ] Tiled VAE decode above 512, with smaller tiles on failure.
+      - [x] Step 4: smaller VAE tiles on failure (built); tiles above 512
+            measured, then left out. Where the peaks of a large picture
+            come from after steps 1-3 (StableDiffusion example on the Colab
+            L4, seed 42, 25 steps, `--int8 --gpu`, host RSS and card memory
+            sampled per phase line): 512 -> 768 (`--highres-scale 1.5`),
+            host peak 10.78 GB while the 768 UNet loads, 9.61 GB in the
+            phase that builds and runs the 768 VAE encoder, 6.67 GB in
+            denoising, 3.08 GB in the 768 VAE decode; card peak 6958 MiB in
+            denoising, 5896 MiB in the VAE decode, 3238 MiB in the VAE
+            encode. 512 -> 1024 with a trial automatic mode (VAE in tiles of
+            the VAE's `sample_size`, 512, above that size): host peak 18.10 GB
+            while the 1024 UNet loads, 12.14 GB in denoising, 4.60 GB in the
+            tiled VAE encode, 1.67 GB in the tiled VAE decode; card peak
+            10840 MiB in denoising, 3002 MiB in the tiled decode; 136.3 s;
+            overall host 18.15 GB and card 10840 MiB against 18.17 GB and
+            10840 MiB of step 3. So the UNet, not the VAE, sets both peaks;
+            tiling the VAE above 512 left the peaks where they were and
+            changed the picture (against step 3's 1024 picture: largest pixel
+            difference 220 of 255, mean 2.85, 5.6 % of values more than 8
+            apart; not separated into the tiled encode, the tiled decode and
+            the 1-level build difference noted below). The automatic mode
+            was therefore removed again; pictures are unchanged unless a VAE
+            pass fails. Built: `DecodeLatents` and `EncodeVaeImage` run
+            one attempt (`DecodeLatentsAtTileCells`,
+            `EncodeVaeImageAtTileCells`) and catch the `ENeuralOpenCLFailure`
+            its checks raise (`CheckOpenCLFailures`; any counted OpenCL
+            failure, not only out of memory). Each starts with a check of
+            its own: inside an outer watch (an encode within `Denoise`,
+            `DenoiseEdit`, `TStableDiffusionICLight.Relight`) that check
+            raises a failure of an earlier stage instead of retrying it; as
+            the outermost watch (a direct call, or from `GenerateFromEmbeds`,
+            whose `Denoise` checks at its end) `BeginOpenCLWatch` has just
+            taken the mark, so it finds nothing. On a failure
+            `FreeNetsAndHalveVaeTile` frees the kept nets the existing way
+            (`ReleaseSizeBoundNets`: UNet, VAE decoder and encoder) unless a
+            running `Denoise` or inversion holds the UNet (new
+            `FUNetHoldCount`; then only the VAE nets), and halves the tile
+            (`HalvedVaeTileCells`: after one pass, half the longer side
+            fitted to the shorter; after a tiled pass, half the tile); the
+            attempt runs again. Below `VaeScaleFactor` latent cells (64
+            pixels for SD 1.5; a chosen floor, not a limit of the VAE or of
+            any machine) the exception goes out as before. `VaeTileSize`
+            keeps its value. `CheckOpenCLFailures` already moves the failure
+            mark when it raises, so the next stage does not see the failed
+            calls. Cost for the next picture of a kept pipeline (the web UI)
+            after a retry: its UNet and the one-pass VAE decoder are built
+            again from their kept weight owners and uploaded to the card
+            again. In the high res fix the base decode runs after pass 1's
+            `Denoise`, and `GenerateFromEmbeds` calls `ReleaseSizeBoundNets`
+            right after it anyway (pass 2 builds its UNet at the new size),
+            so freeing the UNet there costs nothing. The two retry loops
+            (decode, encode) stay separate: folding them would need a
+            callback type this unit does not have (no nested procedure
+            variables). Covered by `TestStableDiffusionVaeRetryInSmallerTiles`
+            (-dOpenCL, no device needed: a buffer asked of no context counts
+            the failure; tiny_sd15, 24 x 16): `HalvedVaeTileCells` cases; on a
+            pipeline without kept nets one decode failure gives the
+            12-pixel-tile picture bit for bit, the next decode is one pass
+            again bit for bit, three failures raise, `VaeTileSize` stays 0;
+            on a kept pipeline (`LoadComponents`) one decode failure gives
+            the same 12-pixel-tile picture and keeps a 6-cell decoder, and
+            the next decode is one pass bit for bit with a 12-cell kept
+            decoder again; one `EncodeVaeImage` failure (forced while its
+            net loads) gives the 12-pixel-tile latents bit for bit. Not
+            covered: that the kept UNet was freed (no test hook), the hold
+            count, a real out-of-memory retry on a card. 512 x 512 with the
+            new build: md5 88d943f7..., the same as the unchanged source
+            (`HEAD` before this step) built on the VM today; not the
+            3ffbe9cf... of the step 3 runs (see the open point below). Not
+            run: 512 -> 1024 with the final build (no VAE failure there, so
+            the same path as before), the web UI.
+      - [ ] Open: the same source gives two pictures one pixel level apart
+            on this machine (Colab L4, 512 x 512, seed 42, 25 steps,
+            `--int8 --gpu`); cause not traced. md5 88d943f7... and
+            3ffbe9cf... (largest difference 1 level). Step 1's first run
+            (/content/t/attn/sd-before.png, 08:46) is 88d943f7..., the same
+            bytes as today's; step 1's later runs and all step 2 and step 3
+            runs (sd-before2, sd-after, sd-after2, sd-i8a, sd-i8b,
+            sd-sc512a, sd-sc512b) are 3ffbe9cf.... Today (2026-12-15) six
+            runs, of HEAD's source and of this step's, all gave
+            88d943f7....
+      - [ ] Open: the host and card peaks of the high res fix come from its
+            UNet (load and denoising at the large size).
+      - [ ] Open: the VAE encoder's host outputs are not shared while it is
+            built (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the
+            decoder's builder does); the 768 encode phase reached 9.61 GB.
+            Not investigated further.
+      - [ ] Open: nothing tells the caller that a VAE pass was retried in
+            tiles (only the OpenCL ERROR lines are printed).
 - [ ] The page says nothing when the server process dies during a job. In the
       Stable Diffusion run above the kernel killed `WebUIServer`; the server
       log has no line about it, and the page kept showing the job as running

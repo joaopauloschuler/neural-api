@@ -1384,6 +1384,13 @@ Stages of image 2 (wall time):
   encode is only loosely close to the whole encode (about 0.24 x the largest
   latent away from the seams on a periodic image); on a real checkpoint the
   gap is unmeasured.
+* With `--gpu`, a VAE decode or encode during which any OpenCL call fails
+  (out of memory or another error) runs again in smaller tiles before the
+  error is raised: after one pass the tile is half the longer side, fitted
+  to the shorter side; after a tiled pass (`--vae-tile`) it is half the
+  tile; down to a chosen floor of `VaeScaleFactor` latent cells (64 pixels
+  for SD 1.5). Such a picture is the tiled approximation; `--vae-tile`
+  keeps its value.
 * Every UNet pass recomputes the cross-attention K/V of the text states,
   which do not change across steps. This costs about 0.4% of a 512x512 SD 1.5
   pass, so the K/V are not cached.

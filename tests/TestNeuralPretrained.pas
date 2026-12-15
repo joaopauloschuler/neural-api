@@ -1641,6 +1641,9 @@ type
     // VaeTileSize: a tile covering the image is the plain decode / encode; a
     // smaller one runs TiledVaeDecode / TiledVaeEncode at the image size.
     procedure TestStableDiffusionVaeTiling;
+    // A counted OpenCL failure in a VAE decode or encode retries it in halved
+    // tiles (kept pipelines too), then raises; HalvedVaeTileCells.
+    procedure TestStableDiffusionVaeRetryInSmallerTiles;
     procedure TestStableDiffusionPAGLayerNames;
     // PerturbedGuidance with PerturbedScale 0 (or < 0) bit-identical to none.
     procedure TestStableDiffusionPAGScaleZero;
@@ -53364,6 +53367,133 @@ begin
     Latents.Free;
     Pipeline.Free;
   end;
+end;
+
+{$IFDEF OpenCL}
+type
+  // Counts one OpenCL failure (a buffer asked of no context) at each of the
+  // first FailureCount starts of FailurePhase.
+  TSDVaeFailureForcer = class
+  public
+    FailureCount: integer;
+    FailurePhase: TStableDiffusionPipelinePhase;
+    procedure OnPhase(Phase: TStableDiffusionPipelinePhase);
+  end;
+
+procedure TSDVaeFailureForcer.OnPhase(Phase: TStableDiffusionPipelinePhase);
+var
+  EasyCL: TEasyOpenCL;
+begin
+  if (Phase <> FailurePhase) or (FailureCount = 0) then exit;
+  Dec(FailureCount);
+  EasyCL := TEasyOpenCL.Create();
+  try
+    EasyCL.CreateBuffer(CL_MEM_READ_WRITE, 4);
+  finally
+    EasyCL.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestStableDiffusionVaeRetryInSmallerTiles;
+{$IFDEF OpenCL}
+var
+  Pipeline: TStableDiffusionPipeline;
+  Latents, Plain, Tiled, Expected, VaeImage: TNNetVolume;
+  Forcer: TSDVaeFailureForcer;
+  FailuresBefore, ValuePos: integer;
+{$ENDIF}
+begin
+  // Latent cells: one pass halves to the longer side's half, fitted to the
+  // shorter side; nothing below the smallest tile.
+  AssertEquals('one 64x64 pass -> 32', 32, HalvedVaeTileCells(0, 64, 64, 8));
+  AssertEquals('one 64x16 pass -> 16', 16, HalvedVaeTileCells(0, 64, 16, 8));
+  AssertEquals('64 -> 32', 32, HalvedVaeTileCells(64, 128, 128, 8));
+  AssertEquals('16 -> 8', 8, HalvedVaeTileCells(16, 128, 128, 8));
+  AssertEquals('8 -> none', 0, HalvedVaeTileCells(8, 128, 128, 8));
+  {$IFDEF OpenCL}
+  // The failure count exists in -dOpenCL builds only; no device is needed.
+  Pipeline := CreateSD15Pipeline();
+  Latents := TNNetVolume.Create;
+  Plain := TNNetVolume.Create;
+  Tiled := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  VaeImage := TNNetVolume.Create(24, 16, 3);
+  Forcer := TSDVaeFailureForcer.Create;
+  Forcer.FailurePhase := sdphDecode;
+  try
+    // tiny_sd15: VaeScaleFactor 2; one pass of 12 x 8 cells halves to
+    // 6-cell (12-pixel) tiles.
+    Pipeline.MakeInitialLatents(24, 16, 5, Latents);
+    Pipeline.DecodeLatents(Latents, 24, 16, Plain);
+    Pipeline.VaeTileSize := 12;
+    Pipeline.DecodeLatents(Latents, 24, 16, Expected);
+    Pipeline.VaeTileSize := 0;
+    Pipeline.OnPhase := @Forcer.OnPhase;
+    FailuresBefore := OpenCLFailureCount();
+    Forcer.FailureCount := 1;
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('one failure forced', FailuresBefore + 1, OpenCLFailureCount());
+    AssertEquals('retried in 12-pixel tiles', 0,
+      MaxAbsVolumeDiff(Expected, Tiled), 0);
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('the next decode is one pass again, the same bytes', 0,
+      MaxAbsVolumeDiff(Plain, Tiled), 0);
+    // 6 -> 3 -> below VaeScaleFactor: gives up.
+    Forcer.FailureCount := 3;
+    try
+      Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+      Fail('three failures must raise');
+    except
+      on ENeuralOpenCLFailure do ;
+    end;
+    AssertEquals('every tile size failed once', 0, Forcer.FailureCount);
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('after giving up the next decode runs', 0,
+      MaxAbsVolumeDiff(Plain, Tiled), 0);
+    AssertEquals('VaeTileSize unchanged by the retries', 0,
+      Pipeline.VaeTileSize);
+    // Kept nets: the retry frees the kept 12 x 8 decoder and keeps a 6 x 6
+    // one; the next decode rebuilds the one-pass decoder.
+    Pipeline.LoadComponents(24, 16);
+    Forcer.FailureCount := 1;
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('kept: retried in 12-pixel tiles', 0,
+      MaxAbsVolumeDiff(Expected, Tiled), 0);
+    AssertEquals('kept: the 6-cell tile decoder is kept', 6,
+      Pipeline.LoadedVaeDecoder.GetFirstLayer().Output.SizeX);
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('kept: the next decode is one pass, the same bytes', 0,
+      MaxAbsVolumeDiff(Plain, Tiled), 0);
+    AssertEquals('kept: the one-pass decoder is kept again', 12,
+      Pipeline.LoadedVaeDecoder.GetFirstLayer().Output.SizeX);
+    Pipeline.UnloadComponents();
+    // Encode: one failure while its net loads gives the 12-pixel tiles.
+    for ValuePos := 0 to VaeImage.Size - 1 do
+      VaeImage.FData[ValuePos] := 0.8 * Sin(0.37 * ValuePos);
+    Pipeline.OnPhase := nil;
+    Pipeline.VaeTileSize := 12;
+    Pipeline.EncodeVaeImage(VaeImage, Expected);
+    Pipeline.VaeTileSize := 0;
+    Pipeline.OnPhase := @Forcer.OnPhase;
+    Forcer.FailurePhase := sdphLoadVae;
+    Forcer.FailureCount := 1;
+    Pipeline.EncodeVaeImage(VaeImage, Tiled);
+    AssertEquals('encode: the failure was forced', 0, Forcer.FailureCount);
+    AssertEquals('encode: retried in 12-pixel tiles', 0,
+      MaxAbsVolumeDiff(Expected, Tiled), 0);
+    AssertEquals('encode: VaeTileSize unchanged', 0, Pipeline.VaeTileSize);
+  finally
+    Pipeline.OnPhase := nil;
+    Forcer.Free;
+    VaeImage.Free;
+    Expected.Free;
+    Tiled.Free;
+    Plain.Free;
+    Latents.Free;
+    Pipeline.Free;
+  end;
+  {$ENDIF}
 end;
 
 procedure TTestNeuralPretrained.TestStableDiffusionImg2ImgParity;

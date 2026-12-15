@@ -12497,6 +12497,10 @@ function TiledVaeEncode(Encoder: TNNet; Image: TNNetVolume;
 // (0: one pass covers it), clamped to the shorter side; raises off ScaleFactor.
 function VaeTileCellsForGrid(TileSize, ScaleFactor, GridX, GridY: integer;
   const Owner: string): integer;
+// The tile after a failed VAE pass in TileCells tiles (0: one pass) over a
+// GridX x GridY latent: half the side, fitted; 0 when below MinTileCells.
+function HalvedVaeTileCells(TileCells, GridX, GridY,
+  MinTileCells: integer): integer;
 
 // ---------------------------------------------------------------------------
 // STABLE DIFFUSION UNet IMPORT (diffusers UNet2DConditionModel - the text-
@@ -13287,6 +13291,8 @@ type
     // OpenCLFailureCount when last checked (CheckOpenCLFailures) or when the
     // outermost BeginOpenCLWatch started; FOpenCLWatchDepth: open watches.
     FOpenCLFailureMark, FOpenCLWatchDepth: integer;
+    // Running Denoise / inversion passes that hold the UNet from AcquireUNet.
+    FUNetHoldCount: integer;
     FConditioner: TStableDiffusionConditioner;
     // Runs Denoise when Conditioner is nil.
     FPlainConditioner: TStableDiffusionConditioner;
@@ -13355,9 +13361,19 @@ type
     // The VaeTileSize tile in latent cells for a GridX x GridY latent, 0 when
     // one VAE pass covers it; raises on a VaeTileSize off the VAE factor.
     function VaeTileCellsFor(GridX, GridY: integer): integer;
-    // GridX x GridY becomes the grid of the VAE net that runs it: one tile's
-    // when VaeTileSize tiles it.
-    procedure VaeNetGridFor(var GridX, GridY: integer);
+    // GridX x GridY becomes the grid of the VAE net that runs it in TileCells
+    // tiles (0: one pass).
+    procedure VaeNetGridFor(TileCells: integer; var GridX, GridY: integer);
+    // After an OpenCL failure in a VAE pass in TileCells tiles: frees the kept
+    // nets (the UNet only when unheld) and halves TileCells; false: none left.
+    function FreeNetsAndHalveVaeTile(var TileCells: integer;
+      GridX, GridY: integer): boolean;
+    // One VAE decode / encode in TileCells tiles (0: one pass of the image).
+    procedure DecodeLatentsAtTileCells(Latents: TNNetVolume; GridX, GridY,
+      TileCells: integer; Image: TNNetVolume);
+    procedure EncodeVaeImageAtTileCells(VaeImage, Latents: TNNetVolume;
+      SampleNoise: TNNetVolume; ApplyScalingFactor: boolean; GridX, GridY,
+      TileCells: integer);
     function UNetStepConfig(GridX, GridY, TextSeqLen: integer): TSDUNetConfig;
     // The kept net of that shape, or a new one (kept when ComponentsLoaded)
     // after starting its load phase; ReleaseComponent ends its use.
@@ -13365,9 +13381,9 @@ type
     function AcquireUNet(GridX, GridY, TextSeqLen: integer;
       WithControl, WithAdapter: boolean; const IPAdapterFile,
       GLIGENFile: string; out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
-    // The VAE net for a GridX x GridY latent (VaeNetGridFor).
-    function AcquireVaeDecoder(GridX, GridY: integer): TNNet;
-    function AcquireVaeEncoder(GridX, GridY: integer): TNNet;
+    // The VAE net for a GridX x GridY latent in TileCells tiles.
+    function AcquireVaeDecoder(GridX, GridY, TileCells: integer): TNNet;
+    function AcquireVaeEncoder(GridX, GridY, TileCells: integer): TNNet;
     // The UNet / VAE nets read from their weights file (WeightFileLoadCount);
     // pWeightOwner set: the net borrows its weights and nothing is read.
     function BuildUNet(GridX, GridY, TextSeqLen: integer; WithControl,
@@ -13754,7 +13770,8 @@ type
     // this many pixels run TiledVaeDecode / TiledVaeEncode on square tiles of
     // this side (clamped to the shorter image side; a multiple of
     // VaeScaleFactor), overlap 0.25 as diffusers enable_vae_tiling. 0
-    // (default): one decode / encode.
+    // (default): one decode / encode. A counted OpenCL failure in a VAE pass
+    // retries it in smaller tiles (HalvedVaeTileCells); VaeTileSize stays.
     property VaeTileSize: integer read FVaeTileSize write FVaeTileSize;
     // TNNet.ShareHostOutputsByLiveness on the UNet (not with DeepCache) and the
     // VAE nets; true unless NEURAL_SHARE_HOST_OUTPUTS=0. Read at each use.
@@ -80417,6 +80434,14 @@ begin
   else Result := Min(Result, Min(GridX, GridY));
 end;
 
+function HalvedVaeTileCells(TileCells, GridX, GridY,
+  MinTileCells: integer): integer;
+begin
+  if TileCells = 0 then TileCells := Max(GridX, GridY);
+  Result := Min(TileCells div 2, Min(GridX, GridY));
+  if Result < MinTileCells then Result := 0;
+end;
+
 function TiledVaeEncode(Encoder: TNNet; Image: TNNetVolume;
   TileLatentMinSize: integer; TileOverlapFactor: TNeuralFloat;
   OutputLayer: TNNetLayer): TNNetVolume;
@@ -111862,7 +111887,7 @@ begin
         ActiveConditioner().UNetWithAdapter(),
         ActiveConditioner().UNetIPAdapterFile(),
         ActiveConditioner().UNetGLIGENFile(), DeepCacheLayout);
-      AcquireVaeDecoder(GridX, GridY);
+      AcquireVaeDecoder(GridX, GridY, VaeTileCellsFor(GridX, GridY));
       DoPhase(sdphDone);
     except
       UnloadComponents();
@@ -112094,12 +112119,12 @@ begin
   Result.Layers[Result.GetLastLayerIdx() - 1].OutputPinned := true;
 end;
 
-function TStableDiffusionPipeline.AcquireVaeDecoder(GridX,
-  GridY: integer): TNNet;
+function TStableDiffusionPipeline.AcquireVaeDecoder(GridX, GridY,
+  TileCells: integer): TNNet;
 var
   IsOpenCLOutputShared: boolean;
 begin
-  VaeNetGridFor(GridX, GridY);
+  VaeNetGridFor(TileCells, GridX, GridY);
   IsOpenCLOutputShared := IsOpenCLOutputSharingOn();
   if Assigned(FVaeDecoder) and (FVaeGridX = GridX) and (FVaeGridY = GridY) and
     (FVaeDecoderSharesOpenCLOutputs = IsOpenCLOutputShared) then
@@ -112126,12 +112151,12 @@ begin
   end;
 end;
 
-function TStableDiffusionPipeline.AcquireVaeEncoder(GridX,
-  GridY: integer): TNNet;
+function TStableDiffusionPipeline.AcquireVaeEncoder(GridX, GridY,
+  TileCells: integer): TNNet;
 var
   IsOpenCLOutputShared: boolean;
 begin
-  VaeNetGridFor(GridX, GridY);
+  VaeNetGridFor(TileCells, GridX, GridY);
   IsOpenCLOutputShared := IsOpenCLOutputSharingOn();
   if Assigned(FVaeEncoder) and (FVaeEncoderGridX = GridX) and
     (FVaeEncoderGridY = GridY) and
@@ -112162,99 +112187,117 @@ end;
 procedure TStableDiffusionPipeline.EncodeVaeImage(VaeImage,
   Latents: TNNetVolume; SampleNoise: TNNetVolume; ApplyScalingFactor: boolean);
 var
-  Net: TNNet;
-  MomentsLayer, Mean: TNNetLayer;
-  Moments, TiledMoments: TNNetVolume;
-  GridX, GridY, TileCells, LatentChannels, CellPos, MaxCellPos, ChannelPos,
-    MaxChannelPos, LatentPos, MomentPos: integer;
-  LogVar, StdScale, LatentScale: TNeuralFloat;
+  GridX, GridY, TileCells: integer;
 begin
   BeginOpenCLWatch();
   try
     LatentGridFor(VaeImage.SizeX, VaeImage.SizeY, GridX, GridY);
     TileCells := VaeTileCellsFor(GridX, GridY);
-    Net := AcquireVaeEncoder(GridX, GridY);
-    TiledMoments := nil;
+    CheckOpenCLFailures('the start of the VAE encode');
+    while true do
     try
-      Net.ShareHostOutputsByLiveness := FShareHostOutputs;
-      if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
-      else LatentScale := 1;
-      // BuildVaeEncoder ends quant_conv (mean | logvar), mean split, scale.
-      MomentsLayer := Net.Layers[Net.GetLastLayerIdx() - 2];
-      LatentChannels := Net.GetLastLayer().Output.Depth;
-      if MomentsLayer.Output.Depth <> 2 * LatentChannels then
-        ImportError('TStableDiffusionPipeline.EncodeVaeImage: the VAE ' +
-          'encoder does not end in quant_conv, mean split and scale.');
-      if TileCells > 0 then
-      begin
-        // diffusers blends the moments and samples the blended distribution.
-        TiledMoments := TiledVaeEncode(Net, VaeImage, TileCells, 0.25,
-          MomentsLayer);
-        Moments := TiledMoments;
-        Latents.ReSize(Moments.SizeX, Moments.SizeY, LatentChannels);
-        MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
-        MaxChannelPos := LatentChannels - 1;
-        LatentPos := 0;
-        for CellPos := 0 to MaxCellPos do
-        begin
-          MomentPos := 2 * LatentChannels * CellPos;
-          for ChannelPos := 0 to MaxChannelPos do
-          begin
-            Latents.FData[LatentPos] :=
-              Moments.FData[MomentPos + ChannelPos] * LatentScale;
-            Inc(LatentPos);
-          end;
-        end;
-      end
-      else
-      begin
-        Net.Compute(VaeImage);
-        if ApplyScalingFactor then Net.GetOutput(Latents)
-        else
-        begin
-          // The mean split, before the scaling_factor layer.
-          Mean := Net.Layers[Net.GetLastLayerIdx() - 1];
-          Mean.ForceOutputOnRAM();
-          Latents.ReSize(Mean.Output);
-          Latents.Copy(Mean.Output);
-        end;
-        Moments := MomentsLayer.Output;
-        if Assigned(SampleNoise) then MomentsLayer.ForceOutputOnRAM();
-      end;
-      CheckOpenCLFailures('the VAE encode');
-      if Assigned(SampleNoise) then
-      begin
-        if SampleNoise.Size <> Latents.Size then
-          ImportError('TStableDiffusionPipeline.EncodeVaeImage: sample noise ' +
-            'of ' + IntToStr(SampleNoise.Size) + ' values for ' +
-            IntToStr(Latents.Size) + ' latents.');
-        MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
-        MaxChannelPos := LatentChannels - 1;
-        LatentPos := 0;
-        for CellPos := 0 to MaxCellPos do
-        begin
-          MomentPos := 2 * LatentChannels * CellPos + LatentChannels;
-          for ChannelPos := 0 to MaxChannelPos do
-          begin
-            // DiagonalGaussianDistribution: std = exp(0.5 * clamp(logvar, -30, 20)).
-            LogVar := Moments.FData[MomentPos + ChannelPos];
-            if LogVar < -30 then LogVar := -30
-            else if LogVar > 20 then LogVar := 20;
-            StdScale := LatentScale * Exp(0.5 * LogVar);
-            Latents.FData[LatentPos] := Latents.FData[LatentPos] +
-              StdScale * SampleNoise.FData[LatentPos];
-            Inc(LatentPos);
-          end;
-        end;
-      end;
-    finally
-      TiledMoments.Free;
-      ReleaseComponent(Net);
+      EncodeVaeImageAtTileCells(VaeImage, Latents, SampleNoise,
+        ApplyScalingFactor, GridX, GridY, TileCells);
+      break;
+    except
+      on ENeuralOpenCLFailure do
+        if not FreeNetsAndHalveVaeTile(TileCells, GridX, GridY) then raise;
     end;
-    CheckOpenCLFailures('the end of the VAE encode');
   finally
     EndOpenCLWatch();
   end;
+end;
+
+procedure TStableDiffusionPipeline.EncodeVaeImageAtTileCells(VaeImage,
+  Latents: TNNetVolume; SampleNoise: TNNetVolume; ApplyScalingFactor: boolean;
+  GridX, GridY, TileCells: integer);
+var
+  Net: TNNet;
+  MomentsLayer, Mean: TNNetLayer;
+  Moments, TiledMoments: TNNetVolume;
+  LatentChannels, CellPos, MaxCellPos, ChannelPos, MaxChannelPos, LatentPos,
+    MomentPos: integer;
+  LogVar, StdScale, LatentScale: TNeuralFloat;
+begin
+  Net := AcquireVaeEncoder(GridX, GridY, TileCells);
+  TiledMoments := nil;
+  try
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
+    if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
+    else LatentScale := 1;
+    // BuildVaeEncoder ends quant_conv (mean | logvar), mean split, scale.
+    MomentsLayer := Net.Layers[Net.GetLastLayerIdx() - 2];
+    LatentChannels := Net.GetLastLayer().Output.Depth;
+    if MomentsLayer.Output.Depth <> 2 * LatentChannels then
+      ImportError('TStableDiffusionPipeline.EncodeVaeImage: the VAE ' +
+        'encoder does not end in quant_conv, mean split and scale.');
+    if TileCells > 0 then
+    begin
+      // diffusers blends the moments and samples the blended distribution.
+      TiledMoments := TiledVaeEncode(Net, VaeImage, TileCells, 0.25,
+        MomentsLayer);
+      Moments := TiledMoments;
+      Latents.ReSize(Moments.SizeX, Moments.SizeY, LatentChannels);
+      MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
+      MaxChannelPos := LatentChannels - 1;
+      LatentPos := 0;
+      for CellPos := 0 to MaxCellPos do
+      begin
+        MomentPos := 2 * LatentChannels * CellPos;
+        for ChannelPos := 0 to MaxChannelPos do
+        begin
+          Latents.FData[LatentPos] :=
+            Moments.FData[MomentPos + ChannelPos] * LatentScale;
+          Inc(LatentPos);
+        end;
+      end;
+    end
+    else
+    begin
+      Net.Compute(VaeImage);
+      if ApplyScalingFactor then Net.GetOutput(Latents)
+      else
+      begin
+        // The mean split, before the scaling_factor layer.
+        Mean := Net.Layers[Net.GetLastLayerIdx() - 1];
+        Mean.ForceOutputOnRAM();
+        Latents.ReSize(Mean.Output);
+        Latents.Copy(Mean.Output);
+      end;
+      Moments := MomentsLayer.Output;
+      if Assigned(SampleNoise) then MomentsLayer.ForceOutputOnRAM();
+    end;
+    CheckOpenCLFailures('the VAE encode');
+    if Assigned(SampleNoise) then
+    begin
+      if SampleNoise.Size <> Latents.Size then
+        ImportError('TStableDiffusionPipeline.EncodeVaeImage: sample noise ' +
+          'of ' + IntToStr(SampleNoise.Size) + ' values for ' +
+          IntToStr(Latents.Size) + ' latents.');
+      MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
+      MaxChannelPos := LatentChannels - 1;
+      LatentPos := 0;
+      for CellPos := 0 to MaxCellPos do
+      begin
+        MomentPos := 2 * LatentChannels * CellPos + LatentChannels;
+        for ChannelPos := 0 to MaxChannelPos do
+        begin
+          // DiagonalGaussianDistribution: std = exp(0.5 * clamp(logvar, -30, 20)).
+          LogVar := Moments.FData[MomentPos + ChannelPos];
+          if LogVar < -30 then LogVar := -30
+          else if LogVar > 20 then LogVar := 20;
+          StdScale := LatentScale * Exp(0.5 * LogVar);
+          Latents.FData[LatentPos] := Latents.FData[LatentPos] +
+            StdScale * SampleNoise.FData[LatentPos];
+          Inc(LatentPos);
+        end;
+      end;
+    end;
+  finally
+    TiledMoments.Free;
+    ReleaseComponent(Net);
+  end;
+  CheckOpenCLFailures('the end of the VAE encode');
 end;
 
 function TStableDiffusionPipeline.VaeTileCellsFor(GridX,
@@ -112264,14 +112307,30 @@ begin
     'TStableDiffusionPipeline');
 end;
 
-procedure TStableDiffusionPipeline.VaeNetGridFor(var GridX, GridY: integer);
-var
-  TileCells: integer;
+procedure TStableDiffusionPipeline.VaeNetGridFor(TileCells: integer;
+  var GridX, GridY: integer);
 begin
-  TileCells := VaeTileCellsFor(GridX, GridY);
   if TileCells = 0 then exit;
   GridX := TileCells;
   GridY := TileCells;
+end;
+
+function TStableDiffusionPipeline.FreeNetsAndHalveVaeTile(
+  var TileCells: integer; GridX, GridY: integer): boolean;
+begin
+  // The failed net may hold buffers of the failed calls; CheckOpenCLFailures
+  // already moved the failure mark past them. A kept UNet that no running
+  // pass holds is freed too, so the smaller tiles get its device memory.
+  if FUNetHoldCount = 0 then ReleaseSizeBoundNets()
+  else
+  begin
+    FreeAndNil(FVaeDecoder);
+    FreeAndNil(FVaeEncoder);
+  end;
+  // The smallest tile, VaeScaleFactor latent cells, is a chosen floor, not
+  // a limit of the VAE or of any machine.
+  TileCells := HalvedVaeTileCells(TileCells, GridX, GridY, VaeScaleFactor);
+  Result := TileCells > 0;
 end;
 
 function TStableDiffusionPipeline.GetVaeScaleFactor(): integer;
@@ -113556,6 +113615,7 @@ begin
   Gradient := TNNetVolume.Create();
   FirstMoment := TNNetVolume.Create(Uncond.SizeX, Uncond.SizeY, Uncond.Depth);
   SecondMoment := TNNetVolume.Create(Uncond.SizeX, Uncond.SizeY, Uncond.Depth);
+  Inc(FUNetHoldCount);
   try
     DoPhase(sdphDenoise);
     if not UsesInferenceUNet then Net.SetBatchUpdate(true);
@@ -113637,6 +113697,7 @@ begin
     Uncond.Free;
     Current.Free;
     Trajectory.Free;
+    Dec(FUNetHoldCount);
     if UsesInferenceUNet then
     begin
       Net.SetErrorOnlyBackprop(false);
@@ -113835,6 +113896,7 @@ begin
     FreePanorama();
     raise;
   end;
+  Inc(FUNetHoldCount);
   Pred := TNNetVolume.Create();
   StepNoise := nil;
   EditPred := nil;
@@ -114013,6 +114075,7 @@ begin
     EditPred.Free;
     StepNoise.Free;
     Pred.Free;
+    Dec(FUNetHoldCount);
     ReleaseComponent(Net);
   end;
 end;
@@ -114123,8 +114186,6 @@ end;
 procedure TStableDiffusionPipeline.DecodeLatents(Latents: TNNetVolume; Width,
   Height: integer; Image: TNNetVolume);
 var
-  Net: TNNet;
-  Tiled: TNNetVolume;
   GridX, GridY, TileCells: integer;
 begin
   BeginOpenCLWatch();
@@ -114132,39 +114193,56 @@ begin
     LatentGridFor(Width, Height, GridX, GridY);
     TileCells := VaeTileCellsFor(GridX, GridY);
     ClearPhaseStats([sdphLoadVae, sdphDecode]);
-    Net := AcquireVaeDecoder(GridX, GridY);
+    CheckOpenCLFailures('the start of the VAE decode');
+    while true do
     try
-      Net.ShareHostOutputsByLiveness := FShareHostOutputs;
-      DoPhase(sdphDecode);
-      // The decoder applies 1/scaling_factor; diffusers postprocess is
-      // (x / 2 + 0.5) clamped to [0, 1].
-      if TileCells > 0 then
-      begin
-        Tiled := TiledVaeDecode(Net, Latents, TileCells, 0.25);
-        try
-          Image.ReSize(Tiled);
-          Image.Copy(Tiled);
-        finally
-          Tiled.Free;
-        end;
-      end
-      else
-      begin
-        Net.Compute(Latents);
-        Net.GetOutput(Image);
-      end;
-      CheckOpenCLFailures('the VAE decode');
-      TNNetVolume.ClampAbs(Image.DataPtr, 1.0, Image.Size);
-      Image.Mul(0.5);
-      Image.Add(0.5);
-    finally
-      EndPhase();
-      ReleaseComponent(Net);
+      DecodeLatentsAtTileCells(Latents, GridX, GridY, TileCells, Image);
+      break;
+    except
+      on ENeuralOpenCLFailure do
+        if not FreeNetsAndHalveVaeTile(TileCells, GridX, GridY) then raise;
     end;
-    CheckOpenCLFailures('the end of the VAE decode');
   finally
     EndOpenCLWatch();
   end;
+end;
+
+procedure TStableDiffusionPipeline.DecodeLatentsAtTileCells(
+  Latents: TNNetVolume; GridX, GridY, TileCells: integer; Image: TNNetVolume);
+var
+  Net: TNNet;
+  Tiled: TNNetVolume;
+begin
+  Net := AcquireVaeDecoder(GridX, GridY, TileCells);
+  try
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
+    DoPhase(sdphDecode);
+    // The decoder applies 1/scaling_factor; diffusers postprocess is
+    // (x / 2 + 0.5) clamped to [0, 1].
+    if TileCells > 0 then
+    begin
+      Tiled := TiledVaeDecode(Net, Latents, TileCells, 0.25);
+      try
+        Image.ReSize(Tiled);
+        Image.Copy(Tiled);
+      finally
+        Tiled.Free;
+      end;
+    end
+    else
+    begin
+      Net.Compute(Latents);
+      Net.GetOutput(Image);
+    end;
+    CheckOpenCLFailures('the VAE decode');
+    TNNetVolume.ClampAbs(Image.DataPtr, 1.0, Image.Size);
+    Image.Mul(0.5);
+    Image.Add(0.5);
+  finally
+    EndPhase();
+    ReleaseComponent(Net);
+  end;
+  CheckOpenCLFailures('the end of the VAE decode');
 end;
 
 procedure TStableDiffusionPipeline.GenerateFromEmbeds(
@@ -114195,7 +114273,8 @@ begin
       ImportError('TStableDiffusionPipeline: the highres fix does not ' +
         'combine with per-step unconditional embeds (null-text inversion).');
     LatentGridFor(HighResWidth, HighResHeight, HighResGridX, HighResGridY);
-    VaeNetGridFor(HighResGridX, HighResGridY);
+    VaeNetGridFor(VaeTileCellsFor(HighResGridX, HighResGridY), HighResGridX,
+      HighResGridY);
     if VaeLargestLayerSize(HighResGridX, HighResGridY) > High(integer) then
       ImportError('TStableDiffusionPipeline: a ' + IntToStr(HighResWidth) +
         'x' + IntToStr(HighResHeight) + ' highres image needs a VAE layer ' +
