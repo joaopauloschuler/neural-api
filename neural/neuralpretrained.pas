@@ -13241,6 +13241,10 @@ type
     FTextEncoderSeqLen, FTextEncoderClipSkip: integer;
     FUNetGridX, FUNetGridY, FUNetTextSeqLen: integer;
     FUNetWithControl, FUNetWithAdapter: boolean;
+    // The kept FUNet / FVaeDecoder / FVaeEncoder was armed with
+    // ShareOpenCLOutputsByLiveness.
+    FUNetSharesOpenCLOutputs, FVaeDecoderSharesOpenCLOutputs,
+      FVaeEncoderSharesOpenCLOutputs: boolean;
     FUNetIPAdapterFile, FUNetGLIGENFile: string;
     // During Denoise: the UNet's extra inputs, the conditioners that fill
     // them, and the step running (0-based) out of StepCount.
@@ -13309,6 +13313,7 @@ type
     FGenerateStepCount, FGenerateStepOffset: integer;
     {$IFDEF OpenCL}
     FUseOpenCL: boolean;
+    FShareOpenCLOutputs: boolean;
     FOpenCLPlatform: cl_platform_id;
     FOpenCLDevice: cl_device_id;
     // Created by EnableOpenCLDevice.
@@ -13336,8 +13341,12 @@ type
     procedure ReleaseSizeBoundNets();
     // Zeroes the time and bytes of Phases in ImageStats.
     procedure ClearPhaseStats(Phases: array of TStableDiffusionPipelinePhase);
-    // Quantizes Net (QuantizeInt8) and arms OpenCL when EnableOpenCL asked.
-    procedure PrepareComponent(Net: TNNet; QuantizeInt8: boolean);
+    // Quantizes Net (QuantizeInt8) and arms OpenCL when EnableOpenCL asked, with
+    // TNNet.ShareOpenCLOutputsByLiveness := pShareOpenCLOutputs.
+    procedure PrepareComponent(Net: TNNet; QuantizeInt8: boolean;
+      pShareOpenCLOutputs: boolean = false);
+    // True when the pipeline runs on OpenCL and ShareOpenCLOutputs is on.
+    function IsOpenCLOutputSharingOn(): boolean;
     procedure SetUNetInt8(Value: boolean);
     procedure SetTextEncoderInt8(Value: boolean);
     // Latent grid of a Width x Height image; raises unless both sides are a
@@ -13489,6 +13498,10 @@ type
     // Description saying why, when none exists ("platform / device" otherwise).
     function EnableOpenCLDevice(PlatformIndex, DeviceIndex: integer;
       out Description: string): boolean;
+    // TNNet.ShareOpenCLOutputsByLiveness on the UNet (not with DeepCache) and VAE nets;
+    // true unless NEURAL_OPENCL_SHARE_OUTPUTS=0. A kept net armed otherwise is rebuilt.
+    property ShareOpenCLOutputs: boolean read FShareOpenCLOutputs
+      write FShareOpenCLOutputs;
     {$ENDIF}
     // Builds the text encoder, the UNet and the VAE decoder for Width x Height
     // (< 1: DefaultImageSize) and keeps them for every later call.
@@ -13667,6 +13680,9 @@ type
     // unet sample_size * VaeScaleFactor (512 for SD 1.5, 768 for SD 2.1).
     property DefaultImageSize: integer read GetDefaultImageSize;
     property ComponentsLoaded: boolean read FKeepComponents;
+    // The kept VAE nets (test hook); nil when none is kept.
+    property LoadedVaeDecoder: TNNet read FVaeDecoder;
+    property LoadedVaeEncoder: TNNet read FVaeEncoder;
     property ImageStats: TStableDiffusionImageStats read FImageStats;
     // int8 weights (TNNet.QuantizeWeightsInt8) for the UNet / the text
     // encoder built from now on; a kept net of a changed one is rebuilt.
@@ -19294,6 +19310,15 @@ function DefaultShareHostOutputs(): boolean;
 begin
   Result := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
 end;
+
+{$IFDEF OpenCL}
+// The default of the pipelines' ShareOpenCLOutputs: true unless the environment
+// sets NEURAL_OPENCL_SHARE_OUTPUTS=0.
+function DefaultShareOpenCLOutputs(): boolean;
+begin
+  Result := GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+end;
+{$ENDIF}
 
 // Loads the text file FileName into JsonText; a Git LFS pointer file raises
 // EPretrainedImportError instead.
@@ -59252,8 +59277,7 @@ begin
   FMaxThreads := 0;
   FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
-  FShareOpenCLOutputs :=
-    GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
   {$ENDIF}
   FStageAInput := TNNetVolume.Create();
   FPlainWorkspace := TKokoroPlainWorkspace.Create();
@@ -81354,8 +81378,7 @@ begin
   FMaxThreads := 0;
   FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
-  FShareOpenCLOutputs :=
-    GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
   {$ENDIF}
   Folder := IncludeTrailingPathDelimiter(VaeFolder);
   FConfig := ReadQwenImage21VaeConfig(Folder + 'config.json');
@@ -81376,8 +81399,7 @@ begin
   FMaxThreads := 0;
   FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
-  FShareOpenCLOutputs :=
-    GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
   {$ENDIF}
   FConfig := Config;
   LoadFromReader(Reader);
@@ -111553,6 +111575,9 @@ begin
   FPlainConditioner := TStableDiffusionConditioner.Create();
   FPanoramaWindowIdx := -1;
   FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL}
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
+  {$ENDIF}
   FHighResScale := 1;
   FHighResStrength := 0.5;
   FGeneratePassCount := 1;
@@ -111748,12 +111773,21 @@ begin
 end;
 
 procedure TStableDiffusionPipeline.PrepareComponent(Net: TNNet;
-  QuantizeInt8: boolean);
+  QuantizeInt8: boolean; pShareOpenCLOutputs: boolean);
 begin
   if QuantizeInt8 then Net.QuantizeWeightsInt8();
   {$IFDEF OpenCL}
-  if FUseOpenCL then Net.EnableOpenCL(FOpenCLPlatform, FOpenCLDevice);
+  if FUseOpenCL then
+  begin
+    Net.ShareOpenCLOutputsByLiveness := pShareOpenCLOutputs;
+    Net.EnableOpenCL(FOpenCLPlatform, FOpenCLDevice);
+  end;
   {$ENDIF}
+end;
+
+function TStableDiffusionPipeline.IsOpenCLOutputSharingOn(): boolean;
+begin
+  Result := {$IFDEF OpenCL}FUseOpenCL and FShareOpenCLOutputs{$ELSE}false{$ENDIF};
 end;
 
 {$IFDEF OpenCL}
@@ -111953,12 +111987,17 @@ function TStableDiffusionPipeline.AcquireUNet(GridX, GridY,
   out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
 var
   OwnerLayout: TSDUNetDeepCacheLayout;
+  IsOpenCLOutputShared: boolean;
 begin
+  // DeepCache runs suffix forwards, which shared outputs refuse.
+  IsOpenCLOutputShared := IsOpenCLOutputSharingOn() and
+    (FDeepCacheInterval <= 1);
   if Assigned(FUNet) and (FUNetGridX = GridX) and (FUNetGridY = GridY) and
     (FUNetTextSeqLen = TextSeqLen) and (FUNetWithControl = WithControl) and
     (FUNetWithAdapter = WithAdapter) and
     (FUNetIPAdapterFile = IPAdapterFile) and
-    (FUNetGLIGENFile = GLIGENFile) then
+    (FUNetGLIGENFile = GLIGENFile) and
+    (FUNetSharesOpenCLOutputs = IsOpenCLOutputShared) then
   begin
     DeepCacheLayout := FUNetDeepCacheLayout;
     exit(FUNet);
@@ -111985,7 +112024,8 @@ begin
       IPAdapterFile, GLIGENFile, DeepCacheLayout);
   try
     // A borrowing net links the owner's int8 tables.
-    PrepareComponent(Result, FUNetInt8 and not FKeepComponents);
+    PrepareComponent(Result, FUNetInt8 and not FKeepComponents,
+      IsOpenCLOutputShared);
   except
     Result.Free;
     raise;
@@ -111999,6 +112039,7 @@ begin
     FUNetTextSeqLen := TextSeqLen;
     FUNetWithControl := WithControl;
     FUNetWithAdapter := WithAdapter;
+    FUNetSharesOpenCLOutputs := IsOpenCLOutputShared;
     FUNetIPAdapterFile := IPAdapterFile;
     FUNetGLIGENFile := GLIGENFile;
   end;
@@ -112055,9 +112096,13 @@ end;
 
 function TStableDiffusionPipeline.AcquireVaeDecoder(GridX,
   GridY: integer): TNNet;
+var
+  IsOpenCLOutputShared: boolean;
 begin
   VaeNetGridFor(GridX, GridY);
-  if Assigned(FVaeDecoder) and (FVaeGridX = GridX) and (FVaeGridY = GridY) then
+  IsOpenCLOutputShared := IsOpenCLOutputSharingOn();
+  if Assigned(FVaeDecoder) and (FVaeGridX = GridX) and (FVaeGridY = GridY) and
+    (FVaeDecoderSharesOpenCLOutputs = IsOpenCLOutputShared) then
     exit(FVaeDecoder);
   DoPhase(sdphLoadVae);
   FreeAndNil(FVaeDecoder);
@@ -112067,7 +112112,7 @@ begin
     then Result := BuildVaeDecoderNet(GridX, GridY, FVaeDecoderOwner)
     else Result := BuildVaeDecoderNet(GridX, GridY);
   try
-    PrepareComponent(Result, {QuantizeInt8=}false);
+    PrepareComponent(Result, {QuantizeInt8=}false, IsOpenCLOutputShared);
   except
     Result.Free;
     raise;
@@ -112075,6 +112120,7 @@ begin
   if FKeepComponents then
   begin
     FVaeDecoder := Result;
+    FVaeDecoderSharesOpenCLOutputs := IsOpenCLOutputShared;
     FVaeGridX := GridX;
     FVaeGridY := GridY;
   end;
@@ -112082,10 +112128,15 @@ end;
 
 function TStableDiffusionPipeline.AcquireVaeEncoder(GridX,
   GridY: integer): TNNet;
+var
+  IsOpenCLOutputShared: boolean;
 begin
   VaeNetGridFor(GridX, GridY);
+  IsOpenCLOutputShared := IsOpenCLOutputSharingOn();
   if Assigned(FVaeEncoder) and (FVaeEncoderGridX = GridX) and
-    (FVaeEncoderGridY = GridY) then exit(FVaeEncoder);
+    (FVaeEncoderGridY = GridY) and
+    (FVaeEncoderSharesOpenCLOutputs = IsOpenCLOutputShared) then
+    exit(FVaeEncoder);
   DoPhase(sdphLoadVae);
   FreeAndNil(FVaeEncoder);
   if FKeepComponents and (FVaeEncoderOwner = nil) then
@@ -112094,7 +112145,7 @@ begin
     then Result := BuildVaeEncoderNet(GridX, GridY, FVaeEncoderOwner)
     else Result := BuildVaeEncoderNet(GridX, GridY);
   try
-    PrepareComponent(Result, {QuantizeInt8=}false);
+    PrepareComponent(Result, {QuantizeInt8=}false, IsOpenCLOutputShared);
   except
     Result.Free;
     raise;
@@ -112102,6 +112153,7 @@ begin
   if FKeepComponents then
   begin
     FVaeEncoder := Result;
+    FVaeEncoderSharesOpenCLOutputs := IsOpenCLOutputShared;
     FVaeEncoderGridX := GridX;
     FVaeEncoderGridY := GridY;
   end;

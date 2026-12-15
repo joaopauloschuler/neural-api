@@ -5591,9 +5591,13 @@ patches named below were never applied to this tree.
             the VAE decoder at 512 x 512 the im2col alone adds up to roughly
             20 GB by layer sizes. On OpenCL the im2col is gathered on the
             graphics card.
-      - [ ] The VAE encoder (image to image, inpainting) does not share
+      - [x] The VAE encoder (image to image, inpainting) does not share
             outputs: `EncodeVaeImage` and `TiledVaeEncode` read the two layers
             before the last after `Compute`; they would need `OutputPinned`.
+            Out of date (checked 2026-12-15): `BuildVaeEncoderNet` pins
+            quant_conv and the mean split, and `EncodeVaeImage` sets
+            `ShareHostOutputsByLiveness` from `ShareHostOutputs`; since step 3
+            of the second task the encoder also shares on the card.
       - [ ] The text encoder does not share outputs (77 tokens; small).
       - [ ] The VQ-VAE builders call `AddVaeResnetBlock` and `AddVaeAttention`
             without `pTrainable` (same build-time cost; not on the Stable
@@ -5684,8 +5688,63 @@ patches named below were never applied to this tree.
             `LoadClipEmbeddingTable` holds a second FP32 copy of the table in
             its read buffer, so about 300 MB peak there for SD 1.5. Not run: the web UI (its server binary was
             not rebuilt), LoRA / offset-noise UNet files, SDXL.
-      - [ ] Card-side output sharing for the UNet and the VAE (see the
-            `ShareOpenCLOutputsByLiveness` item).
+      - [x] Step 3: card-side output sharing for the UNet and the VAE.
+            Nothing blocked it; it was not done. `TNNet.PlanOpenCLOutputSharing`
+            (neuralnetwork.pas) runs inside `EnableOpenCL`, so the flag must be
+            set before arming; it needs the shared kernel; it gives a
+            net-owned buffer by liveness only to layers whose
+            `CanShareOpenCLOutput` is true (convolutions on `FDotCL` without
+            Winograd, gather-copy layers, `TNNetConcatOpenCLBase` and
+            `TNNetIdentity` descendants with their own OpenCL output buffer,
+            split, token RMSNorm) and keeps private the last layer,
+            unread layers, previous-pass reads and `OutputPinned` layers
+            (`PlanOutputSlotsByLiveness`, the same pin rules as the host
+            plan). `PrepareForwardPass` refuses a forward from a layer > 0
+            while OpenCL slots exist, so DeepCache must stay out; pinning a
+            layer after arming raises. Readers after the pass in the
+            pipeline: the UNet output (last layer), the VAE output (last
+            layer), the VAE encoder's quant_conv and mean split (pinned before
+            arming); ControlNet / T2I residuals and the timestep / text inputs
+            are inputs written before the pass; SAG / PAG / Prompt-to-Prompt
+            read attention maps (`FAttn`), not layer outputs. Changed in
+            `neural/neuralpretrained.pas`: new
+            `TStableDiffusionPipeline.ShareOpenCLOutputs` (OpenCL builds;
+            default `DefaultShareOpenCLOutputs`, i.e. true unless
+            `NEURAL_OPENCL_SHARE_OUTPUTS=0`, the switch Qwen-Image and Kokoro
+            already read, now through that one function); `PrepareComponent`
+            sets `ShareOpenCLOutputsByLiveness` before `EnableOpenCL`;
+            `AcquireUNet` turns it off when `DeepCacheInterval > 1` and
+            rebuilds a kept UNet armed the other way
+            (`FUNetSharesOpenCLOutputs`); `AcquireVaeDecoder` and
+            `AcquireVaeEncoder` turn it on and, like `AcquireUNet`, rebuild a
+            kept net armed the other way, so toggling the property on a kept
+            pipeline applies to all three. Behaviour change: on a kept
+            pipeline a change of `DeepCacheInterval` across 1 now frees and
+            rebuilds the UNet from its kept weight owner (its weights are
+            uploaded to the card again). New test hooks
+            `LoadedVaeDecoder` / `LoadedVaeEncoder`. `ShareHostOutputs` and
+            `NEURAL_SHARE_HOST_OUTPUTS` stay host-only: the two plans are
+            independent in `TNNet`, and the card-side switch already existed.
+            Covered by `TestStableDiffusionShareOpenCLOutputsImageIdentical`
+            (-dOpenCL; kept tiny_sd15 pipelines on and off: plain, high res
+            fix, DeepCache toggled, then the property turned off on the kept
+            shared pipeline; images and `EncodeVaeImage` latents equal to 0
+            difference; the UNet shares on the card except under DeepCache,
+            the kept 16 x 16 VAE decoder and encoder share, and after turning
+            the property off none of the three does); passed on the L4, as did
+            `TestStableDiffusionShareHostOutputsImageIdentical` (run before the
+            VAE rebuild-on-toggle change, not after). Measured with
+            the StableDiffusion example on the Colab L4 (seed 42, 25 steps,
+            `--int8 --gpu`): 512 x 512, two runs: card peak 5494 -> 3768 MiB,
+            host peak 5.51 GB both, 42.6 / 42.7 s (43.2 s before), picture md5
+            3ffbe9cf... both (unchanged). 512 -> 768 (`--highres-scale 1.5`):
+            card 14736 -> 6958 MiB, host 13.32 -> 10.80 GB (step 2 is in that
+            difference too), 124 -> 104 s, the same picture byte for byte as
+            step 1's run. 512 -> 1024 (`--highres-scale 2`): finished, card
+            peak 10840 MiB, host peak 18.17 GB, 150.7 s, picture not flat.
+            Not run: the web UI kept-components path, CPU-only builds beyond
+            compiling the plain test program, ControlNet / IP-Adapter / GLIGEN
+            on OpenCL with sharing.
       - [ ] Tiled VAE decode above 512, with smaller tiles on failure.
 - [ ] The page says nothing when the server process dies during a job. In the
       Stable Diffusion run above the kernel killed `WebUIServer`; the server
@@ -9314,11 +9373,18 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       the highres VAE decoder builds (also in IC-Light `Relight`). 512 -> 768
       int8 on the L4: device peak 20.3 GB (the 768x768 VAE decoder alone), was
       over 23 GB and a grey picture.
-- [ ] Stable Diffusion nets do not set `TNNet.ShareOpenCLOutputsByLiveness`:
+- [x] Stable Diffusion nets do not set `TNNet.ShareOpenCLOutputsByLiveness`:
       every layer keeps its own OpenCL output buffer. The 768x768 VAE decoder
       alone takes about 19.7 GB of the L4's 23 GB; the 512x512 one about 11.7 GB.
-      Turn liveness sharing on for the SD UNet and VAE nets (as the Qwen-Image
-      and Kokoro pipelines do), check pictures are unchanged, and measure.
+      Done 2026-12-15 ("Stable Diffusion memory, second task" step 3): on for
+      the UNet (not with DeepCache) and the VAE decoder and encoder
+      (`TStableDiffusionPipeline.ShareOpenCLOutputs`); pictures unchanged; one
+      process on the L4: 512 card peak 5494 -> 3768 MiB, 512 -> 768 14736 ->
+      6958 MiB. Not measured: the kept path of the web UI.
+      - [ ] Still private on the card: every layer whose
+            `CanShareOpenCLOutput` is false after arming (which SD layers
+            these are was not counted), Winograd convolutions, and every UNet
+            output under DeepCache.
 - [ ] `OpenCLFailureCount` is process-wide: a failure of another model's
       OpenCL work in the same process (web UI server) fails the next Stable
       Diffusion phase check once. A per-context count would be exact.

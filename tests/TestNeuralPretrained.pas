@@ -1614,6 +1614,9 @@ type
     // ShareHostOutputs on gives the images of off (plain, DeepCache, tiled VAE,
     // ControlNet, DeepCache toggled on a kept pipeline); likewise the decoder.
     procedure TestStableDiffusionShareHostOutputsImageIdentical;
+    // ShareOpenCLOutputs on gives the images and VAE latents of off (kept: plain, high
+    // res, DeepCache and the property toggled); which kept nets share on the card.
+    procedure TestStableDiffusionShareOpenCLOutputsImageIdentical;
     // SDUNetDenoise's DeepCache split on a forced-OpenCL UNet vs the CPU.
     procedure TestStableDiffusionDeepCacheOpenCL;
     // SDUNetSelfAttentionNames / SDUNetPAGLayerIndices on tiny_sd15: diffusers'
@@ -56667,6 +56670,8 @@ type
   TSDSharedOutputsProbe = class(TStableDiffusionConditioner)
   public
     MaxSharedLayerCount: integer;
+    // The same for OpenCL output buffers.
+    MaxOpenCLSharedLayerCount: integer;
     procedure PredictNoise(UNet: TNNet; const Config: TSDUNetConfig;
       Latents, Embeds: TNNetVolume; Timestep: TNeuralFloat;
       Inputs: TStableDiffusionPassInputs; Pred: TNNetVolume); override;
@@ -56680,6 +56685,10 @@ begin
   inherited PredictNoise(UNet, Config, Latents, Embeds, Timestep, Inputs, Pred);
   MaxSharedLayerCount := Max(MaxSharedLayerCount,
     UNet.HostSharedOutputLayerCount());
+  {$IFDEF OpenCL}
+  MaxOpenCLSharedLayerCount := Max(MaxOpenCLSharedLayerCount,
+    UNet.OpenCLSharedOutputLayerCount());
+  {$ENDIF}
 end;
 
 procedure TTestNeuralPretrained.TestStableDiffusionShareHostOutputsImageIdentical;
@@ -56804,6 +56813,139 @@ begin
     ControlNet.Free;
     FreeAndNil(FSD15Oracle);
   end;
+end;
+
+procedure TTestNeuralPretrained.TestStableDiffusionShareOpenCLOutputsImageIdentical;
+{$IFDEF OpenCL}
+const
+  StepCount = 3;
+  ImageSide = 16;
+  CaseNames: array[0..2] of string = ('plain', 'DeepCache', 'high res');
+  // The kept shared pipeline's runs: plain, DeepCache 2, plain.
+  ToggleCases: array[0..2] of integer = (0, 1, 0);
+  Prompt = 'a red cube on a table';
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pipelines: array[boolean] of TStableDiffusionPipeline;
+  Probe: TSDSharedOutputsProbe;
+  Shared, VaeImage: TNNetVolume;
+  UnsharedImages: array[0..2] of TNNetVolume;
+  Latents: array[boolean] of TNNetVolume;
+  IsShared: boolean;
+  CasePos, RunPos: integer;
+
+  // Encodes VaeImage on the kept pipeline; its kept encoder shares as asked.
+  procedure CheckEncoder(Pipeline: TStableDiffusionPipeline;
+    IsEncoderShared: boolean; const Title: string);
+  begin
+    Pipeline.EncodeVaeImage(VaeImage, Latents[true]);
+    AssertEquals(Title + ': latents of shared equal unshared', 0,
+      MaxAbsVolumeDiff(Latents[true], Latents[false]), 0);
+    AssertEquals(Title + ': VAE encoder OpenCL sharing on', IsEncoderShared,
+      Pipeline.LoadedVaeEncoder.OpenCLSharedOutputLayerCount() > 0);
+  end;
+
+  procedure SetCase(Pipeline: TStableDiffusionPipeline; pCasePos: integer);
+  begin
+    if pCasePos = 1 then Pipeline.DeepCacheInterval := 2
+    else Pipeline.DeepCacheInterval := 1;
+    // The high res fix takes no Conditioner: that case runs unprobed.
+    if pCasePos = 2 then
+    begin
+      Pipeline.HighResScale := 2;
+      Pipeline.Conditioner := nil;
+    end
+    else
+    begin
+      Pipeline.HighResScale := 1;
+      Pipeline.Conditioner := Probe;
+    end;
+  end;
+{$ENDIF}
+begin
+  {$IFDEF OpenCL}
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Pipelines[false] := nil;
+  Pipelines[true] := nil;
+  Probe := TSDSharedOutputsProbe.Create();
+  Shared := TNNetVolume.Create;
+  VaeImage := TNNetVolume.Create(ImageSide, ImageSide, 3);
+  Latents[false] := TNNetVolume.Create;
+  Latents[true] := TNNetVolume.Create;
+  for CasePos := 0 to High(UnsharedImages) do
+    UnsharedImages[CasePos] := TNNetVolume.Create;
+  try
+    RandSeed := 11;
+    VaeImage.RandomizeGaussian();
+    VaeImage.Mul(0.3);
+    for IsShared := false to true do
+    begin
+      Pipelines[IsShared] := CreateSD15Pipeline();
+      Pipelines[IsShared].EnableOpenCL(PlatformId, DeviceId);
+      Pipelines[IsShared].ShareOpenCLOutputs := IsShared;
+      Pipelines[IsShared].LoadComponents(ImageSide, ImageSide);
+    end;
+    for CasePos := 0 to High(CaseNames) do
+    begin
+      SetCase(Pipelines[false], CasePos);
+      Probe.MaxOpenCLSharedLayerCount := 0;
+      Pipelines[false].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        UnsharedImages[CasePos]);
+      AssertEquals(CaseNames[CasePos] + ': unshared pipeline shares nothing',
+        0, Probe.MaxOpenCLSharedLayerCount);
+    end;
+    Pipelines[false].EncodeVaeImage(VaeImage, Latents[false]);
+    AssertEquals('unshared VAE encoder shares nothing', 0,
+      Pipelines[false].LoadedVaeEncoder.OpenCLSharedOutputLayerCount());
+    // Run by run on one kept pipeline: DeepCache rebuilds the UNet unshared.
+    for RunPos := 0 to High(ToggleCases) + 1 do
+    begin
+      if RunPos <= High(ToggleCases) then CasePos := ToggleCases[RunPos]
+      else CasePos := 2;
+      SetCase(Pipelines[true], CasePos);
+      Probe.MaxOpenCLSharedLayerCount := 0;
+      Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        Shared);
+      AssertEquals('run ' + IntToStr(RunPos) + ' (' + CaseNames[CasePos] +
+        '): shared equals unshared', 0,
+        MaxAbsVolumeDiff(Shared, UnsharedImages[CasePos]), 0);
+      if CasePos <> 2 then
+        AssertEquals('run ' + IntToStr(RunPos) + ': UNet OpenCL sharing on',
+          CasePos = 0, Probe.MaxOpenCLSharedLayerCount > 0);
+      if CasePos = 0 then
+        AssertTrue('run ' + IntToStr(RunPos) + ': VAE decoder OpenCL sharing on',
+          Pipelines[true].LoadedVaeDecoder.OpenCLSharedOutputLayerCount() > 0);
+    end;
+    CheckEncoder(Pipelines[true], true, 'shared');
+    // Off on the kept pipeline: the UNet and both VAE nets are rebuilt unshared.
+    Pipelines[true].ShareOpenCLOutputs := false;
+    SetCase(Pipelines[true], 0);
+    Probe.MaxOpenCLSharedLayerCount := 0;
+    Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+      Shared);
+    AssertEquals('turned off: same image', 0,
+      MaxAbsVolumeDiff(Shared, UnsharedImages[0]), 0);
+    AssertEquals('turned off: UNet shares nothing', 0,
+      Probe.MaxOpenCLSharedLayerCount);
+    AssertEquals('turned off: VAE decoder shares nothing', 0,
+      Pipelines[true].LoadedVaeDecoder.OpenCLSharedOutputLayerCount());
+    CheckEncoder(Pipelines[true], false, 'turned off');
+  finally
+    Latents[true].Free;
+    Latents[false].Free;
+    VaeImage.Free;
+    for CasePos := 0 to High(UnsharedImages) do UnsharedImages[CasePos].Free;
+    Pipelines[true].Free;
+    Pipelines[false].Free;
+    Shared.Free;
+    Probe.Free;
+  end;
+  {$ENDIF}
 end;
 
 procedure TTestNeuralPretrained.TestStableDiffusionDeepCacheImg2Img;

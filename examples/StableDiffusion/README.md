@@ -1320,6 +1320,8 @@ StableDiffusion [--model DIR] [options]
 
 Environment: `NEURAL_SHARE_HOST_OUTPUTS=0` turns off `ShareHostOutputs` (the
 UNet and VAE decoder layers reuse dead layers' output memory; default on).
+`NEURAL_OPENCL_SHARE_OUTPUTS=0` turns off `ShareOpenCLOutputs` (with `--gpu`,
+the UNet and VAE layers reuse dead layers' OpenCL output buffers; default on).
 
 ```
 StableDiffusion --model ~/models/stable-diffusion-v1-5 \
