@@ -24,29 +24,14 @@ type
 
   procedure TTestCNNAlgo.DoRun;
   var
-    NN: TNNet;
+    NN: THistoricalNets;
     NeuralFit: TNeuralImageFit;
     ImgTrainingVolumes, ImgValidationVolumes, ImgTestVolumes: TNNetVolumeList;
     ProportionToLoad: Single;
   begin
     WriteLn('Creating Neural Network...');
-    NN := TNNet.Create();
-    NN.AddLayer([
-      TNNetInput.Create(64, 64, 3),
-      TNNetConvolutionLinear.Create({Features=}64, {FeatureSize=}5, {Padding=}4, {Stride=}1),
-      TNNetMaxPool.Create(2),
-      TNNetMovingStdNormalization.Create(),
-      TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
-      TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
-      TNNetMaxPool.Create(2),
-      TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
-      TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
-      TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}2),
-      TNNetDropout.Create(0.5),
-      TNNetMaxPool.Create(2),
-      TNNetFullConnectLinear.Create(2),
-      TNNetSoftMax.Create({SkipBackpropDerivative=}1)
-    ]);
+    NN := THistoricalNets.Create();
+    NN.AddSimpleImageClassifier({InputSide=}64, {CategoryCount=}2);
     NN.DebugStructure();
     // change ProportionToLoad to a smaller number if you don't have available 4GB of RAM.
     ProportionToLoad := 1;

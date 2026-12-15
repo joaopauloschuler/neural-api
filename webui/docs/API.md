@@ -24,6 +24,7 @@ them too. The request checks every route passes are in
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out)
 - [Datasets](#datasets)
+- [Classifier training](#classifier-training)
 - [Debug](#debug)
 
 ## Conventions
@@ -136,7 +137,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -145,7 +146,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint`, `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one |
+| `result` | Object the job fills: `output` (the published file), `checkpoint`, `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 
@@ -159,7 +160,11 @@ digits only) or a job pruned from the history.
 `{"now_ms": ..., "job": job}`. A queued job ends as `cancelled` at once; a
 running job gets `cancel_requested`, its cancel target is called (first
 request only), and it ends at its next check. A cancel that arrives before the
-job finishes always ends it as `cancelled`, whatever `Execute` then does. 404
+job finishes always ends it as `cancelled`, whatever `Execute` then does, but
+for a job whose work is complete and only being saved (`EndCancel`: a
+classifier training once its last epoch ended): its earlier cancel request is
+dropped (`cancel_requested` false again, the job ends `done`) and a later one
+answers 409 as for a finished job. 404
 for an unknown id, 409 when the job has already finished. The page shows
 the jobs as "Activity" and never uses the word "job".
 
@@ -183,7 +188,8 @@ body stays the same.
    "ram_bytes_is_lower_bound": false,
    "licence": "Licence: research and non-commercial use only (Qwen Research).",
    "licence_kind": "non-commercial", "recommended": false,
-   "added_by_user": false, "bundled": false, "repo": "Qwen/Qwen2.5-3B-Instruct",
+   "added_by_user": false, "bundled": false, "trained_by_user": false,
+   "repo": "Qwen/Qwen2.5-3B-Instruct",
    "can_edit": false}]}
 ```
 
@@ -199,7 +205,11 @@ and remove and comes back when they are all removed.
 null for a model that is part of the program; `bundled` is true for such a
 model (see `bundled_file` in
 [`CATALOGUE.md`](CATALOGUE.md#models-that-are-part-of-the-program-bundled_file)): the page shows no Download or Delete button for
-it and says "Part of the program" instead of a download size. `can_edit` is
+it and says "Part of the program" instead of a download size.
+`trained_by_user` is true for an image classifier trained here (task
+`classify`, [Classifier training](#classifier-training)); it is also
+`added_by_user`, has no `repo`, is never downloaded, and is renamed and
+removed through `/api/added-models/<id>`. `can_edit` is
 the catalogue's `can_edit` (false when absent): true for an image model that
 changes a picture by an instruction ([`POST /api/image-edit`](#image-edit)).
 
@@ -295,7 +305,9 @@ connection, disk full), chosen from the class and `Status` of the
 `neuralhfhub` exception (`EHubError.Status`: the HTTP status, 0 when nothing
 answered; `EHubNoWeights`, `EHubDiskError`), never from its message text. Before it starts, the
 job fails when the free space is below the bytes still missing. 404 for an
-unknown id.
+unknown id. 409 `bundled` for a model that is part of the program, 409
+`trained_by_user` for a classifier trained here ("<name> is a classifier
+trained here, so there is nothing to download.").
 
 ### `DELETE /api/checkpoints/<id>`
 
@@ -310,7 +322,9 @@ any reparse point, junctions too), nothing is deleted and the answer is 409
 with a sentence that names the link or path.
 404 for an unknown id. The server expands the checkpoint folder to an
 absolute path at start, so these comparisons hold for a relative
-`--checkpoint-dir`.
+`--checkpoint-dir`. 409 `trained_by_user` for a classifier trained here
+("<name> is a classifier trained here: remove it from the list to delete its
+files."): its files go only with `DELETE /api/added-models/<id>`.
 
 ### `POST /api/hub/inspect`
 
@@ -414,6 +428,13 @@ from list again.") while a load reserves it, loads it or holds it (the page unlo
 first through `/api/unload`), 409 `downloading` ("<name> is downloading. Press
 Cancel download first, then remove it."), 409 `unsafe_path`. Reply `{"now_ms",
 "catalogue_version", "removed", "freed_bytes"}`.
+
+A classifier trained here (`trained_by_user`) is removed with its folder
+`<data>/classifiers/<folder>/`: the list is saved first, then the folder is
+deleted (`freed_bytes`: its bytes). `{"keep_files": true}` is refused with
+409 `trained_by_user` ("<name> is a classifier trained here: its files go with
+it, so they cannot be kept."); 409 `unsafe_path` when a folder between
+`<data>` and its network file is a link.
 
 Both: 404 for an unknown id; 409 `not_added_by_user` for a shipped entry
 ("<name> is in the program's model list, so it cannot be renamed. Only the
@@ -1858,7 +1879,7 @@ false` when there is no such dataset. A receiving dataset may be deleted
 
 | Status, `error.code` | When | Sentence |
 | --- | --- | --- |
-| 409 `dataset_in_use` | A job reserved it (`TWebUIDatasetStore.Reserve`; the training job of C3 will) | "A training that is running or waiting uses this dataset. Stop that training or remove it from the queue, then delete the dataset." |
+| 409 `dataset_in_use` | A job reserved it (`TWebUIDatasetStore.Reserve`: a `training` job, from its submit until it ends) | "A training that is running or waiting uses this dataset. Stop that training or remove it from the queue, then delete the dataset." |
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
 **For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
@@ -1869,6 +1890,219 @@ with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
 around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
 to give the library's loaders. All are thread-safe (one lock; picture writes
 and the finish's file moves run outside it).
+
+## Classifier training
+
+Trains an image classifier on a ready dataset ([Datasets](#datasets)) with a
+ready-made network and lists it as a model of task `classify`, family
+`cai-image-classifier`. As in Datasets, the code and this document say
+**category** where the page says class. Code: `server/uwebuiclassifiers.pas`
+(`TWebUIClassifierTrainingFeature`, `TWebUIClassifierTrainingJob`).
+
+**The network** (`THistoricalNets.AddSimpleImageClassifier` in
+`neural/neuralnetwork.pas`, which `examples/SimplePlantLeafDisease` and
+`examples/MalariaImageClassification` build too; C10 replaces it with a layer
+list): for a 64 × 64 × 3 input, its last layer sized to the dataset's category count: a 5 × 5
+convolution of 64 features, max pool, moving standard normalization, five
+3 × 3 ReLU convolutions of 64 features with a max pool after the second (the
+fifth has stride 2), dropout 0.5, max pool, a fully connected layer of one
+output per category, softmax. Pictures are read by the library's folder
+loader (`TClassesAndElements.LoadFoldersAsClasses` and `AddFileNamesTo` over
+`training/` and `held-out/`; `TNeuralImageLoadingFit`): RGB values divided by
+64 minus 2, then **stretched** to 64 × 64 (`CopyResizing`: the shape of a
+picture is not kept). Training adds the library's default changes
+(`EnableDefaultImageTreatment`: a random crop of up to 8 pixels resized back,
+1 picture in 4 made grey, and a left-right flip when `flip` is on); the
+held-out accuracy averages each held-out picture as it is, flipped (when
+`flip` is on) and centre-cropped (`MultipleSamplesAtValidation`). There is
+no test list: the dataset has two parts, and the held-out part chooses the
+kept network.
+
+### `GET /api/classifier-training`
+
+`{"now_ms", "defaults", "limits", "optimizers", "input_side": 64,
+"staircase_epochs": 10, "cpu_threads"}`:
+
+```json
+{"defaults": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 50,
+   "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
+   "momentum": 0.9, "flip": true},
+ "limits": {"learning_rate_min": 0.000001, "learning_rate_max": 1,
+   "epochs_min": 1, "epochs_max": 500, "batch_size_min": 1,
+   "batch_size_max": 1024, "learning_rate_decay_min": 0,
+   "learning_rate_decay_max": 0.49, "l2_decay_min": 0, "l2_decay_max": 0.1,
+   "momentum_min": 0, "momentum_max": 0.99},
+ "optimizers": [{"id": "sgd", "name": "SGD", "learning_rate": 0.001, "uses_momentum": true},
+   {"id": "adam", "name": "Adam", "learning_rate": 0.001, "uses_momentum": false},
+   {"id": "adamw", "name": "AdamW", "learning_rate": 0.001, "uses_momentum": false},
+   {"id": "lion", "name": "Lion", "learning_rate": 0.0001, "uses_momentum": false}]}
+```
+
+The defaults are those of `examples/SimplePlantLeafDisease` (learning rate
+0.001, decay 0.01 every 10 epochs, momentum 0.9, L2 decay 0.00001, batch 64,
+50 epochs), but the optimizer: Adam instead of the example's SGD. The
+learning rate default belongs to the optimizer: Lion's step is ± the rate on
+every weight, so it gets 0.0001; a request without `learning_rate` takes its
+optimizer's. Only SGD uses `momentum` (the library's `Inertia`); the others
+accept it and ignore it, and the record shows it as null. L2 decay applies to
+every optimizer (`TNNet.ComputeL2Decay`); AdamW adds its own decoupled decay
+(0.01). **The learning rate** of epoch e (counted from 0) is `learning_rate` ×
+(1 − `learning_rate_decay`)^(10 × (e div 10)) with `staircase_epochs` 10
+(`TNeuralFitBase.CheckLearningRate`): it stays for 10 epochs, then is
+multiplied by (1 − decay)^10. The default 0.01 makes that × 0.904, a drop of
+9.6% every 10 epochs (0.001, then 0.000904 from epoch 11, 0.000818 from epoch
+21, ...). Large decays act fast: 0.1 gives × 0.35 every 10 epochs, 0.49 gives
+× 0.0012, so after epoch 10 the rate is about a thousandth of the one chosen.
+The library reads a decay of 0.5 to 1 as 1 − decay, hence the limit 0.49.
+`cpu_threads` is `NeuralDefaultThreadCount`.
+
+### `POST /api/classifier-training`
+
+`{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
+"batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?}`;
+an absent or null field takes its default; `name` defaults to the dataset's
+name. Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
+"Train · <name>". Jobs of the compute lane run one at a time in submit order,
+so a training waits behind a generation and the other way round. The dataset
+is reserved from the submit until the job ends (also when it is cancelled
+while queued): `DELETE /api/datasets/<id>` answers 409 `dataset_in_use`
+meanwhile. The job first unloads the model in the slot ("Unloaded <name>"),
+and no model loads while it trains.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `unknown_field` | A field not listed above | "\"<field>\" is not a field of this request. Leave it out." |
+| 400 `dataset_missing` | No `dataset` text | "The request named no dataset. Choose a dataset, then train again." |
+| 404 `dataset_not_found` | No such dataset | "There is no such dataset; it may have been deleted. Reload the page, then choose a dataset." |
+| 409 `dataset_not_ready` | The dataset is receiving or broken | "Dataset <name> is not finished: only a finished dataset can train a classifier. Finish sending its pictures, then train again." |
+| 409 `dataset_not_ready` | The dataset was deleted or changed between the check and its reservation (`TWebUIDatasetStore.Reserve` refused) | "Dataset <name> was deleted or changed just now. Reload the page, then train again." |
+| 400 `name_invalid` | `name` breaks the rule of added models (1 to 80 characters, no control characters or text-direction marks) | that rule's sentence |
+| 400 `optimizer_invalid` | `optimizer` is not one of the four | "The optimizer must be \"sgd\", \"adam\", \"adamw\" or \"lion\". Change it in the training settings, or leave it empty to use the default." |
+| 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
+| 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
+| 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
+
+**Threads and batch.** The job trains with one thread for now. With more,
+`TNeuralImageLoadingFit.GetTrainingProc` loads picture 0 whenever a worker
+draws the last picture of its own range (`GetSmallestIdxInRange` with length
+0 answers 0); two workers then open that file at once, FPC's `FileOpen` takes
+`LOCK_EX or LOCK_NB` for it, the second fails ("Try again"), and the other
+workers wait for it in `ReduceThreadDeltas` for ever. An epoch is `training
+pictures div batch` batches. The result gives `threads` and the batch used
+(`settings.batch_size`).
+
+**Counted held-out pictures.** The library's held-out pass
+(`TNeuralDataLoadingFit.TestNNThread`) splits the held-out list into one block
+per thread and measures each block but its last picture; the remainder of the
+division is not measured either. `held_out_counted` is therefore
+max(0, `threads` × (`held_out_pictures` div `threads` − 1)) of
+`held_out_pictures`; with one thread, every picture but the last of the list.
+The list is in category order (folders sorted by name), so the picture left
+out is the last held-out picture of the last category: with 2 categories of 1
+held-out picture each, only category 0 is measured, and 100% may be a network
+that always answers category 0. Every accuracy the job gives is over the
+counted pictures, and the summary, the record and the catalogue description
+say how many: "held-out accuracy 100% on 1 of 2 pictures".
+
+**Progress.** `step` / `step_count`: batch i of the epoch's n; `detail`
+"Epoch k of E"; `fraction` over all the batches of all epochs (the held-out
+pass of each epoch is not counted, so the client's elapsed-based estimate runs
+a little short). The `result` while it runs and after:
+
+```json
+{"dataset": {"id": "20261215-120501-123", "name": "Shapes"},
+ "epoch_count": 6, "threads": 1, "held_out_counted": 23,
+ "held_out_pictures": 24,
+ "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
+   "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
+   "momentum": null, "flip": true, "staircase_epochs": 10},
+ "epochs": [{"epoch": 1, "training_accuracy": 0.41, "held_out_accuracy": 0.5625,
+   "held_out_loss": 1.12, "learning_rate": 0.001, "seconds": 3.4}],
+ "best_epoch": 1, "best_held_out_accuracy": 0.5625,
+ "classifier": null, "stopped": false, "summary": "..."}
+```
+
+`epochs` grows by one item when an epoch's held-out pass ends (at most 500,
+the epoch limit). `training_accuracy` is the library's running average over
+the training batches (`TrainingAccuracy`: 0.99 × the last value + 0.01 × the
+batch's, for batches under 1,280), so it trails the network; the training loss
+is not given (the library keeps it to itself). `held_out_loss` and the
+accuracies are rates 0..1 rounded to 4 decimals; `seconds` is the epoch's
+time with its held-out pass. The settings' `learning_rate`,
+`learning_rate_decay`, `l2_decay`, `momentum` and each epoch's `learning_rate`
+are not rounded: they are given to 7 significant digits, all the library's
+single-precision values hold (0.00004 stays 0.00004). `classifier` is
+`{"id", "name"}` of the listed model once the job kept one, else null;
+`summary` is one sentence for the page: "Trained 6 epochs. Kept the network
+of epoch 5 (held-out accuracy 95.7% on 23 of 24 pictures) as \"Shapes\"."
+
+**The kept network.** After each held-out pass the network as it is then
+(`AvgWeightEpochCount` 1: no average over epochs) is written when it is the
+first or its held-out accuracy is higher than every earlier one; a tie keeps
+the earlier. Training always runs all its epochs (`TargetAccuracy` 2: 100%
+held-out accuracy does not end it early).
+
+**Stop** (`POST /api/jobs/<id>/cancel`): the job leaves training before its
+next batch, or, once an epoch's last batch is done, after that epoch's
+held-out pass, which then counts (the cancel target does not cut a pass). The
+job ends `cancelled` (every cancelled job does), with `stopped` true. When at
+least one epoch ended, the best network so far is kept and listed like a
+finished one ("Stopped after 1 of 6 epochs. Kept the network of epoch 1
+(held-out accuracy 62.5% on 23 of 24 pictures) as \"Shapes\"."); the epoch
+whose batches were cut counts for nothing. A Stop after the last epoch's
+held-out pass began is too late: the job ends `done` and complete ("Trained 6
+epochs. ...", `stopped` false), and a Stop after that answers 409 "This has
+already finished. Nothing was stopped." **The program's stop** (Ctrl+C)
+cancels every job, so a training then acts as Stop: the best network of the
+ended epochs is kept and listed before the program ends. Before the
+first epoch ended nothing is kept ("Stopped before the first epoch ended, so
+nothing was kept."). A failure ends `failed` with one sentence ("The training
+failed (<reason>), so nothing was kept."; "There was not enough memory to
+train this classifier, so nothing was kept. Choose a smaller batch size or
+close other programs, then train again.") and nothing is listed.
+
+**On disk.** The job trains into `<data>/classifiers/<folder>.partial/`
+(`<folder>` a time id) and, when it keeps a network, writes the files below,
+renames the folder to `<data>/classifiers/<folder>/` and only then adds the
+item to `added-models.json`; when that fails the folder is deleted. At start,
+after `added-models.json` is read (`RemoveUnusedClassifierFolders`), a
+`<folder>.partial/` (a program killed while training) is deleted, and so is a
+`<folder>/` that no `added-models.json` item lists (an item removed by hand,
+or a program killed between the rename and the listing): only a folder named
+as the training names it (a time id, `IsWebUITimeId`), not a link or behind
+one (the delete's check, `IsSafeCheckpointPath`), and only when
+`added-models.json` was read whole and listed every item
+(`IsEveryAddedModelListed`: an unreadable file or a refused item leaves every
+folder alone). The start prints how many of each it deleted.
+
+| File | Holds |
+| --- | --- |
+| `classifier.nn` | The network, `TNNet.SaveToFile` |
+| `categories.json` | The category names in output order (`["circle", "square", ...]`) |
+| `training.json` | `dataset` {id, name}, `settings`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+
+`input` says how a picture becomes the network's input: `{"side": 64,
+"depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
+(v − 128) / 64, the picture stretched to side × side, nearest pixel).
+`held_out_pass` says how the accuracies were measured: `{"pictures_counted":
+23, "pictures": 24, "averaged": ["picture", "flip", "centre_crop"],
+"crop_size": 8}`: each answer is the average of the network's outputs for the
+picture, its left-right flip (only when `flip` was on) and its centre crop
+(the picture less `crop_size` pixels across, `crop_size` / 2 off each edge,
+stretched back to side × side), after `TNNet.EnableDropouts(false)`.
+
+The `added-models.json` item: `name`, `task` `classify`, `family`
+`cai-image-classifier`, a `description` ("Trained on <dataset>: 4 classes, 6
+epochs, held-out accuracy 95.7% on 23 of 24 pictures."), `size_bytes` (of `classifier.nn`),
+`sources` `[{"trained_classifier": "<folder>"}]`, `added_by_user` true,
+`added_ms`; the id is `added.trained-<folder>`. See
+[`CATALOGUE.md`](CATALOGUE.md#added-modelsjson) for the item rules. The model
+is on disk while `classifier.nn` exists with that size, else `unusable` ("The
+file of <name>, <path>, is missing or damaged. Delete this classifier and
+train it again."). `LoadTrainedClassifier(Folder, out CategoryNames)` reads a
+folder back for the classifying job (C4): the network, checked to take 64 ×
+64 × 3 pictures and to have one output per name, and the names; a missing or
+malformed file raises with one sentence.
 
 ## Debug
 

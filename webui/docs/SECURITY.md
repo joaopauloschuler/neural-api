@@ -15,6 +15,7 @@ are relative to the `webui/` folder.
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
+- [Trained classifiers](#trained-classifiers)
 - [Hugging Face token](#hugging-face-token)
 
 ## Who can reach the program
@@ -291,6 +292,38 @@ server write and read there:
   segment of a dataset route must have the id shape (`IsWebUITimeId`) and name
   a listed dataset, and the class must be a position number, before any
   folder is touched.
+
+## Trained classifiers
+
+The routes are in [`API.md`](API.md#classifier-training).
+
+- **Write**: below `<data>/classifiers/` only: `<folder>.partial/` while a
+  training runs, renamed to `<folder>/` when a network is kept, both names
+  made by the server (a time id), holding `classifier.nn`, `categories.json`,
+  `training.json` and, while training, the library's `fit.nn` and `fit.csv`
+  (deleted before the rename). The name a request gives and the class names
+  are data in `training.json`, `categories.json` and `added-models.json`, never
+  part of a path. When `<data>/classifiers` is a link, the training fails with a
+  sentence that names it and writes nothing.
+- **Read**: the training reads only the folders of the dataset it reserved
+  (`PartFolder`), through the library's folder loader. An `added-models.json`
+  item can name a trained folder only by a name of digits and `-`, so a
+  changed file cannot point a model at another place; the path is built as
+  `<data>/classifiers/<folder>/classifier.nn`.
+- **Delete**: removing the model deletes `<data>/classifiers/<folder>/` with
+  `RemoveFolderTree`, only after `IsSafeCheckpointPath` found no link between
+  `<data>` and the network file (else 409 `unsafe_path`, nothing deleted). A
+  failed or stopped training deletes its `.partial` folder. Start-up
+  (`RemoveUnusedClassifierFolders`, below a plain `classifiers` folder)
+  deletes every `<time id>.partial` folder and, only when `added-models.json`
+  was read whole and listed every item, every `<time id>` folder no item
+  names, after the same `IsSafeCheckpointPath` check; a folder of any other
+  name is never deleted, and a link is removed, never followed.
+- **How much**: one training at a time (the compute lane), at most 500
+  epochs, batch at most 1,024. The memory is that of the network and the
+  library's per-thread copies, bounded by the thread count; nothing scales
+  with the dataset but the file lists and the training picture cache the
+  library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
 
 ## Hugging Face token
 

@@ -44,7 +44,8 @@ uses
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets, neuralthread,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiclassifiers, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -9918,6 +9919,406 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // Training a classifier over HTTP: refusals, a real 2-epoch run, Stop after
+  // one epoch and before the first, the trained entry's rules, a restart.
+  procedure ClassifierTrainingChecks(const ClientDir: string);
+  var
+    TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
+      FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText: string;
+    Store: TWebUIDatasetStore;
+    Catalogue, Restarted: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Feature: TWebUICheckpointFeature;
+    Dataset: TWebUIDataset;
+    Picture: TNNetVolume;
+    Reply, Outcome: TJSONObject;
+    Epochs: TJSONArray;
+    Loaded: TNNet;
+    CategoryNames: SysUtils.TStringArray;
+    JobId, CategoryPos, PicturePos, X, Y, Status, PartialCount,
+      UnlistedCount: integer;
+    FreedBytes: int64;
+    IsSeenProgress, IsRefusedWhileRunning: boolean;
+    StartTick: QWord;
+
+    // The sorted names below Folder, one level, joined by ','.
+    function FolderNames(const Folder: string): string;
+    var
+      Info: TSearchRec;
+      List: TStringList;
+    begin
+      List := TStringList.Create;
+      try
+        if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*', faAnyFile or
+          faDirectory, Info) = 0 then
+        try
+          repeat
+            if (Info.Name <> '.') and (Info.Name <> '..') then List.Add(Info.Name);
+          until FindNext(Info) <> 0;
+        finally
+          FindClose(Info);
+        end;
+        List.Sort;
+        List.Delimiter := ',';
+        List.StrictDelimiter := true;
+        Result := List.DelimitedText;
+      finally
+        List.Free;
+      end;
+    end;
+
+    function Train(const Fields: string): string;
+    begin
+      Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        Id + '"' + Fields + '}');
+    end;
+
+    // The job's result object of the last WaitJob, or nil.
+    function JobResult(): TJSONObject;
+    begin
+      Result := nil;
+      if (Server.JobObject <> nil) and
+        (Server.JobObject.Find('result') is TJSONObject) then
+        Result := Server.JobObject.Objects['result'];
+    end;
+
+    // Polls job JobId until its result lists Count epochs (true) or it ends.
+    function WaitEpochs(Count: integer): boolean;
+    begin
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 1);
+        if (JobResult() <> nil) and (JobResult().Find('epochs') is TJSONArray) and
+          (JobResult().Arrays['epochs'].Count >= Count) then Exit(true);
+        if (Server.JobObject <> nil) and
+          (Server.JobObject.Get('state', '') <> 'running') and
+          (Server.JobObject.Get('state', '') <> 'queued') then Exit(false);
+        Sleep(10);
+      until GetTickCount64() - StartTick > 60000;
+      Result := false;
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-classifiers-%d', [GetProcessID()]);
+    DataDir := TempRoot;
+    ClassifiersDir := TempRoot + PathDelim + csWebUIClassifiersFolder + PathDelim;
+    RemoveFolderTree(TempRoot);
+    ForceDirectories(TempRoot);
+    StartTick := GetTickCount64();
+    Picture := TNNetVolume.Create(8, 8, 3);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Feature := nil;
+    Reply := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
+      Store.LoadAll(PartialCount);
+      // Two classes told apart by colour: red and blue squares on noise.
+      Dataset := Store.CreateDataset('Colours', ['red', 'blue'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      RandSeed := 5;
+      for CategoryPos := 0 to 1 do
+        for PicturePos := 1 to 24 do
+        begin
+          for X := 0 to 7 do
+            for Y := 0 to 7 do
+            begin
+              Picture[X, Y, 0] := Random(60) + 180 * (1 - CategoryPos);
+              Picture[X, Y, 1] := Random(60);
+              Picture[X, Y, 2] := Random(60) + 180 * CategoryPos;
+            end;
+          Store.AddPicture(Id, CategoryPos, wdpTraining, Picture);
+        end;
+      Dataset := Store.Finish(Id, 3);
+      NotReadyId := Store.CreateDataset('Unfinished', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+
+      Server := TGenerateTestServer.Create(ClientDir, DataDir, Catalogue);
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+        Store, DataDir));
+      // Each batch waits 25 ms, so Stop lands inside an epoch.
+      Server.Handler.Options.TestStepDelayMs := 25;
+      Server.Start('image');
+
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath, ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('defaults') is TJSONObject) and
+        (Reply.Objects['defaults'].Get('optimizer', '') = 'adam') and
+        (Reply.Objects['defaults'].Get('epochs', 0) = 50) and
+        (Reply.Objects['defaults'].Get('batch_size', 0) = 64) and
+        (Reply.Find('optimizers') is TJSONArray) and
+        (Reply.Arrays['optimizers'].Count = 4) and
+        SameValue(Reply.Arrays['optimizers'].Objects[3].Get('learning_rate',
+        0.0), 0.0001, 1e-9) and
+        Reply.Arrays['optimizers'].Objects[0].Get('uses_momentum', false) and
+        (Reply.Get('input_side', 0) = 64), 'classifiers: GET' +
+        ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
+        ' with its own rate, momentum only for SGD) and the input side');
+      FreeAndNil(Reply);
+
+      // Refusals, each with its code; one sentence in full.
+      Answer := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        Id + '", "path": "/etc"}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, '{"name": "x"}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath,
+        '{"dataset": "20200101-000000-000"}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        NotReadyId + '"}') + ',' + Train(', "name": " "') + ',' +
+        Train(', "optimizer": "rmsprop"') + ',' + Train(', "epochs": 0') + ',' +
+        Train(', "epochs": 1.5') + ',' + Train(', "learning_rate": 2') + ',' +
+        Train(', "batch_size": 2000') + ',' +
+        Train(', "learning_rate_decay": 0.5') + ',' + Train(', "l2_decay": -1') +
+        ',' + Train(', "momentum": 1') + ',' + Train(', "flip": "yes"') + ',' +
+        Train(', "batch_size": 100');
+      Check(Answer = '400 unknown_field,400 dataset_missing,404' +
+        ' dataset_not_found,409 dataset_not_ready,400 name_invalid,400' +
+        ' optimizer_invalid,400 epochs_out_of_range,400 epochs_out_of_range,400' +
+        ' learning_rate_out_of_range,400 batch_size_out_of_range,400' +
+        ' learning_rate_decay_out_of_range,400 l2_decay_out_of_range,400' +
+        ' momentum_out_of_range,400 flip_invalid,400 batch_size_too_large',
+        'classifiers: training refusals (unknown field, no dataset, unknown and' +
+        ' unfinished dataset, name, optimizer, each number, flip, a batch' +
+        ' larger than the training pictures): ' + Answer);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifierTrainingPath,
+        '{"dataset": "' + Id + '", "epochs": 0}'));
+      Check((Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Reply.Objects['error'].Get('message', '') = 'Epochs must be a whole' +
+        ' number from 1 to 500. Change it in the training settings, or leave it' +
+        ' empty to use the default.'), 'classifiers: an epoch count out of' +
+        ' range is refused in words');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifierTrainingPath,
+        '{"dataset": "' + Id + '", "learning_rate": 2}'));
+      Check((Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Pos('from 0.000001 to 1.', Reply.Objects['error'].Get('message', '')) >
+        0), 'classifiers: a refusal prints a small limit as a plain decimal');
+      FreeAndNil(Reply);
+
+      // A real training: 2 epochs of batch 4.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "name": "Colour check", "epochs": 2, "batch_size": 4,' +
+        ' "learning_rate": 0.00004}');
+      IsSeenProgress := false;
+      IsRefusedWhileRunning := false;
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 1);
+        StateText := '';
+        if Server.JobObject <> nil then
+        begin
+          StateText := Server.JobObject.Get('state', '');
+          if (Server.JobObject.Get('step_count', 0) > 0) and
+            (Pos('Epoch ', Server.JobObject.Get('detail', '')) = 1) and
+            (Server.JobObject.Get('fraction', -1.0) > 0) then
+            IsSeenProgress := true;
+        end;
+        if (StateText = 'running') and not IsRefusedWhileRunning then
+        begin
+          Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+          IsRefusedWhileRunning := Server.Code = 409;
+        end;
+        Sleep(20);
+      until ((StateText <> 'running') and (StateText <> 'queued')) or
+        (GetTickCount64() - StartTick > 120000);
+      Outcome := JobResult();
+      EntryId := '';
+      if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+        EntryId := Outcome.Objects['classifier'].Get('id', '');
+      Epochs := nil;
+      if (Outcome <> nil) and (Outcome.Find('epochs') is TJSONArray) then
+        Epochs := Outcome.Arrays['epochs'];
+      Check((StateText = 'done') and (Server.JobObject.Get('kind', '') =
+        csWebUITrainingJobKind) and (Epochs <> nil) and (Epochs.Count >= 1) and
+        (Epochs.Objects[0].Get('epoch', 0) = 1) and
+        (Epochs.Objects[0].Find('held_out_accuracy') is TJSONNumber) and
+        (Epochs.Objects[0].Find('training_accuracy') is TJSONNumber) and
+        (Epochs.Objects[0].Find('seconds') is TJSONNumber) and
+        (Pos('added.trained-', EntryId) = 1) and
+        not Outcome.Get('stopped', true) and (Outcome.Get('threads', 0) >= 1) and
+        SameValue(Outcome.Objects['settings'].Get('learning_rate', 0.0), 0.00004,
+        1e-12) and SameValue(Epochs.Objects[0].Get('learning_rate', 0.0),
+        0.00004, 1e-12) and (Pos(Format('on %d of %d pictures',
+        [Outcome.Get('held_out_counted', -1), Outcome.Get('held_out_pictures',
+        -1)]), Outcome.Get('summary', '')) > 0),
+        Format('classifiers: 2 epochs train to done with the per-epoch list,' +
+        ' the unrounded rate 0.00004, the counted held-out pictures and the' +
+        ' listed classifier (%s, %d ms): %s', [StateText,
+        GetTickCount64() - StartTick, Server.JobObject.AsJSON]));
+      Check(IsSeenProgress and IsRefusedWhileRunning, 'classifiers: while' +
+        ' training the job shows batch N of M and "Epoch K of E", and the' +
+        ' dataset cannot be deleted');
+      FolderName := '';
+      if Catalogue.FindById(EntryId) <> nil then
+        FolderName := Catalogue.FindById(EntryId).Sources[0].TrainedFolderName;
+      Listing := FolderNames(ClassifiersDir + FolderName);
+      Check((FolderName <> '') and (Listing = csWebUIClassifierCategoriesFile +
+        ',' + csWebUIClassifierModelFile + ',' + csWebUIClassifierRecordFile) and
+        (FolderNames(ClassifiersDir) = FolderName), 'classifiers: the folder' +
+        ' holds the network, the class names and the training record, and' +
+        ' nothing else is left: ' + FolderNames(ClassifiersDir) + ' / ' + Listing);
+      Loaded := nil;
+      try
+        try
+          Loaded := LoadTrainedClassifier(ClassifiersDir + FolderName,
+            CategoryNames);
+        except
+          on E: Exception do Answer := E.Message;
+        end;
+        Check((Loaded <> nil) and (Length(CategoryNames) = 2) and
+          (CategoryNames[1] = 'blue'), 'classifiers: LoadTrainedClassifier' +
+          ' reads the network and the class names back');
+      finally
+        Loaded.Free;
+      end;
+      Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + EntryId,
+        ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('checkpoint') is TJSONObject) and
+        Reply.Objects['checkpoint'].Get('trained_by_user', false) and
+        Reply.Objects['checkpoint'].Get('added_by_user', false) and
+        (Reply.Objects['checkpoint'].Get('task', '') = 'classify') and
+        (Reply.Objects['checkpoint'].Get('state', '') = 'on_disk'),
+        'classifiers: the classifier is listed as task classify, trained_by_user' +
+        ' and on disk');
+      FreeAndNil(Reply);
+      Check((Server.Refusal('/api/checkpoints/' + EntryId + '/download', '') =
+        '409 trained_by_user'), 'classifiers: a trained classifier has nothing' +
+        ' to download');
+      Reply := ParseJSONObject(Server.Call('DELETE', '/api/checkpoints/' +
+        EntryId, ''));
+      Check((Server.Code = 409) and (Reply <> nil) and
+        (Reply.Objects['error'].Get('code', '') = 'trained_by_user'),
+        'classifiers: DELETE of its files is refused (remove it instead)');
+      FreeAndNil(Reply);
+
+      // Stop after the first epoch keeps that epoch's network.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "epochs": 5, "batch_size": 4, "optimizer": "sgd"}');
+      if WaitEpochs(1) then
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 60000);
+      Outcome := JobResult();
+      Check((Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'cancelled') and (Outcome <> nil) and
+        Outcome.Get('stopped', false) and
+        (Outcome.Find('classifier') is TJSONObject) and
+        (Outcome.Arrays['epochs'].Count < 5) and
+        (Pos('Stopped after ', Outcome.Get('summary', '')) = 1) and
+        SameValue(Outcome.Objects['settings'].Get('momentum', 0.0), 0.9, 1e-6),
+        'classifiers: Stop after the first epoch keeps the network of an ended' +
+        ' epoch and says so: ' + Outcome.Get('summary', ''));
+
+      // A Stop once the last epoch ended is too late: the job is done.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "name": "Colour late stop", "epochs": 1, "batch_size": 4}');
+      if WaitEpochs(1) then
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'done', 60000);
+      Outcome := JobResult();
+      Check((Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'done') and (Outcome <> nil) and
+        not Outcome.Get('stopped', true) and
+        (Pos('Trained 1 epoch.', Outcome.Get('summary', '')) = 1),
+        'classifiers: a Stop after the last epoch ended leaves the job done' +
+        ' and complete: ' + Outcome.Get('summary', ''));
+      if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+        Feature := TWebUICheckpointFeature.Create(Catalogue);
+      if Feature <> nil then
+      begin
+        Feature.Handler := Server.Handler;
+        Feature.RemoveAddedEntry(Outcome.Objects['classifier'].Get('id', ''),
+          false, FreedBytes, Status, ErrorCode, ErrorText);
+        FreeAndNil(Feature);
+      end;
+
+      // Stop inside the first epoch keeps nothing; 200 ms a batch leaves
+      // about 2 s between the first batch and the epoch's end.
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "epochs": 5, "batch_size": 4}');
+      Server.Handler.Options.TestStepDelayMs := 25;
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 1);
+        Sleep(5);
+      until ((Server.JobObject <> nil) and
+        (Server.JobObject.Get('step', 0) >= 1)) or
+        (GetTickCount64() - StartTick > 30000);
+      DetailText := '';
+      if Server.JobObject <> nil then
+        DetailText := Server.JobObject.Get('detail', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 60000);
+      Outcome := JobResult();
+      Check((Pos('Epoch 1 of', DetailText) = 1) and (Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'cancelled') and (Outcome <> nil) and
+        Outcome.Get('stopped', false) and
+        (Outcome.Find('classifier') is TJSONNull) and
+        (Outcome.Arrays['epochs'].Count = 0) and
+        (Pos(csWebUIPartialClassifierExtension, FolderNames(ClassifiersDir)) = 0),
+        'classifiers: Stop inside the first epoch keeps nothing and leaves no' +
+        ' partial folder: ' + DetailText + ' / ' + FolderNames(ClassifiersDir));
+
+      // Rename, then remove: the folder goes with the entry.
+      Check((Catalogue.RenameUserEntry(EntryId, 'Colours 2') <> nil) and
+        (Catalogue.FindById(EntryId).Name = 'Colours 2'), 'classifiers: a' +
+        ' trained classifier is renamed like an added model');
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      Feature.Handler := Server.Handler;
+      Check(not Feature.RemoveAddedEntry(EntryId, true, FreedBytes, Status,
+        ErrorCode, ErrorText) and (ErrorCode = 'trained_by_user') and
+        DirectoryExists(ClassifiersDir + FolderName), 'classifiers: remove with' +
+        ' keep_files is refused: ' + ErrorText);
+      Check(Feature.RemoveAddedEntry(EntryId, false, FreedBytes, Status,
+        ErrorCode, ErrorText) and (FreedBytes > 0) and
+        not DirectoryExists(ClassifiersDir + FolderName) and
+        (Catalogue.FindById(EntryId) = nil), 'classifiers: remove unlists the' +
+        ' classifier and deletes its folder: ' + ErrorText);
+
+      // A restart lists the kept classifier and deletes a partial folder and
+      // an unlisted trained one, not a folder of another name.
+      ForceDirectories(ClassifiersDir + '20200101-000000-000' +
+        csWebUIPartialClassifierExtension);
+      ForceDirectories(ClassifiersDir + '20200101-000000-001');
+      ForceDirectories(ClassifiersDir + 'mine');
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Answer := Restarted.LoadAddedModels(TempRoot + PathDelim +
+          csWebUIAddedModelsFile);
+        RemoveUnusedClassifierFolders(DataDir, Restarted, PartialCount,
+          UnlistedCount);
+        Check((PartialCount = 1) and (UnlistedCount = 1) and
+          DirectoryExists(ClassifiersDir + 'mine') and
+          (Restarted.Count() = Catalogue.Count()) and
+          (Restarted.Entries()[Restarted.Count() - 1].IsTrainedByUser()) and
+          DirectoryExists(ClassifiersDir + Restarted.Entries()[
+          Restarted.Count() - 1].Sources[0].TrainedFolderName),
+          'classifiers: a restart lists the trained classifier again and' +
+          ' deletes a partial training folder and an unlisted trained one: ' +
+          FolderNames(ClassifiersDir) + ' / ' + Answer);
+      finally
+        Restarted.Free;
+      end;
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+      Check(Server.Code = 200, 'classifiers: the dataset can be deleted once' +
+        ' no training holds it');
+    finally
+      Reply.Free;
+      Feature.Free;
+      Server.Free;
+      Store.Free;
+      Catalogue.Free;
+      Picture.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -9951,6 +10352,7 @@ begin
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);
+    if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

@@ -26135,6 +26135,9 @@ type
       procedure AddLeCunLeNet5(IncludeInput: boolean);
       procedure AddAlexNet(IncludeInput: boolean);
       procedure AddVGGNet(IncludeInput: boolean);
+      // The image classifier of examples/SimplePlantLeafDisease: an input of
+      // InputSide x InputSide x 3 and one softmax output per category.
+      procedure AddSimpleImageClassifier(InputSide, CategoryCount: integer);
       procedure AddResNetUnit(pNeurons: integer);
       function AddDenseNetBlock(pUnits, k: integer;
         BottleNeck: integer = 0;
@@ -96017,6 +96020,27 @@ begin
   AddLayer( TNNetFullConnectReLU.Create(4096) );
   AddLayer( TNNetFullConnectLinear.Create(1000) );
   AddLayer( TNNetSoftMax.Create() );
+end;
+
+procedure THistoricalNets.AddSimpleImageClassifier(InputSide,
+  CategoryCount: integer);
+begin
+  AddLayer([
+    TNNetInput.Create(InputSide, InputSide, 3),
+    TNNetConvolutionLinear.Create({Features=}64, {FeatureSize=}5, {Padding=}4, {Stride=}1),
+    TNNetMaxPool.Create(2),
+    TNNetMovingStdNormalization.Create(),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetMaxPool.Create(2),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}2),
+    TNNetDropout.Create(0.5),
+    TNNetMaxPool.Create(2),
+    TNNetFullConnectLinear.Create(CategoryCount),
+    TNNetSoftMax.Create({SkipBackpropDerivative=}1)
+  ]);
 end;
 
 procedure THistoricalNets.AddVGGNet(IncludeInput: boolean);

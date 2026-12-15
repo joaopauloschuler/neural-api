@@ -136,7 +136,7 @@ function CreateWebUIUpscaler(Entry: TWebUICheckpointEntry): TWebUIUpscaler;
 begin
   if Entry.Family = csWebUICAISuperResolutionFamily then
     Result := TWebUICAISuperResolutionUpscaler.Create(
-      Entry.Sources[0].BundledPath)
+      Entry.Sources[0].LocalFilePath)
   else
     raise Exception.CreateFmt('no upscaler for the family "%s"',
       [Entry.Family]);

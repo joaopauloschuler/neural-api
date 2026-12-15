@@ -57,6 +57,9 @@ const
   csWebUIMaxOutputIdLength = 64;
   // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
   csWebUIFilesURL = '/files/';
+  // The second sentence of a refused Advanced number of a generation request.
+  csWebUIAdvancedNumberAdvice = ' Change it under Advanced, or empty the box' +
+    ' to use the model''s default.';
 
 type
   // Raised with a sentence for the user: TWebUIGenerateJob shows it as is.
@@ -276,7 +279,8 @@ function DescriptionTooLongFormat(): string;
 // within Low..High; else "<Name>_out_of_range" naming Caption and the range.
 function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
   Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Status: integer; out ErrorCode, ErrorText: string;
+  const Advice: string = csWebUIAdvancedNumberAdvice): boolean;
 // The optional "seed" (absent, null or "random": Seed -1), else a whole
 // number 0..csWebUIMaxSeed; false with seed_invalid.
 function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
@@ -422,19 +426,22 @@ end;
 
 function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
   Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Status: integer; out ErrorCode, ErrorText: string;
+  const Advice: string): boolean;
 const
   csWholeWords: array[boolean] of string = ('', 'whole ');
+  csPlainDecimal = '0.##########';
 begin
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
   Node := FindRequestValue(RequestObject, Name);
   if (Node = nil) or IsWebUINumberIn(Node, Low, High, IsWhole) then Exit(true);
+  // Plain decimals: %g would print 0.000001 as 1E-6.
   Result := WebUIRefuse(400, Name + '_out_of_range', Format('%s must be a %snumber' +
-    ' from %g to %g. Change it under Advanced, or empty the box to use the' +
-    ' model''s default.', [Caption, csWholeWords[IsWhole], Low, High]), Status,
-    ErrorCode, ErrorText);
+    ' from %s to %s.', [Caption, csWholeWords[IsWhole],
+    FormatFloat(csPlainDecimal, Low), FormatFloat(csPlainDecimal, High)]) +
+    Advice, Status, ErrorCode, ErrorText);
 end;
 
 function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;

@@ -103,6 +103,7 @@ type
     FResultData: TJSONObject;
     FCancelRequested: longint;  // 0 or 1, InterLockedExchange
     FCancelTarget: TWebUICancelTarget;
+    FIsCancelEnded: boolean;    // EndCancel ran: cancel requests are refused
     FFinishedEvent: TEvent;     // manual reset: stays signalled once finished
     function GetCancelRequested: boolean;
     function GetState: TWebUIJobState;
@@ -130,6 +131,9 @@ type
     // cancel request, or at once when one came already; clear it before freeing.
     procedure SetCancelTarget(Target: TWebUICancelTarget);
     procedure ClearCancelTarget();
+    // For work that is complete but for its saving: drops a cancel request
+    // that came, and later ones answer as for a finished job.
+    procedure EndCancel();
   public
     constructor Create(const AKind, ATitle: string; ALane: TWebUIJobLane);
     destructor Destroy; override;
@@ -493,6 +497,18 @@ begin
   end;
 end;
 
+procedure TWebUIJob.EndCancel();
+begin
+  FLock.Enter;
+  try
+    FIsCancelEnded := true;
+    FCancelTarget := nil;
+    InterLockedExchange(FCancelRequested, 0);
+  finally
+    FLock.Leave;
+  end;
+end;
+
 procedure TWebUIJob.ReportProgress(Fraction: double; StepIndex,
   StepCount: integer; const Detail: string);
 begin
@@ -694,7 +710,7 @@ begin
   WasQueued := false;
   FLock.Enter;
   try
-    Result := not IsFinishedJobState(FState);
+    Result := not IsFinishedJobState(FState) and not FIsCancelEnded;
     if Result and (InterLockedExchange(FCancelRequested, 1) = 0) then
     begin
       // A queued job never reaches its lane: MarkRunning refuses it from now

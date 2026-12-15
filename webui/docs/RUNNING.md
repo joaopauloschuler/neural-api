@@ -129,9 +129,10 @@ a browser that closes a connection mid-file cannot end the program.
 | `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), or `transcript` (`.txt`) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
-| `<data>/added-models.json` | The chat models the user added from Hugging Face (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
+| `<data>/added-models.json` | The chat models the user added from Hugging Face and the classifiers trained here (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
 | `<data>/uploads/<id>.png` | An image the page sent (`POST /api/uploads`), stored as an 8-bit RGB or RGBA PNG this server wrote. Never under `outputs/`, so `/files/` never serves it |
 | `<data>/datasets/<id>/` | One picture dataset for training an image classifier: `dataset.json` (name, class names, counts, state) and the PNGs this server wrote in `training/<nnn>/` and `held-out/<nnn>/` (see [`API.md`](API.md#datasets)). Never under `outputs/`, so `/files/` never serves it. At start the server deletes the datasets that were still being sent |
+| `<data>/classifiers/<folder>/` | One image classifier trained here: `classifier.nn`, `categories.json`, `training.json` (see [`API.md`](API.md#classifier-training)); listed through `added-models.json`. A `<folder>.partial/` is a training that has not ended; at start the server deletes those, and the `<folder>/` that `added-models.json` does not list (only when that file was read whole), and prints how many |
 
 `TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
 `yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash

@@ -9631,7 +9631,7 @@ slot); C13 is not built unless he says so.
       comment in `#classifiers-lists` says); steps 2 and 3 show as plain
       text. For C3: a C2 dataset's pictures keep their shape (300 x 200 is
       stored as 64 x 43); `FitLoading` stretches them to 64 x 64.
-- [ ] C3 Server, training job with a ready-made network. Job kind
+- [x] C3 Server, training job with a ready-made network. Job kind
       `training` on the compute thread: `TNeuralImageLoadingFit` over the
       dataset's folders (`CreateFileNameListsFromImagesFromFolder`), the
       network of `examples/SimplePlantLeafDisease` sized to the category
@@ -9653,6 +9653,116 @@ slot); C13 is not built unless he says so.
       only); the FPC build uses LazUtils' `fileutil` versions, which take
       the mask and long paths. Check this again if C3 is built with Delphi,
       or keep dataset paths short.
+      Done 2026-12-15: `webui/server/uwebuiclassifiers.pas`. `GET` /
+      `POST /api/classifier-training` (defaults and limits; refusals
+      `unknown_field`, `dataset_missing`, `dataset_not_found`,
+      `dataset_not_ready`, `name_invalid`, `optimizer_invalid`,
+      `<field>_out_of_range` through `CheckAdvancedNumber`, which now takes
+      its advice sentence, `flip_invalid`, `batch_size_too_large`). Defaults
+      of the example but Adam (sgd, adam, adamw 0.001; lion 0.0001; momentum
+      only for SGD); epochs 1..500, batch 1..1024. Lists by
+      `LoadFoldersAsClasses` + `AddFileNamesTo` (no test list); 1 thread
+      (see the hang below). Network from
+      `THistoricalNets.AddSimpleImageClassifier(InputSide, CategoryCount)`
+      in `neural/neuralnetwork.pas`, which
+      `examples/SimplePlantLeafDisease/SimplePlantLeafDisease.pas` and
+      `examples/MalariaImageClassification/MalariaImageClassification.pas`
+      (the same 14 layers) now call too. The best network (first epoch, then each
+      higher held-out accuracy; `AvgWeightEpochCount` 1, `TargetAccuracy` 2)
+      goes to `<data>/classifiers/<folder>.partial/`, renamed when kept, listed
+      as an `added-models.json` item of task `classify`, family
+      `cai-image-classifier`, source `{"trained_classifier": "<folder>"}`
+      (`AddTrainedEntry`, sharing `ListUserEntry` with `AddUserEntry`;
+      `BundledPath` renamed `LocalFilePath`). Download and checkpoint DELETE
+      answer 409 `trained_by_user`; removing from the list deletes the folder
+      (keep_files refused). Stop: the cancel target sets `ShouldQuit` (the
+      workers poll it), but not from an epoch's last batch to its held-out
+      result, so a pass is never cut; the epoch whose batches were cut is
+      dropped, the best ended epoch kept. After the last epoch the job calls
+      `EndCancel` (new in `uwebuijobs`): a later Stop leaves it done. A
+      clean stop of the program acts as Stop (kept and listed). At start
+      `RemoveUnusedClassifierFolders` deletes `.partial` folders and trained
+      folders `added-models.json` does not list (only when it listed every
+      item: `IsEveryAddedModelListed`). Rates and decays are recorded to 7
+      significant digits (the library's single precision); refusal limits
+      print as plain decimals. Accuracies say "on N of M pictures". Docs: API.md "Classifier training",
+      CATALOGUE.md, ARCHITECTURE.md, SECURITY.md, RUNNING.md.
+      Measured on Colab T4 High-RAM (8 CPU threads), one run each, not quality
+      claims: selftest OK (654 PASS, 4 SKIP). Shapes set of 4 classes x 60
+      pictures 64 x 64 (216 training, 24 held out), defaults but 5 epochs,
+      batch 64, 1 thread: 55.7 s in all, epochs 11.6, 11.4, 10.8, 9.8, 9.2 s;
+      held-out accuracy 0.35, 0.78, 0.74, 0.96, 1.0 (23 of 24 counted);
+      VmHWM 111 MB. With 8 threads epochs took about 2.4 s, and 4 of 5 runs
+      hung (below). Stop kept epoch 1 in a run with 8 threads.
+      Proven cause of the hang (debug lines on the VM only, removed): in
+      `TNeuralImageLoadingFit.GetTrainingProc` (`neural/neuralfit.pas`
+      1085-1086 and 1106-1107) `MaxLen` is `FinishPos - ImageId`, so a draw of
+      the last picture of a thread's range asks
+      `GetSmallestIdxInRange(ImageId, 0)`, which answers 0 (`neuralvolume.pas`
+      11919). Every failure was "id 0" in a thread other than 0 while another
+      thread loaded the same `training/000/000001.png`; FPC's `FileOpen` takes
+      `LOCK_EX or LOCK_NB` for `fmOpenRead`, so the second open fails with
+      EAGAIN ("Try again"); the worker's exception is kept by `TNeuralThread`
+      and the other workers spin in `ReduceThreadDeltas` waiting for its
+      count, so `FitLoading` never returns. Ruled out: a leaked handle of the
+      dataset store (none open after sending and finishing), the training
+      cache (`TrainingVolumeCacheEnabled` is false by default), an earlier hung
+      job (each run had a new dataset; the server was restarted).
+      Workaround applied: the job trains with 1 thread. Smallest `neural/`
+      fix (not applied): `Min(MaxLen + 1, 100)` at both calls in
+      `GetTrainingProc`, which also ends a bias for every user of the loading
+      fit (picture 0 drawn too often, each range's last picture never);
+      and, so a dead worker never hangs a fit, `RunNNThread` setting
+      `FShouldQuit` when it raises. Until then a worker that fails hangs the
+      job until Stop (the cancel target sets `ShouldQuit`); at shutdown
+      `CancelAll` does the same, so the program still ends.
+      Library faults found (reported, not changed in `neural/`): (1) the two
+      items above. (2) `TNeuralDataLoadingFit.TestNNThread`
+      (`neural/neuralfit.pas` 2109-2117):
+      `BlockSize := (FTestSize div FThreadNum)`,
+      `FinishPos := BlockSize * (index + 1) - 1`, then
+      `for I := StartPos to FinishPosM1` with `FinishPosM1 := FinishPos - 1`:
+      each thread measures BlockSize - 1 pictures, and the remainder of the
+      division is never measured. With one thread the last held-out picture
+      (the last category's last) is left out; with 1 held-out picture per
+      category of 2, only category 0 is measured. Smallest fix: line 2111
+      `FinishPos := BlockSize * (index + 1);` and after it
+      `if index = FThreadNum - 1 then FinishPos := FTestSize;` (as
+      `TNeuralImageFit.TestNNThread` does for its last thread). (3) An exception out of `FitLoading` skips `FreeMemory`
+      (the job calls it) and leaves the CSV file open. (4) Messages through
+      `FMessageProc` ignore `Verbose` (the job hides them). (5) An unreadable
+      picture loads as a 1 x 1 volume without an error.
+      (6) `TNeuralFitWithImageBase.ClassifyImage` (`neural/neuralfit.pas`
+      4110): `sumOutput := TNNetVolume.Create(pNN.GetLastLayer().Output)`
+      copies the values of the network's previous output, then adds the
+      picture's, the flip's and the crop's outputs and divides by 3: the
+      answer carries the previous picture's output. Smallest fix:
+      `sumOutput.Fill(0);` after that line.
+      For C4 (checked against the code, not run): `training.json` holds what
+      the held-out pass did (`input`, `held_out_pass`: averaged picture, flip
+      when on, centre crop of `crop_size` 8). `LoadTrainedClassifier(Folder,
+      out CategoryNames)` reads the network and names. The input is the same:
+      the loader (`TFileNameList.GetImageVolumePairFromId`, then
+      `CopyResizing`) does load, v / 64 - 2, nearest-pixel stretch;
+      `LoadImageFromFileIntoVolume(file, V, 64, 64, csEncodeRGB)` does load
+      (the same overload), nearest-pixel stretch, (v - 128) / 64; nearest
+      pixel copies values, and both formulas are exact in single precision
+      for 0..255, so the volumes are equal. `ClassifyImageFromFile` uses that
+      call and `ClassifyImage` averages picture, flip (`HasFlipX`) and centre
+      crop (`MaxCropSize` 8, `MultipleSamplesAtValidation`) like the pass,
+      but for fault (6). So C4 calls the library and copies nothing: a
+      `TNeuralImageLoadingFit` (its `EnableDefaultImageTreatment` gives crop
+      8 and the averaging) with `HasFlipX` from the record's `flip`;
+      `NN.EnableDropouts(false)` once after loading (the pass does it; a
+      loaded `TNNetDropout` is enabled); and, until fault (6) is fixed,
+      `NN.GetLastLayer().Output.Fill(0)` before each `ClassifyImageFromFile`.
+      For C5: result
+      fields in API.md; `summary` is the sentence to show; a stopped job ends
+      `cancelled` with `stopped` true and maybe a `classifier`. For C6: task
+      `classify` is unknown to `checkpoints.js` (`TASKS`), entries carry
+      `trained_by_user`, show no Download or Delete files. For C10: replace
+      the `AddSimpleImageClassifier` call. For C12: `training.json` has the
+      settings and the epoch list; the job starts a fresh `TNNet`.
 - [ ] C4 Server, classify a picture with a trained model. `POST
       /api/classify` (upload or earlier output as the source, through
       `TWebUIImageSourceFeature` / `TWebUIImageSourceJob`), job kind

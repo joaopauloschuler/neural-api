@@ -35,7 +35,7 @@ reach it.
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
-3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout) strictly one at a time.
+3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
 6. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -502,9 +502,39 @@ of `uwebuiuploads` and `ResizeImagePIL` of `neural/neuralimageresize.pas`.
 `WebUIServer.lpr` calls `LoadAll` at start (receiving and broken datasets and
 record-less folders are deleted; a linked `datasets` folder disables the store). A later training job (C3) calls `Reserve`, reads
 `PartFolder(Id, wdpTraining)` and `PartFolder(Id, wdpHeldOut)`, and calls
-`Unreserve` when it ends; a download job (C7, C8) calls `CreateDataset` with
+`Unreserve` when it ends (the training job of `uwebuiclassifiers` does); a download job (C7, C8) calls `CreateDataset` with
 its own source kind, `AddPicture` with the part each picture belongs to, and
 `Finish`, which keeps the held-out pictures a category already has. The
 selftest checks each route and refusal, the split (counts, nothing lost, the
 same files for one seed), hostile class names, the start-up and idle cleanup,
 and delete.
+
+**Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
+/api/classifier-training` checks the request on the HTTP thread
+(`CheckClassifierSettings`, `CheckAdvancedNumber` with the settings' own
+advice), reserves the dataset and submits a `TWebUIClassifierTrainingJob`
+(kind `training`); the job's `Finished` unreserves it. The job lists the
+dataset's two parts with the library's folder loader, builds the network
+with `THistoricalNets.AddSimpleImageClassifier` (the library's copy of the
+plant-leaf example's layers, which that example and the malaria example
+build too; C10 replaces it for a layer list), and runs `TNeuralImageLoadingFit.FitLoading` with messages hidden and
+the library's best-model file pointed into the `.partial` folder. Its own
+`OnAfterStep` reports batch, epoch and fraction and turns a cancel into
+`ShouldQuit`, except from an epoch's last batch to its held-out result, so a
+Stop never cuts a held-out pass; a `TNeuralFitCallback` (`OnEpochBegin`,
+`OnEvaluate`) adds each epoch to the result, writes `classifier.nn` when the
+held-out accuracy is the best so far, and after the last epoch calls
+`TWebUIJob.EndCancel`, so a late Stop leaves the job done. The job then writes `categories.json` and `training.json`,
+renames the folder and lists it with `TWebUICheckpointCatalogue.AddTrainedEntry`
+(an `added-models.json` item with a `trained_classifier` source; `AddUserEntry`
+and it share `ListUserEntry`). An entry with such a source is
+`IsTrainedByUser`: never downloaded, its files not deleted by `DELETE
+/api/checkpoints/<id>`, and `TWebUICheckpointFeature.RemoveTrainedEntry`
+deletes its folder when it is removed from the list. `LoadTrainedClassifier`
+reads a folder back (for C4). At start `RemoveUnusedClassifierFolders` deletes
+the `.partial` folders and the trained folders `added-models.json` does not
+list. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
+checks the refusals, the progress fields, the unrounded rate, the counted
+held-out pictures, the refused dataset delete, the files, the listing, Stop
+after one epoch, after the last and inside the first, rename, remove, and a
+restart.

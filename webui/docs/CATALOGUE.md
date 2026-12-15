@@ -26,7 +26,9 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale`, `transcribe` and `cutout`; another folder, or a `.json` file outside a
+`music`, `image`, `upscale`, `transcribe`, `cutout` and `classify` (whose
+entries come only from training, so its folder can hold no valid entry);
+another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
 `._x.json` and `.#x.json` files of macOS and Emacs), `__MACOSX`, and files
 not ending in `.json`. Letter case does not matter in task folder names and
@@ -98,7 +100,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | classify
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -211,6 +213,7 @@ the program at start with a sentence that names the allowed ones:
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 | `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
+| `classify` | `cai-image-classifier` | `server/uwebuiclassifiers.pas` (`LoadTrainedClassifier`); one `trained_classifier` source, only in `added-models.json` (see there) |
 
 ## Models that are part of the program (`bundled_file`)
 
@@ -455,8 +458,20 @@ renamed over the old one (`WriteFileReplacing`). The lpr reads it after the
 catalogue (`LoadAddedModels`) and prints "Models you added: <n>, listed from
 <file>." An item is read by the catalogue reader (`ReadCatalogueText` with the
 item's position): the fields above only, `added_by_user` true, `id` starting
-with `added.`, task `chat`; an error names the item (`model 3 ("<id>"), field
+with `added.`, task `chat` or `classify`; an error names the item (`model 3 ("<id>"), field
 "name" is empty. The model is left out of the list.`).
+
+An image classifier trained here ([`API.md`](API.md#classifier-training)) is
+an item of task `classify`, family `cai-image-classifier`, without `maker`,
+whose one source is `{"trained_classifier": "<folder>"}`: `<folder>` (digits
+and `-`, at most 40 characters: the server's time id) names
+`<data>/classifiers/<folder>/`, and its file is `classifier.nn` there. Only
+`added-models.json` may use that source, and only that family has it (the
+third column of `csWebUITaskFamilies`, as for `bundled_file`). The disk state
+follows the `bundled_file` rule (the file there with exactly `size_bytes`
+bytes, else `unusable`); the entry is never downloaded, and its files go only
+when it is removed from the list. Two items naming one folder are handled
+like two of one repository.
 A bad item gets one line at each start, is left out of the list and is saved
 back unchanged with the next change. An item whose id, or whose repository at
 that revision (letter case aside), an earlier item has is left out the same

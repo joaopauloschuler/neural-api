@@ -48,7 +48,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiselftest;
+  uwebuiclassifiers, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -112,7 +112,8 @@ var
   CheckpointFeature: TWebUICheckpointFeature;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
   ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
-    UnreadableDatasetCount: integer;
+    UnreadableDatasetCount, PartialClassifierCount,
+    UnlistedClassifierCount: integer;
 begin
   Args := TStringList.Create;
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
@@ -171,6 +172,11 @@ begin
   DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
     Opt.DataDir) + csWebUIDatasetsFolder);
   OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
+  // A .partial folder is left by a program killed while training (a clean stop
+  // acts as Stop: the best network of the ended epochs is kept and listed);
+  // after LoadAddedModels: an unlisted trained folder goes too.
+  RemoveUnusedClassifierFolders(Opt.DataDir, Catalogue,
+    PartialClassifierCount, UnlistedClassifierCount);
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -196,6 +202,8 @@ begin
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
+  Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+    DatasetStore, Opt.DataDir));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -226,6 +234,13 @@ begin
       WriteLn('Datasets:          ', UnreadableDatasetCount, ' folder(s) of ',
         DatasetStore.DatasetsDir, ' have an unreadable dataset.json and are' +
         ' not listed');
+    if PartialClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', PartialClassifierCount,
+        ' unfinished training(s) of an earlier run');
+    if UnlistedClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', UnlistedClassifierCount,
+        ' trained classifier folder(s) that ', csWebUIAddedModelsFile,
+        ' does not list');
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
