@@ -55172,6 +55172,7 @@ begin
     AssertTrue('no highres step refused', IsRaised);
     AssertEquals('refused before pass 1', '', FSDHighResStepLog);
     Pipeline.HighResStrength := 0.5;
+    AssertEquals('DDIM pass-2 steps', 2, Pipeline.HighResPassStepCount(4));
     // Euler with Karras sigmas: the sigma schedule's img2img start.
     Pipeline.Sampler := smEuler;
     Pipeline.KarrasSigmas := true;
@@ -55179,6 +55180,8 @@ begin
     AssertEquals('Euler Karras steps', '0:1/4+0/6 0:2/4+0/6 0:3/4+0/6 ' +
       '0:4/4+0/6 1:1/2+4/6 1:2/2+4/6 ', FSDHighResStepLog);
     AssertEquals('Euler Karras width', 32, Image.SizeX);
+    AssertEquals('Euler Karras pass-2 steps', 2,
+      Pipeline.HighResPassStepCount(4));
     AssertTrue('Euler Karras in [0, 1]', (Image.GetMin() >= 0) and
       (Image.GetMax() <= 1));
     Img2Img.SetImage(Plain);

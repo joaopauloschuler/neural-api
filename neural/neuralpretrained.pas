@@ -541,6 +541,9 @@ uses
 
 type
   EPretrainedImportError = class(Exception);
+  // An OpenCL call failed while a pipeline computed (OpenCLFailureCount rose):
+  // its result is not delivered.
+  ENeuralOpenCLFailure = class(Exception);
   // TNNetKokoro.SynthesizeText: the text gives no phonemes (no words to speak).
   EKokoroNoWords = class(EPretrainedImportError);
 
@@ -13276,6 +13279,9 @@ type
     FVaeGridX, FVaeGridY, FVaeEncoderGridX, FVaeEncoderGridY: integer;
     // Bumped whenever kept nets become stale (OpenCL, int8, unload).
     FComponentEpoch: integer;
+    // OpenCLFailureCount when last checked (CheckOpenCLFailures) or when the
+    // outermost BeginOpenCLWatch started; FOpenCLWatchDepth: open watches.
+    FOpenCLFailureMark, FOpenCLWatchDepth: integer;
     FConditioner: TStableDiffusionConditioner;
     // Runs Denoise when Conditioner is nil.
     FPlainConditioner: TStableDiffusionConditioner;
@@ -13318,6 +13324,15 @@ type
     // and fires OnPhase.
     procedure DoPhase(Phase: TStableDiffusionPipelinePhase);
     procedure EndPhase();
+    // Raises ENeuralOpenCLFailure, naming Where, when an OpenCL call failed
+    // since the last check (TEasyOpenCL only prints it and carries on).
+    procedure CheckOpenCLFailures(const Where: string);
+    // Around every computing entry: the outermost one takes the failure mark,
+    // so a failure counted between runs does not fail the next one.
+    procedure BeginOpenCLWatch();
+    procedure EndOpenCLWatch();
+    // Frees the kept UNet and VAE nets of one size (their owners stay).
+    procedure ReleaseSizeBoundNets();
     // Zeroes the time and bytes of Phases in ImageStats.
     procedure ClearPhaseStats(Phases: array of TStableDiffusionPipelinePhase);
     // Quantizes Net (QuantizeInt8) and arms OpenCL when EnableOpenCL asked.
@@ -13598,6 +13613,9 @@ type
     // times HighResScale, rounded to a multiple of VaeScaleFactor.
     procedure HighResSizeFor(Width, Height: integer; out HighResWidth,
       HighResHeight: integer);
+    // The steps (OnStep events) of a highres run's second pass for StepCount,
+    // at HighResStrength with the current sampler, whatever HighResScale is.
+    function HighResPassStepCount(StepCount: integer): integer;
     // Encodes Prompt (and the negative prompt, in the same text encoder load).
     procedure Generate(const Prompt: string; Width, Height, StepCount: integer;
       Seed: cardinal; Image: TNNetVolume);
@@ -111485,6 +111503,9 @@ begin
   FPromptWeighting := true;
   FMaxPromptChunkCount := 3;
   FOpenPhase := sdphDone;
+  {$IFDEF OpenCL}
+  FOpenCLFailureMark := OpenCLFailureCount();
+  {$ENDIF}
   FPlainConditioner := TStableDiffusionConditioner.Create();
   FPanoramaWindowIdx := -1;
   FShareHostOutputs := DefaultShareHostOutputs();
@@ -111612,11 +111633,59 @@ end;
 
 procedure TStableDiffusionPipeline.DoPhase(
   Phase: TStableDiffusionPipelinePhase);
+const
+  PhaseNames: array[TStableDiffusionPipelinePhase] of string = (
+    'loading the text encoder', 'encoding the prompt', 'loading the UNet',
+    'denoising', 'loading the VAE', 'the VAE decode', 'a point outside any phase');
+var
+  EndedPhase: TStableDiffusionPipelinePhase;
 begin
+  EndedPhase := FOpenPhase;
   EndPhase();
+  CheckOpenCLFailures(PhaseNames[EndedPhase]);
   FOpenPhase := Phase;
   FOpenPhaseMark := NeuralPhaseMarkNow();
   if Assigned(FOnPhase) then FOnPhase(Phase);
+end;
+
+procedure TStableDiffusionPipeline.CheckOpenCLFailures(const Where: string);
+{$IFDEF OpenCL}
+var
+  FailureCount, NewFailures: integer;
+{$ENDIF}
+begin
+  {$IFDEF OpenCL}
+  FailureCount := OpenCLFailureCount();
+  NewFailures := FailureCount - FOpenCLFailureMark;
+  if NewFailures = 0 then exit;
+  FOpenCLFailureMark := FailureCount;
+  raise ENeuralOpenCLFailure.Create('TStableDiffusionPipeline: ' +
+    IntToStr(NewFailures) + ' OpenCL call(s) failed up to ' + Where +
+    ' (the ERROR lines printed before this one); the picture would be ' +
+    'wrong, so none is made. Error -4 or -5 is the device out of memory: ' +
+    'try a smaller size or a smaller high res scale, or a device with ' +
+    'more memory.');
+  {$ENDIF}
+end;
+
+procedure TStableDiffusionPipeline.BeginOpenCLWatch();
+begin
+  {$IFDEF OpenCL}
+  if FOpenCLWatchDepth = 0 then FOpenCLFailureMark := OpenCLFailureCount();
+  {$ENDIF}
+  Inc(FOpenCLWatchDepth);
+end;
+
+procedure TStableDiffusionPipeline.EndOpenCLWatch();
+begin
+  Dec(FOpenCLWatchDepth);
+end;
+
+procedure TStableDiffusionPipeline.ReleaseSizeBoundNets();
+begin
+  FreeAndNil(FUNet);
+  FreeAndNil(FVaeDecoder);
+  FreeAndNil(FVaeEncoder);
 end;
 
 procedure TStableDiffusionPipeline.ClearPhaseStats(
@@ -111702,23 +111771,29 @@ var
   DeepCacheLayout: TSDUNetDeepCacheLayout;
   GridX, GridY: integer;
 begin
-  if Width < 1 then Width := GetDefaultImageSize();
-  if Height < 1 then Height := GetDefaultImageSize();
-  LatentGridFor(Width, Height, GridX, GridY);
-  FKeepComponents := true;
+  BeginOpenCLWatch();
   try
-    AcquireTextEncoder(FMaxTokenCount, FClipSkip);
-    AcquireUNet(GridX, GridY, FMaxTokenCount,
-      ActiveConditioner().UNetWithControl(),
-      ActiveConditioner().UNetWithAdapter(),
-      ActiveConditioner().UNetIPAdapterFile(),
-      ActiveConditioner().UNetGLIGENFile(), DeepCacheLayout);
-    AcquireVaeDecoder(GridX, GridY);
-  except
-    UnloadComponents();
-    raise;
+    if Width < 1 then Width := GetDefaultImageSize();
+    if Height < 1 then Height := GetDefaultImageSize();
+    LatentGridFor(Width, Height, GridX, GridY);
+    FKeepComponents := true;
+    try
+      AcquireTextEncoder(FMaxTokenCount, FClipSkip);
+      AcquireUNet(GridX, GridY, FMaxTokenCount,
+        ActiveConditioner().UNetWithControl(),
+        ActiveConditioner().UNetWithAdapter(),
+        ActiveConditioner().UNetIPAdapterFile(),
+        ActiveConditioner().UNetGLIGENFile(), DeepCacheLayout);
+      AcquireVaeDecoder(GridX, GridY);
+      DoPhase(sdphDone);
+    except
+      UnloadComponents();
+      raise;
+    end;
+    CheckOpenCLFailures('the end of the component load');
+  finally
+    EndOpenCLWatch();
   end;
-  DoPhase(sdphDone);
 end;
 
 procedure TStableDiffusionPipeline.UnloadComponents();
@@ -111967,6 +112042,7 @@ begin
   VaeNetGridFor(GridX, GridY);
   if Assigned(FVaeEncoder) and (FVaeEncoderGridX = GridX) and
     (FVaeEncoderGridY = GridY) then exit(FVaeEncoder);
+  DoPhase(sdphLoadVae);
   FreeAndNil(FVaeEncoder);
   if FKeepComponents and (FVaeEncoderOwner = nil) then
     FVaeEncoderOwner := BuildVaeEncoderNet(1, 1);
@@ -111997,84 +112073,91 @@ var
     MaxChannelPos, LatentPos, MomentPos: integer;
   LogVar, StdScale, LatentScale: TNeuralFloat;
 begin
-  LatentGridFor(VaeImage.SizeX, VaeImage.SizeY, GridX, GridY);
-  TileCells := VaeTileCellsFor(GridX, GridY);
-  Net := AcquireVaeEncoder(GridX, GridY);
-  TiledMoments := nil;
+  BeginOpenCLWatch();
   try
-    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
-    if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
-    else LatentScale := 1;
-    // BuildVaeEncoder ends quant_conv (mean | logvar), mean split, scale.
-    MomentsLayer := Net.Layers[Net.GetLastLayerIdx() - 2];
-    LatentChannels := Net.GetLastLayer().Output.Depth;
-    if MomentsLayer.Output.Depth <> 2 * LatentChannels then
-      ImportError('TStableDiffusionPipeline.EncodeVaeImage: the VAE ' +
-        'encoder does not end in quant_conv, mean split and scale.');
-    if TileCells > 0 then
-    begin
-      // diffusers blends the moments and samples the blended distribution.
-      TiledMoments := TiledVaeEncode(Net, VaeImage, TileCells, 0.25,
-        MomentsLayer);
-      Moments := TiledMoments;
-      Latents.ReSize(Moments.SizeX, Moments.SizeY, LatentChannels);
-      MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
-      MaxChannelPos := LatentChannels - 1;
-      LatentPos := 0;
-      for CellPos := 0 to MaxCellPos do
+    LatentGridFor(VaeImage.SizeX, VaeImage.SizeY, GridX, GridY);
+    TileCells := VaeTileCellsFor(GridX, GridY);
+    Net := AcquireVaeEncoder(GridX, GridY);
+    TiledMoments := nil;
+    try
+      Net.ShareHostOutputsByLiveness := FShareHostOutputs;
+      if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
+      else LatentScale := 1;
+      // BuildVaeEncoder ends quant_conv (mean | logvar), mean split, scale.
+      MomentsLayer := Net.Layers[Net.GetLastLayerIdx() - 2];
+      LatentChannels := Net.GetLastLayer().Output.Depth;
+      if MomentsLayer.Output.Depth <> 2 * LatentChannels then
+        ImportError('TStableDiffusionPipeline.EncodeVaeImage: the VAE ' +
+          'encoder does not end in quant_conv, mean split and scale.');
+      if TileCells > 0 then
       begin
-        MomentPos := 2 * LatentChannels * CellPos;
-        for ChannelPos := 0 to MaxChannelPos do
+        // diffusers blends the moments and samples the blended distribution.
+        TiledMoments := TiledVaeEncode(Net, VaeImage, TileCells, 0.25,
+          MomentsLayer);
+        Moments := TiledMoments;
+        Latents.ReSize(Moments.SizeX, Moments.SizeY, LatentChannels);
+        MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
+        MaxChannelPos := LatentChannels - 1;
+        LatentPos := 0;
+        for CellPos := 0 to MaxCellPos do
         begin
-          Latents.FData[LatentPos] :=
-            Moments.FData[MomentPos + ChannelPos] * LatentScale;
-          Inc(LatentPos);
+          MomentPos := 2 * LatentChannels * CellPos;
+          for ChannelPos := 0 to MaxChannelPos do
+          begin
+            Latents.FData[LatentPos] :=
+              Moments.FData[MomentPos + ChannelPos] * LatentScale;
+            Inc(LatentPos);
+          end;
         end;
-      end;
-    end
-    else
-    begin
-      Net.Compute(VaeImage);
-      if ApplyScalingFactor then Net.GetOutput(Latents)
+      end
       else
       begin
-        // The mean split, before the scaling_factor layer.
-        Mean := Net.Layers[Net.GetLastLayerIdx() - 1];
-        Mean.ForceOutputOnRAM();
-        Latents.ReSize(Mean.Output);
-        Latents.Copy(Mean.Output);
-      end;
-      Moments := MomentsLayer.Output;
-      if Assigned(SampleNoise) then MomentsLayer.ForceOutputOnRAM();
-    end;
-    if Assigned(SampleNoise) then
-    begin
-      if SampleNoise.Size <> Latents.Size then
-        ImportError('TStableDiffusionPipeline.EncodeVaeImage: sample noise ' +
-          'of ' + IntToStr(SampleNoise.Size) + ' values for ' +
-          IntToStr(Latents.Size) + ' latents.');
-      MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
-      MaxChannelPos := LatentChannels - 1;
-      LatentPos := 0;
-      for CellPos := 0 to MaxCellPos do
-      begin
-        MomentPos := 2 * LatentChannels * CellPos + LatentChannels;
-        for ChannelPos := 0 to MaxChannelPos do
+        Net.Compute(VaeImage);
+        if ApplyScalingFactor then Net.GetOutput(Latents)
+        else
         begin
-          // DiagonalGaussianDistribution: std = exp(0.5 * clamp(logvar, -30, 20)).
-          LogVar := Moments.FData[MomentPos + ChannelPos];
-          if LogVar < -30 then LogVar := -30
-          else if LogVar > 20 then LogVar := 20;
-          StdScale := LatentScale * Exp(0.5 * LogVar);
-          Latents.FData[LatentPos] := Latents.FData[LatentPos] +
-            StdScale * SampleNoise.FData[LatentPos];
-          Inc(LatentPos);
+          // The mean split, before the scaling_factor layer.
+          Mean := Net.Layers[Net.GetLastLayerIdx() - 1];
+          Mean.ForceOutputOnRAM();
+          Latents.ReSize(Mean.Output);
+          Latents.Copy(Mean.Output);
+        end;
+        Moments := MomentsLayer.Output;
+        if Assigned(SampleNoise) then MomentsLayer.ForceOutputOnRAM();
+      end;
+      CheckOpenCLFailures('the VAE encode');
+      if Assigned(SampleNoise) then
+      begin
+        if SampleNoise.Size <> Latents.Size then
+          ImportError('TStableDiffusionPipeline.EncodeVaeImage: sample noise ' +
+            'of ' + IntToStr(SampleNoise.Size) + ' values for ' +
+            IntToStr(Latents.Size) + ' latents.');
+        MaxCellPos := Latents.SizeX * Latents.SizeY - 1;
+        MaxChannelPos := LatentChannels - 1;
+        LatentPos := 0;
+        for CellPos := 0 to MaxCellPos do
+        begin
+          MomentPos := 2 * LatentChannels * CellPos + LatentChannels;
+          for ChannelPos := 0 to MaxChannelPos do
+          begin
+            // DiagonalGaussianDistribution: std = exp(0.5 * clamp(logvar, -30, 20)).
+            LogVar := Moments.FData[MomentPos + ChannelPos];
+            if LogVar < -30 then LogVar := -30
+            else if LogVar > 20 then LogVar := 20;
+            StdScale := LatentScale * Exp(0.5 * LogVar);
+            Latents.FData[LatentPos] := Latents.FData[LatentPos] +
+              StdScale * SampleNoise.FData[LatentPos];
+            Inc(LatentPos);
+          end;
         end;
       end;
+    finally
+      TiledMoments.Free;
+      ReleaseComponent(Net);
     end;
+    CheckOpenCLFailures('the end of the VAE encode');
   finally
-    TiledMoments.Free;
-    ReleaseComponent(Net);
+    EndOpenCLWatch();
   end;
 end;
 
@@ -113101,27 +113184,33 @@ var
   TokenIds: TNNetVolume;
   SeqLen, ListPos, MaxListPos, TokenPos, MaxTokenPos: integer;
 begin
-  SeqLen := Length(TokenLists[0]);
-  MaxListPos := High(TokenLists);
-  for ListPos := 0 to MaxListPos do
-    if Length(TokenLists[ListPos]) <> SeqLen then
-      ImportError('TStableDiffusionPipeline: token lists differ in length.');
-  TextNet := AcquireTextEncoder(SeqLen, ClipSkip);
-  TokenIds := TNNetVolume.Create(SeqLen, 1, 1);
+  BeginOpenCLWatch();
   try
-    DoPhase(sdphEncodePrompt);
-    MaxTokenPos := SeqLen - 1;
+    SeqLen := Length(TokenLists[0]);
+    MaxListPos := High(TokenLists);
     for ListPos := 0 to MaxListPos do
-    begin
-      for TokenPos := 0 to MaxTokenPos do
-        TokenIds.FData[TokenPos] := TokenLists[ListPos][TokenPos];
-      TextNet.Compute(TokenIds);
-      TextNet.GetOutput(Embeds[ListPos]);
+      if Length(TokenLists[ListPos]) <> SeqLen then
+        ImportError('TStableDiffusionPipeline: token lists differ in length.');
+    TextNet := AcquireTextEncoder(SeqLen, ClipSkip);
+    TokenIds := TNNetVolume.Create(SeqLen, 1, 1);
+    try
+      DoPhase(sdphEncodePrompt);
+      MaxTokenPos := SeqLen - 1;
+      for ListPos := 0 to MaxListPos do
+      begin
+        for TokenPos := 0 to MaxTokenPos do
+          TokenIds.FData[TokenPos] := TokenLists[ListPos][TokenPos];
+        TextNet.Compute(TokenIds);
+        TextNet.GetOutput(Embeds[ListPos]);
+      end;
+    finally
+      EndPhase();
+      TokenIds.Free;
+      ReleaseComponent(TextNet);
     end;
+    CheckOpenCLFailures('the end of the prompt encode');
   finally
-    EndPhase();
-    TokenIds.Free;
-    ReleaseComponent(TextNet);
+    EndOpenCLWatch();
   end;
 end;
 
@@ -113216,8 +113305,14 @@ procedure TStableDiffusionPipeline.Denoise(PromptEmbeds: TNNetVolume; Width,
   Height, StepCount: integer; Latents: TNNetVolume;
   UncondEmbeds: TNNetVolumeList);
 begin
-  RunSteps(PromptEmbeds, Width, Height, StepCount, Latents, false, nil, nil,
-    nil, UncondEmbeds);
+  BeginOpenCLWatch();
+  try
+    RunSteps(PromptEmbeds, Width, Height, StepCount, Latents, false, nil, nil,
+      nil, UncondEmbeds);
+  finally
+    EndOpenCLWatch();
+  end;
+  CheckOpenCLFailures('the end of the denoising');
 end;
 
 procedure TStableDiffusionPipeline.InvertLatents(PromptEmbeds: TNNetVolume;
@@ -113228,11 +113323,14 @@ var
 begin
   SavedGuidanceScale := FGuidanceScale;
   FGuidanceScale := GuidanceScale;
+  BeginOpenCLWatch();
   try
     RunSteps(PromptEmbeds, Width, Height, StepCount, Latents, true);
   finally
+    EndOpenCLWatch();
     FGuidanceScale := SavedGuidanceScale;
   end;
+  CheckOpenCLFailures('the end of the inversion');
 end;
 
 procedure TStableDiffusionPipeline.EnsureNegativePromptEmbeds(
@@ -113484,8 +113582,14 @@ begin
   if not SourceLatents.SameSize(TargetLatents) then
     ImportError('TStableDiffusionPipeline.DenoiseEdit: the source and target ' +
       'latents differ in size.');
-  RunSteps(SourceEmbeds, Width, Height, StepCount, SourceLatents, false, Edit,
-    TargetEmbeds, TargetLatents, UncondEmbeds);
+  BeginOpenCLWatch();
+  try
+    RunSteps(SourceEmbeds, Width, Height, StepCount, SourceLatents, false,
+      Edit, TargetEmbeds, TargetLatents, UncondEmbeds);
+  finally
+    EndOpenCLWatch();
+  end;
+  CheckOpenCLFailures('the end of the denoising');
 end;
 
 procedure TStableDiffusionPipeline.GenerateEditFromEmbeds(SourceEmbeds,
@@ -113781,6 +113885,14 @@ begin
           StepConditioner.AfterStep(EditLatents, SqrtAb, SqrtOneMinusAb);
         end;
       end;
+      // A highres run counts its steps across both passes, as OnStep callers do.
+      if FGeneratePassCount > 1 then
+        CheckOpenCLFailures('denoising step ' +
+          IntToStr(FGenerateStepOffset + StepPos + 1) + ' of ' +
+          IntToStr(FGenerateStepCount))
+      else
+        CheckOpenCLFailures('denoising step ' + IntToStr(StepPos + 1) +
+          ' of ' + IntToStr(MaxStepPos + 1));
       if Assigned(FOnStep) then FOnStep(StepPos, MaxStepPos + 1, Timestep, Latents);
     end;
   finally
@@ -113919,36 +114031,43 @@ var
   Tiled: TNNetVolume;
   GridX, GridY, TileCells: integer;
 begin
-  LatentGridFor(Width, Height, GridX, GridY);
-  TileCells := VaeTileCellsFor(GridX, GridY);
-  ClearPhaseStats([sdphLoadVae, sdphDecode]);
-  Net := AcquireVaeDecoder(GridX, GridY);
+  BeginOpenCLWatch();
   try
-    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
-    DoPhase(sdphDecode);
-    // The decoder applies 1/scaling_factor; diffusers postprocess is
-    // (x / 2 + 0.5) clamped to [0, 1].
-    if TileCells > 0 then
-    begin
-      Tiled := TiledVaeDecode(Net, Latents, TileCells, 0.25);
-      try
-        Image.ReSize(Tiled);
-        Image.Copy(Tiled);
-      finally
-        Tiled.Free;
+    LatentGridFor(Width, Height, GridX, GridY);
+    TileCells := VaeTileCellsFor(GridX, GridY);
+    ClearPhaseStats([sdphLoadVae, sdphDecode]);
+    Net := AcquireVaeDecoder(GridX, GridY);
+    try
+      Net.ShareHostOutputsByLiveness := FShareHostOutputs;
+      DoPhase(sdphDecode);
+      // The decoder applies 1/scaling_factor; diffusers postprocess is
+      // (x / 2 + 0.5) clamped to [0, 1].
+      if TileCells > 0 then
+      begin
+        Tiled := TiledVaeDecode(Net, Latents, TileCells, 0.25);
+        try
+          Image.ReSize(Tiled);
+          Image.Copy(Tiled);
+        finally
+          Tiled.Free;
+        end;
+      end
+      else
+      begin
+        Net.Compute(Latents);
+        Net.GetOutput(Image);
       end;
-    end
-    else
-    begin
-      Net.Compute(Latents);
-      Net.GetOutput(Image);
+      CheckOpenCLFailures('the VAE decode');
+      TNNetVolume.ClampAbs(Image.DataPtr, 1.0, Image.Size);
+      Image.Mul(0.5);
+      Image.Add(0.5);
+    finally
+      EndPhase();
+      ReleaseComponent(Net);
     end;
-    TNNetVolume.ClampAbs(Image.DataPtr, 1.0, Image.Size);
-    Image.Mul(0.5);
-    Image.Add(0.5);
+    CheckOpenCLFailures('the end of the VAE decode');
   finally
-    EndPhase();
-    ReleaseComponent(Net);
+    EndOpenCLWatch();
   end;
 end;
 
@@ -113993,67 +114112,86 @@ begin
   Latents := TNNetVolume.Create();
   ImageLatents := TNNetVolume.Create();
   try
-    // Both passes are planned first: a strength that leaves no step raises
-    // here. A conditioner may set its strength only in BeginDenoise.
-    if FConditioner = nil then
-      FGenerateStepCount := PlanSteps(StepCount, false, FPlainConditioner,
-        UseSigmaSchedule, Schedule, SigmaSchedule);
-    PassStepCount := FGenerateStepCount;
-    if Assigned(HighResImg2Img) then
-    begin
-      FGeneratePassCount := 2;
-      Inc(FGenerateStepCount, PlanSteps(StepCount, false, HighResImg2Img,
-        UseSigmaSchedule, Schedule, SigmaSchedule));
-    end;
-    if Assigned(InitialLatents) then
-    begin
-      Latents.ReSize(InitialLatents);
-      Latents.Copy(InitialLatents);
-    end
-    else MakeInitialLatents(Width, Height, Seed, Latents);
-    Denoise(PromptEmbeds, Width, Height, StepCount, Latents, UncondEmbeds);
-    if Assigned(HighResImg2Img) then
-    begin
-      // MakeInitialLatents restarts the global stream at its saved seed: pass 2's
-      // step noise continues pass 1's through a seed drawn from it.
-      StepNoiseSeed := cardinal(Random(High(integer)));
-      StartHighResPass(Latents, Width, Height, HighResWidth, HighResHeight,
-        Seed, Image);
-      FirstPassStats := FImageStats;
-      // Encoded (the latent mean) before pass 2 builds its UNet.
-      try
-        EncodeImageLatents(Image, HighResWidth, HighResHeight, ImageLatents,
-          nil);
-      finally
-        ReleaseVaeEncoder();
-      end;
-      HighResImg2Img.SetImageLatents(ImageLatents);
-      RestartRandSeed(StepNoiseSeed);
-      FGeneratePassIndex := 1;
-      FGenerateStepOffset := PassStepCount;
-      FConditioner := HighResImg2Img;
-      Denoise(PromptEmbeds, HighResWidth, HighResHeight, StepCount, Latents);
-    end;
-    DecodeLatents(Latents, HighResWidth, HighResHeight, Image);
-    if Assigned(HighResImg2Img) then
-    begin
-      // Each pass clears the UNet and VAE phases it runs: pass 1's are added.
-      for Phase := sdphLoadUNet to sdphDecode do
+    try
+      // Both passes are planned first: a strength that leaves no step raises
+      // here. A conditioner may set its strength only in BeginDenoise.
+      if FConditioner = nil then
+        FGenerateStepCount := PlanSteps(StepCount, false, FPlainConditioner,
+          UseSigmaSchedule, Schedule, SigmaSchedule);
+      PassStepCount := FGenerateStepCount;
+      if Assigned(HighResImg2Img) then
       begin
-        FImageStats.PhaseMs[Phase] := FImageStats.PhaseMs[Phase] +
-          FirstPassStats.PhaseMs[Phase];
-        Inc(FImageStats.PhaseUploadBytes[Phase],
-          FirstPassStats.PhaseUploadBytes[Phase]);
-        Inc(FImageStats.PhaseDownloadBytes[Phase],
-          FirstPassStats.PhaseDownloadBytes[Phase]);
+        FGeneratePassCount := 2;
+        Inc(FGenerateStepCount, PlanSteps(StepCount, false, HighResImg2Img,
+          UseSigmaSchedule, Schedule, SigmaSchedule));
       end;
-      Inc(FImageStats.UNetPassCount, FirstPassStats.UNetPassCount);
-      Inc(FImageStats.UNetCachedPassCount,
-        FirstPassStats.UNetCachedPassCount);
-      Inc(FImageStats.ControlNetShallowRunCount,
-        FirstPassStats.ControlNetShallowRunCount);
+      if Assigned(InitialLatents) then
+      begin
+        Latents.ReSize(InitialLatents);
+        Latents.Copy(InitialLatents);
+      end
+      else MakeInitialLatents(Width, Height, Seed, Latents);
+      Denoise(PromptEmbeds, Width, Height, StepCount, Latents, UncondEmbeds);
+      if Assigned(HighResImg2Img) then
+      begin
+        // MakeInitialLatents restarts the global stream at its saved seed: pass 2's
+        // step noise continues pass 1's through a seed drawn from it.
+        StepNoiseSeed := cardinal(Random(High(integer)));
+        StartHighResPass(Latents, Width, Height, HighResWidth, HighResHeight,
+          Seed, Image);
+        FirstPassStats := FImageStats;
+        // Kept nets of the first size free their OpenCL memory before the
+        // highres nets build; the next run rebuilds them from the owners.
+        ReleaseSizeBoundNets();
+        // Encoded (the latent mean) before pass 2 builds its UNet.
+        try
+          EncodeImageLatents(Image, HighResWidth, HighResHeight, ImageLatents,
+            nil);
+        finally
+          ReleaseVaeEncoder();
+        end;
+        HighResImg2Img.SetImageLatents(ImageLatents);
+        RestartRandSeed(StepNoiseSeed);
+        FGeneratePassIndex := 1;
+        FGenerateStepOffset := PassStepCount;
+        FConditioner := HighResImg2Img;
+        Denoise(PromptEmbeds, HighResWidth, HighResHeight, StepCount, Latents);
+        // The kept highres UNet goes before the highres VAE decoder builds.
+        FreeAndNil(FUNet);
+      end;
+      DecodeLatents(Latents, HighResWidth, HighResHeight, Image);
+      if Assigned(HighResImg2Img) then
+      begin
+        // The kept highres decoder goes too: the next run is at the base size.
+        ReleaseSizeBoundNets();
+        // Each pass clears the UNet and VAE phases it runs: pass 1's are added.
+        for Phase := sdphLoadUNet to sdphDecode do
+        begin
+          FImageStats.PhaseMs[Phase] := FImageStats.PhaseMs[Phase] +
+            FirstPassStats.PhaseMs[Phase];
+          Inc(FImageStats.PhaseUploadBytes[Phase],
+            FirstPassStats.PhaseUploadBytes[Phase]);
+          Inc(FImageStats.PhaseDownloadBytes[Phase],
+            FirstPassStats.PhaseDownloadBytes[Phase]);
+        end;
+        Inc(FImageStats.UNetPassCount, FirstPassStats.UNetPassCount);
+        Inc(FImageStats.UNetCachedPassCount,
+          FirstPassStats.UNetCachedPassCount);
+        Inc(FImageStats.ControlNetShallowRunCount,
+          FirstPassStats.ControlNetShallowRunCount);
+      end;
+      DoPhase(sdphDone);
+    except
+      // The kept UNet and VAE nets may hold buffers of the failed calls.
+      on ENeuralOpenCLFailure do
+      begin
+        ReleaseSizeBoundNets();
+        {$IFDEF OpenCL}
+        FOpenCLFailureMark := OpenCLFailureCount();
+        {$ENDIF}
+        raise;
+      end;
     end;
-    DoPhase(sdphDone);
   finally
     if Assigned(HighResImg2Img) then FConditioner := nil;
     FGeneratePassIndex := 0;
@@ -114074,6 +114212,24 @@ begin
   if FHighResScale = 1 then exit;
   HighResWidth := HighResSide(Width, FHighResScale, VaeScaleFactor);
   HighResHeight := HighResSide(Height, FHighResScale, VaeScaleFactor);
+end;
+
+function TStableDiffusionPipeline.HighResPassStepCount(
+  StepCount: integer): integer;
+var
+  PassImg2Img: TStableDiffusionImg2Img;
+  UseSigmaSchedule: boolean;
+  Schedule: TNeuralIntegerArray;
+  SigmaSchedule: TNNetSigmaSchedule;
+begin
+  PassImg2Img := TStableDiffusionImg2Img.Create();
+  try
+    PassImg2Img.Strength := FHighResStrength;
+    Result := PlanSteps(StepCount, false, PassImg2Img, UseSigmaSchedule,
+      Schedule, SigmaSchedule);
+  finally
+    PassImg2Img.Free;
+  end;
 end;
 
 procedure TStableDiffusionPipeline.StartHighResPass(Latents: TNNetVolume;
@@ -116395,35 +116551,55 @@ begin
   SavedStrength := FStrength;
   Latents := TNNetVolume.Create();
   Pipeline.Conditioner := Self;
+  Pipeline.BeginOpenCLWatch();
   try
-    Pipeline.MakeInitialLatents(Width, Height, Seed, Latents);
-    if StartsFromImage() then
-      PassStepCount := ICLightStepCount(StepCount, FStrength)
-    else PassStepCount := StepCount;
-    Pipeline.Denoise(PromptEmbeds, Width, Height, PassStepCount, Latents);
-    if FHighResScale > 0 then
-    begin
-      HighResWidth := HighResSide(Width, FHighResScale,
-        FHighResMultiple);
-      HighResHeight := HighResSide(Height, FHighResScale,
-        FHighResMultiple);
-      Pipeline.StartHighResPass(Latents, Width, Height, HighResWidth,
-        HighResHeight, Seed, Image);
-      // Image has the highres size already: EncodeInitImage resizes nothing.
-      try
-        EncodeInitImage(Pipeline, Image, HighResWidth, HighResHeight);
-      finally
-        Pipeline.ReleaseVaeEncoder();
+    try
+      Pipeline.MakeInitialLatents(Width, Height, Seed, Latents);
+      if StartsFromImage() then
+        PassStepCount := ICLightStepCount(StepCount, FStrength)
+      else PassStepCount := StepCount;
+      Pipeline.Denoise(PromptEmbeds, Width, Height, PassStepCount, Latents);
+      if FHighResScale > 0 then
+      begin
+        HighResWidth := HighResSide(Width, FHighResScale,
+          FHighResMultiple);
+        HighResHeight := HighResSide(Height, FHighResScale,
+          FHighResMultiple);
+        Pipeline.StartHighResPass(Latents, Width, Height, HighResWidth,
+          HighResHeight, Seed, Image);
+        // Kept nets of the first size free their OpenCL memory first.
+        Pipeline.ReleaseSizeBoundNets();
+        // Image has the highres size already: EncodeInitImage resizes nothing.
+        try
+          EncodeInitImage(Pipeline, Image, HighResWidth, HighResHeight);
+        finally
+          Pipeline.ReleaseVaeEncoder();
+        end;
+        FStrength := FHighResStrength;
+        Pipeline.Denoise(PromptEmbeds, HighResWidth, HighResHeight,
+          ICLightStepCount(StepCount, FHighResStrength), Latents);
+        // The kept highres UNet goes before the highres VAE decoder builds.
+        Pipeline.ReleaseSizeBoundNets();
+        Width := HighResWidth;
+        Height := HighResHeight;
       end;
-      FStrength := FHighResStrength;
-      Pipeline.Denoise(PromptEmbeds, HighResWidth, HighResHeight,
-        ICLightStepCount(StepCount, FHighResStrength), Latents);
-      Width := HighResWidth;
-      Height := HighResHeight;
+      Pipeline.DecodeLatents(Latents, Width, Height, Image);
+      // The kept highres decoder goes too: the next run is at the base size.
+      if FHighResScale > 0 then Pipeline.ReleaseSizeBoundNets();
+      Pipeline.DoPhase(sdphDone);
+    except
+      // The kept UNet and VAE nets may hold buffers of the failed calls.
+      on ENeuralOpenCLFailure do
+      begin
+        Pipeline.ReleaseSizeBoundNets();
+        {$IFDEF OpenCL}
+        Pipeline.FOpenCLFailureMark := OpenCLFailureCount();
+        {$ENDIF}
+        raise;
+      end;
     end;
-    Pipeline.DecodeLatents(Latents, Width, Height, Image);
-    Pipeline.DoPhase(sdphDone);
   finally
+    Pipeline.EndOpenCLWatch();
     FStrength := SavedStrength;
     SetInitLatents(nil);
     Pipeline.Conditioner := SavedConditioner;

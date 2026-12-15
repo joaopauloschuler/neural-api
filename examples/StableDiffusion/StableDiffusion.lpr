@@ -245,7 +245,7 @@ type
 const
   PhaseNames: array[TStableDiffusionPipelinePhase] of string = (
     'loading the text encoder', 'encoding the prompt', 'loading the UNet',
-    'denoising', 'loading the VAE decoder', 'decoding', 'done');
+    'denoising', 'loading the VAE', 'decoding', 'done');
   PhaseRowNames: array[TStableDiffusionPipelinePhase] of string = (
     'load text encoder', 'encode prompt', 'load UNet', 'denoise', 'load VAE',
     'VAE decode', 'done');

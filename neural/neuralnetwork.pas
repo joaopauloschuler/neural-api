@@ -151785,7 +151785,7 @@ begin
   for SlotPos := 0 to MaxSlotPos do FOpenCLOutputSlots[SlotPos] := nil;
   for SlotPos := 0 to MaxSlotPos do
   begin
-    FOpenCLOutputSlots[SlotPos] := FDotProductKernel.CreateBuffer(
+    FOpenCLOutputSlots[SlotPos] := FDotProductKernel.TryCreateBuffer(
       CL_MEM_READ_WRITE, FOpenCLOutputPlan.SlotBytes[SlotPos]);
     if not Assigned(FOpenCLOutputSlots[SlotPos]) then
     begin
