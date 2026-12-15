@@ -42,6 +42,7 @@
   <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
   <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
   <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
+  <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -58,6 +59,7 @@
     <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
     <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
     <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+    <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
     <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
   </nav>
 
@@ -174,6 +176,13 @@
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-classifiers" href="#classifiers">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Classifiers</span>
+              <span class="home-tile-description">Teach a model to sort your pictures into classes.</span>
             </span>
           </a>
         </div>
@@ -965,6 +974,114 @@
       </div>
     </section>
 
+    <!-- ============================== Classifiers ============================== -->
+    <section class="screen screen-classifiers" id="screen-classifiers" data-screen="classifiers" data-screen-title="Classifiers" aria-labelledby="classifiers-heading" hidden>
+      <div class="screen-wide">
+        <div class="classifiers-head">
+          <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Classifiers</h1>
+          <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Train a new classifier</a>
+          <a class="btn btn-outline-secondary btn-sm" id="classifiers-back-link" href="#classifiers" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to classifiers</a>
+        </div>
+
+        <div id="classifiers-lists">
+          <p class="alert alert-secondary" id="classifiers-lists-note" role="status" hidden></p>
+          <section class="classifiers-block" id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
+            <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
+            <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
+            <div class="table-responsive classifiers-table-box" id="classifiers-dataset-table-box" hidden>
+              <table class="table classifiers-table" aria-labelledby="classifiers-datasets-heading">
+                <thead><tr><th scope="col">Name</th><th scope="col">From</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Pictures</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <tbody id="classifiers-dataset-list"></tbody>
+              </table>
+            </div>
+            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures.</p>
+            <p class="recent-note">Every dataset is kept on this computer until you delete it.</p>
+          </section>
+          <!-- The Training jobs (C5) and Trained models (C6) lists of tasklist.md come here. -->
+        </div>
+
+        <div id="classifiers-new" hidden>
+          <ol class="classifiers-steps" aria-label="Steps">
+            <li aria-current="step"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
+            <li><span class="classifiers-step-number" aria-hidden="true">2</span> Network</li>
+            <li><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
+          </ol>
+          <p class="form-text classifiers-steps-note">Steps 2 and 3 come in a later version of this program. For now, step 1 saves your pictures as a dataset.</p>
+
+          <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
+            <div data-show-when="empty reading">
+              <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
+              <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
+                <input type="file" id="classifiers-folder" webkitdirectory multiple hidden>
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+                <p class="file-choice-text" id="classifiers-folder-hint">Drop a folder here. Each folder inside it is one class; its name is the class name.</p>
+                <button type="button" class="btn btn-outline-primary" id="classifiers-choose" aria-describedby="classifiers-choose-reason">Choose a folder</button>
+                <div class="disabled-reason" id="classifiers-choose-reason"></div>
+              </div>
+              <p class="file-choice-status" id="classifiers-read-status" role="status"></p>
+              <div class="form-error" id="classifiers-drop-error" role="alert"></div>
+            </div>
+
+            <div data-show-when="chosen sending">
+              <h2 class="classifiers-found" id="classifiers-found-heading" tabindex="-1"></h2>
+              <p class="classifiers-found-summary" id="classifiers-found-summary"></p>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-found-heading">
+                  <thead><tr><th scope="col">Class (folder name)</th><th scope="col" class="text-end">Pictures</th></tr></thead>
+                  <tbody id="classifiers-class-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-left-out" aria-label="Left out"></ul>
+              <button type="button" class="text-button" id="classifiers-choose-other" data-show-when="chosen">Choose another folder</button>
+              <div class="mb-3 mt-3">
+                <label class="form-label" for="classifiers-name">Dataset name</label>
+                <input type="text" class="form-control" id="classifiers-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-name-hint">
+                <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
+              </div>
+              <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
+              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
+              <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div>
+                  <strong id="classifiers-send-error-title"></strong>
+                  <span id="classifiers-send-error-text"></span>
+                </div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-send-note" role="status" hidden></p>
+              <div data-show-when="chosen">
+                <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-save" aria-describedby="classifiers-save-reason">Save the pictures</button>
+                <div class="disabled-reason" id="classifiers-save-reason"></div>
+              </div>
+              <div class="progress-panel" data-show-when="sending">
+                <div class="progress-caption"><span id="classifiers-send-text"></span><span id="classifiers-send-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Sending progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-send-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-stop" aria-describedby="classifiers-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-stop-reason"></div>
+              </div>
+            </div>
+
+            <div data-show-when="saved">
+              <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-saved-heading">
+                  <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                  <tbody id="classifiers-result-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
+              <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
+              <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
+              <p class="result-note">Training a classifier on this dataset comes in a later version of this program.</p>
+              <div class="result-actions">
+                <a class="btn btn-primary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Checkpoints ============================== -->
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
@@ -1478,6 +1595,20 @@
   </li>
 </template>
 
+<template id="tpl-dataset-row">
+  <tr data-dataset-id="" data-dataset-state="">
+    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
+    <td data-field="source"></td>
+    <td class="text-end" data-field="classes"></td>
+    <td class="text-end" data-field="pictures"></td>
+    <td data-field="added"></td>
+    <td class="classifiers-row-actions">
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <div class="disabled-reason" data-field="delete-reason"></div>
+    </td>
+  </tr>
+</template>
+
 <template id="tpl-image-size-option">
   <input type="radio" class="btn-check" name="image-size" id="" value="" data-width="" data-height="">
   <label class="btn btn-outline-secondary" for=""><span class="size-shape" aria-hidden="true"></span><span data-field="name"></span><small data-field="pixels"></small></label>
@@ -1523,5 +1654,6 @@
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>
 <script src="js/transcribe.js"></script>
+<script src="js/classifiers.js"></script>
 </body>
 </html>

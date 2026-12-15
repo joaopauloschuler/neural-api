@@ -3,7 +3,7 @@
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
 Speed and memory, the shared task screen component, the shared file choice,
-picture choice and sound file, the shared picture screen, and the Speak, Image, Music, Image Enlarge, Cut Out and Transcribe screens. What the page shows and its wording are in
+picture choice and sound file, the shared picture screen, the Speak, Image, Music, Image Enlarge, Cut Out and Transcribe screens, and the Classifiers screen. What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
 folder.
@@ -25,6 +25,7 @@ folder.
 - [Image Enlarge](#image-enlarge)
 - [Cut Out](#cut-out)
 - [Transcribe](#transcribe)
+- [Classifiers](#classifiers)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
@@ -38,7 +39,7 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (the uploads of the file choice). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller. Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (the uploads of the file choice). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller (one aborted already sends nothing; the listener on it is removed when the request ends). Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
 | `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
@@ -617,6 +618,30 @@ settings writes the language and selects the model when it is on disk;
 `#transcribe-reuse-note` says that the sound is not kept. A row
 (`tpl-transcript-row`) shows the name, `info.preview` and the length.
 
+## Classifiers
+
+`client/js/classifiers.js` (loaded last; [`DESIGN.md`](../DESIGN.md)
+"Classifiers") runs `#classifiers` (the Datasets list) and `#classifiers/new`
+(step 1 "Pictures"); the route picks the view on `webui:route`. It is not a
+task screen: no model, no job.
+
+| Part | Does |
+| --- | --- |
+| Datasets list | `GET /api/datasets` when the screen or a view shows, after a save, a Delete or a cut send, and after `webui:server-restart` while the screen shows; each call queues one more request after the one on its way, so a list asked for after a change never comes from a request sent before it (no polling; a failure before the first answer is asked again every 5 s while the screen shows). Rows `tpl-dataset-row`; Delete asks through `webui.confirm`, then `DELETE /api/datasets/<id>`; `in_use` disables it through `webui.setDisabledReason` (key `in-use`, the row's own reason element). The reply's `limits` serve step 1 |
+| Reading a folder | `<input webkitdirectory>`: each file's `webkitRelativePath` ("folder/class/file") gives its place. A drop: `DataTransferItem.webkitGetAsEntry()` during the drop event (the one dropped item must be a directory), then `createReader().readEntries` until an empty batch, through every level; a file entry's `File` is read only when it is sent. `getAsFileSystemHandle` (Chromium only) is not used: `webkitGetAsEntry` reads the same folder in Chromium, Firefox and Safari. `sortFolder` sorts the files into classes (sub-folders, by name in code-unit order), pictures directly in the folder, deeper pictures and files that are not pictures (by name ending) |
+| The plan | `planFolder(folder, limits)`: the classes to send, the left-out sentences and the refusal of the whole folder from the server's `limits` (with `limits` null, before the first answer, only the page's own rules; Save then waits with its reason); the class and dataset name rule is the server's (`webui.fileChoice.displayName` for the forbidden characters, characters counted as code points) |
+| Sending | `POST /api/datasets` (name, class names in table order; never aborted, so a Stop meanwhile deletes the dataset once its id arrives), then one picture at a time `POST /api/datasets/pictures/<id>/<class pos>?max_side=64` with `webui.api.postFile` (the server has one picture slot; a 429 is tried again 3 times, 1 s apart). Each picture: `webui.imageChoice.readPicture(file, false)` (upright bitmap, without the read of the first bytes) and `webui.imageChoice.shrunkPng(bitmap, 64)` (a PNG at most 64 on its long side, never enlarged); the next picture is shrunk while one is on its way. A picture the browser cannot open, or a 400 refusal of the upload kind (`not_an_image`, ...), is counted and named; `dataset_full` ends the sending and finishes with the pictures sent; any other failure ends it. The stop flag is checked before each picture request, after the picture is shrunk and after a 429 wait. Then `POST /api/datasets/<id>/finish` (no time limit, not abortable: Stop is disabled meanwhile) and the result from its reply. Stop and failures abort the picture request on its way (`AbortController`) and `DELETE` the unfinished dataset, asked again on 409 `dataset_busy` up to 6 times, 0.5 s apart |
+| A cut send | A `webui:route` away from `#classifiers/new` during a send ends it and deletes the dataset; during the finish the send goes on and its outcome goes to `#classifiers-lists-note`. `pagehide` sends the `DELETE` with `keepalive` (not during the finish). Nothing is kept for the next load: what a reload leaves is the list's "Not finished" row, which the server removes after an hour |
+
+Reused, not copied: `webui.imageChoice.readPicture` and `.shrunkPng`, which
+shares `scaledCanvas` with the preview and the thumbnail and the PNG writing
+(`canvasToPng`) with `.fileToSend`; `webui.fileChoice.isFileDrag`,
+`.displayName` and `.wireFileDrop` (the drag highlight and drop, shared with the
+file choice; with its refusal callback every file drag on the shown screen is
+kept from the browser); the file choice's CSS classes for the drop area; `webui.confirm`,
+`setDisabledReason`, `setProgress`, `formatEta`, `estimateSecondsLeft`,
+`tooLongReason`, `announce`, `setAlertText`.
+
 ## File choice (`client/js/file-choice.js`)
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
@@ -658,7 +683,10 @@ focus. `sourceBody()` resolves `{output: {kind, id}}`, or uploads
 waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
 `{upload, name}` (`name` only when the file name is one the server takes for
 display). The shared CSS classes are `file-choice-drop`, `-empty`, `-icon`,
-`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.displayName(fileName)`
+`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop)` is the
+drag highlight (`data-drop-over`) and drop of every file choice and of the Classifiers screen;
+without `onRefusedDrop` a drag that is not accepted is left to the browser, as before.
+`webui.fileChoice.displayName(fileName)`
 is that name rule (1 to 255 characters, none of the control or text-direction
 characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`
 the drag rule; Chat uses both.
@@ -692,13 +720,16 @@ is read, the browser cannot open it, file size, pixels, `shapeText`. A paste
 takes an `image/` file. `sourceBody()` uploads with `POST /api/uploads`.
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
 the screens' own checks (the actions on a result). The choice's own steps are shared
-there too, for Chat: `.readPicture(file)` (a promise of `{isSentAsIs, bitmap}`,
-the bitmap upright), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
+there too, for Chat: `.readPicture(file, isSendingFile)` (a promise of `{isSentAsIs, bitmap}`,
+the bitmap upright; `isSendingFile` false skips the 64 KB read that decides `isSentAsIs`; a
+failed read closes a bitmap that was made), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
-drawn from the bitmap), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+drawn from the bitmap), `.shrunkPng(bitmap, sideMax)` (a promise of a PNG of
+the bitmap at most `sideMax` pixels on its long side, never enlarged; the
+Classifiers screen's 64 × 64 pictures), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
 px on the long side, drawn over white, quality 0.8: about 3 KB) and
-`.unreadableText(name)`. The preview and the thumbnail share one scaling
-routine (`scaledCanvas`).
+`.unreadableText(name)`. The preview, the thumbnail and `.shrunkPng` share one
+scaling routine (`scaledCanvas`, with `imageSmoothingQuality` `high`).
 
 `webui.createCompareView(prefix, resultWord)` shows an output in
 `<prefix>-result-image` with its `input_url` in `<prefix>-input-image` over

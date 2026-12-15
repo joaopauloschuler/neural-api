@@ -1777,8 +1777,9 @@ waits for it). The server decodes it with `DecodeUploadedImage` (the checks of
 [`SECURITY.md`](SECURITY.md#uploaded-images)), shrinks it to a longest side of
 `max_side` (16 to 1024; default and ceiling 1024) with `ResizeImagePIL`
 (bilinear, PIL's rounding) when it is larger, and writes its own PNG as
-`training/<nnn>/<next number>.png`. A page that shrank the picture already
-sends no `max_side`. An unknown, ready or broken dataset is refused before
+`training/<nnn>/<next number>.png`. The Classifiers page shrinks each picture
+to fit 64 × 64 itself and sends `max_side=64` too, so the server never stores a
+side above 64 for it. An unknown, ready or broken dataset is refused before
 the picture is decoded.
 
 Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,

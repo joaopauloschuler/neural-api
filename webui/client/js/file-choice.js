@@ -26,6 +26,42 @@
     return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
   }
 
+  // Files dragged over screen light up dropArea and a drop calls onDrop(event) while isAccepting();
+  // with onRefusedDrop every file drag on the shown screen is kept from the browser, else only taken ones.
+  function wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop) {
+    ['dragenter', 'dragover'].forEach(function (eventName) {
+      screen.addEventListener(eventName, function (event) {
+        if (!isFileDrag(event)) {
+          return;
+        }
+        if (isAccepting()) {
+          event.preventDefault();
+          dropArea.setAttribute('data-drop-over', 'true');
+        } else if (onRefusedDrop) {
+          event.preventDefault();
+        }
+      });
+    });
+    screen.addEventListener('dragleave', function (event) {
+      if (!event.relatedTarget || !screen.contains(event.relatedTarget)) {
+        dropArea.removeAttribute('data-drop-over');
+      }
+    });
+    screen.addEventListener('drop', function (event) {
+      dropArea.removeAttribute('data-drop-over');
+      if (!isFileDrag(event)) {
+        return;
+      }
+      if (isAccepting()) {
+        event.preventDefault();
+        onDrop(event);
+      } else if (onRefusedDrop) {
+        event.preventDefault();
+        onRefusedDrop(event);
+      }
+    });
+  }
+
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
   // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
   function createFileChoice(config) {
@@ -234,25 +270,8 @@
       fileInput.value = '';
     });
     // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
-    ['dragenter', 'dragover'].forEach(function (eventName) {
-      config.screen.addEventListener(eventName, function (event) {
-        if (isAccepting() && isFileDrag(event)) {
-          event.preventDefault();
-          drop.setAttribute('data-drop-over', 'true');
-        }
-      });
-    });
-    config.screen.addEventListener('dragleave', function (event) {
-      if (!event.relatedTarget || !config.screen.contains(event.relatedTarget)) {
-        drop.removeAttribute('data-drop-over');
-      }
-    });
-    config.screen.addEventListener('drop', function (event) {
-      drop.removeAttribute('data-drop-over');
-      if (isAccepting() && isFileDrag(event)) {
-        event.preventDefault();
-        choose(event.dataTransfer.files[0]);
-      }
+    wireFileDrop(config.screen, drop, isAccepting, function (event) {
+      choose(event.dataTransfer.files[0]);
     });
     // A pasted file of config.pasteType while the screen shows.
     if (config.pasteType) {
@@ -295,5 +314,5 @@
   }
 
   webui.createFileChoice = createFileChoice;
-  webui.fileChoice = { displayName: displayName, isFileDrag: isFileDrag };
+  webui.fileChoice = { displayName: displayName, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop };
 })();

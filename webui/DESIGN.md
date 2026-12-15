@@ -10,7 +10,7 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All nine screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | All ten screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
@@ -22,6 +22,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those six screens; see `docs/CLIENT.md` "Task screens" |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge and Cut Out, one picture in and one picture out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
+| `client/js/classifiers.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); see `docs/CLIENT.md` "Classifiers" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -38,7 +39,8 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-The six `.home-tile` elements are fixed, not repeated: keep them, set their state.
+The eight `.home-tile` elements are fixed, not repeated: keep them, set their state
+(`#home-tile-classifiers` has no state: it needs no model).
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -51,6 +53,7 @@ The JavaScript never toggles classes for visibility.
 | `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
+| `data-state` on `#classifiers-pictures` | `data-show-when="a b"` | `empty` `reading` `chosen` `sending` `saved` |
 
 A child without `data-show-in` / `data-show-when` is always visible.
 Elements that the JavaScript hides for other reasons use the `hidden` attribute.
@@ -77,6 +80,7 @@ The item id goes in the attribute named in the table.
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
+| `tpl-dataset-row` | `#classifiers-dataset-list` (a table body) | `data-dataset-id`, `data-dataset-state` (`ready`, `receiving`, `broken`) |
 | `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
 | `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
 
@@ -96,7 +100,9 @@ A disabled submit button always has a sentence in its reason element
 `#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
 `#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
-`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`). Empty the reason element when the button is enabled.
+`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`, the Classifiers screen's
+`#classifiers-choose-reason`, `#classifiers-save-reason`, `#classifiers-stop-reason`
+and each dataset row's `classifiers-dataset-<id>-delete-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -121,7 +127,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#classifiers`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -183,7 +189,9 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 ## Home (`#screen-home`)
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
-`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe` are links to the screens. `data-state` on each tile:
+`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe`,
+`#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Classifiers",
+"Teach a model to sort your pictures into classes.") has no `data-state` and no status line. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
@@ -583,7 +591,7 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 ## Image Enlarge (`#screen-enlarge`)
 
 No settings: choose an image, press Enlarge. The screen title and the Home
-tile say "Image Enlarge"; the navigation link says "Enlarge" (nine links fit
+tile say "Image Enlarge"; the navigation link says "Enlarge" (ten links fit
 the phone tab bar only with short words).
 
 | Element | Shows / sends |
@@ -634,8 +642,8 @@ sound file, press Transcribe, read the text. The server part is
 ([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
 say "Transcribe" (tile text "Turn speech into text."); the navigation link
 says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
-"Save text" (nine links fit the phone tab bar only with short words:
-"Transcribe" needs about 58 px, a phone tab has 40 to 45 px).
+"Save text" (ten links fit the phone tab bar only with short words:
+"Transcribe" needs about 58 px, a phone tab has 36 to 45 px).
 
 | Element | Shows / sends |
 | --- | --- |
@@ -675,7 +683,7 @@ out, get the same picture with its background removed. The server part is
 `POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
 download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
 Home tile say "Cut Out" (tile text "Remove the background of an image.");
-the navigation link says "Cut" with a scissors icon (nine links fit the phone
+the navigation link says "Cut" with a scissors icon (ten links fit the phone
 tab bar only with short words). The ids and
 the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 
@@ -730,6 +738,140 @@ Every compare view, card picture and chosen-picture preview lies over a
 checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a
 transparent picture (a cut-out, an enlarged cut-out, a cut-out chosen for an
 edit) shows its transparency in both colour themes; an opaque picture covers it.
+
+## Classifiers (`#screen-classifiers`)
+
+Where the user trains an image classifier: a model that sorts pictures into
+classes. The page says **class** for a picture category (the server and
+`docs/API.md` say category) and **model** for the trained network. The
+navigation link says "Train" with a tag icon (ten links fit the phone tab bar
+only with short words); the screen title and the Home tile say "Classifiers".
+The server part is "Datasets" in [`docs/API.md`](docs/API.md#datasets). For now
+the screen holds the Datasets list and step 1 of a new classifier; the
+Training jobs list (C5) and the Trained models list (C6) of `tasklist.md` come
+below the Datasets list, and there is no "Train with it" button until step 3
+exists (C5).
+
+Two views, chosen by the route: `#classifiers` the lists, `#classifiers/new`
+step 1 (`#classifiers-lists` and `#classifiers-new`, one `hidden`). Moving
+between them puts the focus on the `h1`.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#classifiers-heading` | "Classifiers"; "Train a new classifier" in the step view |
+| `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); one shows per view |
+| `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
+| `#classifiers-datasets-heading`, `#classifiers-datasets-count` | "Datasets" and "2 ready · 1 not finished · 1 broken" (only the parts above 0) |
+| `#classifiers-datasets-error` | `role="alert"`: "The list of datasets could not be read: " and the server's sentence; a refused Delete's sentence |
+| `#classifiers-dataset-table-box`, `#classifiers-dataset-list` | Table "Name", "From", "Classes", "Pictures", "Added", newest first: rows `tpl-dataset-row`. "From" is "Your folder" (later "Hugging Face", "Well-known set"); "Added" is "today", "yesterday" or the date ("Dec 12, 2026") |
+| `#classifiers-datasets-empty` | "No datasets yet. Press "Train a new classifier" and choose a folder of pictures." |
+
+Row (`tpl-dataset-row`): the name, under it `data-field="state"` for a
+dataset that is not ready ("Not finished: sending its pictures stopped
+before the end, so it cannot be used. Delete it now, or leave it: the program
+deletes it by itself an hour after its last picture." / the server's broken
+sentence "This dataset could not be finished,
+so it cannot be used. Delete it, then send the pictures again."), and
+`data-action="delete"` "Delete" (the dataset's name follows, visually hidden).
+Delete asks "Delete this dataset?", 'The 3,412 pictures of "leaves" are deleted
+from this computer.'; after it the focus goes to the next row's Delete, else
+the Datasets heading, and 'Dataset "leaves" deleted.' is announced. While a
+training uses the dataset (`in_use`, from C3 on) Delete is disabled with "A
+training that is running or waiting uses this dataset."; while its request
+runs, with "Deleting this dataset…"
+
+**Step 1 "Pictures"** (`#classifiers-new`): the step row "1 Pictures · 2
+Network · 3 Train" (an `ol`, step 1 `aria-current="step"`; steps 2 and 3 are
+plain text, not links) and under it "Steps 2 and 3 come in a later version of
+this program. For now, step 1 saves your pictures as a dataset."
+`#classifiers-pictures` carries the state:
+
+| State | Shows |
+| --- | --- |
+| `empty` | `#classifiers-drop` (the file choice's classes), "Drop a folder here. Each folder inside it is one class; its name is the class name." and `#classifiers-choose` "Choose a folder" (opens `#classifiers-folder`, `webkitdirectory`). A browser without folder input: the button is disabled with "This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari." A folder dropped anywhere on the screen is read; a drop the browser gives no folder access for: "This browser does not give the page a dropped folder. Press "Choose a folder" instead."; files or several folders: "Drop one folder: the folder that holds a folder for each class."; an empty folder: "The folder holds no files. Choose the folder that holds a folder for each class." (`#classifiers-drop-error`, `role="alert"`) |
+| `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
+| `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
+| `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
+| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), "Training a classifier on this dataset comes in a later version of this program.", `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" |
+
+The folder rules, all in the page: each sub-folder of the chosen folder is a
+class named after it; a picture is a file whose name ends in .png, .jpg,
+.jpeg, .jfif, .gif, .bmp, .webp, .avif, .tif, .tiff, .heic or .heif. Left out,
+each with its sentence in `#classifiers-left-out`:
+
+- a class with fewer than 2 pictures: 'The folder "notes" is left out: it
+  holds 1 picture, and a class needs at least 2.'; a sub-folder without
+  pictures (empty, or only other files): 'The folder "notes" is left out: it
+  holds no pictures.' (an empty sub-folder is seen only in a drop: a chosen
+  folder's file list leaves it out);
+- a class name the server would refuse: over 100 characters, or holding
+  control characters or text-direction marks ("... Rename the folder to use
+  it."), or equal to another once the spaces at its ends are removed;
+- pictures directly in the chosen folder: '3 pictures directly in "leaves" are
+  left out: only pictures inside a class folder are used.';
+- pictures one level deeper or more: "12 pictures in folders inside the class
+  folders are left out: only pictures directly inside a class folder are used.
+  If the classes are one level down, choose that folder.";
+- files that are not pictures: '4 files that are not pictures are left out:
+  "notes.txt", ".DS_Store", "data.csv" and 1 more.'
+
+The table and the left-out sentences show at once, even before the server's
+limits are known. Save the pictures is disabled, with the reason, in this
+order: fewer than 2 classes with 2 or more pictures ("A classifier
+needs at least 2 classes with 2 or more pictures each, and this folder has 1.
+Choose a folder with a sub-folder of pictures for each class."); more classes
+or pictures than the server's limits (`categories_max`, `pictures_max` of `GET
+/api/datasets`: "This folder has 1,001 classes; this program takes at most
+1,000. Choose a folder with fewer sub-folders.", "The classes of this folder
+hold 130,000 pictures; this program keeps at most 120,000 in one dataset.
+Choose a folder with fewer pictures."); the limits are not known yet ("The
+program's limits for datasets are not known yet, so the pictures wait. Wait
+until the program has answered.", or with the list's failure sentence and "The
+page asks again every few seconds."; it does, every 5 s while the screen
+shows); 20 datasets kept ("This program keeps at
+most 20 datasets, and there are 20. Delete a dataset you no longer need on the
+Classifiers screen, then try again."); the name: "Type a name for the
+dataset.", "The dataset name has 81 characters; the limit is 80. Shorten it.",
+"The dataset name may not hold line breaks, control characters or
+text-direction marks."
+
+Sending: the page makes the dataset (`POST /api/datasets`), then sends picture
+after picture, each read by the browser and shrunk to fit in 64 × 64 pixels
+(owner's decision for the first version; a picture keeps its shape, so 300 ×
+200 is stored as 64 × 43), with `max_side=64` too, then finishes the dataset.
+"Sending 340 pictures." is announced at the start and 'The dataset "leaves" is
+saved: 6 classes, 3,400 pictures.' at the end, when the focus goes to the
+saved heading. A picture the browser cannot open, or the server refuses as not
+an image, is not taken ("healthy/x.jpg: this browser cannot open it as a
+picture.", or the server's sentence) and the send goes on. A class that keeps
+fewer than 2 pictures is left out by the server: 'The class "x" is left out:
+the program took 1 picture of it, and a class needs at least 2.' Stop ends the
+send, deletes the unfinished dataset (a Stop while the dataset is being made
+waits for its id; a picture being written makes the server refuse the delete
+for a moment, so it is asked again up to 6 times, 0.5 s apart) and shows
+"Sending stopped. The pictures sent so far were deleted."
+(`#classifiers-send-note`); the choice stays. Any
+other failure (lost contact, `dataset_broken`, a deleted or removed dataset)
+shows `#classifiers-send-error`, "The pictures were not saved." and the
+server's sentence, and deletes the unfinished dataset too. When that delete
+fails: "The pictures sent so far were not deleted. It could not be deleted now;
+the program deletes it by itself an hour after its last picture, and until then
+it shows as "Not finished" in the list of datasets." When too few
+classes keep 2 pictures at the finish: "Fewer than 2 classes kept 2 or more
+pictures that the program could take. Choose a folder with more pictures." A
+dataset that reaches the server's picture or byte limit is finished with the
+pictures sent, and the rest is named among the left-out lines with the
+server's sentence. Leaving step 1 (another route) during a send ends it and
+deletes the dataset (`#classifiers-lists-note` says so); during "Finishing the
+dataset" the finish goes on and its outcome shows in that note. Reloading or
+closing the page during a send asks the server to delete the dataset (best
+effort, not during the finish); whatever is left is the "Not finished" row
+with its sentence and Delete, and the server removes it after an hour.
+A file or folder dropped on the screen while it cannot be taken (the lists
+view, reading, sending, saved) never makes the browser leave the page; the
+reason is announced: 'To use a folder of pictures, press "Train a new
+classifier" first.', "Wait until the folder has been read.", "Wait until the
+pictures have been sent.", 'Press "Save another folder" first.'
 
 ## Checkpoints (`#screen-checkpoints`)
 

@@ -592,11 +592,12 @@
         controller.abort();
       }, timeoutMs);
     }
+    function onCallerAbort() {
+      controller.abort();
+    }
     if (controller && callerSignal) {
       init.signal = controller.signal;
-      callerSignal.addEventListener('abort', function () {
-        controller.abort();
-      });
+      callerSignal.addEventListener('abort', onCallerAbort);
     }
     // The caller's abort is neither lost contact nor a slow answer.
     function abortedError() {
@@ -607,7 +608,9 @@
       error.isAborted = true;
       return error;
     }
-    return window.fetch(path, init).then(function (response) {
+    // A signal aborted already sends nothing.
+    var fetched = abortedError() ? Promise.reject(abortedError()) : window.fetch(path, init);
+    return fetched.then(function (response) {
       setConnectionLost(false);
       return response.text().then(function (text) {
         var data = null;
@@ -645,6 +648,9 @@
       throw new ApiError(0, LOST_CONTACT_MESSAGE);
     }).finally(function () {
       window.clearTimeout(timeoutTimer);
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
     });
   }
 

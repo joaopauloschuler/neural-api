@@ -1,0 +1,1034 @@
+/*
+ * classifiers.js -- the Classifiers screen (#classifiers): the Datasets list
+ * (GET /api/datasets, Delete), and step 1 "Pictures" of a new classifier
+ * (#classifiers/new): a folder of the user's read in the page (one sub-folder
+ * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
+ * sent one at a time into a new dataset, then finished by the server.
+ * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+  var imageChoice = webui.imageChoice;
+
+  var NEW_ROUTE = 'new';
+  // Owner's decision for the first version: every picture is 64 x 64 for training.
+  var PICTURE_SIDE = 64;
+  var MIN_CLASS_PICTURES = 2;
+  // The server's categories_min, for the plan shown before GET /api/datasets has answered.
+  var MIN_CLASSES = 2;
+  var BUSY_RETRY_MS = 1000;
+  var BUSY_RETRIES_MAX = 3;
+  var NAMED_FILES_MAX = 3;
+  var LISTED_REFUSALS_MAX = 10;
+  // The server refuses a delete with dataset_busy while a picture is being written.
+  var DELETE_RETRY_MS = 500;
+  var DELETE_RETRIES_MAX = 6;
+  var LIST_RETRY_MS = 5000;
+  // Picture files by name; one the browser cannot open is refused when it is read.
+  var PICTURE_NAME = /\.(png|jpe?g|jfif|gif|bmp|webp|avif|tiff?|heic|heif)$/i;
+  // Server refusals of one picture (as POST /api/uploads); the send goes on without it.
+  var PICTURE_REFUSAL_CODES = ['upload_empty', 'not_an_image', 'image_format_not_accepted', 'image_damaged',
+    'too_many_pixels'];
+  var NO_FOLDER_INPUT_TEXT = 'This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari.';
+  var NO_FOLDER_DROP_TEXT = 'This browser does not give the page a dropped folder. Press "Choose a folder" instead.';
+  var ONE_FOLDER_TEXT = 'Drop one folder: the folder that holds a folder for each class.';
+  var NO_FILES_TEXT = 'The folder holds no files. Choose the folder that holds a folder for each class.';
+  var SOURCE_WORDS = { folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
+
+  var screen = null;
+  var listReply = null;     // the last GET /api/datasets: {now_ms, datasets, limits}
+  var listError = '';
+  var listQueue = Promise.resolve();
+  var listRetryTimer = 0;
+  var folder = null;        // {name, classes: [{name, records}], strayCount, deeperCount, otherNames}
+  var plan = null;          // planFolder(folder) for the limits known
+  var send = null;          // the send in progress (startSend)
+  var readSerial = 0;
+
+  // ---------------------------------------------------------------- words
+
+  function count(number, singular, plural) {
+    return number.toLocaleString('en-US') + ' ' + (number === 1 ? singular : plural || singular + 's');
+  }
+
+  function quoted(text) {
+    return '"' + text + '"';
+  }
+
+  // "a, b and c", "a, b, c and 4 more".
+  function namedList(names, namedMax) {
+    var shown = names.slice(0, namedMax).map(quoted);
+    var restCount = names.length - shown.length;
+    if (restCount > 0) {
+      return shown.join(', ') + ' and ' + restCount.toLocaleString('en-US') + ' more';
+    }
+    return shown.length > 1 ? shown.slice(0, -1).join(', ') + ' and ' + shown[shown.length - 1] : shown.join('');
+  }
+
+  // "today", "yesterday", or the date, by the server's clock.
+  function addedText(addedMs, nowMs) {
+    var added = new Date(addedMs);
+    var dayMs = 24 * 60 * 60 * 1000;
+    var startOfToday = new Date(nowMs);
+    startOfToday.setHours(0, 0, 0, 0);
+    if (addedMs >= startOfToday.getTime()) {
+      return 'today';
+    }
+    if (addedMs >= startOfToday.getTime() - dayMs) {
+      return 'yesterday';
+    }
+    return added.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  // The refusal of a dataset or class name by the server's rule, '' when it is taken.
+  function nameProblem(name, charsMax) {
+    var trimmed = name.trim();
+    var charCount = Array.from(trimmed).length;
+    if (!trimmed) {
+      return 'empty';
+    }
+    if (charCount > charsMax) {
+      return 'long';
+    }
+    return webui.fileChoice.displayName(trimmed) === trimmed ? '' : 'characters';
+  }
+
+  // ---------------------------------------------------------------- reading a folder
+
+  // records: [{parts (path below the chosen folder), getFile()}]; sub-folders are the classes.
+  function sortFolder(folderName, records) {
+    var classByName = {};
+    var result = { name: folderName, classes: [], strayCount: 0, deeperCount: 0, otherNames: [] };
+    function classOf(className) {
+      if (!classByName[className]) {
+        classByName[className] = { name: className, records: [] };
+        result.classes.push(classByName[className]);
+      }
+      return classByName[className];
+    }
+    records.forEach(function (record) {
+      // Every sub-folder is a class, also one without pictures (it gets its left-out sentence).
+      if (record.isFolder || record.parts.length > 1) {
+        classOf(record.parts[0]);
+      }
+      if (record.isFolder) {
+        return;
+      }
+      var fileName = record.parts[record.parts.length - 1];
+      if (!PICTURE_NAME.test(fileName)) {
+        result.otherNames.push(fileName);
+      } else if (record.parts.length === 1) {
+        result.strayCount += 1;
+      } else if (record.parts.length > 2) {
+        result.deeperCount += 1;
+      } else {
+        classOf(record.parts[0]).records.push(record);
+      }
+    });
+    result.classes.sort(function (a, b) {
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+    result.classes.forEach(function (folderClass) {
+      folderClass.records.sort(function (a, b) {
+        return a.parts[1] < b.parts[1] ? -1 : a.parts[1] > b.parts[1] ? 1 : 0;
+      });
+    });
+    return result;
+  }
+
+  // The files of <input webkitdirectory>: webkitRelativePath is "folder/class/file".
+  function folderFromInput(files) {
+    var records = Array.prototype.map.call(files, function (file) {
+      var parts = (file.webkitRelativePath || file.name).split('/');
+      return {
+        folderName: parts.length > 1 ? parts[0] : '',
+        parts: parts.length > 1 ? parts.slice(1) : parts,
+        getFile: function () {
+          return Promise.resolve(file);
+        }
+      };
+    });
+    return sortFolder(records.length ? records[0].folderName : '', records);
+  }
+
+  // Every entry of a dropped directory; readEntries answers in batches until an empty one.
+  function directoryEntries(directory) {
+    var reader = directory.createReader();
+    var entries = [];
+    return new Promise(function (resolve, reject) {
+      function readBatch() {
+        reader.readEntries(function (batch) {
+          if (!batch.length) {
+            resolve(entries);
+            return;
+          }
+          entries = entries.concat(Array.prototype.slice.call(batch));
+          readBatch();
+        }, reject);
+      }
+      readBatch();
+    });
+  }
+
+  function walkDirectory(directory, parts, records) {
+    return directoryEntries(directory).then(function (entries) {
+      return Promise.all(entries.map(function (entry) {
+        var entryParts = parts.concat(entry.name);
+        if (entry.isDirectory) {
+          // An empty class folder still shows (with input webkitdirectory it is not listed at all).
+          if (!parts.length) {
+            records.push({ parts: entryParts, isFolder: true });
+          }
+          return walkDirectory(entry, entryParts, records);
+        }
+        records.push({
+          parts: entryParts,
+          getFile: function () {
+            return new Promise(function (resolve, reject) {
+              entry.file(resolve, reject);
+            });
+          }
+        });
+        return null;
+      }));
+    });
+  }
+
+  // The one folder of a drop as a FileSystemDirectoryEntry, or {problem}; read while the event lasts.
+  function droppedDirectory(event) {
+    var items = event.dataTransfer.items;
+    if (!items || !items.length || typeof items[0].webkitGetAsEntry !== 'function') {
+      return { problem: NO_FOLDER_DROP_TEXT };
+    }
+    var entries = Array.prototype.map.call(items, function (item) {
+      return item.kind === 'file' ? item.webkitGetAsEntry() : null;
+    }).filter(Boolean);
+    if (entries.length !== 1 || !entries[0].isDirectory) {
+      return { problem: ONE_FOLDER_TEXT };
+    }
+    return { directory: entries[0] };
+  }
+
+  // ---------------------------------------------------------------- the plan
+
+  // What is sent, what is left out and why, and the refusal of the whole folder ('' when none);
+  // limits null (the server has not answered): only the page's own rules are applied.
+  function planFolder(chosen, limits) {
+    var result = { classes: [], leftOut: [], pictureCount: 0, refusal: '' };
+    var takenNames = {};
+    var nameCharsMax = limits ? limits.category_name_chars_max : Infinity;
+    var categoriesMin = limits ? limits.categories_min : MIN_CLASSES;
+    chosen.classes.forEach(function (folderClass) {
+      var name = folderClass.name.trim();
+      var problem = nameProblem(folderClass.name, nameCharsMax);
+      var pictureCount = folderClass.records.length;
+      var start = 'The folder ' + quoted(folderClass.name) + ' is left out: ';
+      if (problem === 'long') {
+        result.leftOut.push(start + 'a class name may have at most ' + limits.category_name_chars_max +
+          ' characters. Rename the folder to use it.');
+      } else if (problem) {
+        result.leftOut.push(start + 'a class name may not hold line breaks, control characters or text-direction' +
+          ' marks. Rename the folder to use it.');
+      } else if (takenNames[name]) {
+        result.leftOut.push(start + 'its name is the same as ' + quoted(name) + ' once the spaces at its ends are' +
+          ' removed.');
+      } else if (!pictureCount) {
+        result.leftOut.push(start + 'it holds no pictures.');
+      } else if (pictureCount < MIN_CLASS_PICTURES) {
+        result.leftOut.push(start + 'it holds ' + count(pictureCount, 'picture') + ', and a class needs at least ' +
+          MIN_CLASS_PICTURES + '.');
+      } else {
+        takenNames[name] = true;
+        result.classes.push({ name: name, records: folderClass.records });
+        result.pictureCount += pictureCount;
+      }
+    });
+    if (chosen.strayCount) {
+      result.leftOut.push(count(chosen.strayCount, 'picture') + ' directly in ' + quoted(chosen.name) +
+        (chosen.strayCount === 1 ? ' is' : ' are') + ' left out: only pictures inside a class folder are used.');
+    }
+    if (chosen.deeperCount) {
+      result.leftOut.push(count(chosen.deeperCount, 'picture') + ' in folders inside the class folders ' +
+        (chosen.deeperCount === 1 ? 'is' : 'are') + ' left out: only pictures directly inside a class folder are' +
+        ' used. If the classes are one level down, choose that folder.');
+    }
+    if (chosen.otherNames.length) {
+      result.leftOut.push(count(chosen.otherNames.length, 'file') + ' that ' +
+        (chosen.otherNames.length === 1 ? 'is not a picture is' : 'are not pictures are') + ' left out: ' +
+        namedList(chosen.otherNames, NAMED_FILES_MAX) + '.');
+    }
+    var classCount = result.classes.length;
+    if (classCount < categoriesMin) {
+      result.refusal = 'A classifier needs at least ' + categoriesMin + ' classes with ' +
+        MIN_CLASS_PICTURES + ' or more pictures each, and this folder has ' + (classCount ? classCount : 'none') +
+        '. Choose a folder with a sub-folder of pictures for each class.';
+    } else if (!limits) {
+      return result;
+    } else if (classCount > limits.categories_max) {
+      result.refusal = 'This folder has ' + count(classCount, 'class', 'classes') + '; this program takes at most ' +
+        limits.categories_max.toLocaleString('en-US') + '. Choose a folder with fewer sub-folders.';
+    } else if (result.pictureCount > limits.pictures_max) {
+      result.refusal = 'The classes of this folder hold ' + count(result.pictureCount, 'picture') +
+        '; this program keeps at most ' + limits.pictures_max.toLocaleString('en-US') +
+        ' in one dataset. Choose a folder with fewer pictures.';
+    }
+    return result;
+  }
+
+  // ---------------------------------------------------------------- step 1: render
+
+  function pictures() {
+    return byId('classifiers-pictures');
+  }
+
+  function setStep(state) {
+    pictures().setAttribute('data-state', state);
+  }
+
+  function step() {
+    return pictures().getAttribute('data-state');
+  }
+
+  function limits() {
+    return listReply ? listReply.limits : null;
+  }
+
+  function showSendError(title, text) {
+    byId('classifiers-send-error').hidden = !title;
+    byId('classifiers-send-error-title').textContent = title || '';
+    byId('classifiers-send-error-text').textContent = text || '';
+  }
+
+  function showSendNote(text) {
+    var note = byId('classifiers-send-note');
+    note.hidden = !text;
+    webui.setTextIfChanged(note, text || '');
+  }
+
+  function fillList(listId, sentences) {
+    var list = byId(listId);
+    list.textContent = '';
+    sentences.forEach(function (sentence) {
+      var item = document.createElement('li');
+      item.textContent = sentence;
+      list.appendChild(item);
+    });
+  }
+
+  function fillRows(tbodyId, rows) {
+    var body = byId(tbodyId);
+    body.textContent = '';
+    rows.forEach(function (cells) {
+      var row = document.createElement('tr');
+      cells.forEach(function (text, cellPos) {
+        var cell = document.createElement(cellPos === 0 ? 'th' : 'td');
+        if (cellPos === 0) {
+          cell.scope = 'row';
+        } else {
+          cell.className = 'text-end';
+        }
+        cell.textContent = text;
+        row.appendChild(cell);
+      });
+      body.appendChild(row);
+    });
+  }
+
+  // The reason Save waits; '' when the pictures can go.
+  function saveReason() {
+    var datasetLimits = limits();
+    if (plan.refusal) {
+      return plan.refusal;
+    }
+    if (!datasetLimits) {
+      return 'The program\'s limits for datasets are not known yet, so the pictures wait. ' +
+        (listError ? listError + ' The page asks again every few seconds.' : 'Wait until the program has answered.');
+    }
+    if (listReply.datasets.length >= datasetLimits.datasets_max) {
+      return 'This program keeps at most ' + datasetLimits.datasets_max + ' datasets, and there are ' +
+        listReply.datasets.length + '. Delete a dataset you no longer need on the Classifiers screen, then try again.';
+    }
+    var name = byId('classifiers-name').value;
+    var problem = nameProblem(name, datasetLimits.name_chars_max);
+    if (problem === 'empty') {
+      return 'Type a name for the dataset.';
+    }
+    if (problem === 'long') {
+      return webui.tooLongReason('The dataset name', Array.from(name.trim()).length, datasetLimits.name_chars_max);
+    }
+    if (problem) {
+      return 'The dataset name may not hold line breaks, control characters or text-direction marks.';
+    }
+    return '';
+  }
+
+  function renderSaveReason() {
+    webui.setDisabledReason(byId('classifiers-save'), 'pictures', folder && plan ? saveReason() : true);
+  }
+
+  // The table of classes and the left-out sentences for the chosen folder and the known limits.
+  function renderPlan() {
+    if (!folder) {
+      renderSaveReason();
+      return;
+    }
+    plan = planFolder(folder, limits());
+    webui.setTextIfChanged(byId('classifiers-found-heading'), 'Found in the folder ' + quoted(folder.name));
+    webui.setTextIfChanged(byId('classifiers-found-summary'), count(plan.classes.length, 'class', 'classes') +
+      ' · ' + count(plan.pictureCount, 'picture'));
+    fillRows('classifiers-class-list', plan.classes.map(function (folderClass) {
+      return [folderClass.name, folderClass.records.length.toLocaleString('en-US')];
+    }));
+    fillList('classifiers-left-out', plan.leftOut);
+    renderSaveReason();
+  }
+
+  function setReadStatus(text) {
+    webui.setTextIfChanged(byId('classifiers-read-status'), text);
+  }
+
+  function showDropError(text) {
+    webui.setAlertText(byId('classifiers-drop-error'), text);
+  }
+
+  // A folder read: the table shows, the summary or the refusal is spoken, the focus goes on.
+  function takeFolder(chosen) {
+    setReadStatus('');
+    if (!chosen.classes.length && !chosen.strayCount && !chosen.otherNames.length) {
+      setStep('empty');
+      showDropError(NO_FILES_TEXT);
+      return;
+    }
+    folder = chosen;
+    plan = null;
+    showSendError('');
+    showSendNote('');
+    byId('classifiers-name').value = chosen.name;
+    setStep('chosen');
+    renderPlan();
+    var save = byId('classifiers-save');
+    webui.announce(plan.refusal || chosen.name + ': ' + count(plan.classes.length, 'class', 'classes') + ', ' +
+      count(plan.pictureCount, 'picture') + '.');
+    (save.disabled ? byId('classifiers-found-heading') : save).focus();
+  }
+
+  // records: a promise of the folder; a newer choice drops an older read.
+  function readFolder(folderPromise) {
+    if (send) {
+      return;
+    }
+    readSerial += 1;
+    var serial = readSerial;
+    showDropError('');
+    setReadStatus('Reading the folder…');
+    setStep('reading');
+    folderPromise.then(function (chosen) {
+      if (serial === readSerial) {
+        takeFolder(chosen);
+      }
+    }).catch(function (error) {
+      if (serial === readSerial) {
+        window.console.error('Classifiers: the folder could not be read', error);
+        clearFolder();
+        showDropError('The folder could not be read. Choose it again, or press "Choose a folder".');
+      }
+    });
+  }
+
+  function clearFolder() {
+    readSerial += 1;
+    folder = null;
+    plan = null;
+    setReadStatus('');
+    showDropError('');
+    showSendError('');
+    showSendNote('');
+    setStep('empty');
+    renderSaveReason();
+  }
+
+  // ---------------------------------------------------------------- step 1: sending
+
+  function datasetPath(datasetId) {
+    return '/api/datasets/' + encodeURIComponent(datasetId);
+  }
+
+  // A promise of {blob} or {problem}: the picture shrunk in the page; never rejects.
+  function preparePicture(item) {
+    return item.record.getFile().then(function (file) {
+      return imageChoice.readPicture(file, false);
+    }).then(function (picture) {
+      return imageChoice.shrunkPng(picture.bitmap, PICTURE_SIDE).finally(function () {
+        picture.bitmap.close();
+      });
+    }).then(function (blob) {
+      return { blob: blob };
+    }, function () {
+      return { problem: 'this browser cannot open it as a picture.' };
+    });
+  }
+
+  function wait(milliseconds) {
+    return new Promise(function (resolve) {
+      window.setTimeout(resolve, milliseconds);
+    });
+  }
+
+  function stoppedError() {
+    return new Error('stopped');
+  }
+
+  // One picture into its class; resolves 'sent', 'refused' or 'full' (the dataset reached a limit).
+  function postPicture(current, item, blob, retryCount) {
+    if (current.isStopped) {
+      return Promise.reject(stoppedError());
+    }
+    var path = '/api/datasets/pictures/' + encodeURIComponent(current.datasetId) + '/' + item.classPos +
+      '?max_side=' + PICTURE_SIDE;
+    return webui.api.postFile(path, blob, { signal: current.controller.signal }).then(function () {
+      return 'sent';
+    }, function (error) {
+      if (error.status === 400 && PICTURE_REFUSAL_CODES.indexOf(error.code) >= 0) {
+        current.refused.push(item.label + ': ' + error.message);
+        return 'refused';
+      }
+      // Another tab's picture holds the server's one picture slot for a moment.
+      if (error.status === 429 && retryCount < BUSY_RETRIES_MAX && !current.isStopped) {
+        return wait(BUSY_RETRY_MS).then(function () {
+          return postPicture(current, item, blob, retryCount + 1);
+        });
+      }
+      if (error.code === 'dataset_full') {
+        current.fullText = error.message;
+        return 'full';
+      }
+      throw error;
+    });
+  }
+
+  function renderSendProgress(current, sentPos) {
+    var total = current.queue.length;
+    var fraction = total ? sentPos / total : 0;
+    var elapsedMs = Date.now() - current.startedMs;
+    webui.setTextIfChanged(byId('classifiers-send-text'), sentPos < total
+      ? 'Sending picture ' + (sentPos + 1).toLocaleString('en-US') + ' of ' + total.toLocaleString('en-US')
+      : 'Finishing the dataset');
+    webui.setTextIfChanged(byId('classifiers-send-eta'), sentPos < total
+      ? webui.formatEta(webui.estimateSecondsLeft(elapsedMs, fraction)) : '');
+    webui.setProgress(byId('classifiers-send-bar'), sentPos < total ? fraction : null);
+    // A Stop during the finish could not take back a dataset the server has made ready.
+    webui.setDisabledReason(byId('classifiers-stop'), 'finishing', sentPos < total ? null
+      : 'Every picture has arrived; the program is putting the dataset in order.');
+  }
+
+  // Sends the queue from pos; the next picture is shrunk while this one is on its way.
+  function sendFrom(current, pos, prepared) {
+    if (current.isStopped) {
+      return Promise.reject(stoppedError());
+    }
+    if (pos >= current.queue.length) {
+      return Promise.resolve();
+    }
+    renderSendProgress(current, pos);
+    var item = current.queue[pos];
+    var nextPrepared = null;
+    return prepared.then(function (result) {
+      if (current.isStopped) {
+        throw stoppedError();
+      }
+      nextPrepared = pos + 1 < current.queue.length ? preparePicture(current.queue[pos + 1]) : null;
+      if (result.problem) {
+        current.refused.push(item.label + ': ' + result.problem);
+        return 'refused';
+      }
+      return postPicture(current, item, result.blob, 0);
+    }).then(function (outcome) {
+      if (outcome === 'full') {
+        current.unsentCount = current.queue.length - pos;
+        return null;
+      }
+      return sendFrom(current, pos + 1, nextPrepared);
+    });
+  }
+
+  // The server leaves out a class whose pictures were refused below 2; its reason in words.
+  function serverLeftOutText(leftOut) {
+    var start = 'The class ' + quoted(leftOut.name) + ' is left out: ';
+    if (leftOut.reason === 'no_training_pictures') {
+      return start + 'it has no picture for training.';
+    }
+    return start + 'the program took ' + count(leftOut.pictures, 'picture') + ' of it, and a class needs at least ' +
+      MIN_CLASS_PICTURES + '.';
+  }
+
+  function showSaved(dataset, sentSend) {
+    webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
+    fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
+      return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
+    }));
+    fillList('classifiers-result-left-out', plan.leftOut.concat((dataset.left_out || []).map(serverLeftOutText),
+      sentSend.fullText ? [count(sentSend.unsentCount, 'picture') + ' could not be sent: ' + sentSend.fullText] : []));
+    var refused = sentSend.refused;
+    var refusedTitle = byId('classifiers-refused-title');
+    var refusedList = byId('classifiers-refused-list');
+    refusedTitle.hidden = !refused.length;
+    refusedList.hidden = !refused.length;
+    refusedTitle.textContent = refused.length ? count(refused.length, 'picture') + (refused.length === 1
+      ? ' was' : ' were') + ' not taken:' : '';
+    fillList('classifiers-refused-list', refused.slice(0, LISTED_REFUSALS_MAX).concat(refused.length >
+      LISTED_REFUSALS_MAX ? ['and ' + (refused.length - LISTED_REFUSALS_MAX).toLocaleString('en-US') + ' more.'] : []));
+    setStep('saved');
+    var pictureCount = (dataset.categories || []).reduce(function (sum, category) {
+      return sum + category.training + category.held_out;
+    }, 0);
+    webui.announce('The dataset ' + quoted(dataset.name) + ' is saved: ' + count((dataset.categories || []).length,
+      'class', 'classes') + ', ' + count(pictureCount, 'picture') + '.');
+    byId('classifiers-saved-heading').focus();
+  }
+
+  // Deletes an unfinished dataset ('' = none was made); resolves true when the server has no such
+  // dataset any more. A picture being written answers dataset_busy for a moment: asked again.
+  function deleteUnfinished(datasetId, retryCount) {
+    if (!datasetId) {
+      return Promise.resolve(true);
+    }
+    return webui.api.del(datasetPath(datasetId)).then(function () {
+      return true;
+    }, function (error) {
+      if (error.code === 'dataset_busy' && (retryCount || 0) < DELETE_RETRIES_MAX) {
+        return wait(DELETE_RETRY_MS).then(function () {
+          return deleteUnfinished(datasetId, (retryCount || 0) + 1);
+        });
+      }
+      window.console.error('Classifiers: the unfinished dataset was not deleted', error);
+      return false;
+    });
+  }
+
+  var IDLE_DELETE_TEXT = 'It could not be deleted now; the program deletes it by itself an hour after its last' +
+    ' picture, and until then it shows as "Not finished" in the list of datasets.';
+
+  function endSend() {
+    send = null;
+    webui.setDisabledReason(byId('classifiers-stop'), 'finishing', null);
+    byId('classifiers-name').readOnly = false;
+    refreshList();
+  }
+
+  // Ends a send that has not reached its finish: stops the pictures and deletes the dataset,
+  // also one whose create answer comes only now. Resolves the delete's outcome.
+  function cutSend(current) {
+    current.isStopped = true;
+    current.controller.abort();
+    return current.created.then(function (datasetId) {
+      return deleteUnfinished(datasetId).then(function (isDeleted) {
+        return { isMade: Boolean(datasetId), isDeleted: isDeleted };
+      });
+    });
+  }
+
+  // A failure or a Stop on step 1: the choice stays for another try.
+  function abandonSend(title, text) {
+    var abandoned = send;
+    return cutSend(abandoned).then(function (outcome) {
+      if (send !== abandoned) {
+        return;
+      }
+      endSend();
+      setStep('chosen');
+      renderPlan();
+      var deletedText = !outcome.isMade ? '' : outcome.isDeleted ? 'The pictures sent so far were deleted.'
+        : 'The pictures sent so far were not deleted. ' + IDLE_DELETE_TEXT;
+      if (title) {
+        showSendError(title, deletedText ? text + ' ' + deletedText : text);
+        webui.announce(title + ' ' + text);
+      } else {
+        showSendNote(deletedText ? 'Sending stopped. ' + deletedText : 'Sending stopped.');
+        webui.announce('Sending stopped.');
+      }
+      byId('classifiers-save').focus();
+    });
+  }
+
+  function failureText(error) {
+    return error && error.message ? error.message : webui.api.INTERNAL_ERROR_TEXT;
+  }
+
+  // The end of a send the user left during its finish: told on the lists, not on the step.
+  function settleLeftSend(current, dataset, error) {
+    endSend();
+    clearFolder();
+    var text = dataset ? 'The dataset ' + quoted(current.name) + ' was saved after you left the step; it is in the' +
+      ' list below.' : 'The pictures of ' + quoted(current.name) + ' were not saved. ' + failureText(error);
+    showListsNote(text);
+    webui.announce(text);
+  }
+
+  function startSend() {
+    if (send || !plan || saveReason()) {
+      return;
+    }
+    var name = byId('classifiers-name').value.trim();
+    var queue = [];
+    plan.classes.forEach(function (folderClass, classPos) {
+      folderClass.records.forEach(function (record) {
+        queue.push({ classPos: classPos, record: record, label: folderClass.name + '/' + record.parts[1] });
+      });
+    });
+    var current = {
+      name: name, datasetId: '', queue: queue, refused: [], fullText: '', unsentCount: 0,
+      controller: new window.AbortController(), isStopped: false, isFinishing: false, isLeft: false,
+      startedMs: Date.now(), created: null
+    };
+    send = current;
+    showSendError('');
+    showSendNote('');
+    setStep('sending');
+    byId('classifiers-name').readOnly = true;
+    webui.setTextIfChanged(byId('classifiers-send-text'), 'Making the dataset');
+    webui.setTextIfChanged(byId('classifiers-send-eta'), '');
+    webui.setProgress(byId('classifiers-send-bar'), 0);
+    webui.announce('Sending ' + count(queue.length, 'picture') + '.');
+    byId('classifiers-stop').focus();
+    // The create is never aborted: a Stop meanwhile deletes the dataset once its id is known.
+    var createRequest = webui.api.post('/api/datasets', {
+      name: name,
+      categories: plan.classes.map(function (folderClass) {
+        return folderClass.name;
+      })
+    });
+    current.created = createRequest.then(function (reply) {
+      current.datasetId = reply.dataset.id;
+      return current.datasetId;
+    }, function () {
+      return '';
+    });
+    createRequest.then(function () {
+      return sendFrom(current, 0, preparePicture(queue[0]));
+    }).then(function () {
+      renderSendProgress(current, queue.length);
+      current.isFinishing = true;
+      return webui.api.post(datasetPath(current.datasetId) + '/finish', {}, { timeoutMs: 0 });
+    }).then(function (reply) {
+      if (current.isLeft) {
+        settleLeftSend(current, reply.dataset, null);
+      } else if (send === current) {
+        endSend();
+        showSaved(reply.dataset, current);
+      }
+    }).catch(function (error) {
+      if (current.isLeft && current.isFinishing) {
+        cutSend(current).then(function () {
+          settleLeftSend(current, null, error);
+        });
+        return;
+      }
+      if (send !== current || current.isStopped) {
+        return;
+      }
+      if (error.code === 'too_few_categories') {
+        abandonSend('The pictures were not saved.', 'Fewer than ' + (limits() ? limits().categories_min : MIN_CLASSES) +
+          ' classes kept ' + MIN_CLASS_PICTURES + ' or more pictures that the program could take. Choose a folder' +
+          ' with more pictures.');
+      } else {
+        abandonSend('The pictures were not saved.', failureText(error));
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- Datasets list
+
+  function datasetStateText(dataset) {
+    if (dataset.state === 'receiving') {
+      return 'Not finished: sending its pictures stopped before the end, so it cannot be used. Delete it now, or' +
+        ' leave it: the program deletes it by itself an hour after its last picture.';
+    }
+    if (dataset.state === 'broken') {
+      return 'This dataset could not be finished, so it cannot be used. Delete it, then send the pictures again.';
+    }
+    return '';
+  }
+
+  function deleteDataset(dataset, button) {
+    var pictureText = count(dataset.picture_count, 'picture');
+    webui.confirm({
+      title: 'Delete this dataset?',
+      text: 'The ' + pictureText + ' of ' + quoted(dataset.name) + ' are deleted from this computer.',
+      acceptLabel: 'Delete'
+    }).then(function (isAccepted) {
+      if (!isAccepted) {
+        return null;
+      }
+      webui.setDisabledReason(button, 'deleting', 'Deleting this dataset…');
+      return webui.api.del(datasetPath(dataset.id)).then(function () {
+        webui.announce('Dataset ' + quoted(dataset.name) + ' deleted.');
+        var row = button.closest('tr');
+        var nextRow = row.nextElementSibling || row.previousElementSibling;
+        var nextId = nextRow ? nextRow.getAttribute('data-dataset-id') : '';
+        return refreshList().then(function () {
+          var nextButton = nextId ? byId('classifiers-dataset-list').querySelector('tr[data-dataset-id="' + nextId +
+            '"] [data-action="delete"]') : null;
+          (nextButton && !nextButton.disabled ? nextButton : byId('classifiers-datasets-heading')).focus();
+        });
+      }, function (error) {
+        webui.setDisabledReason(button, 'deleting', null);
+        showListError(failureText(error));
+      });
+    });
+  }
+
+  // role="alert": every sentence is spoken again, also the same failure twice.
+  function showListError(text) {
+    var alert = byId('classifiers-datasets-error');
+    alert.hidden = !text;
+    webui.setAlertText(alert, text);
+  }
+
+  function renderDatasetRow(dataset, nowMs) {
+    var row = webui.cloneTemplate('tpl-dataset-row');
+    row.setAttribute('data-dataset-id', dataset.id);
+    row.setAttribute('data-dataset-state', dataset.state);
+    webui.fillFields(row, {
+      name: dataset.name,
+      state: datasetStateText(dataset),
+      source: SOURCE_WORDS[dataset.source && dataset.source.kind] || '',
+      classes: dataset.category_count.toLocaleString('en-US'),
+      pictures: dataset.picture_count.toLocaleString('en-US'),
+      added: addedText(dataset.added_ms, nowMs),
+      'delete-name': ' ' + dataset.name
+    });
+    var button = row.querySelector('[data-action="delete"]');
+    var reason = webui.field(row, 'delete-reason');
+    reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
+    button.setAttribute('aria-describedby', reason.id);
+    webui.setDisabledReason(button, 'in-use', dataset.in_use
+      ? 'A training that is running or waiting uses this dataset.' : null);
+    button.addEventListener('click', function () {
+      deleteDataset(dataset, button);
+    });
+    return row;
+  }
+
+  function renderList() {
+    var datasets = listReply ? listReply.datasets : [];
+    var body = byId('classifiers-dataset-list');
+    body.textContent = '';
+    datasets.forEach(function (dataset) {
+      body.appendChild(renderDatasetRow(dataset, listReply.now_ms));
+    });
+    byId('classifiers-dataset-table-box').hidden = !datasets.length;
+    byId('classifiers-datasets-empty').hidden = !listReply || datasets.length > 0;
+    var stateCounts = { ready: 0, receiving: 0, broken: 0 };
+    datasets.forEach(function (dataset) {
+      stateCounts[dataset.state] = (stateCounts[dataset.state] || 0) + 1;
+    });
+    var countParts = [];
+    if (stateCounts.ready) {
+      countParts.push(stateCounts.ready + ' ready');
+    }
+    if (stateCounts.receiving) {
+      countParts.push(stateCounts.receiving + ' not finished');
+    }
+    if (stateCounts.broken) {
+      countParts.push(stateCounts.broken + ' broken');
+    }
+    webui.setTextIfChanged(byId('classifiers-datasets-count'), countParts.join(' · '));
+  }
+
+  function fetchList() {
+    return webui.api.get('/api/datasets').then(function (reply) {
+      listReply = reply;
+      listError = '';
+      showListError('');
+    }, function (error) {
+      listError = 'The list of datasets could not be read: ' + failureText(error);
+      showListError(listError);
+      // Step 1 waits for the limits: asked again while the screen shows.
+      if (!listRetryTimer && !listReply) {
+        listRetryTimer = window.setTimeout(function () {
+          listRetryTimer = 0;
+          if (!screen.hidden) {
+            refreshList();
+          }
+        }, LIST_RETRY_MS);
+      }
+    }).then(function () {
+      renderList();
+      renderPlan();
+    });
+  }
+
+  // GET /api/datasets after the request on its way, so a change made before this call is in the answer.
+  function refreshList() {
+    listQueue = listQueue.then(fetchList);
+    return listQueue;
+  }
+
+  // ---------------------------------------------------------------- route and wiring
+
+  // The outcome of a send the user left, shown above the lists.
+  function showListsNote(text) {
+    var note = byId('classifiers-lists-note');
+    note.hidden = !text;
+    webui.setTextIfChanged(note, text);
+  }
+
+  // Leaving step 1 during a send ends it and deletes the unfinished dataset; a finish under way
+  // cannot be taken back, so it ends by itself and its outcome is told on the lists.
+  function leaveSend() {
+    var current = send;
+    if (!current || current.isLeft) {
+      return;
+    }
+    if (current.isFinishing) {
+      current.isLeft = true;
+      return;
+    }
+    endSend();
+    setStep('chosen');
+    renderPlan();
+    cutSend(current).then(function (outcome) {
+      var text = 'Sending the pictures of ' + quoted(current.name) + ' stopped when you left the step. ' +
+        (!outcome.isMade || outcome.isDeleted ? 'Nothing of it was kept.' : IDLE_DELETE_TEXT);
+      showListsNote(text);
+      webui.announce(text);
+      refreshList();
+    });
+  }
+
+  function applyRoute(subPath, isScreenChange) {
+    var isNew = subPath[0] === NEW_ROUTE;
+    var wasNew = !byId('classifiers-new').hidden;
+    byId('classifiers-lists').hidden = isNew;
+    byId('classifiers-new').hidden = !isNew;
+    byId('classifiers-new-link').hidden = isNew;
+    byId('classifiers-back-link').hidden = !isNew;
+    webui.setTextIfChanged(byId('classifiers-heading'), isNew ? 'Train a new classifier' : 'Classifiers');
+    if (isNew && step() === 'saved') {
+      clearFolder();
+    }
+    if (isNew) {
+      showListsNote('');
+      if (send) {
+        send.isLeft = false;
+      }
+    }
+    if (isNew !== wasNew && !isScreenChange) {
+      byId('classifiers-heading').focus({ preventScroll: true });
+    }
+    refreshList();
+  }
+
+  function isTakingDrops() {
+    return !byId('classifiers-new').hidden && !send && (step() === 'empty' || step() === 'chosen');
+  }
+
+  // Why a folder dropped now is not taken.
+  function refusedDropText() {
+    if (byId('classifiers-new').hidden) {
+      return 'To use a folder of pictures, press "Train a new classifier" first.';
+    }
+    if (send) {
+      return 'Wait until the pictures have been sent.';
+    }
+    if (step() === 'reading') {
+      return 'Wait until the folder has been read.';
+    }
+    return 'Press "Save another folder" first.';
+  }
+
+  function wireDrop() {
+    webui.fileChoice.wireFileDrop(screen, byId('classifiers-drop'), function () {
+      return !screen.hidden && isTakingDrops();
+    }, function (event) {
+      var dropped = droppedDirectory(event);
+      if (dropped.problem) {
+        if (step() === 'chosen') {
+          clearFolder();
+        }
+        showDropError(dropped.problem);
+        return;
+      }
+      var records = [];
+      readFolder(walkDirectory(dropped.directory, [], records).then(function () {
+        return sortFolder(dropped.directory.name, records);
+      }));
+    }, function () {
+      webui.announce(refusedDropText());
+    });
+  }
+
+  function start() {
+    screen = byId('screen-classifiers');
+    var folderInput = byId('classifiers-folder');
+    var chooseButton = byId('classifiers-choose');
+    if (!('webkitdirectory' in folderInput)) {
+      webui.setDisabledReason(chooseButton, 'browser', NO_FOLDER_INPUT_TEXT);
+    }
+    chooseButton.addEventListener('click', function () {
+      folderInput.click();
+    });
+    byId('classifiers-choose-other').addEventListener('click', function () {
+      clearFolder();
+      chooseButton.focus();
+    });
+    folderInput.addEventListener('change', function () {
+      var files = folderInput.files;
+      if (!files.length) {
+        showDropError(NO_FILES_TEXT);
+      } else {
+        readFolder(Promise.resolve(folderFromInput(files)));
+      }
+      folderInput.value = '';
+    });
+    wireDrop();
+    byId('classifiers-name').addEventListener('input', renderSaveReason);
+    byId('classifiers-save').addEventListener('click', startSend);
+    byId('classifiers-stop').addEventListener('click', function () {
+      if (send && !send.isStopped && !send.isFinishing) {
+        webui.setTextIfChanged(byId('classifiers-send-text'), 'Stopping…');
+        abandonSend('', '');
+      }
+    });
+    byId('classifiers-again').addEventListener('click', function () {
+      clearFolder();
+      chooseButton.focus();
+    });
+    renderSaveReason();
+    // Best effort: a reload or a closed tab deletes the unfinished dataset; a finish under way
+    // ends by itself. Whatever is left shows as "Not finished" in the list.
+    window.addEventListener('pagehide', function () {
+      if (send && send.datasetId && !send.isFinishing) {
+        window.fetch(datasetPath(send.datasetId), {
+          method: 'DELETE', keepalive: true, headers: { 'Content-Type': 'application/json' }
+        }).catch(function () {});
+      }
+    });
+    document.addEventListener('webui:route', function (event) {
+      var isHere = event.detail.screenName === 'classifiers';
+      if (!(isHere && event.detail.subPath[0] === NEW_ROUTE)) {
+        leaveSend();
+      }
+      if (isHere) {
+        applyRoute(event.detail.subPath, event.detail.isScreenChange);
+      }
+    });
+    document.addEventListener('webui:server-restart', function () {
+      if (!screen.hidden) {
+        refreshList();
+      }
+    });
+    if (!screen.hidden) {
+      applyRoute(screen.dataset.route ? screen.dataset.route.split('/') : [], true);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();

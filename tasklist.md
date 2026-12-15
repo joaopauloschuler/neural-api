@@ -9587,7 +9587,7 @@ slot); C13 is not built unless he says so.
       keeps the aspect ratio; `TNeuralImageLoadingFit.FitLoading` stretches
       every picture to its pSizeX x pSizeY with `CopyResizing`); no client
       (C2).
-- [ ] C2 Client, step "1 Pictures" for a folder, and the Datasets list.
+- [x] C2 Client, step "1 Pictures" for a folder, and the Datasets list.
       Choose or drop a folder (`webkitdirectory`, folder drop), read the
       sub-folders as categories, shrink each picture in the browser
       (reuse `webui.imageChoice` picture routines), send with "Sending
@@ -9595,6 +9595,42 @@ slot); C13 is not built unless he says so.
       left out with the reason. New nav entry and screen "Classifiers"
       holding the Datasets list (Train with it, Delete with its disabled
       reason).
+      Done 2026-12-15: `webui/client/js/classifiers.js`, screen
+      `#screen-classifiers` (routes `#classifiers`, `#classifiers/new`), nav
+      link "Train" (the tenth; the desktop links now wrap at every width
+      when a running task's Activity title leaves no room), Home tile
+      `#home-tile-classifiers` (webui/DESIGN.md "Classifiers",
+      webui/docs/CLIENT.md "Classifiers"). Pictures are shrunk to fit 64 x
+      64 (aspect kept, `max_side=64` sent too) by the new
+      `webui.imageChoice.shrunkPng`, which shares `scaledCanvas` and the PNG
+      writing with the existing routines. Pictures deeper than a class
+      folder are left out with a sentence (a train/test folder chosen one
+      level too high is refused, not read as classes "train" and "test").
+      No server change. Checked on Colab T4: one Playwright flow (folder of
+      3 classes, a 1-picture class, a stray file and a fake .jpg: table,
+      left-out sentences, save, result, list row, Delete, console clean;
+      stored pictures 64 on the long side) and the navigation at 360, 390,
+      992, 1200 and 1400 px, idle and with a long Activity title. After the
+      review of 2026-12-15: no state kept for the next load (a reload leaves
+      at most the "Not finished" row; the page asks for a `keepalive`
+      DELETE); the clean-up DELETE is asked again on `dataset_busy`; a Stop
+      during the create deletes the dataset once its id arrives; leaving
+      during the finish lets it end and says so; no picture request after
+      Stop (`webui.api` refuses an aborted signal at once and removes its
+      abort listener); a list asked for after a change comes from a later
+      request; file drags never leave the page (`webui.fileChoice.
+      wireFileDrop`, shared with the file choice); empty class folders get a
+      sentence; the Models pane leaves room for a two-row header. A second
+      flow run passed 37 of 37 checks (Stop, leaving, reload, a receiving
+      dataset's row and Delete, a refused drop, navigation at 1280 and 1366
+      px). Not run: a real folder drop (Playwright cannot drop a real
+      folder), a lost server, `dataset_busy` on a real delete, Firefox and
+      Safari.
+      Open: "Train with it" on a dataset row is left out until step 3
+      exists (C5 adds it, with the Training jobs list where the HTML
+      comment in `#classifiers-lists` says); steps 2 and 3 show as plain
+      text. For C3: a C2 dataset's pictures keep their shape (300 x 200 is
+      stored as 64 x 43); `FitLoading` stretches them to 64 x 64.
 - [ ] C3 Server, training job with a ready-made network. Job kind
       `training` on the compute thread: `TNeuralImageLoadingFit` over the
       dataset's folders (`CreateFileNameListsFromImagesFromFolder`), the
