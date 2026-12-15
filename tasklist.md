@@ -9772,7 +9772,24 @@ that need it are shown disabled with a reason sentence.
       read; for RVM keep the recurrent state in the job across
       `ReadFrame` calls (one job is one video). The sound and
       `-map_metadata -1` come with the loop.
-- [ ] V4. Video Frame Interpolation with RIFE. The library has the
+- [ ] V4. BLOCKED on 2026-12-15, waiting for the owner's decision. Step A
+      (run the example with real weights before coding) showed that the
+      library's RIFE importer cannot load a real RIFE checkpoint: with
+      `hzwer/RIFE` `RIFEv4.26_0921` and with the older `RIFE_train_log`
+      (both downloaded without a login, converted to safetensors on
+      Colab) `BuildRIFEFromSafeTensors` ends with "checkpoint has no
+      block0.conv0.weight". The importer builds a simplified block (three
+      3 x 3 convolutions at full resolution, square input); the real
+      network has stride-2 blocks, residual blocks, a transposed
+      convolution at each block's end, an `encode` head and five blocks
+      (the open item "Real Practical-RIFE checkpoint parity" further up
+      says the same). The weights exist only as a `.pkl` inside a zip, so
+      the catalogue also needs a converted safetensors that downloads
+      without a login. Nothing of the feature was built. Needed first: a
+      library task in `neural/` (the real Practical-RIFE v4 network,
+      checked against PyTorch), which is the owner's to authorise.
+      Original text of the task:
+      Video Frame Interpolation with RIFE. The library has the
       importer `BuildRIFEFromSafeTensors` (`neural/neuralpretrained.pas`)
       and the example `examples/VideoFrameInterpolation` (2x, 4x, 8x
       between two frames). Before coding: run the example on Colab with
