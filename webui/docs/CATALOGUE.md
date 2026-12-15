@@ -130,8 +130,11 @@ id is never `.` or `..`, and one source never lists the same file twice
                                 // guidance, top_k and temperature); an image
                                 // entry may give "steps" and "guidance" (the
                                 // loader checks their range) and, for a family
-                                // with samplers, "sampler" and "karras_sigmas"
-                                // (see POST /api/image); an entry with
+                                // with samplers, "sampler" and "karras_sigmas",
+                                // and for a family with the high res fix
+                                // "highres_scale" (1.5) and
+                                // "highres_strength" ((0, 1]) (see POST
+                                // /api/image); an entry with
                                 // "can_edit" must give "edit_pixels" and
                                 // "edit_steps", no other entry may
   "can_edit": true,             // optional, default false: an image model that
@@ -179,6 +182,15 @@ them on any other entry:
   number in the family's step range. Qwen-Image 2.1: 40, the provider's edit
   example; its text to image default (`defaults.steps`, else the family's
   18) is not used for editing.
+
+The high res fix has no catalogue flag: it belongs to the family
+(`HasHighResFix` in `csWebUIImageFamilies`: only `stable-diffusion`, whose
+pipeline has `HighResScale`), so every Stable Diffusion entry offers it and
+`GET /api/checkpoints/<id>` says so in `limits.highres_fix`. An entry may set
+`defaults.highres_scale` (the scale the page's switch runs: one of
+`csWebUIImageHighResScales`, now only 1.5) and `defaults.highres_strength` (the strength of
+a request without one, above 0 and at most 1); without them the family's 1.5
+and 0.5 apply. The loader refuses both for a family without the high res fix.
 
 The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
 true only for the models the user adds) and reads every file into a list that

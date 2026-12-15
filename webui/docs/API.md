@@ -817,7 +817,8 @@ above (`MusicDefaultsJSON`): the client holds none of these numbers.
 
 Body `{"prompt": "...", "model": "stable-diffusion-1.5", "negative_prompt":
 "...", "width": 512, "height": 512, "steps": 25, "guidance": 7.5, "seed":
-42, "sampler": "euler", "karras_sigmas": true}`; only `prompt` is required;
+42, "sampler": "euler", "karras_sigmas": true, "highres_fix": {"scale": 1.5,
+"strength": 0.5}}`; only `prompt` is required;
 an absent (or `null`) field means the default. Instead of `width` and `height` the body may give `"size"`: the
 `name` of one of the entry's size presets (case ignored); without either the
 first preset is used. Text to image only. `seed` absent or `"random"`: the
@@ -837,6 +838,13 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `karras_sigmas_invalid` | `karras_sigmas` is not true or false |
 | 400 `karras_sigmas_unused` | `karras_sigmas` is true and the sampler that would run does not use it ("DDIM does not use the Karras schedule. Turn "Karras schedule" off, or choose DPM++ 2M or Euler under Advanced."); false is always accepted |
 | 400 `sampler_not_offered` | `sampler` or `karras_sigmas` for a family without a sampler choice, Qwen-Image ("Qwen-Image 2.1 has no sampler choice. Leave "sampler" and "karras_sigmas" out for this model.") |
+| 400 `highres_fix_not_offered` | `highres_fix` for a family without it, Qwen-Image ("Qwen-Image 2.1 has no high res fix. Leave "highres_fix" out for this model.") |
+| 400 `highres_fix_invalid` | `highres_fix` is not an object, has no `scale`, or has a field other than `scale` and `strength` |
+| 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
+| 400 `highres_size_unchanged` | The enlarged size equals `width` x `height` (16 x 16 at 1.01) |
+| 400 `highres_strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
+| 400 `highres_size_too_large` | The enlarged size has more pixels than `limits.highres_fix.pixels_max` ("With the high res fix, 512 × 768 pixels would become 768 × 1152 pixels; the high res fix makes at most 768 × 768 pixels with this model. Choose a smaller size, or turn "High res fix" off."), or an enlarged side is above `side_max` ("…; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
+| 400 `highres_steps_too_few` | Steps (sent or the default) times the strength, rounded down, is 0: the refining pass would run no step (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
 | 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
 
 Sampler (Stable Diffusion only; the ids and names are the library's
@@ -859,14 +867,38 @@ The kept pipeline switches between images without reading a file
 (`TWebUIStableDiffusionPipeline.SelectSampler` sets the library pipeline's
 `Sampler` and `KarrasSigmas`, as the example does; no phase line).
 
+High res fix (Stable Diffusion only, `TStableDiffusionPipeline.HighResScale`
+and `HighResStrength`; as `examples/StableDiffusion --highres-scale`):
+`highres_fix` absent or `null` makes the image at `width` x `height`; an
+object `{"scale", "strength"?}` makes it there first (pass 1), enlarges the
+decoded picture by `scale` (PIL Lanczos) and runs the last `Trunc(steps *
+strength)` steps at the enlarged size from it (pass 2; the job counts them
+with `HighResPassStepCount`), same prompt, seed,
+guidance and sampler. `strength` absent or `null`: the entry's
+`defaults.highres_strength`. The enlarged size is each side times `scale`,
+rounded to a multiple of `size_multiple` (`ImageHighResSize`, the library's
+`HighResSide`, which `HighResSizeFor` uses: `round(side * scale /
+multiple) * multiple`, a half to the even neighbour), and it must differ
+from `width` x `height`. `width` x `height` obeys every size limit above; the
+enlarged size obeys `side_max` and `limits.highres_fix.pixels_max`, not
+`pixels_max`: `pixels_max` says what the model draws well from noise, and the
+high res fix exists to go past it. `limits.highres_fix.pixels_max` is the
+largest size run on the graphics card (Stable Diffusion: 589824, 512 x 512
+at 1.5 = 768 x 768 on the L4's 23 GB; 1024 x 1024 was never run, so 2 is not
+offered). Every other field of the
+request combines with it (each offered sampler runs image to image).
+
 Otherwise it submits a compute job of kind `image`, titled `Image · <start
 of the prompt>`; `result` holds `checkpoint`, `stage`,
 `generating_started_ms` and at the end `output`: `settings` are the checked
 request (`prompt`, `width`, `height`, and `negative_prompt`, `steps`,
-`guidance`, `seed`, `sampler`, `karras_sigmas` when sent), `info` is
+`guidance`, `seed`, `sampler`, `karras_sigmas` when sent; `highres_fix` when
+sent, as `{"scale", "strength"}` with the strength used), `info` is
 `{"width", "height", "steps", "step_count", "guidance", "seed", "scheduler",
 "sampler", "sampler_name", "karras_sigmas", "elapsed_seconds"}`:
+`width` and `height` the PNG's (the enlarged size with the high res fix),
 `steps` the steps asked, `step_count` the denoising passes the pipeline ran
+(both passes of a high res fix)
 (`guidance` is the scale the pipeline applied: 1 when guidance was off)
 (PNDM runs one more than asked), `scheduler` the scheduler class of the
 checkpoint's `scheduler_config.json` (Stable Diffusion only; Qwen-Image's
@@ -880,7 +912,25 @@ Diffusion, RGBA for Qwen-Image 2.1, whose VAE decodes an alpha channel.
 
 Progress: one step per denoising pass with the detail `Step i of n`, where
 `n` is the steps asked and `i` the passes scaled to it (so PNDM's extra pass
-does not show as "Step 26 of 25"); `Reading the description` while the
+does not show as "Step 26 of 25"). With the high res fix `n` is the steps of
+both passes (25 and `HighResPassStepCount(25)` = 12: 37) and the detail
+names the pass: `Pass 1 of 2 · step 12 of 37`, then `Pass 2 of 2: enlarging
+to 768 × 768` from pass 1's decode on, while pass 1 is decoded, enlarged and
+encoded (the library's phases there: `sdphLoadVae` for the first size's
+decoder when it rebuilds, `sdphDecode`, `sdphLoadVae` for the 768 x 768 VAE
+encoder; the job reads `GeneratePassIndex` and `GeneratePassCount` to tell
+them from the end), `Pass 2 of 2: preparing for 768 × 768` while the UNet is
+built for pass 2 (`sdphLoadUNet`), `Pass 2 of 2: refining at 768 × 768 ·
+step 26 of 37`, then `Finishing the image` while the 768 x 768 decoder is
+built and decodes; the step and fraction keep their values between the
+passes. The fraction counts a pass-2 step as its pixels over pass 1's
+(768 x 768 over 512 x 512: 2.25 steps), so the ETA does not run out during
+pass 2. Stop takes effect where an event fires: at each step and when a
+part starts (text encoder, a network build, a decode). A part already
+running finishes first: Stop pressed during pass 1's decode waits for it,
+during the VAE encoder's build for the build and the encode (no event
+between them), and takes effect when the pass 2 UNet build starts.
+`Reading the description` while the
 prompt is encoded; `Preparing the model for this request` while a part is
 read before the first step; `Preparing for the new size W × H` (also a
 phase line) while Stable Diffusion rebuilds its networks for a new size;
@@ -901,8 +951,21 @@ two families differ only in a `TWebUIImagePipeline` subclass:
 A part that cannot be read (also one read for an image, Qwen-Image) fails
 the job with `CheckpointLoadFailureText`; running out of memory says "This
 computer ran out of memory while making the image. Choose a smaller size or
-a smaller model."; another failure says "The image could not be made (...).
-Change the description or choose a smaller size, then press Generate again."
+a smaller model." (with the high res fix: "… Turn "High res fix" off, or
+choose a smaller size."); another failure says "The image could not be made
+(...). Change the description or choose a smaller size, then press Generate
+again."
+
+A failed graphics card call (the library raises `ENeuralOpenCLFailure`
+during the load or the image, most likely out of device memory) fails the
+job with "The graphics card could not finish this image; it probably ran
+out of memory. Choose a smaller size or a smaller model." (with the high res
+fix: "… Turn "High res fix" off, or choose a smaller size."). During an
+image the job then unloads the model on the compute thread
+(`TWebUICheckpointSlot.Unload`): its device memory may hold the failed
+calls' buffers. `GET /api/checkpoint-states` gives the entry its
+`disk_state` again (not `loaded`), and the next request loads the model
+again (`stage` "loading"), as the page shows for a model that is not loaded.
 
 Image entries in `GET /api/checkpoints/<id>` carry `limits`: `{"max_prompt_chars":
 1000, "negative_prompt": true, "negative_prompt_needs_guidance": true,
@@ -918,8 +981,14 @@ its `notice` the library's `SamplerNotice`, empty unless the config asks for
 something the sampler does not do, e.g. 'scheduler "KDPM2DiscreteScheduler"
 has no sampler here; sampling with DDIM'), and
 `defaults` `{"steps", "guidance", "width", "height"}`, with `"sampler"` and
-`"karras_sigmas"` (the Karras setting the default sampler runs with) for
-Stable Diffusion (`ImageDefaultsJSON`). The size multiple, the native side
+`"karras_sigmas"` (the Karras setting the default sampler runs with) and
+`"highres_scale"` and `"highres_strength"` (1.5 and 0.5 unless the catalogue
+entry sets them) for Stable Diffusion (`ImageDefaultsJSON`). A family with
+the high res fix (`HasHighResFix` in `csWebUIImageFamilies`, Stable
+Diffusion) adds `limits.highres_fix`: `{"scales": [1.5], "scale_max": 4,
+"pixels_max": 589824}`, the scales the page offers, the largest a request
+may ask and the most pixels of the enlarged size; Qwen-Image has
+none, and the page shows the switch only when it is there. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
 under a lock and read again when the entry's files change), not per request;

@@ -18,7 +18,8 @@ the models it needs from Hugging Face and has no login: by default it listens on
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
   Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
   an instruction ("Make the red ball blue"): choose, drop or paste one, or
-  press Edit on an earlier result.
+  press Edit on an earlier result. With Stable Diffusion the "High res fix"
+  switch makes the picture, then enlarges it 1.5 times and refines it.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution, on the CPU. This model comes with the program.
 - **Transcribe**: turns the speech of a sound file (any format the browser

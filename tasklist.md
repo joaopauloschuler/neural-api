@@ -5845,9 +5845,10 @@ patches named below were never applied to this tree.
             `--highres-strength D` without `--relight`. Tests
             `TestStableDiffusionHighResFix` and
             `TestStableDiffusionHighResFixCancel` (tiny_sd15).
-      - [ ] Web UI: none of image-to-image, tile upscale, the x4 upscaler or
-            a high res fix is offered; the Image screen does text to image
-            only. For a high res fix: set `Pipeline.HighResScale` (and
+      - [x] Web UI (2026-12-15): high res fix on the Image screen. Before:
+            none of image-to-image, tile upscale, the x4 upscaler or a high
+            res fix was offered; the Image screen did text to image only.
+            For a high res fix: set `Pipeline.HighResScale` (and
             `HighResStrength`) before `Generate`; the image comes back at
             `HighResSizeFor(Width, Height)`. In `OnStep`,
             `GeneratePassIndex` (0, 1), `GeneratePassCount` (2) and the
@@ -5865,8 +5866,55 @@ patches named below were never applied to this tree.
             1.5, int8 UNet, OpenCL on the L4, 20 steps, seed 42: 256 -> 512
             74.6 s, peak RSS 11.84 GB (before the memory changes); 512 ->
             768 126.6 s, peak RSS 26.81 GB (32.06 GB before them; which
-            stage sets the peak was not traced). Decide whether it is an
-            option of the Image screen or part of Super Resolution.
+            stage sets the peak was not traced). Done as an option of the
+            Image screen for Stable Diffusion (family flag `HasHighResFix`,
+            `limits.highres_fix` {"scales": [1.5], "scale_max": 4,
+            "pixels_max": 589824},
+            `defaults.highres_scale` 1.5 / `highres_strength` 0.5, the
+            catalogue may set both): `POST /api/image` takes
+            `"highres_fix": {"scale", "strength"?}`, refused for Qwen-Image,
+            outside (1, 4] / (0, 1] after rounding to 4 decimals, an
+            enlarged size equal to the asked one, an enlarged side above
+            `side_max` or more pixels than `limits.highres_fix.pixels_max`
+            (`ImageHighResSize` = the library's `HighResSide`; the enlarged
+            size is NOT held to `pixels_max`, which would refuse every SD 1.5
+            preset at 1.5x), and Steps x strength below one step. Progress
+            "Pass 1 of 2 · step 12 of 37", "Pass 2 of 2: enlarging to
+            768 × 768" (pass 1 decode, VAE encoder build, encode), "Pass 2 of
+            2: preparing for 768 × 768" (UNet build), "Pass 2 of 2: refining
+            at 768 × 768 · step 26 of 37", "Finishing the image" (decoder
+            build and decode); pass 2's steps from `HighResPassStepCount`.
+            Stop takes effect at each step and when a part starts; a running
+            decode, VAE encoder build plus encode, or network build finishes
+            first. `ENeuralOpenCLFailure` fails the job with "The graphics
+            card could not finish this image; it probably ran out of
+            memory." plus advice, and unloads the model (the next job loads
+            it). Record: `settings.highres_fix` {scale, strength} and the
+            size asked, `info` the final size. Page: switch "High res fix"
+            and "Enlarges 1.5× to 768 × 768 pixels" (radios only with
+            several scales), a reason when the size does not fit; Reuse
+            settings restores them (a recorded 2x runs at 1.5x, with a
+            note). Selftest 599 PASS + 4 SKIP (8 new checks, pico SD 16 -> 32).
+            Measured on the L4 (OpenCL, int8 UNet, kept components, seed 42,
+            25 DPM++ 2M Karras steps + 12): 256 -> 512 38.5 s after a load,
+            server VmHWM 14.4 million kB (load included); 512 -> 768 97.5 s,
+            VmHWM 33.9 million kB, but that picture was grey (next item).
+      - [x] 512 -> 768 through the web UI made a flat grey PNG (every value
+            128; "Error:-4" six times, GPU 22.3 of 23 GB) while the job ended
+            done. Fixed in the library ("Stable Diffusion on OpenCL: failures
+            and device memory" below: failed calls raise
+            `ENeuralOpenCLFailure`, the size-bound nets are freed between and
+            after the passes). Run through the web UI after it (2026-12-15,
+            server built from HEAD 4eaed50a plus the web UI changes, L4,
+            OpenCL, Square 512, 1.5x, seeds 42 and 43, 25 + 12 steps, one
+            after the other): both 768 x 768 by PNG header and pictures (pixel
+            std dev 72.6 and 60.6, 297807 and 197955 colours), 92.0 s and
+            104.1 s, no "Error" line in the server log, server VmHWM 31.2
+            million kB (load included).
+      - [ ] The web UI offers the high res fix at 1.5x only
+            (`csWebUIImageHighResScales`, `limits.highres_fix.pixels_max`
+            589824): offer 2x again once 1024 x 1024 (512 at 2x) has been run
+            on the L4 and its device peak measured.
       - [ ] IC-Light highres pass: `MakeInitialLatents` restores `RandSeed`
             after its draw, so the pass-2 step noise of DPM++ 2M SDE (the
             relight default) restarts the global stream where pass 1's
@@ -9153,3 +9201,41 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       document+measure the approximation error vs whole-image decode on a real
       (trained) checkpoint so users know the quality trade-off. Pure host /
       analysis; no new layer.
+
+## Stable Diffusion on OpenCL: failures and device memory (high res fix on the kept path)
+
+- [x] A failed OpenCL call no longer yields a "done" picture: `TEasyOpenCL`
+      counts every failed kernel launch, buffer creation, map, transfer, copy
+      and clFinish (`OpenCLFailureCount`, neuralopencl.pas; still printed through
+      ErrorProc, callers carry on). `TStableDiffusionPipeline` checks the count
+      after each denoising step, VAE decode, VAE encode and phase change and
+      raises `ENeuralOpenCLFailure`; `GenerateFromEmbeds` then frees its kept
+      UNet and VAE nets (the 1x1 weight owners stay).
+- [x] High res fix on kept components (`LoadComponents`): the kept nets of the
+      first size are freed after the first decode, and the highres UNet before
+      the highres VAE decoder builds (also in IC-Light `Relight`). 512 -> 768
+      int8 on the L4: device peak 20.3 GB (the 768x768 VAE decoder alone), was
+      over 23 GB and a grey picture.
+- [ ] Stable Diffusion nets do not set `TNNet.ShareOpenCLOutputsByLiveness`:
+      every layer keeps its own OpenCL output buffer. The 768x768 VAE decoder
+      alone takes about 19.7 GB of the L4's 23 GB; the 512x512 one about 11.7 GB.
+      Turn liveness sharing on for the SD UNet and VAE nets (as the Qwen-Image
+      and Kokoro pipelines do), check pictures are unchanged, and measure.
+- [ ] `OpenCLFailureCount` is process-wide: a failure of another model's
+      OpenCL work in the same process (web UI server) fails the next Stable
+      Diffusion phase check once. A per-context count would be exact.
+- [x] Review of the above (round 4): the highres VAE decoder is freed after
+      the final decode too (`GenerateFromEmbeds`, `Relight`); the failure mark
+      is taken by the outermost computing call (`BeginOpenCLWatch`: prompt
+      encode, denoise, VAE decode and encode, `LoadComponents`, `Relight`);
+      allocations with a fallback use `TEasyOpenCL.TryCreateBuffer` (not
+      counted); `AcquireVaeEncoder` fires `sdphLoadVae` when it builds; new
+      `TStableDiffusionPipeline.HighResPassStepCount`.
+- [ ] Rebuild cost of the highres fix on kept components: each highres image
+      builds from the kept owners the base UNet, the base VAE decoder, the
+      highres VAE encoder, the highres UNet and the highres VAE decoder (no
+      weight file read; the UNet build re-uploads its about 845 MB of int8
+      weights); the first plain run after it rebuilds the UNet and the VAE
+      decoder. Before this change the UNet load was 19.7 s and the VAE load
+      6.3 s per highres image (512 -> 768, L4); no time measured after it.
+      Keeping the base nets would need the OpenCL output sharing item above.

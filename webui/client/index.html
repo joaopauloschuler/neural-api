@@ -517,6 +517,19 @@
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
             </fieldset>
+            <div class="mb-3 highres" id="image-highres" data-show-mode="draw" hidden>
+              <div class="form-check form-switch mb-1">
+                <input class="form-check-input" type="checkbox" role="switch" id="image-highres-switch" aria-describedby="image-highres-help image-highres-reason">
+                <label class="form-check-label" for="image-highres-switch">High res fix</label>
+              </div>
+              <div class="form-text" id="image-highres-help">Makes the picture at the chosen size, then enlarges and refines it.</div>
+              <fieldset class="highres-scales" id="image-highres-scales" hidden>
+                <legend class="form-text highres-legend">Enlarge by</legend>
+                <span id="image-highres-scale-options"></span>
+              </fieldset>
+              <div class="form-text" id="image-highres-size" aria-live="polite"></div>
+              <div class="disabled-reason" id="image-highres-reason"></div>
+            </div>
             <div class="mb-3 checkpoint-choice" id="image-checkpoint-choice" data-state="many" hidden>
               <div class="checkpoint-choice-head">
                 <label class="form-label" for="image-checkpoint-select" data-show-when="many">Model</label>

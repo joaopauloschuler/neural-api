@@ -1549,6 +1549,20 @@ h3[tabindex="-1"]:focus {
   opacity: 1;
 }
 
+/* High res fix: "Enlarge by", the scales and the enlarged size on one line. */
+.highres-scales {
+  margin-top: 0.5rem;
+}
+
+.highres-scales .highres-legend {
+  float: left;
+  width: auto;
+  margin: 0 1rem 0 0;
+  padding: 0;
+  font-size: 0.875em;
+  line-height: 1.5;
+}
+
 .size-shape {
   width: 1.4rem;
   height: 1.4rem;

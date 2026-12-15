@@ -24,7 +24,8 @@ Coded by Claude (AI).
 // uwebuiimage -- the Image feature of WebUIServer (text to image, and editing):
 //   POST /api/image  {"prompt", "model"?, "negative_prompt"?, "size"? |
 //                     "width"? + "height"?, "steps"?, "guidance"?, "seed"?,
-//                     "sampler"?, "karras_sigmas"?}  -> the job
+//                     "sampler"?, "karras_sigmas"?, "highres_fix"?: {"scale",
+//                     "strength"?}}  -> the job
 //   POST /api/image-edit  {"upload": "<id>", "name"? | "output": {"kind",
 //                     "id"}, "prompt", "model"?, "negative_prompt"?,
 //                     "steps"?, "guidance"?, "seed"?}  -> the job
@@ -56,6 +57,11 @@ type
   TWebUIImageStageEvent = procedure(Stage: TWebUIImageStage) of object;
   // After denoising step StepIndex (0-based) of the StepCount the pipeline runs.
   TWebUIImageStepEvent = procedure(StepIndex, StepCount: integer) of object;
+  // Where a Generate is: pass PassIndex (0-based; 1: the high res fix's) of
+  // PassCount, after the StepOffset steps the earlier passes ran.
+  TWebUIImagePass = record
+    PassIndex, PassCount, StepOffset: integer;
+  end;
 
   // The per-family part of the Image feature: one pipeline object.
   TWebUIImagePipeline = class(TObject)
@@ -104,6 +110,14 @@ type
     // whether it samples at Karras sigmas.
     function CurrentSamplerPos(): integer; virtual;
     function IsKarrasSampling(): boolean; virtual;
+    // The high res fix of the next Generate (Scale 1: off). Base: raises
+    // above 1 (the family has none).
+    procedure SelectHighResFix(Scale, Strength: double); virtual;
+    // During Generate; base: pass 0 of 1.
+    function CurrentPass(): TWebUIImagePass; virtual;
+    // The step events of the high res fix's pass for StepCount, at the
+    // selected strength and sampler. Base: 0 (none).
+    function HighResPassStepCount(StepCount: integer): integer; virtual;
     // True when Create selected an OpenCL device.
     function IsOnOpenCL(): boolean;
     property ComputeDescription: string read FComputeDescription;
@@ -137,6 +151,11 @@ type
     procedure SelectSampler(SamplerPos, KarrasChoice: integer); override;
     function CurrentSamplerPos(): integer; override;
     function IsKarrasSampling(): boolean; override;
+    // Sets the pipeline's HighResScale and HighResStrength.
+    procedure SelectHighResFix(Scale, Strength: double); override;
+    // GeneratePassIndex, GeneratePassCount and GenerateStepOffset.
+    function CurrentPass(): TWebUIImagePass; override;
+    function HighResPassStepCount(StepCount: integer): integer; override;
   end;
 
   // Qwen-Image 2.1 as its README measures it: int4 transformer, int8 text
@@ -173,13 +192,27 @@ type
   // Draws Settings.prompt at Settings.width x Settings.height into a PNG.
   TWebUIImageJob = class(TWebUIGenerateJob)
   private
+    FPipeline: TWebUIImagePipeline;  // during Generate
     FStepCount: integer;       // the denoising steps asked
+    FHighResStepCount: integer;  // the high res fix pass's steps; 0: none
+    FHighResWidth, FHighResHeight: integer;
     FRunStepCount: integer;    // the pipeline's steps (PNDM: one more)
+    FFraction: double;         // the last step's
+    FShownStep: integer;
     FHasStepped: boolean;
+    FIsEnlarging: boolean;     // the high res fix's first decode has begun
     FIsLoading: boolean;       // inside LoadCheckpoint
-    FHasBuildPhase: boolean;   // this image's rebuild line is in the log
+    FBuildPhase: string;       // this image's last rebuild line in the log
     procedure PipelineStage(Stage: TWebUIImageStage);
     procedure PipelineStep(StepIndex, StepCount: integer);
+    // The steps both passes are asked to run, as the user sees them.
+    function ShownStepCount(): integer;
+    // The advice of the out-of-memory sentences, and the sentence of a failed
+    // graphics card call (ENeuralOpenCLFailure).
+    function ImageSmallerText(): string;
+    function OpenCLFailureText(): string;
+    // The size the nets build for: the high res fix's from its first decode on.
+    procedure PassSize(out Width, Height: integer);
   protected
     // The steps of a request without "steps".
     function DefaultStepCount(): integer; virtual;
@@ -264,6 +297,13 @@ const
   csWebUIImageBuildingText = 'Preparing for the new size %d × %d';
   // The detail after the last step (image decoder, PNG write).
   csWebUIImageFinishingText = 'Finishing the image';
+  // The details of the high res fix: a step of the first pass, the decode and
+  // enlargement between the passes, the refining pass's build and its step.
+  csWebUIImagePassStepText = 'Pass %d of %d · step %d of %d';
+  csWebUIImageEnlargingText = 'Pass %d of %d: enlarging to %d × %d';
+  csWebUIImagePreparingPassText = 'Pass %d of %d: preparing for %d × %d';
+  csWebUIImageRefiningStepText = 'Pass %d of %d: refining at %d × %d · step' +
+    ' %d of %d';
   // The phase line of each part a pipeline reads.
   csWebUIImagePartPhases: array[wisReadTextEncoder..wisReadImageEncoder] of
     string = ('Reading the text encoder', 'Reading the image network',
@@ -271,11 +311,15 @@ const
      'Reading the image encoder');
 
 // Checks a POST /api/image body: true with Entry and Settings (prompt, width,
-// height and the advanced fields given; caller frees), else the refusal.
+// height, the fields given, highres_fix's strength resolved; caller frees).
 function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
   out Settings: TJSONObject; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
+// The size the high res fix at Scale makes of Width x Height: each side as
+// TStableDiffusionPipeline.HighResSizeFor rounds it (HighResSide).
+procedure ImageHighResSize(Entry: TWebUICheckpointEntry; Width, Height: integer;
+  Scale: double; out HighResWidth, HighResHeight: integer);
 // True for an image entry whose catalogue "can_edit" is true.
 function IsWebUIImageEditEntry(Entry: TWebUICheckpointEntry): boolean;
 // The pixels and the steps of an edit by an entry that can edit: its
@@ -355,6 +399,29 @@ begin
   Result := true;
 end;
 
+// True when the high res fix's pass runs a step: the library's rule
+// (Img2ImgStartStep raises when none runs); the pipeline is not needed.
+function HasHighResPassStep(StepCount: integer; Strength: double): boolean;
+begin
+  try
+    TNNetDiffusionScheduler.Img2ImgStartStep(StepCount, Strength);
+    Result := true;
+  except
+    on Exception do Result := false;
+  end;
+end;
+
+procedure ImageHighResSize(Entry: TWebUICheckpointEntry; Width, Height: integer;
+  Scale: double; out HighResWidth, HighResHeight: integer);
+var
+  Multiple: integer;
+begin
+  // The VAE scale factor once the checkpoint is on disk (ImageConfigFacts).
+  Multiple := ImageConfigFacts(Entry).Multiple;
+  HighResWidth := HighResSide(Width, Scale, Multiple);
+  HighResHeight := HighResSide(Height, Scale, Multiple);
+end;
+
 function CheckImageRequest(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; out Entry: TWebUICheckpointEntry;
   out Settings: TJSONObject; out Status: integer;
@@ -409,6 +476,87 @@ var
         ' Advanced.', [SamplerName, WebUIImageSamplerListText(true, true)]),
         Status, ErrorCode, ErrorText));
     end;
+    Result := true;
+  end;
+
+  // "highres_fix" into Fields with its strength resolved; the enlarged
+  // sides within side_max, at least one refining step.
+  function CheckHighResFix(Fields: TJSONObject): boolean;
+  var
+    HighResNode, ScaleNode, StrengthNode: TJSONData;
+    Scale, Strength, DefaultScale: double;
+    HighResWidth, HighResHeight, StepCount, FieldCount, MaxHighResSide: integer;
+  begin
+    HighResNode := FindRequestValue(RequestObject, 'highres_fix');
+    if HighResNode = nil then Exit(true);
+    if not Family.HasHighResFix then
+      Exit(WebUIRefuse(400, 'highres_fix_not_offered', Format('%s has no high' +
+        ' res fix. Leave "highres_fix" out for this model.', [Entry.Name]),
+        Status, ErrorCode, ErrorText));
+    ScaleNode := nil;
+    StrengthNode := nil;
+    FieldCount := 0;
+    if HighResNode is TJSONObject then
+    begin
+      ScaleNode := TJSONObject(HighResNode).Find('scale');
+      StrengthNode := TJSONObject(HighResNode).Find('strength');
+      FieldCount := TJSONObject(HighResNode).Count;
+    end;
+    if (ScaleNode = nil) or (FieldCount > 1 + Ord(StrengthNode <> nil)) then
+      Exit(WebUIRefuse(400, 'highres_fix_invalid', '"highres_fix" must be an' +
+        ' object with "scale" and, if wanted, "strength". Turn "High res fix"' +
+        ' off, or choose its scale again.', Status, ErrorCode, ErrorText));
+    // The values are stored and run rounded (WebUISettingNumber): checked so.
+    Scale := 0;
+    if ScaleNode is TJSONNumber then
+      Scale := WebUISettingNumber(ScaleNode.AsFloat);
+    if not ((Scale > 1) and (Scale <= csWebUIImageMaxHighResScale)) then
+      Exit(WebUIRefuse(400, 'highres_scale_out_of_range', Format('The high res' +
+        ' fix scale must be a number above 1 and at most %g. Turn "High res' +
+        ' fix" on again to use the scale the page offers.',
+        [csWebUIImageMaxHighResScale]), Status, ErrorCode, ErrorText));
+    ImageHighResDefaults(Entry, DefaultScale, Strength);
+    if (StrengthNode <> nil) and not (StrengthNode is TJSONNull) then
+    begin
+      Strength := -1;
+      if StrengthNode is TJSONNumber then
+        Strength := WebUISettingNumber(StrengthNode.AsFloat);
+      if not ((Strength > 0) and (Strength <= 1)) then
+      begin
+        ImageHighResDefaults(Entry, DefaultScale, Strength);
+        Exit(WebUIRefuse(400, 'highres_strength_out_of_range', Format('The' +
+          ' high res fix strength must be a number above 0 and at most 1.' +
+          ' Leave "strength" out for the model''s default (%.6g).', [Strength]),
+          Status, ErrorCode, ErrorText));
+      end;
+    end;
+    ImageHighResSize(Entry, Width, Height, Scale, HighResWidth, HighResHeight);
+    if (HighResWidth = Width) and (HighResHeight = Height) then
+      Exit(WebUIRefuse(400, 'highres_size_unchanged', Format('At %.6g the high' +
+        ' res fix leaves %d × %d pixels as they are. Choose a larger scale, or' +
+        ' turn "High res fix" off.', [Scale, Width, Height]), Status, ErrorCode,
+        ErrorText));
+    MaxHighResSide := Trunc(Sqrt(double(Family.HighResMaxPixels)));
+    if int64(HighResWidth) * HighResHeight > Family.HighResMaxPixels then
+      Exit(WebUIRefuse(400, 'highres_size_too_large', Format('With the high' +
+        ' res fix, %d × %d pixels would become %d × %d pixels; the high res' +
+        ' fix makes at most %d × %d pixels with this model. Choose a smaller' +
+        ' size, or turn "High res fix" off.', [Width, Height, HighResWidth,
+        HighResHeight, MaxHighResSide, MaxHighResSide]), Status, ErrorCode,
+        ErrorText));
+    if (HighResWidth > MaxSide) or (HighResHeight > MaxSide) then
+      Exit(WebUIRefuse(400, 'highres_size_too_large', Format('With the high' +
+        ' res fix, %d × %d pixels become %d × %d pixels; a side may be at most' +
+        ' %d pixels. Choose a smaller size, or turn "High res fix" off.', [Width, Height, HighResWidth, HighResHeight, MaxSide]), Status,
+        ErrorCode, ErrorText));
+    StepCount := Fields.Get('steps', ImageDefaultSteps(Entry));
+    if not HasHighResPassStep(StepCount, Strength) then
+      Exit(WebUIRefuse(400, 'highres_steps_too_few', Format('The high res fix' +
+        ' refines with Steps times its strength (%d × %.6g), rounded down, which' +
+        ' leaves no step. Raise Steps under Advanced, or turn "High res fix"' +
+        ' off.', [StepCount, Strength]), Status, ErrorCode, ErrorText));
+    Fields.Add('highres_fix', TJSONObject.Create(['scale', Scale, 'strength',
+      Strength]));
     Result := true;
   end;
 
@@ -476,6 +624,7 @@ begin
       ErrorText) then
       Exit(false);
     if not CheckSampler(Fields) then Exit(false);
+    if not CheckHighResFix(Fields) then Exit(false);
     Settings := Fields;
     Fields := nil;
     Result := true;
@@ -641,6 +790,24 @@ begin
   Result := false;
 end;
 
+procedure TWebUIImagePipeline.SelectHighResFix(Scale, Strength: double);
+begin
+  if Scale <> 1 then
+    raise Exception.Create('this model family has no high res fix');
+end;
+
+function TWebUIImagePipeline.CurrentPass(): TWebUIImagePass;
+begin
+  Result.PassIndex := 0;
+  Result.PassCount := 1;
+  Result.StepOffset := 0;
+end;
+
+function TWebUIImagePipeline.HighResPassStepCount(StepCount: integer): integer;
+begin
+  Result := 0;
+end;
+
 function TWebUIImagePipeline.IsOnOpenCL(): boolean;
 begin
   Result := {$IFDEF OpenCL}FOpenCLDevices <> nil{$ELSE}false{$ENDIF};
@@ -740,6 +907,26 @@ function TWebUIStableDiffusionPipeline.IsKarrasSampling(): boolean;
 begin
   Result := FPipeline.KarrasSigmas and
     (FPipeline.Sampler in csNNetKarrasSamplerMethods);
+end;
+
+procedure TWebUIStableDiffusionPipeline.SelectHighResFix(Scale,
+  Strength: double);
+begin
+  FPipeline.HighResScale := Scale;
+  FPipeline.HighResStrength := Strength;
+end;
+
+function TWebUIStableDiffusionPipeline.CurrentPass(): TWebUIImagePass;
+begin
+  Result.PassIndex := FPipeline.GeneratePassIndex;
+  Result.PassCount := FPipeline.GeneratePassCount;
+  Result.StepOffset := FPipeline.GenerateStepOffset;
+end;
+
+function TWebUIStableDiffusionPipeline.HighResPassStepCount(
+  StepCount: integer): integer;
+begin
+  Result := FPipeline.HighResPassStepCount(StepCount);
 end;
 
 { TWebUIQwenImagePipeline }
@@ -877,30 +1064,62 @@ begin
   inherited Create('image', ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
   FDoingText := 'making the image';
-  FSmallerText := 'Choose a smaller size or a smaller model.';
+  FSmallerText := ImageSmallerText();
+end;
+
+function TWebUIImageJob.ImageSmallerText(): string;
+begin
+  if Settings.Find('highres_fix') <> nil then
+    Result := 'Turn "High res fix" off, or choose a smaller size.'
+  else Result := 'Choose a smaller size or a smaller model.';
+end;
+
+function TWebUIImageJob.OpenCLFailureText(): string;
+begin
+  Result := 'The graphics card could not finish this image; it probably ran' +
+    ' out of memory. ' + ImageSmallerText();
 end;
 
 procedure TWebUIImageJob.PipelineStage(Stage: TWebUIImageStage);
 var
   Detail: string;
+  Width, Height: integer;
+  Pass: TWebUIImagePass;
 begin
   FIsReadingWeights := Stage in [wisReadTextEncoder..wisReadImageEncoder];
   if FIsReadingWeights then AddPhase(csWebUIImagePartPhases[Stage]);
   Detail := csWebUIImagePreparingText;
-  if (Stage = wisBuildImageNetwork) and not FHasBuildPhase then
+  if Stage = wisBuildImageNetwork then
   begin
-    Detail := Format(csWebUIImageBuildingText, [Settings.Get('width', 0),
-      Settings.Get('height', 0)]);
-    AddPhase(Detail);
-    FHasBuildPhase := true;
+    PassSize(Width, Height);
+    Detail := Format(csWebUIImageBuildingText, [Width, Height]);
+    if Detail <> FBuildPhase then AddPhase(Detail);
+    FBuildPhase := Detail;
   end;
   if FIsLoading then
   begin
     CheckCancelled();
     exit;
   end;
-  if (Stage = wisDecode) or (FHasStepped and FIsReadingWeights) then
-    ReportStep(1, FStepCount, FStepCount, csWebUIImageFinishingText)
+  Pass := FPipeline.CurrentPass();
+  // Between the high res fix's passes (first decode, encoder build, encode,
+  // refining UNet build) the bar keeps the steps done.
+  if FHasStepped and (Pass.PassIndex + 1 < Pass.PassCount) and
+    (Stage in [wisDecode, wisBuildImageNetwork]) then
+  begin
+    if Stage = wisDecode then FIsEnlarging := true;
+    ReportStep(FFraction, FShownStep, ShownStepCount(), Format(
+      csWebUIImageEnlargingText, [Pass.PassIndex + 2, Pass.PassCount,
+      FHighResWidth, FHighResHeight]));
+  end
+  else if (Pass.PassIndex > 0) and (FShownStep <= FStepCount) and
+    (Stage = wisBuildImageNetwork) then
+    ReportStep(FFraction, FShownStep, ShownStepCount(), Format(
+      csWebUIImagePreparingPassText, [Pass.PassIndex + 1, Pass.PassCount,
+      FHighResWidth, FHighResHeight]))
+  else if (Stage = wisDecode) or (FHasStepped and (FIsReadingWeights or
+    (Stage = wisBuildImageNetwork))) then
+    ReportStep(1, ShownStepCount(), ShownStepCount(), csWebUIImageFinishingText)
   else if Stage = wisEncodePrompt then
     ReportStep(-1, 0, 0, csWebUIImageEncodingText)
   else if Stage = wisEncodeImage then
@@ -911,18 +1130,60 @@ end;
 
 procedure TWebUIImageJob.PipelineStep(StepIndex, StepCount: integer);
 var
-  ShownStep: integer;
+  Pass: TWebUIImagePass;
+  PassStepCount: integer;
+  RefiningCost, DoneCost: double;
+  Detail: string;
 begin
   FIsReadingWeights := false;
   // The ETA counts denoising steps only, not the parts read before them.
   if not FHasStepped then RestartGeneratingClock();
   FHasStepped := true;
-  FRunStepCount := StepCount;
+  Pass := FPipeline.CurrentPass();
+  FRunStepCount := Pass.StepOffset + StepCount;
+  if Pass.PassIndex = 0 then PassStepCount := FStepCount
+  else PassStepCount := FHighResStepCount;
   // PNDM runs one step more than asked; the user sees the steps asked.
-  ShownStep := Max(1, Min(FStepCount, Round((StepIndex + 1) * FStepCount /
-    StepCount)));
-  ReportStep((StepIndex + 1) / StepCount, ShownStep, FStepCount,
-    Format('Step %d of %d', [ShownStep, FStepCount]));
+  FShownStep := Max(1, Min(PassStepCount, Round((StepIndex + 1) *
+    PassStepCount / StepCount)));
+  // The fraction (and so the ETA) counts a refining step as costly as its
+  // pixels over the first pass's.
+  RefiningCost := FHighResWidth * FHighResHeight / (Settings.Get('width', 1) *
+    Settings.Get('height', 1));
+  DoneCost := (StepIndex + 1) / StepCount * PassStepCount;
+  if Pass.PassIndex > 0 then
+  begin
+    Inc(FShownStep, FStepCount);
+    DoneCost := FStepCount + DoneCost * RefiningCost;
+  end;
+  FFraction := DoneCost / (FStepCount + FHighResStepCount * RefiningCost);
+  if Pass.PassCount = 1 then
+    Detail := Format('Step %d of %d', [FShownStep, ShownStepCount()])
+  else if Pass.PassIndex = 0 then
+    Detail := Format(csWebUIImagePassStepText, [1, Pass.PassCount, FShownStep,
+      ShownStepCount()])
+  else
+    Detail := Format(csWebUIImageRefiningStepText, [Pass.PassIndex + 1,
+      Pass.PassCount, FHighResWidth, FHighResHeight, FShownStep,
+      ShownStepCount()]);
+  ReportStep(FFraction, FShownStep, ShownStepCount(), Detail);
+end;
+
+function TWebUIImageJob.ShownStepCount(): integer;
+begin
+  Result := FStepCount + FHighResStepCount;
+end;
+
+procedure TWebUIImageJob.PassSize(out Width, Height: integer);
+begin
+  if FIsEnlarging then
+  begin
+    Width := FHighResWidth;
+    Height := FHighResHeight;
+    exit;
+  end;
+  Width := Settings.Get('width', 0);
+  Height := Settings.Get('height', 0);
 end;
 
 function TWebUIImageJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
@@ -947,9 +1208,14 @@ begin
     Pipeline.Load(Settings.Get('width', 0), Settings.Get('height', 0));
     Pipeline.OnStage := nil;
   except
-    FIsLoading := false;
-    Pipeline.Free;
-    raise;
+    on E: Exception do
+    begin
+      FIsLoading := false;
+      Pipeline.Free;
+      if E is ENeuralOpenCLFailure then
+        raise EWebUIOutputError.Create(OpenCLFailureText());
+      raise;
+    end;
   end;
   FIsLoading := false;
   Loaded := TWebUIImageCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
@@ -963,7 +1229,7 @@ var
   Pipeline: TWebUIImagePipeline;
   Image: TNNetVolume;
   SamplerPos, KarrasChoice: integer;
-  Guidance: double;
+  Guidance, HighResScale, HighResStrength: double;
   Seed: int64;
   StartTick: QWord;
 begin
@@ -974,27 +1240,66 @@ begin
   if Seed < 0 then Seed := PickWebUISeed();
   ImageSamplerChoice(Entry, Settings, SamplerPos, KarrasChoice);
   Pipeline.SelectSampler(SamplerPos, KarrasChoice);
+  // The checked request's high res fix, else Scale 1 (off).
+  HighResScale := 1;
+  HighResStrength := csWebUIImageDefaultHighResStrength;
+  FHighResStepCount := 0;
+  FHighResWidth := Settings.Get('width', 0);
+  FHighResHeight := Settings.Get('height', 0);
+  if Settings.Find('highres_fix') is TJSONObject then
+  begin
+    HighResScale := Settings.Objects['highres_fix'].Get('scale', 1.0);
+    HighResStrength := Settings.Objects['highres_fix'].Get('strength',
+      HighResStrength);
+    ImageHighResSize(Entry, Settings.Get('width', 0), Settings.Get('height', 0),
+      HighResScale, FHighResWidth, FHighResHeight);
+  end;
+  Pipeline.SelectHighResFix(HighResScale, HighResStrength);
+  if HighResScale > 1 then
+    FHighResStepCount := Pipeline.HighResPassStepCount(FStepCount);
   FRunStepCount := 0;
+  FFraction := 0;
+  FShownStep := 0;
   FHasStepped := false;
-  FHasBuildPhase := false;
+  FIsEnlarging := false;
+  FBuildPhase := '';
   StartTick := GetTickCount64();
   Image := TNNetVolume.Create();
+  FPipeline := Pipeline;
   try
-    // Stop arrives through ReportStep in these events.
-    Pipeline.OnStage := @PipelineStage;
-    Pipeline.OnStep := @PipelineStep;
-    RunPipeline(Pipeline, FStepCount, Guidance, cardinal(Seed), Image, Info);
+    try
+      // Stop arrives through ReportStep in these events.
+      Pipeline.OnStage := @PipelineStage;
+      Pipeline.OnStep := @PipelineStep;
+      RunPipeline(Pipeline, FStepCount, Guidance, cardinal(Seed), Image, Info);
+    finally
+      Pipeline.OnStage := nil;
+      Pipeline.OnStep := nil;
+      FPipeline := nil;
+    end;
     FIsReadingWeights := false;
     Image.Mul(255);
     SaveImageFromVolumeIntoPNGFile(Image, FileName);
-    ReportProgress(1, FStepCount, FStepCount, csWebUIImageFinishingText);
+    ReportProgress(1, ShownStepCount(), ShownStepCount(),
+      csWebUIImageFinishingText);
     Info.Add('width', Image.SizeX);
     Info.Add('height', Image.SizeY);
-  finally
-    Pipeline.OnStage := nil;
-    Pipeline.OnStep := nil;
-    Image.Free;
+  except
+    on ENeuralOpenCLFailure do
+    begin
+      Image.Free;
+      // Its graphics card memory may hold the failed calls' buffers: the
+      // next job loads the model again.
+      UnloadCheckpoint();
+      raise EWebUIOutputError.Create(OpenCLFailureText());
+    end;
+    on Exception do
+    begin
+      Image.Free;
+      raise;
+    end;
   end;
+  Image.Free;
   Info.Add('steps', FStepCount);
   Info.Add('step_count', FRunStepCount);
   Info.Add('guidance', WebUISettingNumber(Pipeline.AppliedGuidance));

@@ -199,6 +199,9 @@ type
     procedure RestartGeneratingClock();
     // The engine settings LoadCheckpoint builds with (default: none).
     function EngineSettingKinds(): TWebUIEngineSettingSet; virtual;
+    // Frees the checkpoint in the slot (compute thread; not while Generate
+    // still uses it): the next job loads it again.
+    procedure UnloadCheckpoint();
     // The OpenCL choice of the engine settings in force when the job started
     // (off without EngineSettings), and the report of what the load found.
     function OpenCLChoice(): TWebUIOpenCLChoice;
@@ -1134,6 +1137,11 @@ end;
 function TWebUIGenerateJob.CompanionTempName(const Extension: string): string;
 begin
   Result := FStore.TempFileName(Kind, FOutputId, Extension);
+end;
+
+procedure TWebUIGenerateJob.UnloadCheckpoint();
+begin
+  FSlot.Unload();
 end;
 
 procedure TWebUIGenerateJob.RestartGeneratingClock();

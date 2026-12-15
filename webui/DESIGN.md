@@ -522,17 +522,18 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-form`, `#image-prompt` | Description of the image; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
 | `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
+| `#image-highres` | Below the sizes, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while editing). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). One scale is offered (1.5), so there is no scale control; with several, `#image-highres-scales` would show "Enlarge by" radios. When the enlarged size passes the model's limits, the switch is disabled with `#image-highres-reason` "At 768 × 512 the high res fix would make 1152 × 768 pixels; the high res fix makes at most 768 × 768 pixels with this model. Choose a smaller size to use it." The strength is not shown (the model's default, 0.5); no memory estimate |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
 | `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), seed (hint as in Music) |
 | `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
-| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing for the new size 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; "0:20 · about 40 s left" (not live), fraction |
+| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing for the new size 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; with the high res fix the steps of both passes and the pass: "Pass 1 of 2 · step 12 of 37", "Pass 2 of 2: enlarging to 768 × 768" (never "Finishing" between the passes), "Pass 2 of 2: preparing for 768 × 768", "Pass 2 of 2: refining at 768 × 768 · step 26 of 37", "Finishing the image"; "0:20 · about 40 s left" (not live), fraction |
 | `#image-error`, `#image-error-title`, `#image-error-text` | Failure |
 | `#image-result-empty` | Remove `hidden` (and set `hidden` on `#image-result-figure`) while there is no image |
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
-| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion) |
+| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion; with the high res fix the final size, then the first: "768 × 768 (high res fix from 512 × 512) · …") |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
 | `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
@@ -540,8 +541,9 @@ Same structure as Speak with the prefix `music-`. Differences:
 
 Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
-lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
-Advanced values including the seed as Fixed into the form),
+lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint, the
+high res fix switch and scale, and all Advanced values including the seed as
+Fixed into the form; the size is the one asked, before the high res fix),
 `data-action="enlarge"` (icon button "Enlarge image", as `#image-enlarge`),
 `data-action="cutout"` (icon button "Cut out background", as `#image-cutout`),
 `data-action="edit"` (icon button "Edit image", see "Image edit"),
@@ -961,7 +963,9 @@ screen opens from another screen, not on a move inside it.
   "Use this seed") and the step count and sampler in an image's caption
   ("25 steps · DPM++ 2M Karras"). Samplers keep their common names ("Euler",
   "DPM++ 2M"), the ones other image programs show; the first option is
-  "Model's own", so a beginner can leave the choice alone.
+  "Model's own", so a beginner can leave the choice alone. "High res fix"
+  keeps the name other image programs show; its hint says what it does in
+  plain words, and the strength stays out of the page.
   Speed and memory names "4-bit", "8-bit", "32-bit", "graphics card" and
   "CPU", each with its one-line hint; "prefill" and "tokens" stay in its
   Advanced.
@@ -980,6 +984,11 @@ screen opens from another screen, not on a move inside it.
   per entry on request (`GET /api/checkpoints/<id>`, for the model each task
   screen uses).
 - Per image checkpoint: up to three size presets (name, width, height).
+- High res fix (`POST /api/image` `highres_fix`): per image model
+  `limits.highres_fix` (the scales, the most pixels) and
+  `defaults.highres_scale`; the
+  result's `settings.highres_fix` and the first size in `settings`, the
+  final size in `info`; progress words that name the pass.
 - Image Enlarge (`POST /api/upscale`, `webui/docs/API.md`): the limits of the
   input in pixels (`limits.pixels_max`, `side_max`) and the upload file size
   (`upload_bytes_max`), never memory; the result item with `url`,

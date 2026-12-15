@@ -6124,7 +6124,7 @@ function RunWebUISelfTest(): integer;
       ErrorCodes, Phases, RandomSeedText, SdDir, QwenDir, QwenTokenizerFile,
       QwenVaeFile, SdBytes, QwenGuidedBytes, WideBytes, WideRequest,
       SdDpmDefaults, SamplerBytes, SamplerRequest, SamplerFailures,
-      DpmBytes: string;
+      DpmBytes, HighResBytes, Details: string;
     JobId, HighestRunningStep, RunningStepCount, PngWidth, PngHeight,
       SamplerPos: integer;
     PreparingClockMs: int64;
@@ -6253,6 +6253,42 @@ function RunWebUISelfTest(): integer;
       Server.Handler.Options.TestStepDelayMs := 0;
     end;
 
+    // Submits RequestBody with a step delay, collecting each new detail in
+    // Details; presses Stop at a detail holding StopWhen; true when it ends in State.
+    function WatchImage(const RequestBody, StopWhen, State: string): boolean;
+    var
+      Detail: string;
+      IsStopPressed: boolean;
+    begin
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit('/api/image', RequestBody);
+      Details := '';
+      IsStopPressed := false;
+      StartTick := GetTickCount64();
+      repeat
+        IsDone := Server.WaitJob(JobId, State, 10);
+        if (Server.JobObject <> nil) and
+          (Server.JobObject.Get('state', '') = 'running') then
+        begin
+          Detail := Server.JobObject.Get('detail', '');
+          if (Detail <> '') and (Pos(' | ' + Detail + ' | ', ' | ' + Details +
+            ' | ') = 0) then
+            Details := Details + ' | ' + Detail;
+          if (StopWhen <> '') and not IsStopPressed and
+            (Pos(StopWhen, Detail) > 0) then
+          begin
+            Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+            IsStopPressed := true;
+          end;
+        end;
+      until IsDone or (GetTickCount64() - StartTick > 60000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Result := IsDone and ((StopWhen = '') or IsStopPressed);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON;
+    end;
+
   begin
     FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
       '../../tests/fixtures') + '/';
@@ -6338,6 +6374,24 @@ function RunWebUISelfTest(): integer;
       'image: the catalogue loader refuses Euler a and DPM++ 2M SDE as a default' +
       ' sampler (not offered), and accepts defaults.karras_sigmas false without' +
       ' a sampler');
+    SdDpmDefaults := '{"highres_scale": 3, "highres_strength": 0.4}';
+    Body := CatalogueError(ImageCatalogueText('[{"name": "Square", "width": 16,' +
+      ' "height": 16}]', '{}'));
+    SdDpmDefaults := '{"highres_scale": 1.5, "highres_strength": 0}';
+    ErrorCodes := CatalogueError(ImageCatalogueText('[{"name": "Square",' +
+      ' "width": 16, "height": 16}]', '{}'));
+    SdDpmDefaults := '{"highres_scale": 1.5, "highres_strength": 0.4}';
+    Check((Pos('field "defaults", "highres_scale" must be 1.5.', Body) > 0)
+      and (Pos('field "defaults", "highres_strength" must be a number above 0',
+      ErrorCodes) > 0) and (CatalogueError(ImageCatalogueText('[{"name":' +
+      ' "Square", "width": 16, "height": 16}]', '{}')) = '') and
+      (Pos('fields "defaults", "highres_scale" and "highres_strength" do not' +
+      ' belong to family "qwen-image-2.1"', CatalogueError(ImageCatalogueText(
+      '[{"name": "Square", "width": 16, "height": 16}]',
+      '{"highres_scale": 2}'))) > 0),
+      'image: the catalogue loader takes a high res fix default scale the page' +
+      ' offers and a strength in (0, 1] for Stable Diffusion, and refuses' +
+      ' others and any for Qwen-Image: ' + Body + ' / ' + ErrorCodes);
     SdDpmDefaults := '{"sampler": "dpm++2m", "karras_sigmas": true}';
     Catalogue.LoadFromJSONText(ImageCatalogueText('[{"name": "Square", "width":' +
       ' 16, "height": 16}, {"name": "Wide", "width": 32, "height": 16}]',
@@ -6356,7 +6410,8 @@ function RunWebUISelfTest(): integer;
         ' "steps_max" : 100, "guidance_min" : ', Body) > 0) and
         (Pos('"defaults" : { "steps" : 25, "guidance" : 7.5000000000000000E+000,' +
         ' "width" : 16, "height" : 16, "sampler" : "auto", "karras_sigmas" :' +
-        ' false }', Body) > 0),
+        ' false, "highres_scale" : 1.5000000000000000E+000, "highres_strength"' +
+        ' : 5.0000000000000000E-001 }', Body) > 0),
         'image: GET /api/checkpoints/<id> gives the pico SD limits (side multiple 2' +
         ' from its VAE config, sides to twice its native 16 and pixels to twice' +
         ' 16 x 16) and defaults (25 steps, guidance 7.5, the first size)');
@@ -6370,10 +6425,17 @@ function RunWebUISelfTest(): integer;
         ' SDE or LCM) and name the' +
         ' model''s own, DDIM from its scheduler config; its defaults are the' +
         ' model''s own ("auto") without Karras sigmas: ' + Body);
+      Check(Pos('"seed_max" : 2147483647, "highres_fix" : { "scales" :' +
+        ' [1.5000000000000000E+000], "scale_max" : 4.0000000000000000E+000,' +
+        ' "pixels_max" : 589824 }, "samplers" :', Body) > 0,
+        'image: the pico SD limits offer the high res fix at 1.5 (at most 4' +
+        ' through the API) up to 768 x 768 pixels: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +
-        ' "dpm++2m", "karras_sigmas" : true }', Body) > 0,
+        ' "dpm++2m", "karras_sigmas" : true, "highres_scale" :' +
+        ' 1.5000000000000000E+000, "highres_strength" : 5.0000000000000000E-001' +
+        ' }', Body) > 0,
         'image: an entry whose catalogue defaults name DPM++ 2M with Karras' +
         ' sigmas reports them as its defaults: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-odd', '');
@@ -6385,8 +6447,10 @@ function RunWebUISelfTest(): integer;
         Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-qwen', '');
       Check((Pos('"samplers" : [] }', Body) > 0) and (Pos('"model_sampler"',
-        Body) = 0) and (Pos('"sampler" :', Body) = 0),
-        'image: the Qwen-Image details offer no sampler: ' + Body);
+        Body) = 0) and (Pos('"sampler" :', Body) = 0) and
+        (Pos('highres', Body) = 0),
+        'image: the Qwen-Image details offer no sampler and no high res fix: ' +
+        Body);
       Check((Pos('"negative_prompt_needs_guidance" : true, "size_multiple" : 32,' +
         ' "side_min" : 32, "side_max" : 2048, "pixels_max" : 2097152,' +
         ' "steps_min" : 2,', Body) > 0) and
@@ -6466,6 +6530,52 @@ function RunWebUISelfTest(): integer;
         ' a karras_sigmas that is not true or false, Karras sigmas with DDIM or' +
         ' with the model''s own (DDIM), and any sampler field for Qwen-Image: ' +
         ErrorCodes);
+      ErrorCodes := Server.Refusal('/api/image', '{"prompt": "x",' +
+        ' "highres_fix": 2}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix": {}}') +
+        ', ' + Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 2, "size": 3}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 1}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 4.5}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 1.00001}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 1.01}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 2, "strength": 0}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 2, "strength": 1.5}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "size": "Wide",' +
+        ' "highres_fix": {"scale": 1.5}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "steps": 1,' +
+        ' "highres_fix": {"scale": 2}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "steps": 3,' +
+        ' "highres_fix": {"scale": 2, "strength": 0.3}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "model": "pico-qwen",' +
+        ' "highres_fix": {"scale": 2}}') + ', ' +
+        Server.Refusal('/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 3}}');
+      Body := Server.Call('POST', '/api/image', '{"prompt": "x", "highres_fix":' +
+        ' {"scale": 3}}');
+      Check((ErrorCodes = '400 highres_fix_invalid, 400 highres_fix_invalid,' +
+        ' 400 highres_fix_invalid, 400 highres_scale_out_of_range,' +
+        ' 400 highres_scale_out_of_range, 400 highres_scale_out_of_range,' +
+        ' 400 highres_size_unchanged, 400 highres_strength_out_of_range,' +
+        ' 400 highres_strength_out_of_range, 400 highres_size_too_large,' +
+        ' 400 highres_steps_too_few, 400 highres_steps_too_few,' +
+        ' 400 highres_fix_not_offered, 400 highres_size_too_large') and
+        (Pos('With the high res fix, 16 × 16 pixels become 48 × 48 pixels; a' +
+        ' side may be at most 32 pixels. Choose a smaller size, or turn \"High' +
+        ' res fix\" off.', Body) > 0),
+        'image: POST /api/image refuses a high res fix that is not {"scale",' +
+        ' "strength"?}, a scale outside (1, 4] once rounded to 4 decimals' +
+        ' (1.00001), a scale that leaves the size (1.01), a strength outside' +
+        ' (0, 1], an' +
+        ' enlarged side above side_max (32 x 16 at 1.5: 48), Steps times' +
+        ' strength below one step, and any for Qwen-Image: ' + ErrorCodes +
+        ' / ' + Body);
       Check(Server.JobSystem.Jobs.Count() = 0, 'image: no refused request made a job');
 
       // Stable Diffusion: the pico checkpoint, 3 DDIM steps.
@@ -6654,6 +6764,69 @@ function RunWebUISelfTest(): integer;
         Format('image: Stop at step %d of %d ends the job cancelled; no image' +
         ' and no .tmp file stay (%s)', [HighestRunningStep, RunningStepCount,
         FilesIn(ImageDir, '')]));
+
+      // The high res fix: 16 x 16, then 32 x 32 (4 DDIM steps, then 2).
+      HighResBytes := '';
+      IsDone := WatchImage('{"prompt": "a red cat", "steps": 4, "seed": 7,' +
+        ' "highres_fix": {"scale": 2}}', '', 'done');
+      Output := Server.OutputOfJob();
+      if IsDone and (Output <> nil) then
+      begin
+        Info := Output.Objects['info'];
+        HighResBytes := ServedPng(Output, PngWidth, PngHeight);
+        Check((HighResBytes <> '') and (PngWidth = 32) and (PngHeight = 32) and
+          (Info.Get('width', 0) = 32) and (Info.Get('height', 0) = 32) and
+          (Info.Get('steps', 0) = 4) and (Info.Get('step_count', 0) = 6) and
+          (Server.JobObject.Get('step', 0) = 6) and
+          (Server.JobObject.Get('step_count', 0) = 6) and
+          (Output.Objects['settings'].AsJSON = '{ "prompt" : "a red cat",' +
+          ' "width" : 16, "height" : 16, "steps" : 4, "seed" : 7,' +
+          ' "highres_fix" : { "scale" : 2.0000000000000000E+000, "strength" :' +
+          ' 5.0000000000000000E-001 } }') and
+          (Pos('Reading', Phases) = 0) and
+          (Pos('"Preparing for the new size 32 × 32"]', Phases) > 0),
+          Format('image: the high res fix at 2 makes a %d x %d PNG from 16 x 16;' +
+          ' settings keep the size asked and the strength used, info the' +
+          ' enlarged size and both passes'' 6 steps; the networks are rebuilt' +
+          ' for 32 x 32 from memory: %s %s', [PngWidth, PngHeight, Phases,
+          Output.AsJSON]));
+      end
+      else Check(false, 'image: the high res fix makes an image: ' + Phases +
+        ' ' + Details);
+      Check(IsDone and (Pos(' | Pass 1 of 2 · step 1 of 6', Details) > 0) and
+        (Pos('Pass 2 of 2: enlarging to 32 × 32', Details) >
+        Pos('Pass 1 of 2 · step 4 of 6', Details)) and
+        (Pos('Pass 2 of 2: preparing for 32 × 32', Details) >
+        Pos('Pass 2 of 2: enlarging to 32 × 32', Details)) and
+        (Pos('Pass 2 of 2: refining at 32 × 32 · step', Details) >
+        Pos('Pass 2 of 2: preparing for 32 × 32', Details)) and
+        (Pos('Preparing for the new size 32', Details) = 0) and
+        (Pos(csWebUIImageFinishingText, Details) >
+        Pos('Pass 2 of 2: refining at 32 × 32 · step 6 of 6', Details)),
+        'image: the high res fix reports pass 1''s steps, the enlarging (decode,' +
+        ' encoder build), the preparing of pass 2, its steps out of both' +
+        ' passes'' 6, and "Finishing" only after pass 2:' +
+        Details);
+      IsDone := GenerateImage('{"prompt": "a red cat", "steps": 4, "seed": 7,' +
+        ' "highres_fix": {"scale": 2, "strength": 0.5}}', 'done');
+      Check(IsDone and (HighResBytes <> '') and (ServedPng(Server.OutputOfJob(),
+        PngWidth, PngHeight) = HighResBytes) and (Phases = '["Preparing for the' +
+        ' new size 16 × 16", "Preparing for the new size 32 × 32"] '),
+        'image: the same high res request again makes identical PNG bytes, each' +
+        ' pass rebuilding for its own size: ' + Phases);
+      Body := FilesIn(ImageDir, '.png');
+      IsDone := WatchImage('{"prompt": "a red cat", "steps": 4, "seed": 7,' +
+        ' "highres_fix": {"scale": 2}}', 'refining', 'cancelled');
+      Check(IsDone and (Server.OutputOfJob() = nil) and
+        (FilesIn(ImageDir, '.tmp') = '') and (FilesIn(ImageDir, '.png') = Body),
+        'image: Stop during the high res fix''s pass 2 ends the job cancelled;' +
+        ' no image and no .tmp file stay: ' + Details);
+      IsDone := GenerateImage('{"prompt": "a red cat", "steps": 4, "seed": 7,' +
+        ' "highres_fix": {"scale": 2}}', 'done');
+      Check(IsDone and (HighResBytes <> '') and (ServedPng(Server.OutputOfJob(),
+        PngWidth, PngHeight) = HighResBytes),
+        'image: after that Stop the same high res request makes identical PNG' +
+        ' bytes ' + Phases);
 
       // Qwen-Image 2.1: no word list fails the load with the load sentence.
       IsDone := GenerateImage(csQwenSevenSeedRequest, 'failed');

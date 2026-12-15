@@ -408,6 +408,38 @@ this computer; the other settings were left as they are."). A gallery card's ima
 (click, Enter or Space) shows that image in the figure and scrolls it into
 view. The saved file's name is `image-<id>.png`.
 
+**High res fix**: for a model whose `limits.highres_fix` is there (Stable
+Diffusion), `#image-highres` shows below the sizes (hidden while editing):
+the switch `#image-highres-switch` "High res fix", its hint, and while it is
+on `#image-highres-size` (`aria-live="polite"`): "Enlarges 1.5× to 768 × 768
+pixels", the enlarged size of the chosen preset in the server's rule (each
+side times the scale over `size_multiple`, Python's round half to even,
+times `size_multiple`). With one scale in `limits.highres_fix.scales` (now:
+1.5) there is no scale control; with several, `#image-highres-scales` shows
+"Enlarge by" with one radio each (`defaults.highres_scale` checked until the
+user chooses another). A scale whose enlarged size passes `side_max` or
+`limits.highres_fix.pixels_max` is not run; when the chosen one is, the
+largest smaller one that fits runs; when none fits the switch is disabled
+and `#image-highres-reason` (tied to the switch) says "At 768 × 512 the high
+res fix would make 1152 × 768 pixels; the high res fix makes at most 768 ×
+768 pixels with this model. Choose a smaller size to use it." and the image
+is made without it. The body adds `"highres_fix": {"scale"}` only while the
+switch is on and enabled; the strength stays the model's default (no
+control), and a refused "too few steps" comes as the server's sentence (no
+page check). The form remembers `highRes` and `highResScale` (null = the
+default). The progress text is the server's ("Pass 1 of 2 · step 12 of 37",
+"Pass 2 of 2: enlarging to 768 × 768", "Pass 2 of 2: preparing for 768 ×
+768", "Pass 2 of 2: refining at 768 × 768 · step 26 of 37", "Finishing the
+image"). The caption puts the first size after the final one: "768 × 768
+(high res fix from 512 × 512) · 25 steps · …". Reuse settings writes the size
+from `settings.width` / `settings.height` (the size asked, not the enlarged
+`info` size) and the switch and scale from `settings.highres_fix` (off for a
+record without it); a recorded scale no longer offered (2) leaves the switch
+on with the offered scale and says so in `#image-reuse-note`: "This image was
+made with "High res fix" at 2×, which is no longer offered; it was set to
+1.5×." After a failed graphics card call the server unloads the model
+(`webui/docs/API.md`), so the next Generate shows the model loading again.
+
 **Editing** ([`DESIGN.md`](../DESIGN.md) "Image edit"): while
 `webui.checkpoints.selected('image')` has `can_edit`, `#image-picture` shows a
 picture choice (`webui.createImageChoice`, prefix `image`, below) whose limits

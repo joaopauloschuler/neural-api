@@ -251,6 +251,158 @@
     normalizeKarras();
   });
 
+  // ------------------------------------------------------------ high res fix
+
+  var highResBox = byId('image-highres');
+  var highResSwitch = byId('image-highres-switch');
+  var highResScaleOptions = byId('image-highres-scale-options');
+  var chosenHighResScale = null;  // a scale the user chose; null = the model's default
+  var reusedHighResScale = null;  // the scale of a reused image, until the box shows
+  var shownScalesKey = '';
+
+  // The enlarged size (API.md "POST /api/image", highres_fix): each side times the scale,
+  // rounded as Python's round() to a multiple of size_multiple.
+  function highResSize(width, height, scale) {
+    var multiple = limits.size_multiple;
+    return {
+      width: roundHalfEven(width * scale / multiple) * multiple,
+      height: roundHalfEven(height * scale / multiple) * multiple
+    };
+  }
+
+  function scaleText(scale) {
+    return String(scale) + '×';
+  }
+
+  // The size chosen above, as numbers.
+  function baseSize() {
+    var size = checkedSize();
+    return size ? { width: Number(size.getAttribute('data-width')), height: Number(size.getAttribute('data-height')) }
+      : null;
+  }
+
+  // Why the high res fix cannot make Size (limits.side_max, limits.highres_fix.pixels_max);
+  // '' when it can.
+  function highResLimitText(size) {
+    var pixelsMax = limits.highres_fix.pixels_max;
+    if (size.width * size.height > pixelsMax) {
+      var side = Math.floor(Math.sqrt(pixelsMax));
+      return 'the high res fix makes at most ' + side + ' × ' + side + ' pixels with this model';
+    }
+    if (size.width > limits.side_max || size.height > limits.side_max) {
+      return 'a side may be at most ' + limits.side_max + ' pixels';
+    }
+    return '';
+  }
+
+  function fitsHighResLimits(size) {
+    return highResLimitText(size) === '';
+  }
+
+  // The scale that runs: the chosen one (else the default) when its enlarged size fits,
+  // else the largest smaller one that fits; null when none fits.
+  function runningHighResScale() {
+    var highRes = limits && limits.highres_fix;
+    var base = baseSize();
+    if (!highRes || !base) {
+      return null;
+    }
+    var wanted = chosenHighResScale !== null ? chosenHighResScale : defaults.highres_scale;
+    var fitting = highRes.scales.filter(function (scale) {
+      return fitsHighResLimits(highResSize(base.width, base.height, scale));
+    });
+    if (fitting.indexOf(wanted) >= 0) {
+      return wanted;
+    }
+    var smaller = fitting.filter(function (scale) {
+      return scale < wanted;
+    });
+    return smaller.length > 0 ? smaller[smaller.length - 1] : (fitting[0] || null);
+  }
+
+  // True when the next new image runs the high res fix.
+  function isHighResOn() {
+    return !highResBox.hidden && !isEditing() && highResSwitch.checked && !highResSwitch.disabled &&
+      runningHighResScale() !== null;
+  }
+
+  // The switch, the scales (radios only when there are several) and the enlarged size;
+  // hidden for a model without the high res fix (limits.highres_fix).
+  function renderHighRes() {
+    var highRes = limits && limits.highres_fix;
+    highResBox.hidden = !highRes;
+    if (!highRes) {
+      return;
+    }
+    if (chosenHighResScale !== null && highRes.scales.indexOf(chosenHighResScale) < 0) {
+      chosenHighResScale = null;
+      if (reusedHighResScale !== null && highResSwitch.checked) {
+        var note = byId('image-reuse-note');
+        webui.setTextIfChanged(note, 'This image was made with "High res fix" at ' +
+          scaleText(reusedHighResScale) + ', which is no longer offered; it was set to ' +
+          scaleText(defaults.highres_scale) + '.');
+        note.hidden = false;
+        webui.announce(note.textContent);
+      }
+    }
+    reusedHighResScale = null;
+    var scalesKey = JSON.stringify(highRes.scales);
+    if (scalesKey !== shownScalesKey) {
+      shownScalesKey = scalesKey;
+      highResScaleOptions.textContent = '';
+      highRes.scales.forEach(function (scale, scalePos) {
+        var option = document.createElement('div');
+        option.className = 'form-check form-check-inline';
+        var input = document.createElement('input');
+        input.className = 'form-check-input';
+        input.type = 'radio';
+        input.name = 'image-highres-scale';
+        input.id = 'image-highres-scale-' + scalePos;
+        input.value = String(scale);
+        var label = document.createElement('label');
+        label.className = 'form-check-label';
+        label.htmlFor = input.id;
+        label.textContent = scaleText(scale);
+        option.appendChild(input);
+        option.appendChild(label);
+        highResScaleOptions.appendChild(option);
+      });
+    }
+    var base = baseSize();
+    var running = runningHighResScale();
+    var reason = '';
+    var tooLarge = [];
+    highResScaleOptions.querySelectorAll('input').forEach(function (input) {
+      var scale = Number(input.value);
+      var fits = Boolean(base) && fitsHighResLimits(highResSize(base.width, base.height, scale));
+      input.disabled = !fits;
+      input.checked = scale === running;
+      if (!fits) {
+        tooLarge.push(scale);
+      }
+    });
+    highResSwitch.disabled = running === null;
+    if (base && (running === null || (highResSwitch.checked && tooLarge.length > 0))) {
+      var enlarged = highResSize(base.width, base.height, running === null ? highRes.scales[0] : tooLarge[0]);
+      reason = 'At ' + base.width + ' × ' + base.height + ' the high res fix would make ' + enlarged.width +
+        ' × ' + enlarged.height + ' pixels; ' + highResLimitText(enlarged) + '.' +
+        (running === null ? ' Choose a smaller size to use it.' : '');
+    }
+    webui.setTextIfChanged(byId('image-highres-reason'), reason);
+    byId('image-highres-scales').hidden = !isHighResOn() || highRes.scales.length < 2;
+    var enlargedSize = isHighResOn() ? highResSize(base.width, base.height, running) : null;
+    webui.setTextIfChanged(byId('image-highres-size'), enlargedSize ? 'Enlarges ' + scaleText(running) +
+      ' to ' + enlargedSize.width + ' × ' + enlargedSize.height + ' pixels' : '');
+  }
+
+  highResSwitch.addEventListener('change', renderHighRes);
+  highResScaleOptions.addEventListener('change', function (event) {
+    var scale = Number(event.target.value);
+    chosenHighResScale = scale === defaults.highres_scale ? null : scale;
+    renderHighRes();
+  });
+  sizeOptions.addEventListener('change', renderHighRes);
+
   // ------------------------------------------------------------ editing
 
   // The image model that edits: the chosen one when it can, else the first on disk that can.
@@ -377,6 +529,7 @@
         ? Object.assign({}, defaults, { steps: defaults.edit_steps }) : defaults);
     }
     choice.render();
+    renderHighRes();
   }
 
   // The sentence when no model on this computer edits; '' when one does.
@@ -529,6 +682,7 @@
     renderSamplers();
     byId('image-negative-prompt-box').hidden = !limits.negative_prompt;
     showMode();
+    renderHighRes();
   }
 
   // The guidance the form asks: the box, else the model's default.
@@ -555,7 +709,9 @@
       size: size ? size.value : wantedSize,
       sampler: chosenSampler,
       karras: karrasOverride === null ? '' : karrasOverride,
-      karrasSampler: karrasSampler
+      karrasSampler: karrasSampler,
+      highRes: highResSwitch.checked,
+      highResScale: chosenHighResScale
     });
   }
 
@@ -577,8 +733,14 @@
       karrasSampler = typeof values.karrasSampler === 'string' ? values.karrasSampler : '';
     }
     reusedSamplerName = values.reusedSamplerName || '';
+    if (typeof values.highRes === 'boolean') {
+      highResSwitch.checked = values.highRes;
+      chosenHighResScale = typeof values.highResScale === 'number' ? values.highResScale : null;
+      reusedHighResScale = values.reusedHighResScale || null;
+    }
     if (limits) {
       renderSamplers();
+      renderHighRes();
     }
     advanced.write(values, negativeBox.value.trim() !== '' || chosenSampler !== '' || karrasOverride !== null);
   }
@@ -635,6 +797,10 @@
         body.karras_sigmas = karrasOverride;
       }
     }
+    // The strength stays the model's default.
+    if (isHighResOn()) {
+      body.highres_fix = { scale: runningHighResScale() };
+    }
     return advanced.addToBody(values, body);
   }
 
@@ -682,7 +848,11 @@
     return {
       prompt: seedValues.prompt,
       negativePrompt: seedValues.negativePrompt,
-      size: sizeValue(info.width || settings.width, info.height || settings.height),
+      // The size asked, before a high res fix enlarged it.
+      size: sizeValue(settings.width || info.width, settings.height || info.height),
+      highRes: Boolean(settings.highres_fix),
+      highResScale: settings.highres_fix ? settings.highres_fix.scale : null,
+      reusedHighResScale: settings.highres_fix ? settings.highres_fix.scale : null,
       steps: typeof info.steps === 'number' ? info.steps : (settings.steps || ''),
       guidance: typeof info.guidance === 'number' ? info.guidance : (settings.guidance || ''),
       // A record from before samplers were recorded ran the model's own.
@@ -695,13 +865,16 @@
     };
   }
 
-  // "512 × 512 · 25 steps · DPM++ 2M Karras · took 1 min 12 s"; an edit starts with "Edited from photo.jpg".
+  // "512 × 512 · 25 steps · DPM++ 2M Karras · took 1 min 12 s"; an edit starts with "Edited from photo.jpg";
+  // a high res fix adds its first size: "768 × 768 (high res fix from 512 × 512)".
   function detailText(output) {
     var info = output.info || {};
+    var settings = output.settings || {};
     var source = editSource(output);
     var parts = source ? [editedFromText(source)] : [];
     if (info.width && info.height) {
-      parts.push(info.width + ' × ' + info.height);
+      parts.push(info.width + ' × ' + info.height + (settings.highres_fix && settings.width && settings.height
+        ? ' (high res fix from ' + settings.width + ' × ' + settings.height + ')' : ''));
     }
     if (info.steps) {
       parts.push(info.steps + (info.steps === 1 ? ' step' : ' steps'));

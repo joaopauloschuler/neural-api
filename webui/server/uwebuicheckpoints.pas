@@ -142,6 +142,10 @@ type
     NativeSide, MaxSideScale, MaxPixelScale: integer;
     // A request may choose the sampler (csWebUIOfferedSamplerIds).
     HasSamplers: boolean;
+    // A request may ask for the high res fix ("highres_fix"), enlarging to at
+    // most HighResMaxPixels (SD 1.5 at 768 x 768 fills the L4's 23 GB).
+    HasHighResFix: boolean;
+    HighResMaxPixels: integer;
     // The pipeline changes a picture by an instruction (POST /api/image-edit).
     CanEdit: boolean;
   end;
@@ -553,6 +557,12 @@ const
   // (owner's decision, tasklist.md), LCM needs an LCM-distilled model.
   csWebUIOfferedSamplerIds: array[0..3] of string =
     ('dpm++2m', 'euler', 'ddim', 'pndm');
+  // The high res fix (TStableDiffusionPipeline.HighResScale): the scales the
+  // page offers (2x of 512 x 512 was never run), the largest a request may ask.
+  csWebUIImageHighResScales: array[0..0] of double = (1.5);
+  csWebUIImageMaxHighResScale = 4.0;
+  csWebUIImageDefaultHighResScale = 1.5;
+  csWebUIImageDefaultHighResStrength = 0.5;
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
@@ -628,8 +638,12 @@ procedure ImageDefaultSize(Entry: TWebUICheckpointEntry;
 // {"max_prompt_chars", "negative_prompt", ... "seed_max"} of an image entry.
 function ImageLimitsJSON(Entry: TWebUICheckpointEntry;
   const Facts: TWebUIImageConfigFacts): TJSONObject;
-// The entry's "defaults" with steps, guidance, width and height resolved,
-// and sampler and karras_sigmas for a family with samplers.
+// The scale the page's high res fix starts on and the strength of a request
+// without one: the entry's defaults.highres_scale / _strength, else the family's.
+procedure ImageHighResDefaults(Entry: TWebUICheckpointEntry;
+  out Scale, Strength: double);
+// The entry's "defaults" with steps, guidance, width and height resolved, and
+// the family's sampler, karras_sigmas, highres_scale and highres_strength.
 function ImageDefaultsJSON(Entry: TWebUICheckpointEntry;
   const Facts: TWebUIImageConfigFacts): TJSONObject;
 // The entry's defaults.seconds (the loader checked its range), else 10.
@@ -974,12 +988,14 @@ const
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: true; CanEdit: false),
+     HasSamplers: true; HasHighResFix: true; HighResMaxPixels: 589824;
+     CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: false; CanEdit: true));
+     HasSamplers: false; HasHighResFix: false; HighResMaxPixels: 0;
+     CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
 
@@ -1180,8 +1196,9 @@ function ImageLimitsJSON(Entry: TWebUICheckpointEntry;
 var
   Info: TWebUIImageFamilyInfo;
   Multiple, MaxSide, MaxPixels, SamplerPos: integer;
-  Samplers: TJSONArray;
+  Samplers, Scales: TJSONArray;
   OfferedId: string;
+  HighResScale: double;
 begin
   FindWebUIImageFamily(Entry.Family, Info);
   Multiple := Facts.Multiple;
@@ -1200,6 +1217,15 @@ begin
     'guidance_max', csWebUIImageMaxGuidance,
     'guidance_doubles_step_time', Info.IsGuidanceTwoPasses,
     'seed_max', csWebUIMaxSeed]);
+  if Info.HasHighResFix then
+  begin
+    Scales := TJSONArray.Create;
+    for HighResScale in csWebUIImageHighResScales do
+      Scales.Add(WebUISettingNumber(HighResScale));
+    Result.Add('highres_fix', TJSONObject.Create(['scales', Scales,
+      'scale_max', WebUISettingNumber(csWebUIImageMaxHighResScale),
+      'pixels_max', Info.HighResMaxPixels]));
+  end;
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;
@@ -1223,6 +1249,7 @@ function ImageDefaultsJSON(Entry: TWebUICheckpointEntry;
   const Facts: TWebUIImageConfigFacts): TJSONObject;
 var
   Width, Height, SamplerPos, KarrasChoice: integer;
+  HighResScale, HighResStrength: double;
   Defaults: TJSONObject;
   Info: TWebUIImageFamilyInfo;
 
@@ -1243,14 +1270,35 @@ begin
   SetValue('width', TJSONIntegerNumber.Create(Width));
   SetValue('height', TJSONIntegerNumber.Create(Height));
   FindWebUIImageFamily(Entry.Family, Info);
-  if not Info.HasSamplers then exit;
-  ImageSamplerChoice(Entry, nil, SamplerPos, KarrasChoice);
-  if SamplerPos >= 0 then
-    SetValue('sampler', TJSONString.Create(csNNetSamplerOptions[SamplerPos].Id))
-  else SetValue('sampler', TJSONString.Create(csWebUIModelSamplerId));
-  SetValue('karras_sigmas', TJSONBoolean.Create(
-    ImageSamplerUsesKarras(Facts, SamplerPos) and ((KarrasChoice = 1) or
-    ((KarrasChoice < 0) and Facts.IsModelKarras))));
+  if Info.HasSamplers then
+  begin
+    ImageSamplerChoice(Entry, nil, SamplerPos, KarrasChoice);
+    if SamplerPos >= 0 then
+      SetValue('sampler', TJSONString.Create(
+        csNNetSamplerOptions[SamplerPos].Id))
+    else SetValue('sampler', TJSONString.Create(csWebUIModelSamplerId));
+    SetValue('karras_sigmas', TJSONBoolean.Create(
+      ImageSamplerUsesKarras(Facts, SamplerPos) and ((KarrasChoice = 1) or
+      ((KarrasChoice < 0) and Facts.IsModelKarras))));
+  end;
+  if Info.HasHighResFix then
+  begin
+    ImageHighResDefaults(Entry, HighResScale, HighResStrength);
+    SetValue('highres_scale', TJSONFloatNumber.Create(
+      WebUISettingNumber(HighResScale)));
+    SetValue('highres_strength', TJSONFloatNumber.Create(
+      WebUISettingNumber(HighResStrength)));
+  end;
+end;
+
+procedure ImageHighResDefaults(Entry: TWebUICheckpointEntry;
+  out Scale, Strength: double);
+begin
+  Scale := csWebUIImageDefaultHighResScale;
+  Strength := csWebUIImageDefaultHighResStrength;
+  if Entry.Defaults = nil then exit;
+  Scale := Entry.Defaults.Get('highres_scale', Scale);
+  Strength := Entry.Defaults.Get('highres_strength', Strength);
 end;
 
 function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
@@ -2233,6 +2281,44 @@ var
         ' Karras sigmas: ' + WebUIImageSamplerListText(true, false) + '.');
   end;
 
+  // defaults.highres_scale (a scale the page offers) and
+  // defaults.highres_strength ((0, 1]) of an image entry.
+  procedure CheckHighResDefaults(Defaults: TJSONObject;
+    const FamilyInfo: TWebUIImageFamilyInfo);
+  var
+    ScaleNode, StrengthNode: TJSONData;
+    HighResScale: double;
+    IsOffered: boolean;
+    ScaleTexts: TStringArray;
+  begin
+    ScaleNode := Defaults.Find('highres_scale');
+    StrengthNode := Defaults.Find('highres_strength');
+    if (ScaleNode = nil) and (StrengthNode = nil) then exit;
+    if not FamilyInfo.HasHighResFix then
+      Fail(Format('fields "defaults", "highres_scale" and "highres_strength"' +
+        ' do not belong to family "%s", which has no high res fix.',
+        [Entry.Family]));
+    if ScaleNode <> nil then
+    begin
+      IsOffered := false;
+      ScaleTexts := nil;
+      for HighResScale in csWebUIImageHighResScales do
+      begin
+        IsOffered := IsOffered or ((ScaleNode is TJSONNumber) and
+          (ScaleNode.AsFloat = HighResScale));
+        SetLength(ScaleTexts, Length(ScaleTexts) + 1);
+        ScaleTexts[High(ScaleTexts)] := Format('%g', [HighResScale]);
+      end;
+      if not IsOffered then
+        Fail('field "defaults", "highres_scale" must be ' +
+          JoinWithOr(ScaleTexts) + '.');
+    end;
+    if (StrengthNode <> nil) and not (IsWebUINumberIn(StrengthNode, 0, 1,
+      false) and (StrengthNode.AsFloat > 0)) then
+      Fail('field "defaults", "highres_strength" must be a number above 0 and' +
+        ' at most 1.');
+  end;
+
   // "attachments": on a chat entry, distinct items of csWebUIAttachmentKindNames.
   procedure ReadAttachmentKinds(Obj: TJSONObject);
   var
@@ -2352,6 +2438,7 @@ var
           Fail(Format('field "defaults", "guidance" must be a number from %g' +
             ' to %g.', [csWebUIImageMinGuidance, csWebUIImageMaxGuidance]));
         CheckSamplerDefaults(TJSONObject(Node), FamilyInfo);
+        CheckHighResDefaults(TJSONObject(Node), FamilyInfo);
       end;
       Entry.Defaults := TJSONObject(Node.Clone);
     end;
