@@ -8246,12 +8246,12 @@ procedure BuildClipFromSafeTensors(const FileName: string;
   TextSeqLen: integer = 0; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
-// CLIP TEXT tower alone from Reader ("text_model.*" or unprefixed): (SeqLen,1,1) ids -> per-token
-// features; '' projection: post-LN last_hidden_state. ExtraTokenRows: rows after the vocab.
+// CLIP TEXT tower from Reader ("text_model.*" or unprefixed): ids -> per-token features, post-LN
+// with '' projection; ExtraTokenRows: rows after the vocab; pQuantizeInt8: int8 built while loading.
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
-  ExtraTokenRows: TNNetVolume = nil): TNNet;
+  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet;
 
 // Builds + loads the CLIP ViT VISION tower alone (the reusable half: a
 // plain pre-LN ViT with a class token). Prefix is the tensor-name prefix
@@ -12681,8 +12681,8 @@ type
   // B = LayersPerBlock runs both blocks whole. Empty for a 1-block UNet.
   TSDUNetDeepCacheLayout = array of TSDUNetDeepCacheSplit;
 
-// BuildSDUNet that also returns the DeepCache split of every branch (raises if
-// a shallow layer reads a deep one); pShareHostOutputs: ShareHostOutputsByLiveness.
+// BuildSDUNet also returning each branch's DeepCache split (raises if a shallow layer reads a deep
+// one); pShareHostOutputs: ShareHostOutputsByLiveness; pQuantizeInt8: int8 built while loading.
 function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   const Config: TSDUNetConfig; out DeepCacheLayout: TSDUNetDeepCacheLayout;
   pTrainable: boolean = true; pWithControl: boolean = false;
@@ -12690,7 +12690,8 @@ function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   IPAdapterReader: TNNetSafeTensorsReader = nil;
   pWeightOwner: TNNet = nil;
   GLIGENReader: TNNetSafeTensorsReader = nil;
-  pShareHostOutputs: boolean = false): TNNet; overload;
+  pShareHostOutputs: boolean = false;
+  pQuantizeInt8: boolean = false): TNNet; overload;
 
 // IPAdapterFile '' builds no IP-Adapter attention.
 function BuildSDUNetFromSafeTensorsEx(const FileName: string;
@@ -19535,6 +19536,16 @@ begin
   else if (Layer is TNNetEmbedding) and
      TNNetEmbedding(Layer).WeightsQuantizedInt8 then
     TNNetEmbedding(Layer).DequantizeWeightsInt8();
+end;
+
+// Raises when int8 weights are asked for a trainable net: an int8 layer
+// cannot backpropagate.
+procedure CheckInt8BuildInferenceOnly(pTrainable, pQuantizeInt8: boolean;
+  const ImportName: string);
+begin
+  if pTrainable and pQuantizeInt8 then
+    ImportError(ImportName + ': int8 weights (pQuantizeInt8) need an ' +
+      'inference-only net (pTrainable false).');
 end;
 
 // Writes the constant 1x1 conv Out[o] = sum_c Coefs[o * InCh + c] * In[c] +
@@ -68632,7 +68643,7 @@ end;
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
-  ExtraTokenRows: TNNetVolume): TNNet;
+  ExtraTokenRows: TNNetVolume; pQuantizeInt8: boolean): TNNet;
 var
   NN: TNNet;
   TokEmb, PosEmb, FinalLN, Proj: TNNetLayer;
@@ -68640,6 +68651,7 @@ var
   SeqLen, BlockCnt, TextNumLayersM1, ExtraTokenCount: integer;
   TextPrefix: string;
 begin
+  CheckInt8BuildInferenceOnly(pTrainable, pQuantizeInt8, 'CLIP import');
   TextPrefix := DetectOptionalTensorPrefix(Reader, 'text_model.',
     'embeddings.token_embedding.weight');
   ExtraTokenCount := 0;
@@ -68664,6 +68676,7 @@ begin
       IntToStr(Config.TextMaxPositions) + '.');
   NN := TNNet.Create();
   try
+    NN.BuildQuantInt8 := pQuantizeInt8;
     NN.AddLayer( TNNetInput.Create(SeqLen, 1, 1) );
     // EncodeZero=1: token id 0 (<|startoftext|>) is a REAL vocab row.
     TokEmb := NN.AddLayer( TNNetEmbedding.Create(
@@ -68694,15 +68707,20 @@ begin
       TextPrefix + 'embeddings.position_embedding.weight',
       Config.TextMaxPositions, Config.Text.HiddenSize);
     for BlockCnt := 0 to TextNumLayersM1 do
+    begin
       LoadClipEncoderBlockWeights(Reader, Blocks[BlockCnt],
         TextPrefix + 'encoder.layers.' + IntToStr(BlockCnt) + '.',
         Config.Text);
+      // Quantizes the layers loaded so far: at most one block stays FP32.
+      if pQuantizeInt8 then NN.QuantizeWeightsInt8();
+    end;
     LoadLayerNormWeights(Reader, FinalLN,
       TextPrefix + 'final_layer_norm.weight',
       TextPrefix + 'final_layer_norm.bias', Config.Text.HiddenSize);
     if Proj <> nil then
       LoadLlamaLinearWeights(Reader, Proj, ProjectionTensorName,
         Config.Text.HiddenSize, Config.ProjectionDim); // bias-free
+    if pQuantizeInt8 then NN.QuantizeWeightsInt8();
   except
     NN.Free;
     raise;
@@ -82704,9 +82722,11 @@ function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   IPAdapterReader: TNNetSafeTensorsReader = nil;
   pWeightOwner: TNNet = nil;
   GLIGENReader: TNNetSafeTensorsReader = nil;
-  pShareHostOutputs: boolean = false): TNNet;
+  pShareHostOutputs: boolean = false;
+  pQuantizeInt8: boolean = false): TNNet;
 var
   NN: TNNet;
+  QuantizeSweeps: boolean;
   IPKeyInput, IPValueInput, GLIGENObjects: TNNetLayer;
   IPConfig: TIPAdapterConfig;
   IPKeyId: integer;
@@ -82760,7 +82780,14 @@ var
     end;
   end;
 
+  // Quantizes the layers loaded so far, so at most one block is held in FP32.
+  procedure QuantizeLoadedLayers();
+  begin
+    if QuantizeSweeps then NN.QuantizeWeightsInt8();
+  end;
+
 begin
+  CheckInt8BuildInferenceOnly(pTrainable, pQuantizeInt8, 'SD UNet import');
   n := Config.NumBlockOut;
   nM1 := n - 1;
   d0 := Config.BlockOutChannels[0];
@@ -82783,6 +82810,9 @@ begin
     // Set before the first layer: the build then holds no planned activations.
     NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
+    // A borrowing build sizes no weights, so it arms nothing.
+    QuantizeSweeps := pQuantizeInt8 and (pWeightOwner = nil);
+    NN.BuildQuantInt8 := QuantizeSweeps;
     SetLength(DownRes, n);
     SetLength(DownAttn, n);
     SetLength(DownSamp, n);
@@ -83080,6 +83110,8 @@ begin
     // wants [cos|sin]; swap the two halves at load.
     half := d0 div 2;
     halfM1 := half - 1;
+    // The swap edits FP32 rows: an armed int8 TFc0 takes the FP32 route.
+    EnsureWritableImportWeights(TFc0);
     LoadLlamaLinearWeights(Reader, TFc0, 'time_embedding.linear_1.weight',
       d0, Config.TimeEmbedDim, 0, -1, 0, 'time_embedding.linear_1.bias');
     TimeEmbedDimM1 := Config.TimeEmbedDim - 1;
@@ -83123,6 +83155,7 @@ begin
         Config.TimeEmbedDim, Config.TimeEmbedDim, 0, -1, 0,
         'add_embedding.linear_2.bias');
     end;
+    QuantizeLoadedLayers();
 
     // down blocks.
     InCh := d0;
@@ -83134,10 +83167,12 @@ begin
         if j = 0 then b := InCh else b := OutCh;
         Prefix := 'down_blocks.' + IntToStr(i) + '.resnets.' + IntToStr(j) + '.';
         LoadSDResnetBlock(Reader, DownRes[i][j], Prefix, b, OutCh, Config);
+        QuantizeLoadedLayers();
         if Config.DownHasAttn[i] then
           LoadSDTransformer2D(Reader, DownAttn[i][j],
             'down_blocks.' + IntToStr(i) + '.attentions.' + IntToStr(j) + '.',
             OutCh, Config);
+        QuantizeLoadedLayers();
       end;
       InCh := OutCh;
       if DownSamp[i] <> nil then
@@ -83145,12 +83180,16 @@ begin
           'down_blocks.' + IntToStr(i) + '.downsamplers.0.conv.weight',
           'down_blocks.' + IntToStr(i) + '.downsamplers.0.conv.bias',
           OutCh, OutCh, 3);
+      QuantizeLoadedLayers();
     end;
 
     // mid block.
     LoadSDResnetBlock(Reader, MidRes1, 'mid_block.resnets.0.', MidCh, MidCh, Config);
+    QuantizeLoadedLayers();
     LoadSDTransformer2D(Reader, MidAttn, 'mid_block.attentions.0.', MidCh, Config);
+    QuantizeLoadedLayers();
     LoadSDResnetBlock(Reader, MidRes2, 'mid_block.resnets.1.', MidCh, MidCh, Config);
+    QuantizeLoadedLayers();
 
     // up blocks.
     PrevOut := Config.BlockOutChannels[nM1];
@@ -83167,10 +83206,12 @@ begin
         Prefix := 'up_blocks.' + IntToStr(i) + '.resnets.' + IntToStr(j) + '.';
         LoadSDResnetBlock(Reader, UpRes[i][j], Prefix, ResnetIn + ResSkip,
           OutCh, Config);
+        QuantizeLoadedLayers();
         if Config.UpHasAttn[i] then
           LoadSDTransformer2D(Reader, UpAttn[i][j],
             'up_blocks.' + IntToStr(i) + '.attentions.' + IntToStr(j) + '.',
             OutCh, Config);
+        QuantizeLoadedLayers();
       end;
       PrevOut := OutCh;
       if UpSamp[i] <> nil then
@@ -83178,6 +83219,7 @@ begin
           'up_blocks.' + IntToStr(i) + '.upsamplers.0.conv.weight',
           'up_blocks.' + IntToStr(i) + '.upsamplers.0.conv.bias',
           OutCh, OutCh, 3);
+      QuantizeLoadedLayers();
     end;
 
     LoadVaeGroupNorm(Reader, NormOut, 'conv_norm_out', d0, SDUNET_RES_EPS);
@@ -83219,6 +83261,7 @@ begin
               'up_blocks.' + IntToStr(i) + '.attentions.' + IntToStr(j) + '.',
               Config.BlockOutChannels[nM1 - i], Config);
     end;
+    QuantizeLoadedLayers();
     Result := NN;
   except
     NN.Free;
@@ -83236,14 +83279,15 @@ begin
 end;
 
 // BuildSDUNetFromSafeTensorsEx (LoRA) returning the DeepCache layout; the
-// net is inference-only.
+// net is inference-only. pQuantizeInt8: as BuildSDUNet's.
 function BuildSDUNetFromSafeTensorsWithLayout(const FileName: string;
   const Config: TSDUNetConfig; const LoRAFiles: array of string;
   const LoRAScales: array of TNeuralFloat;
   out DeepCacheLayout: TSDUNetDeepCacheLayout; pWithControl,
   pWithAdapter: boolean; const IPAdapterFile: string;
   pTrainable: boolean = false; const GLIGENFile: string = '';
-  const OffsetFile: string = ''; pShareHostOutputs: boolean = false): TNNet;
+  const OffsetFile: string = ''; pShareHostOutputs: boolean = false;
+  pQuantizeInt8: boolean = false): TNNet;
 var
   Reader, IPAdapterReader, GLIGENReader: TNNetSafeTensorsReader;
 begin
@@ -83262,7 +83306,7 @@ begin
       GLIGENReader := CreatePretrainedTensorReader(GLIGENFile);
     Result := BuildSDUNet(Reader, Config, DeepCacheLayout, pTrainable,
       pWithControl, pWithAdapter, IPAdapterReader, nil, GLIGENReader,
-      pShareHostOutputs);
+      pShareHostOutputs, pQuantizeInt8);
   finally
     GLIGENReader.Free;
     IPAdapterReader.Free;
@@ -111851,7 +111895,7 @@ begin
     SkippedConfig := FTextConfig;
     Dec(SkippedConfig.Text.NumLayers, ClipSkip);
     Result := BuildClipTextTower(Reader, SkippedConfig, SeqLen, '',
-      {pTrainable=}false, ExtraTokenRows);
+      {pTrainable=}false, ExtraTokenRows, FTextEncoderInt8);
   finally
     ExtraTokenRows.Free;
     Reader.Free;
@@ -111884,7 +111928,8 @@ begin
       ComponentFolder('unet'), 'diffusion_pytorch_model'),
       UNetStepConfig(GridX, GridY, TextSeqLen), FLoRAFiles, FLoRAScales,
       DeepCacheLayout, WithControl, WithAdapter, IPAdapterFile,
-      pTrainable, GLIGENFile, FUNetOffsetFile, FShareHostOutputs));
+      pTrainable, GLIGENFile, FUNetOffsetFile, FShareHostOutputs,
+      FUNetInt8 and not pTrainable));
   end;
   IPAdapterReader := nil;
   GLIGENReader := nil;
@@ -111931,7 +111976,6 @@ begin
         GLIGENFile, OwnerLayout);
       FUNetOwnerIPAdapterFile := IPAdapterFile;
       FUNetOwnerGLIGENFile := GLIGENFile;
-      if FUNetInt8 then FUNetOwner.QuantizeWeightsInt8();
     end;
     Result := BuildUNet(GridX, GridY, TextSeqLen, WithControl, WithAdapter,
       IPAdapterFile, GLIGENFile, DeepCacheLayout, FUNetOwner);

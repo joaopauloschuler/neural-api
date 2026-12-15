@@ -584,8 +584,8 @@ type
       EncF, DecF, EncQ, DecQ: TNNet; EncSeqLen, DecSeqLen, VocabRange,
       MinQuantLayers: integer; MaxRelDrift: double);
     // Asserts that an int8-ARMED build (weights streamed straight into the
-    // codes) holds exactly the codes and scales an FP32 build re-quantized
-    // by QuantizeWeightsInt8 holds - byte for byte, scales at delta 0. That
+    // codes) holds exactly the codes, scales, biases and FP32 rows an FP32
+    // build re-quantized by QuantizeWeightsInt8 holds - byte for byte. That
     // equivalence is what lets an importer skip materializing FP32 weights.
     // Only meaningful when the family folds no per-row scale, which would
     // make the two paths equal only up to a rounding of the scale product.
@@ -1525,6 +1525,7 @@ type
     procedure TestStableDiffusionPipelineSizeChangeOpenCL;
     procedure TestSDUNetBorrowedWeightsOpenCL;
     procedure TestStableDiffusionPipelineInt8;
+    procedure TestSDInt8BuiltWhileLoading;
     procedure TestStableDiffusionControlNetParity;
     procedure TestStableDiffusionControlNetNonSquare;
     procedure TestStableDiffusionT2IAdapterParity;
@@ -7098,6 +7099,7 @@ var
   CodesA, CodesB: TInt8DynArr;
   ScalesA, ScalesB: TNeuralFloatDynArr;
   RowsA, RowsB, VSa, VSb: integer;
+  BiasA, BiasB: TNeuralFloat;
 begin
   NNRoundTrip.QuantizeWeightsInt8();
   AssertEquals(FamilyName + ': layer count', NNStreamed.Layers.Count,
@@ -7108,6 +7110,24 @@ begin
     if not (NNStreamed.Layers[i] is TNNetLayerConcatedWeights) then continue;
     CWa := TNNetLayerConcatedWeights(NNStreamed.Layers[i]);
     CWb := TNNetLayerConcatedWeights(NNRoundTrip.Layers[i]);
+    AssertEquals(FamilyName + ': layer ' + IntToStr(i) + ': int8 in both',
+      CWb.WeightsQuantizedInt8, CWa.WeightsQuantizedInt8);
+    AssertEquals(FamilyName + ': layer ' + IntToStr(i) + ': neurons',
+      CWb.Neurons.Count, CWa.Neurons.Count);
+    for r := 0 to CWa.Neurons.Count - 1 do
+    begin
+      BiasA := CWa.Neurons[r].BiasWeight;
+      BiasB := CWb.Neurons[r].BiasWeight;
+      AssertTrue(FamilyName + ': layer ' + IntToStr(i) + ': bias ' +
+        IntToStr(r), CompareMem(@BiasA, @BiasB, SizeOf(TNeuralFloat)));
+      // A layer both nets keep in FP32 compares its rows.
+      if not CWa.WeightsQuantizedInt8 then
+        AssertTrue(FamilyName + ': layer ' + IntToStr(i) + ': FP32 row ' +
+          IntToStr(r), (CWa.Neurons[r].Weights.Size =
+          CWb.Neurons[r].Weights.Size) and CompareMem(
+          CWa.Neurons[r].Weights.DataPtr, CWb.Neurons[r].Weights.DataPtr,
+          CWa.Neurons[r].Weights.Size * SizeOf(TNeuralFloat)));
+    end;
     if not CWa.GetInt8QuantData(CodesA, ScalesA, RowsA, VSa) then continue;
     AssertTrue(FamilyName + ': layer ' + IntToStr(i) +
       ': round-trip net not quantized',
@@ -55590,6 +55610,119 @@ begin
     EmbedsInt8.Free;
     EmbedsFP32.Free;
     Pipeline.Free;
+  end;
+end;
+
+// The int8 UNet and text encoder built while loading (pQuantizeInt8) equal a
+// FP32 build quantized afterwards, without and with a LoRA merged at load.
+procedure TTestNeuralPretrained.TestSDInt8BuiltWhileLoading;
+var
+  UNetConfig: TSDUNetConfig;
+  ClipConfig: TClipConfig;
+  Layout: TSDUNetDeepCacheLayout;
+  QuantizedAfterNet, BuiltInt8Net: TNNet;
+  TokenIds: TNNetVolume;
+  Reader: TNNetSafeTensorsReader;
+  WithLoRA: boolean;
+  CaseName: string;
+  TokenPos: integer;
+
+  // FileName's reader, with the fixture LoRA merged when WithLoRA.
+  function CreateReader(const FileName: string;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean): TNNetSafeTensorsReader;
+  begin
+    Result := TNNetSafeTensorsReader.Create(FixturePath(FileName));
+    if WithLoRA then
+      Result := CreateLoRAMergeChain(Result,
+        [FixturePath('tiny_sd15_lora/peft.safetensors')], [0.8],
+        StripPrefixes, SkipPrefixes, SkipUnprefixed);
+  end;
+
+  // Dequantized rows (shape and values) of every int8 layer agree.
+  procedure AssertSameDequantizedRows();
+  var
+    LayerPos, NeuronPos: integer;
+    AfterLayer, BuiltLayer: TNNetLayerConcatedWeights;
+    AfterRow, BuiltRow: TNNetVolume;
+  begin
+    for LayerPos := 0 to QuantizedAfterNet.GetLastLayerIdx() do
+    begin
+      if not (QuantizedAfterNet.Layers[LayerPos] is TNNetLayerConcatedWeights)
+        then continue;
+      AfterLayer := TNNetLayerConcatedWeights(QuantizedAfterNet.Layers[LayerPos]);
+      BuiltLayer := TNNetLayerConcatedWeights(BuiltInt8Net.Layers[LayerPos]);
+      if not AfterLayer.WeightsQuantizedInt8 then continue;
+      AfterLayer.DequantizeWeightsInt8();
+      BuiltLayer.DequantizeWeightsInt8();
+      for NeuronPos := 0 to AfterLayer.Neurons.Count - 1 do
+      begin
+        AfterRow := AfterLayer.Neurons[NeuronPos].Weights;
+        BuiltRow := BuiltLayer.Neurons[NeuronPos].Weights;
+        AssertTrue(CaseName + ' layer ' + IntToStr(LayerPos) + ' row shape',
+          (AfterRow.SizeX = BuiltRow.SizeX) and
+          (AfterRow.SizeY = BuiltRow.SizeY) and
+          (AfterRow.Depth = BuiltRow.Depth));
+        AssertTrue(CaseName + ' layer ' + IntToStr(LayerPos) + ' row values',
+          CompareMem(AfterRow.DataPtr, BuiltRow.DataPtr,
+          AfterRow.Size * SizeOf(TNeuralFloat)));
+      end;
+    end;
+  end;
+
+begin
+  UNetConfig := ReadSDUNetConfigFromJSONFile(
+    FixturePath('tiny_sd15/unet/config.json'));
+  UNetConfig.LatentGrid := 8;
+  UNetConfig.LatentGridY := 8;
+  UNetConfig.TextSeqLen := 4;
+  ClipConfig := ReadClipConfigFromJSONFile(
+    FixturePath('tiny_sd15/text_encoder/config.json'));
+  for WithLoRA := false to true do
+  begin
+    if WithLoRA then CaseName := 'LoRA' else CaseName := 'plain';
+    QuantizedAfterNet := nil;
+    BuiltInt8Net := nil;
+    TokenIds := nil;
+    Reader := CreateReader('tiny_sd15/unet/diffusion_pytorch_model.safetensors',
+      SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, false);
+    try
+      QuantizedAfterNet := BuildSDUNet(Reader, UNetConfig, Layout,
+        {pTrainable=}false);
+      BuiltInt8Net := BuildSDUNet(Reader, UNetConfig, Layout,
+        {pTrainable=}false, false, false, nil, nil, nil, false,
+        {pQuantizeInt8=}true);
+      AssertInt8StreamCodeParity(CaseName + ' UNet', BuiltInt8Net,
+        QuantizedAfterNet, 10);
+      AssertSameDequantizedRows();
+      FreeAndNil(QuantizedAfterNet);
+      FreeAndNil(BuiltInt8Net);
+      FreeAndNil(Reader);
+      Reader := CreateReader('tiny_sd15/text_encoder/model.safetensors',
+        SDTextEncoderLoRAStripPrefixes, [], true);
+      QuantizedAfterNet := BuildClipTextTower(Reader, ClipConfig, 0, '',
+        {pTrainable=}false);
+      BuiltInt8Net := BuildClipTextTower(Reader, ClipConfig, 0, '',
+        {pTrainable=}false, nil, {pQuantizeInt8=}true);
+      AssertInt8StreamCodeParity(CaseName + ' text encoder', BuiltInt8Net,
+        QuantizedAfterNet, 4);
+      // The embedding table is private: the outputs cover it.
+      TokenIds := TNNetVolume.Create();
+      TokenIds.ReSize(QuantizedAfterNet.Layers[0].Output);
+      for TokenPos := 0 to TokenIds.Size - 1 do
+        TokenIds.FData[TokenPos] := (TokenPos * 7) mod ClipConfig.TextVocabSize;
+      QuantizedAfterNet.Compute(TokenIds);
+      BuiltInt8Net.Compute(TokenIds);
+      AssertTrue(CaseName + ' text encoder output equal', CompareMem(
+        QuantizedAfterNet.GetLastLayer().Output.DataPtr,
+        BuiltInt8Net.GetLastLayer().Output.DataPtr,
+        QuantizedAfterNet.GetLastLayer().Output.Size * SizeOf(TNeuralFloat)));
+    finally
+      TokenIds.Free;
+      BuiltInt8Net.Free;
+      QuantizedAfterNet.Free;
+      Reader.Free;
+    end;
   end;
 end;
 

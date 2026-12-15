@@ -5572,7 +5572,10 @@ patches named below were never applied to this tree.
             network" (UNet) for 256 x 256, with int8 weights of about 0.9 GB
             for the UNet's 860M parameters. Where the rest goes (the FP32 read
             before `QuantizeWeightsInt8`, the tensor reader, heap kept after
-            frees) was not traced.
+            frees) was not traced. Most likely explained by the FP32 UNet
+            build (FP32 rows plus `FConcatedWeights`, about 2 x 3.4 GB by
+            layer sizes), which "Stable Diffusion memory, second task" step 2
+            removed; the web UI at 256 x 256 was not measured again.
       - [ ] `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
             `AddSDTransformer2D` and `BuildSDUNet` attach their weightless
             layers (GroupNorm, SiLU, FiLM, Sum, split, concat, attention,
@@ -5646,7 +5649,41 @@ patches named below were never applied to this tree.
             per net.
       - [ ] `TNNetFusedSDPA` still sizes `FAttn` for all its heads in
             `SetPrevLayer` (LLM prefill on OpenCL does not read it).
-      - [ ] int8 UNet weights while reading the file (no FP32 build first).
+      - [x] Step 2: int8 UNet and text encoder weights while reading the
+            file. Before, with `UNetInt8`, `AcquireUNet` built the UNet
+            (`BuildSDUNet`) with all weights in FP32 and only then ran
+            `QuantizeWeightsInt8`; each FP32 convolution and linear layer also
+            held its concatenated weight copy (`FConcatedWeights`), so the
+            load went through roughly twice the 3.4 GB of FP32 UNet weights.
+            The text encoder (`BuildClipTextTower`) did the same. Now both
+            builders take `pQuantizeInt8` and reuse the mechanism the Llama /
+            Qwen-Image importers use: `TNNet.BuildQuantInt8` set before the
+            first layer (layers start as int8 tables), `LoadLlamaLinearWeights`
+            streams linear rows straight into int8, and a
+            `QuantizeWeightsInt8` sweep after each loaded block quantizes the
+            convolutions `LoadVaeConv` filled in FP32. The time MLP's first
+            layer takes the FP32 route (its columns are swapped after load).
+            The int8 codes and scales are the same as before: covered by
+            `TestSDInt8BuiltWhileLoading` (tiny_sd15 UNet and text encoder,
+            plain and with the `tiny_sd15_lora` PEFT file merged at load;
+            through `AssertInt8StreamCodeParity`, now also comparing biases,
+            which layers are int8 and the rows of layers both keep in FP32;
+            plus the dequantized UNet rows and the text output, bit for bit).
+            `BuildSDUNet` and `BuildClipTextTower` refuse `pTrainable` with
+            `pQuantizeInt8` (`CheckInt8BuildInferenceOnly`). The fixture is
+            F32, and so is the SD 1.5 UNet file on the VM: the direct-int8
+            route from F16 / BF16 checkpoints was not compared bit for bit.
+            Measured with the StableDiffusion example on the Colab L4 (seed 42,
+            25 steps, 512 x 512, `--int8 --gpu`, two runs, both the same):
+            peak host memory 8.02 GB -> 5.51 GB, card peak 5494 MiB both,
+            "load UNet" 21.2 s -> 12.1 s, total 52.8 s -> 43.2 s, picture
+            byte for byte the same as step 1's (md5 3ffbe9cf...). Not changed:
+            the ControlNet weight owner (`TStableDiffusionControlNet`) still
+            quantizes after an FP32 build; the token embedding of the text
+            encoder is read in FP32 and quantized by the first sweep, and
+            `LoadClipEmbeddingTable` holds a second FP32 copy of the table in
+            its read buffer, so about 300 MB peak there for SD 1.5. Not run: the web UI (its server binary was
+            not rebuilt), LoRA / offset-noise UNet files, SDXL.
       - [ ] Card-side output sharing for the UNet and the VAE (see the
             `ShareOpenCLOutputsByLiveness` item).
       - [ ] Tiled VAE decode above 512, with smaller tiles on failure.
