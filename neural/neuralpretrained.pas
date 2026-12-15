@@ -65571,6 +65571,8 @@ var
   EmbeddingProjection: TNNetLayer;
   BranchInput, QBand, KBand, VBand, QSlice, KSlice, VSlice, HeadPack,
   PLEGelu, PLESlice: TNNetLayer;
+  EmbChunkRows, EmbRowsInChunk, EmbRow: integer;
+  EmbFan: TQuantRowChunkFan;
   HeadOutputs: array of TNNetLayer;
   Channels: array of integer;
   LayerScalars: array of TNeuralFloat;
@@ -65865,16 +65867,51 @@ begin
       // embed_tokens with the sqrt(hidden_size) scale folded into the rows
       // (HF EmbeddingGemma2TextScaledWordEmbedding, fp32 scale).
       TensorNameStr := Config.Prefix + 'embed_tokens.weight';
-      Reader.LoadTensorFlat(TensorNameStr, Tmp);
-      Tmp.Mul(Sqrt(Config.HiddenSize));
-      EnsureWritableImportWeights(EmbeddingLayer);
-      if EmbeddingLayer.FArrNeurons[0].Weights.Size <> Tmp.Size then
-        ImportError('EmbeddingGemma2 import: embed_tokens.weight element ' +
-          'count ' + IntToStr(Tmp.Size) + ' does not match the embedding ' +
-          'table size ' +
-          IntToStr(EmbeddingLayer.FArrNeurons[0].Weights.Size) + '.');
-      EmbeddingLayer.FArrNeurons[0].Weights.Copy(Tmp);
-      EmbeddingLayer.FlushWeightCache();
+      if QuantizeSweeps and (EmbeddingLayer is TNNetEmbedding) and
+        TNNetEmbedding(EmbeddingLayer).WeightsQuantizedInt8 and
+        (TNNetEmbedding(EmbeddingLayer).VocabSize = Config.VocabSize) and
+        (TNNetEmbedding(EmbeddingLayer).EmbeddingSize = Config.HiddenSize) and
+        Reader.CanStreamTensorRows(TensorNameStr) then
+      begin
+        // int8 load: ~4 MB of rows per read quantize straight into the int8
+        // table with the sqrt(hidden_size) scale in the row scales, so
+        // neither the FP32 vocab table nor a vocab-sized transient is built
+        // (same direct path as the Llama-family embed load).
+        EmbChunkRows := (4 * 1024 * 1024) div (Config.HiddenSize * 4);
+        if EmbChunkRows < 1 then EmbChunkRows := 1;
+        EmbFan := TQuantRowChunkFan.Create;
+        try
+          EmbRow := 0;
+          while EmbRow < Config.VocabSize do
+          begin
+            EmbRowsInChunk := EmbChunkRows;
+            if EmbRow + EmbRowsInChunk > Config.VocabSize then
+              EmbRowsInChunk := Config.VocabSize - EmbRow;
+            Reader.LoadTensorRowsFlat(TensorNameStr, EmbRow, EmbRowsInChunk,
+              Config.HiddenSize, Tmp);
+            EmbFan.RunEmbedding(TNNetEmbedding(EmbeddingLayer), nil, Tmp,
+              EmbRow, EmbRowsInChunk, Config.HiddenSize,
+              Sqrt(Config.HiddenSize), 1.0);
+            Inc(EmbRow, EmbRowsInChunk);
+          end;
+        finally
+          EmbFan.Free;
+        end;
+        EmbeddingLayer.FlushWeightCache();
+      end
+      else
+      begin
+        Reader.LoadTensorFlat(TensorNameStr, Tmp);
+        Tmp.Mul(Sqrt(Config.HiddenSize));
+        EnsureWritableImportWeights(EmbeddingLayer);
+        if EmbeddingLayer.FArrNeurons[0].Weights.Size <> Tmp.Size then
+          ImportError('EmbeddingGemma2 import: embed_tokens.weight element ' +
+            'count ' + IntToStr(Tmp.Size) + ' does not match the embedding ' +
+            'table size ' +
+            IntToStr(EmbeddingLayer.FArrNeurons[0].Weights.Size) + '.');
+        EmbeddingLayer.FArrNeurons[0].Weights.Copy(Tmp);
+        EmbeddingLayer.FlushWeightCache();
+      end;
       MarkConsumed(TensorNameStr);
       Tmp.ReSize(1, 1, 1); // release the vocab-sized transient
       // PLE model projection (hidden_size^-0.5 folded) + slice norm.

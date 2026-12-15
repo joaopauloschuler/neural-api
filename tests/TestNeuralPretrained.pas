@@ -856,6 +856,7 @@ type
     procedure TestEmbeddingGemma2HiddenStateParity;
     procedure TestEmbeddingGemma2SentenceEmbedding;
     procedure TestEmbeddingGemma2WeightOwnerTwin;
+    procedure TestEmbeddingGemma2Int8StreamedEmbedParity;
     procedure TestGemma4ConfigFromJSONFile;
     procedure TestGemma4LogitParity;
     procedure TestGemma4StreamingTwinDecode;
@@ -21263,6 +21264,63 @@ begin
     for p := 0 to 11 do Rec[p].Free;
     K.Free; V.Free; StepIn.Free; WinIn.Free;
     Owner.Free;
+  end;
+end;
+
+// pQuantizeInt8: the vocab table streams row chunks straight into the int8
+// container (sqrt(hidden_size) folded into the row scales), with no FP32
+// vocab table or vocab-sized transient on the way. The armed net must embed
+// like an FP32 import quantized afterwards (QuantizeWeightsInt8): the codes
+// agree except on rounding ties and the scales up to the rounding of the
+// folded product. Parity guard only: the old FP32 round trip ends in the same
+// state, and the pico fixture fits one row chunk (the memory gain was measured
+// on the real checkpoint: peak private 1497 MB -> 477 MB).
+procedure TTestNeuralPretrained.TestEmbeddingGemma2Int8StreamedEmbedParity;
+var
+  NNStreamed, NNRoundTrip: TNNet;
+  Config: TEmbeddingGemma2Config;
+  Ids: TNeuralIntegerArray;
+  EmbA, EmbB: TNNetVolume;
+  Emb: TNNetEmbedding;
+  i, LayerCnt: integer;
+begin
+  RandSeed := 424242;
+  NNStreamed := BuildEmbeddingGemma2FromSafeTensorsEx(
+    FixturePath('tiny_embeddinggemma2.safetensors'), Config, {SeqLen=}12,
+    {pTrainable=}false, FixturePath('tiny_embeddinggemma2_config.json'),
+    {pQuantizeInt8=}true);
+  NNRoundTrip := BuildEmbeddingGemma2FromSafeTensorsEx(
+    FixturePath('tiny_embeddinggemma2.safetensors'), Config, {SeqLen=}12,
+    {pTrainable=}false, FixturePath('tiny_embeddinggemma2_config.json'));
+  EmbA := TNNetVolume.Create;
+  EmbB := TNNetVolume.Create;
+  try
+    Emb := nil;
+    for LayerCnt := 0 to NNStreamed.Layers.Count - 1 do
+      if NNStreamed.Layers[LayerCnt].ClassType = TNNetEmbedding then
+      begin
+        Emb := TNNetEmbedding(NNStreamed.Layers[LayerCnt]);
+        break;
+      end;
+    AssertTrue('embedding layer found', Emb <> nil);
+    AssertTrue('vocab table is int8', Emb.WeightsQuantizedInt8);
+    AssertTrue('no FP32 vocab table kept',
+      Emb.Neurons[0].Weights.Size <= 1);
+    NNRoundTrip.QuantizeWeightsInt8();
+    SetLength(Ids, 9);
+    for i := 0 to High(Ids) do
+      Ids[i] := (i * 5 + 2) mod Config.VocabSize;
+    EmbeddingGemma2EmbedIds(NNStreamed, Config, Ids, EmbA);
+    EmbeddingGemma2EmbedIds(NNRoundTrip, Config, Ids, EmbB);
+    AssertEquals('embedding size', EmbB.Size, EmbA.Size);
+    for i := 0 to EmbA.Size - 1 do
+      AssertEquals('streamed vs round-trip int8 embedding at ' + IntToStr(i),
+        EmbB.FData[i], EmbA.FData[i], 1e-5);
+  finally
+    EmbB.Free;
+    EmbA.Free;
+    NNRoundTrip.Free;
+    NNStreamed.Free;
   end;
 end;
 
