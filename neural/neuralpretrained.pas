@@ -3913,6 +3913,17 @@ procedure BuildWhisperFromSafeTensors(const FileName: string;
   DecSeqLen: integer; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
+// The decode prologue: decoder_start_token_id, then <|LanguageCode|> ('' =
+// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it.
+function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
+  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+
+// Greedy argmax decode of one window: EncoderStates into DecoderNet's second
+// input, then steps from Prologue to EOS or the decoder's width; no prologue, no EOS.
+function DecodeWhisperGreedy(DecoderNet: TNNet; EncoderStates: TNNetVolume;
+  const Prologue: array of integer; const Config: TWhisperConfig;
+  Parallel: boolean = false): TNeuralIntegerArray;
+
 // -------------------- WHISPER WORD-LEVEL TIMESTAMPS -----------------------
 // Port of openai-whisper / transformers `return_timestamps="word"` (the
 // find_alignment / dynamic-time-warp path). After a greedy decode of one
@@ -46598,6 +46609,67 @@ begin
   Config := ReadWhisperConfigFromJSONFile(ConfigPath);
   BuildWhisperFromSafeTensorsWithConfig(FileName, Config, EncoderNet,
     DecoderNet, DecSeqLen, pTrainable);
+end;
+
+function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
+  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+
+  procedure TryAppendSpecial(const Token: string);
+  var
+    Id: integer;
+  begin
+    Id := Tokenizer.TokenToId(Token);
+    if Id < 0 then exit;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Id;
+  end;
+
+begin
+  SetLength(Result, 1);
+  Result[0] := Config.DecoderStartTokenId;
+  if LanguageCode <> '' then TryAppendSpecial('<|' + LanguageCode + '|>');
+  TryAppendSpecial('<|transcribe|>');
+  TryAppendSpecial('<|notimestamps|>');
+end;
+
+function DecodeWhisperGreedy(DecoderNet: TNNet; EncoderStates: TNNetVolume;
+  const Prologue: array of integer; const Config: TWhisperConfig;
+  Parallel: boolean): TNeuralIntegerArray;
+var
+  DecToks, Logits: TNNetVolume;
+  DecSeqLen, CurLen, PosCnt, BestId, GeneratedCount: integer;
+begin
+  SetLength(Result, 0);
+  DecSeqLen := DecoderNet.GetFirstLayer().Output.Size;
+  // The encoder states are constant across decode steps: copied ONCE, also
+  // when nothing is decoded (callers read the decoder after this call).
+  T5EncoderStatesInput(DecoderNet).Output.Copy(EncoderStates);
+  if Length(Prologue) >= DecSeqLen then exit;
+  Logits := DecoderNet.GetLastLayer().Output;
+  DecToks := TNNetVolume.Create(DecSeqLen, 1, 1);
+  try
+    // Each step re-runs the full decoder on the growing prefix; unused
+    // positions hold the start id, which the causal mask hides from the rows read.
+    CurLen := Length(Prologue);
+    for PosCnt := 0 to DecSeqLen - 1 do
+      if PosCnt < CurLen then DecToks.FData[PosCnt] := Prologue[PosCnt]
+      else DecToks.FData[PosCnt] := Config.DecoderStartTokenId;
+    SetLength(Result, DecSeqLen - CurLen);
+    GeneratedCount := 0;
+    while CurLen < DecSeqLen do
+    begin
+      DecoderNet.Compute(DecToks, 0, Parallel);
+      BestId := Logits.GetClassOnPixel(CurLen - 1, 0);
+      if BestId = Config.EosTokenId then break;
+      Result[GeneratedCount] := BestId;
+      Inc(GeneratedCount);
+      DecToks.FData[CurLen] := BestId;
+      Inc(CurLen);
+    end;
+    SetLength(Result, GeneratedCount);
+  finally
+    DecToks.Free;
+  end;
 end;
 
 // -------------------- WHISPER WORD-LEVEL TIMESTAMPS -----------------------

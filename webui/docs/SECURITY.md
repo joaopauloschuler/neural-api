@@ -13,6 +13,7 @@ are relative to the `webui/` folder.
 - [Response headers](#response-headers)
 - [Files served](#files-served)
 - [Uploaded images](#uploaded-images)
+- [Uploaded sounds](#uploaded-sounds)
 - [Hugging Face token](#hugging-face-token)
 
 ## Who can reach the program
@@ -31,11 +32,11 @@ validation, not a login: anyone who can reach the port can use the UI.
 | --- | --- |
 | `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads`); the body is not read | 413, `error.code` `request_too_large` |
-| A binary route (`POST /api/uploads`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
+| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads` and `POST /api/uploads/audio`); the body is not read | 413, `error.code` `request_too_large` |
+| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
-| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for uploads `application/octet-stream` or `image/`) | 415 |
-| The route's transfer slots are all taken (uploads: one at a time) | 429 `busy` |
+| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
+| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |
 | No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads) | 408 `request_timeout`; the body is dropped |
 
@@ -75,7 +76,7 @@ downloads have no limit: fcl-web never reads after the request). The
 request line and headers must arrive within `csWebUIRequestHeadTimeMs`
 (30 s), a body within the rule's `MaxBodyMs`: `TWebUISocketHandler` (the
 server's `GetSocketHandler`) fails a read once that deadline has passed. So a
-stalled or trickling client frees its thread and the upload slot. 30 s
+stalled or trickling client frees its thread and the upload's slot. 30 s
 without a byte does not happen while a browser is sending. The selftest sets
 shorter limits (`TWebUIHTTPServer.ReceiveTimeoutMs`,
 `TWebUIUploadsFeature.BodyTimeMs`).
@@ -175,6 +176,59 @@ gives another valid image. A progressive JPEG costs time per scan: on a
 data took 1.15 s; refinement scans full of data fill the 32 MiB at about 57
 scans and take about 2.9 s (40 of them: 2.0 s). With the limit at 100,
 a lower one (about 40) would keep every case near 2 s.
+
+## Uploaded sounds
+
+The request, its limits and its answers are in
+[`API.md`](API.md#post-apiuploadsaudio); this section says how the server
+reads the sound.
+
+**One format.** The server takes exactly one sound format: uncompressed
+PCM WAV, 16 bits per sample, mono or stereo, 8,000 to 48,000 samples per
+second. The page decodes every other format (MP3, M4A, Ogg, FLAC, WebM, ...)
+with the browser's own decoders (Web Audio) and sends 16 kHz mono 16-bit WAV,
+so no compressed-audio decoder runs in the server: such decoders are large
+and a usual place of memory faults on crafted files. The library's WAV reader
+(`LoadWav16ToVolume`) is not safe on hostile input on its own (a chunk size
+near 2^31 turns its seek negative and it loops; it reads any rate), so it
+only ever reads files that passed the check below.
+
+**The check** (`CheckUploadedWav`, `server/uwebuiuploads.pas`), on the bytes
+in memory, before anything is stored or allocated by a size from the file;
+every size read is compared with the bytes present, in 64-bit arithmetic:
+
+- `RIFF` at 0 and `WAVE` at 8, and the RIFF size equal to the file size
+  minus 8 (a cut or padded file is `audio_damaged`);
+- every chunk, with its pad byte, lies inside the file, and there are at
+  most 16 chunks (usual files have 2 to 5; a file of millions of empty
+  chunks would cost millions of reads in the library's reader);
+- exactly one `fmt ` chunk of 16, 18 or 40 bytes (the sizes the reader skips
+  correctly), before the `data` chunk;
+- format tag 1 (PCM; compressed, floating point and extensible files are
+  `audio_format_not_accepted`), 16 bits, 1 or 2 channels, 8,000 to 48,000
+  samples per second, block align 2 × channels and byte rate
+  rate × block align;
+- exactly one `data` chunk after `fmt `, its size a multiple of the block
+  align, at least rate ÷ 10 frames (a tenth of a second), and at most
+  `seconds_max` (600) × rate frames.
+  The length limit is checked here, on the header, before the job reads any
+  sample.
+
+Files without `RIFF`/`WAVE` are named by their signature when it is a known
+sound format (MP3, Ogg, FLAC, M4A/MP4, WebM/Matroska, AIFF:
+`audio_format_not_accepted`) and are `not_audio` otherwise. The checked bytes
+are stored unchanged (`<id>.wav`), read once by the job and deleted when it
+ends; no copy of the sound is kept with the result.
+
+The header fields are read as unsigned 32-bit values and range-checked
+before any is stored in a signed one, and a file shorter than a tenth of a
+second is refused (`audio_empty`), so the resampled sound is never empty.
+
+What the check cannot rule out: samples that are noise, silence or another
+recording than the user meant; they give a wrong or empty text, not a fault.
+Size bound: the 32 MiB body limit caps every file, so 600 s is reachable only
+at low rates in mono (16 kHz mono: about 18.3 MiB); at 48 kHz stereo 32 MiB
+holds about 175 s.
 
 ## Hugging Face token
 

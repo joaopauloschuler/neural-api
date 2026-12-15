@@ -47,8 +47,8 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..3] of string = ('speech', 'music', 'image',
-    'upscale');
+  csWebUIOutputKinds: array[0..4] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -995,7 +995,7 @@ begin
   Result := IsWebUIOutputKind(Kind);
   if not Result then
     SendError(AResponse, 404, Format('There are no outputs of the kind "%s".' +
-      ' Use speech, music, image or upscale.', [Kind]));
+      ' Use %s.', [Kind, WebUIListText(csWebUIOutputKinds, false, ' or ')]));
 end;
 
 procedure TWebUIOutputsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;

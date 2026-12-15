@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image` and `upscale`; another folder, or a `.json` file outside a
+`music`, `image`, `upscale` and `transcribe`; another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
 `._x.json` and `.#x.json` files of macOS and Emacs), `__MACOSX`, and files
 not ending in `.json`. Letter case does not matter in task folder names and
@@ -67,11 +67,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so does upscale when it has entries (the
-error lists the files of the ones marked; upscale is the one optional task:
-without entries its feature refuses with `unknown_model`). The
+exactly one `recommended` entry, and so do upscale and transcribe when they
+have entries (the error lists the files of the ones marked; upscale and
+transcribe are the optional tasks: without entries their feature refuses with
+`unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -79,8 +80,8 @@ folder, which keeps working: `{"version": 1, "checkpoints": [entry, ...]}`
 with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
-replies). It must hold one recommended entry per task (upscale: none, or
-one when it has entries). A version 1 file
+replies). It must hold one recommended entry per task (upscale and
+transcribe: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -97,7 +98,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -180,6 +181,7 @@ the program at start with a sentence that names the allowed ones:
 | `music` | `musicgen` | `server/uwebuimusic.pas` (`TMusicGenSession`) |
 | `image` | `stable-diffusion`, `qwen-image-2.1` | `server/uwebuiimage.pas` |
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
+| `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
 
 ## Models that are part of the program (`bundled_file`)
 

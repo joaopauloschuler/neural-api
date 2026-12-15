@@ -35,7 +35,7 @@ reach it.
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
-3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale) strictly one at a time.
+3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript) strictly one at a time.
 4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
 
@@ -389,9 +389,35 @@ into the `input` companion and calls the pipeline's virtual `GenerateEdit`
 raises). `Finished` and the destructor delete the upload. The image source
 routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 `uwebuiuploads`: `CheckImageSourceRequest` (the request's `upload` / `output`
-/ `name`, the upload taken last, its size checked), `TakeImageSourceSettings`
+/ `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteImageSourceUpload`. `limits.edit` of the details reply is added by
+`DeleteSourceUpload`; Transcribe shares all but the image ones. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
+
+**Transcribe (`server/uwebuitranscribe.pas`, `server/uwebuiuploads.pas`)**:
+`TWebUITranscribeFeature` serves `POST /api/transcribe` for the entries of
+task `transcribe` (family `whisper`). It checks the model
+(`FindGenerateEntry`), the language against `csWebUIWhisperLanguages`, then
+the source with `CheckAudioSourceRequest`, last because it takes the upload.
+The upload store and route serve two kinds (`TWebUIUploadKind`): one store,
+and per kind a cap of 10 waiting uploads, a route (`/api/uploads`,
+`/api/uploads/audio`), a body slot, an extension and the check that runs on
+the HTTP thread (`DecodeUploadedImage` or `CheckUploadedWav`); `Keep`
+writes either kind, `Take` hands out only the kind asked for. The request
+helpers `CheckSourceName`, `TakeSourceUpload` and `AddSourceSettings` are
+shared by the image and the sound checks. `TWebUITranscribeJob` loads the
+entry into a `TWebUIWhisperModel` (the config, the tokenizer, the encoder
+and the decoder of `BuildWhisperFromSafeTensorsWithConfig`, decoder width
+4 + 224), kept in the slot between requests; `Generate` reads the WAV
+resampled to 16 kHz, then per 30-second part encodes it (`EncodePart`),
+on the first part detects the language when asked (`DetectLanguage`), and
+decodes it (`DecodePart`: `WhisperPrologue` and `DecodeWhisperGreedy` of
+`neural/neuralpretrained.pas`, the code `examples/WhisperTranscribe` uses
+too), with `ReportStep` after each part. The limits of the details reply
+come from `TranscribeLimitsJSON` through `RegisterWebUIEntryLimits`. The
+selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
+weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
+fixture tokenizer; the text it gives is not checked, only the record, the
+parts and the upload's deletion.

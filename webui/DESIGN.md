@@ -518,6 +518,41 @@ the Image screen's "Enlarge" (`#image-enlarge`, reason in
 A Models row of an unusable entry is not "On this computer", and the
 "Download size" filter leaves models that are part of the program in the list.
 
+## Transcribe (planned)
+
+Planned; the server part is done (`POST /api/uploads/audio`, `POST
+/api/transcribe`, see [`docs/API.md`](docs/API.md#transcribe)), the screen is
+not built yet. One screen like Image Enlarge: choose a sound file, press
+Transcribe, read the text. The Home tile says "Transcribe" with "Turn speech
+into text."; the navigation link says "Transcribe".
+
+The words:
+
+- Drop area: "Drop a sound file here." and "Choose a sound file"; after a
+  choice its name and length ("interview.m4a · 3:12"), and "Choose another
+  sound file". While the page converts and sends it: "Preparing the
+  sound…", "Sending the sound…".
+- "Language": "Detect" first (the default), then the model's languages by
+  name ("English", "Portuguese", ...); one hint: "Detect picks the language
+  from the first 30 seconds."
+- Button "Transcribe" / "Stop". Reasons: "Choose a sound file first.";
+  "This sound file cannot be read by this browser. Choose another file.";
+  over the length limit, before any upload: "This recording is 12:05 long;
+  this program takes at most 10:00. Choose a shorter recording, or cut this
+  one first."
+- Progress: "Reading the sound", "Part 2 of 7", "Saving the text", with the
+  time left as the other screens.
+- Error title: "The sound was not transcribed." and the server's sentence.
+- Empty result: "Your text appears here." Result: the text, selectable, then
+  "English, detected · 3:12 · took 1 min" and the buttons "Copy text",
+  "Save text" (file "<name>.txt"), "Delete" (asks: "Delete this text?").
+- When the text is empty: "No speech was found in this sound."
+- "Recent texts": cards with the file name, the start of the text and the
+  length; "This computer keeps your newest 200 texts; older ones are deleted
+  automatically." The sound itself is not kept: "Reuse settings" sets the
+  model and the language only.
+- Missing model title: "Transcribe needs a model".
+
 ## Checkpoints (`#screen-checkpoints`)
 
 The visible title is "Models". A **group** is one model in several sizes; each

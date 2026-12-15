@@ -48,11 +48,11 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..4] of string = ('chat', 'speech', 'music', 'image',
-    'upscale');
+  csWebUITaskNames: array[0..5] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true);
+    false, false, false, true, true);
   // "licence_kind" values of a version 2 catalogue file.
   csWebUILicenceKinds: array[0..3] of string = ('open', 'non-commercial',
     'research', 'other');
@@ -90,6 +90,8 @@ const
   csWebUIQwenImageFamily = 'qwen-image-2.1';
   // The catalogue "family" of the Image Enlarge feature (uwebuiupscale).
   csWebUICAISuperResolutionFamily = 'cai-super-resolution';
+  // The catalogue "family" of the Transcribe feature (uwebuitranscribe).
+  csWebUIWhisperFamily = 'whisper';
   // Image requests (POST /api/image checks them; "limits" sends them).
   csWebUIImageMaxPromptChars = 1000;
   // The largest side of a size preset of an entry whose family is not an
@@ -580,6 +582,9 @@ function IsWebUINumberIn(Node: TJSONData; Low, High: double;
 function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
 // The "family" values Task accepts, quoted and joined with "or" for a message.
 function WebUITaskFamiliesText(const Task: string): string;
+// The task names for a message: quoted and joined with "or" (IsQuoted), else
+// plain and joined with "and".
+function WebUITaskListText(IsQuoted: boolean): string;
 // True for a catalogue entry the Music feature loads.
 function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Image feature loads.
@@ -832,12 +837,13 @@ end;
 const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, or '' for Hub sources.
-  csWebUITaskFamilies: array[0..5, 0..2] of string = (
+  csWebUITaskFamilies: array[0..6, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
     ('image', csWebUIQwenImageFamily, ''),
-    ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField));
+    ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
+    ('transcribe', csWebUIWhisperFamily, ''));
 
 function WebUITaskFamiliesText(const Task: string): string;
 var
@@ -850,6 +856,12 @@ begin
       if Result <> '' then Result := Result + ' or ';
       Result := Result + '"' + csWebUITaskFamilies[FamilyPos, 1] + '"';
     end;
+end;
+
+function WebUITaskListText(IsQuoted: boolean): string;
+begin
+  if IsQuoted then Result := WebUIListText(csWebUITaskNames, true, ' or ')
+  else Result := WebUIListText(csWebUITaskNames, false, ' and ');
 end;
 
 // True when Family is one of the "family" values of Task.
@@ -2218,8 +2230,7 @@ var
     Entry.Variant := NeedString(EntryObject, 'variant', '', false);
     Entry.Task := NeedString(EntryObject, 'task', '', true);
     if not IsStringInList(Entry.Task, csWebUITaskNames) then
-      Fail('field "task" must be "chat", "speech", "music", "image" or' +
-        ' "upscale".');
+      Fail('field "task" must be ' + WebUITaskListText(true) + '.');
     Entry.Family := NeedString(EntryObject, 'family', '', true);
     if not IsWebUITaskFamily(Entry.Task, Entry.Family) then
       Fail(Format('field "family" must be %s for task "%s".',
@@ -2915,8 +2926,7 @@ begin
             TaskPos := TaskNamePos(Info.Name);
             if TaskPos < 0 then
               FailFolder(Format('the folder "%s" is not a task; the task' +
-                ' folders are chat, speech, music, image and upscale.',
-                [Info.Name]));
+                ' folders are %s.', [Info.Name, WebUITaskListText(false)]));
             if TaskFolderNames[TaskPos] <> '' then
               FailFolder(Format('the folders "%s" and "%s" are both the task' +
                 ' %s; keep one.', [TaskFolderNames[TaskPos], Info.Name,

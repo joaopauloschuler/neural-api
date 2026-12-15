@@ -88,7 +88,7 @@ type
   // Enlarges the source image of Settings into a PNG with the input beside it.
   TWebUIUpscaleJob = class(TWebUIGenerateJob)
   private
-    FSource: TWebUIImageSource;   // the PNG to enlarge
+    FSource: TWebUISourceFile;   // the PNG to enlarge
     FTileCount: integer;
     procedure TileStep(TileIndex, TileCount: integer);
   protected
@@ -100,7 +100,7 @@ type
     procedure Finished(); override;
   public
     // ASettings carries the source (CheckImageSourceRequest); the
-    // constructor takes its file out (TakeImageSourceSettings).
+    // constructor takes its file out (TakeSourceFileSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
@@ -266,7 +266,7 @@ constructor TWebUIUpscaleJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  FSource := TakeImageSourceSettings(ASettings);
+  FSource := TakeSourceFileSettings(ASettings);
   inherited Create('upscale', ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
   AddCompanion('input', 'input.png');
@@ -277,13 +277,13 @@ end;
 destructor TWebUIUpscaleJob.Destroy;
 begin
   // A job freed without running (the job system was stopping).
-  DeleteImageSourceUpload(FSource);
+  DeleteSourceUpload(FSource);
   inherited Destroy;
 end;
 
 procedure TWebUIUpscaleJob.Finished();
 begin
-  DeleteImageSourceUpload(FSource);
+  DeleteSourceUpload(FSource);
 end;
 
 function TWebUIUpscaleJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
@@ -404,7 +404,7 @@ function TWebUIUpscaleFeature.CheckRequest(RequestObject: TJSONObject;
   out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 var
-  Source: TWebUIImageSource;
+  Source: TWebUISourceFile;
   Width, Height: int64;
 begin
   Settings := nil;

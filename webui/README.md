@@ -20,6 +20,9 @@ the models it needs from Hugging Face and has no login: by default it listens on
   press Edit on an earlier result.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution, on the CPU. This model comes with the program.
+- **Transcribe** (server only, not on the page yet): turns the speech of a
+  WAV recording into text with OpenAI's Whisper, through `POST
+  /api/transcribe` (see [`docs/API.md`](docs/API.md#transcribe)).
 - **Models screen**: lists the models of every task with their download size,
   licence and memory estimate; downloads and deletes them; adds a chat model
   from Hugging Face by its name.

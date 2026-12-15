@@ -43,7 +43,8 @@ uses
   fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
   neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
   uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech, uwebuimusic,
-  uwebuiimage, uwebuiaddedmodels, uwebuiuploads, uwebuiupscale, neuralthread,
+  uwebuiimage, uwebuiaddedmodels, uwebuiuploads, uwebuiupscale,
+  uwebuitranscribe, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -1021,8 +1022,9 @@ type
     function WaitJob(Id: integer; const State: string; TimeoutMs: integer): boolean;
     // result.output of JobObject, or nil.
     function OutputOfJob(): TJSONObject;
-    // POST /api/uploads of Bytes; the upload id or ''.
-    function PostUpload(const Bytes: string): string;
+    // POST /api/uploads of Bytes (Path: the sound route); the upload id or ''.
+    function PostUpload(const Bytes: string;
+      const Path: string = csWebUIUploadsPath): string;
   end;
 
 constructor TGenerateTestServer.Create(const ClientDir, DataDir: string;
@@ -1134,19 +1136,59 @@ begin
     Result := JobObject.Objects['result'].Objects['output'];
 end;
 
-function TGenerateTestServer.PostUpload(const Bytes: string): string;
+function TGenerateTestServer.PostUpload(const Bytes, Path: string): string;
 var
   UploadCode: integer;
   UploadHeaders: string;
   UploadReply: TJSONObject;
 begin
   Result := '';
-  UploadReply := ParseJSONObject(HttpCallWithHeaders('POST', BaseURL +
-    csWebUIUploadsPath, Bytes, ['Content-Type: image/png'], UploadCode,
+  UploadReply := ParseJSONObject(HttpCallWithHeaders('POST', BaseURL + Path,
+    Bytes, ['Content-Type: application/octet-stream'], UploadCode,
     UploadHeaders));
   if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
     Result := UploadReply.Objects['upload'].Get('id', '');
   UploadReply.Free;
+end;
+
+// Value as 4 little-endian bytes.
+function LE32(Value: longword): string;
+begin
+  SetLength(Result, 4);
+  Move(Value, Result[1], 4);
+end;
+
+// Value as 2 little-endian bytes.
+function LE16(Value: word): string;
+begin
+  SetLength(Result, 2);
+  Move(Value, Result[1], 2);
+end;
+
+// The "fmt " chunk of 16-bit PCM.
+function FormatChunk(SampleRate, Channels: integer): string;
+begin
+  Result := 'fmt ' + LE32(16) + LE16(1) + LE16(Channels) + LE32(SampleRate) +
+    LE32(SampleRate * Channels * 2) + LE16(Channels * 2) + LE16(16);
+end;
+
+// A WAV file of 16-bit PCM: Frames frames of a 440 Hz tone per channel.
+function SampleWav(SampleRate, Channels, Frames: integer): string;
+var
+  Data: string;
+  FramePos, ChannelPos: integer;
+  Sample: smallint;
+begin
+  SetLength(Data, Frames * Channels * 2);
+  for FramePos := 0 to Frames - 1 do
+  begin
+    Sample := Round(8000 * Sin(2 * Pi * 440 * FramePos / SampleRate));
+    for ChannelPos := 0 to Channels - 1 do
+      Move(Sample, Data[1 + (FramePos * Channels + ChannelPos) * 2], 2);
+  end;
+  Result := 'WAVE' + FormatChunk(SampleRate, Channels) + 'data' +
+    LE32(Length(Data)) + Data;
+  Result := 'RIFF' + LE32(Length(Result)) + Result;
 end;
 
 // A W x H PNG gradient; with alpha its top-left 4 x 4 is half transparent.
@@ -2098,12 +2140,12 @@ function RunWebUISelfTest(): integer;
         (QwenLargeEntry.LicenceKind = 'non-commercial') and
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0] = QwenSmallEntry) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'upscale') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'transcribe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
-        ' open licence with non-commercial; chat first, upscale last; Qwen3 has' +
+        ' open licence with non-commercial; chat first, transcribe last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -6786,6 +6828,12 @@ function RunWebUISelfTest(): integer;
         ' image_too_large', 'upscale: the refusals: ' + ErrorText);
       Check(not UploadGone(UploadId), 'upscale: an upload a request refused' +
         ' before taking it is still there');
+      Body := Server.PostUpload(SampleWav(16000, 1, 1600), csWebUIAudioUploadsPath);
+      ErrorText := Server.Refusal(csWebUIUpscalePath, '{"upload": "' + Body + '"}');
+      Check((Body <> '') and (ErrorText = '404 upload_unknown') and
+        FileExists(Uploads.UploadsDir + Body + '.wav'), 'upscale: a sound' +
+        ' upload id is unknown here, and the sound stays: ' + ErrorText);
+      Uploads.Discard(Body);
 
       IsDone := RunUpscale('{"upload": "' + UploadId + '", "name": "photo.jpg"}',
         'done');
@@ -7083,6 +7131,13 @@ function RunWebUISelfTest(): integer;
         UploadGone(TallId), 'image edit: the refusals, an upload refused before' +
         ' its take stays, a 4096 x 1 upload refused after it is deleted: ' +
         ErrorText);
+      Body := Server.PostUpload(SampleWav(16000, 1, 1600), csWebUIAudioUploadsPath);
+      ErrorText := Server.Refusal(csWebUIImageEditPath, '{"prompt": "x",' +
+        ' "upload": "' + Body + '"}');
+      Check((Body <> '') and (ErrorText = '404 upload_unknown') and
+        FileExists(Uploads.UploadsDir + Body + '.wav'), 'image edit: a sound' +
+        ' upload id is unknown here, and the sound stays: ' + ErrorText);
+      Uploads.Discard(Body);
       // Without the vision processor config: refused before the upload is taken.
       RenameFile(QwenDir + '/processor/preprocessor_config.json',
         QwenDir + '/processor/preprocessor_config.json.off');
@@ -7691,7 +7746,7 @@ function RunWebUISelfTest(): integer;
           (Reply.Get('now_ms', int64(0)) > 0),
           'uploads: a ' + Samples[SamplePos].Name + ' is 200 with 37 x 23, ' +
           Samples[SamplePos].Format + ', has_alpha and bytes: ' + ReplyCode + Body);
-        Check(Store.Take(UploadField('id'), Upload) and
+        Check(Store.Take(UploadField('id'), wukImage, Upload) and
           IsServerPNG(Upload.FileName, 37, 23, Samples[SamplePos].HasAlpha) and
           (FileBytes(Upload.FileName) <> Samples[SamplePos].Bytes) and
           (ExtractFilePath(Upload.FileName) = Store.UploadsDir),
@@ -7820,7 +7875,7 @@ function RunWebUISelfTest(): integer;
           DecodeUploadedImage(UploadStream, 4096, 100, DecodedFormat).Free;
           ReplyCode := 'decoded';
         except
-          on E: EWebUIImageRefused do ReplyCode := E.Code;
+          on E: EWebUIUploadRefused do ReplyCode := E.Code;
         end;
       finally
         UploadStream.Free;
@@ -7978,13 +8033,13 @@ function RunWebUISelfTest(): integer;
 
       // Take, Discard and the cap of waiting uploads.
       FirstId := UploadField('id');
-      Check(Store.Take(FirstId, Upload) and FileExists(Upload.FileName) and
-        not Store.Take(FirstId, Upload),
+      Check(Store.Take(FirstId, wukImage, Upload) and FileExists(Upload.FileName) and
+        not Store.Take(FirstId, wukImage, Upload),
         'uploads: Take gives an upload once; a second Take of its id fails');
       DeleteFile(Upload.FileName);
       UploadAnswer(Samples[0].Bytes);
       FirstId := UploadField('id');
-      Check(Store.Discard(FirstId) and not Store.Take(FirstId, Upload),
+      Check(Store.Discard(FirstId) and not Store.Take(FirstId, wukImage, Upload),
         'uploads: Discard removes a waiting upload');
       // Empties the store of the uploads the checks above left.
       Store.RemoveAllFiles();
@@ -7995,8 +8050,8 @@ function RunWebUISelfTest(): integer;
       end;
       Check((Store.WaitingCount() = csWebUIMaxWaitingUploads) and
         (FileCountIn(Store.UploadsDir) = csWebUIMaxWaitingUploads) and
-        not Store.Take(Ids[0], Upload) and not Store.Take(Ids[1], Upload) and
-        Store.Take(Ids[2], Upload),
+        not Store.Take(Ids[0], wukImage, Upload) and not Store.Take(Ids[1], wukImage, Upload) and
+        Store.Take(Ids[2], wukImage, Upload),
         Format('uploads: 12 uploads keep the newest %d; the 2 oldest are' +
         ' gone (%d waiting, %d files)', [csWebUIMaxWaitingUploads,
         Store.WaitingCount(), FileCountIn(Store.UploadsDir)]));
@@ -8062,6 +8117,398 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // POST /api/uploads/audio, CheckUploadedWav on hostile files and POST
+  // /api/transcribe with the pico Whisper of tests/fixtures (random weights).
+  procedure TranscribeChecks(const ClientDir: string);
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Info, Output, Settings: TJSONObject;
+    FixtureDir, TempRoot, OldCacheDir, Body, ErrorText, UploadId, ImageId,
+      Phases, Base, Bytes, Headers, OutputDir: string;
+    JobId, PartIndex, PartCount: integer;
+    IsInState: boolean;
+    WavInfo: TWebUIWavInfo;
+    StartTick: QWord;
+
+    // Text with the 4 bytes at Pos (0-based) replaced by Value.
+    function Poke32(const Text: string; Pos: integer; Value: longword): string;
+    begin
+      Result := Text;
+      UniqueString(Result);
+      Move(Value, Result[Pos + 1], 4);
+    end;
+
+    function Poke16(const Text: string; Pos: integer; Value: word): string;
+    begin
+      Result := Text;
+      UniqueString(Result);
+      Move(Value, Result[Pos + 1], 2);
+    end;
+
+    // Count empty "LIST" chunks.
+    function EmptyChunks(Count: integer): string;
+    var
+      ChunkPos: integer;
+    begin
+      Result := '';
+      for ChunkPos := 1 to Count do Result := Result + 'LIST' + LE32(0);
+    end;
+
+    // RIFF and WAVE around Chunks, with a right RIFF size.
+    function RiffAround(const Chunks: string): string;
+    begin
+      Result := 'RIFF' + LE32(4 + Length(Chunks)) + 'WAVE' + Chunks;
+    end;
+
+    // The error.code CheckUploadedWav gives Text, or 'ok'.
+    function WavCode(const Text: string; MaxSeconds: integer): string;
+    begin
+      Result := 'ok';
+      ErrorText := '';
+      try
+        WavInfo := CheckUploadedWav(PByte(PChar(Text)), Length(Text), MaxSeconds);
+      except
+        on E: EWebUIUploadRefused do
+        begin
+          Result := E.Code;
+          ErrorText := E.Message;
+        end;
+      end;
+    end;
+
+    // POST /api/uploads/audio of FileBytes; "<status> <upload id or error.code>".
+    function PostAudio(const FileBytes, ContentType: string): string;
+    var
+      Code: integer;
+      Reply: TJSONObject;
+    begin
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
+        csWebUIAudioUploadsPath, FileBytes, ['Content-Type: ' + ContentType],
+        Code, Headers));
+      Result := IntToStr(Code) + ' ';
+      FreeAndNil(Info);
+      if (Reply <> nil) and (Reply.Find('upload') is TJSONObject) then
+      begin
+        Info := TJSONObject(Reply.Objects['upload'].Clone);
+        Result := Result + Info.Get('id', '');
+      end
+      else if (Reply <> nil) and (Reply.Find('error') is TJSONObject) then
+        Result := Result + Reply.Objects['error'].Get('code', '');
+      Reply.Free;
+    end;
+
+    function UploadIdOf(const Answer: string): string;
+    begin
+      Result := Copy(Answer, Pos(' ', Answer) + 1, MaxInt);
+    end;
+
+    // Submits RequestBody, waits until the job ends in State; Phases gets
+    // its phases and error.
+    function RunTranscribe(const RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(csWebUITranscribePath, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 60000);
+      if State = 'done' then Result := Result and (Server.OutputOfJob() <> nil);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '');
+    end;
+
+    function AudioGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.wav');
+    end;
+
+    procedure PutPicoWhisper(const Repo, WeightsFile: string);
+    var
+      Dir: string;
+    begin
+      Dir := ExtractFileDir(HubLocalPath(Repo, 'config.json')) + '/';
+      ForceDirectories(Dir);
+      CopyFixture(FixtureDir + 'tiny_whisper_config.json', Dir + 'config.json');
+      CopyFixture(FixtureDir + 'tiny_wordpiece_tokenizer.json', Dir +
+        'tokenizer.json');
+      if WeightsFile <> '' then
+        CopyFixture(FixtureDir + WeightsFile, Dir + 'model.safetensors')
+      else WriteTextFile(Dir + 'model.safetensors', 'not a safetensors file');
+    end;
+
+  begin
+    Info := nil;
+    // The WAV check alone. Offsets: 4 RIFF size, 20 format tag, 22 channels,
+    // 24 rate, 32 block align, 34 bits, 40 data size, 44 the samples.
+    Base := SampleWav(16000, 1, 1600);
+    ErrorText := WavCode(Base, 600);
+    Check((ErrorText = 'ok') and (WavInfo.SampleRate = 16000) and
+      (WavInfo.ChannelCount = 1) and (WavInfo.FrameCount = 1600),
+      'audio: CheckUploadedWav takes 0.1 s of 16 kHz mono 16-bit PCM: ' +
+      ErrorText);
+    Body := WavCode(Copy(Base, 1, Length(Base) - 10), 600) + '|' +
+      WavCode(Poke32(Copy(Base, 1, Length(Base) - 10), 4, Length(Base) - 18),
+      600) + '|' +
+      WavCode(Poke32(Base, 40, $FFFFFFF0), 600) + '|' +
+      WavCode(Poke16(Base, 20, 3), 600) + '|' +
+      WavCode(Poke16(Base, 34, 8), 600) + '|' +
+      WavCode(Poke16(Base, 22, 3), 600) + '|' +
+      WavCode(Poke32(Base, 24, 96000), 600) + '|' +
+      WavCode(Poke16(Base, 32, 3), 600) + '|' +
+      WavCode(SampleWav(16000, 1, 0), 600) + '|' +
+      WavCode(RiffAround(FormatChunk(16000, 1) + 'LIST' + LE32($FFFFFFF8) +
+        'data' + LE32(2) + 'ab'), 600) + '|' +
+      WavCode(RiffAround('data' + LE32(2) + 'ab' + FormatChunk(16000, 1)), 600) +
+      '|' + WavCode(RiffAround(FormatChunk(16000, 1)), 600) + '|' +
+      WavCode('ID3'#4#0#0#0#0#0#0'mp3 data', 600) + '|' +
+      WavCode('hello, this is text', 600) + '|' + WavCode('', 600);
+    Check(Body = 'audio_damaged|audio_damaged|audio_damaged|' +
+      'audio_format_not_accepted|audio_format_not_accepted|' +
+      'audio_format_not_accepted|audio_format_not_accepted|audio_damaged|' +
+      'audio_empty|audio_damaged|audio_damaged|audio_damaged|' +
+      'audio_format_not_accepted|not_audio|not_audio',
+      'audio: CheckUploadedWav refuses a cut file (RIFF size, then data size),' +
+      ' a data size past the end, float, 8-bit, 3 channels, 96 kHz, a wrong' +
+      ' block align, no samples, a chunk size past the end, data before fmt,' +
+      ' no data, MP3, text, nothing: ' + Body);
+    Body := WavCode(Poke32(Base, 24, $80003E80), 600) + '|' +
+      WavCode(RiffAround(FormatChunk(16000, 1) + FormatChunk(16000, 1) +
+        'data' + LE32(3200) + StringOfChar('a', 3200)), 600) + '|' +
+      WavCode(RiffAround(FormatChunk(16000, 1) + 'data' + LE32(3200) +
+        StringOfChar('a', 3200) + 'data' + LE32(2) + 'ab'), 600) + '|' +
+      WavCode(Poke32(Base, 28, 16000), 600) + '|' +
+      WavCode(RiffAround(FormatChunk(16000, 1) + 'data' + LE32(3200) +
+        StringOfChar('a', 3200) + EmptyChunks(15)), 600) + '|' +
+      WavCode(RiffAround(FormatChunk(16000, 1) + 'data' + LE32(3200) +
+        StringOfChar('a', 3200) + EmptyChunks(14)), 600) + '|' +
+      WavCode(SampleWav(48000, 1, 4799), 600) + '|' +
+      WavCode(SampleWav(48000, 1, 1), 600);
+    Check(Body = 'audio_format_not_accepted|audio_damaged|audio_damaged|' +
+      'audio_damaged|audio_damaged|ok|audio_empty|audio_empty',
+      'audio: CheckUploadedWav refuses a rate field of 2^31 and more, two' +
+      ' "fmt ", two "data", a wrong byte rate, 17 chunks (16 pass), and less' +
+      ' than a tenth of a second (1 frame at 48 kHz): ' + Body);
+    Check((WavCode('ID3'#4#0#0#0#0#0#0'mp3 data', 600) =
+      'audio_format_not_accepted') and (Pos('MP3 sound files cannot be read' +
+      ' by this program. Send the sound as a WAV file of 16-bit PCM, mono or' +
+      ' stereo, 8,000 to 48,000 samples per second.', ErrorText) = 1) and
+      (WavCode(SampleWav(8000, 1, 16000), 1) = 'audio_too_long') and
+      (ErrorText = 'This recording is 2 seconds long; this program takes at' +
+      ' most 1 second. Choose a shorter recording, or cut this one first.') and
+      (SpokenDuration(600) = '10 minutes') and
+      (SpokenDuration(61) = '1 minute 1 second'),
+      'audio: the format and length refusals name the format, the length and' +
+      ' the limit: ' + ErrorText);
+
+    FixtureDir := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures') + '/';
+    if not (FileExists(FixtureDir + 'tiny_whisper.safetensors') and
+      FileExists(FixtureDir + 'tiny_wordpiece_tokenizer.json')) then
+    begin
+      Check(false, 'transcribe: the pico Whisper fixture and a WordPiece' +
+        ' tokenizer are in ' + FixtureDir);
+      exit;
+    end;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-transcribe-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    PutPicoWhisper('test/pico-whisper', 'tiny_whisper.safetensors');
+    PutPicoWhisper('test/broken-whisper', '');
+    WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
+        '{"id": "gen-chat", "name": "Gen Chat", "task": "chat", "family":' +
+        ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
+        ' 3, "sources": [{"repo": "test/gen-music", "files": ["config.json"]}]},' +
+        '{"id": "gen-speech", "name": "Gen Speech", "task": "speech", "family":' +
+        ' "kokoro", "description": "d", "recommended": true, "size_bytes": 3,' +
+        ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}],' +
+        ' "voices": {"default": "af_heart", "ids": ["af_heart"]}},' +
+        '{"id": "gen-music", "name": "Gen Music", "task": "music", "family":' +
+        ' "musicgen", "description": "d", "recommended": true, "size_bytes": 3,' +
+        ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}]},' +
+        '{"id": "gen-image", "name": "Gen Image", "task": "image", "family":' +
+        ' "stable-diffusion", "description": "d", "recommended": true,' +
+        ' "size_bytes": 3, "sources": [{"repo": "test/gen-music", "files":' +
+        ' ["config.json"]}]},' +
+        '{"id": "pico-whisper", "name": "Pico Whisper", "task": "transcribe",' +
+        ' "family": "whisper", "description": "d", "recommended": true,' +
+        ' "size_bytes": 3, "sources": [{"repo": "test/pico-whisper", "files":' +
+        ' ["config.json", "tokenizer.json", "model.safetensors"]}]},' +
+        '{"id": "broken-whisper", "name": "Broken Whisper", "task":' +
+        ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
+        ' 3, "sources": [{"repo": "test/broken-whisper", "files": ["config.json",' +
+        ' "tokenizer.json", "model.safetensors"]}]},' +
+        '{"id": "missing-whisper", "name": "Missing Whisper", "task":' +
+        ' "transcribe", "family": "whisper", "description": "d", "size_bytes":' +
+        ' 3, "sources": [{"repo": "test/missing-whisper", "files":' +
+        ' ["model.safetensors"]}]}]}', 'transcribe-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUITranscribeFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      OutputDir := Server.Store.KindDir('transcript');
+      Server.Start('transcript');
+      Check(Server.Code = 200, 'transcribe: GET /api/outputs/transcript answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-whisper', '');
+      Check((Pos('"limits" : { "seconds_max" : 600, "upload_bytes_max" :' +
+        ' 33554432, "sample_rate_min" : 8000, "sample_rate_max" : 48000,' +
+        ' "channels_max" : 2, "languages" : [{ "code" : "en", "name" :' +
+        ' "English" }, { "code" : "zh"', Body) > 0) and
+        (Pos('{ "code" : "su", "name" : "Sundanese" }]', Body) > 0),
+        'transcribe: GET /api/checkpoints/<id> gives the limits and the 99' +
+        ' languages: ' + Copy(Body, Pos('"limits"', Body), 300));
+
+      UploadId := PostAudio(SampleWav(22050, 2, 22050), 'audio/wav');
+      Check((Copy(UploadId, 1, 4) = '200 ') and (Info <> nil) and
+        (Info.Get('format', '') = 'wav') and
+        (Info.Get('sample_rate', 0) = 22050) and (Info.Get('channels', 0) = 2) and
+        (Abs(Info.Get('duration_seconds', 0.0) - 1) < 1e-9) and
+        (Info.Get('bytes', 0) = 44 + 22050 * 4) and
+        FileExists(Uploads.UploadsDir + UploadIdOf(UploadId) + '.wav'),
+        'audio: POST /api/uploads/audio takes 1 s of 22.05 kHz stereo and' +
+        ' answers its id, format, rate, channels, length and bytes: ' + UploadId);
+      UploadId := UploadIdOf(UploadId);
+      Body := PostAudio('ID3'#4#0#0#0#0#0#0'mp3 data', 'audio/mpeg') + '|' +
+        PostAudio(Copy(SampleWav(16000, 1, 100), 1, 100), 'audio/wav') + '|' +
+        IntToStr(RawStatusCode(RawHttpExchange(Server.Handler.Options.Port,
+        'POST ' + csWebUIAudioUploadsPath + ' HTTP/1.1'#13#10'Host: 127.0.0.1:' +
+        IntToStr(Server.Handler.Options.Port) + #13#10'Content-Type: audio/wav' +
+        #13#10'Content-Length: 0'#13#10#13#10))) + ' ' +
+        BoolToStr(Pos('"The request held no sound.', RawHttpExchange(
+        Server.Handler.Options.Port, 'POST ' + csWebUIAudioUploadsPath +
+        ' HTTP/1.1'#13#10'Host: 127.0.0.1:' +
+        IntToStr(Server.Handler.Options.Port) + #13#10'Content-Type: audio/wav' +
+        #13#10'Content-Length: 0'#13#10#13#10)) > 0, 'upload_empty', 'other') +
+        '|' +
+        Copy(PostAudio(SampleWav(16000, 1, 100), 'text/plain'), 1, 3) + '|' +
+        Copy(PostAudio(SampleWav(16000, 1, 100), 'image/png'), 1, 3);
+      Check(Body = '400 audio_format_not_accepted|400 audio_damaged|400' +
+        ' upload_empty|415|415',
+        'audio: the sound route refuses MP3, a cut WAV, an empty body, and' +
+        ' text/ and image/ types: ' + Body);
+
+      ImageId := Server.PostUpload(SamplePng(8, 8, false));
+      ErrorText := Server.Refusal(csWebUITranscribePath, '{}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": 5}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + ImageId + '"}') +
+        '|' + Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "language": "xx"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "language": 7}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "name": "a\u0007b"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "model": "gen-music"}') + '|' +
+        Server.Refusal(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '", "model": "missing-whisper"}');
+      Check(ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 upload_unknown|400 language_unknown|400' +
+        ' language_unknown|400 name_invalid|400 wrong_model|409' +
+        ' model_not_downloaded', 'transcribe: the refusals: ' + ErrorText);
+      Check(not AudioGone(UploadId) and FileExists(Uploads.UploadsDir +
+        ImageId + '.png'), 'transcribe: uploads a request refused before' +
+        ' taking them stay, an image upload too');
+
+      IsInState := RunTranscribe('{"upload": "' + UploadId + '", "name":' +
+        ' "clip.mp3", "language": null}', 'done');
+      Output := Server.OutputOfJob();
+      Body := '';
+      Info.Free;
+      Info := nil;
+      if IsInState then
+      begin
+        Info := TJSONObject(Output.Objects['info'].Clone);
+        Settings := Output.Objects['settings'];
+        Body := Server.Call('GET', Output.Get('url', ''), '');
+      end;
+      Check(IsInState and (Abs(Info.Get('duration_seconds', 0.0) - 1) < 1e-6) and
+        (Info.Get('part_count', 0) = 4) and
+        // The pico decoder is 12 wide, its prologue 1: a part decodes at most
+        // 11 tokens, and exactly 11 when it is cut.
+        (Info.Get('token_count', 99) <= 4 * 11) and
+        (Info.Get('cut_part_count', 99) <= 4) and
+        (Info.Get('token_count', 0) >= 11 * Info.Get('cut_part_count', 99)) and
+        (Info.Find('language') is TJSONNull) and
+        not Info.Get('is_language_detected', true) and
+        (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Trim(Body) = Info.Get('preview', '?')) and
+        (Pos('Content-Type: text/plain; charset=utf-8', Server.Headers) > 0) and
+        (Settings.Objects['source'].AsJSON =
+        '{ "kind" : "upload", "name" : "clip.mp3" }') and
+        (Settings.Find('language') is TJSONNull) and
+        (Output.Get('url', '') = '/files/transcript/' + Output.Get('id', '') +
+        '.txt') and (Pos('"Reading the model"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Loaded Pico Whisper"', Phases) > 0) and
+        (Pos('"Reading the sound"', Phases) > 0) and
+        (Pos('"Saving the text"', Phases) > 0) and AudioGone(UploadId) and
+        (FilesIn(OutputDir, '.tmp') = '') and
+        (Pos(' · clip.mp3', Server.JobObject.Get('title', '')) > 0),
+        'transcribe: 1 s of 22.05 kHz stereo (resampled to 16 kHz mono) is 4' +
+        ' parts of the pico model''s 0.26 s; the text file, the record and' +
+        ' the phases; the upload is gone: ' + Phases + ' ' + Body);
+
+      UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
+      IsInState := RunTranscribe('{"upload": "' + UploadId + '", "language":' +
+        ' "fr"}', 'failed');
+      Check(IsInState and (Pos('Pico Whisper knows only English. Choose English' +
+        ' or Detect, or choose another model.', Phases) > 0) and
+        (Pos('Reading the model', Phases) = 0) and AudioGone(UploadId),
+        'transcribe: French on an English-only model fails with its sentence,' +
+        ' the model stays loaded, the upload is gone: ' + Phases);
+
+      UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 4000), 'audio/wav'));
+      IsInState := RunTranscribe('{"upload": "' + UploadId + '", "model":' +
+        ' "broken-whisper"}', 'failed');
+      Check(IsInState and (Pos('Broken Whisper could not be loaded', Phases) > 0) and
+        AudioGone(UploadId) and (FilesIn(OutputDir, '.tmp') = ''),
+        'transcribe: a model whose weights file is not safetensors fails the' +
+        ' load with its sentence, and the upload is gone: ' + Phases);
+
+      UploadId := UploadIdOf(PostAudio(SampleWav(16000, 1, 32000), 'audio/wav'));
+      Server.Handler.Options.TestStepDelayMs := 150;
+      JobId := Server.Submit(csWebUITranscribePath, '{"upload": "' + UploadId +
+        '"}');
+      PartIndex := 0;
+      PartCount := 0;
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(20);
+        Server.WaitJob(JobId, 'running', 5000);
+        if Server.JobObject <> nil then
+        begin
+          PartIndex := Server.JobObject.Get('step', 0);
+          PartCount := Server.JobObject.Get('step_count', 0);
+          ErrorText := Server.JobObject.Get('detail', '');
+        end;
+      until (PartIndex >= 2) or (Server.JobObject = nil) or
+        (Server.JobObject.Get('state', '') <> 'running') or
+        (GetTickCount64() - StartTick > 20000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsInState := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsInState and (PartCount = 8) and (Pos('Part ', ErrorText) = 1) and
+        AudioGone(UploadId) and (FilesIn(OutputDir, '.tmp') = ''),
+        Format('transcribe: Stop between the parts (%d of %d, "%s") ends the' +
+        ' job cancelled, no temporary file, the upload gone', [PartIndex,
+        PartCount, ErrorText]));
+    finally
+      Info.Free;
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -8092,6 +8539,7 @@ begin
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);
     if ClientDir <> '' then ImageEditChecks(ClientDir);
+    if ClientDir <> '' then TranscribeChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

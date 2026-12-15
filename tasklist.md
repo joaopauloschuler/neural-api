@@ -5795,6 +5795,20 @@ patches named below were never applied to this tree.
       again on each request (see the task to keep the Qwen-Image model
       loaded).
 
+- [ ] `LoadWav16ToVolume` (the library's WAV reader, used by
+      `examples/WhisperTranscribe` and the web UI's Transcribe) is unsafe on a
+      hostile file: a chunk size near 2^31 makes its seek negative and it
+      loops, and it accepts any sample rate. The web UI checks every upload
+      first (`CheckUploadedWav`, `webui/server/uwebuiuploads.pas`), so only
+      the example is exposed. Fix: one strict header check in `neural/` used
+      by the reader and by the web UI (found by reading, 2026-12-14).
+- [ ] Whisper decodes without a KV cache (the decoder's position table has
+      only DecSeqLen rows, so the cached path cannot be used): every step
+      runs the whole decoder again. Whisper Base on the CPU took 30 s for an
+      8.55 s clip (Colab L4 VM, 2026-12-14). Whisper has no language
+      detection in the library either; the web UI's own is in
+      `webui/server/uwebuitranscribe.pas`.
+
 ### Open items from the code reviews of the web UI (2026-12-14)
 
 - [ ] JSON is parsed without a depth limit in `neural/`: fpjson parses

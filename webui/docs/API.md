@@ -21,6 +21,7 @@ them too. The request checks every route passes are in
 - [Uploads](#uploads)
 - [Image Enlarge](#image-enlarge)
 - [Image Edit](#image-edit)
+- [Transcribe](#transcribe)
 - [Debug](#debug)
 
 ## Conventions
@@ -133,7 +134,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -258,10 +259,15 @@ Music entries (family `musicgen`) carry `limits` and resolved `defaults`, see
 the limits an entry already has) and `defaults.edit_pixels` and
 `defaults.edit_steps`. Upscale entries (family `cai-super-resolution`) carry
 `limits`: `{"scale": 2, "pixels_max": 4194304, "side_max": 4096,
-"upload_bytes_max": 33554432}`, see `POST /api/upscale`. Speech voices, music
+"upload_bytes_max": 33554432}`, see `POST /api/upscale`. Transcribe entries
+(family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
+33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
+2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
+`POST /api/transcribe`. Speech voices, music
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
-of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale` does); new
+of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale` and
+`uwebuitranscribe` do); new
 features use it, while the older limits stay written in `uwebuicheckpoints`.
 
 ### `POST /api/checkpoints/<id>/download`
@@ -509,8 +515,8 @@ unchanged.
 
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
-One route set for the kinds `speech`, `music`, `image`, `upscale`; another
-kind is 404.
+One route set for the kinds `speech`, `music`, `image`, `upscale`,
+`transcript`; another kind is 404.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -825,7 +831,7 @@ One upload is received, checked and stored at a time: the route's body slot
 is taken before the body is read and given back when the request ends. The
 decode runs on the HTTP thread, not on the compute lane, so an upload never
 waits behind a model job. The pixel limits are a parameter of
-`DecodeUploadedImage` and `TWebUIUploadStore.Add`; a caller may pass smaller
+`DecodeUploadedImage` and `TWebUIUploadStore.AddImage`; a caller may pass smaller
 ones, never larger ones (the store uses the smaller of the two).
 
 **Answers**:
@@ -852,15 +858,65 @@ ones, never larger ones (the store uses the smaller of the two).
 
 Which image formats are accepted, and why, is in [`SECURITY.md`](SECURITY.md#uploaded-images).
 
-**Store** (`TWebUIUploadStore`, storage only; the route's transfer slot
-belongs to `TWebUIUploadsFeature`): the image is decoded once, here, and
-written as `<id>.png.tmp`, then renamed to `<id>.png`. At start the server
-deletes the files of `<data>/uploads/` whose names the store writes
-(`<id>.png`, `<id>.png.tmp` with an id of the outputs shape; the names are
+**Store** (`TWebUIUploadStore`, storage only; the routes' transfer slots
+belong to `TWebUIUploadsFeature`): one store for images and sounds
+(`TWebUIUploadKind`: `wukImage`, `wukAudio`), at most 10 waiting uploads of
+each kind (a new one pushes out the oldest of its own kind only, so sounds
+never push out an image). `AddImage` decodes the image once, here, and writes it
+as PNG; `AddAudio` checks the WAV file (`CheckUploadedWav`) and keeps its
+bytes as sent; both go through `Keep`, which writes `<id>.<png|wav>.tmp`,
+then renames it to `<id>.png` or `<id>.wav`. At start the server deletes the
+files of `<data>/uploads/` whose names the store writes (`<id>.png`,
+`<id>.wav` and their `.tmp` with an id of the outputs shape; the names are
 collected first, then deleted) and prints how many; other files, folders and
-anything behind a linked `uploads` folder stay. `Take(Id, Upload)`
-hands an upload to a job once (the job deletes the file when it ends);
-`Discard(Id)` deletes one. Both are thread-safe.
+anything behind a linked `uploads` folder stay. `Take(Id, Kind, Upload)`
+hands an upload of that kind to a job once (the job deletes the file when it
+ends; an upload of the other kind is "unknown" to it); `Discard(Id)` deletes
+one. Both are thread-safe.
+
+### `POST /api/uploads/audio`
+
+Sends one sound for a later job (Transcribe). The body is the raw bytes of a
+WAV file, with `Content-Type: application/octet-stream` or `audio/<anything>`
+and a `Content-Length`; the same request rules as `POST /api/uploads` (the
+page sets `application/octet-stream` itself; `multipart/form-data` and
+`image/` types are 415). The route has its own body slot, so a sound and an
+image may arrive at the same time; two sounds may not (429).
+
+**One format only:** RIFF WAVE, format tag 1 (PCM), 16 bits per sample, 1 or
+2 channels, 8,000 to 48,000 samples per second, at most
+`csWebUIMaxUploadAudioSeconds` (600 s, 10 minutes; `limits.seconds_max`)
+and 32 MiB, and at least a tenth of a second. The two limits meet: 32 MiB
+holds 600 s only at low rates in mono (16 kHz mono is 32,000 bytes per
+second, about 18.3 MiB for 600 s; 48 kHz stereo is 192,000 bytes per second,
+so 32 MiB is about 175 s). The page decodes every format in the browser (Web
+Audio) and sends 16 kHz mono 16-bit WAV, so `seconds_max` is the limit the
+user meets. Why only this
+format, and the header rules, are in
+[`SECURITY.md`](SECURITY.md#uploaded-sounds). The checked bytes are stored
+unchanged as `<id>.wav`.
+
+Reply `{"now_ms": ..., "upload": {"id": "20261214-171702-123", "bytes":
+320044, "format": "wav", "sample_rate": 16000, "channels": 1,
+"duration_seconds": 10}}`.
+
+**Answers** besides those every upload route gives (403, 405, 408, 411, 413,
+429, 500 as in `POST /api/uploads`, with "sound" for "image": "The sound did
+not arrive completely...", "Another sound is being received...", "The sound
+took longer than 2 minutes to arrive. Choose a shorter recording, or check the
+connection, then send it again.", "This file is larger than 32 MB. Choose a
+shorter recording.", "The sound could not be saved in <folder>..."):
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 200 | Stored | |
+| 400 `upload_empty` | No body | "The request held no sound. Choose a sound file, then send it again." |
+| 400 `not_audio` | Not RIFF WAVE, and no other known sound signature | "This file is not a WAV sound file. Send the sound as a WAV file of 16-bit PCM, mono or stereo." |
+| 400 `audio_format_not_accepted` | MP3, Ogg, FLAC, M4A/MP4, WebM/Matroska, AIFF; a WAV of another format tag, bit depth, channel count or rate | "<Kind> cannot be read by this program. Send the sound as a WAV file of 16-bit PCM, mono or stereo, 8,000 to 48,000 samples per second." (<Kind>: "MP3 sound files", "This kind of WAV file (compressed, floating point or extensible)", "WAV files of 24 bits per sample", "WAV files of 6 channels", "WAV files of 96,000 samples per second", ...) |
+| 400 `audio_damaged` | A size or field that does not add up, or more than 16 chunks (below) | "This sound file is damaged or incomplete, so this program cannot read it. Choose another file, or save this one again." |
+| 400 `audio_empty` | Less than a tenth of a second | "This sound file holds no sound, or less than a tenth of a second. Choose another file." |
+| 400 `audio_too_long` | Longer than 600 s | "This recording is 12 minutes 5 seconds long; this program takes at most 10 minutes. Choose a shorter recording, or cut this one first." |
+| 415 | Another `Content-Type`, or none | "The sound was sent in a form this program does not take. Reload the page, then send the sound again." |
 
 ## Image Enlarge
 
@@ -1095,6 +1151,138 @@ VAE encoder included, is read per request and freed after its stage.
    page takes the copy kept with the edit, `input_url`, and uploads it again).
 6. Image results with `settings.source` stay in the Image gallery with the
    other images; Enlarge works on them as on any image.
+
+## Transcribe
+
+### `POST /api/transcribe`
+
+Transcribe: turns the speech of a sound upload into text with OpenAI's
+Whisper (`server/uwebuitranscribe.pas`, the pipeline of
+`examples/WhisperTranscribe`), on the CPU in 32-bit floats (the
+graphics-card setting does not apply; `EngineSettingKinds` is empty, as
+Kokoro's). Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/audio>",
+ "name": "interview.mp3",   // optional: the file name the user chose, display only
+ "language": "pt",          // optional: absent or null = detect
+ "model": "whisper-base"}   // optional: absent or null = the recommended transcribe entry
+```
+
+Answer: `{"now_ms", "job"}`, a compute job of kind `transcript` titled
+"Transcribe · <name>" ("Transcribe · sound file" without a name). Refusals
+(`error.code`), checked in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "transcription model" |
+| 400 | `language_unknown` | `language` is not a code of `limits.languages` (the same 99 for every Whisper entry): ""language" must be one of the codes of limits.languages, such as "en", or absent to detect the language. Choose a language in the list, then press Transcribe again." |
+| 400 | `name_invalid` | `name` is not a usable display name (as Image Enlarge) |
+| 400 | `source_missing` | no `upload`: "Give the sound file to transcribe as "upload" (the id that POST /api/uploads/audio gave). Choose a sound file, then press Transcribe." |
+| 400 | `source_invalid` | `upload` is not a text |
+| 404 | `upload_unknown` | no such waiting sound upload (an image upload id included): "This sound file is no longer on this computer. Choose the sound file again." |
+
+The source is checked by `CheckAudioSourceRequest` (`server/uwebuiuploads.pas`,
+beside the image one) and the upload taken last; from then on it is used
+once and deleted when its job ends, whatever the outcome (done, failed,
+cancelled, cancelled while queued, or a job the job system could not
+queue). No refusal comes after the take. **No copy of the sound is kept**:
+the record holds only its name.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+`Loaded <name>` (only when the model is not the loaded one: it stays loaded
+between requests, as Kokoro); each request adds `Reading the sound`, then
+`Saving the text`. Progress: the sound is cut into parts of 30 seconds
+(Whisper's window); `step` / `step_count` count them, `detail` "Part 2 of 7";
+`generating_started_ms` is reset at the first part, so the ETA counts parts
+only. Stop ends the job at the end of the part being transcribed (one part
+cannot be stopped midway).
+
+How it computes: the WAV is read (channels averaged) and resampled to
+16 kHz (`LoadWavResampledToVolume`); each part becomes an 80-bin log-mel
+spectrogram (`ComputeWhisperLogMel`, padded to 30 s) and goes through the
+encoder; with `language` absent on a multilingual model, the first part
+picks the language (the decoder's likeliest language token after
+`<|startoftranscript|>`, as Hugging Face's `detect_language`) and every part
+uses it; the decoder then starts from `<|startoftranscript|><|lang|>
+<|transcribe|><|notimestamps|>` (`WhisperPrologue`) and takes the likeliest
+token at each step (`DecodeWhisperGreedy`, as the example) until the end
+token or 224 tokens. Timestamp tokens (ids above `<|notimestamps|>`) are
+left out of the text. A part whose decode reaches 224 tokens without the end
+token is cut there: the rest of its speech is missing from the text, an
+unfinished character at the cut is dropped, and the part is counted in
+`info.cut_part_count`. The parts' texts are joined with a space. A model
+whose vocabulary is below 51,865 tokens (English only; none is in the
+catalogue) fails a request for a language other than `en`.
+Limits of this method: a word cut by a part boundary may be lost or doubled;
+each decode step runs the whole decoder again (the library has no key-value
+cache for Whisper), so a part takes longer than its 30 seconds of speech on
+slower computers.
+
+Output: `<id>.txt` in `outputs/transcript/`, UTF-8, the text and one LF
+(`#10`, on every platform; the file is empty when nothing was heard), served
+as `text/plain; charset=utf-8`. The item:
+
+```json
+{"id": "20261214-101500-123", "kind": "transcript", "file": "20261214-101500-123.txt",
+ "url": "/files/transcript/20261214-101500-123.txt",
+ "checkpoint": {"id": "whisper-base", "name": "Whisper Base"},
+ "settings": {"language": null, "source": {"kind": "upload", "name": "interview.mp3"}},
+ "info": {"duration_seconds": 10.2, "language": "en", "language_name": "English",
+   "is_language_detected": true, "part_count": 1, "token_count": 23,
+   "cut_part_count": 0, "preview": "The start of the text, on one line",
+   "elapsed_seconds": 14.1}}
+```
+
+`settings.language` is the code asked for, or null (detect); `info.language`
+the one used (null on an English-only model asked for no language).
+`info.preview` is the text on one line (control characters as spaces),
+at most 200 bytes cut between two characters, with "..." added when cut.
+`info.cut_part_count` above 0 means part of the speech may be missing from
+the text (the page says so). The newest 200 are kept. Failures (job `error`): "<model> knows only English.
+Choose English or Detect, or choose another model."; "This sound file is no
+longer on this computer. Choose the sound file again." (the file vanished
+before the job ran); "This sound file could not be read, so it was not
+transcribed. Choose another sound file, or save this one again."; "This sound
+file holds no sound. Choose another sound file."; "This computer ran out of
+memory while transcribing the sound. Choose a shorter recording or a smaller
+model."; another failure "The sound could not be transcribed (<reason>).
+Press Transcribe again, or choose another model." (the upload's path is
+replaced by "the sound file" in the reason); a damaged model "<name> could not be loaded (<reason>). ..." as the
+other features.
+
+**What the page must do** (the screen part is planned in
+[`../DESIGN.md`](../DESIGN.md#transcribe-planned)):
+
+1. Add `transcribe` to the task lists of the page (`client/js/checkpoints.js`
+   `TASKS` and the Models screen's counts and labels: "Transcribe", "Turn
+   speech into text."); until then a Whisper entry of the catalogue reaches
+   code that has no `transcribe` key.
+2. Take `limits` from `GET /api/checkpoints/<id>` of the chosen model: the
+   language list (a "Detect" choice first, sending no `language`) and
+   `seconds_max`.
+3. Let the user choose a sound file (drop, Choose; any format the browser
+   plays). Decode it in the browser (`AudioContext.decodeAudioData`), mix to
+   mono and resample to 16 kHz (`OfflineAudioContext` of 1 channel at
+   16000 Hz), convert the floats to 16-bit integers (clamped to -1..1, × 32767)
+   and wrap them in a 44-byte WAV header (`RIFF`, size, `WAVE`, `fmt ` 16
+   bytes: tag 1, 1 channel, 16000, 32000, 2, 16; `data`, size). A file the
+   browser cannot decode: say so before sending ("This sound file cannot be
+   read by this browser. Choose another file.").
+4. Check the length before sending: longer than `seconds_max` → the
+   server's sentence ("This recording is ... long; this program takes at most
+   10 minutes. Choose a shorter recording, or cut this one first."), no
+   upload. Show the length beside the file name.
+5. `POST /api/uploads/audio` with `Content-Type: application/octet-stream`,
+   then `POST /api/transcribe` with the upload id, the original file name as
+   `name`, `language` when one is chosen, and `model`.
+6. Follow the job as the other features (phases, "Part i of n", ETA, Stop).
+7. Show the result as text the user can select, with Copy and Download
+   (`url`, a `.txt`), the detected or chosen language ("English, detected"),
+   the length and the model; the gallery lists earlier transcripts by
+   `info.preview` (the whole text from `url`). "Reuse settings" sets the
+   model and the language; the sound is not kept, so the user chooses the
+   file again.
 
 ## Debug
 

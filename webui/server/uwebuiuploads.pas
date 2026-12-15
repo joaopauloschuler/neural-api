@@ -21,15 +21,20 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuiuploads -- images the page sends for a later job:
+// uwebuiuploads -- images and sounds the page sends for a later job:
 //   DecodeUploadedImage   checks the structure of an image file, then decodes
 //                         it with the one fcl-image reader of its format;
-//   TWebUIUploadStore     <data>/uploads/<id>.png: each upload decoded once
-//                         and stored as a PNG this server wrote, kept until
-//                         one job takes it (at most csWebUIMaxWaitingUploads);
-//   TWebUIUploadsFeature  POST /api/uploads with the raw bytes of one image.
-// The checks exist because the fcl-image 3.2.2 readers trust their headers:
-// webui/docs/SECURITY.md ("Uploaded images") lists what each check prevents.
+//   CheckUploadedWav      checks that a file is a 16-bit PCM WAV within the
+//                         limits, before anything reads it;
+//   TWebUIUploadStore     <data>/uploads/<id>.png (each image decoded once and
+//                         stored as a PNG this server wrote) and <id>.wav (the
+//                         checked bytes), kept until one job takes them (at
+//                         most csWebUIMaxWaitingUploads of each kind);
+//   TWebUIUploadsFeature  POST /api/uploads with the raw bytes of one image,
+//                         POST /api/uploads/audio with those of one WAV file.
+// The checks exist because the fcl-image 3.2.2 readers and LoadWav16ToVolume
+// trust their headers: webui/docs/SECURITY.md ("Uploaded images", "Uploaded
+// sounds") lists what each check prevents.
 
 {$mode objfpc}{$H+}
 {$modeswitch nestedprocvars}
@@ -43,6 +48,7 @@ uses
 const
   csWebUIUploadsFolder = 'uploads';
   csWebUIUploadsPath = '/api/uploads';
+  csWebUIAudioUploadsPath = '/api/uploads/audio';
   // The largest file POST /api/uploads reads (413 above, unread). Its
   // sentence says "32 MB": the page's sizes count 1 MB as 1024 x 1024 bytes.
   csWebUIMaxUploadBytes = 32 * 1024 * 1024;
@@ -52,11 +58,18 @@ const
   // The store's ceiling for a decoded image; a caller may pass smaller limits.
   csWebUIMaxUploadSide = 4096;
   csWebUIMaxUploadPixels = 2048 * 2048;
-  // Uploads no job has taken yet; the oldest goes when another arrives.
+  // Uploads of one kind no job has taken yet; the oldest of that kind goes
+  // when another of it arrives.
   csWebUIMaxWaitingUploads = 10;
   // A JPEG with more scans is refused: each scan walks the whole image.
   // Encoders write 6 to about 20.
   csWebUIMaxJPEGScans = 100;
+  // The WAV files POST /api/uploads/audio takes: 16-bit PCM, at most this
+  // long (10 minutes: 19.2 MB at 16 kHz mono), rate and channels in these ranges.
+  csWebUIMaxUploadAudioSeconds = 600;
+  csWebUIMinUploadSampleRate = 8000;
+  csWebUIMaxUploadSampleRate = 48000;
+  csWebUIMaxUploadChannels = 2;
 
 type
   TWebUIImageFormat = (wifPNG, wifJPEG, wifBMP, wifPNM, wifPCX);
@@ -66,25 +79,40 @@ const
     ('png', 'jpeg', 'bmp', 'pnm', 'pcx');
 
 type
-  // A refused image: Message is the sentence for the user, Code its error.code.
-  EWebUIImageRefused = class(Exception)
+  TWebUIUploadKind = (wukImage, wukAudio);
+
+  // A refused upload: Message is the sentence for the user, Code its error.code.
+  EWebUIUploadRefused = class(Exception)
   public
     Code: string;
     constructor Create(const ACode, AMessage: string);
   end;
 
-  // The stored PNG of an upload could not be written; Message says where.
+  // The stored file of an upload could not be written; Message says where.
   EWebUIUploadSaveError = class(Exception);
+
+  // The sound of a checked WAV file.
+  TWebUIWavInfo = record
+    SampleRate, ChannelCount: integer;
+    FrameCount: int64;          // samples per channel
+  end;
 
   // One upload the store holds.
   TWebUIUpload = record
     Id: string;
-    FileName: string;           // <uploads folder>/<id>.png, written by the store
-    Width, Height: integer;
+    Kind: TWebUIUploadKind;
+    // <uploads folder>/<id>.png or <id>.wav, written by the store.
+    FileName: string;
     Bytes: int64;               // the size of the file as it was sent
+    // wukImage only.
+    Width, Height: integer;
     Format: TWebUIImageFormat;  // the format of the file as it was sent
     HasAlpha: boolean;          // a pixel is not fully opaque; the PNG is RGBA
+    Audio: TWebUIWavInfo;       // wukAudio only
   end;
+
+  // Writes the file of an upload to FileName (TWebUIUploadStore.Keep).
+  TWebUIUploadWriter = procedure(const FileName: string) is nested;
 
   // The uploads below one folder. Any thread; every method takes the lock
   // except the decode and the PNG write of Add.
@@ -94,36 +122,49 @@ type
     FUploadsDir: string;
     FMaxWaiting: integer;
     FWaiting: array of TWebUIUpload;   // oldest first
-    FPendingIds: TStringList;          // ids whose PNG is being written
+    FPendingIds: TStringList;          // ids whose file is being written
     // Caller holds FLock.
     function IndexOfWaiting(const Id: string): integer;
     procedure RemoveWaitingAt(Index: integer);
+    // Gives Upload an id and FileName, writes the file through WriteUpload
+    // (outside the lock), keeps it; raises EWebUIUploadSaveError.
+    procedure Keep(var Upload: TWebUIUpload; WriteUpload: TWebUIUploadWriter);
   public
     constructor Create(const AUploadsDir: string;
       AMaxWaiting: integer = csWebUIMaxWaitingUploads);
     destructor Destroy; override;
-    // Creates the folder and deletes the files the store writes (<id>.png and
-    // <id>.png.tmp) left in it; returns how many. Not through a link.
+    // Creates the folder and deletes the files the store writes (<id>.png,
+    // <id>.wav and their .tmp) left in it; returns how many. Not through a link.
     function RemoveAllFiles(): integer;
     // Decodes Data within the limits (each at most the store's ceiling), writes
-    // <id>.png and keeps it; raises EWebUIImageRefused, EWebUIUploadSaveError.
-    function Add(Data: TMemoryStream; MaxSide, MaxPixels: integer): TWebUIUpload;
-    // Hands the upload Id to the caller, who deletes Upload.FileName when its
-    // job ends; Id is unknown from then on. False when Id is not waiting.
-    function Take(const Id: string; out Upload: TWebUIUpload): boolean;
+    // <id>.png and keeps it; raises EWebUIUploadRefused, EWebUIUploadSaveError.
+    function AddImage(Data: TMemoryStream; MaxSide, MaxPixels: integer): TWebUIUpload;
+    // CheckUploadedWav on Data, then writes its bytes to <id>.wav and keeps
+    // it; raises EWebUIUploadRefused, EWebUIUploadSaveError.
+    function AddAudio(Data: TMemoryStream; MaxSeconds: integer): TWebUIUpload;
+    // Hands the upload Id of Kind to the caller, who deletes Upload.FileName
+    // when its job ends; false (nothing taken) when no such upload is waiting.
+    function Take(const Id: string; Kind: TWebUIUploadKind;
+      out Upload: TWebUIUpload): boolean;
     // Deletes a waiting upload and its file; false when Id is not waiting.
     function Discard(const Id: string): boolean;
     function WaitingCount(): integer;
     property UploadsDir: string read FUploadsDir;
   end;
 
-  // POST /api/uploads; the store is not owned.
+  // POST /api/uploads and /api/uploads/audio; the store is not owned.
   TWebUIUploadsFeature = class(TWebUIFeature)
   private
     FStore: TWebUIUploadStore;
-    FTransferSlots: TWebUIBodySlots;   // one upload is read and stored at a time
+    // Per kind, one upload is read and stored at a time.
+    FTransferSlots: array[TWebUIUploadKind] of TWebUIBodySlots;
     FBodyTimeMs: integer;
-    procedure HandleUpload(ARequest: TFPHTTPConnectionRequest;
+    // The body of a route of Kind into the store; sends the reply.
+    procedure ReceiveUpload(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind);
+    procedure HandleImageUpload(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleAudioUpload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
     constructor Create(AStore: TWebUIUploadStore);
@@ -134,12 +175,19 @@ type
   end;
 
 // Checks Data (a whole image file) for a format this program reads, a sound
-// structure and the limits, then decodes it; raises EWebUIImageRefused.
+// structure and the limits, then decodes it; raises EWebUIUploadRefused.
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
   out Format: TWebUIImageFormat): TFPMemoryImage;
-// {"id", "width", "height", "bytes", "format", "has_alpha"}.
+// Checks Bytes (a whole file) for a RIFF/WAVE file of 16-bit PCM in the
+// limits, every chunk inside it; raises EWebUIUploadRefused.
+function CheckUploadedWav(Bytes: PByte; ByteCount: int64;
+  MaxSeconds: integer): TWebUIWavInfo;
+// An image: {"id", "width", "height", "bytes", "format", "has_alpha"}; a
+// sound: {"id", "bytes", "format", "sample_rate", "channels", "duration_seconds"}.
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
-// Raises EWebUIImageRefused too_many_pixels (two sentences naming the size and
+// Seconds as "1 minute 5 seconds", "45 seconds", "10 minutes".
+function SpokenDuration(Seconds: int64): string;
+// Raises EWebUIUploadRefused too_many_pixels (two sentences naming the size and
 // the limit) for a Width x Height beyond the limits; negative ones: damaged.
 procedure CheckImageSize(Width, Height: int64; MaxSide, MaxPixels: integer);
 // Width and height from the header of the PNG FileName; false when it is not
@@ -148,12 +196,12 @@ function ReadPNGSize(const FileName: string; out Width, Height: int64): boolean;
 
 const
   // "name" of an upload source (display only), in characters.
-  csWebUIImageSourceMaxNameChars = 255;
+  csWebUISourceMaxNameChars = 255;
 
 type
-  // The image a job reads: an upload (deleted when the job ends) or the PNG of
+  // The file a job reads: an upload (deleted when the job ends) or the file of
   // an earlier output (copied, never changed).
-  TWebUIImageSource = record
+  TWebUISourceFile = record
     FileName: string;
     IsUpload: boolean;
   end;
@@ -162,16 +210,25 @@ type
 // request into Settings.source; takes the upload last (see API.md, Uploads).
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
-  ButtonName: string; Settings: TJSONObject; out Source: TWebUIImageSource;
+  ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
-// The source CheckImageSourceRequest put into Settings, taken out of it.
-function TakeImageSourceSettings(Settings: TJSONObject): TWebUIImageSource;
+// "name" and "upload" (an audio upload) of a request into Settings.source;
+// Upload is the taken upload (see API.md, Uploads).
+function CheckAudioSourceRequest(RequestObject: TJSONObject;
+  Uploads: TWebUIUploadStore; const ActionWord, ButtonName: string;
+  Settings: TJSONObject; out Source: TWebUISourceFile; out Upload: TWebUIUpload;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// The two sentences of an upload of Kind that is not waiting (any more).
+function UploadNotHereText(Kind: TWebUIUploadKind): string;
+// The source CheckImageSourceRequest or CheckAudioSourceRequest put into
+// Settings, taken out of it.
+function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
 // Deletes the file of an upload source; an output source stays.
-procedure DeleteImageSourceUpload(const Source: TWebUIImageSource);
+procedure DeleteSourceUpload(const Source: TWebUISourceFile);
 // Reads the source into Image (0..255, alpha kept) and leaves it at InputName
 // (an upload moves); raises EWebUIOutputError with the sentence for the user.
-procedure ReadImageSource(const Source: TWebUIImageSource; Image: TNNetVolume;
+procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
 
 implementation
@@ -195,6 +252,13 @@ const
     ' Choose a PNG, JPEG or BMP image.';
   csDamagedText = 'This image file is damaged or incomplete, so this program' +
     ' cannot read it. Choose another file, or save this image again.';
+  // The file of each upload kind in the store.
+  csUploadExtensions: array[TWebUIUploadKind] of string = ('.png', '.wav');
+  csUploadNouns: array[TWebUIUploadKind] of string = ('image', 'sound');
+  // Most chunks a WAV upload may hold: the usual files have 2 to 5.
+  csMaxWavChunks = 16;
+  csAudioDamagedText = 'This sound file is damaged or incomplete, so this' +
+    ' program cannot read it. Choose another file, or save this one again.';
 
 type
   // A TFPMemoryImage whose SetSize refuses sizes beyond MaxSide or MaxPixels
@@ -205,27 +269,27 @@ type
     procedure SetSize(AWidth, AHeight: integer); override;
   end;
 
-constructor EWebUIImageRefused.Create(const ACode, AMessage: string);
+constructor EWebUIUploadRefused.Create(const ACode, AMessage: string);
 begin
   inherited Create(AMessage);
   Code := ACode;
 end;
 
-procedure RefuseImage(const Code, Text: string);
+procedure RefuseUpload(const Code, Text: string);
 begin
-  raise EWebUIImageRefused.Create(Code, Text);
+  raise EWebUIUploadRefused.Create(Code, Text);
 end;
 
 procedure RefuseDamaged();
 begin
-  RefuseImage('image_damaged', csDamagedText);
+  RefuseUpload('image_damaged', csDamagedText);
 end;
 
 // The two sentences of a format this program does not read; Kind names it
 // ("GIF images", "This kind of BMP image").
 procedure RefuseFormat(const Kind: string);
 begin
-  RefuseImage('image_format_not_accepted', Kind + ' cannot be read by this' +
+  RefuseUpload('image_format_not_accepted', Kind + ' cannot be read by this' +
     ' program. Save the image as PNG or JPEG, then choose it again.');
 end;
 
@@ -250,7 +314,7 @@ var
 begin
   if (Width < 0) or (Height < 0) then RefuseDamaged();
   if (Width > MaxSide) or (Height > MaxSide) then
-    RefuseImage('too_many_pixels', Format('This image is %s × %s pixels; a' +
+    RefuseUpload('too_many_pixels', Format('This image is %s × %s pixels; a' +
       ' side may be at most %s pixels. Choose a smaller image, or make this' +
       ' one smaller first.', [GroupedNumber(Width), GroupedNumber(Height),
       GroupedNumber(MaxSide)]));
@@ -260,7 +324,7 @@ begin
     SquareSide := Trunc(Sqrt(MaxPixels));
     if SquareSide * SquareSide = MaxPixels then
       LimitText := LimitText + Format(' (%d × %d)', [SquareSide, SquareSide]);
-    RefuseImage('too_many_pixels', Format('This image is %s × %s pixels, more' +
+    RefuseUpload('too_many_pixels', Format('This image is %s × %s pixels, more' +
       ' than the %s this program takes. Choose a smaller image, or make this' +
       ' one smaller first.', [GroupedNumber(Width), GroupedNumber(Height),
       LimitText]));
@@ -687,7 +751,7 @@ var
   PaletteType, LineBytes: longword;
   Width, Height, NeededLineBytes, PixelBytes: int64;
 begin
-  if ByteCount < 128 then RefuseImage('not_an_image', csNotAnImageText);
+  if ByteCount < 128 then RefuseUpload('not_an_image', csNotAnImageText);
   Encoding := Bytes[2];
   BitsPerPixel := Bytes[3];
   Planes := Bytes[65];
@@ -696,7 +760,7 @@ begin
   // The header test of TFPReaderPCX.InternalCheck.
   if not (Bytes[1] in [0, 2, 3, 5]) or not (Planes in [1, 3, 4]) or
     ((PaletteType <> 1) and (PaletteType <> 2)) then
-    RefuseImage('not_an_image', csNotAnImageText);
+    RefuseUpload('not_an_image', csNotAnImageText);
   if not (Encoding in [0, 1]) then RefuseDamaged();
   if not (((BitsPerPixel = 1) and (Planes in [1, 4])) or
     ((BitsPerPixel = 8) and (Planes = 1)) or
@@ -742,7 +806,7 @@ begin
   else if HasBytesAt(Bytes, ByteCount, 0, 'P7') then Result := 'PAM images';
 end;
 
-// The format of Bytes after its structure check; raises EWebUIImageRefused.
+// The format of Bytes after its structure check; raises EWebUIUploadRefused.
 function CheckImageStructure(Bytes: PByte; ByteCount: int64;
   MaxSide, MaxPixels: integer): TWebUIImageFormat;
 var
@@ -777,8 +841,146 @@ begin
   end;
   RefusedName := RefusedFormatName(Bytes, ByteCount);
   if RefusedName <> '' then RefuseFormat(RefusedName);
-  RefuseImage('not_an_image', csNotAnImageText);
+  RefuseUpload('not_an_image', csNotAnImageText);
   Result := wifPNG;  // not reached
+end;
+
+function SpokenDuration(Seconds: int64): string;
+
+  function Counted(Count: int64; const UnitName: string): string;
+  begin
+    Result := IntToStr(Count) + ' ' + UnitName;
+    if Count <> 1 then Result := Result + 's';
+  end;
+
+begin
+  if Seconds < 60 then Exit(Counted(Seconds, 'second'));
+  Result := Counted(Seconds div 60, 'minute');
+  if Seconds mod 60 <> 0 then
+    Result := Result + ' ' + Counted(Seconds mod 60, 'second');
+end;
+
+procedure RefuseAudioDamaged();
+begin
+  RefuseUpload('audio_damaged', csAudioDamagedText);
+end;
+
+// The two sentences of a sound file this program does not read; Kind names it.
+procedure RefuseAudioFormat(const Kind: string);
+begin
+  RefuseUpload('audio_format_not_accepted', Format('%s cannot be read by this' +
+    ' program. Send the sound as a WAV file of 16-bit PCM, mono or stereo,' +
+    ' %s to %s samples per second.', [Kind,
+    GroupedNumber(csWebUIMinUploadSampleRate),
+    GroupedNumber(csWebUIMaxUploadSampleRate)]));
+end;
+
+// The name of a sound format other than WAV, for the refusal; '' when the
+// content matches none of them.
+function RefusedAudioFormatName(Bytes: PByte; ByteCount: int64): string;
+begin
+  Result := '';
+  if HasBytesAt(Bytes, ByteCount, 0, 'ID3') or ((ByteCount >= 2) and
+    (Bytes[0] = $FF) and ((Bytes[1] and $E0) = $E0)) then
+    Result := 'MP3 sound files'
+  else if HasBytesAt(Bytes, ByteCount, 0, 'OggS') then Result := 'Ogg sound files'
+  else if HasBytesAt(Bytes, ByteCount, 0, 'fLaC') then Result := 'FLAC sound files'
+  else if HasBytesAt(Bytes, ByteCount, 4, 'ftyp') then Result := 'M4A and MP4 files'
+  else if HasBytesAt(Bytes, ByteCount, 0, #$1A#$45#$DF#$A3) then
+    Result := 'WebM and Matroska files'
+  else if HasBytesAt(Bytes, ByteCount, 0, 'FORM') and
+    (HasBytesAt(Bytes, ByteCount, 8, 'AIFF') or
+    HasBytesAt(Bytes, ByteCount, 8, 'AIFC')) then Result := 'AIFF sound files';
+end;
+
+function CheckUploadedWav(Bytes: PByte; ByteCount: int64;
+  MaxSeconds: integer): TWebUIWavInfo;
+var
+  Pos, ChunkSize, DataBytes: int64;
+  ChunkId: string;
+  FormatTag, ChannelCount, SampleRate, BitsPerSample, BlockAlign: longword;
+  ChunkCount: integer;
+  HasFormat, HasData: boolean;
+  RefusedName: string;
+begin
+  Result := Default(TWebUIWavInfo);
+  if not (HasBytesAt(Bytes, ByteCount, 0, 'RIFF') and
+    HasBytesAt(Bytes, ByteCount, 8, 'WAVE')) then
+  begin
+    RefusedName := RefusedAudioFormatName(Bytes, ByteCount);
+    if RefusedName <> '' then RefuseAudioFormat(RefusedName);
+    RefuseUpload('not_audio', 'This file is not a WAV sound file. Send the' +
+      ' sound as a WAV file of 16-bit PCM, mono or stereo.');
+  end;
+  // The RIFF size counts every byte after its field, so a cut file shows.
+  if ReadLE32(Bytes, 4) <> ByteCount - 8 then RefuseAudioDamaged();
+  Pos := 12;
+  HasFormat := false;
+  HasData := false;
+  DataBytes := 0;
+  BlockAlign := 0;
+  ChunkCount := 0;
+  // Every chunk lies inside the file (with its pad byte); one "fmt " (16, 18
+  // or 40 bytes, so LoadWav16ToVolume stays aligned), then one "data".
+  while Pos < ByteCount do
+  begin
+    Inc(ChunkCount);
+    if (ChunkCount > csMaxWavChunks) or (Pos + 8 > ByteCount) then
+      RefuseAudioDamaged();
+    SetString(ChunkId, PChar(Bytes) + Pos, 4);
+    ChunkSize := ReadLE32(Bytes, Pos + 4);
+    if Pos + 8 + ChunkSize + (ChunkSize and 1) > ByteCount then
+      RefuseAudioDamaged();
+    if ChunkId = 'fmt ' then
+    begin
+      if HasFormat or HasData or not ((ChunkSize = 16) or (ChunkSize = 18) or
+        (ChunkSize = 40)) then RefuseAudioDamaged();
+      // Read as longwords and checked before any is stored in an integer.
+      FormatTag := ReadLE16(Bytes, Pos + 8);
+      ChannelCount := ReadLE16(Bytes, Pos + 10);
+      SampleRate := ReadLE32(Bytes, Pos + 12);
+      BlockAlign := ReadLE16(Bytes, Pos + 20);
+      BitsPerSample := ReadLE16(Bytes, Pos + 22);
+      if FormatTag <> 1 then
+        RefuseAudioFormat('This kind of WAV file (compressed, floating point' +
+          ' or extensible)');
+      if BitsPerSample <> 16 then
+        RefuseAudioFormat(Format('WAV files of %d bits per sample',
+          [BitsPerSample]));
+      if ChannelCount = 0 then RefuseAudioDamaged();
+      if ChannelCount > csWebUIMaxUploadChannels then
+        RefuseAudioFormat(Format('WAV files of %d channels', [ChannelCount]));
+      if (SampleRate < csWebUIMinUploadSampleRate) or
+        (SampleRate > csWebUIMaxUploadSampleRate) then
+        RefuseAudioFormat(Format('WAV files of %s samples per second',
+          [GroupedNumber(SampleRate)]));
+      if (BlockAlign <> 2 * ChannelCount) or
+        (ReadLE32(Bytes, Pos + 16) <> SampleRate * BlockAlign) then
+        RefuseAudioDamaged();
+      Result.ChannelCount := ChannelCount;
+      Result.SampleRate := SampleRate;
+      HasFormat := true;
+    end
+    else if ChunkId = 'data' then
+    begin
+      if not HasFormat or HasData or (ChunkSize mod BlockAlign <> 0) then
+        RefuseAudioDamaged();
+      DataBytes := ChunkSize;
+      HasData := true;
+    end;
+    Pos := Pos + 8 + ChunkSize + (ChunkSize and 1);
+  end;
+  if not HasData then RefuseAudioDamaged();
+  Result.FrameCount := DataBytes div BlockAlign;
+  // Below a tenth of a second the resampling to 16 kHz may leave no sample.
+  if Result.FrameCount < Result.SampleRate div 10 then
+    RefuseUpload('audio_empty', 'This sound file holds no sound, or less than' +
+      ' a tenth of a second. Choose another file.');
+  if Result.FrameCount > int64(MaxSeconds) * Result.SampleRate then
+    RefuseUpload('audio_too_long', Format('This recording is %s long; this' +
+      ' program takes at most %s. Choose a shorter recording, or cut this one' +
+      ' first.', [SpokenDuration((Result.FrameCount + Result.SampleRate - 1) div
+      Result.SampleRate), SpokenDuration(MaxSeconds)]));
 end;
 
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
@@ -801,7 +1003,7 @@ begin
       Reader.ImageRead(Data, Image);
       if (Image.Width = 0) or (Image.Height = 0) then RefuseDamaged();
     except
-      on E: EWebUIImageRefused do raise;
+      on E: EWebUIUploadRefused do raise;
       on E: Exception do
       begin
         WriteLn(SysUtils.Format('Upload: the %s reader refused the file: %s: %s',
@@ -831,6 +1033,14 @@ end;
 
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
 begin
+  if Upload.Kind = wukAudio then
+    Exit(TJSONObject.Create([
+      'id', Upload.Id,
+      'bytes', Upload.Bytes,
+      'format', 'wav',
+      'sample_rate', Upload.Audio.SampleRate,
+      'channels', Upload.Audio.ChannelCount,
+      'duration_seconds', Upload.Audio.FrameCount / Upload.Audio.SampleRate]));
   Result := TJSONObject.Create([
     'id', Upload.Id,
     'width', Upload.Width,
@@ -871,14 +1081,14 @@ begin
   Delete(FWaiting, Index, 1);
 end;
 
-// True for <id>.png and <id>.png.tmp with an id of NewWebUITimeId.
+// True for <id>.png, <id>.wav and their .tmp with an id of NewWebUITimeId.
 function IsStoreFileName(const FileName: string): boolean;
 var
   Stem: string;
 begin
   Stem := FileName;
   if ExtractFileExt(Stem) = '.tmp' then Stem := ChangeFileExt(Stem, '');
-  Result := (ExtractFileExt(Stem) = '.png') and
+  Result := IsStringInList(ExtractFileExt(Stem), csUploadExtensions) and
     IsWebUITimeId(ChangeFileExt(Stem, ''));
 end;
 
@@ -913,65 +1123,59 @@ begin
   end;
 end;
 
-function TWebUIUploadStore.Add(Data: TMemoryStream; MaxSide,
-  MaxPixels: integer): TWebUIUpload;
+procedure TWebUIUploadStore.Keep(var Upload: TWebUIUpload;
+  WriteUpload: TWebUIUploadWriter);
 var
-  Image: TFPMemoryImage;
-  Writer: TFPWriterPNG;
   TempName: string;
   IsWritten: boolean;
+  KindCount, Index: integer;
 
   function IsIdTaken(const Id: string): boolean;
+  var
+    Kind: TWebUIUploadKind;
   begin
-    Result := (IndexOfWaiting(Id) >= 0) or (FPendingIds.IndexOf(Id) >= 0) or
-      FileExists(FUploadsDir + Id + '.png');
+    Result := (IndexOfWaiting(Id) >= 0) or (FPendingIds.IndexOf(Id) >= 0);
+    for Kind := Low(Kind) to High(Kind) do
+      Result := Result or FileExists(FUploadsDir + Id + csUploadExtensions[Kind]);
   end;
 
 begin
-  Result := Default(TWebUIUpload);
-  Image := DecodeUploadedImage(Data, Min(MaxSide, csWebUIMaxUploadSide),
-    Min(MaxPixels, csWebUIMaxUploadPixels), Result.Format);
+  FLock.Enter;
   try
-    Result.Width := Image.Width;
-    Result.Height := Image.Height;
-    Result.Bytes := Data.Size;
-    Result.HasAlpha := (Result.Format = wifPNG) and HasTransparentPixel(Image);
-    FLock.Enter;
-    try
-      Result.Id := NewWebUITimeId(@IsIdTaken);
-      FPendingIds.Add(Result.Id);
-    finally
-      FLock.Leave;
-    end;
-    Result.FileName := FUploadsDir + Result.Id + '.png';
-    TempName := Result.FileName + '.tmp';
-    Writer := nil;
-    try
-      Writer := TFPWriterPNG.Create;
-      Writer.UseAlpha := Result.HasAlpha;
-      Writer.WordSized := false;
-      Writer.Indexed := false;
-      Writer.GrayScale := false;
-      ForceDirectories(FUploadsDir);
-      Image.SaveToFile(TempName, Writer);
-      IsWritten := ReplaceFileWith(TempName, Result.FileName);
-    except
-      IsWritten := false;
-    end;
-    Writer.Free;
+    Upload.Id := NewWebUITimeId(@IsIdTaken);
+    FPendingIds.Add(Upload.Id);
   finally
-    Image.Free;
+    FLock.Leave;
+  end;
+  Upload.FileName := FUploadsDir + Upload.Id + csUploadExtensions[Upload.Kind];
+  TempName := Upload.FileName + '.tmp';
+  try
+    ForceDirectories(FUploadsDir);
+    WriteUpload(TempName);
+    IsWritten := ReplaceFileWith(TempName, Upload.FileName);
+  except
+    IsWritten := false;
   end;
   FLock.Enter;
   try
-    FPendingIds.Delete(FPendingIds.IndexOf(Result.Id));
+    FPendingIds.Delete(FPendingIds.IndexOf(Upload.Id));
     if IsWritten then
     begin
-      Insert(Result, FWaiting, Length(FWaiting));
-      while Length(FWaiting) > FMaxWaiting do
+      Insert(Upload, FWaiting, Length(FWaiting));
+      // The cap counts this kind only, so sounds never push out an image.
+      KindCount := 0;
+      for Index := 0 to High(FWaiting) do
+        if FWaiting[Index].Kind = Upload.Kind then Inc(KindCount);
+      Index := 0;
+      while KindCount > FMaxWaiting do
       begin
-        SysUtils.DeleteFile(FWaiting[0].FileName);
-        RemoveWaitingAt(0);
+        if FWaiting[Index].Kind = Upload.Kind then
+        begin
+          SysUtils.DeleteFile(FWaiting[Index].FileName);
+          RemoveWaitingAt(Index);
+          Dec(KindCount);
+        end
+        else Inc(Index);
       end;
     end;
   finally
@@ -980,13 +1184,71 @@ begin
   if not IsWritten then
   begin
     SysUtils.DeleteFile(TempName);
-    raise EWebUIUploadSaveError.Create('The image could not be saved in ' +
-      ExcludeTrailingPathDelimiter(FUploadsDir) + '. Free some disk space or' +
-      ' check the folder''s rights, then send the image again.');
+    raise EWebUIUploadSaveError.Create('The ' + csUploadNouns[Upload.Kind] +
+      ' could not be saved in ' + ExcludeTrailingPathDelimiter(FUploadsDir) +
+      '. Free some disk space or check the folder''s rights, then send the ' +
+      csUploadNouns[Upload.Kind] + ' again.');
   end;
 end;
 
-function TWebUIUploadStore.Take(const Id: string; out Upload: TWebUIUpload): boolean;
+function TWebUIUploadStore.AddImage(Data: TMemoryStream; MaxSide,
+  MaxPixels: integer): TWebUIUpload;
+var
+  Image: TFPMemoryImage;
+  HasAlpha: boolean;
+
+  procedure WritePNG(const FileName: string);
+  var
+    Writer: TFPWriterPNG;
+  begin
+    Writer := TFPWriterPNG.Create;
+    try
+      Writer.UseAlpha := HasAlpha;
+      Writer.WordSized := false;
+      Writer.Indexed := false;
+      Writer.GrayScale := false;
+      Image.SaveToFile(FileName, Writer);
+    finally
+      Writer.Free;
+    end;
+  end;
+
+begin
+  Result := Default(TWebUIUpload);
+  Result.Kind := wukImage;
+  Image := DecodeUploadedImage(Data, Min(MaxSide, csWebUIMaxUploadSide),
+    Min(MaxPixels, csWebUIMaxUploadPixels), Result.Format);
+  try
+    Result.Width := Image.Width;
+    Result.Height := Image.Height;
+    Result.Bytes := Data.Size;
+    HasAlpha := (Result.Format = wifPNG) and HasTransparentPixel(Image);
+    Result.HasAlpha := HasAlpha;
+    Keep(Result, @WritePNG);
+  finally
+    Image.Free;
+  end;
+end;
+
+function TWebUIUploadStore.AddAudio(Data: TMemoryStream;
+  MaxSeconds: integer): TWebUIUpload;
+
+  procedure WriteBytes(const FileName: string);
+  begin
+    Data.SaveToFile(FileName);
+  end;
+
+begin
+  Result := Default(TWebUIUpload);
+  Result.Kind := wukAudio;
+  Result.Audio := CheckUploadedWav(PByte(Data.Memory), Data.Size,
+    Min(MaxSeconds, csWebUIMaxUploadAudioSeconds));
+  Result.Bytes := Data.Size;
+  Keep(Result, @WriteBytes);
+end;
+
+function TWebUIUploadStore.Take(const Id: string; Kind: TWebUIUploadKind;
+  out Upload: TWebUIUpload): boolean;
 var
   Index: integer;
 begin
@@ -994,7 +1256,7 @@ begin
   FLock.Enter;
   try
     Index := IndexOfWaiting(Id);
-    Result := Index >= 0;
+    Result := (Index >= 0) and (FWaiting[Index].Kind = Kind);
     if not Result then exit;
     Upload := FWaiting[Index];
     RemoveWaitingAt(Index);
@@ -1005,10 +1267,20 @@ end;
 
 function TWebUIUploadStore.Discard(const Id: string): boolean;
 var
-  Upload: TWebUIUpload;
+  Index: integer;
+  FileName: string;
 begin
-  Result := Take(Id, Upload);
-  if Result then SysUtils.DeleteFile(Upload.FileName);
+  FLock.Enter;
+  try
+    Index := IndexOfWaiting(Id);
+    Result := Index >= 0;
+    if not Result then exit;
+    FileName := FWaiting[Index].FileName;
+    RemoveWaitingAt(Index);
+  finally
+    FLock.Leave;
+  end;
+  SysUtils.DeleteFile(FileName);
 end;
 
 function TWebUIUploadStore.WaitingCount(): integer;
@@ -1024,52 +1296,80 @@ end;
 { TWebUIUploadsFeature }
 
 constructor TWebUIUploadsFeature.Create(AStore: TWebUIUploadStore);
+var
+  Kind: TWebUIUploadKind;
 begin
   inherited Create;
   FStore := AStore;
-  FTransferSlots := TWebUIBodySlots.Create(1);
+  for Kind := Low(Kind) to High(Kind) do
+    FTransferSlots[Kind] := TWebUIBodySlots.Create(1);
   FBodyTimeMs := csWebUIUploadBodyTimeMs;
 end;
 
 destructor TWebUIUploadsFeature.Destroy;
+var
+  Kind: TWebUIUploadKind;
 begin
-  FTransferSlots.Free;
+  for Kind := Low(Kind) to High(Kind) do FTransferSlots[Kind].Free;
   inherited Destroy;
 end;
 
 procedure TWebUIUploadsFeature.RegisterRoutes();
+const
+  // Per kind: the Content-Type prefix besides application/octet-stream, how
+  // to send less ("a smaller image"), and the advice of the size refusal.
+  csTypePrefixes: array[TWebUIUploadKind] of string = ('image/', 'audio/');
+  csSmallerTexts: array[TWebUIUploadKind] of string = ('a smaller image',
+    'a shorter recording');
+  csTooLargeAdvice: array[TWebUIUploadKind] of string = ('Choose a smaller' +
+    ' image, for example one saved as JPEG.', 'Choose a shorter recording.');
+  csPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
+    csWebUIAudioUploadsPath);
 var
   Rule: TWebUIBodyRule;
-  TimeText: string;
+  Kind: TWebUIUploadKind;
+  Noun, TimeText: string;
+  Handlers: array[TWebUIUploadKind] of TWebUIRouteHandler;
 begin
-  Rule := Default(TWebUIBodyRule);
-  Rule.MaxBodyBytes := csWebUIMaxUploadBytes;
-  Rule.MaxBodyMs := FBodyTimeMs;
-  // Neither is a type a form or a request without a CORS preflight can send.
-  Rule.ContentTypePrefixes := ['application/octet-stream', 'image/'];
-  Rule.ContentTypeText := 'application/octet-stream or an image/ type';
-  Rule.WrongTypeText := 'The image was sent in a form this program does not' +
-    ' take. Reload the page, then send the image again.';
-  Rule.IsBinary := true;
-  Rule.Slots := FTransferSlots;
-  Rule.IncompleteText := 'The image did not arrive completely. Check the' +
-    ' connection, then send the image again.';
+  Handlers[wukImage] := @HandleImageUpload;
+  Handlers[wukAudio] := @HandleAudioUpload;
   if FBodyTimeMs >= 60 * 1000 then
     TimeText := IntToStr(FBodyTimeMs div (60 * 1000)) + ' minutes'
   else
     TimeText := IntToStr(Max(1, FBodyTimeMs div 1000)) + ' seconds';
-  Rule.TooSlowText := 'The image took longer than ' + TimeText + ' to arrive.' +
-    ' Choose a smaller image, or check the connection, then send it again.';
-  Rule.TooLargeText := SysUtils.Format('This file is larger than %d MB.' +
-    ' Choose a smaller image, for example one saved as JPEG.',
-    [csWebUIMaxUploadBytes div (1024 * 1024)]);
-  Rule.BusyText := 'Another image is being received. Wait until it has' +
-    ' arrived, then send this one again.';
-  Handler.AddRoute('POST', csWebUIUploadsPath, @HandleUpload, Rule);
+  for Kind := Low(Kind) to High(Kind) do
+  begin
+    Noun := csUploadNouns[Kind];
+    Rule := Default(TWebUIBodyRule);
+    Rule.MaxBodyBytes := csWebUIMaxUploadBytes;
+    Rule.MaxBodyMs := FBodyTimeMs;
+    // Neither is a type a form or a request without a CORS preflight can send.
+    Rule.ContentTypePrefixes := ['application/octet-stream', csTypePrefixes[Kind]];
+    Rule.ContentTypeText := 'application/octet-stream or an ' +
+      csTypePrefixes[Kind] + ' type';
+    Rule.WrongTypeText := 'The ' + Noun + ' was sent in a form this program' +
+      ' does not take. Reload the page, then send the ' + Noun + ' again.';
+    Rule.IsBinary := true;
+    Rule.Slots := FTransferSlots[Kind];
+    Rule.IncompleteText := 'The ' + Noun + ' did not arrive completely. Check' +
+      ' the connection, then send the ' + Noun + ' again.';
+    Rule.TooSlowText := 'The ' + Noun + ' took longer than ' + TimeText +
+      ' to arrive. Choose ' + csSmallerTexts[Kind] + ', or check the' +
+      ' connection, then send it again.';
+    Rule.TooLargeText := SysUtils.Format('This file is larger than %d MB. %s',
+      [csWebUIMaxUploadBytes div (1024 * 1024), csTooLargeAdvice[Kind]]);
+    Rule.BusyText := 'Another ' + Noun + ' is being received. Wait until it' +
+      ' has arrived, then send this one again.';
+    Handler.AddRoute('POST', csPaths[Kind], Handlers[Kind], Rule);
+  end;
 end;
 
-procedure TWebUIUploadsFeature.HandleUpload(ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+procedure TWebUIUploadsFeature.ReceiveUpload(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind);
+const
+  csEmptyTexts: array[TWebUIUploadKind] of string = ('The request held no' +
+    ' image. Choose an image file, then send it again.', 'The request held no' +
+    ' sound. Choose a sound file, then send it again.');
 var
   Body: TMemoryStream;
   Upload: TWebUIUpload;
@@ -1079,14 +1379,16 @@ begin
     Body := TWebUIConnectionRequest(ARequest).Body;
   if (Body = nil) or (Body.Size = 0) then
   begin
-    SendError(AResponse, 400, 'The request held no image. Choose an image' +
-      ' file, then send it again.', 'upload_empty');
+    SendError(AResponse, 400, csEmptyTexts[Kind], 'upload_empty');
     exit;
   end;
   try
-    Upload := FStore.Add(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
+    if Kind = wukAudio then
+      Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds)
+    else
+      Upload := FStore.AddImage(Body, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
   except
-    on E: EWebUIImageRefused do
+    on E: EWebUIUploadRefused do
     begin
       SendError(AResponse, 400, E.Message, E.Code);
       exit;
@@ -1100,9 +1402,23 @@ begin
   SendJSONWithTime(AResponse, 200, 'upload', UploadJSON(Upload));
 end;
 
+procedure TWebUIUploadsFeature.HandleImageUpload(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+begin
+  ReceiveUpload(ARequest, AResponse, wukImage);
+end;
+
+procedure TWebUIUploadsFeature.HandleAudioUpload(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+begin
+  ReceiveUpload(ARequest, AResponse, wukAudio);
+end;
+
 const
-  csUploadNotHereText = 'This image is no longer on this computer. Choose' +
-    ' the image again.';
+  // What a request's source is called, per upload kind.
+  csSourceNouns: array[TWebUIUploadKind] of string = ('image', 'sound file');
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
@@ -1118,16 +1434,73 @@ begin
   try
     CheckImageSize(Width, Height, csWebUIMaxUploadSide, csWebUIMaxUploadPixels);
   except
-    on E: EWebUIImageRefused do
+    on E: EWebUIUploadRefused do
       Exit(WebUIRefuse(400, 'image_too_large', E.Message, Status, ErrorCode,
         ErrorText));
   end;
   Result := true;
 end;
 
+function UploadNotHereText(Kind: TWebUIUploadKind): string;
+begin
+  Result := Format('This %s is no longer on this computer. Choose the %s' +
+    ' again.', [csSourceNouns[Kind], csSourceNouns[Kind]]);
+end;
+
+// The optional "name" of a request's source; false with name_invalid.
+function CheckSourceName(RequestObject: TJSONObject; Kind: TWebUIUploadKind;
+  out NameNode: TJSONData; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  NameNode := FindRequestValue(RequestObject, 'name');
+  if (NameNode <> nil) and not ((NameNode is TJSONString) and
+    IsWebUIDisplayText(NameNode.AsString, csWebUISourceMaxNameChars)) then
+    Exit(WebUIRefuse(400, 'name_invalid', Format('"name" must be the name of' +
+      ' the %s: 1 to %d characters, with no line breaks, control characters' +
+      ' or text-direction marks. Choose the %s again.', [csSourceNouns[Kind],
+      csWebUISourceMaxNameChars, csSourceNouns[Kind]]), Status, ErrorCode,
+      ErrorText));
+  Result := true;
+end;
+
+// Takes the upload of Kind that UploadNode names; false with source_invalid
+// or upload_unknown. From true on the caller owns Upload.FileName.
+function TakeSourceUpload(UploadNode: TJSONData; Uploads: TWebUIUploadStore;
+  Kind: TWebUIUploadKind; out Upload: TWebUIUpload; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+const
+  csPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
+    csWebUIAudioUploadsPath);
+begin
+  Upload := Default(TWebUIUpload);
+  if not (UploadNode is TJSONString) then
+    Exit(WebUIRefuse(400, 'source_invalid', Format('"upload" must be the id' +
+      ' that POST %s gave. Choose the %s again.', [csPaths[Kind],
+      csSourceNouns[Kind]]), Status, ErrorCode, ErrorText));
+  if not Uploads.Take(UploadNode.AsString, Kind, Upload) then
+    Exit(WebUIRefuse(404, 'upload_unknown', UploadNotHereText(Kind), Status,
+      ErrorCode, ErrorText));
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := true;
+end;
+
+// Settings.source and the fields TakeSourceFileSettings takes out again.
+procedure AddSourceSettings(Settings, SourceObject: TJSONObject;
+  const Source: TWebUISourceFile);
+begin
+  Settings.Add('source', SourceObject);
+  Settings.Add(csSourceFileField, Source.FileName);
+  Settings.Add(csSourceIsUploadField, Source.IsUpload);
+end;
+
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
-  ButtonName: string; Settings: TJSONObject; out Source: TWebUIImageSource;
+  ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
   out Width, Height: int64; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
 var
@@ -1136,16 +1509,11 @@ var
   Upload: TWebUIUpload;
   Kind, Id: string;
 begin
-  Source := Default(TWebUIImageSource);
+  Source := Default(TWebUISourceFile);
   Width := 0;
   Height := 0;
-  NameNode := FindRequestValue(RequestObject, 'name');
-  if (NameNode <> nil) and not ((NameNode is TJSONString) and
-    IsWebUIDisplayText(NameNode.AsString, csWebUIImageSourceMaxNameChars)) then
-    Exit(WebUIRefuse(400, 'name_invalid', Format('"name" must be the name of' +
-      ' the image: 1 to %d characters, with no line breaks, control characters' +
-      ' or text-direction marks. Choose the image again.',
-      [csWebUIImageSourceMaxNameChars]), Status, ErrorCode, ErrorText));
+  if not CheckSourceName(RequestObject, wukImage, NameNode, Status, ErrorCode,
+    ErrorText) then Exit(false);
   UploadNode := FindRequestValue(RequestObject, 'upload');
   OutputNode := FindRequestValue(RequestObject, 'output');
   if (UploadNode = nil) = (OutputNode = nil) then
@@ -1188,35 +1556,56 @@ begin
   end
   else
   begin
-    if not (UploadNode is TJSONString) then
-      Exit(WebUIRefuse(400, 'source_invalid', '"upload" must be the id that' +
-        ' POST /api/uploads gave. Choose the image again.', Status, ErrorCode,
-        ErrorText));
     // Last: from here the request owns the upload and deletes it on refusal.
-    if not Uploads.Take(UploadNode.AsString, Upload) then
-      Exit(WebUIRefuse(404, 'upload_unknown', csUploadNotHereText, Status,
-        ErrorCode, ErrorText));
+    if not TakeSourceUpload(UploadNode, Uploads, wukImage, Upload, Status,
+      ErrorCode, ErrorText) then Exit(false);
     Source.FileName := Upload.FileName;
     Source.IsUpload := true;
     Width := Upload.Width;
     Height := Upload.Height;
     if not CheckImageSourceSize(Width, Height, Status, ErrorCode, ErrorText) then
     begin
-      DeleteImageSourceUpload(Source);
+      DeleteSourceUpload(Source);
       Exit(false);
     end;
     SourceObject := TJSONObject.Create(['kind', 'upload']);
     if NameNode <> nil then SourceObject.Add('name', Trim(NameNode.AsString));
   end;
-  Settings.Add('source', SourceObject);
-  Settings.Add(csSourceFileField, Source.FileName);
-  Settings.Add(csSourceIsUploadField, Source.IsUpload);
+  AddSourceSettings(Settings, SourceObject, Source);
   Result := true;
 end;
 
-function TakeImageSourceSettings(Settings: TJSONObject): TWebUIImageSource;
+function CheckAudioSourceRequest(RequestObject: TJSONObject;
+  Uploads: TWebUIUploadStore; const ActionWord, ButtonName: string;
+  Settings: TJSONObject; out Source: TWebUISourceFile; out Upload: TWebUIUpload;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  UploadNode, NameNode: TJSONData;
+  SourceObject: TJSONObject;
 begin
-  Result := Default(TWebUIImageSource);
+  Source := Default(TWebUISourceFile);
+  Upload := Default(TWebUIUpload);
+  if not CheckSourceName(RequestObject, wukAudio, NameNode, Status, ErrorCode,
+    ErrorText) then Exit(false);
+  UploadNode := FindRequestValue(RequestObject, 'upload');
+  if UploadNode = nil then
+    Exit(WebUIRefuse(400, 'source_missing', Format('Give the sound file to %s' +
+      ' as "upload" (the id that POST %s gave). Choose a sound file, then' +
+      ' press %s.', [ActionWord, csWebUIAudioUploadsPath, ButtonName]), Status,
+      ErrorCode, ErrorText));
+  if not TakeSourceUpload(UploadNode, Uploads, wukAudio, Upload, Status,
+    ErrorCode, ErrorText) then Exit(false);
+  Source.FileName := Upload.FileName;
+  Source.IsUpload := true;
+  SourceObject := TJSONObject.Create(['kind', 'upload']);
+  if NameNode <> nil then SourceObject.Add('name', Trim(NameNode.AsString));
+  AddSourceSettings(Settings, SourceObject, Source);
+  Result := true;
+end;
+
+function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
+begin
+  Result := Default(TWebUISourceFile);
   if Settings = nil then exit;
   Result.FileName := Settings.Get(csSourceFileField, '');
   Result.IsUpload := Settings.Get(csSourceIsUploadField, false);
@@ -1224,7 +1613,7 @@ begin
   Settings.Delete(csSourceIsUploadField);
 end;
 
-procedure DeleteImageSourceUpload(const Source: TWebUIImageSource);
+procedure DeleteSourceUpload(const Source: TWebUISourceFile);
 begin
   if Source.IsUpload and (Source.FileName <> '') and FileExists(Source.FileName)
   then
@@ -1232,9 +1621,10 @@ begin
 end;
 
 // Raises the "image is gone" sentence of an upload or of an output.
-procedure RaiseImageSourceGone(const Source: TWebUIImageSource);
+procedure RaiseImageSourceGone(const Source: TWebUISourceFile);
 begin
-  if Source.IsUpload then raise EWebUIOutputError.Create(csUploadNotHereText);
+  if Source.IsUpload then
+    raise EWebUIOutputError.Create(UploadNotHereText(wukImage));
   raise EWebUIOutputError.Create(csOutputDeletedText);
 end;
 
@@ -1256,7 +1646,7 @@ begin
   end;
 end;
 
-procedure ReadImageSource(const Source: TWebUIImageSource; Image: TNNetVolume;
+procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
 var
   IsRead: boolean;
@@ -1287,7 +1677,7 @@ begin
     CheckImageSize(Image.SizeX, Image.SizeY, csWebUIMaxUploadSide,
       csWebUIMaxUploadPixels);
   except
-    on E: EWebUIImageRefused do raise EWebUIOutputError.Create(E.Message);
+    on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
   end;
 end;
 

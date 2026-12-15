@@ -205,7 +205,7 @@ type
   // the input beside it; the upload is deleted when the job ends.
   TWebUIImageEditJob = class(TWebUIImageJob)
   private
-    FSource: TWebUIImageSource;
+    FSource: TWebUISourceFile;
   protected
     // The entry's defaults.edit_steps.
     function DefaultStepCount(): integer; override;
@@ -216,7 +216,7 @@ type
     procedure Finished(); override;
   public
     // ASettings carries the source (CheckImageSourceRequest); the
-    // constructor takes its file out (TakeImageSourceSettings).
+    // constructor takes its file out (TakeSourceFileSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
@@ -1068,7 +1068,7 @@ constructor TWebUIImageEditJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  FSource := TakeImageSourceSettings(ASettings);
+  FSource := TakeSourceFileSettings(ASettings);
   inherited Create(ATitle, ACatalogue, ASlot, AStore, AEntry, ASettings,
     AStepDelayMs);
   AddCompanion('input', 'input.png');
@@ -1079,13 +1079,13 @@ end;
 destructor TWebUIImageEditJob.Destroy;
 begin
   // A job freed without running (the job system was stopping).
-  DeleteImageSourceUpload(FSource);
+  DeleteSourceUpload(FSource);
   inherited Destroy;
 end;
 
 procedure TWebUIImageEditJob.Finished();
 begin
-  DeleteImageSourceUpload(FSource);
+  DeleteSourceUpload(FSource);
 end;
 
 function TWebUIImageEditJob.DefaultStepCount(): integer;
@@ -1135,7 +1135,7 @@ var
   Fields: TJSONObject;
   Family: TWebUIImageFamilyInfo;
   Prompt, NegativePrompt: string;
-  Source: TWebUIImageSource;
+  Source: TWebUISourceFile;
   Width, Height: int64;
   EditWidth, EditHeight, MaxSide, MaxPixels: integer;
   Reason: string;
@@ -1172,7 +1172,7 @@ begin
     ImageMaxSize(Entry, ImageConfigFacts(Entry), MaxSide, MaxPixels);
     if (EditWidth > MaxSide) or (EditHeight > MaxSide) then
     begin
-      DeleteImageSourceUpload(Source);
+      DeleteSourceUpload(Source);
       Exit(WebUIRefuse(400, 'image_shape_not_supported', Format('This image is' +
         ' %d × %d pixels; the edited image would be %d × %d pixels, and a side' +
         ' may be at most %d pixels. Choose an image at most %d times as wide' +
