@@ -212,6 +212,9 @@ type
     StateGeneration: int64;       // the catalogue's generation when stored
     IsRecommended: boolean;
     CanEdit: boolean;             // catalogue "can_edit": the model edits pictures
+    // Catalogue "attachments": what a chat message may carry to the model,
+    // items of csWebUIAttachmentKindNames (uwebuiuploads).
+    AttachmentKinds: TStringArray;
     Licence: string;              // '' = no licence note
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
@@ -686,7 +689,7 @@ implementation
 
 uses
   {$IFDEF UNIX}Unix,{$ENDIF}
-  Math, md5;
+  Math, md5, uwebuiuploads;
 
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
@@ -758,20 +761,21 @@ const
   csIdChars = ['a'..'z', '0'..'9', '.', '_', '-'];
   csVoiceIdChars = ['a'..'z', '0'..'9', '_'];
   csMaxIdLength = 64;
-  csEntryFields: array[0..15] of string = ('id', 'name', 'task', 'family',
+  csEntryFields: array[0..16] of string = ('id', 'name', 'task', 'family',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
     'ram_bytes_is_lower_bound', 'licence',
-    'sources', 'sources_from', 'voices', 'sizes', 'defaults', 'can_edit');
+    'sources', 'sources_from', 'voices', 'sizes', 'defaults', 'can_edit',
+    'attachments');
   csRootFields: array[0..1] of string = ('version', 'checkpoints');
   // Version 2: one group per file; a variant's field replaces the group's.
-  csGroupFields: array[0..16] of string = ('version', 'group', 'name', 'maker',
+  csGroupFields: array[0..17] of string = ('version', 'group', 'name', 'maker',
     'task', 'family', 'description', 'licence', 'licence_kind',
     'ram_bytes_is_lower_bound', 'sources', 'sources_from', 'voices', 'sizes',
-    'defaults', 'variants', 'can_edit');
-  csVariantFields: array[0..15] of string = ('id', 'variant', 'name',
+    'defaults', 'variants', 'can_edit', 'attachments');
+  csVariantFields: array[0..16] of string = ('id', 'variant', 'name',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
     'ram_bytes_is_lower_bound', 'licence', 'licence_kind', 'sources',
-    'sources_from', 'voices', 'sizes', 'defaults', 'can_edit');
+    'sources_from', 'voices', 'sizes', 'defaults', 'can_edit', 'attachments');
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
     'maker', 'variants');
@@ -1731,6 +1735,7 @@ begin
   Result.Add('bundled', IsBundled());
   Result.Add('repo', TextOrNullJSON(Sources[0].RepoId));
   Result.Add('can_edit', CanEdit);
+  Result.Add('attachments', StringArrayJSON(AttachmentKinds));
 end;
 
 procedure TWebUICheckpointEntry.AddPossibleFiles(Files: TStrings);
@@ -2215,6 +2220,33 @@ var
         ' Karras sigmas: ' + WebUIImageSamplerListText(true, false) + '.');
   end;
 
+  // "attachments": on a chat entry, distinct items of csWebUIAttachmentKindNames.
+  procedure ReadAttachmentKinds(Obj: TJSONObject);
+  var
+    Node: TJSONData;
+    ItemPos: integer;
+    Kind: string;
+  begin
+    SetLength(Entry.AttachmentKinds, 0);
+    Node := Obj.Find('attachments');
+    if Node = nil then exit;
+    if Entry.Task <> 'chat' then
+      Fail('field "attachments" belongs to a "chat" entry.');
+    if not (Node is TJSONArray) then
+      Fail('field "attachments" must be a list of "image" and "audio".');
+    for ItemPos := 0 to TJSONArray(Node).Count - 1 do
+    begin
+      if not (TJSONArray(Node).Items[ItemPos] is TJSONString) then
+        Fail('field "attachments" must be a list of "image" and "audio".');
+      Kind := TJSONArray(Node).Strings[ItemPos];
+      if not IsStringInList(Kind, csWebUIAttachmentKindNames) or
+        IsStringInList(Kind, Entry.AttachmentKinds) then
+        Fail('field "attachments" must be a list of "image" and "audio", each' +
+          ' at most once.');
+      Entry.AttachmentKinds := Concat(Entry.AttachmentKinds, [Kind]);
+    end;
+  end;
+
   procedure ReadEntry();
   var
     SourcePos, KindPos: integer;
@@ -2269,6 +2301,7 @@ var
     for SourcePos := 0 to High(Entry.Sources) do
       CheckDuplicateTargets(Entry.Sources[SourcePos], SourcePos);
     ReadSizes(EntryObject);
+    ReadAttachmentKinds(EntryObject);
     Entry.CanEdit := NeedBoolean(EntryObject, 'can_edit', '');
     if Entry.CanEdit and not ((Entry.Task = 'image') and
       FindWebUIImageFamily(Entry.Family, FamilyInfo) and FamilyInfo.CanEdit) then

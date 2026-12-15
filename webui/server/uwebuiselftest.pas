@@ -2139,13 +2139,15 @@ function RunWebUISelfTest(): integer;
         (QwenLargeEntry.Variant = '3B') and (QwenLargeEntry.Maker = 'Qwen') and
         (QwenLargeEntry.LicenceKind = 'non-commercial') and
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
-        (Catalogue.Entries()[0] = QwenSmallEntry) and
+        (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
+        (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
         (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'transcribe') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
-        ' open licence with non-commercial; chat first, transcribe last; Qwen3 has' +
+        ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
+        ' pictures and sounds), transcribe last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -4160,12 +4162,17 @@ function RunWebUISelfTest(): integer;
     csSnapshotFiles: array[0..2] of string = ('model.safetensors', 'config.json',
       'tokenizer.json');
     csChatRepos: array[0..1] of string = ('test/tiny-chat', 'test/tiny-chat-2');
+    // The pico Gemma 4 with both towers (tests/fixtures), a text tokenizer.
+    csMMFiles: array[0..2] of string = ('tiny_gemma4mm.safetensors',
+      'tiny_gemma4mm_config.json', 'tiny_bpe_split_qwen35_tokenizer.json');
   var
     IsReloaded: boolean;
     Opt: TWebUIOptions;
     Catalogue: TWebUICheckpointCatalogue;
     JobSystem: TWebUIJobSystem;
     Handler: TWebUIHTTPHandler;
+    Uploads: TWebUIUploadStore;
+    PictureId, SoundId: string;
     ServerThread: TServerThread;
     CallThread: THttpCallThread;
     Socket: TInetSocket;
@@ -4262,6 +4269,60 @@ function RunWebUISelfTest(): integer;
         ' "Be brief."}, {"role": "user", "content": "' + UserText + '"}]}';
     end;
 
+    // A chat request to Model whose user message has Parts, then a question.
+    function AttachmentBody(const Model, Parts: string): string;
+    begin
+      Result := '{"model": "' + Model + '", "max_tokens": 2, "messages":' +
+        ' [{"role": "user", "content": [' + Parts + '{"type": "text",' +
+        ' "text": "What is this?"}]}]}';
+    end;
+
+    function UploadPart(const PartType, Id: string): string;
+    begin
+      Result := '{"type": "' + PartType + '", "upload": "' + Id + '"}, ';
+    end;
+
+    // POST of Bytes to an upload route: the upload id, or ''.
+    function PostUploadBytes(const Path, Bytes: string): string;
+    var
+      UploadReply: TJSONObject;
+    begin
+      Result := '';
+      UploadReply := ParseJSONObject(HttpCallWithHeaders('POST', BaseURL + Path,
+        Bytes, ['Content-Type: application/octet-stream'], Code, Headers));
+      if (UploadReply <> nil) and (UploadReply.Find('upload') is TJSONObject) then
+        Result := UploadReply.Objects['upload'].Get('id', '');
+      UploadReply.Free;
+    end;
+
+    // The "attachments" of entry Id in GET /api/catalogue, as JSON text.
+    function CatalogueAttachments(const Id: string): string;
+    var
+      CatalogueReply: TJSONObject;
+      Items: TJSONArray;
+      ItemPos: integer;
+    begin
+      Result := '';
+      CatalogueReply := ParseJSONObject(HttpCall('GET', BaseURL +
+        '/api/catalogue', '', Code, Headers));
+      try
+        if (CatalogueReply = nil) or
+          not (CatalogueReply.Find('checkpoints') is TJSONArray) then exit;
+        Items := CatalogueReply.Arrays['checkpoints'];
+        for ItemPos := 0 to Items.Count - 1 do
+          if (Items.Objects[ItemPos].Get('id', '') = Id) and
+            (Items.Objects[ItemPos].Find('attachments') is TJSONArray) then
+            Result := Items.Objects[ItemPos].Arrays['attachments'].AsJSON;
+      finally
+        CatalogueReply.Free;
+      end;
+    end;
+
+    function IsUploadFile(const Id, Extension: string): boolean;
+    begin
+      Result := FileExists(Uploads.UploadsDir + Id + Extension);
+    end;
+
     // The number at the start of a chat job's detail ("12 tokens"), else -1.
     function DetailTokens(Job: TJSONObject): integer;
     var
@@ -4346,6 +4407,19 @@ function RunWebUISelfTest(): integer;
     WriteTextFile(HubLocalPath('test/odd-chat', 'config.json'), StringReplace(
       FileBytes(FixtureDir + 'tiny_qwen3_5_w32_config.json'),
       '"model_type": "qwen3_5",', '"model_type": "odd_kind",', []));
+    // The pico Gemma 4 with both towers, and a copy without the audio tower.
+    for RepoPos := 0 to 1 do
+    begin
+      if RepoPos = 0 then RequestText := 'test/tiny-mm'
+      else RequestText := 'test/tiny-mm-vision';
+      ForceDirectories(ExtractFileDir(HubLocalPath(RequestText, 'config.json')));
+      for FilePos := 0 to High(csMMFiles) do
+        CopyFixture(FixtureDir + csMMFiles[FilePos],
+          HubLocalPath(RequestText, csSnapshotFiles[FilePos]));
+    end;
+    WriteTextFile(HubLocalPath('test/tiny-mm-vision', 'config.json'),
+      StringReplace(FileBytes(FixtureDir + 'tiny_gemma4mm_config.json'),
+      '"audio_config":', '"unused_audio_config":', []));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Catalogue.LoadFromJSONText('{"version": 1, "checkpoints": [' +
       '{"id": "tiny-chat", "name": "Tiny Chat", "task": "chat", "family":' +
@@ -4364,6 +4438,15 @@ function RunWebUISelfTest(): integer;
       ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
       ' 300000, "sources": [{"repo": "test/absent-chat", "model_repo": true,' +
       ' "files": ["tokenizer.json"]}]},' +
+      '{"id": "tiny-mm", "name": "Tiny MM", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": false, "size_bytes":' +
+      ' 300000, "attachments": ["image", "audio"], "sources": [{"repo":' +
+      ' "test/tiny-mm", "model_repo": true, "files": ["tokenizer.json"]}]},' +
+      '{"id": "tiny-mm-vision", "name": "Tiny MM Vision", "task": "chat",' +
+      ' "family": "chat-engine", "description": "d", "recommended": false,' +
+      ' "size_bytes": 300000, "attachments": ["image"], "sources": [{"repo":' +
+      ' "test/tiny-mm-vision", "model_repo": true, "files":' +
+      ' ["tokenizer.json"]}]},' +
       '{"id": "tiny-music", "name": "Tiny Music", "task": "music", "family":' +
       ' "musicgen", "description": "d", "recommended": true, "size_bytes": 1000,' +
       ' "sources": [{"repo": "test/tiny-chat", "files": ["config.json"]}]},' +
@@ -4385,8 +4468,10 @@ function RunWebUISelfTest(): integer;
     Opt.DataDir := TempRoot + '/data';
     JobSystem := TWebUIJobSystem.Create(50);
     Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Handler.AddFeature(TWebUICheckpointFeature.Create(Catalogue));
-    Handler.AddFeature(TWebUIChatFeature.Create(Catalogue));
+    Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, Uploads));
+    Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
     ServerThread := TServerThread.Create(true);
     ServerThread.FreeOnTerminate := false;
     ServerThread.Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
@@ -4403,10 +4488,11 @@ function RunWebUISelfTest(): integer;
       if IsSeen then
       begin
         Models := Reply.Arrays['data'];
-        IsSeen := (Models.Count = 3) and
+        IsSeen := (Models.Count = 5) and
           (Models.Objects[0].Get('id', '') = 'tiny-chat') and
           (Models.Objects[1].Get('id', '') = 'tiny-chat-2') and
           (Models.Objects[2].Get('id', '') = 'odd-chat') and
+          (Models.Objects[3].Get('id', '') = 'tiny-mm') and
           (Models.Objects[0].Get('name', '') = 'Tiny Chat');
       end;
       Check((Code = 200) and IsSeen, 'chat: GET /v1/models lists the chat' +
@@ -4461,6 +4547,119 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(Reply);
       HttpCall('GET', BaseURL + '/api/chat/defaults/absent-chat', '', Code, Headers);
       Check(Code = 409, 'chat: GET /api/chat/defaults of a missing model is 409');
+
+      // Attachments: the catalogue field, the files' answer, the refusals.
+      Check((Pos('field "attachments" belongs to a "chat" entry.',
+        CatalogueError('{"version": 1, "checkpoints": [{"id": "s", "name": "S",' +
+        ' "task": "speech", "family": "kokoro", "description": "d",' +
+        ' "recommended": true, "size_bytes": 1, "attachments": ["image"],' +
+        ' "sources": [{"repo": "a/b", "files": ["c.json"]}], "voices":' +
+        ' {"default": "af_heart", "ids": ["af_heart"]}}]}')) > 0) and
+        (Pos('field "attachments" must be a list of "image" and "audio", each' +
+        ' at most once.', CatalogueError('{"version": 1, "checkpoints": [{"id":' +
+        ' "c", "name": "C", "task": "chat", "family": "chat-engine",' +
+        ' "description": "d", "recommended": true, "size_bytes": 1,' +
+        ' "attachments": ["image", "image"], "sources": [{"repo": "a/b",' +
+        ' "files": ["c.json"]}]}]}')) > 0),
+        'chat: the catalogue loader refuses "attachments" on a speech entry' +
+        ' and a kind given twice');
+      Check((CatalogueAttachments('tiny-mm') = '["image", "audio"]') and
+        (CatalogueAttachments('tiny-chat') = '[]'),
+        'chat: GET /api/catalogue gives each entry its "attachments": ' +
+        CatalogueAttachments('tiny-mm'));
+      Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-mm', '', Code,
+        Headers);
+      Reply := ParseJSONObject(Body);
+      Check((Code = 200) and (Reply <> nil) and
+        (Reply.Find('attachments') is TJSONArray) and
+        (Reply.Arrays['attachments'].AsJSON = '["image", "audio"]') and
+        (Reply.Find('reasoning_marks') is TJSONNull),
+        'chat: GET /api/chat/defaults of the pico Gemma 4 reads "attachments"' +
+        ' from its files: ' + Body);
+      FreeAndNil(Reply);
+      Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-mm-vision', '',
+        Code, Headers);
+      Check(Pos('"attachments" : ["image"]', Body) > 0,
+        'chat: a config.json without audio_config gives pictures only: ' + Body);
+      Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-chat', '',
+        Code, Headers);
+      Check(Pos('"attachments" : []', Body) > 0,
+        'chat: a text model takes no attachments: ' + Body);
+      PictureId := PostUploadBytes(csWebUIUploadsPath, SamplePng(8, 8, false));
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-chat',
+        UploadPart('image_upload', PictureId)));
+      Check((PictureId <> '') and (Code = 400) and
+        (Pos('"attachments_not_supported"', Body) > 0) and
+        (Pos('Tiny Chat cannot read pictures or sounds.', Body) > 0) and
+        IsUploadFile(PictureId, '.png'),
+        'chat: a picture sent to a text model is 400 attachments_not_supported' +
+        ' and its upload stays waiting: ' + Body);
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        '{"type": "image_url", "image_url": {"url": "data:image/png;base64,' +
+        'AAAA"}}, '));
+      Check((Code = 400) and (Pos('"attachment_inline"', Body) > 0),
+        'chat: an inline data: picture is 400 attachment_inline: ' + Body);
+      SoundId := PostUploadBytes(csWebUIAudioUploadsPath, SampleWav(8000, 1, 800));
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm-vision',
+        UploadPart('audio_upload', SoundId)));
+      Check((SoundId <> '') and (Code = 400) and
+        (Pos('"attachment_kind_not_supported"', Body) > 0) and
+        (Pos('Tiny MM Vision cannot read sounds.', Body) > 0) and
+        IsUploadFile(SoundId, '.wav'),
+        'chat: a sound sent to a pictures-only model is 400' +
+        ' attachment_kind_not_supported, the upload kept: ' + Body);
+      RequestText := '';
+      for FilePos := 0 to csWebUIChatMaxAttachments do
+        RequestText := RequestText + UploadPart('image_upload', PictureId);
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        RequestText));
+      Check((Code = 400) and (Pos('"too_many_attachments"', Body) > 0) and
+        IsUploadFile(PictureId, '.png'),
+        'chat: 11 attachments are 400 too_many_attachments: ' + Body);
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        UploadPart('image_upload', PictureId) + UploadPart('audio_upload',
+        SoundId) + UploadPart('image_upload', 'nope')));
+      Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
+        (Pos('This picture is no longer on this computer. Add it again, or' +
+        ' remove it from the message.', Body) > 0) and
+        IsUploadFile(PictureId, '.png') and IsUploadFile(SoundId, '.wav') and
+        (Uploads.WaitingCount() = 2) and (Uploads.HeldCount() = 0),
+        'chat: an unknown upload is 404 upload_unknown and the other uploads' +
+        ' stay waiting: ' + Body);
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        UploadPart('audio_upload', PictureId)));
+      Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
+        (Pos('This sound is no longer on this computer.', Body) > 0) and
+        IsUploadFile(PictureId, '.png') and (Uploads.WaitingCount() = 2),
+        'chat: a picture named in an audio_upload part is 404 upload_unknown: ' +
+        Body);
+      Body := HttpCall('DELETE', BaseURL + csWebUIUploadsPath + '/' + SoundId,
+        '', Code, Headers);
+      Check((Code = 200) and (Pos('"deleted" : true', Body) > 0) and
+        not IsUploadFile(SoundId, '.wav') and (Uploads.WaitingCount() = 1),
+        'chat: DELETE /api/uploads/<id> deletes a waiting upload: ' + Body);
+      SoundId := PostUploadBytes(csWebUIAudioUploadsPath,
+        SampleWav(8000, 1, 8000 * 31));
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        UploadPart('image_upload', PictureId) + UploadPart('audio_upload',
+        SoundId)));
+      Check((SoundId <> '') and (Code = 400) and
+        (Pos('"sound_too_long"', Body) > 0) and
+        (Pos('This sound is 31 seconds long; Tiny MM reads at most 30 seconds' +
+        ' of a sound.', Body) > 0) and IsUploadFile(SoundId, '.wav') and
+        (Uploads.WaitingCount() = 2) and (Uploads.HeldCount() = 0),
+        'chat: a sound over 30 seconds is 400 sound_too_long, every upload' +
+        ' left waiting: ' + Body);
+      Body := HttpCall('DELETE', BaseURL + csWebUIUploadsPath + '/' + SoundId,
+        '', Code, Headers);
+      Body := HttpCall('DELETE', BaseURL + csWebUIUploadsPath + '/' + SoundId,
+        '', Code, Headers);
+      Check((Code = 200) and (Pos('"deleted" : false', Body) > 0) and
+        not IsUploadFile(SoundId, '.wav'),
+        'chat: DELETE of an upload already gone answers deleted: false: ' + Body);
+      Body := HttpCall('DELETE', BaseURL + csWebUIUploadsPath + '/notes',
+        '', Code, Headers);
+      Check(Code = 404, 'chat: DELETE /api/uploads/<not an id> is 404');
 
       // Load, then the same load again.
       Reply := ParseJSONObject(PostJSON('/api/chat/load', '{"model": "tiny-chat"}'));
@@ -4564,9 +4763,10 @@ function RunWebUISelfTest(): integer;
       Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
         ' "max_tokens": 2,', LongText));
       Check((Code = 400) and (Pos('"code" : "context_length_exceeded"', Body) > 0)
-        and (Pos('context window is 2048', Body) > 0),
+        and (Pos('This conversation is longer than Tiny Chat can read at once.',
+        Body) > 0) and (Pos('--ctx', Body) = 0),
         'chat: a prompt longer than the context window is 400 with code' +
-        ' context_length_exceeded');
+        ' context_length_exceeded and a web UI sentence: ' + Body);
       Body := RawHttpExchange(Port, 'POST /v1/chat/completions HTTP/1.1'#13#10 +
         Format('Host: 127.0.0.1:%d'#13#10, [Port]) +
         'Content-Type: application/json'#13#10 +
@@ -4839,6 +5039,37 @@ function RunWebUISelfTest(): integer;
         ' the CPU and reports "not_built"');
       {$ENDIF}
 
+      // A reply with a picture: the first request moves the upload to the
+      // held list, later ones read it again (here the pico's text tokenizer
+      // cannot spell the markers, so the job refuses after reading the files).
+      Uploads.RemoveAllFiles();
+      PictureId := PostUploadBytes(csWebUIUploadsPath, SamplePng(8, 8, false));
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        UploadPart('image_upload', PictureId)));
+      Check((PictureId <> '') and (Code = 400) and
+        (Pos('"attachments_not_supported"', Body) > 0) and
+        IsUploadFile(PictureId, '.png') and (Uploads.WaitingCount() = 0) and
+        (Uploads.HeldCount() = 1),
+        'chat: a reply with a picture ends with its upload held: ' +
+        IntToStr(Code) + ' ' + Body);
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        UploadPart('image_upload', PictureId) +
+        UploadPart('image_upload', PictureId)));
+      Check((Code = 400) and (Pos('"attachments_not_supported"', Body) > 0) and
+        IsUploadFile(PictureId, '.png') and (Uploads.HeldCount() = 1),
+        'chat: a held upload named again, twice in one request, is read and' +
+        ' stays held: ' + IntToStr(Code) + ' ' + Body);
+      Body := HttpCall('DELETE', BaseURL + csWebUIUploadsPath + '/' + PictureId,
+        '', Code, Headers);
+      Check((Code = 200) and (Pos('"deleted" : true', Body) > 0) and
+        not IsUploadFile(PictureId, '.png') and (Uploads.HeldCount() = 0),
+        'chat: DELETE /api/uploads/<id> deletes a held upload: ' + Body);
+      Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
+        UploadPart('image_upload', PictureId)));
+      Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
+        (Pos('This picture is no longer on this computer.', Body) > 0),
+        'chat: a deleted held upload is 404 upload_unknown: ' + Body);
+
       // After CancelAll (the program stopping) a new request is refused.
       JobSystem.Jobs.CancelAll();
       Body := PostJSON('/v1/chat/completions', ChatBody('"model": "tiny-chat",' +
@@ -4856,6 +5087,7 @@ function RunWebUISelfTest(): integer;
       ServerThread.Free;
       Handler.Free;
       JobSystem.Free;
+      Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
       RemoveTree(TempRoot);
@@ -7240,8 +7472,10 @@ function RunWebUISelfTest(): integer;
     PNMWriter: TFPWriterPNM;
     JPEGWriter: TFPWriterJPEG;
     UploadsFeature: TWebUIUploadsFeature;
-    TypePos, ScanPos, WaitingBefore: integer;
+    TypePos, ScanPos, WaitingBefore, MissingPos: integer;
     Cuts: array[0..3] of integer;
+    HeldIds: array[0..2] of string;
+    HeldUploads: TWebUIUploadArray;
     SortedIds: TStringList;
     LinkedDir, OtherDir, Escape: string;
     StartMs: QWord;
@@ -7614,6 +7848,8 @@ function RunWebUISelfTest(): integer;
       SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/20261214-101010-123.png');
       SaveToFile(TempRoot + '/' + csWebUIUploadsFolder +
         '/20261214-101010-123-2.png.tmp');
+      SaveToFile(TempRoot + '/' + csWebUIUploadsFolder +
+        '/20261214-101010-125-0123456789abcdef0123456789abcdef.wav');
       SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/notes.txt');
       SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/old.png');
       SaveToFile(TempRoot + '/' + csWebUIUploadsFolder + '/20261214-101010-123.jpg');
@@ -7621,11 +7857,12 @@ function RunWebUISelfTest(): integer;
       Free;
     end;
     StartStore := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder);
-    Check((StartStore.RemoveAllFiles() = 2) and
+    Check((StartStore.RemoveAllFiles() = 3) and
       (FileCountIn(StartStore.UploadsDir) = 3) and
       DirectoryExists(StartStore.UploadsDir + 'keep'),
-      'uploads: RemoveAllFiles deletes <id>.png and <id>.png.tmp only; other' +
-      ' files and folders stay');
+      'uploads: RemoveAllFiles deletes <id>.png, <id>.wav and <id>.png.tmp' +
+      ' only (ids with and without the random part); other files and folders' +
+      ' stay');
     StartStore.Free;
     {$IFDEF UNIX}
     OtherDir := TempRoot + '/elsewhere';
@@ -7652,6 +7889,60 @@ function RunWebUISelfTest(): integer;
     Skip('uploads: RemoveAllFiles deletes nothing through a linked folder',
       'makes the link with fpSymlink');
     {$ENDIF}
+    RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
+
+    // Held uploads (chat): at most 2 here; borrowed ones are never deleted.
+    StartStore := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder,
+      csWebUIMaxWaitingUploads, 2);
+    UploadStream := TMemoryStream.Create;
+    try
+      StartStore.RemoveAllFiles();
+      for UploadPos := 0 to 2 do
+      begin
+        UploadStream.Clear;
+        Body := SamplePng(4, 4, false);
+        UploadStream.WriteBuffer(Body[1], Length(Body));
+        HeldIds[UploadPos] := StartStore.AddImage(UploadStream, 64, 4096).Id;
+      end;
+      Check(IsWebUIUploadId(HeldIds[0]) and (HeldIds[0] <> HeldIds[1]) and
+        not IsWebUIUploadId(Copy(HeldIds[0], 1, Length(HeldIds[0]) - 1) + 'G'),
+        'uploads: an upload id is a time id, "-" and 32 random hex digits: ' +
+        HeldIds[0]);
+      Check(StartStore.Borrow([HeldIds[0], HeldIds[0]], [wukImage, wukImage],
+        HeldUploads, MissingPos) and (StartStore.HeldCount() = 1) and
+        (StartStore.WaitingCount() = 2) and
+        not StartStore.Take(HeldIds[0], wukImage, Upload) and
+        not StartStore.Borrow([HeldIds[1], HeldIds[0]], [wukImage, wukAudio],
+        HeldUploads, MissingPos) and (MissingPos = 1) and
+        (StartStore.WaitingCount() = 2),
+        'uploads: Borrow holds an id named twice once, Take no longer finds it,' +
+        ' and a wrong kind borrows nothing');
+      StartStore.GiveBack([HeldIds[0], HeldIds[0]]);
+      StartStore.Borrow([HeldIds[1]], [wukImage], HeldUploads, MissingPos);
+      StartStore.GiveBack([HeldIds[1]]);
+      StartStore.Borrow([HeldIds[0]], [wukImage], HeldUploads, MissingPos);
+      StartStore.GiveBack([HeldIds[0]]);
+      StartStore.Borrow([HeldIds[2]], [wukImage], HeldUploads, MissingPos);
+      Check((StartStore.HeldCount() = 2) and
+        FileExists(StartStore.UploadsDir + HeldIds[0] + '.png') and
+        not FileExists(StartStore.UploadsDir + HeldIds[1] + '.png'),
+        'uploads: over the held cap the least recently used upload goes');
+      Check(StartStore.Remove(HeldIds[2]) and
+        FileExists(StartStore.UploadsDir + HeldIds[2] + '.png') and
+        not StartStore.Find(HeldIds[2], Upload),
+        'uploads: Remove of a borrowed upload keeps its file while it is read');
+      StartStore.GiveBack([HeldIds[2]]);
+      Check(not FileExists(StartStore.UploadsDir + HeldIds[2] + '.png') and
+        (StartStore.HeldCount() = 1) and StartStore.Remove(HeldIds[0]) and
+        not FileExists(StartStore.UploadsDir + HeldIds[0] + '.png') and
+        not StartStore.Remove(HeldIds[0]),
+        'uploads: the last GiveBack deletes a removed upload; Remove of a held' +
+        ' one deletes it at once');
+    finally
+      UploadStream.Free;
+      UploadStream := nil;
+      StartStore.Free;
+    end;
     RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
 
     Store := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder);

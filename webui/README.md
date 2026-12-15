@@ -9,7 +9,7 @@ the models it needs from Hugging Face and has no login: by default it listens on
 
 ## Features
 
-- **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, SmolLM2,
+- **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
   conversations stay in the browser.
 - **Speak**: English text to speech with Kokoro 82M and its voices.
@@ -133,7 +133,10 @@ another address on a network you do not trust. The details are in
 - Only chat models can be added from Hugging Face, in the Transformers layout
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
-- Chat is text only: a message with an image or audio part is refused.
+- Pictures and sounds in Chat: the server takes them for Gemma 4 E2B and E4B
+  (uploads named in the message; a sound of at most 30 seconds, at most 10
+  in a conversation), but the page does not offer them yet; other chat
+  models are text only.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - The memory figures on the page are estimates. The program never refuses a

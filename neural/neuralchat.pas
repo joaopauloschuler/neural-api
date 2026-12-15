@@ -127,6 +127,9 @@ const
   // What the Qwen3 family's generation prompt ends with under
   // enable_thinking=false: an empty, already closed reasoning block.
   csQwenThinkClosed = '<think>' + #10#10 + '</think>' + #10#10;
+  // The marks around a Gemma 4 thinking block: '<|channel>thought ... <channel|>'.
+  csGemma4ThinkingStart = '<|channel>';
+  csGemma4ThinkingEnd = '<channel|>';
 
 type
   ENeuralChatError = class(Exception);
@@ -1072,18 +1075,18 @@ begin
   Result := '';
   Rest := Text;
   repeat
-    CloseAt := Pos('<channel|>', Rest);
+    CloseAt := Pos(csGemma4ThinkingEnd, Rest);
     if CloseAt > 0 then
     begin
       Part := Copy(Rest, 1, CloseAt - 1);
-      Delete(Rest, 1, CloseAt - 1 + Length('<channel|>'));
+      Delete(Rest, 1, CloseAt - 1 + Length(csGemma4ThinkingEnd));
     end
     else
     begin
       Part := Rest;
       Rest := '';
     end;
-    OpenAt := Pos('<|channel>', Part);
+    OpenAt := Pos(csGemma4ThinkingStart, Part);
     if OpenAt > 0 then Part := Copy(Part, 1, OpenAt - 1);
     Result := Result + Part;
   until CloseAt = 0;

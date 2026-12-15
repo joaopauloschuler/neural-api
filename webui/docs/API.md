@@ -462,7 +462,14 @@ top-p 0.2 and repetition penalty 1.05). `0` for `top_p`, `top_k`, `min_p` and
 the two other penalties, and `1` for `repetition_penalty`, mean off. Answered
 on the HTTP thread from the files; nothing is loaded. `"reasoning"` is true when
 the model's chat template (or `--format`) writes a `<think>...</think>`
-section before the answer. Same 404 / 400 / 409 as `/api/chat/load`.
+section before the answer. `"reasoning_marks"` is `{"start": "<|channel>",
+"end": "<channel|>"}` for a model of the Gemma 4 chat format, else null: such
+a model may write a thinking block between those marks inside its reply (see
+below). `"attachments"` lists what a message to this model may carry,
+`"image"` and/or `"audio"`, read from its files by the engine's own test
+(`ReadChatAttachmentConfig`: `model_type` `gemma4`, a `vision_config` /
+`audio_config` in `config.json`, and `model.safetensors`); `[]` for a text
+model. Same 404 / 400 / 409 as `/api/chat/load`.
 
 ### `POST /api/chat/stop`
 
@@ -509,7 +516,140 @@ The client splits reasoning from the answer only for a model whose defaults
 say `"reasoning": true`: Qwen thinking templates end the generation prompt with
 `<think>\n`, so the streamed reply is reasoning, then `</think>` (the first one
 outside a fenced code block), then the answer; the server sends the reply
-unchanged.
+unchanged. Gemma 4 marks thinking differently: when it thinks, its reply
+starts with `<|channel>thought\n...<channel|>`, then the answer
+(`"reasoning_marks"` names the two marks). The web UI never asks Gemma 4 to
+think (it sends no reasoning effort, and the engine's default for the Gemma 4
+format is off), so its replies normally carry no such block; the engine keeps
+the marks in the reply text when the model writes them, so that the next
+turn's template can cut the block from the history.
+
+### Pictures and sounds in a chat message
+
+A model whose `"attachments"` (in `GET /api/chat/defaults/<id>`) is not empty
+reads pictures and/or sounds sent with a message: Gemma 4 E2B and E4B
+(`gemma4` checkpoints with a vision and an audio tower). The bytes never go in
+the chat JSON (the 1 MiB rule of the chat routes stays): the page first sends
+each file to [`POST /api/uploads`](#post-apiuploads) (a picture; the server
+stores a PNG it wrote) or [`POST /api/uploads/audio`](#post-apiuploadsaudio)
+(a sound; a checked 16-bit PCM WAV), then names the upload id in a message
+part of `POST /v1/chat/completions`:
+
+```json
+{"model": "gemma-4-e2b-it", "stream": true, "request_id": "r1",
+ "messages": [{"role": "user", "content": [
+   {"type": "image_upload", "upload": "20261215-012937-198-85b64702aa644ca5ab70f8f4cdfb1c9b"},
+   {"type": "audio_upload", "upload": "20261215-013043-122-773c860edbfa4744a733e9d6769b2426"},
+   {"type": "text", "text": "What is in this picture?"}]}]}
+```
+
+An `image_upload` / `audio_upload` part puts its picture or sound where the
+part is in the message (the model reads it there). This is a web UI addition:
+ChatServer does not know these parts, and this server refuses ChatServer's
+inline `image_url` / `input_audio` parts (`data:` URIs), so every picture and
+sound passes the upload checks of [`SECURITY.md`](SECURITY.md#uploaded-images).
+`/v1/completions` takes text only.
+
+**Held uploads.** The server keeps a conversation's pictures and sounds; the
+page does not send a file twice. The first chat request that names a waiting
+upload moves it to the store's held list (`TWebUIUploadStore.Borrow`), apart
+from the waiting list and its cap; later requests of the conversation name the
+same id again, as often as they need, also twice in one request. Image
+Enlarge, Image edit and Transcribe take only waiting uploads, once, as before:
+a held id is not theirs.
+
+- The held list keeps at most `csWebUIMaxHeldUploads` (40) uploads and
+  `csWebUIMaxHeldUploadBytes` (512 MiB) of stored files. Over either cap the
+  least recently used upload goes first; an upload a reply is reading is never
+  deleted.
+- A reply borrows its uploads for its whole run and gives them back when it has
+  ended, in every outcome (done, failed, stopped, refused by the job). A
+  `DELETE /api/uploads/<id>` of a borrowed upload deletes it when the reply
+  gives it back.
+- A held upload stays until the page deletes it, the cap pushes it out or the
+  server stops (the startup cleanup deletes every stored upload).
+
+The HTTP thread checks the request in this order: the parts and the count, the
+model, the kinds the model reads, then each upload by a look that changes
+nothing (it exists, waiting or held, with the part's kind; a sound is at most
+30 s), then it borrows all of them at once (all or nothing). So every refusal
+leaves the uploads as they were: waiting ones still waiting, held ones held.
+The job reads each file with the engine's `LoadChatAttachmentFile` (a WAV
+resampled to 16 kHz mono); a picture with transparent pixels is laid over white
+first, as the model's pictures have no transparency. The engine turns a
+picture into at most 280 soft tokens (the checkpoint's
+`vision_soft_tokens_per_image`) and a sound into one soft token per 40 ms
+(Gemma 4 E2B: a 512 × 512 picture with "What is in this picture?" was a
+273-token prompt, an 8.55 s clip with a one-line question 232 tokens); the
+towers load at the first attachment and stay loaded. The engine takes all
+pictures and sounds of the request at once, so the job reads them all before
+the reply starts and frees them when it ends.
+
+Stop (`POST /api/chat/stop`, `DELETE /api/jobs/<id>`) acts between steps of
+the reply. It cannot act while the picture and sound reader (the towers) loads
+the first time, nor while one picture or sound is being encoded: it takes
+effect after that part.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `attachment_inline` | An `image_url` or `input_audio` part | "messages[i].content[j]: this program takes pictures and sounds as uploads only. Send the file to POST /api/uploads or POST /api/uploads/audio, then name its id in an image_upload or audio_upload part." |
+| 400 `source_invalid` | `upload` missing, empty or not a string | "messages[i].content[j].upload must be the id that POST /api/uploads gave. Choose the picture again." (`/api/uploads/audio`, "sound" for a sound) |
+| 400 `too_many_attachments` | More than `csWebUIChatMaxAttachments` (10) parts in all the messages | "This conversation carries 11 pictures and sounds; one message with its history may carry at most 10. Start a new conversation to send more." |
+| 400 `attachments_not_supported` | The model's files show no tower (or, at reply time, its tokenizer cannot write the markers) | "<name> cannot read pictures or sounds. Remove them from the message, or choose a model that can read them." |
+| 400 `attachment_kind_not_supported` | A sound to a model with a vision tower only (or a picture to one with an audio tower only) | "<name> cannot read sounds. Remove the sounds from the message, or choose a model that can read sounds." |
+| 404 `upload_unknown` | An id the store does not hold, waiting or held (deleted, taken by another screen, pushed out by a cap, the server restarted), or an id of the other kind | "This picture is no longer on this computer. Add it again, or remove it from the message." ("sound" for a sound part) |
+| 400 `sound_too_long` | A sound longer than `csWebUIChatMaxSoundSeconds` (30 s: Gemma 4 hears the first 30 s only) | "This sound is 31 seconds long; <name> reads at most 30 seconds of a sound. Send a shorter sound." |
+| 400 `context_length_exceeded` | The conversation does not fit the model's context (text requests too) | "This conversation with its pictures and sounds is longer than <name> can read at once. Start a new conversation, or remove a picture or sound." (without attachments: "This conversation is longer than <name> can read at once. Start a new conversation, or send a shorter message.") |
+| 400 `attachments_not_read` | The engine refused the attachments while building the prompt | "<name> could not read the pictures and sounds of this conversation. Remove them, or start a new conversation." |
+| 500 | A held file could not be read | "This picture could not be read. Add it again, or remove it from the message." ("sound") |
+
+The other answers are those of a text request. The job's `result` (in
+`GET /api/jobs`) adds `attachments_encoded` (how many pictures and sounds the
+reply encoded; 0 when all of them were in the reused part of the prompt) and
+`attachment_ms` (the time spent on them, the towers' first load included).
+They are not in `usage`: the streamed usage chunk is written by
+`TChatHTTPHandler` in `neural/`, which this step did not change.
+
+**Earlier turns.** The page keeps the conversation and resends it whole each
+turn, each earlier picture and sound as its `image_upload` / `audio_upload`
+part with the same upload id, in the message it belongs to. The rule follows
+ChatTerminal, which keeps every attachment of the conversation and passes them
+all again with each turn. The engine keys the prompt rows of a picture by its
+pixels, so the resent picture matches the cached rows and the next turn starts
+after it: the picture is not encoded again (`attachments_encoded` 0).
+Replacing an earlier picture by a text such as "[image]" would change the
+history: the model would no longer see the picture, and the prompt cache
+would be read again from that point. A conversation may therefore carry at
+most 10 pictures and sounds in all.
+
+**What the page must do** (the page itself is a later step):
+
+1. Read `attachments` from `GET /api/chat/defaults/<id>` when a chat model is
+   chosen; offer "Add a picture" when it holds `"image"` and "Add a sound" when
+   it holds `"audio"`, and nothing when it is `[]`. The catalogue's
+   `attachments` (in `GET /api/catalogue`) may be shown in the model list
+   before a download; a model the user adds has `[]` there, its files decide.
+2. Send a picture to `POST /api/uploads` as it is (the server decodes it), and
+   a sound to `POST /api/uploads/audio` as 16 kHz mono 16-bit WAV made in the
+   browser, as the Transcribe screen does; refuse a sound over 30 seconds
+   before sending (`sound_too_long` otherwise).
+3. Put an `image_upload` / `audio_upload` part per file in the user message,
+   before its text part (the order ChatTerminal uses).
+4. Store with the conversation, per attachment, the upload id and a small
+   thumbnail (a picture) or the name and length (a sound); not the file. With
+   every later turn send the same ids again; never upload a file again.
+5. Call `DELETE /api/uploads/<id>` for each attachment when the user deletes a
+   conversation, and for an attachment removed from a message before it is
+   sent.
+6. Show the refusals above with their sentences. On `upload_unknown` (for
+   example after a server restart) show the thumbnail with that sentence and
+   let the user add the file again or remove it from the message.
+7. For a model with `reasoning_marks`, show a `<|channel>thought ...
+   <channel|>` block like the Qwen reasoning (or hide it), and send the reply
+   back unchanged in the history.
+8. Optionally show `attachments_encoded` / `attachment_ms` of the reply's job
+   (found by `request_id`) in the usage line, for example "1 picture read in
+   10.5 s".
 
 ## Outputs
 
@@ -800,7 +940,7 @@ these numbers.
 
 ### `POST /api/uploads`
 
-Sends one image for a later job. The body is the raw bytes of the image file,
+Sends one image for a later job or chat message. The body is the raw bytes of the image file,
 with `Content-Type: application/octet-stream` or `image/<anything>` and a
 `Content-Length`. The page must always set `Content-Type:
 application/octet-stream` itself: `fetch(url, {method: "POST", body: file})`
@@ -810,11 +950,15 @@ send them after a preflight, which this server never answers; the `Origin`
 check applies too. `multipart/form-data` is refused (415) because a plain
 HTML form on another site can send it.
 
-Reply `{"now_ms": ..., "upload": {"id": "20261214-171702-123", "width": 640,
+Reply `{"now_ms": ..., "upload": {"id":
+"20261214-171702-123-85b64702aa644ca5ab70f8f4cdfb1c9b", "width": 640,
 "height": 480, "bytes": 81234, "format": "jpeg", "has_alpha": false}}`:
 `bytes` and `format` describe the file as it was sent; `has_alpha` is true
-when a pixel is not fully opaque (then the stored PNG is RGBA). The id uses
-the outputs scheme (`NewWebUITimeId` of `server/uwebuioutputs.pas`).
+when a pixel is not fully opaque (then the stored PNG is RGBA). The id is a
+time id of the outputs scheme (`NewWebUITimeId` of `server/uwebuioutputs.pas`),
+`-` and 32 random hex digits (`CreateGUID`, the system's random source;
+`IsWebUIUploadId`): a held id lives as long as its conversation, so it must not
+be guessable from the time.
 
 **Limits** (`server/uwebuiuploads.pas`):
 
@@ -823,7 +967,9 @@ the outputs scheme (`NewWebUITimeId` of `server/uwebuioutputs.pas`).
 | `csWebUIMaxUploadBytes` | 32 MiB | Largest body; checked on `Content-Length` before the body is read |
 | `csWebUIMaxUploadSide` | 4096 | Longest side in pixels |
 | `csWebUIMaxUploadPixels` | 4,194,304 (2048 × 2048) | Most pixels |
-| `csWebUIMaxWaitingUploads` | 10 | Uploads kept until a job takes them; the oldest goes first |
+| `csWebUIMaxWaitingUploads` | 10 | Uploads kept until a job takes them or a chat request holds them; the oldest goes first |
+| `csWebUIMaxHeldUploads` | 40 | Uploads chat conversations hold; the least recently used that no reply reads goes first |
+| `csWebUIMaxHeldUploadBytes` | 512 MiB | Stored bytes of the held uploads, the same rule |
 | `csWebUIUploadBodyTimeMs` | 120 s | The whole body must arrive within it (408 after); 32 MiB on 127.0.0.1 takes under a second, a remote browser needs about 2.3 Mbit/s |
 | `csWebUIMaxJPEGScans` | 100 | Most scans in a progressive JPEG (decode time; see [`SECURITY.md`](SECURITY.md#uploaded-images)) |
 
@@ -870,13 +1016,27 @@ files of `<data>/uploads/` whose names the store writes (`<id>.png`,
 `<id>.wav` and their `.tmp` with an id of the outputs shape; the names are
 collected first, then deleted) and prints how many; other files, folders and
 anything behind a linked `uploads` folder stay. `Take(Id, Kind, Upload)`
-hands an upload of that kind to a job once (the job deletes the file when it
-ends; an upload of the other kind is "unknown" to it); `Discard(Id)` deletes
-one. Both are thread-safe.
+hands a waiting upload of that kind to a job once (the job deletes the file
+when it ends; an upload of the other kind is "unknown" to it); `Discard(Id)`
+deletes a waiting one. For chat: `Find` looks up a waiting or held upload
+without changing anything; `Borrow(Ids, Kinds, ...)` moves the named uploads
+to the held list (all or nothing) and counts one borrow each; `GiveBack(Ids)`
+ends the borrows and applies the held caps; `Remove(Id)` deletes a waiting or
+held upload (a borrowed one when its last borrow ends). All are thread-safe
+(one lock).
+
+### `DELETE /api/uploads/<id>`
+
+Deletes the upload `<id>`, waiting or held: the page calls it when the user
+deletes a conversation (once per attachment) or removes an attachment from a
+message before sending it. A held upload a reply is reading is deleted when
+that reply ends. Reply 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`;
+`"deleted": false` when the store does not hold it (already gone). An `<id>`
+that is not of the upload shape is 404.
 
 ### `POST /api/uploads/audio`
 
-Sends one sound for a later job (Transcribe). The body is the raw bytes of a
+Sends one sound for a later job (Transcribe) or chat message. The body is the raw bytes of a
 WAV file, with `Content-Type: application/octet-stream` or `audio/<anything>`
 and a `Content-Length`; the same request rules as `POST /api/uploads` (the
 page sets `application/octet-stream` itself; `multipart/form-data` and
@@ -896,8 +1056,8 @@ format, and the header rules, are in
 [`SECURITY.md`](SECURITY.md#uploaded-sounds). The checked bytes are stored
 unchanged as `<id>.wav`.
 
-Reply `{"now_ms": ..., "upload": {"id": "20261214-171702-123", "bytes":
-320044, "format": "wav", "sample_rate": 16000, "channels": 1,
+Reply `{"now_ms": ..., "upload": {"id":
+"20261214-171702-123-773c860edbfa4744a733e9d6769b2426", "bytes": 320044, "format": "wav", "sample_rate": 16000, "channels": 1,
 "duration_seconds": 10}}`.
 
 **Answers** besides those every upload route gives (403, 405, 408, 411, 413,

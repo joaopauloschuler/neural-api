@@ -312,6 +312,48 @@ apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>`, one per conversation, and
 `webui.chat.settings.v1`).
 
+### Pictures and sounds in a message (planned)
+
+The server part is done
+([`docs/API.md`](docs/API.md#pictures-and-sounds-in-a-chat-message)); the page
+part is not built yet. Planned words and behaviour, simplest first:
+
+- One button beside the message box, shown only when the chosen model reads
+  pictures or sounds (`attachments` of `GET /api/chat/defaults/<id>`): "Add a
+  picture" (pictures only), "Add a sound" (sounds only), or "Add a picture or
+  sound" (both; Gemma 4). Dropping or pasting a file into the message box does
+  the same. For any other model the button is not there; a file dropped then
+  gets "<Model> cannot read pictures or sounds. Choose Gemma 4 E2B in the model
+  list to ask about a picture or a sound."
+- An added file shows above the box as a small card: the picture's thumbnail,
+  or "Sound · 0:08"; a "Remove" button (×, `aria-label` "Remove <name>") on
+  each. The file is uploaded when it is added; Remove deletes the upload
+  (`DELETE /api/uploads/<id>`). The message keeps the card in the
+  conversation after it is sent: the page stores the upload id and the small
+  thumbnail (or name and length) with the conversation, never the file, and
+  later turns name the same id; deleting the conversation deletes its uploads.
+- The server holds a conversation's files until then, or until a restart (or
+  more than 40 files or 512 MB in all chats push out the least recently used).
+  A card whose file is gone shows the server's sentence: "This picture is no
+  longer on this computer. Add it again, or remove it from the message."
+- Stop cannot act while the model's picture and sound reader loads the first
+  time, nor while one picture or sound is being read: the reply stops right
+  after it.
+- A sound longer than 30 seconds is refused at once on the page: "This sound
+  is 0:45 long; Gemma 4 E2B reads at most 30 seconds. Choose a shorter sound."
+- At most 10 pictures and sounds in one conversation: the button is disabled
+  with the reason "This conversation holds 10 pictures and sounds, the most a
+  model reads at once. Start a new conversation to add more."
+- While a file is still being sent when the user presses Send, Send shows
+  "Sending the picture…"; the reply's progress then reads "Looking at the picture" /
+  "Listening to the sound" until the first word, as "Reading the message"
+  does for text.
+- The stats line under a reply adds "1 picture read in 10.5 s" when the job
+  reports `attachments_encoded` above 0; nothing when it is 0 (an earlier
+  picture the model had already read).
+- No size, token or format words outside Advanced and the stats line; the
+  server's sentences are shown as they come.
+
 ### Speed and memory (`#engine-settings`)
 
 The settings panel `#chat-settings` sits at page level. Chat's button opens

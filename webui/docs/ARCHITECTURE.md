@@ -235,6 +235,29 @@ shares no state. The HTTP thread must not return before the job finished.
 When the job ends without having written anything (cancelled while queued,
 failed while loading), the HTTP thread writes the JSON error.
 
+Pictures and sounds of a chat message are uploads
+([`API.md`](API.md#pictures-and-sounds-in-a-chat-message)). `ReadUploadParts`
+replaces each `image_upload` / `audio_upload` part of the request object by an
+`image_url` / `input_audio` part without data, so `ParseRequestMessages`
+(`neuralchathttp`) places the engine's markers as it does for ChatServer; the
+attachments come from the upload files instead of the request. The HTTP
+thread checks the kinds against the model's files
+(`ChatAttachmentKindsOnDisk`, which calls the engine's own
+`ReadChatAttachmentConfig`), looks each upload up without changing anything
+(`TWebUIUploadStore.Find`: kind, sound length), then borrows them all at once
+(`Borrow`, which moves a waiting upload to the held list), passes their file
+names to the job, and gives them back once the job has ended or never started
+(`GiveBack`); the held uploads stay for the conversation's later turns until
+`DELETE /api/uploads/<id>`, the held caps or a restart. The job reads them with
+`LoadChatAttachmentFile` (a picture with transparent pixels: read as RGBA,
+split by `SplitColorAndAlpha` of `neuralimageresize` and laid over white) and
+calls `HandleChatWithAttachments`; a 400 the handler wrote but did not send
+(context too long, attachments refused while building the prompt) gets a web
+UI sentence (`TWebUIChatJob.ReplaceEngineRefusal`). The engine takes all
+volumes of a request at once, so the job holds every decoded picture for the
+whole reply. Stop cannot act while the towers load the first time, nor during
+one picture's or sound's encode.
+
 Cancel reaches the engine through two events: `TChatEngine.OnPrefillStep`,
 called before each prefill forward (a window of prompt ids, or one id; the job
 shows the detail `Reading the message`), and `TChatEngine.OnDecodeStep`, called

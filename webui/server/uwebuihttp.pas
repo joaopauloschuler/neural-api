@@ -316,6 +316,8 @@ function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;
   out ErrMsg: string): boolean;
 // True when Value is one of List.
 function IsStringInList(const Value: string; const List: array of string): boolean;
+// Items as a JSON array of strings.
+function StringArrayJSON(const Items: array of string): TJSONArray;
 // The first field of Obj that is not one of Known (IgnoredField aside); ''.
 function FirstUnknownField(Obj: TJSONObject; const Known: array of string;
   const IgnoredField: string = ''): string;
@@ -964,6 +966,14 @@ begin
   for ItemPos := 0 to High(List) do
     if Value = List[ItemPos] then Exit(true);
   Result := false;
+end;
+
+function StringArrayJSON(const Items: array of string): TJSONArray;
+var
+  ItemPos: integer;
+begin
+  Result := TJSONArray.Create();
+  for ItemPos := 0 to High(Items) do Result.Add(Items[ItemPos]);
 end;
 
 function FirstUnknownField(Obj: TJSONObject; const Known: array of string;

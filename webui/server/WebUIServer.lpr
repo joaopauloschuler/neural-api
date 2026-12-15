@@ -174,7 +174,7 @@ begin
   Handler.AddFeature(CheckpointFeature);
   Handler.AddFeature(TWebUIAddedModelsFeature.Create(CheckpointFeature,
     Opt.TestHubEndpoint));
-  Handler.AddFeature(TWebUIChatFeature.Create(Catalogue));
+  Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, UploadStore));
   Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));

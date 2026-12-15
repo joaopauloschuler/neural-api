@@ -90,9 +90,26 @@ What else fcl-web 3.2.2 does not do, and what follows from it:
    server's socket handler notes the end of the stream; such a body is
    dropped and answered 400 `body_incomplete`, so nothing of it is stored.
 
-**Chat attachments.** `POST /v1/chat/completions` refuses a message with an
-image or audio part (text only). The route keeps the 1 MiB JSON rule, which
-would hold a base64 attachment of at most about 750 KB.
+**Chat attachments.** `POST /v1/chat/completions` keeps the 1 MiB JSON rule
+and takes no picture or sound bytes: it refuses ChatServer's inline
+`image_url` / `input_audio` parts (`attachment_inline`), whose `data:` bytes
+would reach the library's readers (`LoadImageFromFileIntoVolume`,
+`LoadWav16ToVolume`) without the checks below. A message names uploads
+instead (`image_upload` / `audio_upload` parts, see
+[`API.md`](API.md#pictures-and-sounds-in-a-chat-message)): a picture the
+server decoded once and stored as a PNG it wrote, a sound that passed
+`CheckUploadedWav`. The engine reads only those files
+(`LoadChatAttachmentFile`), never a path or a URL from the request. The first
+chat request naming an upload moves it to the store's held list, where it
+stays for the conversation's later turns: at most 40 files and 512 MiB, the
+least recently used going first, until the page deletes it
+(`DELETE /api/uploads/<id>`) or the server restarts (the startup cleanup).
+A reply borrows its files under the store's lock, so no file is deleted while a
+job reads it. Upload ids end in 32 random hex digits from the system's random
+source (`CreateGUID`), so a held id cannot be guessed from the time it was
+made; the `Host` and `Origin` checks keep other sites' pages from the routes.
+A read failure is answered with a sentence naming the picture or sound, never
+the server's path.
 
 ## Response headers
 
@@ -217,8 +234,9 @@ every size read is compared with the bytes present, in 64-bit arithmetic:
 Files without `RIFF`/`WAVE` are named by their signature when it is a known
 sound format (MP3, Ogg, FLAC, M4A/MP4, WebM/Matroska, AIFF:
 `audio_format_not_accepted`) and are `not_audio` otherwise. The checked bytes
-are stored unchanged (`<id>.wav`), read once by the job and deleted when it
-ends; no copy of the sound is kept with the result.
+are stored unchanged (`<id>.wav`). Transcribe reads it once and deletes it
+when the job ends; a chat conversation holds it for its later turns (see Chat
+attachments above). No copy of the sound is kept with the result.
 
 The header fields are read as unsigned 32-bit values and range-checked
 before any is stored in a signed one, and a file shorter than a tenth of a

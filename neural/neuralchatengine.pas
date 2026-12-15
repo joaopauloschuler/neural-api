@@ -813,6 +813,10 @@ function ChatClockMicroseconds(): Int64;
 // file cannot be read.
 function LoadChatAttachmentFile(const FileName: string;
   out Kind: TChatAttachmentKind): TNNetVolume;
+// True when the checkpoint in ModelDir has a Gemma 4 vision or audio tower and
+// its weights file; false + Problem ('' when it simply has none).
+function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
+  out Config: TGemma4MultimodalConfig; out WeightsFile, Problem: string): boolean;
 
 const
   // U+FFFD, emitted for bytes that never completed a sequence.
@@ -1082,6 +1086,37 @@ begin
         E.Message);
     end;
   end;
+end;
+
+function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
+  out Config: TGemma4MultimodalConfig; out WeightsFile, Problem: string): boolean;
+begin
+  Result := false;
+  Config := Default(TGemma4MultimodalConfig);
+  WeightsFile := '';
+  Problem := '';
+  if ModelType <> 'gemma4' then exit;
+  try
+    Config := ReadGemma4MultimodalConfigFromJSONFile(
+      IncludeTrailingPathDelimiter(ModelDir) + 'config.json');
+  except
+    on E: Exception do
+    begin
+      Problem := E.Message;
+      exit;
+    end;
+  end;
+  if not (Config.HasVision or Config.HasAudio) then exit;
+  WeightsFile := IncludeTrailingPathDelimiter(ModelDir) +
+    'model.safetensors.index.json';
+  if not FileExists(WeightsFile) then
+    WeightsFile := IncludeTrailingPathDelimiter(ModelDir) + 'model.safetensors';
+  if not FileExists(WeightsFile) then
+  begin
+    Problem := 'no model.safetensors(.index.json) for the towers';
+    exit;
+  end;
+  Result := true;
 end;
 
 procedure PrintChatOptionsHelp();
@@ -3421,9 +3456,9 @@ begin
   // (Gemma4StripThinking) can cut the thought from the next turn's history.
   if ChatFormat = cfGemma4 then
   begin
-    ChannelId := Tokenizer.TokenToId('<|channel>');
+    ChannelId := Tokenizer.TokenToId(csGemma4ThinkingStart);
     if ChannelId >= 0 then Tokenizer.KeepOnDecode(ChannelId);
-    ChannelId := Tokenizer.TokenToId('<channel|>');
+    ChannelId := Tokenizer.TokenToId(csGemma4ThinkingEnd);
     if ChannelId >= 0 then Tokenizer.KeepOnDecode(ChannelId);
   end;
 
@@ -3451,66 +3486,43 @@ begin
 
   // Attachments: a Gemma 4 composite checkpoint (model_type "gemma4") with a
   // vision_config or an audio_config. The towers load at first use.
-  HasMM := false;
   MMMarkersOK := false;
-  if ModelType = 'gemma4' then
+  HasMM := ReadChatAttachmentConfig(Opt.ModelDir, ModelType, MMConfig,
+    MMWeightsFile, Line);
+  if Line <> '' then Notice('[attachments off: ' + Line + ']');
+  if HasMM then
   begin
-    try
-      MMConfig := ReadGemma4MultimodalConfigFromJSONFile(
-        IncludeTrailingPathDelimiter(Opt.ModelDir) + 'config.json');
-      HasMM := MMConfig.HasVision or MMConfig.HasAudio;
-    except
-      on E: Exception do
-        Notice('[attachments off: ' + E.Message + ']');
-    end;
-    if HasMM then
+    MMMarkersOK := not RawMode;
+    if MMMarkersOK and MMConfig.HasVision then
     begin
-      MMWeightsFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
-        'model.safetensors.index.json';
-      if not FileExists(MMWeightsFile) then
-        MMWeightsFile := IncludeTrailingPathDelimiter(Opt.ModelDir) +
-          'model.safetensors';
-      if not FileExists(MMWeightsFile) then
-      begin
-        HasMM := false;
-        Notice('[attachments off: no model.safetensors(.index.json) for the' +
-          ' towers]');
-      end;
+      MarkerTokenIds := Tokenizer.Encode(ChatAttachmentMarker(cakImage));
+      MMMarkersOK := (Length(MarkerTokenIds) = 1) and
+        (MarkerTokenIds[0] = MMConfig.ImageTokenId);
     end;
-    if HasMM then
+    if MMMarkersOK and MMConfig.HasAudio then
     begin
-      MMMarkersOK := not RawMode;
-      if MMMarkersOK and MMConfig.HasVision then
-      begin
-        MarkerTokenIds := Tokenizer.Encode(ChatAttachmentMarker(cakImage));
-        MMMarkersOK := (Length(MarkerTokenIds) = 1) and
-          (MarkerTokenIds[0] = MMConfig.ImageTokenId);
-      end;
-      if MMMarkersOK and MMConfig.HasAudio then
-      begin
-        MarkerTokenIds := Tokenizer.Encode(ChatAttachmentMarker(cakAudio));
-        MMMarkersOK := (Length(MarkerTokenIds) = 1) and
-          (MarkerTokenIds[0] = MMConfig.AudioTokenId);
-      end;
-      Line := '';
-      if MMConfig.HasVision then
-      begin
-        Cnt := Opt.ImageSoftTokens;
-        if Cnt <= 0 then Cnt := MMConfig.VisionSoftTokensPerImage;
-        Line := Format('images (%d soft tokens each)', [Cnt]);
-      end;
-      if MMConfig.HasAudio then
-      begin
-        if Line <> '' then Line := Line + ' and ';
-        Line := Line + 'audio (16 kHz, up to 30 s)';
-      end;
-      if MMMarkersOK then
-        Notice('[attachments: ' + Line + '; the towers load at first use]')
-      else
-        Notice('[attachments: ' + Line + ' by placeholder ids only - the' +
-          ' tokenizer does not encode the ' + ChatAttachmentMarker(cakImage) +
-          ' / ' + ChatAttachmentMarker(cakAudio) + ' markers to them]');
+      MarkerTokenIds := Tokenizer.Encode(ChatAttachmentMarker(cakAudio));
+      MMMarkersOK := (Length(MarkerTokenIds) = 1) and
+        (MarkerTokenIds[0] = MMConfig.AudioTokenId);
     end;
+    Line := '';
+    if MMConfig.HasVision then
+    begin
+      Cnt := Opt.ImageSoftTokens;
+      if Cnt <= 0 then Cnt := MMConfig.VisionSoftTokensPerImage;
+      Line := Format('images (%d soft tokens each)', [Cnt]);
+    end;
+    if MMConfig.HasAudio then
+    begin
+      if Line <> '' then Line := Line + ' and ';
+      Line := Line + 'audio (16 kHz, up to 30 s)';
+    end;
+    if MMMarkersOK then
+      Notice('[attachments: ' + Line + '; the towers load at first use]')
+    else
+      Notice('[attachments: ' + Line + ' by placeholder ids only - the' +
+        ' tokenizer does not encode the ' + ChatAttachmentMarker(cakImage) +
+        ' / ' + ChatAttachmentMarker(cakAudio) + ' markers to them]');
   end;
 
   Loaded := true;

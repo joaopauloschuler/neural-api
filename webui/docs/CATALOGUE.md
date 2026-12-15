@@ -58,7 +58,7 @@ only. `id`, `variant` (optional; absent when the group has one unnamed
 size), `name`, `recommended`, `size_bytes` and `ram_bytes` belong to a variant
 only. Every other field of an entry (`description`, `licence`,
 `licence_kind`, `ram_bytes_is_lower_bound`, `sources`, `sources_from`,
-`voices`, `sizes`, `defaults`) may stand on the group, the variant or both: a
+`voices`, `sizes`, `defaults`, `can_edit`, `attachments`) may stand on the group, the variant or both: a
 variant's field replaces the group's (a variant's `sources` or
 `sources_from` replaces both of the group's). After that each variant must
 have `description` and `licence_kind`.
@@ -134,11 +134,27 @@ id is never `.` or `..`, and one source never lists the same file twice
                                 // (see POST /api/image); an entry with
                                 // "can_edit" must give "edit_pixels" and
                                 // "edit_steps", no other entry may
-  "can_edit": true              // optional, default false: an image model that
+  "can_edit": true,             // optional, default false: an image model that
                                 // changes a picture by an instruction
                                 // (POST /api/image-edit)
+  "attachments": ["image", "audio"]  // optional, chat only, default []: what a
+                                // message to this model may carry
 }]}
 ```
+
+`attachments` says what a chat message to the model may carry: `"image"`
+(pictures), `"audio"` (sounds), each at most once; another task or another
+item stops the program at start. `/api/catalogue` gives it on every entry
+(`[]` when absent), so the page can show it before a download. It is a
+statement about the model, not a check: what decides a request is the
+checkpoint's files (`"attachments"` of `GET /api/chat/defaults/<id>`, read by
+the engine's own test, see
+[`API.md`](API.md#pictures-and-sounds-in-a-chat-message)). The Gemma 4 group
+(`chat/gemma-4.json`: E2B and E4B, `google/gemma-4-E2B-it` and
+`google/gemma-4-E4B-it`, Apache 2.0, not gated) gives `["image", "audio"]`
+and lists `chat_template.jinja` as required: these repositories keep the
+chat template only there, and without it the engine would fall back to
+ChatML.
 
 `can_edit` says what the checkpoint is, not only what the code can do: set it
 on an image entry whose model was trained for editing as well as for drawing
@@ -337,6 +353,12 @@ Limits:
   routine lists them, so the check refuses them for now.
 - A gated or private model needs `HF_TOKEN` set when the program starts;
   there is no token field on the page.
+- An added model has `"attachments": []` in the model list (its
+  `added-models.json` item has no such field). Once it is downloaded, its
+  files decide: a `gemma4` checkpoint with a vision or audio tower reads
+  pictures or sounds (`"attachments"` of `GET /api/chat/defaults/<id>`, the
+  engine's own test of `config.json` and the weights file), so the page
+  should read that field, not the model list's.
 - The server builds every Hub address itself from the name it parsed; it
   never fetches an address the user typed. It sets `HF_TOKEN` (as
   `Authorization: Bearer`) only on requests to huggingface.co

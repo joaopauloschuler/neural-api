@@ -29,9 +29,12 @@ Coded by Claude (AI).
 //   TWebUIUploadStore     <data>/uploads/<id>.png (each image decoded once and
 //                         stored as a PNG this server wrote) and <id>.wav (the
 //                         checked bytes), kept until one job takes them (at
-//                         most csWebUIMaxWaitingUploads of each kind);
+//                         most csWebUIMaxWaitingUploads of each kind), or
+//                         held for chat conversations once a chat request
+//                         names them (Borrow, GiveBack, Remove);
 //   TWebUIUploadsFeature  POST /api/uploads with the raw bytes of one image,
-//                         POST /api/uploads/audio with those of one WAV file.
+//                         POST /api/uploads/audio with those of one WAV file,
+//                         DELETE /api/uploads/<id>.
 // The checks exist because the fcl-image 3.2.2 readers and LoadWav16ToVolume
 // trust their headers: webui/docs/SECURITY.md ("Uploaded images", "Uploaded
 // sounds") lists what each check prevents.
@@ -61,6 +64,11 @@ const
   // Uploads of one kind no job has taken yet; the oldest of that kind goes
   // when another of it arrives.
   csWebUIMaxWaitingUploads = 10;
+  // Uploads chat conversations hold, by count and by stored bytes: four
+  // conversations of csWebUIChatMaxAttachments; the least recently used one
+  // that no reply reads goes first.
+  csWebUIMaxHeldUploads = 40;
+  csWebUIMaxHeldUploadBytes = int64(512) * 1024 * 1024;
   // A JPEG with more scans is refused: each scan walks the whole image.
   // Encoders write 6 to about 20.
   csWebUIMaxJPEGScans = 100;
@@ -80,6 +88,14 @@ const
 
 type
   TWebUIUploadKind = (wukImage, wukAudio);
+
+const
+  // The name of each kind in a chat entry's catalogue "attachments" and in
+  // GET /api/chat/defaults/<id>.
+  csWebUIAttachmentKindNames: array[TWebUIUploadKind] of string =
+    ('image', 'audio');
+
+type
 
   // A refused upload: Message is the sentence for the user, Code its error.code.
   EWebUIUploadRefused = class(Exception)
@@ -109,6 +125,17 @@ type
     Format: TWebUIImageFormat;  // the format of the file as it was sent
     HasAlpha: boolean;          // a pixel is not fully opaque; the PNG is RGBA
     Audio: TWebUIWavInfo;       // wukAudio only
+    StoredBytes: int64;         // the size of the stored file
+  end;
+  TWebUIUploadArray = array of TWebUIUpload;
+
+  // An upload a chat conversation holds. Borrows: the replies reading it now;
+  // IsRemoved: DELETE came while it was borrowed (the last GiveBack deletes it).
+  TWebUIHeldUpload = record
+    Upload: TWebUIUpload;
+    Borrows: integer;
+    LastUse: int64;
+    IsRemoved: boolean;
   end;
 
   // Writes the file of an upload to FileName (TWebUIUploadStore.Keep).
@@ -122,16 +149,27 @@ type
     FUploadsDir: string;
     FMaxWaiting: integer;
     FWaiting: array of TWebUIUpload;   // oldest first
+    FHeld: array of TWebUIHeldUpload;
+    FMaxHeld: integer;
+    FMaxHeldBytes: int64;
+    FUseCount: int64;                  // orders the held uploads by last use
     FPendingIds: TStringList;          // ids whose file is being written
     // Caller holds FLock.
     function IndexOfWaiting(const Id: string): integer;
     procedure RemoveWaitingAt(Index: integer);
+    // Caller holds FLock; -1 when not held or removed.
+    function IndexOfHeld(const Id: string): integer;
+    // Caller holds FLock: deletes held uploads no reply reads, least recently
+    // used first, until the held caps are met.
+    procedure TrimHeld();
     // Gives Upload an id and FileName, writes the file through WriteUpload
     // (outside the lock), keeps it; raises EWebUIUploadSaveError.
     procedure Keep(var Upload: TWebUIUpload; WriteUpload: TWebUIUploadWriter);
   public
     constructor Create(const AUploadsDir: string;
-      AMaxWaiting: integer = csWebUIMaxWaitingUploads);
+      AMaxWaiting: integer = csWebUIMaxWaitingUploads;
+      AMaxHeld: integer = csWebUIMaxHeldUploads;
+      AMaxHeldBytes: int64 = csWebUIMaxHeldUploadBytes);
     destructor Destroy; override;
     // Creates the folder and deletes the files the store writes (<id>.png,
     // <id>.wav and their .tmp) left in it; returns how many. Not through a link.
@@ -148,7 +186,21 @@ type
       out Upload: TWebUIUpload): boolean;
     // Deletes a waiting upload and its file; false when Id is not waiting.
     function Discard(const Id: string): boolean;
+    // The upload Id, waiting or held, without changing anything; false when
+    // there is none.
+    function Find(const Id: string; out Upload: TWebUIUpload): boolean;
+    // All or nothing: each Ids[i] of Kinds[i], waiting or held, becomes held
+    // and borrowed once more (Uploads[i]); false with MissingPos otherwise.
+    function Borrow(const Ids: array of string;
+      const Kinds: array of TWebUIUploadKind; out Uploads: TWebUIUploadArray;
+      out MissingPos: integer): boolean;
+    // Ends one borrow per item of Ids (each a borrowed id), then keeps the caps.
+    procedure GiveBack(const Ids: array of string);
+    // Deletes a waiting or held upload (a borrowed one when its last borrow
+    // ends); false when Id is neither.
+    function Remove(const Id: string): boolean;
     function WaitingCount(): integer;
+    function HeldCount(): integer;
     property UploadsDir: string read FUploadsDir;
   end;
 
@@ -166,6 +218,8 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleAudioUpload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleDelete(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
   public
     constructor Create(AStore: TWebUIUploadStore);
     destructor Destroy; override;
@@ -174,6 +228,8 @@ type
     property BodyTimeMs: integer read FBodyTimeMs write FBodyTimeMs;
   end;
 
+// True for an id the store gives: a NewWebUITimeId, '-', 32 random hex digits.
+function IsWebUIUploadId(const Id: string): boolean;
 // Checks Data (a whole image file) for a format this program reads, a sound
 // structure and the limits, then decodes it; raises EWebUIUploadRefused.
 function DecodeUploadedImage(Data: TMemoryStream; MaxSide, MaxPixels: integer;
@@ -235,7 +291,7 @@ implementation
 
 uses
   Math, zbase, zinflate, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadPNM, FPReadPCX,
-  FPWritePNG, neuraldatasets, uwebuisettings, uwebuicheckpoints;
+  FPWritePNG, neuraldatasets, uwebuisettings, uwebuicheckpoints, uwebuijobs;
 
 type
   // TFPReaderPCX without the leak of its line buffer when the file is bad.
@@ -1052,13 +1108,53 @@ end;
 
 { TWebUIUploadStore }
 
+const
+  csUploadIdRandomDigits = 32;
+
+function IsWebUIUploadId(const Id: string): boolean;
+var
+  CharPos, StemLength: integer;
+  Stem: string;
+begin
+  StemLength := Length(Id) - csUploadIdRandomDigits - 1;
+  if StemLength <= 0 then Exit(false);
+  Stem := System.Copy(Id, 1, StemLength);
+  Result := (Id[StemLength + 1] = '-') and IsWebUITimeId(Stem);
+  if not Result then exit;
+  for CharPos := StemLength + 2 to Length(Id) do
+    if not (Id[CharPos] in ['0'..'9', 'a'..'f']) then Exit(false);
+end;
+
+// A held or chat-named id stays valid for long, so it must not be guessable:
+// CreateGUID draws its 122 random bits from the system's random source.
+function NewUploadId(IsTaken: TWebUIIsIdTaken): string;
+var
+  Guid: TGUID;
+begin
+  CreateGUID(Guid);
+  Result := NewWebUITimeId(IsTaken) + '-' + LowerCase(StringReplace(
+    System.Copy(GUIDToString(Guid), 2, 36), '-', '', [rfReplaceAll]));
+end;
+
+// The size of FileName in bytes; 0 when it cannot be read.
+function StoredFileBytes(const FileName: string): int64;
+var
+  Info: TSearchRec;
+begin
+  Result := 0;
+  if FindFirst(FileName, faAnyFile, Info) = 0 then Result := Info.Size;
+  FindClose(Info);
+end;
+
 constructor TWebUIUploadStore.Create(const AUploadsDir: string;
-  AMaxWaiting: integer);
+  AMaxWaiting: integer; AMaxHeld: integer; AMaxHeldBytes: int64);
 begin
   inherited Create;
   FLock := TCriticalSection.Create;
   FUploadsDir := IncludeTrailingPathDelimiter(AUploadsDir);
   FMaxWaiting := AMaxWaiting;
+  FMaxHeld := AMaxHeld;
+  FMaxHeldBytes := AMaxHeldBytes;
   FPendingIds := TStringList.Create;
 end;
 
@@ -1081,7 +1177,37 @@ begin
   Delete(FWaiting, Index, 1);
 end;
 
-// True for <id>.png, <id>.wav and their .tmp with an id of NewWebUITimeId.
+function TWebUIUploadStore.IndexOfHeld(const Id: string): integer;
+begin
+  for Result := 0 to High(FHeld) do
+    if (FHeld[Result].Upload.Id = Id) and not FHeld[Result].IsRemoved then exit;
+  Result := -1;
+end;
+
+procedure TWebUIUploadStore.TrimHeld();
+var
+  HeldBytes: int64;
+  Index, OldestIndex: integer;
+begin
+  repeat
+    HeldBytes := 0;
+    OldestIndex := -1;
+    for Index := 0 to High(FHeld) do
+    begin
+      Inc(HeldBytes, FHeld[Index].Upload.StoredBytes);
+      if (FHeld[Index].Borrows = 0) and ((OldestIndex < 0) or
+        (FHeld[Index].LastUse < FHeld[OldestIndex].LastUse)) then
+        OldestIndex := Index;
+    end;
+    if ((Length(FHeld) <= FMaxHeld) and (HeldBytes <= FMaxHeldBytes)) or
+      (OldestIndex < 0) then exit;
+    SysUtils.DeleteFile(FHeld[OldestIndex].Upload.FileName);
+    Delete(FHeld, OldestIndex, 1);
+  until false;
+end;
+
+// True for <id>.png, <id>.wav and their .tmp with an id the store gives (or
+// gave before ids had a random part: a bare NewWebUITimeId).
 function IsStoreFileName(const FileName: string): boolean;
 var
   Stem: string;
@@ -1089,7 +1215,8 @@ begin
   Stem := FileName;
   if ExtractFileExt(Stem) = '.tmp' then Stem := ChangeFileExt(Stem, '');
   Result := IsStringInList(ExtractFileExt(Stem), csUploadExtensions) and
-    IsWebUITimeId(ChangeFileExt(Stem, ''));
+    (IsWebUIUploadId(ChangeFileExt(Stem, '')) or
+    IsWebUITimeId(ChangeFileExt(Stem, '')));
 end;
 
 function TWebUIUploadStore.RemoveAllFiles(): integer;
@@ -1103,6 +1230,7 @@ begin
   FLock.Enter;
   try
     SetLength(FWaiting, 0);
+    SetLength(FHeld, 0);
     ForceDirectories(FUploadsDir);
     // A linked folder may hold anything: nothing is deleted through it.
     if IsSymbolicLink(ExcludeTrailingPathDelimiter(FUploadsDir)) then exit;
@@ -1142,7 +1270,7 @@ var
 begin
   FLock.Enter;
   try
-    Upload.Id := NewWebUITimeId(@IsIdTaken);
+    Upload.Id := NewUploadId(@IsIdTaken);
     FPendingIds.Add(Upload.Id);
   finally
     FLock.Leave;
@@ -1153,6 +1281,7 @@ begin
     ForceDirectories(FUploadsDir);
     WriteUpload(TempName);
     IsWritten := ReplaceFileWith(TempName, Upload.FileName);
+    Upload.StoredBytes := StoredFileBytes(Upload.FileName);
   except
     IsWritten := false;
   end;
@@ -1283,6 +1412,135 @@ begin
   SysUtils.DeleteFile(FileName);
 end;
 
+function TWebUIUploadStore.Find(const Id: string;
+  out Upload: TWebUIUpload): boolean;
+var
+  Index: integer;
+begin
+  Upload := Default(TWebUIUpload);
+  FLock.Enter;
+  try
+    Index := IndexOfHeld(Id);
+    if Index >= 0 then Upload := FHeld[Index].Upload
+    else
+    begin
+      Index := IndexOfWaiting(Id);
+      if Index >= 0 then Upload := FWaiting[Index];
+    end;
+    Result := Index >= 0;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIUploadStore.Borrow(const Ids: array of string;
+  const Kinds: array of TWebUIUploadKind; out Uploads: TWebUIUploadArray;
+  out MissingPos: integer): boolean;
+var
+  IdPos, Index: integer;
+  Held: TWebUIHeldUpload;
+begin
+  Uploads := nil;
+  MissingPos := -1;
+  FLock.Enter;
+  try
+    for IdPos := 0 to High(Ids) do
+    begin
+      Index := IndexOfHeld(Ids[IdPos]);
+      if Index >= 0 then Result := FHeld[Index].Upload.Kind = Kinds[IdPos]
+      else
+      begin
+        Index := IndexOfWaiting(Ids[IdPos]);
+        Result := (Index >= 0) and (FWaiting[Index].Kind = Kinds[IdPos]);
+      end;
+      if not Result then
+      begin
+        MissingPos := IdPos;
+        exit;
+      end;
+    end;
+    SetLength(Uploads, Length(Ids));
+    for IdPos := 0 to High(Ids) do
+    begin
+      Index := IndexOfHeld(Ids[IdPos]);
+      if Index < 0 then
+      begin
+        Held := Default(TWebUIHeldUpload);
+        Index := IndexOfWaiting(Ids[IdPos]);
+        Held.Upload := FWaiting[Index];
+        RemoveWaitingAt(Index);
+        Insert(Held, FHeld, Length(FHeld));
+        Index := High(FHeld);
+      end;
+      Inc(FHeld[Index].Borrows);
+      Inc(FUseCount);
+      FHeld[Index].LastUse := FUseCount;
+      Uploads[IdPos] := FHeld[Index].Upload;
+    end;
+    TrimHeld();
+    Result := true;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIUploadStore.GiveBack(const Ids: array of string);
+var
+  IdPos, Index: integer;
+begin
+  FLock.Enter;
+  try
+    for IdPos := 0 to High(Ids) do
+      // A removed upload is no longer found by IndexOfHeld: search all.
+      for Index := 0 to High(FHeld) do
+        if (FHeld[Index].Upload.Id = Ids[IdPos]) and
+          (FHeld[Index].Borrows > 0) then
+        begin
+          Dec(FHeld[Index].Borrows);
+          if FHeld[Index].IsRemoved and (FHeld[Index].Borrows = 0) then
+          begin
+            SysUtils.DeleteFile(FHeld[Index].Upload.FileName);
+            Delete(FHeld, Index, 1);
+          end;
+          break;
+        end;
+    TrimHeld();
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIUploadStore.Remove(const Id: string): boolean;
+var
+  Index: integer;
+begin
+  if Discard(Id) then Exit(true);
+  FLock.Enter;
+  try
+    Index := IndexOfHeld(Id);
+    Result := Index >= 0;
+    if not Result then exit;
+    if FHeld[Index].Borrows > 0 then FHeld[Index].IsRemoved := true
+    else
+    begin
+      SysUtils.DeleteFile(FHeld[Index].Upload.FileName);
+      Delete(FHeld, Index, 1);
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIUploadStore.HeldCount(): integer;
+begin
+  FLock.Enter;
+  try
+    Result := Length(FHeld);
+  finally
+    FLock.Leave;
+  end;
+end;
+
 function TWebUIUploadStore.WaitingCount(): integer;
 begin
   FLock.Enter;
@@ -1362,6 +1620,7 @@ begin
       ' has arrived, then send this one again.';
     Handler.AddRoute('POST', csPaths[Kind], Handlers[Kind], Rule);
   end;
+  Handler.AddRoute('DELETE', csWebUIUploadsPath + '/', @HandleDelete);
 end;
 
 procedure TWebUIUploadsFeature.ReceiveUpload(ARequest: TFPHTTPConnectionRequest;
@@ -1414,6 +1673,20 @@ procedure TWebUIUploadsFeature.HandleAudioUpload(
   const PathRest: string);
 begin
   ReceiveUpload(ARequest, AResponse, wukAudio);
+end;
+
+// DELETE /api/uploads/<id>: the page no longer needs that picture or sound.
+procedure TWebUIUploadsFeature.HandleDelete(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+begin
+  if not (IsWebUIUploadId(PathRest) or IsWebUITimeId(PathRest)) then
+  begin
+    SendError(AResponse, 404, 'No such address: DELETE ' +
+      RequestPath(ARequest) + '. Name an upload: /api/uploads/<id>.');
+    exit;
+  end;
+  SendJSON(AResponse, 200, TJSONObject.Create(['now_ms', WebUIUnixMs(),
+    'id', PathRest, 'deleted', FStore.Remove(PathRest)]));
 end;
 
 const
