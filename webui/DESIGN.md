@@ -191,7 +191,16 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 `#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe`,
 `#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Classifiers",
-"Teach a model to sort your pictures into classes, then let it sort new pictures.") has no `data-state` and no status line. `data-state` on each tile:
+"Teach a model to sort your pictures into classes, then let it sort new pictures.") has no `data-state` and no status line.
+
+The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
+and 4 columns from 1200 px (two full rows of the eight tiles; no 3-column
+step, which would leave a row of 2). From 1200 px the Home container
+(`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
+52rem, and each tile puts its icon above the text, so the text has the
+tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
+and the titles line up along a row. `#home-notice` stays above the grid,
+centred on it, at every width. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |

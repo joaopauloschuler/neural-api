@@ -9630,12 +9630,27 @@ a request ever reaches a command line; every limit comes from the
 software, none from one machine; where `ffmpeg` is missing the controls
 that need it are shown disabled with a reason sentence.
 
-- [ ] V1. Home screen in 4 columns on wide screens (client only). Today
+- [x] V1. Home screen in 4 columns on wide screens (client only). Today
       `.home-tiles` in `webui/client/css/webui.css` is 1 column on
       phones and 2 from tablet width. Keep 1 on phones and 2 on tablets;
       4 where the tile text still fits (measure the widths, do not
       guess). Check the tiles' status lines and the Home notice at each
       width. `#home-notice` itself is not changed.
+      Done (2026-12-15): 1 column below 576 px, 2 from 576 px, 4 from
+      1200 px; no 3-column step (the eight tiles would end in a row of
+      2; 4 columns give two full rows). From 1200 px the Home container
+      is 76rem (was 52rem; the rule `.screen-home .screen-narrow` touches
+      Home only, the only screen using `.screen-narrow`) and each tile
+      has its icon above the text. Measured in Chromium on the Colab VM
+      at 360, 768, 992, 1200, 1400 and 1920 px with each status state
+      forced (loading, Ready, Needs a download, Downloading · 100%,
+      Model file missing): no text cut or overflowing, no sideways
+      scroll, titles on one line, descriptions at most 3 lines; text
+      room per tile 226 px at 360, 242 at 768, 266 at 992, 226 at 1200,
+      230 at 1400 and 1920. At 992 px 4 columns in the 52rem container
+      would leave 136 px of text room, about the width of "Image
+      Enlarge". `#home-notice` unchanged, 24 px above the grid and
+      centred on it at all six widths. Markup and JS unchanged.
 - [ ] V2. `ffmpeg` found at start, and MP3 from Music and Speak. Server:
       one unit that looks for `ffmpeg` once at start (the `PATH`, plus a
       `--ffmpeg PATH` option), reads its version, and runs it with an

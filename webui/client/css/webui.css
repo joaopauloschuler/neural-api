@@ -808,6 +808,23 @@ h3[tabindex="-1"]:focus {
   }
 }
 
+/* Four columns, two full rows of the eight tiles, in a Home-only wider container. */
+@media (min-width: 1200px) {
+  .screen-home .screen-narrow {
+    max-width: 76rem;
+  }
+
+  .home-tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* Icon above the text: the text gets the tile's full width, and titles line up along a row. */
+  .home-tile {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
 /* ---------- Chat ---------- */
 
 .screen-chat {
