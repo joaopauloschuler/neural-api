@@ -2723,3 +2723,95 @@ h3[tabindex="-1"]:focus {
   font-size: 0.875rem;
   font-weight: 500;
 }
+
+/* Step 2 has no view yet: a plain step with a dashed number, which cannot be reached. */
+.classifiers-step-later > .classifiers-step-number {
+  border-style: dashed;
+}
+
+.classifiers-train-form {
+  max-width: 48rem;
+}
+
+.classifiers-train-ending,
+.classifiers-epochs {
+  margin-top: 1.25rem;
+}
+
+/* The accuracy chart (classifiers-train.js): the first two slots of the dataviz reference palette,
+   stepped for each theme; training is also dashed, so the lines never differ by colour alone. */
+.classifiers-epochs {
+  --chart-held-out: #257de0;
+  --chart-training: #f47230;
+}
+
+[data-bs-theme="dark"] .classifiers-epochs {
+  --chart-held-out: #338ced;
+  --chart-training: #e76624;
+}
+
+.training-chart {
+  margin-bottom: 0.75rem;
+}
+
+.training-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.training-chart-key {
+  display: inline-block;
+  width: 1.5rem;
+  margin-right: 0.25rem;
+  vertical-align: middle;
+  border-top: 2px solid var(--chart-held-out);
+}
+
+.training-chart-key[data-series="training"] {
+  border-top: 2px dashed var(--chart-training);
+}
+
+.training-chart svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.training-chart-grid {
+  stroke: var(--bs-border-color);
+  stroke-width: 1;
+}
+
+.training-chart-axis {
+  fill: var(--bs-secondary-color);
+  font-size: 12px;
+}
+
+.training-chart-line {
+  fill: none;
+  stroke: var(--chart-held-out);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.training-chart-line[data-series="training"] {
+  stroke: var(--chart-training);
+  stroke-dasharray: 6 4;
+}
+
+.training-chart-dot {
+  fill: var(--chart-held-out);
+  stroke: var(--bs-body-bg);
+  stroke-width: 2;
+}
+
+.training-chart-dot[data-series="training"] {
+  fill: var(--chart-training);
+}

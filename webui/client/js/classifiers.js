@@ -3,7 +3,8 @@
  * (GET /api/datasets, Delete), and step 1 "Pictures" of a new classifier
  * (#classifiers/new): a folder of the user's read in the page (one sub-folder
  * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
- * sent one at a time into a new dataset, then finished by the server.
+ * sent one at a time into a new dataset, then finished by the server. The routes
+ * pick the view; step 3 "Train" and the Trainings list are classifiers-train.js.
  * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
  */
 (function () {
@@ -14,6 +15,7 @@
   var imageChoice = webui.imageChoice;
 
   var NEW_ROUTE = 'new';
+  var TRAIN_ROUTE = 'train';
   // Owner's decision for the first version: every picture is 64 x 64 for training.
   var PICTURE_SIDE = 64;
   var MIN_CLASS_PICTURES = 2;
@@ -318,22 +320,27 @@
     });
   }
 
+  // A row of texts: the first a row header, the others numbers (right-aligned).
+  function appendTableRow(body, cells) {
+    var row = document.createElement('tr');
+    cells.forEach(function (text, cellPos) {
+      var cell = document.createElement(cellPos === 0 ? 'th' : 'td');
+      if (cellPos === 0) {
+        cell.scope = 'row';
+      } else {
+        cell.className = 'text-end';
+      }
+      cell.textContent = text;
+      row.appendChild(cell);
+    });
+    body.appendChild(row);
+  }
+
   function fillRows(tbodyId, rows) {
     var body = byId(tbodyId);
     body.textContent = '';
     rows.forEach(function (cells) {
-      var row = document.createElement('tr');
-      cells.forEach(function (text, cellPos) {
-        var cell = document.createElement(cellPos === 0 ? 'th' : 'td');
-        if (cellPos === 0) {
-          cell.scope = 'row';
-        } else {
-          cell.className = 'text-end';
-        }
-        cell.textContent = text;
-        row.appendChild(cell);
-      });
-      body.appendChild(row);
+      appendTableRow(body, cells);
     });
   }
 
@@ -566,6 +573,7 @@
 
   function showSaved(dataset, sentSend) {
     webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
+    byId('classifiers-saved-train').setAttribute('href', trainHash(dataset.id));
     fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
       return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
     }));
@@ -798,8 +806,13 @@
       classes: dataset.category_count.toLocaleString('en-US'),
       pictures: dataset.picture_count.toLocaleString('en-US'),
       added: addedText(dataset.added_ms, nowMs),
-      'delete-name': ' ' + dataset.name
+      'delete-name': ' ' + dataset.name,
+      'train-name': ' ' + dataset.name
     });
+    // A dataset that is not ready has its state sentence instead (it cannot be used).
+    var trainLink = row.querySelector('[data-action="train"]');
+    trainLink.hidden = dataset.state !== 'ready';
+    trainLink.setAttribute('href', trainHash(dataset.id));
     var button = row.querySelector('[data-action="delete"]');
     var reason = webui.field(row, 'delete-reason');
     reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
@@ -899,14 +912,49 @@
     });
   }
 
+  // The dataset id of a step 3 route; '' when there is none or its escapes are malformed.
+  function routeDatasetId(subPath) {
+    try {
+      return subPath[0] === TRAIN_ROUTE && subPath[1] ? decodeURIComponent(subPath[1]) : '';
+    } catch (malformedError) {
+      return '';
+    }
+  }
+
+  // The view of a route: 'lists', 'new' (step 1) or 'train' (step 3, #classifiers/train/<dataset id>[/<job id>]).
+  function routeView(subPath) {
+    if (subPath[0] === NEW_ROUTE) {
+      return 'new';
+    }
+    return routeDatasetId(subPath) ? 'train' : 'lists';
+  }
+
+  function shownView() {
+    if (!byId('classifiers-new').hidden) {
+      return 'new';
+    }
+    return byId('classifiers-train').hidden ? 'lists' : 'train';
+  }
+
   function applyRoute(subPath, isScreenChange) {
-    var isNew = subPath[0] === NEW_ROUTE;
-    var wasNew = !byId('classifiers-new').hidden;
-    byId('classifiers-lists').hidden = isNew;
+    var view = routeView(subPath);
+    var isNew = view === 'new';
+    var isStep = view !== 'lists';
+    var wasView = shownView();
+    byId('classifiers-lists').hidden = isStep;
+    byId('classifiers-steps').hidden = !isStep;
     byId('classifiers-new').hidden = !isNew;
-    byId('classifiers-new-link').hidden = isNew;
-    byId('classifiers-back-link').hidden = !isNew;
-    webui.setTextIfChanged(byId('classifiers-heading'), isNew ? 'Train a new classifier' : 'Classifiers');
+    byId('classifiers-train').hidden = view !== 'train';
+    byId('classifiers-new-link').hidden = isStep;
+    byId('classifiers-back-link').hidden = !isStep;
+    markStep(byId('classifiers-step-pictures'), isNew);
+    markStep(byId('classifiers-step-train'), view === 'train');
+    webui.setTextIfChanged(byId('classifiers-heading'), isStep ? 'Train a new classifier' : 'Classifiers');
+    if (view === 'train') {
+      webui.classifierTraining.open(routeDatasetId(subPath), subPath[2] || '');
+    } else {
+      webui.classifierTraining.close();
+    }
     if (isNew && step() === 'saved') {
       clearFolder();
     }
@@ -916,10 +964,24 @@
         send.isLeft = false;
       }
     }
-    if (isNew !== wasNew && !isScreenChange) {
+    if (view !== wasView && !isScreenChange) {
       byId('classifiers-heading').focus({ preventScroll: true });
     }
-    refreshList();
+    if (view !== 'train') {
+      refreshList();
+    }
+  }
+
+  function markStep(item, isCurrent) {
+    if (isCurrent) {
+      item.setAttribute('aria-current', 'step');
+    } else {
+      item.removeAttribute('aria-current');
+    }
+  }
+
+  function trainHash(datasetId) {
+    return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId);
   }
 
   function isTakingDrops() {
@@ -1014,6 +1076,8 @@
       }
       if (isHere) {
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
+      } else {
+        webui.classifierTraining.close();
       }
     });
     document.addEventListener('webui:server-restart', function () {
@@ -1025,6 +1089,20 @@
       applyRoute(screen.dataset.route ? screen.dataset.route.split('/') : [], true);
     }
   }
+
+  // The parts step 3 and the Trainings list (classifiers-train.js) share.
+  webui.classifiers = {
+    count: count,
+    quoted: quoted,
+    appendTableRow: appendTableRow,
+    failureText: failureText,
+    datasetPath: datasetPath,
+    trainHash: trainHash,
+    refreshList: refreshList,
+    isListsShown: function () {
+      return !screen.hidden && shownView() === 'lists';
+    }
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', start);

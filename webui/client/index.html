@@ -997,17 +997,31 @@
             <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures.</p>
             <p class="recent-note">Every dataset is kept on this computer until you delete it.</p>
           </section>
-          <!-- The Training jobs (C5) and Trained models (C6) lists of tasklist.md come here. -->
+          <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
+            <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
+            <div class="alert alert-danger" id="classifiers-trainings-error" role="alert" hidden></div>
+            <div class="table-responsive classifiers-table-box" id="classifiers-training-table-box" hidden>
+              <table class="table classifiers-table" aria-labelledby="classifiers-trainings-heading">
+                <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">State</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <tbody id="classifiers-training-list"></tbody>
+              </table>
+            </div>
+            <p class="empty-hint" id="classifiers-trainings-empty">No training is running or waiting, and none has ended since the program started. Press "Train with it" on a dataset to start one.</p>
+            <p class="recent-note">One training runs at a time; the others wait in this order. They show in Activity too. Ended trainings stay here until the program stops, or until many newer tasks have ended.</p>
+          </section>
+          <!-- The Trained models list (C6 of tasklist.md) comes here. -->
+        </div>
+
+        <div id="classifiers-steps" hidden>
+          <ol class="classifiers-steps" aria-label="Steps">
+            <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
+            <li class="classifiers-step-later"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="visually-hidden"> (not available yet)</span></li>
+            <li id="classifiers-step-train"><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
+          </ol>
+          <p class="form-text classifiers-steps-note">Step 2, a network of your own, comes in a later version of this program. Until then the program trains its ready-made network, so step 1 leads straight to step 3.</p>
         </div>
 
         <div id="classifiers-new" hidden>
-          <ol class="classifiers-steps" aria-label="Steps">
-            <li aria-current="step"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
-            <li><span class="classifiers-step-number" aria-hidden="true">2</span> Network</li>
-            <li><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
-          </ol>
-          <p class="form-text classifiers-steps-note">Steps 2 and 3 come in a later version of this program. For now, step 1 saves your pictures as a dataset.</p>
-
           <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
             <div data-show-when="empty reading">
               <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
@@ -1071,12 +1085,94 @@
               <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
               <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
               <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
-              <p class="result-note">Training a classifier on this dataset comes in a later version of this program.</p>
               <div class="result-actions">
-                <a class="btn btn-primary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
+                <a class="btn btn-primary" id="classifiers-saved-train" href="#classifiers">Train with these pictures</a>
+                <a class="btn btn-outline-secondary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
                 <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div class="classifiers-train" id="classifiers-train" data-state="loading" hidden>
+          <p class="file-choice-status" id="classifiers-train-status" role="status" data-show-when="loading"></p>
+          <div class="alert alert-danger screen-error" id="classifiers-train-unavailable" role="alert" data-show-when="unusable">
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classifiers-train-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div data-show-when="ready queued running done failed cancelled">
+            <h2 class="classifiers-found" id="classifiers-train-heading" tabindex="-1"></h2>
+            <p class="classifiers-found-summary" id="classifiers-train-dataset-summary"></p>
+          </div>
+
+          <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+            <div class="mb-3">
+              <label class="form-label" for="classifiers-train-name">Model name</label>
+              <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">
+              <div class="form-text" id="classifiers-train-name-help">The trained model's name in the lists of models.</div>
+            </div>
+            <div class="advanced-grid mb-3">
+              <div><label class="form-label" for="classifiers-train-optimizer">Optimizer</label><select class="form-select" id="classifiers-train-optimizer" aria-describedby="classifiers-train-optimizer-help"></select><div class="form-text" id="classifiers-train-optimizer-help">The method that changes the network's weights after each batch of pictures.</div></div>
+              <div><label class="form-label" for="classifiers-train-learning-rate">Learning rate</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate" aria-describedby="classifiers-train-learning-rate-help"><div class="form-text" id="classifiers-train-learning-rate-help">How big each change is: too high and training jumps around, too low and it is slow.</div></div>
+              <div><label class="form-label" for="classifiers-train-epochs">Epochs</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-epochs" aria-describedby="classifiers-train-epochs-help"><div class="form-text" id="classifiers-train-epochs-help">How many times training goes through all the training pictures.</div></div>
+              <div><label class="form-label" for="classifiers-train-batch-size">Batch size</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-batch-size" aria-describedby="classifiers-train-batch-size-help"><div class="form-text" id="classifiers-train-batch-size-help">How many pictures the network sees before each change of its weights.</div></div>
+            </div>
+            <details class="advanced mb-3" id="classifiers-train-more">
+              <summary>More settings</summary>
+              <div class="advanced-grid">
+                <div><label class="form-label" for="classifiers-train-learning-rate-decay">Learning rate decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate-decay" aria-describedby="classifiers-train-learning-rate-decay-help"><div class="form-text" id="classifiers-train-learning-rate-decay-help"></div></div>
+                <div><label class="form-label" for="classifiers-train-l2-decay">L2 decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-l2-decay" aria-describedby="classifiers-train-l2-decay-help"><div class="form-text" id="classifiers-train-l2-decay-help">Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen.</div></div>
+                <div><label class="form-label" for="classifiers-train-momentum">Momentum</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-momentum" aria-describedby="classifiers-train-momentum-help classifiers-train-momentum-reason"><div class="form-text" id="classifiers-train-momentum-help">How much of the last change each new change keeps.</div><div class="disabled-reason" id="classifiers-train-momentum-reason"></div></div>
+                <div class="advanced-grid-full form-check"><input class="form-check-input" type="checkbox" id="classifiers-train-flip" aria-describedby="classifiers-train-flip-help"><label class="form-check-label" for="classifiers-train-flip">Flip pictures left to right at random</label><div class="form-text" id="classifiers-train-flip-help">Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters.</div></div>
+              </div>
+            </details>
+            <p class="form-text mb-1">An empty box uses the default, shown in grey.</p>
+            <p class="mb-3"><button type="button" class="text-button" id="classifiers-train-defaults">Back to the defaults</button></p>
+            <p class="result-note mb-3">Other tasks wait while a training runs: the program does one task at a time, in the order they were started.</p>
+            <div class="alert alert-danger screen-error" id="classifiers-train-error" role="alert" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div><strong id="classifiers-train-error-title"></strong> <span id="classifiers-train-error-text"></span></div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="classifiers-train-start" aria-describedby="classifiers-train-start-reason">Start training</button>
+            <div class="disabled-reason" id="classifiers-train-start-reason"></div>
+          </form>
+
+          <div data-show-when="queued running done failed cancelled">
+            <p class="classifiers-found-summary" id="classifiers-train-settings-summary"></p>
+            <div class="progress-panel" data-show-when="queued running">
+              <h3 class="progress-panel-title" id="classifiers-train-epoch-text"></h3>
+              <div class="progress-caption"><span id="classifiers-train-progress-text"></span><span id="classifiers-train-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Training progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-train-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              <p class="result-note mt-2 mb-0" id="classifiers-train-best"></p>
+              <p class="result-note mb-0" id="classifiers-train-stop-note"></p>
+              <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-train-stop" aria-describedby="classifiers-train-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> <span id="classifiers-train-stop-label">Stop</span></button>
+              <div class="disabled-reason" id="classifiers-train-stop-reason"></div>
+            </div>
+            <div class="classifiers-train-ending" data-show-when="done failed cancelled">
+              <h3 class="classifiers-found" id="classifiers-train-end-heading" tabindex="-1"></h3>
+              <p id="classifiers-train-end-text"></p>
+              <p class="result-note" id="classifiers-train-where"></p>
+              <div class="result-actions">
+                <button type="button" class="btn btn-primary" id="classifiers-train-again">Train again</button>
+                <a class="btn btn-outline-secondary" href="#classifiers">Back to classifiers</a>
+              </div>
+            </div>
+            <section class="classifiers-epochs" id="classifiers-train-epoch-section" aria-labelledby="classifiers-train-epochs-heading" hidden>
+              <h3 class="classifiers-block-heading" id="classifiers-train-epochs-heading">Accuracy per epoch</h3>
+              <ul class="training-chart-legend" aria-hidden="true">
+                <li><span class="training-chart-key" data-series="held-out"></span> Held-out pictures</li>
+                <li><span class="training-chart-key" data-series="training"></span> Training pictures</li>
+              </ul>
+              <div class="training-chart" id="classifiers-train-chart"></div>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-train-epochs-heading">
+                  <thead><tr><th scope="col">Epoch</th><th scope="col" class="text-end">Training accuracy</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col" class="text-end">Learning rate</th><th scope="col" class="text-end">Time</th></tr></thead>
+                  <tbody id="classifiers-train-epoch-list"></tbody>
+                </table>
+              </div>
+              <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
+            </section>
           </div>
         </div>
       </div>
@@ -1603,8 +1699,23 @@
     <td class="text-end" data-field="pictures"></td>
     <td data-field="added"></td>
     <td class="classifiers-row-actions">
+      <a class="btn btn-sm btn-outline-primary" data-action="train" href="#classifiers">Train with it<span class="visually-hidden" data-field="train-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
       <div class="disabled-reason" data-field="delete-reason"></div>
+    </td>
+  </tr>
+</template>
+
+<template id="tpl-training-row">
+  <tr data-job-id="" data-state="queued">
+    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="error"></span></th>
+    <td data-field="dataset"></td>
+    <td><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done">Done</span><span data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span><span class="classifiers-row-state" data-field="progress"></span></td>
+    <td class="text-end" data-field="best"></td>
+    <td class="classifiers-row-actions">
+      <a class="btn btn-sm btn-outline-primary" data-action="open" href="#classifiers">Open<span class="visually-hidden" data-field="open-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running"><span data-field="cancel-label"></span><span class="visually-hidden" data-field="cancel-name"></span></button>
+      <div class="disabled-reason" data-field="cancel-reason"></div>
     </td>
   </tr>
 </template>
@@ -1655,5 +1766,6 @@
 <script src="js/cutout.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>
+<script src="js/classifiers-train.js"></script>
 </body>
 </html>

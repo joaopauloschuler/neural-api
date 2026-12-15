@@ -746,20 +746,23 @@ classes. The page says **class** for a picture category (the server and
 `docs/API.md` say category) and **model** for the trained network. The
 navigation link says "Train" with a tag icon (ten links fit the phone tab bar
 only with short words); the screen title and the Home tile say "Classifiers".
-The server part is "Datasets" in [`docs/API.md`](docs/API.md#datasets). For now
-the screen holds the Datasets list and step 1 of a new classifier; the
-Training jobs list (C5) and the Trained models list (C6) of `tasklist.md` come
-below the Datasets list, and there is no "Train with it" button until step 3
-exists (C5).
+The server parts are "Datasets" and "Classifier training" in
+[`docs/API.md`](docs/API.md#datasets). The screen holds the Datasets and
+Trainings lists, step 1 "Pictures" and step 3 "Train"; the Trained models
+list (C6 of `tasklist.md`) comes below the Trainings list. The page never says
+"job": a training job is "a training" ("Trainings").
 
-Two views, chosen by the route: `#classifiers` the lists, `#classifiers/new`
-step 1 (`#classifiers-lists` and `#classifiers-new`, one `hidden`). Moving
-between them puts the focus on the `h1`.
+Three views, chosen by the route: `#classifiers` the lists,
+`#classifiers/new` step 1, `#classifiers/train/<dataset id>` step 3 and
+`#classifiers/train/<dataset id>/<job id>` step 3 showing that training
+(`#classifiers-lists`, `#classifiers-new`, `#classifiers-train`; the others
+`hidden`). Moving between views puts the focus on the `h1`; reload, Back and
+Forward show the view of the address.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#classifiers-heading` | "Classifiers"; "Train a new classifier" in the step view |
-| `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); one shows per view |
+| `#classifiers-heading` | "Classifiers"; "Train a new classifier" in the step views |
+| `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); the first on the lists, the second on the step views |
 | `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
 | `#classifiers-datasets-heading`, `#classifiers-datasets-count` | "Datasets" and "2 ready · 1 not finished · 1 broken" (only the parts above 0) |
 | `#classifiers-datasets-error` | `role="alert"`: "The list of datasets could not be read: " and the server's sentence; a refused Delete's sentence |
@@ -772,7 +775,10 @@ before the end, so it cannot be used. Delete it now, or leave it: the program
 deletes it by itself an hour after its last picture." / the server's broken
 sentence "This dataset could not be finished,
 so it cannot be used. Delete it, then send the pictures again."), and
-`data-action="delete"` "Delete" (the dataset's name follows, visually hidden).
+`data-action="train"` "Train with it" (a link to `#classifiers/train/<id>`,
+only for a ready dataset: the others have their state sentence) and
+`data-action="delete"` "Delete" (each followed by the dataset's name, visually
+hidden).
 Delete asks "Delete this dataset?", 'The 3,412 pictures of "leaves" are deleted
 from this computer.'; after it the focus goes to the next row's Delete, else
 the Datasets heading, and 'Dataset "leaves" deleted.' is announced. While a
@@ -780,11 +786,16 @@ training uses the dataset (`in_use`, from C3 on) Delete is disabled with "A
 training that is running or waiting uses this dataset."; while its request
 runs, with "Deleting this dataset…"
 
-**Step 1 "Pictures"** (`#classifiers-new`): the step row "1 Pictures · 2
-Network · 3 Train" (an `ol`, step 1 `aria-current="step"`; steps 2 and 3 are
-plain text, not links) and under it "Steps 2 and 3 come in a later version of
-this program. For now, step 1 saves your pictures as a dataset."
-`#classifiers-pictures` carries the state:
+**The step row** (`#classifiers-steps`, on both step views): "1 Pictures · 2
+Network · 3 Train", an `ol` whose current step has `aria-current="step"`
+(`#classifiers-step-pictures`, `#classifiers-step-train`); no step is a link.
+Step 2 does not exist yet: a dashed number and the visually hidden words "(not
+available yet)", and under the row "Step 2, a network of your own, comes in a
+later version of this program. Until then the program trains its ready-made
+network, so step 1 leads straight to step 3."
+
+**Step 1 "Pictures"** (`#classifiers-new`). `#classifiers-pictures` carries
+the state:
 
 | State | Shows |
 | --- | --- |
@@ -792,7 +803,7 @@ this program. For now, step 1 saves your pictures as a dataset."
 | `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
 | `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
-| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), "Training a classifier on this dataset comes in a later version of this program.", `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" |
+| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Train with these pictures" (to step 3 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" |
 
 The folder rules, all in the page: each sub-folder of the chosen folder is a
 class named after it; a picture is a file whose name ends in .png, .jpg,
@@ -872,6 +883,148 @@ view, reading, sending, saved) never makes the browser leave the page; the
 reason is announced: 'To use a folder of pictures, press "Train a new
 classifier" first.', "Wait until the folder has been read.", "Wait until the
 pictures have been sent.", 'Press "Save another folder" first.'
+
+**Step 3 "Train"** (`#classifiers-train`, `classifiers-train.js`). The words
+epoch, learning rate, optimizer and batch are used as they are (owner's
+decision); each control has one help sentence. Every default and limit comes
+from `GET /api/classifier-training`; none is typed into the page. The state is
+on `#classifiers-train`:
+
+| State | Shows |
+| --- | --- |
+| `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
+| `unusable` | `#classifiers-train-unavailable` (`role="alert"`) with a link back: "There is no such dataset; it may have been deleted.", 'The dataset "x" is not finished, so it cannot train a model.', "The training settings could not be read: " and the server's sentence, "The program no longer knows this training: it was restarted, or many newer tasks have ended since.", and for a job id that is not a training of this dataset (a chat job's id typed into the address) "This address names no training of this dataset. Open a training from the list of trainings on the Classifiers screen." (that job is not shown or followed) |
+| `ready` | The header, then the form `#classifiers-train-form` |
+| `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
+| `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
+
+The header: `#classifiers-train-heading` 'Dataset "shapes"' and
+`#classifiers-train-dataset-summary` "4 classes · 197 pictures for training ·
+22 held out" ("This dataset is no longer in the list of datasets." when it
+was deleted after its training).
+
+The form. An empty box uses the default, shown in grey as its placeholder
+("An empty box uses the default, shown in grey."):
+
+| Control | Help sentence |
+| --- | --- |
+| `#classifiers-train-name` "Model name" (the dataset's name first) | "The trained model's name in the lists of models." |
+| `#classifiers-train-optimizer` "Optimizer" (the server's list and default) | "The method that changes the network's weights after each batch of pictures." |
+| `#classifiers-train-learning-rate` "Learning rate" (placeholder: the chosen optimizer's own default, so the default follows the optimizer until the user types a value) | "How big each change is: too high and training jumps around, too low and it is slow." |
+| `#classifiers-train-epochs` "Epochs" | "How many times training goes through all the training pictures." |
+| `#classifiers-train-batch-size` "Batch size" | "How many pictures the network sees before each change of its weights." |
+| Under `#classifiers-train-more` "More settings" (closed unless a value under it is set): `#classifiers-train-learning-rate-decay` "Learning rate decay" | "The part taken off the learning rate per epoch, applied every 10 epochs at once: the default 0.01 multiplies it by 0.904 every 10 epochs. 0 keeps the learning rate as it is." (10, 0.01 and 0.904 come from the server's `staircase_epochs` and default) |
+| `#classifiers-train-l2-decay` "L2 decay" | "Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen." |
+| `#classifiers-train-momentum` "Momentum" | "How much of the last change each new change keeps." Disabled unless the optimizer uses it, with `#classifiers-train-momentum-reason` "Only SGD uses momentum; Adam does not, so this box is off." |
+| `#classifiers-train-flip` "Flip pictures left to right at random" | "Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters." |
+
+Then `#classifiers-train-defaults` "Back to the defaults" (empties every box
+and sets the server's optimizer and flip; the name stays; announced), the
+note "Other tasks wait while a training runs: the program does one task at a
+time, in the order they were started.", `#classifiers-train-error` and
+`#classifiers-train-start` "Start training" with
+`#classifiers-train-start-reason`. Start is disabled with the first reason:
+the name rule of added models ("The name must have 1 to 80 characters, ...");
+a box out of its range ("Epochs in the training settings must be a whole
+number from 1 to 500, or empty for the default.", "... under More settings
+..."); a batch larger than the dataset's training pictures (the server's
+sentence "The batch size (300) is larger than the 197 training pictures of
+this dataset. Choose 197 or less."); a value the server refused, until that
+box changes. A refusal shows "The training did not start." and the server's
+sentence in `#classifiers-train-error` (`role="alert"`, the only time it is
+said), marks the box it names (`is-invalid`, `aria-invalid`, More settings
+opened; the mark and the sentence stay until that box is edited) and focuses
+it; a refusal that names no box focuses the name box when Start is still
+disabled. No memory estimate is shown.
+
+Start sends `POST /api/classifier-training` (only the typed values; momentum
+only when enabled) and, if the form is still shown, replaces the address with
+the training's (`#classifiers/train/<dataset id>/<job id>`), so a reload shows
+the same training; the focus goes to Stop. A user who left the form meanwhile
+stays where they are (Activity and the Trainings list show the training). An
+address whose dataset id has a malformed `%` escape is the lists view. While it
+waits or runs:
+
+| Element | Shows |
+| --- | --- |
+| `#classifiers-train-settings-summary` | 'Model "Shapes" · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' (from the job's `settings`; the batch is the one used) |
+| `#classifiers-train-epoch-text` | "Waiting", "Reading the dataset", "Epoch 3 of 5", "Stopping…" |
+| `#classifiers-train-progress-text`, `-eta`, `-bar` | "Batch 1 of 6" (waiting: "Starts after ..." of `webui.jobProgressText`); "0:08 · about 10 s left" (`jobElapsedText`, `jobEtaText`; the held-out passes are not in the fraction, so the estimate runs a little short) |
+| `#classifiers-train-best` | "Best so far: held-out accuracy 100% on 22 of 22 pictures (epoch 2)." |
+| `#classifiers-train-stop-note` | What Stop does, said before it is pressed, true whenever it takes effect (a Stop during an epoch's held-out pass waits for that pass): "Stop keeps the best model of the epochs that have ended when it takes effect; none has ended yet.", "... when it takes effect (so far epoch 2).", while waiting "Nothing is trained yet: removing it from the queue keeps nothing."; a failed Stop request puts its sentence here until the next Stop |
+| `#classifiers-train-stop` | "Stop" ("Remove from the queue" while waiting); from the press until the job ends disabled with "The training is stopping: the program ends it after the batch or held-out pass under way." (a poll answered before the server saw the cancel does not enable it again; a failed request does) |
+
+The epoch section `#classifiers-train-epoch-section` "Accuracy per epoch"
+(hidden until an epoch ended): a legend (solid "Held-out pictures", dashed
+"Training pictures"), the chart `#classifiers-train-chart`, the table
+`#classifiers-train-epoch-list` "Epoch", "Training accuracy", "Held-out
+accuracy", "Learning rate" (plain decimals, never "0" for a rate above 0),
+"Time" ("2 (best)" marks the kept epoch once the training ended), and a note
+on what the two accuracies are: training accuracy is the share of the epoch's
+training pictures (as training changes them) the network got right while it
+learned from them; held-out accuracy is measured after the epoch on pictures
+training never sees. A poll adds only the new epochs' rows (all rows again
+when the best mark appears); the chart is drawn again only when the epoch count
+or its width changed. The chart is an
+inline SVG built by DOM calls: y 0 to 100%, x epoch 1 to E, two 2-pixel lines
+(held-out solid blue, training dashed orange: the first two slots of the
+dataviz reference palette, stepped for each colour theme, so they never differ
+by colour alone), a dot per epoch up to 60 epochs with a `title` tooltip,
+`role="img"` and the label "Chart of the training and held-out accuracy per
+epoch; the table below gives the same numbers." The table is the text
+alternative. Announced: the start ("Training started.", or "The training
+waits. Starts after ..."), the first and the last epoch and any other one when
+the last such sentence is 30 s old ("Epoch 3 of 50 ended: held-out accuracy
+96%."), and the end when this page saw the training wait or run, also when
+another screen is shown by then (opening an ended training says nothing). The
+progress text is not a live region. The page keeps watching the shown training
+while another screen is shown, and follows it (`webui.jobs.follow`, so Activity
+does not say its end twice); opening another training or the form releases it
+(`webui.jobs.unfollow`), and Activity announces it again.
+
+The ending (`#classifiers-train-end-heading` takes the focus when Stop had
+it): "Training ended", "Training stopped" or "Training failed";
+`#classifiers-train-end-text` the server's `summary` ('Trained 5 epochs. Kept
+the network of epoch 2 (held-out accuracy 100% on 22 of 22 pictures) as
+"Shapes C5".', 'Stopped after 1 of 30 epochs. Kept ...', "Stopped before the
+first epoch ended, so nothing was kept."), the job's error when it failed, or
+"It was removed from the queue before it started, so nothing was kept.";
+`#classifiers-train-where` when a model was kept: 'The model "Shapes C5" is
+listed on the Models screen. Classifying pictures with it comes in a later
+version of this program.' ("Models screen"
+links to `#checkpoints`; C6 replaces the second sentence with its Classify
+link); `#classifiers-train-again` "Train again" (the form of the same dataset
+as it was at that training's Start, held in memory for this page; after a
+reload, from the job's `settings` and `name`: a value equal to its default
+stays an empty box, and the batch is the one used, which can be lower than the
+one asked; the focus goes to the name box) and "Back to classifiers". A
+restarted program ends a watched training that waited or ran: "The program was
+restarted, which ended this training. When the program was stopped normally,
+it kept the best model of the ended epochs and lists it on the Models screen."
+(when no epoch had ended: "No epoch had ended, so nothing was kept.")
+
+**Trainings** (`#classifiers-trainings`, below the Datasets list): the jobs
+of kind `training` that `GET /api/jobs` gives (waiting and running in their
+order, then the ended ones, last ended first; the server keeps the last 50
+finished jobs of every kind until it stops), read through `webui.jobs`, with
+no request of its own. `#classifiers-trainings-count` "1 running · 2 waiting
+· 3 ended". Rows `tpl-training-row`: the model name (with the failure
+sentence under it), the dataset, the state ("Waiting", "Running", "Done",
+"Stopped", "Failed") with under it "Starts after ...", "Epoch 3 of 30, batch 2
+of 6", "5 epochs" or "1 of 30 epochs"; the best held-out accuracy ("100%
+(epoch 2)", "none yet"); `data-action="open"` "Open" (the training's step 3
+address) and, while waiting or running, `data-action="cancel"` "Stop" /
+"Remove from the queue" (disabled during its request with "Stopping this
+training…" under it; when the button goes away its row's Open takes the
+focus). Rows are placed with `webui.placeRows`, as on the Models screen. Empty: 'No training is running or waiting, and none
+has ended since the program started. Press "Train with it" on a dataset to
+start one.' Note: "One training runs at a time; the others wait in this
+order. They show in Activity too. Ended trainings stay here until the program
+stops, or until many newer tasks have ended." The Datasets list is read again
+when a training changes state, so Delete's `in_use` reason follows.
+
+In Activity a training is "Train · <name>" with "Epoch 2 of 5, batch 3 of 6",
+and its title links to its step 3 address.
 
 ## Checkpoints (`#screen-checkpoints`)
 

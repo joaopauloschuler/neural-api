@@ -10153,13 +10153,104 @@ slot); C13 is not built unless he says so.
       them), not up to 1024: training stretches the stored picture by
       nearest pixel, while classify shrinks bilinearly, so the two agree only
       for pictures stored at 64 or less.
-- [ ] C5 Client, step "3 Train" and the Training jobs list. Summary line,
+- [x] C5 Client, step "3 Train" and the Training jobs list. Summary line,
       "Training settings" card (four always visible, the rest under "More
       settings", "Back to the defaults", a refused value marked with the
       server's sentence), progress panel with Stop, per-epoch table, the
       three endings (ready, stopped, failed). Training jobs list on
       "Classifiers": running job with progress, waiting jobs with "starts
       after" and "Remove from the queue".
+      Done 2026-12-15: `webui/client/js/classifiers-train.js` (new; step 3
+      and the list), routes `#classifiers/train/<dataset id>` (form) and
+      `#classifiers/train/<dataset id>/<job id>` (that training; Start
+      replaces the address, so reload, Back and Forward work and a reload
+      re-attaches). The step row is shared by steps 1 and 3; step 2 is a
+      plain step (dashed number, "(not available yet)" for screen readers)
+      with "Step 2, a network of your own, comes in a later version of this
+      program. Until then the program trains its ready-made network, so step
+      1 leads straight to step 3." Reached by "Train with these pictures"
+      (step 1's result) and "Train with it" (a ready dataset's row). The
+      list's visible name is "Trainings" (the page never says "job").
+      Reused: `webui.watchJob`, `jobs.follow` / `cancel`, `jobProgressText`,
+      `jobElapsedText`, `jobEtaText`, `setProgress`, `readNumberBox`,
+      `numberBoxReason`, `formatSettingValue` (now 3 significant digits
+      below 0.001: 0.00001 showed as "0"), `checkpointParts.addedNameProblem`
+      / `trimAddedName`, the `advanced` / `advanced-grid` markup, the
+      `data-state` / `data-show-when` rules, C2's `count`, `quoted`,
+      `failureText`, `datasetPath`, `refreshList` (now `webui.classifiers`).
+      `taskscreen.js` is not used: it needs a model to load and an output.
+      `webui.js` knows the kind `training` (Activity link to the training's
+      address; "Epoch 2 of 5, batch 3 of 6"). Chart: inline SVG by DOM calls,
+      held-out solid blue, training dashed orange (dataviz reference palette
+      slots 1 and 2 per theme; validator: both themes pass, light orange
+      2.88:1 on white, so the table and the dash carry it). Server change
+      (smallest): `result.name` of a training job (the title cuts names at
+      48 bytes), selftest check "2 epochs train to done with the model
+      name", API.md line. Docs: DESIGN.md and CLIENT.md "Classifiers".
+      Review (16 points, same day): the watch of a shown training goes on
+      while another screen shows, so its end is announced there, and
+      `webui.jobs.unfollow` (new) gives it back to Activity when the page
+      opens another address; a job id is shown and followed only when it
+      is a training of the route's dataset; a refused box keeps its mark
+      until edited; "Train again" writes back the form as it was at Start
+      (kept in memory by job id), after a reload derived from
+      `result.settings` (defaults stay empty, momentum 0 stays 0, the batch
+      is the one used); the epoch table appends rows and the chart is drawn
+      again only when the epoch count or width changed; one table-row
+      routine (`webui.classifiers.appendTableRow`) and one row placement
+      (`webui.placeRows`, moved from `checkpoints-screen.js`);
+      `formatSettingValue` never gives "0" for a non-zero value; the Stop
+      note is true whenever Stop takes effect; Stop stays disabled until the
+      job ends and a failed Stop keeps its sentence; Start leaves a user who
+      left the form where they are; a malformed `%` in the route is the
+      lists view; a failed start is said once (`role="alert"`); the
+      restart sentence says nothing was kept when no epoch had ended; the
+      end is announced only when the page saw the training wait or run; the
+      Trainings list's Stop has a reason while its request runs and its
+      row's Open takes the focus after. Training accuracy: the library's
+      `TrainingAccuracy` is a running average over batches (0.99 old + 0.01
+      batch, seeded by the first batch), which showed 21-34% beside 100%
+      held-out; the job now sums each batch's hits (`TWebUIClassifierFit`
+      exposes the fit's protected `FGlobalHit` / `FGlobalMiss`, read in
+      `AfterStep`) into the epoch's own share; selftest checks it is from 0
+      to 1; API.md says what it is. Selftest: the three classify checks
+      that asserted which class a 1-epoch network puts first now compare
+      the route's answer with the same network run in the selftest's
+      process (`TWebUIImageClassifier.Classify` on the same pixels: same
+      order, probabilities within 0.00001); the other training and classify
+      checks depend on no training outcome.
+      Checked on Colab (session webui-l4b, T4 High-RAM): `lazbuild -B` OK;
+      selftest run twice after the last server change: SELFTEST OK both
+      (logs /content/t/selftest18.log, selftest19.log; 4 SKIP as root);
+      `node --check` on the four changed scripts. Playwright (first round,
+      before the review): 18 of 18 checks. Review flow: 14 of 14 checks,
+      console clean, 46 s: a refusal (a made-up 400 `l2_decay_out_of_range`
+      reply) keeps L2 decay marked after another box is edited and clears
+      when it is; an SGD run with momentum 0, left for Chat during epoch 2,
+      announced "Training ended. Trained 12 epochs. ..." in `#job-announcer`
+      while Chat showed; opening it afterwards announced nothing; "Train
+      again" gave SGD, momentum 0, batch 30, 12 epochs and focused the name
+      box, after a reload SGD, momentum 0, batch 24 (the batch used); a
+      malformed `%` showed the lists view. A second small flow: a load job
+      (a made-up `GET /api/jobs/777` answer: the VM has no chat model) and a
+      training of another dataset in the address were refused and not
+      followed. The new chart screenshot (SGD run: training 41% to 93%,
+      held-out 55% to 100%) was looked at. Not run: Firefox and Safari, a
+      real chat job's id, a real server refusal of a value, a failed
+      training, a waiting training, the Trainings list's Stop, a failed Stop
+      request, keyboard-only and screen-reader use, a server restart during
+      a training, the Models screen after the `placeRows` move.
+      For C6: replace the second sentence of `#classifiers-train-where`
+      ("Classifying pictures with it comes in a later version of this
+      program.") with a Classify link (`result.classifier.id`), add the
+      Trained models list where the HTML comment in `#classifiers-lists`
+      says, and check that the Models screen offers Rename and Delete for a
+      `classify` entry (the end note claims neither). For C10: the step row's
+      step 2 (`.classifiers-step-later`, the note under the row) becomes a
+      reachable step; the form sends no network today. For C12: "Train
+      again" refills the form from this page's memory or from
+      `result.settings`; a "Starting point" card fits above the optimizer
+      row, and the memory by job id should hold the starting point too.
 - [ ] C6 Client, Classify screen and the Trained models list. Classify as
       one more configuration of `webui.createPictureScreen` (the result
       is a list, not a picture: add the render hook there, do not copy

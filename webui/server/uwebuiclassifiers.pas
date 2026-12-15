@@ -157,6 +157,14 @@ type
   // Raised with the sentence a failed training shows.
   EWebUITrainingError = class(Exception);
 
+  // The library's loading fit with the hits of the batch that just ended (its
+  // TrainingAccuracy is a running average over batches that trails the network).
+  TWebUIClassifierFit = class(TNeuralImageLoadingFit)
+  public
+    property BatchHitCount: integer read FGlobalHit;
+    property BatchMissCount: integer read FGlobalMiss;
+  end;
+
   TWebUIClassifierTrainingJob = class(TWebUIJob)
   private
     FCatalogue: TWebUICheckpointCatalogue;
@@ -169,8 +177,10 @@ type
     FStepDelayMs: integer;
     FIsReserved: boolean;
     // While training (compute thread only).
-    FFit: TNeuralImageLoadingFit;
+    FFit: TWebUIClassifierFit;
     FNN: THistoricalNets;
+    // Training pictures of the epoch so far, and those the network got right.
+    FEpochPictureCount, FEpochHitCount: integer;
     FEpochList: TJSONArray;
     FModelFile: string;           // the best network so far, in the partial folder
     FSaveError: string;           // a save in a callback failed: training stops
@@ -660,6 +670,8 @@ begin
   FEpochList := TJSONArray.Create;
   SetResultValue('dataset', TJSONObject.Create(['id', FDataset.Id, 'name',
     FDataset.Name]));
+  // The title cuts a long name; the page's Trainings list shows it whole.
+  SetResultValue('name', TJSONString.Create(FName));
   SetResultValue('epoch_count', TJSONIntegerNumber.Create(FSettings.Epochs));
   SetResultValue('epochs', TJSONArray.Create);
   SetResultValue('classifier', TJSONNull.Create);
@@ -704,6 +716,8 @@ begin
   FIsMeasuring := false;
   FEpochStartStep := FFit.CurrentStep;
   FEpochStartTick := GetTickCount64();
+  FEpochPictureCount := 0;
+  FEpochHitCount := 0;
 end;
 
 procedure TWebUIClassifierTrainingJob.AfterStep(Sender: TObject);
@@ -713,6 +727,8 @@ begin
   // CurrentStep counts this batch only after the event.
   StepInEpoch := FFit.CurrentStep - FEpochStartStep + 1;
   EpochPos := FFit.CurrentEpoch;
+  Inc(FEpochHitCount, FFit.BatchHitCount);
+  Inc(FEpochPictureCount, FFit.BatchHitCount + FFit.BatchMissCount);
   ReportProgress((EpochPos * FBatchesPerEpoch + StepInEpoch) /
     (FSettings.Epochs * FBatchesPerEpoch), StepInEpoch, FBatchesPerEpoch,
     Format('Epoch %d of %d', [EpochPos + 1, FSettings.Epochs]));
@@ -732,7 +748,8 @@ begin
   if FFit.ShouldQuit then exit;
   FEpochList.Add(TJSONObject.Create([
     'epoch', Epoch,
-    'training_accuracy', WebUISettingNumber(FFit.TrainingAccuracy),
+    'training_accuracy', WebUISettingNumber(FEpochHitCount /
+      Max(1, FEpochPictureCount)),
     'held_out_accuracy', WebUISettingNumber(HeldOutAccuracy),
     'held_out_loss', WebUISettingNumber(HeldOutLoss),
     'learning_rate', SinglePrecisionNumber(FFit.CurrentLearningRate),
@@ -917,7 +934,7 @@ begin
       FModelFile := PartialFolder + csWebUIClassifierModelFile;
       FNN := THistoricalNets.Create();
       FNN.AddSimpleImageClassifier(csWebUIClassifierInputSide, CategoryCount);
-      FFit := TNeuralImageLoadingFit.Create();
+      FFit := TWebUIClassifierFit.Create();
       FFit.HideMessages();
       FFit.Verbose := false;
       FFit.FileNameBase := PartialFolder + csFitFileBase;

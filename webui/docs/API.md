@@ -2015,7 +2015,7 @@ pass of each epoch is not counted, so the client's elapsed-based estimate runs
 a little short). The `result` while it runs and after:
 
 ```json
-{"dataset": {"id": "20261215-120501-123", "name": "Shapes"},
+{"dataset": {"id": "20261215-120501-123", "name": "Shapes"}, "name": "Shapes",
  "epoch_count": 6, "threads": 8, "held_out_counted": 24,
  "held_out_pictures": 24,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
@@ -2027,11 +2027,19 @@ a little short). The `result` while it runs and after:
  "classifier": null, "stopped": false, "summary": "..."}
 ```
 
-`epochs` grows by one item when an epoch's held-out pass ends (at most 500,
-the epoch limit). `training_accuracy` is the library's running average over
-the training batches (`TrainingAccuracy`: 0.99 × the last value + 0.01 × the
-batch's, for batches under 1,280), so it trails the network; the training loss
-is not given (the library keeps it to itself). `held_out_loss` and the
+`name` is the model name the job keeps a network under (the request's, or
+the dataset's), whole: the job title cuts it at 48 bytes. `dataset`, `name`,
+`epoch_count`, `epochs`, `classifier` and `stopped` are there from the submit,
+also while the job waits; the rest once it runs. `epochs` grows by one item when an epoch's held-out pass ends (at most 500,
+the epoch limit). `training_accuracy` is the share of the epoch's training
+pictures the network answered right while it trained on them: the hits of each
+batch (the fit's counters after the batch, read by `TWebUIClassifierFit`)
+summed over the epoch. The pictures are the changed ones training sees (crop,
+grey, flip) and dropout is on, so it is usually below the held-out accuracy
+early on. The library's own `TrainingAccuracy` is not used: it is a running
+average over batches (0.99 × the last value + 0.01 × the batch's), which on a
+small dataset stays near the first batch for many epochs. The training loss is
+not given. `held_out_loss` and the
 accuracies are rates 0..1 rounded to 4 decimals; `seconds` is the epoch's
 time with its held-out pass. The settings' `learning_rate`,
 `learning_rate_decay`, `l2_decay`, `momentum` and each epoch's `learning_rate`

@@ -430,18 +430,6 @@
     return row;
   }
 
-  // Puts rows into list in this order with the fewest moves.
-  function placeRows(list, rows) {
-    rows.forEach(function (row, rowPos) {
-      if (list.children[rowPos] !== row) {
-        list.insertBefore(row, list.children[rowPos] || null);
-      }
-    });
-    while (list.children.length > rows.length) {
-      list.lastElementChild.remove();
-    }
-  }
-
   function fillAllRow(row, item) {
     webui.fillFields(row, {
       name: item.group.name,
@@ -526,7 +514,7 @@
       ? '1 model is hidden because it needs more memory than this computer has.'
       : hiddenCount + ' models are hidden because they need more memory than this computer has.';
     var shownItems = results.shown.slice(0, shownRowCount);
-    placeRows(byId('checkpoints-all-list'), shownItems.map(function (item) {
+    webui.placeRows(byId('checkpoints-all-list'), shownItems.map(function (item) {
       var row = rowOf(item.group, 'all');
       fillAllRow(row, item);
       return row;
@@ -539,7 +527,7 @@
     var groups = localGroups();
     byId('checkpoints-local').hidden = groups.length === 0;
     byId('checkpoints-local-count').textContent = '(' + groups.length + ')';
-    placeRows(byId('checkpoints-local-list'), groups.map(function (group) {
+    webui.placeRows(byId('checkpoints-local-list'), groups.map(function (group) {
       var row = rowOf(group, 'local');
       fillLocalRow(row, group);
       return row;
@@ -787,7 +775,7 @@
     fillBadges(byId('checkpoint-pane-badges'), group, group.entries);
     renderAddedActions(group);
     var list = byId('checkpoint-pane-variants');
-    placeRows(list, group.entries.map(function (entry) {
+    webui.placeRows(list, group.entries.map(function (entry) {
       var item = variantItems[entry.id];
       if (!item) {
         item = createVariantItem(entry.id);
