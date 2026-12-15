@@ -497,7 +497,9 @@ begin
   // never blocks the program.
   if FIsPiped then FChild.Options := [poUsePipes, poNoConsole]
   else FChild.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
+  {$IFDEF UNIX}
   FChild.OnForkEvent := @CloseInheritedFiles;
+  {$ENDIF}
   FChild.Environment.Add('LC_ALL=C');
   for EnvPos := 0 to High(csKeptEnvironment) do
     if GetEnvironmentVariable(csKeptEnvironment[EnvPos]) <> '' then
