@@ -26,7 +26,7 @@ models the user adds come after it (see "Models the user adds"). The folder
 holds one file per model **group** (one model in several sizes):
 `webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
 one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
-`music`, `image`, `upscale` and `transcribe`; another folder, or a `.json` file outside a
+`music`, `image`, `upscale`, `transcribe` and `cutout`; another folder, or a `.json` file outside a
 task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
 `._x.json` and `.#x.json` files of macOS and Emacs), `__MACOSX`, and files
 not ending in `.json`. Letter case does not matter in task folder names and
@@ -67,12 +67,12 @@ Rules over every file: an unknown field is an error naming the file and the
 field (a typing mistake is not silently ignored); a file that is not valid
 JSON names itself; an `id` in two files is an error naming both files; a
 group in two task folders likewise; chat, speech, music and image each have
-exactly one `recommended` entry, and so do upscale and transcribe when they
-have entries (the error lists the files of the ones marked; upscale and
-transcribe are the optional tasks: without entries their feature refuses with
+exactly one `recommended` entry, and so do upscale, transcribe and cutout
+when they have entries (the error lists the files of the ones marked; upscale,
+transcribe and cutout are the optional tasks: without entries their feature refuses with
 `unknown_model`). The
 order of the entries, which every list reply keeps: the task folders in the
-order chat, speech, music, image, upscale, transcribe; within a folder the files by name in byte order
+order chat, speech, music, image, upscale, transcribe, cutout; within a folder the files by name in byte order
 (`CompareStr`); within a file the variants as written.
 
 `--catalogue` also takes one file of version 1, the format before the
@@ -80,8 +80,8 @@ folder, which keeps working: `{"version": 1, "checkpoints": [entry, ...]}`
 with the entry fields below and without `variant`, `maker` and
 `licence_kind`; each entry is then its own group (`group` = `id`,
 `group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
-replies). It must hold one recommended entry per task (upscale and
-transcribe: none, or one when they have entries). A version 1 file
+replies). It must hold one recommended entry per task (upscale, transcribe
+and cutout: none, or one when they have entries). A version 1 file
 inside the folder is an error, and so is a version 2 file given alone: one
 group is one task, so it is read only inside a folder.
 
@@ -98,7 +98,7 @@ id is never `.` or `..`, and one source never lists the same file twice
 {"version": 1, "checkpoints": [{
   "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
   "name": "Qwen2.5 0.5B Instruct",
-  "task": "chat",                          // chat | speech | music | image | upscale | transcribe
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout
   "family": "chat-engine",                 // which loader: see the table below
   "description": "One plain sentence.",
   "recommended": true,                     // exactly one per task
@@ -198,6 +198,7 @@ the program at start with a sentence that names the allowed ones:
 | `image` | `stable-diffusion`, `qwen-image-2.1` | `server/uwebuiimage.pas` |
 | `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
 | `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
+| `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
 
 ## Models that are part of the program (`bundled_file`)
 
@@ -233,16 +234,33 @@ without one shows no line. The entries of `webui/catalogue` give it
 for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
 `musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
 OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
-Apache 2.0 and have none. `facebook/encodec_32khz`, which `musicgen-small`
-also downloads, states no licence on its Hub page.
+Apache 2.0 and have none, except `rvm-mobilenetv3` below.
+`facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
+licence on its Hub page.
+
+`rvm-mobilenetv3` (Cut Out) comes from `SJTU-TES/RobustVideoMatting`, a copy
+on the Hub of the RVM authors' `rvm_mobilenetv3.pth` (GitHub release v1.0.0
+of `PeterL1n/RobustVideoMatting`, which the program cannot download: it
+downloads only from the Hub). The copy is byte for byte the release file
+(SHA-256
+`3c7c1d92033f7c38d6577c481d13a195d7d80a159b960f4f3119ac7b534cf4f8`,
+15,217,721 bytes, compared on 2026-12-14);
+the entry pins the copy's commit (`revision`
+`3c88b194e7e4efe55e6fe0f81088419df264e8b4`), so a later change there is
+not downloaded; the catalogue loader refuses an `rvm` entry whose
+`revision` is not a full 40-digit commit id. The copy's page states no licence; the authors publish the
+code and the weights under GPL-3.0, which the entry's `licence` sentence
+says (`licence_kind` `open`). No Hub copy of `rvm_resnet50.pth` was found,
+so the larger variant is not listed.
 
 `licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
-entry without a `licence` sentence), `non-commercial` (Qwen Research, CC BY-NC
+entry without a `licence` sentence; GPL-3.0 for RVM), `non-commercial` (Qwen Research, CC BY-NC
 4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
 rules are neither). `maker` is who made the model, in plain words: `Meta` for
 `facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
 Diffusion 1.5 (its publisher; `stable-diffusion-v1-5/` is a community
-mirror).
+mirror), `ByteDance` for Robust Video Matting (where its authors made it, as
+its README says; `SJTU-TES/` is a copy).
 
 ## How to add a model
 

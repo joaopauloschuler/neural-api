@@ -23,7 +23,8 @@ Coded by Claude (AI).
 
 // uwebuiupscale -- the Image Enlarge feature of WebUIServer:
 //   POST /api/upscale  {"upload": "<id>", "name"?, "model"?}
-//                   or {"output": {"kind": "image"|"upscale", "id"}, "model"?}
+//                   or {"output": {"kind": "image"|"upscale"|"cutout", "id"},
+//                       "model"?}
 // The HTTP thread checks the request and takes the upload; a TWebUIUpscaleJob
 // (a TWebUIGenerateJob of kind "upscale") loads the catalogue entry of task
 // "upscale" into a kept upscaler when needed, enlarges the image on the CPU
@@ -86,9 +87,8 @@ type
   TWebUIUpscaleCheckpoint = specialize TWebUISessionCheckpoint<TWebUIUpscaler>;
 
   // Enlarges the source image of Settings into a PNG with the input beside it.
-  TWebUIUpscaleJob = class(TWebUIGenerateJob)
+  TWebUIUpscaleJob = class(TWebUIImageSourceJob)
   private
-    FSource: TWebUISourceFile;   // the PNG to enlarge
     FTileCount: integer;
     procedure TileStep(TileIndex, TileCount: integer);
   protected
@@ -97,26 +97,17 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
-    procedure Finished(); override;
   public
-    // ASettings carries the source (CheckImageSourceRequest); the
-    // constructor takes its file out (TakeSourceFileSettings).
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; AStepDelayMs: integer);
-    destructor Destroy; override;
   end;
 
   // POST /api/upscale. The catalogue and the stores are not owned.
-  TWebUIUpscaleFeature = class(TWebUIGenerateFeature)
-  private
-    FUploads: TWebUIUploadStore;
+  TWebUIUpscaleFeature = class(TWebUIImageSourceFeature)
   protected
-    function CheckRequest(RequestObject: TJSONObject;
-      out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
-      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
-    function CreateJob(Entry: TWebUICheckpointEntry;
+    function CreateSourceJob(const Title: string; Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -266,24 +257,10 @@ constructor TWebUIUpscaleJob.Create(const ATitle: string;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  FSource := TakeSourceFileSettings(ASettings);
   inherited Create('upscale', ATitle, ACatalogue, ASlot, AStore, AEntry,
-    ASettings, 'png', AStepDelayMs);
-  AddCompanion('input', 'input.png');
+    ASettings, AStepDelayMs);
   FDoingText := 'enlarging the image';
   FSmallerText := 'Choose a smaller image.';
-end;
-
-destructor TWebUIUpscaleJob.Destroy;
-begin
-  // A job freed without running (the job system was stopping).
-  DeleteSourceUpload(FSource);
-  inherited Destroy;
-end;
-
-procedure TWebUIUpscaleJob.Finished();
-begin
-  DeleteSourceUpload(FSource);
 end;
 
 function TWebUIUpscaleJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
@@ -323,8 +300,7 @@ procedure TWebUIUpscaleJob.Generate(Loaded: TWebUILoadedCheckpoint;
   const FileName: string; Info: TJSONObject);
 var
   Upscaler: TWebUIUpscaler;
-  Image, Color, Alpha, Upscaled, Merged: TNNetVolume;
-  PixelPos, MaxPixelPos: integer;
+  Color, Alpha, Upscaled, Merged: TNNetVolume;
   HasAlpha: boolean;
   StartTick: QWord;
 begin
@@ -332,21 +308,14 @@ begin
   Upscaler := (Loaded as TWebUIUpscaleCheckpoint).Session;
   AddPhase('Reading the image');
   ReportStep(-1, 0, 0, 'Reading the image');
-  Image := TNNetVolume.Create;
   Color := TNNetVolume.Create;
   Alpha := TNNetVolume.Create;
   Upscaled := nil;
   Merged := nil;
   try
-    ReadImageSource(FSource, Image, CompanionTempName('input.png'));
-    SplitColorAndAlpha(Image, Color, Alpha);
-    HasAlpha := false;
-    MaxPixelPos := Alpha.Size - 1;
-    for PixelPos := 0 to MaxPixelPos do
-      if Alpha.FData[PixelPos] < 255 then HasAlpha := true;
-    Info.Add('input_width', Image.SizeX);
-    Info.Add('input_height', Image.SizeY);
-    FreeAndNil(Image);
+    ReadSplitImageSource(Color, Alpha, HasAlpha);
+    Info.Add('input_width', Color.SizeX);
+    Info.Add('input_height', Color.SizeY);
     // The ETA counts the parts only.
     RestartGeneratingClock();
     FTileCount := 0;
@@ -381,7 +350,6 @@ begin
     Upscaled.Free;
     Alpha.Free;
     Color.Free;
-    Image.Free;
   end;
 end;
 
@@ -396,41 +364,15 @@ end;
 constructor TWebUIUpscaleFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
   AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
 begin
-  inherited Create(ACatalogue, AStore, csWebUIUpscalePath);
-  FUploads := AUploads;
+  inherited Create(ACatalogue, AStore, AUploads, csWebUIUpscalePath, 'upscale',
+    'image enlarge model', 'enlarge', 'Enlarge', 'Enlarge');
 end;
 
-function TWebUIUpscaleFeature.CheckRequest(RequestObject: TJSONObject;
-  out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
-var
-  Source: TWebUISourceFile;
-  Width, Height: int64;
+function TWebUIUpscaleFeature.CreateSourceJob(const Title: string;
+  Entry: TWebUICheckpointEntry; Settings: TJSONObject): TWebUIGenerateJob;
 begin
-  Settings := nil;
-  if not FindGenerateEntry(FCatalogue, RequestObject, 'upscale',
-    'image enlarge model', Entry, Status, ErrorCode, ErrorText) then
-    Exit(false);
-  Settings := TJSONObject.Create;
-  Result := CheckImageSourceRequest(RequestObject, FStore, FUploads, 'enlarge',
-    'Enlarge', Settings, Source, Width, Height, Status, ErrorCode, ErrorText);
-  if not Result then FreeAndNil(Settings);
-end;
-
-function TWebUIUpscaleFeature.CreateJob(Entry: TWebUICheckpointEntry;
-  Settings: TJSONObject): TWebUIGenerateJob;
-var
-  Source: TJSONObject;
-  TitleText: string;
-begin
-  Source := TJSONObject(Settings.Objects['source']);
-  if Source.Get('kind', '') = 'upload' then
-    TitleText := Source.Get('name', 'image')
-  else if Source.Get('kind', '') = 'image' then
-    TitleText := 'image from Image'
-  else TitleText := 'enlarged image';
-  Result := TWebUIUpscaleJob.Create(WebUIJobTitle('Enlarge', TitleText),
-    FCatalogue, Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+  Result := TWebUIUpscaleJob.Create(Title, FCatalogue,
+    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
     Handler.Options.TestStepDelayMs);
 end;
 

@@ -35,7 +35,7 @@ reach it.
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
-3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript) strictly one at a time.
+3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout) strictly one at a time.
 4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
 
@@ -415,7 +415,10 @@ routines are shared with Image Enlarge (`uwebuiupscale`) and live in
 / `name`, the upload taken last, its size checked), `TakeSourceFileSettings`
 (the job takes the source out of its settings), `ReadImageSource` (reads the
 image and moves or copies it to the job's companion) and
-`DeleteSourceUpload`; Transcribe shares all but the image ones. `limits.edit` of the details reply is added by
+`DeleteSourceUpload`; Cut Out shares them all, Transcribe all but the image
+ones. The output kinds a request may name as its source are one list,
+`csImageSourceKinds` (`image`, `upscale`, `cutout`), and
+`ImageSourceTitleText` words the job title of a source for Enlarge and Cut Out. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
@@ -444,3 +447,35 @@ selftest runs the job on `tests/fixtures/tiny_whisper.safetensors` (random
 weights, 13 encoder positions, so 0.26-second parts) with the WordPiece
 fixture tokenizer; the text it gives is not checked, only the record, the
 parts and the upload's deletion.
+
+**Cut Out (`server/uwebuicutout.pas`)**: `TWebUICutoutFeature` serves `POST
+/api/cutout` for the entries of task `cutout` (family `rvm`), shaped as Image
+Enlarge: `FindGenerateEntry`, then `CheckImageSourceRequest` (last: it takes
+the upload), then its `CheckSourceShape`, `IsRVMFrameTooNarrow` (a side
+that `RVMDownsampledSize` leaves at 0 pixels at `RVMDefaultDownsampleRatio`;
+the upload is deleted). Image Enlarge and Cut Out share the bases
+`TWebUIImageSourceFeature` (that request check, the job title from
+`ImageSourceTitleText`) and `TWebUIImageSourceJob` (the source, the `input`
+companion, the upload's deletion, `ReadSplitImageSource`) of
+`uwebuiuploads`. `TWebUICutoutJob` loads the entry into a `TWebUIRVMMatter`,
+kept in the slot between requests: the load opens the checkpoint and reads
+its config (`InferRVMConfigFromTensors`); since an RVM net is built for one
+frame size, `Generate` builds the net for the picture's size when none of
+that size is kept (`BuildRVM` on the open reader with
+`RVMDefaultDownsampleRatio`, the rule `examples/VideoMatting` uses;
+`FIsReadingWeights` is set meanwhile, so a bad file gets the load's
+sentence), runs `TRVMMatting.Step` once from an empty recurrent state, and
+writes RVM's foreground and alpha as an RGBA PNG, the input's own alpha
+multiplied in. What stays between requests: the open reader and the config;
+after a picture of at most 512 pixels on its longest side also its net (the
+weights and the outputs of the layers that cannot share memory; the others
+are freed with `ReleaseHostOutputs`); after a larger picture the net is freed,
+since its refiner's full-size outputs do not share. The limits of the details
+reply come from `CutoutLimitsJSON` (`UploadedImageLimitsJSON`) through
+`RegisterWebUIEntryLimits`. The selftest runs the job on
+`tests/fixtures/tiny_rvm_mobilenetv3.pth` (random weights) and compares the
+served PNG of three pictures with `TRVMMatting.Step` on a new net without
+shared outputs from an empty state (equal after rounding): the first picture,
+the same size again on the kept net, and a 600 × 40 picture that rebuilds the
+net with the refiner; then a cut-out enlarged by Image Enlarge, a 5 × 3
+picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.

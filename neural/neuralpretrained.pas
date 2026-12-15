@@ -17918,6 +17918,14 @@ function BuildRVMFromSafeTensors(const FileName: string;
   out Config: TRVMConfig; pTrainable: boolean = true;
   const pRefiner: string = ''; pSegmentationPass: boolean = false): TNNet;
 
+// The RVM README "portrait" ratio: 1 up to 512 px on the longest side, else
+// 480 / longest side (0.375 at 1280x720, 0.25 at 1920x1080).
+function RVMDefaultDownsampleRatio(FrameWidth, FrameHeight: integer): double;
+// The low-resolution frame BuildRVM runs the backbone at: floor(size * ratio),
+// as torch interpolate(scale_factor); a side may come out 0 (BuildRVM refuses).
+procedure RVMDownsampledSize(FrameWidth, FrameHeight: integer;
+  DownsampleRatio: double; out LowWidth, LowHeight: integer);
+
 type
   // Per-frame driver of a BuildRVM net: copies the four GRU outputs back into
   // the state inputs after each frame, so consecutive Step calls are a video.
@@ -125047,9 +125055,8 @@ begin
   HasRefiner := IsDownsampled and not Config.SegmentationPass;
   if IsDownsampled then
   begin
-    // torch interpolate(scale_factor=r) sizes the output floor(size * r).
-    LowWidth := Trunc(Config.FrameWidth * Config.DownsampleRatio);
-    LowHeight := Trunc(Config.FrameHeight * Config.DownsampleRatio);
+    RVMDownsampledSize(Config.FrameWidth, Config.FrameHeight,
+      Config.DownsampleRatio, LowWidth, LowHeight);
     if (LowWidth < 1) or (LowHeight < 1) then
       ImportError(csRVMImporter + ': the downsampled frame is empty.');
   end;
@@ -125299,6 +125306,24 @@ begin
   finally
     Reader.Free;
   end;
+end;
+
+function RVMDefaultDownsampleRatio(FrameWidth, FrameHeight: integer): double;
+var
+  LongestSide: integer;
+begin
+  LongestSide := Max(FrameWidth, FrameHeight);
+  if LongestSide <= 512 then
+    Result := 1
+  else
+    Result := 480 / LongestSide;
+end;
+
+procedure RVMDownsampledSize(FrameWidth, FrameHeight: integer;
+  DownsampleRatio: double; out LowWidth, LowHeight: integer);
+begin
+  LowWidth := Trunc(FrameWidth * DownsampleRatio);
+  LowHeight := Trunc(FrameHeight * DownsampleRatio);
 end;
 
 { TRVMMatting }

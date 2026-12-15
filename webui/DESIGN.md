@@ -659,6 +659,44 @@ page decodes the file in the browser (`decodeAudioData`: MP3, M4A, OGG, WebM,
 FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
 16-bit WAV only.
 
+## Cut Out (planned)
+
+Planned; the server part is done (`POST /api/cutout`, see
+[`docs/API.md`](docs/API.md#cut-out)), the screen is not built yet. One
+screen like Image Enlarge, with no settings: choose a picture, press Cut Out,
+get the same picture with its background removed. The Home tile says "Cut
+Out" with "Remove the background of an image."; the navigation link needs a
+short word for the phone tab bar ("Cut out" is too long there; the next step
+picks one with an icon, as "Text" for Transcribe).
+
+The words:
+
+- Drop area, as Image Enlarge: "Drop an image here, or paste one." and
+  "Choose an image"; after a choice its name and size ("photo.jpg · 640 ×
+  480"), and "Choose another image". While the page converts and sends it:
+  "Preparing the image…", "Sending the image…".
+- One note under the drop area: "Works best on pictures of people."
+- Button "Cut Out" / "Stop". Reasons: "Choose an image first."; the Image
+  Enlarge limit sentences with "Cut Out" for "Image Enlarge"; a picture too
+  narrow for the model gets the server's sentence after the upload ("This
+  image is 4000 × 5 pixels, too narrow to cut out. Choose a less narrow
+  image, or crop this one first.").
+- Progress: "Reading the image", "Preparing the model for this size",
+  "Cutting out" (a busy bar: the server gives no fraction for this one
+  pass), "Saving the image".
+- Error title: "The background was not removed." and the server's sentence.
+- Empty result: "Your cut-out appears here." Result: the cut-out over a
+  checkerboard, with "Compare with the original" as Image Enlarge (ends
+  "Original" and "Cut out"); under it the name and "640 × 480 · took 2 s";
+  the buttons "Save image" (file "<name>-cutout.png"), "Enlarge", "Edit" and
+  "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the
+  copy of its original kept with it are deleted from this computer.').
+- Image, Image Enlarge and Cut Out results get "Cut out" (a card action
+  "Cut out background").
+- "Recent cut-outs": cards; "This computer keeps your newest 200 cut-outs;
+  older ones are deleted automatically."
+- Missing model title: "Cut Out needs a model".
+
 ## Checkpoints (`#screen-checkpoints`)
 
 The visible title is "Models". A **group** is one model in several sizes; each

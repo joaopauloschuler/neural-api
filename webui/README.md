@@ -24,6 +24,9 @@ the models it needs from Hugging Face and has no login: by default it listens on
 - **Transcribe**: turns the speech of a sound file (any format the browser
   plays, up to 10 minutes) into text with OpenAI's Whisper, on the CPU; the
   language is detected or chosen, and the text can be copied or saved.
+- **Cut Out** (server only, not on the page yet): removes the background
+  behind people in a picture with Robust Video Matting, on the CPU, through
+  `POST /api/cutout` (see [`docs/API.md`](docs/API.md#cut-out)).
 - **Models screen**: lists the models of every task with their download size,
   licence and memory estimate; downloads and deletes them; adds a chat model
   from Hugging Face by its name.

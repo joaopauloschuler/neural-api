@@ -39,12 +39,12 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser, sockets, ssockets,
-  fphttpclient, fphttpserver, neuralhfhub, neuralchathttp, neuralchatengine,
-  neuralmusicgensession, uwebuioptions, uwebuijobs, uwebuihttp, uwebuidebug,
-  uwebuicheckpoints, uwebuichat, uwebuioutputs, uwebuispeech, uwebuimusic,
-  uwebuiimage, uwebuiaddedmodels, uwebuiuploads, uwebuiupscale,
-  uwebuitranscribe, neuralthread,
+  neuralpretrained, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
+  neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
+  uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
+  uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -1996,6 +1996,20 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // Bytes as the whole file FileName, creating its folder.
+  procedure SaveBytes(const FileName, Bytes: string);
+  var
+    Stream: TFileStream;
+  begin
+    ForceDirectories(ExtractFileDir(FileName));
+    Stream := TFileStream.Create(FileName, fmCreate);
+    try
+      if Bytes <> '' then Stream.WriteBuffer(Bytes[1], Length(Bytes));
+    finally
+      Stream.Free;
+    end;
+  end;
+
   // A catalogue with one recommended entry per task; Extra is appended to the
   // checkpoints list, Replace* changes the text before parsing.
   function TestCatalogueText(const Extra, ReplaceFrom, ReplaceTo: string): string;
@@ -2141,13 +2155,13 @@ function RunWebUISelfTest(): integer;
         (QwenSmallEntry.LicenceKind = 'open') and (QwenSmallEntry.Licence = '') and
         (Catalogue.Entries()[0].Id = 'gemma-4-e2b-it') and
         (Length(Catalogue.Entries()[0].AttachmentKinds) = 2) and
-        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'transcribe') and
+        (Catalogue.Entries()[Catalogue.Count() - 1].Task = 'cutout') and
         (Catalogue.FindById('qwen3-0.6b') <> nil) and
         (Catalogue.FindById('qwen3-0.6b').RamBytes = 0) and
         (Length(Catalogue.Version) = 16),
         'catalogue: groups and variants: Qwen2.5 3B overrides the group''s' +
         ' open licence with non-commercial; chat first (Gemma 4 E2B, which takes' +
-        ' pictures and sounds), transcribe last; Qwen3 has' +
+        ' pictures and sounds), cutout last; Qwen3 has' +
         ' no ram_bytes; version ' + Catalogue.Version);
       MusicEntry := Catalogue.Recommended('music');
       RepoFiles := MusicGenSessionFiles(DefaultMusicGenRepos());
@@ -6817,19 +6831,6 @@ function RunWebUISelfTest(): integer;
     StartTick: QWord;
     Job: TDummyGenerateJob;
 
-    procedure SaveBytes(const FileName, Bytes: string);
-    var
-      Stream: TFileStream;
-    begin
-      ForceDirectories(ExtractFileDir(FileName));
-      Stream := TFileStream.Create(FileName, fmCreate);
-      try
-        if Bytes <> '' then Stream.WriteBuffer(Bytes[1], Length(Bytes));
-      finally
-        Stream.Free;
-      end;
-    end;
-
     // Submits RequestBody, waits until the job ends in State; Phases gets
     // its phases and error.
     function RunUpscale(const RequestBody, State: string): boolean;
@@ -8811,6 +8812,332 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // POST /api/cutout with the pico RVM fixture: catalogue, limits, refusals,
+  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads.
+  procedure CutoutChecks(const ClientDir: string);
+  const
+    csPicoRevision = '0123456789abcdef0123456789abcdef01234567';
+    csRvmEntry = '{"id": "%s", "name": "%s", "task": "cutout", "family":' +
+      ' "rvm", "description": "d", "recommended": %s, "size_bytes": 3,' +
+      ' "sources": [{"repo": "test/%s", "revision": "%s", "files":' +
+      ' ["rvm_mobilenetv3.pth"]}]}';
+  var
+    DefaultCatalogue, Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Entry: TWebUICheckpointEntry;
+    Served, Frame, Expected: TNNetVolume;
+    FixtureFile, TempRoot, OldCacheDir, CatDir, BundledFile, Body, ErrorText,
+      UploadId, NarrowId, FirstId, Phases, CutoutDir: string;
+    JobId: integer;
+    Output, Info: TJSONObject;
+    MaxDiff: double;
+    IsDone: boolean;
+
+    // Submits RequestBody to Path, waits until the job ends in State; Phases
+    // gets its phases, error and title.
+    function RunJob(const Path, RequestBody, State: string): boolean;
+    begin
+      JobId := Server.Submit(Path, RequestBody);
+      Result := (JobId > 0) and Server.WaitJob(JobId, State, 30000);
+      if State = 'done' then Result := Result and (Server.OutputOfJob() <> nil);
+      Phases := '';
+      if Server.JobObject <> nil then
+        Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+          Server.JobObject.Get('error', '') + ' ' +
+          Server.JobObject.Get('title', '');
+    end;
+
+    // The served PNG at URL decoded with alpha into Served; false when not served.
+    function LoadServed(const URL: string): boolean;
+    begin
+      Body := Server.Call('GET', URL, '');
+      Result := (Server.Code = 200) and (Copy(Body, 1, 4) = #137'PNG');
+      if not Result then exit;
+      SaveBytes(TempRoot + '/served.png', Body);
+      Result := LoadImageFromFileIntoVolume(TempRoot + '/served.png', Served,
+        true);
+    end;
+
+    // Max |served - expected| of a cutout output: TRVMMatting.Step from an
+    // empty state on a new net without shared outputs; 99 when unreadable.
+    function ReferenceMaxDiff(Item: TJSONObject): double;
+    var
+      Matting: TRVMMatting;
+      Config: TRVMConfig;
+      Width, Height, PixelPos, ChannelPos: integer;
+    begin
+      Result := 99;
+      if (Item = nil) or not LoadServed(Item.Get('input_url', '')) or
+        (Served.Depth <> 4) then exit;
+      Width := Served.SizeX;
+      Height := Served.SizeY;
+      Frame.ReSize(Width, Height, 3);
+      for PixelPos := 0 to Width * Height - 1 do
+        for ChannelPos := 0 to 2 do
+          Frame.FData[PixelPos * 3 + ChannelPos] :=
+            Served.FData[PixelPos * 4 + ChannelPos] / 255;
+      Matting := TRVMMatting.Create(BuildRVMFromSafeTensors(FixtureFile, Width,
+        Height, RVMDefaultDownsampleRatio(Width, Height), Config,
+        {pTrainable=}false));
+      try
+        Matting.Step(Frame, Expected);
+      finally
+        Matting.Free;
+      end;
+      Expected.Mul(255);
+      for PixelPos := 0 to Width * Height - 1 do
+        Expected.FData[PixelPos * 4 + 3] := Expected.FData[PixelPos * 4 + 3] *
+          Served.FData[PixelPos * 4 + 3] / 255;
+      if not LoadServed(Item.Get('url', '')) or (Served.SizeX <> Width) or
+        (Served.SizeY <> Height) or (Served.Depth <> 4) then exit;
+      Result := 0;
+      for PixelPos := 0 to Served.Size - 1 do
+        Result := Max(Result, Abs(Served.FData[PixelPos] -
+          EnsureRange(Round(Expected.FData[PixelPos]), 0, 255)));
+    end;
+
+    function UploadGone(const Id: string): boolean;
+    begin
+      Result := not FileExists(Uploads.UploadsDir + Id + '.png');
+    end;
+
+  begin
+    DefaultCatalogue := TWebUICheckpointCatalogue.Create;
+    try
+      DefaultCatalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Entry := DefaultCatalogue.Recommended('cutout');
+      Check((Entry <> nil) and (Entry.Id = 'rvm-mobilenetv3') and
+        (Entry.Family = csWebUIRVMFamily) and (Entry.LicenceKind = 'open') and
+        (Pos('GPL 3.0', Entry.Licence) > 0) and (Entry.SizeBytes = 15217721) and
+        (Entry.Sources[0].RepoId = 'SJTU-TES/RobustVideoMatting') and
+        (Length(Entry.Sources[0].Revision) = 40) and
+        (Entry.Sources[0].FileNames[0] = 'rvm_mobilenetv3.pth'),
+        'cutout: webui/catalogue recommends RVM MobileNetV3 (family rvm, GPL' +
+        ' 3.0 licence line, one .pth at a pinned revision)');
+    finally
+      DefaultCatalogue.Free;
+    end;
+    Body := CatalogueError(TestCatalogueText(', ' + Format(csRvmEntry, ['r',
+      'R', 'true', 'r', 'main']), '', ''));
+    ErrorText := CatalogueError(TestCatalogueText(', ' + Format(csRvmEntry,
+      ['r', 'R', 'true', 'r', Copy(csPicoRevision, 1, 39) + 'g']), '', ''));
+    Check((Pos('family "rvm" needs "revision": the 40-character commit id',
+      Body) > 0) and (Pos('needs "revision"', ErrorText) > 0) and
+      (CatalogueError(TestCatalogueText(', ' + Format(csRvmEntry, ['r', 'R',
+      'true', 'r', csPicoRevision]), '', '')) = ''),
+      'cutout: the catalogue refuses an rvm entry at "main" and at a revision' +
+      ' that is not 40 hex digits, and takes a full commit id: ' + Body);
+    FixtureFile := ExpandFileName(IncludeTrailingPathDelimiter(ClientDir) +
+      '../../tests/fixtures/tiny_rvm_mobilenetv3.pth');
+    BundledFile := IncludeTrailingPathDelimiter(WebUIDefaultCataloguePath()) +
+      'upscale' + DirectorySeparator + csCAISuperResolutionFileName;
+    if not (FileExists(FixtureFile) and FileExists(BundledFile)) then
+    begin
+      Check(false, 'cutout: the pico RVM fixture ' + FixtureFile + ' and ' +
+        BundledFile + ' exist');
+      exit;
+    end;
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-cutout-%d', [GetProcessID()]);
+    OldCacheDir := HubGetCacheDir;
+    UseTestCacheDir(TempRoot);
+    ForceDirectories(ExtractFileDir(HubLocalPath('test/pico-rvm',
+      'rvm_mobilenetv3.pth', csPicoRevision)));
+    CopyFixture(FixtureFile, HubLocalPath('test/pico-rvm', 'rvm_mobilenetv3.pth',
+      csPicoRevision));
+    SaveBytes(HubLocalPath('test/broken-rvm', 'rvm_mobilenetv3.pth',
+      csPicoRevision), 'not a checkpoint');
+    WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
+    CatDir := TempRoot + '/catalogue/';
+    ForceDirectories(CatDir);
+    CopyFixture(BundledFile, CatDir + csCAISuperResolutionFileName);
+    WriteTextFile(CatDir + 'cutout-test.json', Format('{"version": 1,' +
+      ' "checkpoints": [' +
+      '{"id": "gen-chat", "name": "Gen Chat", "task": "chat", "family":' +
+      ' "chat-engine", "description": "d", "recommended": true, "size_bytes":' +
+      ' 3, "sources": [{"repo": "test/gen-music", "files": ["config.json"]}]},' +
+      '{"id": "gen-speech", "name": "Gen Speech", "task": "speech", "family":' +
+      ' "kokoro", "description": "d", "recommended": true, "size_bytes": 3,' +
+      ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}],' +
+      ' "voices": {"default": "af_heart", "ids": ["af_heart"]}},' +
+      '{"id": "gen-music", "name": "Gen Music", "task": "music", "family":' +
+      ' "musicgen", "description": "d", "recommended": true, "size_bytes": 3,' +
+      ' "sources": [{"repo": "test/gen-music", "files": ["config.json"]}]},' +
+      '{"id": "gen-image", "name": "Gen Image", "task": "image", "family":' +
+      ' "stable-diffusion", "description": "d", "recommended": true,' +
+      ' "size_bytes": 3, "sources": [{"repo": "test/gen-music", "files":' +
+      ' ["config.json"]}]},' +
+      '{"id": "upscale-main", "name": "Enlarge Test", "task": "upscale",' +
+      ' "family": "cai-super-resolution", "description": "d", "recommended":' +
+      ' true, "size_bytes": %d, "sources": [{"bundled_file": "%s"}]}, ' +
+      Format(csRvmEntry, ['pico-rvm', 'Pico RVM', 'true', 'pico-rvm',
+      csPicoRevision]) + ', ' +
+      Format(csRvmEntry, ['broken-rvm', 'Broken RVM', 'false', 'broken-rvm',
+      csPicoRevision]) + ', ' +
+      Format(csRvmEntry, ['missing-rvm', 'Missing RVM', 'false', 'missing-rvm',
+      csPicoRevision]) + ']}',
+      [FileByteCount(BundledFile), csCAISuperResolutionFileName]));
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Served := TNNetVolume.Create;
+    Frame := TNNetVolume.Create;
+    Expected := TNNetVolume.Create;
+    Server := nil;
+    try
+      Catalogue.LoadFromFile(CatDir + 'cutout-test.json');
+      Uploads.RemoveAllFiles();
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      CutoutDir := Server.Store.KindDir('cutout');
+      Server.Start('cutout');
+      Check(Server.Code = 200, 'cutout: GET /api/outputs/cutout answers');
+      Body := Server.Call('GET', '/api/checkpoints/pico-rvm', '');
+      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0,
+        'cutout: GET /api/checkpoints/<id> gives the picture limits: ' +
+        Copy(Body, Pos('"limits"', Body), 120));
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, true));
+      NarrowId := Server.PostUpload(SamplePng(1000, 2, false));
+      ErrorText := Server.Refusal(csWebUICutoutPath, '{}') + '|' +
+        Server.Refusal(csWebUICutoutPath, '{"upload": "nope"}') + '|' +
+        Server.Refusal(csWebUICutoutPath, '{"output": {"kind": "music",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUICutoutPath, '{"output": {"kind": "cutout",' +
+        ' "id": "20200101-000000-000"}}') + '|' +
+        Server.Refusal(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "model": "gen-music"}') + '|' +
+        Server.Refusal(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "model": "missing-rvm"}') + '|' +
+        Server.Refusal(csWebUICutoutPath, '{"upload": "' + NarrowId + '"}');
+      Check((ErrorText = '400 source_missing|404 upload_unknown|400' +
+        ' source_invalid|404 source_unknown|400 wrong_model|409' +
+        ' model_not_downloaded|400 image_shape_not_supported') and
+        not UploadGone(UploadId) and UploadGone(NarrowId),
+        'cutout: the refusals; an upload refused before it is taken stays, a' +
+        ' 1000 x 2 image (no pixel left at ratio 0.48) is refused and deleted: ' +
+        ErrorText);
+
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "name": "person.png"}', 'done');
+      Output := Server.OutputOfJob();
+      Info := nil;
+      if IsDone then
+      begin
+        Info := Output.Objects['info'];
+        FirstId := Output.Get('id', '');
+      end;
+      Check(IsDone and (Info.Get('width', 0) = 44) and
+        (Info.Get('height', 0) = 36) and Info.Get('has_alpha', false) and
+        Info.Get('input_has_alpha', false) and
+        (Info.Get('variant', '') = 'mobilenetv3') and
+        (Info.Get('downsample_ratio', 0.0) = 1) and
+        (Info.Find('elapsed_seconds') is TJSONNumber) and
+        (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "upload", "name" : "person.png" }') and
+        (Output.Get('url', '') = '/files/cutout/' + FirstId + '.png') and
+        (Output.Get('input_url', '') = '/files/cutout/' + FirstId +
+        '.input.png') and (Pos('"Reading the model"', Phases) > 0) and
+        (Pos('"Running on CPU"', Phases) > 0) and
+        (Pos('"Loaded Pico RVM"', Phases) > 0) and
+        (Pos('"Reading the image"', Phases) > 0) and
+        (Pos('"Preparing the model for this size"', Phases) > 0) and
+        (Pos('"Saving the image"', Phases) > 0) and
+        (Pos('Cut Out · person.png', Phases) > 0) and UploadGone(UploadId) and
+        (FilesIn(CutoutDir, '.tmp') = ''),
+        'cutout: a 44 x 36 RGBA upload gives its record, input_url, phases,' +
+        ' title, and the upload is gone: ' + Phases);
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(MaxDiff <= 1, Format('cutout: the served RGBA PNG equals RVM''s' +
+        ' foreground and alpha (Step on a net without shared outputs) times' +
+        ' the input''s alpha, rounded (max |diff| %g)', [MaxDiff]));
+
+      IsDone := RunJob(csWebUICutoutPath, '{"output": {"kind": "cutout",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(IsDone and (Output.Objects['settings'].Objects['source'].AsJSON =
+        '{ "kind" : "cutout", "id" : "' + FirstId + '" }') and
+        Output.Objects['info'].Get('input_has_alpha', false) and
+        (Pos('Reading the model', Phases) = 0) and
+        (Pos('Preparing the model', Phases) = 0) and
+        (Pos('Cut Out · cut-out image', Phases) > 0) and (MaxDiff <= 1) and
+        FileExists(CutoutDir + FirstId + '.png'),
+        Format('cutout: a cutout result is cut out again on the kept net of' +
+        ' its size, equal to a new net from an empty state (max |diff| %g),' +
+        ' its file kept: %s', [MaxDiff, Phases]));
+
+      UploadId := Server.PostUpload(SamplePng(600, 40, false));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId + '"}',
+        'done');
+      Output := Server.OutputOfJob();
+      MaxDiff := 99;
+      if IsDone then MaxDiff := ReferenceMaxDiff(Output);
+      Check(IsDone and (Abs(Output.Objects['info'].Get('downsample_ratio',
+        0.0) - 0.8) < 1e-9) and (Pos('Reading the model', Phases) = 0) and
+        (Pos('"Preparing the model for this size"', Phases) > 0) and
+        (MaxDiff <= 1) and UploadGone(UploadId),
+        Format('cutout: a 600 x 40 picture rebuilds the net from the open' +
+        ' checkpoint (ratio 0.8, the refiner) and equals a new net (max' +
+        ' |diff| %g): %s', [MaxDiff, Phases]));
+
+      IsDone := RunJob(csWebUIUpscalePath, '{"output": {"kind": "cutout",' +
+        ' "id": "' + FirstId + '"}}', 'done');
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 88) and
+        Output.Objects['info'].Get('has_alpha', false) and
+        (Pos('"Unloaded Pico RVM"', Phases) > 0) and
+        (Pos('Enlarge · cut-out image', Phases) > 0),
+        'cutout: Image Enlarge takes a cutout result (44 x 36 -> 88 x 72, alpha' +
+        ' kept): ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(5, 3, false));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId + '"}',
+        'done');
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output.Objects['info'].Get('width', 0) = 5) and
+        (Output.Objects['info'].Get('height', 0) = 3) and
+        not Output.Objects['info'].Get('input_has_alpha', true) and
+        (Pos('"Reading the model"', Phases) > 0) and UploadGone(UploadId),
+        'cutout: a 5 x 3 image is cut out, after Image Enlarge the model is' +
+        ' read again: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(8, 8, false));
+      IsDone := RunJob(csWebUICutoutPath, '{"upload": "' + UploadId +
+        '", "model": "broken-rvm"}', 'failed');
+      Check(IsDone and (Pos('Broken RVM could not be loaded', Phases) > 0) and
+        UploadGone(UploadId) and (FilesIn(CutoutDir, '.tmp') = ''),
+        'cutout: a model file that is no checkpoint fails the load with its' +
+        ' sentence, and the upload is gone: ' + Phases);
+
+      UploadId := Server.PostUpload(SamplePng(44, 36, false));
+      Server.Handler.Options.TestStepDelayMs := 300;
+      JobId := Server.Submit(csWebUICutoutPath, '{"upload": "' + UploadId + '"}');
+      Server.WaitJob(JobId, 'running', 5000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 10000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and UploadGone(UploadId) and (FilesIn(CutoutDir, '.tmp') = ''),
+        'cutout: Stop ends the job cancelled, no temporary file, the upload gone');
+    finally
+      Server.Free;
+      Expected.Free;
+      Frame.Free;
+      Served.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      HubSetCacheDir(OldCacheDir);
+      RemoveTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -8842,6 +9169,7 @@ begin
     if ClientDir <> '' then UpscaleChecks(ClientDir);
     if ClientDir <> '' then ImageEditChecks(ClientDir);
     if ClientDir <> '' then TranscribeChecks(ClientDir);
+    if ClientDir <> '' then CutoutChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

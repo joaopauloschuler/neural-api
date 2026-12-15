@@ -48,11 +48,11 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..5] of string = ('chat', 'speech', 'music', 'image',
-    'upscale', 'transcribe');
+  csWebUITaskNames: array[0..6] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe', 'cutout');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true, true);
+    false, false, false, true, true, true);
   // "licence_kind" values of a version 2 catalogue file.
   csWebUILicenceKinds: array[0..3] of string = ('open', 'non-commercial',
     'research', 'other');
@@ -92,6 +92,8 @@ const
   csWebUICAISuperResolutionFamily = 'cai-super-resolution';
   // The catalogue "family" of the Transcribe feature (uwebuitranscribe).
   csWebUIWhisperFamily = 'whisper';
+  // The catalogue "family" of the Cut Out feature (uwebuicutout).
+  csWebUIRVMFamily = 'rvm';
   // Image requests (POST /api/image checks them; "limits" sends them).
   csWebUIImageMaxPromptChars = 1000;
   // The largest side of a size preset of an entry whose family is not an
@@ -838,16 +840,27 @@ begin
     (Node.AsFloat <= High) and ((not IsWhole) or (Frac(Node.AsFloat) = 0));
 end;
 
+// True for a full Git commit id: 40 hexadecimal digits.
+function IsWebUICommitId(const Text: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := Length(Text) = 40;
+  for CharPos := 1 to Length(Text) do
+    if not (Text[CharPos] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+      Result := false;
+end;
+
 const
   // The "family" values of each task (the loaders of the features) and the
   // source kind each family needs: csBundledSourceField, or '' for Hub sources.
-  csWebUITaskFamilies: array[0..6, 0..2] of string = (
+  csWebUITaskFamilies: array[0..7, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
     ('image', csWebUIQwenImageFamily, ''),
     ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
-    ('transcribe', csWebUIWhisperFamily, ''));
+    ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''));
 
 function WebUITaskFamiliesText(const Task: string): string;
 var
@@ -2295,6 +2308,13 @@ var
     if IsWebUIBundledFamily(Entry.Family) and not Entry.IsBundled() then
       Fail(Format('family "%s" needs one "%s" source.', [Entry.Family,
         csBundledSourceField]));
+    // RVM's makers publish on GitHub only: the Hub copy is someone else's, so
+    // the entry names the commit whose bytes were compared with the release.
+    if Entry.Family = csWebUIRVMFamily then
+      for SourcePos := 0 to High(Entry.Sources) do
+        if not IsWebUICommitId(Entry.Sources[SourcePos].Revision) then
+          Fail(Format('family "%s" needs "revision": the 40-character commit' +
+            ' id of the Hugging Face repository.', [csWebUIRVMFamily]));
     ReadVoices(EntryObject);
     if (Entry.Task = 'speech') and (Entry.DefaultVoice = '') then
       Fail('a "speech" entry needs the field "voices".');

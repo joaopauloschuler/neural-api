@@ -22,6 +22,7 @@ them too. The request checks every route passes are in
 - [Image Enlarge](#image-enlarge)
 - [Image Edit](#image-edit)
 - [Transcribe](#transcribe)
+- [Cut Out](#cut-out)
 - [Debug](#debug)
 
 ## Conventions
@@ -134,7 +135,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -667,7 +668,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`; another kind is 404.
+`transcript`, `cutout`; another kind is 404.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -698,7 +699,8 @@ and an output a job still writes, are 404.
 sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
-an edited image: `"input_url": "/files/image/<id>.input.png"`). `DELETE`, the
+an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
+input: `"input_url": "/files/cutout/<id>.input.png"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
 
@@ -1101,7 +1103,7 @@ reload this model, `EngineSettingKinds` is empty). Body, one source:
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
  "model": "cai-super-resolution-2x"}                            // optional
-{"output": {"kind": "image" | "upscale", "id": "<output id>"}, "model": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "model": "..."}
 ```
 
 `model` absent or null: the recommended `upscale` entry. `name` is the file
@@ -1109,7 +1111,8 @@ name the user chose, for display only (1 to 255 characters once trimmed, no
 control characters or text-direction marks); it is recorded with an upload
 source and is never used as a file name. Answer: `{"now_ms", "job"}`, a
 compute job of kind `upscale` titled "Enlarge · <name>" ("Enlarge · image
-from Image" and "Enlarge · enlarged image" for an output source). Refusals
+from Image", "Enlarge · enlarged image" and "Enlarge · cut-out image" for an
+output source). Refusals
 (`error.code`), checked in this order:
 
 | Status | `code` | When |
@@ -1117,7 +1120,7 @@ from Image" and "Enlarge · enlarged image" for an output source). Refusals
 | 400 / 404 / 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "image enlarge model" |
 | 400 | `name_invalid` | `name` is not a usable display name |
 | 400 | `source_missing` | neither `upload` nor `output`, or both |
-| 400 | `source_invalid` | `output` is not `{"kind": "image" or "upscale", "id"}`, or `upload` is not a text |
+| 400 | `source_invalid` | `output` is not `{"kind": "image", "upscale" or "cutout", "id"}`, or `upload` is not a text |
 | 404 | `source_unknown` | no such output: "This image was deleted. Choose another image." |
 | 404 | `upload_unknown` | no such waiting upload: "This image is no longer on this computer. Choose the image again." |
 | 400 | `image_too_large` | more than 4,194,304 pixels (2048 × 2048) or a side above 4,096 (the upload store's sentence, in pixels) |
@@ -1167,7 +1170,8 @@ source output's PNG, copied; the uploaded bytes are never served). The item:
 ```
 
 `settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
-"upscale", "id"}` (an output enlarged again). The newest 200 are kept.
+"upscale" | "cutout", "id"}` (an output enlarged again, or a Cut Out
+result). The newest 200 are kept.
 Failures (job `error`): an image that cannot be read; "This computer ran out
 of memory while enlarging the image. Choose a smaller image."; a damaged or
 other model file ("<name> could not be loaded (the file holds another
@@ -1195,7 +1199,7 @@ again. Body, one source exactly as Image Enlarge takes it, plus the fields of
  "prompt": "Make the red ball blue",                            // required
  "model": "qwen-image-2.1", "negative_prompt": "...",           // optional
  "steps": 40, "guidance": 1, "seed": 42}                        // optional
-{"output": {"kind": "image" | "upscale", "id": "<output id>"}, "prompt": "..."}
+{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "prompt": "..."}
 ```
 
 `model` absent or null: the recommended `image` entry when it can edit, else
@@ -1276,7 +1280,7 @@ then default of 18 steps; a request without `steps` now runs 40.)
 
 `settings` are the checked request (`prompt`, and `negative_prompt`, `steps`,
 `guidance`, `seed` when sent) with `source` (`{"kind": "upload", "name"?}` or
-`{"kind": "image" | "upscale", "id"}`); a text-to-image record has no
+`{"kind": "image" | "upscale" | "cutout", "id"}`); a text-to-image record has no
 `source`, which is how the page tells the two apart. `info` is that of
 `POST /api/image` (no sampler fields: Qwen-Image has none) plus
 `input_width` and `input_height`, the source as read.
@@ -1455,6 +1459,120 @@ other features.
    `info.preview` (the whole text from `url`). "Reuse settings" sets the
    model and the language; the sound is not kept, so the user chooses the
    file again.
+
+## Cut Out
+
+### `POST /api/cutout`
+
+Cut Out: removes the background of a picture with Robust Video Matting (RVM,
+`server/uwebuicutout.pas`), on the CPU (the graphics-card setting does not
+apply; `EngineSettingKinds` is empty). RVM is trained on people: other
+subjects may come out wrong. Body, one source, exactly as Image Enlarge:
+
+```jsonc
+{"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "model": "rvm-mobilenetv3"}                                    // optional
+{"output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}, "model": "..."}
+```
+
+`model` absent or null: the recommended `cutout` entry. No other setting.
+Answer: `{"now_ms", "job"}`, a compute job of kind `cutout` titled "Cut Out
+· <name>" ("Cut Out · image from Image", "Cut Out · enlarged image", "Cut
+Out · cut-out image" for an output source). Refusals (`error.code`), in this
+order: the model (`invalid_model`, `unknown_model`, `wrong_model`,
+`model_not_downloaded`, with "cut out model"), then the source as Image
+Enlarge (`name_invalid`, `source_missing`, `source_invalid`,
+`source_unknown`, `upload_unknown`, `image_too_large`), then:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `image_shape_not_supported` | a side would be 0 pixels at the downsample ratio below (`IsRVMFrameTooNarrow`: `RVMDownsampledSize` of `neural/neuralpretrained.pas`, the rule `BuildRVM` applies; it happens only above 512 pixels on the longest side, when that side is more than 480 times the shortest): "This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first." The upload is deleted. |
+
+`limits` of `GET /api/checkpoints/<id>`: `{"side_max": 4096, "pixels_max":
+4194304, "upload_bytes_max": 33554432}` (the upload store's picture limits,
+`UploadedImageLimitsJSON`). The shape rule is not a limit the page checks:
+the page shows the refusal's sentence.
+
+Phases: the load adds `Loading <name>`, `Reading the model` (the file is
+opened and its tensor shapes are checked: an RVM MobileNetV3 or ResNet-50
+checkpoint), `Running on CPU`, `Loaded <name>`; each request adds `Reading the
+image`, `Preparing the model for this size` (when no net of the picture's
+size is kept: the net is built for one size, from the open file without
+parsing it again), and `Saving the image`. Progress: one pass of the net, so `detail`
+"Cutting out" with no fraction (`fraction` -1, `step` 0 of `step_count` 1)
+until it ends; `generating_started_ms` is set when the pass starts. Stop is
+checked before the image is read, before the net is built and before the
+pass; the pass itself is not interrupted.
+
+How it computes (as `examples/VideoMatting` with one frame): the picture's
+RGB in [0, 1] goes through `TRVMMatting.Step` with an empty recurrent state
+(`ResetState`); the downsample ratio is `RVMDefaultDownsampleRatio`
+(`neural/neuralpretrained.pas`, the example's default): 1 up to 512 pixels on
+the longest side, else 480 / longest side, and above 512 the
+guided-filter refiner brings the matte back to full size. The output is RVM's
+foreground colours and its alpha (the example's `_rgba.png`), × 255; when the
+input has transparency its alpha multiplies RVM's.
+
+Memory between requests (`TWebUIRVMMatter`): the open checkpoint (a file
+handle and its tensor table; the weights are read into a net only when one is
+built) and its config. After a picture of at most 512 pixels on its longest
+side, the net of that size is kept too: its weights and the outputs of the
+layers that cannot share memory (`CanShareHostOutput` false, among them the
+frame and the four state inputs, the GRU cells and the depthwise
+convolutions); the net shares the other outputs by liveness
+(`ShareHostOutputsByLiveness`) and frees them after the picture
+(`ReleaseHostOutputs`). After a larger picture the net is freed: its refiner
+keeps full-size outputs that do not share. The sizes were not measured.
+
+Output: `<id>.png` in `outputs/cutout/` (RGBA, the input's size) and the
+decoded input beside it, `<id>.input.png`, as Image Enlarge. The item:
+
+```json
+{"id": "20261215-023726-811", "kind": "cutout", "file": "20261215-023726-811.png",
+ "url": "/files/cutout/20261215-023726-811.png",
+ "input_url": "/files/cutout/20261215-023726-811.input.png",
+ "companions": {"input": "20261215-023726-811.input.png"},
+ "checkpoint": {"id": "rvm-mobilenetv3", "name": "Robust Video Matting MobileNetV3"},
+ "settings": {"source": {"kind": "image", "id": "20261215-023718-135"}},
+ "info": {"width": 256, "height": 256, "has_alpha": true,
+   "input_has_alpha": false, "variant": "mobilenetv3",
+   "downsample_ratio": 1.0, "elapsed_seconds": 1.13}}
+```
+
+`settings.source` is `{"kind": "upload", "name"?}` or `{"kind": "image" |
+"upscale" | "cutout", "id"}`. `has_alpha` is always true; `input_has_alpha`
+says whether the input had transparency; `variant` is the checkpoint's
+backbone. The newest 200 are kept. A `cutout` result is a source for Image
+Enlarge and Image Edit too. Failures (job `error`): an image that cannot be
+read; "This computer ran out of memory while cutting out the image. Choose a
+smaller image."; another failure of the pass "The image could not be cut out
+(<reason>). Choose another image and try again."; a damaged or other model
+file, also when it fails while the net is built for a new size, "<name> could
+not be loaded (<reason>). ..." as the other features.
+
+**What the page must do** (the words are in
+[`../DESIGN.md`](../DESIGN.md#cut-out-planned)):
+
+1. Add `cutout` to the task lists of the page (`client/js/checkpoints.js`
+   `TASKS`, `CHOICE_TASKS` if the screen gets a model choice, and the Models
+   screen's counts and labels: "Cut Out", "Remove the background of an
+   image."); until then an RVM entry of the catalogue reaches code that has
+   no `cutout` key. Add `cutout` to the output kinds the page lists.
+2. Take `limits` from `GET /api/checkpoints/<id>`: check `side_max`,
+   `pixels_max` and `upload_bytes_max` before sending; a picture that is
+   too narrow gets the server's refusal sentence.
+3. Let the user choose a picture (drop, paste, Choose) as Image Enlarge does
+   (the shared picture choice), or press Cut Out on an Image, Image Enlarge or
+   Cut Out result (`{"output": {"kind", "id"}}`); for a file convert it to
+   PNG, `POST /api/uploads`, then `POST /api/cutout` with the upload id and
+   the file name as `name`.
+4. Follow the job as the other features (phases, Stop); during "Cutting out"
+   show a busy bar, not a fraction (there is none).
+5. Show the result over a checkerboard (it is transparent) with the input
+   (`input_url`) in Image Enlarge's before/after view, Download (`url`, a
+   PNG), Delete, and Enlarge or Edit on the result. Say once on the screen
+   that the model is made for people.
+6. "Recent cut-outs": the gallery of `GET /api/outputs/cutout`.
 
 ## Debug
 

@@ -491,7 +491,11 @@
   // The search box is written only where the code changes the search (routes, Clear filters).
   function renderTools() {
     byId('checkpoints-sort').value = filters.sort;
-    byId('checkpoints-task-' + filters.task).checked = true;
+    // A task without a filter button yet (cutout) leaves the buttons as they are.
+    var taskButton = byId('checkpoints-task-' + filters.task);
+    if (taskButton) {
+      taskButton.checked = true;
+    }
     byId('checkpoints-downloaded-only').checked = filters.downloadedOnly;
     var fitsBox = byId('checkpoints-fits');
     var isRamUnknown = webui.system !== null && !hasTotalRam();

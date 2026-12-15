@@ -140,19 +140,6 @@ begin
       ' or ' + csRVMFastGuidedFilter);
 end;
 
-// The RVM README "portrait" column: 1 up to 512x512, 0.375 at 1280x720, 0.25
-// at 1920x1080, 0.125 at 4K, i.e. the longest side becomes about 480 px.
-function DefaultRatio(FrameWidth, FrameHeight: integer): double;
-var
-  LongestSide: integer;
-begin
-  LongestSide := Max(FrameWidth, FrameHeight);
-  if LongestSide <= 512 then
-    Result := 1
-  else
-    Result := 480 / LongestSide;
-end;
-
 // Matte (W, H, 4) in [0,1] -> RGBA 0..255 and the green-screen RGB 0..255.
 procedure ComposeOutputs(Matte, RGBA, Green: TNNetVolume);
 var
@@ -212,7 +199,7 @@ var
     if Opt.Ratio > 0 then
       Ratio := Opt.Ratio
     else
-      Ratio := DefaultRatio(NetWidth, NetHeight);
+      Ratio := RVMDefaultDownsampleRatio(NetWidth, NetHeight);
     StartTime := Now();
     Matting := TRVMMatting.Create(BuildRVMFromSafeTensors(Opt.ModelFile,
       NetWidth, NetHeight, Ratio, Config, {pTrainable=}false, Opt.Refiner,

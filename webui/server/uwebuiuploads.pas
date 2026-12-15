@@ -46,7 +46,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, FPImage, fphttpserver, neuralchathttp,
-  neuralvolume, uwebuihttp, uwebuioutputs;
+  neuralvolume, uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuioutputs;
 
 const
   csWebUIUploadsFolder = 'uploads';
@@ -264,8 +264,8 @@ type
     IsUpload: boolean;
   end;
 
-// "name" and "upload" or "output" ({"kind": "image"|"upscale", "id"}) of a
-// request into Settings.source; takes the upload last (see API.md, Uploads).
+// "name" and "upload" or "output" ({"kind": "image"|"upscale"|"cutout", "id"})
+// of a request into Settings.source; takes the upload last (API.md, Uploads).
 function CheckImageSourceRequest(RequestObject: TJSONObject;
   Outputs: TWebUIOutputStore; Uploads: TWebUIUploadStore; const ActionWord,
   ButtonName: string; Settings: TJSONObject; out Source: TWebUISourceFile;
@@ -279,6 +279,9 @@ function CheckAudioSourceRequest(RequestObject: TJSONObject;
   out Status: integer; out ErrorCode, ErrorText: string): boolean;
 // The two sentences of an upload of Kind that is not waiting (any more).
 function UploadNotHereText(Kind: TWebUIUploadKind): string;
+// A job title's text for Settings.source of CheckImageSourceRequest: the
+// upload's name, or what made the output ('enlarged image').
+function ImageSourceTitleText(Source: TJSONObject): string;
 // The source CheckImageSourceRequest or CheckAudioSourceRequest put into
 // Settings, taken out of it.
 function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
@@ -289,11 +292,59 @@ procedure DeleteSourceUpload(const Source: TWebUISourceFile);
 procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
   const InputName: string);
 
+type
+  // A job whose input is one picture of CheckImageSourceRequest (Image Enlarge,
+  // Cut Out): the input stays beside the output, the upload goes when it ends.
+  TWebUIImageSourceJob = class(TWebUIGenerateJob)
+  private
+    FSource: TWebUISourceFile;
+  protected
+    // ReadImageSource into the "input" companion, split into Color (W, H, 3)
+    // and Alpha (W, H, 1) of 0..255; HasAlpha when a pixel is not opaque.
+    procedure ReadSplitImageSource(Color, Alpha: TNNetVolume;
+      out HasAlpha: boolean);
+    procedure Finished(); override;
+  public
+    // ASettings carries the source (CheckImageSourceRequest); the
+    // constructor takes its file out (TakeSourceFileSettings).
+    constructor Create(const AKind, ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer);
+    destructor Destroy; override;
+  end;
+
+  // POST <Endpoint> {"upload" | "output", "name"?, "model"?} of Task: the
+  // model, then the source, then CheckSourceShape; the job titled
+  // "<TitlePrefix> · <ImageSourceTitleText>". The stores are not owned.
+  TWebUIImageSourceFeature = class(TWebUIGenerateFeature)
+  protected
+    FUploads: TWebUIUploadStore;
+    FTask, FModelWord, FActionWord, FButtonName, FTitlePrefix: string;
+    // A refusal of a picture size the upload limits allow; true: accepted.
+    function CheckSourceShape(Width, Height: int64; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean; virtual;
+    // The feature's job for the checked request, titled Title.
+    function CreateSourceJob(const Title: string; Entry: TWebUICheckpointEntry;
+      Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
+    function CheckRequest(RequestObject: TJSONObject;
+      out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+    function CreateJob(Entry: TWebUICheckpointEntry;
+      Settings: TJSONObject): TWebUIGenerateJob; override;
+  public
+    // ModelWord names the model in refusals ('image enlarge model'); ActionWord
+    // and ButtonName are the source sentences' ('enlarge', 'Enlarge').
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore; const AEndpoint,
+      ATask, AModelWord, AActionWord, AButtonName, ATitlePrefix: string);
+  end;
+
 implementation
 
 uses
   Math, zbase, zinflate, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadPNM, FPReadPCX,
-  FPWritePNG, neuraldatasets, uwebuisettings, uwebuicheckpoints, uwebuijobs;
+  FPWritePNG, neuraldatasets, neuralimageresize, uwebuisettings;
 
 type
   // TFPReaderPCX without the leak of its line buffer when the file is bad.
@@ -1704,7 +1755,7 @@ const
   csOutputDeletedText = 'This image was deleted. Choose another image.';
   csSourceFileField = '_source_file';
   csSourceIsUploadField = '_source_is_upload';
-  csImageSourceKinds: array[0..1] of string = ('image', 'upscale');
+  csImageSourceKinds: array[0..2] of string = ('image', 'upscale', 'cutout');
 
 // image_too_large for a Width x Height beyond the upload limits; true when it fits.
 function CheckImageSourceSize(Width, Height: int64; out Status: integer;
@@ -1815,9 +1866,9 @@ begin
     if not ((KindNode is TJSONString) and (IdNode is TJSONString) and
       IsStringInList(KindNode.AsString, csImageSourceKinds) and
       IsWebUIOutputId(IdNode.AsString)) then
-      Exit(WebUIRefuse(400, 'source_invalid', '"output" must be {"kind":' +
-        ' "image" or "upscale", "id": "<output id>"}. Choose the image' +
-        ' again.', Status, ErrorCode, ErrorText));
+      Exit(WebUIRefuse(400, 'source_invalid', '"output" must be {"kind": ' +
+        WebUIListText(csImageSourceKinds, true, ' or ') + ', "id": "<output' +
+        ' id>"}. Choose the image again.', Status, ErrorCode, ErrorText));
     Kind := KindNode.AsString;
     Id := IdNode.AsString;
     Item := Outputs.ItemJSON(Kind, Id);
@@ -1883,6 +1934,17 @@ begin
   if NameNode <> nil then SourceObject.Add('name', Trim(NameNode.AsString));
   AddSourceSettings(Settings, SourceObject, Source);
   Result := true;
+end;
+
+function ImageSourceTitleText(Source: TJSONObject): string;
+var
+  Kind: string;
+begin
+  Kind := Source.Get('kind', '');
+  if Kind = 'upload' then Result := Source.Get('name', 'image')
+  else if Kind = 'image' then Result := 'image from Image'
+  else if Kind = 'cutout' then Result := 'cut-out image'
+  else Result := 'enlarged image';
 end;
 
 function TakeSourceFileSettings(Settings: TJSONObject): TWebUISourceFile;
@@ -1961,6 +2023,102 @@ begin
   except
     on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
   end;
+end;
+
+{ TWebUIImageSourceJob }
+
+constructor TWebUIImageSourceJob.Create(const AKind, ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  FSource := TakeSourceFileSettings(ASettings);
+  inherited Create(AKind, ATitle, ACatalogue, ASlot, AStore, AEntry,
+    ASettings, 'png', AStepDelayMs);
+  AddCompanion('input', 'input.png');
+end;
+
+destructor TWebUIImageSourceJob.Destroy;
+begin
+  // A job freed without running (the job system was stopping).
+  DeleteSourceUpload(FSource);
+  inherited Destroy;
+end;
+
+procedure TWebUIImageSourceJob.Finished();
+begin
+  DeleteSourceUpload(FSource);
+end;
+
+procedure TWebUIImageSourceJob.ReadSplitImageSource(Color, Alpha: TNNetVolume;
+  out HasAlpha: boolean);
+var
+  Image: TNNetVolume;
+begin
+  Image := TNNetVolume.Create;
+  try
+    ReadImageSource(FSource, Image, CompanionTempName('input.png'));
+    SplitColorAndAlpha(Image, Color, Alpha);
+  finally
+    Image.Free;
+  end;
+  HasAlpha := Alpha.GetMin() < 255;
+end;
+
+{ TWebUIImageSourceFeature }
+
+constructor TWebUIImageSourceFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore; const AEndpoint,
+  ATask, AModelWord, AActionWord, AButtonName, ATitlePrefix: string);
+begin
+  inherited Create(ACatalogue, AStore, AEndpoint);
+  FUploads := AUploads;
+  FTask := ATask;
+  FModelWord := AModelWord;
+  FActionWord := AActionWord;
+  FButtonName := AButtonName;
+  FTitlePrefix := ATitlePrefix;
+end;
+
+function TWebUIImageSourceFeature.CheckSourceShape(Width, Height: int64;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := true;
+end;
+
+function TWebUIImageSourceFeature.CheckRequest(RequestObject: TJSONObject;
+  out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Source: TWebUISourceFile;
+  Width, Height: int64;
+begin
+  Settings := nil;
+  if not FindGenerateEntry(FCatalogue, RequestObject, FTask, FModelWord, Entry,
+    Status, ErrorCode, ErrorText) then
+    Exit(false);
+  Settings := TJSONObject.Create;
+  // Last: it takes the upload.
+  Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
+    FActionWord, FButtonName, Settings, Source, Width, Height, Status,
+    ErrorCode, ErrorText);
+  if Result and not CheckSourceShape(Width, Height, Status, ErrorCode,
+    ErrorText) then
+  begin
+    DeleteSourceUpload(Source);
+    Result := false;
+  end;
+  if not Result then FreeAndNil(Settings);
+end;
+
+function TWebUIImageSourceFeature.CreateJob(Entry: TWebUICheckpointEntry;
+  Settings: TJSONObject): TWebUIGenerateJob;
+begin
+  Result := CreateSourceJob(WebUIJobTitle(FTitlePrefix, ImageSourceTitleText(
+    TJSONObject(Settings.Objects['source']))), Entry, Settings);
 end;
 
 end.

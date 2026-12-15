@@ -7,17 +7,19 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe'];
+  // cutout has no screen yet: the Models screen lists its models only.
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout'];
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
     transcribe: 'transcribe' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
-    transcribe: 'Transcribe' };
+    transcribe: 'Transcribe', cutout: 'Cut Out' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
     music: 'Music needs a model',
     image: 'Image needs a model',
-    transcribe: 'Transcribe needs a model'
+    transcribe: 'Transcribe needs a model',
+    cutout: 'Cut Out needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
   // memory; Image Enlarge has one model and no settings.
@@ -36,7 +38,7 @@
   var RECENT_COUNT = 5;
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
-    transcribe: 'transcription' };
+    transcribe: 'transcription', cutout: 'cut out' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // Below this many bytes on disk a count would read "0 MB".
   var HALF_MB = 512 * 1024;
@@ -1055,7 +1057,9 @@
 
   function start() {
     store.subscribe(renderHomeTiles);
-    TASKS.forEach(attachPanel);
+    TASKS.filter(function (task) {
+      return SCREEN_OF_TASK[task];
+    }).forEach(attachPanel);
     CHOICE_TASKS.forEach(attachChoice);
     CHOICE_TASKS.forEach(attachSwapNote);
     document.addEventListener('webui:server-restart', function () {

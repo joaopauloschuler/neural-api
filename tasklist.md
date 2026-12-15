@@ -5808,6 +5808,24 @@ patches named below were never applied to this tree.
       8.55 s clip (Colab L4 VM, 2026-12-14). Whisper has no language
       detection in the library either; the web UI's own is in
       `webui/server/uwebuitranscribe.pas`.
+- [ ] Stable Diffusion 1.5 at 256 x 256 with the default sampler drew
+      horizontal stripes (a dim figure in one corner) for "a portrait photo
+      of a person standing in front of a wall" (Colab L4, 2026-12-15). Not
+      looked into.
+- [ ] Cut Out (RVM MobileNetV3, `POST /api/cutout`) has had no real run on a
+      picture of a person: its one run had the striped picture above as
+      source.
+- [ ] `neural/neuraltorchbin.pas` trusts sizes read from the file before it
+      allocates: the entry count in `ParseZipDirectory` (about 544), the
+      size in `ReadZipEntry` (about 672), the memo index in `MemoPut` (about
+      782), the tensor shape products and `QWord(StorageNumel) * ElemSize`
+      (about 1323 to 1369) are not checked for negative values or overflow,
+      and `RVMDim` (`neural/neuralpretrained.pas`, about 124663) truncates an
+      Int64. A crafted checkpoint can force allocations of many GB. The web
+      UI's pinned revisions fix the bytes it downloads (found by reading,
+      2026-12-15).
+- [ ] A Cut Out result used as the source of Image Enlarge or Image edit
+      carries RVM's colour estimate under its transparent pixels.
 
 ### Open items from the code reviews of the web UI (2026-12-14)
 
