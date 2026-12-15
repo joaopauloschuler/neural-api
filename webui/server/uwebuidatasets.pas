@@ -239,6 +239,9 @@ function DatasetLimitsJSON(): TJSONObject;
 // (W, H, 3 of 0..255), shrunk to a longest side of MaxSide when larger.
 procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
   Picture: TNNetVolume; out Format: string);
+// Picture (W, H, 3 of 0..255) shrunk as the store keeps it: bilinear into
+// whole values, aspect kept, a longest side of at most MaxSide.
+procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
 // Positions 0..Count-1 in an order that depends on Seed only.
 function ShuffledPositions(Count: integer; Seed: int64): TIntegerDynArray;
 
@@ -409,7 +412,6 @@ procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
 var
   Image: TFPMemoryImage;
   ImageFormat: TWebUIImageFormat;
-  LongSide: integer;
 begin
   Image := DecodeUploadedImage(Data, csWebUIMaxUploadSide,
     csWebUIMaxUploadPixels, ImageFormat);
@@ -419,7 +421,13 @@ begin
   finally
     Image.Free;
   end;
-  MaxSide := Min(MaxSide, csWebUIMaxDatasetPictureSide);
+  ShrinkDatasetPicture(Picture, Min(MaxSide, csWebUIMaxDatasetPictureSide));
+end;
+
+procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
+var
+  LongSide: integer;
+begin
   LongSide := Max(Picture.SizeX, Picture.SizeY);
   if LongSide > MaxSide then
     ResizeImagePIL(Picture, Picture,

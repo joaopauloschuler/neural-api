@@ -92,23 +92,20 @@ type
     FTileCount: integer;
     procedure TileStep(TileIndex, TileCount: integer);
   protected
-    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
-      TWebUILoadedCheckpoint; override;
+    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
+      override;
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
-    constructor Create(const ATitle: string;
+    constructor CreateForSource(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-      ASettings: TJSONObject; AStepDelayMs: integer);
+      ASettings: TJSONObject; AStepDelayMs: integer); override;
   end;
 
   // POST /api/upscale. The catalogue and the stores are not owned.
   TWebUIUpscaleFeature = class(TWebUIImageSourceFeature)
-  protected
-    function CreateSourceJob(const Title: string; Entry: TWebUICheckpointEntry;
-      Settings: TJSONObject): TWebUIGenerateJob; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
@@ -252,41 +249,28 @@ end;
 
 { TWebUIUpscaleJob }
 
-constructor TWebUIUpscaleJob.Create(const ATitle: string;
+constructor TWebUIUpscaleJob.CreateForSource(const ATitle: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create('upscale', ATitle, ACatalogue, ASlot, AStore, AEntry,
-    ASettings, AStepDelayMs);
+  inherited Create('upscale', ATitle, TWebUIUpscaleCheckpoint, ACatalogue,
+    ASlot, AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'enlarging the image';
   FSmallerText := 'Choose a smaller image.';
 end;
 
-function TWebUIUpscaleJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
-  TWebUILoadedCheckpoint;
-var
-  Upscaler: TWebUIUpscaler;
-  Loaded: TWebUIUpscaleCheckpoint;
+function TWebUIUpscaleJob.CreateSession(const Local: TWebUICheckpointLocal):
+  TObject;
 begin
-  AddPhase('Reading the model');
   try
-    Upscaler := CreateWebUIUpscaler(Local.Entry);
+    Result := CreateWebUIUpscaler(Local.Entry);
   except
     on E: EOutOfMemory do raise;
     on E: Exception do
       raise EWebUIOutputError.Create(BundledLoadFailureText(Local.Entry,
         E.Message));
   end;
-  AddPhase('Running on CPU');
-  try
-    Loaded := TWebUIUpscaleCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
-  except
-    Upscaler.Free;
-    raise;
-  end;
-  Loaded.Session := Upscaler;
-  Result := Loaded;
 end;
 
 procedure TWebUIUpscaleJob.TileStep(TileIndex, TileCount: integer);
@@ -364,16 +348,9 @@ end;
 constructor TWebUIUpscaleFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
   AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
 begin
-  inherited Create(ACatalogue, AStore, AUploads, csWebUIUpscalePath, 'upscale',
-    'image enlarge model', 'enlarge', 'Enlarge', 'Enlarge');
-end;
-
-function TWebUIUpscaleFeature.CreateSourceJob(const Title: string;
-  Entry: TWebUICheckpointEntry; Settings: TJSONObject): TWebUIGenerateJob;
-begin
-  Result := TWebUIUpscaleJob.Create(Title, FCatalogue,
-    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-    Handler.Options.TestStepDelayMs);
+  inherited Create(ACatalogue, AStore, AUploads, TWebUIUpscaleJob,
+    csWebUIUpscalePath, 'upscale', 'image enlarge model', 'enlarge', 'Enlarge',
+    'Enlarge');
 end;
 
 initialization

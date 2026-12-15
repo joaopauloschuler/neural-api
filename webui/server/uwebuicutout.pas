@@ -74,16 +74,16 @@ type
   // Cuts the subject of the source picture out into an RGBA PNG.
   TWebUICutoutJob = class(TWebUIImageSourceJob)
   protected
-    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
-      TWebUILoadedCheckpoint; override;
+    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
+      override;
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
-    constructor Create(const ATitle: string;
+    constructor CreateForSource(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-      ASettings: TJSONObject; AStepDelayMs: integer);
+      ASettings: TJSONObject; AStepDelayMs: integer); override;
   end;
 
   // POST /api/cutout. The catalogue and the stores are not owned.
@@ -92,16 +92,11 @@ type
     // image_shape_not_supported when IsRVMFrameTooNarrow.
     function CheckSourceShape(Width, Height: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; override;
-    function CreateSourceJob(const Title: string; Entry: TWebUICheckpointEntry;
-      Settings: TJSONObject): TWebUIGenerateJob; override;
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
   end;
 
-// {"side_max", "pixels_max", "upload_bytes_max"} of a cutout entry: the
-// upload store's picture limits.
-function CutoutLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // True when RVMDefaultDownsampleRatio leaves a side of Width x Height at 0 px.
 function IsRVMFrameTooNarrow(Width, Height: integer): boolean;
 
@@ -109,11 +104,6 @@ implementation
 
 uses
   neuraldatasets;
-
-function CutoutLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
-begin
-  Result := UploadedImageLimitsJSON();
-end;
 
 function IsRVMFrameTooNarrow(Width, Height: integer): boolean;
 var
@@ -184,38 +174,25 @@ end;
 
 { TWebUICutoutJob }
 
-constructor TWebUICutoutJob.Create(const ATitle: string;
+constructor TWebUICutoutJob.CreateForSource(const ATitle: string;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
-  inherited Create('cutout', ATitle, ACatalogue, ASlot, AStore, AEntry,
-    ASettings, AStepDelayMs);
+  inherited Create('cutout', ATitle, TWebUIRVMCheckpoint, ACatalogue, ASlot,
+    AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'cutting out the image';
   FSmallerText := 'Choose a smaller image.';
 end;
 
-function TWebUICutoutJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
-  TWebUILoadedCheckpoint;
-var
-  Matter: TWebUIRVMMatter;
-  Loaded: TWebUIRVMCheckpoint;
+function TWebUICutoutJob.CreateSession(const Local: TWebUICheckpointLocal):
+  TObject;
 begin
-  AddPhase('Reading the model');
   if (Length(Local.Entry.Sources) <> 1) or
     (Length(Local.Entry.Sources[0].FileNames) <> 1) then
     raise Exception.Create('a cutout entry needs one source with one file');
-  Matter := TWebUIRVMMatter.Create(IncludeTrailingPathDelimiter(
+  Result := TWebUIRVMMatter.Create(IncludeTrailingPathDelimiter(
     Local.SourceDirs[0]) + Local.Entry.Sources[0].FileNames[0]);
-  AddPhase('Running on CPU');
-  try
-    Loaded := TWebUIRVMCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
-  except
-    Matter.Free;
-    raise;
-  end;
-  Loaded.Session := Matter;
-  Result := Loaded;
 end;
 
 procedure TWebUICutoutJob.Generate(Loaded: TWebUILoadedCheckpoint;
@@ -288,8 +265,9 @@ end;
 constructor TWebUICutoutFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
   AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore);
 begin
-  inherited Create(ACatalogue, AStore, AUploads, csWebUICutoutPath, 'cutout',
-    'cut out model', 'cut out', 'Cut Out', 'Cut Out');
+  inherited Create(ACatalogue, AStore, AUploads, TWebUICutoutJob,
+    csWebUICutoutPath, 'cutout', 'cut out model', 'cut out', 'Cut Out',
+    'Cut Out');
 end;
 
 function TWebUICutoutFeature.CheckSourceShape(Width, Height: int64;
@@ -307,14 +285,6 @@ begin
       ErrorText);
 end;
 
-function TWebUICutoutFeature.CreateSourceJob(const Title: string;
-  Entry: TWebUICheckpointEntry; Settings: TJSONObject): TWebUIGenerateJob;
-begin
-  Result := TWebUICutoutJob.Create(Title, FCatalogue,
-    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-    Handler.Options.TestStepDelayMs);
-end;
-
 initialization
-  RegisterWebUIEntryLimits(csWebUIRVMFamily, @CutoutLimitsJSON);
+  RegisterWebUIEntryLimits(csWebUIRVMFamily, @UploadedImageEntryLimitsJSON);
 end.

@@ -48,7 +48,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiselftest;
+  uwebuiclassifiers, uwebuiclassify, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -204,6 +204,8 @@ begin
   Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
   Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
     DatasetStore, Opt.DataDir));
+  Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
+    UploadStore));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +

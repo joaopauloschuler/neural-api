@@ -9500,7 +9500,119 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       6.3 s per highres image (512 -> 768, L4); no time measured after it.
       Keeping the base nets would need the OpenCL output sharing item above.
 
-## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 below)
+## Library fix queued by the owner on 2026-12-15: ClassifyImage
+
+- [ ] L1. `TNeuralFitWithImageBase.ClassifyImage` (`neural/neuralfit.pas`,
+      about lines 4100-4150) starts its average from a copy of the
+      network's previous output (`TNNetVolume.Create(Original)` copies
+      the values), so every answer carries part of the previous
+      picture's result. Fix: the sum starts at zero. A test in `tests/`
+      that fails before the fix and passes after it (two different
+      pictures classified one after the other; the second answer equals
+      the answer of a fresh network). Then remove the web UI's
+      precaution in `webui/server/uwebuiclassify.pas` (the zeroing of
+      the last output before each call) and its comment. One coding
+      agent, then the read-only review; runs after C4 is committed.
+- [ ] L2. Three faults of the loading fit, queued by the owner on
+      2026-12-15, in one task with L1's agent or the next one (same
+      file, `neural/neuralfit.pas`), then the read-only review:
+      1. The training loader leaves its thread's range
+         (`TNeuralImageLoadingFit.GetTrainingProc`, lines 1086 and
+         1107). When a thread draws the last picture of its range it
+         loads picture 0 instead (`MaxLen` is 0 and
+         `GetSmallestIdxInRange` answers 0 for an empty range).
+         Picture 0 is trained on too often and the last picture of each
+         thread's range is never trained on. On Linux two threads can
+         then open picture 0 at the same moment and the second open
+         fails. Fix: one changed argument at each of the two lines
+         (`Min(MaxLen + 1, 100)`).
+      2. A worker thread that fails hangs the whole fit: the other
+         workers wait for it for ever and `FitLoading` never returns.
+         Fault 1 triggers it today; any other failure in a worker, such
+         as running out of memory, would too. Fix: a failing worker
+         sets the fit's quit flag before re-raising its error.
+      3. The held-out pass skips pictures (`TestNNThread`, lines 2109
+         to 2117): the last picture of each thread's block, and the
+         remainder. With few held-out pictures a whole category can go
+         unmeasured. Fix: two lines (exact lines in the C3 entry
+         below).
+      A test in `tests/` for each (every picture of a small list is
+      drawn by its own thread only; a worker that raises ends the fit
+      with its error; every held-out picture is counted). Then the web
+      UI: training goes back to several threads
+      (`webui/server/uwebuiclassifiers.pas`), the "on N of M pictures"
+      wording stays but N equals M, and the 4 x 60 run on 8 threads is
+      repeated several times without a hang.
+      Not authorised: the smaller faults of the C3 entry below (clean-up
+      skipped when `FitLoading` raises, messages printed with `Verbose`
+      off, an unreadable picture loaded as a 1 x 1 volume).
+
+## Web UI: Home in 4 columns, MP3, Video Enlarge, Video Frame Interpolation (approved by the owner on 2026-12-15)
+
+The owner's four ideas, in the order the owner approved. Each task is
+sized to one Opus coding agent, followed by the read-only review. They
+run after C6 of the classifier section below and before the third Stable
+Diffusion memory task. Rules for all four: `ffmpeg` is a program called
+by command line (no linking to its libraries); the server builds every
+command itself from fixed parts and its own file paths, and no text from
+a request ever reaches a command line; every limit comes from the
+software, none from one machine; where `ffmpeg` is missing the controls
+that need it are shown disabled with a reason sentence.
+
+- [ ] V1. Home screen in 4 columns on wide screens (client only). Today
+      `.home-tiles` in `webui/client/css/webui.css` is 1 column on
+      phones and 2 from tablet width. Keep 1 on phones and 2 on tablets;
+      4 where the tile text still fits (measure the widths, do not
+      guess). Check the tiles' status lines and the Home notice at each
+      width. `#home-notice` itself is not changed.
+- [ ] V2. `ffmpeg` found at start, and MP3 from Music and Speak. Server:
+      one unit that looks for `ffmpeg` once at start (the `PATH`, plus a
+      `--ffmpeg PATH` option), reads its version, and runs it with an
+      argument list (never through a shell), a time limit and Stop; the
+      result of the search is in the server's status answer for the
+      page. A route that gives a stored WAV output of Music or Speak as
+      MP3 (decide by reading the outputs store: made on request and
+      kept beside the WAV, or made each time). Client: "Save as MP3"
+      beside the existing way to save the WAV, in the result panel and
+      in the recent rows ("Download" stays reserved for models). The
+      unit of this task is reused by V3 and V4.
+- [ ] V3. Video Enlarge. An MP4 comes in through the upload store (its
+      own size limit and a type check by content); `ffmpeg` exports the
+      frames, the Image Enlarge model of the slot enlarges each one
+      (the per-picture routine of `uwebuiupscale.pas`, called, not
+      copied), `ffmpeg` packs the frames into a new MP4 with the
+      original frame rate and the original sound. One job with
+      "Frame N of M", an ETA and Stop; the frame folder is removed on
+      every path; the result is a video output the page plays and
+      saves. Limits on length and size are software rules. Build the
+      frame loop (video in, a routine per frame or per pair of frames,
+      video out) as the shared part that V4 calls. First check to
+      report: one short clip, and whether fine detail flickers between
+      frames (each frame is enlarged by itself).
+- [ ] V4. Video Frame Interpolation with RIFE. The library has the
+      importer `BuildRIFEFromSafeTensors` (`neural/neuralpretrained.pas`)
+      and the example `examples/VideoFrameInterpolation` (2x, 4x, 8x
+      between two frames). Before coding: run the example on Colab with
+      real weights and report whether the weights download without a
+      login, the time per frame and the memory. Then: a catalogue entry
+      for the model, a new task, and the frame loop of V3 with RIFE
+      between each pair of frames (2x first; 4x and 8x only if they are
+      measured to work), the new frame rate written into the MP4.
+      AnimateDiff is not part of this: the library has no working
+      AnimateDiff example (its importer is an open item further up), and
+      it makes video from text, it does not interpolate.
+- [ ] V5. Video Cut Out (approved by the owner on 2026-12-15). The Cut
+      Out model, RVM, is a video matting model by design: it carries a
+      recurrent state from one frame to the next. The frame loop of V3
+      with the Cut Out routine of `uwebuicutout.pas` (called, not
+      copied), the recurrent state kept across the frames of one video
+      and reset between videos. Decide by reading what `ffmpeg` and the
+      browsers handle what the result is (MP4 has no transparency): a
+      video over a plain background colour the user picks, and, if it
+      plays in the page, a format with transparency. The original sound
+      is kept. First check to report: one short clip with a person.
+
+## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V4)
 
 The owner: "If is there a further optimization of Stable Diffusion that
 you see value in doing it, please queue this task." One coding agent,
@@ -9763,11 +9875,112 @@ slot); C13 is not built unless he says so.
       `trained_by_user`, show no Download or Delete files. For C10: replace
       the `AddSimpleImageClassifier` call. For C12: `training.json` has the
       settings and the epoch list; the job starts a fresh `TNNet`.
-- [ ] C4 Server, classify a picture with a trained model. `POST
+- [x] C4 Server, classify a picture with a trained model. `POST
       /api/classify` (upload or earlier output as the source, through
       `TWebUIImageSourceFeature` / `TWebUIImageSourceJob`), job kind
       `classify`, output kind `classification`: the top 5 categories with
       their probabilities beside the input picture.
+      Done 2026-12-15: `webui/server/uwebuiclassify.pas`
+      (`TWebUIClassifyFeature`, `TWebUIClassifyJob`, `TWebUIImageClassifier`;
+      webui/docs/API.md "Classify"). Body as the other picture routes:
+      `model` (required: no classifier is recommended), `upload` or `output`,
+      `name`, and `top` (1 to the category count; default 5 capped at the
+      count). Job kind and output kind are both `classify` (the generate job
+      ties them). Refusals `unknown_field`, `model_missing`, the shared model
+      ones (`wrong_model` for an entry of another task,
+      `model_not_downloaded` for one the catalogue shows `unusable`: its
+      `classifier.nn`, or its `categories.json` / `training.json` refused by
+      the new `ReadTrainedClassifierFacts`), `top_out_of_range`, then the
+      source ones.
+      Output: decided to keep one, because the page's result area
+      (`taskscreen.js` `finishJob` reads `result.output`) and its Recent list
+      (`GET /api/outputs/<kind>`) work only from outputs; the picture itself is
+      the output file (`TWebUIImageSourceJob` with `IsInputCompanion` false,
+      `ReadSplitImageSource` into the output's name), no `input_url`, and the
+      answer is `info.categories` [{name, probability}] ordered, plus
+      `category_count`. The picture reaches the library as decoded pixels
+      (`ReadImageSource`, as Enlarge and Cut Out), not as a path: alpha
+      dropped, `ShrinkDatasetPicture` to 64 (the store's shrink, now shared
+      with `ReadDatasetPicture`; no change for a picture of at most 64),
+      `CopyResizing` to 64 x 64, `RgbImgToNeuronalInput(csEncodeRGB)`, then
+      `TNeuralFitWithImageBase.ClassifyImage` of a `TNeuralImageLoadingFit`
+      set from the record's `held_out_pass`, dropouts off. Library fault (6)
+      confirmed by reading `neural/neuralfit.pas` 4100-4150:
+      `TNNetVolume.Create(pNN.GetLastLayer().Output)` copies the values
+      (`TVolume.Create(Original)` calls `Copy`), the sum then adds the
+      picture, flip and crop outputs and divides by 3, while
+      `TNeuralDataLoadingFit.TestNNThread` starts from the picture's output.
+      The job zeroes the last layer's output before each call (one comment
+      line); the selftest's sum-to-1 check on a second picture would catch
+      it. Otherwise `ClassifyImage` equals the pass (both crop the flipped
+      picture), but only for datasets stored at 64 or less: training
+      stretches whatever the store kept by nearest pixel, classify shrinks a
+      larger picture bilinearly first (API.md "How it computes"). Details of
+      a trained entry (`GET /api/checkpoints/<id>`): `limits` {side_max,
+      pixels_max, upload_bytes_max} (`UploadedImageEntryLimitsJSON`, shared
+      with Cut Out) and `classifier` {category_count, categories,
+      input_side, dataset_name, held_out_accuracy, held_out_counted,
+      held_out_pictures, epochs_done, top_default, trained_ms}, through
+      `RegisterWebUIEntryDetail` (the limits registry generalized to any
+      field; `RegisterWebUIEntryLimits` calls it; the fields are now read
+      before the checkpoints feature's lock). A new virtual
+      `TWebUIImageSourceFeature.CheckOwnFields` runs between the model and
+      the source. After review: the three picture-source features (Enlarge,
+      Cut Out, Classify) share job creation (job class reference, virtual
+      constructor `CreateForSource`) and the load
+      (`TWebUIImageSourceJob.LoadCheckpoint`: phases, `CreateSession`,
+      checkpoint class reference, `AdoptSession`, free on failure); ties in
+      the answer come in category order; probabilities and elapsed seconds
+      go out as plain decimals (`RoundedNumberJSON`, `TWebUIPlainNumber` of
+      `uwebuihttp`); a NaN or infinite output fails the job with a sentence;
+      `ReadTrainedClassifierFacts` range-checks its whole numbers and
+      categories.json is read once per load. Docs: API.md, ARCHITECTURE.md,
+      SECURITY.md, CATALOGUE.md, RUNNING.md.
+      Checked on Colab T4 High-RAM, build sha256 ec565f65d8cb621d... (the
+      final build, after the review): selftest OK, 663 PASS, 4 SKIP, 65 s
+      (log /content/t/selftest11.log; the 8 classify checks reuse the C3
+      checks' two trained networks: the details, 11 refusals, red and blue
+      pictures, order, sum 1, default top, no second load, another
+      classifier taking the slot, the reload). The server runs that build;
+      one classify through HTTP sent `"probability" : 0.995921` and
+      `0.003822` and `"elapsed_seconds" : 0.08` as plain text. Earlier, on
+      the build before the review: selftest OK, 663 PASS, 4 SKIP, 63 s. The
+      count: earlier reports counted lines that begin with "PASS"; 13 PASS
+      lines follow engine output on the same line, so C3's 642 was 655 checks
+      (and its 654 was a run with 654, counted with `grep -c PASS`); nothing
+      was removed. One run through HTTP on the server (one run, not a quality
+      claim): shapes 4 x 60, 5 epochs, batch 64: 51.4 s, held-out 0.57, 0.96,
+      1.0, 1.0, 1.0 (23 of 24 counted); 8 new pictures, 2 per category, each
+      top answer right: circle 0.9991, 0.9654; square 0.9999, 1.0000; triangle
+      0.8799, 0.8466; cross 0.9356, 0.9469. First classify 0.255 s from POST
+      to done (with the load), later ones 0.086 to 0.087 s (job 0.07 to 0.08
+      s); VmHWM 111 MB after training and classifying.
+      Open: `GET /api/outputs/classify` reads the item back from its file
+      and writes the numbers in fpjson's `Str` form (equal values); the
+      other features' floats still go out that way. The sentence of an
+      `unusable` trained entry reads its two JSON files again, under the
+      checkpoints feature's lock, for that entry only. A
+      `classify` output is not a source for Enlarge or Cut Out
+      (`csImageSourceKinds`). Not run: Windows build, tests/RunTests, a
+      picture larger than 64 through HTTP (the selftest's are 8 x 8).
+      For C5: classify jobs wait behind a running or waiting training job
+      (one compute lane); a training job unloads the classifier.
+      For C6: add `classify` to `checkpoints.js` `TASKS` and to the output
+      kinds; the request must send `model`; the result is
+      `result.output.info.categories` and the picture is `output.url` (no
+      `input_url`), so the render hook shows the list beside `url`; read
+      `limits` and `classifier` from `GET /api/checkpoints/<id>` (top's range
+      is 1 to `category_count`; "100% on 23 of 24 pictures" from
+      `held_out_accuracy`, `held_out_counted`, `held_out_pictures`). Send the
+      picture shrunk to 64 by `webui.imageChoice.shrunkPng`, as step 1 sends
+      dataset pictures: then the network sees what training saw (the
+      server's own shrink is bilinear like the store's, not the browser's).
+      `top_default` is now in `classifier`, not in `limits`.
+      For C8 and C9: a dataset the server makes (Hugging Face, any import)
+      must store its pictures at the training side (64, as step 1 sends
+      them), not up to 1024: training stretches the stored picture by
+      nearest pixel, while classify shrinks bilinearly, so the two agree only
+      for pictures stored at 64 or less.
 - [ ] C5 Client, step "3 Train" and the Training jobs list. Summary line,
       "Training settings" card (four always visible, the rest under "More
       settings", "Back to the defaults", a refused value marked with the

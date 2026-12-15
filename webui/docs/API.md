@@ -137,7 +137,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -275,12 +275,17 @@ the limits an entry already has) and `defaults.edit_pixels` and
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
-`POST /api/transcribe`. Speech voices, music
+`POST /api/transcribe`. Trained classifiers (family
+`cai-image-classifier`) carry `limits` and `classifier`, see `POST
+/api/classify`. Speech voices, music
 defaults and image limits read the entry's files (`voices/<id>.pt`,
 `generation_config.json`, the image configs). A feature unit gives the limits
-of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale` and
-`uwebuitranscribe` do); new
-features use it, while the older limits stay written in `uwebuicheckpoints`.
+of its family through `RegisterWebUIEntryLimits` (`uwebuiupscale`,
+`uwebuitranscribe`, `uwebuicutout` and `uwebuiclassify` do), and any other
+field through `RegisterWebUIEntryDetail` (`uwebuiclassify`'s `classifier`);
+new features use them, while the older limits stay written in
+`uwebuicheckpoints`. The registered fields are read before the reply takes
+the checkpoints feature's lock, so their file reads do not hold it.
 
 ### `POST /api/checkpoints/<id>/download`
 
@@ -690,7 +695,7 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`; another kind is 404.
+`transcript`, `cutout`, `classify`; another kind is 404.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -2097,12 +2102,136 @@ epochs, held-out accuracy 95.7% on 23 of 24 pictures."), `size_bytes` (of `class
 `sources` `[{"trained_classifier": "<folder>"}]`, `added_by_user` true,
 `added_ms`; the id is `added.trained-<folder>`. See
 [`CATALOGUE.md`](CATALOGUE.md#added-modelsjson) for the item rules. The model
-is on disk while `classifier.nn` exists with that size, else `unusable` ("The
-file of <name>, <path>, is missing or damaged. Delete this classifier and
-train it again."). `LoadTrainedClassifier(Folder, out CategoryNames)` reads a
-folder back for the classifying job (C4): the network, checked to take 64 ×
-64 × 3 pictures and to have one output per name, and the names; a missing or
-malformed file raises with one sentence.
+is on disk while `classifier.nn` exists with that size and
+`ReadTrainedClassifierFacts` accepts the folder, else `unusable` ("The file of
+<name>, <path>, is missing or damaged. Delete this classifier and train it
+again.", or "<name> cannot be used: <reason>. Delete this classifier and
+train it again." for the names or record). The catalogue reads the two small
+JSON files when it reads the entry's disk state (at start, on `?rescan=1`,
+and before each use or detail of that entry), not on every
+`GET /api/catalogue`; `unusable_message` reads them again for an entry
+shown `unusable`. `LoadTrainedClassifier(Folder, out CategoryNames)` reads a
+folder back: the names, then `LoadTrainedClassifierNetwork(Folder,
+CategoryCount)`, the network checked to take 64 × 64 × 3 pictures and to have
+one output per name; a missing or malformed file raises with one sentence.
+`ReadTrainedClassifierFacts(Folder)` reads the names and `training.json` (its
+`input` must be the one above; its whole numbers in range) for the classify
+job, the classify request and `GET /api/checkpoints/<id>`.
+
+## Classify
+
+### `POST /api/classify`
+
+Classify: the trained classifier (task `classify`, family
+`cai-image-classifier`, `trained_by_user`) answers which categories a picture
+shows (`server/uwebuiclassify.pas`), on the CPU. Body: the classifier and one
+source, the source exactly as Image Enlarge and Cut Out:
+
+```jsonc
+{"model": "added.trained-20261215-141500-500",
+ "upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
+ "top": 3}                                                      // optional
+{"model": "...", "output": {"kind": "image" | "upscale" | "cutout", "id": "<output id>"}}
+```
+
+`model` is required (no classifier is recommended). `top`: how many
+categories the answer lists, a whole number from 1 to the classifier's
+category count; absent or null: 5, at most the category count. Answer:
+`{"now_ms", "job"}`, a compute job of kind `classify` titled "Classify ·
+<name>". It waits in the compute queue like every job, also behind a training
+job. Refusals (`error.code`), in this order:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `unknown_field` | a field other than `model`, `upload`, `output`, `name`, `top`: "\"x\" is not a field of this request. Leave it out." |
+| 400 | `model_missing` | no `model`: "The request named no trained classifier. Choose one, then press Classify." |
+| 400, 404, 409 | `invalid_model`, `unknown_model`, `wrong_model`, `model_not_downloaded` | as the other features, with "trained classifier" ("Fake C is not a trained classifier. Choose a trained classifier on the Models screen."); `model_not_downloaded` for a classifier the catalogue shows `unusable`, with its `unusable_message`: `classifier.nn` missing or of another size ("The file of <name>, <path>, is missing or damaged. Delete this classifier and train it again."), or `categories.json` / `training.json` missing, malformed or recording another input ("<name> cannot be used: <reason>. Delete this classifier and train it again.") |
+| 400 | `top_out_of_range` | "The number of classes to show must be a whole number from 1 to 4. Shapes has 4 classes." |
+| | | then the source as Image Enlarge (`name_invalid`, `source_missing`, `source_invalid`, `source_unknown`, `upload_unknown`, `image_too_large`); the upload is taken last |
+
+`limits` of `GET /api/checkpoints/<id>` of a trained classifier: the
+upload limits, as Cut Out's (`{"side_max": 4096, "pixels_max": 4194304,
+"upload_bytes_max": 33554432}`). The same reply carries `classifier`, read
+from the folder (absent when its files cannot be read); `top_default` is the
+`top` a request without one gets (5, at most the category count):
+
+```json
+"classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
+  "input_side": 64, "dataset_name": "Shapes", "held_out_accuracy": 1,
+  "held_out_counted": 23, "held_out_pictures": 24, "epochs_done": 5,
+  "top_default": 4, "trained_ms": 1797344217797}
+```
+
+so a page shows "100% on 23 of 24 pictures", the dataset and the time without
+a second request.
+
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+`Loaded <name>`; each request adds `Reading the image`. Progress: `detail`
+"Classifying" with no fraction until it ends. The classifier stays in the
+slot like any other model ("In memory"); the next classify with it does not
+load it again, and another model's job unloads it as usual.
+
+How it computes (`TWebUIImageClassifier`): the decoded picture's RGB (alpha
+dropped, as the dataset store drops it) is shrunk as the dataset store keeps
+a picture of the page's side (`ShrinkDatasetPicture` to 64 on the longest
+side, bilinear into whole values, aspect kept; a picture of at most 64 pixels
+is not changed), stretched to 64 × 64 by nearest pixel (`CopyResizing`) and
+encoded (v − 128) / 64 (`RgbImgToNeuronalInput(csEncodeRGB)`), which equals the
+training loader's v / 64 − 2. The answer is
+`TNeuralFitWithImageBase.ClassifyImage` of a `TNeuralImageLoadingFit` set as
+the record's `held_out_pass` (averaging when it lists more than the picture,
+flip when it lists `flip`, centre crop of `crop_size` when it lists
+`centre_crop`), after `EnableDropouts(false)`.
+
+The two sides differ for pictures over 64 pixels. Training reads each stored
+picture and stretches it to 64 × 64 by nearest pixel, whatever its size; the
+dataset store keeps pictures up to its `max_side` (64 from the page; a dataset
+made through the API without `max_side` keeps up to 1024). Classify first
+shrinks a picture over 64 pixels bilinearly, then stretches it by nearest
+pixel. So classify equals the held-out pass's computation only for a
+classifier whose dataset stored its pictures at 64 pixels or less; for one
+trained on larger stored pictures, a large picture is resized differently than
+in training (bilinear, then nearest pixel, instead of nearest pixel only), and
+its answers can differ from what the held-out pass would give for the same
+file. Before each call the job sets the network's last output to 0,
+because `ClassifyImage` starts its sum from that output (see the library
+fault in `tasklist.md`, C3). The probabilities are the softmax outputs,
+averaged, so over all categories they sum to 1.
+
+Output: the picture itself as `<id>.png` in `outputs/classify/` (the upload
+moved, or an output copied; no `input_url`); the answer is in `info`. A
+classification needs no file of its own, but the page's result area and its
+"Recent" list read outputs (`result.output`, `GET /api/outputs/<kind>`), so
+the answer is kept as an output with its picture. The item:
+
+```json
+{"id": "20261215-142212-004", "kind": "classify", "file": "20261215-142212-004.png",
+ "url": "/files/classify/20261215-142212-004.png",
+ "checkpoint": {"id": "added.trained-20261215-141500-500", "name": "Shapes"},
+ "settings": {"source": {"kind": "upload", "name": "circle.png"}, "top": 2},
+ "info": {"width": 64, "height": 64,
+   "categories": [{"name": "circle", "probability": 0.995921},
+                  {"name": "square", "probability": 0.003822}],
+   "category_count": 4, "elapsed_seconds": 0.075}}
+```
+
+`categories` is ordered by probability, highest first; equal probabilities
+come in the classifier's category order (the order of `classifier.categories`).
+`probability` is rounded to 6 decimals and `elapsed_seconds` to 3, and the
+job's `result` writes both as plain decimals (`0.995921`, not
+`9.9592100000000002E-001`; a value under 0.00001 such as 0.000001 is written
+`1E-6`). `GET /api/outputs/classify` reads the item back from its `.json`
+file and writes the same numbers in the server's usual float form
+(`9.9592100000000002E-001`): equal values, longer text. `settings.top` is the
+count asked for or the default. The newest 200 are kept. Failures (job
+`error`): an image that cannot be read; "<name> cannot be used: <reason>.
+Delete this classifier and train it again." when the files cannot be loaded,
+or when the network answers with a value that is not a number ("<name> cannot
+be used: its network answers with numbers that are not valid (its training
+went wrong). Delete this classifier and train it again."); "This
+computer ran out of memory while classifying the image. Choose a smaller
+image."; "The image could not be classified (<reason>). Choose another image
+and try again."
 
 ## Debug
 

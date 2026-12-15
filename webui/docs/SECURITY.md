@@ -319,8 +319,22 @@ The routes are in [`API.md`](API.md#classifier-training).
   was read whole and listed every item, every `<time id>` folder no item
   names, after the same `IsSafeCheckpointPath` check; a folder of any other
   name is never deleted, and a link is removed, never followed.
+- **Classify** ([`API.md`](API.md#classify)): the request reads
+  `categories.json` and `training.json` of a listed trained entry only (the
+  folder comes from the entry, never from the request; the catalogue reads
+  the same two when it reads the entry's disk state), and the job reads its
+  `classifier.nn`; the picture comes through the upload store or an output as
+  for Image Enlarge (the server's own PNGs, decoded in memory; the library
+  opens no file the request names), and it is kept as the output file in
+  `<data>/outputs/classify/` (the newest 200). A network file changed by hand
+  is read by the library's loader, as for any model file.
 - **How much**: one training at a time (the compute lane), at most 500
-  epochs, batch at most 1,024. The memory is that of the network and the
+  epochs, batch at most 1,024. A classify job first decodes the whole picture
+  in memory, as Image Enlarge does, up to the upload limits (4,096 pixels a
+  side, 4,194,304 pixels; the decoded picture and its RGB and alpha copies,
+  4 bytes a value), then
+  shrinks it to 64 on the longest side and holds one network and one 64 × 64
+  input; `top` is at most the category count (at most 1,000). The memory is that of the network and the
   library's per-thread copies, bounded by the thread count; nothing scales
   with the dataset but the file lists and the training picture cache the
   library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).

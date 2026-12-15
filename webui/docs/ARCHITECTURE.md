@@ -35,7 +35,7 @@ reach it.
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
-3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
 4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
 6. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
@@ -419,7 +419,8 @@ image and moves or copies it to the job's companion) and
 `DeleteSourceUpload`; Cut Out shares them all, Transcribe all but the image
 ones. The output kinds a request may name as its source are one list,
 `csImageSourceKinds` (`image`, `upscale`, `cutout`), and
-`ImageSourceTitleText` words the job title of a source for Enlarge and Cut Out. `limits.edit` of the details reply is added by
+`ImageSourceTitleText` words the job title of a source for Enlarge, Cut Out
+and Classify. `limits.edit` of the details reply is added by
 `AddImageEditLimits` through `RegisterWebUIEntryLimitsAddition`
 (`uwebuicheckpoints`), which adds fields to the limits an entry already has.
 
@@ -472,8 +473,8 @@ after a picture of at most 512 pixels on its longest side also its net (the
 weights and the outputs of the layers that cannot share memory; the others
 are freed with `ReleaseHostOutputs`); after a larger picture the net is freed,
 since its refiner's full-size outputs do not share. The limits of the details
-reply come from `CutoutLimitsJSON` (`UploadedImageLimitsJSON`) through
-`RegisterWebUIEntryLimits`. The selftest runs the job on
+reply come from `UploadedImageEntryLimitsJSON` of `uwebuiuploads` (shared
+with Classify) through `RegisterWebUIEntryLimits`. The selftest runs the job on
 `tests/fixtures/tiny_rvm_mobilenetv3.pth` (random weights) and compares the
 served PNG of three pictures with `TRVMMatting.Step` on a new net without
 shared outputs from an empty state (equal after rounding): the first picture,
@@ -531,10 +532,58 @@ and it share `ListUserEntry`). An entry with such a source is
 `IsTrainedByUser`: never downloaded, its files not deleted by `DELETE
 /api/checkpoints/<id>`, and `TWebUICheckpointFeature.RemoveTrainedEntry`
 deletes its folder when it is removed from the list. `LoadTrainedClassifier`
-reads a folder back (for C4). At start `RemoveUnusedClassifierFolders` deletes
+reads a folder back, `ReadTrainedClassifierFacts` its names and record
+(whole numbers range-checked). A trained entry whose names or record
+`ReadTrainedClassifierFacts` refuses is `unusable` with that reason:
+`uwebuiclassify` registers `TrainedClassifierProblem` through
+`RegisterWebUITrainedEntryProblem`, `DiskState` asks it once `classifier.nn`
+has its size, and `LocalFileUnusableText` gives its sentence
+(`TrainedEntryProblemText`). At start `RemoveUnusedClassifierFolders` deletes
 the `.partial` folders and the trained folders `added-models.json` does not
 list. The selftest trains 2 epochs over HTTP on a 2-class colour dataset and
 checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
 after one epoch, after the last and inside the first, rename, remove, and a
 restart.
+
+**Classify (`server/uwebuiclassify.pas`)**: `TWebUIClassifyFeature` serves
+`POST /api/classify` for trained classifiers (task `classify`), a third
+`TWebUIImageSourceFeature` beside Image Enlarge and Cut Out. Its
+`CheckRequest` refuses unknown fields and a missing `model` first, then the
+base runs `FindGenerateEntry` (an entry whose record is bad is already
+`unusable` there: `model_not_downloaded`), the new virtual `CheckOwnFields`
+(here: `ReadTrainedClassifierFacts` on the HTTP thread for the category count,
+`top` through `CheckAdvancedNumber`, put into the settings), and the source
+(last: it takes the upload). The three picture-source features share their
+job creation and load: each passes its job class to
+`TWebUIImageSourceFeature.Create`, whose `CreateJob` calls the class's virtual
+constructor `CreateForSource`; each job passes its checkpoint class (a
+`TWebUIOwningCheckpoint`, the parent of `TWebUISessionCheckpoint`) and
+overrides only `CreateSession`, and `TWebUIImageSourceJob.LoadCheckpoint` adds
+the "Reading the model" and "Running on CPU" phases, wraps the session
+(`AdoptSession`) and frees it when the wrap fails. `TWebUIClassifyJob` is a
+`TWebUIImageSourceJob` built with
+`IsInputCompanion` false: `ReadSplitImageSource` moves the upload into the
+output's own file name, so the picture is the output file and the answer is
+its `info` (the page's result area and Recent list read outputs). The load
+puts a `TWebUIImageClassifier` in the slot: `LoadTrainedClassifier`'s network
+with dropouts off, the names, and a `TNeuralImageLoadingFit` set from the
+record's `held_out_pass`. `Classify` shrinks the picture as the dataset store
+does (`ShrinkDatasetPicture` of `uwebuidatasets`, now shared with
+`ReadDatasetPicture`), stretches and encodes it as the training loader
+(`CopyResizing`, `RgbImgToNeuronalInput(csEncodeRGB)`), zeroes the network's
+last output (the library's `ClassifyImage` starts its average from it) and
+calls `ClassifyImage`; the job fails with a sentence when an output is not a
+number, lists the top outputs highest first (equal ones in category order)
+and writes them with `RoundedNumberJSON` of `uwebuihttp` (a
+`TWebUIPlainNumber`, plain decimals instead of fpjson's `Str` form). The
+details reply gets `limits` (`UploadedImageEntryLimitsJSON`) and `classifier`
+(`ClassifierFactsJSON`, with `top_default`) through
+`RegisterWebUIEntryDetail` of `uwebuicheckpoints`, the generalized registry
+that `RegisterWebUIEntryLimits` now calls with the field `limits`. The
+selftest reuses the classifier training checks' two trained networks: the
+details, the refusals of its own fields and of the model (unknown field, no
+model, unknown model, not a classifier, unknown upload, no picture, three bad
+`top`, no record, no network), a red and a blue picture (top answer, order, sum 1,
+default top capped at the category count), no second load, the other
+classifier taking the slot, and the reload.

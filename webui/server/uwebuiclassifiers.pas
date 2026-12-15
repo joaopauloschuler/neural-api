@@ -89,6 +89,20 @@ type
     HasFlip: boolean;
   end;
 
+  // What a trained classifier's folder says about it (ReadTrainedClassifierFacts).
+  TWebUITrainedClassifierFacts = record
+    CategoryNames: SysUtils.TStringArray;
+    InputSide: integer;
+    // The held-out pass: each answer the average over the picture, its flip
+    // (HasFlip) and its centre crop (CropSize >= 2), when IsAveraged.
+    IsAveraged, HasFlip: boolean;
+    CropSize: integer;
+    DatasetName: string;
+    HeldOutAccuracy: double;
+    HeldOutCounted, HeldOutPictures, EpochsDone: integer;
+    TrainedMs: int64;
+  end;
+
   TWebUIClassifierTrainingFeature = class(TWebUIFeature)
   private
     FCatalogue: TWebUICheckpointCatalogue;
@@ -109,6 +123,17 @@ type
 // with a sentence when its files are missing, malformed or do not match.
 function LoadTrainedClassifier(const Folder: string;
   out CategoryNames: SysUtils.TStringArray): TNNet;
+// The network of the trained classifier in Folder, checked to take its input
+// and to have CategoryCount outputs; raises with a sentence.
+function LoadTrainedClassifierNetwork(const Folder: string;
+  CategoryCount: integer): TNNet;
+// Value rounded to the 7 significant digits of the library's single precision:
+// a typed setting, a rate the fit ran with, or an output, as it was.
+function SinglePrecisionNumber(Value: double): double;
+// The category names and training record of the trained classifier in Folder;
+// raises with a sentence when a file is missing, malformed or of another input.
+function ReadTrainedClassifierFacts(const Folder: string):
+  TWebUITrainedClassifierFacts;
 // The settings of RequestObject (absent or null fields: the defaults), checked
 // against a dataset of TrainingCount training pictures; false with the refusal.
 function CheckClassifierSettings(RequestObject: TJSONObject;
@@ -203,44 +228,69 @@ const
   // The library's own best-model file and log, in the partial folder.
   csFitFileBase = 'fit';
 
-function LoadTrainedClassifier(const Folder: string;
-  out CategoryNames: SysUtils.TStringArray): TNNet;
+// The JSON of FileName; raises with a sentence when it cannot be read.
+function ReadJSONFile(const FileName: string): TJSONData;
 var
   Lines: TStringList;
-  Root: TJSONData;
-  InputLayer: TNNetLayer;
-  NamePos: integer;
-  Prefix: string;
 begin
-  Prefix := IncludeTrailingPathDelimiter(Folder);
-  CategoryNames := nil;
-  Root := nil;
   Lines := TStringList.Create;
   try
     try
-      Lines.LoadFromFile(Prefix + csWebUIClassifierCategoriesFile);
-      Root := GetJSON(Lines.Text);
+      Lines.LoadFromFile(FileName);
+      Result := GetJSON(Lines.Text);
     except
       on E: Exception do
         raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
-          [Prefix + csWebUIClassifierCategoriesFile, E.Message]);
+          [FileName, E.Message]);
     end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+// The category names of csWebUIClassifierCategoriesFile in Folder (with its
+// trailing delimiter), in network output order.
+function ReadClassifierCategoryNames(const Prefix: string):
+  SysUtils.TStringArray;
+var
+  Root: TJSONData;
+  NamePos: integer;
+begin
+  Result := nil;
+  Root := ReadJSONFile(Prefix + csWebUIClassifierCategoriesFile);
+  try
     if not (Root is TJSONArray) or (Root.Count < 2) then
       raise EWebUITrainingError.CreateFmt('%s is not a list of class names.',
         [Prefix + csWebUIClassifierCategoriesFile]);
-    SetLength(CategoryNames, Root.Count);
+    SetLength(Result, Root.Count);
     for NamePos := 0 to Root.Count - 1 do
     begin
       if not (Root.Items[NamePos] is TJSONString) then
         raise EWebUITrainingError.CreateFmt('%s is not a list of class names:' +
           ' item %d is not a text.', [Prefix + csWebUIClassifierCategoriesFile,
           NamePos + 1]);
-      CategoryNames[NamePos] := Root.Items[NamePos].AsString;
+      Result[NamePos] := Root.Items[NamePos].AsString;
     end;
   finally
     Root.Free;
-    Lines.Free;
   end;
+end;
+
+function LoadTrainedClassifier(const Folder: string;
+  out CategoryNames: SysUtils.TStringArray): TNNet;
+begin
+  CategoryNames := ReadClassifierCategoryNames(IncludeTrailingPathDelimiter(
+    Folder));
+  Result := LoadTrainedClassifierNetwork(Folder, Length(CategoryNames));
+end;
+
+function LoadTrainedClassifierNetwork(const Folder: string;
+  CategoryCount: integer): TNNet;
+var
+  InputLayer: TNNetLayer;
+  Prefix: string;
+begin
+  Prefix := IncludeTrailingPathDelimiter(Folder);
   Result := TNNet.Create();
   try
     Result.LoadFromFile(Prefix + csWebUIClassifierModelFile);
@@ -249,14 +299,94 @@ begin
     if (InputLayer = nil) or (InputLayer.Output.SizeX <>
       csWebUIClassifierInputSide) or (InputLayer.Output.SizeY <>
       csWebUIClassifierInputSide) or (InputLayer.Output.Depth <> 3) or
-      (Result.GetLastLayer().Output.Size <> Length(CategoryNames)) then
+      (Result.GetLastLayer().Output.Size <> CategoryCount) then
       raise EWebUITrainingError.CreateFmt('%s does not hold a network for' +
         ' %d x %d RGB pictures with %d outputs, one per class.',
         [Prefix + csWebUIClassifierModelFile, csWebUIClassifierInputSide,
-        csWebUIClassifierInputSide, Length(CategoryNames)]);
+        csWebUIClassifierInputSide, CategoryCount]);
   except
     Result.Free;
     raise;
+  end;
+end;
+
+function ReadTrainedClassifierFacts(const Folder: string):
+  TWebUITrainedClassifierFacts;
+var
+  Root: TJSONData;
+  TrainingRecord, Input, Pass, Dataset: TJSONObject;
+  Averaged: TJSONArray;
+  ItemPos: integer;
+  Prefix, RecordName: string;
+
+  // Raises "<record> is not a training record ...: Problem".
+  procedure Malformed(const Problem: string);
+  begin
+    raise EWebUITrainingError.CreateFmt('%s is not a training record this' +
+      ' program can use: %s.', [RecordName, Problem]);
+  end;
+
+  function NeedObject(Parent: TJSONObject; const Name: string): TJSONObject;
+  begin
+    if not (Parent.Find(Name) is TJSONObject) then
+      Malformed(Format('"%s" is not an object', [Name]));
+    Result := Parent.Objects[Name];
+  end;
+
+  function NeedWhole(Parent: TJSONObject; const Name: string; Low,
+    High: int64): int64;
+  begin
+    if not (Parent.Find(Name) is TJSONIntegerNumber) and
+      not (Parent.Find(Name) is TJSONInt64Number) then
+      Malformed(Format('"%s" is not a whole number', [Name]));
+    Result := Parent.Int64s[Name];
+    if (Result < Low) or (Result > High) then
+      Malformed(Format('"%s" is not from %d to %d', [Name, Low, High]));
+  end;
+
+begin
+  Result := Default(TWebUITrainedClassifierFacts);
+  Prefix := IncludeTrailingPathDelimiter(Folder);
+  Result.CategoryNames := ReadClassifierCategoryNames(Prefix);
+  RecordName := Prefix + csWebUIClassifierRecordFile;
+  Root := ReadJSONFile(RecordName);
+  try
+    if not (Root is TJSONObject) then Malformed('it is not an object');
+    TrainingRecord := TJSONObject(Root);
+    // Only the input InputJSON describes: the classify job gives that one.
+    Input := NeedObject(TrainingRecord, 'input');
+    Result.InputSide := NeedWhole(Input, 'side', 1, MaxInt);
+    if (Result.InputSide <> csWebUIClassifierInputSide) or
+      (NeedWhole(Input, 'depth', 1, MaxInt) <> 3) or
+      (Input.Get('encoding', '') <> 'csEncodeRGB') or
+      (Input.Get('resizing', '') <> 'stretched') then
+      Malformed(Format('its "input" is not %d x %d RGB pictures, stretched',
+        [csWebUIClassifierInputSide, csWebUIClassifierInputSide]));
+    Pass := NeedObject(TrainingRecord, 'held_out_pass');
+    if not (Pass.Find('averaged') is TJSONArray) then
+      Malformed('"averaged" is not a list');
+    Averaged := Pass.Arrays['averaged'];
+    for ItemPos := 0 to Averaged.Count - 1 do
+      if Averaged.Items[ItemPos].AsJSON = '"flip"' then Result.HasFlip := true
+      else if Averaged.Items[ItemPos].AsJSON = '"centre_crop"' then
+        Result.CropSize := NeedWhole(Pass, 'crop_size', 2, Result.InputSide - 1)
+      else if Averaged.Items[ItemPos].AsJSON <> '"picture"' then
+        Malformed('"averaged" holds ' + Averaged.Items[ItemPos].AsJSON);
+    Result.IsAveraged := Averaged.Count > 1;
+    Result.HeldOutPictures := NeedWhole(Pass, 'pictures', 0, MaxInt);
+    Result.HeldOutCounted := NeedWhole(Pass, 'pictures_counted', 0,
+      Result.HeldOutPictures);
+    Dataset := NeedObject(TrainingRecord, 'dataset');
+    Result.DatasetName := Dataset.Get('name', '');
+    if not (TrainingRecord.Find('best_held_out_accuracy') is TJSONNumber) or
+      not InRange(TrainingRecord.Floats['best_held_out_accuracy'], 0, 1) then
+      Malformed('"best_held_out_accuracy" is not a number from 0 to 1');
+    Result.HeldOutAccuracy := TrainingRecord.Floats['best_held_out_accuracy'];
+    Result.EpochsDone := NeedWhole(TrainingRecord, 'epochs_done', 1,
+      csWebUIClassifierMaxEpochs);
+    Result.TrainedMs := NeedWhole(TrainingRecord, 'trained_ms', 0, High(int64));
+  finally
+    Root.Free;
   end;
 end;
 
@@ -417,8 +547,6 @@ begin
   end;
 end;
 
-// Value rounded to the 7 significant digits of the library's single-precision
-// settings: a typed setting, or a rate the fit ran with, as it was.
 function SinglePrecisionNumber(Value: double): double;
 begin
   Result := StrToFloat(FloatToStrF(Value, ffGeneral, 7, 0));

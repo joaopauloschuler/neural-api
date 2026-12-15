@@ -521,9 +521,10 @@ type
     // download_error of Entry (from its stored disk state) to Target.
     procedure AddEntryState(Target: TJSONObject; Entry: TWebUICheckpointEntry;
       const SlotState, SlotId: string);
-    // Caller holds FLock: every field of Entry (GET /api/checkpoints/<id>).
+    // Caller holds FLock: every field of Entry (GET /api/checkpoints/<id>);
+    // Details: the registered fields, read before the lock (nil: read here).
     function EntryJSON(Entry: TWebUICheckpointEntry;
-      const SlotState, SlotId: string): TJSONObject;
+      const SlotState, SlotId: string; Details: TJSONObject = nil): TJSONObject;
     // folder, folder_bytes, free_bytes, scanned_ms and loaded_checkpoint.
     function FolderStateJSON(): TJSONObject;
     // Caller holds FilesLock and FLock: false with Status, ErrorCode and
@@ -696,22 +697,35 @@ function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
 // The two sentences of a bundled or trained entry whose file is missing or
-// damaged.
+// damaged (a trained one's record: the registered problem, read again).
 function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
+// "<name> cannot be used: <Problem>. Delete this classifier and train it again."
+function TrainedEntryProblemText(Entry: TWebUICheckpointEntry;
+  const Problem: string): string;
 // CheckpointLoadFailureText for a bundled entry: install again, not download.
 function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
   const Reason: string): string;
 
 type
-  // The "limits" of GET /api/checkpoints/<id> for an entry of a registered family.
-  TWebUIEntryLimitsFunc = function(Entry: TWebUICheckpointEntry): TJSONObject;
+  // Why a trained entry's own files (beside its network file) cannot be used,
+  // '' when they can.
+  TWebUIEntryProblemFunc = function(Entry: TWebUICheckpointEntry): string;
+  // A field of GET /api/checkpoints/<id> for an entry of a registered family;
+  // nil leaves the field out.
+  TWebUIEntryDetailFunc = function(Entry: TWebUICheckpointEntry): TJSONObject;
   // Adds a feature's fields to the "limits" an entry already has.
   TWebUIEntryLimitsAddProc = procedure(Entry: TWebUICheckpointEntry;
     Limits: TJSONObject);
 
-// Lets the unit of a feature give the "limits" of its family's entries.
+// Lets the unit of a feature give the field Field of its family's entries.
+procedure RegisterWebUIEntryDetail(const Family, Field: string;
+  Detail: TWebUIEntryDetailFunc);
+// Lets the trained classifiers' unit check their folders: DiskState then gives
+// unusable when Problem answers a sentence.
+procedure RegisterWebUITrainedEntryProblem(Problem: TWebUIEntryProblemFunc);
+// RegisterWebUIEntryDetail of the field "limits".
 procedure RegisterWebUIEntryLimits(const Family: string;
-  Limits: TWebUIEntryLimitsFunc);
+  Limits: TWebUIEntryDetailFunc);
 // Lets the unit of a second feature of a family add to its entries' "limits"
 // (built by the family's own code or RegisterWebUIEntryLimits).
 procedure RegisterWebUIEntryLimitsAddition(const Family: string;
@@ -749,20 +763,35 @@ uses
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
   ImageGeometryLock: TCriticalSection;
-  // RegisterWebUIEntryLimits: family names, and their functions in order.
-  EntryLimitsFamilies: TStringArray;
-  EntryLimitsFuncs: array of TWebUIEntryLimitsFunc;
+  // RegisterWebUITrainedEntryProblem's function; nil: none registered.
+  TrainedEntryProblem: TWebUIEntryProblemFunc;
+  // RegisterWebUIEntryDetail: family names, field names and their functions.
+  EntryDetailFamilies, EntryDetailFields: TStringArray;
+  EntryDetailFuncs: array of TWebUIEntryDetailFunc;
   // RegisterWebUIEntryLimitsAddition: family names, and their procedures.
   EntryLimitsAddFamilies: TStringArray;
   EntryLimitsAddProcs: array of TWebUIEntryLimitsAddProc;
 
-procedure RegisterWebUIEntryLimits(const Family: string;
-  Limits: TWebUIEntryLimitsFunc);
+procedure RegisterWebUIEntryDetail(const Family, Field: string;
+  Detail: TWebUIEntryDetailFunc);
 begin
-  SetLength(EntryLimitsFamilies, Length(EntryLimitsFamilies) + 1);
-  EntryLimitsFamilies[High(EntryLimitsFamilies)] := Family;
-  SetLength(EntryLimitsFuncs, Length(EntryLimitsFuncs) + 1);
-  EntryLimitsFuncs[High(EntryLimitsFuncs)] := Limits;
+  SetLength(EntryDetailFamilies, Length(EntryDetailFamilies) + 1);
+  EntryDetailFamilies[High(EntryDetailFamilies)] := Family;
+  SetLength(EntryDetailFields, Length(EntryDetailFields) + 1);
+  EntryDetailFields[High(EntryDetailFields)] := Field;
+  SetLength(EntryDetailFuncs, Length(EntryDetailFuncs) + 1);
+  EntryDetailFuncs[High(EntryDetailFuncs)] := Detail;
+end;
+
+procedure RegisterWebUITrainedEntryProblem(Problem: TWebUIEntryProblemFunc);
+begin
+  TrainedEntryProblem := Problem;
+end;
+
+procedure RegisterWebUIEntryLimits(const Family: string;
+  Limits: TWebUIEntryDetailFunc);
+begin
+  RegisterWebUIEntryDetail(Family, 'limits', Limits);
 end;
 
 procedure RegisterWebUIEntryLimitsAddition(const Family: string;
@@ -786,15 +815,19 @@ begin
       EntryLimitsAddProcs[FamilyPos](Entry, Limits);
 end;
 
-// The registered "limits" of Entry's family; nil when none is registered.
-function RegisteredEntryLimits(Entry: TWebUICheckpointEntry): TJSONObject;
+// Adds to Target the registered fields of Entry's family that are not nil.
+procedure AddRegisteredEntryDetails(Entry: TWebUICheckpointEntry;
+  Target: TJSONObject);
 var
-  FamilyPos: integer;
+  DetailPos: integer;
+  Detail: TJSONObject;
 begin
-  for FamilyPos := 0 to High(EntryLimitsFamilies) do
-    if EntryLimitsFamilies[FamilyPos] = Entry.Family then
-      Exit(EntryLimitsFuncs[FamilyPos](Entry));
-  Result := nil;
+  for DetailPos := 0 to High(EntryDetailFamilies) do
+    if EntryDetailFamilies[DetailPos] = Entry.Family then
+    begin
+      Detail := EntryDetailFuncs[DetailPos](Entry);
+      if Detail <> nil then Target.Add(EntryDetailFields[DetailPos], Detail);
+    end;
 end;
 
 function WebUIClassifierFolder(const DataDir, FolderName: string): string;
@@ -811,12 +844,31 @@ begin
     Reason, Entry.Sources[0].LocalFilePath]);
 end;
 
+function TrainedEntryProblemText(Entry: TWebUICheckpointEntry;
+  const Problem: string): string;
+begin
+  Result := Format('%s cannot be used: %s', [Entry.Name, Problem]);
+  if (Result <> '') and not (Result[Length(Result)] in ['.', '!', '?']) then
+    Result := Result + '.';
+  Result := Result + ' Delete this classifier and train it again.';
+end;
+
 function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
+var
+  Problem: string;
 begin
   if Entry.IsTrainedByUser() then
+  begin
+    Problem := '';
+    // The network file is there: the record is what DiskState refused.
+    if Assigned(TrainedEntryProblem) and (HubLocalFileSize(
+      Entry.Sources[0].LocalFilePath) = Entry.SizeBytes) then
+      Problem := TrainedEntryProblem(Entry);
+    if Problem <> '' then Exit(TrainedEntryProblemText(Entry, Problem));
     Exit(Format('The file of %s, %s, is missing or damaged. Delete this' +
       ' classifier and train it again.', [Entry.Name,
       Entry.Sources[0].LocalFilePath]));
+  end;
   Result := Format('%s is part of this program, but its file %s is missing' +
     ' or damaged. Install the program again to get the file back.',
     [Entry.Name, Entry.Sources[0].LocalFilePath]);
@@ -1826,6 +1878,8 @@ begin
     if BytesOnDisk = SizeBytes then
     begin
       if PresentFiles <> nil then PresentFiles.Add(Sources[0].LocalFilePath);
+      if IsTrainedByUser() and Assigned(TrainedEntryProblem) and
+        (TrainedEntryProblem(Self) <> '') then Exit(wdsUnusable);
       Exit(wdsOnDisk);
     end;
     Exit(wdsUnusable);
@@ -4581,12 +4635,12 @@ begin
 end;
 
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
-  const SlotState, SlotId: string): TJSONObject;
+  const SlotState, SlotId: string; Details: TJSONObject): TJSONObject;
 var
-  Limits: TJSONObject;
   Folders: TJSONArray;
   SourcePos: integer;
   Facts: TWebUIImageConfigFacts;
+  DetailName: string;
 begin
   Result := Entry.CatalogueJSON();
   Result.Add('family', Entry.Family);
@@ -4602,8 +4656,13 @@ begin
     Result.Add('limits', SpeechLimitsJSON());
   end;
   if Entry.Sizes <> nil then Result.Add('sizes', Entry.Sizes.Clone);
-  Limits := RegisteredEntryLimits(Entry);
-  if Limits <> nil then Result.Add('limits', Limits);
+  if Details = nil then AddRegisteredEntryDetails(Entry, Result)
+  else
+    while Details.Count > 0 do
+    begin
+      DetailName := Details.Names[0];
+      Result.Add(DetailName, Details.Extract(0));
+    end;
   if IsWebUIMusicEntry(Entry) then
   begin
     Result.Add('limits', MusicLimitsJSON());
@@ -4743,16 +4802,24 @@ function TWebUICheckpointFeature.DetailJSON(
   Entry: TWebUICheckpointEntry): TJSONObject;
 var
   SlotState, SlotId: string;
+  Details: TJSONObject;
 begin
   // One entry: read its files now, so the detail is never staler than the states.
   FCatalogue.RefreshEntryDiskStates(Entry);
   Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
-  FLock.Enter;
+  // The registered fields may read files: not under FLock.
+  Details := TJSONObject.Create;
   try
-    ForgetFinishedDownloads();
-    Result := EntryJSON(Entry, SlotState, SlotId);
+    AddRegisteredEntryDetails(Entry, Details);
+    FLock.Enter;
+    try
+      ForgetFinishedDownloads();
+      Result := EntryJSON(Entry, SlotState, SlotId, Details);
+    finally
+      FLock.Leave;
+    end;
   finally
-    FLock.Leave;
+    Details.Free;
   end;
 end;
 
@@ -4929,7 +4996,7 @@ begin
   if not CheckFilesIdle(Entry, false, 'removed', 'Remove from list', Status,
     ErrorCode, ErrorText) then exit;
   // <data>/classifiers/<folder>/classifier.nn
-  Folder := ExtractFileDir(Entry.Sources[0].LocalFilePath);
+  Folder := Entry.SnapshotDir(0);
   DataDir := ExtractFileDir(ExtractFileDir(Folder));
   if not IsSafeCheckpointPath(DataDir, Entry.Sources[0].LocalFilePath,
     UnsafePath) then

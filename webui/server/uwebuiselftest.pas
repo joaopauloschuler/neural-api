@@ -45,7 +45,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, neuralthread,
+  uwebuiclassifiers, uwebuiclassify, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -9920,12 +9920,15 @@ function RunWebUISelfTest(): integer;
   end;
 
   // Training a classifier over HTTP: refusals, a real 2-epoch run, Stop after
-  // one epoch and before the first, the trained entry's rules, a restart.
+  // one epoch and before the first, the trained entry's rules, a restart;
+  // then POST /api/classify with the trained classifiers.
   procedure ClassifierTrainingChecks(const ClientDir: string);
   var
     TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
-      FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText: string;
+      FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
+      LateId: string;
     Store: TWebUIDatasetStore;
+    Uploads: TWebUIUploadStore;
     Catalogue, Restarted: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Feature: TWebUICheckpointFeature;
@@ -9998,6 +10001,190 @@ function RunWebUISelfTest(): integer;
       Result := false;
     end;
 
+    // An 8 x 8 PNG of the colours of category CategoryPos (0 red, 1 blue).
+    function ColourPng(CategoryPos: integer): string;
+    var
+      Image: TFPMemoryImage;
+      Writer: TFPWriterPNG;
+      Stream: TMemoryStream;
+      Colour: TFPColor;
+      PixelX, PixelY: integer;
+    begin
+      Image := TFPMemoryImage.Create(8, 8);
+      Writer := TFPWriterPNG.Create;
+      Stream := TMemoryStream.Create;
+      try
+        for PixelY := 0 to 7 do
+          for PixelX := 0 to 7 do
+          begin
+            Colour.Red := (Random(60) + 180 * (1 - CategoryPos)) * 257;
+            Colour.Green := Random(60) * 257;
+            Colour.Blue := (Random(60) + 180 * CategoryPos) * 257;
+            Colour.Alpha := alphaOpaque;
+            Image.Colors[PixelX, PixelY] := Colour;
+          end;
+        Image.SaveToStream(Stream, Writer);
+        SetString(Result, PChar(Stream.Memory), Stream.Size);
+      finally
+        Stream.Free;
+        Writer.Free;
+        Image.Free;
+      end;
+    end;
+
+    // POST /api/classify with LateId (Colour late stop) and EntryId (Colour
+    // check): details, refusals, answers, the slot kept and swapped.
+    procedure ClassifyChecks();
+    var
+      Phases, UploadId, Body, Prefix: string;
+      Info, Facts, Limits: TJSONObject;
+      Answers: TJSONArray;
+      ProbabilitySum: double;
+      IsOrdered, IsDone: boolean;
+
+      // Classifies a picture of CategoryPos with Model; Info and Answers of the
+      // output (nil when it did not end done), Phases of the job.
+      function RunClassify(const Model: string; CategoryPos: integer;
+        const Fields: string): boolean;
+      var
+        AnswerPos: integer;
+      begin
+        Info := nil;
+        Answers := nil;
+        JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + Model +
+          '", "upload": "' + Server.PostUpload(ColourPng(CategoryPos)) + '"' +
+          Fields + '}');
+        Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+          (Server.OutputOfJob() <> nil);
+        Phases := '';
+        if Server.JobObject <> nil then
+          Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+            Server.JobObject.Get('error', '');
+        if not Result then exit;
+        Info := Server.OutputOfJob().Objects['info'];
+        Answers := Info.Arrays['categories'];
+        ProbabilitySum := 0;
+        IsOrdered := true;
+        for AnswerPos := 0 to Answers.Count - 1 do
+        begin
+          ProbabilitySum := ProbabilitySum +
+            Answers.Objects[AnswerPos].Get('probability', 0.0);
+          if (AnswerPos > 0) and (Answers.Objects[AnswerPos].Get('probability',
+            0.0) > Answers.Objects[AnswerPos - 1].Get('probability', 0.0)) then
+            IsOrdered := false;
+        end;
+      end;
+
+      function TopName(): string;
+      begin
+        Result := '';
+        if (Answers <> nil) and (Answers.Count > 0) then
+          Result := Answers.Objects[0].Get('name', '');
+      end;
+
+    begin
+      Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
+        ''));
+      Facts := nil;
+      Limits := nil;
+      if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) then
+      begin
+        if Reply.Objects['checkpoint'].Find('classifier') is TJSONObject then
+          Facts := Reply.Objects['checkpoint'].Objects['classifier'];
+        if Reply.Objects['checkpoint'].Find('limits') is TJSONObject then
+          Limits := Reply.Objects['checkpoint'].Objects['limits'];
+      end;
+      Check((Facts <> nil) and (Limits <> nil) and
+        (Facts.Get('category_count', 0) = 2) and
+        (Facts.Arrays['categories'].AsJSON = '["red", "blue"]') and
+        (Facts.Get('input_side', 0) = 64) and
+        (Facts.Get('dataset_name', '') = 'Colours') and
+        (Facts.Get('held_out_pictures', 0) >= 2) and
+        (Facts.Get('epochs_done', 0) = 1) and
+        (Facts.Get('trained_ms', int64(0)) > 0) and
+        (Facts.Get('top_default', 0) = 2) and
+        (Limits.Get('side_max', 0) = csWebUIMaxUploadSide), 'classify: the' +
+        ' detail of a trained classifier gives its classes, input side, dataset,' +
+        ' held-out count, epochs, time and the picture limits');
+      FreeAndNil(Reply);
+
+      UploadId := Server.PostUpload(ColourPng(0));
+      Prefix := '{"model": "' + LateId + '", "upload": "' + UploadId + '"';
+      Answer := Server.Refusal(csWebUIClassifyPath, Prefix + ', "x": 1}') + ',' +
+        Server.Refusal(csWebUIClassifyPath, '{"upload": "' + UploadId + '"}') +
+        ',' + Server.Refusal(csWebUIClassifyPath, '{"model": "nope", "upload":' +
+        ' "' + UploadId + '"}') + ',' + Server.Refusal(csWebUIClassifyPath,
+        '{"model": "fake-c", "upload": "' + UploadId + '"}') + ',' +
+        Server.Refusal(csWebUIClassifyPath, '{"model": "' + LateId + '",' +
+        ' "upload": "nope"}') + ',' + Server.Refusal(csWebUIClassifyPath,
+        '{"model": "' + LateId + '"}') + ',' + Server.Refusal(
+        csWebUIClassifyPath, Prefix + ', "top": 0}') + ',' + Server.Refusal(
+        csWebUIClassifyPath, Prefix + ', "top": 3}') + ',' + Server.Refusal(
+        csWebUIClassifyPath, Prefix + ', "top": 1.5}');
+      // A folder without its record, then without its network.
+      RenameFile(ClassifiersDir + FolderName + PathDelim +
+        csWebUIClassifierRecordFile, ClassifiersDir + 'record.json');
+      Answer := Answer + ',' + Server.Refusal(csWebUIClassifyPath, '{"model": "' +
+        EntryId + '", "upload": "' + UploadId + '"}');
+      Body := Server.Call('POST', csWebUIClassifyPath, '{"model": "' + EntryId +
+        '", "upload": "' + UploadId + '"}');
+      RenameFile(ClassifiersDir + 'record.json', ClassifiersDir + FolderName +
+        PathDelim + csWebUIClassifierRecordFile);
+      RenameFile(ClassifiersDir + FolderName + PathDelim +
+        csWebUIClassifierModelFile, ClassifiersDir + 'network.nn');
+      Answer := Answer + ',' + Server.Refusal(csWebUIClassifyPath, '{"model": "' +
+        EntryId + '", "upload": "' + UploadId + '"}');
+      RenameFile(ClassifiersDir + 'network.nn', ClassifiersDir + FolderName +
+        PathDelim + csWebUIClassifierModelFile);
+      Check(Answer = '400 unknown_field,400 model_missing,404 unknown_model,400' +
+        ' wrong_model,404 upload_unknown,400 source_missing,400' +
+        ' top_out_of_range,400 top_out_of_range,400 top_out_of_range,409' +
+        ' model_not_downloaded,409 model_not_downloaded', 'classify: refusals' +
+        ' (unknown field, no model, unknown model, not a classifier, unknown' +
+        ' upload, no picture, top 0, 3 of 2 and 1.5, no record, no network): ' +
+        Answer);
+      Check((Pos('Colour check cannot be used: ', Body) > 0) and
+        (Pos('Delete this classifier and train it again.', Body) > 0),
+        'classify: a classifier without its record is refused in words: ' + Body);
+      Uploads.Discard(UploadId);
+
+      // Each job runs before its Check: the message must show its phases.
+      IsDone := RunClassify(LateId, 0, '');
+      Check(IsDone and (TopName() = 'red') and IsOrdered and
+        (Answers.Count = 2) and (Abs(ProbabilitySum - 1) < 0.001) and
+        (Info.Get('category_count', 0) = 2) and (Info.Get('width', 0) = 8) and
+        (Pos('"Loaded Colour late stop"', Phases) > 0) and
+        (Server.OutputOfJob().Get('kind', '') = csWebUIClassifyTask) and
+        (Server.OutputOfJob().Find('input_url') = nil) and
+        (Server.OutputOfJob().Objects['settings'].Get('top', 0) = 2),
+        'classify: a red picture loads the classifier and answers red first,' +
+        ' both classes (default top capped at 2) in order, summing to 1, the' +
+        ' picture as the output: ' + Phases + ' ' + Format('%g', [ProbabilitySum]));
+      Body := Server.Call('GET', '/api/checkpoints/' + LateId, '');
+      Check(Pos('"state" : "loaded"', Body) > 0, 'classify: the classifier' +
+        ' stays loaded in the slot');
+      IsDone := RunClassify(LateId, 1, ', "top": 2');
+      Check(IsDone and (TopName() = 'blue') and
+        IsOrdered and (Abs(ProbabilitySum - 1) < 0.001) and
+        (Pos('Loading', Phases) = 0) and (Pos('Reading the model', Phases) = 0),
+        'classify: a second picture is classified without loading again, and' +
+        ' its probabilities sum to 1 (not carrying the first answer): ' +
+        Phases + ' ' + Format('%g', [ProbabilitySum]));
+      IsDone := RunClassify(EntryId, 0, '');
+      Check(IsDone and
+        (Pos('"Unloaded Colour late stop"', Phases) > 0) and
+        (Pos('"Loaded Colour check"', Phases) > 0), 'classify: another' +
+        ' classifier takes the slot: ' + Phases);
+      IsDone := RunClassify(LateId, 1, ', "top": 1');
+      Check(IsDone and (TopName() = 'blue') and
+        (Answers.Count = 1) and (Pos('"Loaded Colour late stop"', Phases) > 0),
+        'classify: after another model the classifier loads again, top 1' +
+        ' gives one class: ' + Phases);
+      // A loaded classifier is in use: free the slot so it can be removed.
+      JobId := Server.Submit('/api/unload', '');
+      Server.WaitJob(JobId, 'done', 10000);
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-classifiers-%d', [GetProcessID()]);
@@ -10008,6 +10195,7 @@ function RunWebUISelfTest(): integer;
     StartTick := GetTickCount64();
     Picture := TNNetVolume.Create(8, 8, 3);
     Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim + csWebUIUploadsFolder);
     Catalogue := TWebUICheckpointCatalogue.Create;
     Server := nil;
     Feature := nil;
@@ -10041,6 +10229,9 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
         Store, DataDir));
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
+        Server.Store, Uploads));
       // Each batch waits 25 ms, so Stop lands inside an epoch.
       Server.Handler.Options.TestStepDelayMs := 25;
       Server.Start('image');
@@ -10226,13 +10417,18 @@ function RunWebUISelfTest(): integer;
         (Pos('Trained 1 epoch.', Outcome.Get('summary', '')) = 1),
         'classifiers: a Stop after the last epoch ended leaves the job done' +
         ' and complete: ' + Outcome.Get('summary', ''));
+      LateId := '';
       if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
-        Feature := TWebUICheckpointFeature.Create(Catalogue);
-      if Feature <> nil then
+        LateId := Outcome.Objects['classifier'].Get('id', '');
+      // The classify checks reuse this run's two trained classifiers.
+      if LateId <> '' then ClassifyChecks()
+      else Check(false, 'classify: no trained classifier to classify with');
+      if LateId <> '' then
       begin
+        Feature := TWebUICheckpointFeature.Create(Catalogue);
         Feature.Handler := Server.Handler;
-        Feature.RemoveAddedEntry(Outcome.Objects['classifier'].Get('id', ''),
-          false, FreedBytes, Status, ErrorCode, ErrorText);
+        Feature.RemoveAddedEntry(LateId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
         FreeAndNil(Feature);
       end;
 
@@ -10312,6 +10508,7 @@ function RunWebUISelfTest(): integer;
       Reply.Free;
       Feature.Free;
       Server.Free;
+      Uploads.Free;
       Store.Free;
       Catalogue.Free;
       Picture.Free;

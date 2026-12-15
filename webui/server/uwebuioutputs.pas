@@ -47,8 +47,8 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..5] of string = ('speech', 'music', 'image',
-    'upscale', 'transcript', 'cutout');
+  csWebUIOutputKinds: array[0..6] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout', 'classify');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -146,12 +146,21 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+  // A loaded checkpoint that owns one session object, taken by AdoptSession.
+  TWebUIOwningCheckpoint = class(TWebUILoadedCheckpoint)
+  public
+    procedure AdoptSession(ASession: TObject); virtual; abstract;
+  end;
+  TWebUIOwningCheckpointClass = class of TWebUIOwningCheckpoint;
+
   // A loaded checkpoint that owns one session object (speech, music, image).
-  generic TWebUISessionCheckpoint<TSession: class> = class(TWebUILoadedCheckpoint)
+  generic TWebUISessionCheckpoint<TSession: class> = class(TWebUIOwningCheckpoint)
   public
     Session: TSession;
     destructor Destroy; override;
     procedure Unload(); override;
+    // Session := ASession, which must be a TSession.
+    procedure AdoptSession(ASession: TObject); override;
   end;
 
   // A compute job of one output kind: loads its catalogue entry when needed,
@@ -1084,6 +1093,11 @@ end;
 procedure TWebUISessionCheckpoint.Unload();
 begin
   FreeAndNil(Session);
+end;
+
+procedure TWebUISessionCheckpoint.AdoptSession(ASession: TObject);
+begin
+  Session := ASession as TSession;
 end;
 
 { TWebUIGenerateJob }

@@ -76,6 +76,13 @@ const
     ' keeps failing, restart the program.';
 
 type
+  // A JSON number written as plain decimals with up to 15 significant digits
+  // ("0.995921"), not as Str's exponent form ("9.9592100000000002E-001").
+  TWebUIPlainNumber = class(TJSONFloatNumber)
+  protected
+    function GetAsString: TJSONStringType; override;
+  end;
+
   // Answers one routed request; PathRest is the request path after the
   // route's PathPrefix, still percent-encoded.
   TWebUIRouteHandler = procedure(ARequest: TFPHTTPConnectionRequest;
@@ -318,6 +325,8 @@ function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;
 function IsStringInList(const Value: string; const List: array of string): boolean;
 // Items as a JSON array of strings.
 function StringArrayJSON(const Items: array of string): TJSONArray;
+// Value rounded to Decimals places, a TWebUIPlainNumber.
+function RoundedNumberJSON(Value: double; Decimals: integer): TJSONFloatNumber;
 // The first field of Obj that is not one of Known (IgnoredField aside); ''.
 function FirstUnknownField(Obj: TJSONObject; const Known: array of string;
   const IgnoredField: string = ''): string;
@@ -337,7 +346,7 @@ procedure SendMethodNotAllowed(ARequest: TFPHTTPConnectionRequest;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} sockets;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} sockets, Math;
 
 type
   // A read-only window [Start, Start + Length) of a file; owns the file.
@@ -974,6 +983,20 @@ var
 begin
   Result := TJSONArray.Create();
   for ItemPos := 0 to High(Items) do Result.Add(Items[ItemPos]);
+end;
+
+function TWebUIPlainNumber.GetAsString: TJSONStringType;
+var
+  PointSettings: TFormatSettings;
+begin
+  PointSettings := DefaultFormatSettings;
+  PointSettings.DecimalSeparator := '.';
+  Result := FloatToStrF(AsFloat, ffGeneral, 15, 0, PointSettings);
+end;
+
+function RoundedNumberJSON(Value: double; Decimals: integer): TJSONFloatNumber;
+begin
+  Result := TWebUIPlainNumber.Create(RoundTo(Value, -Decimals));
 end;
 
 function FirstUnknownField(Obj: TJSONObject; const Known: array of string;

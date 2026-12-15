@@ -250,6 +250,8 @@ function CheckUploadedWav(Bytes: PByte; ByteCount: int64;
 // sound: {"id", "bytes", "format", "sample_rate", "channels", "duration_seconds"}.
 // {"side_max", "pixels_max", "upload_bytes_max"}: the picture POST /api/uploads takes.
 function UploadedImageLimitsJSON(): TJSONObject;
+// UploadedImageLimitsJSON as the "limits" of an entry (RegisterWebUIEntryLimits).
+function UploadedImageEntryLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
 // 4194304 -> "4,194,304".
 function GroupedNumber(Value: int64): string;
@@ -306,39 +308,57 @@ procedure ReadImageSource(const Source: TWebUISourceFile; Image: TNNetVolume;
 
 type
   // A job whose input is one picture of CheckImageSourceRequest (Image Enlarge,
-  // Cut Out): the input stays beside the output, the upload goes when it ends.
+  // Cut Out, Classify): the input stays with the output, the upload goes when it ends.
   TWebUIImageSourceJob = class(TWebUIGenerateJob)
   private
     FSource: TWebUISourceFile;
+    FCheckpointClass: TWebUIOwningCheckpointClass;
   protected
-    // ReadImageSource into the "input" companion, split into Color (W, H, 3)
-    // and Alpha (W, H, 1) of 0..255; HasAlpha when a pixel is not opaque.
+    // The session of Local's entry; raises with the reason. LoadCheckpoint wraps
+    // it in the checkpoint class between "Reading the model" and "Running on CPU".
+    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
+      virtual; abstract;
+    function LoadCheckpoint(const Local: TWebUICheckpointLocal):
+      TWebUILoadedCheckpoint; override;
+    // ReadImageSource into InputName ('': the "input" companion), split into
+    // Color (W, H, 3) and Alpha (W, H, 1) of 0..255; HasAlpha: a pixel not opaque.
     procedure ReadSplitImageSource(Color, Alpha: TNNetVolume;
-      out HasAlpha: boolean);
+      out HasAlpha: boolean; const InputName: string = '');
     procedure Finished(); override;
   public
-    // ASettings carries the source (CheckImageSourceRequest); the
-    // constructor takes its file out (TakeSourceFileSettings).
+    // ASettings carries the source (CheckImageSourceRequest); the constructor
+    // takes its file out. IsInputCompanion false: the input is the output file.
     constructor Create(const AKind, ATitle: string;
+      ACheckpointClass: TWebUIOwningCheckpointClass;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-      ASettings: TJSONObject; AStepDelayMs: integer);
+      ASettings: TJSONObject; AStepDelayMs: integer;
+      IsInputCompanion: boolean = true);
+    // The job TWebUIImageSourceFeature.CreateJob makes: each feature's own.
+    constructor CreateForSource(const ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer); virtual; abstract;
     destructor Destroy; override;
   end;
+  TWebUIImageSourceJobClass = class of TWebUIImageSourceJob;
 
   // POST <Endpoint> {"upload" | "output", "name"?, "model"?} of Task: the
-  // model, then the source, then CheckSourceShape; the job titled
+  // model, CheckOwnFields, the source, then CheckSourceShape; the job titled
   // "<TitlePrefix> · <ImageSourceTitleText>". The stores are not owned.
   TWebUIImageSourceFeature = class(TWebUIGenerateFeature)
   protected
     FUploads: TWebUIUploadStore;
+    FJobClass: TWebUIImageSourceJobClass;
     FTask, FModelWord, FActionWord, FButtonName, FTitlePrefix: string;
+    // The feature's own request fields, checked after the model and before the
+    // source is taken (it may add to Settings); true: accepted.
+    function CheckOwnFields(RequestObject: TJSONObject;
+      Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean; virtual;
     // A refusal of a picture size the upload limits allow; true: accepted.
     function CheckSourceShape(Width, Height: int64; out Status: integer;
       out ErrorCode, ErrorText: string): boolean; virtual;
-    // The feature's job for the checked request, titled Title.
-    function CreateSourceJob(const Title: string; Entry: TWebUICheckpointEntry;
-      Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
@@ -348,8 +368,9 @@ type
     // ModelWord names the model in refusals ('image enlarge model'); ActionWord
     // and ButtonName are the source sentences' ('enlarge', 'Enlarge').
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
-      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore; const AEndpoint,
-      ATask, AModelWord, AActionWord, AButtonName, ATitlePrefix: string);
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+      AJobClass: TWebUIImageSourceJobClass; const AEndpoint, ATask, AModelWord,
+      AActionWord, AButtonName, ATitlePrefix: string);
   end;
 
 implementation
@@ -1149,6 +1170,11 @@ begin
     for X := 0 to Image.Width - 1 do
       if Image.Colors[X, Y].Alpha <> alphaOpaque then Exit(true);
   Result := false;
+end;
+
+function UploadedImageEntryLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+begin
+  Result := UploadedImageLimitsJSON();
 end;
 
 function UploadedImageLimitsJSON(): TJSONObject;
@@ -2048,14 +2074,16 @@ end;
 { TWebUIImageSourceJob }
 
 constructor TWebUIImageSourceJob.Create(const AKind, ATitle: string;
+  ACheckpointClass: TWebUIOwningCheckpointClass;
   ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
   AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
-  ASettings: TJSONObject; AStepDelayMs: integer);
+  ASettings: TJSONObject; AStepDelayMs: integer; IsInputCompanion: boolean);
 begin
   FSource := TakeSourceFileSettings(ASettings);
+  FCheckpointClass := ACheckpointClass;
   inherited Create(AKind, ATitle, ACatalogue, ASlot, AStore, AEntry,
     ASettings, 'png', AStepDelayMs);
-  AddCompanion('input', 'input.png');
+  if IsInputCompanion then AddCompanion('input', 'input.png');
 end;
 
 destructor TWebUIImageSourceJob.Destroy;
@@ -2070,14 +2098,35 @@ begin
   DeleteSourceUpload(FSource);
 end;
 
+function TWebUIImageSourceJob.LoadCheckpoint(
+  const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
+var
+  Session: TObject;
+  Loaded: TWebUIOwningCheckpoint;
+begin
+  AddPhase('Reading the model');
+  Session := CreateSession(Local);
+  AddPhase('Running on CPU');
+  try
+    Loaded := FCheckpointClass.Create(Local.Entry.Id, Local.Entry.Name);
+  except
+    Session.Free;
+    raise;
+  end;
+  Loaded.AdoptSession(Session);
+  Result := Loaded;
+end;
+
 procedure TWebUIImageSourceJob.ReadSplitImageSource(Color, Alpha: TNNetVolume;
-  out HasAlpha: boolean);
+  out HasAlpha: boolean; const InputName: string);
 var
   Image: TNNetVolume;
 begin
   Image := TNNetVolume.Create;
   try
-    ReadImageSource(FSource, Image, CompanionTempName('input.png'));
+    if InputName = '' then
+      ReadImageSource(FSource, Image, CompanionTempName('input.png'))
+    else ReadImageSource(FSource, Image, InputName);
     SplitColorAndAlpha(Image, Color, Alpha);
   finally
     Image.Free;
@@ -2088,16 +2137,28 @@ end;
 { TWebUIImageSourceFeature }
 
 constructor TWebUIImageSourceFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
-  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore; const AEndpoint,
-  ATask, AModelWord, AActionWord, AButtonName, ATitlePrefix: string);
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+  AJobClass: TWebUIImageSourceJobClass; const AEndpoint, ATask, AModelWord,
+  AActionWord, AButtonName, ATitlePrefix: string);
 begin
   inherited Create(ACatalogue, AStore, AEndpoint);
   FUploads := AUploads;
+  FJobClass := AJobClass;
   FTask := ATask;
   FModelWord := AModelWord;
   FActionWord := AActionWord;
   FButtonName := AButtonName;
   FTitlePrefix := ATitlePrefix;
+end;
+
+function TWebUIImageSourceFeature.CheckOwnFields(RequestObject: TJSONObject;
+  Entry: TWebUICheckpointEntry; Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  Result := true;
 end;
 
 function TWebUIImageSourceFeature.CheckSourceShape(Width, Height: int64;
@@ -2121,6 +2182,12 @@ begin
     Status, ErrorCode, ErrorText) then
     Exit(false);
   Settings := TJSONObject.Create;
+  if not CheckOwnFields(RequestObject, Entry, Settings, Status, ErrorCode,
+    ErrorText) then
+  begin
+    FreeAndNil(Settings);
+    Exit(false);
+  end;
   // Last: it takes the upload.
   Result := CheckImageSourceRequest(RequestObject, FStore, FUploads,
     FActionWord, FButtonName, Settings, Source, Width, Height, Status,
@@ -2137,8 +2204,10 @@ end;
 function TWebUIImageSourceFeature.CreateJob(Entry: TWebUICheckpointEntry;
   Settings: TJSONObject): TWebUIGenerateJob;
 begin
-  Result := CreateSourceJob(WebUIJobTitle(FTitlePrefix, ImageSourceTitleText(
-    TJSONObject(Settings.Objects['source']))), Entry, Settings);
+  Result := FJobClass.CreateForSource(WebUIJobTitle(FTitlePrefix,
+    ImageSourceTitleText(TJSONObject(Settings.Objects['source']))), FCatalogue,
+    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+    Handler.Options.TestStepDelayMs);
 end;
 
 end.
