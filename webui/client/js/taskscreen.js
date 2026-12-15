@@ -15,6 +15,8 @@
   var PHONE_QUERY = '(max-width: 767.98px)';
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
+  // The server stops ffmpeg after 300 s (csWebUIMp3TimeLimitMs); its answer comes before this.
+  var MP3_TIMEOUT_MS = 330 * 1000;
 
   // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
@@ -38,6 +40,8 @@
     var hasRestored = false;
     var finishedIds = {};         // jobs this screen saw end (the jobs list may lag)
     var isSending = false;        // a send() is on its way, until the server answered
+    var mp3Button = config.hasMp3 ? byId(prefix + '-save-mp3') : null;
+    var mp3MakingIds = {};        // outputs whose MP3 the server is making
 
     // A word of config that may depend on the job or output (Image: an edit or a new image).
     function word(name, subject) {
@@ -191,6 +195,20 @@
       tracked = null;
     }
 
+    // After config.isOwnJob changed its answer: a followed job it no longer accepts goes back to Activity
+    // (which announces its end), and a running one it accepts is followed.
+    function followOwnJob() {
+      if (tracked && config.isOwnJob && !config.isOwnJob(tracked.job)) {
+        var jobId = tracked.id;
+        stopTracking();
+        webui.jobs.unfollow(jobId);
+        webui.setDisabledReason(stopButton, 'stopping', null);
+        settleState('ready');
+      }
+      restoreRunningJob();
+      validate();
+    }
+
     // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
@@ -233,13 +251,14 @@
       validate();
     }
 
-    // A running job of this kind (another tab, or this page before a reload).
+    // A running job of this kind (another tab, or this page before a reload); with config.isOwnJob(job)
+    // only one it accepts (Classify: a job of the view's model).
     function restoreRunningJob() {
       if (tracked) {
         return;
       }
       var running = webui.jobs.active().filter(function (job) {
-        return job.kind === config.kind && !finishedIds[job.id];
+        return job.kind === config.kind && !finishedIds[job.id] && (!config.isOwnJob || config.isOwnJob(job));
       })[0];
       if (running) {
         track(running, false);
@@ -264,6 +283,7 @@
     // a refusal on the way shows in the error area. A running job gives way to the new one.
     function send(makeBody, hadFocus) {
       var entry = webui.checkpoints.selected(config.task);
+      var sentBody = null;
       isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
       return webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
@@ -274,6 +294,7 @@
           if (entry) {
             body.model = entry.id;
           }
+          sentBody = body;
           return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
         }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
@@ -288,6 +309,9 @@
           return;
         }
         track(reply.job, false);
+        if (config.onStarted) {
+          config.onStarted(sentBody);
+        }
         if (entry) {
           webui.checkpoints.noteUsed(config.task, entry.id);
         }
@@ -302,6 +326,9 @@
       }
 
       function onSubmitFailed(error) {
+        if (config.onRefused && sentBody) {
+          config.onRefused(sentBody);
+        }
         showError(word('failureTitle'), error.message);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
@@ -345,11 +372,16 @@
     }
 
     function showResult(output, isNew) {
+      if (mp3Button && (output ? output.id : null) !== currentId) {
+        // A Save as MP3 failure belongs to the clip that was shown.
+        webui.setAlertText(byId(prefix + '-mp3-error'), '');
+      }
       currentId = output ? output.id : null;
       byId(prefix + '-result-empty').hidden = !!output;
       byId(config.resultBodyId || prefix + '-result-clip').hidden = !output;
       if (output) {
         setDownloadLink(byId(prefix + '-download'), output);
+        renderMp3Button(mp3Button, output, false);
         config.renderResult(output, isNew);
         renderSeedLine(output);
         if (player && player.getAttribute('src') !== output.url) {
@@ -404,6 +436,16 @@
         var playButton = item.querySelector('[data-action="play"]');
         var reuseButton = item.querySelector('[data-action="reuse-settings"]');
         var deleteButton = item.querySelector('[data-action="delete"]');
+        var rowMp3Button = config.hasMp3 ? item.querySelector('[data-action="save-mp3"]') : null;
+        if (rowMp3Button) {
+          rowMp3Button.hidden = false;
+          // The reason sentence is the result panel's, also read for this button.
+          rowMp3Button.setAttribute('aria-describedby', prefix + '-mp3-reason');
+          renderMp3Button(rowMp3Button, output, true);
+          rowMp3Button.addEventListener('click', function () {
+            saveMp3(output, rowMp3Button, true);
+          });
+        }
         if (openButton) {
           // On a phone the result area is above the list, out of sight.
           openButton.addEventListener('click', function () {
@@ -529,9 +571,93 @@
       });
     }
 
+    // ------------------------------------------------------------ MP3 (config.hasMp3)
+
+    // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
+    function mp3UnavailableText() {
+      var ffmpeg = webui.system && webui.system.ffmpeg;
+      return (ffmpeg && ffmpeg.mp3_unavailable_text) || '';
+    }
+
+    function renderMp3Button(button, output, isRow) {
+      if (!button || !output) {
+        return;
+      }
+      var isMaking = !!mp3MakingIds[output.id];
+      var label = isMaking ? 'Making the MP3…' : 'Save as MP3';
+      if (isRow) {
+        button.setAttribute('aria-label', isMaking ? label : 'Save clip as MP3');
+        button.title = mp3UnavailableText() || label;
+      } else {
+        webui.setTextIfChanged(button.querySelector('[data-field="label"]'), label);
+      }
+      webui.setDisabledReason(button, 'ffmpeg', mp3UnavailableText() || null);
+      webui.setDisabledReason(button, 'making', isMaking || null);
+    }
+
+    function renderMp3Buttons() {
+      renderMp3Button(mp3Button, findOutput(currentId), false);
+      recentList.querySelectorAll('[data-action="save-mp3"]').forEach(function (button) {
+        var item = button.closest('[data-output-id]');
+        renderMp3Button(button, item && findOutput(item.getAttribute('data-output-id')), true);
+      });
+    }
+
+    // POST .../mp3 (the server makes <id>.mp3 once and keeps it beside the WAV),
+    // then the browser saves it as "<WAV name>.mp3".
+    // The clip's own words for a failure sentence: its text or description, cut short.
+    function clipName(output) {
+      var settings = output.settings || {};
+      return excerpt(settings.text || settings.prompt || output.id, 40);
+    }
+
+    function saveMp3(output, button, isRow) {
+      if (mp3MakingIds[output.id]) {
+        return;
+      }
+      var errorElement = byId(prefix + '-mp3-error');
+      webui.setAlertText(errorElement, '');
+      mp3MakingIds[output.id] = true;
+      renderMp3Buttons();
+      webui.announce('Making the MP3…');
+      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(output.id) + '/mp3', {},
+        { timeoutMs: MP3_TIMEOUT_MS }).then(function (reply) {
+        var link = document.createElement('a');
+        link.href = reply.url;
+        link.setAttribute('download', baseName(config.fileName(output)) + '.mp3');
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        webui.announce('The MP3 is ready.');
+      }, function (error) {
+        webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message);
+      }).finally(function () {
+        delete mp3MakingIds[output.id];
+        renderMp3Buttons();
+        // The button lost the focus while it was disabled; a list reload may have replaced the row.
+        var target = button;
+        if (!document.body.contains(target)) {
+          target = isRow ? recentList.querySelector('[data-output-id="' + output.id + '"] [data-action="save-mp3"]') : null;
+        }
+        if (document.activeElement === document.body && target) {
+          target.focus();
+        }
+      });
+    }
+
     // Optional buttons of the result panel that act on the output shown there.
     function wireResultActions() {
       var ids = config.resultActionIds || {};
+      if (mp3Button) {
+        mp3Button.addEventListener('click', function () {
+          var output = findOutput(currentId);
+          if (output) {
+            saveMp3(output, mp3Button, false);
+          }
+        });
+        webui.onSystem(renderMp3Buttons);
+      }
       if (seedLine) {
         seedLine.querySelector('[data-action="use-seed"]').addEventListener('click', function () {
           var output = findOutput(currentId);
@@ -634,7 +760,8 @@
       },
       isBusy: function () {
         return tracked !== null;
-      }
+      },
+      followOwnJob: followOwnJob
     };
   }
 

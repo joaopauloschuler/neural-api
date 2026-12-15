@@ -261,9 +261,7 @@ begin
   try
     AddPhase('Reading the settings');
     Session := TMusicGenSession.Create(Options);
-    AddPhase('Running on ' + Session.ComputeDescription);
-    if OpenCL.IsEnabled then
-      NoteOpenCLOutcome(Session.IsOnOpenCL, Session.ComputeDescription);
+    ReportCompute(Session.IsOnOpenCL, Session.ComputeDescription);
     Session.OnBuild := @BuildStep;
     AddPhase('Reading the word list');
     Session.LoadTokenizer();

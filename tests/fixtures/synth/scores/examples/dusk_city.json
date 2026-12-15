@@ -1,0 +1,200 @@
+{
+  "version": 1,
+  "title": "Dusk City",
+  "description": "Slow warm ambient cue in D major, no beat - pad, sub, an echoing pluck arpeggio, a glassy lift with a bell line, settling home.",
+  "key": "D major",
+  "tempo": 63.158,
+  "seed": 7,
+  "loop": false,
+  "chord_bars": 2,
+  "sections": [
+    {
+      "name": "intro",
+      "bars": 4,
+      "progression": "Imaj9 IVmaj7"
+    },
+    {
+      "name": "build",
+      "bars": 6,
+      "progression": "vi9 IVmaj9 Imaj9"
+    },
+    {
+      "name": "lift",
+      "bars": 4,
+      "progression": "IVmaj9 Vsus4"
+    },
+    {
+      "name": "settle",
+      "bars": 2,
+      "progression": "Imaj9"
+    }
+  ],
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 2600,
+        "air": 0.3,
+        "swell": 16,
+        "sub": 0.35
+      },
+      "volume": -2,
+      "sections": {
+        "intro": {
+          "lowpass": [
+            [
+              0,
+              900
+            ],
+            [
+              4,
+              1300
+            ]
+          ],
+          "volume": {
+            "from": -5,
+            "to": -2
+          }
+        },
+        "build": {
+          "lowpass": [
+            [
+              0,
+              1300
+            ],
+            [
+              6,
+              2200
+            ]
+          ]
+        },
+        "lift": {
+          "lowpass": 3600,
+          "volume": 0,
+          "width": 1.4
+        },
+        "settle": {
+          "lowpass": {
+            "from": 2400,
+            "to": 900
+          },
+          "volume": {
+            "from": -1,
+            "to": -6
+          }
+        }
+      }
+    },
+    "sub": {
+      "instrument": "sub",
+      "steps": "1 - - - - - - - | - - - - - - - -",
+      "volume": -2,
+      "rest": [
+        "intro"
+      ]
+    },
+    "arp": {
+      "instrument": "pluck",
+      "octave": 4,
+      "steps": "1 . 5 . 8 . 5 . | 3' . 5 . 9 . 5 .",
+      "settings": {
+        "decay": 0.35,
+        "bright": 0.3,
+        "tone": 2200,
+        "ring": 1.2
+      },
+      "echo": {
+        "delay": 1.5,
+        "feedback": 0.4,
+        "repeats": 3
+      },
+      "reverb": {
+        "size": 3.0,
+        "mix": 0.35
+      },
+      "volume": -7,
+      "rest": [
+        "intro",
+        "settle"
+      ],
+      "sections": {
+        "build": {
+          "volume": {
+            "from": -11,
+            "to": -5
+          }
+        },
+        "lift": {
+          "volume": -3
+        }
+      }
+    },
+    "far": {
+      "instrument": "pluck",
+      "octave": 5,
+      "steps": "5 . . . . . . . | . . . . 3 . . . | . . . . . . . . | 2 . . . . . . .",
+      "settings": {
+        "decay": 0.4,
+        "bright": 0.2,
+        "tone": 2000,
+        "ring": 1.5
+      },
+      "echo": {
+        "delay": 1.5,
+        "feedback": 0.45,
+        "repeats": 4
+      },
+      "reverb": {
+        "size": 4.0,
+        "mix": 0.45
+      },
+      "volume": -3,
+      "only": [
+        "intro"
+      ]
+    },
+    "shimmer": {
+      "instrument": "glass",
+      "play": "chords",
+      "volume": 1,
+      "reverb": {
+        "size": 4.0,
+        "mix": 0.4
+      },
+      "only": [
+        "lift"
+      ]
+    },
+    "bell": {
+      "instrument": "bell",
+      "volume": 0,
+      "settings": {
+        "decay": 0.8,
+        "tone": 2600,
+        "ring": 2.5
+      },
+      "echo": {
+        "delay": 1.5,
+        "feedback": 0.35,
+        "repeats": 3
+      },
+      "reverb": {
+        "size": 4.0,
+        "mix": 0.4
+      },
+      "only": [
+        "lift",
+        "settle"
+      ],
+      "sections": {
+        "lift": {
+          "steps": "B4 - - - D5 - - - | F#5 - - - - - E5 - | E5 - - - - - D5 - | C#5 - - - - - - -"
+        },
+        "settle": {
+          "steps": "D5 - - - - - - - | . . . . . . . ."
+        }
+      }
+    }
+  }
+}

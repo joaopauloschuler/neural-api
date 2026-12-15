@@ -1,9 +1,10 @@
 /*
  * file-choice.js -- the file a task starts from, shared by the picture choice
- * (image-choice.js: Image Enlarge, Image edit) and the sound choice of
- * Transcribe: one file chosen by button, drop or paste (or an earlier result),
- * read in the page, checked, converted when needed and uploaded, with the
- * guards against a second choice during an upload and against late reads.
+ * (image-choice.js: Image Enlarge, Image edit), the sound choice of
+ * Transcribe and the video choice of Video Enlarge: one file chosen by button,
+ * drop or paste (or an earlier result), read in the page, checked, converted
+ * when needed and uploaded, with the guards against a second choice during an
+ * upload and against late reads.
  * See docs/CLIENT.md "File choice".
  */
 (function () {
@@ -24,6 +25,42 @@
   // Only a dragged file is taken; dragged text still goes into a text box.
   function isFileDrag(event) {
     return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
+  }
+
+  // Files dragged over screen light up dropArea and a drop calls onDrop(event) while isAccepting();
+  // with onRefusedDrop every file drag on the shown screen is kept from the browser, else only taken ones.
+  function wireFileDrop(screen, dropArea, isAccepting, onDrop, onRefusedDrop) {
+    ['dragenter', 'dragover'].forEach(function (eventName) {
+      screen.addEventListener(eventName, function (event) {
+        if (!isFileDrag(event)) {
+          return;
+        }
+        if (isAccepting()) {
+          event.preventDefault();
+          dropArea.setAttribute('data-drop-over', 'true');
+        } else if (onRefusedDrop) {
+          event.preventDefault();
+        }
+      });
+    });
+    screen.addEventListener('dragleave', function (event) {
+      if (!event.relatedTarget || !screen.contains(event.relatedTarget)) {
+        dropArea.removeAttribute('data-drop-over');
+      }
+    });
+    screen.addEventListener('drop', function (event) {
+      dropArea.removeAttribute('data-drop-over');
+      if (!isFileDrag(event)) {
+        return;
+      }
+      if (isAccepting()) {
+        event.preventDefault();
+        onDrop(event);
+      } else if (onRefusedDrop) {
+        event.preventDefault();
+        onRefusedDrop(event);
+      }
+    });
   }
 
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
@@ -201,6 +238,11 @@
       if (item.output) {
         return Promise.resolve({ output: { kind: item.output.kind, id: item.output.id } });
       }
+      // A file the server already holds (Video Enlarge uploads it when chosen) goes once by its id.
+      var uploadId = config.takeUpload ? config.takeUpload(item) : '';
+      if (uploadId) {
+        return Promise.resolve(item.name ? { upload: uploadId, name: item.name } : { upload: uploadId });
+      }
       setUploading(true);
       showSendStatus(config.isConverted(item) ? words.preparing : words.sending);
       // fileToSend runs inside the chain, so a throw still ends the upload state below.
@@ -212,6 +254,9 @@
         showSendStatus(words.sending);
         return webui.api.postFile(config.uploadPath, blob, { timeoutMs: 0 });
       }).then(function (reply) {
+        if (config.onUploaded) {
+          config.onUploaded(item, reply.upload);
+        }
         var body = { upload: reply.upload.id };
         if (item.name) {
           body.name = item.name;
@@ -234,25 +279,8 @@
       fileInput.value = '';
     });
     // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
-    ['dragenter', 'dragover'].forEach(function (eventName) {
-      config.screen.addEventListener(eventName, function (event) {
-        if (isAccepting() && isFileDrag(event)) {
-          event.preventDefault();
-          drop.setAttribute('data-drop-over', 'true');
-        }
-      });
-    });
-    config.screen.addEventListener('dragleave', function (event) {
-      if (!event.relatedTarget || !config.screen.contains(event.relatedTarget)) {
-        drop.removeAttribute('data-drop-over');
-      }
-    });
-    config.screen.addEventListener('drop', function (event) {
-      drop.removeAttribute('data-drop-over');
-      if (isAccepting() && isFileDrag(event)) {
-        event.preventDefault();
-        choose(event.dataTransfer.files[0]);
-      }
+    wireFileDrop(config.screen, drop, isAccepting, function (event) {
+      choose(event.dataTransfer.files[0]);
     });
     // A pasted file of config.pasteType while the screen shows.
     if (config.pasteType) {
@@ -295,5 +323,5 @@
   }
 
   webui.createFileChoice = createFileChoice;
-  webui.fileChoice = { displayName: displayName, isFileDrag: isFileDrag };
+  webui.fileChoice = { displayName: displayName, isFileDrag: isFileDrag, wireFileDrop: wireFileDrop };
 })();

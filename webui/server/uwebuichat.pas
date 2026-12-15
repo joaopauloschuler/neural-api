@@ -54,14 +54,14 @@ const
   // The longest sound the model reads: Gemma 4 hears the first 30 s only.
   csWebUIChatMaxSoundSeconds = 30;
   // The message part that names an upload, per kind.
-  csWebUIChatUploadPartTypes: array[TWebUIUploadKind] of string =
+  csWebUIChatUploadPartTypes: array[TWebUIAttachmentKind] of string =
     ('image_upload', 'audio_upload');
 
 type
   // A picture or sound a chat request names; FileName and HasAlpha are set
   // once the HTTP thread has borrowed the upload.
   TWebUIChatAttachment = record
-    Kind: TWebUIUploadKind;
+    Kind: TWebUIAttachmentKind;
     UploadId: string;
     FileName: string;
     HasAlpha: boolean;
@@ -243,8 +243,8 @@ const
   csNoAttachmentsText = '%s cannot read pictures or sounds. Remove them from' +
     ' the message, or choose a model that can read them.';
   // The noun of each kind in a sentence, one and several.
-  csAttachmentNoun: array[TWebUIUploadKind] of string = ('picture', 'sound');
-  csAttachmentNouns: array[TWebUIUploadKind] of string = ('pictures', 'sounds');
+  csAttachmentNoun: array[TWebUIAttachmentKind] of string = ('picture', 'sound');
+  csAttachmentNouns: array[TWebUIAttachmentKind] of string = ('pictures', 'sounds');
 
 var
   // Completion ids ("chatcmpl-N") count across the per-request handlers.
@@ -362,7 +362,7 @@ end;
 function ReadUploadParts(RequestObject: TJSONObject;
   out Attachments: TWebUIChatAttachments; out ErrorCode, ErrMsg: string): boolean;
 const
-  csUploadPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
+  csUploadPaths: array[TWebUIAttachmentKind] of string = (csWebUIUploadsPath,
     csWebUIAudioUploadsPath);
 var
   Messages, Parts: TJSONArray;
@@ -370,7 +370,7 @@ var
   UploadNode: TJSONData;
   MessagePos, PartPos: integer;
   PartType, Where: string;
-  Kind: TWebUIUploadKind;
+  Kind: TWebUIAttachmentKind;
   IsUploadPart: boolean;
 begin
   Result := true;
@@ -402,7 +402,7 @@ begin
         exit(false);
       end;
       IsUploadPart := false;
-      for Kind := Low(TWebUIUploadKind) to High(TWebUIUploadKind) do
+      for Kind := Low(TWebUIAttachmentKind) to High(TWebUIAttachmentKind) do
         if PartType = csWebUIChatUploadPartTypes[Kind] then
         begin
           IsUploadPart := true;
@@ -444,7 +444,7 @@ begin
 end;
 
 // The 404 sentence of an attachment the store no longer holds.
-function AttachmentGoneText(Kind: TWebUIUploadKind): string;
+function AttachmentGoneText(Kind: TWebUIAttachmentKind): string;
 begin
   Result := Format('This %s is no longer on this computer. Add it again, or' +
     ' remove it from the message.', [csAttachmentNoun[Kind]]);
@@ -453,7 +453,7 @@ end;
 // 404 upload_unknown with "uploads", the ids of MissingIds; the sentence names
 // the kind of the first one.
 procedure SendUploadsGone(AResponse: TFPHTTPConnectionResponse;
-  FirstKind: TWebUIUploadKind; const MissingIds: TStringArray);
+  FirstKind: TWebUIAttachmentKind; const MissingIds: TStringArray);
 var
   ErrorObject: TJSONObject;
 begin
@@ -1054,7 +1054,7 @@ function TWebUIChatFeature.IsAttachmentKindReadable(Entry: TWebUICheckpointEntry
 var
   ReadableKinds: TStringArray;
   AttachmentPos: integer;
-  Kind: TWebUIUploadKind;
+  Kind: TWebUIAttachmentKind;
 begin
   Result := true;
   if Length(Attachments) = 0 then exit;

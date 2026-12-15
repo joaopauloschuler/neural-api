@@ -38,6 +38,9 @@
 [data-state="stopped"] [data-show-when]:not([data-show-when~="stopped"]),
 [data-state="one"] [data-show-when]:not([data-show-when~="one"]),
 [data-state="many"] [data-show-when]:not([data-show-when~="many"]),
+[data-state="reading"] [data-show-when]:not([data-show-when~="reading"]),
+[data-state="sending"] [data-show-when]:not([data-show-when~="sending"]),
+[data-state="saved"] [data-show-when]:not([data-show-when~="saved"]),
 [data-state="ask"] [data-show-when]:not([data-show-when~="ask"]),
 [data-state="checking"] [data-show-when]:not([data-show-when~="checking"]),
 [data-state="found"] [data-show-when]:not([data-show-when~="found"]),
@@ -389,7 +392,7 @@ h3[tabindex="-1"]:focus {
 .app-nav {
   grid-area: nav;
   display: grid;
-  grid-template-columns: repeat(9, minmax(0, 1fr));
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   height: var(--webui-tabbar-height);
   border-top: 1px solid var(--bs-border-color);
 }
@@ -424,15 +427,15 @@ h3[tabindex="-1"]:focus {
   outline-offset: -2px;
 }
 
-/* Nine tabs below 45 px: "Enlarge" and "Models" fit only in a smaller font. */
-@media (max-width: 404.98px) {
+/* Ten tabs below 45 px: "Enlarge" and "Models" fit only in a smaller font. */
+@media (max-width: 449.98px) {
   .app-nav a {
     font-size: 0.64rem;
   }
 }
 
 /* Below 40 px a tab takes a smaller font still and cuts what does not fit. */
-@media (max-width: 359.98px) {
+@media (max-width: 399.98px) {
   .app-nav a {
     overflow: hidden;
     font-size: 0.58rem;
@@ -610,8 +613,10 @@ h3[tabindex="-1"]:focus {
       "status status status";
   }
 
+  /* Links that do not fit beside the brand and Activity (a running task's title) wrap to a second row. */
   .app-nav {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
     height: auto;
@@ -647,11 +652,9 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* Nine links, the brand and Activity share one row only with tighter links below 1200 px;
-   when they still do not fit (a long Activity text), the links wrap to a second row. */
+/* Ten links, the brand and Activity share one row only with tighter links below 1200 px. */
 @media (min-width: 992px) and (max-width: 1199.98px) {
   .app-nav {
-    flex-wrap: wrap;
     gap: 0.125rem;
     padding: 0.5rem;
   }
@@ -802,6 +805,23 @@ h3[tabindex="-1"]:focus {
   .home-heading {
     margin: 2rem 0 2rem;
     font-size: 2rem;
+  }
+}
+
+/* Four columns, two full rows of the eight tiles, in a Home-only wider container. */
+@media (min-width: 1200px) {
+  .screen-home .screen-narrow {
+    max-width: 76rem;
+  }
+
+  .home-tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* Icon above the text: the text gets the tile's full width, and titles line up along a row. */
+  .home-tile {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 
@@ -1525,6 +1545,24 @@ h3[tabindex="-1"]:focus {
   font-size: 0.8rem;
 }
 
+/* "MP3" in place of an icon: Save as MP3 of a recent clip. */
+.clip-mp3-text {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.clip-mp3:disabled {
+  opacity: 0.5;
+}
+
+/* Under the result's buttons, left-aligned with them. */
+.mp3-reason,
+.mp3-error {
+  margin-top: 0.5rem;
+  text-align: left;
+}
+
 .size-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1668,7 +1706,7 @@ h3[tabindex="-1"]:focus {
   height: 2rem;
 }
 
-/* ---------- File choice (Image Enlarge, Image edit, Transcribe) and compare view ---------- */
+/* ---------- File choice (Image Enlarge, Video Enlarge, Image edit, Transcribe) and compare view ---------- */
 
 .file-choice-drop {
   padding: 1.25rem;
@@ -1777,6 +1815,89 @@ h3[tabindex="-1"]:focus {
 
 .picture-result {
   margin: 0;
+}
+
+/* ---------- Image Enlarge and Cut Out: Picture and Video modes ---------- */
+
+.screen-modes {
+  display: inline-flex;
+  margin: -0.5rem 0 1.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  overflow: hidden;
+}
+
+.screen-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 1rem;
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
+.screen-mode + .screen-mode {
+  border-left: 1px solid var(--bs-border-color);
+}
+
+.screen-mode:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.screen-mode[aria-current="page"] {
+  background: var(--bs-primary);
+  color: var(--bs-white);
+}
+
+.video-choice-text {
+  display: flex;
+  flex-direction: column;
+  margin: 0.5rem 0;
+}
+
+.video-result {
+  margin: 0;
+}
+
+.video-result video {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin-bottom: 0.5rem;
+  border-radius: var(--webui-radius);
+  background: #000;
+}
+
+.video-result figcaption {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Cut Out video: the background colours as swatches with their names. */
+.background-choice {
+  border: 0;
+  padding: 0;
+}
+
+.background-choice-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.background-choice-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
+.background-swatch {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 50%;
 }
 
 /* The original lies over the result at the same displayed size; the slider wipes it. */
@@ -2351,7 +2472,8 @@ h3[tabindex="-1"]:focus {
   .checkpoint-pane {
     position: sticky;
     top: 1rem;
-    max-height: calc(100dvh - 8rem);
+    /* Room for a header whose links wrap to a second row (a running task's Activity title). */
+    max-height: calc(100dvh - 10.5rem);
     overflow: auto;
     padding: 1rem 1.25rem;
     border: 1px solid var(--bs-border-color);
@@ -2586,4 +2708,367 @@ h3[tabindex="-1"]:focus {
   .add-model-status::before {
     animation: none;
   }
+}
+
+/* ---------- Classifiers ---------- */
+
+.classifiers-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.classifiers-head .screen-heading {
+  margin-bottom: 0;
+}
+
+.classifiers-block-heading {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+}
+
+.classifiers-block-count {
+  color: var(--bs-secondary-color);
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+
+/* A long class list scrolls inside its box; the head row stays in view. */
+.classifiers-table-box {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.classifiers-table {
+  margin-bottom: 0;
+}
+
+.classifiers-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.classifiers-table th,
+.classifiers-table td {
+  vertical-align: middle;
+}
+
+.classifiers-row-state {
+  display: block;
+  max-width: 28rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.classifiers-row-state:empty {
+  display: none;
+}
+
+.classifiers-row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.classifiers-row-actions .disabled-reason {
+  white-space: normal;
+}
+
+/* On a phone the rows of the three lists stack, as the clip rows do: the name,
+   then each value after its column's word (data-label), then the buttons. */
+@media (max-width: 575.98px) {
+  .classifiers-list-table thead {
+    display: none;
+  }
+
+  .classifiers-list-table,
+  .classifiers-list-table tbody {
+    display: block;
+  }
+
+  .classifiers-list-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 1rem;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .classifiers-list-table th,
+  .classifiers-list-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left !important;
+  }
+
+  .classifiers-list-table th[scope="row"],
+  .classifiers-list-table .classifiers-row-actions {
+    flex: 1 1 100%;
+  }
+
+  .classifiers-list-table td[data-label] {
+    font-size: 0.875rem;
+  }
+
+  .classifiers-list-table td[data-label]:empty {
+    display: none;
+  }
+
+  .classifiers-list-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--bs-secondary-color);
+  }
+
+  .classifiers-list-table .classifiers-row-actions {
+    padding-top: 0.35rem;
+    white-space: normal;
+  }
+}
+
+.classifiers-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  color: var(--bs-secondary-color);
+}
+
+.classifiers-steps li[aria-current="step"] {
+  color: var(--bs-emphasis-color);
+  font-weight: 600;
+}
+
+.classifiers-step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-right: 0.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 50%;
+  font-size: 0.85rem;
+}
+
+[aria-current="step"] > .classifiers-step-number {
+  border-color: var(--bs-primary);
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+}
+
+.classifiers-steps-note {
+  margin: 0 0 1.25rem;
+}
+
+.classifiers-found {
+  margin-bottom: 0.25rem;
+  font-size: 1.15rem;
+}
+
+.classifiers-found-summary {
+  margin-bottom: 0.5rem;
+  color: var(--bs-secondary-color);
+}
+
+.classifiers-left-out {
+  margin: 0.75rem 0 0.5rem;
+  padding-left: 1.25rem;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.classifiers-left-out:empty {
+  display: none;
+}
+
+.classifiers-refused-title {
+  margin: 0.75rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+/* Step 2 has no view yet: a plain step with a dashed number, which cannot be reached. */
+.classifiers-step-later > .classifiers-step-number {
+  border-style: dashed;
+}
+
+.classifiers-train-form {
+  max-width: 48rem;
+}
+
+.classifiers-train-ending,
+.classifiers-epochs {
+  margin-top: 1.25rem;
+}
+
+/* The accuracy chart (classifiers-train.js): the first two slots of the dataviz reference palette,
+   stepped for each theme; training is also dashed, so the lines never differ by colour alone. */
+.classifiers-epochs {
+  --chart-held-out: #257de0;
+  --chart-training: #f47230;
+}
+
+[data-bs-theme="dark"] .classifiers-epochs {
+  --chart-held-out: #338ced;
+  --chart-training: #e76624;
+}
+
+.training-chart {
+  margin-bottom: 0.75rem;
+}
+
+.training-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.training-chart-key {
+  display: inline-block;
+  width: 1.5rem;
+  margin-right: 0.25rem;
+  vertical-align: middle;
+  border-top: 2px solid var(--chart-held-out);
+}
+
+.training-chart-key[data-series="training"] {
+  border-top: 2px dashed var(--chart-training);
+}
+
+.training-chart svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.training-chart-grid {
+  stroke: var(--bs-border-color);
+  stroke-width: 1;
+}
+
+.training-chart-axis {
+  fill: var(--bs-secondary-color);
+  font-size: 12px;
+}
+
+.training-chart-line {
+  fill: none;
+  stroke: var(--chart-held-out);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.training-chart-line[data-series="training"] {
+  stroke: var(--chart-training);
+  stroke-dasharray: 6 4;
+}
+
+.training-chart-dot {
+  fill: var(--chart-held-out);
+  stroke: var(--bs-body-bg);
+  stroke-width: 2;
+}
+
+.training-chart-dot[data-series="training"] {
+  fill: var(--chart-training);
+}
+
+/* ---------- Classify view of the Classifiers screen ---------- */
+
+.classify-model {
+  max-width: 40rem;
+  margin-bottom: 1.5rem;
+}
+
+.classify-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}
+
+/* The picture as the model saw it (at most 64 pixels on a side), drawn larger with visible pixels. */
+.classify-picture {
+  width: 8rem;
+  height: auto;
+  border-radius: 0.5rem;
+  image-rendering: pixelated;
+}
+
+.classify-answer-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.classify-best {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.classify-classes {
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.classify-class {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.classify-class-name {
+  overflow-wrap: anywhere;
+}
+
+.classify-class-percent {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.classify-class-bar {
+  grid-column: 1 / -1;
+  height: 0.5rem;
+}
+
+.classify-class:first-child .classify-class-name,
+.classify-class:first-child .classify-class-percent {
+  font-weight: 600;
+}
+
+.classify-class:not(:first-child) .progress-bar {
+  background-color: var(--bs-secondary-color);
+}
+
+.classifiers-rename {
+  min-width: 14rem;
+}
+
+.classifiers-rename-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+/* A card shows the small picture whole, with visible pixels, as the result does. */
+.classify-gallery .image-card-open img {
+  object-fit: contain;
+  image-rendering: pixelated;
 }

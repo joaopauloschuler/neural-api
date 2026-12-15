@@ -33,13 +33,14 @@ the port, the program stops with a sentence that says so and suggests
 | `--data-dir DIR` | Folder for the results (settings live in the browser). Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
 | `--catalogue PATH` | The model list ([`CATALOGUE.md`](CATALOGUE.md)): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
+| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and the videos of Image Enlarge and Cut Out (below; they also run the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
 | `--debug-endpoints` | Enables `POST /api/debug/job` ([`API.md`](API.md#debug)). Off by default |
 | `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
 | `--int4`, `--int8`, `--fp32` | Engine setting `precision`: weight storage of every chat model the program loads. Default `--int4` (ChatServer's default is `--int8`) |
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 when the precision is fp32 |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
+| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of every task but training a classifier on or off: chat models, the music model (T5 encoder and MusicGen decoder), the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode), Speak (Kokoro's stage A), Image Enlarge and Cut Out (pictures and videos), Transcribe (Whisper's encoder and decoder) and Classify. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
 | `--prefill-window N` | Engine setting `prefill_window`: chat prompt tokens per prefill forward (below). 0, or 2 to 256. Default 16 |
 | `--prefill-tail-window T` | Engine setting `prefill_tail_window`: 0 (automatic), 1 (no tail twin), or 2 to N-1. Default 0 |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
@@ -48,6 +49,56 @@ the port, the program stops with a sentence that says so and suggests
 | `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
 | `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
+
+**ffmpeg.** "Save as MP3" on the Speak and Music screens and the Video modes
+of Image Enlarge and Cut Out run the program ffmpeg (by command line; the program does
+not link to its libraries). The server looks for it once at start and prints
+one line, for example `ffmpeg:            /usr/bin/ffmpeg (version
+6.1.1-3ubuntu5), MP3 encoder libmp3lame, H.264 encoder libx264, ffprobe
+/usr/bin/ffprobe, VP9 encoder libvpx-vp9, Opus encoder libopus`, or
+`cannot be used; Save as MP3 and the videos of Image Enlarge and Cut Out are
+off.` and the reason. Everything
+else works without it; the WAV can always be saved. To install it:
+
+- Debian, Ubuntu: `sudo apt install ffmpeg`
+- Fedora: `sudo dnf install ffmpeg-free` (or `ffmpeg` from RPM Fusion)
+- Arch: `sudo pacman -S ffmpeg`
+- macOS: `brew install ffmpeg`
+- Windows: a build from <https://ffmpeg.org/download.html>; put `ffmpeg.exe` in a folder on `PATH`, or give it with `--ffmpeg`
+
+A build without the MP3 encoder `libmp3lame` is reported as such, and Save
+as MP3 stays off with that reason. The videos need the H.264 encoder
+`libx264`, the AAC encoder `aac` and the program `ffprobe` in the folder of
+the ffmpeg used (the packages above have all three, except Fedora's
+`ffmpeg-free`, which has no `libx264`: use `ffmpeg` from RPM Fusion); without
+one of them the start-up line says which, and the Video mode stays off with
+that sentence. Video Cut Out also makes a see-through video (WebM, VP9 with
+alpha, Opus sound) when ffmpeg has `libvpx-vp9` and `libopus` (the packages
+above have both); without them the start-up line says `Cut Out makes no
+videos with transparency.` and why, and only the MP4 over a colour is made.
+The page plays the MP4 and offers the WebM to save, for video editors and
+web pages; Chrome, Edge and Firefox show its transparency, Safari does not
+(from documentation, not tested). An odd width or height loses its last
+column or row (H.264 and VP9 take even sides). Restart
+the program after installing.
+
+**Video Enlarge, time and disk.** Each frame is enlarged as one picture, so a
+video takes its frame count times the time of one such picture (for example,
+on a Google Colab VM with 8 CPU threads and a Tesla T4, 256 × 144: 3.9 s per
+frame on the CPU, 0.22 s per frame on the T4).
+No frame is written to disk: frames go through pipes, and the only files are
+the upload (at most 512 MiB) and the result being written. Frames on disk
+would have needed, for 10 minutes at 30 frames a second (18,000 frames) of
+1080p, about 54 GB of PNG in and 216 GB out. Limits (software rules): 512 MiB
+per upload, 10 minutes, 36,000 frames, 1 to 120 frames a second, Image
+Enlarge's picture limits (4,096 pixels a side, 4,194,304 pixels).
+
+**Video Cut Out, time.** The same rule: each frame is cut out as one picture
+(for example, on a Google Colab VM with 8 CPU threads and a Tesla T4, 320 ×
+134 with RVM MobileNetV3, both files made in the same pass: 0.49 s per frame,
+12 s for 24 frames, on the CPU; 0.08 s per frame, 2.1 s for 24 frames, on the
+T4). The two video kinds share the limit of 2 videos being made or
+waiting.
 
 The chat flags of ChatServer that this program takes (`--kv-int8`,
 `--kv-fp32`, `--ctx`, `--max-threads`, `--gpu-platform`, `--gpu-device`;
@@ -102,10 +153,11 @@ file from an earlier change that no longer fits is left out.
   an int8 UNet and text encoder, the Qwen-Image family an int4 transformer
   and an int8 text encoder, and both run the image decoder in fp32; MusicGen
   runs fp32.
-- `use_graphics_card`: OpenCL for chat, music and image.
+- `use_graphics_card`: OpenCL for every task but training a classifier.
 
 **When they apply**: all four are read when a chat model loads; only
-`use_graphics_card` when a music or image model loads; speech uses none. A
+`use_graphics_card` when any other model loads (training a classifier uses
+none). A
 change is accepted at once, also while a job runs: the running job keeps the
 settings it started with, and the next job that needs the model in memory
 unloads it and loads it again with the new settings through the usual
@@ -118,7 +170,8 @@ starts on the compute thread, never while another job runs.
 Ctrl+C (SIGINT) or SIGTERM stops the program cleanly: the signal handler only
 sets a stop flag; within 250 ms the accept loop ends, then every job is
 cancelled, the server frees (waiting for its connection threads), and the job
-threads stop. A second Ctrl+C ends the program at once. SIGPIPE is ignored, so
+threads stop. A second Ctrl+C ends the program at once. SIGPIPE is ignored
+from the start (before `--selftest` too), so
 a browser that closes a connection mid-file cannot end the program.
 
 ## Data folder
@@ -126,11 +179,13 @@ a browser that closes a connection mid-file cannot end the program.
 | Path | Holds |
 | --- | --- |
 | `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
-| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), or `transcript` (`.txt`) |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), `classify` (`.png`: the picture classified, the answer in the record), or `transcript` (`.txt`) |
 | `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
 | `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
-| `<data>/added-models.json` | The chat models the user added from Hugging Face (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
+| `<data>/added-models.json` | The chat models the user added from Hugging Face and the classifiers trained here (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
 | `<data>/uploads/<id>.png` | An image the page sent (`POST /api/uploads`), stored as an 8-bit RGB or RGBA PNG this server wrote. Never under `outputs/`, so `/files/` never serves it |
+| `<data>/datasets/<id>/` | One picture dataset for training an image classifier: `dataset.json` (name, class names, counts, state) and the PNGs this server wrote in `training/<nnn>/` and `held-out/<nnn>/` (see [`API.md`](API.md#datasets)). Never under `outputs/`, so `/files/` never serves it. At start the server deletes the datasets that were still being sent |
+| `<data>/classifiers/<folder>/` | One image classifier trained here: `classifier.nn`, `categories.json`, `training.json` (see [`API.md`](API.md#classifier-training)); listed through `added-models.json`. A `<folder>.partial/` is a training that has not ended; at start the server deletes those, and the `<folder>/` that `added-models.json` does not list (only when that file was read whole), and prints how many |
 
 `TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
 `yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash

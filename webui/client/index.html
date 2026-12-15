@@ -27,6 +27,7 @@
   <symbol id="icon-regenerate" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3"/><path d="M20 20v-4h-4"/></symbol>
   <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></symbol>
   <symbol id="icon-play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></symbol>
+  <symbol id="icon-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/></symbol>
   <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
   <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h10"/><path d="M18 7h2"/><path d="M4 17h2"/><path d="M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
   <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/></symbol>
@@ -42,6 +43,7 @@
   <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
   <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
   <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
+  <symbol id="icon-classifier" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11z"/><circle cx="7.5" cy="7.5" r="1.5"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -58,6 +60,7 @@
     <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
     <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
     <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
+    <a href="#classifiers" data-screen-link="classifiers"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg><span>Train</span></a>
     <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
   </nav>
 
@@ -145,7 +148,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Image Enlarge</span>
-              <span class="home-tile-description">Make an image twice as wide and twice as tall.</span>
+              <span class="home-tile-description">Make an image or a video twice as wide and twice as tall.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="unusable"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Model file missing</span>
@@ -156,7 +159,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Cut Out</span>
-              <span class="home-tile-description">Remove the background of an image.</span>
+              <span class="home-tile-description">Remove the background of an image or a video.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -174,6 +177,13 @@
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
                 <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
               </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-classifiers" href="#classifiers">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Train Image Classifiers</span>
+              <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
             </span>
           </a>
         </div>
@@ -354,8 +364,11 @@
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="speak-save-mp3" aria-describedby="speak-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="disabled-reason mp3-reason" id="speak-mp3-reason"></div>
+                <div class="form-error mp3-error" id="speak-mp3-error" role="alert"></div>
               </div>
             </div>
 
@@ -460,8 +473,11 @@
                 <audio class="audio-player" id="music-player" controls preload="none" aria-label="Generated music"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="music-save-mp3" aria-describedby="music-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="music-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="disabled-reason mp3-reason" id="music-mp3-reason"></div>
+                <div class="form-error mp3-error" id="music-mp3-error" role="alert"></div>
               </div>
             </div>
 
@@ -655,10 +671,15 @@
     </section>
 
     <!-- ============================== Image Enlarge ============================== -->
-    <section class="screen screen-task" id="screen-enlarge" data-screen="enlarge" data-screen-title="Image Enlarge" data-screen-state="ready" aria-labelledby="enlarge-heading" hidden>
+    <section class="screen screen-task" id="enlarge-screen" data-screen="enlarge" data-screen-title="Image Enlarge" aria-labelledby="enlarge-heading" hidden>
       <div class="screen-wide">
         <h1 tabindex="-1" id="enlarge-heading" class="screen-heading">Image Enlarge</h1>
+        <nav class="screen-modes" aria-label="What to enlarge">
+          <a class="screen-mode" id="enlarge-mode-picture" href="#enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Picture</a>
+          <a class="screen-mode" id="enlarge-mode-video" href="#enlarge/video"><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Video</a>
+        </nav>
 
+        <div id="screen-enlarge" data-screen-state="ready" hidden>
         <div class="task-layout">
           <form class="task-form" id="enlarge-form">
             <div class="file-choice-drop mb-3" id="enlarge-drop" data-state="empty">
@@ -752,14 +773,105 @@
             </section>
           </div>
         </div>
+        </div>
+
+        <div id="screen-enlarge-video" data-screen-state="ready" hidden>
+        <div class="task-layout">
+          <form class="task-form" id="enlarge-video-form">
+            <div class="file-choice-drop mb-3" id="enlarge-video-drop" data-state="empty">
+              <input type="file" id="enlarge-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="file-choice-text">Drop an MP4 or MOV video here.</p>
+                <button type="button" class="btn btn-outline-primary" id="enlarge-video-choose" aria-describedby="enlarge-video-choose-reason">Choose a video</button>
+              </div>
+              <div class="video-choice" data-show-when="chosen">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="video-choice-text">
+                  <span class="result-caption" id="enlarge-video-choice-name"></span>
+                  <span class="result-detail" id="enlarge-video-choice-size"></span>
+                </p>
+                <button type="button" class="text-button" id="enlarge-video-choose-other" aria-describedby="enlarge-video-choose-reason">Choose another video</button>
+                <button type="button" class="text-button" id="enlarge-video-cancel-send" hidden>Cancel sending</button>
+              </div>
+              <div class="disabled-reason" id="enlarge-video-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="enlarge-video-send-status" role="status"></p>
+            <p class="form-text" id="enlarge-video-time-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-video-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-video-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge video
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="enlarge-video-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <p class="form-text" id="enlarge-video-stop-note" data-show-in="loading generating">Stop ends the enlarging; nothing of this video is kept.</p>
+            <div class="disabled-reason" id="enlarge-video-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed unusable">
+            <div class="progress-panel" id="enlarge-video-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="enlarge-video-loading-name"></span></h2>
+                <ol class="phase-log" id="enlarge-video-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="enlarge-video-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="enlarge-video-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="enlarge-video-progress-text"></span><span id="enlarge-video-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Video Enlarge progress" aria-valuemin="0" aria-valuemax="100" id="enlarge-video-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="enlarge-video-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="enlarge-video-error-title"></strong>
+                <span id="enlarge-video-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="enlarge-video-result" data-show-in="ready failed unusable">
+              <p class="empty-hint" id="enlarge-video-result-empty">Your enlarged video appears here.</p>
+              <figure class="video-result" id="enlarge-video-result-body" hidden>
+                <video id="enlarge-video-player" controls preload="metadata" playsinline aria-label="Enlarged video"></video>
+                <figcaption>
+                  <span class="result-caption" id="enlarge-video-result-name"></span>
+                  <span class="result-detail" id="enlarge-video-result-detail"></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="enlarge-video-download" href="#" download="enlarged.mp4"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save video</a>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-video-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="form-text" id="enlarge-video-large-note" hidden></p>
+              </figure>
+            </div>
+
+            <section class="recent" id="enlarge-video-recent" aria-labelledby="enlarge-video-recent-heading" hidden>
+              <h2 class="recent-heading" id="enlarge-video-recent-heading">Recent enlarged videos</h2>
+              <ul class="image-gallery" id="enlarge-video-gallery">
+              </ul>
+              <p class="recent-note" id="enlarge-video-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="enlarge-video-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+        </div>
       </div>
     </section>
 
     <!-- ============================== Cut Out ============================== -->
-    <section class="screen screen-task" id="screen-cutout" data-screen="cutout" data-screen-title="Cut Out" data-screen-state="missing" aria-labelledby="cutout-heading" hidden>
+    <section class="screen screen-task" id="cutout-screen" data-screen="cutout" data-screen-title="Cut Out" aria-labelledby="cutout-heading" hidden>
       <div class="screen-wide">
         <h1 tabindex="-1" id="cutout-heading" class="screen-heading">Cut Out</h1>
+        <nav class="screen-modes" aria-label="What to cut out">
+          <a class="screen-mode" id="cutout-mode-picture" href="#cutout"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Picture</a>
+          <a class="screen-mode" id="cutout-mode-video" href="#cutout/video"><svg class="icon" aria-hidden="true"><use href="#icon-video"/></svg> Video</a>
+        </nav>
 
+        <div id="screen-cutout" data-screen-state="missing" hidden>
         <div id="cutout-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
@@ -853,6 +965,101 @@
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="cutout-recent-more" hidden>Show more</button>
             </section>
           </div>
+        </div>
+        </div>
+
+        <div id="screen-cutout-video" data-screen-state="ready" hidden>
+        <div id="cutout-video-checkpoint-place"></div>
+        <div class="task-layout">
+          <form class="task-form" id="cutout-video-form">
+            <p class="form-text mt-0 mb-2">Works best on videos of people.</p>
+            <div class="file-choice-drop mb-3" id="cutout-video-drop" data-state="empty">
+              <input type="file" id="cutout-video-file" accept="video/mp4,video/quicktime,.mp4,.m4v,.mov" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="file-choice-text">Drop an MP4 or MOV video here.</p>
+                <button type="button" class="btn btn-outline-primary" id="cutout-video-choose" aria-describedby="cutout-video-choose-reason">Choose a video</button>
+              </div>
+              <div class="video-choice" data-show-when="chosen">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-video"/></svg>
+                <p class="video-choice-text">
+                  <span class="result-caption" id="cutout-video-choice-name"></span>
+                  <span class="result-detail" id="cutout-video-choice-size"></span>
+                </p>
+                <button type="button" class="text-button" id="cutout-video-choose-other" aria-describedby="cutout-video-choose-reason">Choose another video</button>
+                <button type="button" class="text-button" id="cutout-video-cancel-send" hidden>Cancel sending</button>
+              </div>
+              <div class="disabled-reason" id="cutout-video-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="cutout-video-send-status" role="status"></p>
+            <fieldset class="background-choice mb-3" id="cutout-video-backgrounds" hidden>
+              <legend class="form-label">Background colour</legend>
+              <div class="background-choice-list" id="cutout-video-background-list"></div>
+              <p class="form-text mb-0" id="cutout-video-background-note">An MP4 video has no see-through parts, so the cut-out is put over this colour.</p>
+            </fieldset>
+            <p class="form-text" id="cutout-video-time-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="cutout-video-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="cutout-video-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out video
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="cutout-video-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <p class="form-text" id="cutout-video-stop-note" data-show-in="loading generating">Stop ends the cutting out; nothing of this video is kept.</p>
+            <div class="disabled-reason" id="cutout-video-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed unusable">
+            <div class="progress-panel" id="cutout-video-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="cutout-video-loading-name"></span></h2>
+                <ol class="phase-log" id="cutout-video-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="cutout-video-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="cutout-video-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="cutout-video-progress-text"></span><span id="cutout-video-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Video Cut Out progress" aria-valuemin="0" aria-valuemax="100" id="cutout-video-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="cutout-video-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="cutout-video-error-title"></strong>
+                <span id="cutout-video-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="cutout-video-result" data-show-in="ready failed unusable">
+              <p class="empty-hint" id="cutout-video-result-empty">Your cut-out video appears here.</p>
+              <figure class="video-result" id="cutout-video-result-body" hidden>
+                <video id="cutout-video-player" controls preload="metadata" playsinline aria-label="Cut-out video"></video>
+                <figcaption>
+                  <span class="result-caption" id="cutout-video-result-name"></span>
+                  <span class="result-detail" id="cutout-video-result-detail"></span>
+                  <span class="result-detail" id="cutout-video-transparent-note" hidden></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="cutout-video-download" href="#" download="cutout.mp4"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save video</a>
+                  <a class="btn btn-outline-secondary" id="cutout-video-download-transparent" href="#" download="cutout.webm" hidden><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save see-through video</a>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-video-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <p class="form-text" id="cutout-video-large-note" hidden></p>
+              </figure>
+            </div>
+
+            <section class="recent" id="cutout-video-recent" aria-labelledby="cutout-video-recent-heading" hidden>
+              <h2 class="recent-heading" id="cutout-video-recent-heading">Recent cut-out videos</h2>
+              <ul class="image-gallery" id="cutout-video-gallery">
+              </ul>
+              <p class="recent-note" id="cutout-video-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="cutout-video-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
         </div>
       </div>
     </section>
@@ -965,6 +1172,337 @@
       </div>
     </section>
 
+    <!-- ============================== Classifiers ============================== -->
+    <section class="screen screen-classifiers" id="screen-classifiers" data-screen="classifiers" data-screen-title="Train Image Classifiers" aria-labelledby="classifiers-heading" hidden>
+      <div class="screen-wide">
+        <div class="classifiers-head">
+          <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Train Image Classifiers</h1>
+          <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Train a new classifier</a>
+          <a class="btn btn-outline-primary" id="classifiers-classify-link" href="#classifiers/classify" hidden><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify pictures</a>
+          <a class="btn btn-outline-secondary btn-sm" id="classifiers-back-link" href="#classifiers" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to classifiers</a>
+        </div>
+
+        <div id="classifiers-lists">
+          <p class="alert alert-secondary" id="classifiers-lists-note" role="status" hidden></p>
+          <section class="classifiers-block" id="classifiers-datasets" aria-labelledby="classifiers-datasets-heading">
+            <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
+            <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
+            <div class="table-responsive classifiers-table-box" id="classifiers-dataset-table-box" hidden>
+              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-datasets-heading">
+                <thead><tr><th scope="col">Name</th><th scope="col">From</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Pictures</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <tbody id="classifiers-dataset-list"></tbody>
+              </table>
+            </div>
+            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures.</p>
+            <p class="recent-note">Every dataset is kept on this computer until you delete it.</p>
+          </section>
+          <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
+            <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
+            <div class="alert alert-danger" id="classifiers-trainings-error" role="alert" hidden></div>
+            <div class="table-responsive classifiers-table-box" id="classifiers-training-table-box" hidden>
+              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-trainings-heading">
+                <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">State</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <tbody id="classifiers-training-list"></tbody>
+              </table>
+            </div>
+            <p class="empty-hint" id="classifiers-trainings-empty">No training is running or waiting, and none has ended since the program started. Press "Train with it" on a dataset to start one.</p>
+            <p class="recent-note">One training runs at a time; the others wait in this order. They show in Activity too. Ended trainings stay here until the program stops, or until many newer tasks have ended.</p>
+          </section>
+          <section class="classifiers-block" id="classifiers-models" aria-labelledby="classifiers-models-heading">
+            <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models <span class="classifiers-block-count" id="classifiers-models-count"></span></h2>
+            <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
+            <div class="table-responsive classifiers-table-box" id="classifiers-model-table-box" hidden>
+              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-models-heading">
+                <thead><tr><th scope="col">Name</th><th scope="col">Dataset</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col">Trained</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <tbody id="classifiers-model-list"></tbody>
+              </table>
+            </div>
+            <p class="empty-hint" id="classifiers-models-empty" hidden>No trained models yet. Press "Train with it" on a dataset: the training keeps its best model here.</p>
+            <p class="recent-note">Every trained model is kept on this computer until you delete it; the Models screen lists them too.</p>
+          </section>
+        </div>
+
+        <div id="classifiers-steps" hidden>
+          <ol class="classifiers-steps" aria-label="Steps">
+            <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
+            <li class="classifiers-step-later"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="visually-hidden"> (not available yet)</span></li>
+            <li id="classifiers-step-train"><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
+          </ol>
+          <p class="form-text classifiers-steps-note">Step 2, a network of your own, comes in a later version of this program. Until then the program trains its ready-made network, so step 1 leads straight to step 3.</p>
+        </div>
+
+        <div id="classifiers-new" hidden>
+          <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
+            <div data-show-when="empty reading">
+              <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
+              <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
+                <input type="file" id="classifiers-folder" webkitdirectory multiple hidden>
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-folder"/></svg>
+                <p class="file-choice-text" id="classifiers-folder-hint">Drop a folder here. Each folder inside it is one class; its name is the class name.</p>
+                <button type="button" class="btn btn-outline-primary" id="classifiers-choose" aria-describedby="classifiers-choose-reason">Choose a folder</button>
+                <div class="disabled-reason" id="classifiers-choose-reason"></div>
+              </div>
+              <p class="file-choice-status" id="classifiers-read-status" role="status"></p>
+              <div class="form-error" id="classifiers-drop-error" role="alert"></div>
+            </div>
+
+            <div data-show-when="chosen sending">
+              <h2 class="classifiers-found" id="classifiers-found-heading" tabindex="-1"></h2>
+              <p class="classifiers-found-summary" id="classifiers-found-summary"></p>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-found-heading">
+                  <thead><tr><th scope="col">Class (folder name)</th><th scope="col" class="text-end">Pictures</th></tr></thead>
+                  <tbody id="classifiers-class-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-left-out" aria-label="Left out"></ul>
+              <button type="button" class="text-button" id="classifiers-choose-other" data-show-when="chosen">Choose another folder</button>
+              <div class="mb-3 mt-3">
+                <label class="form-label" for="classifiers-name">Dataset name</label>
+                <input type="text" class="form-control" id="classifiers-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-name-hint">
+                <div class="form-text" id="classifiers-name-hint">The name in the list of datasets.</div>
+              </div>
+              <p class="result-note">The program keeps 1 picture in 10 of each class (at least 1) away from training, to measure how well the model does on pictures it has not seen.</p>
+              <p class="result-note mb-3">Every picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent.</p>
+              <div class="alert alert-danger screen-error" id="classifiers-send-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div>
+                  <strong id="classifiers-send-error-title"></strong>
+                  <span id="classifiers-send-error-text"></span>
+                </div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-send-note" role="status" hidden></p>
+              <div data-show-when="chosen">
+                <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-save" aria-describedby="classifiers-save-reason">Save the pictures</button>
+                <div class="disabled-reason" id="classifiers-save-reason"></div>
+              </div>
+              <div class="progress-panel" data-show-when="sending">
+                <div class="progress-caption"><span id="classifiers-send-text"></span><span id="classifiers-send-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Sending progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-send-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-stop" aria-describedby="classifiers-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-stop-reason"></div>
+              </div>
+            </div>
+
+            <div data-show-when="saved">
+              <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-saved-heading">
+                  <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                  <tbody id="classifiers-result-list"></tbody>
+                </table>
+              </div>
+              <ul class="classifiers-left-out" id="classifiers-result-left-out" aria-label="Left out"></ul>
+              <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
+              <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
+              <div class="result-actions">
+                <a class="btn btn-primary" id="classifiers-saved-train" href="#classifiers">Train with these pictures</a>
+                <a class="btn btn-outline-secondary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="classifiers-train" id="classifiers-train" data-state="loading" hidden>
+          <p class="file-choice-status" id="classifiers-train-status" role="status" data-show-when="loading"></p>
+          <div class="alert alert-danger screen-error" id="classifiers-train-unavailable" role="alert" data-show-when="unusable">
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classifiers-train-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div data-show-when="ready queued running done failed cancelled">
+            <h2 class="classifiers-found" id="classifiers-train-heading" tabindex="-1"></h2>
+            <p class="classifiers-found-summary" id="classifiers-train-dataset-summary"></p>
+          </div>
+
+          <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+            <div class="mb-3">
+              <label class="form-label" for="classifiers-train-name">Model name</label>
+              <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">
+              <div class="form-text" id="classifiers-train-name-help">The trained model's name in the lists of models.</div>
+            </div>
+            <div class="advanced-grid mb-3">
+              <div><label class="form-label" for="classifiers-train-optimizer">Optimizer</label><select class="form-select" id="classifiers-train-optimizer" aria-describedby="classifiers-train-optimizer-help"></select><div class="form-text" id="classifiers-train-optimizer-help">The method that changes the network's weights after each batch of pictures.</div></div>
+              <div><label class="form-label" for="classifiers-train-learning-rate">Learning rate</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate" aria-describedby="classifiers-train-learning-rate-help"><div class="form-text" id="classifiers-train-learning-rate-help">How big each change is: too high and training jumps around, too low and it is slow.</div></div>
+              <div><label class="form-label" for="classifiers-train-epochs">Epochs</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-epochs" aria-describedby="classifiers-train-epochs-help"><div class="form-text" id="classifiers-train-epochs-help">How many times training goes through all the training pictures.</div></div>
+              <div><label class="form-label" for="classifiers-train-batch-size">Batch size</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-batch-size" aria-describedby="classifiers-train-batch-size-help"><div class="form-text" id="classifiers-train-batch-size-help">How many pictures the network sees before each change of its weights.</div></div>
+            </div>
+            <details class="advanced mb-3" id="classifiers-train-more">
+              <summary>More settings</summary>
+              <div class="advanced-grid">
+                <div><label class="form-label" for="classifiers-train-learning-rate-decay">Learning rate decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate-decay" aria-describedby="classifiers-train-learning-rate-decay-help"><div class="form-text" id="classifiers-train-learning-rate-decay-help"></div></div>
+                <div><label class="form-label" for="classifiers-train-l2-decay">L2 decay</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-l2-decay" aria-describedby="classifiers-train-l2-decay-help"><div class="form-text" id="classifiers-train-l2-decay-help">Pulls every weight a little toward 0 at each change, which can help the model on pictures it has not seen.</div></div>
+                <div><label class="form-label" for="classifiers-train-momentum">Momentum</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-momentum" aria-describedby="classifiers-train-momentum-help classifiers-train-momentum-reason"><div class="form-text" id="classifiers-train-momentum-help">How much of the last change each new change keeps.</div><div class="disabled-reason" id="classifiers-train-momentum-reason"></div></div>
+                <div class="advanced-grid-full form-check"><input class="form-check-input" type="checkbox" id="classifiers-train-flip" aria-describedby="classifiers-train-flip-help"><label class="form-check-label" for="classifiers-train-flip">Flip pictures left to right at random</label><div class="form-text" id="classifiers-train-flip-help">Training also sees mirrored pictures; turn it off when a mirrored picture belongs to another class, as with letters.</div></div>
+              </div>
+            </details>
+            <p class="form-text mb-1">An empty box uses the default, shown in grey.</p>
+            <p class="mb-3"><button type="button" class="text-button" id="classifiers-train-defaults">Back to the defaults</button></p>
+            <p class="result-note mb-3">Other tasks wait while a training runs: the program does one task at a time, in the order they were started.</p>
+            <div class="alert alert-danger screen-error" id="classifiers-train-error" role="alert" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div><strong id="classifiers-train-error-title"></strong> <span id="classifiers-train-error-text"></span></div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="classifiers-train-start" aria-describedby="classifiers-train-start-reason">Start training</button>
+            <div class="disabled-reason" id="classifiers-train-start-reason"></div>
+          </form>
+
+          <div data-show-when="queued running done failed cancelled">
+            <p class="classifiers-found-summary" id="classifiers-train-settings-summary"></p>
+            <div class="progress-panel" data-show-when="queued running">
+              <h3 class="progress-panel-title" id="classifiers-train-epoch-text"></h3>
+              <div class="progress-caption"><span id="classifiers-train-progress-text"></span><span id="classifiers-train-progress-eta"></span></div>
+              <div class="progress" role="progressbar" aria-label="Training progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-train-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              <p class="result-note mt-2 mb-0" id="classifiers-train-best"></p>
+              <p class="result-note mb-0" id="classifiers-train-stop-note"></p>
+              <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-train-stop" aria-describedby="classifiers-train-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> <span id="classifiers-train-stop-label">Stop</span></button>
+              <div class="disabled-reason" id="classifiers-train-stop-reason"></div>
+            </div>
+            <div class="classifiers-train-ending" data-show-when="done failed cancelled">
+              <h3 class="classifiers-found" id="classifiers-train-end-heading" tabindex="-1"></h3>
+              <p id="classifiers-train-end-text"></p>
+              <p class="result-note" id="classifiers-train-where"></p>
+              <div class="result-actions">
+                <a class="btn btn-primary" id="classifiers-train-classify" href="#classifiers" hidden>Classify pictures</a>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-again">Train again</button>
+                <a class="btn btn-outline-secondary" href="#classifiers">Back to classifiers</a>
+              </div>
+            </div>
+            <section class="classifiers-epochs" id="classifiers-train-epoch-section" aria-labelledby="classifiers-train-epochs-heading" hidden>
+              <h3 class="classifiers-block-heading" id="classifiers-train-epochs-heading">Accuracy per epoch</h3>
+              <ul class="training-chart-legend" aria-hidden="true">
+                <li><span class="training-chart-key" data-series="held-out"></span> Held-out pictures</li>
+                <li><span class="training-chart-key" data-series="training"></span> Training pictures</li>
+              </ul>
+              <div class="training-chart" id="classifiers-train-chart"></div>
+              <div class="table-responsive classifiers-table-box">
+                <table class="table table-sm classifiers-table" aria-labelledby="classifiers-train-epochs-heading">
+                  <thead><tr><th scope="col">Epoch</th><th scope="col" class="text-end">Training accuracy</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col" class="text-end">Learning rate</th><th scope="col" class="text-end">Time</th></tr></thead>
+                  <tbody id="classifiers-train-epoch-list"></tbody>
+                </table>
+              </div>
+              <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
+            </section>
+          </div>
+        </div>
+
+        <div class="classifiers-classify" id="screen-classify" data-screen-state="ready" hidden>
+          <p class="file-choice-status" id="classify-status" role="status"></p>
+          <div class="alert alert-danger screen-error" id="classify-unavailable" role="alert" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classify-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div id="classify-main" hidden>
+            <div class="classify-model">
+              <div class="mb-2 checkpoint-choice" id="classify-checkpoint-choice" data-state="one" hidden>
+                <div class="checkpoint-choice-head">
+                  <label class="form-label" for="classify-checkpoint-select" data-show-when="many">Model</label>
+                  <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                  <a class="checkpoint-choice-more" href="#classifiers">All trained models</a>
+                </div>
+                <select class="form-select" id="classify-checkpoint-select" data-show-when="many">
+                </select>
+              </div>
+              <p class="classifiers-found-summary" id="classify-model-facts"></p>
+              <p class="result-note" id="classify-swap-note" hidden></p>
+            </div>
+
+            <div class="task-layout">
+              <form class="task-form" id="classify-form">
+                <div class="file-choice-drop mb-3" id="classify-drop" data-state="empty">
+                  <input type="file" id="classify-file" accept="image/*" hidden>
+                  <div class="file-choice-empty" data-show-when="empty">
+                    <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
+                    <p class="file-choice-text" id="classify-drop-text">Drop a picture here, or paste one.</p>
+                    <button type="button" class="btn btn-outline-primary" id="classify-choose" aria-describedby="classify-choose-reason">Choose a picture</button>
+                  </div>
+                  <figure class="image-choice-figure" data-show-when="chosen">
+                    <img id="classify-choice-image" alt="">
+                    <figcaption>
+                      <span class="result-caption" id="classify-choice-name"></span>
+                      <span class="result-detail" id="classify-choice-size"></span>
+                    </figcaption>
+                    <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>
+                  </figure>
+                  <div class="disabled-reason" id="classify-choose-reason"></div>
+                </div>
+                <p class="result-note">The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were.</p>
+                <p class="file-choice-status" id="classify-send-status" role="status"></p>
+                <button type="submit" class="btn btn-primary btn-lg w-100" id="classify-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="classify-submit-reason">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify
+                </button>
+                <button type="button" class="btn btn-danger btn-lg w-100" id="classify-stop" data-show-in="loading generating">
+                  <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+                </button>
+                <div class="disabled-reason" id="classify-submit-reason"></div>
+              </form>
+
+              <div class="task-output" data-show-in="loading ready generating failed unusable">
+                <div class="progress-panel" id="classify-progress" data-show-in="loading generating">
+                  <div data-show-in="loading">
+                    <h2 class="progress-panel-title">Loading <span id="classify-loading-name"></span></h2>
+                    <ol class="phase-log" id="classify-phase-log" aria-live="polite"></ol>
+                    <p class="progress-elapsed" id="classify-loading-elapsed"></p>
+                    <details class="phase-details">
+                      <summary>Details</summary>
+                      <pre id="classify-phase-details"></pre>
+                    </details>
+                  </div>
+                  <div data-show-in="generating">
+                    <div class="progress-caption"><span id="classify-progress-text" aria-live="polite"></span><span id="classify-progress-eta"></span></div>
+                    <div class="progress" role="progressbar" aria-label="Classify progress" aria-valuemin="0" aria-valuemax="100" id="classify-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                  </div>
+                </div>
+
+                <div class="alert alert-danger screen-error" id="classify-error" role="alert" data-show-in="failed unusable">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                  <div>
+                    <strong id="classify-error-title"></strong>
+                    <span id="classify-error-text"></span>
+                  </div>
+                </div>
+
+                <div class="result-panel" id="classify-result" data-show-in="ready failed unusable">
+                  <p class="empty-hint" id="classify-result-empty">The classes the model finds most likely appear here.</p>
+                  <figure class="classify-result" id="classify-result-figure" hidden>
+                    <div class="classify-answer">
+                      <img class="classify-picture" id="classify-result-image" alt="">
+                      <div class="classify-answer-text">
+                        <p class="classify-best" id="classify-best"></p>
+                        <p class="result-note mb-2" id="classify-result-model"></p>
+                        <ol class="classify-classes" id="classify-classes" aria-label="Most likely classes"></ol>
+                        <p class="result-note mb-1" id="classify-class-count"></p>
+                        <p class="result-note mb-1" id="classify-weak-note" hidden></p>
+                      </div>
+                    </div>
+                    <figcaption>
+                      <span class="result-caption" id="classify-result-name"></span>
+                      <span class="result-detail" id="classify-result-detail"></span>
+                    </figcaption>
+                    <p class="result-note">The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them.</p>
+                    <div class="result-actions">
+                      <button type="button" class="btn btn-primary" id="classify-again">Classify another picture</button>
+                      <button type="button" class="btn btn-outline-secondary" id="classify-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                    </div>
+                  </figure>
+                </div>
+
+                <section class="recent" id="classify-recent" aria-labelledby="classify-recent-heading" hidden>
+                  <h2 class="recent-heading" id="classify-recent-heading">Recent classified pictures</h2>
+                  <ul class="image-gallery classify-gallery" id="classify-gallery">
+                  </ul>
+                  <p class="recent-note" id="classify-recent-note"></p>
+                  <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="classify-recent-more" hidden>Show more</button>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ============================== Checkpoints ============================== -->
     <section class="screen screen-checkpoints" id="screen-checkpoints" data-screen="checkpoints" data-screen-title="Models" data-pane="closed" aria-labelledby="checkpoints-heading" hidden>
       <div class="checkpoints-layout">
@@ -1000,6 +1538,7 @@
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-upscale" value="upscale"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-upscale">Image Enlarge <span class="checkpoints-task-count" data-field="count-upscale"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-cutout" value="cutout"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-cutout">Cut Out <span class="checkpoints-task-count" data-field="count-cutout"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-transcribe" value="transcribe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-transcribe">Transcribe <span class="checkpoints-task-count" data-field="count-transcribe"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-classify" value="classify"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-classify">Classifiers <span class="checkpoints-task-count" data-field="count-classify"></span></label>
             </div>
           </fieldset>
 
@@ -1059,6 +1598,7 @@
             <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
             <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
             <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+            <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
             <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
           </p>
           <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
@@ -1068,7 +1608,7 @@
           <div class="checkpoint-pane-added" id="checkpoint-pane-added" data-state="idle" hidden>
             <div class="checkpoint-pane-added-actions" data-show-when="idle">
               <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-rename"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename</button>
-              <button type="button" class="btn btn-sm btn-outline-danger" id="checkpoint-pane-remove" aria-describedby="checkpoint-pane-remove-reason"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Remove from list</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" id="checkpoint-pane-remove" aria-describedby="checkpoint-pane-remove-reason"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> <span id="checkpoint-pane-remove-label">Remove from list</span></button>
             </div>
             <div class="disabled-reason" id="checkpoint-pane-remove-reason" data-show-when="idle"></div>
             <form class="checkpoint-pane-rename" id="checkpoint-pane-rename-form" data-show-when="renaming" novalidate>
@@ -1144,19 +1684,19 @@
       <p class="form-text" id="chat-settings-scope" data-settings-part="chat">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
       <section class="engine-settings" id="engine-settings" aria-labelledby="engine-settings-heading">
         <h3 class="engine-settings-heading h6" id="engine-settings-heading">Speed and memory</h3>
-        <p class="form-text">These settings apply to the whole program. A change applies to the next message, piece of music or image; anything running now finishes with the old settings.</p>
+        <p class="form-text">These settings apply to the whole program. A change applies to the next message or result of each task; anything running now finishes with the old settings.</p>
         <fieldset class="mb-3">
           <legend class="form-label">Model precision</legend>
           <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-int4" value="int4" aria-describedby="engine-precision-int4-help"><label class="form-check-label" for="engine-precision-int4">Smallest (4-bit)</label><div class="form-text" id="engine-precision-int4-help">Uses the least memory; answers can be slightly less accurate.</div></div>
           <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-int8" value="int8" aria-describedby="engine-precision-int8-help"><label class="form-check-label" for="engine-precision-int8">Balanced (8-bit)</label><div class="form-text" id="engine-precision-int8-help">About twice the memory of 4-bit, closer to the original model.</div></div>
           <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-fp32" value="fp32" aria-describedby="engine-precision-fp32-help"><label class="form-check-label" for="engine-precision-fp32">Full (32-bit)</label><div class="form-text" id="engine-precision-fp32-help">The original model; about 8 times the memory of 4-bit and the slowest.</div></div>
-          <div class="form-text">Applies to Chat only; Music and Image models keep their own precision.</div>
+          <div class="form-text">Applies to Chat only; the models of the other tasks keep their own precision.</div>
         </fieldset>
         <div class="form-check form-switch mb-1">
           <input class="form-check-input" type="checkbox" role="switch" id="engine-use-graphics-card" aria-describedby="engine-use-graphics-card-help engine-graphics-card-state">
           <label class="form-check-label" for="engine-use-graphics-card">Use the graphics card</label>
         </div>
-        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster. Also applies to Music and Image.</div>
+        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster for most tasks. Applies to every task but training.</div>
         <p class="form-text engine-graphics-card-state" id="engine-graphics-card-state"></p>
         <details class="advanced mt-3" id="engine-advanced">
           <summary>Advanced</summary>
@@ -1303,6 +1843,7 @@
         <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
         <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+        <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
         <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
       </span>
       <span class="checkpoint-row-task" data-field="task"></span>
@@ -1432,6 +1973,7 @@
       <div class="clip-detail"><span data-field="detail"></span> · <span data-field="duration"></span></div>
     </div>
     <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+    <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
 </template>
@@ -1466,6 +2008,17 @@
   </li>
 </template>
 
+<template id="tpl-video-card">
+  <li class="image-card" data-video-id="">
+    <button type="button" class="image-card-open" data-action="open" aria-label="Show this video"><img data-field="thumbnail" alt="" loading="lazy"></button>
+    <p class="image-card-prompt"><span data-field="name"></span><br><span class="picture-card-size" data-field="size"></span></p>
+    <div class="image-card-actions">
+      <a class="icon-button" data-action="download" href="#" download aria-label="Save video" title="Save video"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+      <button type="button" class="icon-button" data-action="delete" aria-label="Delete video" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    </div>
+  </li>
+</template>
+
 <template id="tpl-transcript-row">
   <li class="clip-row" data-transcript-id="">
     <button type="button" class="transcript-row-open" data-action="open">
@@ -1475,6 +2028,71 @@
     </button>
     <a class="icon-button" data-action="download" href="#" download aria-label="Save text" title="Save text"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete text" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+  </li>
+</template>
+
+<template id="tpl-dataset-row">
+  <tr data-dataset-id="" data-dataset-state="">
+    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
+    <td data-field="source" data-label="From"></td>
+    <td class="text-end" data-field="classes" data-label="Classes"></td>
+    <td class="text-end" data-field="pictures" data-label="Pictures"></td>
+    <td data-field="added" data-label="Added"></td>
+    <td class="classifiers-row-actions">
+      <a class="btn btn-sm btn-outline-primary" data-action="train" href="#classifiers">Train with it<span class="visually-hidden" data-field="train-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <div class="disabled-reason" data-field="delete-reason"></div>
+    </td>
+  </tr>
+</template>
+
+<template id="tpl-training-row">
+  <tr data-job-id="" data-state="queued">
+    <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="error"></span></th>
+    <td data-field="dataset" data-label="Dataset"></td>
+    <td><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done">Done</span><span data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span><span class="classifiers-row-state" data-field="progress"></span></td>
+    <td class="text-end" data-field="best" data-label="Best held-out accuracy"></td>
+    <td class="classifiers-row-actions">
+      <a class="btn btn-sm btn-outline-primary" data-action="open" href="#classifiers">Open<span class="visually-hidden" data-field="open-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running"><span data-field="cancel-label"></span><span class="visually-hidden" data-field="cancel-name"></span></button>
+      <div class="disabled-reason" data-field="cancel-reason"></div>
+    </td>
+  </tr>
+</template>
+
+<template id="tpl-trained-row">
+  <tr data-checkpoint-id="" data-state="idle">
+    <th scope="row">
+      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
+      <form class="classifiers-rename" data-show-when="renaming" novalidate>
+        <label class="visually-hidden" data-field="rename-label">New name</label>
+        <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
+        <div class="form-error" role="alert" data-field="rename-error"></div>
+        <div class="classifiers-rename-actions">
+          <button type="submit" class="btn btn-sm btn-primary" data-action="rename-save">Save</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename-cancel">Cancel</button>
+        </div>
+        <div class="disabled-reason" data-field="rename-reason"></div>
+      </form>
+    </th>
+    <td data-field="dataset" data-label="Dataset"></td>
+    <td class="text-end" data-field="classes" data-label="Classes"></td>
+    <td class="text-end" data-field="accuracy" data-label="Held-out accuracy"></td>
+    <td data-field="trained" data-label="Trained"></td>
+    <td class="classifiers-row-actions">
+      <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <div class="disabled-reason" data-field="delete-reason"></div>
+    </td>
+  </tr>
+</template>
+
+<template id="tpl-classify-class">
+  <li class="classify-class">
+    <span class="classify-class-name" data-field="name"></span>
+    <span class="classify-class-percent" data-field="percent"></span>
+    <div class="progress classify-class-bar" aria-hidden="true"><div class="progress-bar"></div></div>
   </li>
 </template>
 
@@ -1520,8 +2138,12 @@
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
 <script src="js/image.js"></script>
+<script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/cutout.js"></script>
 <script src="js/transcribe.js"></script>
+<script src="js/classifiers.js"></script>
+<script src="js/classifiers-train.js"></script>
+<script src="js/classifiers-classify.js"></script>
 </body>
 </html>

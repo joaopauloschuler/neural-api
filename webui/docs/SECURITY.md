@@ -14,7 +14,11 @@ are relative to the `webui/` folder.
 - [Files served](#files-served)
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
+- [Datasets](#datasets)
+- [Trained classifiers](#trained-classifiers)
 - [Hugging Face token](#hugging-face-token)
+- [The program ffmpeg](#the-program-ffmpeg)
+- [Uploaded videos](#uploaded-videos)
 
 ## Who can reach the program
 
@@ -32,11 +36,11 @@ validation, not a login: anyone who can reach the port can use the UI.
 | --- | --- |
 | `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads` and `POST /api/uploads/audio`); the body is not read | 413, `error.code` `request_too_large` |
-| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
+| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads`, `POST /api/uploads/audio` and `POST /api/datasets/pictures/...`); the body is not read | 413, `error.code` `request_too_large` |
+| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
-| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
-| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time) | 429 `busy` |
+| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
+| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |
 | No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads) | 408 `request_timeout`; the body is dropped |
 
@@ -135,7 +139,7 @@ to stdout.
 The routes are listed in [`API.md`](API.md#static-files).
 
 `Cache-Control: no-cache` and `Accept-Ranges: bytes`. Content types: html,
-css, js, svg, png, jpg, wav, json, map, ico, txt; others
+css, js, svg, png, jpg, wav, mp3, json, map, ico, txt; others
 `application/octet-stream`. The server decodes percent-escapes once, then
 answers 403 for a `..` segment, a segment ending in `.` or a space, a device
 name such as `CON`, `NUL`, `COM1` or `LPT1` (any case, any extension), an
@@ -248,8 +252,273 @@ Size bound: the 32 MiB body limit caps every file, so 600 s is reachable only
 at low rates in mono (16 kHz mono: about 18.3 MiB); at 48 kHz stereo 32 MiB
 holds about 175 s.
 
+## Datasets
+
+The routes are in [`API.md`](API.md#datasets). What a page can make the
+server write and read there:
+
+- **Write**: below `<data>/datasets/` only, and only names the server makes:
+  `<id>/` (a time id it chose), `dataset.json`, `training/` and `held-out/`,
+  `<nnn>/` (a category's position, three digits) and `<pppppp>.png` (a
+  picture number). The dataset name and the class names are checked
+  (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
+  characters or text-direction marks) and kept as data in `dataset.json`;
+  none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
+  a class name changes nothing on disk (the selftest checks it). Each picture
+  passes `DecodeUploadedImage` (the checks under "Uploaded images") and is
+  stored as a PNG the server wrote, shrunk to at most 1024 pixels on its
+  longest side; the bytes as sent are never stored.
+- **How much**: at most 20 datasets, 1,000 classes and 120,000 pictures or
+  4 GiB of PNGs per dataset, 32 MiB per picture body; one picture is
+  received at a time. These are fixed rules of the program, not measured
+  from a machine, so the worst case of the store is 20 × 4 GiB of PNG files:
+  a page on this computer can fill that much disk, as it can fill
+  `outputs/` with generated files.
+- **Cleanup**: a ready dataset stays until the user deletes it. A dataset
+  still being sent is deleted after 1 hour without a request addressed to it,
+  and at every start; so is a broken one (a finish that failed after it began
+  to move files; until then it can only be deleted). Delete removes the
+  record first, then the folder; start-up deletes folders of the dataset id
+  shape without a record.
+- **Links**: when `<data>/datasets` itself is a symbolic link (on Windows any
+  reparse point), the store keeps nothing: at start it reads, writes and
+  deletes nothing through the link, the start-up output names the folder,
+  `POST /api/datasets` and `GET /api/datasets` answer 500
+  `datasets_folder_linked` with a sentence that names the folder, and the
+  other dataset routes find no dataset (404). A linked `<id>` folder inside a
+  plain `datasets` folder is neither listed, read nor deleted. Every deletion
+  goes through `RemoveFolderTree`, which removes a link without following it
+  and refuses an empty, relative or root path.
+- **Read**: the server reads the records it wrote and lists picture files
+  only to count and move them; no route serves a picture of a dataset. A path
+  segment of a dataset route must have the id shape (`IsWebUITimeId`) and name
+  a listed dataset, and the class must be a position number, before any
+  folder is touched.
+
+## Trained classifiers
+
+The routes are in [`API.md`](API.md#classifier-training).
+
+- **Write**: below `<data>/classifiers/` only: `<folder>.partial/` while a
+  training runs, renamed to `<folder>/` when a network is kept, both names
+  made by the server (a time id), holding `classifier.nn`, `categories.json`,
+  `training.json` and, while training, the library's `fit.nn` and `fit.csv`
+  (deleted before the rename). The name a request gives and the class names
+  are data in `training.json`, `categories.json` and `added-models.json`, never
+  part of a path. When `<data>/classifiers` is a link, the training fails with a
+  sentence that names it and writes nothing.
+- **Read**: the training reads only the folders of the dataset it reserved
+  (`PartFolder`), through the library's folder loader. An `added-models.json`
+  item can name a trained folder only by a name of digits and `-`, so a
+  changed file cannot point a model at another place; the path is built as
+  `<data>/classifiers/<folder>/classifier.nn`.
+- **Delete**: removing the model deletes `<data>/classifiers/<folder>/` with
+  `RemoveFolderTree`, only after `IsSafeCheckpointPath` found no link between
+  `<data>` and the network file (else 409 `unsafe_path`, nothing deleted). A
+  failed or stopped training deletes its `.partial` folder. Start-up
+  (`RemoveUnusedClassifierFolders`, below a plain `classifiers` folder)
+  deletes every `<time id>.partial` folder and, only when `added-models.json`
+  was read whole and listed every item, every `<time id>` folder no item
+  names, after the same `IsSafeCheckpointPath` check; a folder of any other
+  name is never deleted, and a link is removed, never followed.
+- **Classify** ([`API.md`](API.md#classify)): the request reads
+  `categories.json` and `training.json` of a listed trained entry only (the
+  folder comes from the entry, never from the request; the catalogue reads
+  the same two when it reads the entry's disk state), and the job reads its
+  `classifier.nn`; the picture comes through the upload store or an output as
+  for Image Enlarge (the server's own PNGs, decoded in memory; the library
+  opens no file the request names), and it is kept as the output file in
+  `<data>/outputs/classify/` (the newest 200). A network file changed by hand
+  is read by the library's loader, as for any model file.
+- **How much**: one training at a time (the compute lane), at most 500
+  epochs, batch at most 1,024. A classify job first decodes the whole picture
+  in memory, as Image Enlarge does, up to the upload limits (4,096 pixels a
+  side, 4,194,304 pixels; the decoded picture and its RGB and alpha copies,
+  4 bytes a value), then
+  shrinks it to 64 on the longest side and holds one network and one 64 × 64
+  input; `top` is at most the category count (at most 1,000). The memory is that of the network and the
+  library's per-thread copies, bounded by the thread count (the server's CPU
+  threads, at most the batch size); nothing scales
+  with the dataset but the file lists and the training picture cache the
+  library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
+
 ## Hugging Face token
 
 `HF_TOKEN` goes only to huggingface.co, but `fphttpclient` keeps it when it
 follows a redirect to another host; see
 [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face).
+
+## The program ffmpeg
+
+**What is run.** One program: the ffmpeg that `TWebUIFfmpeg`
+(`server/uwebuiffmpeg.pas`) found at start, given by `--ffmpeg` or found on
+the `PATH` of the server (the person who starts the server chooses both; on
+the `PATH` only absolute folders count, and only a file this user may run).
+It runs twice at start (`-version`, `-encoders`), once per MP3
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM (below);
+`ffprobe` from the same folder runs once at start (`-version`) and on each
+video. `TWebUIFfmpegRun` gives the program
+an argument list through `TProcess.Parameters`: no shell, no command string,
+so no quoting, splitting or `$(...)` happens to any argument. The MP3 run is,
+in this order:
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f wav -i file:<outputs>/<kind>/<id>.wav
+-map 0:a:0 -map_metadata -1 -codec:a libmp3lame -q:a 2
+-f mp3 -y file:<outputs>/<kind>/<id>.mp3.tmp
+```
+
+The first line is fixed for every run (`csGlobalFlags`). `<kind>` is one of
+the output kinds and `<id>` an output id the server allocated (a-z, 0-9 and
+`-`; `IsWebUIOutputId`), checked again by the store before any run; both
+paths are output-store paths. No text of the request, and nothing of the
+output's settings (the prompt, the spoken text) or of its file's metadata,
+is in any argument. `-y` overwrites only the server's own `.tmp` name.
+
+**What a media file could make ffmpeg do, and what prevents it.** A WAV is
+written by this program, but V3 to V5 give ffmpeg files from the page, so
+the run is built for a hostile file:
+- *Other protocols and files.* ffmpeg's demuxers can open further URLs named
+  inside a file: HLS and DASH playlists, the `concat` list, `tee`, `subfile`,
+  network protocols (`http`, `tcp`, `rtmp`), and the mov `dref` data
+  references. `-f <demuxer>` fixes the demuxer, so ffmpeg never probes a file
+  into a playlist or list format; `-protocol_whitelist file` refuses every
+  protocol but local files for that input and what it opens; the `file:`
+  prefix keeps a path with `:` from naming a protocol. The mov demuxer
+  follows `dref` only with `-enable_drefs 1`, which is never given.
+- *Writing elsewhere.* The only output is the `.tmp` path given; `-y`
+  replaces only that name. The child keeps the server's working folder;
+  every path given is absolute.
+- *The server's open files.* On Unix the child closes every file descriptor
+  above 2 between fork and exec (`TWebUIFfmpegRun.CloseInheritedFiles`, set
+  as `TProcess.OnForkEvent`: `close_range` on Linux 5.9 and later, else
+  `close` on each descriptor up to the open-file limit, at most 65535; system
+  calls only, no memory allocated). So ffmpeg holds no listening socket, no
+  browser connection and no file of the server, and a server killed while
+  ffmpeg runs leaves the port free. On Windows `TProcess` must let the child
+  inherit handles for its pipes, and the server does not mark its sockets as
+  not inheritable, so the child may inherit them there (not verified on
+  Windows).
+- *The environment.* The child gets `LC_ALL=C` and, when set,
+  `LD_LIBRARY_PATH` and `SystemRoot`; nothing else of the server's
+  environment, so `FFREPORT` (writes a report file) and `AV_LOG_FORCE_*` do
+  not reach it.
+- *Running long or printing a lot.* stdin is closed and `-nostdin` given;
+  stdout and stderr share one pipe read in one loop (no deadlock on a full
+  pipe), and only the last 8 KiB are kept (the whole list for the
+  `-encoders` probe, at most 4 MiB). A time limit (300 s for an MP3) and the
+  server's stop end the run: on Unix SIGTERM, then SIGKILL when the program
+  has not ended 2 s later (covered by the selftest with a script that
+  ignores SIGTERM); on Windows `TerminateProcess` at once. A request that
+  waited for the encode lock while the server began to stop is refused
+  before ffmpeg starts.
+- *A fault inside ffmpeg* (a decoder bug on a crafted file) runs as the
+  server's user with the rights of that user; it is a separate process, so
+  it cannot corrupt the server's memory. Success is only a program that
+  ended by itself with exit code 0 (the raw wait status is read:
+  `TProcess.ExitCode` is 0 for a program a signal ended) and left a `.tmp`
+  file that is not empty. Anything else (an exit code, a signal such as an
+  out-of-memory kill, no file) is a failure sentence, and the `.tmp` file is
+  deleted, so a cut MP3 is never kept.
+
+**Paths sent to the page.** `GET /api/system` has the path of the ffmpeg
+used, as it already has the data and checkpoint folders.
+
+## Uploaded videos
+
+The request, its limits and its answers are in
+[`API.md`](API.md#post-apiuploadsvideo). A video is the one file ffmpeg reads
+that this program did not write, so it is treated as hostile; every rule of
+[The program ffmpeg](#the-program-ffmpeg) applies, and these runs are made
+(`server/uwebuiffmpeg.pas`: `FfprobeVideoArguments`,
+`FfmpegRawFramesOutArguments`, `FfmpegH264FromRawFramesArguments`).
+
+**Before any program reads it.** The body is refused while it arrives when
+its `Content-Length` is above 512 MiB (413, nothing read), and the bytes must
+be a QuickTime box structure (`CheckUploadedVideo`: first box `ftyp`,
+`moov`, `mdat`, `free`, `skip`, `wide` or `pnot`; every top-level box with a
+printable type, a size inside the file, at most 100,000 boxes, exactly one
+`moov`); a text file named `.mp4` is refused there. The bytes are then
+written as `<uploads>/<id>.mp4.tmp`, a name the server made.
+
+**ffprobe** (60 s limit; its stdout only, stderr read apart, so a warning
+never spoils the JSON; an answer above 4 MiB is refused as damaged; the JSON
+is parsed with the nesting check of every request body; Stop ends it):
+
+```
+-hide_banner -loglevel error
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4.tmp
+-show_streams -show_format -of json
+```
+
+**The frame reader** (frames as raw RGB on stdout; ffmpeg turns them upright
+as the rotation says; `fps=N/D` repeats or drops frames to the fixed rate;
+the scale to the server's own W:H makes every frame exactly the size the
+reader expects, even in a file whose frames change size; at most
+`frames_max` + 1 frames, so a file longer than its index said is stopped and
+refused):
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4
+-map 0:<video stream index> -an -sn -dn
+-vf fps=<N>/<D>,scale=<W>:<H>:flags=bicubic,setsar=1,format=rgb24
+-frames:v <frames_max + 1> -f rawvideo -pix_fmt rgb24 pipe:1
+```
+
+**The encoders** (raw frames from the server on stdin; the sound stream is
+the only thing they read of the upload). Every video gets the H.264 MP4;
+Video Cut Out adds the see-through WebM (VP9 with alpha) when ffmpeg has
+`libvpx-vp9` and `libopus`, a second run fed the same frames with their alpha:
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-f rawvideo -pixel_format rgb24|rgba -video_size <W>x<H> -framerate <N>/<D> -i pipe:0
+-t <frames × D / N in microseconds>us -protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4   (only with sound)
+-map 0:v:0
+-map 1:<sound stream index> -c:a copy | -c:a aac -b:a 192k | -c:a libopus -b:a 128k (WebM)   (only with sound)
+-map_metadata -1 -map_chapters -1
+-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p|yuva420p,setsar=<n>/<d>
+-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv
+MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<outputs>/<kind>/<id>.mp4.tmp
+WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
+```
+
+The background colour of Video Cut Out is a name from a fixed list
+(`csWebUICutoutBackgrounds`; another value is refused) and is never in an
+argument: the server composites the frames itself.
+
+Every value in these lists is a number the server computed from ffprobe's
+answer (stream indexes, sizes, the frame rate and the sample aspect ratio as
+two integers each), a fixed word, or a path the server made; the file name
+the user chose is never in an argument. ffprobe's answer is data: every
+number is range-checked before it becomes an integer (stream index 0..65535,
+sides up to 1,000,000, frame and pixel-shape fractions of positive integers,
+pixel shape up to 10000:1, rotation within ±360, frames and seconds clamped
+just above their limits; a NaN, a negative or a non-number is "damaged"),
+then the limits apply (1 to 120 frames a second, the picture limits of Image
+Enlarge, 600 s, 36,000 frames) before any frame is read, and the frame loop
+reads exactly width × height × 3 bytes per frame into a buffer of that size.
+Any other failure while reading the answer is refused as `video_not_read`.
+
+**Pipes.** The server reads the frame reader's stdout and writes the
+encoder's stdin itself; each child's stderr is read apart and only its last
+8 KiB kept. The encoder's stdin is non-blocking on Unix, and while it waits on
+one program the server keeps reading both stderr streams, so neither program
+can stall the other. What ends the runs: a step that waits more than 300 s
+(`csWebUIVideoStepTimeLimitMs`) gets SIGTERM, then SIGKILL 2 s later, and
+fails with ffmpeg's sentence; on Stop, and on any failure of the job (a
+model error, a refused frame), the job frees the loop, which sends SIGKILL to
+each run still going and waits for it to end (no SIGTERM first: nothing of
+the output is kept). SIGPIPE is ignored by the program from its start
+(`IgnoreBrokenPipes` in `WebUIServer.lpr`, before the selftest too), so a
+write to an encoder that ended is an error sentence, not the end of the
+server. No frame is written to disk: the only files are the
+upload, the output's `.tmp` files (and the WebM's) and its poster's `.tmp`, deleted on failure and
+Stop, and at start (`*.tmp` of the outputs, every upload).
+
+**What stays a risk.** ffmpeg's and ffprobe's H.264, HEVC, AAC and other
+decoders run on the uploaded bytes; a fault in one runs as the server's
+user (a separate process, so not inside the server's memory). Keep ffmpeg
+updated from the system's packages.

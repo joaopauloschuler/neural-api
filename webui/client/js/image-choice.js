@@ -103,6 +103,7 @@
     canvas.width = Math.max(1, Math.round(bitmap.width * shrink));
     canvas.height = Math.max(1, Math.round(bitmap.height * shrink));
     var context = canvas.getContext('2d');
+    context.imageSmoothingQuality = 'high';
     if (background) {
       context.fillStyle = background;
       context.fillRect(0, 0, canvas.width, canvas.height);
@@ -121,13 +122,20 @@
     return scaledCanvas(bitmap, THUMBNAIL_SIDE_MAX, '#fff').toDataURL('image/jpeg', THUMBNAIL_QUALITY);
   }
 
-  // Opens a picture file: a promise of {isSentAsIs, bitmap} (upright), rejected when the browser cannot.
-  function readPicture(file) {
+  // Opens a picture file: a promise of {isSentAsIs, bitmap} (upright), rejected when the browser cannot;
+  // isSendingFile false skips the read of the file's first bytes (isSentAsIs is then false).
+  function readPicture(file, isSendingFile) {
+    var bitmapRead = window.createImageBitmap(file, { imageOrientation: 'from-image' });
     return Promise.all([
-      isSentAsIs(file),
-      window.createImageBitmap(file, { imageOrientation: 'from-image' })
+      isSendingFile === false ? false : isSentAsIs(file),
+      bitmapRead
     ]).then(function (results) {
       return { isSentAsIs: results[0], bitmap: results[1] };
+    }, function (error) {
+      bitmapRead.then(function (bitmap) {
+        bitmap.close();
+      }, function () {});
+      throw error;
     });
   }
 
@@ -136,16 +144,8 @@
       ' as an image. Choose a PNG or JPEG image.';
   }
 
-  // The bytes to send: the file as it is, or the upright image drawn into a PNG.
-  function fileToSend(image) {
-    if (image.isSentAsIs) {
-      return Promise.resolve(image.file);
-    }
+  function canvasToPng(canvas) {
     return new Promise(function (resolve, reject) {
-      var canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
-      canvas.getContext('2d').drawImage(image.bitmap, 0, 0);
       canvas.toBlob(function (blob) {
         if (blob) {
           resolve(blob);
@@ -153,6 +153,28 @@
           reject(new Error('This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.'));
         }
       }, 'image/png');
+    });
+  }
+
+  // The bytes to send: the file as it is, or the upright image drawn into a PNG.
+  function fileToSend(image) {
+    if (image.isSentAsIs) {
+      return Promise.resolve(image.file);
+    }
+    // Drawn inside the chain, so a drawing error rejects instead of throwing.
+    return Promise.resolve().then(function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.getContext('2d').drawImage(image.bitmap, 0, 0);
+      return canvasToPng(canvas);
+    });
+  }
+
+  // A promise of a PNG of the bitmap shrunk to at most sideMax pixels on its long side (never enlarged).
+  function shrunkPng(bitmap, sideMax) {
+    return Promise.resolve().then(function () {
+      return canvasToPng(scaledCanvas(bitmap, sideMax));
     });
   }
 
@@ -199,7 +221,8 @@
       read: readPicture,
       take: function (item, picture) {
         var bitmap = picture.bitmap;
-        item.isSentAsIs = picture.isSentAsIs;
+        // With config.sendSideMax every picture is sent shrunk to it (as PNG), so its bitmap is kept.
+        item.isSentAsIs = picture.isSentAsIs && !config.sendSideMax;
         item.width = bitmap.width;
         item.height = bitmap.height;
         choiceImage.src = previewUrl(bitmap);
@@ -249,7 +272,9 @@
       isConverted: function (item) {
         return !item.isSentAsIs;
       },
-      fileToSend: fileToSend,
+      fileToSend: function (item) {
+        return config.sendSideMax ? shrunkPng(item.bitmap, config.sendSideMax) : fileToSend(item);
+      },
       sentProblemText: function (blob) {
         return tooManyBytesText(blob.size, config.limits());
       }
@@ -303,6 +328,7 @@
     readPicture: readPicture,
     thumbnailUrl: thumbnailUrl,
     fileToSend: fileToSend,
+    shrunkPng: shrunkPng,
     unreadableText: unreadableText
   };
 })();

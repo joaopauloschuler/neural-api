@@ -39,12 +39,13 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  neuralpretrained, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, neuralthread,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -886,6 +887,30 @@ begin
     Result := FileStream.Size;
   finally
     FileStream.Free;
+  end;
+end;
+
+// A test clip of 5 frames, 48 x 32 at 24 per second (testsrc), with a 0.25 s
+// AAC tone when HasSound, made by Ffmpeg; false with ErrorText.
+function MakeTestClip(Ffmpeg: TWebUIFfmpeg; const FileName: string;
+  HasSound: boolean; out ErrorText: string; const Size: string = '48x32';
+  const PixelFormat: string = 'yuv420p'): boolean;
+var
+  SoundArguments: TStringArray;
+  Run: TWebUIFfmpegRun;
+begin
+  SoundArguments := nil;
+  if HasSound then
+    SoundArguments := TStringArray.Create('-f', 'lavfi', '-i',
+      'sine=frequency=440:duration=0.25', '-c:a', 'aac');
+  Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(TStringArray.Create(
+    '-f', 'lavfi', '-i', 'testsrc=size=' + Size + ':rate=24'), SoundArguments,
+    TStringArray.Create('-frames:v', '5', '-c:v', 'libx264', '-pix_fmt',
+    PixelFormat, '-f', 'mp4', '-y', FileName)), 60000);
+  try
+    Result := Run.Execute('test clip', '', ErrorText);
+  finally
+    Run.Free;
   end;
 end;
 
@@ -1907,34 +1932,6 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
-  // Deletes Folder and everything below it; a symbolic link is removed, never
-  // followed.
-  procedure RemoveTree(const Folder: string);
-  var
-    Info: TSearchRec;
-    Prefix: string;
-  begin
-    if IsSymbolicLink(Folder) then
-    begin
-      // A Windows link to a folder goes with RemoveDir, not DeleteFile.
-      if not DeleteFile(Folder) then RemoveDir(Folder);
-      exit;
-    end;
-    Prefix := IncludeTrailingPathDelimiter(Folder);
-    if FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0 then
-    try
-      repeat
-        if (Info.Name = '.') or (Info.Name = '..') then continue;
-        if (Info.Attr and (faDirectory or faSymLink)) <> 0 then
-          RemoveTree(Prefix + Info.Name)
-        else DeleteFile(Prefix + Info.Name);
-      until FindNext(Info) <> 0;
-    finally
-      FindClose(Info);
-    end;
-    RemoveDir(Folder);
-  end;
-
   // Points the Hub cache at TempRoot/cache, written as ExpandFileName gives it
   // (IsSafeCheckpointPath compares with that form); returns that folder.
   function UseTestCacheDir(const TempRoot: string): string;
@@ -2644,8 +2641,8 @@ function RunWebUISelfTest(): integer;
     Check(ErrorText = '', 'catalogue folder: hidden names (.git, .DS_Store,' +
       ' ._x.json, .#x.json), __MACOSX and files not ending in .json are' +
       ' ignored: ' + ErrorText);
-    RemoveTree(Folder + PathDelim + '.git');
-    RemoveTree(Folder + PathDelim + '__MACOSX');
+    RemoveFolderTree(Folder + PathDelim + '.git');
+    RemoveFolderTree(Folder + PathDelim + '__MACOSX');
     DeleteFile(Folder + PathDelim + '.DS_Store');
     DeleteFile(Folder + PathDelim + 'chat' + PathDelim + '._g0001.json');
     DeleteFile(Folder + PathDelim + 'chat' + PathDelim + '.#g0002.json');
@@ -2670,8 +2667,8 @@ function RunWebUISelfTest(): integer;
         'catalogue folder: two folders of one task in other letter case are' +
         ' refused: ' + ErrorText);
     end;
-    RemoveTree(CacheRoot);
-    RemoveTree(TempRoot);
+    RemoveFolderTree(CacheRoot);
+    RemoveFolderTree(TempRoot);
   end;
 
   procedure CheckpointLoopbackChecks(const ClientDir: string);
@@ -3110,8 +3107,8 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(SlotEventLog);
       HubSetCacheDir(OldCacheDir);
       // The cache first: FindFirst skips the link once its target is gone.
-      RemoveTree(CacheRoot);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(CacheRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -3863,8 +3860,8 @@ function RunWebUISelfTest(): integer;
       JobSystem.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(CacheRoot);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(CacheRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -3971,7 +3968,7 @@ function RunWebUISelfTest(): integer;
       Format('webui-selftest-settings-%d', [GetProcessID()]);
     SettingsFile := IncludeTrailingPathDelimiter(TempRoot) +
       csWebUIEngineSettingsFile;
-    RemoveTree(TempRoot);
+    RemoveFolderTree(TempRoot);
     try
       StartServer([]);
       try
@@ -4163,7 +4160,7 @@ function RunWebUISelfTest(): integer;
       end;
     finally
       FreeAndNil(Reply);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5115,7 +5112,7 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5293,7 +5290,7 @@ function RunWebUISelfTest(): integer;
       Settings.Free;
       Info.Free;
       Store.Free;
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5521,7 +5518,7 @@ function RunWebUISelfTest(): integer;
       Store.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5632,7 +5629,8 @@ function RunWebUISelfTest(): integer;
       Body := '';
       if Server.JobObject <> nil then Body := Server.JobObject.Arrays['phases'].AsJSON;
       Check((Output <> nil) and (Pos('"Loading Tiny Kokoro", "Reading the voice' +
-        ' model", "Reading the pronunciation dictionaries", "Loaded Tiny Kokoro"',
+        ' model", "Running on CPU", "Reading the pronunciation dictionaries",' +
+        ' "Loaded Tiny Kokoro"',
         Server.JobObject.Arrays['phases'].AsJSON) > 0) and
         (Output.Objects['settings'].Get('voice', '') = 'af_heart') and
         (Output.Objects['info'].Get('voice_name', '') = 'Heart') and
@@ -5754,7 +5752,7 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -6108,7 +6106,7 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -6974,7 +6972,7 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -7108,9 +7106,12 @@ function RunWebUISelfTest(): integer;
     Whole := nil;
     Thin := nil;
     try
-      UpTile := TWebUICAISuperResolutionUpscaler.Create(BundledFile, 32, 6);
-      UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile);
-      UpThin := TWebUICAISuperResolutionUpscaler.Create(BundledFile, 32, 1);
+      UpTile := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice), 32, 6);
+      UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice));
+      UpThin := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice), 32, 1);
       for PixelPos := 0 to Image.Size - 1 do
         Image.FData[PixelPos] := (PixelPos * 37 + (PixelPos div 210) * 91) mod 256;
       Tiled := UpTile.Upscale(Image, @Counter.OnTile);
@@ -7192,7 +7193,10 @@ function RunWebUISelfTest(): integer;
       Check(Server.Code = 200, 'upscale: GET /api/outputs/upscale answers');
       Body := Server.Call('GET', '/api/checkpoints/upscale-main', '');
       Check((Pos('"limits" : { "scale" : 2, "pixels_max" : 4194304,' +
-        ' "side_max" : 4096, "upload_bytes_max" : 33554432 }', Body) > 0) and
+        ' "side_max" : 4096, "upload_bytes_max" : 33554432, "video" : {' +
+        ' "upload_bytes_max" : 536870912, "seconds_max" : 600, "frames_max" :' +
+        ' 36000, "frame_rate_min" : 1, "frame_rate_max" : 120, "pixels_max" :' +
+        ' 4194304, "side_max" : 4096 } }', Body) > 0) and
         (Pos('"bundled" : true', Body) > 0) and
         (Pos('"disk_state" : "on_disk"', Body) > 0),
         'upscale: GET /api/checkpoints/<id> gives the limits in pixels, bundled' +
@@ -7286,7 +7290,8 @@ function RunWebUISelfTest(): integer;
           'upscale: input_url serves the 20 x 12 input');
         Served.ReSize(20, 12, 3);
         LoadImageFromFileIntoVolume(TempRoot + '/served.png', Served);
-        UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile);
+        UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice));
         try
           Expected := UpWhole.Upscale(Served, nil);
         finally
@@ -7385,6 +7390,25 @@ function RunWebUISelfTest(): integer;
         Phases) > 0) and UploadGone(UploadId),
         'upscale: a bundled file of another network fails the load with the' +
         ' reinstall sentence, and the upload is gone: ' + Phases);
+
+      // The graphics card asked: OpenCL runs or the CPU takes over; never a failure.
+      Server.Call('POST', '/api/settings', '{"use_graphics_card": true}');
+      UploadId := Server.PostUpload(SamplePng(20, 12, false));
+      IsDone := RunUpscale('{"upload": "' + UploadId + '"}', 'done');
+      Body := Server.Call('GET', '/api/settings', '');
+      {$IFDEF OpenCL}
+      Check(IsDone and (Pos('"Running on ', Phases) > 0) and
+        ((Pos('"state" : "in_use"', Body) > 0) or
+        (Pos('"state" : "unusable"', Body) > 0)),
+        'upscale: with the graphics card asked the picture is enlarged (OpenCL' +
+        ' or the CPU) and the state is reported: ' + Phases + ' ' +
+        Copy(Body, Pos('"graphics_card"', Body), 160));
+      {$ELSE}
+      Check(IsDone and (Pos('"Running on CPU (built without OpenCL)"', Phases) > 0)
+        and (Pos('"state" : "not_built"', Body) > 0),
+        'upscale: with the graphics card asked a build without OpenCL enlarges' +
+        ' on the CPU and reports "not_built": ' + Phases);
+      {$ENDIF}
     finally
       Server.Free;
       Uploads.Free;
@@ -7392,7 +7416,7 @@ function RunWebUISelfTest(): integer;
       Served.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -7612,7 +7636,7 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -8074,7 +8098,7 @@ function RunWebUISelfTest(): integer;
     Skip('uploads: RemoveAllFiles deletes nothing through a linked folder',
       'makes the link with fpSymlink');
     {$ENDIF}
-    RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
+    RemoveFolderTree(TempRoot + '/' + csWebUIUploadsFolder);
 
     // Held uploads (chat): at most 2 here; borrowed ones are never deleted.
     StartStore := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder,
@@ -8128,7 +8152,7 @@ function RunWebUISelfTest(): integer;
       UploadStream := nil;
       StartStore.Free;
     end;
-    RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
+    RemoveFolderTree(TempRoot + '/' + csWebUIUploadsFolder);
 
     Store := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder);
     JobSystem := TWebUIJobSystem.Create(50);
@@ -8565,7 +8589,7 @@ function RunWebUISelfTest(): integer;
 
       // A store that cannot write: 500 upload_not_saved, nothing kept.
       WaitingBefore := Store.WaitingCount();
-      RemoveTree(Store.UploadsDir);
+      RemoveFolderTree(Store.UploadsDir);
       with TStringList.Create do
       try
         Text := 'a file where the folder should be';
@@ -8589,7 +8613,7 @@ function RunWebUISelfTest(): integer;
       Handler.Free;
       JobSystem.Free;
       Store.Free;
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -8981,12 +9005,13 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
   // POST /api/cutout with the pico RVM fixture: catalogue, limits, refusals,
-  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads.
+  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads;
+  // with ffmpeg, POST /api/cutout/video on a 5-frame clip.
   procedure CutoutChecks(const ClientDir: string);
   const
     csPicoRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -9006,6 +9031,10 @@ function RunWebUISelfTest(): integer;
     Output, Info: TJSONObject;
     MaxDiff: double;
     IsDone: boolean;
+    Ffmpeg: TWebUIFfmpeg;
+    Prober: TWebUIVideoProber;
+    // The downloaded RVM MobileNetV3 of the catalogue (it may be absent).
+    RealModelFile, RealModelEntry: string;
 
     // Submits RequestBody to Path, waits until the job ends in State; Phases
     // gets its phases, error and title.
@@ -9075,6 +9104,350 @@ function RunWebUISelfTest(): integer;
       Result := not FileExists(Uploads.UploadsDir + Id + '.png');
     end;
 
+    // The frames of VideoFile as raw bytes of PixelFormat ('rgb24', 'rgba');
+    // Decoder before the input ('libvpx-vp9' keeps a WebM's alpha) or ''.
+    function DecodedFrames(const VideoFile, Demuxer, Decoder,
+      PixelFormat: string): string;
+    var
+      Run: TWebUIFfmpegRun;
+      DecoderArguments: TStringArray;
+    begin
+      DecoderArguments := nil;
+      if Decoder <> '' then DecoderArguments := TStringArray.Create('-c:v',
+        Decoder);
+      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(DecoderArguments,
+        FfmpegInputArguments(Demuxer, VideoFile), TStringArray.Create('-vf',
+        'scale=flags=bicubic,format=' + PixelFormat, '-f', 'rawvideo', '-y',
+        'file:' + TempRoot + '/frames.raw')), 60000);
+      try
+        Result := '';
+        if Run.Execute('decode', '', ErrorText) then
+          Result := FileBytes(TempRoot + '/frames.raw');
+      finally
+        Run.Free;
+      end;
+    end;
+
+    // Video Cut Out of 5-frame clips with sound: facts, pixels, the
+    // state, an odd size, refusals, the bound shared with Video Enlarge, Stop.
+    procedure VideoCutoutChecks();
+    const
+      csWidth = 48;
+      csHeight = 32;
+      csFrames = 5;
+    var
+      ClipFile, OddClipFile, VideoDir, Stem, KeptFiles: string;
+      Background: TWebUICutoutBackground;
+      Composed: TNNetVolume;
+      ProbedInfo: TWebUIVideoInfo;
+      IsTransparent: boolean;
+      StartTick, ChecksStartTick: QWord;
+      BusyJobIds: array[0..1] of integer;
+
+      // Result Stem (.mp4, .webm) against TRVMMatting of ModelFile on the
+      // clip's frames, state carried; TWebUIRVMMatter in process gives the same.
+      procedure CheckVideoPixels(const AClipFile, AStem, ModelFile,
+        ModelName: string);
+      var
+        SourceBytes, ResultBytes, AlphaBytes: string;
+        Matting: TRVMMatting;
+        Matter: TWebUIRVMMatter;
+        MatterIn, MatterOut: TNNetVolume;
+        Config: TRVMConfig;
+        FramePos, PixelPos, ChannelPos, PassPos, FrameBase: integer;
+        // [0]: state carried; [1]: an empty state for each frame.
+        ColorDiff: array[0..1] of double;
+        AlphaDiff, ReferenceGap, MatterDiff: double;
+        IsAlphaRead: boolean;
+      begin
+        // The source frames decoded as the frame loop reads them.
+        SourceBytes := DecodedFrames(AClipFile, 'mov', '', 'rgb24');
+        ResultBytes := DecodedFrames(AStem + '.mp4', 'mov', '', 'rgb24');
+        AlphaBytes := '';
+        IsAlphaRead := IsTransparent;
+        if IsTransparent then
+        begin
+          AlphaBytes := DecodedFrames(AStem + '.webm', 'webm', 'libvpx-vp9',
+            'rgba');
+          if (AlphaBytes = '') and (Pos('Unknown decoder', ErrorText) > 0) then
+          begin
+            Skip('cutout video, ' + ModelName + ': the WebM''s alpha is RVM''s',
+              'this ffmpeg encodes VP9 but has no libvpx-vp9 decoder');
+            IsAlphaRead := false;
+          end;
+        end;
+        ColorDiff[0] := 99;
+        ColorDiff[1] := 99;
+        AlphaDiff := 99;
+        MatterDiff := 99;
+        ReferenceGap := 0;
+        if (Length(SourceBytes) = csWidth * csHeight * 3 * csFrames) and
+          (Length(ResultBytes) = Length(SourceBytes)) and (not IsAlphaRead or
+          (Length(AlphaBytes) = csWidth * csHeight * 4 * csFrames)) then
+        begin
+          AlphaDiff := 0;
+          MatterDiff := 0;
+          Matting := TRVMMatting.Create(BuildRVMFromSafeTensors(ModelFile,
+            csWidth, csHeight, RVMDefaultDownsampleRatio(csWidth, csHeight),
+            Config, {pTrainable=}false));
+          Matter := TWebUIRVMMatter.Create(ModelFile,
+            Default(TWebUIOpenCLChoice));
+          MatterIn := TNNetVolume.Create(csWidth, csHeight, 3);
+          MatterOut := TNNetVolume.Create;
+          Served.ReSize(csWidth, csHeight, 3 * csFrames);
+          try
+            Matter.Build(csWidth, csHeight);
+            Matter.ResetState();
+            for PassPos := 0 to 1 do
+            begin
+              ColorDiff[PassPos] := 0;
+              Matting.ResetState();
+              for FramePos := 0 to csFrames - 1 do
+              begin
+                if PassPos = 1 then Matting.ResetState();
+                FrameBase := FramePos * csWidth * csHeight;
+                Frame.ReSize(csWidth, csHeight, 3);
+                for PixelPos := 0 to csWidth * csHeight * 3 - 1 do
+                begin
+                  Frame.FData[PixelPos] := Ord(SourceBytes[FrameBase * 3 +
+                    PixelPos + 1]) / 255;
+                  MatterIn.FData[PixelPos] := Frame.FData[PixelPos] * 255;
+                end;
+                Matting.Step(Frame, Expected);
+                Expected.Mul(255);
+                if PassPos = 0 then
+                begin
+                  Matter.CutOut(MatterIn, MatterOut);
+                  for PixelPos := 0 to Expected.Size - 1 do
+                    MatterDiff := Max(MatterDiff, Abs(MatterOut.FData[PixelPos] -
+                      Expected.FData[PixelPos]));
+                end;
+                ComposeOverBackground(Expected, Background, Composed);
+                for PixelPos := 0 to csWidth * csHeight - 1 do
+                begin
+                  for ChannelPos := 0 to 2 do
+                  begin
+                    ColorDiff[PassPos] := ColorDiff[PassPos] + Abs(Ord(
+                      ResultBytes[(FrameBase + PixelPos) * 3 + ChannelPos + 1]) -
+                      Composed.FData[PixelPos * 3 + ChannelPos]);
+                    // Served keeps the carried pass for the gap between passes.
+                    if PassPos = 0 then
+                      Served.FData[(FrameBase + PixelPos) * 3 + ChannelPos] :=
+                        Composed.FData[PixelPos * 3 + ChannelPos]
+                    else ReferenceGap := ReferenceGap + Abs(Served.FData[
+                      (FrameBase + PixelPos) * 3 + ChannelPos] -
+                      Composed.FData[PixelPos * 3 + ChannelPos]);
+                  end;
+                  if IsAlphaRead and (PassPos = 0) then
+                    AlphaDiff := AlphaDiff + Abs(Ord(AlphaBytes[(FrameBase +
+                      PixelPos) * 4 + 4]) - Expected.FData[PixelPos * 4 + 3]);
+                end;
+              end;
+              ColorDiff[PassPos] := ColorDiff[PassPos] / (csWidth * csHeight *
+                3 * csFrames);
+            end;
+          finally
+            MatterOut.Free;
+            MatterIn.Free;
+            Matter.Free;
+            Matting.Free;
+          end;
+          AlphaDiff := AlphaDiff / (csWidth * csHeight * csFrames);
+          ReferenceGap := ReferenceGap / (csWidth * csHeight * 3 * csFrames);
+        end;
+        Check((ColorDiff[0] <= 4) and (AlphaDiff <= 4) and (MatterDiff < 0.5)
+          and (ReferenceGap > 0), Format('cutout video, %s: the MP4''s frames' +
+          ' are RVM''s cut-out over blue with the recurrent state carried' +
+          ' (mean |diff| %.2f; %.2f against an empty state per frame), the' +
+          ' WebM''s alpha is RVM''s (mean |diff| %.2f%s); in process' +
+          ' TWebUIRVMMatter.CutOut frame after frame equals TRVMMatting with' +
+          ' the state carried (largest |diff| %.4f), whose frames differ from' +
+          ' an empty state per frame (mean |diff| %.3f)', [ModelName,
+          ColorDiff[0], ColorDiff[1], AlphaDiff, BoolToStr(IsAlphaRead, '',
+          ', not read'), MatterDiff, ReferenceGap]));
+      end;
+
+    begin
+      ChecksStartTick := GetTickCount64();
+      ClipFile := TempRoot + '/clip.mp4';
+      IsDone := MakeTestClip(Ffmpeg, ClipFile, true, ErrorText);
+      Check(IsDone, 'cutout video: ffmpeg makes a 5-frame test clip: ' +
+        ErrorText);
+      if not IsDone then exit;
+      VideoDir := Server.Store.KindDir(csWebUIVideoCutoutKind);
+      Background := csWebUICutoutBackgrounds[CutoutBackgroundIndex('blue')];
+      Composed := TNNetVolume.Create;
+      try
+        // Two pixels of one colour: alpha 0, then alpha 255.
+        Expected.ReSize(2, 1, 4);
+        Expected.FData[0] := 200;
+        Expected.FData[1] := 100;
+        Expected.FData[2] := 50;
+        Expected.FData[3] := 0;
+        Expected.FData[4] := 200;
+        Expected.FData[5] := 100;
+        Expected.FData[6] := 50;
+        Expected.FData[7] := 255;
+        ComposeOverBackground(Expected, Background, Composed);
+        Check((Composed.Depth = 3) and (Composed.FData[0] = 0) and
+          (Composed.FData[1] = 71) and (Composed.FData[2] = 187) and
+          (Composed.FData[3] = 200) and (Composed.FData[4] = 100) and
+          (Composed.FData[5] = 50), 'cutout video: ComposeOverBackground gives' +
+          ' the colour where alpha is 0 and the subject where it is 255');
+        UploadId := Server.PostUpload(FileBytes(ClipFile),
+          csWebUIVideoUploadsPath);
+        ErrorText := Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '", "background": "pink"}') + '|' +
+          Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+          '", "background": 3}');
+        Check((ErrorText = '400 background_not_supported|400' +
+          ' background_not_supported') and
+          FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
+          ' a background name not in the list and a number are refused, the' +
+          ' upload stays: ' + ErrorText);
+        StartTick := GetTickCount64();
+        IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+          '", "name": "clip.mp4", "background": "blue"}', 'done');
+        Output := Server.OutputOfJob();
+        Info := nil;
+        if IsDone then Info := Output.Objects['info'];
+        IsTransparent := Ffmpeg.TransparentVideoUnavailableText = '';
+        ProbedInfo := Default(TWebUIVideoInfo);
+        Stem := '';
+        ErrorText := '';
+        if Info <> nil then
+        begin
+          Stem := VideoDir + Output.Get('id', '');
+          try
+            Prober.Probe(Stem + '.mp4', ProbedInfo);
+          except
+            on E: Exception do ErrorText := E.Message;
+          end;
+        end;
+        Check(IsDone and (Info <> nil) and (Info.Get('frames', 0) = csFrames) and
+          (Info.Get('width', 0) = csWidth) and (Info.Get('height', 0) =
+          csHeight) and (Info.Get('frame_rate', '') = '24/1') and
+          (Info.Get('sound', '') = 'copied') and (Info.Get('background', '') =
+          'blue') and (Info.Get('transparent', false) = IsTransparent) and
+          (ProbedInfo.Width = csWidth) and (ProbedInfo.Height = csHeight) and
+          (ProbedInfo.FrameCount = csFrames) and
+          (VideoFrameRateText(ProbedInfo) = '24/1') and ProbedInfo.HasAudio and
+          (Output.Get('poster_url', '') <> '') and
+          ((Output.Get('transparent_url', '') <> '') = IsTransparent) and
+          not FileExists(Uploads.UploadsDir + UploadId + '.mp4') and
+          (FilesIn(VideoDir, '.tmp') = '') and (Pos('"Cutting out the frames"',
+          Phases) > 0) and (Pos('Cut out video · clip.mp4', Phases) > 0),
+          Format('cutout video: a 48 x 32 clip of 5 frames with sound becomes' +
+          ' an MP4 of 5 frames at 24/1, 48 x 32, its AAC sound copied (read' +
+          ' back with ffprobe), a poster, a WebM when ffmpeg has libvpx-vp9 and' +
+          ' libopus (%s), the upload gone; %d ms %s %s', [BoolToStr(
+          IsTransparent, 'yes', 'no'), GetTickCount64() - StartTick, ErrorText,
+          Phases]));
+        if Info = nil then exit;
+        CheckVideoPixels(ClipFile, Stem, FixtureFile, 'the pico model');
+        if not FileExists(RealModelFile) then
+          Skip('cutout video: with RVM MobileNetV3 the frames are RVM''s with' +
+            ' the recurrent state carried', 'the model is not downloaded: ' +
+            RealModelFile)
+        else
+        begin
+          UploadId := Server.PostUpload(FileBytes(ClipFile),
+            csWebUIVideoUploadsPath);
+          if RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+            '", "background": "blue", "model": "real-rvm"}', 'done') then
+            CheckVideoPixels(ClipFile, VideoDir + Server.OutputOfJob().Get('id',
+              ''), RealModelFile, 'RVM MobileNetV3')
+          else Check(false, 'cutout video: RVM MobileNetV3 cuts out the clip: ' +
+            Phases);
+        end;
+        // An odd size loses its last column and row in both files.
+        OddClipFile := TempRoot + '/odd.mp4';
+        if not MakeTestClip(Ffmpeg, OddClipFile, true, ErrorText, '49x33',
+          'yuv444p') then
+          Check(false, 'cutout video: ffmpeg makes a 49 x 33 test clip: ' +
+            ErrorText)
+        else
+        begin
+          UploadId := Server.PostUpload(FileBytes(OddClipFile),
+            csWebUIVideoUploadsPath);
+          IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+            '"}', 'done');
+          Info := nil;
+          ProbedInfo := Default(TWebUIVideoInfo);
+          Body := '';
+          if IsDone then
+          begin
+            Output := Server.OutputOfJob();
+            Info := Output.Objects['info'];
+            Stem := VideoDir + Output.Get('id', '');
+            try
+              Prober.Probe(Stem + '.mp4', ProbedInfo);
+            except
+              on E: Exception do ErrorText := E.Message;
+            end;
+            if IsTransparent then
+              Body := DecodedFrames(Stem + '.webm', 'webm', '', 'rgb24');
+          end;
+          Check(IsDone and (Info <> nil) and (Info.Get('input_width', 0) = 49) and
+            (Info.Get('input_height', 0) = 33) and (Info.Get('width', 0) = 48) and
+            (Info.Get('height', 0) = 32) and (ProbedInfo.Width = 48) and
+            (ProbedInfo.Height = 32) and (ProbedInfo.FrameCount = csFrames) and
+            ProbedInfo.HasAudio and (not IsTransparent or
+            (Length(Body) = 48 * 32 * 3 * csFrames)), 'cutout video: a 49 x 33' +
+            ' clip gives an MP4 (and a WebM) of 48 x 32, 5 frames, sound kept: ' +
+            ErrorText + ' ' + Phases);
+        end;
+        // The bound of 2 video jobs counts Video Enlarge and Video Cut Out
+        // together: a third start is refused and its upload stays.
+        Server.Handler.Options.TestStepDelayMs := 300;
+        BusyJobIds[0] := Server.Submit(csWebUIVideoCutoutPath, '{"upload": "' +
+          Server.PostUpload(FileBytes(ClipFile), csWebUIVideoUploadsPath) +
+          '"}');
+        BusyJobIds[1] := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' +
+          Server.PostUpload(FileBytes(ClipFile), csWebUIVideoUploadsPath) +
+          '"}');
+        UploadId := Server.PostUpload(FileBytes(ClipFile),
+          csWebUIVideoUploadsPath);
+        ErrorText := Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '"}');
+        Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[0]) + '/cancel', '');
+        Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[1]) + '/cancel', '');
+        IsDone := Server.WaitJob(BusyJobIds[0], 'cancelled', 20000) and
+          Server.WaitJob(BusyJobIds[1], 'cancelled', 20000);
+        Server.Handler.Options.TestStepDelayMs := 0;
+        Check((BusyJobIds[0] > 0) and (BusyJobIds[1] > 0) and IsDone and
+          (ErrorText = '429 video_jobs_busy') and
+          FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
+          ' with a Cut Out video and an Enlarge video under way a third video' +
+          ' start is 429 video_jobs_busy, its upload kept: ' + ErrorText);
+        DeleteFile(Uploads.UploadsDir + UploadId + '.mp4');
+        // Stop at frame 2 of 5 leaves nothing.
+        KeptFiles := FilesIn(VideoDir, '');
+        UploadId := Server.PostUpload(FileBytes(ClipFile),
+          csWebUIVideoUploadsPath);
+        Server.Handler.Options.TestStepDelayMs := 300;
+        JobId := Server.Submit(csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '", "background": "white"}');
+        StartTick := GetTickCount64();
+        repeat
+          Sleep(50);
+          Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        until (Pos('Frame 2 of 5', Body) > 0) or
+          (GetTickCount64() - StartTick > 20000);
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        IsDone := Server.WaitJob(JobId, 'cancelled', 20000);
+        Server.Handler.Options.TestStepDelayMs := 0;
+        Check(IsDone and (Pos('Frame 2 of 5', Body) > 0) and
+          (FilesIn(VideoDir, '') = KeptFiles) and
+          not FileExists(Uploads.UploadsDir + UploadId + '.mp4'),
+          'cutout video: Stop at frame 2 of 5 ends the job as cancelled, keeps' +
+          ' no output, no temporary file and no upload' + Format(' (the video' +
+          ' cut-out checks took %d ms)', [GetTickCount64() - ChecksStartTick]));
+      finally
+        Composed.Free;
+      end;
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -9088,6 +9461,10 @@ function RunWebUISelfTest(): integer;
         (Entry.Sources[0].FileNames[0] = 'rvm_mobilenetv3.pth'),
         'cutout: webui/catalogue recommends RVM MobileNetV3 (family rvm, GPL' +
         ' 3.0 licence line, one .pth at a pinned revision)');
+      RealModelFile := '';
+      if Entry <> nil then
+        RealModelFile := HubLocalPath(Entry.Sources[0].RepoId,
+          Entry.Sources[0].FileNames[0], Entry.Sources[0].Revision);
     finally
       DefaultCatalogue.Free;
     end;
@@ -9121,6 +9498,16 @@ function RunWebUISelfTest(): integer;
       csPicoRevision));
     SaveBytes(HubLocalPath('test/broken-rvm', 'rvm_mobilenetv3.pth',
       csPicoRevision), 'not a checkpoint');
+    RealModelEntry := '';
+    if FileExists(RealModelFile) then
+    begin
+      ForceDirectories(ExtractFileDir(HubLocalPath('test/real-rvm',
+        'rvm_mobilenetv3.pth', csPicoRevision)));
+      CopyFixture(RealModelFile, HubLocalPath('test/real-rvm',
+        'rvm_mobilenetv3.pth', csPicoRevision));
+      RealModelEntry := ', ' + Format(csRvmEntry, ['real-rvm', 'Real RVM',
+        'false', 'real-rvm', csPicoRevision]);
+    end;
     WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
@@ -9149,31 +9536,41 @@ function RunWebUISelfTest(): integer;
       Format(csRvmEntry, ['broken-rvm', 'Broken RVM', 'false', 'broken-rvm',
       csPicoRevision]) + ', ' +
       Format(csRvmEntry, ['missing-rvm', 'Missing RVM', 'false', 'missing-rvm',
-      csPicoRevision]) + ']}',
+      csPicoRevision]) + RealModelEntry + ']}',
       [FileByteCount(BundledFile), csCAISuperResolutionFileName]));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Served := TNNetVolume.Create;
     Frame := TNNetVolume.Create;
     Expected := TNNetVolume.Create;
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
     Server := nil;
     try
       Catalogue.LoadFromFile(CatDir + 'cutout-test.json');
       Uploads.RemoveAllFiles();
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
-      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
       Server.Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
       CutoutDir := Server.Store.KindDir('cutout');
       Server.Start('cutout');
       Check(Server.Code = 200, 'cutout: GET /api/outputs/cutout answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-rvm', '');
-      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0,
-        'cutout: GET /api/checkpoints/<id> gives the picture limits: ' +
-        Copy(Body, Pos('"limits"', Body), 120));
+      Check((Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432, "video" : { "upload_bytes_max" :' +
+        ' 536870912,', Body) > 0) and (Pos('"backgrounds" : [{ "name" :' +
+        ' "green", "color" : "#00b140" }, { "name" : "blue", "color" :' +
+        ' "#0047bb" }', Body) > 0),
+        'cutout: GET /api/checkpoints/<id> gives the picture limits, the' +
+        ' video limits and the background colours: ' +
+        Copy(Body, Pos('"limits"', Body), 400));
 
       UploadId := Server.PostUpload(SamplePng(44, 36, true));
       NarrowId := Server.PostUpload(SamplePng(1000, 2, false));
@@ -9299,15 +9696,1796 @@ function RunWebUISelfTest(): integer;
       Server.Handler.Options.TestStepDelayMs := 0;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(CutoutDir, '.tmp') = ''),
         'cutout: Stop ends the job cancelled, no temporary file, the upload gone');
+      if Prober.UnavailableText() <> '' then
+        Skip('cutout video: a 5-frame clip cut out over blue, its pixels, the' +
+          ' WebM, refusals and Stop', 'no ffmpeg with ffprobe, libx264 and aac' +
+          ' on the PATH: ' + Prober.UnavailableText())
+      else VideoCutoutChecks();
     finally
       Server.Free;
+      Prober.Free;
+      Ffmpeg.Free;
       Expected.Free;
       Frame.Free;
       Served.Free;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  procedure DatasetChecks(const ClientDir: string);
+  var
+    TempRoot, DatasetsDir, Id, OtherId, Answer, Listing: string;
+    ManyNames: array of string;
+    Store, Restarted: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Dataset, Twin: TWebUIDataset;
+    Picture: TNNetVolume;
+    Order, OtherOrder: TIntegerDynArray;
+    Reply: TJSONObject;
+    Position, CategoryPos, Removed, Unreadable, TotalBefore: integer;
+    IsPermutation, IsSame, IsKept: boolean;
+    Seen: array of boolean;
+    Counts: array[0..3] of integer;
+    OnDiskCount: integer;
+    OutsideDir, LinkedDir: string;
+
+    // "<code>|<sentence>" of a refused store call, '' when it was accepted.
+    function StoreRefusal(const Name: string;
+      const Categories: array of string): string;
+    begin
+      Result := '';
+      try
+        Store.CreateDataset(Name, Categories, csWebUIDatasetSourceFolder, '');
+      except
+        on E: EWebUIDatasetRefused do Result := E.Code + '|' + E.Message;
+      end;
+    end;
+
+    procedure AddPictures(const DatasetId: string; CategoryIndex, Count: integer);
+    var
+      PicturePos: integer;
+    begin
+      for PicturePos := 1 to Count do
+      begin
+        Picture.Fill(PicturePos * 7 mod 256);
+        Store.AddPicture(DatasetId, CategoryIndex, wdpTraining, Picture);
+      end;
+    end;
+
+    procedure AddValued(const DatasetId: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart; Count, Value: integer);
+    var
+      PicturePos: integer;
+    begin
+      Picture.Fill(Value);
+      for PicturePos := 1 to Count do
+        Store.AddPicture(DatasetId, CategoryIndex, Part, Picture);
+    end;
+
+    // True when every picture of each part's folder <nnn> has the value
+    // Values[nnn], and each folder holds Counts[nnn] of them in all.
+    function HasLabels(const DatasetId: string; const Values,
+      PictureCounts: array of integer): boolean;
+    var
+      FolderPos, FilePos: integer;
+      Part: TWebUIDatasetPart;
+      Info: TSearchRec;
+      Folder: string;
+      Seen: integer;
+      Loaded: TNNetVolume;
+    begin
+      Result := true;
+      Loaded := TNNetVolume.Create;
+      try
+        for FolderPos := 0 to High(Values) do
+        begin
+          Seen := 0;
+          for Part := Low(Part) to High(Part) do
+          begin
+            Folder := Store.PartFolder(DatasetId, Part) +
+              Format('%.3d', [FolderPos]) + PathDelim;
+            if FindFirst(Folder + '*.png', faAnyFile, Info) = 0 then
+            try
+              repeat
+                Inc(Seen);
+                Result := Result and LoadImageFromFileIntoVolume(Folder +
+                  Info.Name, Loaded);
+                for FilePos := 0 to Loaded.Size - 1 do
+                  Result := Result and (Round(Loaded.Raw[FilePos]) =
+                    Values[FolderPos]);
+              until FindNext(Info) <> 0;
+            finally
+              FindClose(Info);
+            end;
+          end;
+          Result := Result and (Seen = PictureCounts[FolderPos]);
+        end;
+      finally
+        Loaded.Free;
+      end;
+    end;
+
+    function FinishRefusal(const DatasetId: string; Seed: int64): string;
+    begin
+      Result := '';
+      try
+        Dataset := Store.Finish(DatasetId, Seed);
+      except
+        on E: EWebUIDatasetRefused do Result := E.Code + '|' + E.Message;
+      end;
+    end;
+
+    // The sorted names below Folder, one level, joined by ','.
+    function NamesIn(const Folder: string): string;
+    var
+      Info: TSearchRec;
+      List: TStringList;
+    begin
+      List := TStringList.Create;
+      try
+        if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*', faAnyFile or
+          faDirectory, Info) = 0 then
+        try
+          repeat
+            if (Info.Name <> '.') and (Info.Name <> '..') then List.Add(Info.Name);
+          until FindNext(Info) <> 0;
+        finally
+          FindClose(Info);
+        end;
+        List.Sort;
+        List.Delimiter := ',';
+        List.StrictDelimiter := true;
+        Result := List.DelimitedText;
+      finally
+        List.Free;
+      end;
+    end;
+
+    function FilesCount(const Folder: string): integer;
+    var
+      Info: TSearchRec;
+    begin
+      Result := 0;
+      if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*.png', faAnyFile,
+        Info) = 0 then
+      try
+        repeat
+          Inc(Result);
+        until FindNext(Info) <> 0;
+      finally
+        FindClose(Info);
+      end;
+    end;
+
+    function HeldOutNames(const DatasetId: string): string;
+    var
+      FolderPos: integer;
+    begin
+      Result := '';
+      for FolderPos := 0 to 2 do
+        Result := Result + NamesIn(Store.PartFolder(DatasetId, wdpHeldOut) +
+          Format('%.3d', [FolderPos])) + ';';
+    end;
+
+    function PostPicture(const Path, Bytes, ContentType: string): string;
+    var
+      Headers: string;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL + Path,
+        Bytes, ['Content-Type: ' + ContentType], Server.Code, Headers));
+      Result := IntToStr(Server.Code);
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Reply.Objects['error'].Get('code', '') <> '') then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-datasets-%d', [GetProcessID()]);
+    DatasetsDir := TempRoot + PathDelim + csWebUIDatasetsFolder;
+    RemoveFolderTree(TempRoot);
+    Picture := TNNetVolume.Create(6, 4, 3);
+    Store := TWebUIDatasetStore.Create(DatasetsDir, 4);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Reply := nil;
+    try
+      Store.LoadAll(Unreadable);
+
+      // The shuffle: a permutation, the same for a seed, another for another.
+      Order := ShuffledPositions(50, 7);
+      OtherOrder := ShuffledPositions(50, 7);
+      SetLength(Seen, 50);
+      IsPermutation := Length(Order) = 50;
+      IsSame := true;
+      for Position := 0 to High(Order) do
+      begin
+        IsPermutation := IsPermutation and (Order[Position] >= 0) and
+          (Order[Position] < 50) and not Seen[Order[Position]];
+        Seen[Order[Position]] := true;
+        IsSame := IsSame and (Order[Position] = OtherOrder[Position]);
+      end;
+      OtherOrder := ShuffledPositions(50, 8);
+      Check(IsPermutation and IsSame and (CompareByte(Order[0], OtherOrder[0],
+        50 * SizeOf(integer)) <> 0), 'datasets: ShuffledPositions is a' +
+        ' permutation, the same for one seed and another for the next');
+
+      // Create refusals, each with its sentence.
+      Answer := StoreRefusal('Leaves', ['healthy']);
+      Check(Pos('too_few_categories|A classifier needs at least 2 classes, and' +
+        ' this dataset names 1.', Answer) = 1, 'datasets: one class is' +
+        ' refused: ' + Answer);
+      Answer := StoreRefusal('Leaves', ['cat', ' cat ']);
+      Check(Pos('category_name_repeated|The class name "cat" appears twice.',
+        Answer) = 1, 'datasets: names equal after trimming are refused: ' + Answer);
+      Answer := StoreRefusal('Leaves', ['ok', 'a'#10'b']);
+      Check(Pos('category_name_invalid|The name of class 2 must have 1 to 100' +
+        ' characters', Answer) = 1, 'datasets: a control character in a class' +
+        ' name is refused: ' + Answer);
+      Check((Pos('category_name_invalid|', StoreRefusal('Leaves', ['ok', '  '])) = 1)
+        and (Pos('category_name_invalid|', StoreRefusal('Leaves', ['ok',
+        StringOfChar('x', 101)])) = 1) and (Pos('category_name_invalid|',
+        StoreRefusal('Leaves', ['ok', 'right'#$E2#$80#$AE'left'])) = 1),
+        'datasets: an empty class name, one of 101 characters and one with a' +
+        ' text-direction mark are refused');
+      Answer := StoreRefusal(' ', ['a', 'b']);
+      Check(Pos('dataset_name_invalid|The dataset name must have 1 to 80' +
+        ' characters', Answer) = 1, 'datasets: an empty dataset name is' +
+        ' refused: ' + Answer);
+      SetLength(ManyNames, 1001);
+      for Position := 0 to High(ManyNames) do
+        ManyNames[Position] := 'c' + IntToStr(Position);
+      Answer := StoreRefusal('Big', ManyNames);
+      Check(Pos('too_many_categories|This dataset names 1,00', Answer) = 1,
+        'datasets: more than 1,000 classes are refused: ' + Answer);
+      Check(NamesIn(DatasetsDir) = '', 'datasets: a refused create writes' +
+        ' nothing: ' + NamesIn(DatasetsDir));
+
+      // Hostile class names are data: only server-made names reach the disk.
+      Dataset := Store.CreateDataset('../../evil', ['../../evil', 'a/b\c',
+        'CON', '..', '%2e%2e'], csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddPictures(Id, 0, 3);
+      AddPictures(Id, 1, 2);
+      AddPictures(Id, 2, 2);
+      AddPictures(Id, 4, 1);
+      Dataset := Store.Finish(Id, 11);
+      Listing := NamesIn(DatasetsDir + PathDelim + Id) + '|' +
+        NamesIn(Store.PartFolder(Id, wdpTraining)) + '|' +
+        NamesIn(Store.PartFolder(Id, wdpHeldOut)) + '|' + NamesIn(TempRoot);
+      Check((Listing = 'dataset.json,held-out,training|000,001,002|' +
+        '000,001,002|' + csWebUIDatasetsFolder) and (Length(Dataset.Categories) = 3)
+        and (Dataset.Categories[0].Name = '../../evil') and
+        (Dataset.Categories[1].Name = 'a/b\c') and (Dataset.Name = '../../evil'),
+        'datasets: hostile class names stay in the record only; the folders are' +
+        ' 000.. and nothing is written outside the dataset: ' + Listing);
+      Check((Length(Dataset.LeftOut) = 2) and (Dataset.LeftOut[0].Name = '..')
+        and (Dataset.LeftOut[0].PictureCount = 0) and
+        (Dataset.LeftOut[1].Name = '%2e%2e') and
+        (Dataset.LeftOut[1].PictureCount = 1) and
+        (Dataset.LeftOut[1].Reason = csWebUILeftOutTooFew),
+        'datasets: classes with fewer than 2 pictures are left out and named');
+      Store.Delete(Id);
+
+      // The split: at least 1 held out per class, about 1 in 10, nothing lost,
+      // the classes renumbered in order; the same seed holds out the same files.
+      Counts[0] := 25; Counts[1] := 2; Counts[2] := 1; Counts[3] := 10;
+      for Position := 0 to 1 do
+      begin
+        Dataset := Store.CreateDataset('Split', ['a', 'b', 'c', 'd'],
+          csWebUIDatasetSourceFolder, '');
+        for CategoryPos := 0 to 3 do
+          AddPictures(Dataset.Id, CategoryPos, Counts[CategoryPos]);
+        if Position = 0 then Id := Dataset.Id else OtherId := Dataset.Id;
+      end;
+      TotalBefore := 25 + 2 + 1 + 10;
+      Dataset := Store.Finish(Id, 42);
+      Twin := Store.Finish(OtherId, 42);
+      Check((Length(Dataset.Categories) = 3) and
+        (Dataset.Categories[0].Name = 'a') and
+        (Dataset.Categories[0].PictureCounts[wdpHeldOut] = 3) and
+        (Dataset.Categories[0].PictureCounts[wdpTraining] = 22) and
+        (Dataset.Categories[1].Name = 'b') and
+        (Dataset.Categories[1].PictureCounts[wdpHeldOut] = 1) and
+        (Dataset.Categories[1].PictureCounts[wdpTraining] = 1) and
+        (Dataset.Categories[2].Name = 'd') and
+        (Dataset.Categories[2].PictureCounts[wdpHeldOut] = 1) and
+        (Dataset.Categories[2].PictureCounts[wdpTraining] = 9) and
+        (Length(NamesIn(Store.PartFolder(Id, wdpTraining) + '002')) > 0) and
+        (Dataset.State = wdsReady) and (Dataset.SplitSeed = 42),
+        'datasets: 25, 2, 1 and 10 pictures split as 22+3, 1+1, left out,' +
+        ' 9+1; class d moves to folder 002');
+      IsKept := true;
+      OnDiskCount := 0;
+      for CategoryPos := 0 to 2 do
+        for Position := 0 to 1 do
+        begin
+          Inc(OnDiskCount, FilesCount(Store.PartFolder(Id,
+            TWebUIDatasetPart(Position)) + Format('%.3d', [CategoryPos])));
+          IsKept := IsKept and (FilesCount(Store.PartFolder(Id,
+            TWebUIDatasetPart(Position)) + Format('%.3d', [CategoryPos])) =
+            Dataset.Categories[CategoryPos].PictureCounts[TWebUIDatasetPart(Position)]);
+        end;
+      Check(IsKept and (OnDiskCount = TotalBefore - 1),
+        'datasets: the files on disk match the counts; only the left-out' +
+        ' picture is gone');
+      Check((HeldOutNames(Id) = HeldOutNames(OtherId)) and
+        (Twin.Categories[0].PictureCounts[wdpHeldOut] = 3),
+        'datasets: the same seed holds out the same pictures: ' + HeldOutNames(Id));
+      Check((Store.Find(Id, Twin)) and (Twin.State = wdsReady) and
+        (Pos('dataset_not_receiving|', FinishRefusal(Id, 1)) = 1),
+        'datasets: a ready dataset cannot be finished again');
+      Store.Delete(OtherId);
+
+      // Finish refuses fewer than 2 classes with 2 pictures; the dataset stays.
+      Dataset := Store.CreateDataset('Few', ['x', 'y', 'z'],
+        csWebUIDatasetSourceFolder, '');
+      OtherId := Dataset.Id;
+      AddPictures(OtherId, 0, 3);
+      AddPictures(OtherId, 1, 1);
+      Answer := FinishRefusal(OtherId, 5);
+      Check((Answer = 'too_few_categories|Only 1 class has 2 or more pictures;' +
+        ' a classifier needs at least 2 such classes. Add pictures, then finish' +
+        ' the dataset again.') and Store.Find(OtherId, Twin) and
+        (Twin.State = wdsReceiving) and (NamesIn(Store.PartFolder(OtherId,
+        wdpHeldOut)) = ''), 'datasets: finish refuses one class with 2' +
+        ' pictures and changes nothing: ' + Answer);
+      AddPictures(OtherId, 1, 1);
+      Check(FinishRefusal(OtherId, 5) = '', 'datasets: after one more picture' +
+        ' the dataset finishes');
+
+      // Reserved by a job: delete is refused until the job ends.
+      Check(Store.Reserve(Id), 'datasets: a ready dataset can be reserved');
+      Answer := '';
+      try
+        Store.Delete(Id);
+      except
+        on E: EWebUIDatasetRefused do Answer := IntToStr(E.Status) + ' ' + E.Code;
+      end;
+      Store.Unreserve(Id);
+      Check((Answer = '409 dataset_in_use') and Store.Delete(Id) and
+        not DirectoryExists(DatasetsDir + PathDelim + Id) and
+        not Store.Delete(Id), 'datasets: delete is refused while reserved,' +
+        ' then deletes the folder: ' + Answer);
+
+      // Labels follow the pictures through leave-out and renumbering: each
+      // class has its own pixel value; b and c have equal counts.
+      Dataset := Store.CreateDataset('Labels', ['a', 'b', 'c', 'd', 'e'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddValued(Id, 0, wdpTraining, 1, 10);
+      AddValued(Id, 1, wdpTraining, 4, 100);
+      AddValued(Id, 2, wdpTraining, 4, 200);
+      AddValued(Id, 3, wdpHeldOut, 2, 50);
+      AddValued(Id, 4, wdpTraining, 3, 150);
+      AddValued(Id, 4, wdpHeldOut, 1, 150);
+      Dataset := Store.Finish(Id, 3);
+      Check((Length(Dataset.Categories) = 3) and
+        (Dataset.Categories[0].Name = 'b') and (Dataset.Categories[1].Name = 'c')
+        and (Dataset.Categories[2].Name = 'e') and
+        (Dataset.Categories[2].PictureCounts[wdpTraining] = 3) and
+        (Dataset.Categories[2].PictureCounts[wdpHeldOut] = 1) and
+        HasLabels(Id, [100, 200, 150], [4, 4, 4]) and
+        (Length(Dataset.LeftOut) = 2) and
+        (Dataset.LeftOut[0].Reason = csWebUILeftOutTooFew) and
+        (Dataset.LeftOut[1].Name = 'd') and
+        (Dataset.LeftOut[1].Reason = csWebUILeftOutNoTraining),
+        'datasets: after leave-out and renumbering each folder holds only its' +
+        ' class''s pictures (checked by pixel value); a class with held-out' +
+        ' pictures only is left out as no_training_pictures, one with both' +
+        ' parts is kept as it was');
+      Store.Delete(Id);
+
+      // A finish that fails after pictures moved: the dataset is broken and
+      // can only be deleted. A file planted at held-out/000 makes removing
+      // class A's folders fail after B's and C's held-out moves.
+      Dataset := Store.CreateDataset('Broken', ['A', 'B', 'C'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddValued(Id, 0, wdpTraining, 1, 10);
+      AddValued(Id, 1, wdpTraining, 5, 100);
+      AddValued(Id, 2, wdpTraining, 5, 200);
+      ForceDirectories(Store.PartFolder(Id, wdpHeldOut));
+      SaveBytes(Store.PartFolder(Id, wdpHeldOut) + '000', 'planted');
+      Answer := '';
+      try
+        Store.Finish(Id, 9);
+      except
+        on E: EWebUIDatasetSaveError do Answer := E.Message;
+      end;
+      Check((Pos('could not be arranged in', Answer) > 0) and
+        (Pos('Delete it', Answer) > 0) and Store.Find(Id, Twin) and
+        (Twin.State = wdsBroken) and (Length(Twin.Categories) = 3) and
+        (FilesCount(Store.PartFolder(Id, wdpHeldOut) + '001') = 1),
+        'datasets: a finish that fails midway leaves the dataset broken: ' +
+        Answer);
+      Answer := FinishRefusal(Id, 9);
+      try
+        AddValued(Id, 1, wdpTraining, 1, 100);
+      except
+        on E: EWebUIDatasetRefused do Answer := Answer + ',' + E.Code;
+      end;
+      Check((Pos('dataset_broken|This dataset could not be finished', Answer) = 1)
+        and (Pos(',dataset_broken', Answer) > 0) and Store.Delete(Id) and
+        not DirectoryExists(DatasetsDir + PathDelim + Id),
+        'datasets: a broken dataset takes no finish and no picture, and is' +
+        ' deleted: ' + Answer);
+
+      // The layout check: a folder beyond the classes makes the finish fail.
+      Dataset := Store.CreateDataset('Extra', ['x', 'y'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddValued(Id, 0, wdpTraining, 3, 10);
+      AddValued(Id, 1, wdpTraining, 3, 20);
+      ForceDirectories(Store.PartFolder(Id, wdpTraining) + '007');
+      Answer := '';
+      try
+        Store.Finish(Id, 9);
+      except
+        on E: EWebUIDatasetSaveError do Answer := E.Message;
+      end;
+      Check((Pos('could not be arranged in', Answer) > 0) and Store.Find(Id,
+        Twin) and (Twin.State = wdsBroken) and Store.Delete(Id),
+        'datasets: a planted extra class folder is found before the dataset' +
+        ' becomes ready: ' + Answer);
+
+      // The count limit (4 in this store).
+      Store.CreateDataset('n2', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Store.CreateDataset('n3', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Dataset := Store.CreateDataset('n4', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Answer := StoreRefusal('n5', ['a', 'b']);
+      Check(Pos('too_many_datasets|This program keeps at most 4 datasets, and' +
+        ' there are 4.', Answer) = 1, 'datasets: the count limit: ' + Answer);
+
+      // Start-up: receiving datasets and folders without a record go; ready
+      // ones stay; other folders are not touched.
+      ForceDirectories(DatasetsDir + PathDelim + '20200101-000000-000');
+      ForceDirectories(DatasetsDir + PathDelim + 'notes');
+      OutsideDir := TempRoot + PathDelim + 'outside-id';
+      ForceDirectories(OutsideDir);
+      SaveBytes(OutsideDir + PathDelim + csWebUIDatasetRecordFile,
+        '{"state": "receiving"}');
+      LinkedDir := DatasetsDir + PathDelim + '20200104-000000-000';
+      {$IFDEF UNIX}
+      fpSymlink(PChar(OutsideDir), PChar(LinkedDir));
+      {$ENDIF}
+      Restarted := TWebUIDatasetStore.Create(DatasetsDir);
+      try
+        Removed := Restarted.LoadAll(Unreadable);
+        Check((Removed = 4) and (Unreadable = 0) and (Restarted.Count() = 1) and
+          Restarted.Find(OtherId, Twin) and (Twin.State = wdsReady) and
+          (Twin.Categories[1].Name = 'y') and
+          (Twin.Categories[1].PictureCounts[wdpHeldOut] = 1) and
+          not DirectoryExists(DatasetsDir + PathDelim + Dataset.Id) and
+          DirectoryExists(DatasetsDir + PathDelim + 'notes') and
+          FileExists(OutsideDir + PathDelim + csWebUIDatasetRecordFile),
+          Format('datasets: a restart deletes 3 receiving datasets and a' +
+          ' folder without a record, keeps the ready one, and neither reads' +
+          ' nor deletes through a linked dataset folder (%d removed, %d kept)',
+          [Removed, Restarted.Count()]));
+      finally
+        Restarted.Free;
+      end;
+
+      // Idle receiving datasets go after the idle time.
+      Restarted := TWebUIDatasetStore.Create(DatasetsDir, 4, 50);
+      try
+        Restarted.LoadAll(Unreadable);
+        Dataset := Restarted.CreateDataset('idle', ['a', 'b'],
+          csWebUIDatasetSourceFolder, '');
+        Sleep(120);
+        Restarted.RemoveIdle();
+        Check(not Restarted.Find(Dataset.Id, Twin) and Restarted.Find(OtherId,
+          Twin) and not DirectoryExists(DatasetsDir + PathDelim + Dataset.Id),
+          'datasets: a receiving dataset idle past its time is deleted, a' +
+          ' ready one stays');
+      finally
+        Restarted.Free;
+      end;
+      {$IFDEF UNIX}
+      OutsideDir := TempRoot + PathDelim + 'elsewhere';
+      ForceDirectories(OutsideDir + PathDelim + '20200103-000000-000');
+      LinkedDir := TempRoot + PathDelim + 'linked-datasets';
+      if fpSymlink(PChar(OutsideDir), PChar(LinkedDir)) = 0 then
+      begin
+        Restarted := TWebUIDatasetStore.Create(LinkedDir);
+        try
+          Removed := Restarted.LoadAll(Unreadable);
+          Answer := '';
+          try
+            Restarted.CreateDataset('n', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+          except
+            on E: EWebUIDatasetRefused do Answer := IntToStr(E.Status) + ' ' + E.Code;
+          end;
+          try
+            Restarted.ListJSON().Free;
+          except
+            on E: EWebUIDatasetRefused do Answer := Answer + ',' + E.Code;
+          end;
+          Check(Restarted.IsFolderLinked and (Removed = 0) and
+            (Answer = '500 datasets_folder_linked,datasets_folder_linked') and
+            DirectoryExists(OutsideDir + PathDelim + '20200103-000000-000') and
+            (NamesIn(OutsideDir) = '20200103-000000-000'),
+            'datasets: a linked datasets folder is not used: nothing deleted' +
+            ' or written through it, create and list refused: ' + Answer);
+        finally
+          Restarted.Free;
+        end;
+      end
+      else Check(false, 'datasets: made a linked datasets folder');
+      {$ELSE}
+      Skip('datasets: a linked datasets folder is not used',
+        'makes the link with fpSymlink');
+      {$ENDIF}
+      FreeAndNil(Store);
+      RemoveFolderTree(TempRoot);
+
+      // The routes.
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Store := TWebUIDatasetStore.Create(DatasetsDir);
+      Store.LoadAll(Unreadable);
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Start('image');
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath, ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('datasets') is TJSONArray) and
+        (Reply.Arrays['datasets'].Count = 0) and
+        (Reply.Find('limits') is TJSONObject) and
+        (Reply.Objects['limits'].Get('categories_max', 0) = 1000),
+        'datasets: GET /api/datasets lists none, with the limits');
+      FreeAndNil(Reply);
+      Check((Server.Refusal(csWebUIDatasetsPath, '{"name": "x", "categories":' +
+        ' ["a", "b"], "path": "/etc"}') = '400 unknown_field') and
+        (Server.Refusal(csWebUIDatasetsPath, '{"name": "x", "categories": "a"}') =
+        '400 categories_invalid') and (Server.Refusal(csWebUIDatasetsPath,
+        '{"name": "x", "categories": ["a", 3]}') = '400 categories_invalid') and
+        (Server.Refusal(csWebUIDatasetsPath, '{"categories": ["a", "b"]}') =
+        '400 dataset_name_invalid') and (Server.Refusal(csWebUIDatasetsPath,
+        '{"name": "x", "categories": ["a"]}') = '400 too_few_categories'),
+        'datasets: POST /api/datasets refuses an unknown field, a class list' +
+        ' that is not names, no name and one class');
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIDatasetsPath,
+        '{"name": "Leaves", "categories": ["healthy", "sick"]}'));
+      Id := '';
+      if (Reply <> nil) and (Reply.Find('dataset') is TJSONObject) then
+        Id := Reply.Objects['dataset'].Get('id', '');
+      Check((Server.Code = 200) and (Id <> '') and
+        (Reply.Objects['dataset'].Get('state', '') = 'receiving') and
+        (Reply.Objects['dataset'].Arrays['categories'].Count = 2),
+        'datasets: POST /api/datasets makes a receiving dataset: ' + Id);
+      FreeAndNil(Reply);
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/0?max_side=16',
+        SamplePng(40, 20, false), 'application/octet-stream');
+      Check((Answer = '200') and (Reply.Find('picture') is TJSONObject) and
+        (Reply.Objects['picture'].Get('width', 0) = 16) and
+        (Reply.Objects['picture'].Get('height', 0) = 8) and
+        (Reply.Objects['picture'].Get('category_pictures', 0) = 1) and
+        FileExists(Store.PartFolder(Id, wdpTraining) + '000' + PathDelim +
+        '000001.png'), 'datasets: a 40 x 20 picture with max_side 16 is stored' +
+        ' as 16 x 8 in training/000/000001.png: ' + Answer);
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/2',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0?max_side=8',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0', 'hello',
+        'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0',
+        SamplePng(8, 8, false), 'application/json') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + '20200101-000000-000/0',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/..%2f0',
+        SamplePng(8, 8, false), 'application/octet-stream');
+      Check(Answer = '400 category_unknown,400 max_side_invalid,400' +
+        ' not_an_image,415,404 dataset_not_found,404', 'datasets: picture' +
+        ' refusals: unknown class, max_side, not an image, wrong type, unknown' +
+        ' dataset, a class that is not a number: ' + Answer);
+      for Position := 1 to 2 do
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0', SamplePng(8, 8,
+          false), 'application/octet-stream');
+      PostPicture(csWebUIDatasetPicturesPath + Id + '/1', SamplePng(8, 8, false),
+        'application/octet-stream');
+      Check(Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/finish', '') =
+        '400 too_few_categories', 'datasets: finish over HTTP refuses a class' +
+        ' with 1 picture as the only other class');
+      PostPicture(csWebUIDatasetPicturesPath + Id + '/1', SamplePng(8, 8, false),
+        'application/octet-stream');
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIDatasetsPath + '/' +
+        Id + '/finish', ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('dataset') is TJSONObject) and
+        (Reply.Objects['dataset'].Get('state', '') = 'ready') and
+        (Reply.Objects['dataset'].Arrays['categories'].Objects[0].Get('training',
+        0) = 2) and (Reply.Objects['dataset'].Arrays['categories'].Objects[0].Get(
+        'held_out', 0) = 1) and (Reply.Objects['dataset'].Arrays['categories'].
+        Objects[1].Get('held_out', 0) = 1), 'datasets: POST' +
+        ' /api/datasets/<id>/finish splits 3 and 2 pictures into 2+1 and 1+1');
+      FreeAndNil(Reply);
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/0',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/finish', '');
+      Check(Answer = '409 dataset_not_receiving,409 dataset_not_receiving',
+        'datasets: a ready dataset takes no picture and no second finish: ' +
+        Answer);
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath + '/' + Id, ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('dataset') is TJSONObject) and
+        (Reply.Objects['dataset'].Get('picture_count', 0) = 5),
+        'datasets: GET /api/datasets/<id> answers the counts');
+      FreeAndNil(Reply);
+      Store.Reserve(Id);
+      Answer := Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+      Answer := IntToStr(Server.Code);
+      Store.Unreserve(Id);
+      Reply := ParseJSONObject(Server.Call('DELETE', csWebUIDatasetsPath + '/' +
+        Id, ''));
+      Check((Answer = '409') and (Server.Code = 200) and (Reply <> nil) and
+        Reply.Get('deleted', false) and not DirectoryExists(DatasetsDir +
+        PathDelim + Id), 'datasets: DELETE is 409 while a job reserved the' +
+        ' dataset, then deletes it');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('DELETE', csWebUIDatasetsPath + '/' +
+        Id, ''));
+      Answer := IntToStr(Server.Code);
+      Server.Call('DELETE', csWebUIDatasetsPath + '/..%2f..%2foutputs', '');
+      Answer := Answer + ',' + IntToStr(Server.Code);
+      Server.Call('GET', csWebUIDatasetsPath + '/' + Id + '/x', '');
+      Answer := Answer + ',' + IntToStr(Server.Code);
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id + '/x', '');
+      Check((Answer = '200,404,404') and (Reply <> nil) and
+        not Reply.Get('deleted', true) and (Server.Code = 404),
+        'datasets: a second DELETE answers deleted false; an id of another' +
+        ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
+    finally
+      Reply.Free;
+      Server.Free;
+      Store.Free;
+      Catalogue.Free;
+      Picture.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // Training a classifier over HTTP: refusals, a real 2-epoch run, Stop after
+  // one epoch and before the first, the trained entry's rules, a restart;
+  // then POST /api/classify with the trained classifiers.
+  procedure ClassifierTrainingChecks(const ClientDir: string);
+  var
+    TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
+      FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
+      LateId: string;
+    Store: TWebUIDatasetStore;
+    Uploads: TWebUIUploadStore;
+    Catalogue, Restarted: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Feature: TWebUICheckpointFeature;
+    Dataset: TWebUIDataset;
+    Picture: TNNetVolume;
+    Reply, Outcome: TJSONObject;
+    Epochs: TJSONArray;
+    Loaded: TNNet;
+    CategoryNames: SysUtils.TStringArray;
+    JobId, CategoryPos, PicturePos, X, Y, Status, PartialCount,
+      UnlistedCount: integer;
+    FreedBytes: int64;
+    IsSeenProgress, IsRefusedWhileRunning: boolean;
+    StartTick: QWord;
+
+    // The sorted names below Folder, one level, joined by ','.
+    function FolderNames(const Folder: string): string;
+    var
+      Info: TSearchRec;
+      List: TStringList;
+    begin
+      List := TStringList.Create;
+      try
+        if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*', faAnyFile or
+          faDirectory, Info) = 0 then
+        try
+          repeat
+            if (Info.Name <> '.') and (Info.Name <> '..') then List.Add(Info.Name);
+          until FindNext(Info) <> 0;
+        finally
+          FindClose(Info);
+        end;
+        List.Sort;
+        List.Delimiter := ',';
+        List.StrictDelimiter := true;
+        Result := List.DelimitedText;
+      finally
+        List.Free;
+      end;
+    end;
+
+    function Train(const Fields: string): string;
+    begin
+      Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        Id + '"' + Fields + '}');
+    end;
+
+    // The job's result object of the last WaitJob, or nil.
+    function JobResult(): TJSONObject;
+    begin
+      Result := nil;
+      if (Server.JobObject <> nil) and
+        (Server.JobObject.Find('result') is TJSONObject) then
+        Result := Server.JobObject.Objects['result'];
+    end;
+
+    // Polls job JobId until its result lists Count epochs (true) or it ends.
+    function WaitEpochs(Count: integer): boolean;
+    begin
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 1);
+        if (JobResult() <> nil) and (JobResult().Find('epochs') is TJSONArray) and
+          (JobResult().Arrays['epochs'].Count >= Count) then Exit(true);
+        if (Server.JobObject <> nil) and
+          (Server.JobObject.Get('state', '') <> 'running') and
+          (Server.JobObject.Get('state', '') <> 'queued') then Exit(false);
+        Sleep(10);
+      until GetTickCount64() - StartTick > 60000;
+      Result := false;
+    end;
+
+    // An 8 x 8 PNG of the colours of category CategoryPos (0 red, 1 blue);
+    // Pixels (nil: not wanted) gets the same values as a (8, 8, 3) volume.
+    function ColourPng(CategoryPos: integer; Pixels: TNNetVolume = nil): string;
+    var
+      Image: TFPMemoryImage;
+      Writer: TFPWriterPNG;
+      Stream: TMemoryStream;
+      Colour: TFPColor;
+      PixelX, PixelY: integer;
+    begin
+      Image := TFPMemoryImage.Create(8, 8);
+      Writer := TFPWriterPNG.Create;
+      Stream := TMemoryStream.Create;
+      if Pixels <> nil then Pixels.ReSize(8, 8, 3);
+      try
+        for PixelY := 0 to 7 do
+          for PixelX := 0 to 7 do
+          begin
+            Colour.Red := (Random(60) + 180 * (1 - CategoryPos)) * 257;
+            Colour.Green := Random(60) * 257;
+            Colour.Blue := (Random(60) + 180 * CategoryPos) * 257;
+            Colour.Alpha := alphaOpaque;
+            Image.Colors[PixelX, PixelY] := Colour;
+            if Pixels <> nil then
+            begin
+              Pixels[PixelX, PixelY, 0] := Colour.Red div 257;
+              Pixels[PixelX, PixelY, 1] := Colour.Green div 257;
+              Pixels[PixelX, PixelY, 2] := Colour.Blue div 257;
+            end;
+          end;
+        Image.SaveToStream(Stream, Writer);
+        SetString(Result, PChar(Stream.Memory), Stream.Size);
+      finally
+        Stream.Free;
+        Writer.Free;
+        Image.Free;
+      end;
+    end;
+
+    // POST /api/classify with LateId (Colour late stop) and EntryId (Colour
+    // check): details, refusals, answers, the slot kept and swapped.
+    procedure ClassifyChecks();
+    var
+      Phases, UploadId, Body, Prefix, ExpectedText: string;
+      // IsAsInProcess's answer, taken before the Check whose message shows ExpectedText.
+      IsSame: boolean;
+      Info, Facts, Limits: TJSONObject;
+      Answers: TJSONArray;
+      ProbabilitySum: double;
+      IsOrdered, IsDone, IsModelNamed: boolean;
+      Pixels: TNNetVolume;
+      LateClassifier: TWebUIImageClassifier;
+
+      // Classifies a picture of CategoryPos with Model; Info and Answers of the
+      // output (nil when it did not end done), Phases of the job.
+      function RunClassify(const Model: string; CategoryPos: integer;
+        const Fields: string): boolean;
+      var
+        AnswerPos: integer;
+      begin
+        Info := nil;
+        Answers := nil;
+        JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + Model +
+          '", "upload": "' + Server.PostUpload(ColourPng(CategoryPos, Pixels)) +
+          '"' + Fields + '}');
+        // The submit's answer names the model, so a waiting job shows it too.
+        IsModelNamed := (JobId > 0) and (Server.Reply.Objects['job'].Find(
+          'result') is TJSONObject) and (Server.Reply.Objects['job'].Objects[
+          'result'].Find('checkpoint') is TJSONObject) and (Server.Reply.Objects[
+          'job'].Objects['result'].Objects['checkpoint'].Get('id', '') = Model);
+        Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+          (Server.OutputOfJob() <> nil);
+        Phases := '';
+        if Server.JobObject <> nil then
+          Phases := Server.JobObject.Arrays['phases'].AsJSON + ' ' +
+            Server.JobObject.Get('error', '');
+        if not Result then exit;
+        Info := Server.OutputOfJob().Objects['info'];
+        Answers := Info.Arrays['categories'];
+        ProbabilitySum := 0;
+        IsOrdered := true;
+        for AnswerPos := 0 to Answers.Count - 1 do
+        begin
+          ProbabilitySum := ProbabilitySum +
+            Answers.Objects[AnswerPos].Get('probability', 0.0);
+          if (AnswerPos > 0) and (Answers.Objects[AnswerPos].Get('probability',
+            0.0) > Answers.Objects[AnswerPos - 1].Get('probability', 0.0)) then
+            IsOrdered := false;
+        end;
+      end;
+
+      // True when Answers are the first of LateClassifier's own answers for
+      // Pixels in the job's order (ties in class order), each within 0.00001
+      // (the route rounds to 6 decimals). Training is not repeatable, so the
+      // checks never ask which class a briefly trained network puts first.
+      function IsAsInProcess(): boolean;
+      var
+        Probabilities, Picture: TNNetVolume;
+        IsListed: array of boolean;
+        AnswerPos, CategoryPos, BestPos: integer;
+      begin
+        Result := Answers <> nil;
+        ExpectedText := '';
+        if not Result then exit;
+        Probabilities := TNNetVolume.Create;
+        Picture := TNNetVolume.Create(Pixels);
+        try
+          LateClassifier.Classify(Picture, Probabilities);
+          SetLength(IsListed, Length(LateClassifier.CategoryNames));
+          for AnswerPos := 0 to Answers.Count - 1 do
+          begin
+            BestPos := -1;
+            for CategoryPos := 0 to High(IsListed) do
+              if not IsListed[CategoryPos] and ((BestPos < 0) or
+                (Probabilities.FData[CategoryPos] >
+                Probabilities.FData[BestPos])) then
+                BestPos := CategoryPos;
+            IsListed[BestPos] := true;
+            ExpectedText := ExpectedText + Format(' %s %.6f',
+              [LateClassifier.CategoryNames[BestPos],
+              Probabilities.FData[BestPos]]);
+            if (Answers.Objects[AnswerPos].Get('name', '') <>
+              LateClassifier.CategoryNames[BestPos]) or
+              (Abs(Answers.Objects[AnswerPos].Get('probability', -1.0) -
+              Probabilities.FData[BestPos]) > 0.00001) then
+              Result := false;
+          end;
+        finally
+          Picture.Free;
+          Probabilities.Free;
+        end;
+        ExpectedText := 'in process:' + ExpectedText + ', route: ' +
+          Answers.AsJSON;
+      end;
+
+    begin
+      Pixels := TNNetVolume.Create;
+      LateClassifier := nil;
+      try
+        LateClassifier := TWebUIImageClassifier.Create(ClassifiersDir +
+          Catalogue.FindById(LateId).Sources[0].TrainedFolderName,
+          Default(TWebUIOpenCLChoice));
+        Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
+          ''));
+        Facts := nil;
+        Limits := nil;
+        if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) then
+        begin
+          if Reply.Objects['checkpoint'].Find('classifier') is TJSONObject then
+            Facts := Reply.Objects['checkpoint'].Objects['classifier'];
+          if Reply.Objects['checkpoint'].Find('limits') is TJSONObject then
+            Limits := Reply.Objects['checkpoint'].Objects['limits'];
+        end;
+        Check((Facts <> nil) and (Limits <> nil) and
+          (Facts.Get('category_count', 0) = 2) and
+          (Facts.Arrays['categories'].AsJSON = '["red", "blue"]') and
+          (Facts.Get('input_side', 0) = 64) and
+          (Facts.Get('dataset_name', '') = 'Colours') and
+          (Facts.Get('held_out_pictures', 0) >= 2) and
+          (Facts.Get('epochs_done', 0) = 1) and
+          (Facts.Get('trained_ms', int64(0)) > 0) and
+          (Facts.Get('top_default', 0) = 2) and
+          (Limits.Get('side_max', 0) = csWebUIMaxUploadSide), 'classify: the' +
+          ' detail of a trained classifier gives its classes, input side, dataset,' +
+          ' held-out count, epochs, time and the picture limits');
+        FreeAndNil(Reply);
+
+        UploadId := Server.PostUpload(ColourPng(0));
+        Prefix := '{"model": "' + LateId + '", "upload": "' + UploadId + '"';
+        Answer := Server.Refusal(csWebUIClassifyPath, Prefix + ', "x": 1}') + ',' +
+          Server.Refusal(csWebUIClassifyPath, '{"upload": "' + UploadId + '"}') +
+          ',' + Server.Refusal(csWebUIClassifyPath, '{"model": "nope", "upload":' +
+          ' "' + UploadId + '"}') + ',' + Server.Refusal(csWebUIClassifyPath,
+          '{"model": "fake-c", "upload": "' + UploadId + '"}') + ',' +
+          Server.Refusal(csWebUIClassifyPath, '{"model": "' + LateId + '",' +
+          ' "upload": "nope"}') + ',' + Server.Refusal(csWebUIClassifyPath,
+          '{"model": "' + LateId + '"}') + ',' + Server.Refusal(
+          csWebUIClassifyPath, Prefix + ', "top": 0}') + ',' + Server.Refusal(
+          csWebUIClassifyPath, Prefix + ', "top": 3}') + ',' + Server.Refusal(
+          csWebUIClassifyPath, Prefix + ', "top": 1.5}');
+        // A folder without its record, then without its network.
+        RenameFile(ClassifiersDir + FolderName + PathDelim +
+          csWebUIClassifierRecordFile, ClassifiersDir + 'record.json');
+        Answer := Answer + ',' + Server.Refusal(csWebUIClassifyPath, '{"model": "' +
+          EntryId + '", "upload": "' + UploadId + '"}');
+        Body := Server.Call('POST', csWebUIClassifyPath, '{"model": "' + EntryId +
+          '", "upload": "' + UploadId + '"}');
+        RenameFile(ClassifiersDir + 'record.json', ClassifiersDir + FolderName +
+          PathDelim + csWebUIClassifierRecordFile);
+        RenameFile(ClassifiersDir + FolderName + PathDelim +
+          csWebUIClassifierModelFile, ClassifiersDir + 'network.nn');
+        Answer := Answer + ',' + Server.Refusal(csWebUIClassifyPath, '{"model": "' +
+          EntryId + '", "upload": "' + UploadId + '"}');
+        RenameFile(ClassifiersDir + 'network.nn', ClassifiersDir + FolderName +
+          PathDelim + csWebUIClassifierModelFile);
+        Check(Answer = '400 unknown_field,400 model_missing,404 unknown_model,400' +
+          ' wrong_model,404 upload_unknown,400 source_missing,400' +
+          ' top_out_of_range,400 top_out_of_range,400 top_out_of_range,409' +
+          ' model_not_downloaded,409 model_not_downloaded', 'classify: refusals' +
+          ' (unknown field, no model, unknown model, not a classifier, unknown' +
+          ' upload, no picture, top 0, 3 of 2 and 1.5, no record, no network): ' +
+          Answer);
+        Check((Pos('Colour check cannot be used: ', Body) > 0) and
+          (Pos('Delete this classifier and train it again.', Body) > 0),
+          'classify: a classifier without its record is refused in words: ' + Body);
+        Uploads.Discard(UploadId);
+
+        // Each job runs before its Check: the message must show its phases.
+        IsDone := RunClassify(LateId, 0, '');
+        IsSame := IsAsInProcess();
+        Check(IsDone and IsSame and IsOrdered and
+          (Answers.Count = 2) and (Abs(ProbabilitySum - 1) < 0.001) and
+          (Info.Get('category_count', 0) = 2) and (Info.Get('width', 0) = 8) and
+          (Pos('"Loaded Colour late stop"', Phases) > 0) and
+          (Server.OutputOfJob().Get('kind', '') = csWebUIClassifyTask) and
+          (Server.OutputOfJob().Find('input_url') = nil) and
+          (Server.OutputOfJob().Objects['settings'].Get('top', 0) = 2),
+          'classify: a red picture loads the classifier and answers as the same' +
+          ' network in this process, both classes (default top capped at 2) in' +
+          ' order, summing to 1, the picture as the output: ' + Phases + ' ' +
+          Format('%g ', [ProbabilitySum]) + ExpectedText);
+        Check(IsModelNamed, 'classify: the answer of the submit names the' +
+          ' model in result.checkpoint');
+        Body := Server.Call('GET', '/api/checkpoints/' + LateId, '');
+        Check(Pos('"state" : "loaded"', Body) > 0, 'classify: the classifier' +
+          ' stays loaded in the slot');
+        IsDone := RunClassify(LateId, 1, ', "top": 2');
+        IsSame := IsAsInProcess();
+        Check(IsDone and IsSame and
+          IsOrdered and (Abs(ProbabilitySum - 1) < 0.001) and
+          (Pos('Loading', Phases) = 0) and (Pos('Reading the model', Phases) = 0),
+          'classify: a blue picture is classified without loading again, as the' +
+          ' same network in this process (not carrying the first answer), summing' +
+          ' to 1: ' + Phases + ' ' + Format('%g ', [ProbabilitySum]) + ExpectedText);
+        IsDone := RunClassify(EntryId, 0, '');
+        Check(IsDone and
+          (Pos('"Unloaded Colour late stop"', Phases) > 0) and
+          (Pos('"Loaded Colour check"', Phases) > 0), 'classify: another' +
+          ' classifier takes the slot: ' + Phases);
+        IsDone := RunClassify(LateId, 1, ', "top": 1');
+        IsSame := IsAsInProcess();
+        Check(IsDone and IsSame and
+          (Answers.Count = 1) and (Pos('"Loaded Colour late stop"', Phases) > 0),
+          'classify: after another model the classifier loads again, top 1' +
+          ' gives the one class the same network in this process puts first: ' +
+          Phases + ' ' + ExpectedText);
+        // A loaded classifier is in use: free the slot so it can be removed.
+        JobId := Server.Submit('/api/unload', '');
+        Server.WaitJob(JobId, 'done', 10000);
+      finally
+        LateClassifier.Free;
+        Pixels.Free;
+      end;
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-classifiers-%d', [GetProcessID()]);
+    DataDir := TempRoot;
+    ClassifiersDir := TempRoot + PathDelim + csWebUIClassifiersFolder + PathDelim;
+    RemoveFolderTree(TempRoot);
+    ForceDirectories(TempRoot);
+    StartTick := GetTickCount64();
+    Picture := TNNetVolume.Create(8, 8, 3);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Uploads := TWebUIUploadStore.Create(TempRoot + PathDelim + csWebUIUploadsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Feature := nil;
+    Reply := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Catalogue.LoadAddedModels(TempRoot + PathDelim + csWebUIAddedModelsFile);
+      Store.LoadAll(PartialCount);
+      // Two classes told apart by colour: red and blue squares on noise.
+      Dataset := Store.CreateDataset('Colours', ['red', 'blue'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      RandSeed := 5;
+      for CategoryPos := 0 to 1 do
+        for PicturePos := 1 to 24 do
+        begin
+          for X := 0 to 7 do
+            for Y := 0 to 7 do
+            begin
+              Picture[X, Y, 0] := Random(60) + 180 * (1 - CategoryPos);
+              Picture[X, Y, 1] := Random(60);
+              Picture[X, Y, 2] := Random(60) + 180 * CategoryPos;
+            end;
+          Store.AddPicture(Id, CategoryPos, wdpTraining, Picture);
+        end;
+      Dataset := Store.Finish(Id, 3);
+      NotReadyId := Store.CreateDataset('Unfinished', ['a', 'b'],
+        csWebUIDatasetSourceFolder, '').Id;
+
+      Server := TGenerateTestServer.Create(ClientDir, DataDir, Catalogue);
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+        Store, DataDir));
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
+        Server.Store, Uploads));
+      // Each batch waits 25 ms, so Stop lands inside an epoch.
+      Server.Handler.Options.TestStepDelayMs := 25;
+      Server.Start('image');
+
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath, ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('defaults') is TJSONObject) and
+        (Reply.Objects['defaults'].Get('optimizer', '') = 'adam') and
+        (Reply.Objects['defaults'].Get('epochs', 0) = 50) and
+        (Reply.Objects['defaults'].Get('batch_size', 0) = 64) and
+        (Reply.Find('optimizers') is TJSONArray) and
+        (Reply.Arrays['optimizers'].Count = 4) and
+        SameValue(Reply.Arrays['optimizers'].Objects[3].Get('learning_rate',
+        0.0), 0.0001, 1e-9) and
+        Reply.Arrays['optimizers'].Objects[0].Get('uses_momentum', false) and
+        (Reply.Get('input_side', 0) = 64), 'classifiers: GET' +
+        ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
+        ' with its own rate, momentum only for SGD) and the input side');
+      FreeAndNil(Reply);
+
+      // Refusals, each with its code; one sentence in full.
+      Answer := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        Id + '", "path": "/etc"}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, '{"name": "x"}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath,
+        '{"dataset": "20200101-000000-000"}') + ',' +
+        Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+        NotReadyId + '"}') + ',' + Train(', "name": " "') + ',' +
+        Train(', "optimizer": "rmsprop"') + ',' + Train(', "epochs": 0') + ',' +
+        Train(', "epochs": 1.5') + ',' + Train(', "learning_rate": 2') + ',' +
+        Train(', "batch_size": 2000') + ',' +
+        Train(', "learning_rate_decay": 0.5') + ',' + Train(', "l2_decay": -1') +
+        ',' + Train(', "momentum": 1') + ',' + Train(', "flip": "yes"') + ',' +
+        Train(', "batch_size": 100');
+      Check(Answer = '400 unknown_field,400 dataset_missing,404' +
+        ' dataset_not_found,409 dataset_not_ready,400 name_invalid,400' +
+        ' optimizer_invalid,400 epochs_out_of_range,400 epochs_out_of_range,400' +
+        ' learning_rate_out_of_range,400 batch_size_out_of_range,400' +
+        ' learning_rate_decay_out_of_range,400 l2_decay_out_of_range,400' +
+        ' momentum_out_of_range,400 flip_invalid,400 batch_size_too_large',
+        'classifiers: training refusals (unknown field, no dataset, unknown and' +
+        ' unfinished dataset, name, optimizer, each number, flip, a batch' +
+        ' larger than the training pictures): ' + Answer);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifierTrainingPath,
+        '{"dataset": "' + Id + '", "epochs": 0}'));
+      Check((Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Reply.Objects['error'].Get('message', '') = 'Epochs must be a whole' +
+        ' number from 1 to 500. Change it in the training settings, or leave it' +
+        ' empty to use the default.'), 'classifiers: an epoch count out of' +
+        ' range is refused in words');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIClassifierTrainingPath,
+        '{"dataset": "' + Id + '", "learning_rate": 2}'));
+      Check((Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Pos('from 0.000001 to 1.', Reply.Objects['error'].Get('message', '')) >
+        0), 'classifiers: a refusal prints a small limit as a plain decimal');
+      FreeAndNil(Reply);
+
+      // A real training: 2 epochs of batch 4.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "name": "Colour check", "epochs": 2, "batch_size": 4,' +
+        ' "learning_rate": 0.00004}');
+      IsSeenProgress := false;
+      IsRefusedWhileRunning := false;
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 1);
+        StateText := '';
+        if Server.JobObject <> nil then
+        begin
+          StateText := Server.JobObject.Get('state', '');
+          if (Server.JobObject.Get('step_count', 0) > 0) and
+            (Pos('Epoch ', Server.JobObject.Get('detail', '')) = 1) and
+            (Server.JobObject.Get('fraction', -1.0) > 0) then
+            IsSeenProgress := true;
+        end;
+        if (StateText = 'running') and not IsRefusedWhileRunning then
+        begin
+          Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+          IsRefusedWhileRunning := Server.Code = 409;
+        end;
+        Sleep(20);
+      until ((StateText <> 'running') and (StateText <> 'queued')) or
+        (GetTickCount64() - StartTick > 120000);
+      Outcome := JobResult();
+      EntryId := '';
+      if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+        EntryId := Outcome.Objects['classifier'].Get('id', '');
+      Epochs := nil;
+      if (Outcome <> nil) and (Outcome.Find('epochs') is TJSONArray) then
+        Epochs := Outcome.Arrays['epochs'];
+      Check((StateText = 'done') and (Server.JobObject.Get('kind', '') =
+        csWebUITrainingJobKind) and (Epochs <> nil) and (Epochs.Count >= 1) and
+        (Epochs.Objects[0].Get('epoch', 0) = 1) and
+        (Epochs.Objects[0].Find('held_out_accuracy') is TJSONNumber) and
+        (Epochs.Objects[0].Find('training_accuracy') is TJSONNumber) and
+        InRange(Epochs.Objects[0].Get('training_accuracy', -1.0), 0.0, 1.0) and
+        (Epochs.Objects[0].Find('seconds') is TJSONNumber) and
+        (Pos('added.trained-', EntryId) = 1) and
+        (Outcome.Get('name', '') = 'Colour check') and
+        not Outcome.Get('stopped', true) and (Outcome.Get('threads', 0) >= 1) and
+        SameValue(Outcome.Objects['settings'].Get('learning_rate', 0.0), 0.00004,
+        1e-12) and SameValue(Epochs.Objects[0].Get('learning_rate', 0.0),
+        0.00004, 1e-12) and (Pos(Format('on %d of %d pictures',
+        [Outcome.Get('held_out_counted', -1), Outcome.Get('held_out_pictures',
+        -1)]), Outcome.Get('summary', '')) > 0),
+        Format('classifiers: 2 epochs train to done with the model name, the' +
+        ' per-epoch list, the unrounded rate 0.00004, the counted held-out pictures and the' +
+        ' listed classifier (%s, %d ms): %s', [StateText,
+        GetTickCount64() - StartTick, Server.JobObject.AsJSON]));
+      Check(IsSeenProgress and IsRefusedWhileRunning, 'classifiers: while' +
+        ' training the job shows batch N of M and "Epoch K of E", and the' +
+        ' dataset cannot be deleted');
+      FolderName := '';
+      if Catalogue.FindById(EntryId) <> nil then
+        FolderName := Catalogue.FindById(EntryId).Sources[0].TrainedFolderName;
+      Listing := FolderNames(ClassifiersDir + FolderName);
+      Check((FolderName <> '') and (Listing = csWebUIClassifierCategoriesFile +
+        ',' + csWebUIClassifierModelFile + ',' + csWebUIClassifierRecordFile) and
+        (FolderNames(ClassifiersDir) = FolderName), 'classifiers: the folder' +
+        ' holds the network, the class names and the training record, and' +
+        ' nothing else is left: ' + FolderNames(ClassifiersDir) + ' / ' + Listing);
+      Loaded := nil;
+      try
+        try
+          Loaded := LoadTrainedClassifier(ClassifiersDir + FolderName,
+            CategoryNames);
+        except
+          on E: Exception do Answer := E.Message;
+        end;
+        Check((Loaded <> nil) and (Length(CategoryNames) = 2) and
+          (CategoryNames[1] = 'blue'), 'classifiers: LoadTrainedClassifier' +
+          ' reads the network and the class names back');
+      finally
+        Loaded.Free;
+      end;
+      Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + EntryId,
+        ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('checkpoint') is TJSONObject) and
+        Reply.Objects['checkpoint'].Get('trained_by_user', false) and
+        Reply.Objects['checkpoint'].Get('added_by_user', false) and
+        (Reply.Objects['checkpoint'].Get('task', '') = 'classify') and
+        (Reply.Objects['checkpoint'].Get('state', '') = 'on_disk'),
+        'classifiers: the classifier is listed as task classify, trained_by_user' +
+        ' and on disk');
+      FreeAndNil(Reply);
+      Check((Server.Refusal('/api/checkpoints/' + EntryId + '/download', '') =
+        '409 trained_by_user'), 'classifiers: a trained classifier has nothing' +
+        ' to download');
+      Reply := ParseJSONObject(Server.Call('DELETE', '/api/checkpoints/' +
+        EntryId, ''));
+      Check((Server.Code = 409) and (Reply <> nil) and
+        (Reply.Objects['error'].Get('code', '') = 'trained_by_user'),
+        'classifiers: DELETE of its files is refused (remove it instead)');
+      FreeAndNil(Reply);
+
+      // Stop after the first epoch keeps that epoch's network.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "epochs": 5, "batch_size": 4, "optimizer": "sgd"}');
+      if WaitEpochs(1) then
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 60000);
+      Outcome := JobResult();
+      Check((Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'cancelled') and (Outcome <> nil) and
+        Outcome.Get('stopped', false) and
+        (Outcome.Find('classifier') is TJSONObject) and
+        (Outcome.Arrays['epochs'].Count < 5) and
+        (Pos('Stopped after ', Outcome.Get('summary', '')) = 1) and
+        SameValue(Outcome.Objects['settings'].Get('momentum', 0.0), 0.9, 1e-6),
+        'classifiers: Stop after the first epoch keeps the network of an ended' +
+        ' epoch and says so: ' + Outcome.Get('summary', ''));
+
+      // A Stop once the last epoch ended is too late: the job is done.
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "name": "Colour late stop", "epochs": 1, "batch_size": 4}');
+      if WaitEpochs(1) then
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'done', 60000);
+      Outcome := JobResult();
+      Check((Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'done') and (Outcome <> nil) and
+        not Outcome.Get('stopped', true) and
+        (Pos('Trained 1 epoch.', Outcome.Get('summary', '')) = 1),
+        'classifiers: a Stop after the last epoch ended leaves the job done' +
+        ' and complete: ' + Outcome.Get('summary', ''));
+      LateId := '';
+      if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+        LateId := Outcome.Objects['classifier'].Get('id', '');
+      // The classify checks reuse this run's two trained classifiers.
+      if LateId <> '' then ClassifyChecks()
+      else Check(false, 'classify: no trained classifier to classify with');
+      if LateId <> '' then
+      begin
+        Feature := TWebUICheckpointFeature.Create(Catalogue);
+        Feature.Handler := Server.Handler;
+        Feature.RemoveAddedEntry(LateId, false, FreedBytes, Status, ErrorCode,
+          ErrorText);
+        FreeAndNil(Feature);
+      end;
+
+      // Stop inside the first epoch keeps nothing; 200 ms a batch leaves
+      // about 2 s between the first batch and the epoch's end.
+      Server.Handler.Options.TestStepDelayMs := 200;
+      JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
+        '", "epochs": 5, "batch_size": 4}');
+      Server.Handler.Options.TestStepDelayMs := 25;
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'running', 1);
+        Sleep(5);
+      until ((Server.JobObject <> nil) and
+        (Server.JobObject.Get('step', 0) >= 1)) or
+        (GetTickCount64() - StartTick > 30000);
+      DetailText := '';
+      if Server.JobObject <> nil then
+        DetailText := Server.JobObject.Get('detail', '');
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 60000);
+      Outcome := JobResult();
+      Check((Pos('Epoch 1 of', DetailText) = 1) and (Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'cancelled') and (Outcome <> nil) and
+        Outcome.Get('stopped', false) and
+        (Outcome.Find('classifier') is TJSONNull) and
+        (Outcome.Arrays['epochs'].Count = 0) and
+        (Pos(csWebUIPartialClassifierExtension, FolderNames(ClassifiersDir)) = 0),
+        'classifiers: Stop inside the first epoch keeps nothing and leaves no' +
+        ' partial folder: ' + DetailText + ' / ' + FolderNames(ClassifiersDir));
+
+      // Rename, then remove: the folder goes with the entry.
+      Check((Catalogue.RenameUserEntry(EntryId, 'Colours 2') <> nil) and
+        (Catalogue.FindById(EntryId).Name = 'Colours 2'), 'classifiers: a' +
+        ' trained classifier is renamed like an added model');
+      Feature := TWebUICheckpointFeature.Create(Catalogue);
+      Feature.Handler := Server.Handler;
+      Check(not Feature.RemoveAddedEntry(EntryId, true, FreedBytes, Status,
+        ErrorCode, ErrorText) and (ErrorCode = 'trained_by_user') and
+        DirectoryExists(ClassifiersDir + FolderName), 'classifiers: remove with' +
+        ' keep_files is refused: ' + ErrorText);
+      Check(Feature.RemoveAddedEntry(EntryId, false, FreedBytes, Status,
+        ErrorCode, ErrorText) and (FreedBytes > 0) and
+        not DirectoryExists(ClassifiersDir + FolderName) and
+        (Catalogue.FindById(EntryId) = nil), 'classifiers: remove unlists the' +
+        ' classifier and deletes its folder: ' + ErrorText);
+
+      // A restart lists the kept classifier and deletes a partial folder and
+      // an unlisted trained one, not a folder of another name.
+      ForceDirectories(ClassifiersDir + '20200101-000000-000' +
+        csWebUIPartialClassifierExtension);
+      ForceDirectories(ClassifiersDir + '20200101-000000-001');
+      ForceDirectories(ClassifiersDir + 'mine');
+      Restarted := TWebUICheckpointCatalogue.Create;
+      try
+        Restarted.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+        Answer := Restarted.LoadAddedModels(TempRoot + PathDelim +
+          csWebUIAddedModelsFile);
+        RemoveUnusedClassifierFolders(DataDir, Restarted, PartialCount,
+          UnlistedCount);
+        Check((PartialCount = 1) and (UnlistedCount = 1) and
+          DirectoryExists(ClassifiersDir + 'mine') and
+          (Restarted.Count() = Catalogue.Count()) and
+          (Restarted.Entries()[Restarted.Count() - 1].IsTrainedByUser()) and
+          DirectoryExists(ClassifiersDir + Restarted.Entries()[
+          Restarted.Count() - 1].Sources[0].TrainedFolderName),
+          'classifiers: a restart lists the trained classifier again and' +
+          ' deletes a partial training folder and an unlisted trained one: ' +
+          FolderNames(ClassifiersDir) + ' / ' + Answer);
+      finally
+        Restarted.Free;
+      end;
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+      Check(Server.Code = 200, 'classifiers: the dataset can be deleted once' +
+        ' no training holds it');
+    finally
+      Reply.Free;
+      Feature.Free;
+      Server.Free;
+      Uploads.Free;
+      Store.Free;
+      Catalogue.Free;
+      Picture.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
+  // the real encodes only where the PATH has an ffmpeg with libmp3lame.
+  procedure FfmpegChecks(const ClientDir: string);
+  const
+    csHostileText = '"; rm -rf ~; -i http://127.0.0.1:9/x $(id) `id`';
+  var
+    Ffmpeg, Missing, NoPath: TWebUIFfmpeg;
+    MissingFeature: TWebUIFfmpegFeature;
+    Server: TGenerateTestServer;
+    Catalogue: TWebUICheckpointCatalogue;
+    Reply, System, Status: TJSONObject;
+    Calls: array[0..1] of THttpCallThread;
+    Plain, Hostile: TStringArray;
+    TempRoot, SpeechId, MusicId, ImageId, BrokenId, Mp3Name, ErrorCode,
+      ErrorText, Mp3Bytes, Mp3Url, SpeechDir, FakeScript, FakeId: string;
+    Fake: TWebUIFfmpeg;
+    FakeFeature: TWebUIFfmpegFeature;
+    FakeRun: TWebUIFfmpegRun;
+    StopStartTick, StopMs: QWord;
+    ArgPos, HttpStatus, MadeCount, CallPos: integer;
+    IsMade, IsSame: boolean;
+
+    // Publishes Bytes as the output Kind/<new id>.<Extension>; returns the id.
+    function PublishBytes(const Kind, Extension, Bytes: string): string;
+    var
+      Item: TJSONObject;
+    begin
+      Result := Server.Store.AllocateId(Kind);
+      SaveBytes(Server.Store.TempFileName(Kind, Result, Extension), Bytes);
+      Item := Server.Store.Publish(Kind, Result, Extension, 'ck', 'Ck', nil, nil);
+      Item.Free;
+    end;
+
+    // The WAV of SampleWav with a LIST/INFO chunk whose title is Title.
+    function WavWithTitle(const Title: string): string;
+    var
+      Wav, Info: string;
+    begin
+      Wav := SampleWav(24000, 1, 48000);
+      Info := 'INFO' + 'INAM' + LE32(Length(Title) + 1) + Title + #0;
+      if Odd(Length(Info)) then Info := Info + #0;
+      Wav := Wav + 'LIST' + LE32(Length(Info)) + Info;
+      Result := 'RIFF' + LE32(Length(Wav) - 8) + Copy(Wav, 9, MaxInt);
+    end;
+
+    // "<status> <error.code>" of POST Path.
+    function Refusal(const Path: string): string;
+    begin
+      Result := Server.Refusal(Path, '{}');
+    end;
+
+  begin
+    Missing := TWebUIFfmpeg.Create('/nonexistent/ffmpeg-' + IntToStr(GetProcessID()),
+      GetEnvironmentVariable('PATH'));
+    NoPath := TWebUIFfmpeg.Create(ExcludeTrailingPathDelimiter(
+      GetTempDir(false)), '');
+    try
+      Check(not NoPath.IsAvailable() and (Pos('is a folder',
+        NoPath.UnavailableText) > 0), 'ffmpeg: a --ffmpeg folder is named' +
+        ' a folder: ' + NoPath.UnavailableText);
+      NoPath.Free;
+      NoPath := TWebUIFfmpeg.Create('', '');
+      Status := Missing.StatusJSON();
+      Check(not Missing.IsAvailable() and not Missing.HasMp3Encoder and
+        (Status.Get('available', true) = false) and (Status.Find('version') is
+        TJSONNull) and (Pos('given with --ffmpeg', Missing.UnavailableText) > 0)
+        and (Missing.Mp3UnavailableText = Missing.UnavailableText) and
+        (Pos('cannot be used', Missing.StartLine()) > 0),
+        'ffmpeg: a --ffmpeg file that does not exist: not available, the' +
+        ' status and the start line say so: ' + Missing.UnavailableText);
+      Status.Free;
+      Check(not NoPath.IsAvailable() and (Pos('which was not found on this' +
+        ' computer', NoPath.UnavailableText) > 0),
+        'ffmpeg: an empty PATH: not available: ' + NoPath.UnavailableText);
+    finally
+      NoPath.Free;
+    end;
+    // Every name is one argument, whatever it holds: no shell splits it.
+    Plain := FfmpegMp3Arguments('/d/a.wav', '/d/a.mp3.tmp');
+    Hostile := FfmpegMp3Arguments('/d/' + csHostileText + '.wav',
+      '/d/' + csHostileText + '.mp3.tmp');
+    IsSame := Length(Plain) = Length(Hostile);
+    for ArgPos := 0 to High(Plain) do
+      if IsSame and (Plain[ArgPos] <> Hostile[ArgPos]) then
+        IsSame := ((Plain[ArgPos] = 'file:/d/a.wav') and
+          (Hostile[ArgPos] = 'file:/d/' + csHostileText + '.wav')) or
+          ((Plain[ArgPos] = 'file:/d/a.mp3.tmp') and
+          (Hostile[ArgPos] = 'file:/d/' + csHostileText + '.mp3.tmp'));
+    Check(IsSame and (Length(Plain) = 18) and (Plain[0] = '-protocol_whitelist')
+      and (Plain[3] = 'wav'), 'ffmpeg: a hostile file name stays one' +
+      ' "file:" argument; the list is otherwise the fixed one: ' +
+      string.Join(' ', Plain));
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-ffmpeg-%d', [GetProcessID()]);
+    Catalogue := OutputTestCatalogue();
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+    MissingFeature := TWebUIFfmpegFeature.Create(Server.Store, Missing);
+    try
+      Server.Handler.AddFeature(TWebUIFfmpegFeature.Create(Server.Store, Ffmpeg));
+      Server.Start('speech');
+      SpeechDir := Server.Store.KindDir('speech');
+      SpeechId := PublishBytes('speech', 'wav', WavWithTitle(csHostileText));
+      Check(not MissingFeature.MakeMp3('speech', SpeechId, Mp3Name, IsMade,
+        HttpStatus, ErrorCode, ErrorText) and (HttpStatus = 409) and
+        (ErrorCode = 'ffmpeg_missing') and (ErrorText = Missing.UnavailableText)
+        and not FileExists(SpeechDir + SpeechId + '.mp3'),
+        'ffmpeg: without ffmpeg the MP3 is refused with its sentence (409' +
+        ' ffmpeg_missing)');
+      System := ParseJSONObject(Server.Call('GET', '/api/system', ''));
+      Check((System <> nil) and (System.Find('ffmpeg') is TJSONObject) and
+        (System.Objects['ffmpeg'].Get('available', false) = Ffmpeg.IsAvailable())
+        and (System.Objects['ffmpeg'].Get('mp3_encoder', false) =
+        Ffmpeg.HasMp3Encoder), 'ffmpeg: GET /api/system has "ffmpeg" with' +
+        ' available and mp3_encoder');
+      System.Free;
+      Check((Refusal('/api/outputs/speech/20990101-000000-000/mp3') =
+        '404 unknown_output') and (Refusal('/api/outputs/video/' + SpeechId +
+        '/mp3') = '404 ') and (Refusal('/api/outputs/speech/' + SpeechId +
+        '/ogg') = '404 '), 'ffmpeg: an unknown output, kind or format is' +
+        ' 404');
+      ImageId := PublishBytes('image', 'png', SamplePng(4, 4, false));
+      Check(Refusal('/api/outputs/image/' + ImageId + '/mp3') = '400 not_audio',
+        'ffmpeg: an output that is not a sound clip is 400 not_audio');
+      {$IFDEF UNIX}
+      // A stand-in "ffmpeg": answers the probes, kills itself (when
+      // <script>.kill exists) or ends without writing, or ignores SIGTERM.
+      FakeScript := TempRoot + '/fake-ffmpeg';
+      SaveBytes(FakeScript, '#!/bin/sh' + LineEnding +
+        'for a in "$@"; do case "$a" in' + LineEnding +
+        '  -version) echo "ffmpeg version 0.0-selftest Copyright (c) none"; exit 0;;' + LineEnding +
+        '  -encoders) echo " A....D libmp3lame           stand-in"; exit 0;;' + LineEnding +
+        '  -sleep) trap "" TERM; exec /bin/sleep 30;;' + LineEnding +
+        'esac; done' + LineEnding +
+        'if [ -e "$0.kill" ]; then kill -9 $$; fi' + LineEnding + 'exit 0' + LineEnding);
+      fpChmod(FakeScript, &755);
+      Fake := TWebUIFfmpeg.Create(FakeScript, '');
+      FakeFeature := TWebUIFfmpegFeature.Create(Server.Store, Fake);
+      try
+        Check(Fake.IsAvailable() and Fake.HasMp3Encoder and
+          (Fake.Version = '0.0-selftest'), 'ffmpeg: a --ffmpeg script that' +
+          ' answers -version and -encoders is taken: ' + Fake.StartLine());
+        FakeId := PublishBytes('speech', 'wav', SampleWav(24000, 1, 4800));
+        SaveBytes(FakeScript + '.kill', 'x');
+        Check(not FakeFeature.MakeMp3('speech', FakeId, Mp3Name, IsMade,
+          HttpStatus, ErrorCode, ErrorText) and (HttpStatus = 500) and
+          (Pos('ffmpeg was ended by the system (signal 9)', ErrorText) > 0) and
+          not FileExists(SpeechDir + FakeId + '.mp3') and
+          not FileExists(SpeechDir + FakeId + '.mp3.tmp'), 'ffmpeg: a run' +
+          ' killed by a signal is a failure, nothing kept: ' + ErrorText);
+        DeleteFile(FakeScript + '.kill');
+        Check(not FakeFeature.MakeMp3('speech', FakeId, Mp3Name, IsMade,
+          HttpStatus, ErrorCode, ErrorText) and (HttpStatus = 500) and
+          (Pos('ended without writing it', ErrorText) > 0) and
+          not FileExists(SpeechDir + FakeId + '.mp3'), 'ffmpeg: exit code 0' +
+          ' without an MP3 is a failure, not "deleted": ' + ErrorText);
+        FakeRun := TWebUIFfmpegRun.Create(FakeScript, ['-sleep'], 500);
+        try
+          StopStartTick := GetTickCount64();
+          IsSame := FakeRun.Execute('The test run', '', ErrorText);
+          StopMs := GetTickCount64() - StopStartTick;
+        finally
+          FakeRun.Free;
+        end;
+        Check(not IsSame and (Pos('did not finish within', ErrorText) > 0) and
+          (StopMs >= 2400) and (StopMs < 5000), Format('ffmpeg: a run past its' +
+          ' time limit that ignores SIGTERM is killed 2 s later (%d ms for a' +
+          ' 500 ms limit)', [StopMs]));
+      finally
+        FakeFeature.Free;
+        Fake.Free;
+      end;
+      {$ELSE}
+      Skip('ffmpeg: a stand-in script killed by a signal, ending without' +
+        ' output, past its time limit', 'needs a Unix shell');
+      {$ENDIF}
+      if not Ffmpeg.IsAvailable() or not Ffmpeg.HasMp3Encoder then
+      begin
+        Skip('ffmpeg: a WAV output saved as MP3, kept, made once, deleted' +
+          ' with its output; a damaged WAV refused', 'no ffmpeg with ' +
+          csWebUIMp3EncoderName + ' on the PATH: ' + Ffmpeg.Mp3UnavailableText);
+        ErrorCode := 'ffmpeg_missing';
+        if Ffmpeg.IsAvailable() then ErrorCode := 'mp3_encoder_missing';
+        Check(Refusal('/api/outputs/speech/' + SpeechId + '/mp3') =
+          '409 ' + ErrorCode, 'ffmpeg: the route refuses with 409 here');
+        exit;
+      end;
+      Check(Pos(Ffmpeg.Version, Ffmpeg.StartLine()) > 0,
+        'ffmpeg: found on the PATH: ' + Ffmpeg.StartLine());
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/mp3', '{}'));
+      try
+        Check((Server.Code = 200) and (Reply <> nil) and
+          (Reply.Get('made', false) = true) and (Reply.Get('url', '') =
+          '/files/speech/' + SpeechId + '.mp3') and FileExists(SpeechDir +
+          SpeechId + '.mp3') and not FileExists(SpeechDir + SpeechId +
+          '.mp3.tmp'), 'ffmpeg: POST .../mp3 makes <id>.mp3 beside the WAV (' +
+          IntToStr(Reply.Get('encode_ms', -1)) + ' ms for 2 s)');
+        Mp3Url := Reply.Get('url', '');
+      finally
+        Reply.Free;
+      end;
+      Mp3Bytes := Server.Call('GET', Mp3Url, '');
+      Check((Server.Code = 200) and ((Copy(Mp3Bytes, 1, 3) = 'ID3') or
+        ((Length(Mp3Bytes) > 1) and (Mp3Bytes[1] = #$FF) and
+        (Ord(Mp3Bytes[2]) and $E0 = $E0))) and (Length(Mp3Bytes) > 1000) and
+        (Length(Mp3Bytes) < 96000) and (Pos('audio/mpeg', Server.Headers) > 0)
+        and (Pos('rm -rf', Mp3Bytes) = 0), Format('ffmpeg: the MP3 is served' +
+        ' as audio/mpeg, starts with an MP3 or ID3 mark, has %d bytes (WAV' +
+        ' 96044) and no WAV title in it', [Length(Mp3Bytes)]));
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/mp3', '{}'));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Get('made', true) = false) and (FileBytes(SpeechDir + SpeechId +
+        '.mp3') = Mp3Bytes), 'ffmpeg: a second request does not encode again');
+      Reply.Free;
+      MusicId := PublishBytes('music', 'wav', SampleWav(32000, 2, 64000));
+      for CallPos := 0 to 1 do
+        Calls[CallPos] := THttpCallThread.Create('POST', Server.BaseURL +
+          '/api/outputs/music/' + MusicId + '/mp3', '{}');
+      MadeCount := 0;
+      IsSame := true;
+      for CallPos := 0 to 1 do
+      begin
+        Calls[CallPos].WaitFor;
+        Reply := ParseJSONObject(Calls[CallPos].ReplyText);
+        IsSame := IsSame and (Calls[CallPos].Code = 200) and (Reply <> nil);
+        if (Reply <> nil) and Reply.Get('made', false) then Inc(MadeCount);
+        Reply.Free;
+        Calls[CallPos].Free;
+      end;
+      Check(IsSame and (MadeCount = 1) and FileExists(Server.Store.ItemFileName(
+        'music', MusicId, 'mp3')), 'ffmpeg: two requests at once for a stereo' +
+        ' 32 kHz clip: both 200, one encode');
+      BrokenId := PublishBytes('speech', 'wav', 'RIFF' + LE32(4) + 'WAVE' +
+        'not a sound');
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        BrokenId + '/mp3', '{}'));
+      Check((Server.Code = 500) and (Reply <> nil) and (Pos('The MP3 was not' +
+        ' made: ffmpeg stopped with exit code', Reply.FindPath(
+        'error.message').AsString) = 1) and not FileExists(SpeechDir + BrokenId + '.mp3')
+        and not FileExists(SpeechDir + BrokenId + '.mp3.tmp'),
+        'ffmpeg: a damaged WAV is 500 mp3_failed with ffmpeg''s line, no file' +
+        ' left');
+      Reply.Free;
+      Server.Call('DELETE', '/api/outputs/speech/' + SpeechId, '');
+      Check((Server.Code = 200) and not FileExists(SpeechDir + SpeechId +
+        '.mp3') and not FileExists(SpeechDir + SpeechId + '.wav'),
+        'ffmpeg: deleting the output deletes its MP3');
+    finally
+      MissingFeature.Free;
+      Server.Free;
+      Catalogue.Free;
+      Missing.Free;
+      Ffmpeg.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  // Video Enlarge: the box check, the argument lists, and with ffmpeg,
+  // ffprobe and libx264 on the PATH a 5-frame clip through the routes.
+  procedure VideoChecks(const ClientDir: string);
+  const
+    csHostileName = '/d/"; rm -rf ~; -i http://127.0.0.1:9/x $(id).mp4';
+  var
+    Ffmpeg, Missing: TWebUIFfmpeg;
+    Prober, MissingProber: TWebUIVideoProber;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Uploads: TWebUIUploadStore;
+    Arguments: TStringArray;
+    Output, Info: TJSONObject;
+    ProbedInfo: TWebUIVideoInfo;
+    TempRoot, ClipSound, ClipQuiet, UploadId, ErrorText, Body, VideoDir,
+      ResultFile: string;
+    ArgPos, FileArgCount, JobId: integer;
+    IsDone: boolean;
+    StartTick, ChecksStartTick: QWord;
+
+    // Refused upload of Bytes on the video route: "<status> <error.code>".
+    function VideoUploadRefusal(const Bytes: string): string;
+    var
+      UploadCode: integer;
+      UploadHeaders: string;
+      Reply: TJSONObject;
+    begin
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL +
+        csWebUIVideoUploadsPath, Bytes, ['Content-Type: application/octet-stream'],
+        UploadCode, UploadHeaders));
+      Result := IntToStr(UploadCode) + ' ';
+      if (Reply <> nil) and (Reply.FindPath('error.code') <> nil) then
+        Result := Result + Reply.FindPath('error.code').AsString;
+      Reply.Free;
+    end;
+
+  begin
+    ChecksStartTick := GetTickCount64();
+    // The box structure decides, not the name.
+    ErrorText := '';
+    try
+      CheckUploadedVideo(PByte(PChar('This is text, named clip.mp4.')), 29);
+    except
+      on E: EWebUIUploadRefused do ErrorText := E.Code;
+    end;
+    try
+      Body := #0#0#0#16'ftypisom'#0#0#0#0#0#0#1#0'moov';
+      CheckUploadedVideo(PByte(PChar(Body)), Length(Body));
+    except
+      on E: EWebUIUploadRefused do ErrorText := ErrorText + ' ' + E.Code;
+    end;
+    Check(ErrorText = 'video_format_not_accepted video_damaged', 'video: a' +
+      ' text file is not a video; a box running past the end is damaged: ' +
+      ErrorText);
+    // Every name stays one "file:" argument after a fixed "-f mov".
+    Arguments := Concat(FfprobeVideoArguments(csHostileName),
+      FfmpegRawFramesOutArguments(csHostileName, 0, '24/1', 48, 32, 10),
+      FfmpegVideoFromRawFramesArguments(wveH264Mp4, 96, 64, '24/1', '1/1',
+      csHostileName, '1.000000', 1, true, csHostileName),
+      FfmpegVideoFromRawFramesArguments(wveVp9AlphaWebm, 96, 64, '24/1', '1/1',
+      csHostileName, '1.000000', 1, false, csHostileName));
+    FileArgCount := 0;
+    for ArgPos := 0 to High(Arguments) do
+      if Arguments[ArgPos] = 'file:' + csHostileName then
+      begin
+        Inc(FileArgCount);
+        if (ArgPos < 5) or (Arguments[ArgPos - 1] <> '-i') or
+          (Arguments[ArgPos - 2] <> 'mov') or (Arguments[ArgPos - 5] <>
+          '-protocol_whitelist') then
+          if Arguments[ArgPos - 1] <> '-y' then FileArgCount := -100;
+      end;
+    Check(FileArgCount = 6, 'video: ffprobe, the frame reader and both' +
+      ' encoders (MP4, WebM) give each path as one "file:" argument, inputs' +
+      ' after -protocol_whitelist file -f mov: ' + string.Join(' ', Arguments));
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Missing := TWebUIFfmpeg.Create('/nonexistent/ffmpeg-' +
+      IntToStr(GetProcessID()), '');
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
+    MissingProber := TWebUIVideoProber.Create(Missing);
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-video-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
+    Server := nil;
+    try
+      Check((MissingProber.UnavailableText() = Missing.UnavailableText) and
+        (Missing.VideoUnavailableText = Missing.UnavailableText), 'video:' +
+        ' without ffmpeg Video Enlarge is off with ffmpeg''s sentence');
+      if Prober.UnavailableText() <> '' then
+      begin
+        Skip('video: a 5-frame clip with and without sound enlarged through' +
+          ' the routes, its refusals and Stop', 'no ffmpeg with ffprobe,' +
+          ' libx264 and aac on the PATH: ' + Prober.UnavailableText());
+        exit;
+      end;
+      Catalogue.LoadFromPath(WebUIDefaultCataloguePath());
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
+      Server.Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue,
+        Server.Store, Uploads, MissingProber));
+      Server.Start(csWebUIVideoUpscaleKind);
+      VideoDir := Server.Store.KindDir(csWebUIVideoUpscaleKind);
+      ClipSound := TempRoot + '/sound.mp4';
+      ClipQuiet := TempRoot + '/quiet.mp4';
+      ForceDirectories(TempRoot);
+      ErrorText := '';
+      IsDone := MakeTestClip(Ffmpeg, ClipSound, true, ErrorText) and
+        MakeTestClip(Ffmpeg, ClipQuiet, false, ErrorText);
+      Check(IsDone, 'video: ffmpeg makes two 5-frame test clips: ' + ErrorText);
+      if not IsDone then exit;
+      // Refusals: a text named .mp4, a clip beyond a lowered limit, no ffmpeg.
+      ErrorText := VideoUploadRefusal('This is text, named clip.mp4.');
+      Prober.MaxFrames := 3;
+      ErrorText := ErrorText + '|' + VideoUploadRefusal(FileBytes(ClipQuiet));
+      Prober.MaxFrames := csWebUIMaxVideoFrames;
+      Check((ErrorText = '400 video_format_not_accepted|400' +
+        ' video_too_many_frames') and (FilesIn(Uploads.UploadsDir, '') = ''),
+        'video: a text file named .mp4 and a clip beyond a lowered frame limit' +
+        ' (3) are refused, nothing kept: ' + ErrorText);
+      UploadId := Server.PostUpload(FileBytes(ClipSound), csWebUIVideoUploadsPath);
+      Check(UploadId <> '', 'video: POST /api/uploads/video takes the clip');
+      ErrorText := '';
+      try
+        MissingProber.Probe(ClipQuiet, ProbedInfo);
+      except
+        on E: EWebUIUploadRefused do
+          ErrorText := IntToStr(E.Status) + ' ' + E.Code;
+      end;
+      ErrorText := ErrorText + '|' + Server.Refusal(csWebUIVideoCutoutPath,
+        '{"upload": "' + UploadId + '", "background": "blue"}');
+      Check((ErrorText = '409 ffmpeg_missing|409 ffmpeg_missing') and
+        FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'video: without' +
+        ' ffmpeg a video is refused as 409 ffmpeg_missing, by the prober and by' +
+        ' POST /api/cutout/video (the upload stays): ' + ErrorText);
+      // Enlarge the clip with sound.
+      StartTick := GetTickCount64();
+      JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+        '", "name": "clip.mp4"}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+      Output := Server.OutputOfJob();
+      Info := nil;
+      if IsDone and (Output <> nil) then Info := Output.Objects['info'];
+      ResultFile := '';
+      if Info <> nil then
+        ResultFile := VideoDir + Output.Get('file', '');
+      ProbedInfo := Default(TWebUIVideoInfo);
+      ErrorText := '';
+      if ResultFile <> '' then
+        try
+          Prober.Probe(ResultFile, ProbedInfo);
+        except
+          on E: Exception do ErrorText := E.Message;
+        end;
+      Check(IsDone and (Info <> nil) and (Info.Get('frames', 0) = 5) and
+        (Info.Get('width', 0) = 96) and (Info.Get('height', 0) = 64) and
+        (Info.Get('frame_rate', '') = '24/1') and (Info.Get('sound', '') =
+        'copied') and (ProbedInfo.Width = 96) and (ProbedInfo.Height = 64) and
+        (ProbedInfo.FrameCount = 5) and (VideoFrameRateText(ProbedInfo) = '24/1') and
+        ProbedInfo.HasAudio and (ProbedInfo.AudioCodec = 'aac') and
+        (Output.Get('poster_url', '') <> '') and
+        not FileExists(Uploads.UploadsDir + UploadId + '.mp4') and
+        (FilesIn(VideoDir, '.tmp') = ''), Format('video: a 48 x 32 clip of 5' +
+        ' frames with sound becomes a 96 x 64 H.264 MP4 of 5 frames at 24/1' +
+        ' with its AAC sound copied (read back with ffprobe), a poster, the' +
+        ' upload gone; %d ms %s', [GetTickCount64() - StartTick, ErrorText]));
+      if not IsDone then
+        Check(false, 'video: the job: ' + Copy(Server.Call('GET', '/api/jobs/' +
+          IntToStr(JobId), ''), 1, 1500));
+      if Server.JobObject <> nil then
+        Check(Pos('"Enlarging the frames"', Server.JobObject.Arrays[
+          'phases'].AsJSON) > 0, 'video: the phases: ' +
+          Server.JobObject.Arrays['phases'].AsJSON);
+      Body := Server.Call('GET', '/files/' + csWebUIVideoUpscaleKind + '/' +
+        ExtractFileName(ResultFile), '');
+      Check((Server.Code = 200) and (Pos('video/mp4', Server.Headers) > 0) and
+        (Copy(Body, 5, 4) = 'ftyp'), 'video: /files/ serves the MP4 as video/mp4');
+      // Without sound; Stop half-way leaves no output and no temporary file.
+      UploadId := Server.PostUpload(FileBytes(ClipQuiet), csWebUIVideoUploadsPath);
+      Server.Handler.Options.TestStepDelayMs := 400;
+      JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +
+        '"}');
+      StartTick := GetTickCount64();
+      repeat
+        Sleep(50);
+        Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+      until (Pos('Frame 2 of 5', Body) > 0) or (GetTickCount64() - StartTick > 20000);
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      IsDone := Server.WaitJob(JobId, 'cancelled', 20000);
+      Server.Handler.Options.TestStepDelayMs := 0;
+      Check(IsDone and (Pos('Frame 2 of 5', Body) > 0) and
+        (FilesIn(VideoDir, '.tmp') = '') and (FilesIn(VideoDir, '.mp4') =
+        ExtractFileName(ResultFile)) and
+        not FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'video: Stop' +
+        ' at frame 2 of 5 ends the job as cancelled, keeps no output, no' +
+        ' temporary file and no upload: ' + FilesIn(VideoDir, '') + Format(
+        ' (the video checks took %d ms)', [GetTickCount64() - ChecksStartTick]));
+    finally
+      Server.Free;
+      Uploads.Free;
+      Catalogue.Free;
+      MissingProber.Free;
+      Prober.Free;
+      Missing.Free;
+      Ffmpeg.Free;
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -9337,12 +11515,16 @@ begin
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
+    if ClientDir <> '' then FfmpegChecks(ClientDir);
+    if ClientDir <> '' then VideoChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);
     if ClientDir <> '' then ImageEditChecks(ClientDir);
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
+    if ClientDir <> '' then DatasetChecks(ClientDir);
+    if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

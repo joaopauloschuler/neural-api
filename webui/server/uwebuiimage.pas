@@ -44,7 +44,6 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralpretrained, neuraldiffusion,
-  {$IFDEF OpenCL}neuralopencl,{$ENDIF}
   uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
 
 type
@@ -64,16 +63,11 @@ type
   end;
 
   // The per-family part of the Image feature: one pipeline object.
-  TWebUIImagePipeline = class(TObject)
+  TWebUIImagePipeline = class(TWebUIOpenCLSession)
   private
     FOnStage: TWebUIImageStageEvent;
     FOnStep: TWebUIImageStepEvent;
-    FComputeDescription: string;
   protected
-    {$IFDEF OpenCL}
-    FOpenCLDevices: TEasyOpenCL;     // the selected device; nil on the CPU
-    FOpenCLPlatform, FOpenCLDevice: integer;
-    {$ENDIF}
     FAppliedGuidance: double;
     FWeightFormat: string;
     procedure DoStage(Stage: TWebUIImageStage);
@@ -85,7 +79,6 @@ type
     // checkpoint's configs (no weights) from Folder.
     constructor Create(const Folder: string;
       const Options: TWebUIOpenCLChoice); virtual;
-    destructor Destroy; override;
     // Reads the weights the pipeline keeps between images, built for the
     // first request's Width x Height.
     procedure Load(Width, Height: integer); virtual; abstract;
@@ -118,9 +111,6 @@ type
     // The step events of the high res fix's pass for StepCount, at the
     // selected strength and sampler. Base: 0 (none).
     function HighResPassStepCount(StepCount: integer): integer; virtual;
-    // True when Create selected an OpenCL device.
-    function IsOnOpenCL(): boolean;
-    property ComputeDescription: string read FComputeDescription;
     // The weight format of each part, set by the family's subclass.
     property WeightFormat: string read FWeightFormat;
     property OnStage: TWebUIImageStageEvent read FOnStage write FOnStage;
@@ -709,40 +699,11 @@ end;
 
 constructor TWebUIImagePipeline.Create(const Folder: string;
   const Options: TWebUIOpenCLChoice);
-{$IFDEF OpenCL}
-var
-  Problem: string;
-{$ENDIF}
 begin
-  inherited Create;
-  FComputeDescription := 'CPU';
+  inherited Create(Options);
   FAppliedGuidance := 1;
-  {$IFDEF OpenCL}
-  if not Options.IsEnabled then exit;
-  FOpenCLPlatform := Options.PlatformIndex;
-  FOpenCLDevice := Options.DeviceIndex;
-  FOpenCLDevices := TEasyOpenCL.Create();
-  if FOpenCLDevices.SelectPlatformAndDevice(FOpenCLPlatform, FOpenCLDevice,
-    Problem) then
-    FComputeDescription := 'OpenCL on ' +
-      FOpenCLDevices.PlatformNames[FOpenCLPlatform] + ' / ' +
-      FOpenCLDevices.DeviceNames[FOpenCLDevice] + ' with the CPU'
-  else
-  begin
-    FreeAndNil(FOpenCLDevices);
-    FComputeDescription := 'CPU (' + Problem + ')';
-  end;
-  {$ELSE}
-  if Options.IsEnabled then FComputeDescription := 'CPU (built without OpenCL)';
-  {$ENDIF}
-end;
-
-destructor TWebUIImagePipeline.Destroy;
-begin
-  {$IFDEF OpenCL}
-  FOpenCLDevices.Free;
-  {$ENDIF}
-  inherited Destroy;
+  if IsOnOpenCL() then FComputeDescription := FComputeDescription +
+    ' with the CPU';
 end;
 
 procedure TWebUIImagePipeline.DoStage(Stage: TWebUIImageStage);
@@ -800,11 +761,6 @@ begin
   Result := 0;
 end;
 
-function TWebUIImagePipeline.IsOnOpenCL(): boolean;
-begin
-  Result := {$IFDEF OpenCL}FOpenCLDevices <> nil{$ELSE}false{$ENDIF};
-end;
-
 { TWebUIStableDiffusionPipeline }
 
 constructor TWebUIStableDiffusionPipeline.Create(const Folder: string;
@@ -822,9 +778,7 @@ begin
   FModelAlgorithm := FPipeline.Scheduler.DPMSolverAlgorithm;
   FIsModelKarras := FPipeline.KarrasSigmas;
   {$IFDEF OpenCL}
-  if FOpenCLDevices <> nil then
-    FPipeline.EnableOpenCL(FOpenCLDevices.PlatformIds[FOpenCLPlatform],
-      FOpenCLDevices.Devices[FOpenCLDevice]);
+  if IsOnOpenCL() then FPipeline.EnableOpenCL(PlatformId(), DeviceId());
   {$ENDIF}
 end;
 
@@ -935,9 +889,7 @@ begin
   FPipeline.OnPhase := @PipelinePhase;
   FPipeline.OnStep := @PipelineStep;
   {$IFDEF OpenCL}
-  if FOpenCLDevices <> nil then
-    FPipeline.EnableOpenCL(FOpenCLDevices.PlatformIds[FOpenCLPlatform],
-      FOpenCLDevices.Devices[FOpenCLDevice]);
+  if IsOnOpenCL() then FPipeline.EnableOpenCL(PlatformId(), DeviceId());
   {$ENDIF}
 end;
 
@@ -1192,10 +1144,8 @@ begin
     OpenCL := OpenCLChoice();
     Pipeline := CreateWebUIImagePipeline(Local.Entry.Family,
       Local.SourceDirs[0], OpenCL);
-    AddPhase('Running on ' + Pipeline.ComputeDescription);
+    ReportCompute(Pipeline.IsOnOpenCL(), Pipeline.ComputeDescription);
     AddPhase('Weights: ' + Pipeline.WeightFormat);
-    if OpenCL.IsEnabled then
-      NoteOpenCLOutcome(Pipeline.IsOnOpenCL(), Pipeline.ComputeDescription);
     Pipeline.OnStage := @PipelineStage;
     Pipeline.Load(Settings.Get('width', 0), Settings.Get('height', 0));
     Pipeline.OnStage := nil;

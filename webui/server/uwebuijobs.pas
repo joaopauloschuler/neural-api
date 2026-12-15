@@ -56,6 +56,8 @@ const
 type
   TWebUIJobState = (wjsQueued, wjsRunning, wjsDone, wjsFailed, wjsCancelled);
   TWebUIJobLane = (wjlCompute, wjlDownload);
+  // True when a long wait (an ffmpeg run, ffprobe) should stop now.
+  TWebUIStopCheck = function(): boolean of object;
 
   // Raised by TWebUIJob.CheckCancelled; the job ends as cancelled.
   EWebUIJobCancelled = class(Exception);
@@ -103,6 +105,7 @@ type
     FResultData: TJSONObject;
     FCancelRequested: longint;  // 0 or 1, InterLockedExchange
     FCancelTarget: TWebUICancelTarget;
+    FIsCancelEnded: boolean;    // EndCancel ran: cancel requests are refused
     FFinishedEvent: TEvent;     // manual reset: stays signalled once finished
     function GetCancelRequested: boolean;
     function GetState: TWebUIJobState;
@@ -130,6 +133,9 @@ type
     // cancel request, or at once when one came already; clear it before freeing.
     procedure SetCancelTarget(Target: TWebUICancelTarget);
     procedure ClearCancelTarget();
+    // For work that is complete but for its saving: drops a cancel request
+    // that came, and later ones answer as for a finished job.
+    procedure EndCancel();
   public
     constructor Create(const AKind, ATitle: string; ALane: TWebUIJobLane);
     destructor Destroy; override;
@@ -198,8 +204,8 @@ type
     function TakeNextQueued(Lane: TWebUIJobLane): TWebUIJob;
     procedure WaitForWork(Lane: TWebUIJobLane; TimeoutMs: cardinal);
     procedure WakeLane(Lane: TWebUIJobLane);
-    // Jobs queued or running.
-    function ActiveCount(): integer;
+    // Jobs queued or running; of that Kind only when Kind is not ''.
+    function ActiveCount(const Kind: string = ''): integer;
     function Count(): integer;
   end;
 
@@ -493,6 +499,18 @@ begin
   end;
 end;
 
+procedure TWebUIJob.EndCancel();
+begin
+  FLock.Enter;
+  try
+    FIsCancelEnded := true;
+    FCancelTarget := nil;
+    InterLockedExchange(FCancelRequested, 0);
+  finally
+    FLock.Leave;
+  end;
+end;
+
 procedure TWebUIJob.ReportProgress(Fraction: double; StepIndex,
   StepCount: integer; const Detail: string);
 begin
@@ -694,7 +712,7 @@ begin
   WasQueued := false;
   FLock.Enter;
   try
-    Result := not IsFinishedJobState(FState);
+    Result := not IsFinishedJobState(FState) and not FIsCancelEnded;
     if Result and (InterLockedExchange(FCancelRequested, 1) = 0) then
     begin
       // A queued job never reaches its lane: MarkRunning refuses it from now
@@ -1028,7 +1046,7 @@ begin
   RTLEventSetEvent(FLaneWake[Lane]);
 end;
 
-function TWebUIJobList.ActiveCount(): integer;
+function TWebUIJobList.ActiveCount(const Kind: string): integer;
 var
   JobPos: integer;
 begin
@@ -1036,7 +1054,8 @@ begin
   FLock.Enter;
   try
     for JobPos := 0 to FJobs.Count - 1 do
-      if not IsFinishedJobState(TWebUIJob(FJobs[JobPos]).State) then
+      if not IsFinishedJobState(TWebUIJob(FJobs[JobPos]).State) and
+        ((Kind = '') or (TWebUIJob(FJobs[JobPos]).Kind = Kind)) then
         Inc(Result);
   finally
     FLock.Leave;

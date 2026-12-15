@@ -48,11 +48,19 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..6] of string = ('chat', 'speech', 'music', 'image',
-    'upscale', 'transcribe', 'cutout');
+  csWebUITaskNames: array[0..7] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe', 'cutout', 'classify');
   // Per task: true when the catalogue may have no entry of it.
   csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
-    false, false, false, true, true, true);
+    false, false, false, true, true, true, true);
+  // The task and catalogue "family" of the image classifiers the user trains
+  // (uwebuiclassifiers).
+  csWebUIClassifyTask = 'classify';
+  csWebUIImageClassifierFamily = 'cai-image-classifier';
+  // <data>/classifiers/<folder id>/ holds one trained classifier; its network
+  // file (TNNet.SaveToFile) is csWebUIClassifierModelFile.
+  csWebUIClassifiersFolder = 'classifiers';
+  csWebUIClassifierModelFile = 'classifier.nn';
   // "licence_kind" values of a version 2 catalogue file.
   csWebUILicenceKinds: array[0..3] of string = ('open', 'non-commercial',
     'research', 'other');
@@ -165,7 +173,7 @@ type
   end;
 
   // One Hub repository of a checkpoint and the files of it the loader reads,
-  // or (BundledPath) the one file that is part of this program.
+  // or (LocalFilePath) the one file that is part of this program or was trained.
   TWebUICheckpointSource = record
     RepoId: string;
     Revision: string;
@@ -177,14 +185,16 @@ type
     // <stem>.safetensors.index.json with its shards, else <stem>.safetensors.
     WeightStems: TStringArray;
     UrlFiles: array of TWebUIUrlFile;
-    // The absolute path of a "bundled_file" beside the catalogue file; '' for
-    // a Hub source. Such a source is the entry's only one and has no RepoId.
-    BundledPath: string;
+    // The absolute path of a "bundled_file" beside the catalogue file or of a
+    // trained classifier's network file; '' for a Hub source. Such a source is
+    // the entry's only one and has no RepoId.
+    LocalFilePath: string;
+    TrainedFolderName: string;    // a "trained_classifier" source's folder; ''
   end;
 
-  // wciBundled: the file that is part of this program (never downloaded).
+  // wciLocalFile: a file that is never downloaded (TWebUICheckpointSource.LocalFilePath).
   TWebUICheckpointItemKind = (wciRequired, wciOptional, wciUrl, wciWeights,
-    wciBundled);
+    wciLocalFile);
 
   // One download step of an entry.
   TWebUICheckpointItem = record
@@ -251,6 +261,11 @@ type
     // True when the entry's file is part of this program (a "bundled_file"
     // source): never downloaded nor deleted.
     function IsBundled(): boolean;
+    // True for a classifier the user trained (a "trained_classifier" source).
+    function IsTrainedByUser(): boolean;
+    // csBundledSourceField or csTrainedSourceField for an entry with such a
+    // source, else ''.
+    function LocalSourceField(): string;
     // The GET /api/catalogue object of the entry: no state, no disk access.
     function CatalogueJSON(): TJSONObject;
   public
@@ -301,6 +316,7 @@ type
     FAddedSaveProblem: string;
     FAddedObjects: TJSONArray;    // the listed added entries as saved
     FKeptAddedItems: TJSONArray;  // skipped items, saved back as they are
+    FIsEveryAddedModelListed: boolean;
     FFilesLock: TCriticalSection;
     FReservedIds: TStringList;    // one line per reservation; guarded by FFilesLock
     // One RescanAll at a time; also serializes the changes of the lists.
@@ -335,6 +351,13 @@ type
       NewObjects: TJSONArray);
     // Caller holds FScanLock: a new unique id for RepoId at Revision.
     function NewUserEntryId(const RepoId, Revision: string): string;
+    // Caller holds FScanLock: Base (id characters), cut and numbered so no
+    // listed or kept item has it.
+    function UniqueUserEntryId(const Base: string): string;
+    // Caller holds FScanLock: lists ItemObject with "id" Id after the entries
+    // and saves the file.
+    function ListUserEntry(ItemObject: TJSONObject;
+      const Id: string): TWebUICheckpointEntry;
     // The added-models.json item of Id in FAddedObjects; -1.
     function AddedObjectPos(const Id: string): integer;
     function GetVersion(): string;
@@ -354,6 +377,8 @@ type
     // Lists the models of FileName (<data>/added-models.json) after the
     // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
+    // True when LoadAddedModels found no file, or read it and listed every item.
+    property IsEveryAddedModelListed: boolean read FIsEveryAddedModelListed;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
     function Entries(): TWebUICheckpointEntryArray;
@@ -368,6 +393,10 @@ type
     // saves the file; nil with Existing when its repository is listed already.
     function AddUserEntry(ItemObject: TJSONObject;
       out Existing: TWebUICheckpointEntry): TWebUICheckpointEntry;
+    // Lists an added-models.json item of a classifier trained into
+    // <data>/classifiers/<FolderName> (its source is set here) and saves the file.
+    function AddTrainedEntry(ItemObject: TJSONObject;
+      const FolderName: string): TWebUICheckpointEntry;
     // Renames the added entry Id in place (the same object) and saves the
     // file; nil when Id is not an added entry.
     function RenameUserEntry(const Id, NewName: string): TWebUICheckpointEntry;
@@ -492,9 +521,10 @@ type
     // download_error of Entry (from its stored disk state) to Target.
     procedure AddEntryState(Target: TJSONObject; Entry: TWebUICheckpointEntry;
       const SlotState, SlotId: string);
-    // Caller holds FLock: every field of Entry (GET /api/checkpoints/<id>).
+    // Caller holds FLock: every field of Entry (GET /api/checkpoints/<id>);
+    // Details: the registered fields, read before the lock (nil: read here).
     function EntryJSON(Entry: TWebUICheckpointEntry;
-      const SlotState, SlotId: string): TJSONObject;
+      const SlotState, SlotId: string; Details: TJSONObject = nil): TJSONObject;
     // folder, folder_bytes, free_bytes, scanned_ms and loaded_checkpoint.
     function FolderStateJSON(): TJSONObject;
     // Caller holds FilesLock and FLock: false with Status, ErrorCode and
@@ -519,6 +549,11 @@ type
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleUnload(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    // RemoveAddedEntry of a trained classifier, under its locks: unlists it,
+    // then deletes its folder below <data>/classifiers.
+    function RemoveTrainedEntry(Entry: TWebUICheckpointEntry;
+      IsKeepingFiles: boolean; out FreedBytes: int64; out Status: integer;
+      out ErrorCode, ErrorText: string): boolean;
   public
     // The catalogue is not owned and must outlive the job system.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -568,6 +603,9 @@ function TestHubURL(const Endpoint, URL: string): string;
 // True when Path is a symbolic link; on Windows any reparse point (a junction
 // too). The link itself is tested, never its target.
 function IsSymbolicLink(const Path: string): boolean;
+// Deletes Folder (absolute, not a root) and everything below it; a link is
+// removed, never followed. True when nothing is left at Folder.
+function RemoveFolderTree(const Folder: string): boolean;
 // True when Path lies below Root (both absolute) and no folder between them
 // is a symbolic link (IsSymbolicLink); else ProblemPath is that link, or Path.
 function IsSafeCheckpointPath(const Root, Path: string;
@@ -658,26 +696,42 @@ function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
-// The two sentences of a bundled entry whose file is missing or damaged.
-function BundledFileUnusableText(Entry: TWebUICheckpointEntry): string;
+// The two sentences of a bundled or trained entry whose file is missing or
+// damaged (a trained one's record: the registered problem, read again).
+function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
+// "<name> cannot be used: <Problem>. Delete this classifier and train it again."
+function TrainedEntryProblemText(Entry: TWebUICheckpointEntry;
+  const Problem: string): string;
 // CheckpointLoadFailureText for a bundled entry: install again, not download.
 function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
   const Reason: string): string;
 
 type
-  // The "limits" of GET /api/checkpoints/<id> for an entry of a registered family.
-  TWebUIEntryLimitsFunc = function(Entry: TWebUICheckpointEntry): TJSONObject;
+  // Why a trained entry's own files (beside its network file) cannot be used,
+  // '' when they can.
+  TWebUIEntryProblemFunc = function(Entry: TWebUICheckpointEntry): string;
+  // A field of GET /api/checkpoints/<id> for an entry of a registered family;
+  // nil leaves the field out.
+  TWebUIEntryDetailFunc = function(Entry: TWebUICheckpointEntry): TJSONObject;
   // Adds a feature's fields to the "limits" an entry already has.
   TWebUIEntryLimitsAddProc = procedure(Entry: TWebUICheckpointEntry;
     Limits: TJSONObject);
 
-// Lets the unit of a feature give the "limits" of its family's entries.
+// Lets the unit of a feature give the field Field of its family's entries.
+procedure RegisterWebUIEntryDetail(const Family, Field: string;
+  Detail: TWebUIEntryDetailFunc);
+// Lets the trained classifiers' unit check their folders: DiskState then gives
+// unusable when Problem answers a sentence.
+procedure RegisterWebUITrainedEntryProblem(Problem: TWebUIEntryProblemFunc);
+// RegisterWebUIEntryDetail of the field "limits".
 procedure RegisterWebUIEntryLimits(const Family: string;
-  Limits: TWebUIEntryLimitsFunc);
+  Limits: TWebUIEntryDetailFunc);
 // Lets the unit of a second feature of a family add to its entries' "limits"
 // (built by the family's own code or RegisterWebUIEntryLimits).
 procedure RegisterWebUIEntryLimitsAddition(const Family: string;
   Add: TWebUIEntryLimitsAddProc);
+// <DataDir>/classifiers/<FolderName>/: the folder of one trained classifier.
+function WebUIClassifierFolder(const DataDir, FolderName: string): string;
 // A display name of a model the user adds: valid UTF-8 of 1 to
 // csWebUIMaxAddedNameLength characters once trimmed, without control
 // characters, text-direction marks or lone surrogates; false with ErrorText.
@@ -709,20 +763,35 @@ uses
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
   ImageGeometryLock: TCriticalSection;
-  // RegisterWebUIEntryLimits: family names, and their functions in order.
-  EntryLimitsFamilies: TStringArray;
-  EntryLimitsFuncs: array of TWebUIEntryLimitsFunc;
+  // RegisterWebUITrainedEntryProblem's function; nil: none registered.
+  TrainedEntryProblem: TWebUIEntryProblemFunc;
+  // RegisterWebUIEntryDetail: family names, field names and their functions.
+  EntryDetailFamilies, EntryDetailFields: TStringArray;
+  EntryDetailFuncs: array of TWebUIEntryDetailFunc;
   // RegisterWebUIEntryLimitsAddition: family names, and their procedures.
   EntryLimitsAddFamilies: TStringArray;
   EntryLimitsAddProcs: array of TWebUIEntryLimitsAddProc;
 
-procedure RegisterWebUIEntryLimits(const Family: string;
-  Limits: TWebUIEntryLimitsFunc);
+procedure RegisterWebUIEntryDetail(const Family, Field: string;
+  Detail: TWebUIEntryDetailFunc);
 begin
-  SetLength(EntryLimitsFamilies, Length(EntryLimitsFamilies) + 1);
-  EntryLimitsFamilies[High(EntryLimitsFamilies)] := Family;
-  SetLength(EntryLimitsFuncs, Length(EntryLimitsFuncs) + 1);
-  EntryLimitsFuncs[High(EntryLimitsFuncs)] := Limits;
+  SetLength(EntryDetailFamilies, Length(EntryDetailFamilies) + 1);
+  EntryDetailFamilies[High(EntryDetailFamilies)] := Family;
+  SetLength(EntryDetailFields, Length(EntryDetailFields) + 1);
+  EntryDetailFields[High(EntryDetailFields)] := Field;
+  SetLength(EntryDetailFuncs, Length(EntryDetailFuncs) + 1);
+  EntryDetailFuncs[High(EntryDetailFuncs)] := Detail;
+end;
+
+procedure RegisterWebUITrainedEntryProblem(Problem: TWebUIEntryProblemFunc);
+begin
+  TrainedEntryProblem := Problem;
+end;
+
+procedure RegisterWebUIEntryLimits(const Family: string;
+  Limits: TWebUIEntryDetailFunc);
+begin
+  RegisterWebUIEntryDetail(Family, 'limits', Limits);
 end;
 
 procedure RegisterWebUIEntryLimitsAddition(const Family: string;
@@ -746,15 +815,25 @@ begin
       EntryLimitsAddProcs[FamilyPos](Entry, Limits);
 end;
 
-// The registered "limits" of Entry's family; nil when none is registered.
-function RegisteredEntryLimits(Entry: TWebUICheckpointEntry): TJSONObject;
+// Adds to Target the registered fields of Entry's family that are not nil.
+procedure AddRegisteredEntryDetails(Entry: TWebUICheckpointEntry;
+  Target: TJSONObject);
 var
-  FamilyPos: integer;
+  DetailPos: integer;
+  Detail: TJSONObject;
 begin
-  for FamilyPos := 0 to High(EntryLimitsFamilies) do
-    if EntryLimitsFamilies[FamilyPos] = Entry.Family then
-      Exit(EntryLimitsFuncs[FamilyPos](Entry));
-  Result := nil;
+  for DetailPos := 0 to High(EntryDetailFamilies) do
+    if EntryDetailFamilies[DetailPos] = Entry.Family then
+    begin
+      Detail := EntryDetailFuncs[DetailPos](Entry);
+      if Detail <> nil then Target.Add(EntryDetailFields[DetailPos], Detail);
+    end;
+end;
+
+function WebUIClassifierFolder(const DataDir, FolderName: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(DataDir) + csWebUIClassifiersFolder +
+    PathDelim + FolderName + PathDelim;
 end;
 
 function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
@@ -762,14 +841,37 @@ function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
 begin
   Result := Format('%s could not be loaded (%s). Its file %s is part of this' +
     ' program and may be damaged: install the program again.', [Entry.Name,
-    Reason, Entry.Sources[0].BundledPath]);
+    Reason, Entry.Sources[0].LocalFilePath]);
 end;
 
-function BundledFileUnusableText(Entry: TWebUICheckpointEntry): string;
+function TrainedEntryProblemText(Entry: TWebUICheckpointEntry;
+  const Problem: string): string;
 begin
+  Result := Format('%s cannot be used: %s', [Entry.Name, Problem]);
+  if (Result <> '') and not (Result[Length(Result)] in ['.', '!', '?']) then
+    Result := Result + '.';
+  Result := Result + ' Delete this classifier and train it again.';
+end;
+
+function LocalFileUnusableText(Entry: TWebUICheckpointEntry): string;
+var
+  Problem: string;
+begin
+  if Entry.IsTrainedByUser() then
+  begin
+    Problem := '';
+    // The network file is there: the record is what DiskState refused.
+    if Assigned(TrainedEntryProblem) and (HubLocalFileSize(
+      Entry.Sources[0].LocalFilePath) = Entry.SizeBytes) then
+      Problem := TrainedEntryProblem(Entry);
+    if Problem <> '' then Exit(TrainedEntryProblemText(Entry, Problem));
+    Exit(Format('The file of %s, %s, is missing or damaged. Delete this' +
+      ' classifier and train it again.', [Entry.Name,
+      Entry.Sources[0].LocalFilePath]));
+  end;
   Result := Format('%s is part of this program, but its file %s is missing' +
     ' or damaged. Install the program again to get the file back.',
-    [Entry.Name, Entry.Sources[0].BundledPath]);
+    [Entry.Name, Entry.Sources[0].LocalFilePath]);
 end;
 
 const
@@ -794,7 +896,8 @@ const
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
     'maker', 'variants');
-  // An item of added-models.json: one chat entry with its own group.
+  // An item of added-models.json: one chat entry or trained classifier with
+  // its own group.
   csAddedEntryFields: array[0..10] of string = ('id', 'name', 'task', 'family',
     'description', 'size_bytes', 'licence', 'sources', 'maker',
     'added_by_user', 'added_ms');
@@ -807,6 +910,9 @@ const
     'files', 'optional_files', 'weights', 'url_files');
   // A source that is part of this program has this field only.
   csBundledSourceField = 'bundled_file';
+  // The source of a classifier the user trained has this field only: the
+  // folder below <data>/classifiers, only in added-models.json.
+  csTrainedSourceField = 'trained_classifier';
 
 function KokoroVoiceRepoPath(const VoiceId: string): string;
 begin
@@ -866,14 +972,16 @@ end;
 
 const
   // The "family" values of each task (the loaders of the features) and the
-  // source kind each family needs: csBundledSourceField, or '' for Hub sources.
-  csWebUITaskFamilies: array[0..7, 0..2] of string = (
+  // source kind each family needs: csBundledSourceField, csTrainedSourceField,
+  // or '' for Hub sources.
+  csWebUITaskFamilies: array[0..8, 0..2] of string = (
     ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
     ('music', csWebUIMusicFamily, ''),
     ('image', csWebUIStableDiffusionFamily, ''),
     ('image', csWebUIQwenImageFamily, ''),
     ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
-    ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''));
+    ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''),
+    (csWebUIClassifyTask, csWebUIImageClassifierFamily, csTrainedSourceField));
 
 function WebUITaskFamiliesText(const Task: string): string;
 var
@@ -905,15 +1013,16 @@ begin
   Result := false;
 end;
 
-// True when Family's entries have one "bundled_file" source, not Hub sources.
-function IsWebUIBundledFamily(const Family: string): boolean;
+// The source field Family's entries have as their one source
+// (csBundledSourceField, csTrainedSourceField), or '' for Hub sources.
+function WebUIFamilySourceField(const Family: string): string;
 var
   FamilyPos: integer;
 begin
   for FamilyPos := 0 to High(csWebUITaskFamilies) do
     if csWebUITaskFamilies[FamilyPos, 1] = Family then
-      Exit(csWebUITaskFamilies[FamilyPos, 2] = csBundledSourceField);
-  Result := false;
+      Exit(csWebUITaskFamilies[FamilyPos, 2]);
+  Result := '';
 end;
 
 function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
@@ -1432,6 +1541,37 @@ begin
   Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
 end;
 
+function RemoveFolderTree(const Folder: string): boolean;
+var
+  Info: TSearchRec;
+  Path, Prefix: string;
+begin
+  Path := ExcludeTrailingPathDelimiter(Folder);
+  // An empty, relative or root path would delete from somewhere unmeant.
+  if (Path = '') or (ExpandFileName(Path) <> Path) or
+    (ExtractFileDir(Path) = Path) then Exit(false);
+  if IsSymbolicLink(Path) then
+  begin
+    // A Windows link to a folder goes with RemoveDir, not DeleteFile.
+    if not DeleteFile(Path) then RemoveDir(Path);
+    Exit(not IsSymbolicLink(Path));
+  end;
+  Prefix := IncludeTrailingPathDelimiter(Path);
+  if FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0 then
+  try
+    repeat
+      if (Info.Name = '.') or (Info.Name = '..') then continue;
+      if (Info.Attr and (faDirectory or faSymLink)) <> 0 then
+        RemoveFolderTree(Prefix + Info.Name)
+      else DeleteFile(Prefix + Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  RemoveDir(Path);
+  Result := not DirectoryExists(Path) and not FileExists(Path);
+end;
+
 function IsSafeCheckpointPath(const Root, Path: string;
   out ProblemPath: string): boolean;
 var
@@ -1615,10 +1755,10 @@ begin
   for SourcePos := 0 to High(Sources) do
   begin
     Source := Sources[SourcePos];
-    if Source.BundledPath <> '' then
+    if Source.LocalFilePath <> '' then
     begin
-      ItemPos := AddItem(wciBundled);
-      ItemList[ItemPos].FileName := ExtractFileName(Source.BundledPath);
+      ItemPos := AddItem(wciLocalFile);
+      ItemList[ItemPos].FileName := ExtractFileName(Source.LocalFilePath);
       continue;
     end;
     RequiredNames := nil;
@@ -1664,8 +1804,8 @@ end;
 
 function TWebUICheckpointEntry.SnapshotDir(SourcePos: integer): string;
 begin
-  if Sources[SourcePos].BundledPath <> '' then
-    Result := ExtractFileDir(Sources[SourcePos].BundledPath)
+  if Sources[SourcePos].LocalFilePath <> '' then
+    Result := ExtractFileDir(Sources[SourcePos].LocalFilePath)
   else
     Result := ExtractFileDir(HubLocalPath(Sources[SourcePos].RepoId,
       HubConfigFileName, Sources[SourcePos].Revision));
@@ -1673,7 +1813,7 @@ end;
 
 function TWebUICheckpointEntry.ItemPath(const Item: TWebUICheckpointItem): string;
 begin
-  if Item.Kind = wciBundled then Result := Sources[Item.SourcePos].BundledPath
+  if Item.Kind = wciLocalFile then Result := Sources[Item.SourcePos].LocalFilePath
   else
     Result := HubLocalPath(Sources[Item.SourcePos].RepoId, Item.FileName,
       Sources[Item.SourcePos].Revision);
@@ -1681,7 +1821,20 @@ end;
 
 function TWebUICheckpointEntry.IsBundled(): boolean;
 begin
-  Result := (Length(Sources) = 1) and (Sources[0].BundledPath <> '');
+  Result := (Length(Sources) = 1) and (Sources[0].LocalFilePath <> '') and
+    (Sources[0].TrainedFolderName = '');
+end;
+
+function TWebUICheckpointEntry.IsTrainedByUser(): boolean;
+begin
+  Result := (Length(Sources) = 1) and (Sources[0].TrainedFolderName <> '');
+end;
+
+function TWebUICheckpointEntry.LocalSourceField(): string;
+begin
+  if IsTrainedByUser() then Result := csTrainedSourceField
+  else if IsBundled() then Result := csBundledSourceField
+  else Result := '';
 end;
 
 // Adds a weights group's files to Files: every layout's (OnlyExisting false) or
@@ -1718,13 +1871,15 @@ var
   Found: TStringList;
   IsComplete: boolean;
 begin
-  if IsBundled() then
+  if LocalSourceField() <> '' then
   begin
     // Present and of the catalogue's size, else unusable (never partial).
-    BytesOnDisk := Max(0, HubLocalFileSize(Sources[0].BundledPath));
+    BytesOnDisk := Max(0, HubLocalFileSize(Sources[0].LocalFilePath));
     if BytesOnDisk = SizeBytes then
     begin
-      if PresentFiles <> nil then PresentFiles.Add(Sources[0].BundledPath);
+      if PresentFiles <> nil then PresentFiles.Add(Sources[0].LocalFilePath);
+      if IsTrainedByUser() and Assigned(TrainedEntryProblem) and
+        (TrainedEntryProblem(Self) <> '') then Exit(wdsUnusable);
       Exit(wdsOnDisk);
     end;
     Exit(wdsUnusable);
@@ -1792,6 +1947,7 @@ begin
   Result.Add('recommended', IsRecommended);
   Result.Add('added_by_user', IsAddedByUser);
   Result.Add('bundled', IsBundled());
+  Result.Add('trained_by_user', IsTrainedByUser());
   Result.Add('repo', TextOrNullJSON(Sources[0].RepoId));
   Result.Add('can_edit', CanEdit);
   Result.Add('attachments', StringArrayJSON(AttachmentKinds));
@@ -1986,8 +2142,34 @@ var
         ' folder of this catalogue file.', [Where, csBundledSourceField,
         FileName]));
     Result := Default(TWebUICheckpointSource);
-    Result.BundledPath := IncludeTrailingPathDelimiter(ExtractFileDir(
+    Result.LocalFilePath := IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandFileName(SourceName))) + FileName;
+  end;
+
+  // A {"trained_classifier": "<folder>"} source: a folder below
+  // <data>/classifiers, the entry's only source, only in added-models.json.
+  function TrainedSource(SourceObject: TJSONObject; const Where: string;
+    SourceCount: integer): TWebUICheckpointSource;
+  var
+    FolderName: string;
+    CharPos: integer;
+  begin
+    if AddedPos < 0 then
+      Fail(Format('%sfield "%s" is only for added-models.json.', [Where,
+        csTrainedSourceField]));
+    if SourceCount <> 1 then
+      Fail(Format('%sa "%s" source must be the only source.', [Where,
+        csTrainedSourceField]));
+    CheckKnownFields(SourceObject, [csTrainedSourceField], Where);
+    FolderName := NeedString(SourceObject, csTrainedSourceField, Where, true);
+    for CharPos := 1 to Length(FolderName) do
+      if not (FolderName[CharPos] in ['0'..'9', '-']) or (CharPos > 40) then
+        Fail(Format('%sfield "%s": "%s" is not the name of a folder of' +
+          ' trained classifiers.', [Where, csTrainedSourceField, FolderName]));
+    Result := Default(TWebUICheckpointSource);
+    Result.LocalFilePath := WebUIClassifierFolder(ExtractFileDir(
+      ExpandFileName(SourceName)), FolderName) + csWebUIClassifierModelFile;
+    Result.TrainedFolderName := FolderName;
   end;
 
   procedure ReadSources(Obj: TJSONObject);
@@ -2011,6 +2193,12 @@ var
       if SourceObject.Find(csBundledSourceField) <> nil then
       begin
         Entry.Sources[SourcePos] := BundledSource(SourceObject, Where,
+          SourceList.Count);
+        continue;
+      end;
+      if SourceObject.Find(csTrainedSourceField) <> nil then
+      begin
+        Entry.Sources[SourcePos] := TrainedSource(SourceObject, Where,
           SourceList.Count);
         continue;
       end;
@@ -2386,12 +2574,14 @@ var
       Fail(Format('field "sources_from" must be "%s".',
         [csWebUIMusicGenSourcesName]))
     else ReadSources(EntryObject);
-    if Entry.IsBundled() and not IsWebUIBundledFamily(Entry.Family) then
+    if (Entry.LocalSourceField() <> '') and
+      (Entry.LocalSourceField() <> WebUIFamilySourceField(Entry.Family)) then
       Fail(Format('a "%s" source is not for family "%s".',
-        [csBundledSourceField, Entry.Family]));
-    if IsWebUIBundledFamily(Entry.Family) and not Entry.IsBundled() then
+        [Entry.LocalSourceField(), Entry.Family]));
+    if (WebUIFamilySourceField(Entry.Family) <> '') and
+      (Entry.LocalSourceField() <> WebUIFamilySourceField(Entry.Family)) then
       Fail(Format('family "%s" needs one "%s" source.', [Entry.Family,
-        csBundledSourceField]));
+        WebUIFamilySourceField(Entry.Family)]));
     // RVM's makers publish on GitHub only: the Hub copy is someone else's, so
     // the entry names the commit whose bytes were compared with the release.
     if Entry.Family = csWebUIRVMFamily then
@@ -2563,7 +2753,8 @@ var
     end;
   end;
 
-  // One model the user added: a chat entry in a group of its own.
+  // One model the user added: a chat entry or a trained classifier, in a
+  // group of its own.
   procedure ReadAddedModel();
   var
     Node: TJSONData;
@@ -2575,15 +2766,18 @@ var
     EntryObject := RootObject;
     CheckKnownFields(EntryObject, csAddedEntryFields, '');
     AddEntry();
-    if Entry.Task <> csWebUITaskNames[0] then
-      Fail(Format('field "task" must be "%s".', [csWebUITaskNames[0]]));
+    if (Entry.Task <> csWebUITaskNames[0]) and
+      (Entry.Task <> csWebUIClassifyTask) then
+      Fail(Format('field "task" must be "%s" or "%s".', [csWebUITaskNames[0],
+        csWebUIClassifyTask]));
     if not CheckAddedModelName(Entry.Name, NameProblem) then
       Fail(Format('field "name" must have 1 to %d characters, with no' +
         ' control characters or text-direction marks.',
         [csWebUIMaxAddedNameLength]));
     Entry.GroupId := Entry.Id;
     Entry.GroupName := Entry.Name;
-    Entry.Maker := NeedString(EntryObject, 'maker', '', true);
+    Entry.Maker := NeedString(EntryObject, 'maker', '',
+      not Entry.IsTrainedByUser());
     Entry.IsAddedByUser := NeedBoolean(EntryObject, 'added_by_user', '');
     if not Entry.IsAddedByUser then Fail('field "added_by_user" must be true.');
     Node := EntryObject.Find('added_ms');
@@ -2828,7 +3022,7 @@ begin
     for EntryPos := 0 to High(Entries) do
       for SourcePos := 0 to High(Entries[EntryPos].Sources) do
         // A bundled file is in no snapshot folder and shares it with no entry.
-        if Entries[EntryPos].Sources[SourcePos].BundledPath = '' then
+        if Entries[EntryPos].Sources[SourcePos].LocalFilePath = '' then
           Pairs.AddObject(RepoIndexKey(Entries[EntryPos].Sources[SourcePos]) +
           #0 + IntToHex(EntryPos, 8) + IntToHex(SourcePos, 4), Entries[EntryPos]);
     Pairs.CustomSort(@CompareFileNames);
@@ -3387,8 +3581,21 @@ end;
 function TWebUICheckpointCatalogue.NewUserEntryId(const RepoId,
   Revision: string): string;
 var
-  Base, Suffix: string;
-  Number, ItemPos: integer;
+  Base: string;
+  ItemPos: integer;
+begin
+  // The repository's characters are a subset of the id's once lower case.
+  Base := LowerCase(csWebUIAddedIdPrefix + StringReplace(RepoId, '/', '.', []));
+  if Revision <> 'main' then Base := Base + '.' + LowerCase(Revision);
+  for ItemPos := 1 to Length(Base) do
+    if not (Base[ItemPos] in csIdChars) then Base[ItemPos] := '-';
+  Result := UniqueUserEntryId(Base);
+end;
+
+function TWebUICheckpointCatalogue.UniqueUserEntryId(const Base: string): string;
+var
+  Suffix: string;
+  Number: integer;
 
   function IsTaken(const Id: string): boolean;
   var
@@ -3402,11 +3609,6 @@ var
   end;
 
 begin
-  // The repository's characters are a subset of the id's once lower case.
-  Base := LowerCase(csWebUIAddedIdPrefix + StringReplace(RepoId, '/', '.', []));
-  if Revision <> 'main' then Base := Base + '.' + LowerCase(Revision);
-  for ItemPos := 1 to Length(Base) do
-    if not (Base[ItemPos] in csIdChars) then Base[ItemPos] := '-';
   Result := Copy(Base, 1, csMaxIdLength);
   Number := 1;
   while IsTaken(Result) do
@@ -3421,7 +3623,8 @@ function TWebUICheckpointCatalogue.LoadAddedModels(const FileName: string): stri
 var
   Lines, LoadedIds, LoadedRepos: TStringList;
   FileStream: TFileStream;
-  FileText, ReadProblem, ParseProblem, UnreadableName, RepoKey: string;
+  FileText, ReadProblem, ParseProblem, UnreadableName, RepoKey,
+    SourceWords: string;
   Root, Models: TJSONData;
   NewObjects: TJSONArray;
   Added: TFPList;
@@ -3455,6 +3658,7 @@ begin
     FAddedFileName := FileName;
     FAddedSaveProblem := '';
     FKeptAddedItems.Clear;
+    FIsEveryAddedModelListed := not FileExists(FileName);
     if FileExists(FileName) then
     begin
       ReadProblem := '';
@@ -3559,17 +3763,24 @@ begin
               continue;
             end;
           end;
+          SourceWords := 'repository and revision';
           RepoKey := RepoIndexKey(Entry.Sources[0]);
+          if Entry.IsTrainedByUser() then
+          begin
+            SourceWords := 'trained folder';
+            RepoKey := csTrainedSourceField + ':' +
+              Entry.Sources[0].TrainedFolderName;
+          end;
           if (FindById(Entry.Id) <> nil) or LoadedIds.Find(Entry.Id, IdPos) then
             Lines.Add(Format('%s: model %d ("%s"), field "id" is used by an' +
               ' earlier model too. The model is left out of the list and' +
               ' kept in the file with "duplicate_id".', [FileName, ItemPos + 1,
               Entry.Id]))
           else if LoadedRepos.Find(RepoKey, IdPos) then
-            Lines.Add(Format('%s: model %d ("%s") has the repository and' +
-              ' revision of an earlier model (%s). The model is left out of' +
-              ' the list and kept in the file with "duplicate_id".',
-              [FileName, ItemPos + 1, Entry.Id, RepoKey]))
+            Lines.Add(Format('%s: model %d ("%s") has the %s of an earlier' +
+              ' model (%s). The model is left out of the list and kept in the' +
+              ' file with "duplicate_id".', [FileName, ItemPos + 1, Entry.Id,
+              SourceWords, RepoKey]))
           else
           begin
             LoadedIds.Add(Entry.Id);
@@ -3583,6 +3794,7 @@ begin
         end;
         Lines.Add(Format('Models you added: %d, listed from %s.',
           [Added.Count, FileName]));
+        FIsEveryAddedModelListed := FKeptAddedItems.Count = 0;
       end;
     end;
     PublishUserEntries(Added, nil, NewObjects);
@@ -3615,14 +3827,42 @@ begin
   end;
 end;
 
-function TWebUICheckpointCatalogue.AddUserEntry(ItemObject: TJSONObject;
-  out Existing: TWebUICheckpointEntry): TWebUICheckpointEntry;
+function TWebUICheckpointCatalogue.ListUserEntry(ItemObject: TJSONObject;
+  const Id: string): TWebUICheckpointEntry;
 var
   Item: TJSONObject;
   NewObjects: TJSONArray;
   Added: TFPList;
-  RepoId, Revision: string;
   FieldPos: integer;
+begin
+  Result := nil;
+  Item := TJSONObject.Create(['id', Id]);
+  for FieldPos := 0 to ItemObject.Count - 1 do
+    if ItemObject.Names[FieldPos] <> 'id' then
+      Item.Add(ItemObject.Names[FieldPos], ItemObject.Items[FieldPos].Clone);
+  NewObjects := TJSONArray(FAddedObjects.Clone);
+  NewObjects.Add(Item);
+  Added := TFPList.Create;
+  try
+    try
+      Result := ReadUserEntry(Item, NewObjects.Count - 1);
+      Added.Add(Result);
+      SaveAddedModels(NewObjects);
+    except
+      Result.Free;
+      NewObjects.Free;
+      raise;
+    end;
+    PublishUserEntries(Added, nil, NewObjects);
+  finally
+    Added.Free;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.AddUserEntry(ItemObject: TJSONObject;
+  out Existing: TWebUICheckpointEntry): TWebUICheckpointEntry;
+var
+  RepoId, Revision: string;
 begin
   Result := nil;
   FScanLock.Enter;
@@ -3630,29 +3870,28 @@ begin
     ReadItemRepo(ItemObject, RepoId, Revision);
     Existing := FindByRepo(RepoId, Revision);
     if Existing <> nil then exit;
-    Item := TJSONObject.Create(['id', NewUserEntryId(RepoId, Revision)]);
-    for FieldPos := 0 to ItemObject.Count - 1 do
-      if ItemObject.Names[FieldPos] <> 'id' then
-        Item.Add(ItemObject.Names[FieldPos], ItemObject.Items[FieldPos].Clone);
-    NewObjects := TJSONArray(FAddedObjects.Clone);
-    NewObjects.Add(Item);
-    Added := TFPList.Create;
-    try
-      try
-        Result := ReadUserEntry(Item, NewObjects.Count - 1);
-        Added.Add(Result);
-        SaveAddedModels(NewObjects);
-      except
-        Result.Free;
-        NewObjects.Free;
-        raise;
-      end;
-      PublishUserEntries(Added, nil, NewObjects);
-    finally
-      Added.Free;
-    end;
+    Result := ListUserEntry(ItemObject, NewUserEntryId(RepoId, Revision));
   finally
     FScanLock.Leave;
+  end;
+end;
+
+function TWebUICheckpointCatalogue.AddTrainedEntry(ItemObject: TJSONObject;
+  const FolderName: string): TWebUICheckpointEntry;
+var
+  Item: TJSONObject;
+begin
+  Item := TJSONObject(ItemObject.Clone);
+  FScanLock.Enter;
+  try
+    Item.Delete('sources');
+    Item.Add('sources', TJSONArray.Create([TJSONObject.Create(
+      [csTrainedSourceField, FolderName])]));
+    Result := ListUserEntry(Item, UniqueUserEntryId(csWebUIAddedIdPrefix +
+      'trained-' + FolderName));
+  finally
+    FScanLock.Leave;
+    Item.Free;
   end;
 end;
 
@@ -3935,7 +4174,7 @@ begin
       ErrorText := Format('%s is only partly downloaded. Press Continue' +
         ' download to finish it, then try again.', [Entry.Name]);
     wdsUnusable:
-      ErrorText := BundledFileUnusableText(Entry);
+      ErrorText := LocalFileUnusableText(Entry);
   end;
   if ErrorText <> '' then Exit(false);
   Local.Entry := Entry;
@@ -4392,16 +4631,16 @@ begin
   else Target.Add('job_id', TJSONNull.Create());
   Target.Add('download_error', FDownloadErrors.Values[Entry.Id]);
   if DiskState = wdsUnusable then
-    Target.Add('unusable_message', BundledFileUnusableText(Entry));
+    Target.Add('unusable_message', LocalFileUnusableText(Entry));
 end;
 
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
-  const SlotState, SlotId: string): TJSONObject;
+  const SlotState, SlotId: string; Details: TJSONObject): TJSONObject;
 var
-  Limits: TJSONObject;
   Folders: TJSONArray;
   SourcePos: integer;
   Facts: TWebUIImageConfigFacts;
+  DetailName: string;
 begin
   Result := Entry.CatalogueJSON();
   Result.Add('family', Entry.Family);
@@ -4417,8 +4656,13 @@ begin
     Result.Add('limits', SpeechLimitsJSON());
   end;
   if Entry.Sizes <> nil then Result.Add('sizes', Entry.Sizes.Clone);
-  Limits := RegisteredEntryLimits(Entry);
-  if Limits <> nil then Result.Add('limits', Limits);
+  if Details = nil then AddRegisteredEntryDetails(Entry, Result)
+  else
+    while Details.Count > 0 do
+    begin
+      DetailName := Details.Names[0];
+      Result.Add(DetailName, Details.Extract(0));
+    end;
   if IsWebUIMusicEntry(Entry) then
   begin
     Result.Add('limits', MusicLimitsJSON());
@@ -4558,16 +4802,24 @@ function TWebUICheckpointFeature.DetailJSON(
   Entry: TWebUICheckpointEntry): TJSONObject;
 var
   SlotState, SlotId: string;
+  Details: TJSONObject;
 begin
   // One entry: read its files now, so the detail is never staler than the states.
   FCatalogue.RefreshEntryDiskStates(Entry);
   Handler.JobSystem.CheckpointSlot.ReadState(SlotState, SlotId);
-  FLock.Enter;
+  // The registered fields may read files: not under FLock.
+  Details := TJSONObject.Create;
   try
-    ForgetFinishedDownloads();
-    Result := EntryJSON(Entry, SlotState, SlotId);
+    AddRegisteredEntryDetails(Entry, Details);
+    FLock.Enter;
+    try
+      ForgetFinishedDownloads();
+      Result := EntryJSON(Entry, SlotState, SlotId, Details);
+    finally
+      FLock.Leave;
+    end;
   finally
-    FLock.Leave;
+    Details.Free;
   end;
 end;
 
@@ -4618,6 +4870,12 @@ begin
   begin
     SendError(AResponse, 409, Format('%s is part of this program, so there' +
       ' is nothing to download.', [Entry.Name]), 'bundled');
+    exit;
+  end;
+  if Entry.IsTrainedByUser() then
+  begin
+    SendError(AResponse, 409, Format('%s is a classifier trained here, so' +
+      ' there is nothing to download.', [Entry.Name]), 'trained_by_user');
     exit;
   end;
   JobId := StartDownload(Entry);
@@ -4719,6 +4977,60 @@ begin
   end;
 end;
 
+function TWebUICheckpointFeature.RemoveTrainedEntry(
+  Entry: TWebUICheckpointEntry; IsKeepingFiles: boolean; out FreedBytes: int64;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Folder, DataDir, UnsafePath: string;
+begin
+  FreedBytes := 0;
+  Result := false;
+  Status := 409;
+  ErrorCode := 'trained_by_user';
+  if IsKeepingFiles then
+  begin
+    ErrorText := Format('%s is a classifier trained here: its files go with' +
+      ' it, so they cannot be kept.', [Entry.Name]);
+    exit;
+  end;
+  if not CheckFilesIdle(Entry, false, 'removed', 'Remove from list', Status,
+    ErrorCode, ErrorText) then exit;
+  // <data>/classifiers/<folder>/classifier.nn
+  Folder := Entry.SnapshotDir(0);
+  DataDir := ExtractFileDir(ExtractFileDir(Folder));
+  if not IsSafeCheckpointPath(DataDir, Entry.Sources[0].LocalFilePath,
+    UnsafePath) then
+  begin
+    ErrorCode := 'unsafe_path';
+    ErrorText := Format('%s was not removed: %s is a link to another place or' +
+      ' lies outside %s, and this program deletes only files inside that' +
+      ' folder. Delete the files by hand.', [Entry.Name, UnsafePath, DataDir]);
+    exit;
+  end;
+  // The list first: when it cannot be saved, the files are still there.
+  try
+    Result := FCatalogue.RemoveUserEntry(Entry.Id);
+  except
+    on E: EWebUIAddedModelsSaveError do
+    begin
+      Status := 500;
+      ErrorCode := 'added_models_not_saved';
+      ErrorText := E.Message;
+      Exit(false);
+    end;
+  end;
+  if not Result then
+  begin
+    Status := 404;
+    ErrorCode := '';
+    ErrorText := NoSuchModelText(Entry.Id);
+    exit;
+  end;
+  FreedBytes := FolderByteCount(Folder);
+  if not RemoveFolderTree(Folder) then
+    FreedBytes := FreedBytes - FolderByteCount(Folder);
+end;
+
 function TWebUICheckpointFeature.RemoveAddedEntry(const Id: string;
   IsKeepingFiles: boolean; out FreedBytes: int64; out Status: integer;
   out ErrorCode, ErrorText: string): boolean;
@@ -4739,6 +5051,12 @@ begin
       ErrorCode := '';
       ErrorText := NoSuchModelText(Id);
       Exit(false);
+    end;
+    if Entry.IsTrainedByUser() then
+    begin
+      Result := RemoveTrainedEntry(Entry, IsKeepingFiles, FreedBytes, Status,
+        ErrorCode, ErrorText);
+      exit;
     end;
     Result := CheckFilesIdle(Entry, not IsKeepingFiles, 'removed',
       'Remove from list', Status, ErrorCode, ErrorText);
@@ -4785,6 +5103,12 @@ begin
   begin
     SendError(AResponse, 409, Format('%s is part of this program, so it' +
       ' cannot be deleted.', [Entry.Name]), 'bundled');
+    exit;
+  end;
+  if Entry.IsTrainedByUser() then
+  begin
+    SendError(AResponse, 409, Format('%s is a classifier trained here: remove' +
+      ' it from the list to delete its files.', [Entry.Name]), 'trained_by_user');
     exit;
   end;
   Reply := nil;

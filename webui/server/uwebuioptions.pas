@@ -69,7 +69,7 @@ type
   end;
 
   // The OpenCL offload of every model the program runs (--gpu / --cpu,
-  // --gpu-platform, --gpu-device): chat, music and image.
+  // --gpu-platform, --gpu-device): every task but training a classifier.
   TWebUIOpenCLChoice = record
     IsEnabled: boolean;
     PlatformIndex, DeviceIndex: integer;
@@ -82,6 +82,9 @@ type
     DataDir: string;         // absolute
     ClientDir: string;       // absolute; holds index.html
     CataloguePath: string;   // absolute; the catalogue folder or a version 1 file
+    // --ffmpeg: the ffmpeg program ('' = search the PATH); a missing file
+    // turns off what needs ffmpeg (TWebUIFfmpeg), it does not stop the start.
+    FfmpegPath: string;
     // Test hook: downloads go to this server instead of huggingface.co.
     TestHubEndpoint: string;
     // Test hook: the chat job waits this long after each token and each
@@ -296,6 +299,7 @@ begin
     Opt.DataDir := '';
     Opt.ClientDir := '';
     Opt.CataloguePath := '';
+    Opt.FfmpegPath := '';
     Opt.TestHubEndpoint := '';
     Opt.TestChatTokenDelayMs := 0;
     Opt.TestStepDelayMs := 0;
@@ -367,6 +371,16 @@ begin
           Opt.ErrorMsg := '--catalogue ' + Opt.CataloguePath + ' does not exist';
           exit;
         end;
+      end
+      else if Flag = '--ffmpeg' then
+      begin
+        if not TakeValue(Value) then exit;
+        if Value = '' then
+        begin
+          Opt.ErrorMsg := '--ffmpeg needs the path of the ffmpeg program';
+          exit;
+        end;
+        Opt.FfmpegPath := ExpandFileName(Value);
       end
       else if Flag = '--test-hub-endpoint' then
       begin
@@ -578,6 +592,8 @@ begin
   WriteLn('                         files or one version 1 file (default: ',
     csWebUICatalogueRelativePath, ',');
   WriteLn('                         found like --client-dir)');
+  WriteLn('  --ffmpeg PATH          the ffmpeg program, for Save as MP3 (default: ffmpeg');
+  WriteLn('                         found on the PATH; without it, Save as MP3 is off)');
   WriteLn('  --test-hub-endpoint URL  download from this test server instead of');
   WriteLn('                         huggingface.co and GitHub (for UI checks)');
   WriteLn('  --debug-endpoints      enable POST /api/debug/job (fake jobs for UI checks)');
@@ -594,9 +610,9 @@ begin
   WriteLn('gives the start value, else ', csWebUIEngineSettingsFile,
     ' in the data folder, else the default):');
   WriteLn('  --int4 | --int8 | --fp32  chat weight storage (default int4)');
-  WriteLn('  --gpu | --cpu          OpenCL offload on or off, also of the music and');
-  WriteLn('                         image models (default on; the CPU is used when the');
-  WriteLn('                         program was built without OpenCL or no device works)');
+  WriteLn('  --gpu | --cpu          OpenCL offload on or off for every task but training');
+  WriteLn('                         (default on; the CPU is used when the program was');
+  WriteLn('                         built without OpenCL or no device works)');
   WriteLn('  --prefill-window N     prompt tokens per prefill forward: 0, or 2 to ',
     csWebUIMaxPrefillWindow, ' (default ', csDefaultPrefillWindow, ')');
   WriteLn('  --prefill-tail-window T  width for the leftover of the prefill windows:');

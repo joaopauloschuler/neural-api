@@ -47,7 +47,8 @@ uses
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
-  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuiselftest;
+  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -63,8 +64,7 @@ begin
   if SignalStopHandler <> nil then SignalStopHandler.RequestStop();
 end;
 
-// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills);
-// SIGPIPE is ignored so a browser closing a connection cannot end the program.
+// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills).
 procedure InstallStopSignals();
 var
   Action: SigActionRec;
@@ -75,6 +75,14 @@ begin
   fpSigEmptySet(Action.sa_mask);
   fpSigAction(SIGINT, @Action, nil);
   fpSigAction(SIGTERM, @Action, nil);
+end;
+
+// Before the selftest and the server: a browser closing a connection, or an
+// ffmpeg that ended while frames were written to it, is an error, not the end.
+procedure IgnoreBrokenPipes();
+var
+  Action: SigActionRec;
+begin
   FillChar(Action, SizeOf(Action), 0);
   Action.sa_handler := SigActionHandler(SIG_IGN);
   fpSigEmptySet(Action.sa_mask);
@@ -93,6 +101,10 @@ procedure InstallStopSignals();
 begin
   SysSetCtrlBreakHandler(@HandleCtrlBreak);
 end;
+
+procedure IgnoreBrokenPipes();
+begin
+end;
 {$ENDIF}
 
 // ---------------------------------------------------------------------------
@@ -107,10 +119,16 @@ var
   Catalogue: TWebUICheckpointCatalogue;
   OutputStore: TWebUIOutputStore;
   UploadStore: TWebUIUploadStore;
+  DatasetStore: TWebUIDatasetStore;
   CheckpointFeature: TWebUICheckpointFeature;
+  Ffmpeg: TWebUIFfmpeg;
+  VideoProber: TWebUIVideoProber;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
-  ArgPos, StaleTempCount, OrphanCount, OldUploadCount: integer;
+  ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
+    UnreadableDatasetCount, PartialClassifierCount,
+    UnlistedClassifierCount: integer;
 begin
+  IgnoreBrokenPipes();
   Args := TStringList.Create;
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
   if not ParseWebUIOptions(Args, Opt) then
@@ -164,6 +182,18 @@ begin
   UploadStore := TWebUIUploadStore.Create(IncludeTrailingPathDelimiter(
     Opt.DataDir) + csWebUIUploadsFolder);
   OldUploadCount := UploadStore.RemoveAllFiles();
+  // A dataset the page was still sending when the program stopped is deleted.
+  DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
+    Opt.DataDir) + csWebUIDatasetsFolder);
+  OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
+  // A .partial folder is left by a program killed while training (a clean stop
+  // acts as Stop: the best network of the ended epochs is kept and listed);
+  // after LoadAddedModels: an unlisted trained folder goes too.
+  RemoveUnusedClassifierFolders(Opt.DataDir, Catalogue,
+    PartialClassifierCount, UnlistedClassifierCount);
+  // Found once; when missing only what needs it is off.
+  Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
+  VideoProber := TWebUIVideoProber.Create(Ffmpeg);
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -179,7 +209,7 @@ begin
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
-  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore));
+  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIImageEditFeature.Create(Catalogue, OutputStore,
@@ -188,6 +218,16 @@ begin
     UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
+  Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+    DatasetStore, Opt.DataDir));
+  Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
+  Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
+  Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -207,10 +247,29 @@ begin
     if OldUploadCount > 0 then
       WriteLn('Uploads:           removed ', OldUploadCount,
         ' file(s) of an earlier run');
+    if DatasetStore.IsFolderLinked then
+      WriteLn('Datasets:          ', DatasetStore.DatasetsDir, ' is a link to' +
+        ' another folder: no dataset is kept, and the dataset requests are' +
+        ' refused. Replace the link with a folder, then restart.');
+    if OldDatasetCount > 0 then
+      WriteLn('Datasets:          removed ', OldDatasetCount,
+        ' unfinished or broken dataset(s) of an earlier run');
+    if UnreadableDatasetCount > 0 then
+      WriteLn('Datasets:          ', UnreadableDatasetCount, ' folder(s) of ',
+        DatasetStore.DatasetsDir, ' have an unreadable dataset.json and are' +
+        ' not listed');
+    if PartialClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', PartialClassifierCount,
+        ' unfinished training(s) of an earlier run');
+    if UnlistedClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', UnlistedClassifierCount,
+        ' trained classifier folder(s) that ', csWebUIAddedModelsFile,
+        ' does not list');
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
     Write(AddedModelsNote);
+    WriteLn(Ffmpeg.StartLine());
     if Opt.TestHubEndpoint <> '' then
       WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
         ' (not huggingface.co)');
@@ -247,5 +306,8 @@ begin
     Catalogue.Free;
     OutputStore.Free;
     UploadStore.Free;
+    DatasetStore.Free;
+    VideoProber.Free;
+    Ffmpeg.Free;
   end;
 end.

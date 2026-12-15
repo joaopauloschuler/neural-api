@@ -27,6 +27,8 @@ Coded by Claude (AI).
 //                        .tmp files and published by rename;
 //   TWebUIOutputsFeature GET /api/outputs/<kind>[/<id>] and
 //                        DELETE /api/outputs/<kind>/<id> for every kind;
+//   TWebUIOpenCLSession  the base of a loaded session: the OpenCL device the
+//                        engine settings choose, or the CPU and why;
 //   TWebUIGenerateJob    a compute job that loads its catalogue checkpoint
 //                        through BeginCheckpointLoad, generates into a
 //                        temporary file with progress and cancel, then
@@ -42,21 +44,29 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
+  Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver, neuralnetwork,
+  {$IFDEF OpenCL}cl, neuralopencl,{$ENDIF}
   neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints,
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..5] of string = ('speech', 'music', 'image',
-    'upscale', 'transcript', 'cutout');
+  csWebUIOutputKinds: array[0..8] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
+    'video_cutout');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
   csWebUIOutputListDefault = 50;
+  // The compute of a session whose first net did not take the OpenCL program
+  // (the words of TKokoroSession too).
+  csWebUIOpenCLNotBuiltText = 'CPU (the OpenCL program did not build)';
   csWebUIOutputListMax = 200;
   csWebUIMaxOutputIdLength = 64;
   // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
   csWebUIFilesURL = '/files/';
+  // The second sentence of a refused Advanced number of a generation request.
+  csWebUIAdvancedNumberAdvice = ' Change it under Advanced, or empty the box' +
+    ' to use the model''s default.';
 
 type
   // Raised with a sentence for the user: TWebUIGenerateJob shows it as is.
@@ -100,6 +110,12 @@ type
     function AllocateId(const Kind: string): string;
     // <kind folder>/<id>.<Extension>.tmp: where a job writes the output.
     function TempFileName(const Kind, Id, Extension: string): string;
+    // <kind folder>/<id>.<Extension>: a file of the output (its own, a companion
+    // or one made later from it, such as the MP3 of a WAV).
+    function ItemFileName(const Kind, Id, Extension: string): string;
+    // Renames TempFileName to ItemFileName while the published item Kind/Id
+    // exists; else deletes the temporary file and returns false.
+    function PublishItemFile(const Kind, Id, Extension: string): boolean;
     // Renames <id>.<Extension>.tmp and the companions' .tmp, writes <id>.json
     // (Settings, Info), applies the cap; returns the item JSON (caller frees).
     function Publish(const Kind, Id, Extension, CheckpointId,
@@ -143,13 +159,58 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+  // A session whose nets run on the OpenCL device Choice selects; the CPU when
+  // Choice is off, the build has no OpenCL or the device cannot be used.
+  TWebUIOpenCLSession = class(TObject)
+  private
+    {$IFDEF OpenCL}
+    FOpenCLDevices: TEasyOpenCL;     // nil: on the CPU
+    FPlatformIndex, FDeviceIndex: integer;
+    {$ENDIF}
+    FHasArmedNet: boolean;
+    FIsComputeReported: boolean;
+  protected
+    // 'CPU', 'OpenCL on <platform> / <device>' or 'CPU (<why>)'.
+    FComputeDescription: string;
+  public
+    constructor Create(const Choice: TWebUIOpenCLChoice);
+    destructor Destroy; override;
+    function IsOnOpenCL(): boolean;
+    // Net.EnableOpenCL on the device (in Owner's context when given, Owner
+    // armed first); a net left unarmed makes this a CPU session. After SetTrainable.
+    procedure EnableOpenCLOn(Net: TNNet; Owner: TNNet = nil);
+    // True when IsOnOpenCL and ComputeDescription are final: on the CPU, or a
+    // net took the OpenCL program.
+    function IsComputeKnown(): boolean;
+    {$IFDEF OpenCL}
+    function PlatformId(): cl_platform_id;
+    function DeviceId(): cl_device_id;
+    {$ENDIF}
+    property ComputeDescription: string read FComputeDescription;
+    // Set by TWebUIGenerateJob.ReportSessionCompute.
+    property IsComputeReported: boolean read FIsComputeReported
+      write FIsComputeReported;
+  end;
+
+  // A loaded checkpoint that owns one session object, taken by AdoptSession.
+  TWebUIOwningCheckpoint = class(TWebUILoadedCheckpoint)
+  public
+    procedure AdoptSession(ASession: TObject); virtual; abstract;
+  end;
+  TWebUIOwningCheckpointClass = class of TWebUIOwningCheckpoint;
+
   // A loaded checkpoint that owns one session object (speech, music, image).
-  generic TWebUISessionCheckpoint<TSession: class> = class(TWebUILoadedCheckpoint)
+  generic TWebUISessionCheckpoint<TSession: class> = class(TWebUIOwningCheckpoint)
   public
     Session: TSession;
     destructor Destroy; override;
     procedure Unload(); override;
+    // Session := ASession, which must be a TSession.
+    procedure AdoptSession(ASession: TObject); override;
   end;
+
+  // Builds a model's net for one frame size (TWebUIRVMMatter.Build).
+  TWebUISizeBuild = procedure(Width, Height: integer) of object;
 
   // A compute job of one output kind: loads its catalogue entry when needed,
   // runs Generate into a temporary file, publishes it. result.stage is
@@ -197,6 +258,9 @@ type
     // Sets result.generating_started_ms to now: call it at the first step
     // when Generate first rebuilt networks, so the ETA counts only steps.
     procedure RestartGeneratingClock();
+    // Build(Width, Height) in the phase "Preparing the model for this size",
+    // reading weights meanwhile (a failure gets the load's text).
+    procedure BuildModelForSize(Build: TWebUISizeBuild; Width, Height: integer);
     // The engine settings LoadCheckpoint builds with (default: none).
     function EngineSettingKinds(): TWebUIEngineSettingSet; virtual;
     // Frees the checkpoint in the slot (compute thread; not while Generate
@@ -206,6 +270,11 @@ type
     // (off without EngineSettings), and the report of what the load found.
     function OpenCLChoice(): TWebUIOpenCLChoice;
     procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
+    // The phase "Running on <ComputeDescription>" and, when the job asked for
+    // OpenCL, NoteOpenCLOutcome.
+    procedure ReportCompute(IsOnOpenCL: boolean; const ComputeDescription: string);
+    // ReportCompute of Session once per session, when IsComputeKnown.
+    procedure ReportSessionCompute(Session: TWebUIOpenCLSession);
     // Call in the constructor: Generate also writes CompanionTempName(Extension),
     // published as <id>.<Extension> with "<Name>_url" (TWebUIOutputCompanion).
     procedure AddCompanion(const Name, Extension: string);
@@ -242,6 +311,8 @@ type
       virtual; abstract;
     function CreateJob(Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
+    // Called after an accepted request's job was submitted (or failed to be).
+    procedure Submitted(); virtual;
   public
     // The catalogue and the store are not owned.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -250,6 +321,8 @@ type
   end;
 
 function IsWebUIOutputKind(const Kind: string): boolean;
+// The size of FileName in bytes, -1 when it cannot be read.
+function FileByteSize(const FileName: string): int64;
 // Sets the refusal of a request check and returns false:
 // Exit(WebUIRefuse(400, 'code', 'Sentence.', Status, ErrorCode, ErrorText)).
 function WebUIRefuse(AStatus: integer; const ACode, AText: string;
@@ -276,7 +349,8 @@ function DescriptionTooLongFormat(): string;
 // within Low..High; else "<Name>_out_of_range" naming Caption and the range.
 function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
   Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Status: integer; out ErrorCode, ErrorText: string;
+  const Advice: string = csWebUIAdvancedNumberAdvice): boolean;
 // The optional "seed" (absent, null or "random": Seed -1), else a whole
 // number 0..csWebUIMaxSeed; false with seed_invalid.
 function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
@@ -298,6 +372,82 @@ implementation
 
 uses
   neuralhftokenizer;
+
+{ TWebUIOpenCLSession }
+
+constructor TWebUIOpenCLSession.Create(const Choice: TWebUIOpenCLChoice);
+{$IFDEF OpenCL}
+var
+  Problem: string;
+{$ENDIF}
+begin
+  inherited Create;
+  FComputeDescription := 'CPU';
+  {$IFDEF OpenCL}
+  if not Choice.IsEnabled then exit;
+  FPlatformIndex := Choice.PlatformIndex;
+  FDeviceIndex := Choice.DeviceIndex;
+  FOpenCLDevices := TEasyOpenCL.Create();
+  if FOpenCLDevices.SelectPlatformAndDevice(FPlatformIndex, FDeviceIndex,
+    Problem) then
+    FComputeDescription := 'OpenCL on ' +
+      FOpenCLDevices.PlatformNames[FPlatformIndex] + ' / ' +
+      FOpenCLDevices.DeviceNames[FDeviceIndex]
+  else
+  begin
+    FreeAndNil(FOpenCLDevices);
+    FComputeDescription := 'CPU (' + Problem + ')';
+  end;
+  {$ELSE}
+  if Choice.IsEnabled then FComputeDescription := 'CPU (built without OpenCL)';
+  {$ENDIF}
+end;
+
+destructor TWebUIOpenCLSession.Destroy;
+begin
+  {$IFDEF OpenCL}
+  FOpenCLDevices.Free;
+  {$ENDIF}
+  inherited Destroy;
+end;
+
+function TWebUIOpenCLSession.IsOnOpenCL(): boolean;
+begin
+  Result := {$IFDEF OpenCL}FOpenCLDevices <> nil{$ELSE}false{$ENDIF};
+end;
+
+procedure TWebUIOpenCLSession.EnableOpenCLOn(Net: TNNet; Owner: TNNet);
+begin
+  {$IFDEF OpenCL}
+  if FOpenCLDevices = nil then exit;
+  if Owner <> nil then Net.EnableOpenCLInContextOf(Owner)
+  else Net.EnableOpenCL(PlatformId(), DeviceId());
+  // EnableOpenCL does not raise when neural.cl cannot be found or built.
+  if Net.OpenCLEnabled() then FHasArmedNet := true
+  else
+  begin
+    FreeAndNil(FOpenCLDevices);
+    FComputeDescription := csWebUIOpenCLNotBuiltText;
+  end;
+  {$ENDIF}
+end;
+
+function TWebUIOpenCLSession.IsComputeKnown(): boolean;
+begin
+  Result := FHasArmedNet or not IsOnOpenCL();
+end;
+
+{$IFDEF OpenCL}
+function TWebUIOpenCLSession.PlatformId(): cl_platform_id;
+begin
+  Result := FOpenCLDevices.PlatformIds[FPlatformIndex];
+end;
+
+function TWebUIOpenCLSession.DeviceId(): cl_device_id;
+begin
+  Result := FOpenCLDevices.Devices[FDeviceIndex];
+end;
+{$ENDIF}
 
 const
   csSidecarExtension = '.json';
@@ -422,19 +572,22 @@ end;
 
 function CheckAdvancedNumber(RequestObject: TJSONObject; const Name,
   Caption: string; Low, High: double; IsWhole: boolean; out Node: TJSONData;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+  out Status: integer; out ErrorCode, ErrorText: string;
+  const Advice: string): boolean;
 const
   csWholeWords: array[boolean] of string = ('', 'whole ');
+  csPlainDecimal = '0.##########';
 begin
   Status := 200;
   ErrorCode := '';
   ErrorText := '';
   Node := FindRequestValue(RequestObject, Name);
   if (Node = nil) or IsWebUINumberIn(Node, Low, High, IsWhole) then Exit(true);
+  // Plain decimals: %g would print 0.000001 as 1E-6.
   Result := WebUIRefuse(400, Name + '_out_of_range', Format('%s must be a %snumber' +
-    ' from %g to %g. Change it under Advanced, or empty the box to use the' +
-    ' model''s default.', [Caption, csWholeWords[IsWhole], Low, High]), Status,
-    ErrorCode, ErrorText);
+    ' from %s to %s.', [Caption, csWholeWords[IsWhole],
+    FormatFloat(csPlainDecimal, Low), FormatFloat(csPlainDecimal, High)]) +
+    Advice, Status, ErrorCode, ErrorText);
 end;
 
 function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
@@ -606,6 +759,26 @@ end;
 function TWebUIOutputStore.TempFileName(const Kind, Id, Extension: string): string;
 begin
   Result := KindDir(Kind) + Id + '.' + Extension + csTempExtension;
+end;
+
+function TWebUIOutputStore.ItemFileName(const Kind, Id, Extension: string): string;
+begin
+  Result := KindDir(Kind) + Id + '.' + Extension;
+end;
+
+function TWebUIOutputStore.PublishItemFile(const Kind, Id,
+  Extension: string): boolean;
+begin
+  FLock.Enter;
+  try
+    Result := IsWebUIOutputKind(Kind) and IsWebUIOutputId(Id) and
+      FileExists(KindDir(Kind) + Id + csSidecarExtension) and
+      RenameFile(TempFileName(Kind, Id, Extension), ItemFileName(Kind, Id,
+      Extension));
+    if not Result then DeleteFile(TempFileName(Kind, Id, Extension));
+  finally
+    FLock.Leave;
+  end;
 end;
 
 // True when FileName is a plain file name of item Id: "<Id>.<rest>".
@@ -1079,6 +1252,11 @@ begin
   FreeAndNil(Session);
 end;
 
+procedure TWebUISessionCheckpoint.AdoptSession(ASession: TObject);
+begin
+  Session := ASession as TSession;
+end;
+
 { TWebUIGenerateJob }
 
 constructor TWebUIGenerateJob.Create(const AKind, ATitle: string;
@@ -1091,6 +1269,9 @@ begin
   FSlot := ASlot;
   FStore := AStore;
   FEntry := AEntry;
+  // From the submit on, so a waiting job already names its model.
+  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
+    'name', FEntry.Name]));
   FSettings := ASettings;
   if FSettings = nil then FSettings := TJSONObject.Create();
   FInfo := TJSONObject.Create();
@@ -1168,6 +1349,21 @@ begin
     FEngineSettings.NoteOpenCLOutcome(IsOnOpenCL, Detail);
 end;
 
+procedure TWebUIGenerateJob.ReportCompute(IsOnOpenCL: boolean;
+  const ComputeDescription: string);
+begin
+  AddPhase('Running on ' + ComputeDescription);
+  if OpenCLChoice().IsEnabled then
+    NoteOpenCLOutcome(IsOnOpenCL, ComputeDescription);
+end;
+
+procedure TWebUIGenerateJob.ReportSessionCompute(Session: TWebUIOpenCLSession);
+begin
+  if Session.IsComputeReported or not Session.IsComputeKnown() then exit;
+  ReportCompute(Session.IsOnOpenCL(), Session.ComputeDescription);
+  Session.IsComputeReported := true;
+end;
+
 function TWebUIGenerateJob.LoadThroughSubclass(Job: TWebUIJob;
   const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
 begin
@@ -1215,6 +1411,10 @@ begin
   Handler.AddRoute('POST', FEndpoint, @HandleGenerate);
 end;
 
+procedure TWebUIGenerateFeature.Submitted();
+begin
+end;
+
 procedure TWebUIGenerateFeature.HandleGenerate(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
@@ -1239,13 +1439,27 @@ begin
     exit;
   end;
   // The job owns Settings from here, also when the submit fails.
-  Job := CreateJob(Entry, Settings);
-  Job.EngineSettings := Handler.EngineSettings;
-  JobId := Handler.JobSystem.Submit(Job);
+  try
+    Job := CreateJob(Entry, Settings);
+    Job.EngineSettings := Handler.EngineSettings;
+    JobId := Handler.JobSystem.Submit(Job);
+  finally
+    Submitted();
+  end;
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
   else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+procedure TWebUIGenerateJob.BuildModelForSize(Build: TWebUISizeBuild; Width,
+  Height: integer);
+begin
+  AddPhase('Preparing the model for this size');
+  ReportStep(-1, 0, 0, 'Preparing the model for this size');
+  FIsReadingWeights := true;
+  Build(Width, Height);
+  FIsReadingWeights := false;
 end;
 
 procedure TWebUIGenerateJob.Execute();
@@ -1254,8 +1468,6 @@ var
   OutputId, TempName: string;
   Item: TJSONObject;
 begin
-  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
-    'name', FEntry.Name]));
   if FEngineSettings <> nil then FEngineValues := FEngineSettings.Values()
   else FEngineValues := WebUIDefaultEngineSettings();
   if not FSlot.IsLoadedWith(FEntry.Id, FEngineValues) then

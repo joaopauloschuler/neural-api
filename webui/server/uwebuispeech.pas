@@ -25,7 +25,8 @@ Coded by Claude (AI).
 //   POST /api/speech  {"text", "voice"?, "speed"?, "model"?} -> the job
 // The HTTP thread checks the request; a TWebUISpeechJob (a
 // TWebUIGenerateJob of kind "speech") loads the catalogue entry of family
-// "kokoro" into a TKokoroSession when needed and speaks the text into a WAV
+// "kokoro" into a TKokoroSession when needed (its stage A on the graphics
+// card when the engine settings say so) and speaks the text into a WAV
 // of the output store. The voices of an entry are in GET /api/checkpoints/<id>.
 
 {$mode objfpc}{$H+}
@@ -34,7 +35,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, fphttpserver,
-  neuralkokorosession, neuralchathttp, uwebuijobs, uwebuihttp,
+  neuralkokorosession, neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp,
   uwebuicheckpoints, uwebuioutputs;
 
 type
@@ -55,6 +56,7 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
+    function EngineSettingKinds(): TWebUIEngineSettingSet; override;
   public
     constructor Create(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
@@ -165,6 +167,7 @@ function TWebUISpeechJob.LoadCheckpoint(const Local: TWebUICheckpointLocal):
   TWebUILoadedCheckpoint;
 var
   Options: TKokoroSessionOptions;
+  OpenCL: TWebUIOpenCLChoice;
   Session: TKokoroSession;
   Loaded: TWebUISpeechCheckpoint;
 begin
@@ -173,10 +176,16 @@ begin
   Options := DefaultKokoroSessionOptions();
   Options.ModelDir := Local.SourceDirs[0];
   Options.VoiceName := Local.Entry.DefaultVoice;
+  OpenCL := OpenCLChoice();
+  Options.Gpu := OpenCL.IsEnabled;
+  Options.GpuPlatform := OpenCL.PlatformIndex;
+  Options.GpuDevice := OpenCL.DeviceIndex;
   Session := nil;
   try
     AddPhase('Reading the voice model');
     Session := TKokoroSession.Create(Options);
+    ReportCompute({$IFDEF OpenCL}Session.Kokoro.OpenCLEnabled(){$ELSE}false{$ENDIF},
+      Session.ComputeDescription);
     CheckCancelled();
     AddPhase('Reading the pronunciation dictionaries');
     Session.CheckTextInput();
@@ -270,6 +279,11 @@ begin
   Info.Add('part_count', Length(Line.Report));
   Info.Add('voice_name', VoiceName);
   AddTextOutcomes(Line.Report, Info);
+end;
+
+function TWebUISpeechJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := csWebUIOpenCLEngineSettings;
 end;
 
 function TWebUISpeechJob.GenerateFailureText(const Reason: string): string;

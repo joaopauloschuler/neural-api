@@ -7,11 +7,12 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout'];
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout', 'classify'];
+  // Classify is a view of the Classifiers screen; its parts carry the ids classify-*.
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
-    transcribe: 'transcribe', cutout: 'cutout' };
+    transcribe: 'transcribe', cutout: 'cutout', classify: 'classify' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
-    transcribe: 'Transcribe', cutout: 'Cut Out' };
+    transcribe: 'Transcribe', cutout: 'Cut Out', classify: 'Classifiers' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
@@ -22,7 +23,7 @@
   };
   // The tasks whose screen has a model choice and the line about the model in
   // memory; Image Enlarge and Cut Out have no settings.
-  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe'];
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe', 'classify'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
@@ -31,14 +32,15 @@
     image: { button: 'image-submit', label: 'Generate' },
     upscale: { button: 'enlarge-submit', label: 'Enlarge' },
     transcribe: { button: 'transcribe-submit', label: 'Transcribe' },
-    cutout: { button: 'cutout-submit', label: 'Cut out' }
+    cutout: { button: 'cutout-submit', label: 'Cut out' },
+    classify: { button: 'classify-submit', label: 'Classify' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
   var RECENT_PREFIX = 'webui.checkpoint.recent.';
   var RECENT_COUNT = 5;
   // The word for the task's models in "Choose another chat model".
   var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
-    transcribe: 'transcription', cutout: 'cut out' };
+    transcribe: 'transcription', cutout: 'cut out', classify: 'trained' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // Below this many bytes on disk a count would read "0 MB".
   var HALF_MB = 512 * 1024;
@@ -100,7 +102,7 @@
   var MISSING_STATE = { state: 'missing', disk_state: 'missing', bytes_on_disk: 0, job_id: null, download_error: '',
     unusable_message: '' };
   // The fields only GET /api/checkpoints/<id> gives.
-  var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults'];
+  var DETAIL_FIELDS = ['family', 'folders', 'voices', 'default_voice', 'sizes', 'limits', 'defaults', 'classifier'];
 
   // What the details of an entry read on disk; they are dropped when it changes.
   function diskKey(entry) {
@@ -121,6 +123,7 @@
     detailRequests: newMap(),   // id -> GET /api/checkpoints/<id> in flight
     failedDetailIds: newMap(),  // id -> true when that request failed, until the next fetch
     requestErrors: newMap(),    // id -> sentence of a failed download or delete request
+    pins: newMap(),             // task -> {id, onChoose} while a view of this page fixes the task's model
     notes: newMap(),            // id -> note about a running delete, such as the wait for a busy compute lane
     statesCount: 0,             // GET /api/checkpoint-states replies applied so far
     listeners: [],
@@ -339,12 +342,12 @@
       return fitting[0] || recommendedEntry;
     },
 
-    // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%", "Downloaded", "Loading into
-    // memory", "Downloaded · in memory now"; part of the program: "Ready", "Ready · in memory now", "Model file missing".
+    // "Not downloaded", "Partly downloaded · 1.2 GB here", "Downloading · 42%", "Downloaded", "Loading into memory",
+    // "Downloaded · in memory now"; part of the program or trained here: "Ready", "Ready · in memory now", the unusable words.
     stateText: function (entry) {
-      if (entry.bundled) {
-        return entry.state === 'unusable' ? 'Model file missing' : entry.state === 'loading'
-          ? 'Loading into memory' : entry.state === 'loaded' ? 'Ready · in memory now' : 'Ready';
+      if (entry.bundled || entry.trained_by_user) {
+        return entry.state === 'unusable' ? (entry.bundled ? 'Model file missing' : 'Damaged: cannot be used')
+          : entry.state === 'loading' ? 'Loading into memory' : entry.state === 'loaded' ? 'Ready · in memory now' : 'Ready';
       }
       switch (entry.state) {
         case 'downloading':
@@ -438,6 +441,12 @@
     // else the first; only among models on disk. null when none is on disk.
     selected: function (task) {
       var onDisk = this.onDisk(task);
+      var pin = this.pins[task];
+      if (pin) {
+        return onDisk.filter(function (entry) {
+          return entry.id === pin.id;
+        })[0] || null;
+      }
       var rememberedId = webui.storage.get(STORAGE_PREFIX + task);
       var pick = onDisk.filter(function (entry) {
         return entry.id === rememberedId;
@@ -449,6 +458,17 @@
 
     select: function (task, id) {
       webui.storage.set(STORAGE_PREFIX + task, id);
+      this.notify();
+    },
+
+    // In this page the task's model is id (null: the remembered choice again), whatever other tabs
+    // choose; the model choice then calls onChoose(id) in place of select.
+    pin: function (task, id, onChoose) {
+      if (id === null) {
+        delete this.pins[task];
+      } else {
+        this.pins[task] = { id: id, onChoose: onChoose };
+      }
       this.notify();
     },
 
@@ -599,10 +619,12 @@
     removeAdded: function (id, isKeepingFiles) {
       var checkpointStore = this;
       var name = this.find(id) ? this.find(id).name : id;
-      return this.unloadIfLoaded(id, 'Remove from list').then(function () {
+      var isTrained = Boolean(this.find(id) && this.find(id).trained_by_user);
+      return this.unloadIfLoaded(id, isTrained ? 'Delete' : 'Remove from list').then(function () {
         return webui.api.del('/api/added-models/' + encodeURIComponent(id), isKeepingFiles ? { keep_files: true } : undefined);
       }).then(function (reply) {
-        webui.announce(name + ' was removed.' + (reply.freed_bytes > 0 ? ' ' + diskBytesText(reply.freed_bytes) + ' freed.' : ''));
+        webui.announce(name + (isTrained ? ' was deleted.' : ' was removed.') +
+          (reply.freed_bytes > 0 ? ' ' + diskBytesText(reply.freed_bytes) + ' freed.' : ''));
         webui.refreshSystem().catch(function () {});
         return checkpointStore.applyListChange(reply);
       }, function (error) {
@@ -789,8 +811,139 @@
     });
   }
 
+  // The active classify job of a trained model (its result names the model from the submit on), or null.
+  function classifyJobOf(entry) {
+    return webui.jobs.active().filter(function (job) {
+      return job.kind === 'classify' && job.result && job.result.checkpoint && job.result.checkpoint.id === entry.id;
+    })[0] || null;
+  }
+
+  // Why removing a model the user added or trained waits; the server refuses it while the model
+  // downloads or loads, and a waiting classification would fail without its model.
+  function removeBlockedReason(entry) {
+    if (entry.state === 'downloading') {
+      return 'This model is downloading. Press Cancel download first.';
+    }
+    if (entry.state === 'loading') {
+      return 'This model is loading into memory. Wait until it has loaded, then ' +
+        (entry.trained_by_user ? 'delete' : 'remove') + ' it.';
+    }
+    if (entry.trained_by_user && classifyJobOf(entry)) {
+      return 'A picture is being classified with this model, or waits for it. Delete it when that has ended' +
+        ' (see Activity).';
+    }
+    return '';
+  }
+
+  // Remove a model the user added ("Remove but keep the files" when files are on disk) or delete one
+  // trained here (its files always go); resolves true, 'other' or false.
+  function confirmRemoveAdded(entry) {
+    var hasFiles = entry.bytes_on_disk > 0;
+    var freedText = !hasFiles ? '' : entry.bytes_on_disk < HALF_MB ? 'This frees less than 1 MB of disk space. '
+      : 'This frees up to ' + webui.formatBytes(entry.bytes_on_disk) + ' of disk space. ';
+    var memoryText = entry.state === 'loaded' ? ' It is in memory now; the program frees that memory first.' : '';
+    if (entry.trained_by_user) {
+      return webui.confirm({
+        title: 'Delete ' + entry.name + '?',
+        text: 'The trained model is deleted from this computer. ' + freedText +
+          'Its dataset stays; to have the model again, train it again.' + memoryText,
+        acceptLabel: 'Delete',
+        cancelLabel: 'Keep'
+      });
+    }
+    // "up to": files another listed model uses stay (as with Delete).
+    return webui.confirm({
+      title: 'Remove ' + entry.name + ' from the list?',
+      text: freedText + 'You can add it again later.' + memoryText,
+      acceptLabel: 'Remove',
+      cancelLabel: 'Keep',
+      otherLabel: hasFiles ? 'Remove but keep the files' : ''
+    });
+  }
+
+  // The inline name box of a model the user added or trained (the Models screen's pane, a row of the
+  // Trained models list). el: box (data-state idle / renaming), form, input, error, save, cancel, renameButton.
+  function wireAddedRename(el) {
+    var renamingId = null;
+
+    function showError(text) {
+      el.input.classList.toggle('is-invalid', text !== '');
+      el.input.setAttribute('aria-invalid', String(text !== ''));
+      webui.setAlertText(el.error, text);
+    }
+
+    function start(entry) {
+      renamingId = entry.id;
+      el.input.value = entry.name;
+      showError('');
+      el.box.setAttribute('data-state', 'renaming');
+      el.input.focus();
+      el.input.select();
+    }
+
+    // isFocusBack: the user ended it, so the focus goes to Rename.
+    function stop(isFocusBack) {
+      renamingId = null;
+      el.box.setAttribute('data-state', 'idle');
+      if (isFocusBack) {
+        el.renameButton.focus();
+      }
+    }
+
+    function save() {
+      var id = renamingId;
+      var problem = addedNameProblem(el.input.value);
+      if (id === null || el.save.disabled) {
+        return;
+      }
+      showError(problem);
+      if (problem) {
+        el.input.focus();
+        return;
+      }
+      webui.setDisabledReason(el.save, 'running', 'Saving the name…');
+      store.renameAdded(id, trimAddedName(el.input.value)).then(function (reply) {
+        if (renamingId === id) {
+          stop(true);
+        }
+        webui.announce('Renamed to ' + reply.checkpoint.name + '.');
+      }, function (error) {
+        if (renamingId === id) {
+          showError(error.message);
+        }
+      }).then(function () {
+        webui.setDisabledReason(el.save, 'running', null);
+      });
+    }
+
+    el.form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      save();
+    });
+    el.cancel.addEventListener('click', function () {
+      stop(true);
+    });
+    // Escape ends the renaming, not what holds the box.
+    el.input.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        stop(true);
+      }
+    });
+    return {
+      start: start,
+      stop: stop,
+      renamingId: function () {
+        return renamingId;
+      }
+    };
+  }
+
   // The parts the Models screen (checkpoints-screen.js) shares with the panels.
   webui.checkpointParts = {
+    wireAddedRename: wireAddedRename,
+    removeBlockedReason: removeBlockedReason,
+    confirmRemoveAdded: confirmRemoveAdded,
     fillDownloadProgress: fillDownloadProgress,
     showMemoryWarning: showMemoryWarning,
     runAction: runAction,
@@ -1003,7 +1156,12 @@
     boxes.forEach(function (box) {
       var select = box.querySelector('select');
       select.addEventListener('change', function () {
-        store.select(task, select.value);
+        var pin = store.pins[task];
+        if (pin) {
+          pin.onChoose(select.value);
+        } else {
+          store.select(task, select.value);
+        }
       });
       // The link in the settings panel also closes the panel.
       box.querySelector('.checkpoint-choice-more').addEventListener('click', function () {

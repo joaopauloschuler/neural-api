@@ -100,12 +100,16 @@
     return (elapsedMs / 1000) * (1 - fraction) / fraction;
   }
 
-  // A setting as a placeholder shows it: "0.7", "250", "0 (off)" when it equals offValue.
+  // A setting as a placeholder shows it: "0.7", "250", "0 (off)" when it equals offValue; a
+  // non-zero value below 0.001 in plain decimals to about 3 significant digits, never "0" or "1e-7".
   function formatSettingValue(value, offValue) {
     if (value === null || value === undefined) {
       return '';
     }
     var text = Number.isInteger(value) ? String(value) : String(Math.round(value * 1000) / 1000);
+    if (value !== 0 && Math.abs(value) < 0.001) {
+      text = value.toFixed(Math.min(100, Math.ceil(-Math.log10(Math.abs(value))) + 2)).replace(/\.?0+$/, '');
+    }
     return offValue === value ? text + ' (off)' : text;
   }
 
@@ -222,6 +226,19 @@
     });
   }
 
+  // Puts rows into list in this order with the fewest moves (a row in place keeps
+  // its focus); rows after them are removed.
+  function placeRows(list, rows) {
+    rows.forEach(function (row, rowPos) {
+      if (list.children[rowPos] !== row) {
+        list.insertBefore(row, list.children[rowPos] || null);
+      }
+    });
+    while (list.children.length > rows.length) {
+      list.lastElementChild.remove();
+    }
+  }
+
   var disabledReasons = new WeakMap();
 
   // Disables a button while any caller (key) has a reason (text; null or '' clears, true = shown
@@ -265,12 +282,21 @@
     bar.style.width = (isKnown ? percent : 100) + '%';
   }
 
-  // One sentence for screen readers through #job-announcer.
+  var pendingAnnouncement = '';  // sentences announce() got during its 50 ms wait
+
+  // One sentence for screen readers through #job-announcer; sentences that come during the
+  // wait are read together (a result and another task's end in one poll), none replaces another.
   function announce(text) {
     var announcer = byId('job-announcer');
+    if (pendingAnnouncement) {
+      pendingAnnouncement += ' ' + text;
+      return;
+    }
+    pendingAnnouncement = text;
     announcer.textContent = '';
     window.setTimeout(function () {
-      announcer.textContent = text;
+      announcer.textContent = pendingAnnouncement;
+      pendingAnnouncement = '';
     }, 50);
   }
 
@@ -479,6 +505,7 @@
   webui.cloneTemplateElements = cloneTemplateElements;
   webui.field = field;
   webui.fillFields = fillFields;
+  webui.placeRows = placeRows;
   webui.setTextIfChanged = setTextIfChanged;
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
@@ -592,11 +619,12 @@
         controller.abort();
       }, timeoutMs);
     }
+    function onCallerAbort() {
+      controller.abort();
+    }
     if (controller && callerSignal) {
       init.signal = controller.signal;
-      callerSignal.addEventListener('abort', function () {
-        controller.abort();
-      });
+      callerSignal.addEventListener('abort', onCallerAbort);
     }
     // The caller's abort is neither lost contact nor a slow answer.
     function abortedError() {
@@ -607,7 +635,9 @@
       error.isAborted = true;
       return error;
     }
-    return window.fetch(path, init).then(function (response) {
+    // A signal aborted already sends nothing.
+    var fetched = abortedError() ? Promise.reject(abortedError()) : window.fetch(path, init);
+    return fetched.then(function (response) {
       setConnectionLost(false);
       return response.text().then(function (text) {
         var data = null;
@@ -645,6 +675,9 @@
       throw new ApiError(0, LOST_CONTACT_MESSAGE);
     }).finally(function () {
       window.clearTimeout(timeoutTimer);
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
     });
   }
 
@@ -688,12 +721,20 @@
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
-    cutout: '#cutout'
+    cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
+    video_cutout: '#cutout/video'
   };
 
-  // A download goes to its model's pane (#checkpoints/<task>/<id>) once the store knows the entry.
+  // A download goes to its model's pane once the store knows the entry, a training to its step 3
+  // view, a classification to the Classify view of its model (docs/CLIENT.md "Classifiers").
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
+    if (job.kind === 'training' && job.result && job.result.dataset) {
+      return '#classifiers/train/' + encodeURIComponent(job.result.dataset.id) + '/' + job.id;
+    }
+    if (job.kind === 'classify' && job.result && job.result.checkpoint) {
+      return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
+    }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }
 
@@ -834,6 +875,11 @@
       this.followedIds[jobId] = true;
     },
 
+    // The screen no longer shows the job: the jobs panel announces it again.
+    unfollow: function (jobId) {
+      delete this.followedIds[jobId];
+    },
+
     // Forgets every job: the program restarted and numbers its jobs from 1 again.
     reset: function () {
       this.jobs = [];
@@ -957,6 +1003,10 @@
       return 'Starts after ' + runningJob.title + (etaText ? ' (' + etaText + ')' : '');
     }
     if (job.state === 'running' || job.state === 'failed') {
+      // A training's steps are the batches of the epoch its detail names ("Epoch 2 of 5").
+      if (job.kind === 'training' && job.step_count > 0 && job.detail) {
+        return job.detail + ', batch ' + job.step + ' of ' + job.step_count;
+      }
       if (job.step_count > 0) {
         return 'Step ' + job.step + ' of ' + job.step_count;
       }
