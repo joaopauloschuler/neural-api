@@ -2,8 +2,8 @@
 
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
-Speed and memory, the shared task screen component, the shared picture
-choice and the Speak, Image, Music and Image Enlarge screens. What the page shows and its wording are in
+Speed and memory, the shared task screen component, the shared file choice
+and picture choice, and the Speak, Image, Music, Image Enlarge and Transcribe screens. What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
 folder.
@@ -22,6 +22,8 @@ folder.
 - [Image](#image)
 - [Music](#music)
 - [Image Enlarge](#image-enlarge)
+- [Transcribe](#transcribe)
+- [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
@@ -33,7 +35,7 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (Image Enlarge's upload). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller. Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (the uploads of the file choice). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller. Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
 | `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
@@ -50,6 +52,7 @@ scripts loaded after it.
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
 | `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
 | `webui.announce(text)` | Sentence for `#job-announcer` |
+| `webui.copyText(button, text)` | Copies text to the clipboard (a hidden text box with `execCommand('copy')` where the Clipboard API refuses); the button's text label reads "Copied" for 1.5 s, then its own label again; announces "Copied.". Chat's Copy buttons and Transcribe's "Copy text" use it |
 | `webui.setAlertText(element, text)` | Text of a `role="alert"` element, spoken on every call (emptied, the sentence 50 ms later; a newer call cancels the one on its way). The add dialog and the rename field of the Models pane use it |
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
 | `webui.GB` | 1024³, the unit `formatBytes` writes as GB |
@@ -94,7 +97,7 @@ catalogue entry, in catalogue order:
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
 It renders the Home tiles, the model choice `#<screen>-checkpoint-choice` of
-Chat, Speak, Music and Image (Image Enlarge has none) ([`DESIGN.md`](../DESIGN.md) "Model choice": hidden without a model on disk,
+Chat, Speak, Music, Image and Transcribe (Image Enlarge has none) ([`DESIGN.md`](../DESIGN.md) "Model choice": hidden without a model on disk,
 plain text with one, a select with more, ordered in memory / recently used /
 by name, a "More models" link; Chat's sits in its header and, below 576 px,
 also in the settings panel), the
@@ -127,7 +130,7 @@ names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
 takes the focus and the page scrolls to the top. `#checkpoints/chat`,
-`/speech`, `/music`, `/image` and `/upscale` open the Models screen with that task chosen
+`/speech`, `/music`, `/image`, `/upscale` and `/transcribe` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
@@ -222,7 +225,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Image and Image Enlarge screens. Element ids follow
+Image, Image Enlarge and Transcribe screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -289,6 +292,10 @@ form's first field (a file input or a `hidden` input does not count).
 `.clipDuration(seconds)` ("0:06", at least 0:01), `.excerpt(text, maxChars)`
 (one line, at most 80 characters with "…") and `.playQuietly(player)` (a
 refused autoplay is ignored) serve the two audio screens.
+`.outputSource(output)` (`settings.source`, `{}` without one),
+`.baseName(fileName)` ("photo.jpg" → "photo") and `.jobDetailText(job)` (the
+job's `detail` while it runs, the `progressText` of Music, Image Enlarge and
+Transcribe) serve the screens that name files or word steps alike.
 `webui.taskScreen.advancedSettings(prefix, fields)` serves Music and Image:
 the Advanced number boxes `fields` (`[{key, inputId, isInteger}]`; empty =
 the model's default) and the Random / Fixed seed (`#<prefix>-seed-random`,
@@ -482,45 +489,106 @@ the sizes come from `info`. On the Models screen an entry with `bundled: true`
 shows "Part of the program" and no Download or Delete; `disk_state`
 `unusable` shows the entry's `unusable_message`.
 
-## Picture choice (`client/js/image-choice.js`)
+## Transcribe
 
-Loaded before `image.js` and `enlarge.js`; one implementation for Image
-Enlarge and Image edit.
+Transcribe (`client/js/transcribe.js`, [`DESIGN.md`](../DESIGN.md)
+"Transcribe"): a tile "Transcribe" on Home, the navigation link "Text" and
+the screen `#transcribe`, on the shared task screen (`task` `transcribe`,
+output `kind` `transcript`, `POST /api/transcribe`). The sound is a file
+choice (below, prefix `transcribe`, `uploadPath` `/api/uploads/audio`, no
+paste). A file above 1 GB is refused before it is read. Choosing reads the
+file with `decodeAudioData` of an `OfflineAudioContext` at 16,000 Hz, which
+resamples while it decodes, so the length (`AudioBuffer.duration`) is known
+at once and checked against the model's `limits.seconds_max` before any
+upload (and against a tenth of a second); a file the browser cannot decode
+gets "This sound file cannot be read by this browser. Choose another file.".
+The choice then keeps only one `Float32Array`, per sample the average of all
+channels (only the length for a sound over the limit). Pressing Transcribe
+("Preparing the sound…") clamps the floats to -1..1, multiplies by 32767 and
+writes a 16-bit PCM WAV with the 44-byte header; then "Sending the sound…" and `POST
+/api/uploads/audio`, then `POST /api/transcribe` with `upload`, `name`,
+`language` (only when one is chosen) and `model`. The language select is
+"Detect" (value `''`) and the model's `limits.languages` sorted by `name`; the
+form remembers `language` (a remembered or reused code waits until the
+languages are here). The progress text is the job's `detail`. The result
+shows the file's name, the whole text (read from the output's `url`; a reply
+for an output no longer shown is dropped), the language with ", detected",
+the length, the model and the time taken, and "Part of the speech may be
+missing from this text." when `info.cut_part_count` is above 0; "Copy text"
+uses `webui.copyText`. The focus goes to the text after the job. Reuse
+settings writes the language and selects the model when it is on disk;
+`#transcribe-reuse-note` says that the sound is not kept. A row
+(`tpl-transcript-row`) shows the name, `info.preview` and the length.
 
-`webui.createImageChoice(config)` runs a drop area with the ids
+## File choice (`client/js/file-choice.js`)
+
+Loaded before `image-choice.js` and `transcribe.js`; one implementation of
+choosing, dropping, pasting, reading, refusing, uploading and the guards, for
+the picture choice (Image Enlarge, Image edit) and Transcribe's sound. The
+kind of file comes in through `config`.
+
+`webui.createFileChoice(config)` runs a drop area with the ids
 `<prefix>-drop` (`data-state` `empty` / `chosen`, `data-drop-over` while a
 file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
-`-choose-reason`, `-choice-image`, `-choice-name`, `-choice-size` and
-`-send-status`:
+`-choose-reason`, `-choice-name`, `-choice-size` and `-send-status`:
 
 | `config` key | Holds |
 | --- | --- |
-| `prefix`, `screen` | The id prefix; the screen element that takes drops (a paste counts while it shows) |
-| `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Qwen-Image 2.1") |
-| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
-| Optional: `shapeText(width, height)`, `isAccepting()`, `waitingButtons` | One more refusal ('' when none); drops and pastes are taken only while it is true; more buttons that wait during the upload |
+| `prefix`, `screen`, `uploadPath` | The id prefix; the screen element that takes drops (a paste counts while it shows); the upload route (`/api/uploads`, `/api/uploads/audio`) |
+| `words` | `{waitRead, reading, waitSent, preparing, sending}`: "Wait until the image has been read.", "Reading the image…", "Wait until the image has been sent.", "Preparing the image…", "Sending the image…" (the sound's say "sound") |
+| `read(file)`, `take(item, details)`, `unreadableText(item)` | Reads a file: a promise of its details, rejected when the browser cannot open it; puts the details into the chosen item (only when no newer choice came); the refusal for a file `read` rejected or `take` threw on |
+| `problemText(item)`, `detailText(item)`, `chosenText(item)` | The refusal of a read item ('' when it fits); the line under the name ("640 × 480 → 1280 × 960", "3:12"); the sentence announced after a choice |
+| `isConverted(item)`, `fileToSend(item)` | Whether the upload starts with "Preparing…"; the `Blob` to upload or a promise of it (called inside the upload's promise chain, so a throw ends the upload state and shows in the error area) |
+| Optional: `discard(details)`, `forget(item)`, `takeOutput(item, output)`, `renderChosen(item)`, `sentProblemText(blob)` | Frees the details of a read that a newer choice replaced; frees an item that is replaced; fills an item made from an earlier result (`chooseOutput`); draws the kind's own parts (the preview); a refusal of the converted file before it is sent |
+| Optional: `pasteType`, `isAccepting()`, `waitingButtons` | The file types a paste takes (`/^image\//`; none: no paste); drops and pastes are taken only while it is true; more buttons that wait during the upload |
 | `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
 
-It returns `{choose(file), chooseOutput(kind, output, name), clear(),
-render(), reason(), sourceBody(), chosen(), isUploading()}`. A file is read
+It returns `{choose(file), chooseOutput(kind, output, name), reserve(name),
+fail(serial, text), clear(), render(), reason(), sourceBody(), chosen(),
+isUploading()}`. The chosen item is `{file, output, name, isReading,
+problem}` plus the fields `take` adds. `reason()` is "Wait until … has been
+read." while it is read, then the item's `problem` (a failed read or `fail`),
+then `problemText`; `''` when it fits or nothing is chosen. `reserve(name)`
+shows a file on its way (`words.reading`) and returns a serial;
+`choose(file, serial)`, `chooseOutput(..., serial)` and `fail(serial, text)`
+(the sentence becomes the refusal and is announced) drop a serial that a newer
+choice replaced, and a read that ends after a newer choice is dropped. Only
+drags whose `dataTransfer.types` hold `Files` are taken; a paste into a text
+box whose clipboard also holds `text/plain` is left alone; a choice that ends
+while the area does not take files is not announced and does not move the
+focus. `sourceBody()` resolves `{output: {kind, id}}`, or uploads
+(`words.preparing` / `words.sending` in `-send-status`, the Choose buttons
+waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
+`{upload, name}` (`name` only when the file name is one the server takes for
+display). The shared CSS classes are `file-choice-drop`, `-empty`, `-icon`,
+`-text`, `-chosen`, `-actions` and `-status`.
+
+## Picture choice (`client/js/image-choice.js`)
+
+Loaded before `image.js` and `enlarge.js`; one implementation for Image
+Enlarge and Image edit, on the file choice above.
+
+`webui.createImageChoice(config)` runs the file choice for an image, with
+the preview `<prefix>-choice-image` besides its ids:
+
+| `config` key | Holds |
+| --- | --- |
+| `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
+| `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Qwen-Image 2.1") |
+| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
+| Optional: `shapeText(width, height)`, `isAccepting()`, `waitingButtons` | One more refusal ('' when none); passed on to the file choice |
+| `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
+
+It returns the file choice's object. A file is read
 with `createImageBitmap` (size, and a preview of at most 1024 px drawn into a
 canvas and shown as a `data:` URL, since the page's `img-src` does not allow
 `blob:`); its first bytes decide whether it goes as it is (PNG, a JPEG
 without an Exif orientation other than 1) or as PNG from a canvas (the bitmap
 is already upright). `chooseOutput` takes an earlier result (preview: its
-`url`; nothing is uploaded; no size line without `info.width`). `reserve(name)`
-shows a picture on its way ("Reading the image…") and returns a serial;
-`choose(file, serial)`, `chooseOutput(..., serial)` and `fail(serial, text)`
-(the sentence becomes the refusal and is announced) drop a serial that a newer
-choice replaced. `reason()` is the refusal in the order: "Wait until the image
-has been read." while it is read, the browser cannot open it, file size,
-pixels, `shapeText`; `''` when it fits or nothing is chosen. Only drags whose
-`dataTransfer.types` hold `Files` are taken; a paste into a text box whose
-clipboard also holds `text/plain` is left alone; a choice that ends while the
-area does not take pictures is not announced and does not move the focus. `sourceBody()` resolves
-`{output: {kind, id}}`, or uploads (`POST /api/uploads`, "Preparing the
-image…" / "Sending the image…" in `-send-status`, the Choose buttons waiting
-with "Wait until the image has been sent.") and resolves `{upload, name}`.
+`url`; nothing is uploaded; no size line without `info.width`). `reason()`
+is the refusal in the order: "Wait until the image has been read." while it
+is read, the browser cannot open it, file size, pixels, `shapeText`. A paste
+takes an `image/` file. `sourceBody()` uploads with `POST /api/uploads`.
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
 the screens' own checks (Enlarge again).
 
@@ -529,8 +597,7 @@ the screens' own checks (Enlarge again).
 it, cut at `--compare-wipe` by the range `<prefix>-compare-range`
 (`aria-valuetext` "20% original, 80% <resultWord>"); without `input_url` it
 sets `data-compare="off"` on `<prefix>-compare` and hides
-`<prefix>-compare-control`. Both screens use the shared CSS classes
-`image-choice-drop`, `-empty`, `-icon`, `-text`, `-figure`, `-status` and
+`<prefix>-compare-control`. Both screens use the file choice's CSS classes, `image-choice-figure` and
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
 

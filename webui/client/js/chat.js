@@ -17,7 +17,6 @@
   var PARTIAL_SAVE_MS = 3000;
   var TITLE_MAX_LENGTH = 60;
   var STICK_TO_END_PX = 48;
-  var COPIED_LABEL_MS = 1500;
   var DISABLED_KEY = 'chat';
   var STORAGE_DISABLED_KEY = 'chat-storage';
   var SETTINGS_DISABLED_KEY = 'chat-settings';
@@ -1285,34 +1284,6 @@
 
   // ---------------------------------------------------------------- message actions
 
-  function copyText(button, text) {
-    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
-      ? window.navigator.clipboard.writeText(text)
-      : Promise.reject(new Error('no clipboard'));
-    copied.catch(function () {
-      var helper = document.createElement('textarea');
-      helper.value = text;
-      helper.setAttribute('readonly', '');
-      helper.style.position = 'fixed';
-      helper.style.opacity = '0';
-      document.body.appendChild(helper);
-      helper.select();
-      document.execCommand('copy');
-      helper.remove();
-    }).then(function () {
-      var label = Array.prototype.filter.call(button.childNodes, function (node) {
-        return node.nodeType === window.Node.TEXT_NODE && node.textContent.trim();
-      })[0];
-      if (label) {
-        label.textContent = ' Copied';
-        window.setTimeout(function () {
-          label.textContent = ' Copy';
-        }, COPIED_LABEL_MS);
-      }
-      webui.announce('Copied.');
-    });
-  }
-
   function findMessage(conversation, messageId) {
     return conversation.messages.filter(function (message) {
       return message.id === messageId;
@@ -1329,7 +1300,7 @@
       var codeBlock = button.closest('.code-block');
       var code = codeBlock ? codeBlock.querySelector('code') : null;
       if (code) {
-        copyText(button, code.textContent);
+        webui.copyText(button, code.textContent);
       }
       return;
     }
@@ -1340,7 +1311,7 @@
       return;
     }
     if (action === 'copy') {
-      copyText(button, answerText(message));
+      webui.copyText(button, answerText(message));
     } else if (action === 'edit' && !activeRequest) {
       message.isEditing = true;
       updateMessageElement(element, message);

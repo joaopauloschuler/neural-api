@@ -469,7 +469,8 @@
 
   // settings.source of an edited image: {kind: 'upload', name} or {kind: 'image' | 'upscale', id}; null otherwise.
   function editSource(output) {
-    return (output.settings && output.settings.source) || null;
+    var source = webui.taskScreen.outputSource(output);
+    return source.kind ? source : null;
   }
 
   // "Edited from photo.jpg".

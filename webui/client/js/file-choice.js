@@ -1,0 +1,298 @@
+/*
+ * file-choice.js -- the file a task starts from, shared by the picture choice
+ * (image-choice.js: Image Enlarge, Image edit) and the sound choice of
+ * Transcribe: one file chosen by button, drop or paste (or an earlier result),
+ * read in the page, checked, converted when needed and uploaded, with the
+ * guards against a second choice during an upload and against late reads.
+ * See docs/CLIENT.md "File choice".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+
+  // Control characters and text-direction marks the server refuses in a name (IsWebUIDisplayText).
+  var BAD_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+  // The file name as the server takes it for display (1 to 255 characters), else ''.
+  function displayName(fileName) {
+    var name = Array.from((fileName || '').trim()).slice(0, 255).join('');
+    return BAD_NAME_CHARS.test(name) ? '' : name;
+  }
+
+  // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
+  // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
+  function createFileChoice(config) {
+    var prefix = config.prefix;
+    var words = config.words;
+    var drop = byId(prefix + '-drop');
+    var fileInput = byId(prefix + '-file');
+    var chooseButton = byId(prefix + '-choose');
+    var chooseOtherButton = byId(prefix + '-choose-other');
+    var sendStatus = byId(prefix + '-send-status');
+    var waitingButtons = [chooseButton, chooseOtherButton].concat(config.waitingButtons || []);
+    // {file, output ({kind, id} of an earlier result, no file), name, isReading, problem}
+    // plus the fields the kind's read() gives (take()).
+    var chosen = null;
+    var chooseSerial = 0;
+    var isUploading = false;
+
+    function isAccepting() {
+      return !config.screen.hidden && (!config.isAccepting || config.isAccepting());
+    }
+
+    // The refusal for the chosen file; '' when it can go or none is chosen.
+    function reason() {
+      if (!chosen) {
+        return '';
+      }
+      if (chosen.isReading) {
+        return words.waitRead;
+      }
+      return chosen.problem || config.problemText(chosen);
+    }
+
+    function render() {
+      drop.setAttribute('data-state', chosen ? 'chosen' : 'empty');
+      if (config.renderChosen) {
+        config.renderChosen(chosen);
+      }
+      if (!chosen) {
+        return;
+      }
+      webui.setTextIfChanged(byId(prefix + '-choice-name'), chosen.name);
+      webui.setTextIfChanged(byId(prefix + '-choice-size'), chosen.isReading ? words.reading
+        : chosen.problem ? '' : config.detailText(chosen));
+    }
+
+    function newItem(file, name, isReading) {
+      return { file: file, output: null, name: name, isReading: isReading, problem: '' };
+    }
+
+    function setChosen(item) {
+      if (chosen && config.forget) {
+        config.forget(chosen);
+      }
+      chosen = item;
+    }
+
+    // While the chosen file is on its way, the choice stays: the Choose buttons wait.
+    function setUploading(isOn) {
+      isUploading = isOn;
+      waitingButtons.forEach(function (button) {
+        webui.setDisabledReason(button, 'uploading', isOn ? words.waitSent : null);
+      });
+    }
+
+    // The choice is made: the screen checks its form, the sentence is spoken, the focus goes on.
+    function settle(item, wasChooseFocused) {
+      render();
+      config.onChange();
+      if (!isAccepting()) {
+        return;
+      }
+      webui.announce(reason() || config.chosenText(item));
+      if (wasChooseFocused || document.activeElement === document.body) {
+        config.focusAfterChoice().focus();
+      }
+    }
+
+    function isStale(reservedSerial) {
+      return reservedSerial !== undefined && reservedSerial !== chooseSerial;
+    }
+
+    // reservedSerial: from reserve(); the file is dropped when another choice came meanwhile.
+    function choose(file, reservedSerial) {
+      if (!file || isUploading || isStale(reservedSerial)) {
+        return;
+      }
+      var serial = chooseSerial + 1;
+      chooseSerial = serial;
+      setChosen(newItem(file, displayName(file.name), true));
+      var wasChooseFocused = document.activeElement === chooseButton || document.activeElement === chooseOtherButton;
+      render();
+      config.onChange();
+      var item = chosen;
+      // A read the browser refuses, or a take that throws, makes the file unreadable.
+      config.read(file).then(function (details) {
+        if (serial !== chooseSerial) {
+          if (config.discard) {
+            config.discard(details);
+          }
+          return;
+        }
+        config.take(item, details);
+      }).catch(function (error) {
+        if (serial === chooseSerial) {
+          window.console.error('File choice: the file could not be read', error);
+          item.problem = config.unreadableText(item);
+        }
+      }).then(function () {
+        if (serial !== chooseSerial) {
+          return;
+        }
+        item.isReading = false;
+        settle(item, wasChooseFocused);
+      });
+    }
+
+    // A file on its way (Reuse settings reads it from the server): shown as being read;
+    // returns the serial to pass to choose, chooseOutput or fail, 0 while an upload runs.
+    function reserve(name) {
+      if (isUploading) {
+        return 0;
+      }
+      chooseSerial += 1;
+      setChosen(newItem(null, name, true));
+      render();
+      config.onChange();
+      return chooseSerial;
+    }
+
+    // The reserved file could not be had: the sentence shows as its refusal and is spoken.
+    function fail(reservedSerial, text) {
+      if (isStale(reservedSerial) || !chosen) {
+        return;
+      }
+      chosen.isReading = false;
+      chosen.problem = text;
+      render();
+      config.onChange();
+      webui.announce(text);
+    }
+
+    // An earlier result as the file: the server copies it, nothing is uploaded.
+    function chooseOutput(kind, output, name, reservedSerial) {
+      if (isUploading || isStale(reservedSerial)) {
+        return;
+      }
+      chooseSerial += 1;
+      var item = newItem(null, name, false);
+      item.output = { kind: kind, id: output.id };
+      setChosen(item);
+      config.takeOutput(item, output);
+      render();
+      config.onChange();
+    }
+
+    function clear() {
+      if (isUploading) {
+        return;
+      }
+      chooseSerial += 1;
+      setChosen(null);
+      render();
+      config.onChange();
+    }
+
+    function showSendStatus(text) {
+      webui.setTextIfChanged(sendStatus, text);
+    }
+
+    // The source fields of the request: {output} of a result, else the upload of the file.
+    function sourceBody() {
+      var item = chosen;
+      if (item.output) {
+        return Promise.resolve({ output: { kind: item.output.kind, id: item.output.id } });
+      }
+      setUploading(true);
+      showSendStatus(config.isConverted(item) ? words.preparing : words.sending);
+      // fileToSend runs inside the chain, so a throw still ends the upload state below.
+      return Promise.resolve(item).then(config.fileToSend).then(function (blob) {
+        var problem = config.sentProblemText ? config.sentProblemText(blob) : '';
+        if (problem) {
+          throw new Error(problem);
+        }
+        showSendStatus(words.sending);
+        return webui.api.postFile(config.uploadPath, blob, { timeoutMs: 0 });
+      }).then(function (reply) {
+        var body = { upload: reply.upload.id };
+        if (item.name) {
+          body.name = item.name;
+        }
+        return body;
+      }).finally(function () {
+        setUploading(false);
+        showSendStatus('');
+      });
+    }
+
+    chooseButton.addEventListener('click', function () {
+      fileInput.click();
+    });
+    chooseOtherButton.addEventListener('click', function () {
+      fileInput.click();
+    });
+    fileInput.addEventListener('change', function () {
+      choose(fileInput.files[0]);
+      fileInput.value = '';
+    });
+    // Only a dragged file is taken; dragged text still goes into a text box.
+    function isFileDrag(event) {
+      return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
+    }
+
+    // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
+    ['dragenter', 'dragover'].forEach(function (eventName) {
+      config.screen.addEventListener(eventName, function (event) {
+        if (isAccepting() && isFileDrag(event)) {
+          event.preventDefault();
+          drop.setAttribute('data-drop-over', 'true');
+        }
+      });
+    });
+    config.screen.addEventListener('dragleave', function (event) {
+      if (!event.relatedTarget || !config.screen.contains(event.relatedTarget)) {
+        drop.removeAttribute('data-drop-over');
+      }
+    });
+    config.screen.addEventListener('drop', function (event) {
+      drop.removeAttribute('data-drop-over');
+      if (isAccepting() && isFileDrag(event)) {
+        event.preventDefault();
+        choose(event.dataTransfer.files[0]);
+      }
+    });
+    // A pasted file of config.pasteType while the screen shows.
+    if (config.pasteType) {
+      document.addEventListener('paste', function (event) {
+        if (!isAccepting() || !event.clipboardData) {
+          return;
+        }
+        // Text pasted into a text box stays text, even when the clipboard also holds a file.
+        var target = event.target;
+        var isTextTarget = target && (target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(target.tagName));
+        if (isTextTarget && Array.prototype.indexOf.call(event.clipboardData.types || [], 'text/plain') >= 0) {
+          return;
+        }
+        var file = Array.prototype.filter.call(event.clipboardData.files || [], function (item) {
+          return config.pasteType.test(item.type);
+        })[0];
+        if (file) {
+          event.preventDefault();
+          choose(file);
+        }
+      });
+    }
+
+    return {
+      choose: choose,
+      chooseOutput: chooseOutput,
+      reserve: reserve,
+      fail: fail,
+      clear: clear,
+      render: render,
+      reason: reason,
+      sourceBody: sourceBody,
+      chosen: function () {
+        return chosen;
+      },
+      isUploading: function () {
+        return isUploading;
+      }
+    };
+  }
+
+  webui.createFileChoice = createFileChoice;
+})();

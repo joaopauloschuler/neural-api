@@ -7,31 +7,36 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale'];
-  var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge' };
-  var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge' };
+  var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe'];
+  var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
+    transcribe: 'transcribe' };
+  var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
+    transcribe: 'Transcribe' };
   var MISSING_TITLE = {
     chat: 'Chat needs a model',
     speech: 'Speak needs a voice model',
     music: 'Music needs a model',
-    image: 'Image needs a model'
+    image: 'Image needs a model',
+    transcribe: 'Transcribe needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
   // memory; Image Enlarge has one model and no settings.
-  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image'];
+  var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
     chat: { button: 'chat-send', label: 'Send' },
     speech: { button: 'speak-submit', label: 'Speak' },
     music: { button: 'music-submit', label: 'Generate' },
     image: { button: 'image-submit', label: 'Generate' },
-    upscale: { button: 'enlarge-submit', label: 'Enlarge' }
+    upscale: { button: 'enlarge-submit', label: 'Enlarge' },
+    transcribe: { button: 'transcribe-submit', label: 'Transcribe' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
   var RECENT_PREFIX = 'webui.checkpoint.recent.';
   var RECENT_COUNT = 5;
   // The word for the task's models in "Choose another chat model".
-  var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge' };
+  var TASK_WORD = { chat: 'chat', speech: 'voice', music: 'music', image: 'image', upscale: 'image enlarge',
+    transcribe: 'transcription' };
   var UNLOAD_WAIT_MS = 10 * 60 * 1000;
   // Below this many bytes on disk a count would read "0 MB".
   var HALF_MB = 512 * 1024;

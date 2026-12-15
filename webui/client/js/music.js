@@ -132,9 +132,7 @@
     phaseRules: PHASE_RULES,
     // The server's words: each step ("6 of 10 seconds of music made"), a rebuild
     // ("Preparing the model for this request") and the end ("Finishing the clip").
-    progressText: function (job) {
-      return job.state === 'running' ? job.detail || '' : '';
-    },
+    progressText: webui.taskScreen.jobDetailText,
     readForm: readForm,
     writeForm: writeForm,
     validate: validate,

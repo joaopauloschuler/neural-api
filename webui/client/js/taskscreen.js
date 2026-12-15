@@ -751,6 +751,22 @@
     return seconds < 0.5 ? 'took under 1 s' : 'took ' + webui.formatDuration(seconds * 1000);
   }
 
+  // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
+  // or {kind: 'image' | 'upscale', id}; {} when it has none.
+  function outputSource(output) {
+    return (output.settings && output.settings.source) || {};
+  }
+
+  // A file name without its extension: "photo.jpg" -> "photo".
+  function baseName(fileName) {
+    return fileName.replace(/\.[^.]*$/, '');
+  }
+
+  // The progress text of a job whose server words each step in its detail.
+  function jobDetailText(job) {
+    return job.state === 'running' ? job.detail || '' : '';
+  }
+
   // ------------------------------------------------------------ audio helpers
 
   // "0:06" for a clip of seconds (at least 0:01 for a clip that exists).
@@ -791,6 +807,9 @@
     audioClipRow: audioClipRow,
     excerpt: excerpt,
     tookText: tookText,
+    outputSource: outputSource,
+    baseName: baseName,
+    jobDetailText: jobDetailText,
     playQuietly: playQuietly
   };
 })();

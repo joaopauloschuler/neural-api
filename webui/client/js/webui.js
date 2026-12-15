@@ -274,6 +274,41 @@
     }, 50);
   }
 
+  var COPIED_LABEL_MS = 1500;
+
+  // Copies text to the clipboard (a hidden text box where the Clipboard API refuses); the
+  // button's text label reads "Copied" for a moment and "Copied." is announced.
+  function copyText(button, text) {
+    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
+      ? window.navigator.clipboard.writeText(text)
+      : Promise.reject(new Error('no clipboard'));
+    return copied.catch(function () {
+      var helper = document.createElement('textarea');
+      helper.value = text;
+      helper.setAttribute('readonly', '');
+      helper.style.position = 'fixed';
+      helper.style.opacity = '0';
+      document.body.appendChild(helper);
+      helper.select();
+      document.execCommand('copy');
+      helper.remove();
+    }).then(function () {
+      var label = Array.prototype.filter.call(button.childNodes, function (node) {
+        return node.nodeType === window.Node.TEXT_NODE && node.textContent.trim();
+      })[0];
+      if (label) {
+        if (!button.hasAttribute('data-copy-label')) {
+          button.setAttribute('data-copy-label', label.textContent);
+        }
+        label.textContent = ' Copied';
+        window.setTimeout(function () {
+          label.textContent = button.getAttribute('data-copy-label');
+        }, COPIED_LABEL_MS);
+      }
+      announce('Copied.');
+    });
+  }
+
   var alertTimers = new WeakMap();
 
   // Text of a role="alert" element, spoken on every call: emptied first, the
@@ -448,6 +483,7 @@
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
+  webui.copyText = copyText;
   webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;
 
@@ -651,7 +687,7 @@
   // The screen hash a job belongs to: downloads and freeing memory to Models.
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
-    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge'
+    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe'
   };
 
   // A download goes to its model's pane (#checkpoints/<task>/<id>) once the store knows the entry.

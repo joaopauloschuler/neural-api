@@ -10,7 +10,7 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All seven screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | All eight screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
@@ -19,8 +19,9 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js` | The shared part of Speak, Music, Image and Image Enlarge (`webui.createTaskScreen`), the Speak, Music, Image and Image Enlarge screens; see `docs/CLIENT.md` "Task screens" |
-| `client/js/image-choice.js` | The picture a task starts from (choose, drop, paste, an earlier result; checks, PNG conversion, upload) and the before / after view, shared by Image Enlarge and Image edit; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge and Transcribe (`webui.createTaskScreen`), and those five screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge and Image edit; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -35,7 +36,7 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-The five `.home-tile` elements are fixed, not repeated: keep them, set their state.
+The six `.home-tile` elements are fixed, not repeated: keep them, set their state.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -45,7 +46,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 
@@ -63,7 +64,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
@@ -72,6 +73,7 @@ The item id goes in the attribute named in the table.
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
 | `tpl-enlarge-card` | `#enlarge-gallery` | `data-image-id` |
+| `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
 | `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
 | `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
 
@@ -86,7 +88,8 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`; "Enlarge again" has
+`#image-submit-reason`, `#enlarge-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
+`#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the two "Edit" buttons of a result `#image-edit-reason`
 and `#enlarge-edit-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
@@ -113,7 +116,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#transcribe`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -175,7 +178,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 ## Home (`#screen-home`)
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
-`#home-tile-image`, `#home-tile-enlarge` are links to the screens. `data-state` on each tile:
+`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-transcribe` are links to the screens. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
@@ -241,8 +244,8 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music and Image
-(Image Enlarge has one model and no choice, no swap note), the models of
+Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music, Image and
+Transcribe (Image Enlarge has one model and no choice, no swap note), the models of
 the task on disk; `hidden` while none is. `data-state="one"`: a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -253,7 +256,7 @@ other models on disk by name. With more than eight options they sit in two
 link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
 beside it; the select never holds such an option. Chat keeps the choice in
 its header; Speak, Music and Image show it above Advanced (Speak: below Speed,
-labelled "Voice model"). Below 576 px the Chat header has no room for the
+labelled "Voice model"; Transcribe: below Language). Below 576 px the Chat header has no room for the
 link: the settings panel then shows `#chat-settings-checkpoint-choice`, a
 "Model" choice with the same options and the link (one implementation, two
 places; the link closes the panel).
@@ -457,7 +460,7 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 | Element | Shows / sends |
 | --- | --- |
 | `#image-picture` | Above the description, `hidden` unless the chosen model can edit. Label "Start from an image (optional)" |
-| `#image-drop` | The drop area of Image Enlarge (`data-state` `empty` / `chosen`, the same shared classes `image-choice-*` and behaviour): "Drop an image here, or paste one.", `#image-choose` "Choose an image" (hidden `#image-file`); a file dropped on the screen or pasted while editing is offered is chosen. `chosen`: preview `#image-choice-image`, name `#image-choice-name`, `#image-choice-size` "640 × 480 → 1184 × 896" (the edited size from `limits.edit`; "Reading the image…" meanwhile), `#image-choose-other` "Choose another image" and `#image-choice-remove` "Remove the image" (back to a new picture; the focus goes to "Choose an image"). Only a dragged file is taken (dragged text still goes into a text box); a paste into a text box while the clipboard also holds text stays text. While the file is sent the three buttons wait with "Wait until the image has been sent." (`#image-choose-reason`). After a choice by a button the focus goes to Edit, to the description while it is empty, to "Choose another image" when the image is refused |
+| `#image-drop` | The drop area of Image Enlarge (`data-state` `empty` / `chosen`, the same shared classes `file-choice-*` and behaviour): "Drop an image here, or paste one.", `#image-choose` "Choose an image" (hidden `#image-file`); a file dropped on the screen or pasted while editing is offered is chosen. `chosen`: preview `#image-choice-image`, name `#image-choice-name`, `#image-choice-size` "640 × 480 → 1184 × 896" (the edited size from `limits.edit`; "Reading the image…" meanwhile), `#image-choose-other` "Choose another image" and `#image-choice-remove` "Remove the image" (back to a new picture; the focus goes to "Choose an image"). Only a dragged file is taken (dragged text still goes into a text box); a paste into a text box while the clipboard also holds text stays text. While the file is sent the three buttons wait with "Wait until the image has been sent." (`#image-choose-reason`). After a choice by a button the focus goes to Edit, to the description while it is empty, to "Choose another image" when the image is refused |
 | `#image-prompt` and its label | Label "What to change" in `edit` mode ("Describe the image" in `draw`); placeholder "For example: Make the red ball blue (Ctrl+Enter edits)" |
 | `#image-size`, `#image-sampler-box` | `data-show-mode="draw"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
 | `#image-steps` | Placeholder `defaults.edit_steps` (40) while editing, `defaults.steps` otherwise. Advanced is otherwise as for a new image |
@@ -478,7 +481,7 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 ## Image Enlarge (`#screen-enlarge`)
 
 No settings: choose an image, press Enlarge. The screen title and the Home
-tile say "Image Enlarge"; the navigation link says "Enlarge" (seven links fit
+tile say "Image Enlarge"; the navigation link says "Enlarge" (eight links fit
 the phone tab bar only with short words).
 
 | Element | Shows / sends |
@@ -518,40 +521,47 @@ the Image screen's "Enlarge" (`#image-enlarge`, reason in
 A Models row of an unusable entry is not "On this computer", and the
 "Download size" filter leaves models that are part of the program in the list.
 
-## Transcribe (planned)
+## Transcribe (`#screen-transcribe`)
 
-Planned; the server part is done (`POST /api/uploads/audio`, `POST
-/api/transcribe`, see [`docs/API.md`](docs/API.md#transcribe)), the screen is
-not built yet. One screen like Image Enlarge: choose a sound file, press
-Transcribe, read the text. The Home tile says "Transcribe" with "Turn speech
-into text."; the navigation link says "Transcribe".
+One screen like Image Enlarge, with a language and a model choice: choose a
+sound file, press Transcribe, read the text. The server part is
+`POST /api/uploads/audio` and `POST /api/transcribe`
+([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
+say "Transcribe" (tile text "Turn speech into text."); the navigation link
+says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
+"Save text" (eight links fit the phone tab bar only with short words:
+"Transcribe" needs about 58 px, a phone tab has 40 to 45 px).
 
-The words:
+| Element | Shows / sends |
+| --- | --- |
+| `#transcribe-checkpoint-panel` | The checkpoint panel; missing title "Transcribe needs a model", link "Choose another transcription model" |
+| `#transcribe-drop` | The drop area of the file choice (`data-state` `empty` / `chosen`, classes `file-choice-*`), labelled "Sound file". `empty`: "Drop a sound file here." and `#transcribe-choose` "Choose a sound file" (opens the hidden `#transcribe-file`, `accept` audio and video files). A file dropped anywhere on the screen is chosen too; there is no paste. `chosen`: the name `#transcribe-choice-name`, the length `#transcribe-choice-size` ("3:12", rounded up as in the refusal; "Reading the sound…" while the browser decodes it, resamples it to 16 kHz and averages its channels) and the text button `#transcribe-choose-other` "Choose another sound file". After a choice by a Choose button the focus goes to Transcribe (to "Choose another sound file" when Transcribe is disabled) and "interview.m4a: 3 min 12 s of sound." (or the refusal) is announced. While the sound is sent both Choose buttons wait with "Wait until the sound has been sent." (`#transcribe-choose-reason`) |
+| `#transcribe-reuse-note` | After Reuse settings while no file is chosen: "The sound itself is not kept: choose the sound file again." (before it "The model of this text is not on this computer; the model was left as it is." when that is so); also announced; `hidden` again at the next choice or Transcribe |
+| `#transcribe-send-status` | `role="status"`: "Preparing the sound…" while the page builds the WAV of the sound it decoded at the choice, "Sending the sound…" during `POST /api/uploads/audio`; empty otherwise |
+| `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "Detect picks the language from the first 30 seconds." |
+| `#transcribe-checkpoint-choice`, `#transcribe-checkpoint-select` | The model choice ("Model: Whisper Base" with one model on disk), "More models" to `#checkpoints/transcribe` |
+| `#transcribe-memory-warning`, `#transcribe-swap-note` | As on the other screens ("... Transcribe first replaces it with Whisper Base, ...") |
+| `#transcribe-submit`, `#transcribe-stop`, `#transcribe-submit-reason` | "Transcribe" / "Stop". Reasons: "Choose a sound file first."; "Wait until the sound has been read."; "This sound file cannot be read by this browser. Choose another file."; above 1 GB, before the file is read: "This file is larger than 1.0 GB; this program takes recordings up to 10:00. Choose a shorter recording, or save only its sound."; before any upload, over `limits.seconds_max`: "This recording is 10:01 long; this program takes at most 10:00. Choose a shorter recording, or cut this one first." (the length rounded up, so it never reads as the limit); under a tenth of a second the server's "This sound file holds no sound, or less than a tenth of a second. Choose another file." |
+| `#transcribe-progress`, `#transcribe-loading-name`, `#transcribe-phase-log`, `#transcribe-phase-details` | Loading, as the other task screens |
+| `#transcribe-progress-text`, `#transcribe-progress-eta`, `#transcribe-progress-bar` | The job's detail: "Reading the sound", "Part 2 of 7", "Saving the text" (the live region); "Starts after Image · cat (about 40 s left)" while it waits; elapsed time and ETA (not live); fraction |
+| `#transcribe-error`, `#transcribe-error-title`, `#transcribe-error-text` | "The sound was not transcribed." and the server's sentence (an upload or request refusal, a failed job, lost contact, a restarted program) |
+| `#transcribe-result-empty` | "Your text appears here." while there is no text |
+| `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0 |
+| `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
+| `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on this computer, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from this computer.') |
+| `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
+| `#transcribe-recent-note`, `#transcribe-recent-more` | "This computer keeps your newest 200 texts; older ones are deleted automatically. The sound files are not kept." and Show more |
 
-- Drop area: "Drop a sound file here." and "Choose a sound file"; after a
-  choice its name and length ("interview.m4a · 3:12"), and "Choose another
-  sound file". While the page converts and sends it: "Preparing the
-  sound…", "Sending the sound…".
-- "Language": "Detect" first (the default), then the model's languages by
-  name ("English", "Portuguese", ...); one hint: "Detect picks the language
-  from the first 30 seconds."
-- Button "Transcribe" / "Stop". Reasons: "Choose a sound file first.";
-  "This sound file cannot be read by this browser. Choose another file.";
-  over the length limit, before any upload: "This recording is 12:05 long;
-  this program takes at most 10:00. Choose a shorter recording, or cut this
-  one first."
-- Progress: "Reading the sound", "Part 2 of 7", "Saving the text", with the
-  time left as the other screens.
-- Error title: "The sound was not transcribed." and the server's sentence.
-- Empty result: "Your text appears here." Result: the text, selectable, then
-  "English, detected · 3:12 · took 1 min" and the buttons "Copy text",
-  "Save text" (file "<name>.txt"), "Delete" (asks: "Delete this text?").
-- When the text is empty: "No speech was found in this sound."
-- "Recent texts": cards with the file name, the start of the text and the
-  length; "This computer keeps your newest 200 texts; older ones are deleted
-  automatically." The sound itself is not kept: "Reuse settings" sets the
-  model and the language only.
-- Missing model title: "Transcribe needs a model".
+Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
+name (`data-field="name"`), the start of the text (`preview`, the server's
+`info.preview`, cut by CSS to two lines; "No speech was found in this
+sound." when empty) and the length (`duration`, "3:12"); then
+`data-action="download"` ("Save text") and `delete`. Announcements: "The text
+is ready.", "Stopped.", "Text deleted.", the failure title and sentence. The
+focus goes to the text after the job, to Stop after Transcribe. Formats: the
+page decodes the file in the browser (`decodeAudioData`: MP3, M4A, OGG, WebM,
+FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
+16-bit WAV only.
 
 ## Checkpoints (`#screen-checkpoints`)
 
@@ -564,7 +574,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Transcribe", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -768,7 +778,7 @@ screen opens from another screen, not on a move inside it.
   model choice marks the one in memory with " (in memory)". Home tiles keep
   "Needs a download" / "Ready" / "Downloading · 42%".
 - "Memory", not "RAM". "Part 3 of 7", not file names. "Reading the model
-  (part 1 of 3)", not network names. "Recent images", "Recent clips".
+  (part 1 of 3)", not network names. "Recent images", "Recent clips", "Recent texts".
 - Queued text starts with a capital: "Starts after Image · cat", "Starts soon".
 - A licence line is the catalogue's whole sentence, shown only when there is one.
 - Each Advanced field has one short hint under it, tied by `aria-describedby`.

@@ -1251,8 +1251,8 @@ Press Transcribe again, or choose another model." (the upload's path is
 replaced by "the sound file" in the reason); a damaged model "<name> could not be loaded (<reason>). ..." as the
 other features.
 
-**What the page must do** (the screen part is planned in
-[`../DESIGN.md`](../DESIGN.md#transcribe-planned)):
+**What the page must do** (the screen is in
+[`../DESIGN.md`](../DESIGN.md#transcribe-screen-transcribe), "Transcribe"):
 
 1. Add `transcribe` to the task lists of the page (`client/js/checkpoints.js`
    `TASKS` and the Models screen's counts and labels: "Transcribe", "Turn
@@ -1269,10 +1269,11 @@ other features.
    bytes: tag 1, 1 channel, 16000, 32000, 2, 16; `data`, size). A file the
    browser cannot decode: say so before sending ("This sound file cannot be
    read by this browser. Choose another file.").
-4. Check the length before sending: longer than `seconds_max` → the
-   server's sentence ("This recording is ... long; this program takes at most
-   10 minutes. Choose a shorter recording, or cut this one first."), no
-   upload. Show the length beside the file name.
+4. Check the length before sending: longer than `seconds_max` → the page's
+   own sentence in clock form, the length rounded up ("This recording is 10:01
+   long; this program takes at most 10:00. Choose a shorter recording, or cut
+   this one first."), no upload. Show the length beside the file name, in the
+   same form.
 5. `POST /api/uploads/audio` with `Content-Type: application/octet-stream`,
    then `POST /api/transcribe` with the upload id, the original file name as
    `name`, `language` when one is chosen, and `model`.

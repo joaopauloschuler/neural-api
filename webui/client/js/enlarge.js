@@ -63,10 +63,7 @@
 
   // ------------------------------------------------------------ results
 
-  // settings.source of an output: {kind: 'upload', name} or {kind: 'image' | 'upscale', id}.
-  function outputSource(output) {
-    return (output.settings && output.settings.source) || {};
-  }
+  var outputSource = webui.taskScreen.outputSource;
 
   function sourceName(output) {
     var source = outputSource(output);
@@ -79,7 +76,7 @@
   // "photo.jpg" -> "photo-enlarged.png".
   function fileName(output) {
     var source = outputSource(output);
-    var base = source.kind === 'upload' && source.name ? source.name.replace(/\.[^.]*$/, '') : '';
+    var base = source.kind === 'upload' && source.name ? webui.taskScreen.baseName(source.name) : '';
     return (base || 'enlarged-' + output.id) + (base ? '-enlarged' : '') + '.png';
   }
 
@@ -194,9 +191,7 @@
     },
     fileName: fileName,
     // "Reading the image", "Enlarging part 12 of 48", "Saving the image".
-    progressText: function (job) {
-      return job.state === 'running' ? job.detail || '' : '';
-    },
+    progressText: webui.taskScreen.jobDetailText,
     readForm: function () {
       return {};
     },

@@ -1,9 +1,9 @@
 /*
  * image-choice.js -- the picture a task starts from, shared by Image Enlarge
- * and the Image screen's editing: one image chosen (button, drop or paste) or
- * an earlier result, read in the page, checked against the limits, converted
- * to PNG when needed and sent with POST /api/uploads; and the before / after
- * view of a result with its original. See docs/CLIENT.md "Picture choice".
+ * and the Image screen's editing: the file choice of file-choice.js for an
+ * image (read in the page, checked against the limits, converted to PNG when
+ * needed, sent with POST /api/uploads); and the before / after view of a
+ * result with its original. See docs/CLIENT.md "Picture choice".
  */
 (function () {
   'use strict';
@@ -16,8 +16,6 @@
   var EXIF_SEARCH_BYTES = 64 * 1024;
   var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
   var JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
-  // Control characters and text-direction marks the server refuses in a name (IsWebUIDisplayText).
-  var BAD_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
   // ------------------------------------------------------------ words
 
@@ -48,12 +46,6 @@
     return limits && bytes > limits.upload_bytes_max ? 'This file is larger than ' +
       webui.formatBytes(limits.upload_bytes_max) + '; ' + limits.taker + ' takes files up to that size.' +
       ' Choose a smaller image, for example one saved as JPEG.' : '';
-  }
-
-  // The file name as the server takes it for display (1 to 255 characters), else ''.
-  function displayName(fileName) {
-    var name = Array.from((fileName || '').trim()).slice(0, 255).join('');
-    return BAD_NAME_CHARS.test(name) ? '' : name;
   }
 
   // ------------------------------------------------------------ reading a file
@@ -132,40 +124,10 @@
 
   // ------------------------------------------------------------ the choice
 
-  // config: see docs/CLIENT.md "Picture choice"; ids are <prefix>-drop, -file, -choose,
-  // -choose-other, -choose-reason, -choice-image, -choice-name, -choice-size, -send-status.
+  // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
+  // and <prefix>-choice-image, the preview.
   function createImageChoice(config) {
-    var prefix = config.prefix;
-    var drop = byId(prefix + '-drop');
-    var fileInput = byId(prefix + '-file');
-    var chooseButton = byId(prefix + '-choose');
-    var chooseOtherButton = byId(prefix + '-choose-other');
-    var choiceImage = byId(prefix + '-choice-image');
-    var sendStatus = byId(prefix + '-send-status');
-    var waitingButtons = [chooseButton, chooseOtherButton].concat(config.waitingButtons || []);
-    // {file, output ({kind, id} of an earlier result, no file), name, width, height,
-    // bitmap (only while a PNG conversion needs it), isSentAsIs, isReading, problem}.
-    var chosen = null;
-    var chooseSerial = 0;
-    var isUploading = false;
-
-    function isAccepting() {
-      return !config.screen.hidden && (!config.isAccepting || config.isAccepting());
-    }
-
-    // The refusal for the chosen picture; '' when it can go or none is chosen.
-    function pictureReason() {
-      if (!chosen) {
-        return '';
-      }
-      if (chosen.isReading) {
-        return 'Wait until the image has been read.';
-      }
-      var limits = config.limits();
-      return chosen.problem || tooManyBytesText(chosen.file && chosen.isSentAsIs ? chosen.file.size : 0, limits) ||
-        tooLargeText(chosen.width, chosen.height, limits) ||
-        (config.shapeText ? config.shapeText(chosen.width, chosen.height) : '');
-    }
+    var choiceImage = byId(config.prefix + '-choice-image');
 
     function resultSizeText(width, height) {
       var result = config.resultSize(width, height);
@@ -175,256 +137,95 @@
       return result ? sizeText(width, height) + ' → ' + sizeText(result.width, result.height) : sizeText(width, height);
     }
 
-    function render() {
-      drop.setAttribute('data-state', chosen ? 'chosen' : 'empty');
-      if (!chosen) {
-        choiceImage.removeAttribute('src');
-        return;
-      }
-      if (chosen.isReading || chosen.problem) {
-        choiceImage.removeAttribute('src');
-      }
-      choiceImage.alt = chosen.name ? 'Chosen image: ' + chosen.name : 'Chosen image';
-      webui.setTextIfChanged(byId(prefix + '-choice-name'), chosen.name);
-      webui.setTextIfChanged(byId(prefix + '-choice-size'), chosen.isReading ? 'Reading the image…'
-        : chosen.problem ? '' : resultSizeText(chosen.width, chosen.height));
-    }
-
-    function forgetChosen() {
-      if (chosen && chosen.bitmap) {
-        chosen.bitmap.close();
-      }
-      chosen = null;
-    }
-
-    // While the chosen file is on its way, the choice stays: the Choose buttons wait.
-    function setUploading(isOn) {
-      isUploading = isOn;
-      waitingButtons.forEach(function (button) {
-        webui.setDisabledReason(button, 'uploading', isOn ? 'Wait until the image has been sent.' : null);
-      });
-    }
-
-    // The choice is made: the screen checks its form, the sentence is spoken, the focus goes on.
-    function settle(image, wasChooseFocused) {
-      render();
-      config.onChange();
-      if (!isAccepting()) {
-        return;
-      }
-      var reason = pictureReason();
-      var result = config.resultSize(image.width, image.height);
-      webui.announce(reason || (image.name ? image.name + ': ' : '') + sizeText(image.width, image.height) +
-        ' pixels' + (result ? ', ' + config.resultWords + ' ' + sizeText(result.width, result.height) : '') + '.');
-      if (wasChooseFocused || document.activeElement === document.body) {
-        config.focusAfterChoice().focus();
+    // An item's image fields: width, height, isSentAsIs, and bitmap (kept only while a PNG
+    // conversion needs it; closed here when the item is replaced).
+    function forgetBitmap(item) {
+      if (item.bitmap) {
+        item.bitmap.close();
+        item.bitmap = null;
       }
     }
 
-    // reservedSerial: from reserve(); the file is dropped when another choice came meanwhile.
-    function choose(file, reservedSerial) {
-      if (!file || isUploading || isStale(reservedSerial)) {
-        return;
-      }
-      var serial = chooseSerial + 1;
-      chooseSerial = serial;
-      forgetChosen();
-      chosen = { file: file, output: null, name: displayName(file.name), width: 0, height: 0, bitmap: null,
-        isSentAsIs: false, isReading: true, problem: '' };
-      var wasChooseFocused = document.activeElement === chooseButton || document.activeElement === chooseOtherButton;
-      render();
-      config.onChange();
-      var image = chosen;
-      Promise.all([
-        isSentAsIs(file),
-        window.createImageBitmap(file, { imageOrientation: 'from-image' })
-      ]).then(function (results) {
+    return webui.createFileChoice({
+      prefix: config.prefix,
+      screen: config.screen,
+      isAccepting: config.isAccepting,
+      waitingButtons: config.waitingButtons,
+      onChange: config.onChange,
+      focusAfterChoice: config.focusAfterChoice,
+      uploadPath: '/api/uploads',
+      pasteType: /^image\//,
+      words: {
+        waitRead: 'Wait until the image has been read.',
+        reading: 'Reading the image…',
+        waitSent: 'Wait until the image has been sent.',
+        preparing: 'Preparing the image…',
+        sending: 'Sending the image…'
+      },
+      read: function (file) {
+        return Promise.all([
+          isSentAsIs(file),
+          window.createImageBitmap(file, { imageOrientation: 'from-image' })
+        ]);
+      },
+      take: function (item, results) {
         var bitmap = results[1];
-        if (serial !== chooseSerial) {
-          bitmap.close();
-          return;
-        }
-        image.isSentAsIs = results[0];
-        image.width = bitmap.width;
-        image.height = bitmap.height;
+        item.isSentAsIs = results[0];
+        item.width = bitmap.width;
+        item.height = bitmap.height;
         choiceImage.src = previewUrl(bitmap);
         // The full-size bitmap is kept only for the PNG conversion of an image that fits.
-        if (image.isSentAsIs || tooLargeText(bitmap.width, bitmap.height, config.limits())) {
+        if (item.isSentAsIs || tooLargeText(bitmap.width, bitmap.height, config.limits())) {
           bitmap.close();
         } else {
-          image.bitmap = bitmap;
+          item.bitmap = bitmap;
         }
-      }, function () {
-        image.problem = 'This browser cannot open ' + (image.name ? '"' + image.name + '"' : 'this file') +
-          ' as an image. Choose a PNG or JPEG image.';
-      }).then(function () {
-        if (serial !== chooseSerial) {
-          return;
-        }
-        image.isReading = false;
-        settle(image, wasChooseFocused);
-      });
-    }
-
-    function isStale(reservedSerial) {
-      return reservedSerial !== undefined && reservedSerial !== chooseSerial;
-    }
-
-    // A picture on its way (Reuse settings reads it from the server): shown as being read;
-    // returns the serial to pass to choose, chooseOutput or fail, 0 while an upload runs.
-    function reserve(name) {
-      if (isUploading) {
-        return 0;
-      }
-      chooseSerial += 1;
-      forgetChosen();
-      chosen = { file: null, output: null, name: name, width: 0, height: 0, bitmap: null,
-        isSentAsIs: true, isReading: true, problem: '' };
-      render();
-      config.onChange();
-      return chooseSerial;
-    }
-
-    // The reserved picture could not be had: the sentence shows as its refusal and is spoken.
-    function fail(reservedSerial, text) {
-      if (isStale(reservedSerial) || !chosen) {
-        return;
-      }
-      chosen.isReading = false;
-      chosen.problem = text;
-      render();
-      config.onChange();
-      webui.announce(text);
-    }
-
-    // An earlier result as the picture: the server copies it, nothing is uploaded.
-    function chooseOutput(kind, output, name, reservedSerial) {
-      if (isUploading || isStale(reservedSerial)) {
-        return;
-      }
-      chooseSerial += 1;
-      forgetChosen();
-      var info = output.info || {};
-      chosen = { file: null, output: { kind: kind, id: output.id }, name: name, width: info.width || 0,
-        height: info.height || 0, bitmap: null, isSentAsIs: true, isReading: false, problem: '' };
-      choiceImage.src = output.url;
-      render();
-      config.onChange();
-    }
-
-    function clear() {
-      if (isUploading) {
-        return;
-      }
-      chooseSerial += 1;
-      forgetChosen();
-      render();
-      config.onChange();
-    }
-
-    function showSendStatus(text) {
-      webui.setTextIfChanged(sendStatus, text);
-    }
-
-    // The source fields of the request: {output} of a result, else the upload of the file.
-    function sourceBody() {
-      var image = chosen;
-      if (image.output) {
-        return Promise.resolve({ output: { kind: image.output.kind, id: image.output.id } });
-      }
-      setUploading(true);
-      showSendStatus(image.isSentAsIs ? 'Sending the image…' : 'Preparing the image…');
-      return fileToSend(image).then(function (blob) {
-        var problem = tooManyBytesText(blob.size, config.limits());
-        if (problem) {
-          throw new Error(problem);
-        }
-        showSendStatus('Sending the image…');
-        return webui.api.postFile('/api/uploads', blob, { timeoutMs: 0 });
-      }).then(function (reply) {
-        var body = { upload: reply.upload.id };
-        if (image.name) {
-          body.name = image.name;
-        }
-        return body;
-      }).finally(function () {
-        setUploading(false);
-        showSendStatus('');
-      });
-    }
-
-    chooseButton.addEventListener('click', function () {
-      fileInput.click();
-    });
-    chooseOtherButton.addEventListener('click', function () {
-      fileInput.click();
-    });
-    fileInput.addEventListener('change', function () {
-      choose(fileInput.files[0]);
-      fileInput.value = '';
-    });
-    // Only a dragged file is taken; dragged text still goes into a text box.
-    function isFileDrag(event) {
-      return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
-    }
-
-    // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
-    ['dragenter', 'dragover'].forEach(function (eventName) {
-      config.screen.addEventListener(eventName, function (event) {
-        if (isAccepting() && isFileDrag(event)) {
-          event.preventDefault();
-          drop.setAttribute('data-drop-over', 'true');
-        }
-      });
-    });
-    config.screen.addEventListener('dragleave', function (event) {
-      if (!event.relatedTarget || !config.screen.contains(event.relatedTarget)) {
-        drop.removeAttribute('data-drop-over');
-      }
-    });
-    config.screen.addEventListener('drop', function (event) {
-      drop.removeAttribute('data-drop-over');
-      if (isAccepting() && isFileDrag(event)) {
-        event.preventDefault();
-        choose(event.dataTransfer.files[0]);
-      }
-    });
-    // A pasted image while the screen shows.
-    document.addEventListener('paste', function (event) {
-      if (!isAccepting() || !event.clipboardData) {
-        return;
-      }
-      // Text pasted into a text box stays text, even when the clipboard also holds an image.
-      var target = event.target;
-      var isTextTarget = target && (target.isContentEditable || /^(INPUT|TEXTAREA)$/.test(target.tagName));
-      if (isTextTarget && Array.prototype.indexOf.call(event.clipboardData.types || [], 'text/plain') >= 0) {
-        return;
-      }
-      var file = Array.prototype.filter.call(event.clipboardData.files || [], function (item) {
-        return /^image\//.test(item.type);
-      })[0];
-      if (file) {
-        event.preventDefault();
-        choose(file);
-      }
-    });
-
-    return {
-      choose: choose,
-      chooseOutput: chooseOutput,
-      reserve: reserve,
-      fail: fail,
-      clear: clear,
-      render: render,
-      reason: pictureReason,
-      sourceBody: sourceBody,
-      chosen: function () {
-        return chosen;
       },
-      isUploading: function () {
-        return isUploading;
+      discard: function (results) {
+        results[1].close();
+      },
+      forget: forgetBitmap,
+      takeOutput: function (item, output) {
+        var info = output.info || {};
+        item.width = info.width || 0;
+        item.height = info.height || 0;
+        item.isSentAsIs = true;
+        choiceImage.src = output.url;
+      },
+      unreadableText: function (item) {
+        return 'This browser cannot open ' + (item.name ? '"' + item.name + '"' : 'this file') +
+          ' as an image. Choose a PNG or JPEG image.';
+      },
+      problemText: function (item) {
+        var limits = config.limits();
+        return tooManyBytesText(item.file && item.isSentAsIs ? item.file.size : 0, limits) ||
+          tooLargeText(item.width, item.height, limits) ||
+          (config.shapeText ? config.shapeText(item.width, item.height) : '');
+      },
+      detailText: function (item) {
+        return resultSizeText(item.width, item.height);
+      },
+      chosenText: function (item) {
+        var result = config.resultSize(item.width, item.height);
+        return (item.name ? item.name + ': ' : '') + sizeText(item.width, item.height) + ' pixels' +
+          (result ? ', ' + config.resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
+      },
+      renderChosen: function (item) {
+        if (!item || item.isReading || item.problem) {
+          choiceImage.removeAttribute('src');
+        }
+        if (item) {
+          choiceImage.alt = item.name ? 'Chosen image: ' + item.name : 'Chosen image';
+        }
+      },
+      isConverted: function (item) {
+        return !item.isSentAsIs;
+      },
+      fileToSend: fileToSend,
+      sentProblemText: function (blob) {
+        return tooManyBytesText(blob.size, config.limits());
       }
-    };
+    });
   }
 
   // ------------------------------------------------------------ before / after
