@@ -201,7 +201,8 @@ to round((k + 1) n / 4)); sounds also `loudest_400ms_lufs` (`sfx.loudness`).
 `compare` per sound or instrument:
 
 - `exact` (draws no random numbers): the port can follow the original's
-  arithmetic. `exact_rule` in the file: samples equal; peak, rms, centroid
+  arithmetic. `exact_rule` in the file: the measure `samples` (the count; no
+  sample values are stored) equal; peak, rms, centroid
   relative 1e-5; loudness absolute 1e-4; band shares and energy quarters
   ABSOLUTE 1e-6 (tiny shares are rounding noise). Sounds come out of
   `sfx._finish` as float32 and are measured so: the original gives no float64

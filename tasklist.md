@@ -7537,8 +7537,10 @@ Owner's decisions of 2026-12-15:
   float64, and a `Single` cannot hold the running phase of a long note).
 - The name is "Synth" (screen, output kind, units): "Music" already
   means the neural MusicGen model in the web UI.
-- First version: tasks S1 to S7, then the check report S8. Orchestral
-  instruments, ambience and the full studio screen are not queued.
+- First version: tasks S1 to S7, then the check report S8. Ambience and
+  the full studio screen are not queued. The orchestral instruments were
+  not queued at first; the owner added them on 2026-12-15 ("Please add
+  another task so all instruments are ported"): task S4b.
 
 How it is checked, since sample equality with Python is not the aim:
 parts without randomness (filters, tones, fades, loudness, chords and
@@ -7571,15 +7573,19 @@ agent, then the read-only review. They run after V1-V5 above.
       `render.py` `_track_events`, `_Voicer`, `_Skipped`, `_slot_at`, `_sub_note`
       (imported by `events.py`). An orchestral instrument name is refused by the
       reader with one sentence (the 10 marked scores in `scores/manifest.json`).
-- [ ] S2. DSP unit in `Double`: whole-array FFT filters (lowpass,
-      highpass, band; power-of-two and circular any-length forms), tone
-      from a frequency curve, fades, the band sweep, K-weighting and
-      BS.1770 integrated loudness, the finishing step, a stereo 16-bit
-      48 kHz WAV writer, and the seeded random generator (uniform,
-      normal, integers, permutation, choice) with seeds made from text.
-      Reuses the FFT plans of `neural/neuralvolume.pas` (one plan per
-      thread: a plan is not thread-safe). Checked against S1's fixtures
-      within a tolerance, and by properties for the generator.
+- [x] S2. Done: `neural/neuralsynthdsp.pas` (filters, tone phase, fades, band sweep,
+      K-weighting, momentary and integrated loudness, finishing steps, WAV writer,
+      generator) over `TRealFFTPlan` of `neuralvolume.pas` (Double, any length:
+      Bluestein); `neuralaudio.WriteWav16Header` now shared with `SaveVolumeToWav16`.
+      `tests/TestNeuralSynthDsp.pas`: every `dsp.json` block within its tolerance
+      (largest 8.4e-8 of peak against 2e-7, `finish_sound`), the generator by properties.
+      For S4/S5/S6: `TSynthSignal` (array of Double), `TSynthChannels`; a gain is a local
+      `is nested` function (`SynthFiltered(Fft, X, @LocalGain)`); one `TSynthFFT` per thread,
+      one `TSynthRandom` per sound and seed (as the original); `SynthRandomInit(Rng, 'text')`
+      seeds with the text's CRC-32 (`zlib.crc32`). No `beta` yet (S6 `step_gravel`). Silence:
+      `NegInfinity`, test it with `IsInfinite` first (FPC raises on inf - inf or 10^inf).
+      For S5: a transform of n samples keeps up to 26 n Doubles in its `TSynthFFT` (600 s: about
+      2.5 GB): call `SynthFFTRelease` after the master filter and the loudness.
 - [ ] S3. Score model: the JSON score reader, keys and chords and
       voicing, step patterns, dynamics and curves, and the problem list
       with the place of each problem and "did you mean" (the original's
@@ -7593,6 +7599,18 @@ agent, then the read-only review. They run after V1-V5 above.
       instrument named in a score is refused with a clear sentence, it
       does not play silence. Checked by properties per instrument
       (pitch, length, level, band shares, same seed same samples).
+- [ ] S4b. Orchestral instruments (added by the owner on 2026-12-15, so
+      that all 44 instruments of the original are ported). Runs after S4
+      and before S5. The 17 orchestral instruments with their playing
+      styles (strokes, slurs) and settings join S4's instrument table as
+      data and sound; the reader of S3 stops refusing their names and
+      the refusal sentence of S4 goes. `tools/synth_fixture.py` again
+      writes the `parsed/` data of the 10 orchestral example scores
+      (removed in S1, marked "orchestral" in `scores/manifest.json`) and
+      adds the 17 instruments to `instruments.json` and
+      `instruments-table.json` (measures, exact or a range over seeds,
+      as for the 27). Checked as S4: by properties per instrument, and
+      the 10 example scores parse equal to their `parsed/` data.
 - [ ] S5. Render pipeline and the 10 effects (`render.py`,
       `effects.py`): canvas, hits, held chords, loop wrap, tails, a range
       of bars, master filter and level; volume, pan, spread, width,
