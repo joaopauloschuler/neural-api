@@ -6381,7 +6381,7 @@ function RunWebUISelfTest(): integer;
     ErrorCodes := CatalogueError(ImageCatalogueText('[{"name": "Square",' +
       ' "width": 16, "height": 16}]', '{}'));
     SdDpmDefaults := '{"highres_scale": 1.5, "highres_strength": 0.4}';
-    Check((Pos('field "defaults", "highres_scale" must be 1.5.', Body) > 0)
+    Check((Pos('field "defaults", "highres_scale" must be 1.5 or 2.', Body) > 0)
       and (Pos('field "defaults", "highres_strength" must be a number above 0',
       ErrorCodes) > 0) and (CatalogueError(ImageCatalogueText('[{"name":' +
       ' "Square", "width": 16, "height": 16}]', '{}')) = '') and
@@ -6426,10 +6426,10 @@ function RunWebUISelfTest(): integer;
         ' model''s own, DDIM from its scheduler config; its defaults are the' +
         ' model''s own ("auto") without Karras sigmas: ' + Body);
       Check(Pos('"seed_max" : 2147483647, "highres_fix" : { "scales" :' +
-        ' [1.5000000000000000E+000], "scale_max" : 4.0000000000000000E+000,' +
-        ' "pixels_max" : 589824 }, "samplers" :', Body) > 0,
-        'image: the pico SD limits offer the high res fix at 1.5 (at most 4' +
-        ' through the API) up to 768 x 768 pixels: ' + Body);
+        ' [1.5000000000000000E+000, 2.0000000000000000E+000], "scale_max" :' +
+        ' 4.0000000000000000E+000 }, "samplers" :', Body) > 0,
+        'image: the pico SD limits offer the high res fix at 1.5 and 2 (at most' +
+        ' 4 through the API) with no pixel limit of its own: ' + Body);
       Body := Server.Call('GET', '/api/checkpoints/pico-sd-dpm', '');
       Check(Pos('"defaults" : { "steps" : 25, "guidance" :' +
         ' 7.5000000000000000E+000, "width" : 16, "height" : 16, "sampler" :' +

@@ -281,14 +281,8 @@
       : null;
   }
 
-  // Why the high res fix cannot make Size (limits.side_max, limits.highres_fix.pixels_max);
-  // '' when it can.
+  // Why the high res fix cannot make Size (limits.side_max); '' when it can.
   function highResLimitText(size) {
-    var pixelsMax = limits.highres_fix.pixels_max;
-    if (size.width * size.height > pixelsMax) {
-      var side = Math.floor(Math.sqrt(pixelsMax));
-      return 'the high res fix makes at most ' + side + ' × ' + side + ' pixels with this model';
-    }
     if (size.width > limits.side_max || size.height > limits.side_max) {
       return 'a side may be at most ' + limits.side_max + ' pixels';
     }
@@ -338,9 +332,10 @@
       chosenHighResScale = null;
       if (reusedHighResScale !== null && highResSwitch.checked) {
         var note = byId('image-reuse-note');
+        var runningScale = runningHighResScale();
         webui.setTextIfChanged(note, 'This image was made with "High res fix" at ' +
-          scaleText(reusedHighResScale) + ', which is no longer offered; it was set to ' +
-          scaleText(defaults.highres_scale) + '.');
+          scaleText(reusedHighResScale) + ', which is not offered' +
+          (runningScale !== null ? '; it was set to ' + scaleText(runningScale) : '') + '.');
         note.hidden = false;
         webui.announce(note.textContent);
       }
@@ -383,8 +378,10 @@
     });
     highResSwitch.disabled = running === null;
     if (base && (running === null || (highResSwitch.checked && tooLarge.length > 0))) {
-      var enlarged = highResSize(base.width, base.height, running === null ? highRes.scales[0] : tooLarge[0]);
-      reason = 'At ' + base.width + ' × ' + base.height + ' the high res fix would make ' + enlarged.width +
+      var refusedScale = running === null ? highRes.scales[0] : tooLarge[0];
+      var enlarged = highResSize(base.width, base.height, refusedScale);
+      reason = 'At ' + base.width + ' × ' + base.height + ' the high res fix at ' + scaleText(refusedScale) +
+        ' would make ' + enlarged.width +
         ' × ' + enlarged.height + ' pixels; ' + highResLimitText(enlarged) + '.' +
         (running === null ? ' Choose a smaller size to use it.' : '');
     }

@@ -5911,10 +5911,18 @@ patches named below were never applied to this tree.
             std dev 72.6 and 60.6, 297807 and 197955 colours), 92.0 s and
             104.1 s, no "Error" line in the server log, server VmHWM 31.2
             million kB (load included).
-      - [ ] The web UI offers the high res fix at 1.5x only
-            (`csWebUIImageHighResScales`, `limits.highres_fix.pixels_max`
-            589824): offer 2x again once 1024 x 1024 (512 at 2x) has been run
-            on the L4 and its device peak measured.
+      - [ ] 1024 x 1024 with the high res fix (512 x 512 at 2x) has not
+            been run to a finished picture on any machine. The web UI offers
+            1.5x and 2x (`csWebUIImageHighResScales`); the enlarged size obeys
+            `side_max` only, with no limit taken from one machine's memory.
+            Run of 2026-12-15 (L4 High-RAM, 52 GB RAM, 23 GB graphics card,
+            OpenCL, POST /api/image, Square 512, 2x, seed 42, default steps):
+            the run script's watchdog killed the server about 95 s in, at
+            RSS 44.5 million kB (host RAM, limit 45 GB); the server log had
+            no OpenCL error line and the job had not ended. The phase at
+            the kill was not recorded. A machine that runs out of host RAM
+            gets no plain sentence (the server process is killed), unlike
+            `ENeuralOpenCLFailure`.
       - [ ] IC-Light highres pass: `MakeInitialLatents` restores `RandSeed`
             after its draw, so the pass-2 step noise of DPM++ 2M SDE (the
             relight default) restarts the global stream where pass 1's

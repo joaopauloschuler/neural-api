@@ -485,7 +485,7 @@ var
   var
     HighResNode, ScaleNode, StrengthNode: TJSONData;
     Scale, Strength, DefaultScale: double;
-    HighResWidth, HighResHeight, StepCount, FieldCount, MaxHighResSide: integer;
+    HighResWidth, HighResHeight, StepCount, FieldCount: integer;
   begin
     HighResNode := FindRequestValue(RequestObject, 'highres_fix');
     if HighResNode = nil then Exit(true);
@@ -535,14 +535,6 @@ var
       Exit(WebUIRefuse(400, 'highres_size_unchanged', Format('At %.6g the high' +
         ' res fix leaves %d × %d pixels as they are. Choose a larger scale, or' +
         ' turn "High res fix" off.', [Scale, Width, Height]), Status, ErrorCode,
-        ErrorText));
-    MaxHighResSide := Trunc(Sqrt(double(Family.HighResMaxPixels)));
-    if int64(HighResWidth) * HighResHeight > Family.HighResMaxPixels then
-      Exit(WebUIRefuse(400, 'highres_size_too_large', Format('With the high' +
-        ' res fix, %d × %d pixels would become %d × %d pixels; the high res' +
-        ' fix makes at most %d × %d pixels with this model. Choose a smaller' +
-        ' size, or turn "High res fix" off.', [Width, Height, HighResWidth,
-        HighResHeight, MaxHighResSide, MaxHighResSide]), Status, ErrorCode,
         ErrorText));
     if (HighResWidth > MaxSide) or (HighResHeight > MaxSide) then
       Exit(WebUIRefuse(400, 'highres_size_too_large', Format('With the high' +

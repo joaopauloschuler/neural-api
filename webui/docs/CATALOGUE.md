@@ -188,7 +188,7 @@ The high res fix has no catalogue flag: it belongs to the family
 pipeline has `HighResScale`), so every Stable Diffusion entry offers it and
 `GET /api/checkpoints/<id>` says so in `limits.highres_fix`. An entry may set
 `defaults.highres_scale` (the scale the page's switch runs: one of
-`csWebUIImageHighResScales`, now only 1.5) and `defaults.highres_strength` (the strength of
+`csWebUIImageHighResScales`: 1.5 or 2) and `defaults.highres_strength` (the strength of
 a request without one, above 0 and at most 1); without them the family's 1.5
 and 0.5 apply. The loader refuses both for a family without the high res fix.
 

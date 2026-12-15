@@ -843,7 +843,7 @@ job picks one (`PickWebUISeed`, on the compute thread) and records it in
 | 400 `highres_scale_out_of_range` | `scale`, rounded to 4 decimals as it is stored and run (`WebUISettingNumber`: 1.00001 is 1), is not a number above 1 and at most 4 (`csWebUIImageMaxHighResScale`, the library's limit) |
 | 400 `highres_size_unchanged` | The enlarged size equals `width` x `height` (16 x 16 at 1.01) |
 | 400 `highres_strength_out_of_range` | `strength`, rounded to 4 decimals, is not a number above 0 and at most 1 |
-| 400 `highres_size_too_large` | The enlarged size has more pixels than `limits.highres_fix.pixels_max` ("With the high res fix, 512 × 768 pixels would become 768 × 1152 pixels; the high res fix makes at most 768 × 768 pixels with this model. Choose a smaller size, or turn "High res fix" off."), or an enlarged side is above `side_max` ("…; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
+| 400 `highres_size_too_large` | An enlarged side is above `side_max` ("With the high res fix, 512 × 768 pixels become 768 × 1152 pixels; a side may be at most 1024 pixels. Choose a smaller size, or turn "High res fix" off.") |
 | 400 `highres_steps_too_few` | Steps (sent or the default) times the strength, rounded down, is 0: the refining pass would run no step (`TNNetDiffusionScheduler.Img2ImgStartStep`'s rule) |
 | 400 `invalid_model`, 404 `unknown_model`, 400 `wrong_model`, 409 `model_not_downloaded` | As for speech, with "image model" |
 
@@ -880,12 +880,13 @@ rounded to a multiple of `size_multiple` (`ImageHighResSize`, the library's
 `HighResSide`, which `HighResSizeFor` uses: `round(side * scale /
 multiple) * multiple`, a half to the even neighbour), and it must differ
 from `width` x `height`. `width` x `height` obeys every size limit above; the
-enlarged size obeys `side_max` and `limits.highres_fix.pixels_max`, not
-`pixels_max`: `pixels_max` says what the model draws well from noise, and the
-high res fix exists to go past it. `limits.highres_fix.pixels_max` is the
-largest size run on the graphics card (Stable Diffusion: 589824, 512 x 512
-at 1.5 = 768 x 768 on the L4's 23 GB; 1024 x 1024 was never run, so 2 is not
-offered). Every other field of the
+enlarged size obeys `side_max` only, not `pixels_max`: `pixels_max` says
+what the model draws well from noise, and the high res fix exists to go past
+it. The server sets no limit from graphics card memory: whether a machine can
+hold the enlarged size is found when the job runs. A failed graphics card
+call ends the job with the graphics card sentence below; when the computer
+runs out of main memory, the operating system ends the server process and no
+sentence is shown. Every other field of the
 request combines with it (each offered sampler runs image to image).
 
 Otherwise it submits a compute job of kind `image`, titled `Image · <start
@@ -985,9 +986,8 @@ has no sampler here; sampling with DDIM'), and
 `"highres_scale"` and `"highres_strength"` (1.5 and 0.5 unless the catalogue
 entry sets them) for Stable Diffusion (`ImageDefaultsJSON`). A family with
 the high res fix (`HasHighResFix` in `csWebUIImageFamilies`, Stable
-Diffusion) adds `limits.highres_fix`: `{"scales": [1.5], "scale_max": 4,
-"pixels_max": 589824}`, the scales the page offers, the largest a request
-may ask and the most pixels of the enlarged size; Qwen-Image has
+Diffusion) adds `limits.highres_fix`: `{"scales": [1.5, 2], "scale_max": 4}`, the
+scales the page offers and the largest a request may ask; Qwen-Image has
 none, and the page shows the switch only when it is there. The size multiple, the native side
 and the model's own sampler with its Karras flag and notice are read once per
 disk state of the entry (`ImageConfigFacts`, one record cached on the entry
