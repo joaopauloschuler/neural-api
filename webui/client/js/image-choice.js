@@ -1,6 +1,6 @@
 /*
- * image-choice.js -- the picture a task starts from, shared by Image Enlarge
- * and the Image screen's editing: the file choice of file-choice.js for an
+ * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
+ * Cut Out and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, sent with POST /api/uploads); and the before / after view of a
  * result with its original; the picture reading, checks, thumbnail and conversion

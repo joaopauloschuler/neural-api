@@ -687,7 +687,8 @@
   // The screen hash a job belongs to: downloads and freeing memory to Models.
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
-    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe'
+    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
+    cutout: '#cutout'
   };
 
   // A download goes to its model's pane (#checkpoints/<task>/<id>) once the store knows the entry.

@@ -7,10 +7,9 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  // cutout has no screen yet: the Models screen lists its models only.
   var TASKS = ['chat', 'speech', 'music', 'image', 'upscale', 'transcribe', 'cutout'];
   var SCREEN_OF_TASK = { chat: 'chat', speech: 'speak', music: 'music', image: 'image', upscale: 'enlarge',
-    transcribe: 'transcribe' };
+    transcribe: 'transcribe', cutout: 'cutout' };
   var SCREEN_TITLE_OF_TASK = { chat: 'Chat', speech: 'Speak', music: 'Music', image: 'Image', upscale: 'Image Enlarge',
     transcribe: 'Transcribe', cutout: 'Cut Out' };
   var MISSING_TITLE = {
@@ -22,7 +21,7 @@
     cutout: 'Cut Out needs a model'
   };
   // The tasks whose screen has a model choice and the line about the model in
-  // memory; Image Enlarge has one model and no settings.
+  // memory; Image Enlarge and Cut Out have no settings.
   var CHOICE_TASKS = ['chat', 'speech', 'music', 'image', 'transcribe'];
   // The submit button and the label the reason names (its reason element is its aria-describedby).
   var SUBMIT = {
@@ -31,7 +30,8 @@
     music: { button: 'music-submit', label: 'Generate' },
     image: { button: 'image-submit', label: 'Generate' },
     upscale: { button: 'enlarge-submit', label: 'Enlarge' },
-    transcribe: { button: 'transcribe-submit', label: 'Transcribe' }
+    transcribe: { button: 'transcribe-submit', label: 'Transcribe' },
+    cutout: { button: 'cutout-submit', label: 'Cut out' }
   };
   var STORAGE_PREFIX = 'webui.checkpoint.';
   var RECENT_PREFIX = 'webui.checkpoint.recent.';
@@ -1057,9 +1057,7 @@
 
   function start() {
     store.subscribe(renderHomeTiles);
-    TASKS.filter(function (task) {
-      return SCREEN_OF_TASK[task];
-    }).forEach(attachPanel);
+    TASKS.forEach(attachPanel);
     CHOICE_TASKS.forEach(attachChoice);
     CHOICE_TASKS.forEach(attachSwapNote);
     document.addEventListener('webui:server-restart', function () {

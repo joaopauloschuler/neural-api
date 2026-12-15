@@ -407,36 +407,31 @@
       shapeText(info.width, info.height, editLimitsOf(model));
   }
 
-  // The output each Edit button acts on (the large views' change with the result shown).
-  var editButtonOutputs = new WeakMap();
+  // Each Edit button shown so far (marked data-edit-button) -> {isCard, output}; the large
+  // views' output changes with the result shown.
+  var editButtons = new WeakMap();
 
   // "Edit" on a result: a card's icon button is hidden, a large view's button waits with the sentence.
   function showEditBlock(button, isCard, output) {
-    if (output) {
-      editButtonOutputs.set(button, output);
-    }
-    var text = webui.checkpoints.reply ? editUnavailableText() || outputEditProblem(editButtonOutputs.get(button))
+    var shown = editButtons.get(button) || { isCard: isCard, output: null };
+    shown.output = output || shown.output;
+    editButtons.set(button, shown);
+    button.setAttribute('data-edit-button', '');
+    var text = webui.checkpoints.reply ? editUnavailableText() || outputEditProblem(shown.output)
       : 'Wait until the list of models has been read.';
-    if (isCard) {
-      button.hidden = text !== '';
-    } else {
-      webui.setDisabledReason(button, 'edit-model', text || null);
-    }
+    webui.pictureScreens.showResultActionBlock(button, shown.isCard, 'edit-model', text);
   }
 
-  // Every Edit button of Image and Image Enlarge, after a change of the models on this computer.
+  // Every Edit button of Image, Image Enlarge and Cut Out, after a change of the models on this computer.
   function refreshEditBlocks() {
-    document.querySelectorAll('#image-edit, #enlarge-edit').forEach(function (button) {
-      showEditBlock(button, false);
-    });
-    document.querySelectorAll('#image-gallery [data-action="edit"], #enlarge-gallery [data-action="edit"]').forEach(function (button) {
-      showEditBlock(button, true);
+    document.querySelectorAll('[data-edit-button]').forEach(function (button) {
+      showEditBlock(button);
     });
   }
 
   var UPLOAD_WAIT_TEXT = 'Wait until the image has been sent.';
 
-  // An earlier result (Image or Image Enlarge) becomes the picture to change; the description box takes the focus.
+  // An earlier result (Image, Image Enlarge or Cut Out) becomes the picture to change; the description box takes the focus.
   function editOutput(kind, output, name) {
     var model = editModel();
     if (choice.isUploading()) {
@@ -467,18 +462,20 @@
     return webui.taskScreen.excerpt(output.settings && output.settings.prompt, 60) || 'Earlier image';
   }
 
-  // settings.source of an edited image: {kind: 'upload', name} or {kind: 'image' | 'upscale', id}; null otherwise.
+  // settings.source of an edited image: {kind: 'upload', name} or {kind: 'image' | 'upscale' | 'cutout', id}; null otherwise.
   function editSource(output) {
     var source = webui.taskScreen.outputSource(output);
     return source.kind ? source : null;
   }
+
+  var SOURCE_RESULT_TEXT = { upscale: 'Edited from an enlarged image', cutout: 'Edited from a cut-out' };
 
   // "Edited from photo.jpg".
   function editedFromText(source) {
     if (source.kind === 'upload') {
       return 'Edited from ' + (source.name || 'a chosen image');
     }
-    return source.kind === 'upscale' ? 'Edited from an enlarged image' : 'Edited from an earlier image';
+    return SOURCE_RESULT_TEXT[source.kind] || 'Edited from an earlier image';
   }
 
   // Reuse settings of an edited image: its original output while it is kept, else the copy kept
@@ -508,10 +505,11 @@
         }
       }, fail);
     }
-    if (source.kind === 'image' || source.kind === 'upscale') {
+    // A result of a picture screen has its name there ("Enlarged image"); an image, its prompt.
+    var resultName = webui.pictureScreens.outputName(source.kind);
+    if (source.kind === 'image' || resultName) {
       webui.api.get('/api/outputs/' + source.kind + '/' + encodeURIComponent(source.id)).then(function (reply) {
-        choice.chooseOutput(source.kind, reply.output, source.kind === 'upscale'
-          ? 'Enlarged image' : imageName(reply.output), serial);
+        choice.chooseOutput(source.kind, reply.output, resultName || imageName(reply.output), serial);
       }, chooseKeptCopy);
     } else {
       chooseKeptCopy();
@@ -724,6 +722,7 @@
     var prompt = (output.settings && output.settings.prompt) || '';
     compareView.show(output);
     showEditBlock(byId('image-edit'), false, output);
+    webui.pictureScreens.refreshActions();
     resultImage.alt = editSource(output) ? 'Edited: ' + prompt : prompt;
     webui.setTextIfChanged(byId('image-result-prompt'), prompt);
     webui.setTextIfChanged(byId('image-result-detail'), detailText(output));
@@ -740,11 +739,7 @@
     var openButton = card.querySelector('[data-action="open"]');
     openButton.setAttribute('aria-label', 'Show this ' + (isEdited ? 'edited ' : '') + 'image large: ' +
       webui.taskScreen.excerpt(prompt, 60));
-    var enlargeButton = card.querySelector('[data-action="enlarge"]');
-    enlargeButton.addEventListener('click', function () {
-      webui.enlarge.enlargeOutput('image', output);
-    });
-    showEnlargeBlock(enlargeButton);
+    webui.pictureScreens.wireCardActions(card, 'image', output, imageName(output));
     var editButton = card.querySelector('[data-action="edit"]');
     editButton.addEventListener('click', function () {
       editOutput('image', output, imageName(output));
@@ -781,13 +776,6 @@
       }
     }
     return '';
-  }
-
-  // "Enlarge" waits with Image Enlarge's sentence while its model file is not usable.
-  function showEnlargeBlock(button) {
-    var availability = webui.checkpoints.availability('upscale');
-    webui.setDisabledReason(button, 'enlarge', availability.state === 'unusable'
-      ? webui.checkpoints.unusableText(availability.entry) : null);
   }
 
   taskScreen = webui.createTaskScreen({
@@ -848,10 +836,9 @@
     renderItem: renderItem
   });
 
-  // Image Enlarge (enlarge.js) takes the image shown large and shows the job on its screen.
+  // Enlarge and Cut out (picture-screen.js) send the image shown large to their screen.
+  webui.pictureScreens.wireResultActions('image', 'image', taskScreen.currentOutput, imageName);
   webui.checkpoints.subscribe(function () {
-    showEnlargeBlock(byId('image-enlarge'));
-    document.querySelectorAll('#image-gallery [data-action="enlarge"]').forEach(showEnlargeBlock);
     refreshEditBlocks();
     showMode();
   });
@@ -864,12 +851,6 @@
   removePictureButton.addEventListener('click', function () {
     choice.clear();
     chooseButton.focus();
-  });
-  byId('image-enlarge').addEventListener('click', function () {
-    var output = taskScreen.currentOutput();
-    if (output) {
-      webui.enlarge.enlargeOutput('image', output);
-    }
   });
 
   screen.addEventListener('webui:checkpoint', function (event) {

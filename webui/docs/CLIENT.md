@@ -3,7 +3,7 @@
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
 Speed and memory, the shared task screen component, the shared file choice,
-picture choice and sound file, and the Speak, Image, Music, Image Enlarge and Transcribe screens. What the page shows and its wording are in
+picture choice and sound file, the shared picture screen, and the Speak, Image, Music, Image Enlarge, Cut Out and Transcribe screens. What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
 folder.
@@ -21,7 +21,9 @@ folder.
 - [Speak](#speak)
 - [Image](#image)
 - [Music](#music)
+- [Picture screens (`client/js/picture-screen.js`)](#picture-screens-clientjspicture-screenjs)
 - [Image Enlarge](#image-enlarge)
+- [Cut Out](#cut-out)
 - [Transcribe](#transcribe)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
@@ -98,7 +100,7 @@ catalogue entry, in catalogue order:
 | `.subscribe(fn(store))` | Runs after every change, and on every jobs poll while a download runs |
 
 It renders the Home tiles, the model choice `#<screen>-checkpoint-choice` of
-Chat, Speak, Music, Image and Transcribe (Image Enlarge has none) ([`DESIGN.md`](../DESIGN.md) "Model choice": hidden without a model on disk,
+Chat, Speak, Music, Image and Transcribe (Image Enlarge and Cut Out have none) ([`DESIGN.md`](../DESIGN.md) "Model choice": hidden without a model on disk,
 plain text with one, a select with more, ordered in memory / recently used /
 by name, a "More models" link; Chat's sits in its header and, below 576 px,
 also in the settings panel), the
@@ -131,7 +133,7 @@ names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
 takes the focus and the page scrolls to the top. `#checkpoints/chat`,
-`/speech`, `/music`, `/image`, `/upscale` and `/transcribe` open the Models screen with that task chosen
+`/speech`, `/music`, `/image`, `/upscale`, `/cutout` and `/transcribe` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
 `#checkpoints/all/<id>` also open that entry's detail pane (a row click sets
@@ -229,7 +231,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Image, Image Enlarge and Transcribe screens. Element ids follow
+Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -426,8 +428,8 @@ words the same lines "Reading the model (part 2 of 5)" (three parts for a new
 image), so both count alike. The result goes through
 `webui.createCompareView('image', 'edited')`; `settings.source` makes the
 caption start with "Edited from photo.jpg" and the card text with "Edited: ".
-`webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of both
-screens) chooses a model that edits when the selected one does not, puts the
+`webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of Image,
+Image Enlarge and Cut Out) chooses a model that edits when the selected one does not, puts the
 output in the choice (`chooseOutput`, no upload), switches to `#image` and
 focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
 hides a card's Edit, or disables a large view's Edit with "Editing needs
@@ -435,7 +437,7 @@ Qwen-Image 2.1, which is not on this computer. Download it on the Models
 screen first." while no model on disk edits, or with the pixel or shape
 sentence for an output above the edit's limits (the editing model's details
 are asked for when missing); `image.js` keeps each button's output and
-refreshes every Edit button of both screens on each store change. Reuse settings of an edited
+refreshes every Edit button of the three screens on each store change. Reuse settings of an edited
 image reserves the picture, then chooses its source output
 (`GET /api/outputs/<kind>/<id>`), else the kept copy `input_url` fetched as a
 file (no `name` when the source had none), else fails with "The original
@@ -462,36 +464,90 @@ opens, Fixed is chosen, the seed box gets the number and the focus); a row
 shows the excerpt, the checkpoint name and the duration; the saved file's
 name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
+## Picture screens (`client/js/picture-screen.js`)
+
+Loaded after `taskscreen.js` and before `image.js`. Image Enlarge and Cut Out
+have one shape: one picture in, one picture out, no form values.
+`webui.createPictureScreen(config)` builds such a screen from the shared
+picture choice (below), the task screen (above) and the compare view, with
+the ids of [`DESIGN.md`](../DESIGN.md) "Image Enlarge" under the screen's
+prefix; `enlarge.js` and `cutout.js` only configure it:
+
+| `config` key | Holds |
+| --- | --- |
+| `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout` |
+| Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
+| `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; Cut Out has none) |
+| `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
+
+The screen takes its `limits` from the `webui:checkpoint` event, checks the
+chosen picture against them, uploads it and posts `{upload, name}`; the
+progress text is the job's `detail` (a job without a fraction shows the busy
+bar of the task screen). The result shows in the compare view with its
+caption ("640 × 480 → 1280 × 960 · took 2 s" with `info.input_width`, else
+"640 × 480 · took 2 s"); the cards are `tpl-picture-card`, whose icon button
+of the screen's own action is removed and whose text button `again` reads
+`againLabel` (removed too without `hasAgainAction`). "Edit" calls `webui.imageEdit.editOutput(kind, ...)`.
+
+Actions on results: `webui.pictureScreens.wireResultActions(prefix,
+sourceKind, outputOf, nameOf)` wires the large view's `#<prefix>-enlarge` and
+`#<prefix>-cutout` (`#<prefix>-again` for the screen's own kind), and
+`.wireCardActions(card, sourceKind, output, name)` a card's
+`data-action="enlarge"`, `"cutout"` and `"again"`, each when present; Image,
+Image Enlarge and Cut Out use both. A press calls the target screen's
+`takeOutput(sourceKind, output, name)`. While the target sends a picture
+(`isSending`, `isUploading`) it only announces "Wait until the image has been
+sent."; otherwise it switches to the screen. Before the list of models has
+been read it keeps the result and decides at the next store change. While the
+target's model is on disk it sends `{"output": {kind, id}}` with `sendBody` (a
+result above the limits shows the pixel sentence in the error area, or is
+announced while a job runs); otherwise it puts the result in the drop area
+(`chooseOutput`) and announces that the model must be downloaded first.
+Each wired button carries `data-picture-target`; `.refreshActions()` (on
+every store change, on new limits and on each result shown) disables a large
+view's button with the target's `unusable` sentence or pixel sentence
+(`setDisabledReason` key `picture-action`) and hides a card's, through
+`.showResultActionBlock(button, isCard, key, text)`, which Image's Edit
+buttons use too (key `edit-model`; `image.js` marks them `data-edit-button`).
+`.outputName(kind)` is a picture screen's `words.outputName` ("Enlarged
+image"), `''` for another kind; Reuse settings of an edit uses it.
+
 ## Image Enlarge
 
-Image Enlarge (`client/js/enlarge.js`): no form values; the chosen file is
-read, checked and sent by the shared picture choice (below). The limits
-come from the `webui:checkpoint` event's entry. The progress text is the
-job's `detail`. The result figure is the shared compare view: `input_url`
-over `url`, the range input sets `--compare-wipe`, which cuts the input with
-`clip-path`. It sets
-`webui.enlarge.enlargeOutput(kind, output)`, which `image.js` calls for
-"Enlarge" (`#image-enlarge` and each card's `data-action="enlarge"`): it
-switches to `#enlarge` and sends `{"output": {kind, id}}`. A saved file is
-named after the chosen file ("photo-enlarged.png"). The choosing, checks,
-conversion and upload, and the compare view, are the shared picture choice
-(below); "Edit" (`#enlarge-edit`, each card's) calls
-`webui.imageEdit.editOutput('upscale', ...)`.
+Image Enlarge (`client/js/enlarge.js`, [`DESIGN.md`](../DESIGN.md) "Image
+Enlarge"): a tile "Image Enlarge" on Home and the screen `#enlarge`, a picture
+screen (above). The user chooses one image (button, drop or paste); PNG and
+JPEG files go to `POST /api/uploads` as they are, any other image the browser
+can open is drawn into a canvas and sent as PNG, then `POST /api/upscale`
+gets the `upload` id and the file `name`. The page refuses an image above
+`limits.pixels_max` or `side_max`, or a file above `upload_bytes_max`, before
+any upload, with a sentence in pixels (and MB of file), never memory.
+"Enlarge" on a result of Image or Cut Out and "Enlarge again" on its own
+result post `{"output": {"kind": "image" | "cutout" | "upscale", "id"}}`. The
+input from `input_url` lies over the result with a slider that wipes between
+them (`--compare-wipe` cuts the input with `clip-path`), and the sizes come
+from `info`. A saved file is named after the chosen file ("photo-enlarged.png").
+On the Models screen an entry with `bundled: true` shows "Part of the program"
+and no Download or Delete; `disk_state` `unusable` shows the entry's
+`unusable_message`.
 
-**The page** (`client/js/enlarge.js`, [`DESIGN.md`](../DESIGN.md) "Image Enlarge"): a tile
-"Image Enlarge" on Home and the screen `#enlarge`. The user chooses one image
-(button, drop or paste); PNG and JPEG files go to `POST /api/uploads` as they
-are, any other image the browser can open is drawn into a canvas and sent as
-PNG, then `POST /api/upscale` gets the `upload` id and the file `name`. The
-page refuses an image above `limits.pixels_max` or `side_max`, or a file above
-`upload_bytes_max`, before any upload, with a sentence in pixels (and MB of
-file), never memory. "Enlarge" on an image of the Image screen and "Enlarge
-again" on a result post `{"output": {"kind": "image" | "upscale", "id"}}`.
-The job shows like the other tasks (detail, ETA, Stop); the input from
-`input_url` lies over the result with a slider that wipes between them, and
-the sizes come from `info`. On the Models screen an entry with `bundled: true`
-shows "Part of the program" and no Download or Delete; `disk_state`
-`unusable` shows the entry's `unusable_message`.
+## Cut Out
+
+Cut Out (`client/js/cutout.js`, [`DESIGN.md`](../DESIGN.md) "Cut Out"): a tile
+"Cut Out" on Home, the navigation link "Cut" and the screen `#cutout`, a
+picture screen (above) for `task` and output `kind` `cutout` and
+`POST /api/cutout`. Unlike Image Enlarge its model is a download: the
+checkpoint panel `#cutout-checkpoint-panel` offers it while none is on disk
+(`checkpoints.js` has `cutout` in `TASKS`, `SCREEN_OF_TASK` and `SUBMIT`, not
+in `CHOICE_TASKS`: no model choice and no swap note). The result is an RGBA
+PNG of the input's size. Every compare view (`.compare`), card picture
+(`.image-card-open`) and chosen-picture preview (`.image-choice-figure img`)
+lies on a CSS checkerboard (a `conic-gradient` of `--bs-secondary-bg` over
+`--bs-body-bg`, 0.5rem squares), which an opaque picture covers. The cards
+show the cut-out itself and have no "Cut out" action (`hasAgainAction`
+false). A refusal of the request
+(`image_shape_not_supported` included) shows the server's sentence in the
+error area. A saved file is named "photo-cutout.png".
 
 ## Transcribe
 
@@ -529,7 +585,7 @@ settings writes the language and selects the model when it is on disk;
 
 Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
-the picture choice (Image Enlarge, Image edit) and Transcribe's sound. The
+the picture choice (Image Enlarge, Cut Out, Image edit) and Transcribe's sound. The
 kind of file comes in through `config`.
 
 `webui.createFileChoice(config)` runs a drop area with the ids
@@ -573,8 +629,8 @@ the drag rule; Chat uses both.
 
 ## Picture choice (`client/js/image-choice.js`)
 
-Loaded before `chat.js`, `image.js` and `enlarge.js`; one implementation for Image
-Enlarge and Image edit, on the file choice above, whose picture functions Chat
+Loaded before `chat.js`, `image.js` and `picture-screen.js`; one implementation for Image
+Enlarge, Cut Out and Image edit, on the file choice above, whose picture functions Chat
 uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
@@ -583,7 +639,7 @@ the preview `<prefix>-choice-image` besides its ids:
 | `config` key | Holds |
 | --- | --- |
 | `prefix`, `screen` | The id prefix; the screen element that takes drops and pastes |
-| `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Qwen-Image 2.1") |
+| `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Cut Out", "Qwen-Image 2.1") |
 | `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
 | Optional: `shapeText(width, height)`, `isAccepting()`, `waitingButtons` | One more refusal ('' when none); passed on to the file choice |
 | `onChange()`, `focusAfterChoice()` | Passed on to the file choice |
@@ -599,7 +655,7 @@ is the refusal in the order: "Wait until the image has been read." while it
 is read, the browser cannot open it, file size, pixels, `shapeText`. A paste
 takes an `image/` file. `sourceBody()` uploads with `POST /api/uploads`.
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
-the screens' own checks (Enlarge again). The choice's own steps are shared
+the screens' own checks (the actions on a result). The choice's own steps are shared
 there too, for Chat: `.readPicture(file)` (a promise of `{isSentAsIs, bitmap}`,
 the bitmap upright), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
 (`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
@@ -613,7 +669,7 @@ routine (`scaledCanvas`).
 it, cut at `--compare-wipe` by the range `<prefix>-compare-range`
 (`aria-valuetext` "20% original, 80% <resultWord>"); without `input_url` it
 sets `data-compare="off"` on `<prefix>-compare` and hides
-`<prefix>-compare-control`. Both screens use the file choice's CSS classes, `image-choice-figure` and
+`<prefix>-compare-control`. The three screens use the file choice's CSS classes, `image-choice-figure` and
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
 

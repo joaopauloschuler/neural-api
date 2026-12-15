@@ -1550,28 +1550,29 @@ smaller image."; another failure of the pass "The image could not be cut out
 file, also when it fails while the net is built for a new size, "<name> could
 not be loaded (<reason>). ..." as the other features.
 
-**What the page must do** (the words are in
-[`../DESIGN.md`](../DESIGN.md#cut-out-planned)):
+**What the page does** (the words are in
+[`../DESIGN.md`](../DESIGN.md#cut-out-screen-cutout), the code in
+[`CLIENT.md`](CLIENT.md#cut-out)):
 
-1. Add `cutout` to the task lists of the page (`client/js/checkpoints.js`
-   `TASKS`, `CHOICE_TASKS` if the screen gets a model choice, and the Models
+1. `cutout` is in the task lists of the page (`client/js/checkpoints.js`
+   `TASKS`, not `CHOICE_TASKS`: the screen has no model choice; the Models
    screen's counts and labels: "Cut Out", "Remove the background of an
-   image."); until then an RVM entry of the catalogue reaches code that has
-   no `cutout` key. Add `cutout` to the output kinds the page lists.
-2. Take `limits` from `GET /api/checkpoints/<id>`: check `side_max`,
+   image.") and in the output kinds it lists.
+2. It takes `limits` from `GET /api/checkpoints/<id>` and checks `side_max`,
    `pixels_max` and `upload_bytes_max` before sending; a picture that is
    too narrow gets the server's refusal sentence.
-3. Let the user choose a picture (drop, paste, Choose) as Image Enlarge does
-   (the shared picture choice), or press Cut Out on an Image, Image Enlarge or
-   Cut Out result (`{"output": {"kind", "id"}}`); for a file convert it to
-   PNG, `POST /api/uploads`, then `POST /api/cutout` with the upload id and
-   the file name as `name`.
-4. Follow the job as the other features (phases, Stop); during "Cutting out"
-   show a busy bar, not a fraction (there is none).
-5. Show the result over a checkerboard (it is transparent) with the input
-   (`input_url`) in Image Enlarge's before/after view, Download (`url`, a
-   PNG), Delete, and Enlarge or Edit on the result. Say once on the screen
-   that the model is made for people.
+3. The user chooses a picture (drop, paste, Choose) as on Image Enlarge (the
+   shared picture choice), or presses Cut out on an Image or Image Enlarge
+   result (`{"output": {"kind", "id"}}`); a file goes to
+   `POST /api/uploads` (converted to PNG when needed), then `POST /api/cutout`
+   gets the upload id and the file name as `name`.
+4. It follows the job as the other features (phases, Stop); during "Cutting
+   out" it shows a busy bar, not a fraction (there is none).
+5. It shows the result over a checkerboard (it is transparent) with the input
+   (`input_url`) in Image Enlarge's before/after view, Save image (`url`, a
+   PNG), Delete, and Enlarge and Edit on the result (no second Cut out: the
+   alphas multiply, so a second pass only erodes soft edges). One line
+   on the screen says that the model works best on people.
 6. "Recent cut-outs": the gallery of `GET /api/outputs/cutout`.
 
 ## Debug

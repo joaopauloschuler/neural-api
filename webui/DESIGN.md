@@ -10,7 +10,7 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All eight screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | All nine screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
@@ -19,10 +19,11 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge and Transcribe (`webui.createTaskScreen`), and those five screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those six screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge and Cut Out, one picture in and one picture out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
-| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -47,7 +48,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 
@@ -65,7 +66,7 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
@@ -74,7 +75,7 @@ The item id goes in the attribute named in the table.
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
-| `tpl-enlarge-card` | `#enlarge-gallery` | `data-image-id` |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
 | `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
 | `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
 | `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
@@ -90,10 +91,12 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
-`#image-submit-reason`, `#enlarge-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
 `#transcribe-copy-reason`, "Enlarge again" has
-`#enlarge-again-reason`, the two "Edit" buttons of a result `#image-edit-reason`
-and `#enlarge-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`). Empty the reason element when the button is enabled.
+`#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
+`#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
+`#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
+`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -118,7 +121,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#transcribe`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -180,7 +183,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 ## Home (`#screen-home`)
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
-`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-transcribe` are links to the screens. `data-state` on each tile:
+`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe` are links to the screens. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
@@ -247,7 +250,7 @@ not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
 Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music, Image and
-Transcribe (Image Enlarge has one model and no choice, no swap note), the models of
+Transcribe (Image Enlarge and Cut Out have no choice and no swap note), the models of
 the task on disk; `hidden` while none is. `data-state="one"`: a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -531,7 +534,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
 | `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion) |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
-| `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Delete" |
+| `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
@@ -540,6 +543,7 @@ Image card: `data-action="open"` (shows the image large in `#image-result`),
 lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
 Advanced values including the seed as Fixed into the form),
 `data-action="enlarge"` (icon button "Enlarge image", as `#image-enlarge`),
+`data-action="cutout"` (icon button "Cut out background", as `#image-cutout`),
 `data-action="edit"` (icon button "Edit image", see "Image edit"),
 `data-action="download"` ("Save image"), `data-action="delete"`.
 
@@ -568,8 +572,8 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 | `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited", `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
 | `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
 | `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on this computer edits: "Editing needs Qwen-Image 2.1, which is not on this computer. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
-| `#enlarge-edit`, `#enlarge-edit-reason` | The same on Image Enlarge's result (`"kind": "upscale"`), switching to `#image` |
-| Card `data-action="edit"` | Icon button "Edit image" on each Image and Image Enlarge card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason` | The same on Image Enlarge's and Cut Out's result (`"kind": "upscale"`, `"cutout"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out" |
+| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge and Cut Out card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
 | Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
 | Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
 | Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from this computer.' |
@@ -577,7 +581,7 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 ## Image Enlarge (`#screen-enlarge`)
 
 No settings: choose an image, press Enlarge. The screen title and the Home
-tile say "Image Enlarge"; the navigation link says "Enlarge" (eight links fit
+tile say "Image Enlarge"; the navigation link says "Enlarge" (nine links fit
 the phone tab bar only with short words).
 
 | Element | Shows / sends |
@@ -593,27 +597,30 @@ the phone tab bar only with short words).
 | `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
 | `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
 | `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
-| `#enlarge-download`, `#enlarge-again`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#enlarge-download`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
 | `#enlarge-recent-note`, `#enlarge-recent-more` | "This computer keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
 
-Card (`tpl-enlarge-card`): `data-action="open"` (shows it large with the
+Card (`tpl-picture-card`, shared with Cut Out): `data-action="open"` (shows it large with the
 comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
-`data-action="enlarge-again"` (hidden when the result is above the limits),
+`data-action="again"` ("Enlarge again" in `data-field="again-label"`; hidden when the result is above the limits),
+`data-action="cutout"` (icon button "Cut out background"; the card's `data-action="enlarge"` is removed here),
 `data-action="edit"` ("Edit image", see "Image edit"), `download`, `delete`. Announcements: "The enlarged image is ready.",
 "Stopped.", "Image deleted.", the failure title and sentence. Formats: PNG
 and JPEG files are sent as they are; any other image the browser can open
 (WebP, GIF, AVIF, BMP, ...) is drawn into a canvas and sent as PNG. The
 focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
-again" and the Image screen's "Enlarge". A choice by drop or paste does not
+again", and the "Enlarge" of Image and Cut Out (to the screen's heading when
+the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
 move the focus; one by a Choose button does (see `#enlarge-drop`). While the
 chosen file is being sent, a new choice is ignored and both Choose buttons
 wait with "Wait until the image has been sent." (`#enlarge-choose-reason`).
 A JPEG with an Exif orientation other than 1 goes as PNG, upright as the
 preview shows it. Cards show the input picture (`input_url`, a quarter of the
 pixels); the large view shows the result. While Image Enlarge is `unusable`,
-the Image screen's "Enlarge" (`#image-enlarge`, reason in
-`#image-enlarge-reason`, and each card's) is disabled with the same sentence.
+the "Enlarge" of a large view (`#image-enlarge`, reason in
+`#image-enlarge-reason`; `#cutout-enlarge`, `#cutout-enlarge-reason`) is
+disabled with the same sentence and each card's "Enlarge" is hidden.
 A Models row of an unusable entry is not "On this computer", and the
 "Download size" filter leaves models that are part of the program in the list.
 
@@ -625,7 +632,7 @@ sound file, press Transcribe, read the text. The server part is
 ([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
 say "Transcribe" (tile text "Turn speech into text."); the navigation link
 says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
-"Save text" (eight links fit the phone tab bar only with short words:
+"Save text" (nine links fit the phone tab bar only with short words:
 "Transcribe" needs about 58 px, a phone tab has 40 to 45 px).
 
 | Element | Shows / sends |
@@ -659,43 +666,68 @@ page decodes the file in the browser (`decodeAudioData`: MP3, M4A, OGG, WebM,
 FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
 16-bit WAV only.
 
-## Cut Out (planned)
+## Cut Out (`#screen-cutout`)
 
-Planned; the server part is done (`POST /api/cutout`, see
-[`docs/API.md`](docs/API.md#cut-out)), the screen is not built yet. One
-screen like Image Enlarge, with no settings: choose a picture, press Cut Out,
-get the same picture with its background removed. The Home tile says "Cut
-Out" with "Remove the background of an image."; the navigation link needs a
-short word for the phone tab bar ("Cut out" is too long there; the next step
-picks one with an icon, as "Text" for Transcribe).
+One screen like Image Enlarge, with no settings: choose a picture, press Cut
+out, get the same picture with its background removed. The server part is
+`POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
+download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
+Home tile say "Cut Out" (tile text "Remove the background of an image.");
+the navigation link says "Cut" with a scissors icon (nine links fit the phone
+tab bar only with short words). The ids and
+the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 
-The words:
+| Element | Shows / sends |
+| --- | --- |
+| `#cutout-checkpoint-panel` | The checkpoint panel while no model is on disk; missing title "Cut Out needs a model", link "Choose another cut out model" |
+| `#cutout-drop` | As `#enlarge-drop`; the size line is the picture's size alone ("640 × 480"), the announcement "photo.jpg: 640 × 480 pixels." |
+| `#cutout-people-note` | "Works best on pictures of people." above the drop area, read before choosing |
+| `#cutout-submit`, `#cutout-stop`, `#cutout-submit-reason` | "Cut out" / "Stop". Reasons: "Choose an image first."; the Image Enlarge sentences with "Cut Out" for "Image Enlarge"; "Download the model first." / "Cut out turns on when the download finishes." while the model is missing |
+| `#cutout-progress-text`, `#cutout-progress-bar` | The job's detail: "Reading the image", "Preparing the model for this size", "Cutting out", "Saving the image"; the bar is a busy bar (the server gives no fraction for the one pass); Stop ends the job before the pass, not during it |
+| `#cutout-error` | "The background was not removed." and the server's sentence, `image_shape_not_supported` included ("This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first.") |
+| `#cutout-result-empty` | "Your cut-out appears here." |
+| `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result"); the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
+| `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
+| `#cutout-download`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
+| `#cutout-recent-note` | "This computer keeps your newest 200 cut-outs; older ones are deleted automatically." |
 
-- Drop area, as Image Enlarge: "Drop an image here, or paste one." and
-  "Choose an image"; after a choice its name and size ("photo.jpg · 640 ×
-  480"), and "Choose another image". While the page converts and sends it:
-  "Preparing the image…", "Sending the image…".
-- One note under the drop area: "Works best on pictures of people."
-- Button "Cut Out" / "Stop". Reasons: "Choose an image first."; the Image
-  Enlarge limit sentences with "Cut Out" for "Image Enlarge"; a picture too
-  narrow for the model gets the server's sentence after the upload ("This
-  image is 4000 × 5 pixels, too narrow to cut out. Choose a less narrow
-  image, or crop this one first.").
-- Progress: "Reading the image", "Preparing the model for this size",
-  "Cutting out" (a busy bar: the server gives no fraction for this one
-  pass), "Saving the image".
-- Error title: "The background was not removed." and the server's sentence.
-- Empty result: "Your cut-out appears here." Result: the cut-out over a
-  checkerboard, with "Compare with the original" as Image Enlarge (ends
-  "Original" and "Cut out"); under it the name and "640 × 480 · took 2 s";
-  the buttons "Save image" (file "<name>-cutout.png"), "Enlarge", "Edit" and
-  "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the
-  copy of its original kept with it are deleted from this computer.').
-- Image, Image Enlarge and Cut Out results get "Cut out" (a card action
-  "Cut out background").
-- "Recent cut-outs": cards; "This computer keeps your newest 200 cut-outs;
-  older ones are deleted automatically."
-- Missing model title: "Cut Out needs a model".
+Announcements: "The cut-out is ready.", "Stopped.", "Cut-out deleted.", the
+failure title and sentence. A cut-out has no "Cut out" action: the server
+multiplies the input's alpha into the new one, so a second pass only erodes
+soft edges. The screen states are those of Image Enlarge; `unusable` never
+comes, since the model is a download.
+
+### Actions on a picture result
+
+Image, Image Enlarge and Cut Out results carry the actions in one order:
+Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
+(on a card the text button; the other actions are icon buttons); a cut-out
+has Enlarge and Edit only. Enlarge and Cut out send `{"output": {"kind",
+"id"}}` to their screen and switch to it:
+
+- The target's model is on disk: the job starts at once and shows there (the
+  focus goes to Stop).
+- The model is missing or downloading: the result is put in the target's drop
+  area (nothing is uploaded), beside the model's Download button; "The image
+  is in the drop area. Download the model first, then press Cut out." ("Press
+  Cut out when the download finishes." while it downloads) is announced, and
+  the focus stays on the screen's heading.
+- The list of models has not been read yet (just after a reload): the page
+  switches to the screen and decides when the list arrives.
+- The target is sending a picture: nothing changes and "Wait until the image
+  has been sent." is announced.
+
+A button of the large view is disabled with a sentence in its reason element,
+and a card's button is hidden, when the result cannot go: the target's model is
+part of the program and its file is missing or damaged (Image Enlarge's
+`unusable` sentence), or the result is above the target's limits (the pixel
+sentence). Image's Edit buttons follow the same rule (see "Image edit").
+
+Every compare view, card picture and chosen-picture preview lies over a
+checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a
+transparent picture (a cut-out, an enlarged cut-out, a cut-out chosen for an
+edit) shows its transparency in both colour themes; an opaque picture covers it.
 
 ## Checkpoints (`#screen-checkpoints`)
 
@@ -708,7 +740,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Transcribe", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Transcribe", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -912,7 +944,7 @@ screen opens from another screen, not on a move inside it.
   model choice marks the one in memory with " (in memory)". Home tiles keep
   "Needs a download" / "Ready" / "Downloading · 42%".
 - "Memory", not "RAM". "Part 3 of 7", not file names. "Reading the model
-  (part 1 of 3)", not network names. "Recent images", "Recent clips", "Recent texts".
+  (part 1 of 3)", not network names. "Recent images", "Recent clips", "Recent texts", "Recent cut-outs".
 - Queued text starts with a capital: "Starts after Image · cat", "Starts soon".
 - A licence line is the catalogue's whole sentence, shown only when there is one.
 - Each Advanced field has one short hint under it, tied by `aria-describedby`.
