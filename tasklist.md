@@ -9499,3 +9499,127 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       decoder. Before this change the UNet load was 19.7 s and the VAE load
       6.3 s per highres image (512 -> 768, L4); no time measured after it.
       Keeping the base nets would need the OpenCL output sharing item above.
+
+## Web UI: train an image classifier (owner's proposal of 2026-12-15, not started)
+
+Visual proposal: https://claude.ai/artifact/NH6s4ZAfzxYPC61pLewN4i (screens
+"1 Pictures", "2 Network", "3 Train", "Lists"). Owner's decisions: picture
+sources are a folder of the user's, a Hugging Face image dataset, and the
+well-known sets this library's examples train on; every source is stored
+as one folder per class, so there is one training procedure; the Train
+screen shows optimizer and learning rate; a trained model can be trained
+further. Each item below is sized for one coding agent, with its own docs
+(`webui/docs/API.md`, `CLIENT.md`, `ARCHITECTURE.md`, `SECURITY.md`,
+`webui/DESIGN.md`) and its own selftest checks; the order is the build
+order. "Category names" means the class folder names, to keep them apart
+from Pascal layer class names.
+
+- [ ] C0 (read-only, before C8): find out how a Hugging Face image dataset
+      can be read without a Parquet reader: the dataset viewer service
+      (rows as JSON with picture links, class names, page size, limits,
+      which datasets it serves) against the Parquet files themselves.
+      Result: which datasets the first version can offer, and how.
+- [ ] C1 Server, dataset store. A dataset is `<data>/datasets/<id>/` with
+      `training/<nnn>/` and `held-out/<nnn>/` picture folders (server-made
+      folder names, never user text) and one record file (name, source,
+      category names, picture counts, added time, state). Routes: create,
+      add one picture to a category (reusing the upload body rule and
+      `DecodeUploadedImage`), finish (the server shuffles and splits, at
+      least 1 held-out picture per category; refuses fewer than 2
+      categories or a category with fewer than 2 pictures, each with its
+      sentence), list, get, delete (refused while a job uses it).
+- [ ] C2 Client, step "1 Pictures" for a folder, and the Datasets list.
+      Choose or drop a folder (`webkitdirectory`, folder drop), read the
+      sub-folders as categories, shrink each picture in the browser
+      (reuse `webui.imageChoice` picture routines), send with "Sending
+      picture N of M" and Stop, show the table of categories and what was
+      left out with the reason. New nav entry and screen "Classifiers"
+      holding the Datasets list (Train with it, Delete with its disabled
+      reason).
+- [ ] C3 Server, training job with a ready-made network. Job kind
+      `training` on the compute thread: `TNeuralImageLoadingFit` over the
+      dataset's folders (`CreateFileNameListsFromImagesFromFolder`), the
+      network of `examples/SimplePlantLeafDisease` sized to the category
+      count. Settings with server-side limits and defaults from that
+      example: optimizer (SGD with momentum, Adam, AdamW, Lion), learning
+      rate, epochs, batch size, learning rate decay, L2 decay, momentum,
+      random flip. Progress per batch and a per-epoch list (training and
+      held-out accuracy) in the job result; Stop through `ShouldQuit`
+      keeps the best model so far, or nothing before the first epoch
+      ends. Several training jobs wait in order. Result:
+      `<data>/classifiers/<id>/` with the model file, the category names
+      and a training record (dataset, settings, epochs done, best
+      held-out accuracy). Trained models are listed, renamed and deleted
+      through the models routes, marked `trained_by_user`.
+- [ ] C4 Server, classify a picture with a trained model. `POST
+      /api/classify` (upload or earlier output as the source, through
+      `TWebUIImageSourceFeature` / `TWebUIImageSourceJob`), job kind
+      `classify`, output kind `classification`: the top 5 categories with
+      their probabilities beside the input picture.
+- [ ] C5 Client, step "3 Train" and the Training jobs list. Summary line,
+      "Training settings" card (four always visible, the rest under "More
+      settings", "Back to the defaults", a refused value marked with the
+      server's sentence), progress panel with Stop, per-epoch table, the
+      three endings (ready, stopped, failed). Training jobs list on
+      "Classifiers": running job with progress, waiting jobs with "starts
+      after" and "Remove from the queue".
+- [ ] C6 Client, Classify screen and the Trained models list. Classify as
+      one more configuration of `webui.createPictureScreen` (the result
+      is a list, not a picture: add the render hook there, do not copy
+      the module). Trained models list on "Classifiers" (Classify with
+      it, Rename, Delete) and the mark "Trained by you" on the Models
+      screen.
+- [ ] C7 Server, well-known sets as datasets. A download job fetches a
+      set from its public source and writes it as one folder per category
+      into the dataset store (its own training and test parts kept as the
+      two folder trees): CIFAR-10 and MNIST first (the library reads
+      both: `loadCifar10Dataset`, `CreateMNISTVolumes`), then the plant
+      leaf and Tiny ImageNet archives if their sources allow it (check
+      licences and addresses; pin them like model revisions). Progress
+      "saving picture N of M", Stop, partial sets removed.
+- [ ] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
+      (name or link -> category names, picture counts, parts, or the
+      sentence why it cannot train a classifier) and a download-and-
+      convert job into the dataset store, by the way C0 found. Same
+      address checks as models (`uwebuiaddedmodels.pas` refuses dataset
+      addresses today: share the parser, do not copy it).
+- [ ] C9 Client, the sources "A dataset from Hugging Face" and "A
+      well-known set" on step "1 Pictures": the three source cards, "Look
+      it up", "Download and convert" with progress, and the same table of
+      categories for all three sources.
+- [ ] C10 Server, a network built by hand. `POST /api/networks/check`
+      takes a JSON list of layers (convolution, max pool, average pool,
+      normalisation, dropout, fully connected; no Pascal class names from
+      the page) and answers each layer's output size and weight count and
+      the first error sentence; the server adds the input layer and the
+      final category layer itself. Limits are software constants (layer
+      count, total weights), not a machine's memory. The training job
+      accepts such a list in place of the ready-made network. Needs the
+      owner's word: a shape-only build in `neural/` instead of one size
+      formula per layer kind in the server.
+- [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
+      stack of layer cards with settings, drag (plain HTML5, no library)
+      and up/down/remove buttons, output size and weight count from
+      C10's route on every change, starting stacks, the fixed first and
+      last cards, "Next: train" disabled with the first error as its
+      reason.
+- [ ] C12 Continue training a trained model, server and client. Server:
+      a training job may start from a trained model on a dataset with the
+      same categories (`InitialEpoch` continues the learning rate
+      schedule; "epochs" means more epochs), saves a new model and leaves
+      the old one, and extends the training record. Client: the "Starting
+      point" card on step 3 and "Train more" in the Trained models list.
+      Open, needs the owner's word: saving the optimizer's state beside
+      the model (a `neural/` change), without which Adam-like optimizers
+      restart their running averages.
+- [ ] C13 (optional, last) Classify with a downloaded model: a ViT from
+      the Hub with its own category names (`BuildViTFromSafeTensors`,
+      `ReadId2LabelFromJSONFile`), as catalogue entries of task
+      `classify`.
+Not checked before writing this list: that Stop through `ShouldQuit`
+leaves `Fit` clean and the best file loadable; how folder picking behaves
+across browsers and how long large folders take to send; the public
+sources and licences of the plant leaf and Tiny ImageNet archives.
+`neural/` duplicates seen while reading (their removal is allowed):
+`LoadFoldersAsClasses` / `LoadFoldersAsClassesProportional`, and the two
+copies of the layer list in `TNNet.CreateLayer`.
