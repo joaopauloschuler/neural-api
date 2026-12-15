@@ -5428,8 +5428,10 @@ or run by `WebUIServer`, and the full `tests/RunTests` was not run.
       `WebUIServer`; the page asks "Try anyway" first. Owner decision: a
       build-per-stage mode and/or `UNetInt8` for low-memory machines.
       Since 2026-12-14 the web UI sets `UNetInt8` and `TextEncoderInt8`
-      (owner's decision); the VAE decoder stays FP32 and still sets the peak
-      (see "Found with real models").
+      (owner's decision); the VAE decoder stays FP32. After the 2026-12-15
+      fix the 256 x 256 peak fell from 17.03 to 7.23 GB (which stage sets it
+      now was not identified; see "Stable Diffusion 1.5 at 512 x 512" under
+      "Found with real models").
 - [ ] PNG output is 16 bits per channel (`TFPWriterPNG.WordSized` defaults to
       true in FPC 3.2.2), which doubles every image file. Owner decision:
       `WordSized := false` in `SaveImageFromVolumeIntoPNGFile` changes the
@@ -5515,21 +5517,323 @@ patches named below were never applied to this tree.
       tensor (`.weight` and `.bias`) to its new name with
       `Reader.RenameTensor` when the old name exists and the new one does not;
       the load then goes on.
-- [ ] Stable Diffusion 1.5 at 512 x 512 needs more than 53 GB of RAM: with
-      patch 1, while the phase is "Reading the image decoder", RSS rose from
+- [x] Stable Diffusion 1.5 at 512 x 512 needed more than 53 GB of RAM: with
+      patch 1, while the phase was "Reading the image decoder", RSS rose from
       19.9 GB to 55.5 GB and the kernel's out-of-memory killer ended
-      `WebUIServer` (cgroup `memory.events` `oom_kill 1`). Traced: the UNet
-      read ends near 15 GB, then building the VAE decoder for the whole
-      latent grid takes about 10 GB at 256 x 256 and about 40 GB at 512 x
-      512 (`TStableDiffusionPipeline.LoadComponents` about 111523,
-      `AcquireVaeDecoder` about 111750). Setting `VaeTileSize := 256` on the
-      pipeline (VM patch 2) did not change it: the decoder is built for the
-      full size before any tiled decode. With the int8 UNet and text encoder
-      (the web UI's setting since 2026-12-14) the same 512 x 512 request
-      still passed 48 GB during "Reading the image decoder" (the test killed
-      the server there); the UNet stage ended at 14.6 GB, so int8 does not
-      change this. At 256 x 256 the image is made (see the int8 note under
-      "int8 quality on a real SD 1.5 checkpoint").
+      `WebUIServer` (cgroup `memory.events` `oom_kill 1`); `VaeTileSize := 256`
+      (VM patch 2) did not help, and int8 did not change it.
+      Cause (read in the code): `BuildVaeDecoder` attached the layers of
+      `AddVaeResnetBlock` and `AddVaeAttention` (and the bare GroupNorm, SiLU,
+      upsample and scale layers) as trainable and made them inference-only
+      only after the last layer. So each layer sized `OutputError` and
+      `OutputErrorDeriv` at its full output size during the build, and each
+      3x3 convolution of a resnet block sized its trainable im2col
+      (`FInputPrepared`, 9 x input channels per output position), which
+      `SetTrainable(false)` never frees, and that an OpenCL forward gathers on
+      the graphics card instead.
+      `LoadComponents` also built the decoder for the whole latent grid
+      when `VaeTileSize` asked for tiles.
+      Fixed 2026-12-15 in `neural/neuralpretrained.pas`: `AddVaeResnetBlock`
+      and `AddVaeAttention` take `pTrainable`, and `BuildVaeDecoder` and
+      `BuildVaeEncoder` attach every layer inference-only except two groups:
+      the input layer, and the layers `TNNet.AddMultiHeadSelfAttention` adds
+      in the mid attention (it has no trainable parameter), which
+      `AddVaeAttentionWithNorm` makes inference-only right after the call;
+      `BuildVaeDecoder`, `BuildSDUNet` and `BuildSDUNetFromSafeTensorsWithLayout`
+      take `pShareHostOutputs` (set before the first layer); `TStableDiffusionPipeline.ShareHostOutputs` (default true,
+      `NEURAL_SHARE_HOST_OUTPUTS=0` turns it off) turns
+      `TNNet.ShareHostOutputsByLiveness` on for the UNet (off for a run with
+      DeepCache, whose suffix forwards it refuses) and the VAE decoder;
+      `ReleaseComponent` calls `ReleaseHostOutputs` on a kept net after its
+      stage; `AcquireVaeDecoder` and `AcquireVaeEncoder` build the net of
+      one tile when `VaeTileSize` tiles the image (`VaeNetGridFor`; tiling
+      stays off by default).
+      Measured through the web UI on the Colab L4 (OpenCL on, 25 steps, seed
+      42, patch 1 applied): a fresh server's 256 x 256 image peaked at 17.03
+      GB before and 7.23 GB after (`VmHWM`), with byte-identical pixels; the
+      same server then made a 512 x 512 image in 37 s at a peak of 14.81 GB
+      (a picture of an astronaut on a horse). Not measured: a 512 x 512 image
+      on a fresh server, and a CPU-only run.
+- [x] Stable Diffusion images depended on what the process ran before
+      (found and fixed 2026-12-15): `MakeInitialLatents` set `RandSeed := Seed`,
+      which FPC 3.2.2 does not reseed when its last-seed marker already equals
+      Seed. `TestStableDiffusionPanoramaOneWindowParity` sets `RandSeed := 7`
+      and does not restore it; after it and the 6 tests that follow it,
+      `Generate` with seed 7 kept drawing from an old stream (two calls of one
+      fresh `tiny_sd15` pipeline gave pictures up to 1.0 apart, both differing
+      from a fresh process). Fix: `RestartRandSeed(Seed)`, as the Qwen-Image
+      2.1 initial latents already do. Not fixed, same pattern: the Marigold
+      ensemble noise (`RandSeed := Seed` in `neuralpretrained.pas`) and the
+      seeded draws in `neuralnetwork.pas` (`if FSeed <> 0 then RandSeed :=
+      FSeed`, `RandSeed := FSeed`).
+- [ ] Stable Diffusion memory left after the 2026-12-15 fix (read in the code,
+      not measured unless said):
+      - [ ] A fresh server reaches 6.6 GB at the end of "Reading the image
+            network" (UNet) for 256 x 256, with int8 weights of about 0.9 GB
+            for the UNet's 860M parameters. Where the rest goes (the FP32 read
+            before `QuantizeWeightsInt8`, the tensor reader, heap kept after
+            frees) was not traced. Most likely explained by the FP32 UNet
+            build (FP32 rows plus `FConcatedWeights`, about 2 x 3.4 GB by
+            layer sizes), which "Stable Diffusion memory, second task" step 2
+            removed; the web UI at 256 x 256 was not measured again.
+      - [ ] `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
+            `AddSDTransformer2D` and `BuildSDUNet` attach their weightless
+            layers (GroupNorm, SiLU, FiLM, Sum, split, concat, attention,
+            reshape, upsample) as trainable, so during the UNet build each
+            sizes `OutputError` and `OutputErrorDeriv` at its output size
+            until the final `SetTrainable` frees them, and its output is not
+            released by the sharing plan while it builds. The VAE fix
+            (inference-only before attach) would apply here too.
+      - [ ] On the CPU (no OpenCL), `TNNetConvolution` keeps its forward
+            scratch per layer after each pass: the im2col `FInputPrepared`,
+            the padded `FInputCopy`, `FOutputRaw` and `FBiasOutput`, all at
+            full size. `ShareHostOutputsByLiveness` shares `FOutput` only. For
+            the VAE decoder at 512 x 512 the im2col alone adds up to roughly
+            20 GB by layer sizes. On OpenCL the im2col is gathered on the
+            graphics card.
+      - [x] The VAE encoder (image to image, inpainting) does not share
+            outputs: `EncodeVaeImage` and `TiledVaeEncode` read the two layers
+            before the last after `Compute`; they would need `OutputPinned`.
+            Out of date (checked 2026-12-15): `BuildVaeEncoderNet` pins
+            quant_conv and the mean split, and `EncodeVaeImage` sets
+            `ShareHostOutputsByLiveness` from `ShareHostOutputs`; since step 3
+            of the second task the encoder also shares on the card.
+      - [ ] The text encoder does not share outputs (77 tokens; small).
+      - [ ] The VQ-VAE builders call `AddVaeResnetBlock` and `AddVaeAttention`
+            without `pTrainable` (same build-time cost; not on the Stable
+            Diffusion path).
+      - [ ] Behaviour change: a `VaeTileSize` that is not a multiple of the
+            VAE scale factor now raises at `LoadComponents`, not at decode.
+- [ ] Stable Diffusion memory, second task (2026-12-15):
+      - [x] Step 1: attention maps only when read. Each UNet attention head
+            is a `TNNetScaledDotProductAttention`; its `SetPrevLayer` sized
+            `FAttn` (SeqLen x SeqLen FP32) per head, although the OpenCL flash
+            forward never uses it: about 2.9 GB at 512 x 512 and 14 GB at
+            768 x 768 by layer sizes. Now, for that exact class
+            (`AttentionWeightsSizedPerForward`), `SetPrevLayer` leaves `FAttn`
+            at 1 element; the host forwards (`Compute`, `ComputeOpenCL`) size
+            it first and, on an inference-only layer without
+            `KeepAttentionWeights`, `FreeUnreadAttentionWeights` collapses it
+            after the forward (the flash and tiled forwards collapse it too).
+            Trainable layers keep it for `Backpropagate`; SAG and
+            Prompt-to-Prompt set `KeepAttentionWeights` and keep theirs. The
+            subclasses and `TNNetFusedSDPA` size it as before. The
+            cross-attention map (`TNNetCrossAttention`, 77 x SeqLen per head,
+            about 66 MB at 512 x 512 for the 128 heads) was left alone.
+            Covered by `TestAttentionWeightsOnDemand`. Measured with the
+            StableDiffusion example on the Colab L4 (int8 UNet, OpenCL, seed
+            42, 25 steps, 512 x 512): peak host memory (`ru_maxrss`) 10.68 GB
+            before, 8.02 GB after; card peak 5494 MiB both; 54 s both; the
+            same picture byte for byte (the very first run of the unchanged
+            build, just after the web UI server stopped, gave pixels up to 1
+            level apart; a second run of that build matched the changed one).
+            512 -> 768 with the high res fix after the change: 13.32 GB host,
+            14736 MiB card, 124 s (one-shot run, no `--repeat`; the 20.3 GB
+            card peak above came from the kept-components path, `--repeat 2`,
+            20 steps, so the two are not comparable). Not measured: the web
+            UI. `Backpropagate` now reports through `FErrorProc` and skips
+            the backward when the map is smaller than the sequence needs (no
+            host forward since `SetPrevLayer` or `EndIncrementalDecode`, or
+            `SkipAttentionScores` on). Both cases of
+            `TestAttentionWeightsOnDemand` (CPU and OpenCL, flash path asserted
+            through `WillOpenCL` and `ForwardGPUCnt`) were compiled with
+            `-dOpenCL` and passed on the L4 (1/1 in 0.29 s).
+            `EnableTiledForward` with `KeepAttentionWeights` on now leaves a
+            1-element map after a tiled forward (no caller in the tree does
+            this).
+      - [ ] Open, not measured: the per-forward cost on the CPU. An
+            inference-only layer of the exact base class allocates its map
+            (zero-filled by `SetLength`), uses it and frees it on every host
+            forward. Paths that go there: the Whisper encoder (1500 frames),
+            the Bart / Marian / Pegasus stacks, ModernBert, EmbeddingGemma,
+            Moonshine, SeamlessM4T, BLIP, the per-head LLM builders on
+            forwards without the KV cache, the SD UNet and VAE attention on
+            CPU-only runs, and OpenCL forwards that cannot take the flash
+            kernel (`ComputeOpenCL`). A later remedy: one scratch map shared
+            per net.
+      - [ ] `TNNetFusedSDPA` still sizes `FAttn` for all its heads in
+            `SetPrevLayer` (LLM prefill on OpenCL does not read it).
+      - [x] Step 2: int8 UNet and text encoder weights while reading the
+            file. Before, with `UNetInt8`, `AcquireUNet` built the UNet
+            (`BuildSDUNet`) with all weights in FP32 and only then ran
+            `QuantizeWeightsInt8`; each FP32 convolution and linear layer also
+            held its concatenated weight copy (`FConcatedWeights`), so the
+            load went through roughly twice the 3.4 GB of FP32 UNet weights.
+            The text encoder (`BuildClipTextTower`) did the same. Now both
+            builders take `pQuantizeInt8` and reuse the mechanism the Llama /
+            Qwen-Image importers use: `TNNet.BuildQuantInt8` set before the
+            first layer (layers start as int8 tables), `LoadLlamaLinearWeights`
+            streams linear rows straight into int8, and a
+            `QuantizeWeightsInt8` sweep after each loaded block quantizes the
+            convolutions `LoadVaeConv` filled in FP32. The time MLP's first
+            layer takes the FP32 route (its columns are swapped after load).
+            The int8 codes and scales are the same as before: covered by
+            `TestSDInt8BuiltWhileLoading` (tiny_sd15 UNet and text encoder,
+            plain and with the `tiny_sd15_lora` PEFT file merged at load;
+            through `AssertInt8StreamCodeParity`, now also comparing biases,
+            which layers are int8 and the rows of layers both keep in FP32;
+            plus the dequantized UNet rows and the text output, bit for bit).
+            `BuildSDUNet` and `BuildClipTextTower` refuse `pTrainable` with
+            `pQuantizeInt8` (`CheckInt8BuildInferenceOnly`). The fixture is
+            F32, and so is the SD 1.5 UNet file on the VM: the direct-int8
+            route from F16 / BF16 checkpoints was not compared bit for bit.
+            Measured with the StableDiffusion example on the Colab L4 (seed 42,
+            25 steps, 512 x 512, `--int8 --gpu`, two runs, both the same):
+            peak host memory 8.02 GB -> 5.51 GB, card peak 5494 MiB both,
+            "load UNet" 21.2 s -> 12.1 s, total 52.8 s -> 43.2 s, picture
+            byte for byte the same as step 1's (md5 3ffbe9cf...). Not changed:
+            the ControlNet weight owner (`TStableDiffusionControlNet`) still
+            quantizes after an FP32 build; the token embedding of the text
+            encoder is read in FP32 and quantized by the first sweep, and
+            `LoadClipEmbeddingTable` holds a second FP32 copy of the table in
+            its read buffer, so about 300 MB peak there for SD 1.5. Not run: the web UI (its server binary was
+            not rebuilt), LoRA / offset-noise UNet files, SDXL.
+      - [x] Step 3: card-side output sharing for the UNet and the VAE.
+            Nothing blocked it; it was not done. `TNNet.PlanOpenCLOutputSharing`
+            (neuralnetwork.pas) runs inside `EnableOpenCL`, so the flag must be
+            set before arming; it needs the shared kernel; it gives a
+            net-owned buffer by liveness only to layers whose
+            `CanShareOpenCLOutput` is true (convolutions on `FDotCL` without
+            Winograd, gather-copy layers, `TNNetConcatOpenCLBase` and
+            `TNNetIdentity` descendants with their own OpenCL output buffer,
+            split, token RMSNorm) and keeps private the last layer,
+            unread layers, previous-pass reads and `OutputPinned` layers
+            (`PlanOutputSlotsByLiveness`, the same pin rules as the host
+            plan). `PrepareForwardPass` refuses a forward from a layer > 0
+            while OpenCL slots exist, so DeepCache must stay out; pinning a
+            layer after arming raises. Readers after the pass in the
+            pipeline: the UNet output (last layer), the VAE output (last
+            layer), the VAE encoder's quant_conv and mean split (pinned before
+            arming); ControlNet / T2I residuals and the timestep / text inputs
+            are inputs written before the pass; SAG / PAG / Prompt-to-Prompt
+            read attention maps (`FAttn`), not layer outputs. Changed in
+            `neural/neuralpretrained.pas`: new
+            `TStableDiffusionPipeline.ShareOpenCLOutputs` (OpenCL builds;
+            default `DefaultShareOpenCLOutputs`, i.e. true unless
+            `NEURAL_OPENCL_SHARE_OUTPUTS=0`, the switch Qwen-Image and Kokoro
+            already read, now through that one function); `PrepareComponent`
+            sets `ShareOpenCLOutputsByLiveness` before `EnableOpenCL`;
+            `AcquireUNet` turns it off when `DeepCacheInterval > 1` and
+            rebuilds a kept UNet armed the other way
+            (`FUNetSharesOpenCLOutputs`); `AcquireVaeDecoder` and
+            `AcquireVaeEncoder` turn it on and, like `AcquireUNet`, rebuild a
+            kept net armed the other way, so toggling the property on a kept
+            pipeline applies to all three. Behaviour change: on a kept
+            pipeline a change of `DeepCacheInterval` across 1 now frees and
+            rebuilds the UNet from its kept weight owner (its weights are
+            uploaded to the card again). New test hooks
+            `LoadedVaeDecoder` / `LoadedVaeEncoder`. `ShareHostOutputs` and
+            `NEURAL_SHARE_HOST_OUTPUTS` stay host-only: the two plans are
+            independent in `TNNet`, and the card-side switch already existed.
+            Covered by `TestStableDiffusionShareOpenCLOutputsImageIdentical`
+            (-dOpenCL; kept tiny_sd15 pipelines on and off: plain, high res
+            fix, DeepCache toggled, then the property turned off on the kept
+            shared pipeline; images and `EncodeVaeImage` latents equal to 0
+            difference; the UNet shares on the card except under DeepCache,
+            the kept 16 x 16 VAE decoder and encoder share, and after turning
+            the property off none of the three does); passed on the L4, as did
+            `TestStableDiffusionShareHostOutputsImageIdentical` (run before the
+            VAE rebuild-on-toggle change, not after). Measured with
+            the StableDiffusion example on the Colab L4 (seed 42, 25 steps,
+            `--int8 --gpu`): 512 x 512, two runs: card peak 5494 -> 3768 MiB,
+            host peak 5.51 GB both, 42.6 / 42.7 s (43.2 s before), picture md5
+            3ffbe9cf... both (unchanged). 512 -> 768 (`--highres-scale 1.5`):
+            card 14736 -> 6958 MiB, host 13.32 -> 10.80 GB (step 2 is in that
+            difference too), 124 -> 104 s, the same picture byte for byte as
+            step 1's run. 512 -> 1024 (`--highres-scale 2`): finished, card
+            peak 10840 MiB, host peak 18.17 GB, 150.7 s, picture not flat.
+            Not run: the web UI kept-components path, CPU-only builds beyond
+            compiling the plain test program, ControlNet / IP-Adapter / GLIGEN
+            on OpenCL with sharing.
+      - [x] Step 4: smaller VAE tiles on failure (built); tiles above 512
+            measured, then left out. Where the peaks of a large picture
+            come from after steps 1-3 (StableDiffusion example on the Colab
+            L4, seed 42, 25 steps, `--int8 --gpu`, host RSS and card memory
+            sampled per phase line): 512 -> 768 (`--highres-scale 1.5`),
+            host peak 10.78 GB while the 768 UNet loads, 9.61 GB in the
+            phase that builds and runs the 768 VAE encoder, 6.67 GB in
+            denoising, 3.08 GB in the 768 VAE decode; card peak 6958 MiB in
+            denoising, 5896 MiB in the VAE decode, 3238 MiB in the VAE
+            encode. 512 -> 1024 with a trial automatic mode (VAE in tiles of
+            the VAE's `sample_size`, 512, above that size): host peak 18.10 GB
+            while the 1024 UNet loads, 12.14 GB in denoising, 4.60 GB in the
+            tiled VAE encode, 1.67 GB in the tiled VAE decode; card peak
+            10840 MiB in denoising, 3002 MiB in the tiled decode; 136.3 s;
+            overall host 18.15 GB and card 10840 MiB against 18.17 GB and
+            10840 MiB of step 3. So the UNet, not the VAE, sets both peaks;
+            tiling the VAE above 512 left the peaks where they were and
+            changed the picture (against step 3's 1024 picture: largest pixel
+            difference 220 of 255, mean 2.85, 5.6 % of values more than 8
+            apart; not separated into the tiled encode, the tiled decode and
+            the 1-level build difference noted below). The automatic mode
+            was therefore removed again; pictures are unchanged unless a VAE
+            pass fails. Built: `DecodeLatents` and `EncodeVaeImage` run
+            one attempt (`DecodeLatentsAtTileCells`,
+            `EncodeVaeImageAtTileCells`) and catch the `ENeuralOpenCLFailure`
+            its checks raise (`CheckOpenCLFailures`; any counted OpenCL
+            failure, not only out of memory). Each starts with a check of
+            its own: inside an outer watch (an encode within `Denoise`,
+            `DenoiseEdit`, `TStableDiffusionICLight.Relight`) that check
+            raises a failure of an earlier stage instead of retrying it; as
+            the outermost watch (a direct call, or from `GenerateFromEmbeds`,
+            whose `Denoise` checks at its end) `BeginOpenCLWatch` has just
+            taken the mark, so it finds nothing. On a failure
+            `FreeNetsAndHalveVaeTile` frees the kept nets the existing way
+            (`ReleaseSizeBoundNets`: UNet, VAE decoder and encoder) unless a
+            running `Denoise` or inversion holds the UNet (new
+            `FUNetHoldCount`; then only the VAE nets), and halves the tile
+            (`HalvedVaeTileCells`: after one pass, half the longer side
+            fitted to the shorter; after a tiled pass, half the tile); the
+            attempt runs again. Below `VaeScaleFactor` latent cells (64
+            pixels for SD 1.5; a chosen floor, not a limit of the VAE or of
+            any machine) the exception goes out as before. `VaeTileSize`
+            keeps its value. `CheckOpenCLFailures` already moves the failure
+            mark when it raises, so the next stage does not see the failed
+            calls. Cost for the next picture of a kept pipeline (the web UI)
+            after a retry: its UNet and the one-pass VAE decoder are built
+            again from their kept weight owners and uploaded to the card
+            again. In the high res fix the base decode runs after pass 1's
+            `Denoise`, and `GenerateFromEmbeds` calls `ReleaseSizeBoundNets`
+            right after it anyway (pass 2 builds its UNet at the new size),
+            so freeing the UNet there costs nothing. The two retry loops
+            (decode, encode) stay separate: folding them would need a
+            callback type this unit does not have (no nested procedure
+            variables). Covered by `TestStableDiffusionVaeRetryInSmallerTiles`
+            (-dOpenCL, no device needed: a buffer asked of no context counts
+            the failure; tiny_sd15, 24 x 16): `HalvedVaeTileCells` cases; on a
+            pipeline without kept nets one decode failure gives the
+            12-pixel-tile picture bit for bit, the next decode is one pass
+            again bit for bit, three failures raise, `VaeTileSize` stays 0;
+            on a kept pipeline (`LoadComponents`) one decode failure gives
+            the same 12-pixel-tile picture and keeps a 6-cell decoder, and
+            the next decode is one pass bit for bit with a 12-cell kept
+            decoder again; one `EncodeVaeImage` failure (forced while its
+            net loads) gives the 12-pixel-tile latents bit for bit. Not
+            covered: that the kept UNet was freed (no test hook), the hold
+            count, a real out-of-memory retry on a card. 512 x 512 with the
+            new build: md5 88d943f7..., the same as the unchanged source
+            (`HEAD` before this step) built on the VM today; not the
+            3ffbe9cf... of the step 3 runs (see the open point below). Not
+            run: 512 -> 1024 with the final build (no VAE failure there, so
+            the same path as before), the web UI.
+      - [ ] Open: the same source gives two pictures one pixel level apart
+            on this machine (Colab L4, 512 x 512, seed 42, 25 steps,
+            `--int8 --gpu`); cause not traced. md5 88d943f7... and
+            3ffbe9cf... (largest difference 1 level). Step 1's first run
+            (/content/t/attn/sd-before.png, 08:46) is 88d943f7..., the same
+            bytes as today's; step 1's later runs and all step 2 and step 3
+            runs (sd-before2, sd-after, sd-after2, sd-i8a, sd-i8b,
+            sd-sc512a, sd-sc512b) are 3ffbe9cf.... Today (2026-12-15) six
+            runs, of HEAD's source and of this step's, all gave
+            88d943f7....
+      - [ ] Open: the host and card peaks of the high res fix come from its
+            UNet (load and denoising at the large size).
+      - [ ] Open: the VAE encoder's host outputs are not shared while it is
+            built (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the
+            decoder's builder does); the 768 encode phase reached 9.61 GB.
+            Not investigated further.
+      - [ ] Open: nothing tells the caller that a VAE pass was retried in
+            tiles (only the OpenCL ERROR lines are printed).
 - [ ] The page says nothing when the server process dies during a job. In the
       Stable Diffusion run above the kernel killed `WebUIServer`; the server
       log has no line about it, and the page kept showing the job as running
@@ -5754,26 +6058,178 @@ patches named below were never applied to this tree.
       strength 0.35, optionally with a tile ControlNet); `--upscale-image`
       for the separate `stabilityai/stable-diffusion-x4-upscaler` model. The
       only ready highres pass is inside the IC-Light relighting pipeline
-      (`HighResScale` 1.5, `HighResStrength` 0.5, `ICLightHighResSide`,
+      (`HighResScale` 1.5, `HighResStrength` 0.5, `HighResSide`,
       `neural/neuralpretrained.pas` about 14214), reachable only with
       `--relight`. Missing:
-      - [ ] Library and example: one call or flag that runs text to image,
-            enlarges by a scale and refines at a strength, with the kept
-            pipeline rebuilt for the second size from the weights in memory.
-            Decide between a whole-image second pass (as IC-Light does) and
-            the windowed one (`--tile-upscale`), which needs less memory.
-      - [ ] Web UI: none of image-to-image, tile upscale, the x4 upscaler or
-            a high res fix is offered; the Image screen does text to image
-            only. A high res fix there needs the item above and the VAE
-            decoder memory bug (Stable Diffusion 1.5 at 512 x 512 needs more
-            than 53 GB), or the windowed route. Decide whether it is an
-            option of the Image screen or part of Super Resolution.
-      Read from the code and the example's help on 2026-12-14; none of it
-      was run.
+      - [x] Library and example (2026-12-15): `TStableDiffusionPipeline`
+            properties `HighResScale` (1..4, default 1 = off) and
+            `HighResStrength` ((0, 1], default 0.5), read by `Generate` and
+            `GenerateFromEmbeds`: pass 1 at the asked size;
+            `StartHighResPass` (shared with the IC-Light highres pass)
+            decodes it to truncated bytes and enlarges it with PIL Lanczos
+            rounded to bytes to `HighResSizeFor` (`HighResSide`, sides
+            rounded to the VAE factor); the pipeline encodes it (latent
+            mean) and frees the kept encoder net before pass 2 builds its
+            UNet; a `TStableDiffusionImg2Img` given those latents
+            (`SetImageLatents`) runs the last Trunc(steps * strength) steps
+            from noise of seed + 1, same prompt, guidance and sampler, its
+            step noise seeded from pass 1's stream. Whole-image second
+            pass; `--tile-upscale` stays a separate feature. Refused: a
+            `Conditioner`, per-step unconditional embeds, and a size whose
+            largest VAE activation passes 2147483647 values. The VAE encoder
+            shares host outputs under `ShareHostOutputs` (quant_conv and the
+            mean split pinned). Example: `--highres-scale S` and
+            `--highres-strength D` without `--relight`. Tests
+            `TestStableDiffusionHighResFix` and
+            `TestStableDiffusionHighResFixCancel` (tiny_sd15).
+      - [x] Web UI (2026-12-15): high res fix on the Image screen. Before:
+            none of image-to-image, tile upscale, the x4 upscaler or a high
+            res fix was offered; the Image screen did text to image only.
+            For a high res fix: set `Pipeline.HighResScale` (and
+            `HighResStrength`) before `Generate`; the image comes back at
+            `HighResSizeFor(Width, Height)`. In `OnStep`,
+            `GeneratePassIndex` (0, 1), `GeneratePassCount` (2) and the
+            step out of both passes (`GenerateStepOffset + StepIndex + 1` of
+            `GenerateStepCount`; PNDM 20 steps: 21 + 11 = 32) say where it
+            is; an exception raised from `OnStep` stops it in either pass.
+            `OnPhase` fires `sdphLoadVae` / `sdphDecode` after pass 1 too
+            (the page must not show "Finishing" then); the VAE encode
+            between the passes fires no phase. `ImageStats` adds both
+            passes. Kept components: the first highres image reads the VAE
+            file once for the encoder's weights, then nothing; each size
+            change rebuilds UNet and VAE nets from the kept weights
+            (`AcquireUNet` frees the old net first). Measured once each with
+            the example (not the kept path: every stage read its file), SD
+            1.5, int8 UNet, OpenCL on the L4, 20 steps, seed 42: 256 -> 512
+            74.6 s, peak RSS 11.84 GB (before the memory changes); 512 ->
+            768 126.6 s, peak RSS 26.81 GB (32.06 GB before them; which
+            stage sets the peak was not traced). Done as an option of the
+            Image screen for Stable Diffusion (family flag `HasHighResFix`,
+            `limits.highres_fix` {"scales": [1.5], "scale_max": 4,
+            "pixels_max": 589824},
+            `defaults.highres_scale` 1.5 / `highres_strength` 0.5, the
+            catalogue may set both): `POST /api/image` takes
+            `"highres_fix": {"scale", "strength"?}`, refused for Qwen-Image,
+            outside (1, 4] / (0, 1] after rounding to 4 decimals, an
+            enlarged size equal to the asked one, an enlarged side above
+            `side_max` or more pixels than `limits.highres_fix.pixels_max`
+            (`ImageHighResSize` = the library's `HighResSide`; the enlarged
+            size is NOT held to `pixels_max`, which would refuse every SD 1.5
+            preset at 1.5x), and Steps x strength below one step. Progress
+            "Pass 1 of 2 · step 12 of 37", "Pass 2 of 2: enlarging to
+            768 × 768" (pass 1 decode, VAE encoder build, encode), "Pass 2 of
+            2: preparing for 768 × 768" (UNet build), "Pass 2 of 2: refining
+            at 768 × 768 · step 26 of 37", "Finishing the image" (decoder
+            build and decode); pass 2's steps from `HighResPassStepCount`.
+            Stop takes effect at each step and when a part starts; a running
+            decode, VAE encoder build plus encode, or network build finishes
+            first. `ENeuralOpenCLFailure` fails the job with "The graphics
+            card could not finish this image; it probably ran out of
+            memory." plus advice, and unloads the model (the next job loads
+            it). Record: `settings.highres_fix` {scale, strength} and the
+            size asked, `info` the final size. Page: switch "High res fix"
+            and "Enlarges 1.5× to 768 × 768 pixels" (radios only with
+            several scales), a reason when the size does not fit; Reuse
+            settings restores them (a recorded 2x runs at 1.5x, with a
+            note). Selftest 599 PASS + 4 SKIP (8 new checks, pico SD 16 -> 32).
+            Measured on the L4 (OpenCL, int8 UNet, kept components, seed 42,
+            25 DPM++ 2M Karras steps + 12): 256 -> 512 38.5 s after a load,
+            server VmHWM 14.4 million kB (load included); 512 -> 768 97.5 s,
+            VmHWM 33.9 million kB, but that picture was grey (next item).
+      - [x] 512 -> 768 through the web UI made a flat grey PNG (every value
+            128; "Error:-4" six times, GPU 22.3 of 23 GB) while the job ended
+            done. Fixed in the library ("Stable Diffusion on OpenCL: failures
+            and device memory" below: failed calls raise
+            `ENeuralOpenCLFailure`, the size-bound nets are freed between and
+            after the passes). Run through the web UI after it (2026-12-15,
+            server built from HEAD 4eaed50a plus the web UI changes, L4,
+            OpenCL, Square 512, 1.5x, seeds 42 and 43, 25 + 12 steps, one
+            after the other): both 768 x 768 by PNG header and pictures (pixel
+            std dev 72.6 and 60.6, 297807 and 197955 colours), 92.0 s and
+            104.1 s, no "Error" line in the server log, server VmHWM 31.2
+            million kB (load included).
+      - [x] 1024 x 1024 with the high res fix (512 x 512 at 2x) finished
+            through the web UI on 2026-12-15, after the second memory task
+            (commits 1802c47e, 5d618141, efce0e6d, 7d89bac0): same request as
+            below, job done in 132.4 s (156.3 s wall with the load), server
+            VmHWM 23.2 million kB, graphics card peak 11072 MiB and 538 MiB
+            afterwards, one machine (L4); the picture was looked at (a
+            lighthouse on a cliff, clean). Before that task it had not
+            been run to a finished picture on any machine. The web UI offers
+            1.5x and 2x (`csWebUIImageHighResScales`); the enlarged size obeys
+            `side_max` only, with no limit taken from one machine's memory.
+            Run of 2026-12-15 (L4 High-RAM, 52 GB RAM, 23 GB graphics card,
+            OpenCL, POST /api/image, Square 512, 2x, seed 42, default steps):
+            the run script's watchdog killed the server about 95 s in, at
+            RSS 44.5 million kB (host RAM, limit 45 GB); the server log had
+            no OpenCL error line and the job had not ended. The phase at
+            the kill was not recorded. A machine that runs out of host RAM
+            gets no plain sentence (the server process is killed), unlike
+            `ENeuralOpenCLFailure`.
+      - [ ] A machine that runs out of host RAM during a job gets no plain
+            sentence: the operating system ends the server process.
+      - [ ] IC-Light highres pass: `MakeInitialLatents` restores `RandSeed`
+            after its draw, so the pass-2 step noise of DPM++ 2M SDE (the
+            relight default) restarts the global stream where pass 1's
+            started. Left as it is (pictures unchanged); the plain highres
+            fix seeds its pass 2 from pass 1's stream instead.
+      Read from the code and the example's help on 2026-12-14.
 - [ ] Add dialog, small: for a model already in the catalogue it says "Memory
       use not known" while the model's pane says "Needs about 2.3 GB of
       memory"; adding a model whose files are already on disk still says
       "Download size 692 MB" (the pane then shows it as downloaded at once).
+
+- [ ] Qwen-Image 2.1 image edit, first run on the real model (web UI
+      `POST /api/image-edit`, the path of `examples/QwenImage --image`): a
+      640 x 480 picture (red ball, brown box, green ground, blue sky) with the
+      instruction "Make the red ball blue", seed 42, 18 steps, guidance 1,
+      int4 transformer, gave a valid 1184 x 896 picture with a blue ball, but
+      the box is gone, the ground turned teal and the scene is blurred. The
+      web UI calls the library as the example does (code review), and the
+      scheduler is Euler in both. Not separated yet: 18 steps against the
+      provider's 40 (the web UI's edit default is 40 since then, never run);
+      int4 against the example's int8 default; a fault in the library's edit
+      path, which had only been compared with diffusers on the pico
+      checkpoint.
+- [ ] The same edit took 21.3 minutes (`elapsed_seconds` 1279): about 3 min
+      vision tower on the CPU, 2 min VAE encode, 3 min text encoder, 9 min
+      transformer read plus prefix pass on the CPU, 2.6 min for the 18 steps
+      (about 9 s each), under 1 min decode; RAM peaked at 48 GB of 52 GB in
+      the text encoder phase (about 4,100 image tokens). Every part is read
+      again on each request (see the task to keep the Qwen-Image model
+      loaded).
+
+- [ ] `LoadWav16ToVolume` (the library's WAV reader, used by
+      `examples/WhisperTranscribe` and the web UI's Transcribe) is unsafe on a
+      hostile file: a chunk size near 2^31 makes its seek negative and it
+      loops, and it accepts any sample rate. The web UI checks every upload
+      first (`CheckUploadedWav`, `webui/server/uwebuiuploads.pas`), so only
+      the example is exposed. Fix: one strict header check in `neural/` used
+      by the reader and by the web UI (found by reading, 2026-12-14).
+- [ ] Whisper decodes without a KV cache (the decoder's position table has
+      only DecSeqLen rows, so the cached path cannot be used): every step
+      runs the whole decoder again. Whisper Base on the CPU took 30 s for an
+      8.55 s clip (Colab L4 VM, 2026-12-14). Whisper has no language
+      detection in the library either; the web UI's own is in
+      `webui/server/uwebuitranscribe.pas`.
+- [ ] Stable Diffusion 1.5 at 256 x 256 with the default sampler drew
+      horizontal stripes (a dim figure in one corner) for "a portrait photo
+      of a person standing in front of a wall" (Colab L4, 2026-12-15). Not
+      looked into.
+- [ ] Cut Out (RVM MobileNetV3, `POST /api/cutout`) has had no real run on a
+      picture of a person: its one run had the striped picture above as
+      source.
+- [ ] `neural/neuraltorchbin.pas` trusts sizes read from the file before it
+      allocates: the entry count in `ParseZipDirectory` (about 544), the
+      size in `ReadZipEntry` (about 672), the memo index in `MemoPut` (about
+      782), the tensor shape products and `QWord(StorageNumel) * ElemSize`
+      (about 1323 to 1369) are not checked for negative values or overflow,
+      and `RVMDim` (`neural/neuralpretrained.pas`, about 124663) truncates an
+      Int64. A crafted checkpoint can force allocations of many GB. The web
+      UI's pinned revisions fix the bytes it downloads (found by reading,
+      2026-12-15).
+- [ ] A Cut Out result used as the source of Image Enlarge or Image edit
+      carries RVM's colour estimate under its transparent pixels.
 
 ### Open items from the code reviews of the web UI (2026-12-14)
 
@@ -8998,3 +9454,172 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       document+measure the approximation error vs whole-image decode on a real
       (trained) checkpoint so users know the quality trade-off. Pure host /
       analysis; no new layer.
+
+## Stable Diffusion on OpenCL: failures and device memory (high res fix on the kept path)
+
+- [x] A failed OpenCL call no longer yields a "done" picture: `TEasyOpenCL`
+      counts every failed kernel launch, buffer creation, map, transfer, copy
+      and clFinish (`OpenCLFailureCount`, neuralopencl.pas; still printed through
+      ErrorProc, callers carry on). `TStableDiffusionPipeline` checks the count
+      after each denoising step, VAE decode, VAE encode and phase change and
+      raises `ENeuralOpenCLFailure`; `GenerateFromEmbeds` then frees its kept
+      UNet and VAE nets (the 1x1 weight owners stay).
+- [x] High res fix on kept components (`LoadComponents`): the kept nets of the
+      first size are freed after the first decode, and the highres UNet before
+      the highres VAE decoder builds (also in IC-Light `Relight`). 512 -> 768
+      int8 on the L4: device peak 20.3 GB (the 768x768 VAE decoder alone), was
+      over 23 GB and a grey picture.
+- [x] Stable Diffusion nets do not set `TNNet.ShareOpenCLOutputsByLiveness`:
+      every layer keeps its own OpenCL output buffer. The 768x768 VAE decoder
+      alone takes about 19.7 GB of the L4's 23 GB; the 512x512 one about 11.7 GB.
+      Done 2026-12-15 ("Stable Diffusion memory, second task" step 3): on for
+      the UNet (not with DeepCache) and the VAE decoder and encoder
+      (`TStableDiffusionPipeline.ShareOpenCLOutputs`); pictures unchanged; one
+      process on the L4: 512 card peak 5494 -> 3768 MiB, 512 -> 768 14736 ->
+      6958 MiB. Not measured: the kept path of the web UI.
+      - [ ] Still private on the card: every layer whose
+            `CanShareOpenCLOutput` is false after arming (which SD layers
+            these are was not counted), Winograd convolutions, and every UNet
+            output under DeepCache.
+- [ ] `OpenCLFailureCount` is process-wide: a failure of another model's
+      OpenCL work in the same process (web UI server) fails the next Stable
+      Diffusion phase check once. A per-context count would be exact.
+- [x] Review of the above (round 4): the highres VAE decoder is freed after
+      the final decode too (`GenerateFromEmbeds`, `Relight`); the failure mark
+      is taken by the outermost computing call (`BeginOpenCLWatch`: prompt
+      encode, denoise, VAE decode and encode, `LoadComponents`, `Relight`);
+      allocations with a fallback use `TEasyOpenCL.TryCreateBuffer` (not
+      counted); `AcquireVaeEncoder` fires `sdphLoadVae` when it builds; new
+      `TStableDiffusionPipeline.HighResPassStepCount`.
+- [ ] Rebuild cost of the highres fix on kept components: each highres image
+      builds from the kept owners the base UNet, the base VAE decoder, the
+      highres VAE encoder, the highres UNet and the highres VAE decoder (no
+      weight file read; the UNet build re-uploads its about 845 MB of int8
+      weights); the first plain run after it rebuilds the UNet and the VAE
+      decoder. Before this change the UNet load was 19.7 s and the VAE load
+      6.3 s per highres image (512 -> 768, L4); no time measured after it.
+      Keeping the base nets would need the OpenCL output sharing item above.
+
+## Web UI: train an image classifier (owner's proposal of 2026-12-15, not started)
+
+Visual proposal: https://claude.ai/artifact/NH6s4ZAfzxYPC61pLewN4i (screens
+"1 Pictures", "2 Network", "3 Train", "Lists"). Owner's decisions: picture
+sources are a folder of the user's, a Hugging Face image dataset, and the
+well-known sets this library's examples train on; every source is stored
+as one folder per class, so there is one training procedure; the Train
+screen shows optimizer and learning rate; a trained model can be trained
+further. Each item below is sized for one coding agent, with its own docs
+(`webui/docs/API.md`, `CLIENT.md`, `ARCHITECTURE.md`, `SECURITY.md`,
+`webui/DESIGN.md`) and its own selftest checks; the order is the build
+order. "Category names" means the class folder names, to keep them apart
+from Pascal layer class names.
+
+- [ ] C0 (read-only, before C8): find out how a Hugging Face image dataset
+      can be read without a Parquet reader: the dataset viewer service
+      (rows as JSON with picture links, class names, page size, limits,
+      which datasets it serves) against the Parquet files themselves.
+      Result: which datasets the first version can offer, and how.
+- [ ] C1 Server, dataset store. A dataset is `<data>/datasets/<id>/` with
+      `training/<nnn>/` and `held-out/<nnn>/` picture folders (server-made
+      folder names, never user text) and one record file (name, source,
+      category names, picture counts, added time, state). Routes: create,
+      add one picture to a category (reusing the upload body rule and
+      `DecodeUploadedImage`), finish (the server shuffles and splits, at
+      least 1 held-out picture per category; refuses fewer than 2
+      categories or a category with fewer than 2 pictures, each with its
+      sentence), list, get, delete (refused while a job uses it).
+- [ ] C2 Client, step "1 Pictures" for a folder, and the Datasets list.
+      Choose or drop a folder (`webkitdirectory`, folder drop), read the
+      sub-folders as categories, shrink each picture in the browser
+      (reuse `webui.imageChoice` picture routines), send with "Sending
+      picture N of M" and Stop, show the table of categories and what was
+      left out with the reason. New nav entry and screen "Classifiers"
+      holding the Datasets list (Train with it, Delete with its disabled
+      reason).
+- [ ] C3 Server, training job with a ready-made network. Job kind
+      `training` on the compute thread: `TNeuralImageLoadingFit` over the
+      dataset's folders (`CreateFileNameListsFromImagesFromFolder`), the
+      network of `examples/SimplePlantLeafDisease` sized to the category
+      count. Settings with server-side limits and defaults from that
+      example: optimizer (SGD with momentum, Adam, AdamW, Lion), learning
+      rate, epochs, batch size, learning rate decay, L2 decay, momentum,
+      random flip. Progress per batch and a per-epoch list (training and
+      held-out accuracy) in the job result; Stop through `ShouldQuit`
+      keeps the best model so far, or nothing before the first epoch
+      ends. Several training jobs wait in order. Result:
+      `<data>/classifiers/<id>/` with the model file, the category names
+      and a training record (dataset, settings, epochs done, best
+      held-out accuracy). Trained models are listed, renamed and deleted
+      through the models routes, marked `trained_by_user`.
+- [ ] C4 Server, classify a picture with a trained model. `POST
+      /api/classify` (upload or earlier output as the source, through
+      `TWebUIImageSourceFeature` / `TWebUIImageSourceJob`), job kind
+      `classify`, output kind `classification`: the top 5 categories with
+      their probabilities beside the input picture.
+- [ ] C5 Client, step "3 Train" and the Training jobs list. Summary line,
+      "Training settings" card (four always visible, the rest under "More
+      settings", "Back to the defaults", a refused value marked with the
+      server's sentence), progress panel with Stop, per-epoch table, the
+      three endings (ready, stopped, failed). Training jobs list on
+      "Classifiers": running job with progress, waiting jobs with "starts
+      after" and "Remove from the queue".
+- [ ] C6 Client, Classify screen and the Trained models list. Classify as
+      one more configuration of `webui.createPictureScreen` (the result
+      is a list, not a picture: add the render hook there, do not copy
+      the module). Trained models list on "Classifiers" (Classify with
+      it, Rename, Delete) and the mark "Trained by you" on the Models
+      screen.
+- [ ] C7 Server, well-known sets as datasets. A download job fetches a
+      set from its public source and writes it as one folder per category
+      into the dataset store (its own training and test parts kept as the
+      two folder trees): CIFAR-10 and MNIST first (the library reads
+      both: `loadCifar10Dataset`, `CreateMNISTVolumes`), then the plant
+      leaf and Tiny ImageNet archives if their sources allow it (check
+      licences and addresses; pin them like model revisions). Progress
+      "saving picture N of M", Stop, partial sets removed.
+- [ ] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
+      (name or link -> category names, picture counts, parts, or the
+      sentence why it cannot train a classifier) and a download-and-
+      convert job into the dataset store, by the way C0 found. Same
+      address checks as models (`uwebuiaddedmodels.pas` refuses dataset
+      addresses today: share the parser, do not copy it).
+- [ ] C9 Client, the sources "A dataset from Hugging Face" and "A
+      well-known set" on step "1 Pictures": the three source cards, "Look
+      it up", "Download and convert" with progress, and the same table of
+      categories for all three sources.
+- [ ] C10 Server, a network built by hand. `POST /api/networks/check`
+      takes a JSON list of layers (convolution, max pool, average pool,
+      normalisation, dropout, fully connected; no Pascal class names from
+      the page) and answers each layer's output size and weight count and
+      the first error sentence; the server adds the input layer and the
+      final category layer itself. Limits are software constants (layer
+      count, total weights), not a machine's memory. The training job
+      accepts such a list in place of the ready-made network. Needs the
+      owner's word: a shape-only build in `neural/` instead of one size
+      formula per layer kind in the server.
+- [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
+      stack of layer cards with settings, drag (plain HTML5, no library)
+      and up/down/remove buttons, output size and weight count from
+      C10's route on every change, starting stacks, the fixed first and
+      last cards, "Next: train" disabled with the first error as its
+      reason.
+- [ ] C12 Continue training a trained model, server and client. Server:
+      a training job may start from a trained model on a dataset with the
+      same categories (`InitialEpoch` continues the learning rate
+      schedule; "epochs" means more epochs), saves a new model and leaves
+      the old one, and extends the training record. Client: the "Starting
+      point" card on step 3 and "Train more" in the Trained models list.
+      Open, needs the owner's word: saving the optimizer's state beside
+      the model (a `neural/` change), without which Adam-like optimizers
+      restart their running averages.
+- [ ] C13 (optional, last) Classify with a downloaded model: a ViT from
+      the Hub with its own category names (`BuildViTFromSafeTensors`,
+      `ReadId2LabelFromJSONFile`), as catalogue entries of task
+      `classify`.
+Not checked before writing this list: that Stop through `ShouldQuit`
+leaves `Fit` clean and the best file loadable; how folder picking behaves
+across browsers and how long large folders take to send; the public
+sources and licences of the plant leaf and Tiny ImageNet archives.
+`neural/` duplicates seen while reading (their removal is allowed):
+`LoadFoldersAsClasses` / `LoadFoldersAsClassesProportional`, and the two
+copies of the layer list in `TNNet.CreateLayer`.

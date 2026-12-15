@@ -106,7 +106,8 @@ type
     FFinishedEvent: TEvent;     // manual reset: stays signalled once finished
     function GetCancelRequested: boolean;
     function GetState: TWebUIJobState;
-    // Lane worker side: queued -> running; false when no longer queued.
+    // Lane worker side: queued -> running; false when no longer queued or
+    // a cancel came.
     function MarkRunning(): boolean;
     // Lane worker side: runs Execute and records done / failed / cancelled.
     procedure RunOnLane();
@@ -122,6 +123,9 @@ type
     // The work, on the lane's thread. ReportProgress as it goes; stop early
     // when CancelRequested. An exception ends the job as failed (its Message).
     procedure Execute(); virtual; abstract;
+    // Called once just before the job's final state is set (also for a queued
+    // job cancelled before it ran); must not raise.
+    procedure Finished(); virtual;
     // Target is called (under the job's lock, so it must be quick) on the first
     // cancel request, or at once when one came already; clear it before freeing.
     procedure SetCancelTarget(Target: TWebUICancelTarget);
@@ -327,8 +331,31 @@ function IsFinishedJobState(State: TWebUIJobState): boolean;
 // A job title "<Prefix> · <start of Text>": Text on one line (control
 // characters become spaces), cut at a whole character, "..." when cut.
 function WebUIJobTitle(const Prefix, Text: string): string;
+// Text on one line as WebUIJobTitle puts it, cut after at most MaxBytes bytes.
+function WebUIOneLineStart(const Text: string; MaxBytes: integer): string;
+// Items for a sentence: a, b and c (LastJoin ' and '); IsQuoted puts each
+// in double quotes.
+function WebUIListText(const Items: array of string; IsQuoted: boolean;
+  const LastJoin: string): string;
 
 implementation
+
+function WebUIListText(const Items: array of string; IsQuoted: boolean;
+  const LastJoin: string): string;
+var
+  ItemPos: integer;
+  Name: string;
+begin
+  Result := '';
+  for ItemPos := 0 to High(Items) do
+  begin
+    Name := Items[ItemPos];
+    if IsQuoted then Name := '"' + Name + '"';
+    if ItemPos = 0 then Result := Name
+    else if ItemPos = High(Items) then Result := Result + LastJoin + Name
+    else Result := Result + ', ' + Name;
+  end;
+end;
 
 function WebUIUnixMs(): int64;
 begin
@@ -340,25 +367,28 @@ begin
   Result := State in [wjsDone, wjsFailed, wjsCancelled];
 end;
 
-function WebUIJobTitle(const Prefix, Text: string): string;
+function WebUIOneLineStart(const Text: string; MaxBytes: integer): string;
 var
-  OneLine: string;
   CharPos, CutLength: integer;
 begin
-  OneLine := Text;
-  for CharPos := 1 to Length(OneLine) do
-    if (OneLine[CharPos] < ' ') or (OneLine[CharPos] = #127) then
-      OneLine[CharPos] := ' ';
-  OneLine := Trim(OneLine);
-  if Length(OneLine) > csWebUIJobTitleBytes then
+  Result := Text;
+  for CharPos := 1 to Length(Result) do
+    if (Result[CharPos] < ' ') or (Result[CharPos] = #127) then
+      Result[CharPos] := ' ';
+  Result := Trim(Result);
+  if Length(Result) > MaxBytes then
   begin
     // Back off over UTF-8 continuation bytes so the cut is between characters.
-    CutLength := csWebUIJobTitleBytes;
-    while (CutLength > 0) and ((Ord(OneLine[CutLength + 1]) and $C0) = $80) do
+    CutLength := MaxBytes;
+    while (CutLength > 0) and ((Ord(Result[CutLength + 1]) and $C0) = $80) do
       Dec(CutLength);
-    OneLine := TrimRight(Copy(OneLine, 1, CutLength)) + '...';
+    Result := TrimRight(Copy(Result, 1, CutLength)) + '...';
   end;
-  Result := Prefix + ' · ' + OneLine;
+end;
+
+function WebUIJobTitle(const Prefix, Text: string): string;
+begin
+  Result := Prefix + ' · ' + WebUIOneLineStart(Text, csWebUIJobTitleBytes);
 end;
 
 // JSON number for a time stamp, null for 0 (not yet).
@@ -588,7 +618,7 @@ function TWebUIJob.MarkRunning(): boolean;
 begin
   FLock.Enter;
   try
-    Result := FState = wjsQueued;
+    Result := (FState = wjsQueued) and (FCancelRequested = 0);
     if Result then
     begin
       FState := wjsRunning;
@@ -602,6 +632,7 @@ end;
 procedure TWebUIJob.MarkFinished(ProposedState: TWebUIJobState;
   const ErrorText: string);
 begin
+  Finished();
   FLock.Enter;
   try
     FCancelTarget := nil;
@@ -621,6 +652,10 @@ begin
     FLock.Leave;
   end;
   FFinishedEvent.SetEvent;
+end;
+
+procedure TWebUIJob.Finished();
+begin
 end;
 
 procedure TWebUIJob.RunOnLane();
@@ -662,20 +697,27 @@ begin
     Result := not IsFinishedJobState(FState);
     if Result and (InterLockedExchange(FCancelRequested, 1) = 0) then
     begin
-      // A queued job never reaches its lane: MarkRunning refuses it from now on.
-      if FState = wjsQueued then
-      begin
-        FState := wjsCancelled;
-        FFinishedMs := WebUIUnixMs();
-        WasQueued := true;
-      end
+      // A queued job never reaches its lane: MarkRunning refuses it from now
+      // on, so only this call finishes it, after Finished().
+      if FState = wjsQueued then WasQueued := true
       else if Assigned(FCancelTarget) then
         FCancelTarget();
     end;
   finally
     FLock.Leave;
   end;
-  if WasQueued then FFinishedEvent.SetEvent;
+  if WasQueued then
+  begin
+    Finished();
+    FLock.Enter;
+    try
+      FState := wjsCancelled;
+      FFinishedMs := WebUIUnixMs();
+    finally
+      FLock.Leave;
+    end;
+    FFinishedEvent.SetEvent;
+  end;
 end;
 
 function TWebUIJob.SnapshotJSON(QueuePosition: integer): TJSONObject;

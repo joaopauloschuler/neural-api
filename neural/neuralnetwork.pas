@@ -4896,6 +4896,11 @@ type
     // Returns true if it handled the forward; false to fall back to the naive
     // path (any feature outside the standard-softmax v1 scope). Coded by Claude (AI).
     function ComputeTiled(): boolean;
+    // Sizes FAttn to the AttnHeadCount maps of SeqLen x SeqLen.
+    procedure SizeAttentionWeights();
+    // After a forward: collapses FAttn when AttentionWeightsSizedPerForward, the
+    // layer is inference-only and KeepAttentionWeights is off.
+    procedure FreeUnreadAttentionWeights();
     procedure SetBlockCausalSeg(pValue: boolean);
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     function NonWeightBytes(): int64; override;
@@ -4908,6 +4913,9 @@ type
     function InputDepthRequired(): integer; virtual;
     function OutputDepthRequired(): integer; virtual;
     function AttnHeadCount(): integer; virtual;
+    // True when every forward of this class that writes FAttn sizes it first, so
+    // SetPrevLayer leaves FAttn at 1 element; true for the exact base class only.
+    function AttentionWeightsSizedPerForward(): boolean; virtual;
     // One logit per query head that joins every softmax denominator with no
     // value row (gpt-oss attention sinks); nil (the base class) = none.
     function SinkLogits(): TNNetVolume; virtual;
@@ -5156,8 +5164,8 @@ type
     procedure DisableTiledForward();
     property TiledForward: boolean read FTiledForward;
     property TileBc: integer read FTileBc;
-    // Post-softmax map, X = key j, Y = query i (rows sum to 1); only the host
-    // paths fill it, so a reader sets KeepAttentionWeights on an OpenCL net.
+    // Post-softmax map, X = key j, Y = query i, filled by host paths only. A reader of an
+    // inference-only layer of this exact class sets KeepAttentionWeights (CPU too).
     property AttentionWeights: TNNetVolume read FAttn;
     // True keeps the forward off the flash kernel so AttentionWeights is filled.
     property KeepAttentionWeights: boolean read FKeepAttentionWeights
@@ -26209,6 +26217,9 @@ type
         ): TNNetLayer;
       function AddSuperResolution(pSizeX, pSizeY, BottleNeck, pNeurons,
         pLayerCnt: integer; IsSeparable:boolean): TNNetLayer;
+      // AddSuperResolution with the settings csCAISuperResolutionFileName was
+      // trained with: 2x upscale, RGB values as x/64-2 in and out.
+      function AddCAISuperResolution(pSizeX, pSizeY: integer): TNNetLayer;
   end;
 
   { TNNetDataParallelism }
@@ -26574,6 +26585,15 @@ type
   {$IFNDEF FPC}
   procedure FillDWord(var X; Count: NativeUInt; Value: Cardinal);
   {$ENDIF}
+
+const
+  // The super resolution network examples/SuperResolution trained (2x, RGB):
+  // its file and the AddSuperResolution settings of THistoricalNets.AddCAISuperResolution.
+  csCAISuperResolutionFileName = 'super-resolution-7-64-sep.nn';
+  csCAISuperResolutionBottleNeck = 16;
+  csCAISuperResolutionNeuronCount = 64;
+  csCAISuperResolutionLayerCount = 7;
+  csCAISuperResolutionIsSeparable = true;
 
 implementation
 
@@ -37338,9 +37358,8 @@ begin
   ForceCacheOnRAM();
   FCacheEnabled := false;
   // The full-sequence forward and Backpropagate read FAttn again.
-  if Assigned(FPrevLayer) then
-    FAttn.ReSize(FPrevLayer.FOutput.SizeX,
-      FPrevLayer.FOutput.SizeX * AttnHeadCount(), 1);
+  if Assigned(FPrevLayer) and not AttentionWeightsSizedPerForward() then
+    SizeAttentionWeights();
   FCacheLen := 0;
   FEvictSinks := 0;
   FEvictWindow := 0;
@@ -37992,10 +38011,10 @@ begin
   // with H > 1 attention maps (fused subclass), head h's map occupies the
   // Y-row band [h*SeqLen .. (h+1)*SeqLen-1]. The KV-cached decode scores into
   // FCacheScores instead, so a layer inside a decode session keeps FAttn
-  // collapsed (BeginIncrementalDecode) until EndIncrementalDecode.
-  if FCacheEnabled then FAttn.ReSize(1, 1, 1)
-  else FAttn.ReSize(pPrevLayer.FOutput.SizeX,
-    pPrevLayer.FOutput.SizeX * AttnHeadCount(), 1);
+  // collapsed (BeginIncrementalDecode) until EndIncrementalDecode. A class whose
+  // forwards size FAttn themselves keeps it collapsed until a forward needs it.
+  if FCacheEnabled or AttentionWeightsSizedPerForward() then FAttn.ReSize(1, 1, 1)
+  else SizeAttentionWeights();
   if Assigned(FSegLayer) then
   begin
     if FSegLayer.FOutput.SizeY <> 1 then
@@ -38042,6 +38061,23 @@ end;
 function TNNetScaledDotProductAttention.AttnHeadCount(): integer;
 begin
   Result := 1;
+end;
+
+function TNNetScaledDotProductAttention.AttentionWeightsSizedPerForward(): boolean;
+begin
+  Result := (Self.ClassType = TNNetScaledDotProductAttention);
+end;
+
+procedure TNNetScaledDotProductAttention.SizeAttentionWeights();
+begin
+  FAttn.ReSize(FPrevLayer.FOutput.SizeX,
+    FPrevLayer.FOutput.SizeX * AttnHeadCount(), 1);
+end;
+
+procedure TNNetScaledDotProductAttention.FreeUnreadAttentionWeights();
+begin
+  if AttentionWeightsSizedPerForward() and (not FIsTrainable) and
+    (not FKeepAttentionWeights) then FAttn.ReSize(1, 1, 1);
 end;
 
 function TNNetScaledDotProductAttention.SinkLogits(): TNNetVolume;
@@ -38434,7 +38470,11 @@ var
   HasSeg, HasSoftCap: boolean;
 begin
   {$IFDEF OpenCL}
-  if ForwardOnOpenCL() then exit;
+  if ForwardOnOpenCL() then
+  begin
+    FreeUnreadAttentionWeights();
+    exit;
+  end;
   if Assigned(FSegLayer) then FSegLayer.ForceOutputOnRAM();
   {$ENDIF}
   if FCacheEnabled then
@@ -38455,7 +38495,9 @@ begin
      (FPrevLayer.FOutput.SizeX >= csSDPAOpenCLMinSeqLen) then
   begin
     Inc(FForwardGPUCnt);
+    SizeAttentionWeights();
     ComputeOpenCL();
+    FreeUnreadAttentionWeights();
     exit;
   end;
   {$ENDIF}
@@ -38463,8 +38505,13 @@ begin
   // Handles the standard-softmax v1 scope; returns false (falls through to the
   // naive path below) for any feature it does not support.
   if FTiledForward and (not Assigned(FOnAttentionProbabilities)) and
-    ComputeTiled() then exit;
+    ComputeTiled() then
+  begin
+    FreeUnreadAttentionWeights();
+    exit;
+  end;
   FLastForwardTiled := false;
+  SizeAttentionWeights();
   Inc(FForwardCPUCnt);
   StartTime := Now();
   Prev := FPrevLayer.FOutput;
@@ -38607,6 +38654,7 @@ begin
     FOnAttentionProbabilities(Self, FAttn);
     AttentionValueSum(FAttn, Prev, TwoFDk, FOutput);
   end;
+  FreeUnreadAttentionWeights();
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
@@ -38779,6 +38827,7 @@ var
   dOutPtr, qPtr, dQPtr: pointer;
   Prev, PrevErr: TNNetVolume;
   SumDAttnAttn, A, dS, TanhVal: TNeuralFloat;
+  AttnHasMaps: boolean;
 begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
@@ -38791,7 +38840,13 @@ begin
     FErrorProc('TNNetScaledDotProductAttention: the tiled online-softmax '
       + 'forward (EnableTiledForward) is forward/inference-only and cannot be '
       + 'backpropagated. Disable it (DisableTiledForward) for training.');
-  if (FPrevLayer.Output.Size > 0) and
+  AttnHasMaps := FAttn.Size >= FPrevLayer.Output.SizeX *
+    FPrevLayer.Output.SizeX * AttnHeadCount();
+  if not AttnHasMaps then
+    FErrorProc(ClassName + '.Backpropagate: no attention map from a full ' +
+      'host forward (none since SetPrevLayer or EndIncrementalDecode, or ' +
+      'SkipAttentionScores was on); the backward is skipped.');
+  if AttnHasMaps and (FPrevLayer.Output.Size > 0) and
      (FPrevLayer.Output.Size = FPrevLayer.OutputError.Size) then
   begin
     StartTime := Now();
@@ -96401,6 +96456,15 @@ begin
   Result := AddLayer( TNNetConvolutionLinear.Create(3,1,0,0) );
 end;
 
+function THistoricalNets.AddCAISuperResolution(pSizeX, pSizeY: integer): TNNetLayer;
+begin
+  Result := AddSuperResolution({pSizeX=}pSizeX, {pSizeY=}pSizeY,
+    {BottleNeck=}csCAISuperResolutionBottleNeck,
+    {pNeurons=}csCAISuperResolutionNeuronCount,
+    {pLayerCnt=}csCAISuperResolutionLayerCount,
+    {IsSeparable=}csCAISuperResolutionIsSeparable);
+end;
+
 function TNNet.AddSEBlock(InputLayer: TNNetLayer; ReductionRatio: integer): TNNetLayer;
 var
   Channels, Bottleneck: integer;
@@ -151764,7 +151828,7 @@ begin
   for SlotPos := 0 to MaxSlotPos do FOpenCLOutputSlots[SlotPos] := nil;
   for SlotPos := 0 to MaxSlotPos do
   begin
-    FOpenCLOutputSlots[SlotPos] := FDotProductKernel.CreateBuffer(
+    FOpenCLOutputSlots[SlotPos] := FDotProductKernel.TryCreateBuffer(
       CL_MEM_READ_WRITE, FOpenCLOutputPlan.SlotBytes[SlotPos]);
     if not Assigned(FOpenCLOutputSlots[SlotPos]) then
     begin

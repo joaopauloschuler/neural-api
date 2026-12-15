@@ -16,8 +16,10 @@ super-resolution networks and runs them per image:
 ```
 
 - **`CreateResizingNN`** (`usuperresolutionexample`) builds a `THistoricalNets`
-  super-resolution network that doubles each spatial dimension; the weights come
-  from the committed example file (`csExampleFileName`). `Compute` / `GetOutput`
+  super-resolution network that doubles each spatial dimension
+  (`THistoricalNets.AddCAISuperResolution` in `neural/neuralnetwork.pas`); the
+  weights come from the committed file `webui/catalogue/upscale/super-resolution-7-64-sep.nn`
+  (`csExampleFileName`). `Compute` / `GetOutput`
   run the forward pass over `TNNetVolume` images.
 - Work is split across CPU cores with **`TNeuralThreadList`**
   (`NeuralDefaultThreadCount`): each thread builds its own pair of networks and

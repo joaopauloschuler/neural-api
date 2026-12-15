@@ -89,6 +89,10 @@ cells), averages the predictions where windows overlap and steps the whole
 canvas once; --panorama-wrap wraps the windows in X for a 360-degree panorama.
 --vae-tile N decodes and encodes in N-pixel tiles (diffusers
 enable_vae_tiling).
+--highres-scale S [--highres-strength D] is the "highres fix" of text to
+image: the image is made at --width x --height, decoded, enlarged S times
+(PIL Lanczos) and refined at the larger size by image-to-image at strength D
+(default 0.5), with the same prompt, guidance and sampler, noise from seed + 1.
 --tile-upscale N --init-image PNG upscales the image N times: PIL bicubic to N
 times its size, then image-to-image at a low --strength (default 0.35) over
 --panorama windows every half window, encoded and decoded with --vae-tile; --controlnet DIR
@@ -231,6 +235,8 @@ type
   // Prints the pipeline's stages and steps as they run.
   TStableDiffusionReporter = class(TObject)
   public
+    // Read by OnStep for the pass of a highres fix.
+    Pipeline: TStableDiffusionPipeline;
     procedure OnPhase(Phase: TStableDiffusionPipelinePhase);
     procedure OnStep(StepIndex, StepCount: integer; Timestep: double;
       Latents: TNNetVolume);
@@ -239,7 +245,7 @@ type
 const
   PhaseNames: array[TStableDiffusionPipelinePhase] of string = (
     'loading the text encoder', 'encoding the prompt', 'loading the UNet',
-    'denoising', 'loading the VAE decoder', 'decoding', 'done');
+    'denoising', 'loading the VAE', 'decoding', 'done');
   PhaseRowNames: array[TStableDiffusionPipelinePhase] of string = (
     'load text encoder', 'encode prompt', 'load UNet', 'denoise', 'load VAE',
     'VAE decode', 'done');
@@ -317,7 +323,14 @@ end;
 procedure TStableDiffusionReporter.OnStep(StepIndex, StepCount: integer;
   Timestep: double; Latents: TNNetVolume);
 begin
-  WriteLn(Format('    step %d/%d  t=%.6g', [StepIndex + 1, StepCount, Timestep]));
+  if Assigned(Pipeline) and (Pipeline.GeneratePassCount > 1) then
+    WriteLn(Format('    pass %d/%d step %d/%d (%d/%d of all)  t=%.6g',
+      [Pipeline.GeneratePassIndex + 1, Pipeline.GeneratePassCount,
+      StepIndex + 1, StepCount, Pipeline.GenerateStepOffset + StepIndex + 1,
+      Pipeline.GenerateStepCount, Timestep]))
+  else
+    WriteLn(Format('    step %d/%d  t=%.6g', [StepIndex + 1, StepCount,
+      Timestep]));
 end;
 
 procedure PrintUsage();
@@ -497,10 +510,18 @@ begin
   WriteLn('  --relight-added-prompt TEXT appended to the prompt after ", " ',
     '(default');
   WriteLn('                    "best quality"; "" adds nothing)');
-  WriteLn('  --highres-scale S the highres pass size factor, sides rounded to ',
-    'multiples of');
-  WriteLn('                    64 (default 1.5; 0 skips the pass)');
-  WriteLn('  --highres-strength S the highres pass strength (default 0.5)');
+  WriteLn('  --highres-scale S text to image: the highres fix, 1..4 (default ',
+    '1 = off): the');
+  WriteLn('                    image is made at --width x --height, enlarged ',
+    'S times (PIL');
+  WriteLn('                    Lanczos, sides rounded to the VAE factor) and ',
+    'refined by');
+  WriteLn('                    image-to-image; --relight: its highres pass, ',
+    'sides rounded');
+  WriteLn('                    to multiples of 64 (default 1.5; 0 skips it)');
+  WriteLn('  --highres-strength S the highres strength (default 0.5): text to ',
+    'image runs the');
+  WriteLn('                    last int(steps * S) steps at the larger size');
   WriteLn('  --noise-level N   noise added to --upscale-image, 0..max_noise_level ',
     '(350;');
   WriteLn('                    default 20); more noise lets the UNet invent ',
@@ -970,10 +991,22 @@ begin
     raise Exception.Create('--relight and --iclight go together');
   if (Opt.RelightImageFile = '') and ((Opt.RelightBackgroundFile <> '') or
     (Opt.BiRefNetFile <> '') or (Opt.LightDirection <> sdlNone) or
-    (Opt.RelightAddedPrompt <> ICLightAddedPrompt) or
-    (Opt.HighResScale >= 0) or (Opt.HighResStrength >= 0)) then
-    raise Exception.Create('--relight-background, --birefnet, --light, ' +
-      '--relight-added-prompt and --highres-* need --relight');
+    (Opt.RelightAddedPrompt <> ICLightAddedPrompt)) then
+    raise Exception.Create('--relight-background, --birefnet, --light and ' +
+      '--relight-added-prompt need --relight');
+  if (Opt.RelightImageFile = '') and (Opt.HighResStrength >= 0) and
+    (Opt.HighResScale < 0) then
+    raise Exception.Create('--highres-strength needs --highres-scale ' +
+      '(or --relight)');
+  if (Opt.RelightImageFile = '') and (Opt.HighResScale >= 0) and
+    ((Opt.InitImageFile <> '') or (Opt.EditImageFile <> '') or
+    (Opt.UpscaleImageFile <> '') or (Opt.EditPrompt <> '') or
+    (Opt.InvertImageFile <> '') or (Opt.ControlNetFolder <> '') or
+    (Opt.IPAdapterFile <> '') or (Opt.GLIGENFile <> '')) then
+    raise Exception.Create('--highres-scale runs plain text to image; it ' +
+      'cannot be combined with --init-image, --tile-upscale, --edit-image, ' +
+      '--upscale-image, --edit-prompt, --invert-image, --controlnet, ' +
+      '--ip-adapter or --gligen');
   if (Opt.BiRefNetConfigFile <> '') and (Opt.BiRefNetFile = '') then
     raise Exception.Create('--birefnet-config needs --birefnet');
   if (Opt.RelightImageFile <> '') and ((Opt.InitImageFile <> '') or
@@ -1151,7 +1184,7 @@ var
   SourceImageFile: string;
   ComputeText, ImageFile, EmbeddingFile, EmbeddingToken, EditText: string;
   ImageWidth, ImageHeight, ImagePos, EmbeddingPos, LoRAPos: integer;
-  BoxPos: integer;
+  HighResWidth, HighResHeight, BoxPos: integer;
   BoxPhrase: string;
   Box: array[0..3] of double;
   PerturbedGuidance: TNNetPerturbedGuidance;
@@ -1413,6 +1446,12 @@ begin
       end;
     end;
     Pipeline.VaeTileSize := Opt.VaeTileSize;
+    if (Opt.RelightImageFile = '') and (Opt.HighResScale >= 0) then
+    begin
+      Pipeline.HighResScale := Opt.HighResScale;
+      if Opt.HighResStrength >= 0 then
+        Pipeline.HighResStrength := Opt.HighResStrength;
+    end;
     if (Opt.TileUpscale > 0) and (Opt.VaeTileSize = 0) then
       Pipeline.VaeTileSize := Min(Pipeline.PanoramaWindowWidth,
         Pipeline.PanoramaWindowHeight);
@@ -1500,6 +1539,7 @@ begin
     {$ENDIF}
     Pipeline.OnPhase := @Reporter.OnPhase;
     Pipeline.OnStep := @Reporter.OnStep;
+    Reporter.Pipeline := Pipeline;
     WriteLn('Model:    ', Opt.ModelFolder);
     WriteLn('Prompt:   "', Opt.Prompt, '"');
     WriteLn(Format('Image:    %dx%d, %d steps, guidance %.2f, seed %d, %s',
@@ -1557,6 +1597,14 @@ begin
     if Pipeline.VaeTileSize > 0 then
       WriteLn(Format('VAE:      decoded in %d-pixel tiles',
         [Pipeline.VaeTileSize]));
+    if Pipeline.HighResScale > 1 then
+    begin
+      Pipeline.HighResSizeFor(ImageWidth, ImageHeight, HighResWidth,
+        HighResHeight);
+      WriteLn(Format('Highres:  %dx%d -> %dx%d (PIL Lanczos), strength %.2f',
+        [ImageWidth, ImageHeight, HighResWidth, HighResHeight,
+        Pipeline.HighResStrength]));
+    end;
     for EmbeddingPos := 0 to High(Opt.Embeddings) do
     begin
       SplitEmbeddingSpec(Opt.Embeddings[EmbeddingPos], EmbeddingFile,
@@ -1653,8 +1701,8 @@ begin
       else WriteLn('Light:    none (starts from noise)');
       if ICLight.HighResScale > 0 then
         WriteLn(Format('Highres:  %dx%d, strength %.2f',
-          [ICLightHighResSide(ImageWidth, ICLight.HighResScale,
-           ICLight.HighResMultiple), ICLightHighResSide(ImageHeight,
+          [HighResSide(ImageWidth, ICLight.HighResScale,
+           ICLight.HighResMultiple), HighResSide(ImageHeight,
            ICLight.HighResScale, ICLight.HighResMultiple),
            ICLight.HighResStrength]))
       else WriteLn('Highres:  off');

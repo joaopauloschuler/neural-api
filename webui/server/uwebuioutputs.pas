@@ -37,6 +37,7 @@ Coded by Claude (AI).
 // (publish), so every method takes its lock.
 
 {$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
 
 interface
 
@@ -46,7 +47,8 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..2] of string = ('speech', 'music', 'image');
+  csWebUIOutputKinds: array[0..5] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -60,6 +62,16 @@ type
   // Raised with a sentence for the user: TWebUIGenerateJob shows it as is.
   EWebUIOutputError = class(Exception);
 
+  TWebUIIsIdTaken = function(const Id: string): boolean is nested;
+
+  // A second file of an output, <id>.<Extension>, written by the job beside
+  // the output; the item names it in "companions" and gives "<Name>_url".
+  TWebUIOutputCompanion = record
+    Name: string;        // a-z and '_'
+    Extension: string;   // 'input.png'
+  end;
+  TWebUIOutputCompanions = array of TWebUIOutputCompanion;
+
   // The generated files of every kind below one outputs folder.
   TWebUIOutputStore = class(TObject)
   private
@@ -70,6 +82,8 @@ type
     // Caller holds FLock.
     function IsIdTaken(const Kind, Id: string): boolean;
     function ReadSidecar(const Kind, Id: string): TJSONObject;
+    // Adds "<name>_url" for each present file of the sidecar's "companions".
+    procedure AddCompanionURLs(Sidecar: TJSONObject; const Kind, Id: string);
     function DeleteItemFiles(const Kind, Id: string): boolean;
     // The readable sidecars of Kind, newest first; the caller frees the list
     // and its objects. Caller holds FLock.
@@ -86,17 +100,18 @@ type
     function AllocateId(const Kind: string): string;
     // <kind folder>/<id>.<Extension>.tmp: where a job writes the output.
     function TempFileName(const Kind, Id, Extension: string): string;
-    // Renames <id>.<Extension>.tmp, writes <id>.json (copies of Settings and
-    // Info), applies the cap; returns the item JSON (caller frees).
+    // Renames <id>.<Extension>.tmp and the companions' .tmp, writes <id>.json
+    // (Settings, Info), applies the cap; returns the item JSON (caller frees).
     function Publish(const Kind, Id, Extension, CheckpointId,
-      CheckpointName: string; Settings, Info: TJSONObject): TJSONObject;
-    // Deletes the temporary files of an id that was not published.
-    procedure Discard(const Kind, Id, Extension: string);
+      CheckpointName: string; Settings, Info: TJSONObject;
+      const Companions: TWebUIOutputCompanions = nil): TJSONObject;
+    // Deletes the temporary files (<id>.*.tmp) of an id that was not published.
+    procedure Discard(const Kind, Id: string);
     // Items of Kind, newest first: at most MaxCount from position Offset;
     // Total is the number of listed items of Kind.
     function ListJSON(const Kind: string; Offset, MaxCount: integer;
       out Total: integer): TJSONArray;
-    // One published item, or nil.
+    // One published item (its "file" a plain name "<id>.*"), or nil.
     function ItemJSON(const Kind, Id: string): TJSONObject;
     // Deletes the file and the sidecar; false when no such published item.
     function Delete(const Kind, Id: string): boolean;
@@ -149,6 +164,8 @@ type
     FSettings: TJSONObject;        // owned: the request settings
     FInfo: TJSONObject;            // owned: what Generate measured
     FExtension: string;
+    FCompanions: TWebUIOutputCompanions;
+    FOutputId: string;             // '' until Execute allocates it
     FStepDelayMs: integer;
     FEngineSettings: TWebUIEngineSettings;   // not owned; nil: none
     FEngineValues: TWebUIEngineSettingValues; // in force when the job started
@@ -182,10 +199,18 @@ type
     procedure RestartGeneratingClock();
     // The engine settings LoadCheckpoint builds with (default: none).
     function EngineSettingKinds(): TWebUIEngineSettingSet; virtual;
+    // Frees the checkpoint in the slot (compute thread; not while Generate
+    // still uses it): the next job loads it again.
+    procedure UnloadCheckpoint();
     // The OpenCL choice of the engine settings in force when the job started
     // (off without EngineSettings), and the report of what the load found.
     function OpenCLChoice(): TWebUIOpenCLChoice;
     procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
+    // Call in the constructor: Generate also writes CompanionTempName(Extension),
+    // published as <id>.<Extension> with "<Name>_url" (TWebUIOutputCompanion).
+    procedure AddCompanion(const Name, Extension: string);
+    // Where Generate writes the companion of Extension (a .tmp name).
+    function CompanionTempName(const Extension: string): string;
     procedure Execute(); override;
     property Entry: TWebUICheckpointEntry read FEntry;
     property Settings: TJSONObject read FSettings;
@@ -233,11 +258,12 @@ function WebUIRefuse(AStatus: integer; const ACode, AText: string;
 function FindRequestValue(RequestObject: TJSONObject; const Name: string):
   TJSONData;
 // The entry of a generation request's "model" (absent or null: the
-// recommended entry of Task); false with Status, ErrorCode, ErrorText.
+// recommended entry of Task, else its first IsUsable one); false with the refusal.
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; const Task, ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string;
+  IsUsable: TWebUIEntryTest = nil): boolean;
 // The text field Field: false with <Field>_empty (EmptyText) or, beyond
 // MaxChars characters, <Field>_too_long (TooLongFormat of the count and MaxChars).
 function CheckRequestPrompt(RequestObject: TJSONObject; const Field, EmptyText,
@@ -262,6 +288,11 @@ function PickWebUISeed(): int64;
 function WebUIOutputWriteFailureText(const Folder: string): string;
 // 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
 function IsWebUIOutputId(const Id: string): boolean;
+// The local time as an id ("20261213-141502-123"), with "-2", "-3", ... while
+// IsTaken says the id is in use.
+function NewWebUITimeId(IsTaken: TWebUIIsIdTaken): string;
+// True for an id NewWebUITimeId can return: yyyymmdd-hhnnss-zzz[-n].
+function IsWebUITimeId(const Id: string): boolean;
 
 implementation
 
@@ -307,7 +338,7 @@ end;
 function FindGenerateEntry(Catalogue: TWebUICheckpointCatalogue;
   RequestObject: TJSONObject; const Task, ModelWord: string;
   out Entry: TWebUICheckpointEntry; out Status: integer;
-  out ErrorCode, ErrorText: string): boolean;
+  out ErrorCode, ErrorText: string; IsUsable: TWebUIEntryTest): boolean;
 var
   Node: TJSONData;
   Local: TWebUICheckpointLocal;
@@ -327,7 +358,7 @@ begin
     Exit(WebUIRefuse(400, 'invalid_model', Format('"model" must be the id of' +
       ' %s. Choose a model on the Models screen.', [ModelPhrase]), Status,
       ErrorCode, ErrorText));
-  if Node = nil then Entry := Catalogue.Recommended(Task)
+  if Node = nil then Entry := Catalogue.Recommended(Task, IsUsable)
   else Entry := Catalogue.FindById(Node.AsString);
   if Entry = nil then
   begin
@@ -341,7 +372,7 @@ begin
       ErrorText));
   end;
   // The catalogue loader allows only the families of the entry's task.
-  if Entry.Task <> Task then
+  if (Entry.Task <> Task) or (Assigned(IsUsable) and not IsUsable(Entry)) then
   begin
     Reason := Format('%s is not %s. Choose %s on the Models screen.',
       [Entry.Name, ModelPhrase, ModelPhrase]);
@@ -513,26 +544,59 @@ begin
   FindClose(Info);
 end;
 
-function TWebUIOutputStore.AllocateId(const Kind: string): string;
+function NewWebUITimeId(IsTaken: TWebUIIsIdTaken): string;
 var
   Stem: string;
   Suffix: integer;
+begin
+  Stem := FormatDateTime('yyyymmdd"-"hhnnss"-"zzz', Now);
+  Result := Stem;
+  Suffix := 1;
+  while IsTaken(Result) do
+  begin
+    Inc(Suffix);
+    Result := Stem + '-' + IntToStr(Suffix);
+  end;
+end;
+
+function IsWebUITimeId(const Id: string): boolean;
+const
+  csShape = '99999999-999999-999';
+var
+  CharPos: integer;
+begin
+  Result := (Length(Id) >= Length(csShape)) and (Length(Id) <= 32);
+  if not Result then exit;
+  for CharPos := 1 to Length(Id) do
+    if CharPos <= Length(csShape) then
+    begin
+      if (csShape[CharPos] = '9') <> (Id[CharPos] in ['0'..'9']) then
+        Exit(false);
+      if (csShape[CharPos] = '-') and (Id[CharPos] <> '-') then Exit(false);
+    end
+    else if CharPos = Length(csShape) + 1 then
+    begin
+      if (Id[CharPos] <> '-') or (Length(Id) = CharPos) then Exit(false);
+    end
+    else if not (Id[CharPos] in ['0'..'9']) then Exit(false);
+end;
+
+function TWebUIOutputStore.AllocateId(const Kind: string): string;
+
+  function IsKindIdTaken(const Id: string): boolean;
+  begin
+    Result := IsIdTaken(Kind, Id);
+  end;
+
 begin
   if not IsWebUIOutputKind(Kind) then
     raise Exception.CreateFmt('"%s" is not an output kind.', [Kind]);
   if not ForceDirectories(KindDir(Kind)) then
     raise Exception.CreateFmt('The folder %s could not be created. Check' +
       ' that the data folder is writable, then try again.', [KindDir(Kind)]);
-  Stem := FormatDateTime('yyyymmdd"-"hhnnss"-"zzz', Now);
   FLock.Enter;
   try
-    Result := Stem;
-    Suffix := 1;
-    while IsIdTaken(Kind, Result) do
-    begin
-      Inc(Suffix);
-      Result := Stem + '-' + IntToStr(Suffix);
-    end;
+    Result := NewWebUITimeId(@IsKindIdTaken);
     FPendingIds.Add(Kind + '/' + Result);
   finally
     FLock.Leave;
@@ -542,6 +606,46 @@ end;
 function TWebUIOutputStore.TempFileName(const Kind, Id, Extension: string): string;
 begin
   Result := KindDir(Kind) + Id + '.' + Extension + csTempExtension;
+end;
+
+// True when FileName is a plain file name of item Id: "<Id>.<rest>".
+function IsItemFileName(const Id, FileName: string): boolean;
+begin
+  Result := (Copy(FileName, 1, Length(Id) + 1) = Id + '.') and
+    (ExtractFileName(FileName) = FileName);
+end;
+
+// True for a companion name: 1 to 32 of a-z and '_'.
+function IsCompanionName(const Name: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := (Name <> '') and (Length(Name) <= 32);
+  for CharPos := 1 to Length(Name) do
+    if not (Name[CharPos] in ['a'..'z', '_']) then Exit(false);
+end;
+
+procedure TWebUIOutputStore.AddCompanionURLs(Sidecar: TJSONObject;
+  const Kind, Id: string);
+var
+  Companions: TJSONData;
+  CompanionPos: integer;
+  Name, FileName: string;
+begin
+  Companions := Sidecar.Find('companions');
+  if not (Companions is TJSONObject) then exit;
+  for CompanionPos := 0 to Companions.Count - 1 do
+  begin
+    Name := TJSONObject(Companions).Names[CompanionPos];
+    if not IsCompanionName(Name) or
+      not (Companions.Items[CompanionPos] is TJSONString) then continue;
+    FileName := Companions.Items[CompanionPos].AsString;
+    // Only a file of this item, in its kind folder.
+    if not IsItemFileName(Id, FileName) or
+      not FileExists(KindDir(Kind) + FileName) then continue;
+    Sidecar.Delete(Name + '_url');
+    Sidecar.Add(Name + '_url', csWebUIFilesURL + Kind + '/' + FileName);
+  end;
 end;
 
 function TWebUIOutputStore.ReadSidecar(const Kind, Id: string): TJSONObject;
@@ -567,15 +671,13 @@ begin
     Lines.Free;
   end;
   if (Parsed is TJSONObject) and (TJSONObject(Parsed).Get('id', '') = Id) and
-    (TJSONObject(Parsed).Get('file', '') <> '') and
-    (Copy(TJSONObject(Parsed).Get('file', ''), 1, Length(Id) + 1) = Id + '.') and
-    (ExtractFileName(TJSONObject(Parsed).Get('file', '')) =
-      TJSONObject(Parsed).Get('file', '')) and
+    IsItemFileName(Id, TJSONObject(Parsed).Get('file', '')) and
     FileExists(KindDir(Kind) + TJSONObject(Parsed).Get('file', '')) then
   begin
     Result := TJSONObject(Parsed);
     Result.Delete('url');
     Result.Add('url', csWebUIFilesURL + Kind + '/' + Result.Get('file', ''));
+    AddCompanionURLs(Result, Kind, Id);
   end
   else Parsed.Free;
 end;
@@ -651,10 +753,13 @@ begin
 end;
 
 function TWebUIOutputStore.Publish(const Kind, Id, Extension, CheckpointId,
-  CheckpointName: string; Settings, Info: TJSONObject): TJSONObject;
+  CheckpointName: string; Settings, Info: TJSONObject;
+  const Companions: TWebUIOutputCompanions): TJSONObject;
 var
-  Sidecar: TJSONObject;
+  Sidecar, CompanionNames: TJSONObject;
   FileName, MediaName, SidecarName, SidecarTemp: string;
+  CompanionPos: integer;
+  IsRenamed: boolean;
 begin
   MediaName := Id + '.' + Extension;
   FileName := KindDir(Kind) + MediaName;
@@ -675,14 +780,28 @@ begin
       else Sidecar.Add('settings', TJSONObject.Create());
       if Info <> nil then Sidecar.Add('info', Info.Clone)
       else Sidecar.Add('info', TJSONObject.Create());
+      if Length(Companions) > 0 then
+      begin
+        CompanionNames := TJSONObject.Create();
+        Sidecar.Add('companions', CompanionNames);
+        for CompanionPos := 0 to High(Companions) do
+          CompanionNames.Add(Companions[CompanionPos].Name,
+            Id + '.' + Companions[CompanionPos].Extension);
+      end;
       SaveTextFile(SidecarTemp, Sidecar.FormatJSON());
-      if not RenameFile(TempFileName(Kind, Id, Extension), FileName) or
-        not RenameFile(SidecarTemp, SidecarName) then
+      // The sidecar last: an item is listed only once all its files are there.
+      IsRenamed := RenameFile(TempFileName(Kind, Id, Extension), FileName);
+      for CompanionPos := 0 to High(Companions) do
+        IsRenamed := IsRenamed and RenameFile(TempFileName(Kind, Id,
+          Companions[CompanionPos].Extension), KindDir(Kind) + Id + '.' +
+          Companions[CompanionPos].Extension);
+      if not IsRenamed or not RenameFile(SidecarTemp, SidecarName) then
       begin
         DeleteItemFiles(Kind, Id);
         raise EWebUIOutputError.Create(WebUIOutputWriteFailureText(KindDir(Kind)));
       end;
       Sidecar.Add('url', csWebUIFilesURL + Kind + '/' + MediaName);
+      AddCompanionURLs(Sidecar, Kind, Id);
     except
       Sidecar.Free;
       raise;
@@ -695,19 +814,32 @@ begin
   end;
 end;
 
-procedure TWebUIOutputStore.Discard(const Kind, Id, Extension: string);
+procedure TWebUIOutputStore.Discard(const Kind, Id: string);
 var
-  PendingPos: integer;
+  PendingPos, NamePos: integer;
+  Info: TSearchRec;
+  Names: TStringList;
 begin
+  Names := TStringList.Create;
   FLock.Enter;
   try
     PendingPos := FPendingIds.IndexOf(Kind + '/' + Id);
     if PendingPos < 0 then exit;
     FPendingIds.Delete(PendingPos);
-    DeleteFile(TempFileName(Kind, Id, Extension));
-    DeleteFile(KindDir(Kind) + Id + csSidecarExtension + csTempExtension);
+    if FindFirst(KindDir(Kind) + Id + '.*' + csTempExtension, faAnyFile,
+      Info) = 0 then
+    try
+      repeat
+        if (Info.Attr and faDirectory) = 0 then Names.Add(Info.Name);
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+    for NamePos := 0 to Names.Count - 1 do
+      DeleteFile(KindDir(Kind) + Names[NamePos]);
   finally
     FLock.Leave;
+    Names.Free;
   end;
 end;
 
@@ -866,7 +998,7 @@ begin
   Result := IsWebUIOutputKind(Kind);
   if not Result then
     SendError(AResponse, 404, Format('There are no outputs of the kind "%s".' +
-      ' Use speech, music or image.', [Kind]));
+      ' Use %s.', [Kind, WebUIListText(csWebUIOutputKinds, false, ' or ')]));
 end;
 
 procedure TWebUIOutputsFeature.HandleGet(ARequest: TFPHTTPConnectionRequest;
@@ -995,6 +1127,23 @@ begin
   CheckCancelled();
 end;
 
+procedure TWebUIGenerateJob.AddCompanion(const Name, Extension: string);
+begin
+  SetLength(FCompanions, Length(FCompanions) + 1);
+  FCompanions[High(FCompanions)].Name := Name;
+  FCompanions[High(FCompanions)].Extension := Extension;
+end;
+
+function TWebUIGenerateJob.CompanionTempName(const Extension: string): string;
+begin
+  Result := FStore.TempFileName(Kind, FOutputId, Extension);
+end;
+
+procedure TWebUIGenerateJob.UnloadCheckpoint();
+begin
+  FSlot.Unload();
+end;
+
 procedure TWebUIGenerateJob.RestartGeneratingClock();
 begin
   SetResultValue('generating_started_ms', TJSONInt64Number.Create(WebUIUnixMs()));
@@ -1119,6 +1268,7 @@ begin
   RestartGeneratingClock();
   ReportProgress(-1, 0, 0, '');
   OutputId := FStore.AllocateId(Kind);
+  FOutputId := OutputId;
   TempName := FStore.TempFileName(Kind, OutputId, FExtension);
   try
     try
@@ -1126,7 +1276,7 @@ begin
       Generate(Loaded, TempName, FInfo);
       CheckCancelled();
       Item := FStore.Publish(Kind, OutputId, FExtension, FEntry.Id,
-        FEntry.Name, FSettings, FInfo);
+        FEntry.Name, FSettings, FInfo, FCompanions);
     except
       on E: EWebUIJobCancelled do raise;
       on E: EWebUIOutputError do raise;
@@ -1146,7 +1296,7 @@ begin
     end;
     SetResultValue('output', Item);
   finally
-    FStore.Discard(Kind, OutputId, FExtension);
+    FStore.Discard(Kind, OutputId);
   end;
 end;
 

@@ -1103,8 +1103,53 @@ canvas of two 16x16 windows, one guided DDIM step with a ControlNet, then
 with a T2I-Adapter, equals each window run alone with its crop of the hint as
 the hint (the mean where the windows overlap), and img2img with a ControlNet
 whose hint is the image runs over the windows. No real checkpoint run yet.
-The VAE encoder runs on the whole upscaled image at once (there is no tiled
-encode yet), which bounds the canvas by the encoder's memory.
+The upscaled image is encoded in tiles too (`TiledVaeEncode`, at
+`--vae-tile`, by default the window size), so the encoder does not bound
+the canvas size.
+
+## Highres fix (`--highres-scale`)
+
+`--highres-scale S [--highres-strength D]` makes a text-to-image picture
+larger than the size the checkpoint was trained on without the repeated
+subjects a direct large run gives (A1111's "Hires. fix"):
+
+1. the picture is made at `--width` x `--height` (for SD 1.5 at most 512);
+2. it is decoded to bytes, enlarged S times with PIL Lanczos rounded to
+   bytes (sides rounded to the VAE factor, 8; the same enlargement as the
+   IC-Light highres pass) and encoded again (the VAE latent mean) before the
+   larger UNet is built;
+3. image-to-image refines it at the larger size with the same prompt,
+   negative prompt, guidance and sampler: the last `int(steps * D)` steps
+   (default D 0.5), from noise drawn from seed + 1. The step noise of Euler a,
+   DPM++ 2M SDE and LCM goes on from pass 1's random stream.
+
+```
+StableDiffusion --model ~/models/stable-diffusion-v1-5 --size 256 \
+  --highres-scale 2 --steps 20 --seed 42 --int8 --gpu \
+  --prompt "a photo of an astronaut riding a horse on mars"
+```
+
+writes a 512x512 picture. In the library it is
+`TStableDiffusionPipeline.HighResScale` and `HighResStrength`, read by
+`Generate` and `GenerateFromEmbeds`; `GeneratePassIndex`,
+`GeneratePassCount`, `GenerateStepCount` and `GenerateStepOffset` tell an
+`OnStep` handler which pass runs and the step out of both passes;
+`ImageStats` (`--stats`) adds both passes (the VAE encode between them is
+in no stage). It runs plain text to image only: a `Conditioner`
+(ControlNet, adapters, image inputs) is refused, and so are null-text
+inversion and a size whose largest VAE activation would pass the
+2147483647 values a volume holds (set `--vae-tile`). `--vae-tile` applies to
+every VAE pass; DeepCache, PAG, SAG, FreeU, LoRAs and `--panorama` apply to
+both passes. `--tile-upscale` stays the route for an existing picture and
+for sizes whose whole-image pass does not fit in memory.
+
+Tested on the pico folder (`TestStableDiffusionHighResFix`,
+`TestStableDiffusionHighResFixCancel`). Run once each with Stable Diffusion
+1.5 (Colab L4, `--int8 --gpu`, 20 PNDM steps, seed 42, one image, so every
+stage reads its weights file): 256 -> 512 in 74.6 s at a peak RSS of
+11.84 GB; 512 -> 768 in 126.6 s at 26.81 GB (32.06 GB before the encode
+moved ahead of the larger UNet and the encoder shared its outputs); both
+gave the asked picture.
 
 ## Usage
 
@@ -1200,9 +1245,13 @@ StableDiffusion [--model DIR] [options]
                     --birefnet file, else the BiRefNet defaults)
   --relight-added-prompt TEXT appended to the prompt after ", " (default
                     "best quality"; "" adds nothing)
-  --highres-scale S the highres pass size factor, sides rounded to multiples of
-                    64 (default 1.5; 0 skips the pass)
-  --highres-strength S the highres pass strength (default 0.5)
+  --highres-scale S text to image: the highres fix, 1..4 (default 1 = off): the
+                    image is made at --width x --height, enlarged S times (PIL
+                    Lanczos, sides rounded to the VAE factor) and refined by
+                    image-to-image; --relight: its highres pass, sides rounded
+                    to multiples of 64 (default 1.5; 0 skips it)
+  --highres-strength S the highres strength (default 0.5): text to image runs the
+                    last int(steps * S) steps at the larger size
   --invert-image PNG DDIM inversion: walk this image's latents to noise with the
                     prompt, then sample them back with DDIM; the output takes
                     its size (rounded down to the VAE factor); guidance
@@ -1269,6 +1318,11 @@ StableDiffusion [--model DIR] [options]
   --gpu-device N    OpenCL device index (default 0)
 ```
 
+Environment: `NEURAL_SHARE_HOST_OUTPUTS=0` turns off `ShareHostOutputs` (the
+UNet and VAE decoder layers reuse dead layers' output memory; default on).
+`NEURAL_OPENCL_SHARE_OUTPUTS=0` turns off `ShareOpenCLOutputs` (with `--gpu`,
+the UNet and VAE layers reuse dead layers' OpenCL output buffers; default on).
+
 ```
 StableDiffusion --model ~/models/stable-diffusion-v1-5 \
   --prompt "a watercolor painting of a lighthouse at dawn" --gpu
@@ -1330,6 +1384,13 @@ Stages of image 2 (wall time):
   encode is only loosely close to the whole encode (about 0.24 x the largest
   latent away from the seams on a periodic image); on a real checkpoint the
   gap is unmeasured.
+* With `--gpu`, a VAE decode or encode during which any OpenCL call fails
+  (out of memory or another error) runs again in smaller tiles before the
+  error is raised: after one pass the tile is half the longer side, fitted
+  to the shorter side; after a tiled pass (`--vae-tile`) it is half the
+  tile; down to a chosen floor of `VaeScaleFactor` latent cells (64 pixels
+  for SD 1.5). Such a picture is the tiled approximation; `--vae-tile`
+  keeps its value.
 * Every UNet pass recomputes the cross-attention K/V of the text states,
   which do not change across steps. This costs about 0.4% of a 512x512 SD 1.5
   pass, so the K/V are not cached.

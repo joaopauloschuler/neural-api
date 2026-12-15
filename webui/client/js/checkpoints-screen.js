@@ -27,6 +27,7 @@
     loaded: 'loaded'
   };
   var OPEN_LICENCE_TEXT = 'Licence: free for any use.';
+  var BUNDLED_TEXT = 'Part of the program';
 
   // What the user chose; all but task and search stay in localStorage.
   var filters = { task: 'all', search: '', downloadedOnly: false, fits: true, maker: '', size: 'any', licence: 'any', sort: 'recommended' };
@@ -229,10 +230,11 @@
     return filters.task === 'all' || group.task === filters.task;
   }
 
+  // A model that comes with the program has no download, so the download size filter leaves it.
   function passesVariantFilters(entry) {
     var range = SIZE_RANGES[filters.size];
     var kinds = LICENCE_KINDS[filters.licence];
-    return entry.size_bytes >= range[0] && entry.size_bytes < range[1] &&
+    return (entry.bundled || (entry.size_bytes >= range[0] && entry.size_bytes < range[1])) &&
       (kinds === null || kinds.indexOf(entry.licence_kind || null) >= 0);
   }
 
@@ -240,8 +242,9 @@
     return filters.fits && hasTotalRam();
   }
 
+  // A bundled model whose file is missing or damaged is not on this computer.
   function isLocal(entry) {
-    return entry.state !== 'missing';
+    return entry.state !== 'missing' && entry.state !== 'unusable';
   }
 
   function zeroCounts() {
@@ -323,8 +326,14 @@
     return labels[0] + ' to ' + labels[labels.length - 1];
   }
 
-  // "1.0 to 6.2 GB", "995 MB to 6.2 GB", "1.0 GB".
+  // "1.0 to 6.2 GB", "995 MB to 6.2 GB", "1.0 GB"; "Part of the program" for a
+  // model that comes with the program.
   function sizeRangeText(variants) {
+    if (variants.every(function (entry) {
+      return entry.bundled;
+    })) {
+      return BUNDLED_TEXT;
+    }
     var sizes = variants.map(function (entry) {
       return entry.size_bytes;
     });
@@ -722,16 +731,20 @@
     pressedButton = null;
   }
 
+  // A model that comes with the program (bundled) has no Download or Delete:
+  // state "bundled", or "unusable" with the server's sentence.
   function fillVariantItem(item, entry, group, groupLicence) {
-    item.setAttribute('data-state', DESIGN_ENTRY_STATE[entry.state] || 'not-downloaded');
+    var isUnusable = entry.bundled && entry.state === 'unusable';
+    item.setAttribute('data-state', entry.bundled ? (isUnusable ? 'unusable' : 'bundled')
+      : DESIGN_ENTRY_STATE[entry.state] || 'not-downloaded');
     webui.fillFields(item, {
       name: entry.name,
-      size: webui.formatBytes(entry.size_bytes) + ' download',
+      size: entry.bundled ? BUNDLED_TEXT : webui.formatBytes(entry.size_bytes) + ' download',
       'memory-need': memoryNeedText(entry),
       description: entry.description && entry.description !== group.description ? entry.description : '',
       details: detailsText(entry),
       'state-text': store.stateText(entry),
-      error: entry.state === 'downloading' ? '' : store.errorText(entry),
+      error: isUnusable ? store.unusableText(entry) : entry.state === 'downloading' ? '' : store.errorText(entry),
       note: store.notes[entry.id] || ''
     });
     webui.field(item, 'recommended').hidden = !entry.recommended;

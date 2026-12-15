@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#212529">
 <title>CAI Neural API</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/bootstrap-5.3.9/css/bootstrap.min.css">
 <link rel="stylesheet" href="css/webui.css">
 <script src="js/webui-theme.js"></script>
@@ -37,6 +38,10 @@
   <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="icon-enlarge" viewBox="0 0 24 24"><rect x="3" y="11" width="10" height="10" rx="1"/><path d="M14 3h7v7"/><path d="M21 3l-8 8"/></symbol>
+  <symbol id="icon-cutout" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9"/><path d="M14.5 14.5L20 20"/><path d="M8.1 8.1L12 12"/></symbol>
+  <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
+  <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -50,6 +55,9 @@
     <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
     <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
     <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
+    <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
+    <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
+    <a href="#transcribe" data-screen-link="transcribe"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg><span>Text</span></a>
     <a href="#checkpoints" data-screen-link="checkpoints"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span>Models</span></a>
   </nav>
 
@@ -83,6 +91,7 @@
     <section class="screen screen-home" id="screen-home" data-screen="home" data-screen-title="Home" aria-labelledby="home-heading">
       <div class="screen-narrow">
         <h1 tabindex="-1" id="home-heading" class="home-heading">What would you like to do?</h1>
+        <p class="home-notice" id="home-notice"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Under construction: expect bugs and memory leaks.</span></p>
         <div class="home-tiles">
           <a class="home-tile" id="home-tile-chat" href="#chat" data-task="chat" data-state="loading">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg></span>
@@ -125,6 +134,41 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Image</span>
               <span class="home-tile-description">Describe a picture and see it.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-enlarge" href="#enlarge" data-task="upscale" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Image Enlarge</span>
+              <span class="home-tile-description">Make an image twice as wide and twice as tall.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="unusable"><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Model file missing</span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-cutout" href="#cutout" data-task="cutout" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Cut Out</span>
+              <span class="home-tile-description">Remove the background of an image.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+                <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
+                <span data-show-when="downloading">Downloading · <span data-field="percent"></span></span>
+              </span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-transcribe" href="#transcribe" data-task="transcribe" data-state="loading">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Transcribe</span>
+              <span class="home-tile-description">Turn speech into text.</span>
               <span class="home-tile-status">
                 <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
                 <span data-show-when="missing"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Needs a download</span>
@@ -212,7 +256,13 @@
           <div class="chat-column">
             <div class="alert alert-warning memory-warning" id="chat-memory-warning" hidden></div>
             <p class="swap-note" id="chat-swap-note" hidden></p>
+            <ul class="chat-attachments" id="chat-attachments" aria-label="Pictures and sounds to send" hidden></ul>
+            <div class="form-error" id="chat-attach-error" role="alert"></div>
             <div class="chat-composer-row">
+              <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" aria-describedby="chat-attach-reason" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a picture or sound</span>
+              </button>
+              <input type="file" id="chat-attach-file" hidden>
               <label class="visually-hidden" for="chat-input">Message</label>
               <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message (Enter sends, Shift+Enter starts a new line)" aria-describedby="chat-send-reason"></textarea>
               <button type="submit" class="btn btn-primary" id="chat-send" data-show-in="missing downloading ready failed" disabled aria-describedby="chat-send-reason">
@@ -223,6 +273,7 @@
               </button>
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
+            <div class="disabled-reason" id="chat-attach-reason"></div>
           </div>
         </form>
       </div>
@@ -434,16 +485,51 @@
         <div id="image-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
-          <form class="task-form" id="image-form">
+          <form class="task-form" id="image-form" data-mode="draw">
+            <div class="mb-3" id="image-picture" hidden>
+              <p class="form-label" id="image-picture-label">Start from an image (optional)</p>
+              <div class="file-choice-drop image-drop" id="image-drop" data-state="empty" role="group" aria-labelledby="image-picture-label">
+                <input type="file" id="image-file" accept="image/*" hidden>
+                <div class="file-choice-empty" data-show-when="empty">
+                  <p class="file-choice-text">Drop an image here, or paste one.</p>
+                  <button type="button" class="btn btn-outline-primary" id="image-choose" aria-describedby="image-choose-reason">Choose an image</button>
+                </div>
+                <figure class="image-choice-figure" data-show-when="chosen">
+                  <img id="image-choice-image" alt="">
+                  <figcaption>
+                    <span class="result-caption" id="image-choice-name"></span>
+                    <span class="result-detail" id="image-choice-size"></span>
+                  </figcaption>
+                  <div class="file-choice-actions">
+                    <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
+                    <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
+                  </div>
+                </figure>
+                <div class="disabled-reason" id="image-choose-reason"></div>
+              </div>
+            </div>
             <div class="mb-3">
-              <label class="form-label" for="image-prompt">Describe the image</label>
+              <label class="form-label" for="image-prompt"><span data-show-mode="draw">Describe the image</span><span data-show-mode="edit">What to change</span></label>
               <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting&#10;(Ctrl+Enter generates)"></textarea>
               <div class="form-text" id="image-reuse-note" hidden></div>
             </div>
-            <fieldset class="mb-3" id="image-size" hidden>
+            <fieldset class="mb-3" id="image-size" data-show-mode="draw" hidden>
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
             </fieldset>
+            <div class="mb-3 highres" id="image-highres" data-show-mode="draw" hidden>
+              <div class="form-check form-switch mb-1">
+                <input class="form-check-input" type="checkbox" role="switch" id="image-highres-switch" aria-describedby="image-highres-help image-highres-reason">
+                <label class="form-check-label" for="image-highres-switch">High res fix</label>
+              </div>
+              <div class="form-text" id="image-highres-help">Makes the picture at the chosen size, then enlarges and refines it.</div>
+              <fieldset class="highres-scales" id="image-highres-scales" hidden>
+                <legend class="form-text highres-legend">Enlarge by</legend>
+                <span id="image-highres-scale-options"></span>
+              </fieldset>
+              <div class="form-text" id="image-highres-size" aria-live="polite"></div>
+              <div class="disabled-reason" id="image-highres-reason"></div>
+            </div>
             <div class="mb-3 checkpoint-choice" id="image-checkpoint-choice" data-state="many" hidden>
               <div class="checkpoint-choice-head">
                 <label class="form-label" for="image-checkpoint-select" data-show-when="many">Model</label>
@@ -465,7 +551,7 @@
                 <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help image-guidance-time"><div class="form-text" id="image-guidance-help">How closely the result follows the description.</div></div>
                 <p class="form-text advanced-grid-full mb-0" id="image-guidance-time" hidden>Guidance above 1 about doubles the time for each step.</p>
                 <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default.</p>
-                <div class="advanced-grid-full" id="image-sampler-box" hidden>
+                <div class="advanced-grid-full" id="image-sampler-box" data-show-mode="draw" hidden>
                   <label class="form-label" for="image-sampler">Sampler</label>
                   <select class="form-select" id="image-sampler" aria-describedby="image-sampler-help image-sampler-notice"></select>
                   <div class="form-text" id="image-sampler-help">How each step removes noise. The default suits most images.</div>
@@ -489,8 +575,9 @@
             <p class="engine-settings-link"><button type="button" class="text-button" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings" data-settings-scope="engine" data-settings-task="image"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg> Speed and memory settings</button></p>
             <div class="alert alert-warning memory-warning" id="image-memory-warning" hidden></div>
             <p class="swap-note" id="image-swap-note" hidden></p>
+            <p class="file-choice-status" id="image-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate
+              <span data-show-mode="draw"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate</span><span data-show-mode="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="image-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -526,7 +613,16 @@
             <div class="result-panel" id="image-result" data-show-in="ready failed">
               <p class="empty-hint" id="image-result-empty">Your image appears here.</p>
               <figure class="image-result" id="image-result-figure" hidden>
-                <img id="image-result-image" alt="">
+                <div class="compare" id="image-compare" data-compare="off">
+                  <img id="image-result-image" alt="">
+                  <img class="compare-before" id="image-input-image" alt="" aria-hidden="true">
+                  <span class="compare-line" aria-hidden="true"></span>
+                </div>
+                <div class="compare-control" id="image-compare-control" hidden>
+                  <label class="form-label" for="image-compare-range">Compare with the original</label>
+                  <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Edited</span></div>
+                  <input type="range" class="form-range" id="image-compare-range" min="0" max="100" step="1" value="50">
+                </div>
                 <figcaption>
                   <span class="result-caption" id="image-result-prompt"></span>
                   <span class="result-detail" id="image-result-detail"></span>
@@ -535,8 +631,14 @@
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="image-download" href="#" download="image.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
                   <button type="button" class="btn btn-outline-secondary" id="image-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-enlarge" aria-describedby="image-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-cutout" aria-describedby="image-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-edit" aria-describedby="image-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="disabled-reason" id="image-enlarge-reason"></div>
+                <div class="disabled-reason" id="image-cutout-reason"></div>
+                <div class="disabled-reason" id="image-edit-reason"></div>
               </figure>
             </div>
 
@@ -546,6 +648,317 @@
               </ul>
               <p class="recent-note" id="image-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="image-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Image Enlarge ============================== -->
+    <section class="screen screen-task" id="screen-enlarge" data-screen="enlarge" data-screen-title="Image Enlarge" data-screen-state="ready" aria-labelledby="enlarge-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="enlarge-heading" class="screen-heading">Image Enlarge</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="enlarge-form">
+            <div class="file-choice-drop mb-3" id="enlarge-drop" data-state="empty">
+              <input type="file" id="enlarge-file" accept="image/*" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
+                <p class="file-choice-text" id="enlarge-drop-text">Drop an image here, or paste one.</p>
+                <button type="button" class="btn btn-outline-primary" id="enlarge-choose" aria-describedby="enlarge-choose-reason">Choose an image</button>
+              </div>
+              <figure class="image-choice-figure" data-show-when="chosen">
+                <img id="enlarge-choice-image" alt="">
+                <figcaption>
+                  <span class="result-caption" id="enlarge-choice-name"></span>
+                  <span class="result-detail" id="enlarge-choice-size"></span>
+                </figcaption>
+                <button type="button" class="text-button" id="enlarge-choose-other" aria-describedby="enlarge-choose-reason">Choose another image</button>
+              </figure>
+              <div class="disabled-reason" id="enlarge-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="enlarge-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="enlarge-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="enlarge-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed unusable">
+            <div class="progress-panel" id="enlarge-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="enlarge-loading-name"></span></h2>
+                <ol class="phase-log" id="enlarge-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="enlarge-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="enlarge-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="enlarge-progress-text" aria-live="polite"></span><span id="enlarge-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Enlarge progress" aria-valuemin="0" aria-valuemax="100" id="enlarge-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="enlarge-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="enlarge-error-title"></strong>
+                <span id="enlarge-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="enlarge-result" data-show-in="ready failed unusable">
+              <p class="empty-hint" id="enlarge-result-empty">Your enlarged image appears here.</p>
+              <figure class="picture-result" id="enlarge-result-figure" hidden>
+                <div class="compare" id="enlarge-compare">
+                  <img id="enlarge-result-image" alt="">
+                  <img class="compare-before" id="enlarge-input-image" alt="" aria-hidden="true">
+                  <span class="compare-line" aria-hidden="true"></span>
+                </div>
+                <div class="compare-control" id="enlarge-compare-control">
+                  <label class="form-label" for="enlarge-compare-range">Compare with the original</label>
+                  <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Enlarged</span></div>
+                  <input type="range" class="form-range" id="enlarge-compare-range" min="0" max="100" step="1" value="50">
+                </div>
+                <figcaption>
+                  <span class="result-caption" id="enlarge-result-name"></span>
+                  <span class="result-detail" id="enlarge-result-detail"></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="enlarge-download" href="#" download="enlarged.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-again" aria-describedby="enlarge-again-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge again</button>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-cutout" aria-describedby="enlarge-cutout-reason"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out</button>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-edit" aria-describedby="enlarge-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason" id="enlarge-again-reason"></div>
+                <div class="disabled-reason" id="enlarge-cutout-reason"></div>
+                <div class="disabled-reason" id="enlarge-edit-reason"></div>
+              </figure>
+            </div>
+
+            <section class="recent" id="enlarge-recent" aria-labelledby="enlarge-recent-heading" hidden>
+              <h2 class="recent-heading" id="enlarge-recent-heading">Recent enlarged images</h2>
+              <ul class="image-gallery" id="enlarge-gallery">
+              </ul>
+              <p class="recent-note" id="enlarge-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="enlarge-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Cut Out ============================== -->
+    <section class="screen screen-task" id="screen-cutout" data-screen="cutout" data-screen-title="Cut Out" data-screen-state="missing" aria-labelledby="cutout-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="cutout-heading" class="screen-heading">Cut Out</h1>
+
+        <div id="cutout-checkpoint-panel" data-show-in="missing downloading"></div>
+
+        <div class="task-layout">
+          <form class="task-form" id="cutout-form">
+            <p class="form-text mt-0 mb-2" id="cutout-people-note">Works best on pictures of people.</p>
+            <div class="file-choice-drop mb-3" id="cutout-drop" data-state="empty">
+              <input type="file" id="cutout-file" accept="image/*" hidden>
+              <div class="file-choice-empty" data-show-when="empty">
+                <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
+                <p class="file-choice-text" id="cutout-drop-text">Drop an image here, or paste one.</p>
+                <button type="button" class="btn btn-outline-primary" id="cutout-choose" aria-describedby="cutout-choose-reason">Choose an image</button>
+              </div>
+              <figure class="image-choice-figure" data-show-when="chosen">
+                <img id="cutout-choice-image" alt="">
+                <figcaption>
+                  <span class="result-caption" id="cutout-choice-name"></span>
+                  <span class="result-detail" id="cutout-choice-size"></span>
+                </figcaption>
+                <button type="button" class="text-button" id="cutout-choose-other" aria-describedby="cutout-choose-reason">Choose another image</button>
+              </figure>
+              <div class="disabled-reason" id="cutout-choose-reason"></div>
+            </div>
+            <p class="file-choice-status" id="cutout-send-status" role="status"></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="cutout-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="cutout-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg> Cut out
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="cutout-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="cutout-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed unusable">
+            <div class="progress-panel" id="cutout-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="cutout-loading-name"></span></h2>
+                <ol class="phase-log" id="cutout-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="cutout-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="cutout-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="cutout-progress-text" aria-live="polite"></span><span id="cutout-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Cut out progress" aria-valuemin="0" aria-valuemax="100" id="cutout-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="cutout-error" role="alert" data-show-in="failed unusable">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="cutout-error-title"></strong>
+                <span id="cutout-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="cutout-result" data-show-in="ready failed unusable">
+              <p class="empty-hint" id="cutout-result-empty">Your cut-out appears here.</p>
+              <figure class="picture-result" id="cutout-result-figure" hidden>
+                <div class="compare" id="cutout-compare">
+                  <img id="cutout-result-image" alt="">
+                  <img class="compare-before" id="cutout-input-image" alt="" aria-hidden="true">
+                  <span class="compare-line" aria-hidden="true"></span>
+                </div>
+                <div class="compare-control" id="cutout-compare-control">
+                  <label class="form-label" for="cutout-compare-range">Compare with the original</label>
+                  <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Cut out</span></div>
+                  <input type="range" class="form-range" id="cutout-compare-range" min="0" max="100" step="1" value="50">
+                </div>
+                <figcaption>
+                  <span class="result-caption" id="cutout-result-name"></span>
+                  <span class="result-detail" id="cutout-result-detail"></span>
+                </figcaption>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="cutout-download" href="#" download="cutout.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-enlarge" aria-describedby="cutout-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-edit" aria-describedby="cutout-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
+                  <button type="button" class="btn btn-outline-secondary" id="cutout-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason" id="cutout-enlarge-reason"></div>
+                <div class="disabled-reason" id="cutout-edit-reason"></div>
+              </figure>
+            </div>
+
+            <section class="recent" id="cutout-recent" aria-labelledby="cutout-recent-heading" hidden>
+              <h2 class="recent-heading" id="cutout-recent-heading">Recent cut-outs</h2>
+              <ul class="image-gallery" id="cutout-gallery">
+              </ul>
+              <p class="recent-note" id="cutout-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="cutout-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Transcribe ============================== -->
+    <section class="screen screen-task" id="screen-transcribe" data-screen="transcribe" data-screen-title="Transcribe" data-screen-state="missing" aria-labelledby="transcribe-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="transcribe-heading" class="screen-heading">Transcribe</h1>
+
+        <div id="transcribe-checkpoint-panel" data-show-in="missing downloading"></div>
+
+        <div class="task-layout">
+          <form class="task-form" id="transcribe-form">
+            <div class="mb-3">
+              <p class="form-label" id="transcribe-sound-label">Sound file</p>
+              <div class="file-choice-drop" id="transcribe-drop" data-state="empty" role="group" aria-labelledby="transcribe-sound-label">
+                <input type="file" id="transcribe-file" accept="audio/*,video/*,.m4a,.opus,.flac,.ogg,.webm" hidden>
+                <div class="file-choice-empty" data-show-when="empty">
+                  <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-microphone"/></svg>
+                  <p class="file-choice-text">Drop a sound file here.</p>
+                  <button type="button" class="btn btn-outline-primary" id="transcribe-choose" aria-describedby="transcribe-choose-reason">Choose a sound file</button>
+                </div>
+                <div class="file-choice-chosen" data-show-when="chosen">
+                  <span class="result-caption" id="transcribe-choice-name"></span>
+                  <span class="result-detail" id="transcribe-choice-size"></span>
+                  <button type="button" class="text-button" id="transcribe-choose-other" aria-describedby="transcribe-choose-reason">Choose another sound file</button>
+                </div>
+                <div class="disabled-reason" id="transcribe-choose-reason"></div>
+              </div>
+              <div class="form-text" id="transcribe-reuse-note" hidden></div>
+            </div>
+            <p class="file-choice-status" id="transcribe-send-status" role="status"></p>
+            <div class="mb-3">
+              <label class="form-label" for="transcribe-language">Language</label>
+              <select class="form-select" id="transcribe-language" aria-describedby="transcribe-language-hint">
+                <option value="">Detect</option>
+              </select>
+              <div class="form-text" id="transcribe-language-hint">Detect picks the language from the first 30 seconds.</div>
+            </div>
+            <div class="mb-3 checkpoint-choice" id="transcribe-checkpoint-choice" data-state="many" hidden>
+              <div class="checkpoint-choice-head">
+                <label class="form-label" for="transcribe-checkpoint-select" data-show-when="many">Model</label>
+                <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                <a class="checkpoint-choice-more" href="#checkpoints/transcribe">More models</a>
+              </div>
+              <select class="form-select" id="transcribe-checkpoint-select" data-show-when="many">
+              </select>
+            </div>
+            <div class="alert alert-warning memory-warning" id="transcribe-memory-warning" hidden></div>
+            <p class="swap-note" id="transcribe-swap-note" hidden></p>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="transcribe-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="transcribe-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-microphone"/></svg> Transcribe
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="transcribe-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="transcribe-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed">
+            <div class="progress-panel" id="transcribe-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="transcribe-loading-name"></span></h2>
+                <ol class="phase-log" id="transcribe-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="transcribe-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="transcribe-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="transcribe-progress-text" aria-live="polite"></span><span id="transcribe-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Transcribe progress" aria-valuemin="0" aria-valuemax="100" id="transcribe-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="transcribe-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="transcribe-error-title"></strong>
+                <span id="transcribe-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="transcribe-result" data-show-in="ready failed">
+              <p class="empty-hint" id="transcribe-result-empty">Your text appears here.</p>
+              <div id="transcribe-result-body" hidden>
+                <p class="result-caption" id="transcribe-result-name"></p>
+                <div class="transcript-text" id="transcribe-result-text" tabindex="0" role="region" aria-label="Transcribed text"></div>
+                <p class="result-detail" id="transcribe-result-detail"></p>
+                <p class="result-note" id="transcribe-result-note" hidden>Part of the speech may be missing from this text.</p>
+                <div class="result-actions">
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-copy" aria-describedby="transcribe-copy-reason"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg> Copy text</button>
+                  <a class="btn btn-outline-secondary" id="transcribe-download" href="#" download="transcript.txt"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save text</a>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
+                  <button type="button" class="btn btn-outline-secondary" id="transcribe-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason" id="transcribe-copy-reason"></div>
+              </div>
+            </div>
+
+            <section class="recent" id="transcribe-recent" aria-labelledby="transcribe-recent-heading" hidden>
+              <h2 class="recent-heading" id="transcribe-recent-heading">Recent texts</h2>
+              <ul class="clip-list" id="transcribe-list"></ul>
+              <p class="recent-note" id="transcribe-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="transcribe-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -584,6 +997,9 @@
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-speech" value="speech"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-speech">Speak <span class="checkpoints-task-count" data-field="count-speech"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-music" value="music"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-music">Music <span class="checkpoints-task-count" data-field="count-music"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-image" value="image"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-image">Image <span class="checkpoints-task-count" data-field="count-image"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-upscale" value="upscale"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-upscale">Image Enlarge <span class="checkpoints-task-count" data-field="count-upscale"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-cutout" value="cutout"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-cutout">Cut Out <span class="checkpoints-task-count" data-field="count-cutout"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-transcribe" value="transcribe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-transcribe">Transcribe <span class="checkpoints-task-count" data-field="count-transcribe"></span></label>
             </div>
           </fieldset>
 
@@ -939,6 +1355,8 @@
 <template id="tpl-chat-message-user">
   <article class="chat-message chat-message-user" data-message-id="" data-state="done">
     <h3 class="visually-hidden">You</h3>
+    <ul class="chat-attachments chat-message-attachments" data-field="attachments" aria-label="Pictures and sounds" hidden></ul>
+    <p class="chat-message-note" data-field="attachments-note" hidden></p>
     <div class="chat-message-text" data-field="text" data-show-when="done"></div>
     <form class="chat-message-edit" data-show-when="editing">
       <textarea class="form-control" data-field="edit-input" rows="3" aria-label="Edit your message"></textarea>
@@ -952,6 +1370,25 @@
       <button type="button" class="text-button" data-action="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
     </div>
   </article>
+</template>
+
+<template id="tpl-chat-attachment">
+  <li class="chat-attachment" data-attachment-state="ready">
+    <img class="chat-attachment-thumbnail" data-field="thumbnail" alt="" hidden>
+    <span class="chat-attachment-icon" data-field="icon" aria-hidden="true"><svg class="icon"><use href="#icon-image"/></svg></span>
+    <span class="chat-attachment-text">
+      <span class="chat-attachment-name" data-field="name"></span>
+      <span class="chat-attachment-detail" data-field="detail"></span>
+    </span>
+    <button type="button" class="icon-button chat-attachment-remove" data-action="remove-attachment" hidden><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    <div class="chat-attachment-gone" data-field="gone" hidden>
+      <span data-field="gone-text"></span>
+      <span class="chat-attachment-gone-actions">
+        <button type="button" class="text-button" data-action="attachment-again">Add it again</button>
+        <button type="button" class="text-button" data-action="attachment-drop">Remove it from the message</button>
+      </span>
+    </div>
+  </li>
 </template>
 
 <template id="tpl-chat-message-assistant">
@@ -1005,9 +1442,39 @@
     <p class="image-card-prompt" data-field="prompt"></p>
     <div class="image-card-actions">
       <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
+      <button type="button" class="icon-button" data-action="enlarge" aria-label="Enlarge image" title="Enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></button>
+      <button type="button" class="icon-button" data-action="cutout" aria-label="Cut out background" title="Cut out"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg></button>
+      <button type="button" class="icon-button" data-action="edit" aria-label="Edit image" title="Edit" hidden><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
       <a class="icon-button" data-action="download" href="#" download aria-label="Save image" title="Save image"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
       <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
     </div>
+  </li>
+</template>
+
+<template id="tpl-picture-card">
+  <li class="image-card" data-image-id="">
+    <button type="button" class="image-card-open" data-action="open" aria-label="Show this image large"><img data-field="thumbnail" alt="" loading="lazy"></button>
+    <p class="image-card-prompt"><span data-field="name"></span><br><span class="picture-card-size" data-field="size"></span></p>
+    <div class="image-card-actions">
+      <button type="button" class="text-button" data-action="again"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> <span data-field="again-label"></span></button>
+      <button type="button" class="icon-button" data-action="enlarge" aria-label="Enlarge image" title="Enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></button>
+      <button type="button" class="icon-button" data-action="cutout" aria-label="Cut out background" title="Cut out"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg></button>
+      <button type="button" class="icon-button" data-action="edit" aria-label="Edit image" title="Edit" hidden><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
+      <a class="icon-button" data-action="download" href="#" download aria-label="Save image" title="Save image"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+      <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
+    </div>
+  </li>
+</template>
+
+<template id="tpl-transcript-row">
+  <li class="clip-row" data-transcript-id="">
+    <button type="button" class="transcript-row-open" data-action="open">
+      <span class="clip-excerpt" data-field="name"></span>
+      <span class="transcript-row-preview" data-field="preview"></span>
+      <span class="clip-detail" data-field="duration"></span>
+    </button>
+    <a class="icon-button" data-action="download" href="#" download aria-label="Save text" title="Save text"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+    <button type="button" class="icon-button" data-action="delete" aria-label="Delete text" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
 </template>
 
@@ -1043,11 +1510,18 @@
 <script src="vendor/dompurify-3.5.1/purify.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
+<script src="js/file-choice.js"></script>
+<script src="js/image-choice.js"></script>
+<script src="js/sound-file.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
+<script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
 <script src="js/image.js"></script>
+<script src="js/enlarge.js"></script>
+<script src="js/cutout.js"></script>
+<script src="js/transcribe.js"></script>
 </body>
 </html>

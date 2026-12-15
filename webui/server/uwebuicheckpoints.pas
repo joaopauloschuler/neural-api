@@ -48,7 +48,11 @@ uses
 
 const
   // Also the task folders of the catalogue folder, read in this order.
-  csWebUITaskNames: array[0..3] of string = ('chat', 'speech', 'music', 'image');
+  csWebUITaskNames: array[0..6] of string = ('chat', 'speech', 'music', 'image',
+    'upscale', 'transcribe', 'cutout');
+  // Per task: true when the catalogue may have no entry of it.
+  csWebUITaskIsOptional: array[0..High(csWebUITaskNames)] of boolean = (false,
+    false, false, false, true, true, true);
   // "licence_kind" values of a version 2 catalogue file.
   csWebUILicenceKinds: array[0..3] of string = ('open', 'non-commercial',
     'research', 'other');
@@ -84,6 +88,12 @@ const
   // The catalogue "families" of the Image feature (uwebuiimage).
   csWebUIStableDiffusionFamily = 'stable-diffusion';
   csWebUIQwenImageFamily = 'qwen-image-2.1';
+  // The catalogue "family" of the Image Enlarge feature (uwebuiupscale).
+  csWebUICAISuperResolutionFamily = 'cai-super-resolution';
+  // The catalogue "family" of the Transcribe feature (uwebuitranscribe).
+  csWebUIWhisperFamily = 'whisper';
+  // The catalogue "family" of the Cut Out feature (uwebuicutout).
+  csWebUIRVMFamily = 'rvm';
   // Image requests (POST /api/image checks them; "limits" sends them).
   csWebUIImageMaxPromptChars = 1000;
   // The largest side of a size preset of an entry whose family is not an
@@ -92,6 +102,10 @@ const
   csWebUIImageMaxSteps = 100;
   csWebUIImageMinGuidance = 1.0;     // 1 = no guidance
   csWebUIImageMaxGuidance = 20.0;
+  // defaults.edit_pixels of an entry that edits: the area of the edited
+  // picture, from 32 x 32 to 2048 x 2048 pixels.
+  csWebUIImageMinEditPixels = 1024;
+  csWebUIImageMaxEditPixels = 4194304;
   // Ids (and groups) of the models the user adds start with this; the
   // catalogue path may not use it, so a later catalogue never collides.
   csWebUIAddedIdPrefix = 'added.';
@@ -128,6 +142,11 @@ type
     NativeSide, MaxSideScale, MaxPixelScale: integer;
     // A request may choose the sampler (csWebUIOfferedSamplerIds).
     HasSamplers: boolean;
+    // A request may ask for the high res fix ("highres_fix"); the enlarged
+    // size obeys the side limit only.
+    HasHighResFix: boolean;
+    // The pipeline changes a picture by an instruction (POST /api/image-edit).
+    CanEdit: boolean;
   end;
 
   // What an image entry's configs say (the family's values while it is not
@@ -145,7 +164,8 @@ type
     FileName: string;     // repo path ('/'-separated) below the snapshot folder
   end;
 
-  // One Hub repository of a checkpoint and the files of it the loader reads.
+  // One Hub repository of a checkpoint and the files of it the loader reads,
+  // or (BundledPath) the one file that is part of this program.
   TWebUICheckpointSource = record
     RepoId: string;
     Revision: string;
@@ -157,9 +177,14 @@ type
     // <stem>.safetensors.index.json with its shards, else <stem>.safetensors.
     WeightStems: TStringArray;
     UrlFiles: array of TWebUIUrlFile;
+    // The absolute path of a "bundled_file" beside the catalogue file; '' for
+    // a Hub source. Such a source is the entry's only one and has no RepoId.
+    BundledPath: string;
   end;
 
-  TWebUICheckpointItemKind = (wciRequired, wciOptional, wciUrl, wciWeights);
+  // wciBundled: the file that is part of this program (never downloaded).
+  TWebUICheckpointItemKind = (wciRequired, wciOptional, wciUrl, wciWeights,
+    wciBundled);
 
   // One download step of an entry.
   TWebUICheckpointItem = record
@@ -171,7 +196,9 @@ type
   end;
   TWebUICheckpointItems = array of TWebUICheckpointItem;
 
-  TWebUIDiskState = (wdsMissing, wdsPartial, wdsOnDisk);
+  // wdsUnusable: the file that is part of this program is missing or has not
+  // the catalogue's size_bytes (only a bundled entry has this state).
+  TWebUIDiskState = (wdsMissing, wdsPartial, wdsOnDisk, wdsUnusable);
 
   TWebUICheckpointEntry = class(TObject)
   public
@@ -189,6 +216,10 @@ type
     StoredBytesOnDisk: int64;
     StateGeneration: int64;       // the catalogue's generation when stored
     IsRecommended: boolean;
+    CanEdit: boolean;             // catalogue "can_edit": the model edits pictures
+    // Catalogue "attachments": what a chat message may carry to the model,
+    // items of csWebUIAttachmentKindNames (uwebuiuploads).
+    AttachmentKinds: TStringArray;
     Licence: string;              // '' = no licence note
     SizeBytes: int64;             // for display, progress and the space check
     RamBytes: int64;              // 0 = unknown
@@ -217,6 +248,9 @@ type
     procedure AddPossibleFiles(Files: TStrings);
     // True when VoiceId is one of VoiceIds.
     function HasVoice(const VoiceId: string): boolean;
+    // True when the entry's file is part of this program (a "bundled_file"
+    // source): never downloaded nor deleted.
+    function IsBundled(): boolean;
     // The GET /api/catalogue object of the entry: no state, no disk access.
     function CatalogueJSON(): TJSONObject;
   public
@@ -242,6 +276,9 @@ type
   // files take FilesLock, so a delete never removes files that a load is about
   // to read. Lock order: FilesLock, then a feature's lock, then the scan lock,
   // then the state lock, then the list lock (all three taken inside methods).
+  // Whether a generation feature can use a catalogue entry of its task.
+  TWebUIEntryTest = function(Entry: TWebUICheckpointEntry): boolean;
+
   TWebUICheckpointCatalogue = class(TObject)
   private
     // Never changed once listed, but for a rename (RenameUserEntry).
@@ -309,13 +346,13 @@ type
     // EWebUICatalogueError naming SourceName, the entry and the field.
     procedure LoadFromJSONText(const Text, SourceName: string);
     procedure LoadFromFile(const FileName: string);
-    // Every <task>/<group>.json below Folder (README "Model list" gives the order).
+    // Every <task>/<group>.json below Folder (docs/CATALOGUE.md gives the order).
     procedure LoadFromFolder(const Folder: string);
     // LoadFromFolder for a folder, else LoadFromFile. Drops the added entries:
     // call LoadAddedModels after it.
     procedure LoadFromPath(const Path: string);
     // Lists the models of FileName (<data>/added-models.json) after the
-    // catalogue path's; one line per problem (README "Models the user adds").
+    // catalogue path's; one line per problem (docs/CATALOGUE.md "added-models.json").
     function LoadAddedModels(const FileName: string): string;
     function Count(): integer;
     // The entries in list order; the array never changes (a change swaps it).
@@ -323,7 +360,10 @@ type
     function FindById(const Id: string): TWebUICheckpointEntry;
     // The entry whose first source is RepoId at Revision, letter case aside.
     function FindByRepo(const RepoId, Revision: string): TWebUICheckpointEntry;
-    function Recommended(const Task: string): TWebUICheckpointEntry;
+    // The entry of Task marked "recommended" when it passes IsUsable, else
+    // (only with IsUsable) the first entry of Task that passes; nil if none.
+    function Recommended(const Task: string;
+      IsUsable: TWebUIEntryTest = nil): TWebUICheckpointEntry;
     // Lists an added-models.json item (without "id": it gets a new one) and
     // saves the file; nil with Existing when its repository is listed already.
     function AddUserEntry(ItemObject: TJSONObject;
@@ -508,7 +548,7 @@ type
 
 const
   csWebUIDiskStateNames: array[TWebUIDiskState] of string =
-    ('missing', 'partial', 'on_disk');
+    ('missing', 'partial', 'on_disk', 'unusable');
   // The request id of the model's own sampler (its scheduler config's).
   csWebUIModelSamplerId = 'auto';
   // The csNNetSamplerOptions a request may choose, in page order. The others
@@ -516,6 +556,12 @@ const
   // (owner's decision, tasklist.md), LCM needs an LCM-distilled model.
   csWebUIOfferedSamplerIds: array[0..3] of string =
     ('dpm++2m', 'euler', 'ddim', 'pndm');
+  // The high res fix (TStableDiffusionPipeline.HighResScale): the scales the
+  // page offers, the largest a request may ask.
+  csWebUIImageHighResScales: array[0..1] of double = (1.5, 2);
+  csWebUIImageMaxHighResScale = 4.0;
+  csWebUIImageDefaultHighResScale = 1.5;
+  csWebUIImageDefaultHighResStrength = 0.5;
 
 // URL as the test server serves it: <Endpoint>/__url/<host>/<path>.
 function TestHubURL(const Endpoint, URL: string): string;
@@ -550,6 +596,9 @@ function IsWebUINumberIn(Node: TJSONData; Low, High: double;
 function IsWebUISpeechEntry(Entry: TWebUICheckpointEntry): boolean;
 // The "family" values Task accepts, quoted and joined with "or" for a message.
 function WebUITaskFamiliesText(const Task: string): string;
+// The task names for a message: quoted and joined with "or" (IsQuoted), else
+// plain and joined with "and".
+function WebUITaskListText(IsQuoted: boolean): string;
 // True for a catalogue entry the Music feature loads.
 function IsWebUIMusicEntry(Entry: TWebUICheckpointEntry): boolean;
 // True for a catalogue entry the Image feature loads.
@@ -588,8 +637,12 @@ procedure ImageDefaultSize(Entry: TWebUICheckpointEntry;
 // {"max_prompt_chars", "negative_prompt", ... "seed_max"} of an image entry.
 function ImageLimitsJSON(Entry: TWebUICheckpointEntry;
   const Facts: TWebUIImageConfigFacts): TJSONObject;
-// The entry's "defaults" with steps, guidance, width and height resolved,
-// and sampler and karras_sigmas for a family with samplers.
+// The scale the page's high res fix starts on and the strength of a request
+// without one: the entry's defaults.highres_scale / _strength, else the family's.
+procedure ImageHighResDefaults(Entry: TWebUICheckpointEntry;
+  out Scale, Strength: double);
+// The entry's "defaults" with steps, guidance, width and height resolved, and
+// the family's sampler, karras_sigmas, highres_scale and highres_strength.
 function ImageDefaultsJSON(Entry: TWebUICheckpointEntry;
   const Facts: TWebUIImageConfigFacts): TJSONObject;
 // The entry's defaults.seconds (the loader checked its range), else 10.
@@ -605,10 +658,33 @@ function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 function WebUISettingNumber(Value: double): double;
 // The job error when the loader of Name raised Reason.
 function CheckpointLoadFailureText(const Name, Reason: string): string;
+// The two sentences of a bundled entry whose file is missing or damaged.
+function BundledFileUnusableText(Entry: TWebUICheckpointEntry): string;
+// CheckpointLoadFailureText for a bundled entry: install again, not download.
+function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
+  const Reason: string): string;
+
+type
+  // The "limits" of GET /api/checkpoints/<id> for an entry of a registered family.
+  TWebUIEntryLimitsFunc = function(Entry: TWebUICheckpointEntry): TJSONObject;
+  // Adds a feature's fields to the "limits" an entry already has.
+  TWebUIEntryLimitsAddProc = procedure(Entry: TWebUICheckpointEntry;
+    Limits: TJSONObject);
+
+// Lets the unit of a feature give the "limits" of its family's entries.
+procedure RegisterWebUIEntryLimits(const Family: string;
+  Limits: TWebUIEntryLimitsFunc);
+// Lets the unit of a second feature of a family add to its entries' "limits"
+// (built by the family's own code or RegisterWebUIEntryLimits).
+procedure RegisterWebUIEntryLimitsAddition(const Family: string;
+  Add: TWebUIEntryLimitsAddProc);
 // A display name of a model the user adds: valid UTF-8 of 1 to
 // csWebUIMaxAddedNameLength characters once trimmed, without control
 // characters, text-direction marks or lone surrogates; false with ErrorText.
 function CheckAddedModelName(const Name: string; out ErrorText: string): boolean;
+// True for valid UTF-8 of 1 to MaxChars characters once trimmed, without
+// control characters, text-direction marks or lone surrogates.
+function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;
 // The job error when the engine cannot build the kind of model Name is
 // (Reason: the engine's words); unlike the above, no damaged files.
 function CheckpointKindFailureText(const Name, Reason: string): string;
@@ -628,30 +704,93 @@ implementation
 
 uses
   {$IFDEF UNIX}Unix,{$ENDIF}
-  Math, md5;
+  Math, md5, uwebuiuploads;
 
 var
   // Guards the ImageGeometry cache of every entry (HTTP threads read it).
   ImageGeometryLock: TCriticalSection;
+  // RegisterWebUIEntryLimits: family names, and their functions in order.
+  EntryLimitsFamilies: TStringArray;
+  EntryLimitsFuncs: array of TWebUIEntryLimitsFunc;
+  // RegisterWebUIEntryLimitsAddition: family names, and their procedures.
+  EntryLimitsAddFamilies: TStringArray;
+  EntryLimitsAddProcs: array of TWebUIEntryLimitsAddProc;
+
+procedure RegisterWebUIEntryLimits(const Family: string;
+  Limits: TWebUIEntryLimitsFunc);
+begin
+  SetLength(EntryLimitsFamilies, Length(EntryLimitsFamilies) + 1);
+  EntryLimitsFamilies[High(EntryLimitsFamilies)] := Family;
+  SetLength(EntryLimitsFuncs, Length(EntryLimitsFuncs) + 1);
+  EntryLimitsFuncs[High(EntryLimitsFuncs)] := Limits;
+end;
+
+procedure RegisterWebUIEntryLimitsAddition(const Family: string;
+  Add: TWebUIEntryLimitsAddProc);
+begin
+  SetLength(EntryLimitsAddFamilies, Length(EntryLimitsAddFamilies) + 1);
+  EntryLimitsAddFamilies[High(EntryLimitsAddFamilies)] := Family;
+  SetLength(EntryLimitsAddProcs, Length(EntryLimitsAddProcs) + 1);
+  EntryLimitsAddProcs[High(EntryLimitsAddProcs)] := Add;
+end;
+
+// Runs the registered additions of Entry's family on Limits (nil: none).
+procedure AddRegisteredEntryLimits(Entry: TWebUICheckpointEntry;
+  Limits: TJSONObject);
+var
+  FamilyPos: integer;
+begin
+  if Limits = nil then exit;
+  for FamilyPos := 0 to High(EntryLimitsAddFamilies) do
+    if EntryLimitsAddFamilies[FamilyPos] = Entry.Family then
+      EntryLimitsAddProcs[FamilyPos](Entry, Limits);
+end;
+
+// The registered "limits" of Entry's family; nil when none is registered.
+function RegisteredEntryLimits(Entry: TWebUICheckpointEntry): TJSONObject;
+var
+  FamilyPos: integer;
+begin
+  for FamilyPos := 0 to High(EntryLimitsFamilies) do
+    if EntryLimitsFamilies[FamilyPos] = Entry.Family then
+      Exit(EntryLimitsFuncs[FamilyPos](Entry));
+  Result := nil;
+end;
+
+function BundledLoadFailureText(Entry: TWebUICheckpointEntry;
+  const Reason: string): string;
+begin
+  Result := Format('%s could not be loaded (%s). Its file %s is part of this' +
+    ' program and may be damaged: install the program again.', [Entry.Name,
+    Reason, Entry.Sources[0].BundledPath]);
+end;
+
+function BundledFileUnusableText(Entry: TWebUICheckpointEntry): string;
+begin
+  Result := Format('%s is part of this program, but its file %s is missing' +
+    ' or damaged. Install the program again to get the file back.',
+    [Entry.Name, Entry.Sources[0].BundledPath]);
+end;
 
 const
   csIdChars = ['a'..'z', '0'..'9', '.', '_', '-'];
   csVoiceIdChars = ['a'..'z', '0'..'9', '_'];
   csMaxIdLength = 64;
-  csEntryFields: array[0..14] of string = ('id', 'name', 'task', 'family',
+  csEntryFields: array[0..16] of string = ('id', 'name', 'task', 'family',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
     'ram_bytes_is_lower_bound', 'licence',
-    'sources', 'sources_from', 'voices', 'sizes', 'defaults');
+    'sources', 'sources_from', 'voices', 'sizes', 'defaults', 'can_edit',
+    'attachments');
   csRootFields: array[0..1] of string = ('version', 'checkpoints');
   // Version 2: one group per file; a variant's field replaces the group's.
-  csGroupFields: array[0..15] of string = ('version', 'group', 'name', 'maker',
+  csGroupFields: array[0..17] of string = ('version', 'group', 'name', 'maker',
     'task', 'family', 'description', 'licence', 'licence_kind',
     'ram_bytes_is_lower_bound', 'sources', 'sources_from', 'voices', 'sizes',
-    'defaults', 'variants');
-  csVariantFields: array[0..14] of string = ('id', 'variant', 'name',
+    'defaults', 'variants', 'can_edit', 'attachments');
+  csVariantFields: array[0..16] of string = ('id', 'variant', 'name',
     'description', 'recommended', 'size_bytes', 'ram_bytes',
     'ram_bytes_is_lower_bound', 'licence', 'licence_kind', 'sources',
-    'sources_from', 'voices', 'sizes', 'defaults');
+    'sources_from', 'voices', 'sizes', 'defaults', 'can_edit', 'attachments');
   // The group fields that are not entry fields.
   csGroupOnlyFields: array[0..4] of string = ('version', 'group', 'name',
     'maker', 'variants');
@@ -666,6 +805,8 @@ const
   csMaxCatalogueBytes = csWebUIMaxCatalogueBytes;
   csSourceFields: array[0..6] of string = ('repo', 'revision', 'model_repo',
     'files', 'optional_files', 'weights', 'url_files');
+  // A source that is part of this program has this field only.
+  csBundledSourceField = 'bundled_file';
 
 function KokoroVoiceRepoPath(const VoiceId: string): string;
 begin
@@ -712,12 +853,27 @@ begin
     (Node.AsFloat <= High) and ((not IsWhole) or (Frac(Node.AsFloat) = 0));
 end;
 
+// True for a full Git commit id: 40 hexadecimal digits.
+function IsWebUICommitId(const Text: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := Length(Text) = 40;
+  for CharPos := 1 to Length(Text) do
+    if not (Text[CharPos] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+      Result := false;
+end;
+
 const
-  // The "family" values of each task: the loaders of the four features.
-  csWebUITaskFamilies: array[0..4, 0..1] of string = (
-    ('chat', csWebUIChatFamily), ('speech', csWebUISpeechFamily),
-    ('music', csWebUIMusicFamily), ('image', csWebUIStableDiffusionFamily),
-    ('image', csWebUIQwenImageFamily));
+  // The "family" values of each task (the loaders of the features) and the
+  // source kind each family needs: csBundledSourceField, or '' for Hub sources.
+  csWebUITaskFamilies: array[0..7, 0..2] of string = (
+    ('chat', csWebUIChatFamily, ''), ('speech', csWebUISpeechFamily, ''),
+    ('music', csWebUIMusicFamily, ''),
+    ('image', csWebUIStableDiffusionFamily, ''),
+    ('image', csWebUIQwenImageFamily, ''),
+    ('upscale', csWebUICAISuperResolutionFamily, csBundledSourceField),
+    ('transcribe', csWebUIWhisperFamily, ''), ('cutout', csWebUIRVMFamily, ''));
 
 function WebUITaskFamiliesText(const Task: string): string;
 var
@@ -732,6 +888,12 @@ begin
     end;
 end;
 
+function WebUITaskListText(IsQuoted: boolean): string;
+begin
+  if IsQuoted then Result := WebUIListText(csWebUITaskNames, true, ' or ')
+  else Result := WebUIListText(csWebUITaskNames, false, ' and ');
+end;
+
 // True when Family is one of the "family" values of Task.
 function IsWebUITaskFamily(const Task, Family: string): boolean;
 var
@@ -740,6 +902,17 @@ begin
   for FamilyPos := 0 to High(csWebUITaskFamilies) do
     if (csWebUITaskFamilies[FamilyPos, 0] = Task) and
       (csWebUITaskFamilies[FamilyPos, 1] = Family) then Exit(true);
+  Result := false;
+end;
+
+// True when Family's entries have one "bundled_file" source, not Hub sources.
+function IsWebUIBundledFamily(const Family: string): boolean;
+var
+  FamilyPos: integer;
+begin
+  for FamilyPos := 0 to High(csWebUITaskFamilies) do
+    if csWebUITaskFamilies[FamilyPos, 1] = Family then
+      Exit(csWebUITaskFamilies[FamilyPos, 2] = csBundledSourceField);
   Result := false;
 end;
 
@@ -814,12 +987,14 @@ const
     (Family: csWebUIStableDiffusionFamily; SizeMultiple: 8; MinSteps: 1;
      DefaultSteps: 25; DefaultGuidance: 7.5; IsNegativeGuided: true;
      IsGuidanceTwoPasses: false; NativeSide: 512; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: true),
+     HasSamplers: true; HasHighResFix: true;
+     CanEdit: false),
     (Family: csWebUIQwenImageFamily;
      SizeMultiple: csQwenImage21ImageSideMultiple; MinSteps: 2;
      DefaultSteps: 18; DefaultGuidance: 1.0; IsNegativeGuided: true;
      IsGuidanceTwoPasses: true; NativeSide: 1024; MaxSideScale: 2; MaxPixelScale: 2;
-     HasSamplers: false));
+     HasSamplers: false; HasHighResFix: false;
+     CanEdit: true));
   // A square of this side when an entry has no size presets.
   csWebUIImageDefaultSide = 512;
 
@@ -1020,8 +1195,9 @@ function ImageLimitsJSON(Entry: TWebUICheckpointEntry;
 var
   Info: TWebUIImageFamilyInfo;
   Multiple, MaxSide, MaxPixels, SamplerPos: integer;
-  Samplers: TJSONArray;
+  Samplers, Scales: TJSONArray;
   OfferedId: string;
+  HighResScale: double;
 begin
   FindWebUIImageFamily(Entry.Family, Info);
   Multiple := Facts.Multiple;
@@ -1040,6 +1216,14 @@ begin
     'guidance_max', csWebUIImageMaxGuidance,
     'guidance_doubles_step_time', Info.IsGuidanceTwoPasses,
     'seed_max', csWebUIMaxSeed]);
+  if Info.HasHighResFix then
+  begin
+    Scales := TJSONArray.Create;
+    for HighResScale in csWebUIImageHighResScales do
+      Scales.Add(WebUISettingNumber(HighResScale));
+    Result.Add('highres_fix', TJSONObject.Create(['scales', Scales,
+      'scale_max', WebUISettingNumber(csWebUIImageMaxHighResScale)]));
+  end;
   Samplers := TJSONArray.Create;
   Result.Add('samplers', Samplers);
   if not Info.HasSamplers then exit;
@@ -1063,6 +1247,7 @@ function ImageDefaultsJSON(Entry: TWebUICheckpointEntry;
   const Facts: TWebUIImageConfigFacts): TJSONObject;
 var
   Width, Height, SamplerPos, KarrasChoice: integer;
+  HighResScale, HighResStrength: double;
   Defaults: TJSONObject;
   Info: TWebUIImageFamilyInfo;
 
@@ -1083,14 +1268,35 @@ begin
   SetValue('width', TJSONIntegerNumber.Create(Width));
   SetValue('height', TJSONIntegerNumber.Create(Height));
   FindWebUIImageFamily(Entry.Family, Info);
-  if not Info.HasSamplers then exit;
-  ImageSamplerChoice(Entry, nil, SamplerPos, KarrasChoice);
-  if SamplerPos >= 0 then
-    SetValue('sampler', TJSONString.Create(csNNetSamplerOptions[SamplerPos].Id))
-  else SetValue('sampler', TJSONString.Create(csWebUIModelSamplerId));
-  SetValue('karras_sigmas', TJSONBoolean.Create(
-    ImageSamplerUsesKarras(Facts, SamplerPos) and ((KarrasChoice = 1) or
-    ((KarrasChoice < 0) and Facts.IsModelKarras))));
+  if Info.HasSamplers then
+  begin
+    ImageSamplerChoice(Entry, nil, SamplerPos, KarrasChoice);
+    if SamplerPos >= 0 then
+      SetValue('sampler', TJSONString.Create(
+        csNNetSamplerOptions[SamplerPos].Id))
+    else SetValue('sampler', TJSONString.Create(csWebUIModelSamplerId));
+    SetValue('karras_sigmas', TJSONBoolean.Create(
+      ImageSamplerUsesKarras(Facts, SamplerPos) and ((KarrasChoice = 1) or
+      ((KarrasChoice < 0) and Facts.IsModelKarras))));
+  end;
+  if Info.HasHighResFix then
+  begin
+    ImageHighResDefaults(Entry, HighResScale, HighResStrength);
+    SetValue('highres_scale', TJSONFloatNumber.Create(
+      WebUISettingNumber(HighResScale)));
+    SetValue('highres_strength', TJSONFloatNumber.Create(
+      WebUISettingNumber(HighResStrength)));
+  end;
+end;
+
+procedure ImageHighResDefaults(Entry: TWebUICheckpointEntry;
+  out Scale, Strength: double);
+begin
+  Scale := csWebUIImageDefaultHighResScale;
+  Strength := csWebUIImageDefaultHighResStrength;
+  if Entry.Defaults = nil then exit;
+  Scale := Entry.Defaults.Get('highres_scale', Scale);
+  Strength := Entry.Defaults.Get('highres_strength', Strength);
 end;
 
 function MusicDefaultsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
@@ -1139,15 +1345,14 @@ begin
     ' delete it on the Models screen and download it again.', [Name, Reason]);
 end;
 
-function CheckAddedModelName(const Name: string; out ErrorText: string): boolean;
+function IsWebUIDisplayText(const Text: string; MaxChars: integer): boolean;
 var
   CharPos, CharCount: integer;
   CodeUnit: word;
   Trimmed: string;
   WideName: UnicodeString;
 begin
-  ErrorText := '';
-  Trimmed := Trim(Name);
+  Trimmed := Trim(Text);
   WideName := UTF8Decode(Trimmed);
   // Text that is not UTF-8 does not come back the same.
   Result := (Trimmed <> '') and (UTF8Encode(WideName) = Trimmed);
@@ -1173,7 +1378,13 @@ begin
     Inc(CharCount);
     Inc(CharPos);
   end;
-  Result := Result and (CharCount <= csWebUIMaxAddedNameLength);
+  Result := Result and (CharCount <= MaxChars);
+end;
+
+function CheckAddedModelName(const Name: string; out ErrorText: string): boolean;
+begin
+  ErrorText := '';
+  Result := IsWebUIDisplayText(Name, csWebUIMaxAddedNameLength);
   if not Result then
     ErrorText := Format('The name must have 1 to %d characters, with no line' +
       ' breaks, control characters or text-direction marks. Type another' +
@@ -1404,6 +1615,12 @@ begin
   for SourcePos := 0 to High(Sources) do
   begin
     Source := Sources[SourcePos];
+    if Source.BundledPath <> '' then
+    begin
+      ItemPos := AddItem(wciBundled);
+      ItemList[ItemPos].FileName := ExtractFileName(Source.BundledPath);
+      continue;
+    end;
     RequiredNames := nil;
     if Source.IsModelRepo then
       RequiredNames := AppendString(RequiredNames, HubConfigFileName);
@@ -1447,14 +1664,24 @@ end;
 
 function TWebUICheckpointEntry.SnapshotDir(SourcePos: integer): string;
 begin
-  Result := ExtractFileDir(HubLocalPath(Sources[SourcePos].RepoId,
-    HubConfigFileName, Sources[SourcePos].Revision));
+  if Sources[SourcePos].BundledPath <> '' then
+    Result := ExtractFileDir(Sources[SourcePos].BundledPath)
+  else
+    Result := ExtractFileDir(HubLocalPath(Sources[SourcePos].RepoId,
+      HubConfigFileName, Sources[SourcePos].Revision));
 end;
 
 function TWebUICheckpointEntry.ItemPath(const Item: TWebUICheckpointItem): string;
 begin
-  Result := HubLocalPath(Sources[Item.SourcePos].RepoId, Item.FileName,
-    Sources[Item.SourcePos].Revision);
+  if Item.Kind = wciBundled then Result := Sources[Item.SourcePos].BundledPath
+  else
+    Result := HubLocalPath(Sources[Item.SourcePos].RepoId, Item.FileName,
+      Sources[Item.SourcePos].Revision);
+end;
+
+function TWebUICheckpointEntry.IsBundled(): boolean;
+begin
+  Result := (Length(Sources) = 1) and (Sources[0].BundledPath <> '');
 end;
 
 // Adds a weights group's files to Files: every layout's (OnlyExisting false) or
@@ -1491,6 +1718,17 @@ var
   Found: TStringList;
   IsComplete: boolean;
 begin
+  if IsBundled() then
+  begin
+    // Present and of the catalogue's size, else unusable (never partial).
+    BytesOnDisk := Max(0, HubLocalFileSize(Sources[0].BundledPath));
+    if BytesOnDisk = SizeBytes then
+    begin
+      if PresentFiles <> nil then PresentFiles.Add(Sources[0].BundledPath);
+      Exit(wdsOnDisk);
+    end;
+    Exit(wdsUnusable);
+  end;
   ItemList := Items();
   IsComplete := true;
   Found := TStringList.Create;
@@ -1553,7 +1791,10 @@ begin
   Result.Add('licence_kind', TextOrNullJSON(LicenceKind));
   Result.Add('recommended', IsRecommended);
   Result.Add('added_by_user', IsAddedByUser);
-  Result.Add('repo', Sources[0].RepoId);
+  Result.Add('bundled', IsBundled());
+  Result.Add('repo', TextOrNullJSON(Sources[0].RepoId));
+  Result.Add('can_edit', CanEdit);
+  Result.Add('attachments', StringArrayJSON(AttachmentKinds));
 end;
 
 procedure TWebUICheckpointEntry.AddPossibleFiles(Files: TStrings);
@@ -1725,6 +1966,30 @@ var
     end;
   end;
 
+  // A {"bundled_file": "<name>"} source: a plain file name beside the
+  // catalogue file, the entry's only source, never in added-models.json.
+  function BundledSource(SourceObject: TJSONObject; const Where: string;
+    SourceCount: integer): TWebUICheckpointSource;
+  var
+    FileName: string;
+  begin
+    if AddedPos >= 0 then
+      Fail(Where + 'field "bundled_file" is only for the catalogue path.');
+    if SourceCount <> 1 then
+      Fail(Where + 'a "bundled_file" source must be the only source.');
+    CheckKnownFields(SourceObject, [csBundledSourceField], Where);
+    FileName := NeedString(SourceObject, csBundledSourceField, Where, true);
+    if (FileName <> ExtractFileName(FileName)) or (Pos('/', FileName) > 0) or
+      (Pos('\', FileName) > 0) or (Pos(':', FileName) > 0) or
+      (FileName[1] = '.') then
+      Fail(Format('%sfield "%s": "%s" must be the name of a file in the' +
+        ' folder of this catalogue file.', [Where, csBundledSourceField,
+        FileName]));
+    Result := Default(TWebUICheckpointSource);
+    Result.BundledPath := IncludeTrailingPathDelimiter(ExtractFileDir(
+      ExpandFileName(SourceName))) + FileName;
+  end;
+
   procedure ReadSources(Obj: TJSONObject);
   var
     Node, SourceList: TJSONData;
@@ -1743,6 +2008,12 @@ var
       if not (SourceList.Items[SourcePos] is TJSONObject) then
         Fail(Where + 'must be an object.');
       SourceObject := TJSONObject(SourceList.Items[SourcePos]);
+      if SourceObject.Find(csBundledSourceField) <> nil then
+      begin
+        Entry.Sources[SourcePos] := BundledSource(SourceObject, Where,
+          SourceList.Count);
+        continue;
+      end;
       CheckKnownFields(SourceObject, csSourceFields, Where);
       Source := Default(TWebUICheckpointSource);
       Source.RepoId := NeedString(SourceObject, 'repo', Where, true);
@@ -1941,6 +2212,40 @@ var
         csWebUIAddedIdPrefix]));
   end;
 
+  // defaults.edit_pixels and defaults.edit_steps: both on an entry with
+  // "can_edit" true (POST /api/image-edit reads them), on no other;
+  // FamilyInfo: the entry's family when it can edit.
+  procedure CheckEditDefaults(const FamilyInfo: TWebUIImageFamilyInfo);
+  var
+    PixelsNode, StepsNode: TJSONData;
+  begin
+    PixelsNode := nil;
+    StepsNode := nil;
+    if Entry.Defaults <> nil then
+    begin
+      PixelsNode := Entry.Defaults.Find('edit_pixels');
+      StepsNode := Entry.Defaults.Find('edit_steps');
+    end;
+    if not Entry.CanEdit then
+    begin
+      if (PixelsNode <> nil) or (StepsNode <> nil) then
+        Fail('fields "defaults", "edit_pixels" and "edit_steps" belong to an' +
+          ' entry with "can_edit" true.');
+      exit;
+    end;
+    if (PixelsNode = nil) or (StepsNode = nil) then
+      Fail('an entry with "can_edit" true needs "defaults", "edit_pixels"' +
+        ' (the pixels of an edited picture) and "edit_steps".');
+    if not IsWholeNumberIn(PixelsNode, csWebUIImageMinEditPixels,
+      csWebUIImageMaxEditPixels) then
+      Fail(Format('field "defaults", "edit_pixels" must be a whole number from' +
+        ' %d to %d.', [csWebUIImageMinEditPixels, csWebUIImageMaxEditPixels]));
+    if not IsWholeNumberIn(StepsNode, FamilyInfo.MinSteps,
+      csWebUIImageMaxSteps) then
+      Fail(Format('field "defaults", "edit_steps" must be a whole number from' +
+        ' %d to %d.', [FamilyInfo.MinSteps, csWebUIImageMaxSteps]));
+  end;
+
   // defaults.sampler (an offered id or "auto") and defaults.karras_sigmas
   // (true only with a sampler that uses Karras sigmas) of an image entry.
   procedure CheckSamplerDefaults(Defaults: TJSONObject;
@@ -1974,6 +2279,71 @@ var
         ' Karras sigmas: ' + WebUIImageSamplerListText(true, false) + '.');
   end;
 
+  // defaults.highres_scale (a scale the page offers) and
+  // defaults.highres_strength ((0, 1]) of an image entry.
+  procedure CheckHighResDefaults(Defaults: TJSONObject;
+    const FamilyInfo: TWebUIImageFamilyInfo);
+  var
+    ScaleNode, StrengthNode: TJSONData;
+    HighResScale: double;
+    IsOffered: boolean;
+    ScaleTexts: TStringArray;
+  begin
+    ScaleNode := Defaults.Find('highres_scale');
+    StrengthNode := Defaults.Find('highres_strength');
+    if (ScaleNode = nil) and (StrengthNode = nil) then exit;
+    if not FamilyInfo.HasHighResFix then
+      Fail(Format('fields "defaults", "highres_scale" and "highres_strength"' +
+        ' do not belong to family "%s", which has no high res fix.',
+        [Entry.Family]));
+    if ScaleNode <> nil then
+    begin
+      IsOffered := false;
+      ScaleTexts := nil;
+      for HighResScale in csWebUIImageHighResScales do
+      begin
+        IsOffered := IsOffered or ((ScaleNode is TJSONNumber) and
+          (ScaleNode.AsFloat = HighResScale));
+        SetLength(ScaleTexts, Length(ScaleTexts) + 1);
+        ScaleTexts[High(ScaleTexts)] := Format('%g', [HighResScale]);
+      end;
+      if not IsOffered then
+        Fail('field "defaults", "highres_scale" must be ' +
+          JoinWithOr(ScaleTexts) + '.');
+    end;
+    if (StrengthNode <> nil) and not (IsWebUINumberIn(StrengthNode, 0, 1,
+      false) and (StrengthNode.AsFloat > 0)) then
+      Fail('field "defaults", "highres_strength" must be a number above 0 and' +
+        ' at most 1.');
+  end;
+
+  // "attachments": on a chat entry, distinct items of csWebUIAttachmentKindNames.
+  procedure ReadAttachmentKinds(Obj: TJSONObject);
+  var
+    Node: TJSONData;
+    ItemPos: integer;
+    Kind: string;
+  begin
+    SetLength(Entry.AttachmentKinds, 0);
+    Node := Obj.Find('attachments');
+    if Node = nil then exit;
+    if Entry.Task <> 'chat' then
+      Fail('field "attachments" belongs to a "chat" entry.');
+    if not (Node is TJSONArray) then
+      Fail('field "attachments" must be a list of "image" and "audio".');
+    for ItemPos := 0 to TJSONArray(Node).Count - 1 do
+    begin
+      if not (TJSONArray(Node).Items[ItemPos] is TJSONString) then
+        Fail('field "attachments" must be a list of "image" and "audio".');
+      Kind := TJSONArray(Node).Strings[ItemPos];
+      if not IsStringInList(Kind, csWebUIAttachmentKindNames) or
+        IsStringInList(Kind, Entry.AttachmentKinds) then
+        Fail('field "attachments" must be a list of "image" and "audio", each' +
+          ' at most once.');
+      Entry.AttachmentKinds := Concat(Entry.AttachmentKinds, [Kind]);
+    end;
+  end;
+
   procedure ReadEntry();
   var
     SourcePos, KindPos: integer;
@@ -1988,10 +2358,8 @@ var
     Entry.Name := NeedString(EntryObject, 'name', '', true);
     Entry.Variant := NeedString(EntryObject, 'variant', '', false);
     Entry.Task := NeedString(EntryObject, 'task', '', true);
-    if (Entry.Task <> csWebUITaskNames[0]) and (Entry.Task <> csWebUITaskNames[1])
-      and (Entry.Task <> csWebUITaskNames[2]) and
-      (Entry.Task <> csWebUITaskNames[3]) then
-      Fail('field "task" must be "chat", "speech", "music" or "image".');
+    if not IsStringInList(Entry.Task, csWebUITaskNames) then
+      Fail('field "task" must be ' + WebUITaskListText(true) + '.');
     Entry.Family := NeedString(EntryObject, 'family', '', true);
     if not IsWebUITaskFamily(Entry.Task, Entry.Family) then
       Fail(Format('field "family" must be %s for task "%s".',
@@ -2018,12 +2386,31 @@ var
       Fail(Format('field "sources_from" must be "%s".',
         [csWebUIMusicGenSourcesName]))
     else ReadSources(EntryObject);
+    if Entry.IsBundled() and not IsWebUIBundledFamily(Entry.Family) then
+      Fail(Format('a "%s" source is not for family "%s".',
+        [csBundledSourceField, Entry.Family]));
+    if IsWebUIBundledFamily(Entry.Family) and not Entry.IsBundled() then
+      Fail(Format('family "%s" needs one "%s" source.', [Entry.Family,
+        csBundledSourceField]));
+    // RVM's makers publish on GitHub only: the Hub copy is someone else's, so
+    // the entry names the commit whose bytes were compared with the release.
+    if Entry.Family = csWebUIRVMFamily then
+      for SourcePos := 0 to High(Entry.Sources) do
+        if not IsWebUICommitId(Entry.Sources[SourcePos].Revision) then
+          Fail(Format('family "%s" needs "revision": the 40-character commit' +
+            ' id of the Hugging Face repository.', [csWebUIRVMFamily]));
     ReadVoices(EntryObject);
     if (Entry.Task = 'speech') and (Entry.DefaultVoice = '') then
       Fail('a "speech" entry needs the field "voices".');
     for SourcePos := 0 to High(Entry.Sources) do
       CheckDuplicateTargets(Entry.Sources[SourcePos], SourcePos);
     ReadSizes(EntryObject);
+    ReadAttachmentKinds(EntryObject);
+    Entry.CanEdit := NeedBoolean(EntryObject, 'can_edit', '');
+    if Entry.CanEdit and not ((Entry.Task = 'image') and
+      FindWebUIImageFamily(Entry.Family, FamilyInfo) and FamilyInfo.CanEdit) then
+      Fail(Format('field "can_edit" true belongs to an "image" entry of a family' +
+        ' that edits pictures, not to family "%s".', [Entry.Family]));
     Node := EntryObject.Find('defaults');
     if Node <> nil then
     begin
@@ -2049,9 +2436,11 @@ var
           Fail(Format('field "defaults", "guidance" must be a number from %g' +
             ' to %g.', [csWebUIImageMinGuidance, csWebUIImageMaxGuidance]));
         CheckSamplerDefaults(TJSONObject(Node), FamilyInfo);
+        CheckHighResDefaults(TJSONObject(Node), FamilyInfo);
       end;
       Entry.Defaults := TJSONObject(Node.Clone);
     end;
+    CheckEditDefaults(FamilyInfo);
   end;
 
   // Reads EntryObject into a new entry of NewEntries and IdIndex.
@@ -2438,7 +2827,9 @@ begin
     // Key, #0, then the list position, so the sort keeps the list order.
     for EntryPos := 0 to High(Entries) do
       for SourcePos := 0 to High(Entries[EntryPos].Sources) do
-        Pairs.AddObject(RepoIndexKey(Entries[EntryPos].Sources[SourcePos]) +
+        // A bundled file is in no snapshot folder and shares it with no entry.
+        if Entries[EntryPos].Sources[SourcePos].BundledPath = '' then
+          Pairs.AddObject(RepoIndexKey(Entries[EntryPos].Sources[SourcePos]) +
           #0 + IntToHex(EntryPos, 8) + IntToHex(SourcePos, 4), Entries[EntryPos]);
     Pairs.CustomSort(@CompareFileNames);
     Result.Sorted := false;
@@ -2590,17 +2981,21 @@ begin
   Result := nil;
 end;
 
-function TWebUICheckpointCatalogue.Recommended(const Task: string):
-  TWebUICheckpointEntry;
+function TWebUICheckpointCatalogue.Recommended(const Task: string;
+  IsUsable: TWebUIEntryTest): TWebUICheckpointEntry;
 var
   List: TWebUICheckpointEntryArray;
   EntryPos: integer;
 begin
+  Result := nil;
   List := Entries();
   for EntryPos := 0 to High(List) do
-    if (List[EntryPos].Task = Task) and List[EntryPos].IsRecommended then
-      Exit(List[EntryPos]);
-  Result := nil;
+    if (List[EntryPos].Task = Task) and
+      (not Assigned(IsUsable) or IsUsable(List[EntryPos])) then
+    begin
+      if List[EntryPos].IsRecommended then Exit(List[EntryPos]);
+      if Assigned(IsUsable) and (Result = nil) then Result := List[EntryPos];
+    end;
 end;
 
 procedure TWebUICheckpointCatalogue.LoadFromFile(const FileName: string);
@@ -2669,7 +3064,7 @@ begin
             TaskPos := TaskNamePos(Info.Name);
             if TaskPos < 0 then
               FailFolder(Format('the folder "%s" is not a task; the task' +
-                ' folders are chat, speech, music and image.', [Info.Name]));
+                ' folders are %s.', [Info.Name, WebUITaskListText(false)]));
             if TaskFolderNames[TaskPos] <> '' then
               FailFolder(Format('the folders "%s" and "%s" are both the task' +
                 ' %s; keep one.', [TaskFolderNames[TaskPos], Info.Name,
@@ -2738,7 +3133,7 @@ end;
 procedure TWebUICheckpointCatalogue.Commit(NewEntries: TFPList;
   IdIndex: TStringList; const SourceName, HashText: string);
 var
-  TaskPos, EntryPos, RecommendedCount: integer;
+  TaskPos, EntryPos, RecommendedCount, TaskEntryCount: integer;
   Entry: TWebUICheckpointEntry;
   RecommendedText, NewVersion, NewText: string;
   NewList, OldList: TWebUICheckpointEntryArray;
@@ -2749,9 +3144,11 @@ begin
     begin
       RecommendedCount := 0;
       RecommendedText := '';
+      TaskEntryCount := 0;
       for EntryPos := 0 to NewEntries.Count - 1 do
       begin
         Entry := TWebUICheckpointEntry(NewEntries[EntryPos]);
+        if Entry.Task = csWebUITaskNames[TaskPos] then Inc(TaskEntryCount);
         if (Entry.Task <> csWebUITaskNames[TaskPos]) or not Entry.IsRecommended then
           continue;
         Inc(RecommendedCount);
@@ -2762,7 +3159,10 @@ begin
       if RecommendedCount > 1 then
         RecommendedText := ' (' + RecommendedText + ')'
       else RecommendedText := '';
-      if RecommendedCount <> 1 then
+      // An optional task without entries is allowed: its feature refuses
+      // unknown_model.
+      if (RecommendedCount <> 1) and ((TaskEntryCount > 0) or
+        not csWebUITaskIsOptional[TaskPos]) then
         raise EWebUICatalogueError.Create(Format('%s: task "%s" has %d entries' +
           ' marked "recommended"%s; it needs exactly one. Fix the model list,' +
           ' or pass another with --catalogue.', [SourceName,
@@ -3534,6 +3934,8 @@ begin
     wdsPartial:
       ErrorText := Format('%s is only partly downloaded. Press Continue' +
         ' download to finish it, then try again.', [Entry.Name]);
+    wdsUnusable:
+      ErrorText := BundledFileUnusableText(Entry);
   end;
   if ErrorText <> '' then Exit(false);
   Local.Entry := Entry;
@@ -3989,11 +4391,14 @@ begin
   if Job <> nil then Target.Add('job_id', Job.Id)
   else Target.Add('job_id', TJSONNull.Create());
   Target.Add('download_error', FDownloadErrors.Values[Entry.Id]);
+  if DiskState = wdsUnusable then
+    Target.Add('unusable_message', BundledFileUnusableText(Entry));
 end;
 
 function TWebUICheckpointFeature.EntryJSON(Entry: TWebUICheckpointEntry;
   const SlotState, SlotId: string): TJSONObject;
 var
+  Limits: TJSONObject;
   Folders: TJSONArray;
   SourcePos: integer;
   Facts: TWebUIImageConfigFacts;
@@ -4012,6 +4417,8 @@ begin
     Result.Add('limits', SpeechLimitsJSON());
   end;
   if Entry.Sizes <> nil then Result.Add('sizes', Entry.Sizes.Clone);
+  Limits := RegisteredEntryLimits(Entry);
+  if Limits <> nil then Result.Add('limits', Limits);
   if IsWebUIMusicEntry(Entry) then
   begin
     Result.Add('limits', MusicLimitsJSON());
@@ -4024,6 +4431,8 @@ begin
     Result.Add('defaults', ImageDefaultsJSON(Entry, Facts));
   end
   else if Entry.Defaults <> nil then Result.Add('defaults', Entry.Defaults.Clone);
+  if Result.Find('limits') is TJSONObject then
+    AddRegisteredEntryLimits(Entry, TJSONObject(Result.Find('limits')));
 end;
 
 function TWebUICheckpointFeature.FolderStateJSON(): TJSONObject;
@@ -4205,6 +4614,12 @@ begin
   end;
   Entry := FindEntryOr404(Id, AResponse);
   if Entry = nil then exit;
+  if Entry.IsBundled() then
+  begin
+    SendError(AResponse, 409, Format('%s is part of this program, so there' +
+      ' is nothing to download.', [Entry.Name]), 'bundled');
+    exit;
+  end;
   JobId := StartDownload(Entry);
   if JobId = 0 then
   begin
@@ -4366,6 +4781,12 @@ var
 begin
   Entry := FindEntryOr404(PathRest, AResponse);
   if Entry = nil then exit;
+  if Entry.IsBundled() then
+  begin
+    SendError(AResponse, 409, Format('%s is part of this program, so it' +
+      ' cannot be deleted.', [Entry.Name]), 'bundled');
+    exit;
+  end;
   Reply := nil;
   // FilesLock first: a load reserves its id under it (BeginCheckpointLoad).
   FCatalogue.FilesLock.Enter;

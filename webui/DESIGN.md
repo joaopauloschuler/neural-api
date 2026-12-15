@@ -10,16 +10,20 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All six screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | All nine screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
-| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `README.md` |
+| `client/js/webui.js`, `client/js/checkpoints.js` | Shared layer and the checkpoint store, panels, tiles and model choices; see `docs/CLIENT.md` |
 | `client/js/checkpoints-screen.js` | The Models screen: list of groups, filters, detail pane |
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
-| `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `README.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js` | The shared part of Speak, Music and Image (`webui.createTaskScreen`), the Speak, Music and Image screens; see `README.md` "Task screens" |
+| `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those six screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge and Cut Out, one picture in and one picture out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
+| `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -34,7 +38,7 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-The four `.home-tile` elements are fixed, not repeated: keep them, set their state.
+The six `.home-tile` elements are fixed, not repeated: keep them, set their state.
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -44,7 +48,7 @@ The JavaScript never toggles classes for visibility.
 
 | Attribute on the container | Children declare | Values |
 | --- | --- | --- |
-| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed` |
+| `data-screen-state` on `#screen-chat`, `#screen-speak`, `#screen-music`, `#screen-image`, `#screen-enlarge`, `#screen-cutout`, `#screen-transcribe` | `data-show-in="a b"` | `missing` `downloading` `loading` `ready` `generating` `failed`; `unusable` (Image Enlarge only: its model file is missing or damaged) |
 | `data-state` on one item | `data-show-when="a b"` | depends on the item, listed below |
 | `data-state` on `#add-model-content` | `data-show-when="a b"` | `ask` `checking` `found` `adding` `listed` |
 
@@ -62,14 +66,17 @@ The item id goes in the attribute named in the table.
 
 | Template | Append to | Id attribute |
 | --- | --- | --- |
-| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel` (one each) | `data-checkpoint-id` |
+| `tpl-checkpoint-panel` | `#chat-checkpoint-panel`, `#speak-checkpoint-panel`, `#music-checkpoint-panel`, `#image-checkpoint-panel`, `#transcribe-checkpoint-panel`, `#cutout-checkpoint-panel` (one each) | `data-checkpoint-id` |
 | `tpl-checkpoint-row` | `#checkpoints-local-list`, `#checkpoints-all-list` | `data-group`, `data-block` (`local` or `all`) |
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
+| `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
+| `tpl-picture-card` | `#enlarge-gallery`, `#cutout-gallery` | `data-image-id` |
+| `tpl-transcript-row` | `#transcribe-list` | `data-transcript-id` |
 | `tpl-image-size-option` | `#image-size-options` (two elements: `input` + `label`; set `id`/`for`, `value`, `data-width`, `data-height`) | none |
 | `tpl-job-row` | `#jobs-active-list`, `#jobs-recent-list` | `data-job-id`, `data-kind` |
 
@@ -84,7 +91,12 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
-`#image-submit-reason`). Empty the reason element when the button is enabled.
+`#image-submit-reason`, `#enlarge-submit-reason`, `#cutout-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
+`#transcribe-copy-reason`, "Enlarge again" has
+`#enlarge-again-reason`, the Enlarge and Cut out buttons of a result
+`#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
+`#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
+`#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -109,7 +121,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -171,13 +183,29 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 ## Home (`#screen-home`)
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
-`#home-tile-image` are links to the screens. `data-state` on each tile:
+`#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe` are links to the screens. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
 | `ready` | "Ready": a checkpoint for the task is on disk |
 | `missing` | "Needs a download" (no size: it depends on the model the user picks) |
 | `downloading` | "Downloading · <percent>": `data-field="percent"` |
+| `unusable` | "Model file missing" (Image Enlarge only) |
+
+`#home-tile-enlarge`: title "Image Enlarge", text "Make an image twice as
+wide and twice as tall.". Its model is part of the program (catalogue
+`bundled: true`), so it is never `missing` or `downloading`: `ready` while
+the model's `disk_state` is `on_disk`, else `unusable` (the program was
+installed without the file or the file was changed). On the Image Enlarge
+screen `unusable` shows the error alert, titled "Image Enlarge cannot run.",
+with the entry's `unusable_message` ("CAI Super Resolution 2× is part of this program,
+but its file <path> is missing or damaged. Install the program again to get
+the file back."), the image choice stays usable, and Enlarge is disabled with
+that sentence as its reason; there is no Download button. In the Models
+detail pane such an entry shows "Part of the program" in place of the
+download size and no Download or Delete button (see "Checkpoints"). Here
+`bundled` means the file is part of the program; every other catalogue entry
+is downloaded.
 
 ## Screen states shared by Chat, Speak, Music, Image
 
@@ -221,7 +249,8 @@ the server's own phase lines in a `<pre>`.
 not a live region). The parts of a model show as "Reading the model (part 1 of
 3)"; a Stable Diffusion rebuild as "Preparing for the new size 768 × 512".
 
-Model choice: `#<screen>-checkpoint-choice` on all four screens, the models of
+Model choice: `#<screen>-checkpoint-choice` on Chat, Speak, Music, Image and
+Transcribe (Image Enlarge and Cut Out have no choice and no swap note), the models of
 the task on disk; `hidden` while none is. `data-state="one"`: a single model
 shows as plain text, "Model: <name>" (Speak: "Voice model: <name>",
 `data-field="name"`); `data-state="many"`: the native select
@@ -232,7 +261,7 @@ other models on disk by name. With more than eight options they sit in two
 link "More models" (`.checkpoint-choice-more`, `#checkpoints/<task>`) stands
 beside it; the select never holds such an option. Chat keeps the choice in
 its header; Speak, Music and Image show it above Advanced (Speak: below Speed,
-labelled "Voice model"). Below 576 px the Chat header has no room for the
+labelled "Voice model"; Transcribe: below Language). Below 576 px the Chat header has no room for the
 link: the settings panel then shows `#chat-settings-checkpoint-choice`, a
 "Model" choice with the same options and the link (one implementation, two
 places; the link closes the panel).
@@ -287,6 +316,100 @@ The instructions belong to the open conversation; the other settings
 apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>`, one per conversation, and
 `webui.chat.settings.v1`).
+
+### Pictures and sounds in a message
+
+The server part is [`docs/API.md`](docs/API.md#pictures-and-sounds-in-a-chat-message);
+the page part is in `chat.js`. Nothing of it shows while the chosen model
+reads neither pictures nor sounds (`attachments` of `GET /api/chat/defaults/<id>`
+is `[]`): the Chat screen is then as above.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
+| Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A picture or sound pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
+| `#chat-attachments` | `ul` "Pictures and sounds to send" above the box: one card (`tpl-chat-attachment`) per added file, `hidden` while empty. The cards belong to the open conversation: opening another one, "New chat" or deleting it removes them and deletes their uploads ("The pictures and sounds that were not sent were removed." is announced); leaving the page deletes the uploads of cards never sent (best effort). A card: the thumbnail (a picture) or a note icon (a sound), the file name, the line "Reading…" / "Sending…" while the page reads and uploads it, "Sound · 0:08" for a sound once sent; and Remove (×, `aria-label` "Remove <name>"). `data-attachment-state` `sending` / `ready` / `gone` |
+| `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied by the next accepted file and by Send |
+
+- **Adding.** Each file is read in the page, checked and uploaded once, when it
+  is added (one upload at a time), checked against `attachment_limits` of
+  the defaults reply (while that reply is on its way a file gets "Wait until
+  the model's details have been read, then add the file again."): a picture by
+  the picture choice's shared functions (`POST /api/uploads`, PNG and JPEG as
+  they are, other formats as PNG; the upload limits: "This image is 4100 × 8 pixels; a side may be at most
+  4,096 pixels. …", "… more than the 4,194,304 pixels (2048 × 2048) this
+  program takes. …", "This file is larger than 32 MB; this program takes files
+  up to that size. …"), a sound by Transcribe's (decoded, 16 kHz mono 16-bit
+  WAV to `POST /api/uploads/audio`). A sound longer than `sound_seconds_max` (30) is refused
+  before any upload, because the model hears only 30 seconds: "This sound is
+  0:31 long; Gemma 4 E2B reads at most 30 seconds. Choose a shorter sound." A
+  kind the model does not read: "Gemma 4 E2B cannot read sounds. Choose a
+  picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
+  cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
+  about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
+  when no such model is on this computer). Announced: "Sending <name>…",
+  "<name> was added.", "<name> was removed."; a refusal through the alert.
+- **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
+  on its way is deleted when it arrives); the focus goes to the next card's
+  Remove, else the message box.
+- **Send** waits, with `#chat-send-reason`, in this order: "Wait until the
+  picture has been sent." ("the sound has", "the pictures and sounds have")
+  while a card or an "Add it again" is read or sent; "A picture of this
+  conversation is no longer on this computer. Add it again, or remove it from
+  its message."; the 10-files sentence above when the conversation and the
+  cards together would carry more than `attachments_max`; "<Model> cannot read
+  pictures. Choose a model that can read them, or start a new chat." when the
+  conversation or a card holds a kind the chosen model does not read. The
+  message still needs text: with cards and an empty box the reason is "Type a
+  question about the picture." ("the sound", "the pictures and sounds").
+  Regenerate and "Send again" of an edited message obey the same reasons
+  (without the cards'), shown in `#chat-attach-error`.
+- **The message.** Send puts one `image_upload` / `audio_upload` part per card,
+  in card order, before the text part. The conversation keeps per attachment
+  only `{kind, upload, name}` plus a thumbnail (a JPEG `data:` URL, at most 96
+  px on the long side, a few KB) for a picture or `seconds` for a sound, never
+  the file. The sent message shows its cards above its text (`data-field=
+  "attachments"`, no Remove). Every later turn sends the same ids again in the
+  history; nothing is uploaded again.
+- **Storage full.** When `localStorage` refuses a conversation, the page drops
+  the thumbnails of that conversation, then of the others, and saves again; a
+  card without a thumbnail shows the picture icon. The ids are never dropped;
+  only when that is not enough does "This conversation was not saved." show.
+- **Lost files.** The server holds a conversation's files until it is deleted,
+  a restart, or the held cap (40 files or 512 MB in all chats, least recently
+  used first). On 404 `upload_unknown` the reply fails with the server's
+  sentence, and exactly the attachments its `uploads` names show the
+  sentence of their kind on their card ("This picture is no longer on this
+  computer. Add it again, or remove it from the message.",
+  `data-attachment-state="gone"`, a red border; stored as `isGone`) with two
+  buttons: "Add it again" (`aria-label` "Add <name> again"; the file choice
+  takes only the same kind, another kind is refused with "This message held a
+  picture. Choose a picture file."; the chosen file is checked and uploaded
+  like a new card; its id, name and thumbnail replace the old ones in that
+  message, "Sending…" meanwhile; the focus then goes to the message box) and
+  "Remove it from the message" (`aria-label` "Remove <name> from the
+  message"). The history changes only by the user's choice, and the message
+  says so when an answer follows it: "red-circle.png was added again; the
+  answer below was written before." / "A picture was removed; the answer
+  below was written with it." (`data-field="attachments-note"`, kept with the
+  message). Regenerate then sends again. Both wait while a reply runs; when
+  the message has gone meanwhile (Edit, another tab) the new upload is
+  deleted and nothing changes.
+- **Deleting** a conversation sends `DELETE /api/uploads/<id>` for each of its
+  attachments (no message on failure). Edit keeps the edited message's
+  pictures and sounds (only its text changes) and deletes the uploads of the
+  messages it cuts after it; Regenerate keeps the question's. "Reset chat
+  storage" cannot read the conversations, so it deletes no uploads (a restart
+  of the program does).
+- **Usage line.** After a reply, the page reads the reply's job (`GET
+  /api/jobs`, by `request_id`) and adds "1 picture read in 10.8 s" ("2
+  sounds", "3 pictures and sounds") when `attachments_encoded` is above 0;
+  nothing when it is 0 (pictures read for an earlier turn).
+- Stop cannot act while the model's picture and sound reader loads the first
+  time, nor while one picture or sound is being read: the reply stops right
+  after it.
+- No size, token or format words outside Advanced and the stats line; the
+  server's sentences are shown as they come.
 
 ### Speed and memory (`#engine-settings`)
 
@@ -399,27 +522,214 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#image-form`, `#image-prompt` | Description of the image; the placeholder ends with "(Ctrl+Enter generates)" |
 | `#image-reuse-note` | After Reuse settings of an image whose model is not on this computer: "The model of this image is not on this computer; the other settings were left as they are." (only the prompts and the seed were written); `hidden` again at the next Generate |
 | `#image-size`, `#image-size-options` | Radio buttons named `image-size`, at most three, from the size presets of the chosen checkpoint (`tpl-image-size-option`). Label classes `size-shape-square`, `size-shape-portrait`, `size-shape-landscape` draw the outline. `#image-size` stays `hidden` until the presets are known |
+| `#image-highres` | Below the sizes, only for a model with the high res fix (`limits.highres_fix`, Stable Diffusion; `hidden` for Qwen-Image and while editing). The switch `#image-highres-switch` "High res fix" with the hint "Makes the picture at the chosen size, then enlarges and refines it."; while it is on, the line `#image-highres-size` "Enlarges 1.5× to 768 × 768 pixels" (announced politely). While it is on, `#image-highres-scales` shows "Enlarge by" radios, 1.5× and 2× (`limits.highres_fix.scales`). A scale whose enlarged side passes `side_max` has its radio disabled, and `#image-highres-reason` names that scale, its enlarged size and `side_max`; when no scale fits, the switch is disabled with the sentence for the first scale plus "Choose a smaller size to use it.", e.g. "At 768 × 512 the high res fix at 1.5× would make 1152 × 768 pixels; a side may be at most 1024 pixels. Choose a smaller size to use it." The page sets no limit from graphics card memory: a failed graphics card call ends the job with the server's graphics card sentence; when the computer runs out of main memory, the operating system ends the server process and no sentence is shown. The strength is not shown (the model's default, 0.5); no memory estimate |
 | `#image-checkpoint-choice`, `#image-checkpoint-select` | Image checkpoints on disk, as "Model choice" says |
 | `#image-advanced` | `#image-negative-prompt` (label "Leave out of the image"; `#image-negative-prompt-help` '"Leave out of the image" is used only when Guidance is above 1.' while it holds text and the guidance asked, typed or default, is 1 or less), `#image-steps` (hint "More steps can add detail and take longer."), `#image-guidance` (hint "How closely the result follows the description."; empty boxes with the model's default as placeholder, as in Music; `#image-advanced-help`; `#image-guidance-time` "Guidance above 1 about doubles the time for each step." while guidance is above 1 for a model that runs two passes per step, Qwen-Image), `#image-sampler-box` (only for a model that offers samplers, Stable Diffusion; `hidden` for Qwen-Image): the select `#image-sampler` "Sampler" (hint "How each step removes noise. The default suits most images."; options "Model's own (PNDM)", "DPM++ 2M", "Euler", "DDIM" for Stable Diffusion 1.5: an option that runs exactly as the model's own, here "PNDM", is not listed twice; Euler a and DPM++ 2M SDE are not offered (they made broken pictures); it starts on the model's default, whose option ends with " (default)": "DPM++ 2M (default)" for Stable Diffusion 1.5, "Model's own: DDIM (default)" for a model whose entry names none; under it `#image-sampler-notice`, shown only while the model's own is chosen and the library says its config asks for more than it does: "This model's own settings ask for more than this program does (scheduler "KDPM2DiscreteScheduler" has no sampler here; sampling with DDIM).") and the checkbox `#image-karras` "Karras schedule" (hint "Spends more of the steps on fine detail."; disabled, with " PNDM does not use it." added to the hint, for a sampler that ignores it; ticked as the server would run it until the user changes it, so "DPM++ 2M (default)" shows it ticked; the user's choice holds only for the sampler it was made for and is forgotten when it equals the default, so all-default settings leave Advanced closed), seed (hint as in Music) |
 | `#image-memory-warning` (also `#chat-`, `#speak-`, `#music-memory-warning`) | "Qwen-Image 2.1 needs about 13 GB of memory while it works (an estimate). This computer has 8.0 GB. The program may become very slow or stop. Choose a smaller model, or use a computer with more memory." ("needs at least about 4.0 GB of memory while it works." for an entry whose number is a lower bound) while the chosen model's estimate is above this computer's memory, both rounded to GB as shown; else `hidden`. The checkpoint panel and each size in the Models detail pane show the same sentence (`data-field="memory-warning"`). The first Download, Send, Speak or Generate for such a model in a page load asks through the confirm dialog with the same sentence ("Try anyway" / "Cancel"); Cancel sends nothing |
 | `#image-seed-random`, `#image-seed-fixed`, `#image-seed` | As in Music |
 | `#image-submit`, `#image-stop`, `#image-submit-reason` | Disabled while the prompt is empty or no checkpoint is on disk |
 | `#image-progress`, `#image-loading-name`, `#image-phase-log` | Loading |
-| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing for the new size 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; "0:20 · about 40 s left" (not live), fraction |
+| `#image-progress-text`, `#image-progress-eta`, `#image-progress-bar` | "Step 12 of 28" (the live region), "Preparing the model for this request" while a part is read, "Preparing for the new size 768 × 512" while Stable Diffusion rebuilds for a new size, "Finishing the image" at the end; with the high res fix the steps of both passes and the pass: "Pass 1 of 2 · step 12 of 37", "Pass 2 of 2: enlarging to 768 × 768" (never "Finishing" between the passes), "Pass 2 of 2: preparing for 768 × 768", "Pass 2 of 2: refining at 768 × 768 · step 26 of 37", "Finishing the image"; "0:20 · about 40 s left" (not live), fraction |
 | `#image-error`, `#image-error-title`, `#image-error-text` | Failure |
 | `#image-result-empty` | Remove `hidden` (and set `hidden` on `#image-result-figure`) while there is no image |
 | `#image-result-image` | The image; set `src`, `width`, `height`, and `alt` to the prompt |
-| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion) |
+| `#image-result-prompt`, `#image-result-detail` | Prompt; "512 × 512 · 28 steps · DPM++ 2M Karras · took 1 min 12 s" (the sampler only for Stable Diffusion; with the high res fix the final size, then the first: "768 × 768 (high res fix from 512 × 512) · …") |
 | `#image-result-seed` | The seed line of Music: "Seed 421337" and "Use this seed" |
-| `#image-download`, `#image-reuse-settings`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Delete" |
+| `#image-download`, `#image-reuse-settings`, `#image-enlarge`, `#image-cutout`, `#image-delete` | Actions on the image shown large: "Save image", "Reuse settings", "Enlarge" (sends this image to Image Enlarge, `{"output": {"kind": "image", "id"}}`, switches to `#enlarge` and shows the job there), "Cut out" (the same for Cut Out, `#cutout`), "Delete"; see "Actions on a picture result" |
 | `#image-recent`, `#image-gallery` | "Recent images": image cards, newest first, including the image shown large. Set `hidden` on `#image-recent` when the gallery is empty |
 | `#image-recent-note`, `#image-recent-more` | As in Speak: "This computer keeps your newest 200 images; older ones are deleted automatically." and Show more |
 
 Image card: `data-action="open"` (shows the image large in `#image-result`),
 `data-field="thumbnail"` (`<img>`), `data-field="prompt"` (CSS cuts it to two
-lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
-Advanced values including the seed as Fixed into the form),
+lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint, the
+high res fix switch and scale, and all Advanced values including the seed as
+Fixed into the form; the size is the one asked, before the high res fix),
+`data-action="enlarge"` (icon button "Enlarge image", as `#image-enlarge`),
+`data-action="cutout"` (icon button "Cut out background", as `#image-cutout`),
+`data-action="edit"` (icon button "Edit image", see "Image edit"),
 `data-action="download"` ("Save image"), `data-action="delete"`.
+
+## Image edit (on `#screen-image`)
+
+Editing is part of the Image screen, not a screen of its own; the server side
+is `POST /api/image-edit` ([`docs/API.md`](docs/API.md#image-edit), "What the
+page must do"). It is offered only while the chosen model is on this computer
+and can edit (catalogue `can_edit`, Qwen-Image 2.1; Stable Diffusion cannot).
+`#image-form` has `data-mode` `draw` (no image chosen: a new image, as above)
+or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
+`"edit"` show only in that mode (CSS).
+
+| Element | Shows / sends |
+| --- | --- |
+| `#image-picture` | Above the description, `hidden` unless the chosen model can edit. Label "Start from an image (optional)" |
+| `#image-drop` | The drop area of Image Enlarge (`data-state` `empty` / `chosen`, the same shared classes `file-choice-*` and behaviour): "Drop an image here, or paste one.", `#image-choose` "Choose an image" (hidden `#image-file`); a file dropped on the screen or pasted while editing is offered is chosen. `chosen`: preview `#image-choice-image`, name `#image-choice-name`, `#image-choice-size` "640 × 480 → 1184 × 896" (the edited size from `limits.edit`; "Reading the image…" meanwhile), `#image-choose-other` "Choose another image" and `#image-choice-remove` "Remove the image" (back to a new picture; the focus goes to "Choose an image"). Only a dragged file is taken (dragged text still goes into a text box); a paste into a text box while the clipboard also holds text stays text. While the file is sent the three buttons wait with "Wait until the image has been sent." (`#image-choose-reason`). After a choice by a button the focus goes to Edit, to the description while it is empty, to "Choose another image" when the image is refused |
+| `#image-prompt` and its label | Label "What to change" in `edit` mode ("Describe the image" in `draw`); placeholder "For example: Make the red ball blue (Ctrl+Enter edits)" |
+| `#image-size`, `#image-sampler-box` | `data-show-mode="draw"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
+| `#image-steps` | Placeholder `defaults.edit_steps` (40) while editing, `defaults.steps` otherwise. Advanced is otherwise as for a new image |
+| `#image-send-status` | `role="status"` above the button: "Preparing the image…" / "Sending the image…" during the upload, as on Image Enlarge |
+| `#image-submit` | "Edit" (pencil icon) in `edit` mode, "Generate" otherwise; while editing its `data-label` is "Edit", the word `#image-swap-note` then uses ("Edit first replaces it with …") |
+| `#image-submit-reason` | While editing, in this order: "Wait until the image has been read." while the browser opens it (also on Image Enlarge); "The original image of this edit could not be loaded; choose it again." after a Reuse settings whose original could not be read (also announced); the image's refusal (Image Enlarge's pixel and file-size sentences with the model's name, "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. …", "This file is larger than 32 MB; Qwen-Image 2.1 takes files up to that size. …"; for a shape the model cannot make the server's `image_shape_not_supported` sentence, "This image is 4000 × 900 pixels; the edited image would be 2144 × 480 pixels, and a side may be at most 2048 pixels. Choose an image at most 4 times as wide as it is tall (or as tall as it is wide), or crop this one first."); "Describe what to change first."; "The instruction has 1,001 characters; …" |
+| Progress | As for an image (`#image-progress-text`: the job's detail, "Reading the image", "Reading the image to edit", "Reading the description", "Step 12 of 40" with the ETA, "Finishing the image"), with the part being read named while the detail is "Preparing the model for this request": "Preparing the model for this request (part 2 of 5)". An edit reads five parts per request (vision encoder, image encoder, text encoder, image network, image decoder); its phase lines read "Reading the model (part 1 of 5)" … "(part 5 of 5)" in the phase log and Details, in the same numbering (a new image: "part 1 of 3" … "3 of 3"). The bar is indeterminate until the steps run; the elapsed time moves every poll |
+| Words of an edit's job | Error title "The image was not edited.", "Press Edit again.", announcement "The edited image is ready." (a job titled "Edit · …") |
+| `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited", `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
+| `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
+| `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on this computer edits: "Editing needs Qwen-Image 2.1, which is not on this computer. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
+| `#enlarge-edit`, `#enlarge-edit-reason`, `#cutout-edit`, `#cutout-edit-reason` | The same on Image Enlarge's and Cut Out's result (`"kind": "upscale"`, `"cutout"`), switching to `#image`; the caption reads "Edited from an enlarged image", "Edited from a cut-out" |
+| Card `data-action="edit"` | Icon button "Edit image" on each Image, Image Enlarge and Cut Out card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
+| Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
+| Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
+| Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from this computer.' |
+
+## Image Enlarge (`#screen-enlarge`)
+
+No settings: choose an image, press Enlarge. The screen title and the Home
+tile say "Image Enlarge"; the navigation link says "Enlarge" (nine links fit
+the phone tab bar only with short words).
+
+| Element | Shows / sends |
+| --- | --- |
+| `#enlarge-drop` | The drop area, `data-state` `empty` / `chosen`. `empty`: "Drop an image here, or paste one." and `#enlarge-choose` "Choose an image" (opens the hidden `#enlarge-file`, `accept="image/*"`). A file dropped anywhere on the screen, or pasted (Ctrl+V) while it shows, is chosen too; while a file is dragged over the screen the area has `data-drop-over="true"` (primary border). `chosen`: a preview `#enlarge-choice-image` (at most 1024 px on a side, drawn in the page), the name `#enlarge-choice-name`, `#enlarge-choice-size` "640 × 480 → 1280 × 960" ("Reading the image…" while the browser opens it) and the text button `#enlarge-choose-other` "Choose another image". After a choice by a Choose button the focus goes to Enlarge (to "Choose another image" when Enlarge is disabled) and "photo.jpg: 640 × 480 pixels, enlarged to 1280 × 960." (or the refusal) is announced |
+| `#enlarge-send-status` | `role="status"`: "Preparing the image…" while the page converts it to PNG, "Sending the image…" during `POST /api/uploads`; empty otherwise |
+| `#enlarge-submit`, `#enlarge-stop`, `#enlarge-submit-reason` | "Enlarge" / "Stop". Reasons: "Choose an image first."; "This browser cannot open "x.heic" as an image. Choose a PNG or JPEG image."; over the limits of `GET /api/checkpoints/<id>` (before any upload): "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. Choose a smaller image, or make this one smaller first.", "This image is 3000 × 2000 pixels, more than the 4,194,304 pixels (2048 × 2048) Image Enlarge takes. ...", "This file is larger than 32 MB; Image Enlarge takes files up to that size. Choose a smaller image, for example one saved as JPEG."; while `unusable` the server's sentence |
+| `#enlarge-progress`, `#enlarge-loading-name`, `#enlarge-phase-log`, `#enlarge-phase-details` | Loading, as the other task screens |
+| `#enlarge-progress-text`, `#enlarge-progress-eta`, `#enlarge-progress-bar` | The job's detail: "Reading the image", "Enlarging part 12 of 48", "Saving the image" (the live region); "Starts after Image · cat (about 40 s left)" while it waits in the queue; elapsed time and ETA (not live); fraction |
+| `#enlarge-error`, `#enlarge-error-title`, `#enlarge-error-text` | "The image was not enlarged." and the server's sentence (an upload or request refusal, a failed job, lost contact); "Image Enlarge cannot run." while `unusable` |
+| `#enlarge-result-empty` | "Your enlarged image appears here." while there is no result |
+| `#enlarge-compare` | The result `#enlarge-result-image` (`width`, `height` from `info`, `alt` "Enlarged: <name>") with the input `#enlarge-input-image` (`input_url`, `aria-hidden`) over it at the same displayed size (plain browser scaling), cut at `--compare-wipe`; `data-compare="off"` without `input_url` |
+| `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
+| `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
+| `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
+| `#enlarge-download`, `#enlarge-again`, `#enlarge-cutout`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Cut out" (see "Actions on a picture result"), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
+| `#enlarge-recent-note`, `#enlarge-recent-more` | "This computer keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
+
+Card (`tpl-picture-card`, shared with Cut Out): `data-action="open"` (shows it large with the
+comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
+`data-action="again"` ("Enlarge again" in `data-field="again-label"`; hidden when the result is above the limits),
+`data-action="cutout"` (icon button "Cut out background"; the card's `data-action="enlarge"` is removed here),
+`data-action="edit"` ("Edit image", see "Image edit"), `download`, `delete`. Announcements: "The enlarged image is ready.",
+"Stopped.", "Image deleted.", the failure title and sentence. Formats: PNG
+and JPEG files are sent as they are; any other image the browser can open
+(WebP, GIF, AVIF, BMP, ...) is drawn into a canvas and sent as PNG. The
+focus goes to "Save image" after the result, to Stop after Enlarge, "Enlarge
+again", and the "Enlarge" of Image and Cut Out (to the screen's heading when
+the result only went into the drop area, see "Actions on a picture result"). A choice by drop or paste does not
+move the focus; one by a Choose button does (see `#enlarge-drop`). While the
+chosen file is being sent, a new choice is ignored and both Choose buttons
+wait with "Wait until the image has been sent." (`#enlarge-choose-reason`).
+A JPEG with an Exif orientation other than 1 goes as PNG, upright as the
+preview shows it. Cards show the input picture (`input_url`, a quarter of the
+pixels); the large view shows the result. While Image Enlarge is `unusable`,
+the "Enlarge" of a large view (`#image-enlarge`, reason in
+`#image-enlarge-reason`; `#cutout-enlarge`, `#cutout-enlarge-reason`) is
+disabled with the same sentence and each card's "Enlarge" is hidden.
+A Models row of an unusable entry is not "On this computer", and the
+"Download size" filter leaves models that are part of the program in the list.
+
+## Transcribe (`#screen-transcribe`)
+
+One screen like Image Enlarge, with a language and a model choice: choose a
+sound file, press Transcribe, read the text. The server part is
+`POST /api/uploads/audio` and `POST /api/transcribe`
+([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
+say "Transcribe" (tile text "Turn speech into text."); the navigation link
+says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
+"Save text" (nine links fit the phone tab bar only with short words:
+"Transcribe" needs about 58 px, a phone tab has 40 to 45 px).
+
+| Element | Shows / sends |
+| --- | --- |
+| `#transcribe-checkpoint-panel` | The checkpoint panel; missing title "Transcribe needs a model", link "Choose another transcription model" |
+| `#transcribe-drop` | The drop area of the file choice (`data-state` `empty` / `chosen`, classes `file-choice-*`), labelled "Sound file". `empty`: "Drop a sound file here." and `#transcribe-choose` "Choose a sound file" (opens the hidden `#transcribe-file`, `accept` audio and video files). A file dropped anywhere on the screen is chosen too; there is no paste. `chosen`: the name `#transcribe-choice-name`, the length `#transcribe-choice-size` ("3:12", rounded up as in the refusal; "Reading the sound…" while the browser decodes it, resamples it to 16 kHz and averages its channels) and the text button `#transcribe-choose-other` "Choose another sound file". After a choice by a Choose button the focus goes to Transcribe (to "Choose another sound file" when Transcribe is disabled) and "interview.m4a: 3 min 12 s of sound." (or the refusal) is announced. While the sound is sent both Choose buttons wait with "Wait until the sound has been sent." (`#transcribe-choose-reason`) |
+| `#transcribe-reuse-note` | After Reuse settings while no file is chosen: "The sound itself is not kept: choose the sound file again." (before it "The model of this text is not on this computer; the model was left as it is." when that is so); also announced; `hidden` again at the next choice or Transcribe |
+| `#transcribe-send-status` | `role="status"`: "Preparing the sound…" while the page builds the WAV of the sound it decoded at the choice, "Sending the sound…" during `POST /api/uploads/audio`; empty otherwise |
+| `#transcribe-language` | "Language": "Detect" first (the default, sends no `language`), then the model's `limits.languages` by name ("Afrikaans", "Albanian", ...); hint `#transcribe-language-hint` "Detect picks the language from the first 30 seconds." |
+| `#transcribe-checkpoint-choice`, `#transcribe-checkpoint-select` | The model choice ("Model: Whisper Base" with one model on disk), "More models" to `#checkpoints/transcribe` |
+| `#transcribe-memory-warning`, `#transcribe-swap-note` | As on the other screens ("... Transcribe first replaces it with Whisper Base, ...") |
+| `#transcribe-submit`, `#transcribe-stop`, `#transcribe-submit-reason` | "Transcribe" / "Stop". Reasons: "Choose a sound file first."; "Wait until the sound has been read."; "This sound file cannot be read by this browser. Choose another file."; above 1 GB, before the file is read: "This file is larger than 1.0 GB; this program takes recordings up to 10:00. Choose a shorter recording, or save only its sound."; before any upload, over `limits.seconds_max`: "This recording is 10:01 long; this program takes at most 10:00. Choose a shorter recording, or cut this one first." (the length rounded up, so it never reads as the limit); under a tenth of a second the server's "This sound file holds no sound, or less than a tenth of a second. Choose another file." |
+| `#transcribe-progress`, `#transcribe-loading-name`, `#transcribe-phase-log`, `#transcribe-phase-details` | Loading, as the other task screens |
+| `#transcribe-progress-text`, `#transcribe-progress-eta`, `#transcribe-progress-bar` | The job's detail: "Reading the sound", "Part 2 of 7", "Saving the text" (the live region); "Starts after Image · cat (about 40 s left)" while it waits; elapsed time and ETA (not live); fraction |
+| `#transcribe-error`, `#transcribe-error-title`, `#transcribe-error-text` | "The sound was not transcribed." and the server's sentence (an upload or request refusal, a failed job, lost contact, a restarted program) |
+| `#transcribe-result-empty` | "Your text appears here." while there is no text |
+| `#transcribe-result-body` | The text shown: `#transcribe-result-name` (the file name, "Sound file" without one); `#transcribe-result-text`, a focusable region "Transcribed text" whose text can be selected (the whole `.txt` file; "Reading the text…" meanwhile; "No speech was found in this sound." in italics when the file is empty); `#transcribe-result-detail` "English, detected · 3:12 · Whisper Base · took 1 min 2 s" (", detected" only when the model chose the language); `#transcribe-result-note` "Part of the speech may be missing from this text." when `info.cut_part_count` is above 0 |
+| `#transcribe-copy`, `#transcribe-copy-reason` | "Copy text": copies the text, the label reads "Copied" for a moment and "Copied." is announced. Disabled with "Wait until the text has been read.", "There is no text to copy." or "The text could not be read." |
+| `#transcribe-download`, `#transcribe-reuse-settings`, `#transcribe-delete` | "Save text" (the `.txt` file, named "<name>.txt": "interview.m4a" gives "interview.txt", else "transcript-<id>.txt"), "Reuse settings" (sets the model, when it is on this computer, and the language; the sound is not kept, see `#transcribe-reuse-note`), "Delete" (asks: "Delete this text?", 'The text of "interview.m4a" is deleted from this computer.') |
+| `#transcribe-recent`, `#transcribe-list` | "Recent texts": rows, newest first |
+| `#transcribe-recent-note`, `#transcribe-recent-more` | "This computer keeps your newest 200 texts; older ones are deleted automatically. The sound files are not kept." and Show more |
+
+Row (`tpl-transcript-row`): `data-action="open"`, a button holding the file
+name (`data-field="name"`), the start of the text (`preview`, the server's
+`info.preview`, cut by CSS to two lines; "No speech was found in this
+sound." when empty) and the length (`duration`, "3:12"); then
+`data-action="download"` ("Save text") and `delete`. Announcements: "The text
+is ready.", "Stopped.", "Text deleted.", the failure title and sentence. The
+focus goes to the text after the job, to Stop after Transcribe. Formats: the
+page decodes the file in the browser (`decodeAudioData`: MP3, M4A, OGG, WebM,
+FLAC, WAV, whatever the browser plays), so the server receives a 16 kHz mono
+16-bit WAV only.
+
+## Cut Out (`#screen-cutout`)
+
+One screen like Image Enlarge, with no settings: choose a picture, press Cut
+out, get the same picture with its background removed. The server part is
+`POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
+download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
+Home tile say "Cut Out" (tile text "Remove the background of an image.");
+the navigation link says "Cut" with a scissors icon (nine links fit the phone
+tab bar only with short words). The ids and
+the behaviour are those of Image Enlarge with the prefix `cutout`, except:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#cutout-checkpoint-panel` | The checkpoint panel while no model is on disk; missing title "Cut Out needs a model", link "Choose another cut out model" |
+| `#cutout-drop` | As `#enlarge-drop`; the size line is the picture's size alone ("640 × 480"), the announcement "photo.jpg: 640 × 480 pixels." |
+| `#cutout-people-note` | "Works best on pictures of people." above the drop area, read before choosing |
+| `#cutout-submit`, `#cutout-stop`, `#cutout-submit-reason` | "Cut out" / "Stop". Reasons: "Choose an image first."; the Image Enlarge sentences with "Cut Out" for "Image Enlarge"; "Download the model first." / "Cut out turns on when the download finishes." while the model is missing |
+| `#cutout-progress-text`, `#cutout-progress-bar` | The job's detail: "Reading the image", "Preparing the model for this size", "Cutting out", "Saving the image"; the bar is a busy bar (the server gives no fraction for the one pass); Stop ends the job before the pass, not during it |
+| `#cutout-error` | "The background was not removed." and the server's sentence, `image_shape_not_supported` included ("This image is 1000 × 2 pixels, too narrow to cut out. Choose a less narrow image, or crop this one first.") |
+| `#cutout-result-empty` | "Your cut-out appears here." |
+| `#cutout-compare` | The result lies over the checkerboard (see "Actions on a picture result"); the original over it as on Image Enlarge, ends "Original" and "Cut out", `aria-valuetext` "20% original, 80% cut out"; `alt` "Cut out: <name>" |
+| `#cutout-result-name`, `#cutout-result-detail` | The file name ("From the Image screen", "From Image Enlarge", "From Cut Out" for a result source); "640 × 480 · took 2 s" |
+| `#cutout-download`, `#cutout-enlarge`, `#cutout-edit`, `#cutout-delete` | "Save image" (file "<name>-cutout.png", else "cutout-<id>.png"), "Enlarge", "Edit", "Delete" (asks: "Delete this cut-out?", 'The cut-out of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
+| `#cutout-recent`, `#cutout-gallery` | "Recent cut-outs": `tpl-picture-card` cards showing the cut-out itself (`url`) over the checkerboard, with the icon buttons "Enlarge image", "Edit image", "Save image", "Delete image" (the card's `again` and `cutout` buttons are removed) |
+| `#cutout-recent-note` | "This computer keeps your newest 200 cut-outs; older ones are deleted automatically." |
+
+Announcements: "The cut-out is ready.", "Stopped.", "Cut-out deleted.", the
+failure title and sentence. A cut-out has no "Cut out" action: the server
+multiplies the input's alpha into the new one, so a second pass only erodes
+soft edges. The screen states are those of Image Enlarge; `unusable` never
+comes, since the model is a download.
+
+### Actions on a picture result
+
+Image, Image Enlarge and Cut Out results carry the actions in one order:
+Enlarge, Cut out, Edit. On Image Enlarge its own action reads "Enlarge again"
+(on a card the text button; the other actions are icon buttons); a cut-out
+has Enlarge and Edit only. Enlarge and Cut out send `{"output": {"kind",
+"id"}}` to their screen and switch to it:
+
+- The target's model is on disk: the job starts at once and shows there (the
+  focus goes to Stop).
+- The model is missing or downloading: the result is put in the target's drop
+  area (nothing is uploaded), beside the model's Download button; "The image
+  is in the drop area. Download the model first, then press Cut out." ("Press
+  Cut out when the download finishes." while it downloads) is announced, and
+  the focus stays on the screen's heading.
+- The list of models has not been read yet (just after a reload): the page
+  switches to the screen and decides when the list arrives.
+- The target is sending a picture: nothing changes and "Wait until the image
+  has been sent." is announced.
+
+A button of the large view is disabled with a sentence in its reason element,
+and a card's button is hidden, when the result cannot go: the target's model is
+part of the program and its file is missing or damaged (Image Enlarge's
+`unusable` sentence), or the result is above the target's limits (the pixel
+sentence). Image's Edit buttons follow the same rule (see "Image edit").
+
+Every compare view, card picture and chosen-picture preview lies over a
+checkerboard of 0.5rem squares in `--bs-body-bg` and `--bs-secondary-bg`, so a
+transparent picture (a cut-out, an enlarged cut-out, a cut-out chosen for an
+edit) shows its transparency in both colour themes; an opaque picture covers it.
 
 ## Checkpoints (`#screen-checkpoints`)
 
@@ -432,7 +742,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Transcribe", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -490,6 +800,8 @@ Size item (`tpl-checkpoint-variant`), `data-state`:
 | `on-disk` | "Downloaded" | Delete |
 | `loading` | "Loading into memory" | Delete |
 | `loaded` | "Downloaded · in memory now" | Delete |
+| `bundled` | "Ready" ("Loading into memory", "Ready · in memory now"): a model that is part of the program; `size` reads "Part of the program" (also the size column of its row) | none |
+| `unusable` | "Model file missing"; `error` holds the entry's `unusable_message` ("... Install the program again to get the file back.") | none |
 
 Parts: `name` (entry name) and `recommended`, `size` ("1.0 GB download"),
 `memory-need` ("Needs about 2.3 GB of memory", "Needs at least about 4.0 GB of
@@ -634,7 +946,7 @@ screen opens from another screen, not on a move inside it.
   model choice marks the one in memory with " (in memory)". Home tiles keep
   "Needs a download" / "Ready" / "Downloading · 42%".
 - "Memory", not "RAM". "Part 3 of 7", not file names. "Reading the model
-  (part 1 of 3)", not network names. "Recent images", "Recent clips".
+  (part 1 of 3)", not network names. "Recent images", "Recent clips", "Recent texts", "Recent cut-outs".
 - Queued text starts with a capital: "Starts after Image · cat", "Starts soon".
 - A licence line is the catalogue's whole sentence, shown only when there is one.
 - Each Advanced field has one short hint under it, tied by `aria-describedby`.
@@ -651,7 +963,9 @@ screen opens from another screen, not on a move inside it.
   "Use this seed") and the step count and sampler in an image's caption
   ("25 steps · DPM++ 2M Karras"). Samplers keep their common names ("Euler",
   "DPM++ 2M"), the ones other image programs show; the first option is
-  "Model's own", so a beginner can leave the choice alone.
+  "Model's own", so a beginner can leave the choice alone. "High res fix"
+  keeps the name other image programs show; its hint says what it does in
+  plain words, and the strength stays out of the page.
   Speed and memory names "4-bit", "8-bit", "32-bit", "graphics card" and
   "CPU", each with its one-line hint; "prefill" and "tokens" stay in its
   Advanced.
@@ -670,17 +984,34 @@ screen opens from another screen, not on a move inside it.
   per entry on request (`GET /api/checkpoints/<id>`, for the model each task
   screen uses).
 - Per image checkpoint: up to three size presets (name, width, height).
+- High res fix (`POST /api/image` `highres_fix`): per image model
+  `limits.highres_fix` (the scales, the most pixels) and
+  `defaults.highres_scale`; the
+  result's `settings.highres_fix` and the first size in `settings`, the
+  final size in `info`; progress words that name the pass.
+- Image Enlarge (`POST /api/upscale`, `webui/docs/API.md`): the limits of the
+  input in pixels (`limits.pixels_max`, `side_max`) and the upload file size
+  (`upload_bytes_max`), never memory; the result item with `url`,
+  `input_url` and `info` (input and output sizes, `has_alpha`, `tile_count`,
+  `elapsed_seconds`); progress as parts ("Enlarging part 12 of 48") with ETA.
+- Image edit (`POST /api/image-edit`, "Image edit" above): per image
+  model `can_edit` in `/api/catalogue`; `limits.edit` (the edited picture's
+  pixels, side multiple and largest side; the input limits as Image Enlarge);
+  the result item with `input_url`, `settings.source` and `info` (input and
+  output sizes, steps, seed); progress as for an image.
 - Per speech checkpoint: the voice list (id, name, accent, gender).
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.
 - Load progress: one phase line at a time, including the name of the checkpoint the server unloaded.
 - Process RAM in use and total RAM; checkpoint folder path, bytes used, bytes free.
-- Per chat reply: token count and tokens per second (the usage chunk). For a
-  model whose defaults say `"reasoning": true`, the client splits a leading
-  reasoning section from the answer at the first `</think>` outside a fenced
-  code block (an opening `<think>` is optional, because Qwen thinking
-  templates put it in the prompt).
-- Add a model from Hugging Face (chat only; `webui/README.md`, "Models the
-  user adds", has the examples and every sentence). The dialog asks for one
+- Per chat reply: token count and tokens per second (the usage chunk). The
+  client splits a leading thinking block from the answer, shown under
+  "Reasoning": for a model whose defaults say `"reasoning": true` at the first
+  `</think>` outside a fenced code block (an opening `<think>` is optional,
+  because Qwen thinking templates put it in the prompt); for a model with
+  `"reasoning_marks"` (Gemma 4) a reply that starts with the start mark, the
+  channel word "thought" dropped, up to the end mark.
+- Add a model from Hugging Face (chat only; `webui/docs/API.md`, "Models", has the examples and every
+  sentence; `webui/docs/CATALOGUE.md`, "Models the user adds", the rules). The dialog asks for one
   text, the model name or the address of its Hugging Face page, and sends it
   as it was typed:
   - `POST /api/hub/inspect` `{"model"}` reads the repository and changes

@@ -3,7 +3,7 @@
  * form memory and validation, submit, the screen state while the job loads
  * and generates, progress, Stop, errors, the result area and the recent list
  * of GET /api/outputs/<kind>. Each screen script calls
- * webui.createTaskScreen(config) once; see README.md "Task screens".
+ * webui.createTaskScreen(config) once; see docs/CLIENT.md "Task screens".
  */
 (function () {
   'use strict';
@@ -16,7 +16,7 @@
   var REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
   var STORAGE_PREFIX = 'webui.taskscreen.';
 
-  // config: see README.md "Task screens"; every key not marked optional is required.
+  // config: see docs/CLIENT.md "Task screens"; every key not marked optional is required.
   function createTaskScreen(config) {
     var prefix = config.screen;
     var screen = byId('screen-' + prefix);
@@ -37,6 +37,12 @@
     var currentId = null;         // the output in the result area
     var hasRestored = false;
     var finishedIds = {};         // jobs this screen saw end (the jobs list may lag)
+    var isSending = false;        // a send() is on its way, until the server answered
+
+    // A word of config that may depend on the job or output (Image: an edit or a new image).
+    function word(name, subject) {
+      return typeof config[name] === 'function' ? config[name](subject || null) : config[name];
+    }
 
     // ------------------------------------------------------------ form
 
@@ -106,8 +112,13 @@
       }
     }
 
+    // The form's own control for the focus: its text box, or config.formFocus().
+    function formFocusTarget() {
+      return config.formFocus ? config.formFocus() : form.querySelector('textarea');
+    }
+
     function focusAfterStop() {
-      return submitButton.disabled ? form.querySelector('textarea') : submitButton;
+      return submitButton.disabled ? formFocusTarget() : submitButton;
     }
 
     // ------------------------------------------------------------ progress
@@ -138,7 +149,7 @@
       webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
         stage === 'loading' && job.state === 'running' ? webui.jobElapsedText(job) : '');
       webui.renderPhaseLog(byId(prefix + '-phase-log'), byId(prefix + '-phase-details'), job,
-        config.phaseRules || []);
+        (typeof config.phaseRules === 'function' ? config.phaseRules(job) : config.phaseRules) || []);
       (config.renderProgress || renderDefaultProgress)(job);
     }
 
@@ -156,13 +167,13 @@
           renderRecent();
           showResult(output, true);
         }
-        webui.announce(config.doneAnnouncement || 'Done.');
+        webui.announce(word('doneAnnouncement', job) || 'Done.');
         moveFocusAfterJob(hadFocus, byId(config.focusAfterDoneId || prefix + '-player') || submitButton);
         refreshRecent();
       } else if (job.state === 'failed') {
-        showError(config.failureTitle, job.error || 'It ended without a reason. Press ' +
-          config.submitLabel + ' again.');
-        webui.announce(config.failureTitle + ' ' + (job.error || ''));
+        showError(word('failureTitle', job), job.error || 'It ended without a reason. Press ' +
+          word('submitLabel', job) + ' again.');
+        webui.announce(word('failureTitle', job) + ' ' + (job.error || ''));
         moveFocusAfterJob(hadFocus, focusAfterStop());
       } else {
         settleState('ready');
@@ -183,13 +194,14 @@
     // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
-      var jobTracked = { id: job.id, watcher: null, hasFocus: hasFocus };
+      var jobTracked = { id: job.id, job: job, watcher: null, hasFocus: hasFocus };
       tracked = jobTracked;
       webui.jobs.follow(job.id);
       byId(prefix + '-phase-log').textContent = '';
       renderJob(job);
       jobTracked.watcher = webui.watchJob(job.id, {
         onUpdate: function (polledJob) {
+          jobTracked.job = polledJob;
           jobTracked.hasFocus = jobTracked.hasFocus || document.activeElement === stopButton;
           renderJob(polledJob);
         },
@@ -200,20 +212,21 @@
         onError: function (error) {
           stopTracking();
           webui.setDisabledReason(stopButton, 'stopping', null);
-          showError(config.failureTitle, error.message);
+          showError(word('failureTitle', jobTracked.job), error.message);
         }
       });
     }
 
     // The restarted program lost its jobs: forget them; say so when one was shown.
     function onServerRestart() {
+      var trackedJob = tracked && tracked.job;
       var wasTracked = tracked !== null;
       stopTracking();
       finishedIds = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
       if (wasTracked) {
-        showError(config.failureTitle, 'The program was restarted, which ended it. Press ' +
-          config.submitLabel + ' again.');
+        showError(word('failureTitle', trackedJob), 'The program was restarted, which ended it. Press ' +
+          word('submitLabel', trackedJob) + ' again.');
       } else if (webui.JOB_OWNED_SCREEN_STATES[screenState()]) {
         settleState('ready');
       }
@@ -237,30 +250,41 @@
 
     function submit(event) {
       event.preventDefault();
-      if (submitButton.disabled || tracked) {
+      if (submitButton.disabled || tracked || isSending) {
         return;
       }
       var values = config.readForm();
-      var entry = webui.checkpoints.selected(config.task);
-      var body = config.requestBody(values);
-      if (entry) {
-        body.model = entry.id;
-      }
       var hadFocus = document.activeElement === submitButton || form.contains(document.activeElement);
+      send(function () {
+        return config.requestBody(values);
+      }, hadFocus);
+    }
+
+    // makeBody() returns the body or a promise of it (Image Enlarge uploads first);
+    // a refusal on the way shows in the error area. A running job gives way to the new one.
+    function send(makeBody, hadFocus) {
+      var entry = webui.checkpoints.selected(config.task);
+      isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
-      webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
+      return webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
         if (!isAccepted) {
           return null;
         }
-        return webui.api.post(config.endpoint, body).then(onSubmitted, onSubmitFailed);
+        return Promise.resolve().then(makeBody).then(function (body) {
+          if (entry) {
+            body.model = entry.id;
+          }
+          return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
+        }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
+        isSending = false;
         webui.setDisabledReason(submitButton, 'sending', null);
       });
 
       function onSubmitted(reply) {
         if (!reply || !reply.job) {
-          showError(config.failureTitle, 'The program did not start it. Press ' +
-            config.submitLabel + ' again.');
+          showError(word('failureTitle'), 'The program did not start it. Press ' +
+            word('submitLabel') + ' again.');
           return;
         }
         track(reply.job, false);
@@ -278,7 +302,7 @@
       }
 
       function onSubmitFailed(error) {
-        showError(config.failureTitle, error.message);
+        showError(word('failureTitle'), error.message);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
@@ -294,7 +318,7 @@
       webui.setTextIfChanged(byId(prefix + '-progress-text'), config.stoppingText || 'Stopping…');
       webui.jobs.cancel(tracked.id).catch(function (error) {
         webui.setDisabledReason(stopButton, 'stopping', null);
-        showError(config.failureTitle, error.message);
+        showError(word('failureTitle', tracked && tracked.job), error.message);
       });
     }
 
@@ -358,6 +382,17 @@
       }
     }
 
+    // A deleted output's pictures must not stay in the result area while the
+    // server answers 404 for them.
+    function forgetShownImages(output) {
+      byId(config.resultBodyId || prefix + '-result-clip').querySelectorAll('img').forEach(function (image) {
+        var source = image.getAttribute('src');
+        if (source && (source === output.url || source === output.input_url)) {
+          image.removeAttribute('src');
+        }
+      });
+    }
+
     function renderRecent() {
       recentSection.hidden = outputs.length === 0;
       recentList.textContent = '';
@@ -370,8 +405,10 @@
         var reuseButton = item.querySelector('[data-action="reuse-settings"]');
         var deleteButton = item.querySelector('[data-action="delete"]');
         if (openButton) {
+          // On a phone the result area is above the list, out of sight.
           openButton.addEventListener('click', function () {
             showResult(output, false);
+            byId(prefix + '-result').scrollIntoView({ block: 'nearest' });
           });
         }
         if (playButton && player) {
@@ -437,7 +474,8 @@
     function reuseSettings(output) {
       config.writeForm(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
       onFormChange();
-      var firstField = form.querySelector('textarea, input, select');
+      // The form's first field the user types in (not the hidden file input of a picture choice).
+      var firstField = form.querySelector('textarea, input:not([type="file"]):not([type="hidden"]):not([hidden]), select');
       if (firstField) {
         firstField.focus();
       }
@@ -447,12 +485,12 @@
     function focusAfterDelete(nextId) {
       var item = nextId ? recentList.querySelector('[data-output-id="' + nextId + '"]') : null;
       var target = item && (item.querySelector('[data-action="delete"]') || item.querySelector('button, a'));
-      (target || form.querySelector('textarea') || submitButton).focus();
+      (target || formFocusTarget() || submitButton).focus();
     }
 
     function deleteOutput(output, button) {
       webui.confirm({
-        title: config.deleteTitle,
+        title: word('deleteTitle', output),
         text: config.deleteText(output),
         acceptLabel: 'Delete',
         cancelLabel: 'Keep'
@@ -475,6 +513,7 @@
           outputTotal = Math.max(0, outputTotal - 1);
           var next = outputs[listPos] || outputs[listPos - 1] || null;
           forgetPlayerClip(output);
+          forgetShownImages(output);
           if (config.onDelete) {
             config.onDelete(output);
           }
@@ -569,6 +608,20 @@
     return {
       validate: validate,
       rememberForm: rememberForm,
+      showError: showError,
+      // Starts a job with this body, not from the form (Enlarge again); the
+      // focus goes to Stop, since the pressed button goes away. Nothing while a send runs.
+      sendBody: function (body) {
+        if (isSending) {
+          return Promise.resolve(null);
+        }
+        return send(function () {
+          return body;
+        }, true);
+      },
+      isSending: function () {
+        return isSending;
+      },
       showResult: showResult,
       reuseSettings: reuseSettings,
       deleteOutput: deleteOutput,
@@ -693,6 +746,27 @@
     };
   }
 
+  // "took 1 min 12 s"; "took under 1 s" where the rounded time would read "0 s".
+  function tookText(seconds) {
+    return seconds < 0.5 ? 'took under 1 s' : 'took ' + webui.formatDuration(seconds * 1000);
+  }
+
+  // settings.source of an output made from a file or an earlier result: {kind: 'upload', name}
+  // or {kind: 'image' | 'upscale' | 'cutout', id}; {} when it has none.
+  function outputSource(output) {
+    return (output.settings && output.settings.source) || {};
+  }
+
+  // A file name without its extension: "photo.jpg" -> "photo".
+  function baseName(fileName) {
+    return fileName.replace(/\.[^.]*$/, '');
+  }
+
+  // The progress text of a job whose server words each step in its detail.
+  function jobDetailText(job) {
+    return job.state === 'running' ? job.detail || '' : '';
+  }
+
   // ------------------------------------------------------------ audio helpers
 
   // "0:06" for a clip of seconds (at least 0:01 for a clip that exists).
@@ -732,6 +806,10 @@
     clipDuration: clipDuration,
     audioClipRow: audioClipRow,
     excerpt: excerpt,
+    tookText: tookText,
+    outputSource: outputSource,
+    baseName: baseName,
+    jobDetailText: jobDetailText,
     playQuietly: playQuietly
   };
 })();

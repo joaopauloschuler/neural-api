@@ -33,6 +33,8 @@ Coded by Claude (AI).
 // this server (stops DNS rebinding) and a request that changes something must
 // not come from another site's page (Origin, Content-Type). This is request
 // validation, not a login: anyone who can reach the port can use the UI.
+// The same checks run before the body is read, and the route's body rule
+// (size, content types) decides whether it is read at all.
 
 {$mode objfpc}{$H+}
 
@@ -44,8 +46,19 @@ uses
   uwebuisettings;
 
 const
-  // Larger request bodies get 413 without being read.
+  // Larger request bodies get 413 without being read (WebUIJSONBodyRule).
   csWebUIMaxRequestBodyBytes = 1024 * 1024;
+  // A JSON body must arrive within this time: 1 MiB at 35 KB/s, far below
+  // any link a browser sends over.
+  csWebUIJSONBodyTimeMs = 30 * 1000;
+  // No byte for this long while a request is read ends the connection: a
+  // browser that is sending never pauses so long. Writing has no limit.
+  csWebUIReceiveTimeoutMs = 30 * 1000;
+  // The request line and headers must arrive within this time.
+  csWebUIRequestHeadTimeMs = 30 * 1000;
+  // A refused request's body up to this size is read and dropped, so the
+  // refusal reaches a browser that is still sending; larger ones are not read.
+  csWebUIMaxDiscardedBodyBytes = 1024 * 1024;
   // fpjson parses recursively without a limit: deeper text could overflow the
   // stack, so JSON from a client or the hub nests at most this deep.
   csWebUIMaxJSONDepth = 64;
@@ -68,10 +81,45 @@ type
   TWebUIRouteHandler = procedure(ARequest: TFPHTTPConnectionRequest;
     AResponse: TFPHTTPConnectionResponse; const PathRest: string) of object;
 
+  // Counts the requests of one route whose body is being read or answered;
+  // at most Max at a time. Any thread.
+  TWebUIBodySlots = class(TObject)
+  private
+    FInUse, FMax: longint;
+  public
+    constructor Create(AMax: integer);
+    function TryEnter(): boolean;
+    procedure Leave();
+  end;
+
+  // What a route takes as request body; WebUIJSONBodyRule is the rule of a
+  // route added without one.
+  TWebUIBodyRule = record
+    MaxBodyBytes: int64;
+    MaxBodyMs: integer;       // the whole body must arrive within this time
+    // The Content-Type of a body must start with one of these (lower case);
+    // ContentTypeText names them in the 415 sentence.
+    ContentTypePrefixes: array of string;
+    ContentTypeText: string;
+    // True: the body stays bytes in TWebUIConnectionRequest.Body (Content is
+    // empty), a Content-Length is required and Transfer-Encoding refused.
+    IsBinary: boolean;
+    Slots: TWebUIBodySlots;   // not owned; nil = no limit
+    TooLargeText: string;     // the 413 sentence
+    BusyText: string;         // the 429 sentence when Slots are all in use
+    WrongTypeText: string;    // the 415 sentence; '' = one naming the types
+    IncompleteText: string;   // 400 body_incomplete: the sender stopped early
+    TooSlowText: string;      // 408 request_timeout: MaxBodyMs or a pause passed
+  end;
+
+  // How the body of a request arrived.
+  TWebUIBodyArrival = (baComplete, baEndedEarly, baTooSlow);
+
   TWebUIRoute = record
     Method: string;       // '' = any method
     PathPrefix: string;   // ending in '/' = prefix match, else exact match
     Handler: TWebUIRouteHandler;
+    BodyRule: TWebUIBodyRule;
   end;
 
   TWebUIHTTPHandler = class;
@@ -86,22 +134,58 @@ type
     procedure AddSystemFields(Reply: TJSONObject); virtual;
   end;
 
-  // A request that remembers whether its body was refused as too large.
+  // A request with what TWebUIHTTPConnection decided about its body.
   TWebUIConnectionRequest = class(TFPHTTPConnectionRequest)
   public
-    BodyTooLarge: boolean;
+    // Owned: the body of a route whose rule IsBinary (read-only), else nil.
+    Body: TMemoryStream;
+    // The slots this request holds until it is freed; nil when none.
+    HeldSlots: TWebUIBodySlots;
+    // The route's slots were all in use: the body was not read (429).
+    IsSlotRefused: boolean;
+    // Not baComplete: the body was dropped and the request is refused.
+    BodyArrival: TWebUIBodyArrival;
+    destructor Destroy; override;
   end;
 
-  // Skips reading a body over csWebUIMaxRequestBodyBytes.
+  // The socket calls of one connection; Recv fails once a deadline set by
+  // the connection has passed, and notes when the peer ended the stream.
+  TWebUISocketHandler = class(TSocketHandler)
+  private
+    FDeadlineTicks: QWord;   // 0 = none
+  public
+    IsPastDeadline: boolean;
+    HasEnded: boolean;       // a Recv returned 0
+    procedure StartDeadline(TimeMs: integer);
+    function Recv(const Buffer; Count: integer): integer; override;
+  end;
+
+  // Reads a body only when CheckRequestAllowed will accept the request, and
+  // only after taking a slot of the route's rule; reading has time limits.
   TWebUIHTTPConnection = class(TFPHTTPConnection)
+  private
+    // Reads the body within TimeMs; any shortfall drops it.
+    function ReadBodyWithin(ARequest: TFPHTTPConnectionRequest;
+      TimeMs: integer): TWebUIBodyArrival;
   protected
+    procedure SetupSocket; override;
     procedure ReadRequestContent(ARequest: TFPHTTPConnectionRequest); override;
+  public
+    SocketHandler: TWebUISocketHandler;   // not owned (the socket owns it)
   end;
 
   TWebUIHTTPServer = class(TChatHTTPServer)
+  private
+    FNewSocketHandler: TWebUISocketHandler;   // accept thread only
   protected
     function CreateRequest: TFPHTTPConnectionRequest; override;
     function CreateConnection(Data: TSocketStream): TFPHTTPConnection; override;
+    function GetSocketHandler(const AUseSSL: boolean): TSocketHandler; override;
+  public
+    // Not owned; its routes give the body rules. Set by CreateWebUIHTTPServer.
+    Handler: TWebUIHTTPHandler;
+    // Default csWebUIReceiveTimeoutMs; the selftest sets less.
+    ReceiveTimeoutMs: integer;
   end;
 
   // The OnRequest handler of the web UI server. Owns its features; not the
@@ -146,8 +230,11 @@ type
       AJobSystem: TWebUIJobSystem);
     destructor Destroy; override;
     // Adds a route; the longest matching PathPrefix wins, then the first added.
+    // Without BodyRule the route takes WebUIJSONBodyRule.
     procedure AddRoute(const Method, PathPrefix: string;
-      Handler: TWebUIRouteHandler);
+      Handler: TWebUIRouteHandler); overload;
+    procedure AddRoute(const Method, PathPrefix: string;
+      Handler: TWebUIRouteHandler; const BodyRule: TWebUIBodyRule); overload;
     // Takes ownership of Feature and lets it register its routes.
     procedure AddFeature(Feature: TWebUIFeature);
     // Index of the route for Method + Path, or -1; AnyMethodRoute is the
@@ -157,7 +244,16 @@ type
     // Answers the request (or 405s it) when a path matches; false = 404.
     function RouteRequest(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse): boolean;
-    // Host, Origin, Content-Type and body size checks; false after 403/413/415.
+    // The body rule of the route the request's method and path select (the
+    // JSON rule for an unknown address or method).
+    function BodyRuleFor(ARequest: TFPHTTPConnectionRequest): TWebUIBodyRule;
+    // Host, Content-Length, body size, Origin and Content-Type checks on the
+    // headers alone; true with the refusal's status, sentence and error.code.
+    function RequestRefusal(ARequest: TFPHTTPConnectionRequest;
+      const Rule: TWebUIBodyRule; out Code: integer;
+      out Text, ErrorCode: string): boolean;
+    // RequestRefusal, the route's slots, then how the body arrived; false
+    // after it sent the refusal.
     function CheckRequestAllowed(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse): boolean;
     // TFPHTTPServer.OnRequest: checks, routes, 404s, and turns exceptions into 500s.
@@ -182,6 +278,12 @@ type
 // A threaded server on Host:Port wired to Handler; Active := true blocks.
 function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
   Port: integer): TWebUIHTTPServer;
+// At most csWebUIMaxRequestBodyBytes of application/json, read into Content.
+function WebUIJSONBodyRule(): TWebUIBodyRule;
+// The Content-Length header as a number; -1 when it is missing or not digits.
+function RequestBodyBytes(ARequest: TFPHTTPConnectionRequest): int64;
+// No body is read past TimeMs; SO_RCVTIMEO only, so writing has no limit.
+procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
 // True for 127.x.x.x, ::1 and localhost.
 function IsLoopbackHost(const Host: string): boolean;
 // True when Text is 1..MaxDigits characters, all '0'..'9'.
@@ -214,6 +316,8 @@ function ParseWebUIBody(const Body: string; out RequestObject: TJSONObject;
   out ErrMsg: string): boolean;
 // True when Value is one of List.
 function IsStringInList(const Value: string; const List: array of string): boolean;
+// Items as a JSON array of strings.
+function StringArrayJSON(const Items: array of string): TJSONArray;
 // The first field of Obj that is not one of Known (IgnoredField aside); ''.
 function FirstUnknownField(Obj: TJSONObject; const Known: array of string;
   const IgnoredField: string = ''): string;
@@ -232,6 +336,9 @@ procedure SendMethodNotAllowed(ARequest: TFPHTTPConnectionRequest;
 
 implementation
 
+uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} sockets;
+
 type
   // A read-only window [Start, Start + Length) of a file; owns the file.
   TFileRangeStream = class(TStream)
@@ -246,6 +353,32 @@ type
     function Read(var Buffer; Count: longint): longint; override;
     function Seek(const Offset: int64; Origin: TSeekOrigin): int64; override;
   end;
+
+  // A read-only TMemoryStream over a string it keeps: the body bytes fcl-web
+  // read, without a second copy. Writing raises EStreamError.
+  TStringBodyStream = class(TMemoryStream)
+  private
+    FText: string;
+  protected
+    function Realloc(var NewCapacity: PtrInt): Pointer; override;
+  public
+    constructor Create(const AText: string);
+  end;
+
+constructor TStringBodyStream.Create(const AText: string);
+begin
+  inherited Create;
+  FText := AText;
+  SetPointer(PChar(FText), Length(FText));
+end;
+
+function TStringBodyStream.Realloc(var NewCapacity: PtrInt): Pointer;
+begin
+  // Clear (from Destroy) asks for 0: the string frees its own memory.
+  if NewCapacity > 0 then
+    raise EStreamError.Create('A request body cannot be written to.');
+  Result := nil;
+end;
 
 constructor TFileRangeStream.Create(AFile: TFileStream; AStart, ALength: int64);
 begin
@@ -295,22 +428,160 @@ procedure TWebUIFeature.AddSystemFields(Reply: TJSONObject);
 begin
 end;
 
+{ TWebUIBodySlots }
+
+constructor TWebUIBodySlots.Create(AMax: integer);
+begin
+  inherited Create;
+  FMax := AMax;
+end;
+
+function TWebUIBodySlots.TryEnter(): boolean;
+begin
+  Result := InterLockedIncrement(FInUse) <= FMax;
+  if not Result then InterLockedDecrement(FInUse);
+end;
+
+procedure TWebUIBodySlots.Leave();
+begin
+  InterLockedDecrement(FInUse);
+end;
+
+{ TWebUIConnectionRequest }
+
+destructor TWebUIConnectionRequest.Destroy;
+begin
+  Body.Free;
+  if HeldSlots <> nil then HeldSlots.Leave();
+  inherited Destroy;
+end;
+
+{ TWebUISocketHandler }
+
+procedure TWebUISocketHandler.StartDeadline(TimeMs: integer);
+begin
+  FDeadlineTicks := GetTickCount64() + QWord(TimeMs);
+  IsPastDeadline := false;
+  HasEnded := false;
+end;
+
+function TWebUISocketHandler.Recv(const Buffer; Count: integer): integer;
+begin
+  if (FDeadlineTicks <> 0) and (GetTickCount64() > FDeadlineTicks) then
+  begin
+    IsPastDeadline := true;
+    FLastError := -1;
+    Exit(-1);
+  end;
+  Result := inherited Recv(Buffer, Count);
+  if Result = 0 then HasEnded := true;
+end;
+
+procedure SetSocketReceiveTimeout(Socket: TSocketStream; TimeMs: integer);
+var
+  {$IFDEF UNIX}
+  Time: TTimeVal;
+  {$ELSE}
+  Time: longword;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Time.tv_sec := TimeMs div 1000;
+  Time.tv_usec := (TimeMs mod 1000) * 1000;
+  {$ELSE}
+  Time := TimeMs;
+  {$ENDIF}
+  fpsetsockopt(Socket.Handle, SOL_SOCKET, SO_RCVTIMEO, @Time, SizeOf(Time));
+end;
+
 { TWebUIHTTPConnection }
+
+procedure TWebUIHTTPConnection.SetupSocket;
+var
+  TimeoutMs: integer;
+begin
+  inherited SetupSocket;
+  TimeoutMs := csWebUIReceiveTimeoutMs;
+  if Server is TWebUIHTTPServer then
+    TimeoutMs := TWebUIHTTPServer(Server).ReceiveTimeoutMs;
+  SetSocketReceiveTimeout(Socket, TimeoutMs);
+  if SocketHandler <> nil then
+    SocketHandler.StartDeadline(csWebUIRequestHeadTimeMs);
+end;
+
+function TWebUIHTTPConnection.ReadBodyWithin(ARequest: TFPHTTPConnectionRequest;
+  TimeMs: integer): TWebUIBodyArrival;
+var
+  NoContent: string;
+begin
+  Result := baComplete;
+  if SocketHandler <> nil then SocketHandler.StartDeadline(TimeMs);
+  try
+    inherited ReadRequestContent(ARequest);
+  except
+    // A pause past the receive timeout, the deadline or a broken connection.
+    on E: Exception do Result := baTooSlow;
+  end;
+  // fcl-web stops at the end of the stream and keeps the unread rest as
+  // unset bytes: such a body is dropped.
+  if (Result = baComplete) and (SocketHandler <> nil) and
+    SocketHandler.HasEnded then Result := baEndedEarly;
+  if Result <> baComplete then
+  begin
+    NoContent := '';
+    // InitContent is TRequest's (protected; reached through this unit's class).
+    TWebUIConnectionRequest(ARequest).InitContent(NoContent);
+  end;
+end;
 
 procedure TWebUIHTTPConnection.ReadRequestContent(
   ARequest: TFPHTTPConnectionRequest);
 var
-  NoContent: string;
+  WebUIRequest: TWebUIConnectionRequest;
+  Handler: TWebUIHTTPHandler;
+  Rule: TWebUIBodyRule;
+  RefusalCode: integer;
+  RefusalText, ErrorCode, NoContent, BodyText: string;
+  IsRefused: boolean;
 begin
-  if (ARequest.ContentLength > csWebUIMaxRequestBodyBytes) and
-    (ARequest is TWebUIConnectionRequest) then
+  Handler := nil;
+  if Server is TWebUIHTTPServer then Handler := TWebUIHTTPServer(Server).Handler;
+  if (Handler = nil) or not (ARequest is TWebUIConnectionRequest) then
   begin
-    TWebUIConnectionRequest(ARequest).BodyTooLarge := true;
-    NoContent := '';
-    TWebUIConnectionRequest(ARequest).InitContent(NoContent);
+    ReadBodyWithin(ARequest, csWebUIJSONBodyTimeMs);
     exit;
   end;
-  inherited ReadRequestContent(ARequest);
+  WebUIRequest := TWebUIConnectionRequest(ARequest);
+  NoContent := '';
+  Rule := Handler.BodyRuleFor(ARequest);
+  // CheckRequestAllowed sends the refusal.
+  IsRefused := Handler.RequestRefusal(ARequest, Rule, RefusalCode, RefusalText,
+    ErrorCode);
+  if not IsRefused and (Rule.Slots <> nil) then
+  begin
+    IsRefused := not Rule.Slots.TryEnter();
+    if IsRefused then WebUIRequest.IsSlotRefused := true
+    else WebUIRequest.HeldSlots := Rule.Slots;
+  end;
+  if IsRefused then
+  begin
+    // Both parsers agree on a small length: read and drop it, so a browser
+    // that is still sending receives the refusal.
+    if (RequestBodyBytes(ARequest) = ARequest.ContentLength) and
+      (ARequest.ContentLength <= csWebUIMaxDiscardedBodyBytes) then
+      ReadBodyWithin(ARequest, csWebUIJSONBodyTimeMs);
+    WebUIRequest.InitContent(NoContent);
+    exit;
+  end;
+  WebUIRequest.BodyArrival := ReadBodyWithin(ARequest, Rule.MaxBodyMs);
+  if Rule.IsBinary and (WebUIRequest.BodyArrival = baComplete) then
+  begin
+    // Moved, not copied; an empty Content also keeps InitPostVars from
+    // copying the body once more.
+    BodyText := WebUIRequest.Content;
+    WebUIRequest.InitContent(NoContent);
+    WebUIRequest.Body := TStringBodyStream.Create(BodyText);
+  end;
 end;
 
 { TWebUIHTTPServer }
@@ -320,21 +591,61 @@ begin
   Result := TWebUIConnectionRequest.Create;
 end;
 
+function TWebUIHTTPServer.GetSocketHandler(const AUseSSL: boolean): TSocketHandler;
+begin
+  FNewSocketHandler := nil;
+  if AUseSSL then Exit(inherited GetSocketHandler(AUseSSL));
+  FNewSocketHandler := TWebUISocketHandler.Create;
+  Result := FNewSocketHandler;
+end;
+
 function TWebUIHTTPServer.CreateConnection(Data: TSocketStream): TFPHTTPConnection;
 begin
   Result := TWebUIHTTPConnection.Create(Self, Data);
+  // The accept thread creates the socket's handler just before this call.
+  if (FNewSocketHandler <> nil) and (FNewSocketHandler.Socket = Data) then
+    TWebUIHTTPConnection(Result).SocketHandler := FNewSocketHandler;
+  FNewSocketHandler := nil;
 end;
 
 function CreateWebUIHTTPServer(Handler: TWebUIHTTPHandler; const Host: string;
   Port: integer): TWebUIHTTPServer;
 begin
   Result := TWebUIHTTPServer.Create(nil);
+  Result.Handler := Handler;
+  Result.ReceiveTimeoutMs := csWebUIReceiveTimeoutMs;
   Result.Address := Host;
   Result.Port := Port;
   Result.Threaded := true;
   Result.OnRequest := @Handler.HandleRequest;
   Result.AcceptIdleTimeout := 250;
   Result.OnAcceptIdle := @Handler.AcceptIdle;
+end;
+
+function WebUIJSONBodyRule(): TWebUIBodyRule;
+begin
+  Result := Default(TWebUIBodyRule);
+  Result.MaxBodyBytes := csWebUIMaxRequestBodyBytes;
+  Result.MaxBodyMs := csWebUIJSONBodyTimeMs;
+  Result.IncompleteText := 'The request did not arrive completely. Check the' +
+    ' connection, then try again.';
+  Result.TooSlowText := 'The request took too long to arrive. Check the' +
+    ' connection, then try again.';
+  SetLength(Result.ContentTypePrefixes, 1);
+  Result.ContentTypePrefixes[0] := 'application/json';
+  Result.ContentTypeText := 'application/json';
+  Result.TooLargeText := 'The request body is larger than ' +
+    IntToStr(csWebUIMaxRequestBodyBytes div 1024) + ' KiB. Send a smaller' +
+    ' request.';
+end;
+
+function RequestBodyBytes(ARequest: TFPHTTPConnectionRequest): int64;
+var
+  LengthText: string;
+begin
+  LengthText := Trim(ARequest.GetFieldByName('Content-Length'));
+  if IsDecimalDigits(LengthText, 18) then Result := StrToInt64(LengthText)
+  else Result := -1;
 end;
 
 function IsLoopbackHost(const Host: string): boolean;
@@ -657,6 +968,14 @@ begin
   Result := false;
 end;
 
+function StringArrayJSON(const Items: array of string): TJSONArray;
+var
+  ItemPos: integer;
+begin
+  Result := TJSONArray.Create();
+  for ItemPos := 0 to High(Items) do Result.Add(Items[ItemPos]);
+end;
+
 function FirstUnknownField(Obj: TJSONObject; const Known: array of string;
   const IgnoredField: string): string;
 var
@@ -770,6 +1089,12 @@ end;
 
 procedure TWebUIHTTPHandler.AddRoute(const Method, PathPrefix: string;
   Handler: TWebUIRouteHandler);
+begin
+  AddRoute(Method, PathPrefix, Handler, WebUIJSONBodyRule());
+end;
+
+procedure TWebUIHTTPHandler.AddRoute(const Method, PathPrefix: string;
+  Handler: TWebUIRouteHandler; const BodyRule: TWebUIBodyRule);
 var
   RoutePos: integer;
 begin
@@ -778,6 +1103,7 @@ begin
   FRoutes[RoutePos].Method := Method;
   FRoutes[RoutePos].PathPrefix := PathPrefix;
   FRoutes[RoutePos].Handler := Handler;
+  FRoutes[RoutePos].BodyRule := BodyRule;
 end;
 
 procedure TWebUIHTTPHandler.AddFeature(Feature: TWebUIFeature);
@@ -862,53 +1188,115 @@ begin
   Result := FAcceptedHosts.IndexOf(LowerCase(Trim(HostPort))) >= 0;
 end;
 
-function TWebUIHTTPHandler.CheckRequestAllowed(
-  ARequest: TFPHTTPConnectionRequest;
-  AResponse: TFPHTTPConnectionResponse): boolean;
+function TWebUIHTTPHandler.BodyRuleFor(
+  ARequest: TFPHTTPConnectionRequest): TWebUIBodyRule;
 var
-  Origin, OriginHost, ContentType: string;
+  RoutePos, AnyMethodRoute: integer;
+  PathRest: string;
+begin
+  RoutePos := FindRoute(ARequest.Method, RequestPath(ARequest), PathRest,
+    AnyMethodRoute);
+  if RoutePos >= 0 then Result := FRoutes[RoutePos].BodyRule
+  else Result := WebUIJSONBodyRule();
+end;
+
+function TWebUIHTTPHandler.RequestRefusal(ARequest: TFPHTTPConnectionRequest;
+  const Rule: TWebUIBodyRule; out Code: integer;
+  out Text, ErrorCode: string): boolean;
+var
+  Origin, OriginHost, ContentType, LengthText: string;
+  DeclaredBytes: int64;
+  PrefixPos: integer;
+  IsTypeAccepted: boolean;
+
+  function Refuse(ACode: integer; const AText, AErrorCode: string): boolean;
+  begin
+    Code := ACode;
+    Text := AText;
+    ErrorCode := AErrorCode;
+    Result := true;
+  end;
+
 begin
   Result := false;
+  Code := 0;
+  Text := '';
+  ErrorCode := '';
   OriginHost := '';
   if not IsAcceptedHost(ARequest.Host) then
-  begin
-    SendError(AResponse, 403, 'This program answers only requests addressed' +
+    Exit(Refuse(403, 'This program answers only requests addressed' +
       ' to ' + StringReplace(FAcceptedHosts.CommaText, ',', ', ',
       [rfReplaceAll]) + '; this one was addressed to "' +
       ARequest.Host + '". Open http://127.0.0.1:' + IntToStr(Options.Port) +
-      '/ instead.');
-    exit;
-  end;
-  if (ARequest is TWebUIConnectionRequest) and
-    TWebUIConnectionRequest(ARequest).BodyTooLarge then
-  begin
-    SendError(AResponse, 413, 'The request body is larger than ' +
-      IntToStr(csWebUIMaxRequestBodyBytes div 1024) + ' KiB. Send a smaller' +
-      ' request.', 'request_too_large');
-    exit;
-  end;
+      '/ instead.', ''));
+  // fcl-web reads Content-Length with StrToIntDef ("$10", "+5", 32 bits):
+  // only plain digits pass, and the larger of both readings is checked.
+  LengthText := Trim(ARequest.GetFieldByName('Content-Length'));
+  DeclaredBytes := RequestBodyBytes(ARequest);
+  if (LengthText <> '') and (DeclaredBytes < 0) then
+    Exit(Refuse(400, 'The request stated its length in a form this program' +
+      ' does not read. Send it again from this program''s page.',
+      'invalid_content_length'));
+  if (ARequest.ContentLength > 0) and (ARequest.ContentLength > DeclaredBytes) then
+    DeclaredBytes := ARequest.ContentLength;
+  if DeclaredBytes > Rule.MaxBodyBytes then
+    Exit(Refuse(413, Rule.TooLargeText, 'request_too_large'));
+  if Rule.IsBinary and ((DeclaredBytes < 0) or
+    (ARequest.GetFieldByName('Transfer-Encoding') <> '')) then
+    Exit(Refuse(411, 'The request did not state its length. Send the file' +
+      ' as one body with a Content-Length header.', 'length_required'));
   if (ARequest.Method <> 'GET') and (ARequest.Method <> 'HEAD') then
   begin
     Origin := ARequest.GetFieldByName('Origin');
     if (Origin <> '') and not (OriginHostPort(Origin, OriginHost) and
       IsAcceptedHost(OriginHost)) then
-    begin
-      SendError(AResponse, 403, 'This request came from the page "' + Origin +
+      Exit(Refuse(403, 'This request came from the page "' + Origin +
         '", which is not this program''s page. Only the page at' +
-        ' http://127.0.0.1:' + IntToStr(Options.Port) + '/ may change things here.');
-      exit;
-    end;
+        ' http://127.0.0.1:' + IntToStr(Options.Port) +
+        '/ may change things here.', ''));
     ContentType := LowerCase(Trim(ARequest.ContentType));
-    if ((ARequest.ContentLength > 0) or (ARequest.Content <> '')) and
-      (Copy(ContentType, 1, 16) <> 'application/json') then
+    IsTypeAccepted := false;
+    for PrefixPos := 0 to High(Rule.ContentTypePrefixes) do
+      if Copy(ContentType, 1, Length(Rule.ContentTypePrefixes[PrefixPos])) =
+        Rule.ContentTypePrefixes[PrefixPos] then IsTypeAccepted := true;
+    if (DeclaredBytes > 0) and not IsTypeAccepted then
     begin
-      SendError(AResponse, 415, 'The request body must be sent as' +
-        ' application/json; this one was "' + ARequest.ContentType +
-        '". Send it with Content-Type: application/json.');
-      exit;
+      if Rule.WrongTypeText <> '' then
+        Exit(Refuse(415, Rule.WrongTypeText, ''));
+      Exit(Refuse(415, 'The request body must be sent as ' +
+        Rule.ContentTypeText + '; this one was "' + ARequest.ContentType +
+        '". Send it with Content-Type: ' + Rule.ContentTypePrefixes[0] + '.',
+        ''));
     end;
   end;
-  Result := true;
+end;
+
+function TWebUIHTTPHandler.CheckRequestAllowed(
+  ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse): boolean;
+var
+  Rule: TWebUIBodyRule;
+  RefusalCode: integer;
+  RefusalText, ErrorCode: string;
+begin
+  Rule := BodyRuleFor(ARequest);
+  Result := not RequestRefusal(ARequest, Rule, RefusalCode, RefusalText,
+    ErrorCode);
+  if not Result then
+  begin
+    SendError(AResponse, RefusalCode, RefusalText, ErrorCode);
+    exit;
+  end;
+  if not (ARequest is TWebUIConnectionRequest) then exit;
+  Result := false;
+  if TWebUIConnectionRequest(ARequest).IsSlotRefused then
+    SendError(AResponse, 429, Rule.BusyText, 'busy')
+  else if TWebUIConnectionRequest(ARequest).BodyArrival = baEndedEarly then
+    SendError(AResponse, 400, Rule.IncompleteText, 'body_incomplete')
+  else if TWebUIConnectionRequest(ARequest).BodyArrival = baTooSlow then
+    SendError(AResponse, 408, Rule.TooSlowText, 'request_timeout')
+  else
+    Result := true;
 end;
 
 procedure TWebUIHTTPHandler.HandleRequest(Sender: TObject;

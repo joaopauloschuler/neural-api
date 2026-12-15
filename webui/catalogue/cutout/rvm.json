@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "rvm",
+  "name": "Robust Video Matting",
+  "maker": "ByteDance",
+  "task": "cutout",
+  "family": "rvm",
+  "licence_kind": "open",
+  "licence": "Licence: GNU GPL 3.0, as the authors publish these weights. This copy on Hugging Face states no licence of its own.",
+  "variants": [
+    {
+      "id": "rvm-mobilenetv3",
+      "variant": "MobileNetV3",
+      "name": "Robust Video Matting MobileNetV3",
+      "description": "Removes the background behind people in a picture. Made for people; other subjects may come out wrong.",
+      "recommended": true,
+      "size_bytes": 15217721,
+      "sources": [
+        {"repo": "SJTU-TES/RobustVideoMatting", "revision": "3c88b194e7e4efe55e6fe0f81088419df264e8b4", "files": ["rvm_mobilenetv3.pth"]}
+      ]
+    }
+  ]
+}

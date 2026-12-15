@@ -274,6 +274,41 @@
     }, 50);
   }
 
+  var COPIED_LABEL_MS = 1500;
+
+  // Copies text to the clipboard (a hidden text box where the Clipboard API refuses); the
+  // button's text label reads "Copied" for a moment and "Copied." is announced.
+  function copyText(button, text) {
+    var copied = window.navigator.clipboard && window.navigator.clipboard.writeText
+      ? window.navigator.clipboard.writeText(text)
+      : Promise.reject(new Error('no clipboard'));
+    return copied.catch(function () {
+      var helper = document.createElement('textarea');
+      helper.value = text;
+      helper.setAttribute('readonly', '');
+      helper.style.position = 'fixed';
+      helper.style.opacity = '0';
+      document.body.appendChild(helper);
+      helper.select();
+      document.execCommand('copy');
+      helper.remove();
+    }).then(function () {
+      var label = Array.prototype.filter.call(button.childNodes, function (node) {
+        return node.nodeType === window.Node.TEXT_NODE && node.textContent.trim();
+      })[0];
+      if (label) {
+        if (!button.hasAttribute('data-copy-label')) {
+          button.setAttribute('data-copy-label', label.textContent);
+        }
+        label.textContent = ' Copied';
+        window.setTimeout(function () {
+          label.textContent = button.getAttribute('data-copy-label');
+        }, COPIED_LABEL_MS);
+      }
+      announce('Copied.');
+    });
+  }
+
   var alertTimers = new WeakMap();
 
   // Text of a role="alert" element, spoken on every call: emptied first, the
@@ -448,6 +483,7 @@
   webui.setDisabledReason = setDisabledReason;
   webui.setProgress = setProgress;
   webui.announce = announce;
+  webui.copyText = copyText;
   webui.setAlertText = setAlertText;
   webui.confirm = confirmAction;
 
@@ -535,18 +571,20 @@
 
   // options.timeoutMs: abort after it (default 10 s; 0 = never, for a job wait);
   // options.cache: fetch cache mode (default no-store); options.signal: an
-  // AbortSignal of the caller (its abort rejects with isAborted). POST/DELETE send JSON.
+  // AbortSignal of the caller (its abort rejects with isAborted). POST/DELETE send
+  // JSON, or a Blob body as its raw bytes (application/octet-stream).
   function request(method, path, body, options) {
     var timeoutMs = options && options.timeoutMs !== undefined ? options.timeoutMs : REQUEST_TIMEOUT_MS;
     var callerSignal = options && options.signal;
     var init = { method: method, headers: { Accept: 'application/json' }, cache: (options && options.cache) || 'no-store' };
     var controller = window.AbortController ? new window.AbortController() : null;
     var timeoutTimer = null;
+    var isFileBody = body instanceof window.Blob;
     if (method !== 'GET' && method !== 'HEAD') {
-      init.headers['Content-Type'] = 'application/json';
+      init.headers['Content-Type'] = isFileBody ? 'application/octet-stream' : 'application/json';
     }
     if (body !== undefined) {
-      init.body = JSON.stringify(body);
+      init.body = isFileBody ? body : JSON.stringify(body);
     }
     if (controller && timeoutMs > 0) {
       init.signal = controller.signal;
@@ -618,6 +656,10 @@
     post: function (path, body, options) {
       return request('POST', path, body === undefined ? {} : body, options);
     },
+    // The file's bytes as the body; the type is always application/octet-stream.
+    postFile: function (path, file, options) {
+      return request('POST', path, file, options);
+    },
     // body: optional JSON body.
     del: function (path, body, options) {
       return request('DELETE', path, body, options);
@@ -645,7 +687,8 @@
   // The screen hash a job belongs to: downloads and freeing memory to Models.
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
-    speech: '#speak', music: '#music', image: '#image'
+    speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
+    cutout: '#cutout'
   };
 
   // A download goes to its model's pane (#checkpoints/<task>/<id>) once the store knows the entry.

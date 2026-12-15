@@ -68,6 +68,11 @@ type
     FSDFirstStepLatents: TNNetVolume;
     // The latents after every step (SDCaptureEveryStep).
     FSDStepLatents: TNNetVolumeList;
+    // SDRecordHighResStep: the pipeline it reads, its log and the pass whose
+    // first step raises EAbort (-1: none).
+    FSDHighResPipeline: TStableDiffusionPipeline;
+    FSDHighResStepLog: string;
+    FSDHighResStopPass: integer;
     function FixturePath(const FileName: string): string;
     // TMusicGenSession on the committed tiny_musicgen* fixtures.
     function CreatePicoMusicGenSession(): TMusicGenSession;
@@ -125,6 +130,9 @@ type
     procedure SDCaptureFirstStep(StepIndex, StepCount: integer;
       Timestep: double; Latents: TNNetVolume);
     procedure SDCaptureEveryStep(StepIndex, StepCount: integer;
+      Timestep: double; Latents: TNNetVolume);
+    // Logs "pass:step/count+offset/total " of FSDHighResPipeline.
+    procedure SDRecordHighResStep(StepIndex, StepCount: integer;
       Timestep: double; Latents: TNNetVolume);
     // Img2Img on tiny_sd15_img2img_io.json's image, sample noise, prompt and
     // guidance (FSD15Oracle loaded); Initial := its unit noise.
@@ -576,8 +584,8 @@ type
       EncF, DecF, EncQ, DecQ: TNNet; EncSeqLen, DecSeqLen, VocabRange,
       MinQuantLayers: integer; MaxRelDrift: double);
     // Asserts that an int8-ARMED build (weights streamed straight into the
-    // codes) holds exactly the codes and scales an FP32 build re-quantized
-    // by QuantizeWeightsInt8 holds - byte for byte, scales at delta 0. That
+    // codes) holds exactly the codes, scales, biases and FP32 rows an FP32
+    // build re-quantized by QuantizeWeightsInt8 holds - byte for byte. That
     // equivalence is what lets an importer skip materializing FP32 weights.
     // Only meaningful when the family folds no per-row scale, which would
     // make the two paths equal only up to a rounding of the scale product.
@@ -1517,6 +1525,7 @@ type
     procedure TestStableDiffusionPipelineSizeChangeOpenCL;
     procedure TestSDUNetBorrowedWeightsOpenCL;
     procedure TestStableDiffusionPipelineInt8;
+    procedure TestSDInt8BuiltWhileLoading;
     procedure TestStableDiffusionControlNetParity;
     procedure TestStableDiffusionControlNetNonSquare;
     procedure TestStableDiffusionT2IAdapterParity;
@@ -1575,6 +1584,8 @@ type
     procedure TestStableDiffusionICLightParity;
     procedure TestStableDiffusionICLightBackgroundParity;
     procedure TestStableDiffusionICLightHighRes;
+    procedure TestStableDiffusionHighResFix;
+    procedure TestStableDiffusionHighResFixCancel;
     procedure TestStableDiffusionTextualInversionTokens;
     procedure TestStableDiffusionTextualInversionEmbeds;
     procedure TestStableDiffusionTextualInversionRejects;
@@ -1600,6 +1611,12 @@ type
     // A ControlNet under DeepCache: shallow passes run only the residuals the
     // shallow branch reads, bit-identical to running the whole ControlNet.
     procedure TestStableDiffusionControlNetDeepCache;
+    // ShareHostOutputs on gives the images of off (plain, DeepCache, tiled VAE,
+    // ControlNet, DeepCache toggled on a kept pipeline); likewise the decoder.
+    procedure TestStableDiffusionShareHostOutputsImageIdentical;
+    // ShareOpenCLOutputs on gives the images and VAE latents of off (kept: plain, high
+    // res, DeepCache and the property toggled); which kept nets share on the card.
+    procedure TestStableDiffusionShareOpenCLOutputsImageIdentical;
     // SDUNetDenoise's DeepCache split on a forced-OpenCL UNet vs the CPU.
     procedure TestStableDiffusionDeepCacheOpenCL;
     // SDUNetSelfAttentionNames / SDUNetPAGLayerIndices on tiny_sd15: diffusers'
@@ -1624,6 +1641,9 @@ type
     // VaeTileSize: a tile covering the image is the plain decode / encode; a
     // smaller one runs TiledVaeDecode / TiledVaeEncode at the image size.
     procedure TestStableDiffusionVaeTiling;
+    // A counted OpenCL failure in a VAE decode or encode retries it in halved
+    // tiles (kept pipelines too), then raises; HalvedVaeTileCells.
+    procedure TestStableDiffusionVaeRetryInSmallerTiles;
     procedure TestStableDiffusionPAGLayerNames;
     // PerturbedGuidance with PerturbedScale 0 (or < 0) bit-identical to none.
     procedure TestStableDiffusionPAGScaleZero;
@@ -1724,6 +1744,8 @@ type
     procedure TestRRDBNetPixelUnshuffleX2;
     procedure TestRRDBNetUpscalerMatchesRRDBNetUpscale;
     procedure TestRRDBNetUpscalerOpenCL;
+    procedure TestTiledNetComputeTileEvent;
+    procedure TestSplitAndMergeColorAlpha;
     procedure TestNAFNetConfigFromJSONFile;
     procedure TestNAFNetParity;
     procedure TestNAFNetNonSquareInput;
@@ -2016,6 +2038,35 @@ type
 procedure TLCMPixArtDenoiser.Denoise(Xt, Output: TNNetVolume; Tt: integer);
 begin
   PixArtDenoise(Net, Cfg, Xt, Tt, Prompt, Output);
+end;
+
+type
+  // Records TiledNetCompute's OnTile calls; raises at tile RaiseAt (-1: never).
+  TTileEventRecorder = class
+  public
+    Calls, LastIndex, LastCount, RaiseAt: integer;
+    InOrder: boolean;
+    constructor Create;
+    procedure OnTile(TileIndex, TileCount: integer);
+  end;
+
+constructor TTileEventRecorder.Create;
+begin
+  inherited Create;
+  LastIndex := -1;
+  RaiseAt := -1;
+  InOrder := true;
+end;
+
+procedure TTileEventRecorder.OnTile(TileIndex, TileCount: integer);
+begin
+  InOrder := InOrder and (TileIndex = LastIndex + 1) and
+    ((Calls = 0) or (TileCount = LastCount));
+  Inc(Calls);
+  LastIndex := TileIndex;
+  LastCount := TileCount;
+  if TileIndex = RaiseAt then
+    raise Exception.Create('stop at tile ' + IntToStr(TileIndex));
 end;
 
 // Writes a small JSON sidecar describing the GGUF the writer round-trip
@@ -7054,6 +7105,7 @@ var
   CodesA, CodesB: TInt8DynArr;
   ScalesA, ScalesB: TNeuralFloatDynArr;
   RowsA, RowsB, VSa, VSb: integer;
+  BiasA, BiasB: TNeuralFloat;
 begin
   NNRoundTrip.QuantizeWeightsInt8();
   AssertEquals(FamilyName + ': layer count', NNStreamed.Layers.Count,
@@ -7064,6 +7116,24 @@ begin
     if not (NNStreamed.Layers[i] is TNNetLayerConcatedWeights) then continue;
     CWa := TNNetLayerConcatedWeights(NNStreamed.Layers[i]);
     CWb := TNNetLayerConcatedWeights(NNRoundTrip.Layers[i]);
+    AssertEquals(FamilyName + ': layer ' + IntToStr(i) + ': int8 in both',
+      CWb.WeightsQuantizedInt8, CWa.WeightsQuantizedInt8);
+    AssertEquals(FamilyName + ': layer ' + IntToStr(i) + ': neurons',
+      CWb.Neurons.Count, CWa.Neurons.Count);
+    for r := 0 to CWa.Neurons.Count - 1 do
+    begin
+      BiasA := CWa.Neurons[r].BiasWeight;
+      BiasB := CWb.Neurons[r].BiasWeight;
+      AssertTrue(FamilyName + ': layer ' + IntToStr(i) + ': bias ' +
+        IntToStr(r), CompareMem(@BiasA, @BiasB, SizeOf(TNeuralFloat)));
+      // A layer both nets keep in FP32 compares its rows.
+      if not CWa.WeightsQuantizedInt8 then
+        AssertTrue(FamilyName + ': layer ' + IntToStr(i) + ': FP32 row ' +
+          IntToStr(r), (CWa.Neurons[r].Weights.Size =
+          CWb.Neurons[r].Weights.Size) and CompareMem(
+          CWa.Neurons[r].Weights.DataPtr, CWb.Neurons[r].Weights.DataPtr,
+          CWa.Neurons[r].Weights.Size * SizeOf(TNeuralFloat)));
+    end;
     if not CWa.GetInt8QuantData(CodesA, ScalesA, RowsA, VSa) then continue;
     AssertTrue(FamilyName + ': layer ' + IntToStr(i) +
       ': round-trip net not quantized',
@@ -53299,6 +53369,133 @@ begin
   end;
 end;
 
+{$IFDEF OpenCL}
+type
+  // Counts one OpenCL failure (a buffer asked of no context) at each of the
+  // first FailureCount starts of FailurePhase.
+  TSDVaeFailureForcer = class
+  public
+    FailureCount: integer;
+    FailurePhase: TStableDiffusionPipelinePhase;
+    procedure OnPhase(Phase: TStableDiffusionPipelinePhase);
+  end;
+
+procedure TSDVaeFailureForcer.OnPhase(Phase: TStableDiffusionPipelinePhase);
+var
+  EasyCL: TEasyOpenCL;
+begin
+  if (Phase <> FailurePhase) or (FailureCount = 0) then exit;
+  Dec(FailureCount);
+  EasyCL := TEasyOpenCL.Create();
+  try
+    EasyCL.CreateBuffer(CL_MEM_READ_WRITE, 4);
+  finally
+    EasyCL.Free;
+  end;
+end;
+{$ENDIF}
+
+procedure TTestNeuralPretrained.TestStableDiffusionVaeRetryInSmallerTiles;
+{$IFDEF OpenCL}
+var
+  Pipeline: TStableDiffusionPipeline;
+  Latents, Plain, Tiled, Expected, VaeImage: TNNetVolume;
+  Forcer: TSDVaeFailureForcer;
+  FailuresBefore, ValuePos: integer;
+{$ENDIF}
+begin
+  // Latent cells: one pass halves to the longer side's half, fitted to the
+  // shorter side; nothing below the smallest tile.
+  AssertEquals('one 64x64 pass -> 32', 32, HalvedVaeTileCells(0, 64, 64, 8));
+  AssertEquals('one 64x16 pass -> 16', 16, HalvedVaeTileCells(0, 64, 16, 8));
+  AssertEquals('64 -> 32', 32, HalvedVaeTileCells(64, 128, 128, 8));
+  AssertEquals('16 -> 8', 8, HalvedVaeTileCells(16, 128, 128, 8));
+  AssertEquals('8 -> none', 0, HalvedVaeTileCells(8, 128, 128, 8));
+  {$IFDEF OpenCL}
+  // The failure count exists in -dOpenCL builds only; no device is needed.
+  Pipeline := CreateSD15Pipeline();
+  Latents := TNNetVolume.Create;
+  Plain := TNNetVolume.Create;
+  Tiled := TNNetVolume.Create;
+  Expected := TNNetVolume.Create;
+  VaeImage := TNNetVolume.Create(24, 16, 3);
+  Forcer := TSDVaeFailureForcer.Create;
+  Forcer.FailurePhase := sdphDecode;
+  try
+    // tiny_sd15: VaeScaleFactor 2; one pass of 12 x 8 cells halves to
+    // 6-cell (12-pixel) tiles.
+    Pipeline.MakeInitialLatents(24, 16, 5, Latents);
+    Pipeline.DecodeLatents(Latents, 24, 16, Plain);
+    Pipeline.VaeTileSize := 12;
+    Pipeline.DecodeLatents(Latents, 24, 16, Expected);
+    Pipeline.VaeTileSize := 0;
+    Pipeline.OnPhase := @Forcer.OnPhase;
+    FailuresBefore := OpenCLFailureCount();
+    Forcer.FailureCount := 1;
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('one failure forced', FailuresBefore + 1, OpenCLFailureCount());
+    AssertEquals('retried in 12-pixel tiles', 0,
+      MaxAbsVolumeDiff(Expected, Tiled), 0);
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('the next decode is one pass again, the same bytes', 0,
+      MaxAbsVolumeDiff(Plain, Tiled), 0);
+    // 6 -> 3 -> below VaeScaleFactor: gives up.
+    Forcer.FailureCount := 3;
+    try
+      Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+      Fail('three failures must raise');
+    except
+      on ENeuralOpenCLFailure do ;
+    end;
+    AssertEquals('every tile size failed once', 0, Forcer.FailureCount);
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('after giving up the next decode runs', 0,
+      MaxAbsVolumeDiff(Plain, Tiled), 0);
+    AssertEquals('VaeTileSize unchanged by the retries', 0,
+      Pipeline.VaeTileSize);
+    // Kept nets: the retry frees the kept 12 x 8 decoder and keeps a 6 x 6
+    // one; the next decode rebuilds the one-pass decoder.
+    Pipeline.LoadComponents(24, 16);
+    Forcer.FailureCount := 1;
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('kept: retried in 12-pixel tiles', 0,
+      MaxAbsVolumeDiff(Expected, Tiled), 0);
+    AssertEquals('kept: the 6-cell tile decoder is kept', 6,
+      Pipeline.LoadedVaeDecoder.GetFirstLayer().Output.SizeX);
+    Pipeline.DecodeLatents(Latents, 24, 16, Tiled);
+    AssertEquals('kept: the next decode is one pass, the same bytes', 0,
+      MaxAbsVolumeDiff(Plain, Tiled), 0);
+    AssertEquals('kept: the one-pass decoder is kept again', 12,
+      Pipeline.LoadedVaeDecoder.GetFirstLayer().Output.SizeX);
+    Pipeline.UnloadComponents();
+    // Encode: one failure while its net loads gives the 12-pixel tiles.
+    for ValuePos := 0 to VaeImage.Size - 1 do
+      VaeImage.FData[ValuePos] := 0.8 * Sin(0.37 * ValuePos);
+    Pipeline.OnPhase := nil;
+    Pipeline.VaeTileSize := 12;
+    Pipeline.EncodeVaeImage(VaeImage, Expected);
+    Pipeline.VaeTileSize := 0;
+    Pipeline.OnPhase := @Forcer.OnPhase;
+    Forcer.FailurePhase := sdphLoadVae;
+    Forcer.FailureCount := 1;
+    Pipeline.EncodeVaeImage(VaeImage, Tiled);
+    AssertEquals('encode: the failure was forced', 0, Forcer.FailureCount);
+    AssertEquals('encode: retried in 12-pixel tiles', 0,
+      MaxAbsVolumeDiff(Expected, Tiled), 0);
+    AssertEquals('encode: VaeTileSize unchanged', 0, Pipeline.VaeTileSize);
+  finally
+    Pipeline.OnPhase := nil;
+    Forcer.Free;
+    VaeImage.Free;
+    Expected.Free;
+    Tiled.Free;
+    Plain.Free;
+    Latents.Free;
+    Pipeline.Free;
+  end;
+  {$ENDIF}
+end;
+
 procedure TTestNeuralPretrained.TestStableDiffusionImg2ImgParity;
 begin
   CheckSDImg2ImgParity('tiny_sd15', 'tiny_sd15_img2img_io.json');
@@ -54969,7 +55166,7 @@ begin
   end;
 end;
 
-// The highres pass: ICLightHighResSide as the reference rounds it,
+// The highres pass: HighResSide as the reference rounds it,
 // EncodeInitImage (Lanczos byte resize without crop, / 127 - 1, latent mode)
 // vs diffusers float64, then a whole Relight at 48x48 -> 64x64.
 procedure TTestNeuralPretrained.TestStableDiffusionICLightHighRes;
@@ -54982,11 +55179,11 @@ var
   ICLight: TStableDiffusionICLight;
   Foreground, Matte, Background, Noise, Embeds, Image: TNNetVolume;
 begin
-  AssertEquals('48 * 1.5', 64, ICLightHighResSide(48, 1.5, 64));
-  AssertEquals('512 * 1.5', 768, ICLightHighResSide(512, 1.5, 64));
-  AssertEquals('640 * 1.5', 960, ICLightHighResSide(640, 1.5, 64));
-  AssertEquals('40 * 1.5', 64, ICLightHighResSide(40, 1.5, 64));
-  AssertEquals('104 * 1.5', 128, ICLightHighResSide(104, 1.5, 64));
+  AssertEquals('48 * 1.5', 64, HighResSide(48, 1.5, 64));
+  AssertEquals('512 * 1.5', 768, HighResSide(512, 1.5, 64));
+  AssertEquals('640 * 1.5', 960, HighResSide(640, 1.5, 64));
+  AssertEquals('40 * 1.5', 64, HighResSide(40, 1.5, 64));
+  AssertEquals('104 * 1.5', 128, HighResSide(104, 1.5, 64));
   AssertEquals('highres steps', 50, ICLightStepCount(25, 0.5));
   OffsetFile := WriteICLightOffsetFile(8);
   Pipeline := CreateSDPipeline('tiny_sd15');
@@ -55032,6 +55229,175 @@ begin
     ICLight.Free;
     Pipeline.Free;
     DeleteFile(OffsetFile);
+  end;
+end;
+
+procedure TTestNeuralPretrained.SDRecordHighResStep(StepIndex,
+  StepCount: integer; Timestep: double; Latents: TNNetVolume);
+begin
+  FSDHighResStepLog := FSDHighResStepLog + Format('%d:%d/%d+%d/%d ',
+    [FSDHighResPipeline.GeneratePassIndex, StepIndex + 1, StepCount,
+    FSDHighResPipeline.GenerateStepOffset,
+    FSDHighResPipeline.GenerateStepCount]);
+  if FSDHighResPipeline.GeneratePassIndex = FSDHighResStopPass then
+    raise EAbort.Create('stop in the highres pass');
+end;
+
+// Highres fix, kept pipeline: 16x16 -> 32x32, 4 + 2 DDIM steps, repeatable,
+// scale 1 is plain Generate, refusals, then Euler with Karras sigmas.
+procedure TTestNeuralPretrained.TestStableDiffusionHighResFix;
+var
+  Pipeline: TStableDiffusionPipeline;
+  Img2Img: TStableDiffusionImg2Img;
+  Plain, Image, Repeated: TNNetVolume;
+  LoadCount: integer;
+  IsRaised: boolean;
+begin
+  Pipeline := CreateSD15Pipeline();
+  Img2Img := TStableDiffusionImg2Img.Create();
+  Plain := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  Repeated := TNNetVolume.Create;
+  try
+    Pipeline.Sampler := smDDIM;
+    Pipeline.LoadComponents(16, 16);
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Plain);
+    LoadCount := Pipeline.WeightFileLoadCount;
+    Pipeline.HighResScale := 2;
+    FSDHighResPipeline := Pipeline;
+    FSDHighResStepLog := '';
+    FSDHighResStopPass := -1;
+    Pipeline.OnStep := @SDRecordHighResStep;
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    AssertEquals('width', 32, Image.SizeX);
+    AssertEquals('height', 32, Image.SizeY);
+    AssertEquals('channels', 3, Image.Depth);
+    AssertTrue('in [0, 1]', (Image.GetMin() >= 0) and (Image.GetMax() <= 1));
+    AssertEquals('steps', '0:1/4+0/6 0:2/4+0/6 0:3/4+0/6 0:4/4+0/6 ' +
+      '1:1/2+4/6 1:2/2+4/6 ', FSDHighResStepLog);
+    AssertEquals('guided passes of both passes', 2 * (4 + 2),
+      Pipeline.ImageStats.UNetPassCount);
+    AssertTrue('conditioner restored', Pipeline.Conditioner = nil);
+    AssertEquals('pass count reset', 1, Pipeline.GeneratePassCount);
+    // The VAE encoder's weights are read once; the 32x32 nets borrow.
+    AssertEquals('weight files read', LoadCount + 1,
+      Pipeline.WeightFileLoadCount);
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Repeated);
+    AssertEquals('same seed, same picture', 0, MaxAbsVolumeDiff(Image,
+      Repeated), 0);
+    AssertEquals('no weight file read again', LoadCount + 1,
+      Pipeline.WeightFileLoadCount);
+    Pipeline.HighResScale := 1;
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Repeated);
+    AssertEquals('scale 1 is plain Generate', 0, MaxAbsVolumeDiff(Plain,
+      Repeated), 0);
+    IsRaised := false;
+    try
+      Pipeline.HighResScale := 0.5;
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('scale below 1 refused', IsRaised);
+    IsRaised := false;
+    try
+      Pipeline.HighResScale := 5;
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('scale above 4 refused', IsRaised);
+    IsRaised := false;
+    try
+      Pipeline.HighResStrength := 0;
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('strength 0 refused', IsRaised);
+    Pipeline.HighResScale := 2;
+    // Trunc(4 * 0.2) = 0 steps: refused before pass 1 runs a step.
+    Pipeline.HighResStrength := 0.2;
+    FSDHighResStepLog := '';
+    IsRaised := false;
+    try
+      Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('no highres step refused', IsRaised);
+    AssertEquals('refused before pass 1', '', FSDHighResStepLog);
+    Pipeline.HighResStrength := 0.5;
+    AssertEquals('DDIM pass-2 steps', 2, Pipeline.HighResPassStepCount(4));
+    // Euler with Karras sigmas: the sigma schedule's img2img start.
+    Pipeline.Sampler := smEuler;
+    Pipeline.KarrasSigmas := true;
+    Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    AssertEquals('Euler Karras steps', '0:1/4+0/6 0:2/4+0/6 0:3/4+0/6 ' +
+      '0:4/4+0/6 1:1/2+4/6 1:2/2+4/6 ', FSDHighResStepLog);
+    AssertEquals('Euler Karras width', 32, Image.SizeX);
+    AssertEquals('Euler Karras pass-2 steps', 2,
+      Pipeline.HighResPassStepCount(4));
+    AssertTrue('Euler Karras in [0, 1]', (Image.GetMin() >= 0) and
+      (Image.GetMax() <= 1));
+    Img2Img.SetImage(Plain);
+    Pipeline.Conditioner := Img2Img;
+    IsRaised := false;
+    try
+      Pipeline.Generate('a red cube', 16, 16, 4, 7, Image);
+    except
+      on E: Exception do IsRaised := true;
+    end;
+    AssertTrue('a conditioner refused', IsRaised);
+  finally
+    Repeated.Free;
+    Image.Free;
+    Plain.Free;
+    Pipeline.Free;
+    Img2Img.Free;
+  end;
+end;
+
+// EAbort from OnStep in the highres pass ends Generate and leaves the kept
+// pipeline usable: the next highres image matches a build-per-stage one.
+procedure TTestNeuralPretrained.TestStableDiffusionHighResFixCancel;
+var
+  Kept, Fresh: TStableDiffusionPipeline;
+  Expected, Image: TNNetVolume;
+  IsRaised: boolean;
+  Diff: double;
+begin
+  Kept := CreateSD15Pipeline();
+  Fresh := CreateSD15Pipeline();
+  Expected := TNNetVolume.Create;
+  Image := TNNetVolume.Create;
+  try
+    Fresh.HighResScale := 1.5;
+    Fresh.Generate('a red cube', 16, 16, 4, 7, Expected);
+    AssertEquals('24 wide', 24, Expected.SizeX);
+    Kept.HighResScale := 1.5;
+    Kept.LoadComponents(16, 16);
+    FSDHighResPipeline := Kept;
+    FSDHighResStepLog := '';
+    FSDHighResStopPass := 1;
+    Kept.OnStep := @SDRecordHighResStep;
+    IsRaised := false;
+    try
+      Kept.Generate('a red cube', 16, 16, 4, 7, Image);
+    except
+      on E: EAbort do IsRaised := true;
+    end;
+    AssertTrue('stopped', IsRaised);
+    AssertTrue('stopped in the highres pass', Pos('1:1/', FSDHighResStepLog) > 0);
+    AssertTrue('conditioner restored', Kept.Conditioner = nil);
+    AssertEquals('pass count reset', 1, Kept.GeneratePassCount);
+    FSDHighResStopPass := -1;
+    Kept.Generate('a red cube', 16, 16, 4, 7, Image);
+    Diff := MaxAbsVolumeDiff(Image, Expected);
+    AssertTrue('after the stop: kept vs fresh max|diff| ' + FloatToStr(Diff) +
+      ' must be < 1e-5', Diff < 1e-5);
+  finally
+    Image.Free;
+    Expected.Free;
+    Fresh.Free;
+    Kept.Free;
   end;
 end;
 
@@ -55377,6 +55743,119 @@ begin
     EmbedsInt8.Free;
     EmbedsFP32.Free;
     Pipeline.Free;
+  end;
+end;
+
+// The int8 UNet and text encoder built while loading (pQuantizeInt8) equal a
+// FP32 build quantized afterwards, without and with a LoRA merged at load.
+procedure TTestNeuralPretrained.TestSDInt8BuiltWhileLoading;
+var
+  UNetConfig: TSDUNetConfig;
+  ClipConfig: TClipConfig;
+  Layout: TSDUNetDeepCacheLayout;
+  QuantizedAfterNet, BuiltInt8Net: TNNet;
+  TokenIds: TNNetVolume;
+  Reader: TNNetSafeTensorsReader;
+  WithLoRA: boolean;
+  CaseName: string;
+  TokenPos: integer;
+
+  // FileName's reader, with the fixture LoRA merged when WithLoRA.
+  function CreateReader(const FileName: string;
+    const StripPrefixes, SkipPrefixes: array of string;
+    SkipUnprefixed: boolean): TNNetSafeTensorsReader;
+  begin
+    Result := TNNetSafeTensorsReader.Create(FixturePath(FileName));
+    if WithLoRA then
+      Result := CreateLoRAMergeChain(Result,
+        [FixturePath('tiny_sd15_lora/peft.safetensors')], [0.8],
+        StripPrefixes, SkipPrefixes, SkipUnprefixed);
+  end;
+
+  // Dequantized rows (shape and values) of every int8 layer agree.
+  procedure AssertSameDequantizedRows();
+  var
+    LayerPos, NeuronPos: integer;
+    AfterLayer, BuiltLayer: TNNetLayerConcatedWeights;
+    AfterRow, BuiltRow: TNNetVolume;
+  begin
+    for LayerPos := 0 to QuantizedAfterNet.GetLastLayerIdx() do
+    begin
+      if not (QuantizedAfterNet.Layers[LayerPos] is TNNetLayerConcatedWeights)
+        then continue;
+      AfterLayer := TNNetLayerConcatedWeights(QuantizedAfterNet.Layers[LayerPos]);
+      BuiltLayer := TNNetLayerConcatedWeights(BuiltInt8Net.Layers[LayerPos]);
+      if not AfterLayer.WeightsQuantizedInt8 then continue;
+      AfterLayer.DequantizeWeightsInt8();
+      BuiltLayer.DequantizeWeightsInt8();
+      for NeuronPos := 0 to AfterLayer.Neurons.Count - 1 do
+      begin
+        AfterRow := AfterLayer.Neurons[NeuronPos].Weights;
+        BuiltRow := BuiltLayer.Neurons[NeuronPos].Weights;
+        AssertTrue(CaseName + ' layer ' + IntToStr(LayerPos) + ' row shape',
+          (AfterRow.SizeX = BuiltRow.SizeX) and
+          (AfterRow.SizeY = BuiltRow.SizeY) and
+          (AfterRow.Depth = BuiltRow.Depth));
+        AssertTrue(CaseName + ' layer ' + IntToStr(LayerPos) + ' row values',
+          CompareMem(AfterRow.DataPtr, BuiltRow.DataPtr,
+          AfterRow.Size * SizeOf(TNeuralFloat)));
+      end;
+    end;
+  end;
+
+begin
+  UNetConfig := ReadSDUNetConfigFromJSONFile(
+    FixturePath('tiny_sd15/unet/config.json'));
+  UNetConfig.LatentGrid := 8;
+  UNetConfig.LatentGridY := 8;
+  UNetConfig.TextSeqLen := 4;
+  ClipConfig := ReadClipConfigFromJSONFile(
+    FixturePath('tiny_sd15/text_encoder/config.json'));
+  for WithLoRA := false to true do
+  begin
+    if WithLoRA then CaseName := 'LoRA' else CaseName := 'plain';
+    QuantizedAfterNet := nil;
+    BuiltInt8Net := nil;
+    TokenIds := nil;
+    Reader := CreateReader('tiny_sd15/unet/diffusion_pytorch_model.safetensors',
+      SDUNetLoRAStripPrefixes, SDUNetLoRASkipPrefixes, false);
+    try
+      QuantizedAfterNet := BuildSDUNet(Reader, UNetConfig, Layout,
+        {pTrainable=}false);
+      BuiltInt8Net := BuildSDUNet(Reader, UNetConfig, Layout,
+        {pTrainable=}false, false, false, nil, nil, nil, false,
+        {pQuantizeInt8=}true);
+      AssertInt8StreamCodeParity(CaseName + ' UNet', BuiltInt8Net,
+        QuantizedAfterNet, 10);
+      AssertSameDequantizedRows();
+      FreeAndNil(QuantizedAfterNet);
+      FreeAndNil(BuiltInt8Net);
+      FreeAndNil(Reader);
+      Reader := CreateReader('tiny_sd15/text_encoder/model.safetensors',
+        SDTextEncoderLoRAStripPrefixes, [], true);
+      QuantizedAfterNet := BuildClipTextTower(Reader, ClipConfig, 0, '',
+        {pTrainable=}false);
+      BuiltInt8Net := BuildClipTextTower(Reader, ClipConfig, 0, '',
+        {pTrainable=}false, nil, {pQuantizeInt8=}true);
+      AssertInt8StreamCodeParity(CaseName + ' text encoder', BuiltInt8Net,
+        QuantizedAfterNet, 4);
+      // The embedding table is private: the outputs cover it.
+      TokenIds := TNNetVolume.Create();
+      TokenIds.ReSize(QuantizedAfterNet.Layers[0].Output);
+      for TokenPos := 0 to TokenIds.Size - 1 do
+        TokenIds.FData[TokenPos] := (TokenPos * 7) mod ClipConfig.TextVocabSize;
+      QuantizedAfterNet.Compute(TokenIds);
+      BuiltInt8Net.Compute(TokenIds);
+      AssertTrue(CaseName + ' text encoder output equal', CompareMem(
+        QuantizedAfterNet.GetLastLayer().Output.DataPtr,
+        BuiltInt8Net.GetLastLayer().Output.DataPtr,
+        QuantizedAfterNet.GetLastLayer().Output.Size * SizeOf(TNeuralFloat)));
+    finally
+      TokenIds.Free;
+      BuiltInt8Net.Free;
+      QuantizedAfterNet.Free;
+      Reader.Free;
+    end;
   end;
 end;
 
@@ -56313,6 +56792,290 @@ begin
     ControlNet.Free;
     FreeAndNil(FSD15Oracle);
   end;
+end;
+
+type
+  // The plain conditioner that records the most UNet layers sharing output
+  // storage after a pass.
+  TSDSharedOutputsProbe = class(TStableDiffusionConditioner)
+  public
+    MaxSharedLayerCount: integer;
+    // The same for OpenCL output buffers.
+    MaxOpenCLSharedLayerCount: integer;
+    procedure PredictNoise(UNet: TNNet; const Config: TSDUNetConfig;
+      Latents, Embeds: TNNetVolume; Timestep: TNeuralFloat;
+      Inputs: TStableDiffusionPassInputs; Pred: TNNetVolume); override;
+  end;
+
+procedure TSDSharedOutputsProbe.PredictNoise(UNet: TNNet;
+  const Config: TSDUNetConfig; Latents, Embeds: TNNetVolume;
+  Timestep: TNeuralFloat; Inputs: TStableDiffusionPassInputs;
+  Pred: TNNetVolume);
+begin
+  inherited PredictNoise(UNet, Config, Latents, Embeds, Timestep, Inputs, Pred);
+  MaxSharedLayerCount := Max(MaxSharedLayerCount,
+    UNet.HostSharedOutputLayerCount());
+  {$IFDEF OpenCL}
+  MaxOpenCLSharedLayerCount := Max(MaxOpenCLSharedLayerCount,
+    UNet.OpenCLSharedOutputLayerCount());
+  {$ENDIF}
+end;
+
+procedure TTestNeuralPretrained.TestStableDiffusionShareHostOutputsImageIdentical;
+const
+  StepCount = 3;
+  CaseNames: array[0..3] of string = ('plain', 'DeepCache', 'tiled VAE',
+    'ControlNet');
+  // The kept pipeline's runs: plain, DeepCache 2, plain (case 0, 1, 0).
+  ToggleCases: array[0..2] of integer = (0, 1, 0);
+  Prompt = 'a red cube on a table';
+var
+  Pipelines: array[boolean] of TStableDiffusionPipeline;
+  Decoders: array[boolean] of TNNet;
+  DecoderConfig: TVaeDecoderConfig;
+  ControlNet: TStableDiffusionControlNet;
+  Probe: TSDSharedOutputsProbe;
+  ControlImage, Shared, Latent: TNNetVolume;
+  UnsharedImages: array[0..3] of TNNetVolume;
+  IsShared: boolean;
+  ImageSide, CasePos, RunPos: integer;
+begin
+  FSD15Oracle := LoadSD15Fixture('tiny_sd15_controlnet_io.json');
+  Pipelines[false] := nil;
+  Pipelines[true] := nil;
+  Decoders[false] := nil;
+  Decoders[true] := nil;
+  ControlNet := TStableDiffusionControlNet.Create(ExtractFileDir(
+    FixturePath('tiny_sd15_controlnet/config.json')));
+  Probe := TSDSharedOutputsProbe.Create();
+  ControlImage := TNNetVolume.Create;
+  Shared := TNNetVolume.Create;
+  Latent := TNNetVolume.Create(8, 8, 4);
+  for CasePos := 0 to High(UnsharedImages) do
+    UnsharedImages[CasePos] := TNNetVolume.Create;
+  try
+    LoadNestedOracleVolume(TJSONObject(FSD15Oracle).Arrays['control_image'],
+      false, ControlImage);
+    ControlImage.Mul(255);
+    ControlNet.SetControlImage(ControlImage);
+    ControlNet.ConditioningScale := 0.5;
+    ImageSide := TJSONObject(FSD15Oracle).Get('image_size', 0);
+    for CasePos := 0 to High(CaseNames) do
+    begin
+      for IsShared := false to true do
+      begin
+        FreeAndNil(Pipelines[IsShared]);
+        Pipelines[IsShared] := CreateSD15Pipeline();
+        Pipelines[IsShared].ShareHostOutputs := IsShared;
+        if CasePos = 1 then Pipelines[IsShared].DeepCacheInterval := 2;
+        if CasePos = 2 then
+          Pipelines[IsShared].VaeTileSize := ImageSide div 2;
+        if CasePos = 3 then Pipelines[IsShared].Conditioner := ControlNet;
+        Pipelines[IsShared].LoadComponents(ImageSide, ImageSide);
+      end;
+      if CasePos = 0 then Pipelines[true].Conditioner := Probe;
+      Pipelines[false].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        UnsharedImages[CasePos]);
+      // The second run starts from the activations the first released.
+      for RunPos := 0 to 1 do
+      begin
+        Probe.MaxSharedLayerCount := 0;
+        Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+          Shared);
+        AssertEquals(CaseNames[CasePos] + ' run ' + IntToStr(RunPos) +
+          ': shared equals unshared', 0,
+          MaxAbsVolumeDiff(Shared, UnsharedImages[CasePos]), 0);
+        if CasePos = 0 then
+          AssertTrue('plain run ' + IntToStr(RunPos) + ': UNet outputs shared',
+            Probe.MaxSharedLayerCount > 0);
+      end;
+    end;
+    // One kept pipeline switching DeepCache on and off between images.
+    FreeAndNil(Pipelines[true]);
+    Pipelines[true] := CreateSD15Pipeline();
+    Pipelines[true].ShareHostOutputs := true;
+    Pipelines[true].Conditioner := Probe;
+    Pipelines[true].LoadComponents(ImageSide, ImageSide);
+    for RunPos := 0 to High(ToggleCases) do
+    begin
+      CasePos := ToggleCases[RunPos];
+      if CasePos = 1 then Pipelines[true].DeepCacheInterval := 2
+      else Pipelines[true].DeepCacheInterval := 1;
+      Probe.MaxSharedLayerCount := 0;
+      Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        Shared);
+      AssertEquals('kept run ' + IntToStr(RunPos) + ' (' + CaseNames[CasePos] +
+        '): shared equals unshared', 0,
+        MaxAbsVolumeDiff(Shared, UnsharedImages[CasePos]), 0);
+      AssertEquals('kept run ' + IntToStr(RunPos) + ': UNet sharing on',
+        CasePos = 0, Probe.MaxSharedLayerCount > 0);
+    end;
+    DecoderConfig := ReadVaeDecoderConfigFromJSONFile(
+      FixturePath('tiny_sd15/vae/config.json'));
+    DecoderConfig.LatentGrid := Latent.SizeX;
+    RandSeed := 31;
+    Latent.RandomizeGaussian();
+    for IsShared := false to true do
+    begin
+      Decoders[IsShared] := BuildVaeDecoderFromSafeTensorsEx(
+        FixturePath('tiny_sd15/vae/diffusion_pytorch_model.safetensors'),
+        DecoderConfig, {pTrainable=}false, IsShared);
+      Decoders[IsShared].Compute(Latent);
+    end;
+    Decoders[false].GetOutput(UnsharedImages[0]);
+    Decoders[true].GetOutput(Shared);
+    AssertEquals('unshared decoder shares no output', 0,
+      Decoders[false].HostSharedOutputLayerCount());
+    AssertTrue('shared decoder shares outputs',
+      Decoders[true].HostSharedOutputLayerCount() > 0);
+    AssertEquals('decoder: shared equals unshared', 0,
+      MaxAbsVolumeDiff(Shared, UnsharedImages[0]), 0);
+  finally
+    Decoders[true].Free;
+    Decoders[false].Free;
+    for CasePos := 0 to High(UnsharedImages) do UnsharedImages[CasePos].Free;
+    Latent.Free;
+    Pipelines[true].Free;
+    Pipelines[false].Free;
+    Shared.Free;
+    ControlImage.Free;
+    Probe.Free;
+    ControlNet.Free;
+    FreeAndNil(FSD15Oracle);
+  end;
+end;
+
+procedure TTestNeuralPretrained.TestStableDiffusionShareOpenCLOutputsImageIdentical;
+{$IFDEF OpenCL}
+const
+  StepCount = 3;
+  ImageSide = 16;
+  CaseNames: array[0..2] of string = ('plain', 'DeepCache', 'high res');
+  // The kept shared pipeline's runs: plain, DeepCache 2, plain.
+  ToggleCases: array[0..2] of integer = (0, 1, 0);
+  Prompt = 'a red cube on a table';
+var
+  PlatformId: cl_platform_id;
+  DeviceId: cl_device_id;
+  Pipelines: array[boolean] of TStableDiffusionPipeline;
+  Probe: TSDSharedOutputsProbe;
+  Shared, VaeImage: TNNetVolume;
+  UnsharedImages: array[0..2] of TNNetVolume;
+  Latents: array[boolean] of TNNetVolume;
+  IsShared: boolean;
+  CasePos, RunPos: integer;
+
+  // Encodes VaeImage on the kept pipeline; its kept encoder shares as asked.
+  procedure CheckEncoder(Pipeline: TStableDiffusionPipeline;
+    IsEncoderShared: boolean; const Title: string);
+  begin
+    Pipeline.EncodeVaeImage(VaeImage, Latents[true]);
+    AssertEquals(Title + ': latents of shared equal unshared', 0,
+      MaxAbsVolumeDiff(Latents[true], Latents[false]), 0);
+    AssertEquals(Title + ': VAE encoder OpenCL sharing on', IsEncoderShared,
+      Pipeline.LoadedVaeEncoder.OpenCLSharedOutputLayerCount() > 0);
+  end;
+
+  procedure SetCase(Pipeline: TStableDiffusionPipeline; pCasePos: integer);
+  begin
+    if pCasePos = 1 then Pipeline.DeepCacheInterval := 2
+    else Pipeline.DeepCacheInterval := 1;
+    // The high res fix takes no Conditioner: that case runs unprobed.
+    if pCasePos = 2 then
+    begin
+      Pipeline.HighResScale := 2;
+      Pipeline.Conditioner := nil;
+    end
+    else
+    begin
+      Pipeline.HighResScale := 1;
+      Pipeline.Conditioner := Probe;
+    end;
+  end;
+{$ENDIF}
+begin
+  {$IFDEF OpenCL}
+  if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
+  begin
+    AssertTrue('no OpenCL device: SKIP', true);
+    Exit;
+  end;
+  Pipelines[false] := nil;
+  Pipelines[true] := nil;
+  Probe := TSDSharedOutputsProbe.Create();
+  Shared := TNNetVolume.Create;
+  VaeImage := TNNetVolume.Create(ImageSide, ImageSide, 3);
+  Latents[false] := TNNetVolume.Create;
+  Latents[true] := TNNetVolume.Create;
+  for CasePos := 0 to High(UnsharedImages) do
+    UnsharedImages[CasePos] := TNNetVolume.Create;
+  try
+    RandSeed := 11;
+    VaeImage.RandomizeGaussian();
+    VaeImage.Mul(0.3);
+    for IsShared := false to true do
+    begin
+      Pipelines[IsShared] := CreateSD15Pipeline();
+      Pipelines[IsShared].EnableOpenCL(PlatformId, DeviceId);
+      Pipelines[IsShared].ShareOpenCLOutputs := IsShared;
+      Pipelines[IsShared].LoadComponents(ImageSide, ImageSide);
+    end;
+    for CasePos := 0 to High(CaseNames) do
+    begin
+      SetCase(Pipelines[false], CasePos);
+      Probe.MaxOpenCLSharedLayerCount := 0;
+      Pipelines[false].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        UnsharedImages[CasePos]);
+      AssertEquals(CaseNames[CasePos] + ': unshared pipeline shares nothing',
+        0, Probe.MaxOpenCLSharedLayerCount);
+    end;
+    Pipelines[false].EncodeVaeImage(VaeImage, Latents[false]);
+    AssertEquals('unshared VAE encoder shares nothing', 0,
+      Pipelines[false].LoadedVaeEncoder.OpenCLSharedOutputLayerCount());
+    // Run by run on one kept pipeline: DeepCache rebuilds the UNet unshared.
+    for RunPos := 0 to High(ToggleCases) + 1 do
+    begin
+      if RunPos <= High(ToggleCases) then CasePos := ToggleCases[RunPos]
+      else CasePos := 2;
+      SetCase(Pipelines[true], CasePos);
+      Probe.MaxOpenCLSharedLayerCount := 0;
+      Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+        Shared);
+      AssertEquals('run ' + IntToStr(RunPos) + ' (' + CaseNames[CasePos] +
+        '): shared equals unshared', 0,
+        MaxAbsVolumeDiff(Shared, UnsharedImages[CasePos]), 0);
+      if CasePos <> 2 then
+        AssertEquals('run ' + IntToStr(RunPos) + ': UNet OpenCL sharing on',
+          CasePos = 0, Probe.MaxOpenCLSharedLayerCount > 0);
+      if CasePos = 0 then
+        AssertTrue('run ' + IntToStr(RunPos) + ': VAE decoder OpenCL sharing on',
+          Pipelines[true].LoadedVaeDecoder.OpenCLSharedOutputLayerCount() > 0);
+    end;
+    CheckEncoder(Pipelines[true], true, 'shared');
+    // Off on the kept pipeline: the UNet and both VAE nets are rebuilt unshared.
+    Pipelines[true].ShareOpenCLOutputs := false;
+    SetCase(Pipelines[true], 0);
+    Probe.MaxOpenCLSharedLayerCount := 0;
+    Pipelines[true].Generate(Prompt, ImageSide, ImageSide, StepCount, 7,
+      Shared);
+    AssertEquals('turned off: same image', 0,
+      MaxAbsVolumeDiff(Shared, UnsharedImages[0]), 0);
+    AssertEquals('turned off: UNet shares nothing', 0,
+      Probe.MaxOpenCLSharedLayerCount);
+    AssertEquals('turned off: VAE decoder shares nothing', 0,
+      Pipelines[true].LoadedVaeDecoder.OpenCLSharedOutputLayerCount());
+    CheckEncoder(Pipelines[true], false, 'turned off');
+  finally
+    Latents[true].Free;
+    Latents[false].Free;
+    VaeImage.Free;
+    for CasePos := 0 to High(UnsharedImages) do UnsharedImages[CasePos].Free;
+    Pipelines[true].Free;
+    Pipelines[false].Free;
+    Shared.Free;
+    Probe.Free;
+  end;
+  {$ENDIF}
 end;
 
 procedure TTestNeuralPretrained.TestStableDiffusionDeepCacheImg2Img;
@@ -61062,6 +61825,129 @@ begin
     Rgb.Free;
     NN.Free;
     Upscaler.Free;
+  end;
+end;
+
+// TiledNetCompute's OnTile reports every tile once, in order, and leaves the
+// output unchanged; an OnTile that raises frees the partial output (no leak).
+procedure TTestNeuralPretrained.TestTiledNetComputeTileEvent;
+const
+  cImageW = 200;
+  cImageH = 150;
+var
+  NN: TNNet;
+  Image, Plain, Reported, Padded: TNNetVolume;
+  Recorder: TTileEventRecorder;
+  i: integer;
+  HeapBefore: PtrUInt;
+  HasRaised: boolean;
+begin
+  NN := TNNet.Create;
+  NN.AddLayer(TNNetInput.Create(16, 16, 3));
+  NN.AddLayer(TNNetDeAvgPool.Create(2));
+  Image := TNNetVolume.Create(cImageW, cImageH, 3);
+  Plain := nil;
+  Reported := nil;
+  Padded := nil;
+  Recorder := TTileEventRecorder.Create;
+  try
+    for i := 0 to Image.Size - 1 do
+      Image.FData[i] := Sin(i * 0.37);
+    Plain := TiledNetCompute(NN, Image, 2, 3);
+    Reported := TiledNetCompute(NN, Image, 2, 3, nil, @Recorder.OnTile);
+    AssertTrue('tiles reported in order', Recorder.InOrder);
+    AssertTrue('several tiles', Recorder.Calls > 1);
+    AssertEquals('one call per tile', Recorder.LastCount, Recorder.Calls);
+    AssertEquals('same output', 0, Plain.SumDiff(Reported), 0);
+
+    Recorder.Free;
+    Recorder := TTileEventRecorder.Create;
+    Padded := PaddedTiledNetCompute(NN, Image, 1, 3, 2,
+      @Recorder.OnTile);
+    AssertEquals('padded: same output', 0, Plain.SumDiff(Padded), 0);
+    AssertEquals('padded: one call per tile', Recorder.LastCount,
+      Recorder.Calls);
+    FreeAndNil(Padded);
+    Image.ReSize(16, 16, 3);
+    Image.Fill(0.5);
+    Recorder.Free;
+    Recorder := TTileEventRecorder.Create;
+    Padded := PaddedTiledNetCompute(NN, Image, 1, 3, 2, @Recorder.OnTile);
+    AssertEquals('one whole-image call', 1, Recorder.Calls);
+    AssertEquals('whole image is tile 0 of 1', 1, Recorder.LastCount);
+
+    Image.ReSize(cImageW, cImageH, 3);
+    Image.Fill(0.25);
+    Recorder.Free;
+    Recorder := TTileEventRecorder.Create;
+    Recorder.RaiseAt := 1;
+    HeapBefore := GetFPCHeapStatus.CurrHeapUsed;
+    HasRaised := false;
+    try
+      TiledNetCompute(NN, Image, 2, 3, nil, @Recorder.OnTile).Free;
+    except
+      on E: Exception do HasRaised := true;
+    end;
+    AssertTrue('the event''s exception reaches the caller', HasRaised);
+    // The 400x300x3 output is ~1.4 MB: a leak of it shows in the heap in use.
+    AssertTrue('partial output freed: heap grew by ' +
+      IntToStr(PtrInt(GetFPCHeapStatus.CurrHeapUsed) - PtrInt(HeapBefore)),
+      PtrInt(GetFPCHeapStatus.CurrHeapUsed) - PtrInt(HeapBefore) <
+      cImageW * cImageH * 3 * csNeuralFloatSize);
+  finally
+    Recorder.Free;
+    Padded.Free;
+    Reported.Free;
+    Plain.Free;
+    Image.Free;
+    NN.Free;
+  end;
+end;
+
+// SplitColorAndAlpha + MergeColorAndResizedAlpha round-trip the colour and
+// resize alpha as ResizeImagePIL bilinear does.
+procedure TTestNeuralPretrained.TestSplitAndMergeColorAlpha;
+var
+  Image, Color, Alpha, AlphaReference, Merged: TNNetVolume;
+  PixelPos: integer;
+begin
+  Image := TNNetVolume.Create(5, 3, 4);
+  Color := TNNetVolume.Create;
+  Alpha := TNNetVolume.Create;
+  AlphaReference := TNNetVolume.Create;
+  Merged := TNNetVolume.Create;
+  try
+    for PixelPos := 0 to Image.Size - 1 do
+      Image.FData[PixelPos] := PixelPos;
+    SplitColorAndAlpha(Image, Color, Alpha);
+    AssertEquals('colour depth', 3, Color.Depth);
+    AssertEquals('alpha depth', 1, Alpha.Depth);
+    for PixelPos := 0 to 14 do
+    begin
+      AssertEquals('alpha', PixelPos * 4 + 3, Alpha.FData[PixelPos], 0);
+      AssertEquals('red', PixelPos * 4, Color.FData[PixelPos * 3], 0);
+      AssertEquals('blue', PixelPos * 4 + 2, Color.FData[PixelPos * 3 + 2], 0);
+    end;
+    MergeColorAndResizedAlpha(Color, Alpha, Merged);
+    AssertEquals('same size: round trip', 0, Merged.SumDiff(Image), 0);
+    Color.ReSize(10, 6, 3);
+    Color.Fill(0.5);
+    ResizeImagePIL(Alpha, AlphaReference, 10, 6, irfBilinear);
+    MergeColorAndResizedAlpha(Color, Alpha, Alpha);
+    AssertEquals('Dest may be Alpha: width', 10, Alpha.SizeX);
+    AssertEquals('depth', 4, Alpha.Depth);
+    for PixelPos := 0 to 59 do
+    begin
+      AssertEquals('colour kept', 0.5, Alpha.FData[PixelPos * 4 + 1], 0);
+      AssertEquals('alpha resized', AlphaReference.FData[PixelPos],
+        Alpha.FData[PixelPos * 4 + 3], 1e-6);
+    end;
+  finally
+    Merged.Free;
+    AlphaReference.Free;
+    Alpha.Free;
+    Color.Free;
+    Image.Free;
   end;
 end;
 

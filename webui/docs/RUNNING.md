@@ -1,0 +1,168 @@
+# Running the Web UI server
+
+How to start `WebUIServer` and what it keeps on disk: every command line
+option, the four engine settings the page can change, how the program stops,
+the data folder, and the notes for Windows. The build commands are in
+[`../README.md`](../README.md). Paths such as `server/` and `client/` are
+relative to the `webui/` folder.
+
+## Contents
+
+- [Command line options](#command-line-options)
+- [Engine settings](#engine-settings)
+- [Stopping the program](#stopping-the-program)
+- [Data folder](#data-folder)
+- [Windows](#windows)
+
+## Command line options
+
+```bash
+bin/x86_64-linux/bin/WebUIServer
+# Ready: open http://127.0.0.1:8090/ in a browser (Ctrl+C stops)
+```
+
+The `Ready` line comes only once the port is bound. When another program uses
+the port, the program stops with a sentence that says so and suggests
+`--port` with the next number.
+
+| Flag | Meaning |
+| --- | --- |
+| `--host ADDR` | Listen address. Default `127.0.0.1`. Any other address prints a warning at start: other computers can then use the program, and it has no login |
+| `--port N` | Listen port. Default `8090` (ChatServer uses 8080) |
+| `--checkpoint-dir DIR` | Checkpoint folder; calls `HubSetCacheDir`. Default: `HubGetCacheDir` (`NEURAL_API_HUB_CACHE`, else `$XDG_CACHE_HOME/neural-api/hub`, else `~/.cache/neural-api/hub`) |
+| `--data-dir DIR` | Folder for the results (settings live in the browser). Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
+| `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
+| `--catalogue PATH` | The model list ([`CATALOGUE.md`](CATALOGUE.md)): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
+| `--debug-endpoints` | Enables `POST /api/debug/job` ([`API.md`](API.md#debug)). Off by default |
+| `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
+| `--int4`, `--int8`, `--fp32` | Engine setting `precision`: weight storage of every chat model the program loads. Default `--int4` (ChatServer's default is `--int8`) |
+| `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 when the precision is fp32 |
+| `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
+| `--max-threads N` | CPU threads of a chat reply. Default: all |
+| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
+| `--prefill-window N` | Engine setting `prefill_window`: chat prompt tokens per prefill forward (below). 0, or 2 to 256. Default 16 |
+| `--prefill-tail-window T` | Engine setting `prefill_tail_window`: 0 (automatic), 1 (no tail twin), or 2 to N-1. Default 0 |
+| `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
+| `--test-chat-token-delay MS` | Test hook: every chat token and every prompt window waits MS milliseconds (0 to 10000), so Stop and Cancel can be checked on a tiny test model. Default 0 |
+| `--test-step-delay MS` | Test hook: a speech, music or image job waits MS milliseconds (0 to 10000) after each generation step, before each network the music session reads, and twice while it loads its checkpoint, so the loading panel, progress and Stop can be checked on a tiny test model. Default 0 |
+| `--test-music-frame-rate N` | Test hook: a music job decodes N EnCodec frames (1 to 100) per second of the length asked instead of the codec's frame rate, so the pico MusicGen fixtures (64 positions) stand in for MusicGen in UI checks. Default: off |
+| `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
+| `--help` | Usage |
+
+The chat flags of ChatServer that this program takes (`--kv-int8`,
+`--kv-fp32`, `--ctx`, `--max-threads`, `--gpu-platform`, `--gpu-device`;
+any other flag is refused as an unknown option) are parsed by
+`ParseChatServerArgs` too and are kept in
+`TWebUIOptions.ChatArgs`; every chat load parses them again with the engine
+settings in force (`WebUIChatLaunchOptions`).
+
+## Engine settings
+
+Four settings can be changed from the page (Chat settings, section "Speed
+and memory"; the Music and Image screens open the same section through the
+link "Speed and memory settings"): `precision`, `use_graphics_card`,
+`prefill_window` and `prefill_tail_window`. `server/uwebuisettings.pas`
+(`TWebUIEngineSettings`) holds them.
+
+**Start value**: a flag, else `<data>/engine-settings.json`, else the
+default (int4, graphics card on, 16, 0). A change from the page wins over a
+flag for the rest of the run and is saved; the next start uses the flag
+again. A file that is not JSON, has a version other than 1, an unknown field
+or a value outside its own range is ignored as a whole, with one `Warning:` line at
+start; the next change from the page writes it again. A tail window that
+does not fit the window in force at start goes back to 0. The file holds
+only the settings changed on the page: changing the window does not save
+the tail window a flag gave, and the reverse; a tail or window kept in the
+file from an earlier change that no longer fits is left out.
+
+**What they mean** (read from `neural/neuralchatengine.pas`):
+
+- `prefill_window` N: the engine reads the prompt N tokens per forward pass
+  on a width-N "twin" network that borrows the loaded weights (its own
+  activations, a second KV cache and a state copy cost memory); a family
+  that cannot borrow weights builds a full second copy instead. 0 = one
+  token per forward, no twin. 1 is not allowed. The value 16 is passed as
+  the engine's default (not typed), so it turns itself off without an error
+  when the context is 16 tokens or less or the family would need a full
+  second copy. Any other value is typed: on a family that cannot borrow the
+  weights the engine builds the full second copy (the checkpoint is read
+  twice and its weights are held twice; a notice says so, and there is no
+  tail twin), and a window that is not below the context stops the load. The
+  chat job then says "<name> could not be loaded with the Prefill window
+  under Speed and memory (<engine sentence>). Choose a smaller Prefill
+  window there, or use the defaults, then try again." (it recognises the
+  engine's sentence by its leading `--prefill-`).
+- `prefill_tail_window` T: a second twin of width T reads what the width-N
+  windows leave over; fewer than T tokens left go one at a time. 0 =
+  automatic (16 when that is below N, else none: with N=16 there is no tail
+  twin), 1 = none, otherwise 2 to N-1. With N=0 only 0 and 1 are allowed.
+- `precision`: weights of the chat model stored as int4, int8 or fp32. The
+  music and image models keep their own, set by the family's pipeline class
+  for every catalogue entry of that family: the Stable Diffusion family runs
+  an int8 UNet and text encoder, the Qwen-Image family an int4 transformer
+  and an int8 text encoder, and both run the image decoder in fp32; MusicGen
+  runs fp32.
+- `use_graphics_card`: OpenCL for chat, music and image.
+
+**When they apply**: all four are read when a chat model loads; only
+`use_graphics_card` when a music or image model loads; speech uses none. A
+change is accepted at once, also while a job runs: the running job keeps the
+settings it started with, and the next job that needs the model in memory
+unloads it and loads it again with the new settings through the usual
+`Unloaded <name>`, `Loading <name>` phases (`TWebUICheckpointSlot` keeps the
+settings each checkpoint was built with). A job reads the settings when it
+starts on the compute thread, never while another job runs.
+
+## Stopping the program
+
+Ctrl+C (SIGINT) or SIGTERM stops the program cleanly: the signal handler only
+sets a stop flag; within 250 ms the accept loop ends, then every job is
+cancelled, the server frees (waiting for its connection threads), and the job
+threads stop. A second Ctrl+C ends the program at once. SIGPIPE is ignored, so
+a browser that closes a connection mid-file cannot end the program.
+
+## Data folder
+
+| Path | Holds |
+| --- | --- |
+| `<data>/outputs/` | Generated files. The server creates it at start and serves it under `/files/` |
+| `<data>/outputs/<kind>/<id>.<ext>` | One output of kind `speech` (`.wav`), `music` (`.wav`), `image` (`.png`), `upscale` or `cutout` (`.png`, with its input `<id>.input.png`), or `transcript` (`.txt`) |
+| `<data>/outputs/<kind>/<id>.json` | Its sidecar: settings, checkpoint, time, size and the numbers the client shows |
+| `<data>/engine-settings.json` | The engine settings chosen on the page (above): `{"version": 1, "precision": "int8", "prefill_window": 32, "prefill_tail_window": 8}`, only the settings the page changed. Written to `engine-settings.json.tmp`, then renamed over the old file |
+| `<data>/added-models.json` | The chat models the user added from Hugging Face (see "Models the user adds" in [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face)), written the same way (`WriteFileReplacing` of `server/uwebuisettings.pas`) |
+| `<data>/uploads/<id>.png` | An image the page sent (`POST /api/uploads`), stored as an 8-bit RGB or RGBA PNG this server wrote. Never under `outputs/`, so `/files/` never serves it |
+
+`TWebUIOutputStore` (`server/uwebuioutputs.pas`) owns this folder. An id is
+`yyyymmdd-hhnnss-zzz` of the local time, with `-2`, `-3`, ... on a clash
+(only `a-z`, `0-9`, `-`; at most 64 characters). A job writes
+`<id>.<ext>.tmp`; publishing writes `<id>.json.tmp`, renames the file to
+`<id>.<ext>`, then the sidecar to `<id>.json`, so a listed output always has
+its file. `/files/` answers 404 for names ending in `.tmp` or `.part`, so the
+browser never receives a half-written file. A job that fails or is cancelled
+deletes its `.tmp` files. At start the server deletes every `*.tmp` left in
+the kind folders, then every file whose id has no `<id>.json` (the program
+stopped between the two renames), and prints how many.
+
+**Cap**: at most 200 outputs per kind (`csWebUIMaxOutputsPerKind`); the
+server never refuses to generate. Each publish deletes the oldest outputs of
+that kind beyond 200 (file and sidecar), but never the output it publishes
+(a clock that stepped back can sort it last). The Speak screen says so under
+its list. Delete keeps nothing else: there is no recycle bin.
+
+**Write errors**: an `EStreamError` or `EInOutError` while the job writes its
+file or while it publishes ends the job with "The output could not be written
+to <folder>. Free some disk space or check the folder's rights, then try
+again." `GenerateFailureText` is only for errors of the model.
+
+## Windows
+
+- The same `lazbuild` line builds `bin\x86_64-win64\bin\WebUIServer.exe`.
+- Model downloads use HTTPS. FPC 3.2.2 loads only the OpenSSL 1.1 libraries,
+  so put the x64 `libssl-1_1-x64.dll` and `libcrypto-1_1-x64.dll` next to the
+  exe or in a folder on `PATH`.
+- The RAM figures are not shown on Windows.
+- Ctrl+C asks the server to stop cleanly; a second Ctrl+C ends it at once.
+- `WebUIServer --selftest` reports some checks as `SKIP` on Windows (symbolic
+  links, `chmod`, RAM figures); a SKIP line is neither a pass nor a failure.
+- The Windows build was cross compiled from Linux, but it has not been run on
+  Windows yet.
