@@ -175,6 +175,10 @@ type
       AResponse: TFPHTTPConnectionResponse): boolean;
     // Borrows the uploads after a look that changes nothing; false after
     // sending 404 or 400, every upload left as it was.
+    // Sends 404 upload_unknown naming every upload of Attachments the store
+    // does not hold with its kind; true when it sent it.
+    function SendMissingUploads(const Attachments: TWebUIChatAttachments;
+      AResponse: TFPHTTPConnectionResponse): boolean;
     function BorrowAttachmentUploads(Entry: TWebUICheckpointEntry;
       var Attachments: TWebUIChatAttachments;
       AResponse: TFPHTTPConnectionResponse): boolean;
@@ -444,6 +448,20 @@ function AttachmentGoneText(Kind: TWebUIUploadKind): string;
 begin
   Result := Format('This %s is no longer on this computer. Add it again, or' +
     ' remove it from the message.', [csAttachmentNoun[Kind]]);
+end;
+
+// 404 upload_unknown with "uploads", the ids of MissingIds; the sentence names
+// the kind of the first one.
+procedure SendUploadsGone(AResponse: TFPHTTPConnectionResponse;
+  FirstKind: TWebUIUploadKind; const MissingIds: TStringArray);
+var
+  ErrorObject: TJSONObject;
+begin
+  ErrorObject := TJSONObject.Create(['message', AttachmentGoneText(FirstKind),
+    'type', 'invalid_request_error', 'code', 'upload_unknown']);
+  ErrorObject.Add('uploads', StringArrayJSON(MissingIds));
+  SendJSON(AResponse, 404, TJSONObject.Create(['error', ErrorObject]));
+  WriteLn('[error 404] ', AttachmentGoneText(FirstKind));
 end;
 
 // Image (W,H,4), 0..255, as RGB (W,H,3) laid over white (the model's
@@ -898,6 +916,7 @@ var
   Entry: TWebUICheckpointEntry;
   ModelId: string;
   Reply: TJSONObject;
+  Kinds: TStringArray;
 begin
   ModelId := '';
   if not PercentDecode(PathRest, ModelId) or (ModelId = '') then
@@ -914,8 +933,15 @@ begin
     Entry.SnapshotDir(0)));
   Reply.Add('reasoning_marks', ChatReasoningMarksJSON(LaunchOptions(),
     Entry.SnapshotDir(0)));
-  Reply.Add('attachments', StringArrayJSON(ChatAttachmentKindsOnDisk(
-    Entry.SnapshotDir(0))));
+  Kinds := ChatAttachmentKindsOnDisk(Entry.SnapshotDir(0));
+  Reply.Add('attachments', StringArrayJSON(Kinds));
+  if Length(Kinds) > 0 then
+    Reply.Add('attachment_limits', TJSONObject.Create([
+      'attachments_max', csWebUIChatMaxAttachments,
+      'sound_seconds_max', csWebUIChatMaxSoundSeconds,
+      'picture', UploadedImageLimitsJSON(),
+      'sound', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadBytes])]))
+  else Reply.Add('attachment_limits', TJSONNull.Create());
   SendJSON(AResponse, 200, Reply);
 end;
 
@@ -1053,6 +1079,29 @@ begin
   end;
 end;
 
+function TWebUIChatFeature.SendMissingUploads(
+  const Attachments: TWebUIChatAttachments;
+  AResponse: TFPHTTPConnectionResponse): boolean;
+var
+  Upload: TWebUIUpload;
+  MissingIds: TStringArray;
+  AttachmentPos, FirstMissingPos: integer;
+begin
+  MissingIds := nil;
+  FirstMissingPos := -1;
+  for AttachmentPos := 0 to High(Attachments) do
+    if not (FUploads.Find(Attachments[AttachmentPos].UploadId, Upload) and
+      (Upload.Kind = Attachments[AttachmentPos].Kind)) then
+    begin
+      if FirstMissingPos < 0 then FirstMissingPos := AttachmentPos;
+      SetLength(MissingIds, Length(MissingIds) + 1);
+      MissingIds[High(MissingIds)] := Attachments[AttachmentPos].UploadId;
+    end;
+  Result := FirstMissingPos >= 0;
+  if Result then
+    SendUploadsGone(AResponse, Attachments[FirstMissingPos].Kind, MissingIds);
+end;
+
 function TWebUIChatFeature.BorrowAttachmentUploads(Entry: TWebUICheckpointEntry;
   var Attachments: TWebUIChatAttachments;
   AResponse: TFPHTTPConnectionResponse): boolean;
@@ -1067,18 +1116,13 @@ begin
   if Length(Attachments) = 0 then exit;
   // First a look that changes nothing, so that every refusal leaves the
   // uploads waiting or held as they were.
+  if SendMissingUploads(Attachments, AResponse) then exit(false);
   SetLength(Kinds, Length(Attachments));
   for AttachmentPos := 0 to High(Attachments) do
   begin
     Kinds[AttachmentPos] := Attachments[AttachmentPos].Kind;
-    if not (FUploads.Find(Attachments[AttachmentPos].UploadId, Upload) and
-      (Upload.Kind = Attachments[AttachmentPos].Kind)) then
-    begin
-      SendError(AResponse, 404, AttachmentGoneText(
-        Attachments[AttachmentPos].Kind), 'upload_unknown');
-      exit(false);
-    end;
-    if (Upload.Kind = wukAudio) and (Upload.Audio.FrameCount >
+    if FUploads.Find(Attachments[AttachmentPos].UploadId, Upload) and
+      (Upload.Kind = wukAudio) and (Upload.Audio.FrameCount >
       int64(csWebUIChatMaxSoundSeconds) * Upload.Audio.SampleRate) then
     begin
       Seconds := (Upload.Audio.FrameCount + Upload.Audio.SampleRate - 1) div
@@ -1094,8 +1138,9 @@ begin
   if not FUploads.Borrow(AttachmentUploadIds(Attachments), Kinds, Uploads,
     MissingPos) then
   begin
-    SendError(AResponse, 404, AttachmentGoneText(
-      Attachments[MissingPos].Kind), 'upload_unknown');
+    if not SendMissingUploads(Attachments, AResponse) then
+      SendUploadsGone(AResponse, Attachments[MissingPos].Kind,
+        [Attachments[MissingPos].UploadId]);
     exit(false);
   end;
   for AttachmentPos := 0 to High(Attachments) do

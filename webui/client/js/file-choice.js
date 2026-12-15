@@ -21,6 +21,11 @@
     return BAD_NAME_CHARS.test(name) ? '' : name;
   }
 
+  // Only a dragged file is taken; dragged text still goes into a text box.
+  function isFileDrag(event) {
+    return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
+  }
+
   // config: see docs/CLIENT.md "File choice"; ids are <prefix>-drop, -file, -choose,
   // -choose-other, -choose-reason, -choice-name, -choice-size, -send-status.
   function createFileChoice(config) {
@@ -228,11 +233,6 @@
       choose(fileInput.files[0]);
       fileInput.value = '';
     });
-    // Only a dragged file is taken; dragged text still goes into a text box.
-    function isFileDrag(event) {
-      return Boolean(event.dataTransfer) && Array.prototype.indexOf.call(event.dataTransfer.types || [], 'Files') >= 0;
-    }
-
     // A file dropped anywhere on the screen is chosen; the drop area lights up meanwhile.
     ['dragenter', 'dragover'].forEach(function (eventName) {
       config.screen.addEventListener(eventName, function (event) {
@@ -295,4 +295,5 @@
   }
 
   webui.createFileChoice = createFileChoice;
+  webui.fileChoice = { displayName: displayName, isFileDrag: isFileDrag };
 })();

@@ -469,7 +469,13 @@ below). `"attachments"` lists what a message to this model may carry,
 `"image"` and/or `"audio"`, read from its files by the engine's own test
 (`ReadChatAttachmentConfig`: `model_type` `gemma4`, a `vision_config` /
 `audio_config` in `config.json`, and `model.safetensors`); `[]` for a text
-model. Same 404 / 400 / 409 as `/api/chat/load`.
+model. `"attachment_limits"` goes with a non-empty `attachments` (null
+otherwise): `{"attachments_max": 10, "sound_seconds_max": 30, "picture":
+{"side_max": 4096, "pixels_max": 4194304, "upload_bytes_max": 33554432},
+"sound": {"upload_bytes_max": 33554432}}` (`csWebUIChatMaxAttachments`,
+`csWebUIChatMaxSoundSeconds`, and the upload limits of `POST /api/uploads`
+from `UploadedImageLimitsJSON` and `csWebUIMaxUploadBytes`); the page checks a
+file against them before it uploads it. Same 404 / 400 / 409 as `/api/chat/load`.
 
 ### `POST /api/chat/stop`
 
@@ -521,8 +527,9 @@ starts with `<|channel>thought\n...<channel|>`, then the answer
 (`"reasoning_marks"` names the two marks). The web UI never asks Gemma 4 to
 think (it sends no reasoning effort, and the engine's default for the Gemma 4
 format is off), so its replies normally carry no such block; the engine keeps
-the marks in the reply text when the model writes them, so that the next
-turn's template can cut the block from the history.
+the marks in the reply text when the model writes them (an outside client's
+next turn may send them back: the template cuts the block). The page shows
+every block under "Reasoning" and sends back only the answer.
 
 ### Pictures and sounds in a chat message
 
@@ -597,7 +604,7 @@ effect after that part.
 | 400 `too_many_attachments` | More than `csWebUIChatMaxAttachments` (10) parts in all the messages | "This conversation carries 11 pictures and sounds; one message with its history may carry at most 10. Start a new conversation to send more." |
 | 400 `attachments_not_supported` | The model's files show no tower (or, at reply time, its tokenizer cannot write the markers) | "<name> cannot read pictures or sounds. Remove them from the message, or choose a model that can read them." |
 | 400 `attachment_kind_not_supported` | A sound to a model with a vision tower only (or a picture to one with an audio tower only) | "<name> cannot read sounds. Remove the sounds from the message, or choose a model that can read sounds." |
-| 404 `upload_unknown` | An id the store does not hold, waiting or held (deleted, taken by another screen, pushed out by a cap, the server restarted), or an id of the other kind | "This picture is no longer on this computer. Add it again, or remove it from the message." ("sound" for a sound part) |
+| 404 `upload_unknown` | An id the store does not hold, waiting or held (deleted, taken by another screen, pushed out by a cap, the server restarted), or an id of the other kind | "This picture is no longer on this computer. Add it again, or remove it from the message." ("sound" when the first missing part is a sound). The error object adds `"uploads": ["<id>", ...]`, every id of the request that is missing, so the page marks exactly those (written by `SendUploadsGone`; also when `Borrow` misses an upload removed after the look) |
 | 400 `sound_too_long` | A sound longer than `csWebUIChatMaxSoundSeconds` (30 s: Gemma 4 hears the first 30 s only) | "This sound is 31 seconds long; <name> reads at most 30 seconds of a sound. Send a shorter sound." |
 | 400 `context_length_exceeded` | The conversation does not fit the model's context (text requests too) | "This conversation with its pictures and sounds is longer than <name> can read at once. Start a new conversation, or remove a picture or sound." (without attachments: "This conversation is longer than <name> can read at once. Start a new conversation, or send a shorter message.") |
 | 400 `attachments_not_read` | The engine refused the attachments while building the prompt | "<name> could not read the pictures and sounds of this conversation. Remove them, or start a new conversation." |
@@ -622,7 +629,8 @@ history: the model would no longer see the picture, and the prompt cache
 would be read again from that point. A conversation may therefore carry at
 most 10 pictures and sounds in all.
 
-**What the page must do** (the page itself is a later step):
+**What the page must do** (`client/js/chat.js` does it; see
+[`../DESIGN.md`](../DESIGN.md) "Pictures and sounds in a message"):
 
 1. Read `attachments` from `GET /api/chat/defaults/<id>` when a chat model is
    chosen; offer "Add a picture" when it holds `"image"` and "Add a sound" when
@@ -642,11 +650,14 @@ most 10 pictures and sounds in all.
    conversation, and for an attachment removed from a message before it is
    sent.
 6. Show the refusals above with their sentences. On `upload_unknown` (for
-   example after a server restart) show the thumbnail with that sentence and
-   let the user add the file again or remove it from the message.
+   example after a server restart) mark the attachments its `uploads` names,
+   show the thumbnail with that sentence and let the user add the file again
+   or remove it from the message.
 7. For a model with `reasoning_marks`, show a `<|channel>thought ...
-   <channel|>` block like the Qwen reasoning (or hide it), and send the reply
-   back unchanged in the history.
+   <channel|>` block like the Qwen reasoning (or hide it), and send only the
+   answer (the reply without its thinking blocks) back in the history, as for
+   any other model; the template would cut the blocks anyway, and another
+   model reading the history later must not see them.
 8. Optionally show `attachments_encoded` / `attachment_ms` of the reply's job
    (found by `request_id`) in the usage line, for example "1 picture read in
    10.5 s".

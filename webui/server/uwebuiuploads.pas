@@ -240,6 +240,8 @@ function CheckUploadedWav(Bytes: PByte; ByteCount: int64;
   MaxSeconds: integer): TWebUIWavInfo;
 // An image: {"id", "width", "height", "bytes", "format", "has_alpha"}; a
 // sound: {"id", "bytes", "format", "sample_rate", "channels", "duration_seconds"}.
+// {"side_max", "pixels_max", "upload_bytes_max"}: the picture POST /api/uploads takes.
+function UploadedImageLimitsJSON(): TJSONObject;
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
 // Seconds as "1 minute 5 seconds", "45 seconds", "10 minutes".
 function SpokenDuration(Seconds: int64): string;
@@ -1085,6 +1087,13 @@ begin
     for X := 0 to Image.Width - 1 do
       if Image.Colors[X, Y].Alpha <> alphaOpaque then Exit(true);
   Result := false;
+end;
+
+function UploadedImageLimitsJSON(): TJSONObject;
+begin
+  Result := TJSONObject.Create(['side_max', csWebUIMaxUploadSide,
+    'pixels_max', csWebUIMaxUploadPixels,
+    'upload_bytes_max', csWebUIMaxUploadBytes]);
 end;
 
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;

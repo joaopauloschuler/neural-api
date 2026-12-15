@@ -11,7 +11,8 @@ the models it needs from Hugging Face and has no login: by default it listens on
 
 - **Chat**: talk with a chat model (Qwen2.5, Qwen3, Qwen3.5, Gemma 4, SmolLM2,
   TinyLlama and others); the reply appears as it is written, and the
-  conversations stay in the browser.
+  conversations stay in the browser. With Gemma 4 E2B or E4B a message can
+  carry pictures and sounds (add, drop or paste them).
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - **Music**: a clip of 5 to 30 seconds from a description, with MusicGen.
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
@@ -133,10 +134,11 @@ another address on a network you do not trust. The details are in
 - Only chat models can be added from Hugging Face, in the Transformers layout
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
-- Pictures and sounds in Chat: the server takes them for Gemma 4 E2B and E4B
-  (uploads named in the message; a sound of at most 30 seconds, at most 10
-  in a conversation), but the page does not offer them yet; other chat
-  models are text only.
+- Pictures and sounds in Chat: only Gemma 4 E2B and E4B read them; a sound
+  of at most 30 seconds, at most 10 in a conversation. The program keeps a
+  conversation's files until the conversation is deleted, the program stops,
+  or the limit of kept files pushes out the least recently used; then the
+  page asks to add them again. Other chat models are text only.
 - An image sent to Image Enlarge or to be edited may have at most 4,096
   pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - The memory figures on the page are estimates. The program never refuses a

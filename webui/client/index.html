@@ -39,6 +39,7 @@
   <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="icon-enlarge" viewBox="0 0 24 24"><rect x="3" y="11" width="10" height="10" rx="1"/><path d="M14 3h7v7"/><path d="M21 3l-8 8"/></symbol>
   <symbol id="icon-microphone" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></symbol>
+  <symbol id="icon-attach" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5L10 17.5a2 2 0 0 1-3-3l7.5-7.5"/></symbol>
   <symbol id="icon-reuse" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5"/><path d="M19 3v4h-4"/><path d="M12 9v6"/><path d="M9 12h6"/><path d="M20 12a8 8 0 0 1-14 5"/></symbol>
 </svg>
 
@@ -240,7 +241,13 @@
           <div class="chat-column">
             <div class="alert alert-warning memory-warning" id="chat-memory-warning" hidden></div>
             <p class="swap-note" id="chat-swap-note" hidden></p>
+            <ul class="chat-attachments" id="chat-attachments" aria-label="Pictures and sounds to send" hidden></ul>
+            <div class="form-error" id="chat-attach-error" role="alert"></div>
             <div class="chat-composer-row">
+              <button type="button" class="btn btn-outline-secondary chat-attach-button" id="chat-attach" aria-describedby="chat-attach-reason" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-attach"/></svg><span class="visually-hidden" id="chat-attach-label">Add a picture or sound</span>
+              </button>
+              <input type="file" id="chat-attach-file" hidden>
               <label class="visually-hidden" for="chat-input">Message</label>
               <textarea class="form-control" id="chat-input" rows="1" placeholder="Type a message (Enter sends, Shift+Enter starts a new line)" aria-describedby="chat-send-reason"></textarea>
               <button type="submit" class="btn btn-primary" id="chat-send" data-show-in="missing downloading ready failed" disabled aria-describedby="chat-send-reason">
@@ -251,6 +258,7 @@
               </button>
             </div>
             <div class="disabled-reason" id="chat-send-reason" data-show-in="missing downloading ready failed"></div>
+            <div class="disabled-reason" id="chat-attach-reason"></div>
           </div>
         </form>
       </div>
@@ -1212,6 +1220,8 @@
 <template id="tpl-chat-message-user">
   <article class="chat-message chat-message-user" data-message-id="" data-state="done">
     <h3 class="visually-hidden">You</h3>
+    <ul class="chat-attachments chat-message-attachments" data-field="attachments" aria-label="Pictures and sounds" hidden></ul>
+    <p class="chat-message-note" data-field="attachments-note" hidden></p>
     <div class="chat-message-text" data-field="text" data-show-when="done"></div>
     <form class="chat-message-edit" data-show-when="editing">
       <textarea class="form-control" data-field="edit-input" rows="3" aria-label="Edit your message"></textarea>
@@ -1225,6 +1235,25 @@
       <button type="button" class="text-button" data-action="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
     </div>
   </article>
+</template>
+
+<template id="tpl-chat-attachment">
+  <li class="chat-attachment" data-attachment-state="ready">
+    <img class="chat-attachment-thumbnail" data-field="thumbnail" alt="" hidden>
+    <span class="chat-attachment-icon" data-field="icon" aria-hidden="true"><svg class="icon"><use href="#icon-image"/></svg></span>
+    <span class="chat-attachment-text">
+      <span class="chat-attachment-name" data-field="name"></span>
+      <span class="chat-attachment-detail" data-field="detail"></span>
+    </span>
+    <button type="button" class="icon-button chat-attachment-remove" data-action="remove-attachment" hidden><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+    <div class="chat-attachment-gone" data-field="gone" hidden>
+      <span data-field="gone-text"></span>
+      <span class="chat-attachment-gone-actions">
+        <button type="button" class="text-button" data-action="attachment-again">Add it again</button>
+        <button type="button" class="text-button" data-action="attachment-drop">Remove it from the message</button>
+      </span>
+    </div>
+  </li>
 </template>
 
 <template id="tpl-chat-message-assistant">
@@ -1343,13 +1372,14 @@
 <script src="vendor/dompurify-3.5.1/purify.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/highlight.min.js"></script>
 <script src="vendor/highlightjs-11.12.0/languages/delphi.min.js"></script>
+<script src="js/file-choice.js"></script>
+<script src="js/image-choice.js"></script>
+<script src="js/sound-file.js"></script>
 <script src="js/chat.js"></script>
 <script src="js/engine-settings.js"></script>
 <script src="js/taskscreen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
-<script src="js/file-choice.js"></script>
-<script src="js/image-choice.js"></script>
 <script src="js/image.js"></script>
 <script src="js/enlarge.js"></script>
 <script src="js/transcribe.js"></script>

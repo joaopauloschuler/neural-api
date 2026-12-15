@@ -4576,6 +4576,15 @@ function RunWebUISelfTest(): integer;
         (Reply.Find('reasoning_marks') is TJSONNull),
         'chat: GET /api/chat/defaults of the pico Gemma 4 reads "attachments"' +
         ' from its files: ' + Body);
+      Check((Reply <> nil) and (Reply.Find('attachment_limits') is TJSONObject) and
+        (Reply.Objects['attachment_limits'].Get('attachments_max', 0) =
+        csWebUIChatMaxAttachments) and
+        (Reply.Objects['attachment_limits'].Get('sound_seconds_max', 0) =
+        csWebUIChatMaxSoundSeconds) and
+        (Pos('"picture" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432 }', Body) > 0),
+        'chat: GET /api/chat/defaults gives the "attachment_limits" of a model' +
+        ' that reads pictures and sounds: ' + Body);
       FreeAndNil(Reply);
       Body := HttpCall('GET', BaseURL + '/api/chat/defaults/tiny-mm-vision', '',
         Code, Headers);
@@ -4618,14 +4627,16 @@ function RunWebUISelfTest(): integer;
         'chat: 11 attachments are 400 too_many_attachments: ' + Body);
       Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
         UploadPart('image_upload', PictureId) + UploadPart('audio_upload',
-        SoundId) + UploadPart('image_upload', 'nope')));
+        SoundId) + UploadPart('image_upload', 'nope') +
+        UploadPart('audio_upload', 'nope2')));
       Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and
+        (Pos('"uploads" : ["nope", "nope2"]', Body) > 0) and
         (Pos('This picture is no longer on this computer. Add it again, or' +
         ' remove it from the message.', Body) > 0) and
         IsUploadFile(PictureId, '.png') and IsUploadFile(SoundId, '.wav') and
         (Uploads.WaitingCount() = 2) and (Uploads.HeldCount() = 0),
-        'chat: an unknown upload is 404 upload_unknown and the other uploads' +
-        ' stay waiting: ' + Body);
+        'chat: unknown uploads are 404 upload_unknown naming them all, and the' +
+        ' other uploads stay waiting: ' + Body);
       Body := PostJSON('/v1/chat/completions', AttachmentBody('tiny-mm',
         UploadPart('audio_upload', PictureId)));
       Check((Code = 404) and (Pos('"upload_unknown"', Body) > 0) and

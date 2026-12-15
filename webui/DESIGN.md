@@ -20,8 +20,9 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge and Transcribe (`webui.createTaskScreen`), and those five screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
-| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge and Image edit; see `docs/CLIENT.md` "Picture choice" |
+| `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -69,6 +70,7 @@ The item id goes in the attribute named in the table.
 | `tpl-checkpoint-variant` | `#checkpoint-pane-variants` | `data-checkpoint-id` |
 | `tpl-conversation-row` | `#chat-conversation-list` | `data-conversation-id` |
 | `tpl-chat-message-user`, `tpl-chat-message-assistant` | `#chat-messages` | `data-message-id` |
+| `tpl-chat-attachment` | `#chat-attachments` (a card to send), a user message's `data-field="attachments"` | `data-attachment-pos` in a message |
 | `tpl-code-block` | replaces each `<pre>` the Markdown library emits inside `.markdown-body` | none |
 | `tpl-clip-row` | `#speak-clip-list`, `#music-clip-list` | `data-clip-id` |
 | `tpl-image-card` | `#image-gallery` | `data-image-id` |
@@ -91,7 +93,7 @@ A disabled submit button always has a sentence in its reason element
 `#image-submit-reason`, `#enlarge-submit-reason`, `#transcribe-submit-reason`; "Copy text" has
 `#transcribe-copy-reason`, "Enlarge again" has
 `#enlarge-again-reason`, the two "Edit" buttons of a result `#image-edit-reason`
-and `#enlarge-edit-reason`). Empty the reason element when the button is enabled.
+and `#enlarge-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -312,45 +314,97 @@ apply to every conversation (`localStorage` keys
 `webui.chat.conversation.v1.<id>`, one per conversation, and
 `webui.chat.settings.v1`).
 
-### Pictures and sounds in a message (planned)
+### Pictures and sounds in a message
 
-The server part is done
-([`docs/API.md`](docs/API.md#pictures-and-sounds-in-a-chat-message)); the page
-part is not built yet. Planned words and behaviour, simplest first:
+The server part is [`docs/API.md`](docs/API.md#pictures-and-sounds-in-a-chat-message);
+the page part is in `chat.js`. Nothing of it shows while the chosen model
+reads neither pictures nor sounds (`attachments` of `GET /api/chat/defaults/<id>`
+is `[]`): the Chat screen is then as above.
 
-- One button beside the message box, shown only when the chosen model reads
-  pictures or sounds (`attachments` of `GET /api/chat/defaults/<id>`): "Add a
-  picture" (pictures only), "Add a sound" (sounds only), or "Add a picture or
-  sound" (both; Gemma 4). Dropping or pasting a file into the message box does
-  the same. For any other model the button is not there; a file dropped then
-  gets "<Model> cannot read pictures or sounds. Choose Gemma 4 E2B in the model
-  list to ask about a picture or a sound."
-- An added file shows above the box as a small card: the picture's thumbnail,
-  or "Sound · 0:08"; a "Remove" button (×, `aria-label` "Remove <name>") on
-  each. The file is uploaded when it is added; Remove deletes the upload
-  (`DELETE /api/uploads/<id>`). The message keeps the card in the
-  conversation after it is sent: the page stores the upload id and the small
-  thumbnail (or name and length) with the conversation, never the file, and
-  later turns name the same id; deleting the conversation deletes its uploads.
-- The server holds a conversation's files until then, or until a restart (or
-  more than 40 files or 512 MB in all chats push out the least recently used).
-  A card whose file is gone shows the server's sentence: "This picture is no
-  longer on this computer. Add it again, or remove it from the message."
+| Element | Shows / sends |
+| --- | --- |
+| `#chat-attach` | Icon button (paper clip) left of the message box, `hidden` unless the model reads pictures or sounds. Its label (`#chat-attach-label`, also its `title`): "Add a picture or sound" (Gemma 4), "Add a picture", "Add a sound". Opens the hidden `#chat-attach-file` (`multiple`; `accept` `image/*` and/or `audio/*,video/*`). Disabled at 10 pictures and sounds in the conversation (sent ones and cards together) with `#chat-attach-reason`: "This conversation holds 10 pictures and sounds, the most a model reads at once. Start a new conversation to add more." |
+| Drop, paste | A file dropped anywhere on the conversation or the message box is added (`#chat-scroll` gets `data-drop-over="true"`, a dashed primary outline, while a file is dragged over it; dragged text still goes into the box). A picture or sound pasted into `#chat-input` is added; a paste whose clipboard also holds text stays a text paste |
+| `#chat-attachments` | `ul` "Pictures and sounds to send" above the box: one card (`tpl-chat-attachment`) per added file, `hidden` while empty. The cards belong to the open conversation: opening another one, "New chat" or deleting it removes them and deletes their uploads ("The pictures and sounds that were not sent were removed." is announced); leaving the page deletes the uploads of cards never sent (best effort). A card: the thumbnail (a picture) or a note icon (a sound), the file name, the line "Reading…" / "Sending…" while the page reads and uploads it, "Sound · 0:08" for a sound once sent; and Remove (×, `aria-label` "Remove <name>"). `data-attachment-state` `sending` / `ready` / `gone` |
+| `#chat-attach-error` | `role="alert"` under the cards: a file the page refused, "<name>: " and the sentence; emptied by the next accepted file and by Send |
+
+- **Adding.** Each file is read in the page, checked and uploaded once, when it
+  is added (one upload at a time), checked against `attachment_limits` of
+  the defaults reply (while that reply is on its way a file gets "Wait until
+  the model's details have been read, then add the file again."): a picture by
+  the picture choice's shared functions (`POST /api/uploads`, PNG and JPEG as
+  they are, other formats as PNG; the upload limits: "This image is 4100 × 8 pixels; a side may be at most
+  4,096 pixels. …", "… more than the 4,194,304 pixels (2048 × 2048) this
+  program takes. …", "This file is larger than 32 MB; this program takes files
+  up to that size. …"), a sound by Transcribe's (decoded, 16 kHz mono 16-bit
+  WAV to `POST /api/uploads/audio`). A sound longer than `sound_seconds_max` (30) is refused
+  before any upload, because the model hears only 30 seconds: "This sound is
+  0:31 long; Gemma 4 E2B reads at most 30 seconds. Choose a shorter sound." A
+  kind the model does not read: "Gemma 4 E2B cannot read sounds. Choose a
+  picture file instead."; any file while it reads neither: "Qwen2.5 0.5B
+  cannot read pictures or sounds. Choose Gemma 4 E2B in the model list to ask
+  about a picture or a sound." ("Download Gemma 4 E2B on the Models screen …"
+  when no such model is on this computer). Announced: "Sending <name>…",
+  "<name> was added.", "<name> was removed."; a refusal through the alert.
+- **Remove** on a card deletes its upload (`DELETE /api/uploads/<id>`; one still
+  on its way is deleted when it arrives); the focus goes to the next card's
+  Remove, else the message box.
+- **Send** waits, with `#chat-send-reason`, in this order: "Wait until the
+  picture has been sent." ("the sound has", "the pictures and sounds have")
+  while a card or an "Add it again" is read or sent; "A picture of this
+  conversation is no longer on this computer. Add it again, or remove it from
+  its message."; the 10-files sentence above when the conversation and the
+  cards together would carry more than `attachments_max`; "<Model> cannot read
+  pictures. Choose a model that can read them, or start a new chat." when the
+  conversation or a card holds a kind the chosen model does not read. The
+  message still needs text: with cards and an empty box the reason is "Type a
+  question about the picture." ("the sound", "the pictures and sounds").
+  Regenerate and "Send again" of an edited message obey the same reasons
+  (without the cards'), shown in `#chat-attach-error`.
+- **The message.** Send puts one `image_upload` / `audio_upload` part per card,
+  in card order, before the text part. The conversation keeps per attachment
+  only `{kind, upload, name}` plus a thumbnail (a JPEG `data:` URL, at most 96
+  px on the long side, a few KB) for a picture or `seconds` for a sound, never
+  the file. The sent message shows its cards above its text (`data-field=
+  "attachments"`, no Remove). Every later turn sends the same ids again in the
+  history; nothing is uploaded again.
+- **Storage full.** When `localStorage` refuses a conversation, the page drops
+  the thumbnails of that conversation, then of the others, and saves again; a
+  card without a thumbnail shows the picture icon. The ids are never dropped;
+  only when that is not enough does "This conversation was not saved." show.
+- **Lost files.** The server holds a conversation's files until it is deleted,
+  a restart, or the held cap (40 files or 512 MB in all chats, least recently
+  used first). On 404 `upload_unknown` the reply fails with the server's
+  sentence, and exactly the attachments its `uploads` names show the
+  sentence of their kind on their card ("This picture is no longer on this
+  computer. Add it again, or remove it from the message.",
+  `data-attachment-state="gone"`, a red border; stored as `isGone`) with two
+  buttons: "Add it again" (`aria-label` "Add <name> again"; the file choice
+  takes only the same kind, another kind is refused with "This message held a
+  picture. Choose a picture file."; the chosen file is checked and uploaded
+  like a new card; its id, name and thumbnail replace the old ones in that
+  message, "Sending…" meanwhile; the focus then goes to the message box) and
+  "Remove it from the message" (`aria-label` "Remove <name> from the
+  message"). The history changes only by the user's choice, and the message
+  says so when an answer follows it: "red-circle.png was added again; the
+  answer below was written before." / "A picture was removed; the answer
+  below was written with it." (`data-field="attachments-note"`, kept with the
+  message). Regenerate then sends again. Both wait while a reply runs; when
+  the message has gone meanwhile (Edit, another tab) the new upload is
+  deleted and nothing changes.
+- **Deleting** a conversation sends `DELETE /api/uploads/<id>` for each of its
+  attachments (no message on failure). Edit keeps the edited message's
+  pictures and sounds (only its text changes) and deletes the uploads of the
+  messages it cuts after it; Regenerate keeps the question's. "Reset chat
+  storage" cannot read the conversations, so it deletes no uploads (a restart
+  of the program does).
+- **Usage line.** After a reply, the page reads the reply's job (`GET
+  /api/jobs`, by `request_id`) and adds "1 picture read in 10.8 s" ("2
+  sounds", "3 pictures and sounds") when `attachments_encoded` is above 0;
+  nothing when it is 0 (pictures read for an earlier turn).
 - Stop cannot act while the model's picture and sound reader loads the first
   time, nor while one picture or sound is being read: the reply stops right
   after it.
-- A sound longer than 30 seconds is refused at once on the page: "This sound
-  is 0:45 long; Gemma 4 E2B reads at most 30 seconds. Choose a shorter sound."
-- At most 10 pictures and sounds in one conversation: the button is disabled
-  with the reason "This conversation holds 10 pictures and sounds, the most a
-  model reads at once. Start a new conversation to add more."
-- While a file is still being sent when the user presses Send, Send shows
-  "Sending the picture…"; the reply's progress then reads "Looking at the picture" /
-  "Listening to the sound" until the first word, as "Reading the message"
-  does for text.
-- The stats line under a reply adds "1 picture read in 10.5 s" when the job
-  reports `attachments_encoded` above 0; nothing when it is 0 (an earlier
-  picture the model had already read).
 - No size, token or format words outside Advanced and the stats line; the
   server's sentences are shown as they come.
 
@@ -870,11 +924,13 @@ screen opens from another screen, not on a move inside it.
 - Download progress: fraction, bytes done and total, current file name, file i of n, ETA.
 - Load progress: one phase line at a time, including the name of the checkpoint the server unloaded.
 - Process RAM in use and total RAM; checkpoint folder path, bytes used, bytes free.
-- Per chat reply: token count and tokens per second (the usage chunk). For a
-  model whose defaults say `"reasoning": true`, the client splits a leading
-  reasoning section from the answer at the first `</think>` outside a fenced
-  code block (an opening `<think>` is optional, because Qwen thinking
-  templates put it in the prompt).
+- Per chat reply: token count and tokens per second (the usage chunk). The
+  client splits a leading thinking block from the answer, shown under
+  "Reasoning": for a model whose defaults say `"reasoning": true` at the first
+  `</think>` outside a fenced code block (an opening `<think>` is optional,
+  because Qwen thinking templates put it in the prompt); for a model with
+  `"reasoning_marks"` (Gemma 4) a reply that starts with the start mark, the
+  channel word "thought" dropped, up to the end mark.
 - Add a model from Hugging Face (chat only; `webui/docs/API.md`, "Models", has the examples and every
   sentence; `webui/docs/CATALOGUE.md`, "Models the user adds", the rules). The dialog asks for one
   text, the model name or the address of its Hugging Face page, and sends it

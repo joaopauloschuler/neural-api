@@ -2,8 +2,8 @@
 
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
-Speed and memory, the shared task screen component, the shared file choice
-and picture choice, and the Speak, Image, Music, Image Enlarge and Transcribe screens. What the page shows and its wording are in
+Speed and memory, the shared task screen component, the shared file choice,
+picture choice and sound file, and the Speak, Image, Music, Image Enlarge and Transcribe screens. What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
 folder.
@@ -25,6 +25,7 @@ folder.
 - [Transcribe](#transcribe)
 - [File choice (`client/js/file-choice.js`)](#file-choice-clientjsfile-choicejs)
 - [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
+- [Sound file (`client/js/sound-file.js`)](#sound-file-clientjssound-filejs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -182,14 +183,17 @@ estimate: an added model reads "Memory use not known".
 ## Chat
 
 `client/js/chat.js` (loaded after the vendored marked, DOMPurify and
-highlight.js) runs the Chat screen:
+highlight.js, and after `file-choice.js`, `image-choice.js` and
+`sound-file.js`, whose shared functions it uses) runs the Chat screen:
 
 | Part | Does |
 | --- | --- |
-| Conversations | One `localStorage` key per conversation, `webui.chat.conversation.v1.<id>` (`{id, title, isTitleSet, systemPrompt, createdMs, updatedMs, messages: [{id, role, text, state, error, tokenCount, tokensPerSecond, model, hasReasoning}]}`), and `webui.chat.open.v1` (the conversation open last). Each conversation and message is checked on load: bad messages are dropped, bad fields repaired, unreadable conversations removed. A reply saved while `streaming` (the partial text is saved every 3 s) loads as `stopped`. Another tab's change arrives through the `storage` event and replaces that conversation here, except the one this tab is writing a reply into. Newest first; title from the first user message until renamed. A full storage shows "This conversation was not saved." in `#chat-error`; a start-up that cannot read storage shows "The saved chats could not be read." with a "Reset chat storage" button |
-| Sending | `POST /api/chat/load` first (screen state `loading`; the panel shows, while the load waits behind another task, "Starts after <title> (about 40 s left)" in `#chat-loading-wait`, then at most 4 plain lines made from the job's `phases`, "Reading the model files", "Preparing memory", ..., the time so far in `#chat-loading-elapsed`, and the engine's own lines under Details), then `fetch('/v1/chat/completions')` with `stream: true`, `stream_options.include_usage` and a new `request_id`, read with a stream reader that splits `data:` lines across chunks. The reply's job carries the `request_id` in `result`, so `chat.js` finds it in `webui.jobs`: while it is queued the reply reads "Waiting for <title> to finish"; while it loads the model again (another task took it out of memory) the loading panel shows its phases. The load and reply jobs are `follow`ed, so Activity does not announce them again. Stop sends `POST /api/chat/stop` with that `request_id`, aborts the fetch and cancels a running load job; the reply ends `stopped` with its partial text and Regenerate. The history sent leaves out a question whose reply has no answer text (stopped before any, reasoning only, or failed), so user and assistant turns alternate. `context_length_exceeded` and `request_too_large` show "This conversation is longer than the model can read. ..." |
+| Conversations | One `localStorage` key per conversation, `webui.chat.conversation.v1.<id>` (`{id, title, isTitleSet, systemPrompt, createdMs, updatedMs, messages: [{id, role, text, attachments, state, error, tokenCount, tokensPerSecond, attachmentText, model, hasReasoning, reasoningMarks}]}`; a user message's `attachments` are `[{kind, upload, name, thumbnail, seconds, isGone}]` and its `attachmentsNote` the sentence after a change, an assistant's `reasoningMarks` `{start, end}`), and `webui.chat.open.v1` (the conversation open last). Each conversation and message is checked on load: bad messages are dropped, bad fields repaired, unreadable conversations removed; an attachment without a known kind or a usable upload id is dropped, a thumbnail that is not a `data:image/jpeg` or `data:image/png` URL of at most 30,000 characters is left out. A write the browser refuses for lack of room drops the thumbnails of that conversation, then of the others, and tries again (the ids stay). A reply saved while `streaming` (the partial text is saved every 3 s) loads as `stopped`. Another tab's change arrives through the `storage` event and replaces that conversation here, except the one this tab is writing a reply into. Newest first; title from the first user message until renamed. A full storage shows "This conversation was not saved." in `#chat-error`; a start-up that cannot read storage shows "The saved chats could not be read." with a "Reset chat storage" button |
+| Sending | `POST /api/chat/load` first (screen state `loading`; the panel shows, while the load waits behind another task, "Starts after <title> (about 40 s left)" in `#chat-loading-wait`, then at most 4 plain lines made from the job's `phases`, "Reading the model files", "Preparing memory", ..., the time so far in `#chat-loading-elapsed`, and the engine's own lines under Details), then `fetch('/v1/chat/completions')` with `stream: true`, `stream_options.include_usage` and a new `request_id`, read with a stream reader that splits `data:` lines across chunks. The reply's job carries the `request_id` in `result`, so `chat.js` finds it in `webui.jobs`: while it is queued the reply reads "Waiting for <title> to finish"; while it loads the model again (another task took it out of memory) the loading panel shows its phases. The load and reply jobs are `follow`ed, so Activity does not announce them again. Stop sends `POST /api/chat/stop` with that `request_id`, aborts the fetch and cancels a running load job; the reply ends `stopped` with its partial text and Regenerate. The history sent leaves out a question whose reply has no answer text (stopped before any, reasoning only, or failed), so user and assistant turns alternate. `context_length_exceeded` and `request_too_large` show "This conversation is longer than the model can read. ..." A user message with attachments is sent as parts: one `image_upload` / `audio_upload` per attachment, then the text; every reply goes back in the history as its answer, without thinking blocks |
+| Pictures and sounds | Offered while `attachments` of `GET /api/chat/defaults/<id>` of the selected model is not empty, checked against its `attachment_limits` ([`DESIGN.md`](../DESIGN.md) "Pictures and sounds in a message" has the parts and words). `#chat-attach`, a drop on `.chat-main` (`webui.fileChoice.isFileDrag`) and a paste into `#chat-input` call `addFile(file, target)`: the kind comes from the file's type (`image/`, else `audio/` or `video/`); a picture goes through `webui.imageChoice.readPicture`, `tooManyBytesText` and `tooLargeText` against `attachment_limits.picture` (taker "this program"), `thumbnailUrl` and `fileToSend`; a sound through `webui.soundFile.decode`, `soundFields` with `sound_seconds_max` and `wavBlob`. Uploads run one after the other (`enqueueUpload`, `webui.api.postFile`). A card's state is `reading`, `sending`, `ready`; a card removed while it is read is never uploaded. Cards belong to the open conversation: `dropPendingAttachments` removes them (and deletes their uploads) when another conversation opens, on New chat and when it is deleted; `pagehide` deletes the uploads of cards never sent with `fetch(..., {keepalive: true})`. One function, `attachmentsBlockReason(isSend)`, gives Send's reason (`setDisabledReason(send, 'chat-attachments', ...)`) and, without the cards' part, Regenerate's and Send again's (`refuseResend`); an empty box with cards gets "Type a question about the picture.". A refusal goes to `#chat-attach-error` with `webui.setAlertText`. Remove, deleting a conversation, and the messages Edit cuts call `DELETE /api/uploads/<id>` (errors ignored; an id still named by a kept message is not deleted). On 404 `upload_unknown` the attachments named in `error.uploads` get `isGone`; "Add it again" (`target` = `{conversationId, messageId, attachment}`, the file input's `accept` set to that kind, another kind refused) looks the conversation and message up again by id when the upload has arrived (`findCurrent`; gone: the new upload is deleted), replaces `upload`, `name`, `thumbnail` / `seconds` in place, deletes the old id, writes `attachmentsNote` when an answer follows the message, and moves the focus to the message box. After a reply with attachments, `GET /api/jobs` (by `request_id`, asked again while the job still runs, at most 4 times) gives `attachments_encoded` and `attachment_ms` for `attachmentText` ("1 picture read in 10.8 s", the noun from the kinds of the question's attachments), saved into the message found again by id |
 | Settings | `localStorage` key `webui.chat.settings.v1`; only the values the user chose are sent (`temperature` from Creativity, `max_tokens`, `top_p`, `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`, `presence_penalty`). The engine uses one sampler, top-k before top-p before min-p: filling one of the three boxes empties the other two, and the request sends those two as 0. Placeholders show `GET /api/chat/defaults/<id>` of the chosen model |
-| Rendering | `marked.parse`, then `DOMPurify.sanitize` (images, forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` in [`API.md`](API.md#chat) |
+| Rendering | `marked.parse`, then `DOMPurify.sanitize` (images, forms, styles, embedded media, `id`, `name` and `data-*` attributes removed), then every `class` is removed except `language-*` on `<code>`, then each `<pre>` becomes a `tpl-code-block` highlighted with highlight.js when the language is known (the common build plus Delphi/Pascal). Clicks act only on `button[data-action]`, so reply text cannot trigger an action. Only the streaming message is redrawn, at most every 80 ms; a finished reply updates only its own element and a failed one is announced once through `#job-announcer`. Reasoning: see `GET /api/chat/defaults/<id>` in [`API.md`](API.md#chat) and the next row |
+| Thinking block | One splitter, `splitReasoning(message)`, for two mark pairs. The reply's `reasoningMarks` (from `reasoning_marks` of the defaults when it started: Gemma 4's `<|channel>` / `<channel|>`, special tokens the model cannot write as text) go through `splitModelMarks`: every block between the marks is reasoning (the channel word "thought" after the start mark dropped; the blocks joined by a blank line), the rest the answer, as `Gemma4StripThinking` cuts them; no code-block rule. `<think>` / `</think>` for a reply with `hasReasoning`: the start mark optional, the first end mark outside a fenced code block ends the one block. It works on the whole text so far, so a mark cut between two chunks is found once its second part arrives; meanwhile a streaming tail that is a beginning of a mark is not shown |
 | Focus | After Send, Stop and the end of a reply, focus returns to `#chat-input` unless it is in the settings panel or the conversation list |
 | Keys | Enter sends, Shift+Enter starts a new line (the box's placeholder says so); in a message being edited Ctrl+Enter sends it again and Escape leaves it as it was |
 
@@ -503,7 +507,8 @@ at once and checked against the model's `limits.seconds_max` before any
 upload (and against a tenth of a second); a file the browser cannot decode
 gets "This sound file cannot be read by this browser. Choose another file.".
 The choice then keeps only one `Float32Array`, per sample the average of all
-channels (only the length for a sound over the limit). Pressing Transcribe
+channels (only the length for a sound over the limit); the decoding, mixing,
+WAV writing and length text are the shared `webui.soundFile` (below). Pressing Transcribe
 ("Preparing the sound…") clamps the floats to -1..1, multiplies by 32767 and
 writes a 16-bit PCM WAV with the 44-byte header; then "Sending the sound…" and `POST
 /api/uploads/audio`, then `POST /api/transcribe` with `upload`, `name`,
@@ -522,7 +527,7 @@ settings writes the language and selects the model when it is on disk;
 
 ## File choice (`client/js/file-choice.js`)
 
-Loaded before `image-choice.js` and `transcribe.js`; one implementation of
+Loaded before `image-choice.js`, `chat.js` and `transcribe.js`; one implementation of
 choosing, dropping, pasting, reading, refusing, uploading and the guards, for
 the picture choice (Image Enlarge, Image edit) and Transcribe's sound. The
 kind of file comes in through `config`.
@@ -561,12 +566,16 @@ focus. `sourceBody()` resolves `{output: {kind, id}}`, or uploads
 waiting with `words.waitSent`, a new choice ignored meanwhile) and resolves
 `{upload, name}` (`name` only when the file name is one the server takes for
 display). The shared CSS classes are `file-choice-drop`, `-empty`, `-icon`,
-`-text`, `-chosen`, `-actions` and `-status`.
+`-text`, `-chosen`, `-actions` and `-status`. `webui.fileChoice.displayName(fileName)`
+is that name rule (1 to 255 characters, none of the control or text-direction
+characters the server refuses; else `''`) and `webui.fileChoice.isFileDrag(event)`
+the drag rule; Chat uses both.
 
 ## Picture choice (`client/js/image-choice.js`)
 
-Loaded before `image.js` and `enlarge.js`; one implementation for Image
-Enlarge and Image edit, on the file choice above.
+Loaded before `chat.js`, `image.js` and `enlarge.js`; one implementation for Image
+Enlarge and Image edit, on the file choice above, whose picture functions Chat
+uses too.
 
 `webui.createImageChoice(config)` runs the file choice for an image, with
 the preview `<prefix>-choice-image` besides its ids:
@@ -590,7 +599,14 @@ is the refusal in the order: "Wait until the image has been read." while it
 is read, the browser cannot open it, file size, pixels, `shapeText`. A paste
 takes an `image/` file. `sourceBody()` uploads with `POST /api/uploads`.
 `webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
-the screens' own checks (Enlarge again).
+the screens' own checks (Enlarge again). The choice's own steps are shared
+there too, for Chat: `.readPicture(file)` (a promise of `{isSentAsIs, bitmap}`,
+the bitmap upright), `.tooManyBytesText(bytes, limits)`, `.fileToSend(image)`
+(`image`: `{file, isSentAsIs, bitmap, width, height}`; the file, or a PNG
+drawn from the bitmap), `.thumbnailUrl(bitmap)` (a JPEG `data:` URL at most 96
+px on the long side, drawn over white, quality 0.8: about 3 KB) and
+`.unreadableText(name)`. The preview and the thumbnail share one scaling
+routine (`scaledCanvas`).
 
 `webui.createCompareView(prefix, resultWord)` shows an output in
 `<prefix>-result-image` with its `input_url` in `<prefix>-input-image` over
@@ -600,6 +616,21 @@ sets `data-compare="off"` on `<prefix>-compare` and hides
 `<prefix>-compare-control`. Both screens use the file choice's CSS classes, `image-choice-figure` and
 `compare`, `compare-before`, `compare-line`, `compare-control`,
 `compare-ends`.
+
+## Sound file (`client/js/sound-file.js`)
+
+Loaded before `chat.js` and `transcribe.js`. `webui.soundFile` reads a sound
+in the page for both: `decode(file)` (a file above `FILE_BYTES_MAX`, 1 GB,
+gives `{isFileTooLarge: true}` unread; else `decodeAudioData` of an
+`OfflineAudioContext` at 16,000 Hz, which resamples while it decodes),
+`soundFields(decoded, secondsMax)` (`{isFileTooLarge, seconds, samples}`;
+`samples` is the per-sample average of all channels as a `Float32Array`, null
+above `secondsMax` or for a file too large; `secondsMax` null = no limit
+known), `wavBlob(samples)` (clamped to -1..1, times 32767, a 16-bit mono PCM
+WAV with the 44-byte header), `lengthText(seconds)` ("0:31", rounded up so a
+refused length never reads as the limit), `SHORTEST_SECONDS` (0.1) and the
+sentences `unreadableText` and `tooShortText`. Transcribe checks against its
+model's `limits.seconds_max`, Chat against `attachment_limits.sound_seconds_max`.
 
 ## Job indicator and listeners
 

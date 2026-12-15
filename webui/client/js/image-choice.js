@@ -3,7 +3,8 @@
  * and the Image screen's editing: the file choice of file-choice.js for an
  * image (read in the page, checked against the limits, converted to PNG when
  * needed, sent with POST /api/uploads); and the before / after view of a
- * result with its original. See docs/CLIENT.md "Picture choice".
+ * result with its original; the picture reading, checks, thumbnail and conversion
+ * are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
  */
 (function () {
   'use strict';
@@ -12,6 +13,8 @@
   var byId = webui.byId;
 
   var PREVIEW_SIDE_MAX = 1024;
+  var THUMBNAIL_SIDE_MAX = 96;
+  var THUMBNAIL_QUALITY = 0.8;
   // Bytes read from the start of a JPEG to find its Exif orientation.
   var EXIF_SEARCH_BYTES = 64 * 1024;
   var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -92,14 +95,45 @@
     });
   }
 
-  // A small copy for the preview (img-src allows data: URLs, not blob: URLs).
-  function previewUrl(bitmap) {
-    var shrink = Math.min(1, PREVIEW_SIDE_MAX / Math.max(bitmap.width, bitmap.height));
+  // A canvas with the bitmap at most sideMax pixels on its long side; background
+  // (a CSS colour) is painted first when given, for a format without transparency.
+  function scaledCanvas(bitmap, sideMax, background) {
+    var shrink = Math.min(1, sideMax / Math.max(bitmap.width, bitmap.height));
     var canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(bitmap.width * shrink));
     canvas.height = Math.max(1, Math.round(bitmap.height * shrink));
-    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/png');
+    var context = canvas.getContext('2d');
+    if (background) {
+      context.fillStyle = background;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  // A small copy for the preview (img-src allows data: URLs, not blob: URLs).
+  function previewUrl(bitmap) {
+    return scaledCanvas(bitmap, PREVIEW_SIDE_MAX).toDataURL('image/png');
+  }
+
+  // A thumbnail small enough to keep in localStorage: a JPEG data: URL of a few KB.
+  function thumbnailUrl(bitmap) {
+    return scaledCanvas(bitmap, THUMBNAIL_SIDE_MAX, '#fff').toDataURL('image/jpeg', THUMBNAIL_QUALITY);
+  }
+
+  // Opens a picture file: a promise of {isSentAsIs, bitmap} (upright), rejected when the browser cannot.
+  function readPicture(file) {
+    return Promise.all([
+      isSentAsIs(file),
+      window.createImageBitmap(file, { imageOrientation: 'from-image' })
+    ]).then(function (results) {
+      return { isSentAsIs: results[0], bitmap: results[1] };
+    });
+  }
+
+  function unreadableText(name) {
+    return 'This browser cannot open ' + (name ? '"' + name + '"' : 'this file') +
+      ' as an image. Choose a PNG or JPEG image.';
   }
 
   // The bytes to send: the file as it is, or the upright image drawn into a PNG.
@@ -162,15 +196,10 @@
         preparing: 'Preparing the image…',
         sending: 'Sending the image…'
       },
-      read: function (file) {
-        return Promise.all([
-          isSentAsIs(file),
-          window.createImageBitmap(file, { imageOrientation: 'from-image' })
-        ]);
-      },
-      take: function (item, results) {
-        var bitmap = results[1];
-        item.isSentAsIs = results[0];
+      read: readPicture,
+      take: function (item, picture) {
+        var bitmap = picture.bitmap;
+        item.isSentAsIs = picture.isSentAsIs;
         item.width = bitmap.width;
         item.height = bitmap.height;
         choiceImage.src = previewUrl(bitmap);
@@ -181,8 +210,8 @@
           item.bitmap = bitmap;
         }
       },
-      discard: function (results) {
-        results[1].close();
+      discard: function (picture) {
+        picture.bitmap.close();
       },
       forget: forgetBitmap,
       takeOutput: function (item, output) {
@@ -193,8 +222,7 @@
         choiceImage.src = output.url;
       },
       unreadableText: function (item) {
-        return 'This browser cannot open ' + (item.name ? '"' + item.name + '"' : 'this file') +
-          ' as an image. Choose a PNG or JPEG image.';
+        return unreadableText(item.name);
       },
       problemText: function (item) {
         var limits = config.limits();
@@ -268,5 +296,13 @@
 
   webui.createImageChoice = createImageChoice;
   webui.createCompareView = createCompareView;
-  webui.imageChoice = { sizeText: sizeText, tooLargeText: tooLargeText };
+  webui.imageChoice = {
+    sizeText: sizeText,
+    tooLargeText: tooLargeText,
+    tooManyBytesText: tooManyBytesText,
+    readPicture: readPicture,
+    thumbnailUrl: thumbnailUrl,
+    fileToSend: fileToSend,
+    unreadableText: unreadableText
+  };
 })();

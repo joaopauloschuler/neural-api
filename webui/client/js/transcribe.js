@@ -1,7 +1,7 @@
 /*
  * transcribe.js -- the Transcribe screen: one sound file chosen (button or drop;
  * file-choice.js), decoded and resampled to 16 kHz and mixed to mono when it is
- * chosen; Transcribe builds a 16-bit WAV of it, sends it with
+ * chosen (sound-file.js); Transcribe builds a 16-bit WAV of it, sends it with
  * POST /api/uploads/audio, then POST /api/transcribe;
  * texts from GET /api/outputs/transcript. The limits and the languages come from
  * "limits" of the chosen model in GET /api/checkpoints/<id>.
@@ -12,11 +12,7 @@
   var webui = window.webui;
   var byId = webui.byId;
 
-  var SAMPLE_RATE = 16000;
-  var WAV_HEADER_BYTES = 44;
-  var SHORTEST_SECONDS = 0.1;
-  // A larger file is refused before it is decoded (the decode holds it all in memory).
-  var FILE_BYTES_MAX = 1024 * 1024 * 1024;
+  var soundFile = webui.soundFile;
 
   var screen = byId('screen-transcribe');
   var chooseButton = byId('transcribe-choose');
@@ -33,70 +29,7 @@
 
   // ------------------------------------------------------------ the sound
 
-  // Decodes a sound file to 16 kHz floats (decodeAudioData resamples to its context's rate);
-  // a file above FILE_BYTES_MAX gives {isFileTooLarge: true} without being read.
-  function decodeSound(file) {
-    if (file.size > FILE_BYTES_MAX) {
-      return Promise.resolve({ isFileTooLarge: true });
-    }
-    return file.arrayBuffer().then(function (bytes) {
-      return new window.OfflineAudioContext(1, 1, SAMPLE_RATE).decodeAudioData(bytes);
-    });
-  }
-
-  // One channel: per sample the average of all channels.
-  function monoSamples(audio) {
-    var channelCount = audio.numberOfChannels;
-    if (channelCount === 1) {
-      return audio.getChannelData(0).slice();
-    }
-    var mono = new Float32Array(audio.length);
-    for (var channelPos = 0; channelPos < channelCount; channelPos += 1) {
-      var channel = audio.getChannelData(channelPos);
-      for (var samplePos = 0; samplePos < mono.length; samplePos += 1) {
-        mono[samplePos] += channel[samplePos];
-      }
-    }
-    for (var meanPos = 0; meanPos < mono.length; meanPos += 1) {
-      mono[meanPos] /= channelCount;
-    }
-    return mono;
-  }
-
-  // A mono 16-bit PCM WAV file of 16 kHz samples, with the 44-byte header the server reads.
-  function wavBlob(samples) {
-    var dataBytes = samples.length * 2;
-    var buffer = new ArrayBuffer(WAV_HEADER_BYTES + dataBytes);
-    var view = new DataView(buffer);
-    function writeAscii(bytePos, text) {
-      for (var charPos = 0; charPos < text.length; charPos += 1) {
-        view.setUint8(bytePos + charPos, text.charCodeAt(charPos));
-      }
-    }
-    writeAscii(0, 'RIFF');
-    view.setUint32(4, WAV_HEADER_BYTES - 8 + dataBytes, true);
-    writeAscii(8, 'WAVE');
-    writeAscii(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, SAMPLE_RATE, true);
-    view.setUint32(28, SAMPLE_RATE * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeAscii(36, 'data');
-    view.setUint32(40, dataBytes, true);
-    for (var samplePos = 0; samplePos < samples.length; samplePos += 1) {
-      var sample = Math.max(-1, Math.min(1, samples[samplePos]));
-      view.setInt16(WAV_HEADER_BYTES + samplePos * 2, Math.round(sample * 32767), true);
-    }
-    return new Blob([buffer], { type: 'audio/wav' });
-  }
-
-  // "12:05", rounded up, so a length the limit refuses never reads as the limit.
-  function lengthText(seconds) {
-    return webui.formatClock(Math.ceil(seconds) * 1000);
-  }
+  var lengthText = soundFile.lengthText;
 
   function isOverLimit(seconds) {
     return limits !== null && seconds > limits.seconds_max;
@@ -115,25 +48,23 @@
       preparing: 'Preparing the sound…',
       sending: 'Sending the sound…'
     },
-    read: decodeSound,
-    take: function (item, audio) {
-      item.isFileTooLarge = audio.isFileTooLarge === true;
-      item.seconds = item.isFileTooLarge ? 0 : audio.duration;
-      item.samples = item.isFileTooLarge || isOverLimit(item.seconds) ? null : monoSamples(audio);
+    read: soundFile.decode,
+    take: function (item, decoded) {
+      Object.assign(item, soundFile.soundFields(decoded, limits ? limits.seconds_max : null));
     },
     forget: function (item) {
       item.samples = null;
     },
     unreadableText: function () {
-      return 'This sound file cannot be read by this browser. Choose another file.';
+      return soundFile.unreadableText;
     },
     problemText: function (item) {
       if (item.isFileTooLarge) {
-        return 'This file is larger than ' + webui.formatBytes(FILE_BYTES_MAX) + '; this program takes recordings up to ' +
+        return 'This file is larger than ' + webui.formatBytes(soundFile.FILE_BYTES_MAX) + '; this program takes recordings up to ' +
           (limits ? lengthText(limits.seconds_max) : '10:00') + '. Choose a shorter recording, or save only its sound.';
       }
-      if (item.seconds < SHORTEST_SECONDS) {
-        return 'This sound file holds no sound, or less than a tenth of a second. Choose another file.';
+      if (item.seconds < soundFile.SHORTEST_SECONDS) {
+        return soundFile.tooShortText;
       }
       if (isOverLimit(item.seconds)) {
         return 'This recording is ' + lengthText(item.seconds) + ' long; this program takes at most ' +
@@ -154,7 +85,7 @@
       if (!item.samples) {
         throw new Error('Choose the sound file again, then press Transcribe.');
       }
-      return wavBlob(item.samples);
+      return soundFile.wavBlob(item.samples);
     },
     onChange: function () {
       if (choice && choice.chosen()) {
