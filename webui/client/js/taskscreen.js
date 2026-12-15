@@ -191,6 +191,20 @@
       tracked = null;
     }
 
+    // After config.isOwnJob changed its answer: a followed job it no longer accepts goes back to Activity
+    // (which announces its end), and a running one it accepts is followed.
+    function followOwnJob() {
+      if (tracked && config.isOwnJob && !config.isOwnJob(tracked.job)) {
+        var jobId = tracked.id;
+        stopTracking();
+        webui.jobs.unfollow(jobId);
+        webui.setDisabledReason(stopButton, 'stopping', null);
+        settleState('ready');
+      }
+      restoreRunningJob();
+      validate();
+    }
+
     // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
@@ -233,13 +247,14 @@
       validate();
     }
 
-    // A running job of this kind (another tab, or this page before a reload).
+    // A running job of this kind (another tab, or this page before a reload); with config.isOwnJob(job)
+    // only one it accepts (Classify: a job of the view's model).
     function restoreRunningJob() {
       if (tracked) {
         return;
       }
       var running = webui.jobs.active().filter(function (job) {
-        return job.kind === config.kind && !finishedIds[job.id];
+        return job.kind === config.kind && !finishedIds[job.id] && (!config.isOwnJob || config.isOwnJob(job));
       })[0];
       if (running) {
         track(running, false);
@@ -634,7 +649,8 @@
       },
       isBusy: function () {
         return tracked !== null;
-      }
+      },
+      followOwnJob: followOwnJob
     };
   }
 

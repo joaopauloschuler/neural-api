@@ -2815,3 +2815,89 @@ h3[tabindex="-1"]:focus {
 .training-chart-dot[data-series="training"] {
   fill: var(--chart-training);
 }
+
+/* ---------- Classify view of the Classifiers screen ---------- */
+
+.classify-model {
+  max-width: 40rem;
+  margin-bottom: 1.5rem;
+}
+
+.classify-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}
+
+/* The picture as the model saw it (at most 64 pixels on a side), drawn larger with visible pixels. */
+.classify-picture {
+  width: 8rem;
+  height: auto;
+  border-radius: 0.5rem;
+  image-rendering: pixelated;
+}
+
+.classify-answer-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.classify-best {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.classify-classes {
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.classify-class {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.classify-class-name {
+  overflow-wrap: anywhere;
+}
+
+.classify-class-percent {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.classify-class-bar {
+  grid-column: 1 / -1;
+  height: 0.5rem;
+}
+
+.classify-class:first-child .classify-class-name,
+.classify-class:first-child .classify-class-percent {
+  font-weight: 600;
+}
+
+.classify-class:not(:first-child) .progress-bar {
+  background-color: var(--bs-secondary-color);
+}
+
+.classifiers-rename {
+  min-width: 14rem;
+}
+
+.classifiers-rename-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+/* A card shows the small picture whole, with visible pixels, as the result does. */
+.classify-gallery .image-card-open img {
+  object-fit: contain;
+  image-rendering: pixelated;
+}

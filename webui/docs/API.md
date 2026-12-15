@@ -146,7 +146,7 @@ last 50 finished jobs. A job:
 | `phases` | Append-only phase log, oldest first ("Unloaded X" always before the new load's lines); at most 200 lines |
 | `queue_position` | 1 = next to start on its lane; 0 when not queued |
 | `error` | Failure sentence when `failed` |
-| `result` | Object the job fills: `output` (the published file), `checkpoint`, `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training) |
+| `result` | Object the job fills: `output` (the published file), `checkpoint` (`{id, name}`; a job that makes an output has it from its submit on, so a waiting job names its model), `stage` (`loading` / `generating`) of generation and chat jobs, `request_id` of a chat job whose request named one; a `training` job's fields are under [Classifier training](#classifier-training) |
 | `bytes_done`, `bytes_total` | Bytes of a transfer (`ReportTransfer`); `null` for a job that reports none |
 | `bytes_per_second`, `eta_seconds` | Rate over the last 8 s of the transfer, and the seconds left at that rate; `null` while the job is not running, in its first second, or reports no bytes |
 

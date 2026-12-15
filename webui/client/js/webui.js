@@ -282,12 +282,21 @@
     bar.style.width = (isKnown ? percent : 100) + '%';
   }
 
-  // One sentence for screen readers through #job-announcer.
+  var pendingAnnouncement = '';  // sentences announce() got during its 50 ms wait
+
+  // One sentence for screen readers through #job-announcer; sentences that come during the
+  // wait are read together (a result and another task's end in one poll), none replaces another.
   function announce(text) {
     var announcer = byId('job-announcer');
+    if (pendingAnnouncement) {
+      pendingAnnouncement += ' ' + text;
+      return;
+    }
+    pendingAnnouncement = text;
     announcer.textContent = '';
     window.setTimeout(function () {
-      announcer.textContent = text;
+      announcer.textContent = pendingAnnouncement;
+      pendingAnnouncement = '';
     }, 50);
   }
 
@@ -712,15 +721,18 @@
   var SCREEN_HASH_OF_KIND = {
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
-    cutout: '#cutout'
+    cutout: '#cutout', classify: '#classifiers/classify'
   };
 
-  // A download goes to its model's pane (#checkpoints/<task>/<id>) once the store knows the entry;
-  // a training to its step 3 view (#classifiers/train/<dataset id>/<job id>).
+  // A download goes to its model's pane once the store knows the entry, a training to its step 3
+  // view, a classification to the Classify view of its model (docs/CLIENT.md "Classifiers").
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
       return '#classifiers/train/' + encodeURIComponent(job.result.dataset.id) + '/' + job.id;
+    }
+    if (job.kind === 'classify' && job.result && job.result.checkpoint) {
+      return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }

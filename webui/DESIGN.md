@@ -20,9 +20,9 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those six screens; see `docs/CLIENT.md` "Task screens" |
-| `client/js/picture-screen.js` | The shared part of Image Enlarge and Cut Out, one picture in and one picture out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
+| `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
-| `client/js/classifiers.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); see `docs/CLIENT.md` "Classifiers" |
+| `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
@@ -191,7 +191,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 `#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe`,
 `#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Classifiers",
-"Teach a model to sort your pictures into classes.") has no `data-state` and no status line. `data-state` on each tile:
+"Teach a model to sort your pictures into classes, then let it sort new pictures.") has no `data-state` and no status line. `data-state` on each tile:
 
 | State | Tile shows |
 | --- | --- |
@@ -745,24 +745,29 @@ Where the user trains an image classifier: a model that sorts pictures into
 classes. The page says **class** for a picture category (the server and
 `docs/API.md` say category) and **model** for the trained network. The
 navigation link says "Train" with a tag icon (ten links fit the phone tab bar
-only with short words); the screen title and the Home tile say "Classifiers".
+only with short words; "Classify" would be cut on a phone below 400 px, and
+the link leads to both training and classifying); the screen title and the
+Home tile say "Classifiers".
 The server parts are "Datasets" and "Classifier training" in
 [`docs/API.md`](docs/API.md#datasets). The screen holds the Datasets and
-Trainings lists, step 1 "Pictures" and step 3 "Train"; the Trained models
-list (C6 of `tasklist.md`) comes below the Trainings list. The page never says
+Trainings lists, step 1 "Pictures", step 3 "Train", the Classify view and,
+below the Trainings list, the Trained models list. The page never says
 "job": a training job is "a training" ("Trainings").
 
 Three views, chosen by the route: `#classifiers` the lists,
 `#classifiers/new` step 1, `#classifiers/train/<dataset id>` step 3 and
-`#classifiers/train/<dataset id>/<job id>` step 3 showing that training
-(`#classifiers-lists`, `#classifiers-new`, `#classifiers-train`; the others
-`hidden`). Moving between views puts the focus on the `h1`; reload, Back and
+`#classifiers/train/<dataset id>/<job id>` step 3 showing that training,
+`#classifiers/classify/<model id>` the Classify view of that model
+(`#classifiers-lists`, `#classifiers-new`, `#classifiers-train`,
+`#screen-classify`; the others `hidden`; `#classifiers/classify` alone goes
+on to the model used last). Moving between views puts the focus on the `h1`; reload, Back and
 Forward show the view of the address.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#classifiers-heading` | "Classifiers"; "Train a new classifier" in the step views |
-| `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); the first on the lists, the second on the step views |
+| `#classifiers-heading` | "Classifiers"; "Train a new classifier" in the step views; "Classify pictures" in the Classify view |
+| `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); the first on the lists, the second on the other views |
+| `#classifiers-classify-link` | "Classify pictures" (to `#classifiers/classify`), on the lists while at least one trained model can be used |
 | `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
 | `#classifiers-datasets-heading`, `#classifiers-datasets-count` | "Datasets" and "2 ready · 1 not finished · 1 broken" (only the parts above 0) |
 | `#classifiers-datasets-error` | `role="alert"`: "The list of datasets could not be read: " and the server's sentence; a refused Delete's sentence |
@@ -990,10 +995,10 @@ the network of epoch 2 (held-out accuracy 100% on 22 of 22 pictures) as
 first epoch ended, so nothing was kept."), the job's error when it failed, or
 "It was removed from the queue before it started, so nothing was kept.";
 `#classifiers-train-where` when a model was kept: 'The model "Shapes C5" is
-listed on the Models screen. Classifying pictures with it comes in a later
-version of this program.' ("Models screen"
-links to `#checkpoints`; C6 replaces the second sentence with its Classify
-link); `#classifiers-train-again` "Train again" (the form of the same dataset
+kept: it is in the list of trained models on the Classifiers screen and on
+the Models screen.' ("Models screen" links to `#checkpoints`) and
+`#classifiers-train-classify` "Classify pictures" (to that model's Classify
+view, the first button); `#classifiers-train-again` "Train again" (the form of the same dataset
 as it was at that training's Start, held in memory for this page; after a
 reload, from the job's `settings` and `name`: a value equal to its default
 stays an empty box, and the batch is the one used, which can be lower than the
@@ -1026,6 +1031,57 @@ when a training changes state, so Delete's `in_use` reason follows.
 In Activity a training is "Train · <name>" with "Epoch 2 of 5, batch 3 of 6",
 and its title links to its step 3 address.
 
+**Trained models** (`#classifiers-models`, below the Trainings list,
+`classifiers-classify.js`): the catalogue entries of task `classify` with
+`trained_by_user`, newest first. `#classifiers-models-count` "2 ready · 1
+damaged". Table "Name", "Dataset", "Classes", "Held-out accuracy" ("100% on
+24 of 24 pictures"), "Trained" ("today", "yesterday", a date); rows
+`tpl-trained-row` (`data-state` `idle` or `renaming`) with "Classify pictures"
+(a link to the model's Classify view), "Rename" and "Delete" (accessible
+names end with the model's name). Rename puts a name box in the row (Save,
+Cancel; Escape cancels; the name rule of added models; the focus goes back to
+Rename; "Renamed to <name>." is announced). Delete asks "Delete <name>?" /
+"The trained model is deleted from this computer. This frees 1.2 MB of disk
+space. Its dataset stays; to have the model again, train it again." (with "
+It is in memory now; the program frees that memory first." when loaded),
+buttons Keep and Delete; then "<name> was deleted." is announced and the focus
+goes to the next row's Delete or the heading. Delete is disabled with a reason
+under it while the model loads ("This model is loading into memory. Wait until
+it has loaded, then delete it.") and while a picture is classified with it or
+waits for it ("A picture is being classified with this model, or waits for
+it. Delete it when that has ended (see Activity)."). A model whose files are
+damaged shows "Damaged: cannot be used" under its name and only Delete.
+Empty: 'No trained models yet. Press "Train with it" on a dataset: the
+training keeps its best model here.' Note: "Every trained model is kept on
+this computer until you delete it; the Models screen lists them too."
+
+**Classify view** (`#screen-classify`, `classifiers-classify.js`): a picture
+screen (as Image Enlarge, prefix `classify`) inside the Classifiers screen;
+`data-screen-state` as on the task screens.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#classify-status`, `#classify-unavailable` | "Reading the list of models…"; or an alert with a link "Back to classifiers": "There is no trained model yet. Train one first: press "Train a new classifier" on the Classifiers screen.", "There is no such trained model; it may have been deleted.", or the model's unusable sentence |
+| `#classify-checkpoint-choice` | "Model: <name>" with one trained model, a select "Model" with several (a choice changes the address); "All trained models" links to `#classifiers` |
+| `#classify-model-facts` | 'Trained on "Shapes" · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · trained today' (at most 8 class names, then "and 3 more") |
+| `#classify-drop` | The picture choice: "Drop a picture here, or paste one.", "Choose a picture", "Choose another picture"; under it "The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were." |
+| `#classify-submit`, `#classify-stop` | "Classify" (reason "Choose a picture first." and the task screen's model reasons), Stop while it loads or runs |
+| `#classify-progress` | The model's loading phases, then the job's text; while another task runs: "Starts after <task>. The program does one task at a time, so this picture waits." |
+| `#classify-result` | Empty: "The classes the model finds most likely appear here." Result: the picture as sent (`image-rendering: pixelated`, 8rem wide), `#classify-best` "Most likely: cat, 87%", `#classify-classes` every class the server gives with its percentage ("under 1%", "over 99%" at the edges) and a bar, the first in bold; `#classify-class-count` "4 classes in all." (with "; the list shows the 5 most likely." when the server gives fewer); `#classify-weak-note` when the first leads the second by less than 15 points ("The first two classes are close: 48% and 41%."); `#classify-result-model` the model that answered: 'Answered by "Shapes C6".', 'Answered by "Shapes C5", not by the model chosen above.' (a result of another model, opened from Recent), 'Answered by "Shapes A", a model deleted since.'; the caption (name, "64 × 64 · took 0.1 s"); the note "The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them."; `#classify-again` "Classify another picture" (empties the choice, keeps the model in memory, focus on "Choose a picture") and `#classify-delete` "Delete" |
+| `#classify-recent` | "Recent classified pictures" (the results of every trained model): cards with the picture whole and pixelated and "cat, 87% · Shapes C6" (the model that answered), Open ("Show this result") and Delete (accessible name "Delete this result"; asks "Delete this result?"; a failure is "The result was not deleted.") |
+
+The view follows a classification only when it is of the address's model: one
+of another model (another tab) is left to Activity, and opening another
+model's address gives a followed one back to Activity, which announces its
+end. The address's model is this page's model for the task whatever another
+tab chooses, so Classify always sends it. A picture dropped or pasted while
+the view shows only its alert (no model, unknown or damaged model) is refused
+with "No picture can be classified here. " and the alert's sentence.
+
+The end is announced once: "Most likely: cat, 87%."; the focus goes to
+"Classify another picture". In Activity the title of a classify links to
+`#classifiers/classify/<model id>`, also while it waits.
+
 ## Checkpoints (`#screen-checkpoints`)
 
 The visible title is "Models". A **group** is one model in several sizes; each
@@ -1037,7 +1093,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-add` | "Add a model from Hugging Face", a link styled as a button to `#checkpoints/add`, at the right of the heading; on a phone it goes under the heading |
 | `#checkpoints-search` | "Search models": a size matches when every word is found (any case) in the group name, the maker, or that size's name, label, repository id or description; a group lists its matching sizes ("alpha 72b" lists Alpha with its 72B size only). Applied 150 ms after the last key. Escape empties it. `/` focuses it when the focus is not in a text field |
 | `#checkpoints-sort` | Label "Sort:". "Recommended first" (groups with the recommended entry of a task, then by name), "Name", "Smallest first" (by the smallest download of the group) |
-| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Transcribe", each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
+| `checkpoints-task` radios | Legend "Task:". "All", "Chat", "Speak", "Music", "Image", "Image Enlarge", "Cut Out", "Transcribe", "Classifiers" (trained models), each with the number of groups the list would show with that task chosen (`data-field="count-<task>"`; under Downloaded only, the local groups matching the search), so counts, rows and the spoken count agree; they scroll sideways on a phone. A choice replaces the hash with `#checkpoints/<task>` (`/<task>/<id>` while a pane is open; no new history entry) |
 | `#checkpoints-downloaded-only` | "Downloaded only": hides `#checkpoints-all` |
 | `#checkpoints-fits` | "Fits this computer", on by default: hides a size whose `ram_bytes`, rounded as the memory warning rounds, is above `total_ram_bytes`; a group goes only when all its sizes go. A size without `ram_bytes` stays ("Memory use not known"); the page never estimates. When `total_ram_bytes` is null it is disabled and `#checkpoints-fits-reason` says "This computer did not say how much memory it has, so models cannot be checked against it." (its `aria-describedby` only then) |
 | `#checkpoints-more-filters` | `<details>` "More filters", closed; the summary adds " (2 on)" while some are set. `#checkpoints-maker` "Made by" (every `maker`), `#checkpoints-size` "Download size" (Any, Under 1 GB, 1 to 5 GB, 5 to 20 GB, Over 20 GB), `#checkpoints-licence` "Licence" (Any; "Free for any use" = `open`; "Non-commercial or research only" = `non-commercial`, `research`; "Other terms" = `other` or none). Size and licence filter sizes like the memory filter |
@@ -1046,7 +1102,7 @@ entries; an entry's buttons are in the group's detail pane.
 | `#checkpoints-local`, `#checkpoints-local-list` | "On this computer (3)": groups with a size that is not missing (partly downloaded, downloading, on disk, loading, in memory), in the task and matching the search; the other filters and the paging do not apply. Hidden when empty |
 | `#checkpoints-all`, `#checkpoints-all-count`, `#checkpoints-all-list` | "All models (24 of 504 match)" ("(504)" when nothing is left out); 50 rows, `#checkpoints-more` "Show more" adds 50 |
 | `#checkpoints-hidden-line` | While Fits this computer hides groups: "12 models are hidden because they need more memory than this computer has." and `#checkpoints-show-hidden` "Show them" (turns the filter off; the focus goes to the checkbox) |
-| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters], and under it the link `#checkpoints-empty-add` "Not in the list? Add a model from Hugging Face" (`#checkpoints/add`; also under "No other model matches ..."; only with the task All or Chat, since only chat models can be added); 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
+| `#checkpoints-empty` | One sentence instead of an empty list, and a button when there is one: 'No model matches "<text>". Check the spelling or clear the filters.' [Clear filters], and under it the link `#checkpoints-empty-add` "Not in the list? Add a model from Hugging Face" (`#checkpoints/add`; also under "No other model matches ..."; only with the task All or Chat, since only chat models can be added); 'No model is downloaded yet. Clear "Downloaded only" to see every model.' ("No image model ..." with a task chosen; with the task Classifiers "No trained model yet. Train one on the Classifiers screen.", since trained models are not downloaded); "Every matching model needs more memory than this computer has (<X> GB)." [Show them anyway]; "No <task word> model is in the list yet."; "No model matches the filters under More filters. Clear the filters to see every model." [Clear filters]. While On this computer lists groups, these say "No other model matches ..." and "Every other matching model ...". Memory figures read as `formatBytes` writes them. Clear filters empties the search and sets Downloaded only and More filters back; it leaves the task and Fits |
 
 The filters except the search text and the task stay in `localStorage`
 `webui.models.filters.v1` (`{downloadedOnly, fits, maker, size, licence,
@@ -1057,7 +1113,11 @@ by its name, task and sizes (local rows: states) through `aria-labelledby` and
 described by the shown badges and the description, with
 `data-field="name"` and the badges `recommended` ("Recommended"),
 `non-commercial` ("Non-commercial", every size listed has licence kind
-non-commercial or research), `added-by-user` ("Added by you", when `added_by_user` is true),
+non-commercial or research), `added-by-user` ("Added by you", when `added_by_user` is true
+and the model was not trained here), `trained-by-user` ("Trained by you", when
+`trained_by_user` is true; its size row reads "Trained on this computer · 1.2 MB"
+with no Download or Delete, and the pane's button is "Delete" with the dialog of
+the Trained models list),
 `memory-marker` ("Needs more memory than this computer has", every size
 listed is too large), then `task`. In `#checkpoints-all-list`: `variants`
 ("0.5B to 3B", the sizes the filters leave), `size` ("1.0 to 6.2 GB") and

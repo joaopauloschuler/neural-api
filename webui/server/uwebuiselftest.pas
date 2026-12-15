@@ -10050,7 +10050,7 @@ function RunWebUISelfTest(): integer;
       Info, Facts, Limits: TJSONObject;
       Answers: TJSONArray;
       ProbabilitySum: double;
-      IsOrdered, IsDone: boolean;
+      IsOrdered, IsDone, IsModelNamed: boolean;
       Pixels: TNNetVolume;
       LateClassifier: TWebUIImageClassifier;
 
@@ -10066,6 +10066,11 @@ function RunWebUISelfTest(): integer;
         JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + Model +
           '", "upload": "' + Server.PostUpload(ColourPng(CategoryPos, Pixels)) +
           '"' + Fields + '}');
+        // The submit's answer names the model, so a waiting job shows it too.
+        IsModelNamed := (JobId > 0) and (Server.Reply.Objects['job'].Find(
+          'result') is TJSONObject) and (Server.Reply.Objects['job'].Objects[
+          'result'].Find('checkpoint') is TJSONObject) and (Server.Reply.Objects[
+          'job'].Objects['result'].Objects['checkpoint'].Get('id', '') = Model);
         Result := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
           (Server.OutputOfJob() <> nil);
         Phases := '';
@@ -10216,6 +10221,8 @@ function RunWebUISelfTest(): integer;
           ' network in this process, both classes (default top capped at 2) in' +
           ' order, summing to 1, the picture as the output: ' + Phases + ' ' +
           Format('%g ', [ProbabilitySum]) + ExpectedText);
+        Check(IsModelNamed, 'classify: the answer of the submit names the' +
+          ' model in result.checkpoint');
         Body := Server.Call('GET', '/api/checkpoints/' + LateId, '');
         Check(Pos('"state" : "loaded"', Body) > 0, 'classify: the classifier' +
           ' stays loaded in the slot');

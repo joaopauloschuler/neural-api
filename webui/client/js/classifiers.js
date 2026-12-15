@@ -4,7 +4,8 @@
  * (#classifiers/new): a folder of the user's read in the page (one sub-folder
  * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
  * sent one at a time into a new dataset, then finished by the server. The routes
- * pick the view; step 3 "Train" and the Trainings list are classifiers-train.js.
+ * pick the view; step 3 "Train" and the Trainings list are classifiers-train.js,
+ * the Classify view and the Trained models list classifiers-classify.js.
  * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
  */
 (function () {
@@ -16,6 +17,7 @@
 
   var NEW_ROUTE = 'new';
   var TRAIN_ROUTE = 'train';
+  var CLASSIFY_ROUTE = 'classify';
   // Owner's decision for the first version: every picture is 64 x 64 for training.
   var PICTURE_SIDE = 64;
   var MIN_CLASS_PICTURES = 2;
@@ -58,6 +60,11 @@
 
   function quoted(text) {
     return '"' + text + '"';
+  }
+
+  // An accuracy (0 to 1) as "95.8%".
+  function percentText(rate) {
+    return (Math.round(rate * 1000) / 10) + '%';
   }
 
   // "a, b and c", "a, b, c and 4 more".
@@ -773,14 +780,8 @@
       webui.setDisabledReason(button, 'deleting', 'Deleting this dataset…');
       return webui.api.del(datasetPath(dataset.id)).then(function () {
         webui.announce('Dataset ' + quoted(dataset.name) + ' deleted.');
-        var row = button.closest('tr');
-        var nextRow = row.nextElementSibling || row.previousElementSibling;
-        var nextId = nextRow ? nextRow.getAttribute('data-dataset-id') : '';
-        return refreshList().then(function () {
-          var nextButton = nextId ? byId('classifiers-dataset-list').querySelector('tr[data-dataset-id="' + nextId +
-            '"] [data-action="delete"]') : null;
-          (nextButton && !nextButton.disabled ? nextButton : byId('classifiers-datasets-heading')).focus();
-        });
+        return refreshList().then(focusAfterRowDelete(button.closest('tr'), 'data-dataset-id',
+          byId('classifiers-datasets-heading')));
       }, function (error) {
         webui.setDisabledReason(button, 'deleting', null);
         showListError(failureText(error));
@@ -788,11 +789,26 @@
     });
   }
 
-  // role="alert": every sentence is spoken again, also the same failure twice.
-  function showListError(text) {
-    var alert = byId('classifiers-datasets-error');
+  // Called before a row's delete: gives the function that, once the list is drawn again, focuses the
+  // Delete of the row below (else above) by its attribute, else the list's heading.
+  function focusAfterRowDelete(row, attribute, heading) {
+    var nextRow = row.nextElementSibling || row.previousElementSibling;
+    var nextId = nextRow ? nextRow.getAttribute(attribute) : '';
+    var list = row.parentNode;
+    return function () {
+      var nextButton = nextId ? list.querySelector('tr[' + attribute + '="' + nextId + '"] [data-action="delete"]') : null;
+      (nextButton && !nextButton.disabled ? nextButton : heading).focus();
+    };
+  }
+
+  // A list's role="alert" box: every sentence is spoken again, also the same failure twice; '' hides it.
+  function showListAlert(alert, text) {
     alert.hidden = !text;
     webui.setAlertText(alert, text);
+  }
+
+  function showListError(text) {
+    showListAlert(byId('classifiers-datasets-error'), text);
   }
 
   function renderDatasetRow(dataset, nowMs) {
@@ -912,48 +928,64 @@
     });
   }
 
-  // The dataset id of a step 3 route; '' when there is none or its escapes are malformed.
-  function routeDatasetId(subPath) {
+  // The id of a step 3 route's dataset or a Classify route's model (routeName); '' when there is
+  // none or its escapes are malformed.
+  function routeId(subPath, routeName) {
     try {
-      return subPath[0] === TRAIN_ROUTE && subPath[1] ? decodeURIComponent(subPath[1]) : '';
+      return subPath[0] === routeName && subPath[1] ? decodeURIComponent(subPath[1]) : '';
     } catch (malformedError) {
       return '';
     }
   }
 
-  // The view of a route: 'lists', 'new' (step 1) or 'train' (step 3, #classifiers/train/<dataset id>[/<job id>]).
+  // The view of a route: 'lists', 'new' (step 1), 'train' (step 3, #classifiers/train/<dataset id>[/<job id>])
+  // or 'classify' (#classifiers/classify[/<model id>]).
   function routeView(subPath) {
     if (subPath[0] === NEW_ROUTE) {
       return 'new';
     }
-    return routeDatasetId(subPath) ? 'train' : 'lists';
+    if (subPath[0] === CLASSIFY_ROUTE && (!subPath[1] || routeId(subPath, CLASSIFY_ROUTE))) {
+      return 'classify';
+    }
+    return routeId(subPath, TRAIN_ROUTE) ? 'train' : 'lists';
   }
 
   function shownView() {
     if (!byId('classifiers-new').hidden) {
       return 'new';
     }
+    if (!byId('screen-classify').hidden) {
+      return 'classify';
+    }
     return byId('classifiers-train').hidden ? 'lists' : 'train';
   }
+
+  var VIEW_HEADINGS = { lists: 'Classifiers', new: 'Train a new classifier', train: 'Train a new classifier',
+    classify: 'Classify pictures' };
 
   function applyRoute(subPath, isScreenChange) {
     var view = routeView(subPath);
     var isNew = view === 'new';
-    var isStep = view !== 'lists';
+    var isStep = isNew || view === 'train';
     var wasView = shownView();
-    byId('classifiers-lists').hidden = isStep;
+    byId('classifiers-lists').hidden = view !== 'lists';
     byId('classifiers-steps').hidden = !isStep;
     byId('classifiers-new').hidden = !isNew;
     byId('classifiers-train').hidden = view !== 'train';
-    byId('classifiers-new-link').hidden = isStep;
-    byId('classifiers-back-link').hidden = !isStep;
+    byId('classifiers-new-link').hidden = view !== 'lists';
+    byId('classifiers-back-link').hidden = view === 'lists';
     markStep(byId('classifiers-step-pictures'), isNew);
     markStep(byId('classifiers-step-train'), view === 'train');
-    webui.setTextIfChanged(byId('classifiers-heading'), isStep ? 'Train a new classifier' : 'Classifiers');
+    webui.setTextIfChanged(byId('classifiers-heading'), VIEW_HEADINGS[view]);
     if (view === 'train') {
-      webui.classifierTraining.open(routeDatasetId(subPath), subPath[2] || '');
+      webui.classifierTraining.open(routeId(subPath, TRAIN_ROUTE), subPath[2] || '');
     } else {
       webui.classifierTraining.close();
+    }
+    if (view === 'classify') {
+      webui.classifyView.open(routeId(subPath, CLASSIFY_ROUTE));
+    } else {
+      webui.classifyView.close(view === 'lists');
     }
     if (isNew && step() === 'saved') {
       clearFolder();
@@ -1019,7 +1051,13 @@
         return sortFolder(dropped.directory.name, records);
       }));
     }, function () {
-      webui.announce(refusedDropText());
+      // The Classify view's picture choice takes a drop while the view can classify; else it is refused here.
+      if (byId('screen-classify').hidden) {
+        webui.announce(refusedDropText());
+      } else if (byId('classify-main').hidden) {
+        webui.announce('No picture can be classified here. ' + (byId('classify-unavailable-text').textContent ||
+          byId('classify-status').textContent));
+      }
     });
   }
 
@@ -1078,6 +1116,7 @@
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
       } else {
         webui.classifierTraining.close();
+        webui.classifyView.close(false);
       }
     });
     document.addEventListener('webui:server-restart', function () {
@@ -1094,7 +1133,12 @@
   webui.classifiers = {
     count: count,
     quoted: quoted,
+    percentText: percentText,
+    namedList: namedList,
+    addedText: addedText,
     appendTableRow: appendTableRow,
+    focusAfterRowDelete: focusAfterRowDelete,
+    showListAlert: showListAlert,
     failureText: failureText,
     datasetPath: datasetPath,
     trainHash: trainHash,

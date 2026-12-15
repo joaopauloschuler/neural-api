@@ -1,7 +1,8 @@
 /*
- * picture-screen.js -- the shared part of the screens that make one picture from
- * one picture, Image Enlarge (enlarge.js) and Cut Out (cutout.js): the picture
- * choice, the task screen, the before / after view, the cards, and the actions
+ * picture-screen.js -- the shared part of the screens that start from one picture:
+ * Image Enlarge (enlarge.js) and Cut Out (cutout.js), which make a picture, and the
+ * Classify view (classifiers-classify.js), whose answer is a list of classes: the
+ * picture choice, the task screen, the before / after view, the cards, and the actions
  * that send a result of Image, Image Enlarge or Cut Out to one of these screens.
  * See docs/CLIENT.md "Picture screens".
  */
@@ -101,16 +102,17 @@
     var chooseOtherButton = byId(prefix + '-choose-other');
     var resultImage = byId(prefix + '-result-image');
     var editButton = byId(prefix + '-edit');
-    var ownAction = PICTURE_ACTIONS.filter(function (pictureAction) {
+    // The picture action of a screen that makes a picture; null for Classify.
+    var ownPictureAction = PICTURE_ACTIONS.filter(function (pictureAction) {
       return pictureAction.kind === config.kind;
-    })[0].action;
+    })[0] || null;
     var limits = null;           // "limits" of the screen's model
     var taskScreen = null;
     var pendingTake = null;      // a result sent here before the list of models was read
 
-    // The input limits in the words of the shared picture checks.
+    // The input limits in the words of the shared picture checks; none when the page shrinks every picture.
     function inputLimits() {
-      return limits ? { side_max: limits.side_max, pixels_max: limits.pixels_max,
+      return limits && !config.sendSideMax ? { side_max: limits.side_max, pixels_max: limits.pixels_max,
         upload_bytes_max: limits.upload_bytes_max, taker: words.taker } : null;
     }
 
@@ -122,6 +124,8 @@
         return config.resultSize ? config.resultSize(width, height, limits) : null;
       },
       resultWords: words.resultSizeWords || '',
+      sendSideMax: config.sendSideMax,
+      isAccepting: config.isAccepting,
       onChange: function () {
         taskScreen.validate();
       },
@@ -132,7 +136,7 @@
     });
 
     function validate() {
-      return choice.chosen() ? choice.reason() : 'Choose an image first.';
+      return choice.chosen() ? choice.reason() : words.chooseFirst || 'Choose an image first.';
     }
 
     function sourceName(output) {
@@ -213,37 +217,58 @@
       webui.imageEdit.editOutput(config.kind, output, words.outputName);
     }
 
-    var compareView = webui.createCompareView(prefix, words.compare);
+    // Without #<prefix>-compare (Classify) the result picture shows alone.
+    var compareView = byId(prefix + '-compare') ? webui.createCompareView(prefix, words.compare) : null;
 
+    // config.renderAnswer(output) draws what a result says besides its picture (Classify: the classes).
     function renderResult(output) {
       var name = sourceName(output);
-      compareView.show(output);
-      webui.imageEdit.showEditBlock(editButton, false, output);
+      if (compareView) {
+        compareView.show(output);
+      } else if (resultImage.getAttribute('src') !== output.url) {
+        resultImage.src = output.url;
+      }
+      if (editButton) {
+        webui.imageEdit.showEditBlock(editButton, false, output);
+      }
       resultImage.alt = words.alt + ': ' + name;
       webui.setTextIfChanged(byId(prefix + '-result-name'), name);
       webui.setTextIfChanged(byId(prefix + '-result-detail'), detailText(output));
+      if (config.renderAnswer) {
+        config.renderAnswer(output);
+      }
       refreshActions();
     }
 
-    // A tpl-picture-card without this screen's own icon action: its "again" text button
-    // does that, or nothing without config.hasAgainAction (Cut Out).
+    // A tpl-picture-card without this screen's own icon action ("again" does it, if hasAgainAction);
+    // a screen that makes no picture (Classify) keeps only open and delete, with config.cardText(output).
     function renderItem(output) {
       var card = webui.cloneTemplate('tpl-picture-card');
       var info = output.info || {};
       var name = sourceName(output);
       card.setAttribute('data-image-id', output.id);
       webui.field(card, 'thumbnail').src = config.isCardShowingInput && output.input_url ? output.input_url : output.url;
-      webui.fillFields(card, { name: name, size: info.width ? sizeText(info.width, info.height) : '',
+      webui.fillFields(card, { name: name, size: config.cardText ? config.cardText(output)
+        : info.width ? sizeText(info.width, info.height) : '',
         'again-label': config.hasAgainAction ? words.againLabel : '' });
       var againButton = card.querySelector('[data-action="again"]');
       if (config.hasAgainAction) {
-        againButton.querySelector('use').setAttribute('href', '#icon-' + ownAction);
+        againButton.querySelector('use').setAttribute('href', '#icon-' + ownPictureAction.action);
       } else {
         againButton.remove();
       }
-      card.querySelector('[data-action="' + ownAction + '"]').remove();
       card.querySelector('[data-action="open"]').setAttribute('aria-label',
-        'Show this image large: ' + excerpt(name, 60));
+        (words.openLabel || 'Show this image large') + ': ' + excerpt(name, 60));
+      if (words.deleteLabel) {
+        card.querySelector('[data-action="delete"]').setAttribute('aria-label', words.deleteLabel);
+      }
+      if (!ownPictureAction) {
+        ['enlarge', 'cutout', 'edit', 'download'].forEach(function (action) {
+          card.querySelector('[data-action="' + action + '"]').remove();
+        });
+        return card;
+      }
+      card.querySelector('[data-action="' + ownPictureAction.action + '"]').remove();
       wireCardActions(card, config.kind, output, words.outputName);
       var cardEdit = card.querySelector('[data-action="edit"]');
       cardEdit.addEventListener('click', function () {
@@ -253,17 +278,20 @@
       return card;
     }
 
-    editButton.addEventListener('click', function () {
-      var output = taskScreen.currentOutput();
-      if (output) {
-        editOutput(output);
-      }
-    });
+    if (editButton) {
+      editButton.addEventListener('click', function () {
+        var output = taskScreen.currentOutput();
+        if (output) {
+          editOutput(output);
+        }
+      });
+    }
 
     taskScreen = webui.createTaskScreen({
       screen: prefix,
       task: config.task,
       kind: config.kind,
+      isOwnJob: config.isOwnJob,
       endpoint: config.endpoint,
       submitLabel: words.submitLabel,
       failureTitle: words.failureTitle,
@@ -272,16 +300,17 @@
       deleteText: function (output) {
         var source = outputSource(output);
         return (source.kind === 'upload' && source.name ? words.resultNoun + ' of "' + excerpt(source.name) + '"'
-          : words.resultNoun) + ' and the copy of its original kept with it are deleted from this computer.';
+          : words.resultNoun) + (words.deletedFilesText || ' and the copy of its original kept with it are deleted' +
+          ' from this computer.');
       },
       deletedAnnouncement: words.deletedAnnouncement,
-      deleteFailureTitle: 'The image was not deleted.',
+      deleteFailureTitle: words.deleteFailureTitle || 'The image was not deleted.',
       keptText: function (maxKept) {
         return 'This computer keeps your newest ' + maxKept + ' ' + words.keptNoun + '; older ones are deleted automatically.';
       },
       fileName: fileName,
       // The server words each step: "Reading the image", "Enlarging part 12 of 48", "Cutting out".
-      progressText: webui.taskScreen.jobDetailText,
+      progressText: config.progressText || webui.taskScreen.jobDetailText,
       readForm: function () {
         return {};
       },
@@ -297,7 +326,7 @@
       resultBodyId: prefix + '-result-figure',
       recentListId: prefix + '-gallery',
       resultActionIds: { remove: prefix + '-delete' },
-      focusAfterDoneId: prefix + '-download',
+      focusAfterDoneId: config.focusAfterDoneId || prefix + '-download',
       renderResult: renderResult,
       renderItem: renderItem
     });
@@ -324,7 +353,11 @@
       }
     });
 
-    screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
+    // Only a screen that makes a picture takes results of the other screens.
+    if (ownPictureAction) {
+      screensByKind[config.kind] = { takeOutput: takeOutput, blockText: blockText, outputName: words.outputName };
+    }
+    return { choice: choice, taskScreen: taskScreen };
   }
 
   // The name of a result of kind in a drop area ("Enlarged image"), '' for another kind.

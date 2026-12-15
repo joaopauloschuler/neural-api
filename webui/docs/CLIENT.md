@@ -55,7 +55,7 @@ scripts loaded after it.
 | `webui.tooLongReason(subject, charCount, limit, advice)` | "The description has 1,001 characters; the limit is 1,000. Shorten it." (Speak, Music and Image) |
 | `webui.defaultedSlider(slider, onInput)` | A slider whose default comes from the server: `.setDefault(v)` moves it only until the user moved it or `.setChosen(v)` wrote a remembered value. Speak's speed and Music's length use it |
 | `webui.confirm({title, text, acceptLabel, cancelLabel, otherLabel})` | Shared confirm dialog; resolves `true` on accept (`'other'` for the third button `otherLabel` adds, `#confirm-dialog-other`), once the dialog has closed (an accept pressed while it still fades in closes it when it is shown). Then the focus goes back to the element that had it before, when it is still in the page and the caller did not move the focus |
-| `webui.announce(text)` | Sentence for `#job-announcer` |
+| `webui.announce(text)` | Sentence for `#job-announcer`; sentences that come within its 50 ms wait are read together, in order (a classify result and the end of the training it waited for arrive in one poll) |
 | `webui.copyText(button, text)` | Copies text to the clipboard (a hidden text box with `execCommand('copy')` where the Clipboard API refuses); the button's text label reads "Copied" for 1.5 s, then its own label again; announces "Copied.". Chat's Copy buttons and Transcribe's "Copy text" use it |
 | `webui.setAlertText(element, text)` | Text of a `role="alert"` element, spoken on every call (emptied, the sentence 50 ms later; a newer call cancels the one on its way). The add dialog and the rename field of the Models pane use it |
 | `webui.storage.get(key)`, `.getJSON(key)`, `.set(key, text)` | `localStorage` that never throws (a private window may refuse it): `null` for an absent or broken value; a refused write is dropped |
@@ -142,8 +142,9 @@ takes the focus and the page scrolls to the top. `#checkpoints/chat`,
 that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
 a model from Hugging Face" over the list as it is (task, search and pane
 stay); another sub-path is the plain Models screen with the task All.
-`#classifiers/new` and `#classifiers/train/<dataset id>[/<job id>]` pick the
-views of the Classifiers screen (below).
+`#classifiers/new`, `#classifiers/train/<dataset id>[/<job id>]` and
+`#classifiers/classify[/<model id>]` pick the views of the Classifiers screen
+(below).
 
 ## Models screen
 
@@ -507,7 +508,9 @@ name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 ## Picture screens (`client/js/picture-screen.js`)
 
 Loaded after `taskscreen.js` and before `image.js`. Image Enlarge and Cut Out
-have one shape: one picture in, one picture out, no form values.
+have one shape: one picture in, one picture out, no form values. The Classify
+view of the Classifiers screen is one more configuration: one picture in, a
+list of classes out (the optional keys below).
 `webui.createPictureScreen(config)` builds such a screen from the shared
 picture choice (below), the task screen (above) and the compare view, with
 the ids of [`DESIGN.md`](../DESIGN.md) "Image Enlarge" under the screen's
@@ -518,6 +521,7 @@ prefix; `enlarge.js` and `cutout.js` only configure it:
 | `prefix`, `task`, `kind`, `endpoint` | `enlarge`, `upscale`, `upscale`, `/api/upscale`; `cutout`, `cutout`, `cutout`, `/api/cutout` |
 | Optional: `resultSize(width, height, limits)` | The result's size from the model's `limits` (Image Enlarge: times `limits.scale`, 2 by default); without it the size line is the picture's size alone |
 | `isCardShowingInput`, `hasAgainAction` | Whether a card shows the input (Image Enlarge: a quarter of the pixels) or the result (Cut Out); whether a result of the screen can be sent to it again (Image Enlarge's "Enlarge again"; Cut Out has none) |
+| Optional, for a result that is not a picture of the screen's own (Classify) | `sendSideMax` (the picture is shrunk in the page to fit in that side, `webui.imageChoice.shrunkPng`, and no pixel limits are read from the model), `renderAnswer(output)` (fills the screen's own part of the result after the picture is shown), `cardText(output)` (a card's line in place of its size), `progressText(job)` (in place of the job's `detail`), `focusAfterDoneId` (the button that takes the focus after a result, else `#<prefix>-download`), `words.openLabel` (the card's open button), `words.deleteLabel` (the card's Delete), `words.deleteFailureTitle`, `words.deletedFilesText`, `words.chooseFirst` (the submit's reason with no picture), `isAccepting()` (drop and paste only while it says yes; passed to the file choice), `isOwnJob(job)` (passed to the task screen: only such a running job is followed; `taskScreen.followOwnJob()` applies a changed answer, giving a followed job that no longer fits back to Activity). Without `#<prefix>-compare` the result picture is shown alone, without `#<prefix>-edit` there is no Edit; such a screen offers no action of its own to other screens' results (`pictureScreens` does not list it) and its cards keep only Open and Delete. Returns `{choice, taskScreen}` |
 | `words` | `taker` (the name in the limit sentences, "Image Enlarge", "Cut Out"), `resultSizeWords` (optional, the announcement's "enlarged to"), `compare` (the compare view's word, "enlarged", "cut out"), `file` (the saved file's word, "photo-enlarged.png", "cutout-<id>.png"), `submitLabel`, `failureTitle`, `doneAnnouncement`, `deleteTitle`, `resultNoun` ("The cut-out" of the delete sentence), `deletedAnnouncement`, `keptNoun` ("cut-outs"), `alt` ("Cut out", before ": <name>"), `again` and `againLabel` (with `hasAgainAction`: the caption of a result made from this screen's own result, the card's text button), `outputName` (the name of a result in another screen's drop area) |
 
 The screen takes its `limits` from the `webui:checkpoint` event, checks the
@@ -649,6 +653,24 @@ neither): step 3 uses `webui.watchJob` directly.
 `webui.js` knows the kind `training`: `jobScreenHash` gives
 `#classifiers/train/<result.dataset.id>/<id>` (the Activity title link) and
 `jobProgressText` "Epoch 2 of 5, batch 3 of 6" (the job's `detail` and steps).
+It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
+(the server names the model from the submit on, so a waiting job links to it).
+
+`client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
+the Classify view and the Trained models list; `classifiers.js` calls
+`webui.classifyView.open(modelId)` / `.close(isLists)` and the end of a
+training links with `.hash(modelId)`.
+
+| Part | Does |
+| --- | --- |
+| Classify view | `webui.createPictureScreen` with prefix `classify`, task and kind `classify`, `/api/classify`, `sendSideMax` 64. The route names the model: `open` calls `store.pin('classify', id, chooseModel)`, so in this page `store.selected('classify')` is that model whatever another tab remembers (the task screen sends it, the panel and the choice show it; the choice calls `chooseModel`, which changes the address, in place of `select`), and `store.select` once, so the address alone goes to it next time; `close` unpins; `#classifiers/classify` alone goes on with `location.replace` to the remembered choice (`store.selected`); an unknown id or an `unusable` model shows `#classify-unavailable`. `#screen-classify` is `hidden` whenever the view is not shown, so a paste on another view is not taken. The model choice (`attachChoice`) changes the address. `renderAnswer` writes `info.categories` (highest first) as rows `tpl-classify-class` with a bar each (`webui.setProgress`), "N classes in all." the close sentence (the first leads by less than 15 points) and the model that answered (`output.checkpoint`, its present name when it is still listed). Only a job of the address's model is followed (`isOwnJob`); drop and paste only while `#classify-main` shows. The facts line comes from `GET /api/checkpoints/<id>` (`classifier`, through `store.fetchDetails`) |
+| Trained models list | Catalogue entries of task `classify` with `trained_by_user`, newest first, rows `tpl-trained-row` by id with `webui.placeRows`; dataset, classes, held-out accuracy and the training time from `classifier` of the details. Classify pictures (a link), Rename (`webui.checkpointParts.wireAddedRename`, the inline name box the Models screen's pane uses too; one open at a time) and Delete (`webui.checkpointParts.confirmRemoveAdded`, then `store.removeAdded`, which unloads a loaded model first). Delete is disabled with `checkpointParts.removeBlockedReason`: while the model loads, or while a classify job with it waits or runs (`classifyJobOf`); after it the focus goes on through `webui.classifiers.focusAfterRowDelete`, shared with the Datasets list, as `showListAlert` is. A damaged model shows `store.stateText` ("Damaged: cannot be used") and only Delete. Read again on every store change and every change of a classify job |
+
+On the Models screen a trained model has the badge "Trained by you" (not
+"Added by you"), its file row reads "Trained on this computer · <size>"
+without Download or Delete, and the pane's button is "Delete" with the same
+dialog and reasons (`confirmRemoveAdded` and `removeBlockedReason` moved from
+`checkpoints-screen.js` to `webui.checkpointParts`).
 
 Reused, not copied: `webui.imageChoice.readPicture` and `.shrunkPng`, which
 shares `scaledCanvas` with the preview and the thumbnail and the PNG writing

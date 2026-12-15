@@ -52,7 +52,7 @@
   }
 
   function percentText(rate) {
-    return (Math.round(rate * 1000) / 10) + '%';
+    return parts().percentText(rate);
   }
 
   function secondsText(seconds) {
@@ -484,22 +484,25 @@
     renderEpochs(job);
   }
 
+  // The kept model: where it is listed, and "Classify pictures" with it.
   function renderWhere(job) {
     var where = byId('classifiers-train-where');
+    var classifyLink = byId('classifiers-train-classify');
     var classifier = job.result && job.result.classifier;
     where.textContent = '';
     where.hidden = !classifier;
+    classifyLink.hidden = !classifier;
     if (!classifier) {
       return;
     }
+    classifyLink.setAttribute('href', webui.classifyView.hash(classifier.id));
     var link = document.createElement('a');
     link.href = '#checkpoints';
     link.textContent = 'Models screen';
     where.appendChild(document.createTextNode('The model ' + parts().quoted(classifier.name) +
-      ' is listed on the '));
+      ' is kept: it is in the list of trained models on the Classifiers screen and on the '));
     where.appendChild(link);
-    where.appendChild(document.createTextNode('. Classifying pictures with it comes in a later version of this' +
-      ' program.'));
+    where.appendChild(document.createTextNode('.'));
   }
 
   var END_HEADINGS = { done: 'Training ended', cancelled: 'Training stopped', failed: 'Training failed' };
@@ -920,6 +923,7 @@
       ' training. ' + (hasEndedEpoch ? 'When the program was stopped normally, it kept the best model of the' +
       ' ended epochs and lists it on the Models screen.' : 'No epoch had ended, so nothing was kept.'));
     byId('classifiers-train-where').hidden = true;
+    byId('classifiers-train-classify').hidden = true;
     webui.announce('The program was restarted, which ended this training.');
   }
 

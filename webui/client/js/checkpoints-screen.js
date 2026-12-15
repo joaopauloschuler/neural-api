@@ -28,6 +28,7 @@
   };
   var OPEN_LICENCE_TEXT = 'Licence: free for any use.';
   var BUNDLED_TEXT = 'Part of the program';
+  var TRAINED_TEXT = 'Trained on this computer';
 
   // What the user chose; all but task and search stay in localStorage.
   var filters = { task: 'all', search: '', downloadedOnly: false, fits: true, maker: '', size: 'any', licence: 'any', sort: 'recommended' };
@@ -140,6 +141,10 @@
       });
       group.isAddedByUser = group.entries.some(function (entry) {
         return entry.added_by_user === true;
+      });
+      // A classifier trained here is also added_by_user; it is marked "Trained by you" instead.
+      group.isTrainedByUser = group.entries.some(function (entry) {
+        return entry.trained_by_user === true;
       });
       group.minSize = Math.min.apply(null, group.entries.map(function (entry) {
         return entry.size_bytes;
@@ -353,7 +358,7 @@
     });
   }
 
-  var BADGE_FIELDS = ['recommended', 'non-commercial', 'added-by-user', 'memory-marker'];
+  var BADGE_FIELDS = ['recommended', 'non-commercial', 'added-by-user', 'trained-by-user', 'memory-marker'];
 
   // "Non-commercial" only when every size shown has that limit; the pane names each size's licence.
   function fillBadges(root, group, variants) {
@@ -361,7 +366,8 @@
     webui.field(root, 'non-commercial').hidden = !variants.every(function (entry) {
       return entry.licence_kind === 'non-commercial' || entry.licence_kind === 'research';
     });
-    webui.field(root, 'added-by-user').hidden = !group.isAddedByUser;
+    webui.field(root, 'added-by-user').hidden = !group.isAddedByUser || group.isTrainedByUser;
+    webui.field(root, 'trained-by-user').hidden = !group.isTrainedByUser;
     webui.field(root, 'memory-marker').hidden = !isEveryOverMemory(variants);
   }
 
@@ -549,7 +555,9 @@
         action = 'clear';
         isSearchMiss = true;
       } else if (localCount === 0) {
-        text = 'No ' + taskWord + 'model is downloaded yet. Clear "Downloaded only" to see every model.';
+        text = filters.task === 'classify'
+          ? 'No trained model yet. Train one on the Classifiers screen.'
+          : 'No ' + taskWord + 'model is downloaded yet. Clear "Downloaded only" to see every model.';
       }
     } else if ((index.countByTask[filters.task] || 0) === 0) {
       text = 'No ' + taskWord + 'model is in the list yet.';
@@ -719,15 +727,17 @@
     pressedButton = null;
   }
 
-  // A model that comes with the program (bundled) has no Download or Delete:
-  // state "bundled", or "unusable" with the server's sentence.
+  // A model that comes with the program (bundled) or was trained here has no Download or Delete here
+  // (a trained one is deleted with the pane's Delete): state "bundled", or "unusable" with the server's sentence.
   function fillVariantItem(item, entry, group, groupLicence) {
-    var isUnusable = entry.bundled && entry.state === 'unusable';
-    item.setAttribute('data-state', entry.bundled ? (isUnusable ? 'unusable' : 'bundled')
+    var isOwnFile = entry.bundled || entry.trained_by_user;
+    var isUnusable = isOwnFile && entry.state === 'unusable';
+    item.setAttribute('data-state', isOwnFile ? (isUnusable ? 'unusable' : 'bundled')
       : DESIGN_ENTRY_STATE[entry.state] || 'not-downloaded');
     webui.fillFields(item, {
       name: entry.name,
-      size: entry.bundled ? BUNDLED_TEXT : webui.formatBytes(entry.size_bytes) + ' download',
+      size: entry.bundled ? BUNDLED_TEXT : entry.trained_by_user ? TRAINED_TEXT + ' · ' +
+        parts.diskBytesText(entry.size_bytes) : webui.formatBytes(entry.size_bytes) + ' download',
       'memory-need': memoryNeedText(entry),
       description: entry.description && entry.description !== group.description ? entry.description : '',
       details: detailsText(entry),
@@ -865,7 +875,7 @@
 
   // ---------------------------------------------------------------- added models
 
-  var renamingId = null;     // the added entry whose name field shows, or null
+  var paneRename = null;     // the pane's name box (webui.checkpointParts.wireAddedRename)
 
   // The entry of the open pane when the user added it (its group has only it), else null.
   function openAddedEntry() {
@@ -873,18 +883,7 @@
     return group && group.isAddedByUser ? group.entries[0] : null;
   }
 
-  // Why Remove from list waits; the server refuses it while the model downloads or loads.
-  function removeBlockedReason(entry) {
-    if (entry.state === 'downloading') {
-      return 'This model is downloading. Press Cancel download first.';
-    }
-    if (entry.state === 'loading') {
-      return 'This model is loading into memory. Wait until it has loaded, then remove it.';
-    }
-    return '';
-  }
-
-  // Rename and Remove from list, only for a model the user added.
+  // Rename and Remove from list, only for a model the user added; "Delete" for one trained here.
   function renderAddedActions(group) {
     var block = byId('checkpoint-pane-added');
     var entry = group.isAddedByUser ? group.entries[0] : null;
@@ -892,10 +891,12 @@
     if (!entry) {
       return;
     }
-    block.setAttribute('data-state', renamingId === entry.id ? 'renaming' : 'idle');
+    block.setAttribute('data-state', paneRename.renamingId() === entry.id ? 'renaming' : 'idle');
     var removeButton = byId('checkpoint-pane-remove');
-    webui.setDisabledReason(removeButton, 'state', removeBlockedReason(entry));
-    [[byId('checkpoint-pane-rename'), 'Rename'], [removeButton, 'Remove from list']].forEach(function (pair) {
+    var removeLabel = entry.trained_by_user ? 'Delete' : 'Remove from list';
+    webui.setTextIfChanged(byId('checkpoint-pane-remove-label'), removeLabel);
+    webui.setDisabledReason(removeButton, 'state', parts.removeBlockedReason(entry));
+    [[byId('checkpoint-pane-rename'), 'Rename'], [removeButton, removeLabel]].forEach(function (pair) {
       var label = pair[1] + ' ' + entry.name;
       if (pair[0].getAttribute('aria-label') !== label) {
         pair[0].setAttribute('aria-label', label);
@@ -905,78 +906,13 @@
 
   function startRenaming() {
     var entry = openAddedEntry();
-    if (!entry) {
-      return;
+    if (entry) {
+      paneRename.start(entry);
     }
-    renamingId = entry.id;
-    var input = byId('checkpoint-pane-rename-input');
-    input.value = entry.name;
-    input.classList.remove('is-invalid');
-    webui.setAlertText(byId('checkpoint-pane-rename-error'), '');
-    byId('checkpoint-pane-added').setAttribute('data-state', 'renaming');
-    input.focus();
-    input.select();
   }
 
-  // isFocusBack: the focus goes to Rename (the user ended it).
   function stopRenaming(isFocusBack) {
-    renamingId = null;
-    byId('checkpoint-pane-added').setAttribute('data-state', 'idle');
-    if (isFocusBack) {
-      byId('checkpoint-pane-rename').focus();
-    }
-  }
-
-  function showRenameError(text) {
-    var input = byId('checkpoint-pane-rename-input');
-    input.classList.toggle('is-invalid', text !== '');
-    input.setAttribute('aria-invalid', String(text !== ''));
-    webui.setAlertText(byId('checkpoint-pane-rename-error'), text);
-  }
-
-  function saveRename() {
-    var saveButton = byId('checkpoint-pane-rename-save');
-    var id = renamingId;
-    var name = byId('checkpoint-pane-rename-input').value;
-    var problem = parts.addedNameProblem(name);
-    if (id === null || saveButton.disabled) {
-      return;
-    }
-    showRenameError(problem);
-    if (problem) {
-      byId('checkpoint-pane-rename-input').focus();
-      return;
-    }
-    webui.setDisabledReason(saveButton, 'running', 'Saving the name…');
-    store.renameAdded(id, parts.trimAddedName(name)).then(function (reply) {
-      if (renamingId === id) {
-        stopRenaming(true);
-      }
-      webui.announce('Renamed to ' + reply.checkpoint.name + '.');
-    }, function (error) {
-      if (renamingId === id) {
-        showRenameError(error.message);
-      }
-    }).then(function () {
-      webui.setDisabledReason(saveButton, 'running', null);
-    });
-  }
-
-  // "Remove <name> from the list?" with Remove, Keep and, when files are on disk,
-  // "Remove but keep the files"; resolves true, 'other' or false.
-  function confirmRemove(entry) {
-    var hasFiles = entry.bytes_on_disk > 0;
-    // "up to": files another listed model uses stay (as with Delete).
-    return webui.confirm({
-      title: 'Remove ' + entry.name + ' from the list?',
-      text: (!hasFiles ? '' : entry.bytes_on_disk < parts.HALF_MB ? 'This frees less than 1 MB of disk space. '
-        : 'This frees up to ' + webui.formatBytes(entry.bytes_on_disk) + ' of disk space. ') +
-        'You can add it again later.' +
-        (entry.state === 'loaded' ? ' It is in memory now; the program frees that memory first.' : ''),
-      acceptLabel: 'Remove',
-      cancelLabel: 'Keep',
-      otherLabel: hasFiles ? 'Remove but keep the files' : ''
-    });
+    paneRename.stop(isFocusBack);
   }
 
   // After the removal the pane closes, its hash goes, the focus goes to the search box.
@@ -988,9 +924,10 @@
     }
     webui.setAlertText(byId('checkpoint-pane-added-error'), '');
     webui.setDisabledReason(removeButton, 'running', true);
-    confirmRemove(entry).then(function (answer) {
+    parts.confirmRemoveAdded(entry).then(function (answer) {
       if (answer) {
-        webui.setDisabledReason(removeButton, 'running', 'Removing ' + entry.name + '…');
+        webui.setDisabledReason(removeButton, 'running', (entry.trained_by_user ? 'Deleting ' : 'Removing ') +
+          entry.name + '…');
       }
       return answer ? store.removeAdded(entry.id, answer === 'other').then(function () {
         closePane(false);
@@ -1189,19 +1126,14 @@
     });
     byId('checkpoint-pane-rename').addEventListener('click', startRenaming);
     byId('checkpoint-pane-remove').addEventListener('click', removeAddedModel);
-    byId('checkpoint-pane-rename-form').addEventListener('submit', function (event) {
-      event.preventDefault();
-      saveRename();
-    });
-    byId('checkpoint-pane-rename-cancel').addEventListener('click', function () {
-      stopRenaming(true);
-    });
-    // Escape ends the renaming, not the pane.
-    byId('checkpoint-pane-rename-input').addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        stopRenaming(true);
-      }
+    paneRename = parts.wireAddedRename({
+      box: byId('checkpoint-pane-added'),
+      form: byId('checkpoint-pane-rename-form'),
+      input: byId('checkpoint-pane-rename-input'),
+      error: byId('checkpoint-pane-rename-error'),
+      save: byId('checkpoint-pane-rename-save'),
+      cancel: byId('checkpoint-pane-rename-cancel'),
+      renameButton: byId('checkpoint-pane-rename')
     });
     // "/" focuses the search from anywhere but a text field or a dialog, while it shows.
     document.addEventListener('keydown', function (event) {
@@ -1257,6 +1189,12 @@
       changes.forEach(function (change) {
         settleDownload(change.job);
       });
+      // A classification that starts or ends changes whether its trained model can be deleted.
+      if (changes.some(function (change) {
+        return change.job.kind === 'classify';
+      })) {
+        renderPane();
+      }
     });
     document.addEventListener('webui:server-restart', function () {
       modelsScreenDownloads = newMap();

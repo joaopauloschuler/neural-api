@@ -1112,6 +1112,9 @@ begin
   FSlot := ASlot;
   FStore := AStore;
   FEntry := AEntry;
+  // From the submit on, so a waiting job already names its model.
+  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
+    'name', FEntry.Name]));
   FSettings := ASettings;
   if FSettings = nil then FSettings := TJSONObject.Create();
   FInfo := TJSONObject.Create();
@@ -1275,8 +1278,6 @@ var
   OutputId, TempName: string;
   Item: TJSONObject;
 begin
-  SetResultValue('checkpoint', TJSONObject.Create(['id', FEntry.Id,
-    'name', FEntry.Name]));
   if FEngineSettings <> nil then FEngineValues := FEngineSettings.Values()
   else FEngineValues := WebUIDefaultEngineSettings();
   if not FSlot.IsLoadedWith(FEntry.Id, FEngineValues) then

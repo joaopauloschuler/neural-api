@@ -1,0 +1,428 @@
+/*
+ * classifiers-classify.js -- the Classify view of the Classifiers screen
+ * (#classifiers/classify[/<model id>]): one picture, shrunk to 64 pixels in the
+ * page, classified by a trained model with POST /api/classify on the shared picture
+ * screen (picture-screen.js); and the Trained models list of the lists view
+ * (catalogue entries of task "classify" with trained_by_user; Rename and Delete
+ * through /api/added-models/<id>, as on the Models screen). classifiers.js picks
+ * the view and calls open / close. See docs/CLIENT.md "Classifiers".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+  var store = webui.checkpoints;
+
+  var TASK = 'classify';
+  // The side step 1 shrinks dataset pictures to: the network sees a picture as training saw them.
+  var PICTURE_SIDE = 64;
+  // The first two classes are called close when the first leads by less than this.
+  var CLOSE_GAP = 0.15;
+  var NAMED_CLASSES_MAX = 8;
+
+  var routeModelId = null;  // the model id the open view's address names ('' = none); null while closed
+  var modelRows = {};       // Trained models list rows by model id
+  var rowSerial = 0;        // makes the ids of a row's parts
+  var rowRenames = {};      // the name box of each row (webui.checkpointParts.wireAddedRename) by model id
+
+  function parts() {
+    return webui.classifiers;
+  }
+
+  function classifyHash(modelId) {
+    return '#classifiers/classify' + (modelId ? '/' + encodeURIComponent(modelId) : '');
+  }
+
+  function trainedModels() {
+    return store.byTask(TASK).filter(function (entry) {
+      return entry.trained_by_user === true;
+    });
+  }
+
+  function isUsable(entry) {
+    return entry.disk_state === 'on_disk';
+  }
+
+  // ---------------------------------------------------------------- words
+
+  // A probability as "87%"; "under 1%" and "over 99%" where rounding would say 0% or 100%.
+  function probabilityText(probability) {
+    var percent = Math.round(probability * 100);
+    if (percent === 0 && probability > 0) {
+      return 'under 1%';
+    }
+    if (percent === 100 && probability < 1) {
+      return 'over 99%';
+    }
+    return percent + '%';
+  }
+
+  function categoriesOf(output) {
+    return (output && output.info && output.info.categories) || [];
+  }
+
+  // "cat, 87%" for the most likely class of a result; '' without one.
+  function bestClassText(output) {
+    var best = categoriesOf(output)[0];
+    return best ? best.name + ', ' + probabilityText(best.probability) : '';
+  }
+
+  // "The first two classes are close: 40% and 30%." when the first leads by less than CLOSE_GAP, else ''.
+  function closeText(categories) {
+    var first = categories[0];
+    var second = categories[1];
+    return first && second && first.probability - second.probability < CLOSE_GAP ? 'The first two classes are' +
+      ' close: ' + probabilityText(first.probability) + ' and ' + probabilityText(second.probability) + '.' : '';
+  }
+
+  // The name of the model that answered: its name now, else the one the result kept (deleted since).
+  function answerModelName(output) {
+    var kept = output.checkpoint || {};
+    var entry = kept.id ? store.find(kept.id) : null;
+    return entry ? entry.name : kept.name || 'an unknown model';
+  }
+
+  // 'Answered by "Shapes C6".', with what sets it apart from the model of the address.
+  function answeredByText(output) {
+    var kept = output.checkpoint || {};
+    var text = 'Answered by ' + parts().quoted(answerModelName(output));
+    if (!kept.id || !store.find(kept.id)) {
+      return text + ', a model deleted since.';
+    }
+    return text + (kept.id === routeModelId ? '.' : ', not by the model chosen above.');
+  }
+
+  // "Held-out accuracy 100% on 24 of 24 pictures" without its first words.
+  function accuracyText(facts) {
+    return parts().percentText(facts.held_out_accuracy) + ' on ' + facts.held_out_counted + ' of ' +
+      facts.held_out_pictures + ' pictures';
+  }
+
+  function trainedText(facts) {
+    return parts().addedText(facts.trained_ms, webui.jobs.serverNow());
+  }
+
+  // ---------------------------------------------------------------- the result
+
+  // The classes as a list with a bar each (the first emphasised), the count and the unsure sentence.
+  function renderAnswer(output) {
+    var info = output.info || {};
+    var categories = categoriesOf(output);
+    var list = byId('classify-classes');
+    list.textContent = '';
+    categories.forEach(function (category) {
+      var item = webui.cloneTemplate('tpl-classify-class');
+      webui.fillFields(item, { name: category.name, percent: probabilityText(category.probability) });
+      webui.setProgress(item.querySelector('.classify-class-bar'), category.probability);
+      list.appendChild(item);
+    });
+    var best = bestClassText(output);
+    webui.setTextIfChanged(byId('classify-best'), best ? 'Most likely: ' + best : '');
+    var classCount = info.category_count || categories.length;
+    webui.setTextIfChanged(byId('classify-class-count'), parts().count(classCount, 'class', 'classes') + ' in all' +
+      (categories.length < classCount ? '; the list shows the ' + categories.length + ' most likely.' : '.'));
+    var close = closeText(categories);
+    webui.setTextIfChanged(byId('classify-weak-note'), close);
+    byId('classify-weak-note').hidden = !close;
+    webui.setTextIfChanged(byId('classify-result-model'), answeredByText(output));
+  }
+
+  // A card's line: "cat, 87% · Shapes C6".
+  function cardText(output) {
+    return bestClassText(output) + ' · ' + answerModelName(output);
+  }
+
+  // While it waits (a training runs, or another task): when it starts and why it waits.
+  function progressText(job) {
+    if (job.state === 'queued') {
+      return webui.jobProgressText(job) + '. The program does one task at a time, so this picture waits.';
+    }
+    return webui.taskScreen.jobDetailText(job);
+  }
+
+  var pictureScreen = webui.createPictureScreen({
+    prefix: 'classify',
+    task: TASK,
+    kind: 'classify',
+    endpoint: '/api/classify',
+    sendSideMax: PICTURE_SIDE,
+    isCardShowingInput: false,
+    hasAgainAction: false,
+    focusAfterDoneId: 'classify-again',
+    progressText: progressText,
+    renderAnswer: renderAnswer,
+    cardText: cardText,
+    // Drop and paste only while the view can classify (not beside its alert).
+    isAccepting: function () {
+      return !byId('classify-main').hidden;
+    },
+    // Only a classification by the model of the address is followed here; another is left to Activity.
+    isOwnJob: function (job) {
+      return Boolean(routeModelId) && Boolean(job.result && job.result.checkpoint) &&
+        job.result.checkpoint.id === routeModelId;
+    },
+    words: {
+      taker: 'Classify',
+      chooseFirst: 'Choose a picture first.',
+      submitLabel: 'Classify',
+      failureTitle: 'The picture was not classified.',
+      doneAnnouncement: function (job) {
+        var best = bestClassText(job && job.result && job.result.output);
+        return best ? 'Most likely: ' + best + '.' : 'The picture is classified.';
+      },
+      deleteTitle: 'Delete this result?',
+      resultNoun: 'The classified picture',
+      deletedFilesText: ' and its classes are deleted from this computer.',
+      deletedAnnouncement: 'Result deleted.',
+      deleteLabel: 'Delete this result',
+      deleteFailureTitle: 'The result was not deleted.',
+      keptNoun: 'classified pictures',
+      alt: 'Classified picture',
+      openLabel: 'Show this result',
+      outputName: 'Classified picture'
+    }
+  });
+
+  // ---------------------------------------------------------------- the view
+
+  function showViewState(statusText, unavailableText) {
+    webui.setTextIfChanged(byId('classify-status'), statusText);
+    webui.setTextIfChanged(byId('classify-unavailable-text'), unavailableText);
+    byId('classify-unavailable').hidden = !unavailableText;
+    byId('classify-main').hidden = Boolean(statusText || unavailableText);
+  }
+
+  // 'Trained on "Shapes" · 4 classes: ... · held-out accuracy 100% on 24 of 24 pictures · trained today'.
+  function renderFacts(entry) {
+    var facts = entry.classifier;
+    if (!facts) {
+      store.fetchDetails(entry.id).catch(function () {});
+    }
+    webui.setTextIfChanged(byId('classify-model-facts'), facts ? ['Trained on ' + parts().quoted(facts.dataset_name),
+      parts().count(facts.category_count, 'class', 'classes') + ': ' + parts().namedList(facts.categories,
+        NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), 'trained ' + trainedText(facts)].join(' · ')
+      : '');
+  }
+
+  // The model of the address is the task's model; an address without one takes the last used.
+  function renderView() {
+    if (routeModelId === null) {
+      return;
+    }
+    if (!store.reply) {
+      showViewState('Reading the list of models…', '');
+      return;
+    }
+    if (!routeModelId) {
+      var pick = store.selected(TASK);
+      if (pick) {
+        window.location.replace(classifyHash(pick.id));
+        return;
+      }
+      showViewState('', 'There is no trained model yet. Train one first: press "Train a new classifier" on the' +
+        ' Classifiers screen.');
+      return;
+    }
+    var entry = store.find(routeModelId);
+    if (!entry || entry.task !== TASK) {
+      showViewState('', 'There is no such trained model; it may have been deleted.');
+      return;
+    }
+    if (!isUsable(entry)) {
+      showViewState('', store.unusableText(entry));
+      return;
+    }
+    showViewState('', '');
+    renderFacts(entry);
+  }
+
+  // Another model chosen in the view is another address.
+  function chooseModel(modelId) {
+    window.location.replace(classifyHash(modelId));
+  }
+
+  // The address's model is this page's classify model (store.pin), whatever another tab chooses.
+  function open(modelId) {
+    var isNewModel = routeModelId !== modelId;
+    routeModelId = modelId;
+    byId('screen-classify').hidden = false;
+    if (isNewModel) {
+      byId('classify-model-facts').textContent = '';
+      store.pin(TASK, modelId || null, chooseModel);
+      if (modelId) {
+        // Remembered for #classifiers/classify alone; the pin keeps this page on the address's model.
+        store.select(TASK, modelId);
+      }
+      pictureScreen.taskScreen.followOwnJob();
+    }
+    renderView();
+    renderModels();
+  }
+
+  // The view is hidden (isLists: the lists view shows instead); a classification it shows goes on.
+  function close(isLists) {
+    if (routeModelId !== null) {
+      routeModelId = null;
+      store.pin(TASK, null);
+    }
+    byId('screen-classify').hidden = true;
+    byId('classifiers-classify-link').hidden = true;
+    if (isLists) {
+      renderModels();
+    }
+  }
+
+  // ---------------------------------------------------------------- Trained models list
+
+  function showModelsError(text) {
+    parts().showListAlert(byId('classifiers-models-error'), text);
+  }
+
+  // One name box at a time: opening one ends the others.
+  function startRename(id) {
+    var entry = store.find(id);
+    if (!entry) {
+      return;
+    }
+    Object.keys(rowRenames).forEach(function (otherId) {
+      if (otherId !== id && rowRenames[otherId].renamingId() !== null) {
+        rowRenames[otherId].stop(false);
+      }
+    });
+    rowRenames[id].start(entry);
+  }
+
+  // After the delete the focus goes to the next row's Delete, else the list's heading.
+  function deleteModel(row, id, button) {
+    var entry = store.find(id);
+    if (!entry || button.disabled) {
+      return;
+    }
+    showModelsError('');
+    webui.setDisabledReason(button, 'deleting', true);
+    webui.checkpointParts.confirmRemoveAdded(entry).then(function (isAccepted) {
+      if (!isAccepted) {
+        return null;
+      }
+      webui.setDisabledReason(button, 'deleting', 'Deleting this model…');
+      var focusNext = parts().focusAfterRowDelete(row, 'data-checkpoint-id', byId('classifiers-models-heading'));
+      return store.removeAdded(id, false).then(function () {
+        renderModels();
+        focusNext();
+      });
+    }).catch(function (error) {
+      showModelsError(parts().failureText(error));
+    }).then(function () {
+      webui.setDisabledReason(button, 'deleting', null);
+    });
+  }
+
+  function createModelRow(id) {
+    var row = webui.cloneTemplate('tpl-trained-row');
+    rowSerial += 1;
+    var idPrefix = 'classifiers-model-' + rowSerial + '-';
+    row.setAttribute('data-checkpoint-id', id);
+    var input = webui.field(row, 'rename-input');
+    input.id = idPrefix + 'name';
+    webui.field(row, 'rename-label').setAttribute('for', input.id);
+    webui.field(row, 'rename-error').id = idPrefix + 'name-error';
+    input.setAttribute('aria-describedby', idPrefix + 'name-error');
+    webui.field(row, 'rename-reason').id = idPrefix + 'save-reason';
+    row.querySelector('[data-action="rename-save"]').setAttribute('aria-describedby', idPrefix + 'save-reason');
+    webui.field(row, 'delete-reason').id = idPrefix + 'delete-reason';
+    var deleteButton = row.querySelector('[data-action="delete"]');
+    deleteButton.setAttribute('aria-describedby', idPrefix + 'delete-reason');
+    var renameButton = row.querySelector('[data-action="rename"]');
+    rowRenames[id] = webui.checkpointParts.wireAddedRename({
+      box: row,
+      form: row.querySelector('form'),
+      input: input,
+      error: webui.field(row, 'rename-error'),
+      save: row.querySelector('[data-action="rename-save"]'),
+      cancel: row.querySelector('[data-action="rename-cancel"]'),
+      renameButton: renameButton
+    });
+    renameButton.addEventListener('click', function () {
+      startRename(id);
+    });
+    deleteButton.addEventListener('click', function () {
+      deleteModel(row, id, deleteButton);
+    });
+    return row;
+  }
+
+  // An unusable model (damaged files) shows the server's sentence and only Delete.
+  function updateModelRow(row, entry) {
+    var facts = entry.classifier;
+    var isEntryUsable = isUsable(entry);
+    if (!store.hasDetails(entry)) {
+      store.fetchDetails(entry.id).catch(function () {});
+    }
+    webui.fillFields(row, {
+      name: entry.name,
+      state: isEntryUsable ? '' : store.stateText(entry),
+      dataset: facts ? facts.dataset_name : '',
+      classes: facts ? facts.category_count.toLocaleString('en-US') : '',
+      accuracy: facts ? accuracyText(facts) : '',
+      trained: facts ? trainedText(facts) : '',
+      'classify-name': ' ' + entry.name,
+      'rename-name': ' ' + entry.name,
+      'delete-name': ' ' + entry.name
+    });
+    var classifyLink = row.querySelector('[data-action="classify"]');
+    classifyLink.hidden = !isEntryUsable;
+    if (classifyLink.getAttribute('href') !== classifyHash(entry.id)) {
+      classifyLink.setAttribute('href', classifyHash(entry.id));
+    }
+    row.querySelector('[data-action="rename"]').hidden = !isEntryUsable;
+    webui.setDisabledReason(row.querySelector('[data-action="delete"]'), 'state',
+      webui.checkpointParts.removeBlockedReason(entry));
+  }
+
+  // Newest first (the catalogue lists them in the order they were trained).
+  function renderModels() {
+    var entries = store.reply ? trainedModels().slice().reverse() : [];
+    var keptRows = {};
+    webui.placeRows(byId('classifiers-model-list'), entries.map(function (entry) {
+      var row = modelRows[entry.id] || createModelRow(entry.id);
+      updateModelRow(row, entry);
+      keptRows[entry.id] = row;
+      return row;
+    }));
+    modelRows = keptRows;
+    Object.keys(rowRenames).forEach(function (id) {
+      if (!modelRows[id]) {
+        delete rowRenames[id];
+      }
+    });
+    var usableCount = entries.filter(isUsable).length;
+    byId('classifiers-model-table-box').hidden = !entries.length;
+    byId('classifiers-models-empty').hidden = !store.reply || entries.length > 0;
+    webui.setTextIfChanged(byId('classifiers-models-count'), [usableCount ? usableCount + ' ready' : '',
+      entries.length > usableCount ? (entries.length - usableCount) + ' damaged' : ''].filter(Boolean).join(' · '));
+    byId('classifiers-classify-link').hidden = byId('classifiers-lists').hidden || !usableCount;
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  byId('classify-again').addEventListener('click', function () {
+    pictureScreen.choice.clear();
+    var chooseButton = byId('classify-choose');
+    chooseButton.scrollIntoView({ block: 'nearest' });
+    chooseButton.focus();
+  });
+  store.subscribe(function () {
+    renderModels();
+    renderView();
+  });
+  webui.jobs.subscribe(function (jobsStore, changes) {
+    if (changes.some(function (change) {
+      return change.job.kind === TASK;
+    })) {
+      renderModels();
+    }
+  });
+
+  webui.classifyView = { open: open, close: close, hash: classifyHash };
+})();

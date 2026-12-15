@@ -221,7 +221,8 @@
       read: readPicture,
       take: function (item, picture) {
         var bitmap = picture.bitmap;
-        item.isSentAsIs = picture.isSentAsIs;
+        // With config.sendSideMax every picture is sent shrunk to it (as PNG), so its bitmap is kept.
+        item.isSentAsIs = picture.isSentAsIs && !config.sendSideMax;
         item.width = bitmap.width;
         item.height = bitmap.height;
         choiceImage.src = previewUrl(bitmap);
@@ -271,7 +272,9 @@
       isConverted: function (item) {
         return !item.isSentAsIs;
       },
-      fileToSend: fileToSend,
+      fileToSend: function (item) {
+        return config.sendSideMax ? shrunkPng(item.bitmap, config.sendSideMax) : fileToSend(item);
+      },
       sentProblemText: function (blob) {
         return tooManyBytesText(blob.size, config.limits());
       }

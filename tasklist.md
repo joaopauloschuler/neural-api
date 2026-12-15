@@ -9800,7 +9800,10 @@ machine's).
       builds, unlike the decoder's builder: the 768 x 768 encode phase of
       the high res fix reached 9.61 GB.
 
-## Web UI: train an image classifier (owner's proposal of 2026-12-15, not started)
+## Web UI: train an image classifier (owner's proposal of 2026-12-15; first version C1-C6 done)
+
+The first version (C1-C6) is complete: pictures, training and classifying work
+end to end in the web UI (checked on Colab on 2026-12-15).
 
 Visual proposal: https://claude.ai/artifact/NH6s4ZAfzxYPC61pLewN4i (screens
 "1 Pictures", "2 Network", "3 Train", "Lists"). Owner's decisions: picture
@@ -10251,12 +10254,53 @@ slot); C13 is not built unless he says so.
       again" refills the form from this page's memory or from
       `result.settings`; a "Starting point" card fits above the optimizer
       row, and the memory by job id should hold the starting point too.
-- [ ] C6 Client, Classify screen and the Trained models list. Classify as
+- [x] C6 Client, Classify screen and the Trained models list. Classify as
       one more configuration of `webui.createPictureScreen` (the result
       is a list, not a picture: add the render hook there, do not copy
       the module). Trained models list on "Classifiers" (Classify with
       it, Rename, Delete) and the mark "Trained by you" on the Models
       screen.
+      Done (2026-12-15): the Classify view `#classifiers/classify/<model
+      id>` (`#screen-classify` in the Classifiers screen,
+      `classifiers-classify.js`) on `createPictureScreen` with new optional
+      keys (`sendSideMax`, `renderAnswer`, `cardText`, `progressText`,
+      `focusAfterDoneId`, and words); the picture is shrunk to 64 in the
+      page; every class with its percentage and a bar, "N classes in all",
+      an unsure sentence; "Most likely: cat, 87%." announced once. The
+      Trained models list (Classify pictures, inline Rename, Delete with
+      `removeBlockedReason` / `confirmRemoveAdded`, now shared in
+      `webui.checkpointParts`); the Models screen's task "Classifiers",
+      badge "Trained by you", no Download or Delete files on a trained
+      model, pane button "Delete". The end of a training links to its
+      model's Classify view. Server: a classify job names its model in
+      `result.checkpoint` from its submit on (one selftest check), so a
+      waiting classify links to its model in Activity and blocks Delete.
+      Nav label stays "Train". Review round (same day): the address's
+      model is pinned in the page (`store.pin`), so Classify always sends
+      it whatever another tab chooses; results and Recent cards name the
+      model that answered; only a classification of the view's model is
+      followed; damaged rows show the short state; drop and paste refused
+      beside the alert; the rename box shared with the Models screen
+      (`wireAddedRename`); the close-classes sentence goes by the lead over
+      the second class only. Not run: the joining of two announcements in
+      one poll in a browser (the rechecks had them in separate polls); the
+      nav widths at 992, 1200 and 1280 px (label unchanged); the phone
+      width again in the review round; a Windows build; tests/RunTests.
+      "Several pictures at once" is not built and has no task number (it is
+      not C13, which is "classify with a downloaded model"). The waiting
+      sentence ("Starts after ...") is written again on each poll, as on
+      every task screen; left as it is. Open: no "show more classes" control (the server's list is shown whole);
+      Delete of a loaded but idle model stays enabled (the page unloads it
+      first, as on the Models screen). For C10: step "2 Network" has no
+      place in the routes yet; the Classify view reads `classifier.input_side`
+      nowhere: it sends 64, which C10 must change if a network may take
+      another side. For C12: "Train more" belongs in `tpl-trained-row`
+      beside Rename; the row is rebuilt from the catalogue, so a new model
+      appears by itself. For C13: the Classify view takes any catalogue
+      entry of task `classify` by id, but the Trained models list and the
+      store's `classify` words assume `trained_by_user` (TASK_WORD
+      'trained'); a downloaded ViT needs its own side (not 64) and the
+      Download wording of the Models screen.
 - [ ] C7 (set aside by the owner on 2026-12-15: "Forget 'datasets from
       colab' for now"; not built until he says so; CIFAR-10 and MNIST can
       still be reached as Hugging Face datasets through C8) Server,

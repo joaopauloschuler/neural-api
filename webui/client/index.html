@@ -182,7 +182,7 @@
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg></span>
             <span class="home-tile-text">
               <span class="home-tile-title">Classifiers</span>
-              <span class="home-tile-description">Teach a model to sort your pictures into classes.</span>
+              <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
             </span>
           </a>
         </div>
@@ -980,6 +980,7 @@
         <div class="classifiers-head">
           <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Classifiers</h1>
           <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Train a new classifier</a>
+          <a class="btn btn-outline-primary" id="classifiers-classify-link" href="#classifiers/classify" hidden><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify pictures</a>
           <a class="btn btn-outline-secondary btn-sm" id="classifiers-back-link" href="#classifiers" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to classifiers</a>
         </div>
 
@@ -1009,7 +1010,18 @@
             <p class="empty-hint" id="classifiers-trainings-empty">No training is running or waiting, and none has ended since the program started. Press "Train with it" on a dataset to start one.</p>
             <p class="recent-note">One training runs at a time; the others wait in this order. They show in Activity too. Ended trainings stay here until the program stops, or until many newer tasks have ended.</p>
           </section>
-          <!-- The Trained models list (C6 of tasklist.md) comes here. -->
+          <section class="classifiers-block" id="classifiers-models" aria-labelledby="classifiers-models-heading">
+            <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models <span class="classifiers-block-count" id="classifiers-models-count"></span></h2>
+            <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
+            <div class="table-responsive classifiers-table-box" id="classifiers-model-table-box" hidden>
+              <table class="table classifiers-table" aria-labelledby="classifiers-models-heading">
+                <thead><tr><th scope="col">Name</th><th scope="col">Dataset</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col">Trained</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+                <tbody id="classifiers-model-list"></tbody>
+              </table>
+            </div>
+            <p class="empty-hint" id="classifiers-models-empty" hidden>No trained models yet. Press "Train with it" on a dataset: the training keeps its best model here.</p>
+            <p class="recent-note">Every trained model is kept on this computer until you delete it; the Models screen lists them too.</p>
+          </section>
         </div>
 
         <div id="classifiers-steps" hidden>
@@ -1154,7 +1166,8 @@
               <p id="classifiers-train-end-text"></p>
               <p class="result-note" id="classifiers-train-where"></p>
               <div class="result-actions">
-                <button type="button" class="btn btn-primary" id="classifiers-train-again">Train again</button>
+                <a class="btn btn-primary" id="classifiers-train-classify" href="#classifiers" hidden>Classify pictures</a>
+                <button type="button" class="btn btn-outline-secondary" id="classifiers-train-again">Train again</button>
                 <a class="btn btn-outline-secondary" href="#classifiers">Back to classifiers</a>
               </div>
             </div>
@@ -1173,6 +1186,120 @@
               </div>
               <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
             </section>
+          </div>
+        </div>
+
+        <div class="classifiers-classify" id="screen-classify" data-screen-state="ready" hidden>
+          <p class="file-choice-status" id="classify-status" role="status"></p>
+          <div class="alert alert-danger screen-error" id="classify-unavailable" role="alert" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classify-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div id="classify-main" hidden>
+            <div class="classify-model">
+              <div class="mb-2 checkpoint-choice" id="classify-checkpoint-choice" data-state="one" hidden>
+                <div class="checkpoint-choice-head">
+                  <label class="form-label" for="classify-checkpoint-select" data-show-when="many">Model</label>
+                  <span class="form-label checkpoint-choice-single" data-show-when="one">Model: <span data-field="name"></span></span>
+                  <a class="checkpoint-choice-more" href="#classifiers">All trained models</a>
+                </div>
+                <select class="form-select" id="classify-checkpoint-select" data-show-when="many">
+                </select>
+              </div>
+              <p class="classifiers-found-summary" id="classify-model-facts"></p>
+              <p class="result-note" id="classify-swap-note" hidden></p>
+            </div>
+
+            <div class="task-layout">
+              <form class="task-form" id="classify-form">
+                <div class="file-choice-drop mb-3" id="classify-drop" data-state="empty">
+                  <input type="file" id="classify-file" accept="image/*" hidden>
+                  <div class="file-choice-empty" data-show-when="empty">
+                    <svg class="icon file-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
+                    <p class="file-choice-text" id="classify-drop-text">Drop a picture here, or paste one.</p>
+                    <button type="button" class="btn btn-outline-primary" id="classify-choose" aria-describedby="classify-choose-reason">Choose a picture</button>
+                  </div>
+                  <figure class="image-choice-figure" data-show-when="chosen">
+                    <img id="classify-choice-image" alt="">
+                    <figcaption>
+                      <span class="result-caption" id="classify-choice-name"></span>
+                      <span class="result-detail" id="classify-choice-size"></span>
+                    </figcaption>
+                    <button type="button" class="text-button" id="classify-choose-other" aria-describedby="classify-choose-reason">Choose another picture</button>
+                  </figure>
+                  <div class="disabled-reason" id="classify-choose-reason"></div>
+                </div>
+                <p class="result-note">The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were.</p>
+                <p class="file-choice-status" id="classify-send-status" role="status"></p>
+                <button type="submit" class="btn btn-primary btn-lg w-100" id="classify-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="classify-submit-reason">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify
+                </button>
+                <button type="button" class="btn btn-danger btn-lg w-100" id="classify-stop" data-show-in="loading generating">
+                  <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+                </button>
+                <div class="disabled-reason" id="classify-submit-reason"></div>
+              </form>
+
+              <div class="task-output" data-show-in="loading ready generating failed unusable">
+                <div class="progress-panel" id="classify-progress" data-show-in="loading generating">
+                  <div data-show-in="loading">
+                    <h2 class="progress-panel-title">Loading <span id="classify-loading-name"></span></h2>
+                    <ol class="phase-log" id="classify-phase-log" aria-live="polite"></ol>
+                    <p class="progress-elapsed" id="classify-loading-elapsed"></p>
+                    <details class="phase-details">
+                      <summary>Details</summary>
+                      <pre id="classify-phase-details"></pre>
+                    </details>
+                  </div>
+                  <div data-show-in="generating">
+                    <div class="progress-caption"><span id="classify-progress-text" aria-live="polite"></span><span id="classify-progress-eta"></span></div>
+                    <div class="progress" role="progressbar" aria-label="Classify progress" aria-valuemin="0" aria-valuemax="100" id="classify-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                  </div>
+                </div>
+
+                <div class="alert alert-danger screen-error" id="classify-error" role="alert" data-show-in="failed unusable">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                  <div>
+                    <strong id="classify-error-title"></strong>
+                    <span id="classify-error-text"></span>
+                  </div>
+                </div>
+
+                <div class="result-panel" id="classify-result" data-show-in="ready failed unusable">
+                  <p class="empty-hint" id="classify-result-empty">The classes the model finds most likely appear here.</p>
+                  <figure class="classify-result" id="classify-result-figure" hidden>
+                    <div class="classify-answer">
+                      <img class="classify-picture" id="classify-result-image" alt="">
+                      <div class="classify-answer-text">
+                        <p class="classify-best" id="classify-best"></p>
+                        <p class="result-note mb-2" id="classify-result-model"></p>
+                        <ol class="classify-classes" id="classify-classes" aria-label="Most likely classes"></ol>
+                        <p class="result-note mb-1" id="classify-class-count"></p>
+                        <p class="result-note mb-1" id="classify-weak-note" hidden></p>
+                      </div>
+                    </div>
+                    <figcaption>
+                      <span class="result-caption" id="classify-result-name"></span>
+                      <span class="result-detail" id="classify-result-detail"></span>
+                    </figcaption>
+                    <p class="result-note">The picture as it was sent, shrunk to fit in 64 × 64 pixels; the model stretches it to 64 × 64. It always answers with one of its own classes, also for a picture that shows none of them.</p>
+                    <div class="result-actions">
+                      <button type="button" class="btn btn-primary" id="classify-again">Classify another picture</button>
+                      <button type="button" class="btn btn-outline-secondary" id="classify-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                    </div>
+                  </figure>
+                </div>
+
+                <section class="recent" id="classify-recent" aria-labelledby="classify-recent-heading" hidden>
+                  <h2 class="recent-heading" id="classify-recent-heading">Recent classified pictures</h2>
+                  <ul class="image-gallery classify-gallery" id="classify-gallery">
+                  </ul>
+                  <p class="recent-note" id="classify-recent-note"></p>
+                  <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="classify-recent-more" hidden>Show more</button>
+                </section>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1213,6 +1340,7 @@
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-upscale" value="upscale"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-upscale">Image Enlarge <span class="checkpoints-task-count" data-field="count-upscale"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-cutout" value="cutout"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-cutout">Cut Out <span class="checkpoints-task-count" data-field="count-cutout"></span></label>
               <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-transcribe" value="transcribe"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-transcribe">Transcribe <span class="checkpoints-task-count" data-field="count-transcribe"></span></label>
+              <input type="radio" class="btn-check" name="checkpoints-task" id="checkpoints-task-classify" value="classify"><label class="btn btn-sm btn-outline-secondary" for="checkpoints-task-classify">Classifiers <span class="checkpoints-task-count" data-field="count-classify"></span></label>
             </div>
           </fieldset>
 
@@ -1272,6 +1400,7 @@
             <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
             <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
             <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+            <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
             <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
           </p>
           <p class="checkpoint-pane-description" id="checkpoint-pane-description"></p>
@@ -1281,7 +1410,7 @@
           <div class="checkpoint-pane-added" id="checkpoint-pane-added" data-state="idle" hidden>
             <div class="checkpoint-pane-added-actions" data-show-when="idle">
               <button type="button" class="btn btn-sm btn-outline-secondary" id="checkpoint-pane-rename"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename</button>
-              <button type="button" class="btn btn-sm btn-outline-danger" id="checkpoint-pane-remove" aria-describedby="checkpoint-pane-remove-reason"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Remove from list</button>
+              <button type="button" class="btn btn-sm btn-outline-danger" id="checkpoint-pane-remove" aria-describedby="checkpoint-pane-remove-reason"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> <span id="checkpoint-pane-remove-label">Remove from list</span></button>
             </div>
             <div class="disabled-reason" id="checkpoint-pane-remove-reason" data-show-when="idle"></div>
             <form class="checkpoint-pane-rename" id="checkpoint-pane-rename-form" data-show-when="renaming" novalidate>
@@ -1516,6 +1645,7 @@
         <span class="badge text-bg-secondary" data-field="recommended" hidden>Recommended</span>
         <span class="badge checkpoint-badge-licence" data-field="non-commercial" hidden>Non-commercial</span>
         <span class="badge checkpoint-badge-user" data-field="added-by-user" hidden>Added by you</span>
+        <span class="badge checkpoint-badge-user" data-field="trained-by-user" hidden>Trained by you</span>
         <span class="checkpoint-memory-marker" data-field="memory-marker" hidden><svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg> Needs more memory than this computer has</span>
       </span>
       <span class="checkpoint-row-task" data-field="task"></span>
@@ -1720,6 +1850,42 @@
   </tr>
 </template>
 
+<template id="tpl-trained-row">
+  <tr data-checkpoint-id="" data-state="idle">
+    <th scope="row">
+      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
+      <form class="classifiers-rename" data-show-when="renaming" novalidate>
+        <label class="visually-hidden" data-field="rename-label">New name</label>
+        <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
+        <div class="form-error" role="alert" data-field="rename-error"></div>
+        <div class="classifiers-rename-actions">
+          <button type="submit" class="btn btn-sm btn-primary" data-action="rename-save">Save</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename-cancel">Cancel</button>
+        </div>
+        <div class="disabled-reason" data-field="rename-reason"></div>
+      </form>
+    </th>
+    <td data-field="dataset"></td>
+    <td class="text-end" data-field="classes"></td>
+    <td class="text-end" data-field="accuracy"></td>
+    <td data-field="trained"></td>
+    <td class="classifiers-row-actions">
+      <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <div class="disabled-reason" data-field="delete-reason"></div>
+    </td>
+  </tr>
+</template>
+
+<template id="tpl-classify-class">
+  <li class="classify-class">
+    <span class="classify-class-name" data-field="name"></span>
+    <span class="classify-class-percent" data-field="percent"></span>
+    <div class="progress classify-class-bar" aria-hidden="true"><div class="progress-bar"></div></div>
+  </li>
+</template>
+
 <template id="tpl-image-size-option">
   <input type="radio" class="btn-check" name="image-size" id="" value="" data-width="" data-height="">
   <label class="btn btn-outline-secondary" for=""><span class="size-shape" aria-hidden="true"></span><span data-field="name"></span><small data-field="pixels"></small></label>
@@ -1767,5 +1933,6 @@
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>
 <script src="js/classifiers-train.js"></script>
+<script src="js/classifiers-classify.js"></script>
 </body>
 </html>

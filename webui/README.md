@@ -27,8 +27,12 @@ the models it needs from Hugging Face and has no login: by default it listens on
   language is detected or chosen, and the text can be copied or saved.
 - **Cut Out**: removes the background behind people in a picture with
   Robust Video Matting, on the CPU; the result is a transparent PNG.
-- **Classifiers**: saves a folder of pictures (one sub-folder per class) as a
-  dataset for training an image classifier; the training itself comes later.
+- **Classifiers**: trains an image classifier from start to end: save a
+  folder of pictures (one sub-folder per class) as a dataset, train a
+  ready-made network on it (optimizer, learning rate and epochs can be set;
+  the held-out accuracy of each epoch is shown), then classify new pictures
+  with the trained model, which is kept until you delete it. Not there yet: a
+  network of your own, datasets from Hugging Face, and continuing a training.
 - **Models screen**: lists the models of every task with their download size,
   licence and memory estimate; downloads and deletes them; adds a chat model
   from Hugging Face by its name.
