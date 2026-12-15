@@ -48,7 +48,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiselftest;
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -110,6 +110,7 @@ var
   UploadStore: TWebUIUploadStore;
   DatasetStore: TWebUIDatasetStore;
   CheckpointFeature: TWebUICheckpointFeature;
+  Ffmpeg: TWebUIFfmpeg;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
   ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
     UnreadableDatasetCount, PartialClassifierCount,
@@ -177,6 +178,8 @@ begin
   // after LoadAddedModels: an unlisted trained folder goes too.
   RemoveUnusedClassifierFolders(Opt.DataDir, Catalogue,
     PartialClassifierCount, UnlistedClassifierCount);
+  // Found once; when missing only what needs it is off.
+  Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -206,6 +209,7 @@ begin
     DatasetStore, Opt.DataDir));
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -247,6 +251,7 @@ begin
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
     Write(AddedModelsNote);
+    WriteLn(Ffmpeg.StartLine());
     if Opt.TestHubEndpoint <> '' then
       WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
         ' (not huggingface.co)');
@@ -284,5 +289,6 @@ begin
     OutputStore.Free;
     UploadStore.Free;
     DatasetStore.Free;
+    Ffmpeg.Free;
   end;
 end.

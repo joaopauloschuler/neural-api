@@ -221,7 +221,7 @@
         return;
       }
       showViewState('', 'There is no trained model yet. Train one first: press "Train a new classifier" on the' +
-        ' Classifiers screen.');
+        ' Train Image Classifiers screen.');
       return;
     }
     var entry = store.find(routeModelId);

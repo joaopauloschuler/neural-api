@@ -799,6 +799,7 @@ begin
   else if Extension = '.png' then Result := 'image/png'
   else if (Extension = '.jpg') or (Extension = '.jpeg') then Result := 'image/jpeg'
   else if Extension = '.wav' then Result := 'audio/wav'
+  else if Extension = '.mp3' then Result := 'audio/mpeg'
   else if Extension = '.ico' then Result := 'image/x-icon'
   else if Extension = '.txt' then Result := 'text/plain; charset=utf-8'
   else Result := 'application/octet-stream';

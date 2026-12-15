@@ -137,6 +137,7 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
+    hasMp3: true,
     playerId: 'music-player',
     resultActionIds: { remove: 'music-delete' },
     seedLineId: 'music-result-seed',

@@ -363,7 +363,7 @@
     }
     if (listReply.datasets.length >= datasetLimits.datasets_max) {
       return 'This program keeps at most ' + datasetLimits.datasets_max + ' datasets, and there are ' +
-        listReply.datasets.length + '. Delete a dataset you no longer need on the Classifiers screen, then try again.';
+        listReply.datasets.length + '. Delete a dataset you no longer need on the Train Image Classifiers screen, then try again.';
     }
     var name = byId('classifiers-name').value;
     var problem = nameProblem(name, datasetLimits.name_chars_max);
@@ -960,7 +960,7 @@
     return byId('classifiers-train').hidden ? 'lists' : 'train';
   }
 
-  var VIEW_HEADINGS = { lists: 'Classifiers', new: 'Train a new classifier', train: 'Train a new classifier',
+  var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier', train: 'Train a new classifier',
     classify: 'Classify pictures' };
 
   function applyRoute(subPath, isScreenChange) {

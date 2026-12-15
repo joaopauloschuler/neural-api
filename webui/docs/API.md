@@ -67,7 +67,9 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "started_ms": 1797200401000, "now_ms": 1797200497878,
   "process_rss_bytes": 5738496, "total_ram_bytes": 16654594048,
   "loaded_checkpoint": {"state": "empty", "id": null, "name": null},
-  "catalogue_version": "3f0c2a9e5b1d7c44"
+  "catalogue_version": "3f0c2a9e5b1d7c44",
+  "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
+    "path": "/usr/bin/ffmpeg", "unavailable_text": null, "mp3_unavailable_text": null}
 }
 ```
 
@@ -77,6 +79,17 @@ fields through `TWebUIFeature.AddSystemFields`).
 (not Linux). `loaded_checkpoint.state` is `empty`, `loading` (`id` set, `name`
 null) or `loaded`. `started_ms` is when this run of the program started; the
 client compares it to notice a restart (job ids then start at 1 again).
+
+`ffmpeg` is the search for the program ffmpeg made once at start (the
+start-up line says `cannot be used; Save as MP3 is off.` with the reason when
+it fails)
+(`server/uwebuiffmpeg.pas`, `--ffmpeg` in [`RUNNING.md`](RUNNING.md#command-line-options)):
+`available` (it ran and answered `-version`), `version` (from its first
+line), `path` (the program used; null when none), `mp3_encoder` (its
+`-encoders` list has `libmp3lame`). `unavailable_text` says why ffmpeg cannot
+be used and `mp3_unavailable_text` why MP3 files cannot be made (no ffmpeg,
+or no `libmp3lame`); both are null when nothing is missing. The page shows
+`mp3_unavailable_text` under its disabled "Save as MP3".
 
 ### `GET /api/settings`, `POST /api/settings`
 
@@ -730,6 +743,40 @@ an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
 input: `"input_url": "/files/cutout/<id>.input.png"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
+
+### `POST /api/outputs/<kind>/<id>/mp3`
+
+The MP3 of an output whose file is a WAV (Speak and Music), made by ffmpeg on
+the first request and kept beside the WAV as `<id>.mp3` (success: ffmpeg
+ended by itself with exit code 0 and wrote a file that is not empty); later requests
+answer at once. The body is ignored (send `{}`).
+
+```json
+{"now_ms": ..., "kind": "speech", "id": "20261213-224219-566",
+ "file": "20261213-224219-566.mp3", "url": "/files/speech/20261213-224219-566.mp3",
+ "made": true, "bytes": 11520, "encode_ms": 140}
+```
+
+`made` is true when this request encoded it (then `encode_ms`, the time of
+the request), false when it was there. The page then saves `url` (served as
+`audio/mpeg`) under the WAV's name with `.mp3`. The MP3 is one of the
+output's own files (`<id>.*`): `DELETE`, the cap and the start-up clean-up
+remove it with the output; it is `<id>.mp3.tmp` while ffmpeg writes it,
+renamed when complete and only while the output still exists. The encode
+runs on the HTTP thread of the request, one at a time (never behind a model
+job: the compute lane is not used); a second request for the same output
+waits and gets `made: false`. Encoder: `libmp3lame` VBR quality 2
+(`-q:a 2`), sample rate and channels of the WAV; no bitrate choice.
+
+| Status | `error.code` | When |
+| --- | --- | --- |
+| 404 | (none) | Another kind, or a last part other than `mp3` |
+| 404 | `unknown_output` | No such output ("There is no such output; it may be deleted already. Reload the page to see the current list."), or it was deleted while its MP3 was made |
+| 400 | `not_audio` | "This output is not a sound clip, so it cannot be saved as MP3." |
+| 409 | `ffmpeg_missing` | `unavailable_text` of `GET /api/system`: "This needs the program ffmpeg, which was not found on this computer. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; or the `--ffmpeg` file does not exist; or it is a folder ("... is a folder. Give the path of the ffmpeg program itself, ..."); or the program did not answer `-version` |
+| 409 | `mp3_encoder_missing` | "The ffmpeg on this computer (<path>, version <v>) cannot make MP3 files: it was built without the MP3 encoder libmp3lame. Install an ffmpeg that has libmp3lame (most packages do), then start this program again."; or, when the `-encoders` probe failed at start, "The ffmpeg on this computer (...) did not list its encoders, so this program cannot tell whether it makes MP3 files (...). ..." |
+| 500 | `mp3_failed` | "The MP3 was not made: ffmpeg stopped with exit code N ("<its last output line>"). Try again; if it fails again, the file may be damaged."; or "...: ffmpeg was ended by the system (signal N), for example for lack of memory or a fault in ffmpeg. ..."; or "...: ffmpeg did not finish within 300 seconds. ..."; or "...: ffmpeg ended without writing it. ..."; no file is left |
+| 503 | `stopping` | The program began to stop while the request waited for the encode lock: "The program is stopping and takes no new work. Start it again to continue." |
 
 ## Speak, Music and Image
 

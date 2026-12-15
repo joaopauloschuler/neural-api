@@ -102,7 +102,9 @@ A disabled submit button always has a sentence in its reason element
 `#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
 `#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`, the Classifiers screen's
 `#classifiers-choose-reason`, `#classifiers-save-reason`, `#classifiers-stop-reason`
-and each dataset row's `classifiers-dataset-<id>-delete-reason`). Empty the reason element when the button is enabled.
+and each dataset row's `classifiers-dataset-<id>-delete-reason`; "Save as MP3" of Speak and
+Music `#speak-mp3-reason` and `#music-mp3-reason`, which the rows' MP3 buttons name too).
+"Making the MP3…" disables without a sentence: the label says it. Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -190,7 +192,7 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 `#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe`,
-`#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Classifiers",
+`#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Train Image Classifiers",
 "Teach a model to sort your pictures into classes, then let it sort new pictures.") has no `data-state` and no status line.
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
@@ -502,6 +504,7 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 | `#speak-error`, `#speak-error-title`, `#speak-error-text` | Failure |
 | `#speak-result-empty` | Remove `hidden` (and set `hidden` on `#speak-result-clip`) while there is no clip |
 | `#speak-result-text`, `#speak-player`, `#speak-download`, `#speak-delete` | The current clip: its text, the `<audio>` source, "Save" (the file link), "Delete" |
+| `#speak-save-mp3`, `#speak-mp3-reason`, `#speak-mp3-error` | "Save as MP3" (a button beside "Save"): the server makes the MP3 once and the browser saves it as `speech-<id>.mp3`. While it is made the label is "Making the MP3…" and the button is disabled. Where the program ffmpeg or its MP3 encoder is missing the button is disabled and `#speak-mp3-reason` (under the buttons) shows the server's sentence, for example "This needs the program ffmpeg, which was not found on this computer. Install ffmpeg (on Linux from the system's packages, on Windows and macOS from ffmpeg.org), then start this program again."; a failure's sentence goes to `#speak-mp3-error` (`role="alert"`) |
 | `#speak-result-note` | "Some words could not be spoken and were skipped." when the server reports a cut part, skipped symbols or unread words; else `hidden` |
 | `#speak-recent`, `#speak-clip-list` | Clip rows, newest first. Set `hidden` on `#speak-recent` when the list is empty |
 | `#speak-recent-note` | "This computer keeps your newest 200 clips; older ones are deleted automatically." (the number is the server's `max_kept`) |
@@ -510,7 +513,12 @@ Code block (`tpl-code-block`): `data-field="language"` (empty when unknown),
 Clip row: `data-field="excerpt"` (CSS cuts it to one line), `data-field="detail"`
 (voice name), `data-field="duration"` ("0:06"), `data-action="play"` (puts the
 clip in `#speak-player` and plays it), `data-action="download"` (an `<a>`
-labelled "Save clip": set `href` and `download`), `data-action="delete"`.
+labelled "Save clip": set `href` and `download`), `data-action="save-mp3"`
+(a button showing "MP3", labelled "Save clip as MP3", "Making the MP3…" while
+it is made; `hidden` in the template, shown on Speak and Music; disabled with
+the reason as its tooltip and `aria-describedby` on `#speak-mp3-reason` when
+MP3 files cannot be made), `data-action="delete"`. "Save" stays the word for
+saving a result file; "Download" is kept for models.
 
 ## Music (`#screen-music`)
 
@@ -528,6 +536,7 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-result-seed` | One line under the caption: "Seed 123456" (`#music-result-seed-text`, the seed the clip was made with) and the text button "Use this seed", which opens Advanced, chooses Fixed and puts that number in `#music-seed`; `hidden` when the clip has no recorded seed. The shared task-screen component drives it (`seedLineId`), so Image can use the same line |
 | An invalid Advanced box | Red border (`is-invalid`) and Generate disabled with the reason "Top-k under Advanced must be a whole number from 0 to 2048, or empty for the model's default.". The number boxes of Chat, Music and Image are text boxes (`inputmode="decimal"`, `"numeric"` for whole numbers) read by one rule: optional sign, digits, at most one "." or one "," as the decimal mark ("1,5" is 1.5); anything else, and a decimal mark in a whole-number box, counts as invalid, never as empty |
 | `#music-download`, `#music-delete` | "Save" and "Delete" for the clip shown |
+| `#music-save-mp3`, `#music-mp3-reason`, `#music-mp3-error` | As in Speak; the file is `music-<id>.mp3` |
 | `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 
@@ -755,8 +764,8 @@ classes. The page says **class** for a picture category (the server and
 `docs/API.md` say category) and **model** for the trained network. The
 navigation link says "Train" with a tag icon (ten links fit the phone tab bar
 only with short words; "Classify" would be cut on a phone below 400 px, and
-the link leads to both training and classifying); the screen title and the
-Home tile say "Classifiers".
+the link leads to both training and classifying); the screen title and
+the Home tile say "Train Image Classifiers" (the owner's wording).
 The server parts are "Datasets" and "Classifier training" in
 [`docs/API.md`](docs/API.md#datasets). The screen holds the Datasets and
 Trainings lists, step 1 "Pictures", step 3 "Train", the Classify view and,
@@ -774,13 +783,14 @@ Forward show the view of the address.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#classifiers-heading` | "Classifiers"; "Train a new classifier" in the step views; "Classify pictures" in the Classify view |
+| `#classifiers-heading` | "Train Image Classifiers"; "Train a new classifier" in the step views; "Classify pictures" in the Classify view |
 | `#classifiers-new-link`, `#classifiers-back-link` | "Train a new classifier" (to `#classifiers/new`), "Back to classifiers" (to `#classifiers`); the first on the lists, the second on the other views |
 | `#classifiers-classify-link` | "Classify pictures" (to `#classifiers/classify`), on the lists while at least one trained model can be used |
 | `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
 | `#classifiers-datasets-heading`, `#classifiers-datasets-count` | "Datasets" and "2 ready · 1 not finished · 1 broken" (only the parts above 0) |
 | `#classifiers-datasets-error` | `role="alert"`: "The list of datasets could not be read: " and the server's sentence; a refused Delete's sentence |
 | `#classifiers-dataset-table-box`, `#classifiers-dataset-list` | Table "Name", "From", "Classes", "Pictures", "Added", newest first: rows `tpl-dataset-row`. "From" is "Your folder" (later "Hugging Face", "Well-known set"); "Added" is "today", "yesterday" or the date ("Dec 12, 2026") |
+| Phones (below 576 px) | The three lists (`classifiers-list-table`: Datasets, Trainings, Trained models) stack their rows as the clip rows do: the name on its own line, then each value after its column's word ("Classes: 4", from the cell's `data-label`; an empty value is left out), then the row's buttons, which wrap. The head row is not shown. From 576 px they are tables |
 | `#classifiers-datasets-empty` | "No datasets yet. Press "Train a new classifier" and choose a folder of pictures." |
 
 Row (`tpl-dataset-row`): the name, under it `data-field="state"` for a

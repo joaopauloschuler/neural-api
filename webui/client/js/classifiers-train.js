@@ -500,7 +500,7 @@
     link.href = '#checkpoints';
     link.textContent = 'Models screen';
     where.appendChild(document.createTextNode('The model ' + parts().quoted(classifier.name) +
-      ' is kept: it is in the list of trained models on the Classifiers screen and on the '));
+      ' is kept: it is in the list of trained models on the Train Image Classifiers screen and on the '));
     where.appendChild(link);
     where.appendChild(document.createTextNode('.'));
   }
@@ -580,7 +580,7 @@
       current.watcher.stop();
       tracked = null;
       showUnavailable('This address names no training of this dataset. Open a training from the list of' +
-        ' trainings on the Classifiers screen.');
+        ' trainings on the Train Image Classifiers screen.');
       return false;
     }
     function onJob(job) {

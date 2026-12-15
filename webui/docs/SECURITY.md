@@ -17,6 +17,7 @@ are relative to the `webui/` folder.
 - [Datasets](#datasets)
 - [Trained classifiers](#trained-classifiers)
 - [Hugging Face token](#hugging-face-token)
+- [The program ffmpeg](#the-program-ffmpeg)
 
 ## Who can reach the program
 
@@ -137,7 +138,7 @@ to stdout.
 The routes are listed in [`API.md`](API.md#static-files).
 
 `Cache-Control: no-cache` and `Accept-Ranges: bytes`. Content types: html,
-css, js, svg, png, jpg, wav, json, map, ico, txt; others
+css, js, svg, png, jpg, wav, mp3, json, map, ico, txt; others
 `application/octet-stream`. The server decodes percent-escapes once, then
 answers 403 for a `..` segment, a segment ending in `.` or a space, a device
 name such as `CON`, `NUL`, `COM1` or `LPT1` (any case, any extension), an
@@ -345,3 +346,79 @@ The routes are in [`API.md`](API.md#classifier-training).
 `HF_TOKEN` goes only to huggingface.co, but `fphttpclient` keeps it when it
 follows a redirect to another host; see
 [`CATALOGUE.md`](CATALOGUE.md#models-the-user-adds-hugging-face).
+
+## The program ffmpeg
+
+**What is run.** One program: the ffmpeg that `TWebUIFfmpeg`
+(`server/uwebuiffmpeg.pas`) found at start, given by `--ffmpeg` or found on
+the `PATH` of the server (the person who starts the server chooses both; on
+the `PATH` only absolute folders count, and only a file this user may run).
+It runs twice at start (`-version`, `-encoders`) and once per MP3
+(`POST /api/outputs/<kind>/<id>/mp3`). `TWebUIFfmpegRun` gives the program
+an argument list through `TProcess.Parameters`: no shell, no command string,
+so no quoting, splitting or `$(...)` happens to any argument. The MP3 run is,
+in this order:
+
+```
+-hide_banner -nostdin -nostats -loglevel error -xerror
+-protocol_whitelist file -f wav -i file:<outputs>/<kind>/<id>.wav
+-map 0:a:0 -map_metadata -1 -codec:a libmp3lame -q:a 2
+-f mp3 -y file:<outputs>/<kind>/<id>.mp3.tmp
+```
+
+The first line is fixed for every run (`csGlobalFlags`). `<kind>` is one of
+the output kinds and `<id>` an output id the server allocated (a-z, 0-9 and
+`-`; `IsWebUIOutputId`), checked again by the store before any run; both
+paths are output-store paths. No text of the request, and nothing of the
+output's settings (the prompt, the spoken text) or of its file's metadata,
+is in any argument. `-y` overwrites only the server's own `.tmp` name.
+
+**What a media file could make ffmpeg do, and what prevents it.** A WAV is
+written by this program, but V3 to V5 give ffmpeg files from the page, so
+the run is built for a hostile file:
+- *Other protocols and files.* ffmpeg's demuxers can open further URLs named
+  inside a file: HLS and DASH playlists, the `concat` list, `tee`, `subfile`,
+  network protocols (`http`, `tcp`, `rtmp`), and the mov `dref` data
+  references. `-f <demuxer>` fixes the demuxer, so ffmpeg never probes a file
+  into a playlist or list format; `-protocol_whitelist file` refuses every
+  protocol but local files for that input and what it opens; the `file:`
+  prefix keeps a path with `:` from naming a protocol. The mov demuxer
+  follows `dref` only with `-enable_drefs 1`, which is never given.
+- *Writing elsewhere.* The only output is the `.tmp` path given; `-y`
+  replaces only that name. The child keeps the server's working folder;
+  every path given is absolute.
+- *The server's open files.* On Unix the child closes every file descriptor
+  above 2 between fork and exec (`TWebUIFfmpegRun.CloseInheritedFiles`, set
+  as `TProcess.OnForkEvent`: `close_range` on Linux 5.9 and later, else
+  `close` on each descriptor up to the open-file limit, at most 65535; system
+  calls only, no memory allocated). So ffmpeg holds no listening socket, no
+  browser connection and no file of the server, and a server killed while
+  ffmpeg runs leaves the port free. On Windows `TProcess` must let the child
+  inherit handles for its pipes, and the server does not mark its sockets as
+  not inheritable, so the child may inherit them there (not verified on
+  Windows).
+- *The environment.* The child gets `LC_ALL=C` and, when set,
+  `LD_LIBRARY_PATH` and `SystemRoot`; nothing else of the server's
+  environment, so `FFREPORT` (writes a report file) and `AV_LOG_FORCE_*` do
+  not reach it.
+- *Running long or printing a lot.* stdin is closed and `-nostdin` given;
+  stdout and stderr share one pipe read in one loop (no deadlock on a full
+  pipe), and only the last 8 KiB are kept (the whole list for the
+  `-encoders` probe, at most 4 MiB). A time limit (300 s for an MP3) and the
+  server's stop end the run: on Unix SIGTERM, then SIGKILL when the program
+  has not ended 2 s later (covered by the selftest with a script that
+  ignores SIGTERM); on Windows `TerminateProcess` at once. A request that
+  waited for the encode lock while the server began to stop is refused
+  before ffmpeg starts.
+- *A fault inside ffmpeg* (a decoder bug on a crafted file) runs as the
+  server's user with the rights of that user; it is a separate process, so
+  it cannot corrupt the server's memory. Success is only a program that
+  ended by itself with exit code 0 (the raw wait status is read:
+  `TProcess.ExitCode` is 0 for a program a signal ended) and left a `.tmp`
+  file that is not empty. Anything else (an exit code, a signal such as an
+  out-of-memory kill, no file) is a failure sentence, and the `.tmp` file is
+  deleted, so a cut MP3 is never kept.
+
+**Paths sent to the page.** `GET /api/system` has the path of the ffmpeg
+used, as it already has the data and checkpoint folders.
+

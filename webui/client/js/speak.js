@@ -195,6 +195,7 @@
     requestBody: function (values) {
       return { text: values.text, voice: values.voice, speed: values.speed };
     },
+    hasMp3: true,
     playerId: 'speak-player',
     resultActionIds: { remove: 'speak-delete' },
     renderResult: renderResult,

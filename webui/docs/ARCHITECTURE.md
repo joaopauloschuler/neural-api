@@ -35,10 +35,11 @@ reach it.
 
 1. fcl-web runs every HTTP connection on its own thread (`Threaded := true`).
 2. HTTP threads only read the route table, submit jobs, request cancels and read JSON snapshots.
-3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
-4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
-5. One download worker thread runs download jobs, beside the compute job.
-6. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
+3. An MP3 of a stored WAV is made on the HTTP thread of its request (`server/uwebuiffmpeg.pas`), one at a time, outside the lanes.
+4. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout, training, classify) strictly one at a time. A training job unloads the slot first and runs the library's `TNeuralImageLoadingFit` on that thread: its `OnAfterStep` and callbacks run there between batches, and its worker threads are its own (`TNeuralThreadList`), not the lanes'.
+5. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
+6. One download worker thread runs download jobs, beside the compute job.
+7. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
 
 ## The model list while the server runs
 
@@ -373,6 +374,42 @@ selftest: the same 5 s seed-7 request after a Stop builds nothing and gives
 the clip made before the Stop, byte for byte; and by
 `TestFailedBuildKeepsBuiltNetworks`: an exception from `OnBuild` leaves the
 earlier networks serving the earlier counts).
+
+**ffmpeg and MP3 (`server/uwebuiffmpeg.pas`)**: the program ffmpeg, called
+by command line. `TWebUIFfmpeg` is made once by the lpr before the job
+system (`--ffmpeg`, else `FindProgramOnPath`: the absolute folders of the
+`PATH`, a file this user may run), runs `-version` and
+`-encoders`, and keeps the path, the version, whether `libmp3lame` is there
+and the two sentences of what is off; it never raises and never stops the
+start. `TWebUIFfmpegRun` is one run: `TProcess` with `Parameters` (no shell),
+the fixed flags `csGlobalFlags` before the caller's list, stdin closed,
+stdout and stderr on one pipe read in one loop (last 8 KiB kept,
+`KeptOutputBytes`), the run's own short environment, every descriptor above
+2 closed in the child (`OnForkEvent`, Unix), a time limit, `Cancel` (any
+thread; a `procedure of object`, so a job can `SetCancelTarget(@Run.Cancel)`)
+and `StopCheck` (polled every 10 ms; the MP3 route passes the server's stop).
+A stop sends SIGTERM and, 2 s later if the program still runs, SIGKILL (the
+loop never blocks); on Windows `TerminateProcess`. Success is an exit by
+itself with code 0, read from the raw wait status; a signal, an exit code or
+a stop gives the failure sentence. `FfmpegInputArguments(Demuxer, File)` and
+`FfmpegOutputArguments(Muxer, File)` give the safe input and output parts
+(see [`SECURITY.md`](SECURITY.md#the-program-ffmpeg)); `FfmpegMp3Arguments`
+joins them for the MP3. `TWebUIFfmpegFeature` adds `ffmpeg` to
+`GET /api/system` and serves `POST /api/outputs/<kind>/<id>/mp3`: on the
+HTTP thread, under one lock (one encode at a time, so a second request finds
+the file), into `TempFileName(kind, id, 'mp3')`, which must exist and not be
+empty, then
+`TWebUIOutputStore.PublishItemFile` renames it under the store's lock only
+while the output's sidecar exists (a `DELETE` during the encode leaves
+nothing). The MP3 is an `<id>.*` file, so delete, cap and start-up clean-up
+need no change. An encode of a clip these features make takes well under a
+second, so no job and no lane is used and nothing waits behind a model job.
+For V3 to V5 (video): reuse `TWebUIFfmpeg` and `TWebUIFfmpegRun` from a
+compute job (frames out, a routine per frame, frames in), with
+`SetCancelTarget(@Run.Cancel)` and a time limit derived from the clip's
+length; give each input with `FfmpegInputArguments` and a fixed demuxer
+(`mov` for MP4) and add an encoder check like `HasMp3Encoder` for the video
+encoder used.
 
 **Image (`server/uwebuiimage.pas`)**: `TWebUIImageFeature` serves
 `POST /api/image`; `CheckImageRequest` holds the checks. One job class,

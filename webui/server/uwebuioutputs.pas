@@ -103,6 +103,12 @@ type
     function AllocateId(const Kind: string): string;
     // <kind folder>/<id>.<Extension>.tmp: where a job writes the output.
     function TempFileName(const Kind, Id, Extension: string): string;
+    // <kind folder>/<id>.<Extension>: a file of the output (its own, a companion
+    // or one made later from it, such as the MP3 of a WAV).
+    function ItemFileName(const Kind, Id, Extension: string): string;
+    // Renames TempFileName to ItemFileName while the published item Kind/Id
+    // exists; else deletes the temporary file and returns false.
+    function PublishItemFile(const Kind, Id, Extension: string): boolean;
     // Renames <id>.<Extension>.tmp and the companions' .tmp, writes <id>.json
     // (Settings, Info), applies the cap; returns the item JSON (caller frees).
     function Publish(const Kind, Id, Extension, CheckpointId,
@@ -262,6 +268,8 @@ type
   end;
 
 function IsWebUIOutputKind(const Kind: string): boolean;
+// The size of FileName in bytes, -1 when it cannot be read.
+function FileByteSize(const FileName: string): int64;
 // Sets the refusal of a request check and returns false:
 // Exit(WebUIRefuse(400, 'code', 'Sentence.', Status, ErrorCode, ErrorText)).
 function WebUIRefuse(AStatus: integer; const ACode, AText: string;
@@ -622,6 +630,26 @@ end;
 function TWebUIOutputStore.TempFileName(const Kind, Id, Extension: string): string;
 begin
   Result := KindDir(Kind) + Id + '.' + Extension + csTempExtension;
+end;
+
+function TWebUIOutputStore.ItemFileName(const Kind, Id, Extension: string): string;
+begin
+  Result := KindDir(Kind) + Id + '.' + Extension;
+end;
+
+function TWebUIOutputStore.PublishItemFile(const Kind, Id,
+  Extension: string): boolean;
+begin
+  FLock.Enter;
+  try
+    Result := IsWebUIOutputKind(Kind) and IsWebUIOutputId(Id) and
+      FileExists(KindDir(Kind) + Id + csSidecarExtension) and
+      RenameFile(TempFileName(Kind, Id, Extension), ItemFileName(Kind, Id,
+      Extension));
+    if not Result then DeleteFile(TempFileName(Kind, Id, Extension));
+  finally
+    FLock.Leave;
+  end;
 end;
 
 // True when FileName is a plain file name of item Id: "<Id>.<rest>".

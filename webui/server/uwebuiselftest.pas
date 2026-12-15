@@ -45,7 +45,7 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, neuralthread,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -10588,6 +10588,265 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
+  // the real encodes only where the PATH has an ffmpeg with libmp3lame.
+  procedure FfmpegChecks(const ClientDir: string);
+  const
+    csHostileText = '"; rm -rf ~; -i http://127.0.0.1:9/x $(id) `id`';
+  var
+    Ffmpeg, Missing, NoPath: TWebUIFfmpeg;
+    MissingFeature: TWebUIFfmpegFeature;
+    Server: TGenerateTestServer;
+    Catalogue: TWebUICheckpointCatalogue;
+    Reply, System, Status: TJSONObject;
+    Calls: array[0..1] of THttpCallThread;
+    Plain, Hostile: TStringArray;
+    TempRoot, SpeechId, MusicId, ImageId, BrokenId, Mp3Name, ErrorCode,
+      ErrorText, Mp3Bytes, Mp3Url, SpeechDir, FakeScript, FakeId: string;
+    Fake: TWebUIFfmpeg;
+    FakeFeature: TWebUIFfmpegFeature;
+    FakeRun: TWebUIFfmpegRun;
+    StopStartTick, StopMs: QWord;
+    ArgPos, HttpStatus, MadeCount, CallPos: integer;
+    IsMade, IsSame: boolean;
+
+    // Publishes Bytes as the output Kind/<new id>.<Extension>; returns the id.
+    function PublishBytes(const Kind, Extension, Bytes: string): string;
+    var
+      Item: TJSONObject;
+    begin
+      Result := Server.Store.AllocateId(Kind);
+      SaveBytes(Server.Store.TempFileName(Kind, Result, Extension), Bytes);
+      Item := Server.Store.Publish(Kind, Result, Extension, 'ck', 'Ck', nil, nil);
+      Item.Free;
+    end;
+
+    // The WAV of SampleWav with a LIST/INFO chunk whose title is Title.
+    function WavWithTitle(const Title: string): string;
+    var
+      Wav, Info: string;
+    begin
+      Wav := SampleWav(24000, 1, 48000);
+      Info := 'INFO' + 'INAM' + LE32(Length(Title) + 1) + Title + #0;
+      if Odd(Length(Info)) then Info := Info + #0;
+      Wav := Wav + 'LIST' + LE32(Length(Info)) + Info;
+      Result := 'RIFF' + LE32(Length(Wav) - 8) + Copy(Wav, 9, MaxInt);
+    end;
+
+    // "<status> <error.code>" of POST Path.
+    function Refusal(const Path: string): string;
+    begin
+      Result := Server.Refusal(Path, '{}');
+    end;
+
+  begin
+    Missing := TWebUIFfmpeg.Create('/nonexistent/ffmpeg-' + IntToStr(GetProcessID()),
+      GetEnvironmentVariable('PATH'));
+    NoPath := TWebUIFfmpeg.Create(ExcludeTrailingPathDelimiter(
+      GetTempDir(false)), '');
+    try
+      Check(not NoPath.IsAvailable() and (Pos('is a folder',
+        NoPath.UnavailableText) > 0), 'ffmpeg: a --ffmpeg folder is named' +
+        ' a folder: ' + NoPath.UnavailableText);
+      NoPath.Free;
+      NoPath := TWebUIFfmpeg.Create('', '');
+      Status := Missing.StatusJSON();
+      Check(not Missing.IsAvailable() and not Missing.HasMp3Encoder and
+        (Status.Get('available', true) = false) and (Status.Find('version') is
+        TJSONNull) and (Pos('given with --ffmpeg', Missing.UnavailableText) > 0)
+        and (Missing.Mp3UnavailableText = Missing.UnavailableText) and
+        (Pos('cannot be used', Missing.StartLine()) > 0),
+        'ffmpeg: a --ffmpeg file that does not exist: not available, the' +
+        ' status and the start line say so: ' + Missing.UnavailableText);
+      Status.Free;
+      Check(not NoPath.IsAvailable() and (Pos('which was not found on this' +
+        ' computer', NoPath.UnavailableText) > 0),
+        'ffmpeg: an empty PATH: not available: ' + NoPath.UnavailableText);
+    finally
+      NoPath.Free;
+    end;
+    // Every name is one argument, whatever it holds: no shell splits it.
+    Plain := FfmpegMp3Arguments('/d/a.wav', '/d/a.mp3.tmp');
+    Hostile := FfmpegMp3Arguments('/d/' + csHostileText + '.wav',
+      '/d/' + csHostileText + '.mp3.tmp');
+    IsSame := Length(Plain) = Length(Hostile);
+    for ArgPos := 0 to High(Plain) do
+      if IsSame and (Plain[ArgPos] <> Hostile[ArgPos]) then
+        IsSame := ((Plain[ArgPos] = 'file:/d/a.wav') and
+          (Hostile[ArgPos] = 'file:/d/' + csHostileText + '.wav')) or
+          ((Plain[ArgPos] = 'file:/d/a.mp3.tmp') and
+          (Hostile[ArgPos] = 'file:/d/' + csHostileText + '.mp3.tmp'));
+    Check(IsSame and (Length(Plain) = 18) and (Plain[0] = '-protocol_whitelist')
+      and (Plain[3] = 'wav'), 'ffmpeg: a hostile file name stays one' +
+      ' "file:" argument; the list is otherwise the fixed one: ' +
+      string.Join(' ', Plain));
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-ffmpeg-%d', [GetProcessID()]);
+    Catalogue := OutputTestCatalogue();
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+    MissingFeature := TWebUIFfmpegFeature.Create(Server.Store, Missing);
+    try
+      Server.Handler.AddFeature(TWebUIFfmpegFeature.Create(Server.Store, Ffmpeg));
+      Server.Start('speech');
+      SpeechDir := Server.Store.KindDir('speech');
+      SpeechId := PublishBytes('speech', 'wav', WavWithTitle(csHostileText));
+      Check(not MissingFeature.MakeMp3('speech', SpeechId, Mp3Name, IsMade,
+        HttpStatus, ErrorCode, ErrorText) and (HttpStatus = 409) and
+        (ErrorCode = 'ffmpeg_missing') and (ErrorText = Missing.UnavailableText)
+        and not FileExists(SpeechDir + SpeechId + '.mp3'),
+        'ffmpeg: without ffmpeg the MP3 is refused with its sentence (409' +
+        ' ffmpeg_missing)');
+      System := ParseJSONObject(Server.Call('GET', '/api/system', ''));
+      Check((System <> nil) and (System.Find('ffmpeg') is TJSONObject) and
+        (System.Objects['ffmpeg'].Get('available', false) = Ffmpeg.IsAvailable())
+        and (System.Objects['ffmpeg'].Get('mp3_encoder', false) =
+        Ffmpeg.HasMp3Encoder), 'ffmpeg: GET /api/system has "ffmpeg" with' +
+        ' available and mp3_encoder');
+      System.Free;
+      Check((Refusal('/api/outputs/speech/20990101-000000-000/mp3') =
+        '404 unknown_output') and (Refusal('/api/outputs/video/' + SpeechId +
+        '/mp3') = '404 ') and (Refusal('/api/outputs/speech/' + SpeechId +
+        '/ogg') = '404 '), 'ffmpeg: an unknown output, kind or format is' +
+        ' 404');
+      ImageId := PublishBytes('image', 'png', SamplePng(4, 4, false));
+      Check(Refusal('/api/outputs/image/' + ImageId + '/mp3') = '400 not_audio',
+        'ffmpeg: an output that is not a sound clip is 400 not_audio');
+      {$IFDEF UNIX}
+      // A stand-in "ffmpeg": answers the probes, kills itself (when
+      // <script>.kill exists) or ends without writing, or ignores SIGTERM.
+      FakeScript := TempRoot + '/fake-ffmpeg';
+      SaveBytes(FakeScript, '#!/bin/sh' + LineEnding +
+        'for a in "$@"; do case "$a" in' + LineEnding +
+        '  -version) echo "ffmpeg version 0.0-selftest Copyright (c) none"; exit 0;;' + LineEnding +
+        '  -encoders) echo " A....D libmp3lame           stand-in"; exit 0;;' + LineEnding +
+        '  -sleep) trap "" TERM; exec /bin/sleep 30;;' + LineEnding +
+        'esac; done' + LineEnding +
+        'if [ -e "$0.kill" ]; then kill -9 $$; fi' + LineEnding + 'exit 0' + LineEnding);
+      fpChmod(FakeScript, &755);
+      Fake := TWebUIFfmpeg.Create(FakeScript, '');
+      FakeFeature := TWebUIFfmpegFeature.Create(Server.Store, Fake);
+      try
+        Check(Fake.IsAvailable() and Fake.HasMp3Encoder and
+          (Fake.Version = '0.0-selftest'), 'ffmpeg: a --ffmpeg script that' +
+          ' answers -version and -encoders is taken: ' + Fake.StartLine());
+        FakeId := PublishBytes('speech', 'wav', SampleWav(24000, 1, 4800));
+        SaveBytes(FakeScript + '.kill', 'x');
+        Check(not FakeFeature.MakeMp3('speech', FakeId, Mp3Name, IsMade,
+          HttpStatus, ErrorCode, ErrorText) and (HttpStatus = 500) and
+          (Pos('ffmpeg was ended by the system (signal 9)', ErrorText) > 0) and
+          not FileExists(SpeechDir + FakeId + '.mp3') and
+          not FileExists(SpeechDir + FakeId + '.mp3.tmp'), 'ffmpeg: a run' +
+          ' killed by a signal is a failure, nothing kept: ' + ErrorText);
+        DeleteFile(FakeScript + '.kill');
+        Check(not FakeFeature.MakeMp3('speech', FakeId, Mp3Name, IsMade,
+          HttpStatus, ErrorCode, ErrorText) and (HttpStatus = 500) and
+          (Pos('ended without writing it', ErrorText) > 0) and
+          not FileExists(SpeechDir + FakeId + '.mp3'), 'ffmpeg: exit code 0' +
+          ' without an MP3 is a failure, not "deleted": ' + ErrorText);
+        FakeRun := TWebUIFfmpegRun.Create(FakeScript, ['-sleep'], 500);
+        try
+          StopStartTick := GetTickCount64();
+          IsSame := FakeRun.Execute('The test run', '', ErrorText);
+          StopMs := GetTickCount64() - StopStartTick;
+        finally
+          FakeRun.Free;
+        end;
+        Check(not IsSame and (Pos('did not finish within', ErrorText) > 0) and
+          (StopMs >= 2400) and (StopMs < 5000), Format('ffmpeg: a run past its' +
+          ' time limit that ignores SIGTERM is killed 2 s later (%d ms for a' +
+          ' 500 ms limit)', [StopMs]));
+      finally
+        FakeFeature.Free;
+        Fake.Free;
+      end;
+      {$ELSE}
+      Skip('ffmpeg: a stand-in script killed by a signal, ending without' +
+        ' output, past its time limit', 'needs a Unix shell');
+      {$ENDIF}
+      if not Ffmpeg.IsAvailable() or not Ffmpeg.HasMp3Encoder then
+      begin
+        Skip('ffmpeg: a WAV output saved as MP3, kept, made once, deleted' +
+          ' with its output; a damaged WAV refused', 'no ffmpeg with ' +
+          csWebUIMp3EncoderName + ' on the PATH: ' + Ffmpeg.Mp3UnavailableText);
+        ErrorCode := 'ffmpeg_missing';
+        if Ffmpeg.IsAvailable() then ErrorCode := 'mp3_encoder_missing';
+        Check(Refusal('/api/outputs/speech/' + SpeechId + '/mp3') =
+          '409 ' + ErrorCode, 'ffmpeg: the route refuses with 409 here');
+        exit;
+      end;
+      Check(Pos(Ffmpeg.Version, Ffmpeg.StartLine()) > 0,
+        'ffmpeg: found on the PATH: ' + Ffmpeg.StartLine());
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/mp3', '{}'));
+      try
+        Check((Server.Code = 200) and (Reply <> nil) and
+          (Reply.Get('made', false) = true) and (Reply.Get('url', '') =
+          '/files/speech/' + SpeechId + '.mp3') and FileExists(SpeechDir +
+          SpeechId + '.mp3') and not FileExists(SpeechDir + SpeechId +
+          '.mp3.tmp'), 'ffmpeg: POST .../mp3 makes <id>.mp3 beside the WAV (' +
+          IntToStr(Reply.Get('encode_ms', -1)) + ' ms for 2 s)');
+        Mp3Url := Reply.Get('url', '');
+      finally
+        Reply.Free;
+      end;
+      Mp3Bytes := Server.Call('GET', Mp3Url, '');
+      Check((Server.Code = 200) and ((Copy(Mp3Bytes, 1, 3) = 'ID3') or
+        ((Length(Mp3Bytes) > 1) and (Mp3Bytes[1] = #$FF) and
+        (Ord(Mp3Bytes[2]) and $E0 = $E0))) and (Length(Mp3Bytes) > 1000) and
+        (Length(Mp3Bytes) < 96000) and (Pos('audio/mpeg', Server.Headers) > 0)
+        and (Pos('rm -rf', Mp3Bytes) = 0), Format('ffmpeg: the MP3 is served' +
+        ' as audio/mpeg, starts with an MP3 or ID3 mark, has %d bytes (WAV' +
+        ' 96044) and no WAV title in it', [Length(Mp3Bytes)]));
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        SpeechId + '/mp3', '{}'));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Get('made', true) = false) and (FileBytes(SpeechDir + SpeechId +
+        '.mp3') = Mp3Bytes), 'ffmpeg: a second request does not encode again');
+      Reply.Free;
+      MusicId := PublishBytes('music', 'wav', SampleWav(32000, 2, 64000));
+      for CallPos := 0 to 1 do
+        Calls[CallPos] := THttpCallThread.Create('POST', Server.BaseURL +
+          '/api/outputs/music/' + MusicId + '/mp3', '{}');
+      MadeCount := 0;
+      IsSame := true;
+      for CallPos := 0 to 1 do
+      begin
+        Calls[CallPos].WaitFor;
+        Reply := ParseJSONObject(Calls[CallPos].ReplyText);
+        IsSame := IsSame and (Calls[CallPos].Code = 200) and (Reply <> nil);
+        if (Reply <> nil) and Reply.Get('made', false) then Inc(MadeCount);
+        Reply.Free;
+        Calls[CallPos].Free;
+      end;
+      Check(IsSame and (MadeCount = 1) and FileExists(Server.Store.ItemFileName(
+        'music', MusicId, 'mp3')), 'ffmpeg: two requests at once for a stereo' +
+        ' 32 kHz clip: both 200, one encode');
+      BrokenId := PublishBytes('speech', 'wav', 'RIFF' + LE32(4) + 'WAVE' +
+        'not a sound');
+      Reply := ParseJSONObject(Server.Call('POST', '/api/outputs/speech/' +
+        BrokenId + '/mp3', '{}'));
+      Check((Server.Code = 500) and (Reply <> nil) and (Pos('The MP3 was not' +
+        ' made: ffmpeg stopped with exit code', Reply.FindPath(
+        'error.message').AsString) = 1) and not FileExists(SpeechDir + BrokenId + '.mp3')
+        and not FileExists(SpeechDir + BrokenId + '.mp3.tmp'),
+        'ffmpeg: a damaged WAV is 500 mp3_failed with ffmpeg''s line, no file' +
+        ' left');
+      Reply.Free;
+      Server.Call('DELETE', '/api/outputs/speech/' + SpeechId, '');
+      Check((Server.Code = 200) and not FileExists(SpeechDir + SpeechId +
+        '.mp3') and not FileExists(SpeechDir + SpeechId + '.wav'),
+        'ffmpeg: deleting the output deletes its MP3');
+    finally
+      MissingFeature.Free;
+      Server.Free;
+      Catalogue.Free;
+      Missing.Free;
+      Ffmpeg.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
 var
   ClientDir: string;
 begin
@@ -10614,6 +10873,7 @@ begin
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
+    if ClientDir <> '' then FfmpegChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
     if ClientDir <> '' then UploadChecks(ClientDir);
     if ClientDir <> '' then UpscaleChecks(ClientDir);

@@ -181,7 +181,7 @@
           <a class="home-tile" id="home-tile-classifiers" href="#classifiers">
             <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg></span>
             <span class="home-tile-text">
-              <span class="home-tile-title">Classifiers</span>
+              <span class="home-tile-title">Train Image Classifiers</span>
               <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
             </span>
           </a>
@@ -363,8 +363,11 @@
                 <audio class="audio-player" id="speak-player" controls preload="none" aria-label="Spoken clip"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="speak-download" href="#" download="speech.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="speak-save-mp3" aria-describedby="speak-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="speak-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="disabled-reason mp3-reason" id="speak-mp3-reason"></div>
+                <div class="form-error mp3-error" id="speak-mp3-error" role="alert"></div>
               </div>
             </div>
 
@@ -469,8 +472,11 @@
                 <audio class="audio-player" id="music-player" controls preload="none" aria-label="Generated music"></audio>
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="music-download" href="#" download="music.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="music-save-mp3" aria-describedby="music-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
                   <button type="button" class="btn btn-outline-secondary" id="music-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
+                <div class="disabled-reason mp3-reason" id="music-mp3-reason"></div>
+                <div class="form-error mp3-error" id="music-mp3-error" role="alert"></div>
               </div>
             </div>
 
@@ -975,10 +981,10 @@
     </section>
 
     <!-- ============================== Classifiers ============================== -->
-    <section class="screen screen-classifiers" id="screen-classifiers" data-screen="classifiers" data-screen-title="Classifiers" aria-labelledby="classifiers-heading" hidden>
+    <section class="screen screen-classifiers" id="screen-classifiers" data-screen="classifiers" data-screen-title="Train Image Classifiers" aria-labelledby="classifiers-heading" hidden>
       <div class="screen-wide">
         <div class="classifiers-head">
-          <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Classifiers</h1>
+          <h1 tabindex="-1" id="classifiers-heading" class="screen-heading">Train Image Classifiers</h1>
           <a class="btn btn-primary" id="classifiers-new-link" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Train a new classifier</a>
           <a class="btn btn-outline-primary" id="classifiers-classify-link" href="#classifiers/classify" hidden><svg class="icon" aria-hidden="true"><use href="#icon-classifier"/></svg> Classify pictures</a>
           <a class="btn btn-outline-secondary btn-sm" id="classifiers-back-link" href="#classifiers" hidden><svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"/></svg> Back to classifiers</a>
@@ -990,7 +996,7 @@
             <h2 class="classifiers-block-heading" id="classifiers-datasets-heading" tabindex="-1">Datasets <span class="classifiers-block-count" id="classifiers-datasets-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-datasets-error" role="alert" hidden></div>
             <div class="table-responsive classifiers-table-box" id="classifiers-dataset-table-box" hidden>
-              <table class="table classifiers-table" aria-labelledby="classifiers-datasets-heading">
+              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-datasets-heading">
                 <thead><tr><th scope="col">Name</th><th scope="col">From</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Pictures</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody id="classifiers-dataset-list"></tbody>
               </table>
@@ -1002,7 +1008,7 @@
             <h2 class="classifiers-block-heading" id="classifiers-trainings-heading" tabindex="-1">Trainings <span class="classifiers-block-count" id="classifiers-trainings-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-trainings-error" role="alert" hidden></div>
             <div class="table-responsive classifiers-table-box" id="classifiers-training-table-box" hidden>
-              <table class="table classifiers-table" aria-labelledby="classifiers-trainings-heading">
+              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-trainings-heading">
                 <thead><tr><th scope="col">Model</th><th scope="col">Dataset</th><th scope="col">State</th><th scope="col" class="text-end">Best held-out accuracy</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody id="classifiers-training-list"></tbody>
               </table>
@@ -1014,7 +1020,7 @@
             <h2 class="classifiers-block-heading" id="classifiers-models-heading" tabindex="-1">Trained models <span class="classifiers-block-count" id="classifiers-models-count"></span></h2>
             <div class="alert alert-danger" id="classifiers-models-error" role="alert" hidden></div>
             <div class="table-responsive classifiers-table-box" id="classifiers-model-table-box" hidden>
-              <table class="table classifiers-table" aria-labelledby="classifiers-models-heading">
+              <table class="table classifiers-table classifiers-list-table" aria-labelledby="classifiers-models-heading">
                 <thead><tr><th scope="col">Name</th><th scope="col">Dataset</th><th scope="col" class="text-end">Classes</th><th scope="col" class="text-end">Held-out accuracy</th><th scope="col">Trained</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody id="classifiers-model-list"></tbody>
               </table>
@@ -1775,6 +1781,7 @@
       <div class="clip-detail"><span data-field="detail"></span> · <span data-field="duration"></span></div>
     </div>
     <a class="icon-button" data-action="download" href="#" download aria-label="Save clip" title="Save clip"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
+    <button type="button" class="icon-button clip-mp3" data-action="save-mp3" aria-label="Save clip as MP3" title="Save as MP3" hidden><span class="clip-mp3-text" aria-hidden="true">MP3</span></button>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete clip" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
 </template>
@@ -1824,10 +1831,10 @@
 <template id="tpl-dataset-row">
   <tr data-dataset-id="" data-dataset-state="">
     <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="state"></span></th>
-    <td data-field="source"></td>
-    <td class="text-end" data-field="classes"></td>
-    <td class="text-end" data-field="pictures"></td>
-    <td data-field="added"></td>
+    <td data-field="source" data-label="From"></td>
+    <td class="text-end" data-field="classes" data-label="Classes"></td>
+    <td class="text-end" data-field="pictures" data-label="Pictures"></td>
+    <td data-field="added" data-label="Added"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="train" href="#classifiers">Train with it<span class="visually-hidden" data-field="train-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
@@ -1839,9 +1846,9 @@
 <template id="tpl-training-row">
   <tr data-job-id="" data-state="queued">
     <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="error"></span></th>
-    <td data-field="dataset"></td>
+    <td data-field="dataset" data-label="Dataset"></td>
     <td><span data-show-when="queued">Waiting</span><span data-show-when="running">Running</span><span data-show-when="done">Done</span><span data-show-when="failed">Failed</span><span data-show-when="cancelled">Stopped</span><span class="classifiers-row-state" data-field="progress"></span></td>
-    <td class="text-end" data-field="best"></td>
+    <td class="text-end" data-field="best" data-label="Best held-out accuracy"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="open" href="#classifiers">Open<span class="visually-hidden" data-field="open-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="cancel" data-show-when="queued running"><span data-field="cancel-label"></span><span class="visually-hidden" data-field="cancel-name"></span></button>
@@ -1865,10 +1872,10 @@
         <div class="disabled-reason" data-field="rename-reason"></div>
       </form>
     </th>
-    <td data-field="dataset"></td>
-    <td class="text-end" data-field="classes"></td>
-    <td class="text-end" data-field="accuracy"></td>
-    <td data-field="trained"></td>
+    <td data-field="dataset" data-label="Dataset"></td>
+    <td class="text-end" data-field="classes" data-label="Classes"></td>
+    <td class="text-end" data-field="accuracy" data-label="Held-out accuracy"></td>
+    <td data-field="trained" data-label="Trained"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>

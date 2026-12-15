@@ -9651,7 +9651,7 @@ that need it are shown disabled with a reason sentence.
       would leave 136 px of text room, about the width of "Image
       Enlarge". `#home-notice` unchanged, 24 px above the grid and
       centred on it at all six widths. Markup and JS unchanged.
-- [ ] V2. `ffmpeg` found at start, and MP3 from Music and Speak. Server:
+- [x] V2. `ffmpeg` found at start, and MP3 from Music and Speak. Server:
       one unit that looks for `ffmpeg` once at start (the `PATH`, plus a
       `--ffmpeg PATH` option), reads its version, and runs it with an
       argument list (never through a shell), a time limit and Stop; the
@@ -9662,6 +9662,51 @@ that need it are shown disabled with a reason sentence.
       beside the existing way to save the WAV, in the result panel and
       in the recent rows ("Download" stays reserved for models). The
       unit of this task is reused by V3 and V4.
+      Done (2026-12-15): `webui/server/uwebuiffmpeg.pas`. `TWebUIFfmpeg`
+      (once at start: `--ffmpeg PATH`, else the absolute folders of the
+      `PATH`, a file this user may run; `-version`, `-encoders` (whole
+      list) for libmp3lame; one start-up line;
+      a missing program or file never stops the start), `TWebUIFfmpegRun`
+      (TProcess argument list, no shell; fixed `-hide_banner -nostdin
+      -nostats -loglevel error -xerror`; stdin closed; one pipe for stdout
+      and stderr, last 8 KiB kept; environment `LC_ALL=C` plus
+      `LD_LIBRARY_PATH`/`SystemRoot` only; on Unix every descriptor
+      above 2 closed in the child (`OnForkEvent`; Windows not verified);
+      time limit; `Cancel` and `StopCheck`; SIGTERM, SIGKILL 2 s later;
+      success only for an exit by itself with code 0, read from the raw
+      wait status, and a `.tmp` that is not empty; exit code, signal and
+      last line as the sentence), `FfmpegInputArguments` (`-protocol_whitelist file
+      -f <demuxer> -i file:<path>`), `FfmpegOutputArguments`, and
+      `TWebUIFfmpegFeature`: `ffmpeg` in `GET /api/system` and
+      `POST /api/outputs/<kind>/<id>/mp3`. The MP3 is made on the first
+      request and kept beside the WAV as `<id>.mp3` (an `<id>.*` file, so
+      delete, cap and start-up clean-up take it with no change; there is
+      no space accounting beyond the per-kind count), written as `.tmp`
+      and renamed by the new `TWebUIOutputStore.PublishItemFile` only
+      while the output exists; one encode at a time on the request's HTTP
+      thread (no lane, so never behind a model job). Encoder libmp3lame
+      VBR `-q:a 2`. Measured on the Colab T4 VM (8 CPUs, ffmpeg
+      6.1.1): a real Speak output of 111 s, 917 ms (1,029,909 bytes); a
+      30 s 32 kHz WAV, 272 ms; a 5 min 24 kHz WAV, 1229 ms (command line,
+      same arguments). Client: "Save as MP3" beside "Save" in the Speak and
+      Music result panels and an "MP3" button in each recent row
+      (`taskscreen.js`, `config.hasMp3`), disabled with the server's
+      sentence where ffmpeg or libmp3lame is missing. Selftest: 19 new
+      PASS lines (670 PASS, 4 SKIP), with a stand-in script for a killed
+      run, a run without output and a run past its time limit that
+      ignores SIGTERM. Browser check on a real Kokoro 82M clip. Also: the
+      three lists of the Train Image Classifiers screen stack their rows
+      on phones (below 576 px). Open: the WAV stays the only file the item JSON names (no
+      `mp3_url`); a request while ffmpeg is missing is refused even when
+      the MP3 was made before. Notes for V3/V4/V5: run ffmpeg from a
+      compute job with `SetCancelTarget(@Run.Cancel)` and a time limit
+      from the clip's length; give each input with
+      `FfmpegInputArguments` and a fixed demuxer (`mov` for MP4; never
+      `-enable_drefs`); check the video encoder at start as
+      `HasMp3Encoder` does; the page's upload is the only file not made
+      by this program, so the whitelist and the fixed demuxer matter
+      there (checked on the VM: an HLS playlist naming `http://` is
+      refused with "Protocol 'http' not on whitelist 'file'").
 - [ ] V3. Video Enlarge. An MP4 comes in through the upload store (its
       own size limit and a type check by content); `ffmpeg` exports the
       frames, the Image Enlarge model of the slot enlarges each one

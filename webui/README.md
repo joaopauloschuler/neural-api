@@ -106,6 +106,7 @@ The main command line options:
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
 | `--gpu`, `--cpu` | Use OpenCL for Chat, Music and Image, or not. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
+| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 of Speak and Music. Default: the one on the `PATH`; without ffmpeg everything else works |
 | `--selftest` | Run the offline checks and exit |
 | `--help` | Show the usage text |
 

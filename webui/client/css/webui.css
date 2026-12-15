@@ -1545,6 +1545,24 @@ h3[tabindex="-1"]:focus {
   font-size: 0.8rem;
 }
 
+/* "MP3" in place of an icon: Save as MP3 of a recent clip. */
+.clip-mp3-text {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.clip-mp3:disabled {
+  opacity: 0.5;
+}
+
+/* Under the result's buttons, left-aligned with them. */
+.mp3-reason,
+.mp3-error {
+  margin-top: 0.5rem;
+  text-align: left;
+}
+
 .size-options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2675,6 +2693,59 @@ h3[tabindex="-1"]:focus {
 
 .classifiers-row-actions .disabled-reason {
   white-space: normal;
+}
+
+/* On a phone the rows of the three lists stack, as the clip rows do: the name,
+   then each value after its column's word (data-label), then the buttons. */
+@media (max-width: 575.98px) {
+  .classifiers-list-table thead {
+    display: none;
+  }
+
+  .classifiers-list-table,
+  .classifiers-list-table tbody {
+    display: block;
+  }
+
+  .classifiers-list-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 1rem;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .classifiers-list-table th,
+  .classifiers-list-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left !important;
+  }
+
+  .classifiers-list-table th[scope="row"],
+  .classifiers-list-table .classifiers-row-actions {
+    flex: 1 1 100%;
+  }
+
+  .classifiers-list-table td[data-label] {
+    font-size: 0.875rem;
+  }
+
+  .classifiers-list-table td[data-label]:empty {
+    display: none;
+  }
+
+  .classifiers-list-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--bs-secondary-color);
+  }
+
+  .classifiers-list-table .classifiers-row-actions {
+    padding-top: 0.35rem;
+    white-space: normal;
+  }
 }
 
 .classifiers-steps {

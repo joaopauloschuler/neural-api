@@ -556,7 +556,7 @@
         isSearchMiss = true;
       } else if (localCount === 0) {
         text = filters.task === 'classify'
-          ? 'No trained model yet. Train one on the Classifiers screen.'
+          ? 'No trained model yet. Train one on the Train Image Classifiers screen.'
           : 'No ' + taskWord + 'model is downloaded yet. Clear "Downloaded only" to see every model.';
       }
     } else if ((index.countByTask[filters.task] || 0) === 0) {
