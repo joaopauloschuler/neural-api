@@ -6148,7 +6148,13 @@ patches named below were never applied to this tree.
             std dev 72.6 and 60.6, 297807 and 197955 colours), 92.0 s and
             104.1 s, no "Error" line in the server log, server VmHWM 31.2
             million kB (load included).
-      - [ ] 1024 x 1024 with the high res fix (512 x 512 at 2x) has not
+      - [x] 1024 x 1024 with the high res fix (512 x 512 at 2x) finished
+            through the web UI on 2026-12-15, after the second memory task
+            (commits 1802c47e, 5d618141, efce0e6d, 7d89bac0): same request as
+            below, job done in 132.4 s (156.3 s wall with the load), server
+            VmHWM 23.2 million kB, graphics card peak 11072 MiB and 538 MiB
+            afterwards, one machine (L4); the picture was looked at (a
+            lighthouse on a cliff, clean). Before that task it had not
             been run to a finished picture on any machine. The web UI offers
             1.5x and 2x (`csWebUIImageHighResScales`); the enlarged size obeys
             `side_max` only, with no limit taken from one machine's memory.
@@ -6160,6 +6166,8 @@ patches named below were never applied to this tree.
             the kill was not recorded. A machine that runs out of host RAM
             gets no plain sentence (the server process is killed), unlike
             `ENeuralOpenCLFailure`.
+      - [ ] A machine that runs out of host RAM during a job gets no plain
+            sentence: the operating system ends the server process.
       - [ ] IC-Light highres pass: `MakeInitialLatents` restores `RandSeed`
             after its draw, so the pass-2 step noise of DPM++ 2M SDE (the
             relight default) restarts the global stream where pass 1's
