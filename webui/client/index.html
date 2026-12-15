@@ -448,13 +448,35 @@
         <div id="image-checkpoint-panel" data-show-in="missing downloading"></div>
 
         <div class="task-layout">
-          <form class="task-form" id="image-form">
+          <form class="task-form" id="image-form" data-mode="draw">
+            <div class="mb-3" id="image-picture" hidden>
+              <p class="form-label" id="image-picture-label">Start from an image (optional)</p>
+              <div class="image-choice-drop image-drop" id="image-drop" data-state="empty" role="group" aria-labelledby="image-picture-label">
+                <input type="file" id="image-file" accept="image/*" hidden>
+                <div class="image-choice-empty" data-show-when="empty">
+                  <p class="image-choice-text">Drop an image here, or paste one.</p>
+                  <button type="button" class="btn btn-outline-primary" id="image-choose" aria-describedby="image-choose-reason">Choose an image</button>
+                </div>
+                <figure class="image-choice-figure" data-show-when="chosen">
+                  <img id="image-choice-image" alt="">
+                  <figcaption>
+                    <span class="result-caption" id="image-choice-name"></span>
+                    <span class="result-detail" id="image-choice-size"></span>
+                  </figcaption>
+                  <div class="image-choice-actions">
+                    <button type="button" class="text-button" id="image-choose-other" aria-describedby="image-choose-reason">Choose another image</button>
+                    <button type="button" class="text-button" id="image-choice-remove" aria-describedby="image-choose-reason">Remove the image</button>
+                  </div>
+                </figure>
+                <div class="disabled-reason" id="image-choose-reason"></div>
+              </div>
+            </div>
             <div class="mb-3">
-              <label class="form-label" for="image-prompt">Describe the image</label>
+              <label class="form-label" for="image-prompt"><span data-show-mode="draw">Describe the image</span><span data-show-mode="edit">What to change</span></label>
               <textarea class="form-control" id="image-prompt" rows="4" placeholder="Example: a lighthouse on a cliff at dusk, oil painting&#10;(Ctrl+Enter generates)"></textarea>
               <div class="form-text" id="image-reuse-note" hidden></div>
             </div>
-            <fieldset class="mb-3" id="image-size" hidden>
+            <fieldset class="mb-3" id="image-size" data-show-mode="draw" hidden>
               <legend class="form-label">Size</legend>
               <div class="size-options" id="image-size-options"></div>
             </fieldset>
@@ -479,7 +501,7 @@
                 <div><label class="form-label" for="image-guidance">Guidance</label><input type="text" inputmode="decimal" class="form-control" id="image-guidance" placeholder="Model default" aria-describedby="image-guidance-help image-guidance-time"><div class="form-text" id="image-guidance-help">How closely the result follows the description.</div></div>
                 <p class="form-text advanced-grid-full mb-0" id="image-guidance-time" hidden>Guidance above 1 about doubles the time for each step.</p>
                 <p class="form-text advanced-grid-full mb-0" id="image-advanced-help">An empty box uses the model's default.</p>
-                <div class="advanced-grid-full" id="image-sampler-box" hidden>
+                <div class="advanced-grid-full" id="image-sampler-box" data-show-mode="draw" hidden>
                   <label class="form-label" for="image-sampler">Sampler</label>
                   <select class="form-select" id="image-sampler" aria-describedby="image-sampler-help image-sampler-notice"></select>
                   <div class="form-text" id="image-sampler-help">How each step removes noise. The default suits most images.</div>
@@ -503,8 +525,9 @@
             <p class="engine-settings-link"><button type="button" class="text-button" data-bs-toggle="offcanvas" data-bs-target="#chat-settings" aria-controls="chat-settings" data-settings-scope="engine" data-settings-task="image"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg> Speed and memory settings</button></p>
             <div class="alert alert-warning memory-warning" id="image-memory-warning" hidden></div>
             <p class="swap-note" id="image-swap-note" hidden></p>
+            <p class="image-choice-status" id="image-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="image-submit" data-show-in="missing downloading ready failed" disabled aria-describedby="image-submit-reason">
-              <svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate
+              <span data-show-mode="draw"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg> Generate</span><span data-show-mode="edit"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</span>
             </button>
             <button type="button" class="btn btn-danger btn-lg w-100" id="image-stop" data-show-in="loading generating">
               <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
@@ -540,7 +563,16 @@
             <div class="result-panel" id="image-result" data-show-in="ready failed">
               <p class="empty-hint" id="image-result-empty">Your image appears here.</p>
               <figure class="image-result" id="image-result-figure" hidden>
-                <img id="image-result-image" alt="">
+                <div class="compare" id="image-compare" data-compare="off">
+                  <img id="image-result-image" alt="">
+                  <img class="compare-before" id="image-input-image" alt="" aria-hidden="true">
+                  <span class="compare-line" aria-hidden="true"></span>
+                </div>
+                <div class="compare-control" id="image-compare-control" hidden>
+                  <label class="form-label" for="image-compare-range">Compare with the original</label>
+                  <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Edited</span></div>
+                  <input type="range" class="form-range" id="image-compare-range" min="0" max="100" step="1" value="50">
+                </div>
                 <figcaption>
                   <span class="result-caption" id="image-result-prompt"></span>
                   <span class="result-detail" id="image-result-detail"></span>
@@ -550,9 +582,11 @@
                   <a class="btn btn-outline-secondary" id="image-download" href="#" download="image.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
                   <button type="button" class="btn btn-outline-secondary" id="image-reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-enlarge" aria-describedby="image-enlarge-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge</button>
+                  <button type="button" class="btn btn-outline-secondary" id="image-edit" aria-describedby="image-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
                   <button type="button" class="btn btn-outline-secondary" id="image-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="image-enlarge-reason"></div>
+                <div class="disabled-reason" id="image-edit-reason"></div>
               </figure>
             </div>
 
@@ -575,14 +609,14 @@
 
         <div class="task-layout">
           <form class="task-form" id="enlarge-form">
-            <div class="enlarge-drop mb-3" id="enlarge-drop" data-state="empty">
+            <div class="image-choice-drop mb-3" id="enlarge-drop" data-state="empty">
               <input type="file" id="enlarge-file" accept="image/*" hidden>
-              <div class="enlarge-drop-empty" data-show-when="empty">
-                <svg class="icon enlarge-drop-icon" aria-hidden="true"><use href="#icon-image"/></svg>
-                <p class="enlarge-drop-text" id="enlarge-drop-text">Drop an image here, or paste one.</p>
+              <div class="image-choice-empty" data-show-when="empty">
+                <svg class="icon image-choice-icon" aria-hidden="true"><use href="#icon-image"/></svg>
+                <p class="image-choice-text" id="enlarge-drop-text">Drop an image here, or paste one.</p>
                 <button type="button" class="btn btn-outline-primary" id="enlarge-choose" aria-describedby="enlarge-choose-reason">Choose an image</button>
               </div>
-              <figure class="enlarge-choice" data-show-when="chosen">
+              <figure class="image-choice-figure" data-show-when="chosen">
                 <img id="enlarge-choice-image" alt="">
                 <figcaption>
                   <span class="result-caption" id="enlarge-choice-name"></span>
@@ -592,7 +626,7 @@
               </figure>
               <div class="disabled-reason" id="enlarge-choose-reason"></div>
             </div>
-            <p class="enlarge-send-status" id="enlarge-send-status" role="status"></p>
+            <p class="image-choice-status" id="enlarge-send-status" role="status"></p>
             <button type="submit" class="btn btn-primary btn-lg w-100" id="enlarge-submit" data-show-in="missing downloading ready failed unusable" disabled aria-describedby="enlarge-submit-reason">
               <svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge
             </button>
@@ -630,14 +664,14 @@
             <div class="result-panel" id="enlarge-result" data-show-in="ready failed unusable">
               <p class="empty-hint" id="enlarge-result-empty">Your enlarged image appears here.</p>
               <figure class="enlarge-result" id="enlarge-result-figure" hidden>
-                <div class="enlarge-compare" id="enlarge-compare">
+                <div class="compare" id="enlarge-compare">
                   <img id="enlarge-result-image" alt="">
-                  <img class="enlarge-compare-before" id="enlarge-input-image" alt="" aria-hidden="true">
-                  <span class="enlarge-compare-line" aria-hidden="true"></span>
+                  <img class="compare-before" id="enlarge-input-image" alt="" aria-hidden="true">
+                  <span class="compare-line" aria-hidden="true"></span>
                 </div>
-                <div class="enlarge-compare-control" id="enlarge-compare-control">
+                <div class="compare-control" id="enlarge-compare-control">
                   <label class="form-label" for="enlarge-compare-range">Compare with the original</label>
-                  <div class="enlarge-compare-ends" aria-hidden="true"><span>Original</span><span>Enlarged</span></div>
+                  <div class="compare-ends" aria-hidden="true"><span>Original</span><span>Enlarged</span></div>
                   <input type="range" class="form-range" id="enlarge-compare-range" min="0" max="100" step="1" value="50">
                 </div>
                 <figcaption>
@@ -647,9 +681,11 @@
                 <div class="result-actions">
                   <a class="btn btn-outline-secondary" id="enlarge-download" href="#" download="enlarged.png"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save image</a>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-again" aria-describedby="enlarge-again-reason"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge again</button>
+                  <button type="button" class="btn btn-outline-secondary" id="enlarge-edit" aria-describedby="enlarge-edit-reason"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Edit</button>
                   <button type="button" class="btn btn-outline-secondary" id="enlarge-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
                 </div>
                 <div class="disabled-reason" id="enlarge-again-reason"></div>
+                <div class="disabled-reason" id="enlarge-edit-reason"></div>
               </figure>
             </div>
 
@@ -1120,6 +1156,7 @@
     <div class="image-card-actions">
       <button type="button" class="text-button" data-action="reuse-settings"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Reuse settings</button>
       <button type="button" class="icon-button" data-action="enlarge" aria-label="Enlarge image" title="Enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg></button>
+      <button type="button" class="icon-button" data-action="edit" aria-label="Edit image" title="Edit" hidden><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
       <a class="icon-button" data-action="download" href="#" download aria-label="Save image" title="Save image"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
       <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
     </div>
@@ -1132,6 +1169,7 @@
     <p class="image-card-prompt"><span data-field="name"></span><br><span class="enlarge-card-size" data-field="size"></span></p>
     <div class="image-card-actions">
       <button type="button" class="text-button" data-action="enlarge-again"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg> Enlarge again</button>
+      <button type="button" class="icon-button" data-action="edit" aria-label="Edit image" title="Edit" hidden><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg></button>
       <a class="icon-button" data-action="download" href="#" download aria-label="Save image" title="Save image"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
       <button type="button" class="icon-button" data-action="delete" aria-label="Delete image" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
     </div>
@@ -1175,6 +1213,7 @@
 <script src="js/taskscreen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
+<script src="js/image-choice.js"></script>
 <script src="js/image.js"></script>
 <script src="js/enlarge.js"></script>
 </body>

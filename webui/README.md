@@ -15,9 +15,9 @@ the models it needs from Hugging Face and has no login: by default it listens on
 - **Speak**: English text to speech with Kokoro 82M and its voices.
 - **Music**: a clip of 5 to 30 seconds from a description, with MusicGen.
 - **Image**: a picture from a description, with Stable Diffusion 1.5 or
-  Qwen-Image 2.1. Image editing (a picture changed by an instruction, with
-  Qwen-Image 2.1) works through the API (`POST /api/image-edit`); the page
-  does not offer it yet.
+  Qwen-Image 2.1. With Qwen-Image 2.1 the same screen also edits a picture by
+  an instruction ("Make the red ball blue"): choose, drop or paste one, or
+  press Edit on an earlier result.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
   Super Resolution, on the CPU. This model comes with the program.
 - **Models screen**: lists the models of every task with their download size,
@@ -131,8 +131,8 @@ another address on a network you do not trust. The details are in
   with `tokenizer.json`. A gated or private model needs `HF_TOKEN` set before
   the program starts; the page has no token field.
 - Chat is text only: a message with an image or audio part is refused.
-- An image sent to Image Enlarge may have at most 4,096 pixels on a side and
-  4,194,304 pixels in all, in a file of at most 32 MB.
+- An image sent to Image Enlarge or to be edited may have at most 4,096
+  pixels on a side and 4,194,304 pixels in all, in a file of at most 32 MB.
 - The memory figures on the page are estimates. The program never refuses a
   model for memory: when the estimate is above this computer's memory, the
   page asks once before it downloads or uses the model.

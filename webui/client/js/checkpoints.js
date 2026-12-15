@@ -1028,7 +1028,9 @@
       var entry = store.reply ? store.selected(task) : null;
       var isOther = slot && slot.state === 'loaded' && entry && slot.id !== entry.id;
       var isShown = !!isOther && screen.getAttribute('data-screen-state') === 'ready';
-      webui.setTextIfChanged(note, isShown ? (slot.name || slot.id) + ' is in memory now. ' + SUBMIT[task].label +
+      // A screen whose button changes its word sets data-label (Image: "Edit").
+      var label = byId(SUBMIT[task].button).getAttribute('data-label') || SUBMIT[task].label;
+      webui.setTextIfChanged(note, isShown ? (slot.name || slot.id) + ' is in memory now. ' + label +
         ' first replaces it with ' + entry.name + ', so the first result takes longer.' : '');
       note.hidden = !isShown;
     }
@@ -1036,6 +1038,7 @@
     store.subscribe(render);
     webui.onSystem(render);
     new MutationObserver(render).observe(screen, { attributes: true, attributeFilter: ['data-screen-state'] });
+    new MutationObserver(render).observe(byId(SUBMIT[task].button), { attributes: true, attributeFilter: ['data-label'] });
   }
 
   // ---------------------------------------------------------------- start

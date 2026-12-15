@@ -1424,15 +1424,26 @@ h3[tabindex="-1"]:focus {
   margin: 0;
 }
 
-.image-result img {
-  display: block;
-  max-width: 100%;
-  width: auto;
-  height: auto;
-  max-height: 70vh;
+/* The image (and an edit's original over it) sits in the shared compare view. */
+.image-result .compare {
   margin-bottom: 0.75rem;
-  border-radius: var(--webui-radius);
-  background: var(--bs-tertiary-bg);
+}
+
+/* The Image form draws a new image or edits the chosen one (data-mode on #image-form). */
+#image-form[data-mode="draw"] [data-show-mode="edit"],
+#image-form[data-mode="edit"] [data-show-mode="draw"] {
+  display: none !important;
+}
+
+.image-drop {
+  padding: 0.75rem;
+}
+
+.image-choice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 1rem;
 }
 
 /* "needs about 13 GB of memory ... (an estimate)": above Generate and in the panel. */
@@ -1479,8 +1490,10 @@ h3[tabindex="-1"]:focus {
   line-clamp: 2;
 }
 
+/* A narrow card puts the icon buttons on a second line. */
 .image-card-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
 }
 
@@ -1495,9 +1508,9 @@ h3[tabindex="-1"]:focus {
   height: 2rem;
 }
 
-/* ---------- Image Enlarge ---------- */
+/* ---------- Picture choice and compare view (Image Enlarge, Image edit) ---------- */
 
-.enlarge-drop {
+.image-choice-drop {
   padding: 1.25rem;
   border: 2px dashed var(--bs-border-color);
   border-radius: var(--webui-radius);
@@ -1505,26 +1518,26 @@ h3[tabindex="-1"]:focus {
   text-align: center;
 }
 
-.enlarge-drop[data-drop-over="true"] {
+.image-choice-drop[data-drop-over="true"] {
   border-color: var(--bs-primary);
   background: var(--bs-primary-bg-subtle);
 }
 
-.enlarge-drop-icon {
+.image-choice-icon {
   font-size: 2rem;
   color: var(--bs-secondary-color);
 }
 
-.enlarge-drop-text {
+.image-choice-text {
   margin: 0.5rem 0 0.75rem;
   color: var(--bs-secondary-color);
 }
 
-.enlarge-choice {
+.image-choice-figure {
   margin: 0;
 }
 
-.enlarge-choice img {
+.image-choice-figure img {
   display: block;
   max-width: 100%;
   max-height: 16rem;
@@ -1532,13 +1545,13 @@ h3[tabindex="-1"]:focus {
   border-radius: 0.5rem;
 }
 
-.enlarge-choice figcaption {
+.image-choice-figure figcaption {
   display: flex;
   flex-direction: column;
 }
 
 /* The live region stays rendered while empty, so its next sentence is spoken. */
-.enlarge-send-status:empty {
+.image-choice-status:empty {
   margin: 0;
 }
 
@@ -1547,8 +1560,8 @@ h3[tabindex="-1"]:focus {
 }
 
 /* The original lies over the result at the same displayed size; the slider wipes it. */
-.enlarge-compare {
-  --enlarge-wipe: 50%;
+.compare {
+  --compare-wipe: 50%;
   position: relative;
   display: inline-block;
   max-width: 100%;
@@ -1559,7 +1572,7 @@ h3[tabindex="-1"]:focus {
   vertical-align: top;
 }
 
-.enlarge-compare img {
+.compare img {
   display: block;
   max-width: 100%;
   max-height: 70vh;
@@ -1567,41 +1580,41 @@ h3[tabindex="-1"]:focus {
   height: auto;
 }
 
-.enlarge-compare .enlarge-compare-before {
+.compare .compare-before {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   max-height: none;
-  clip-path: inset(0 calc(100% - var(--enlarge-wipe)) 0 0);
+  clip-path: inset(0 calc(100% - var(--compare-wipe)) 0 0);
 }
 
-.enlarge-compare-line {
+.compare-line {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: var(--enlarge-wipe);
+  left: var(--compare-wipe);
   width: 2px;
   margin-left: -1px;
   background: var(--bs-body-bg);
   box-shadow: 0 0 0 1px var(--bs-border-color);
 }
 
-.enlarge-compare[data-compare="off"] .enlarge-compare-before,
-.enlarge-compare[data-compare="off"] .enlarge-compare-line {
+.compare[data-compare="off"] .compare-before,
+.compare[data-compare="off"] .compare-line {
   display: none;
 }
 
-.enlarge-compare-control {
+.compare-control {
   margin-bottom: 0.5rem;
 }
 
-.enlarge-compare-control .form-label {
+.compare-control .form-label {
   margin-bottom: 0;
   font-weight: 500;
 }
 
-.enlarge-compare-ends {
+.compare-ends {
   display: flex;
   justify-content: space-between;
   color: var(--bs-secondary-color);

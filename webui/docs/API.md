@@ -1069,8 +1069,8 @@ Model lifetime: the edit loads the same catalogue entry into the same
 an edit of one model); for Qwen-Image every part, the vision tower and the
 VAE encoder included, is read per request and freed after its stage.
 
-**What the page must do** (the screen part is planned in
-[`../DESIGN.md`](../DESIGN.md#image-edit-planned)):
+**What the page must do** (the screen part is in
+[`../DESIGN.md`](../DESIGN.md#image-edit-on-screen-image)):
 
 1. Read `can_edit` from `GET /api/catalogue`; offer editing only for an image
    model on disk whose `can_edit` is true. Take `limits.edit` and `defaults`
@@ -1092,7 +1092,7 @@ VAE encoder included, is read per request and freed after its stage.
    "Reuse settings" of an edited image fills the instruction, the Advanced
    values and the same source (`{"output": {"kind": "image", "id": <the
    source output>}}` for an output source; an upload source is gone, so the
-   user chooses the picture again).
+   page takes the copy kept with the edit, `input_url`, and uploads it again).
 6. Image results with `settings.source` stay in the Image gallery with the
    other images; Enlarge works on them as on any image.
 

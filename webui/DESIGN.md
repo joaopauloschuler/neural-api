@@ -20,6 +20,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js` | The shared part of Speak, Music, Image and Image Enlarge (`webui.createTaskScreen`), the Speak, Music, Image and Image Enlarge screens; see `docs/CLIENT.md` "Task screens" |
+| `client/js/image-choice.js` | The picture a task starts from (choose, drop, paste, an earlier result; checks, PNG conversion, upload) and the before / after view, shared by Image Enlarge and Image edit; see `docs/CLIENT.md` "Picture choice" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -86,7 +87,8 @@ Every bar is `<div class="progress" role="progressbar" aria-valuenow>` with one
 A disabled submit button always has a sentence in its reason element
 (`#chat-send-reason`, `#speak-submit-reason`, `#music-submit-reason`,
 `#image-submit-reason`, `#enlarge-submit-reason`; "Enlarge again" has
-`#enlarge-again-reason`). Empty the reason element when the button is enabled.
+`#enlarge-again-reason`, the two "Edit" buttons of a result `#image-edit-reason`
+and `#enlarge-edit-reason`). Empty the reason element when the button is enabled.
 Every script sets and clears its cause through `webui.setDisabledReason(button,
 key, text)` and never writes `disabled` on a submit button itself: the button
 stays disabled while any script has a reason, and the first reason shows.
@@ -439,36 +441,39 @@ Image card: `data-action="open"` (shows the image large in `#image-result`),
 lines), `data-action="reuse-settings"` (copies prompt, size, checkpoint and all
 Advanced values including the seed as Fixed into the form),
 `data-action="enlarge"` (icon button "Enlarge image", as `#image-enlarge`),
+`data-action="edit"` (icon button "Edit image", see "Image edit"),
 `data-action="download"` ("Save image"), `data-action="delete"`.
 
-## Image edit (planned)
+## Image edit (on `#screen-image`)
 
-Not built yet; the server side is `POST /api/image-edit`
-([`docs/API.md`](docs/API.md#image-edit), "What the page must do"). Editing
-is part of the Image screen, not a new screen, and shows only while the
-chosen model can edit (`can_edit`, Qwen-Image 2.1). The words:
+Editing is part of the Image screen, not a screen of its own; the server side
+is `POST /api/image-edit` ([`docs/API.md`](docs/API.md#image-edit), "What the
+page must do"). It is offered only while the chosen model is on this computer
+and can edit (catalogue `can_edit`, Qwen-Image 2.1; Stable Diffusion cannot).
+`#image-form` has `data-mode` `draw` (no image chosen: a new image, as above)
+or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
+`"edit"` show only in that mode (CSS).
 
-- A drop area above the description, as Image Enlarge's: "Start from an
-  image (optional)", "Drop an image here, or paste one.", "Choose an image",
-  "Choose another image", and "Remove the image" to go back to a new picture.
-- While an image is chosen: the description's label is "What to change"
-  (placeholder "For example: Make the red ball blue (Ctrl+Enter edits)"), the
-  size choice is hidden and the size line says "640 × 480 → 1184 × 896"
-  (the edited image keeps the shape of the original), and Generate says
-  "Edit". Advanced stays as it is (no sampler for these models).
-- Reasons for a disabled Edit: "Describe what to change first."; the
-  pixel and file-size sentences of Image Enlarge; for a shape the model
-  cannot make, the server's `image_shape_not_supported` sentence.
-- Progress as for an image, with "Reading the image to edit" before the steps.
-- The result: the caption "Edited · 1184 × 896 · 40 steps · took 5 min"; the
-  original over it with "Compare with the original" as Image Enlarge shows
-  it; "Reuse settings" fills the instruction and Advanced and chooses the
-  same original when it is an earlier result.
-- Actions: "Edit" on an image shown large and on each image card (icon
-  button "Edit image"), as "Enlarge" is; it puts that image in the drop area.
-  The gallery stays one list, "Recent images", with edited images in it.
-- Delete asks "Delete this edited image?" and says that the copy of its
-  original kept with it is deleted too.
+| Element | Shows / sends |
+| --- | --- |
+| `#image-picture` | Above the description, `hidden` unless the chosen model can edit. Label "Start from an image (optional)" |
+| `#image-drop` | The drop area of Image Enlarge (`data-state` `empty` / `chosen`, the same shared classes `image-choice-*` and behaviour): "Drop an image here, or paste one.", `#image-choose` "Choose an image" (hidden `#image-file`); a file dropped on the screen or pasted while editing is offered is chosen. `chosen`: preview `#image-choice-image`, name `#image-choice-name`, `#image-choice-size` "640 × 480 → 1184 × 896" (the edited size from `limits.edit`; "Reading the image…" meanwhile), `#image-choose-other` "Choose another image" and `#image-choice-remove` "Remove the image" (back to a new picture; the focus goes to "Choose an image"). Only a dragged file is taken (dragged text still goes into a text box); a paste into a text box while the clipboard also holds text stays text. While the file is sent the three buttons wait with "Wait until the image has been sent." (`#image-choose-reason`). After a choice by a button the focus goes to Edit, to the description while it is empty, to "Choose another image" when the image is refused |
+| `#image-prompt` and its label | Label "What to change" in `edit` mode ("Describe the image" in `draw`); placeholder "For example: Make the red ball blue (Ctrl+Enter edits)" |
+| `#image-size`, `#image-sampler-box` | `data-show-mode="draw"`: hidden while editing (the edited image keeps the shape of the original; Qwen-Image has no sampler) |
+| `#image-steps` | Placeholder `defaults.edit_steps` (40) while editing, `defaults.steps` otherwise. Advanced is otherwise as for a new image |
+| `#image-send-status` | `role="status"` above the button: "Preparing the image…" / "Sending the image…" during the upload, as on Image Enlarge |
+| `#image-submit` | "Edit" (pencil icon) in `edit` mode, "Generate" otherwise; while editing its `data-label` is "Edit", the word `#image-swap-note` then uses ("Edit first replaces it with …") |
+| `#image-submit-reason` | While editing, in this order: "Wait until the image has been read." while the browser opens it (also on Image Enlarge); "The original image of this edit could not be loaded; choose it again." after a Reuse settings whose original could not be read (also announced); the image's refusal (Image Enlarge's pixel and file-size sentences with the model's name, "This image is 4100 × 8 pixels; a side may be at most 4,096 pixels. …", "This file is larger than 32 MB; Qwen-Image 2.1 takes files up to that size. …"; for a shape the model cannot make the server's `image_shape_not_supported` sentence, "This image is 4000 × 900 pixels; the edited image would be 2144 × 480 pixels, and a side may be at most 2048 pixels. Choose an image at most 4 times as wide as it is tall (or as tall as it is wide), or crop this one first."); "Describe what to change first."; "The instruction has 1,001 characters; …" |
+| Progress | As for an image (`#image-progress-text`: the job's detail, "Reading the image", "Reading the image to edit", "Reading the description", "Step 12 of 40" with the ETA, "Finishing the image"), with the part being read named while the detail is "Preparing the model for this request": "Preparing the model for this request (part 2 of 5)". An edit reads five parts per request (vision encoder, image encoder, text encoder, image network, image decoder); its phase lines read "Reading the model (part 1 of 5)" … "(part 5 of 5)" in the phase log and Details, in the same numbering (a new image: "part 1 of 3" … "3 of 3"). The bar is indeterminate until the steps run; the elapsed time moves every poll |
+| Words of an edit's job | Error title "The image was not edited.", "Press Edit again.", announcement "The edited image is ready." (a job titled "Edit · …") |
+| `#image-compare`, `#image-input-image`, `#image-compare-control`, `#image-compare-range` | Image Enlarge's compare view around `#image-result-image`: for an image with `input_url` (an edit) the original lies over it with "Compare with the original", ends "Original" and "Edited", `aria-valuetext` "20% original, 80% edited"; `data-compare="off"` and the control `hidden` for a new image |
+| `#image-result-image`, `#image-result-detail` | `alt` "Edited: <instruction>"; the detail "Edited from photo.jpg · 1184 × 896 · 40 steps · took 21 min" ("Edited from an earlier image", "Edited from an enlarged image" for a result source) |
+| `#image-edit`, `#image-edit-reason` | "Edit" on the image shown large: puts it in the drop area (`{"output": {"kind": "image", "id"}}`, nothing is uploaded), chooses a model that edits when the chosen one does not, and moves the focus to the description. Disabled while no model on this computer edits: "Editing needs Qwen-Image 2.1, which is not on this computer. Download it on the Models screen first."; for a result above the edit's limits with the pixel or shape sentence above; before the list of models is read "Wait until the list of models has been read.". While an image is being sent, Edit and Reuse settings change nothing and announce "Wait until the image has been sent." |
+| `#enlarge-edit`, `#enlarge-edit-reason` | The same on Image Enlarge's result (`"kind": "upscale"`), switching to `#image` |
+| Card `data-action="edit"` | Icon button "Edit image" on each Image and Image Enlarge card, as the large view's Edit; `hidden` while the large view's Edit would be disabled |
+| Card text | "Edited: <instruction>" for an edited image; the gallery stays one list, "Recent images" |
+| Reuse settings | Of an edited image: the instruction, "Leave out of the image", Steps, Guidance and the seed as Fixed, the same model, and the same original: its source output while that is kept, else the copy kept with the edit (`input_url`, uploaded again when Edit is pressed); the drop area shows "Reading the image…" meanwhile, and a newer choice wins over a late reply. Of a new image: as above, and a chosen image is removed |
+| Delete | "Delete this edited image?", '"<instruction>" and the copy of its original kept with it are deleted from this computer.' |
 
 ## Image Enlarge (`#screen-enlarge`)
 
@@ -485,9 +490,10 @@ the phone tab bar only with short words).
 | `#enlarge-progress-text`, `#enlarge-progress-eta`, `#enlarge-progress-bar` | The job's detail: "Reading the image", "Enlarging part 12 of 48", "Saving the image" (the live region); "Starts after Image · cat (about 40 s left)" while it waits in the queue; elapsed time and ETA (not live); fraction |
 | `#enlarge-error`, `#enlarge-error-title`, `#enlarge-error-text` | "The image was not enlarged." and the server's sentence (an upload or request refusal, a failed job, lost contact); "Image Enlarge cannot run." while `unusable` |
 | `#enlarge-result-empty` | "Your enlarged image appears here." while there is no result |
-| `#enlarge-compare` | The result `#enlarge-result-image` (`width`, `height` from `info`, `alt` "Enlarged: <name>") with the input `#enlarge-input-image` (`input_url`, `aria-hidden`) over it at the same displayed size (plain browser scaling), cut at `--enlarge-wipe`; `data-compare="off"` without `input_url` |
+| `#enlarge-compare` | The result `#enlarge-result-image` (`width`, `height` from `info`, `alt` "Enlarged: <name>") with the input `#enlarge-input-image` (`input_url`, `aria-hidden`) over it at the same displayed size (plain browser scaling), cut at `--compare-wipe`; `data-compare="off"` without `input_url` |
 | `#enlarge-compare-control`, `#enlarge-compare-range` | "Compare with the original", the ends "Original" and "Enlarged", a range 0 to 100 (start 50) that moves the cut; `aria-valuetext` "20% original, 80% enlarged". Mouse, touch and keyboard through the range input. `hidden` without `input_url` |
 | `#enlarge-result-name`, `#enlarge-result-detail` | The file name (an output of Image: "From the Image screen"; enlarged again: "Enlarged again"); "640 × 480 → 1280 × 960 · took 2 s" ("took under 1 s") |
+| `#enlarge-edit`, `#enlarge-edit-reason` | "Edit": puts the result in the Image screen's drop area (`{"output": {"kind": "upscale", "id"}}`), see "Image edit" |
 | `#enlarge-download`, `#enlarge-again`, `#enlarge-delete` | "Save image" (file name "<name>-enlarged.png", else "enlarged-<id>.png"), "Enlarge again" (`{"output": {"kind": "upscale", "id"}}`; disabled with the pixel sentence in `#enlarge-again-reason` when the result is above the limits), "Delete" (asks: "Delete this enlarged image?", 'The enlarged image of "photo.jpg" and the copy of its original kept with it are deleted from this computer.') |
 | `#enlarge-recent`, `#enlarge-gallery` | "Recent enlarged images": cards, newest first |
 | `#enlarge-recent-note`, `#enlarge-recent-more` | "This computer keeps your newest 200 enlarged images; older ones are deleted automatically." and Show more |
@@ -495,7 +501,7 @@ the phone tab bar only with short words).
 Card (`tpl-enlarge-card`): `data-action="open"` (shows it large with the
 comparison), `data-field="thumbnail"`, `name`, `size` ("1280 × 960"),
 `data-action="enlarge-again"` (hidden when the result is above the limits),
-`download`, `delete`. Announcements: "The enlarged image is ready.",
+`data-action="edit"` ("Edit image", see "Image edit"), `download`, `delete`. Announcements: "The enlarged image is ready.",
 "Stopped.", "Image deleted.", the failure title and sentence. Formats: PNG
 and JPEG files are sent as they are; any other image the browser can open
 (WebP, GIF, AVIF, BMP, ...) is drawn into a canvas and sent as PNG. The
@@ -768,7 +774,7 @@ screen opens from another screen, not on a move inside it.
   (`upload_bytes_max`), never memory; the result item with `url`,
   `input_url` and `info` (input and output sizes, `has_alpha`, `tile_count`,
   `elapsed_seconds`); progress as parts ("Enlarging part 12 of 48") with ETA.
-- Image edit (`POST /api/image-edit`, planned on the page): per image
+- Image edit (`POST /api/image-edit`, "Image edit" above): per image
   model `can_edit` in `/api/catalogue`; `limits.edit` (the edited picture's
   pixels, side multiple and largest side; the input limits as Image Enlarge);
   the result item with `input_url`, `settings.source` and `info` (input and

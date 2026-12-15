@@ -2,8 +2,8 @@
 
 The JavaScript of the page in `client/js/`: the shared layer `window.webui`,
 the model store, the hash routes, the Models screen and its add dialog, Chat,
-Speed and memory, the shared task screen component and the Speak, Image,
-Music and Image Enlarge screens. What the page shows and its wording are in
+Speed and memory, the shared task screen component, the shared picture
+choice and the Speak, Image, Music and Image Enlarge screens. What the page shows and its wording are in
 [`../DESIGN.md`](../DESIGN.md); the endpoints it calls are in
 [`API.md`](API.md). Paths such as `client/` are relative to the `webui/`
 folder.
@@ -22,6 +22,7 @@ folder.
 - [Image](#image)
 - [Music](#music)
 - [Image Enlarge](#image-enlarge)
+- [Picture choice (`client/js/image-choice.js`)](#picture-choice-clientjsimage-choicejs)
 - [Job indicator and listeners](#job-indicator-and-listeners)
 
 ## Shared layer (`client/js/webui.js`)
@@ -229,7 +230,7 @@ Image and Image Enlarge screens. Element ids follow
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`) |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`); `endpoint` may be a function of the body (Image: `/api/image-edit` for a body with `upload` or `output`) |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body, or a promise of it (Image Enlarge uploads the image first; a rejection shows its message in the error area); the component adds `model` (the selected checkpoint) |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
@@ -237,8 +238,8 @@ Image and Image Enlarge screens. Element ids follow
 | Optional: `playerId` | The `<audio>` of an audio screen (`speak-player`, `music-player`): the component sets its source for the output shown, plays a new output once, plays a row's clip on `data-action="play"`, and empties it when its clip is deleted |
 | Optional: `seedLineId`, `useSeed(seed)` | The result's seed line (`music-result-seed`, `image-result-seed`): the component shows it with "Seed 123456" in its `data-field="seed"` part when the output's `info.seed` is a whole number, else hides it; its `data-action="use-seed"` button calls `useSeed(seed)` (the screen sets its seed control to Fixed with that number and returns the element to focus), then saves and checks the form |
 | `fileName(output)` | The name of a saved file (`speech-<id>.wav`) |
-| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically.") |
-| Optional: `phaseRules`, `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
+| `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
+| Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
 | Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
@@ -282,7 +283,8 @@ kind in `webui.jobs` and follows it; a job of its kind that another tab
 finished reloads the list. The recent list is `GET /api/outputs/<kind>`, 20 at
 a time: "Show more" (`#<screen>-recent-more`) loads the next 20 until every
 kept output is listed; `#<screen>-recent-note` holds `keptText(max_kept)`.
-Delete asks through `webui.confirm`.
+Delete asks through `webui.confirm`. Reuse settings moves the focus to the
+form's first field (a file input or a `hidden` input does not count).
 `webui.taskScreen.audioClipRow(output, {excerpt, detail, duration})`,
 `.clipDuration(seconds)` ("0:06", at least 0:01), `.excerpt(text, maxChars)`
 (one line, at most 80 characters with "…") and `.playQuietly(player)` (a
@@ -393,6 +395,43 @@ this computer; the other settings were left as they are."). A gallery card's ima
 (click, Enter or Space) shows that image in the figure and scrolls it into
 view. The saved file's name is `image-<id>.png`.
 
+**Editing** ([`DESIGN.md`](../DESIGN.md) "Image edit"): while
+`webui.checkpoints.selected('image')` has `can_edit`, `#image-picture` shows a
+picture choice (`webui.createImageChoice`, prefix `image`, below) whose limits
+are `limits.edit` (`input_side_max`, `input_pixels_max`, `upload_bytes_max`,
+the model's name in the sentences), whose result size is the server's rule
+(`sqrt(area_pixels · r)` over `size_multiple`, Python's round half to even,
+at least one multiple; `r` = width / height) and whose shape check refuses an
+edited side above `limits.edit.side_max` with the server's
+`image_shape_not_supported` sentence. With an image chosen `#image-form` gets
+`data-mode="edit"` (else `draw`); the Steps placeholder becomes
+`defaults.edit_steps`, the body is the choice's source (`upload` and `name`
+after `POST /api/uploads`, or `output`) with `prompt`, `negative_prompt` and
+the typed Advanced values, without size and sampler, sent to
+`POST /api/image-edit`. A job titled "Edit · …" gets the edit words. While the
+detail is "Preparing the model for this request", the progress text of an
+edit adds the part of the last part line: "(part 2 of 5)"; `phaseRules(job)`
+words the same lines "Reading the model (part 2 of 5)" (three parts for a new
+image), so both count alike. The result goes through
+`webui.createCompareView('image', 'edited')`; `settings.source` makes the
+caption start with "Edited from photo.jpg" and the card text with "Edited: ".
+`webui.imageEdit.editOutput(kind, output, name)` (the Edit buttons of both
+screens) chooses a model that edits when the selected one does not, puts the
+output in the choice (`chooseOutput`, no upload), switches to `#image` and
+focuses the description; `webui.imageEdit.showEditBlock(button, isCard)`
+hides a card's Edit, or disables a large view's Edit with "Editing needs
+Qwen-Image 2.1, which is not on this computer. Download it on the Models
+screen first." while no model on disk edits, or with the pixel or shape
+sentence for an output above the edit's limits (the editing model's details
+are asked for when missing); `image.js` keeps each button's output and
+refreshes every Edit button of both screens on each store change. Reuse settings of an edited
+image reserves the picture, then chooses its source output
+(`GET /api/outputs/<kind>/<id>`), else the kept copy `input_url` fetched as a
+file (no `name` when the source had none), else fails with "The original
+image of this edit could not be loaded; choose it again."; of a new image it
+removes a chosen image. `#image-submit` carries `data-label="Edit"` only while
+editing.
+
 ## Music
 
 Music (`client/js/music.js`): the slider range and default length, the
@@ -414,18 +453,19 @@ name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
 ## Image Enlarge
 
-Image Enlarge (`client/js/enlarge.js`): no form values; the chosen file is read with `createImageBitmap` (size, and a
-preview of at most 1024 px drawn into a canvas and shown as a `data:` URL,
-since the page's `img-src` does not allow `blob:`); its first bytes decide
-whether it goes as it is (PNG, a JPEG without an Exif orientation other
-than 1) or as PNG from a canvas (the bitmap is already upright). The limits
+Image Enlarge (`client/js/enlarge.js`): no form values; the chosen file is
+read, checked and sent by the shared picture choice (below). The limits
 come from the `webui:checkpoint` event's entry. The progress text is the
-job's `detail`. The result figure lays `input_url` over `url`; the range
-input sets `--enlarge-wipe`, which cuts the input with `clip-path`. It sets
+job's `detail`. The result figure is the shared compare view: `input_url`
+over `url`, the range input sets `--compare-wipe`, which cuts the input with
+`clip-path`. It sets
 `webui.enlarge.enlargeOutput(kind, output)`, which `image.js` calls for
 "Enlarge" (`#image-enlarge` and each card's `data-action="enlarge"`): it
 switches to `#enlarge` and sends `{"output": {kind, id}}`. A saved file is
-named after the chosen file ("photo-enlarged.png").
+named after the chosen file ("photo-enlarged.png"). The choosing, checks,
+conversion and upload, and the compare view, are the shared picture choice
+(below); "Edit" (`#enlarge-edit`, each card's) calls
+`webui.imageEdit.editOutput('upscale', ...)`.
 
 **The page** (`client/js/enlarge.js`, [`DESIGN.md`](../DESIGN.md) "Image Enlarge"): a tile
 "Image Enlarge" on Home and the screen `#enlarge`. The user chooses one image
@@ -441,6 +481,58 @@ The job shows like the other tasks (detail, ETA, Stop); the input from
 the sizes come from `info`. On the Models screen an entry with `bundled: true`
 shows "Part of the program" and no Download or Delete; `disk_state`
 `unusable` shows the entry's `unusable_message`.
+
+## Picture choice (`client/js/image-choice.js`)
+
+Loaded before `image.js` and `enlarge.js`; one implementation for Image
+Enlarge and Image edit.
+
+`webui.createImageChoice(config)` runs a drop area with the ids
+`<prefix>-drop` (`data-state` `empty` / `chosen`, `data-drop-over` while a
+file is dragged over the screen), `-file`, `-choose`, `-choose-other`,
+`-choose-reason`, `-choice-image`, `-choice-name`, `-choice-size` and
+`-send-status`:
+
+| `config` key | Holds |
+| --- | --- |
+| `prefix`, `screen` | The id prefix; the screen element that takes drops (a paste counts while it shows) |
+| `limits()` | `{side_max, pixels_max, upload_bytes_max, taker}` or null while unknown; `taker` names who takes the image in the sentences ("Image Enlarge", "Qwen-Image 2.1") |
+| `resultSize(width, height)`, `resultWords` | The result's size or null; the words of the announcement ("enlarged to") |
+| Optional: `shapeText(width, height)`, `isAccepting()`, `waitingButtons` | One more refusal ('' when none); drops and pastes are taken only while it is true; more buttons that wait during the upload |
+| `onChange()`, `focusAfterChoice()` | Called after each change of the choice (the screen checks its form); the element that takes the focus after a choice by a Choose button |
+
+It returns `{choose(file), chooseOutput(kind, output, name), clear(),
+render(), reason(), sourceBody(), chosen(), isUploading()}`. A file is read
+with `createImageBitmap` (size, and a preview of at most 1024 px drawn into a
+canvas and shown as a `data:` URL, since the page's `img-src` does not allow
+`blob:`); its first bytes decide whether it goes as it is (PNG, a JPEG
+without an Exif orientation other than 1) or as PNG from a canvas (the bitmap
+is already upright). `chooseOutput` takes an earlier result (preview: its
+`url`; nothing is uploaded; no size line without `info.width`). `reserve(name)`
+shows a picture on its way ("Reading the image…") and returns a serial;
+`choose(file, serial)`, `chooseOutput(..., serial)` and `fail(serial, text)`
+(the sentence becomes the refusal and is announced) drop a serial that a newer
+choice replaced. `reason()` is the refusal in the order: "Wait until the image
+has been read." while it is read, the browser cannot open it, file size,
+pixels, `shapeText`; `''` when it fits or nothing is chosen. Only drags whose
+`dataTransfer.types` hold `Files` are taken; a paste into a text box whose
+clipboard also holds `text/plain` is left alone; a choice that ends while the
+area does not take pictures is not announced and does not move the focus. `sourceBody()` resolves
+`{output: {kind, id}}`, or uploads (`POST /api/uploads`, "Preparing the
+image…" / "Sending the image…" in `-send-status`, the Choose buttons waiting
+with "Wait until the image has been sent.") and resolves `{upload, name}`.
+`webui.imageChoice.sizeText` and `.tooLargeText(width, height, limits)` serve
+the screens' own checks (Enlarge again).
+
+`webui.createCompareView(prefix, resultWord)` shows an output in
+`<prefix>-result-image` with its `input_url` in `<prefix>-input-image` over
+it, cut at `--compare-wipe` by the range `<prefix>-compare-range`
+(`aria-valuetext` "20% original, 80% <resultWord>"); without `input_url` it
+sets `data-compare="off"` on `<prefix>-compare` and hides
+`<prefix>-compare-control`. Both screens use the shared CSS classes
+`image-choice-drop`, `-empty`, `-icon`, `-text`, `-figure`, `-status` and
+`compare`, `compare-before`, `compare-line`, `compare-control`,
+`compare-ends`.
 
 ## Job indicator and listeners
 

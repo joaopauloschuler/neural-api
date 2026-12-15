@@ -39,6 +39,11 @@
     var finishedIds = {};         // jobs this screen saw end (the jobs list may lag)
     var isSending = false;        // a send() is on its way, until the server answered
 
+    // A word of config that may depend on the job or output (Image: an edit or a new image).
+    function word(name, subject) {
+      return typeof config[name] === 'function' ? config[name](subject || null) : config[name];
+    }
+
     // ------------------------------------------------------------ form
 
     function rememberForm() {
@@ -144,7 +149,7 @@
       webui.setTextIfChanged(byId(prefix + '-loading-elapsed'),
         stage === 'loading' && job.state === 'running' ? webui.jobElapsedText(job) : '');
       webui.renderPhaseLog(byId(prefix + '-phase-log'), byId(prefix + '-phase-details'), job,
-        config.phaseRules || []);
+        (typeof config.phaseRules === 'function' ? config.phaseRules(job) : config.phaseRules) || []);
       (config.renderProgress || renderDefaultProgress)(job);
     }
 
@@ -162,13 +167,13 @@
           renderRecent();
           showResult(output, true);
         }
-        webui.announce(config.doneAnnouncement || 'Done.');
+        webui.announce(word('doneAnnouncement', job) || 'Done.');
         moveFocusAfterJob(hadFocus, byId(config.focusAfterDoneId || prefix + '-player') || submitButton);
         refreshRecent();
       } else if (job.state === 'failed') {
-        showError(config.failureTitle, job.error || 'It ended without a reason. Press ' +
-          config.submitLabel + ' again.');
-        webui.announce(config.failureTitle + ' ' + (job.error || ''));
+        showError(word('failureTitle', job), job.error || 'It ended without a reason. Press ' +
+          word('submitLabel', job) + ' again.');
+        webui.announce(word('failureTitle', job) + ' ' + (job.error || ''));
         moveFocusAfterJob(hadFocus, focusAfterStop());
       } else {
         settleState('ready');
@@ -189,13 +194,14 @@
     // Lost contact keeps the job tracked; the connection banner tells the user.
     function track(job, hasFocus) {
       stopTracking();
-      var jobTracked = { id: job.id, watcher: null, hasFocus: hasFocus };
+      var jobTracked = { id: job.id, job: job, watcher: null, hasFocus: hasFocus };
       tracked = jobTracked;
       webui.jobs.follow(job.id);
       byId(prefix + '-phase-log').textContent = '';
       renderJob(job);
       jobTracked.watcher = webui.watchJob(job.id, {
         onUpdate: function (polledJob) {
+          jobTracked.job = polledJob;
           jobTracked.hasFocus = jobTracked.hasFocus || document.activeElement === stopButton;
           renderJob(polledJob);
         },
@@ -206,20 +212,21 @@
         onError: function (error) {
           stopTracking();
           webui.setDisabledReason(stopButton, 'stopping', null);
-          showError(config.failureTitle, error.message);
+          showError(word('failureTitle', jobTracked.job), error.message);
         }
       });
     }
 
     // The restarted program lost its jobs: forget them; say so when one was shown.
     function onServerRestart() {
+      var trackedJob = tracked && tracked.job;
       var wasTracked = tracked !== null;
       stopTracking();
       finishedIds = {};
       webui.setDisabledReason(stopButton, 'stopping', null);
       if (wasTracked) {
-        showError(config.failureTitle, 'The program was restarted, which ended it. Press ' +
-          config.submitLabel + ' again.');
+        showError(word('failureTitle', trackedJob), 'The program was restarted, which ended it. Press ' +
+          word('submitLabel', trackedJob) + ' again.');
       } else if (webui.JOB_OWNED_SCREEN_STATES[screenState()]) {
         settleState('ready');
       }
@@ -267,7 +274,7 @@
           if (entry) {
             body.model = entry.id;
           }
-          return webui.api.post(config.endpoint, body);
+          return webui.api.post(typeof config.endpoint === 'function' ? config.endpoint(body) : config.endpoint, body);
         }).then(onSubmitted, onSubmitFailed);
       }).finally(function () {
         isSending = false;
@@ -276,8 +283,8 @@
 
       function onSubmitted(reply) {
         if (!reply || !reply.job) {
-          showError(config.failureTitle, 'The program did not start it. Press ' +
-            config.submitLabel + ' again.');
+          showError(word('failureTitle'), 'The program did not start it. Press ' +
+            word('submitLabel') + ' again.');
           return;
         }
         track(reply.job, false);
@@ -295,7 +302,7 @@
       }
 
       function onSubmitFailed(error) {
-        showError(config.failureTitle, error.message);
+        showError(word('failureTitle'), error.message);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });
         }
@@ -311,7 +318,7 @@
       webui.setTextIfChanged(byId(prefix + '-progress-text'), config.stoppingText || 'Stopping…');
       webui.jobs.cancel(tracked.id).catch(function (error) {
         webui.setDisabledReason(stopButton, 'stopping', null);
-        showError(config.failureTitle, error.message);
+        showError(word('failureTitle', tracked && tracked.job), error.message);
       });
     }
 
@@ -467,7 +474,8 @@
     function reuseSettings(output) {
       config.writeForm(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
       onFormChange();
-      var firstField = form.querySelector('textarea, input, select');
+      // The form's first field the user types in (not the hidden file input of a picture choice).
+      var firstField = form.querySelector('textarea, input:not([type="file"]):not([type="hidden"]):not([hidden]), select');
       if (firstField) {
         firstField.focus();
       }
@@ -482,7 +490,7 @@
 
     function deleteOutput(output, button) {
       webui.confirm({
-        title: config.deleteTitle,
+        title: word('deleteTitle', output),
         text: config.deleteText(output),
         acceptLabel: 'Delete',
         cancelLabel: 'Keep'
