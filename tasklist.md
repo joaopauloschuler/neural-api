@@ -7586,12 +7586,16 @@ agent, then the read-only review. They run after V1-V5 above.
       `NegInfinity`, test it with `IsInfinite` first (FPC raises on inf - inf or 10^inf).
       For S5: a transform of n samples keeps up to 26 n Doubles in its `TSynthFFT` (600 s: about
       2.5 GB): call `SynthFFTRelease` after the master filter and the loudness.
-- [ ] S3. Score model: the JSON score reader, keys and chords and
-      voicing, step patterns, dynamics and curves, and the problem list
-      with the place of each problem and "did you mean" (the original's
-      `score_file.py`, `patterns.py`, `theory.py`, `events.py`). Checked:
-      structure and note events equal to S1's fixtures; the refusal
-      sentences for bad scores.
+- [x] S3. Done: `neural/neuralsynth{theory,patterns,instruments,score,events}.pas`, one per
+      original module. `tests/TestNeuralSynthScore.pas`: the 19 scores equal `parsed/` (structure
+      and 13286 events), the 10 orchestral refused, the table equals `instruments-table.json`,
+      steps / chords / voicings / events / refusals against the Python original; own strict JSON reader.
+      For S4/S4b: the table is code, `AddCatalogue` in `neuralsynthinstruments` (`SynthAddInstrument`,
+      `SynthAddSetting`); a sound goes in a new `TSynthInstrument` field set there.
+      For S4b: add the 17 there (`Choices`, `ReadValue`, `SlurCheck`, `Respond` exist); drop
+      `csSynthOrchestralNames` / `SynthIsOrchestral` and `InstrumentRefusal` in `neuralsynthscore`.
+      For S5: `SynthLoadScore` gives `TSynthScore`; effects and settings are in `TSynthTrackPart` (curve off:
+      no points); `SynthTrackStepEvents` = `_track_events`, `TSynthVoicer`, `SynthScoreNotes` = `events.py`.
 - [ ] S4. Classic instruments: the non-orchestral instruments, the pads
       and the lead (the original's `instruments.py`, `additive.py`,
       `patches.py` and the building blocks of `music.py`), with the list

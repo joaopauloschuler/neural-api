@@ -39,10 +39,21 @@ converter writes `yaml.safe_load` of the YAML as JSON: anchors and aliases are
 resolved, comments are dropped, nothing is renamed or added. What each value
 means is the original's (its `docs/COOKBOOK-MUSIC.md`). The form of each value:
 
+- **The text**: strict JSON as Python's `json` reads it, in UTF-8 (a byte
+  order mark is skipped). At most 4194304 bytes (about 87 times the longest
+  example, 48 KB) and lists and objects nested at most 32 deep (a score needs
+  7: a point of a curve in a section's changes); beyond either the text is
+  refused, not read. An empty text or `null` is "the file is empty". The port
+  reads the text itself into fpjson values (fpjson's reader turns non-ASCII text
+  into `?` unless the system code page is UTF-8 and recurses without a limit),
+  so a JSON fault is refused as "line R, column C: not valid JSON: ..." with
+  the place of the fault (columns count characters).
 - **Object keys**: a key written twice in one object is an error (the converter
-  refuses one in the YAML; fpjson raises "Duplicate object member"). Keys are at
-  most 255 characters (fpjson's limit for member names; the original sets none,
-  and no original score comes near it).
+  refuses one in the YAML): "line R, column C: the key 'x' is written twice in
+  one object; ...", the place being the second key (keys compare after their
+  escapes: `"\u0074empo"` is `tempo`). A key is at most 255 bytes (fpjson's
+  limit for member names; the original sets none, and no score key comes near
+  it): a longer one is refused with its place.
 - **Top level** (other keys are an error): `version` (1), `title`,
   `description` (text), `key` (text: `"A minor"`, `"Am"`, `"F# major"`, `"Bb"`,
   `"D dorian"`), `tempo` (number 40-240), `time` (text `"4/4"`, `"3/4"`, `"6/8"`:
@@ -109,6 +120,25 @@ means is the original's (its `docs/COOKBOOK-MUSIC.md`). The form of each value:
   (`"4.0"` is no key, time, chord, name or accent); the port refuses it there
   with its own sentence, and in `title` / `description` writes Python's `repr`
   (shortest decimal that reads back to the same Double, `.0` added when whole).
+  An array or object in `title` / `description` (the original writes its
+  `str()`) is refused: "expected text, got ...".
+- **Accent**: a group of more than 9 digits after its leading zeros is refused
+  as longer than any bar (the original reads any length and then finds that it
+  does not fill the bar).
+- **Huge numbers**: a number beyond about 1e308 is inf, as Python reads it, and
+  every place refuses it as out of range (`tempo: inf is out of range (40 to
+  240)`); an integer literal beyond 64 bits is shown with its digits as written.
+  A number written as text (a mark's `[decay=0.3]`, a dynamic `[-6]`) is read
+  as Python's `float()` reads it: digits required (`.`, `-.` and `E5` are no
+  numbers), `_` between digits allowed, `inf` and `nan` not numbers.
+- **Whitespace** in steps, progressions and marks is Python's (`str.split()`):
+  also the no-break space, U+2000-200A, U+3000 and the other Unicode spaces.
+  A refusal quotes a non-ASCII symbol whole and counts positions in characters.
+- **null where chords belong**: `progression: null` (top level or in a
+  section) is refused as no chords; the original takes it as written and then
+  fails while playing (its chord notes have no chord).
+- **`version: true`**: refused (booleans are never numbers here); the original
+  accepts it because Python's `True == 1`.
 - Values YAML 1.1 reads as booleans (`on`, `off`, `yes`, `no` unquoted) are
   booleans in the JSON, as the original sees them.
 
@@ -239,4 +269,10 @@ pad the wave table of A3 C4 E4 with sub A2 from `render._pad_layers`.
 - Effects processing (`effects.py`: smooth, swept filter, echo, reverb, width,
   duck, gate): S5 checks it by properties, as the tasklist says.
 - The random generator: the port uses its own (owner's decision).
+- Refusal sentences the port words itself: an orchestral instrument ("'violins'
+  is an orchestral instrument, which this version of Synth does not play yet;
+  choose one of: ..." with the 27 names), an unknown instrument (its list holds
+  the 27 names, the original's all 44). The "did you mean" matching is
+  difflib's ratio without its autojunk rule (which only acts on names of 200 or
+  more characters).
 - Rendered pieces: S5 and S7 check those by properties and by ear.
