@@ -26,8 +26,8 @@ Coded by Claude (AI).
 // The HTTP thread checks the request and takes the sound upload (POST
 // /api/uploads/audio); a TWebUITranscribeJob (a TWebUIGenerateJob of kind
 // "transcript") loads the catalogue entry of family "whisper" into a kept
-// TWebUIWhisperModel when needed (examples/WhisperTranscribe's pipeline),
-// transcribes the sound one 30-second part at a time and writes the text to a
+// TWebUIWhisperModel when needed (examples/WhisperTranscribe's pipeline, on
+// the graphics card or the CPU as the engine settings say), transcribes the sound one 30-second part at a time and writes the text to a
 // .txt of the output store. The upload is deleted when the job ends; no copy
 // of the sound is kept.
 
@@ -37,7 +37,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralpretrained,
-  neuralhftokenizer, uwebuijobs, uwebuicheckpoints, uwebuioutputs,
+  neuralhftokenizer, uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs,
   uwebuiuploads;
 
 const
@@ -114,7 +114,7 @@ const
 type
   // A loaded Whisper checkpoint: the encoder and decoder nets of
   // BuildWhisperFromSafeTensorsWithConfig, its config and its tokenizer.
-  TWebUIWhisperModel = class(TObject)
+  TWebUIWhisperModel = class(TWebUIOpenCLSession)
   private
     // Per csWebUIWhisperLanguages position: its <|code|> token id, or -1.
     FLanguageTokenIds: array of integer;
@@ -125,13 +125,13 @@ type
     Encoder, Decoder: TNNet;
     Tokenizer: TNeuralHFTokenizer;
     // Reads config.json and tokenizer.json of Folder, then builds and loads
-    // the nets from model.safetensors; raises with the reason.
-    constructor Create(const Folder: string);
+    // the nets from model.safetensors for OpenCL's device; raises with the reason.
+    constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
     // True when the tokenizer has a token for the language at LanguagePos.
     function HasLanguage(LanguagePos: integer): boolean;
     // Samples (16 kHz mono, at most one part long) as a log-mel spectrogram
-    // through the encoder; DetectLanguage and DecodePart read its output.
+    // through the encoder into the decoder's encoder states input.
     procedure EncodePart(Samples: TNNetVolume);
     // The csWebUIWhisperLanguages position the decoder finds likeliest after
     // <|startoftranscript|> for the encoded part; -1 when none.
@@ -154,6 +154,7 @@ type
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
+    function EngineSettingKinds(): TWebUIEngineSettingSet; override;
     procedure Finished(); override;
   public
     // ASettings carries the source (CheckUploadSourceRequest); the
@@ -219,12 +220,13 @@ end;
 
 { TWebUIWhisperModel }
 
-constructor TWebUIWhisperModel.Create(const Folder: string);
+constructor TWebUIWhisperModel.Create(const Folder: string;
+  const OpenCL: TWebUIOpenCLChoice);
 var
   Dir: string;
   LanguagePos: integer;
 begin
-  inherited Create;
+  inherited Create(OpenCL);
   Dir := IncludeTrailingPathDelimiter(Folder);
   Config := ReadWhisperConfigFromJSONFile(Dir + 'config.json');
   Tokenizer := TNeuralHFTokenizer.Create;
@@ -237,6 +239,8 @@ begin
   BuildWhisperFromSafeTensorsWithConfig(Dir + 'model.safetensors', Config,
     Encoder, Decoder, Min(Config.MaxTargetPositions, 4 +
     csWebUIWhisperPartTokens), {pTrainable=}false);
+  EnableOpenCLOn(Encoder);
+  EnableOpenCLOn(Decoder, Encoder);
 end;
 
 destructor TWebUIWhisperModel.Destroy;
@@ -261,7 +265,6 @@ begin
   // As transformers' WhisperForConditionalGeneration.detect_language: the
   // logits after <|startoftranscript|>, restricted to the language tokens.
   Result := -1;
-  T5EncoderStatesInput(Decoder).Output.Copy(Encoder.GetLastLayer().Output);
   DecToks := TNNetVolume.Create(Decoder.GetFirstLayer().Output.Size, 1, 1);
   try
     DecToks.Fill(Config.DecoderStartTokenId);
@@ -294,6 +297,9 @@ begin
   finally
     Mel.Free;
   end;
+  // A host write: the decoder must not reuse an earlier part's OpenCL copy.
+  T5EncoderStatesInput(Decoder).Output.Copy(Encoder.GetLastLayer().Output);
+  T5EncoderStatesInput(Decoder).MarkOutputWrittenOnRAM();
 end;
 
 function TWebUIWhisperModel.DecodePart(const Prologue: array of integer;
@@ -355,8 +361,8 @@ var
   Loaded: TWebUIWhisperCheckpoint;
 begin
   AddPhase('Reading the model');
-  Model := TWebUIWhisperModel.Create(Local.SourceDirs[0]);
-  AddPhase('Running on CPU');
+  Model := TWebUIWhisperModel.Create(Local.SourceDirs[0], OpenCLChoice());
+  ReportCompute(Model.IsOnOpenCL(), Model.ComputeDescription);
   try
     Loaded := TWebUIWhisperCheckpoint.Create(Local.Entry.Id, Local.Entry.Name);
   except
@@ -365,6 +371,11 @@ begin
   end;
   Loaded.Session := Model;
   Result := Loaded;
+end;
+
+function TWebUITranscribeJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := csWebUIOpenCLEngineSettings;
 end;
 
 procedure TWebUITranscribeJob.Generate(Loaded: TWebUILoadedCheckpoint;

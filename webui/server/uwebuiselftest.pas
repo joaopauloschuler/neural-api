@@ -5629,7 +5629,8 @@ function RunWebUISelfTest(): integer;
       Body := '';
       if Server.JobObject <> nil then Body := Server.JobObject.Arrays['phases'].AsJSON;
       Check((Output <> nil) and (Pos('"Loading Tiny Kokoro", "Reading the voice' +
-        ' model", "Reading the pronunciation dictionaries", "Loaded Tiny Kokoro"',
+        ' model", "Running on CPU", "Reading the pronunciation dictionaries",' +
+        ' "Loaded Tiny Kokoro"',
         Server.JobObject.Arrays['phases'].AsJSON) > 0) and
         (Output.Objects['settings'].Get('voice', '') = 'af_heart') and
         (Output.Objects['info'].Get('voice_name', '') = 'Heart') and
@@ -7105,9 +7106,12 @@ function RunWebUISelfTest(): integer;
     Whole := nil;
     Thin := nil;
     try
-      UpTile := TWebUICAISuperResolutionUpscaler.Create(BundledFile, 32, 6);
-      UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile);
-      UpThin := TWebUICAISuperResolutionUpscaler.Create(BundledFile, 32, 1);
+      UpTile := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice), 32, 6);
+      UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice));
+      UpThin := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice), 32, 1);
       for PixelPos := 0 to Image.Size - 1 do
         Image.FData[PixelPos] := (PixelPos * 37 + (PixelPos div 210) * 91) mod 256;
       Tiled := UpTile.Upscale(Image, @Counter.OnTile);
@@ -7286,7 +7290,8 @@ function RunWebUISelfTest(): integer;
           'upscale: input_url serves the 20 x 12 input');
         Served.ReSize(20, 12, 3);
         LoadImageFromFileIntoVolume(TempRoot + '/served.png', Served);
-        UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile);
+        UpWhole := TWebUICAISuperResolutionUpscaler.Create(BundledFile,
+        Default(TWebUIOpenCLChoice));
         try
           Expected := UpWhole.Upscale(Served, nil);
         finally
@@ -7385,6 +7390,25 @@ function RunWebUISelfTest(): integer;
         Phases) > 0) and UploadGone(UploadId),
         'upscale: a bundled file of another network fails the load with the' +
         ' reinstall sentence, and the upload is gone: ' + Phases);
+
+      // The graphics card asked: OpenCL runs or the CPU takes over; never a failure.
+      Server.Call('POST', '/api/settings', '{"use_graphics_card": true}');
+      UploadId := Server.PostUpload(SamplePng(20, 12, false));
+      IsDone := RunUpscale('{"upload": "' + UploadId + '"}', 'done');
+      Body := Server.Call('GET', '/api/settings', '');
+      {$IFDEF OpenCL}
+      Check(IsDone and (Pos('"Running on ', Phases) > 0) and
+        ((Pos('"state" : "in_use"', Body) > 0) or
+        (Pos('"state" : "unusable"', Body) > 0)),
+        'upscale: with the graphics card asked the picture is enlarged (OpenCL' +
+        ' or the CPU) and the state is reported: ' + Phases + ' ' +
+        Copy(Body, Pos('"graphics_card"', Body), 160));
+      {$ELSE}
+      Check(IsDone and (Pos('"Running on CPU (built without OpenCL)"', Phases) > 0)
+        and (Pos('"state" : "not_built"', Body) > 0),
+        'upscale: with the graphics card asked a build without OpenCL enlarges' +
+        ' on the CPU and reports "not_built": ' + Phases);
+      {$ENDIF}
     finally
       Server.Free;
       Uploads.Free;
@@ -9166,7 +9190,8 @@ function RunWebUISelfTest(): integer;
           Matting := TRVMMatting.Create(BuildRVMFromSafeTensors(ModelFile,
             csWidth, csHeight, RVMDefaultDownsampleRatio(csWidth, csHeight),
             Config, {pTrainable=}false));
-          Matter := TWebUIRVMMatter.Create(ModelFile);
+          Matter := TWebUIRVMMatter.Create(ModelFile,
+            Default(TWebUIOpenCLChoice));
           MatterIn := TNNetVolume.Create(csWidth, csHeight, 3);
           MatterOut := TNNetVolume.Create;
           Served.ReSize(csWidth, csHeight, 3 * csFrames);
@@ -10547,7 +10572,8 @@ function RunWebUISelfTest(): integer;
       LateClassifier := nil;
       try
         LateClassifier := TWebUIImageClassifier.Create(ClassifiersDir +
-          Catalogue.FindById(LateId).Sources[0].TrainedFolderName);
+          Catalogue.FindById(LateId).Sources[0].TrainedFolderName,
+          Default(TWebUIOpenCLChoice));
         Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' + LateId,
           ''));
         Facts := nil;

@@ -275,13 +275,24 @@ makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
 `Loaded <name>`) with the engine settings in force when the job started and
-the settings its `EngineSettingKinds` names (default none; Music and Image:
-`use_graphics_card`, read in `LoadCheckpoint` through `OpenCLChoice` and
-reported back with `NoteOpenCLOutcome`), sets `result.stage`, allocates the output id, passes the
+the settings its `EngineSettingKinds` names (default none; every task but
+training a classifier: `use_graphics_card`, read in `LoadCheckpoint` through
+`OpenCLChoice` and reported by `ReportCompute`: the phase `Running on <...>`
+and `NoteOpenCLOutcome`), sets `result.stage`, allocates the output id, passes the
 temporary file name to `Generate`, publishes the file with its sidecar and
 puts it in `result.output`. A failure inside `Generate` becomes
 `GenerateFailureText(Reason)`; a cancel at any point leaves neither a
-published file nor a `.tmp` file.
+published file nor a `.tmp` file. A session descends from
+`TWebUIOpenCLSession` (`uwebuioutputs`): its constructor takes the
+`OpenCLChoice` and selects the device (or says why the CPU is used in
+`ComputeDescription`). Enlarge, Cut Out, Transcribe and Classify build their
+nets themselves and arm each with `EnableOpenCLOn(Net)` after
+`SetTrainable(false)`; a net the OpenCL program did not take turns the session
+into a CPU session ("CPU (the OpenCL program did not build)"), and
+`ReportSessionCompute` reports once the outcome is known (Cut Out: after its
+first `Build`). The Image pipelines take only the device from it and pass it
+to their library pipeline's `EnableOpenCL`. Speak and Music pass the choice to
+their library session's `Gpu` options instead.
 
 ```pascal
 type
@@ -482,8 +493,8 @@ probe; a refusal from the writer is passed on by `Keep`),
 **Image (`server/uwebuiimage.pas`)**: `TWebUIImageFeature` serves
 `POST /api/image`; `CheckImageRequest` holds the checks. One job class,
 `TWebUIImageJob`, drives one pipeline object through the small
-`TWebUIImagePipeline` abstraction (`Create(Folder, Options)` reads the configs
-and selects the OpenCL device, `Load`, `Generate(Prompt, NegativePrompt,
+`TWebUIImagePipeline` abstraction (`Create(Folder, Options)` reads the configs;
+its parent `TWebUIOpenCLSession` selects the OpenCL device, `Load`, `Generate(Prompt, NegativePrompt,
 Width, Height, StepCount, Guidance, Seed, Image)`, `SchedulerName`, and the
 events `OnStage` and `OnStep`); `TWebUIStableDiffusionPipeline` and
 `TWebUIQwenImagePipeline` translate their library pipeline's `OnPhase` and
@@ -673,15 +684,16 @@ job creation and load: each passes its job class to
 `TWebUIImageSourceFeature.Create`, whose `CreateJob` calls the class's virtual
 constructor `CreateForSource`; each job passes its checkpoint class (a
 `TWebUIOwningCheckpoint`, the parent of `TWebUISessionCheckpoint`) and
-overrides only `CreateSession`, and `TWebUIImageSourceJob.LoadCheckpoint` adds
-the "Reading the model" and "Running on CPU" phases, wraps the session
+overrides only `CreateSession(Local, OpenCL)`, and
+`TWebUIImageSourceJob.LoadCheckpoint` adds the "Reading the model" phase, the
+`ReportCompute` of the session, wraps the session
 (`AdoptSession`) and frees it when the wrap fails. `TWebUIClassifyJob` is a
 `TWebUIImageSourceJob` built with
 `IsInputCompanion` false: `ReadSplitImageSource` moves the upload into the
 output's own file name, so the picture is the output file and the answer is
 its `info` (the page's result area and Recent list read outputs). The load
 puts a `TWebUIImageClassifier` in the slot: `LoadTrainedClassifier`'s network
-with dropouts off, the names, and a `TNeuralImageLoadingFit` set from the
+with dropouts off and `SetTrainable(false)`, the names, and a `TNeuralImageLoadingFit` set from the
 record's `held_out_pass`. `Classify` shrinks the picture as the dataset store
 does (`ShrinkDatasetPicture` of `uwebuidatasets`, now shared with
 `ReadDatasetPicture`), stretches and encodes it as the training loader

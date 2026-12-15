@@ -127,8 +127,9 @@ tail window's `max` is the window minus 1 (1 when the window is 2 or less);
 1 is also refused for `prefill_window`. `graphics_card.state` is `off` (the
 setting is off), `not_built` (built without OpenCL; the CPU is used),
 `not_checked` (no load asked for OpenCL yet: a GET never loads OpenCL),
-`in_use` (`detail`: "OpenCL on <platform> / <device>" or the music or image
-session's description) or `unusable` (the last load found no usable device
+`in_use` (`detail`: the load's description, "OpenCL on <platform> /
+<device>" with what the task adds, e.g. Speak's " (stage A; stages B and C on
+the CPU)") or `unusable` (the last load found no usable device
 and used the CPU; `detail` says why). A program built without OpenCL
 reports `not_built` whatever the setting. `reload_pending` is true when the
 checkpoint in memory (or loading), `loaded_checkpoint`, was built with other
@@ -834,8 +835,8 @@ Speech entries in `GET /api/checkpoints/<id>` also carry `limits`:
 (`SpeechLimitsJSON`, constants in `uwebuicheckpoints`); the client takes the
 slider range, the text limit and (with `defaults.speed`) the default speed
 from there. Load phases: `Loading <name>`,
-`Reading the voice model`, `Reading the pronunciation dictionaries`,
-`Loaded <name>`.
+`Reading the voice model`, `Running on CPU` (or the OpenCL device of stage A),
+`Reading the pronunciation dictionaries`, `Loaded <name>`.
 
 ### `POST /api/music`
 
@@ -1312,9 +1313,9 @@ with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
 ### `POST /api/upscale`
 
 Image Enlarge: makes a picture twice as wide and twice as tall with the CAI
-Super Resolution network (`server/uwebuiupscale.pas`), on the CPU (the
-graphics-card setting does not apply; a change of the engine settings does not
-reload this model, `EngineSettingKinds` is empty). Body, one source:
+Super Resolution network (`server/uwebuiupscale.pas`), on the graphics card
+or the CPU as `use_graphics_card` says (a change of it reloads the model at
+the next request). Body, one source:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads>", "name": "photo.jpg",  // name: optional
@@ -1348,7 +1349,8 @@ once and deleted when its job ends, whatever the outcome (done, failed,
 cancelled, cancelled while queued: `TWebUIJob.Finished`), and when the request
 is refused after the take. An output source is copied, never changed.
 
-Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
+(or the OpenCL device),
 `Loaded <name>` (only when the model is not the loaded one: the loaded
 checkpoint keeps one network built at 128 × 128 with the weights, so a
 request reads no model file); each request adds `Reading the image` and
@@ -1619,9 +1621,8 @@ VAE encoder included, is read per request and freed after its stage.
 
 Transcribe: turns the speech of a sound upload into text with OpenAI's
 Whisper (`server/uwebuitranscribe.pas`, the pipeline of
-`examples/WhisperTranscribe`), on the CPU in 32-bit floats (the
-graphics-card setting does not apply; `EngineSettingKinds` is empty, as
-Kokoro's). Body:
+`examples/WhisperTranscribe`), in 32-bit floats on the graphics card or the
+CPU as `use_graphics_card` says. Body:
 
 ```jsonc
 {"upload": "<id from POST /api/uploads/audio>",
@@ -1650,7 +1651,8 @@ cancelled, cancelled while queued, or a job the job system could not
 queue). No refusal comes after the take. **No copy of the sound is kept**:
 the record holds only its name.
 
-Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
+(or the OpenCL device),
 `Loaded <name>` (only when the model is not the loaded one: it stays loaded
 between requests, as Kokoro); each request adds `Reading the sound`, then
 `Saving the text`. Progress: the sound is cut into parts of 30 seconds
@@ -1751,8 +1753,8 @@ other features.
 ### `POST /api/cutout`
 
 Cut Out: removes the background of a picture with Robust Video Matting (RVM,
-`server/uwebuicutout.pas`), on the CPU (the graphics-card setting does not
-apply; `EngineSettingKinds` is empty). RVM is trained on people: other
+`server/uwebuicutout.pas`), on the graphics card or the CPU as
+`use_graphics_card` says. RVM is trained on people: other
 subjects may come out wrong. Body, one source, exactly as Image Enlarge:
 
 ```jsonc
@@ -1781,10 +1783,13 @@ the page shows the refusal's sentence.
 
 Phases: the load adds `Loading <name>`, `Reading the model` (the file is
 opened and its tensor shapes are checked: an RVM MobileNetV3 or ResNet-50
-checkpoint), `Running on CPU`, `Loaded <name>`; each request adds `Reading the
-image`, `Preparing the model for this size` (when no net of the picture's
+checkpoint), `Running on CPU`, `Loaded <name>`; each request adds `Reading
+the image`, `Preparing the model for this size` (when no net of the picture's
 size is kept: the net is built for one size, from the open file without
-parsing it again), and `Saving the image`. Progress: one pass of the net, so `detail`
+parsing it again), and `Saving the image`. With the graphics card asked,
+`Running on <OpenCL device>` (or `Running on CPU (<why>)`) comes after the
+first `Preparing the model for this size` instead, when the first net shows
+whether the OpenCL program took it. Progress: one pass of the net, so `detail`
 "Cutting out" with no fraction (`fraction` -1, `step` 0 of `step_count` 1)
 until it ends; `generating_started_ms` is set when the pass starts. Stop is
 checked before the image is read, before the net is built and before the
@@ -2402,7 +2407,9 @@ job, the classify request and `GET /api/checkpoints/<id>`.
 
 Classify: the trained classifier (task `classify`, family
 `cai-image-classifier`, `trained_by_user`) answers which categories a picture
-shows (`server/uwebuiclassify.pas`), on the CPU. Body: the classifier and one
+shows (`server/uwebuiclassify.pas`), inference only (`SetTrainable(false)`),
+on the graphics card or the CPU as `use_graphics_card` says. Body: the
+classifier and one
 source, the source exactly as Image Enlarge and Cut Out:
 
 ```jsonc
@@ -2443,7 +2450,8 @@ from the folder (absent when its files cannot be read); `top_default` is the
 so a page shows "100% on 24 of 24 pictures", the dataset and the time without
 a second request.
 
-Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`,
+Phases: the load adds `Loading <name>`, `Reading the model`, `Running on CPU`
+(or the OpenCL device),
 `Loaded <name>`; each request adds `Reading the image`. Progress: `detail`
 "Classifying" with no fraction until it ends. The classifier stays in the
 slot like any other model ("In memory"); the next classify with it does not

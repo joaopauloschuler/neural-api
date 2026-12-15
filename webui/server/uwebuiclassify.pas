@@ -40,7 +40,7 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralfit,
-  uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
+  uwebuioptions, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads,
   uwebuiclassifiers;
 
 const
@@ -52,7 +52,7 @@ const
 type
   // A trained classifier ready to answer: its network, its category names and
   // a fit set up as its training's held-out pass.
-  TWebUIImageClassifier = class(TObject)
+  TWebUIImageClassifier = class(TWebUIOpenCLSession)
   private
     FNN: TNNet;
     FFit: TNeuralImageLoadingFit;
@@ -60,8 +60,9 @@ type
     FCategoryNames: SysUtils.TStringArray;
     FInputSide: integer;
   public
-    // Reads the classifier in Folder; raises with a sentence.
-    constructor Create(const Folder: string);
+    // Reads the classifier in Folder, inference only, on OpenCL's device;
+    // raises with a sentence.
+    constructor Create(const Folder: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
     // Picture (W, H, 3 of 0..255; shrunk in place) -> Probabilities, one per
     // category, computed as the held-out accuracy was measured.
@@ -76,8 +77,8 @@ type
   // Classifies the source picture; the picture is the output file.
   TWebUIClassifyJob = class(TWebUIImageSourceJob)
   protected
-    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
-      override;
+    function CreateSession(const Local: TWebUICheckpointLocal;
+      const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -157,16 +158,19 @@ end;
 
 { TWebUIImageClassifier }
 
-constructor TWebUIImageClassifier.Create(const Folder: string);
+constructor TWebUIImageClassifier.Create(const Folder: string;
+  const OpenCL: TWebUIOpenCLChoice);
 var
   Facts: TWebUITrainedClassifierFacts;
 begin
-  inherited Create;
+  inherited Create(OpenCL);
   Facts := ReadTrainedClassifierFacts(Folder);
   FCategoryNames := Facts.CategoryNames;
   FNN := LoadTrainedClassifierNetwork(Folder, Length(FCategoryNames));
   // The held-out pass ran without dropout (TestNNThread).
   FNN.EnableDropouts(false);
+  FNN.SetTrainable(false);
+  EnableOpenCLOn(FNN);
   FInputSide := Facts.InputSide;
   FInput := TNNetVolume.Create;
   FFit := TNeuralImageLoadingFit.Create();
@@ -209,11 +213,11 @@ begin
   FSmallerText := 'Choose a smaller image.';
 end;
 
-function TWebUIClassifyJob.CreateSession(const Local: TWebUICheckpointLocal):
-  TObject;
+function TWebUIClassifyJob.CreateSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
   try
-    Result := TWebUIImageClassifier.Create(Local.SourceDirs[0]);
+    Result := TWebUIImageClassifier.Create(Local.SourceDirs[0], OpenCL);
   except
     on E: EOutOfMemory do raise;
     on E: Exception do

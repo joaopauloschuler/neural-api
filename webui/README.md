@@ -21,14 +21,14 @@ the models it needs from Hugging Face and has no login: by default it listens on
   press Edit on an earlier result. With Stable Diffusion the "High res fix"
   switch makes the picture, then enlarges it 1.5 or 2 times and refines it.
 - **Image Enlarge**: makes a picture twice as wide and twice as tall with CAI
-  Super Resolution, on the CPU. This model comes with the program. Its Video
+  Super Resolution. This model comes with the program. Its Video
   mode enlarges every frame of an MP4 or MOV video and keeps the sound (needs
   ffmpeg with ffprobe and libx264).
 - **Transcribe**: turns the speech of a sound file (any format the browser
-  plays, up to 10 minutes) into text with OpenAI's Whisper, on the CPU; the
+  plays, up to 10 minutes) into text with OpenAI's Whisper; the
   language is detected or chosen, and the text can be copied or saved.
 - **Cut Out**: removes the background behind people in a picture with
-  Robust Video Matting, on the CPU; the result is a transparent PNG. Its
+  Robust Video Matting; the result is a transparent PNG. Its
   Video mode cuts out every frame of an MP4 or MOV video, carrying the
   model's memory from frame to frame, and puts it over a colour you choose
   (green, blue, white, black or grey), sound kept; with ffmpeg's VP9 encoder
@@ -58,8 +58,8 @@ the models it needs from Hugging Face and has no login: by default it listens on
 - OpenSSL for the model downloads (HTTPS). On Windows, FPC 3.2.2 loads only
   the OpenSSL 1.1 libraries: put `libssl-1_1-x64.dll` and
   `libcrypto-1_1-x64.dll` next to the exe or in a folder on `PATH`.
-- Optional: an OpenCL device and its driver. Chat, Music and Image use it
-  when present; without it they run on the CPU.
+- Optional: an OpenCL device and its driver. Every task but training a
+  classifier uses it when present; without it they run on the CPU.
 - Disk space for the models you download: from a few hundred megabytes
   (Kokoro 82M) to tens of gigabytes (the largest chat models). The Models
   screen shows each size before the download.
@@ -111,7 +111,7 @@ The main command line options:
 | `--checkpoint-dir DIR` | Folder for the downloaded models. Default `~/.cache/neural-api/hub` (see below) |
 | `--data-dir DIR` | Folder for the results. Default `~/.local/share/neural-api/webui` (see below) |
 | `--int4`, `--int8`, `--fp32` | How chat models store their weights. Default `--int4` |
-| `--gpu`, `--cpu` | Use OpenCL for Chat, Music and Image, or not. Default on |
+| `--gpu`, `--cpu` | Use OpenCL for every task but training, or not. Default on |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 of Speak and Music and for the videos of Image Enlarge and Cut Out (with the `ffprobe` beside it). Default: the one on the `PATH`; without ffmpeg everything else works |
 | `--selftest` | Run the offline checks and exit |

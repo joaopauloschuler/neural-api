@@ -7506,26 +7506,17 @@ Runs before the Synth tasks. Scope: `webui/` only; the limits of the
 other web UI tasks hold (few frames in video tests, model and GPU tests
 on Colab, no Windows build).
 
-- [ ] G1. OpenCL for Enlarge, Cut Out, Speak, Text and Classify. Each of
-      these tasks follows the existing `--gpu` / `--cpu` setting and the
-      chosen platform and device exactly as Chat, Music and Image do
-      (one shared routine, called, not copied), falls back to the CPU
-      when the program was built without OpenCL or no device works, and
-      reports the outcome where the other tasks report theirs. The video
-      modes of Enlarge and Cut Out get it through their picture
-      routines. Measure on Colab, CPU against graphics card: one
-      picture and a clip of about 24 frames for Enlarge and for Cut Out,
-      one short sentence for Speak, one short recording for Text, one
-      picture for Classify; the results are compared with the CPU
-      results (same picture within rounding). A layer that turns out to
-      have no OpenCL version is reported with its class name and left
-      alone.
-- [ ] G2. Inference mode in every task that does not train. Classify
-      sets `SetTrainable(false)` after loading. For Chat, Speak, Music
-      and Image: read what their loaders do and set it in the web UI
-      where it is missing. Report the peak memory of each changed task
-      before and after. Training a classifier is the only task left
-      trainable.
+- [x] G1. Enlarge, Cut Out (+ videos), Speak, Text, Classify follow `--gpu`:
+      `TWebUIOpenCLSession` (uwebuioutputs; Image pipelines too) + `ReportCompute`;
+      Speak via `TKokoroSession` options. T4 vs 8 CPU threads, s: Enlarge
+      3.99/0.36, video 3.92/0.22 per frame; Cut Out 0.51/0.07, video 0.49/0.08
+      per frame; Text 19.7/2.0; Classify 0.080/0.008; Speak 1.79/1.86. Results:
+      pictures within 1 level, same text and classes, Speak SNR 30.6 dB.
+- Open: Text on the card checked with one 30-second part only.
+- [x] G2. Classify sets `SetTrainable(false)` after loading (same answer,
+      VmHWM 35 MB before and after with the small Shapes classifier). Chat,
+      Speak, Music and Image already build inference-only (`pTrainable` false
+      or `SetTrainable(false)` in the library loaders): no change.
 
 ## Synth: the music and sound effect synthesizer of schu-video-generator in Pascal (queued by the owner on 2026-12-15)
 

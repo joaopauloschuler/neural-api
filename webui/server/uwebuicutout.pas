@@ -42,7 +42,8 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, neuralnetwork, neuralsafetensors,
-  neuralpretrained, uwebuijobs, uwebuicheckpoints, uwebuioutputs, uwebuiuploads;
+  neuralpretrained, uwebuioptions, uwebuijobs, uwebuicheckpoints,
+  uwebuioutputs, uwebuiuploads;
 
 const
   csWebUICutoutPath = '/api/cutout';
@@ -66,15 +67,15 @@ const
 type
   // An open RVM checkpoint (reader and config) and, after a picture whose
   // longest side is at most 512 px, the net built for that picture's size.
-  TWebUIRVMMatter = class(TObject)
+  TWebUIRVMMatter = class(TWebUIOpenCLSession)
   private
     FReader: TNNetSafeTensorsReader;
     FConfig: TRVMConfig;          // the frame size and ratio are set per build
     FMatting: TRVMMatting;        // nil: no net kept
   public
-    // Opens FileName (an RVM .pth or .safetensors) and reads its tensor
-    // shapes; raises with the reason when it is not an RVM checkpoint.
-    constructor Create(const FileName: string);
+    // Opens FileName (an RVM .pth or .safetensors) and reads its tensor shapes;
+    // nets run on OpenCL's device. Raises when it is not an RVM checkpoint.
+    constructor Create(const FileName: string; const OpenCL: TWebUIOpenCLChoice);
     destructor Destroy; override;
     function NeedsBuild(Width, Height: integer): boolean;
     // Builds the net for Width x Height with RVMDefaultDownsampleRatio.
@@ -97,8 +98,8 @@ type
   // Cuts the subject of the source picture out into an RGBA PNG.
   TWebUICutoutJob = class(TWebUIImageSourceJob)
   protected
-    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
-      override;
+    function CreateSession(const Local: TWebUICheckpointLocal;
+      const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
@@ -137,7 +138,8 @@ procedure ComposeOverBackground(CutoutImage: TNNetVolume;
 function CutoutLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 // The session of a TWebUIRVMCheckpoint for Local's entry (Cut Out of a
 // picture and of a video): its one file opened; raises with the reason.
-function CreateRVMSession(const Local: TWebUICheckpointLocal): TObject;
+function CreateRVMSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 
 implementation
 
@@ -215,9 +217,10 @@ end;
 
 { TWebUIRVMMatter }
 
-constructor TWebUIRVMMatter.Create(const FileName: string);
+constructor TWebUIRVMMatter.Create(const FileName: string;
+  const OpenCL: TWebUIOpenCLChoice);
 begin
-  inherited Create;
+  inherited Create(OpenCL);
   FReader := CreatePretrainedTensorReader(FileName);
   // Any valid size: the widths read here do not depend on it.
   FConfig := InferRVMConfigFromTensors(FReader, 1, 1, 1);
@@ -246,6 +249,7 @@ begin
   FMatting := TRVMMatting.Create(BuildRVM(FReader, FConfig,
     {pTrainable=}false));
   FMatting.Net.ShareHostOutputsByLiveness := true;
+  EnableOpenCLOn(FMatting.Net);
 end;
 
 procedure TWebUIRVMMatter.ResetState();
@@ -292,19 +296,20 @@ begin
   FSmallerText := 'Choose a smaller image.';
 end;
 
-function TWebUICutoutJob.CreateSession(const Local: TWebUICheckpointLocal):
-  TObject;
+function TWebUICutoutJob.CreateSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  Result := CreateRVMSession(Local);
+  Result := CreateRVMSession(Local, OpenCL);
 end;
 
-function CreateRVMSession(const Local: TWebUICheckpointLocal): TObject;
+function CreateRVMSession(const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
   if (Length(Local.Entry.Sources) <> 1) or
     (Length(Local.Entry.Sources[0].FileNames) <> 1) then
     raise Exception.Create('a cutout entry needs one source with one file');
   Result := TWebUIRVMMatter.Create(IncludeTrailingPathDelimiter(
-    Local.SourceDirs[0]) + Local.Entry.Sources[0].FileNames[0]);
+    Local.SourceDirs[0]) + Local.Entry.Sources[0].FileNames[0], OpenCL);
 end;
 
 procedure TWebUICutoutJob.Generate(Loaded: TWebUILoadedCheckpoint;
@@ -327,6 +332,7 @@ begin
     ReadSplitImageSource(Color, InputAlpha, HasInputAlpha);
     if Matter.NeedsBuild(Color.SizeX, Color.SizeY) then
       BuildModelForSize(@Matter.Build, Color.SizeX, Color.SizeY);
+    ReportSessionCompute(Matter);
     // One pass of the net: no parts to count, so no fraction until it ends.
     RestartGeneratingClock();
     ReportStep(-1, 0, 1, 'Cutting out');

@@ -69,7 +69,7 @@ type
   end;
 
   // The OpenCL offload of every model the program runs (--gpu / --cpu,
-  // --gpu-platform, --gpu-device): chat, music and image.
+  // --gpu-platform, --gpu-device): every task but training a classifier.
   TWebUIOpenCLChoice = record
     IsEnabled: boolean;
     PlatformIndex, DeviceIndex: integer;
@@ -610,9 +610,9 @@ begin
   WriteLn('gives the start value, else ', csWebUIEngineSettingsFile,
     ' in the data folder, else the default):');
   WriteLn('  --int4 | --int8 | --fp32  chat weight storage (default int4)');
-  WriteLn('  --gpu | --cpu          OpenCL offload on or off, also of the music and');
-  WriteLn('                         image models (default on; the CPU is used when the');
-  WriteLn('                         program was built without OpenCL or no device works)');
+  WriteLn('  --gpu | --cpu          OpenCL offload on or off for every task but training');
+  WriteLn('                         (default on; the CPU is used when the program was');
+  WriteLn('                         built without OpenCL or no device works)');
   WriteLn('  --prefill-window N     prompt tokens per prefill forward: 0, or 2 to ',
     csWebUIMaxPrefillWindow, ' (default ', csDefaultPrefillWindow, ')');
   WriteLn('  --prefill-tail-window T  width for the leftover of the prefill windows:');

@@ -1684,19 +1684,19 @@
       <p class="form-text" id="chat-settings-scope" data-settings-part="chat">Instructions belong to this conversation; the other settings apply to every conversation. A new model choice applies to the next message.</p>
       <section class="engine-settings" id="engine-settings" aria-labelledby="engine-settings-heading">
         <h3 class="engine-settings-heading h6" id="engine-settings-heading">Speed and memory</h3>
-        <p class="form-text">These settings apply to the whole program. A change applies to the next message, piece of music or image; anything running now finishes with the old settings.</p>
+        <p class="form-text">These settings apply to the whole program. A change applies to the next message or result of each task; anything running now finishes with the old settings.</p>
         <fieldset class="mb-3">
           <legend class="form-label">Model precision</legend>
           <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-int4" value="int4" aria-describedby="engine-precision-int4-help"><label class="form-check-label" for="engine-precision-int4">Smallest (4-bit)</label><div class="form-text" id="engine-precision-int4-help">Uses the least memory; answers can be slightly less accurate.</div></div>
           <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-int8" value="int8" aria-describedby="engine-precision-int8-help"><label class="form-check-label" for="engine-precision-int8">Balanced (8-bit)</label><div class="form-text" id="engine-precision-int8-help">About twice the memory of 4-bit, closer to the original model.</div></div>
           <div class="form-check"><input class="form-check-input" type="radio" name="engine-precision" id="engine-precision-fp32" value="fp32" aria-describedby="engine-precision-fp32-help"><label class="form-check-label" for="engine-precision-fp32">Full (32-bit)</label><div class="form-text" id="engine-precision-fp32-help">The original model; about 8 times the memory of 4-bit and the slowest.</div></div>
-          <div class="form-text">Applies to Chat only; Music and Image models keep their own precision.</div>
+          <div class="form-text">Applies to Chat only; the models of the other tasks keep their own precision.</div>
         </fieldset>
         <div class="form-check form-switch mb-1">
           <input class="form-check-input" type="checkbox" role="switch" id="engine-use-graphics-card" aria-describedby="engine-use-graphics-card-help engine-graphics-card-state">
           <label class="form-check-label" for="engine-use-graphics-card">Use the graphics card</label>
         </div>
-        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster. Also applies to Music and Image.</div>
+        <div class="form-text" id="engine-use-graphics-card-help">Usually much faster for most tasks. Applies to every task but training.</div>
         <p class="form-text engine-graphics-card-state" id="engine-graphics-card-state"></p>
         <details class="advanced mt-3" id="engine-advanced">
           <summary>Advanced</summary>

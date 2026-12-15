@@ -40,7 +40,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--kv-int8`, `--kv-fp32` | KV cache storage of chat models. Default: int8, fp32 when the precision is fp32 |
 | `--ctx N` | Chat context length in tokens. Default: the model's, at most 32768 |
 | `--max-threads N` | CPU threads of a chat reply. Default: all |
-| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of chat models, of the music model (T5 encoder and MusicGen decoder) and of the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode) on or off. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
+| `--gpu`, `--cpu` | Engine setting `use_graphics_card`: OpenCL offload of every task but training a classifier on or off: chat models, the music model (T5 encoder and MusicGen decoder), the image models (Stable Diffusion: the networks built after `EnableOpenCL`; Qwen-Image 2.1: the transformer step pass and the VAE decode), Speak (Kokoro's stage A), Image Enlarge and Cut Out (pictures and videos), Transcribe (Whisper's encoder and decoder) and Classify. Default on. A program built without OpenCL, or a load that finds no usable device, uses the CPU (a phase line says so) and never fails for it |
 | `--prefill-window N` | Engine setting `prefill_window`: chat prompt tokens per prefill forward (below). 0, or 2 to 256. Default 16 |
 | `--prefill-tail-window T` | Engine setting `prefill_tail_window`: 0 (automatic), 1 (no tail twin), or 2 to N-1. Default 0 |
 | `--gpu-platform N`, `--gpu-device N` | OpenCL platform and device. Default 0 and 0 |
@@ -82,9 +82,10 @@ web pages; Chrome, Edge and Firefox show its transparency, Safari does not
 column or row (H.264 and VP9 take even sides). Restart
 the program after installing.
 
-**Video Enlarge, time and disk.** Each frame is enlarged as one picture on
-the CPU, so a video takes its frame count times the time of one such picture
-(measured on a Colab VM with 8 CPU threads: 4.1 s per frame of 256 × 144).
+**Video Enlarge, time and disk.** Each frame is enlarged as one picture, so a
+video takes its frame count times the time of one such picture (for example,
+on a Google Colab VM with 8 CPU threads and a Tesla T4, 256 × 144: 3.9 s per
+frame on the CPU, 0.22 s per frame on the T4).
 No frame is written to disk: frames go through pipes, and the only files are
 the upload (at most 512 MiB) and the result being written. Frames on disk
 would have needed, for 10 minutes at 30 frames a second (18,000 frames) of
@@ -93,9 +94,10 @@ per upload, 10 minutes, 36,000 frames, 1 to 120 frames a second, Image
 Enlarge's picture limits (4,096 pixels a side, 4,194,304 pixels).
 
 **Video Cut Out, time.** The same rule: each frame is cut out as one picture
-on the CPU (measured on a Colab VM with 8 CPU threads: 0.52 s per frame of
-320 × 134 with RVM MobileNetV3, 13 s for 24 frames, both files made in the
-same pass). The two video kinds share the limit of 2 videos being made or
+(for example, on a Google Colab VM with 8 CPU threads and a Tesla T4, 320 ×
+134 with RVM MobileNetV3, both files made in the same pass: 0.49 s per frame,
+12 s for 24 frames, on the CPU; 0.08 s per frame, 2.1 s for 24 frames, on the
+T4). The two video kinds share the limit of 2 videos being made or
 waiting.
 
 The chat flags of ChatServer that this program takes (`--kv-int8`,
@@ -151,10 +153,11 @@ file from an earlier change that no longer fits is left out.
   an int8 UNet and text encoder, the Qwen-Image family an int4 transformer
   and an int8 text encoder, and both run the image decoder in fp32; MusicGen
   runs fp32.
-- `use_graphics_card`: OpenCL for chat, music and image.
+- `use_graphics_card`: OpenCL for every task but training a classifier.
 
 **When they apply**: all four are read when a chat model loads; only
-`use_graphics_card` when a music or image model loads; speech uses none. A
+`use_graphics_card` when any other model loads (training a classifier uses
+none). A
 change is accepted at once, also while a job runs: the running job keeps the
 settings it started with, and the next job that needs the model in memory
 unloads it and loads it again with the new settings through the usual

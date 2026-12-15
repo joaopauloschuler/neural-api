@@ -27,6 +27,8 @@ Coded by Claude (AI).
 //                        .tmp files and published by rename;
 //   TWebUIOutputsFeature GET /api/outputs/<kind>[/<id>] and
 //                        DELETE /api/outputs/<kind>/<id> for every kind;
+//   TWebUIOpenCLSession  the base of a loaded session: the OpenCL device the
+//                        engine settings choose, or the CPU and why;
 //   TWebUIGenerateJob    a compute job that loads its catalogue checkpoint
 //                        through BeginCheckpointLoad, generates into a
 //                        temporary file with progress and cancel, then
@@ -42,7 +44,8 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver,
+  Classes, SysUtils, SyncObjs, fpjson, jsonparser, fphttpserver, neuralnetwork,
+  {$IFDEF OpenCL}cl, neuralopencl,{$ENDIF}
   neuralchathttp, uwebuioptions, uwebuijobs, uwebuihttp, uwebuicheckpoints,
   uwebuisettings;
 
@@ -54,6 +57,9 @@ const
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
   csWebUIOutputListDefault = 50;
+  // The compute of a session whose first net did not take the OpenCL program
+  // (the words of TKokoroSession too).
+  csWebUIOpenCLNotBuiltText = 'CPU (the OpenCL program did not build)';
   csWebUIOutputListMax = 200;
   csWebUIMaxOutputIdLength = 64;
   // The URL root of <data>/outputs (TWebUIHTTPHandler serves it).
@@ -153,6 +159,39 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+  // A session whose nets run on the OpenCL device Choice selects; the CPU when
+  // Choice is off, the build has no OpenCL or the device cannot be used.
+  TWebUIOpenCLSession = class(TObject)
+  private
+    {$IFDEF OpenCL}
+    FOpenCLDevices: TEasyOpenCL;     // nil: on the CPU
+    FPlatformIndex, FDeviceIndex: integer;
+    {$ENDIF}
+    FHasArmedNet: boolean;
+    FIsComputeReported: boolean;
+  protected
+    // 'CPU', 'OpenCL on <platform> / <device>' or 'CPU (<why>)'.
+    FComputeDescription: string;
+  public
+    constructor Create(const Choice: TWebUIOpenCLChoice);
+    destructor Destroy; override;
+    function IsOnOpenCL(): boolean;
+    // Net.EnableOpenCL on the device (in Owner's context when given, Owner
+    // armed first); a net left unarmed makes this a CPU session. After SetTrainable.
+    procedure EnableOpenCLOn(Net: TNNet; Owner: TNNet = nil);
+    // True when IsOnOpenCL and ComputeDescription are final: on the CPU, or a
+    // net took the OpenCL program.
+    function IsComputeKnown(): boolean;
+    {$IFDEF OpenCL}
+    function PlatformId(): cl_platform_id;
+    function DeviceId(): cl_device_id;
+    {$ENDIF}
+    property ComputeDescription: string read FComputeDescription;
+    // Set by TWebUIGenerateJob.ReportSessionCompute.
+    property IsComputeReported: boolean read FIsComputeReported
+      write FIsComputeReported;
+  end;
+
   // A loaded checkpoint that owns one session object, taken by AdoptSession.
   TWebUIOwningCheckpoint = class(TWebUILoadedCheckpoint)
   public
@@ -231,6 +270,11 @@ type
     // (off without EngineSettings), and the report of what the load found.
     function OpenCLChoice(): TWebUIOpenCLChoice;
     procedure NoteOpenCLOutcome(IsOnOpenCL: boolean; const Detail: string);
+    // The phase "Running on <ComputeDescription>" and, when the job asked for
+    // OpenCL, NoteOpenCLOutcome.
+    procedure ReportCompute(IsOnOpenCL: boolean; const ComputeDescription: string);
+    // ReportCompute of Session once per session, when IsComputeKnown.
+    procedure ReportSessionCompute(Session: TWebUIOpenCLSession);
     // Call in the constructor: Generate also writes CompanionTempName(Extension),
     // published as <id>.<Extension> with "<Name>_url" (TWebUIOutputCompanion).
     procedure AddCompanion(const Name, Extension: string);
@@ -328,6 +372,82 @@ implementation
 
 uses
   neuralhftokenizer;
+
+{ TWebUIOpenCLSession }
+
+constructor TWebUIOpenCLSession.Create(const Choice: TWebUIOpenCLChoice);
+{$IFDEF OpenCL}
+var
+  Problem: string;
+{$ENDIF}
+begin
+  inherited Create;
+  FComputeDescription := 'CPU';
+  {$IFDEF OpenCL}
+  if not Choice.IsEnabled then exit;
+  FPlatformIndex := Choice.PlatformIndex;
+  FDeviceIndex := Choice.DeviceIndex;
+  FOpenCLDevices := TEasyOpenCL.Create();
+  if FOpenCLDevices.SelectPlatformAndDevice(FPlatformIndex, FDeviceIndex,
+    Problem) then
+    FComputeDescription := 'OpenCL on ' +
+      FOpenCLDevices.PlatformNames[FPlatformIndex] + ' / ' +
+      FOpenCLDevices.DeviceNames[FDeviceIndex]
+  else
+  begin
+    FreeAndNil(FOpenCLDevices);
+    FComputeDescription := 'CPU (' + Problem + ')';
+  end;
+  {$ELSE}
+  if Choice.IsEnabled then FComputeDescription := 'CPU (built without OpenCL)';
+  {$ENDIF}
+end;
+
+destructor TWebUIOpenCLSession.Destroy;
+begin
+  {$IFDEF OpenCL}
+  FOpenCLDevices.Free;
+  {$ENDIF}
+  inherited Destroy;
+end;
+
+function TWebUIOpenCLSession.IsOnOpenCL(): boolean;
+begin
+  Result := {$IFDEF OpenCL}FOpenCLDevices <> nil{$ELSE}false{$ENDIF};
+end;
+
+procedure TWebUIOpenCLSession.EnableOpenCLOn(Net: TNNet; Owner: TNNet);
+begin
+  {$IFDEF OpenCL}
+  if FOpenCLDevices = nil then exit;
+  if Owner <> nil then Net.EnableOpenCLInContextOf(Owner)
+  else Net.EnableOpenCL(PlatformId(), DeviceId());
+  // EnableOpenCL does not raise when neural.cl cannot be found or built.
+  if Net.OpenCLEnabled() then FHasArmedNet := true
+  else
+  begin
+    FreeAndNil(FOpenCLDevices);
+    FComputeDescription := csWebUIOpenCLNotBuiltText;
+  end;
+  {$ENDIF}
+end;
+
+function TWebUIOpenCLSession.IsComputeKnown(): boolean;
+begin
+  Result := FHasArmedNet or not IsOnOpenCL();
+end;
+
+{$IFDEF OpenCL}
+function TWebUIOpenCLSession.PlatformId(): cl_platform_id;
+begin
+  Result := FOpenCLDevices.PlatformIds[FPlatformIndex];
+end;
+
+function TWebUIOpenCLSession.DeviceId(): cl_device_id;
+begin
+  Result := FOpenCLDevices.Devices[FDeviceIndex];
+end;
+{$ENDIF}
 
 const
   csSidecarExtension = '.json';
@@ -1227,6 +1347,21 @@ procedure TWebUIGenerateJob.NoteOpenCLOutcome(IsOnOpenCL: boolean;
 begin
   if FEngineSettings <> nil then
     FEngineSettings.NoteOpenCLOutcome(IsOnOpenCL, Detail);
+end;
+
+procedure TWebUIGenerateJob.ReportCompute(IsOnOpenCL: boolean;
+  const ComputeDescription: string);
+begin
+  AddPhase('Running on ' + ComputeDescription);
+  if OpenCLChoice().IsEnabled then
+    NoteOpenCLOutcome(IsOnOpenCL, ComputeDescription);
+end;
+
+procedure TWebUIGenerateJob.ReportSessionCompute(Session: TWebUIOpenCLSession);
+begin
+  if Session.IsComputeReported or not Session.IsComputeKnown() then exit;
+  ReportCompute(Session.IsOnOpenCL(), Session.ComputeDescription);
+  Session.IsComputeReported := true;
 end;
 
 function TWebUIGenerateJob.LoadThroughSubclass(Job: TWebUIJob;

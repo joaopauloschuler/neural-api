@@ -49,7 +49,8 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, FPImage, fphttpserver, neuralchathttp,
-  neuralvolume, uwebuihttp, uwebuijobs, uwebuicheckpoints, uwebuioutputs;
+  neuralvolume, uwebuioptions, uwebuihttp, uwebuijobs, uwebuicheckpoints,
+  uwebuioutputs;
 
 const
   csWebUIUploadsFolder = 'uploads';
@@ -380,12 +381,13 @@ type
     FSource: TWebUISourceFile;
     FCheckpointClass: TWebUIOwningCheckpointClass;
   protected
-    // The session of Local's entry; raises with the reason. LoadCheckpoint wraps
-    // it in the checkpoint class between "Reading the model" and "Running on CPU".
-    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
-      virtual; abstract;
+    // The session of Local's entry on OpenCL's device; raises with the reason.
+    // LoadCheckpoint wraps it in the checkpoint class (ReportSessionCompute).
+    function CreateSession(const Local: TWebUICheckpointLocal;
+      const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; virtual; abstract;
     function LoadCheckpoint(const Local: TWebUICheckpointLocal):
       TWebUILoadedCheckpoint; override;
+    function EngineSettingKinds(): TWebUIEngineSettingSet; override;
     // ReadImageSource into InputName ('': the "input" companion), split into
     // Color (W, H, 3) and Alpha (W, H, 1) of 0..255; HasAlpha: a pixel not opaque.
     procedure ReadSplitImageSource(Color, Alpha: TNNetVolume;
@@ -2332,12 +2334,13 @@ end;
 function TWebUIImageSourceJob.LoadCheckpoint(
   const Local: TWebUICheckpointLocal): TWebUILoadedCheckpoint;
 var
-  Session: TObject;
+  Session: TWebUIOpenCLSession;
   Loaded: TWebUIOwningCheckpoint;
 begin
   AddPhase('Reading the model');
-  Session := CreateSession(Local);
-  AddPhase('Running on CPU');
+  Session := CreateSession(Local, OpenCLChoice());
+  // Cut Out arms its net at the first Build and reports then.
+  ReportSessionCompute(Session);
   try
     Loaded := FCheckpointClass.Create(Local.Entry.Id, Local.Entry.Name);
   except
@@ -2346,6 +2349,11 @@ begin
   end;
   Loaded.AdoptSession(Session);
   Result := Loaded;
+end;
+
+function TWebUIImageSourceJob.EngineSettingKinds(): TWebUIEngineSettingSet;
+begin
+  Result := csWebUIOpenCLEngineSettings;
 end;
 
 procedure TWebUIImageSourceJob.ReadSplitImageSource(Color, Alpha: TNNetVolume;

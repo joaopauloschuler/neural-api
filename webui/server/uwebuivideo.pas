@@ -50,8 +50,8 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, fpjson, neuralvolume, uwebuijobs, uwebuicheckpoints,
-  uwebuioutputs, uwebuiuploads, uwebuiffmpeg, uwebuiupscale, uwebuicutout;
+  Classes, SysUtils, fpjson, neuralvolume, uwebuioptions, uwebuijobs,
+  uwebuicheckpoints, uwebuioutputs, uwebuiuploads, uwebuiffmpeg, uwebuiupscale, uwebuicutout;
 
 const
   csWebUIVideoUpscalePath = '/api/upscale/video';
@@ -194,8 +194,8 @@ type
     FEnlarged: TNNetVolume;       // the last enlarged frame
     procedure TileStep(TileIndex, TileCount: integer);
   protected
-    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
-      override;
+    function CreateSession(const Local: TWebUICheckpointLocal;
+      const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
     procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
       const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer); override;
     function ConvertFrame(Frame: TNNetVolume): TNNetVolume; override;
@@ -222,8 +222,8 @@ type
     FCutWidth, FCutHeight: integer;   // the result's even size
     FCutFrame, FCutoutImage, FComposed: TNNetVolume;
   protected
-    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
-      override;
+    function CreateSession(const Local: TWebUICheckpointLocal;
+      const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession; override;
     procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
       const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer); override;
     procedure AddOutputs(); override;
@@ -964,9 +964,10 @@ begin
 end;
 
 function TWebUIVideoUpscaleJob.CreateSession(
-  const Local: TWebUICheckpointLocal): TObject;
+  const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  Result := CreateUpscaleSession(Local);
+  Result := CreateUpscaleSession(Local, OpenCL);
 end;
 
 procedure TWebUIVideoUpscaleJob.TileStep(TileIndex, TileCount: integer);
@@ -1035,9 +1036,10 @@ begin
 end;
 
 function TWebUIVideoCutoutJob.CreateSession(
-  const Local: TWebUICheckpointLocal): TObject;
+  const Local: TWebUICheckpointLocal;
+  const OpenCL: TWebUIOpenCLChoice): TWebUIOpenCLSession;
 begin
-  Result := CreateRVMSession(Local);
+  Result := CreateRVMSession(Local, OpenCL);
 end;
 
 procedure TWebUIVideoCutoutJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
@@ -1055,6 +1057,7 @@ begin
   FMatter := (Loaded as TWebUIRVMCheckpoint).Session;
   if FMatter.NeedsBuild(FCutWidth, FCutHeight) then
     BuildModelForSize(@FMatter.Build, FCutWidth, FCutHeight);
+  ReportSessionCompute(FMatter);
   // One video is one clip for RVM: its state starts empty here only.
   FMatter.ResetState();
   OutWidth := FCutWidth;
