@@ -33,7 +33,7 @@ the port, the program stops with a sentence that says so and suggests
 | `--data-dir DIR` | Folder for the results (settings live in the browser). Default: `NEURAL_API_WEBUI_DATA`, else `$XDG_DATA_HOME/neural-api/webui`, else `~/.local/share/neural-api/webui` |
 | `--client-dir DIR` | Browser files. Default: `webui/client` below the current folder, else below the executable's folder or one of its parents |
 | `--catalogue PATH` | The model list ([`CATALOGUE.md`](CATALOGUE.md)): a catalogue folder, or one catalogue file of version 1. Default: the folder `webui/catalogue`, found like `--client-dir`. A malformed file stops the program at start with a sentence naming the file, the entry and the field |
-| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and Video Enlarge (below; Video Enlarge also runs the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
+| `--ffmpeg PATH` | The program ffmpeg, for Save as MP3 and the videos of Image Enlarge and Cut Out (below; they also run the `ffprobe` in the same folder). Default: `ffmpeg` found on the `PATH` (`ffmpeg.exe` on Windows). A file that does not exist does not stop the start: the start-up line and `GET /api/system` say so, and Save as MP3 is off |
 | `--debug-endpoints` | Enables `POST /api/debug/job` ([`API.md`](API.md#debug)). Off by default |
 | `--test-hub-endpoint URL` | Test hook: downloads go to this server instead of huggingface.co, and a URL file `https://host/path` becomes `URL/__url/host/path`. For UI checks against a local stand-in; never needed in normal use |
 | `--int4`, `--int8`, `--fp32` | Engine setting `precision`: weight storage of every chat model the program loads. Default `--int4` (ChatServer's default is `--int8`) |
@@ -50,13 +50,14 @@ the port, the program stops with a sentence that says so and suggests
 | `--selftest` | Offline checks (no checkpoint, no internet; `server/uwebuiselftest.pas`); prints `PASS`/`FAIL`/`SKIP` lines (SKIP: a check this platform cannot run), then `SELFTEST OK`; exit code 1 on a failure |
 | `--help` | Usage |
 
-**ffmpeg.** "Save as MP3" on the Speak and Music screens and the Video mode
-of Image Enlarge run the program ffmpeg (by command line; the program does
+**ffmpeg.** "Save as MP3" on the Speak and Music screens and the Video modes
+of Image Enlarge and Cut Out run the program ffmpeg (by command line; the program does
 not link to its libraries). The server looks for it once at start and prints
 one line, for example `ffmpeg:            /usr/bin/ffmpeg (version
 6.1.1-3ubuntu5), MP3 encoder libmp3lame, H.264 encoder libx264, ffprobe
-/usr/bin/ffprobe`, or `not found; Save as MP3 and Video Enlarge are off.` and
-the reason. Everything
+/usr/bin/ffprobe, VP9 encoder libvpx-vp9, Opus encoder libopus`, or
+`cannot be used; Save as MP3 and the videos of Image Enlarge and Cut Out are
+off.` and the reason. Everything
 else works without it; the WAV can always be saved. To install it:
 
 - Debian, Ubuntu: `sudo apt install ffmpeg`
@@ -66,12 +67,20 @@ else works without it; the WAV can always be saved. To install it:
 - Windows: a build from <https://ffmpeg.org/download.html>; put `ffmpeg.exe` in a folder on `PATH`, or give it with `--ffmpeg`
 
 A build without the MP3 encoder `libmp3lame` is reported as such, and Save
-as MP3 stays off with that reason. Video Enlarge needs the H.264 encoder
+as MP3 stays off with that reason. The videos need the H.264 encoder
 `libx264`, the AAC encoder `aac` and the program `ffprobe` in the folder of
 the ffmpeg used (the packages above have all three, except Fedora's
 `ffmpeg-free`, which has no `libx264`: use `ffmpeg` from RPM Fusion); without
 one of them the start-up line says which, and the Video mode stays off with
-that sentence. Restart the program after installing.
+that sentence. Video Cut Out also makes a see-through video (WebM, VP9 with
+alpha, Opus sound) when ffmpeg has `libvpx-vp9` and `libopus` (the packages
+above have both); without them the start-up line says `Cut Out makes no
+videos with transparency.` and why, and only the MP4 over a colour is made.
+The page plays the MP4 and offers the WebM to save, for video editors and
+web pages; Chrome, Edge and Firefox show its transparency, Safari does not
+(from documentation, not tested). An odd width or height loses its last
+column or row (H.264 and VP9 take even sides). Restart
+the program after installing.
 
 **Video Enlarge, time and disk.** Each frame is enlarged as one picture on
 the CPU, so a video takes its frame count times the time of one such picture
@@ -82,6 +91,12 @@ would have needed, for 10 minutes at 30 frames a second (18,000 frames) of
 1080p, about 54 GB of PNG in and 216 GB out. Limits (software rules): 512 MiB
 per upload, 10 minutes, 36,000 frames, 1 to 120 frames a second, Image
 Enlarge's picture limits (4,096 pixels a side, 4,194,304 pixels).
+
+**Video Cut Out, time.** The same rule: each frame is cut out as one picture
+on the CPU (measured on a Colab VM with 8 CPU threads: 0.52 s per frame of
+320 × 134 with RVM MobileNetV3, 13 s for 24 frames, both files made in the
+same pass). The two video kinds share the limit of 2 videos being made or
+waiting.
 
 The chat flags of ChatServer that this program takes (`--kv-int8`,
 `--kv-fp32`, `--ctx`, `--max-threads`, `--gpu-platform`, `--gpu-device`;

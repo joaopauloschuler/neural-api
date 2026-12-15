@@ -257,7 +257,7 @@ Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
 | Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
-| Optional: `onStarted(body)` | Called with the body the server accepted, once the job started (Video Enlarge marks its upload as taken) |
+| Optional: `onStarted(body)`, `onRefused(body)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body of a start that failed (they delete an upload sent again for it) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
 `createTaskScreen` returns `{validate, rememberForm, showError(title, text),
@@ -577,7 +577,11 @@ On the Models screen an entry with `bundled: true` shows "Part of the program"
 and no Download or Delete; `disk_state` `unusable` shows the entry's
 `unusable_message`.
 
-**Video mode** (`client/js/enlarge-video.js`). The screen section is
+**Video mode** (`client/js/video-mode.js`, `webui.createVideoMode(config)`,
+called by `enlarge.js` and by `cutout.js` for Cut Out's Video mode, below;
+`config`: `screenName`, `prefix`, `task`, `kind`, `endpoint`,
+`resultSize(upload, limits)` (the "becomes" size, or null), `hasBackgrounds`,
+`panelId` and `words`). The screen section is
 `#enlarge-screen` (`data-screen="enlarge"`, no state of its own) with the h1,
 a two-link switch "Picture" (`#enlarge`) / "Video" (`#enlarge/video`;
 `aria-current="page"` on the shown one) and two parts, each with its own
@@ -599,7 +603,10 @@ or is left behind (another screen or mode, the page closed: `keepalive`
 fetch) is deleted with `DELETE /api/uploads/<id>`, unless a started job took
 it; the upload counts as taken only when the server accepted the start (the
 task screen's new optional `onStarted(body)`), so a refused start sends the
-same upload id again. The progress text is not a live region here: the page
+same upload id again. When a job took that upload, the next Start sends the
+file again (`sourceBody`); the file choice's `onUploaded(item, upload)` makes
+that upload the choice's, deleted as above and also when its start is
+refused (`onRefused`), so no upload is left behind. The progress text is not a live region here: the page
 announces "Enlarging the video: Frame 1 of 72." at the first frame, then the
 frame text at most once a minute, and the end as the other screens. The choice shows
 "256 × 144 · 0:01 · 24 frames at 24 frames a second · with sound · becomes
@@ -619,7 +626,8 @@ the `webui:checkpoint` event of `#screen-enlarge` (unusable: "Video Enlarge
 cannot run." and the model's sentence); `ffmpeg.video_unavailable_text`
 (`webui.onSystem`) disables "Choose a video" and drops with its sentence in
 `#enlarge-video-choose-reason`. `video_upscale` jobs link to `#enlarge/video`
-in the Activity panel.
+in the Activity panel. The page's other words of a mode come from `words`
+("Enlarge video", "enlarged", "Recent ..." stays in the page).
 
 ## Cut Out
 
@@ -638,6 +646,35 @@ show the cut-out itself and have no "Cut out" action (`hasAgainAction`
 false). A refusal of the request
 (`image_shape_not_supported` included) shows the server's sentence in the
 error area. A saved file is named "photo-cutout.png".
+
+**Video mode.** As Image Enlarge: `#cutout-screen` (`data-screen="cutout"`)
+holds the h1, the switch "Picture" (`#cutout`) / "Video" (`#cutout/video`)
+and the parts `#screen-cutout` (the picture screen, which `checkpoints.js`
+keeps driving) and `#screen-cutout-video`, made by `webui.createVideoMode`
+(prefix `cutout-video`, task `cutout`, kind `video_cutout`,
+`POST /api/cutout/video`; no "becomes" size). No navigation entry or Home
+tile is added; the tile says "Remove the background of an image or a video."
+While the Video mode shows, the checkpoint panel `#cutout-checkpoint-panel`
+is moved into `#cutout-video-checkpoint-place` (and back for the Picture
+mode), so the download is offered in both with the same words; the video
+part mirrors the model's state from the `webui:checkpoint` event of
+`#screen-cutout` (missing, downloading, ready, unusable; a job's own states
+stay), and Start's reason is "Download the model first." or "Cut out video
+turns on when the download finishes.". The colour is a radio group
+(`#cutout-video-backgrounds`, one radio per `limits.backgrounds` entry: its
+swatch's colour set through `style.backgroundColor`, its name capitalised by
+`textContent`), the first chosen; it is saved as the screen's form and sent
+as `background`. An odd side shows as "becomes 320 × 134" (the server drops
+the last column or row). The result plays the MP4 in every browser: no
+browser interface says whether VP9's alpha is shown, and Safari does not show
+it (from documentation, not tested). "Save video" saves the MP4
+("clip-cutout.mp4") and "Save see-through video" the WebM
+("clip-cutout.webm"), shown only when the result has one and it is at most
+2 GB (`info.transparent_bytes`; a larger file is named in the data folder
+as for the MP4), with a note on what each is for; without a WebM, the note
+gives `ffmpeg.transparent_video_unavailable_text`. `video_cutout` jobs link
+to `#cutout/video`. When the checkpoint panel moves between the modes, a
+control in it that had the focus gets it back.
 
 ## Transcribe
 

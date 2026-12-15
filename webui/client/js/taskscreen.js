@@ -326,6 +326,9 @@
       }
 
       function onSubmitFailed(error) {
+        if (config.onRefused && sentBody) {
+          config.onRefused(sentBody);
+        }
         showError(word('failureTitle'), error.message);
         if (isPhone()) {
           byId(prefix + '-error').scrollIntoView({ block: 'nearest' });

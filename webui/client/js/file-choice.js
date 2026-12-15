@@ -254,6 +254,9 @@
         showSendStatus(words.sending);
         return webui.api.postFile(config.uploadPath, blob, { timeoutMs: 0 });
       }).then(function (reply) {
+        if (config.onUploaded) {
+          config.onUploaded(item, reply.upload);
+        }
         var body = { upload: reply.upload.id };
         if (item.name) {
           body.name = item.name;

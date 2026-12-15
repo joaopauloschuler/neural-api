@@ -805,6 +805,7 @@ begin
   else if Extension = '.wav' then Result := 'audio/wav'
   else if Extension = '.mp3' then Result := 'audio/mpeg'
   else if Extension = '.mp4' then Result := 'video/mp4'
+  else if Extension = '.webm' then Result := 'video/webm'
   else if Extension = '.ico' then Result := 'image/x-icon'
   else if Extension = '.txt' then Result := 'text/plain; charset=utf-8'
   else Result := 'application/octet-stream';

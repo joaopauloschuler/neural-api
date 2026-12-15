@@ -22,7 +22,7 @@ them too. The request checks every route passes are in
 - [Image Enlarge](#image-enlarge) (and Video Enlarge)
 - [Image Edit](#image-edit)
 - [Transcribe](#transcribe)
-- [Cut Out](#cut-out)
+- [Cut Out](#cut-out) (and Video Cut Out)
 - [Datasets](#datasets)
 - [Classifier training](#classifier-training)
 - [Debug](#debug)
@@ -71,7 +71,7 @@ The checks on the path, the content types, ranges and size limits are in [`SECUR
   "ffmpeg": {"available": true, "mp3_encoder": true, "version": "6.1.1-3ubuntu5",
     "path": "/usr/bin/ffmpeg", "unavailable_text": null, "mp3_unavailable_text": null,
     "ffprobe_path": "/usr/bin/ffprobe", "video_encoder": true,
-    "video_unavailable_text": null}
+    "video_unavailable_text": null, "transparent_video_unavailable_text": null}
 }
 ```
 
@@ -91,13 +91,20 @@ line), `path` (the program used; null when none), `mp3_encoder` (its
 `-encoders` list has `libmp3lame`). `unavailable_text` says why ffmpeg cannot
 be used and `mp3_unavailable_text` why MP3 files cannot be made (no ffmpeg,
 or no `libmp3lame`); both are null when nothing is missing. The page shows
-`mp3_unavailable_text` under its disabled "Save as MP3". Video Enlarge needs
-more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
+`mp3_unavailable_text` under its disabled "Save as MP3". The videos of
+Image Enlarge and Cut Out need more: `video_encoder` (the `-encoders` list has `libx264`; `aac` is needed
 too) and `ffprobe_path` (the `ffprobe` in the folder of the ffmpeg used,
 answering `-version` with "ffprobe version "; null when it does not);
 `video_unavailable_text` is the sentence when any of the three is missing
 (ffmpeg's own sentence when ffmpeg is missing), null otherwise. The page shows
-it under the disabled "Choose a video".
+it under the disabled "Choose a video". `transparent_video_unavailable_text`
+is null when Video Cut Out can also make its see-through WebM (the
+`-encoders` list has `libvpx-vp9` and `libopus`), else the sentence why not
+("The ffmpeg on this computer (/usr/bin/ffmpeg, version 6.1.1) cannot make
+videos with transparency: it was built without the VP9 encoder libvpx-vp9.
+Install an ffmpeg that has libvpx-vp9 (most packages do), then start this
+program again.", the same for `libopus`, or the video sentence); the MP4 is
+made either way.
 
 ### `GET /api/settings`, `POST /api/settings`
 
@@ -295,7 +302,9 @@ the limits an entry already has) and `defaults.edit_pixels` and
 "upload_bytes_max": 33554432, "video": {"upload_bytes_max": 536870912,
 "seconds_max": 600, "frames_max": 36000, "frame_rate_min": 1,
 "frame_rate_max": 120, "pixels_max": 4194304, "side_max": 4096}}`, see
-`POST /api/upscale` and `POST /api/upscale/video`. Transcribe entries
+`POST /api/upscale` and `POST /api/upscale/video`. Cut Out entries (family
+`rvm`) carry the picture limits, the same `video` object and `backgrounds`
+(see `POST /api/cutout/video`). Transcribe entries
 (family `whisper`) carry `limits`: `{"seconds_max": 600, "upload_bytes_max":
 33554432, "sample_rate_min": 8000, "sample_rate_max": 48000, "channels_max":
 2, "languages": [{"code": "en", "name": "English"}, ...]}` (99 languages), see
@@ -719,7 +728,8 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`, `video_upscale`; another kind is 404.
+`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`; another
+kind is 404.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -1247,7 +1257,7 @@ shorter recording.", "The sound could not be saved in <folder>..."):
 
 ### `POST /api/uploads/video`
 
-Sends one video for Video Enlarge. The body is the raw bytes of an MP4 or MOV
+Sends one video for Video Enlarge or Video Cut Out. The body is the raw bytes of an MP4 or MOV
 file (`Content-Type: application/octet-stream` or `video/<anything>`, with a
 `Content-Length`); the request rules of `POST /api/uploads`, with the video
 limits: at most `csWebUIMaxUploadVideoBytes` (512 MiB; the server holds a
@@ -1290,9 +1300,9 @@ with a rotation of 90 or 270 has them swapped; ffmpeg turns its frames upright);
 | 400 `video_damaged` | A box that does not add up; ffprobe fails or gives no size or frames | "This video file is damaged or incomplete, so this program cannot read it. Choose another file, or save this video again." (or ffprobe's reason) |
 | 400 `video_no_picture` | No video stream (a cover picture does not count) | "This file holds no moving picture, only sound or data. Choose a video file." |
 | 400 `video_frame_rate` | `r_frame_rate` outside 1..120, or more than 1 % from `avg_frame_rate` (a variable rate) | "This video has no fixed frame rate between 1 and 120 frames a second, so this program cannot keep its timing. Save it again with a fixed frame rate (for example 30 frames a second), then choose it again." |
-| 400 `video_too_large` | A side above 4,096 or more than 4,194,304 pixels (Image Enlarge's picture limits) | "This video is 5,000 × 3,000 pixels; Video Enlarge takes frames of at most 4,096 pixels a side and 4,194,304 pixels in all, as Image Enlarge does for a picture. Choose a smaller video." |
-| 400 `video_too_long` | Longer than 600 s (`csWebUIMaxVideoSeconds`) | "This video is longer than 10 minutes; Video Enlarge takes at most that. Choose a shorter video, or cut this one first." |
-| 400 `video_too_many_frames` | More than 36,000 frames (`csWebUIMaxVideoFrames`: 10 minutes at 60 frames a second) | "This video has more than 36,000 frames, the most Video Enlarge takes (each frame is enlarged as one picture). Choose a shorter video, or cut this one first." |
+| 400 `video_too_large` | A side above 4,096 or more than 4,194,304 pixels (the picture limits) | "This video is 5,000 × 3,000 pixels; this program takes video frames of at most 4,096 pixels a side and 4,194,304 pixels in all, as it does for a picture. Choose a smaller video." |
+| 400 `video_too_long` | Longer than 600 s (`csWebUIMaxVideoSeconds`) | "This video is longer than 10 minutes; this program takes videos of at most that. Choose a shorter video, or cut this one first." |
+| 400 `video_too_many_frames` | More than 36,000 frames (`csWebUIMaxVideoFrames`: 10 minutes at 60 frames a second) | "This video has more than 36,000 frames, the most this program takes (each frame is one picture's work). Choose a shorter video, or cut this one first." |
 | 500 `video_not_read` | ffprobe could not be started, or its answer could not be taken in | "ffprobe could not be started to read the video: ... Try again; if it fails again, start this program again." / "This video could not be read (...). Try again; if it fails again, choose another video." |
 | 409 `ffmpeg_missing` | `video_unavailable_text` of `GET /api/system` is set | that sentence |
 | 415 | Another `Content-Type`, or none | as the other upload routes, with "video" |
@@ -1403,10 +1413,11 @@ Answer: `{"now_ms", "job"}`, a compute job of kind `video_upscale` titled
 "Enlarge video · <name>". Refusals, in this order: the model refusals of
 `POST /api/upscale`; 409 `ffmpeg_missing` (the sentence of
 `video_unavailable_text`); 429 `video_jobs_busy` when 2 video jobs are
-queued or running (`csWebUIMaxActiveVideoJobs`: each holds its upload of up
-to 512 MiB on disk until it ends; "2 videos are already being enlarged or
-waiting. Wait until one is done, or stop one, then press Enlarge video
-again."); `name_invalid`; 400 `source_missing` ("Give the
+queued or running, Video Enlarge and Video Cut Out counted together
+(`csWebUIMaxActiveVideoJobs`: each holds its upload of up to 512 MiB on disk
+until it ends; "2 videos are already being made or waiting (Image Enlarge
+and Cut Out together). Wait until one is done, or stop one, then press
+Enlarge video again."); `name_invalid`; 400 `source_missing` ("Give the
 video to enlarge as "upload" (the id that POST /api/uploads/video gave).
 Choose a video, then press Enlarge."), `source_invalid`; 404
 `upload_unknown`. The upload is taken last and deleted when the job ends,
@@ -1449,10 +1460,13 @@ the data folder. The item:
 `sound` is `none`, `copied` or `aac`. Failures (job `error`): the video
 reader's or the encoder's sentence ("The video could not be read: ffmpeg
 stopped with exit code 1 ("..."). Choose another file, or save this video
-again.", "The enlarged video was not made: ..."); a video with more frames
+again.", "The new video was not made: ..."); a video with more frames
 than its index said and more than `frames_max`; "This video holds no
 frames."; no step of ffmpeg may wait more than 300 s
 (`csWebUIVideoStepTimeLimitMs`).
+
+`POST /api/cutout/video` (Video Cut Out, under [Cut Out](#cut-out)) runs the
+same frame loop.
 
 ## Image Edit
 
@@ -1846,6 +1860,86 @@ not be loaded (<reason>). ..." as the other features.
    alphas multiply, so a second pass only erodes soft edges). One line
    on the screen says that the model works best on people.
 6. "Recent cut-outs": the gallery of `GET /api/outputs/cutout`.
+
+### `POST /api/cutout/video`
+
+Video Cut Out (`server/uwebuivideo.pas` `TWebUIVideoCutoutJob`): every frame
+of a video upload goes through the Cut Out model, as `POST /api/cutout` does
+one picture (`TWebUIRVMMatter.CutOut`, called per frame), with RVM's
+recurrent state carried from frame to frame of the video (`ResetState` once
+at its start, so each video starts empty). The result is put over a colour
+the user chooses. Body:
+
+```jsonc
+{"upload": "<id from POST /api/uploads/video>", "name": "clip.mp4",  // name: optional
+ "model": "rvm-mobilenetv3",                                          // optional
+ "background": "green"}                         // optional; green, blue, white, black or grey
+```
+
+`background` is a name from the fixed list `csWebUICutoutBackgrounds`
+(`server/uwebuicutout.pas`), also given as `limits.backgrounds` of
+`GET /api/checkpoints/<id>`: `[{"name": "green", "color": "#00b140"},
+{"name": "blue", "color": "#0047bb"}, {"name": "white", "color": "#ffffff"},
+{"name": "black", "color": "#000000"}, {"name": "grey", "color": "#808080"}]`;
+absent: `green`. Answer: `{"now_ms", "job"}`, a compute job of kind
+`video_cutout` titled "Cut out video · <name>". Refusals, in this order: 409
+`ffmpeg_missing`; the model refusals of `POST /api/cutout`; 429
+`video_jobs_busy` (as `POST /api/upscale/video`: the two video kinds count
+together, "... then press Cut out video again."); 400
+`background_not_supported` for another name or a value that is not a string
+("Choose the background colour from the list: green, blue, white, black or
+grey."); `name_invalid`; `source_missing`, `source_invalid`;
+`upload_unknown`. The upload is taken last and deleted when the job ends,
+whatever the outcome.
+
+The job: the load phases of Cut Out, `Reading the video`, `Preparing the
+model for this size` (when no net of the video's size is kept), `Cutting out
+the frames` with `detail` "Frame 12 of 72", `Finishing the video`. The result's size
+is the upload's made even: H.264 and VP9 in 4:2:0 take even sides only, so
+an odd width loses its last column and an odd height its last row, cut from
+each frame before RVM sees it, the same in both files (`width`, `height`;
+`input_width`, `input_height` keep the upload's). A video too narrow for RVM
+at that size (the rule of `image_shape_not_supported`, or a side of 0) fails
+with "This video is 1000 × 2 pixels, too narrow to cut out. Choose a less
+narrow video, or crop this one first." Stop works as in Video Enlarge (checked between frames; the frame
+being cut out is not interrupted); nothing is kept.
+
+Outputs in `outputs/video_cutout/`:
+
+- `<id>.mp4`: each frame is RVM's foreground composited over the colour in
+  Pascal (`ComposeOverBackground`: fg × alpha + colour × (1 − alpha)), then
+  encoded as Video Enlarge's result (H.264, the upload's frame rate and
+  sample aspect ratio, the even size above, sound copied or AAC).
+- `<id>.webm` (companion `transparent`, `transparent_url`), only when
+  `transparent_video_unavailable_text` is null: RVM's foreground with its
+  alpha, VP9 (libvpx-vp9, CRF 30, `yuva420p`, `alpha_mode` 1) with the sound
+  as Opus 128 kb/s, from the same frames in the same pass (a second encoder
+  of the frame loop). The page plays the MP4 and offers the WebM only to
+  save: no browser interface says whether VP9's alpha is shown (Safari does
+  not show it: from its documentation, not tested).
+- `<id>.poster.png`, the first frame of the MP4.
+
+The item:
+
+```json
+{"id": "20261215-190633-473", "kind": "video_cutout", "file": "20261215-190633-473.mp4",
+ "url": "/files/video_cutout/20261215-190633-473.mp4",
+ "poster_url": "/files/video_cutout/20261215-190633-473.poster.png",
+ "transparent_url": "/files/video_cutout/20261215-190633-473.webm",
+ "checkpoint": {"id": "rvm-mobilenetv3", "name": "Robust Video Matting MobileNetV3"},
+ "settings": {"background": "blue", "transparent": true,
+   "source": {"kind": "upload", "name": "tos24.mp4"}},
+ "info": {"frames": 24, "input_width": 320, "input_height": 134, "width": 320,
+   "height": 134, "frame_rate": "24/1", "frame_rate_value": 24,
+   "duration_seconds": 1, "sound": "copied", "bytes": 42696,
+   "background": "blue", "transparent": true, "transparent_bytes": 85647,
+   "variant": "mobilenetv3", "downsample_ratio": 1.0,
+   "seconds_per_frame": 0.518, "elapsed_seconds": 12.9}}
+```
+
+Failures (job `error`): those of Video Enlarge, with "The video could not be
+cut out (<reason>). Choose another video and try again." for a failure of
+the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
 ## Datasets
 

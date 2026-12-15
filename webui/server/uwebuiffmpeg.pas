@@ -49,7 +49,7 @@ uses
 const
   // ffmpeg's MP3 encoder (LAME); some builds leave it out.
   csWebUIMp3EncoderName = 'libmp3lame';
-  // The H.264 encoder Video Enlarge needs (browsers play H.264 in MP4), and
+  // The H.264 encoder every video needs (browsers play H.264 in MP4), and
   // the AAC encoder for a sound that MP4 cannot take as it is.
   csWebUIH264EncoderName = 'libx264';
   csWebUIAacEncoderName = 'aac';
@@ -59,6 +59,13 @@ const
   csWebUIVideoH264Preset = 'medium';
   // A sound MP4 cannot take as it is becomes AAC at this rate.
   csWebUIVideoAacBitrate = '192k';
+  // The encoders of a video with transparency: VP9 with its alpha plane in
+  // WebM (Chromium and Firefox play it so), its sound as Opus.
+  csWebUIVp9EncoderName = 'libvpx-vp9';
+  csWebUIOpusEncoderName = 'libopus';
+  // libvpx-vp9's constant quality (0..63; lower keeps more) and Opus's rate.
+  csWebUIVideoVp9Crf = '30';
+  csWebUIVideoOpusBitrate = '128k';
   // A hung ffmpeg is stopped after this. The longest WAV the features make
   // (Speak: 2000 characters at half speed, a few minutes) encodes in seconds.
   csWebUIMp3TimeLimitMs = 300 * 1000;
@@ -82,9 +89,11 @@ type
     FVersion: string;           // "6.1.1-3ubuntu5"; '' when it did not run
     FProbePath: string;         // ffprobe beside FPath; '' when none can be used
     FHasMp3Encoder, FHasH264Encoder, FHasAacEncoder: boolean;
+    FHasVp9Encoder, FHasOpusEncoder: boolean;
     FUnavailableText: string;   // why it cannot be used; '' when it can
     FMp3UnavailableText: string;
     FVideoUnavailableText: string;
+    FTransparentVideoUnavailableText: string;
     // "The ffmpeg on this computer (...) cannot make Things: it was built
     // without EncoderWords EncoderName. Install ...".
     function MissingEncoderText(const Things, EncoderWords,
@@ -108,7 +117,15 @@ type
     // '' when videos can be read (ffprobe) and made (libx264, aac), else the
     // sentence of the refusal.
     property VideoUnavailableText: string read FVideoUnavailableText;
+    // '' when videos with transparency (VP9 and Opus in WebM) can be made as
+    // well, else the sentence of why not.
+    property TransparentVideoUnavailableText: string
+      read FTransparentVideoUnavailableText;
   end;
+
+  // The file an encoder of raw frames writes: H.264 in MP4 from RGB frames, or
+  // VP9 with its alpha plane in WebM from RGBA frames.
+  TWebUIVideoEncoding = (wveH264Mp4, wveVp9AlphaWebm);
 
   // One run of the program at ExePath: a fixed set of global flags plus
   // Arguments, a short environment of its own, no inherited files (Unix).
@@ -214,12 +231,14 @@ function FfprobeVideoArguments(const FileName: string): TStringArray;
 function FfmpegRawFramesOutArguments(const FileName: string;
   StreamIndex: integer; const FrameRate: string; Width, Height,
   MaxFrames: integer): TStringArray;
-// Raw RGB frames from stdin, and the first SoundSeconds ("1000000us") of the
-// sound AudioStreamIndex (-1: none) of SoundFileName, into the MP4 OutFileName.
-function FfmpegH264FromRawFramesArguments(Width, Height: integer;
-  const FrameRate, SampleAspect, SoundFileName, SoundSeconds: string;
-  AudioStreamIndex: integer; IsSoundCopied: boolean;
+// Raw frames from stdin and the first SoundSeconds ("1000000us") of the sound
+// AudioStreamIndex (-1: none) of SoundFileName; IsSoundCopied: the MP4 only.
+function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
+  Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
+  SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
   const OutFileName: string): TStringArray;
+// The bytes of one raw frame of Encoding per pixel: 3 (RGB) or 4 (RGBA).
+function VideoEncodingDepth(Encoding: TWebUIVideoEncoding): integer;
 
 implementation
 
@@ -300,12 +319,23 @@ begin
       IntToStr(MaxFrames), '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1')]);
 end;
 
-function FfmpegH264FromRawFramesArguments(Width, Height: integer;
-  const FrameRate, SampleAspect, SoundFileName, SoundSeconds: string;
-  AudioStreamIndex: integer; IsSoundCopied: boolean;
+function VideoEncodingDepth(Encoding: TWebUIVideoEncoding): integer;
+begin
+  if Encoding = wveVp9AlphaWebm then Result := 4
+  else Result := 3;
+end;
+
+function FfmpegVideoFromRawFramesArguments(Encoding: TWebUIVideoEncoding;
+  Width, Height: integer; const FrameRate, SampleAspect, SoundFileName,
+  SoundSeconds: string; AudioStreamIndex: integer; IsSoundCopied: boolean;
   const OutFileName: string): TStringArray;
+const
+  csPixelFormats: array[TWebUIVideoEncoding] of string = ('rgb24', 'rgba');
+  csEncodedFormats: array[TWebUIVideoEncoding] of string = ('yuv420p',
+    'yuva420p');
 var
-  SoundInput, SoundOutput: TStringArray;
+  SoundInput, SoundOutput, VideoOutput: TStringArray;
+  SoundMap: string;
 begin
   SoundInput := nil;
   SoundOutput := nil;
@@ -315,26 +345,39 @@ begin
     // the last frame of the picture.
     SoundInput := JoinArrays([TStringArray.Create('-t', SoundSeconds),
       FfmpegInputArguments('mov', SoundFileName)]);
-    SoundOutput := TStringArray.Create('-map', '1:' + IntToStr(AudioStreamIndex),
-      '-c:a', 'copy');
-    if not IsSoundCopied then
-      SoundOutput := TStringArray.Create('-map', '1:' +
-        IntToStr(AudioStreamIndex), '-c:a', csWebUIAacEncoderName, '-b:a',
-        csWebUIVideoAacBitrate);
+    SoundMap := '1:' + IntToStr(AudioStreamIndex);
+    if Encoding = wveVp9AlphaWebm then
+      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',
+        csWebUIOpusEncoderName, '-b:a', csWebUIVideoOpusBitrate)
+    else if IsSoundCopied then
+      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a', 'copy')
+    else
+      SoundOutput := TStringArray.Create('-map', SoundMap, '-c:a',
+        csWebUIAacEncoderName, '-b:a', csWebUIVideoAacBitrate);
   end;
-  // BT.709 limited-range 4:2:0, tagged so (what browsers expect of H.264),
-  // the upload's pixel shape kept; none of its metadata or chapters.
+  if Encoding = wveVp9AlphaWebm then
+    // Constant quality (-b:v 0); no alternate reference frames, which
+    // libvpx does not make with an alpha plane.
+    VideoOutput := JoinArrays([TStringArray.Create('-c:v',
+      csWebUIVp9EncoderName, '-crf', csWebUIVideoVp9Crf, '-b:v', '0',
+      '-deadline', 'good', '-cpu-used', '4', '-row-mt', '1', '-auto-alt-ref',
+      '0'), FfmpegOutputArguments('webm', OutFileName)])
+  else
+    VideoOutput := JoinArrays([TStringArray.Create('-c:v',
+      csWebUIH264EncoderName, '-preset', csWebUIVideoH264Preset, '-crf',
+      csWebUIVideoH264Crf, '-movflags', '+faststart'),
+      FfmpegOutputArguments('mp4', OutFileName)]);
+  // BT.709 limited range 4:2:0, tagged so (what browsers expect), the
+  // upload's pixel shape kept; none of its metadata or chapters.
   Result := JoinArrays([TStringArray.Create('-f', 'rawvideo',
-    '-pixel_format', 'rgb24', '-video_size', IntToStr(Width) + 'x' +
-    IntToStr(Height), '-framerate', FrameRate, '-i', 'pipe:0'), SoundInput,
-    TStringArray.Create('-map', '0:v:0'), SoundOutput,
+    '-pixel_format', csPixelFormats[Encoding], '-video_size', IntToStr(Width) +
+    'x' + IntToStr(Height), '-framerate', FrameRate, '-i', 'pipe:0'),
+    SoundInput, TStringArray.Create('-map', '0:v:0'), SoundOutput,
     TStringArray.Create('-map_metadata', '-1', '-map_chapters', '-1',
-      '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=' +
-      SampleAspect,
-      '-c:v', csWebUIH264EncoderName, '-preset', csWebUIVideoH264Preset,
-      '-crf', csWebUIVideoH264Crf, '-colorspace', 'bt709', '-color_primaries',
-      'bt709', '-color_trc', 'bt709', '-color_range', 'tv', '-movflags',
-      '+faststart'), FfmpegOutputArguments('mp4', OutFileName)]);
+      '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=' +
+      csEncodedFormats[Encoding] + ',setsar=' + SampleAspect,
+      '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc',
+      'bt709', '-color_range', 'tv'), VideoOutput]);
 end;
 
 // The last line of Text that is not empty, at most 300 characters.
@@ -764,6 +807,7 @@ begin
   begin
     FMp3UnavailableText := FUnavailableText;
     FVideoUnavailableText := FUnavailableText;
+    FTransparentVideoUnavailableText := FUnavailableText;
     exit;
   end;
   Run := TWebUIFfmpegRun.Create(FPath, ['-encoders'],
@@ -780,6 +824,8 @@ begin
         FHasMp3Encoder := IsEncoderListed(Lines, csWebUIMp3EncoderName);
         FHasH264Encoder := IsEncoderListed(Lines, csWebUIH264EncoderName);
         FHasAacEncoder := IsEncoderListed(Lines, csWebUIAacEncoderName);
+        FHasVp9Encoder := IsEncoderListed(Lines, csWebUIVp9EncoderName);
+        FHasOpusEncoder := IsEncoderListed(Lines, csWebUIOpusEncoderName);
       finally
         Lines.Free;
       end;
@@ -795,6 +841,7 @@ begin
       ' install ffmpeg again.', [FPath, FVersion, FailureText]);
     FVideoUnavailableText := StringReplace(FMp3UnavailableText, 'MP3 files',
       'videos', []);
+    FTransparentVideoUnavailableText := FVideoUnavailableText;
     exit;
   end;
   if not FHasMp3Encoder then
@@ -830,7 +877,7 @@ begin
       SetLength(FailureText, Length(FailureText) - 1);
     if FailureText <> '' then
     begin
-      FVideoUnavailableText := Format('Video Enlarge needs the program' +
+      FVideoUnavailableText := Format('Videos need the program' +
         ' ffprobe, which comes with ffmpeg, but %s could not be used: %s.' +
         ' Install ffmpeg with its ffprobe (the system''s ffmpeg package has' +
         ' both), then start this program again.', [FProbePath,
@@ -838,6 +885,14 @@ begin
       FProbePath := '';
     end;
   end;
+  if FVideoUnavailableText <> '' then
+    FTransparentVideoUnavailableText := FVideoUnavailableText
+  else if not FHasVp9Encoder then
+    FTransparentVideoUnavailableText := MissingEncoderText('videos with' +
+      ' transparency', 'the VP9 encoder', csWebUIVp9EncoderName)
+  else if not FHasOpusEncoder then
+    FTransparentVideoUnavailableText := MissingEncoderText('the sound of' +
+      ' videos with transparency', 'the Opus encoder', csWebUIOpusEncoderName);
 end;
 
 function TWebUIFfmpeg.MissingEncoderText(const Things, EncoderWords,
@@ -857,15 +912,21 @@ end;
 function TWebUIFfmpeg.StartLine(): string;
 begin
   if not IsAvailable() then
-    Exit('ffmpeg:            cannot be used; Save as MP3 and Video Enlarge' +
-      ' are off. ' + FUnavailableText);
+    Exit('ffmpeg:            cannot be used; Save as MP3 and the videos of' +
+      ' Image Enlarge and Cut Out are off. ' + FUnavailableText);
   Result := Format('ffmpeg:            %s (version %s)', [FPath, FVersion]);
   if FHasMp3Encoder then Result := Result + ', MP3 encoder ' +
     csWebUIMp3EncoderName
   else Result := Result + '; Save as MP3 is off. ' + FMp3UnavailableText;
   if FVideoUnavailableText = '' then Result := Result + ', H.264 encoder ' +
     csWebUIH264EncoderName + ', ffprobe ' + FProbePath
-  else Result := Result + '; Video Enlarge is off. ' + FVideoUnavailableText;
+  else Result := Result + '; the videos of Image Enlarge and Cut Out are off. '
+    + FVideoUnavailableText;
+  if FTransparentVideoUnavailableText = '' then Result := Result +
+    ', VP9 encoder ' + csWebUIVp9EncoderName + ', Opus encoder ' +
+    csWebUIOpusEncoderName
+  else if FVideoUnavailableText = '' then Result := Result + '; Cut Out makes'
+    + ' no videos with transparency. ' + FTransparentVideoUnavailableText;
 end;
 
 function TWebUIFfmpeg.StatusJSON(): TJSONObject;
@@ -886,6 +947,8 @@ begin
   Result.Add('ffprobe_path', TextOrNull(FProbePath));
   Result.Add('video_encoder', FHasH264Encoder);
   Result.Add('video_unavailable_text', TextOrNull(FVideoUnavailableText));
+  Result.Add('transparent_video_unavailable_text',
+    TextOrNull(FTransparentVideoUnavailableText));
 end;
 
 { TWebUIFfmpegFeature }

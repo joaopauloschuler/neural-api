@@ -21,17 +21,26 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 Coded by Claude (AI).
 *)
 
-// uwebuivideo -- videos through ffmpeg, and Video Enlarge:
+// uwebuivideo -- videos through ffmpeg: Video Enlarge and Video Cut Out:
 //   TWebUIVideoProber      ffprobe on a video the page sent: its facts
-//                          (TWebUIVideoInfo) and the limits of the feature;
+//                          (TWebUIVideoInfo) and the limits of the features;
 //   TWebUIVideoFrameLoop   the frame loop: one ffmpeg decodes the video to raw
 //                          RGB frames on its stdout, the caller's routine
-//                          turns each frame into frames it writes, a second
-//                          ffmpeg encodes them from its stdin into an H.264
-//                          MP4 with the video's sound; no frame touches the disk;
+//                          turns each frame into frames it writes, one more
+//                          ffmpeg per output encodes them from its stdin (an
+//                          H.264 MP4; a VP9 WebM with alpha from RGBA frames)
+//                          with the video's sound; no frame touches the disk;
+//   TWebUIVideoSourceJob   what both video jobs share: probe, frame loop,
+//                          "Frame N of M", poster, the facts of the result;
 //   TWebUIVideoUpscaleJob  the Image Enlarge model of the slot on each frame;
+//   TWebUIVideoCutoutJob   the Cut Out model (RVM) on each frame, its recurrent
+//                          state carried from frame to frame, over a plain
+//                          colour, and a WebM with transparency when ffmpeg can;
+//   TWebUIVideoSourceFeature the request check both routes share;
 //   TWebUIVideoUpscaleFeature POST /api/upscale/video {"upload", "name"?,
-//                          "model"?}: an upload of POST /api/uploads/video.
+//                          "model"?}: an upload of POST /api/uploads/video;
+//   TWebUIVideoCutoutFeature POST /api/cutout/video {"upload", "name"?,
+//                          "model"?, "background"?}.
 // The upload is hostile input: every run on it fixes the demuxer (mov), takes
 // the local file system only and gets paths the server made
 // (docs/SECURITY.md "The program ffmpeg").
@@ -42,11 +51,16 @@ interface
 
 uses
   Classes, SysUtils, fpjson, neuralvolume, uwebuijobs, uwebuicheckpoints,
-  uwebuioutputs, uwebuiuploads, uwebuiffmpeg, uwebuiupscale;
+  uwebuioutputs, uwebuiuploads, uwebuiffmpeg, uwebuiupscale, uwebuicutout;
 
 const
   csWebUIVideoUpscalePath = '/api/upscale/video';
   csWebUIVideoUpscaleKind = 'video_upscale';
+  csWebUIVideoCutoutPath = '/api/cutout/video';
+  csWebUIVideoCutoutKind = 'video_cutout';
+  // The output kinds of the video jobs (csWebUIMaxActiveVideoJobs counts them all).
+  csWebUIVideoJobKinds: array[0..1] of string = (csWebUIVideoUpscaleKind,
+    csWebUIVideoCutoutKind);
   // ffprobe reads the container's index only: seconds even for 512 MiB.
   csWebUIVideoProbeTimeLimitMs = 60 * 1000;
   // ffprobe's JSON kept: far above the few KB of a usual video; more is refused.
@@ -56,7 +70,7 @@ const
   csWebUIVideoStepTimeLimitMs = 300 * 1000;
   // A frame rate within this share of the container's average is fixed.
   csWebUIVideoFrameRateTolerance = 0.01;
-  // Video jobs queued or running at once: each holds its upload (up to
+  // Video jobs of both kinds queued or running at once: each holds its upload (up to
   // csWebUIMaxUploadVideoBytes) on disk until it ends.
   csWebUIMaxActiveVideoJobs = 2;
 
@@ -82,20 +96,25 @@ type
     property Ffmpeg: TWebUIFfmpeg read FFfmpeg;
   end;
 
-  // One video in, one H.264 MP4 out: Start, then ReadFrame and WriteFrame as
-  // the routine needs (any number of frames out per frame in), then Finish.
-  // Freed before Finish (Stop, a failure), it ends both ffmpeg runs.
+  // One video in, an H.264 MP4 out (and the files AddOutput adds): Start, then
+  // ReadFrame and WriteFrame as the routine needs (any number of frames out
+  // per frame in), then Finish. Freed before Finish (Stop, a failure), it ends
+  // every ffmpeg run.
   TWebUIVideoFrameLoop = class(TObject)
   private
     FFfmpeg: TWebUIFfmpeg;
-    FVideoFileName, FOutFileName: string;
+    FVideoFileName: string;
     FInfo: TWebUIVideoInfo;
     FOutWidth, FOutHeight: integer;
-    FDecoder, FEncoder: TWebUIFfmpegRun;
+    FDecoder: TWebUIFfmpegRun;
+    // One per output, in AddOutput order; [0] is the constructor's MP4.
+    FEncoders: array of TWebUIFfmpegRun;
+    FEncodings: array of TWebUIVideoEncoding;
+    FOutFileNames: array of string;
     FInBytes, FOutBytes: array of byte;
     FFramesRead, FFramesWritten, FMaxFrames: integer;
     FStopCheck: TWebUIStopCheck;
-    // Between two pipe steps: reads both stderr streams, applies the time
+    // Between two pipe steps: reads every stderr stream, applies the time
     // limits; raises EWebUIJobCancelled when StopCheck says so.
     procedure WaitStep();
     procedure RestartTimeLimits();
@@ -103,64 +122,172 @@ type
     // EWebUIOutputError with Text.
     procedure Fail(const Text: string);
   public
-    // The frame rate of the MP4 ("N/D"); the video's unless changed before
-    // Start (V4: more frames per second).
+    // The frame rate of the outputs ("N/D"); the video's unless changed
+    // before Start (V4: more frames per second).
     OutFrameRate: string;
-    // VideoFileName: probed into AInfo; frames out are AOutWidth x AOutHeight.
+    // VideoFileName: probed into AInfo; frames out are AOutWidth x AOutHeight;
+    // OutFileName: the H.264 MP4 (output 0).
     constructor Create(AFfmpeg: TWebUIFfmpeg; const VideoFileName: string;
       const AInfo: TWebUIVideoInfo; AOutWidth, AOutHeight, AMaxFrames: integer;
       const OutFileName: string; AStopCheck: TWebUIStopCheck);
     destructor Destroy; override;
-    // Starts both runs; raises EWebUIOutputError with the sentence.
+    // Before Start: one more file of Encoding, of the same size and frame rate
+    // and with the sound; the result is its OutputPos for WriteFrame.
+    function AddOutput(Encoding: TWebUIVideoEncoding;
+      const OutFileName: string): integer;
+    // Starts every run; raises EWebUIOutputError with the sentence.
     procedure Start();
     // The next frame into Frame (W, H, 3 of 0..255); false after the last.
     function ReadFrame(Frame: TNNetVolume): boolean;
-    // Frame (AOutWidth, AOutHeight, 3 of 0..255, rounded and clamped) to the MP4.
-    procedure WriteFrame(Frame: TNNetVolume);
-    // Ends the encode; raises EWebUIOutputError unless the MP4 was written.
+    // Frame (AOutWidth, AOutHeight, 3 or 4 by the output's encoding, of
+    // 0..255, rounded and clamped) to output OutputPos.
+    procedure WriteFrame(Frame: TNNetVolume; OutputPos: integer = 0);
+    // Ends every encode; raises EWebUIOutputError unless each file was written.
     procedure Finish();
     property FramesRead: integer read FFramesRead;
+    // The frames written to output 0.
     property FramesWritten: integer read FFramesWritten;
   end;
 
-  // Enlarges every frame of a video upload with the Image Enlarge model.
-  TWebUIVideoUpscaleJob = class(TWebUIImageSourceJob)
+  // A job over every frame of a video upload: probes it, starts the frame loop
+  // to an MP4 (and AddOutputs' files), writes the frame ConvertFrame gives for
+  // each frame (the first also as the poster), then fills the result's facts.
+  TWebUIVideoSourceJob = class(TWebUIImageSourceJob)
   private
-    procedure TileStep(TileIndex, TileCount: integer);
+    FVideo: TWebUIVideoInfo;
+    FLoop: TWebUIVideoFrameLoop;
     function IsStopRequested(): boolean;
   protected
-    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
-      override;
+    // The phase while the frames run: 'Enlarging the frames'.
+    FFramesPhaseText: string;
+    // With the model loaded and the video probed: prepares the session for
+    // AVideo's frames and gives the size of the frames out.
+    procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+      const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer);
+      virtual; abstract;
+    // Before the loop starts: more outputs (Loop.AddOutput); none by default.
+    procedure AddOutputs(); virtual;
+    // Frame (W, H, 3 of 0..255) -> the MP4's frame, which the job keeps; it
+    // writes the frames of the other outputs itself.
+    function ConvertFrame(Frame: TNNetVolume): TNNetVolume; virtual; abstract;
+    // After the frames, also after a Stop or a failure (default: nothing).
+    procedure EndFrames(); virtual;
+    // The job's own facts of the result (after the common ones).
+    procedure AddVideoInfo(Info: TJSONObject); virtual;
     procedure Generate(Loaded: TWebUILoadedCheckpoint; const FileName: string;
       Info: TJSONObject); override;
-    function GenerateFailureText(const Reason: string): string; override;
+    property Loop: TWebUIVideoFrameLoop read FLoop;
   public
     // Not owned; set before the job is submitted.
     Prober: TWebUIVideoProber;
+    constructor Create(const AKind, ATitle: string;
+      ACheckpointClass: TWebUIOwningCheckpointClass;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer);
+  end;
+
+  // Enlarges every frame of a video upload with the Image Enlarge model.
+  TWebUIVideoUpscaleJob = class(TWebUIVideoSourceJob)
+  private
+    FUpscaler: TWebUIUpscaler;    // the session; not owned
+    FEnlarged: TNNetVolume;       // the last enlarged frame
+    procedure TileStep(TileIndex, TileCount: integer);
+  protected
+    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
+      override;
+    procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+      const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer); override;
+    function ConvertFrame(Frame: TNNetVolume): TNNetVolume; override;
+    procedure EndFrames(); override;
+    procedure AddVideoInfo(Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
     constructor CreateForSource(const ATitle: string;
       ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
       AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
       ASettings: TJSONObject; AStepDelayMs: integer); override;
   end;
 
-  // POST /api/upscale/video. The catalogue, the stores and the prober are not owned.
-  TWebUIVideoUpscaleFeature = class(TWebUIGenerateFeature)
+  // Cuts the subject out of every frame of a video upload with the Cut Out
+  // model, its recurrent state carried across the frames of this one video:
+  // an MP4 over the colour Settings.background, and with Settings.transparent
+  // a WebM (VP9 with alpha) companion "transparent".
+  TWebUIVideoCutoutJob = class(TWebUIVideoSourceJob)
   private
+    FMatter: TWebUIRVMMatter;     // the session; not owned
+    FBackground: TWebUICutoutBackground;
+    FIsTransparent: boolean;
+    FTransparentOutputPos: integer;
+    FCutWidth, FCutHeight: integer;   // the result's even size
+    FCutFrame, FCutoutImage, FComposed: TNNetVolume;
+  protected
+    function CreateSession(const Local: TWebUICheckpointLocal): TObject;
+      override;
+    procedure PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+      const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer); override;
+    procedure AddOutputs(); override;
+    function ConvertFrame(Frame: TNNetVolume): TNNetVolume; override;
+    procedure EndFrames(); override;
+    procedure AddVideoInfo(Info: TJSONObject); override;
+    function GenerateFailureText(const Reason: string): string; override;
+  public
+    constructor CreateForSource(const ATitle: string;
+      ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+      AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+      ASettings: TJSONObject; AStepDelayMs: integer); override;
+    destructor Destroy; override;
+  end;
+
+  // POST <Endpoint> {"upload", "name"?, "model"?} of a video job of Task:
+  // ffmpeg, the model, the bound on video jobs, CheckOwnFields, then the
+  // upload. The catalogue, the stores and the prober are not owned.
+  TWebUIVideoSourceFeature = class(TWebUIGenerateFeature)
+  protected
     FUploads: TWebUIUploadStore;
     FProber: TWebUIVideoProber;
-  protected
+    FJobClass: TWebUIImageSourceJobClass;
+    FTask, FModelWord, FActionWord, FButtonName, FTitlePrefix: string;
+    // The feature's own request fields into Settings; true: accepted.
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; virtual;
     function CheckRequest(RequestObject: TJSONObject;
       out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
       out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
     function CreateJob(Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; override;
+    procedure Submitted(); override;
+  public
+    // ModelWord names the model in refusals ('image enlarge model'); ActionWord
+    // and ButtonName are the source sentences' ('enlarge', 'Enlarge video').
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+      AProber: TWebUIVideoProber; AJobClass: TWebUIImageSourceJobClass;
+      const AEndpoint, ATask, AModelWord, AActionWord, AButtonName,
+      ATitlePrefix: string);
+  end;
+
+  // POST /api/upscale/video.
+  TWebUIVideoUpscaleFeature = class(TWebUIVideoSourceFeature)
   public
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
       AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
       AProber: TWebUIVideoProber);
   end;
 
-// '' when Video Enlarge can run with Ffmpeg, else the sentence of the refusal.
+  // POST /api/cutout/video: "background" one of csWebUICutoutBackgrounds'
+  // names (default the first).
+  TWebUIVideoCutoutFeature = class(TWebUIVideoSourceFeature)
+  protected
+    function CheckOwnFields(RequestObject, Settings: TJSONObject;
+      out Status: integer; out ErrorCode, ErrorText: string): boolean; override;
+  public
+    constructor Create(ACatalogue: TWebUICheckpointCatalogue;
+      AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+      AProber: TWebUIVideoProber);
+  end;
+
+// '' when videos can be read and made with Ffmpeg, else the sentence of the refusal.
 function VideoUnavailableText(Ffmpeg: TWebUIFfmpeg): string;
 // "N/D" of Info's frame rate.
 function VideoFrameRateText(const Info: TWebUIVideoInfo): string;
@@ -170,13 +297,30 @@ function IsVideoSoundCopied(const AudioCodec: string): boolean;
 implementation
 
 uses
-  Math, jsonparser, neuraldatasets, uwebuihttp;
+  Math, syncobjs, jsonparser, neuraldatasets, uwebuihttp;
+
+var
+  // The bound on video jobs of both kinds: a start counts from its check to
+  // its submit (VideoStartsReserved), so two requests cannot both pass.
+  VideoStartLock: TCriticalSection;
+  VideoStartsReserved: integer = 0;
+
+procedure ReleaseVideoStart();
+begin
+  VideoStartLock.Enter;
+  try
+    Dec(VideoStartsReserved);
+  finally
+    VideoStartLock.Leave;
+  end;
+end;
 
 const
   csVideoDamagedAdvice = ' Choose another file, or save this video again.';
   csVideoDamagedText = 'This video file is damaged or incomplete, so this' +
     ' program cannot read it.' + csVideoDamagedAdvice;
   csWriteAdvice = ' Try again; if it fails again, choose another video.';
+  csNotMadeText = 'The new video was not made';
 
 function VideoUnavailableText(Ffmpeg: TWebUIFfmpeg): string;
 begin
@@ -491,8 +635,8 @@ begin
   if (Info.Width > MaxSide) or (Info.Height > MaxSide) or
     (int64(Info.Width) * Info.Height > MaxPixels) then
     RefuseUpload('video_too_large', Format('This video is %s × %s pixels;' +
-      ' Video Enlarge takes frames of at most %s pixels a side and %s pixels in' +
-      ' all, as Image Enlarge does for a picture. Choose a smaller video.',
+      ' this program takes video frames of at most %s pixels a side and %s' +
+      ' pixels in all, as it does for a picture. Choose a smaller video.',
       [GroupedNumber(Info.Width), GroupedNumber(Info.Height),
       GroupedNumber(MaxSide), GroupedNumber(MaxPixels)]));
   if Info.FrameCount <= 0 then
@@ -505,12 +649,12 @@ begin
       csVideoDamagedAdvice);
   if Info.DurationSeconds > MaxSeconds then
     RefuseUpload('video_too_long', Format('This video is longer than %s;' +
-      ' Video Enlarge takes at most that. Choose a shorter video, or cut this' +
-      ' one first.', [SpokenDuration(MaxSeconds)]));
+      ' this program takes videos of at most that. Choose a shorter video, or' +
+      ' cut this one first.', [SpokenDuration(MaxSeconds)]));
   if Info.FrameCount > MaxFrames then
     RefuseUpload('video_too_many_frames', Format('This video has more than' +
-      ' %s frames, the most Video Enlarge takes (each frame is enlarged as one' +
-      ' picture). Choose a shorter video, or cut this one first.',
+      ' %s frames, the most this program takes (each frame is one picture''s' +
+      ' work). Choose a shorter video, or cut this one first.',
       [GroupedNumber(MaxFrames)]));
 end;
 
@@ -528,41 +672,61 @@ begin
   FOutWidth := AOutWidth;
   FOutHeight := AOutHeight;
   FMaxFrames := AMaxFrames;
-  FOutFileName := OutFileName;
   FStopCheck := AStopCheck;
   OutFrameRate := VideoFrameRateText(FInfo);
+  AddOutput(wveH264Mp4, OutFileName);
 end;
 
 destructor TWebUIVideoFrameLoop.Destroy;
+var
+  OutputPos: integer;
 begin
-  FEncoder.Free;
+  for OutputPos := 0 to High(FEncoders) do FEncoders[OutputPos].Free;
   FDecoder.Free;
   inherited Destroy;
 end;
 
+function TWebUIVideoFrameLoop.AddOutput(Encoding: TWebUIVideoEncoding;
+  const OutFileName: string): integer;
+begin
+  Result := Length(FEncodings);
+  SetLength(FEncodings, Result + 1);
+  SetLength(FOutFileNames, Result + 1);
+  SetLength(FEncoders, Result + 1);
+  FEncodings[Result] := Encoding;
+  FOutFileNames[Result] := OutFileName;
+  FEncoders[Result] := nil;
+end;
+
 procedure TWebUIVideoFrameLoop.Start();
 var
-  FailureText: string;
+  FailureText, SoundSeconds: string;
+  OutputPos: integer;
 begin
   SetLength(FInBytes, FInfo.Width * FInfo.Height * 3);
-  SetLength(FOutBytes, FOutWidth * FOutHeight * 3);
+  SetLength(FOutBytes, FOutWidth * FOutHeight * 4);
   // One frame more than the limit: a video longer than probed is refused.
   FDecoder := TWebUIFfmpegRun.Create(FFfmpeg.Path, FfmpegRawFramesOutArguments(
     FVideoFileName, FInfo.VideoStreamIndex, VideoFrameRateText(FInfo),
     FInfo.Width, FInfo.Height, FMaxFrames + 1), csWebUIVideoStepTimeLimitMs);
   FDecoder.StopCheck := FStopCheck;
-  FEncoder := TWebUIFfmpegRun.Create(FFfmpeg.Path,
-    FfmpegH264FromRawFramesArguments(FOutWidth, FOutHeight, OutFrameRate,
-    IntToStr(FInfo.SampleAspectNum) + '/' + IntToStr(FInfo.SampleAspectDen),
-    FVideoFileName, IntToStr(int64(FInfo.FrameCount) * FInfo.FrameRateDen *
-    1000000 div FInfo.FrameRateNum) + 'us',
-    FInfo.AudioStreamIndex, IsVideoSoundCopied(FInfo.AudioCodec),
-    FOutFileName), csWebUIVideoStepTimeLimitMs);
-  FEncoder.StopCheck := FStopCheck;
+  SoundSeconds := IntToStr(int64(FInfo.FrameCount) * FInfo.FrameRateDen *
+    1000000 div FInfo.FrameRateNum) + 'us';
+  for OutputPos := 0 to High(FEncoders) do
+  begin
+    FEncoders[OutputPos] := TWebUIFfmpegRun.Create(FFfmpeg.Path,
+      FfmpegVideoFromRawFramesArguments(FEncodings[OutputPos], FOutWidth,
+      FOutHeight, OutFrameRate, IntToStr(FInfo.SampleAspectNum) + '/' +
+      IntToStr(FInfo.SampleAspectDen), FVideoFileName, SoundSeconds,
+      FInfo.AudioStreamIndex, IsVideoSoundCopied(FInfo.AudioCodec),
+      FOutFileNames[OutputPos]), csWebUIVideoStepTimeLimitMs);
+    FEncoders[OutputPos].StopCheck := FStopCheck;
+  end;
   if not FDecoder.Start('The video could not be read', csVideoDamagedAdvice,
     FailureText) then Fail(FailureText);
-  if not FEncoder.Start('The enlarged video was not made', csWriteAdvice,
-    FailureText) then Fail(FailureText);
+  for OutputPos := 0 to High(FEncoders) do
+    if not FEncoders[OutputPos].Start(csNotMadeText, csWriteAdvice,
+      FailureText) then Fail(FailureText);
 end;
 
 procedure TWebUIVideoFrameLoop.Fail(const Text: string);
@@ -573,17 +737,22 @@ begin
 end;
 
 procedure TWebUIVideoFrameLoop.RestartTimeLimits();
+var
+  OutputPos: integer;
 begin
   FDecoder.RestartTimeLimit();
-  FEncoder.RestartTimeLimit();
+  for OutputPos := 0 to High(FEncoders) do
+    FEncoders[OutputPos].RestartTimeLimit();
 end;
 
 procedure TWebUIVideoFrameLoop.WaitStep();
+var
+  OutputPos: integer;
 begin
   if Assigned(FStopCheck) and FStopCheck() then
     raise EWebUIJobCancelled.Create('cancelled');
   FDecoder.Service();
-  FEncoder.Service();
+  for OutputPos := 0 to High(FEncoders) do FEncoders[OutputPos].Service();
   Sleep(1);
 end;
 
@@ -616,7 +785,7 @@ begin
   Inc(FFramesRead);
   if FFramesRead > FMaxFrames then
     raise EWebUIOutputError.Create(Format('This video has more than %s frames,' +
-      ' more than its index said and more than Video Enlarge takes. Choose a' +
+      ' more than its index said and more than this program takes. Choose a' +
       ' shorter video, or cut this one first.', [GroupedNumber(FMaxFrames)]));
   Frame.ReSize(FInfo.Width, FInfo.Height, 3);
   for BytePos := 0 to ByteCount - 1 do
@@ -624,49 +793,161 @@ begin
   Result := true;
 end;
 
-procedure TWebUIVideoFrameLoop.WriteFrame(Frame: TNNetVolume);
+procedure TWebUIVideoFrameLoop.WriteFrame(Frame: TNNetVolume;
+  OutputPos: integer);
 var
-  ByteCount, WriteCount, BytePos: integer;
+  Depth, ByteCount, WriteCount, BytePos: integer;
+  Encoder: TWebUIFfmpegRun;
   FailureText: string;
 begin
-  ByteCount := Length(FOutBytes);
+  Depth := VideoEncodingDepth(FEncodings[OutputPos]);
+  Encoder := FEncoders[OutputPos];
+  ByteCount := FOutWidth * FOutHeight * Depth;
   if (Frame.SizeX <> FOutWidth) or (Frame.SizeY <> FOutHeight) or
-    (Frame.Depth <> 3) then
-    raise Exception.CreateFmt('a frame of %d x %d x %d instead of %d x %d x 3',
-      [Frame.SizeX, Frame.SizeY, Frame.Depth, FOutWidth, FOutHeight]);
+    (Frame.Depth <> Depth) then
+    raise Exception.CreateFmt('a frame of %d x %d x %d instead of %d x %d x %d',
+      [Frame.SizeX, Frame.SizeY, Frame.Depth, FOutWidth, FOutHeight, Depth]);
   for BytePos := 0 to ByteCount - 1 do
     FOutBytes[BytePos] := EnsureRange(Round(Frame.FData[BytePos]), 0, 255);
   BytePos := 0;
   RestartTimeLimits();
   while BytePos < ByteCount do
   begin
-    WriteCount := FEncoder.WriteStdin(FOutBytes[BytePos], ByteCount - BytePos);
+    WriteCount := Encoder.WriteStdin(FOutBytes[BytePos], ByteCount - BytePos);
     if WriteCount > 0 then Inc(BytePos, WriteCount)
     else if WriteCount < 0 then
     begin
       // The encoder no longer reads: its own sentence says why.
-      FEncoder.CloseStdin();
-      if not FEncoder.Wait('The enlarged video was not made', csWriteAdvice,
-        FailureText) then Fail(FailureText);
-      Fail('The enlarged video was not made: ffmpeg stopped taking frames.' +
-        csWriteAdvice);
+      Encoder.CloseStdin();
+      if not Encoder.Wait(csNotMadeText, csWriteAdvice, FailureText) then
+        Fail(FailureText);
+      Fail(csNotMadeText + ': ffmpeg stopped taking frames.' + csWriteAdvice);
     end
     else WaitStep();
   end;
-  Inc(FFramesWritten);
+  if OutputPos = 0 then Inc(FFramesWritten);
 end;
 
 procedure TWebUIVideoFrameLoop.Finish();
 var
   FailureText: string;
+  OutputPos: integer;
 begin
-  FEncoder.CloseStdin();
-  RestartTimeLimits();
-  if not FEncoder.Wait('The enlarged video was not made', csWriteAdvice,
-    FailureText) then Fail(FailureText);
-  if FileByteSize(FOutFileName) <= 0 then
-    Fail('The enlarged video was not made: ffmpeg ended without writing it.' +
-      csWriteAdvice);
+  for OutputPos := 0 to High(FEncoders) do FEncoders[OutputPos].CloseStdin();
+  for OutputPos := 0 to High(FEncoders) do
+  begin
+    RestartTimeLimits();
+    if not FEncoders[OutputPos].Wait(csNotMadeText, csWriteAdvice,
+      FailureText) then Fail(FailureText);
+    if FileByteSize(FOutFileNames[OutputPos]) <= 0 then
+      Fail(csNotMadeText + ': ffmpeg ended without writing it.' +
+        csWriteAdvice);
+  end;
+end;
+
+{ TWebUIVideoSourceJob }
+
+constructor TWebUIVideoSourceJob.Create(const AKind, ATitle: string;
+  ACheckpointClass: TWebUIOwningCheckpointClass;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  inherited Create(AKind, ATitle, ACheckpointClass, ACatalogue, ASlot, AStore,
+    AEntry, ASettings, AStepDelayMs, false, 'mp4');
+  AddCompanion('poster', 'poster.png');
+  FSmallerText := 'Choose a smaller video.';
+end;
+
+function TWebUIVideoSourceJob.IsStopRequested(): boolean;
+begin
+  Result := CancelRequested;
+end;
+
+procedure TWebUIVideoSourceJob.AddOutputs();
+begin
+end;
+
+procedure TWebUIVideoSourceJob.EndFrames();
+begin
+end;
+
+procedure TWebUIVideoSourceJob.AddVideoInfo(Info: TJSONObject);
+begin
+end;
+
+procedure TWebUIVideoSourceJob.Generate(Loaded: TWebUILoadedCheckpoint;
+  const FileName: string; Info: TJSONObject);
+var
+  Frame, OutFrame: TNNetVolume;
+  StartTick, LoopStartTick: QWord;
+  FrameCount, OutWidth, OutHeight: integer;
+begin
+  StartTick := GetTickCount64();
+  AddPhase('Reading the video');
+  ReportStep(-1, 0, 0, 'Reading the video');
+  if not FileExists(SourceFile.FileName) then
+    raise EWebUIOutputError.Create(UploadNotHereText(wukVideo));
+  try
+    Prober.Probe(SourceFile.FileName, FVideo, @IsStopRequested);
+  except
+    on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
+  end;
+  PrepareVideo(Loaded, FVideo, OutWidth, OutHeight);
+  FLoop := TWebUIVideoFrameLoop.Create(Prober.Ffmpeg, SourceFile.FileName,
+    FVideo, OutWidth, OutHeight, Prober.MaxFrames, FileName, @IsStopRequested);
+  Frame := TNNetVolume.Create;
+  try
+    try
+      AddOutputs();
+      FLoop.Start();
+      AddPhase(FFramesPhaseText);
+      // The ETA counts the frames only.
+      RestartGeneratingClock();
+      LoopStartTick := GetTickCount64();
+      FrameCount := FVideo.FrameCount;
+      while FLoop.ReadFrame(Frame) do
+      begin
+        // The index may count a frame more or less than the decoder gives.
+        FrameCount := Max(FrameCount, FLoop.FramesRead);
+        ReportStep((FLoop.FramesRead - 1) / FrameCount, FLoop.FramesRead,
+          FrameCount, Format('Frame %d of %d', [FLoop.FramesRead, FrameCount]));
+        OutFrame := ConvertFrame(Frame);
+        if FLoop.FramesRead = 1 then
+          SaveImageFromVolumeIntoPNGFile(OutFrame, CompanionTempName('poster.png'));
+        FLoop.WriteFrame(OutFrame);
+      end;
+    finally
+      EndFrames();
+    end;
+    if FLoop.FramesRead = 0 then
+      raise EWebUIOutputError.Create('This video holds no frames.' +
+        csVideoDamagedAdvice);
+    AddPhase('Finishing the video');
+    ReportProgress(1, FLoop.FramesRead, FLoop.FramesRead, 'Finishing the video');
+    FLoop.Finish();
+    Info.Add('frames', FLoop.FramesRead);
+    Info.Add('input_width', FVideo.Width);
+    Info.Add('input_height', FVideo.Height);
+    Info.Add('width', OutWidth);
+    Info.Add('height', OutHeight);
+    Info.Add('frame_rate', VideoFrameRateText(FVideo));
+    Info.Add('frame_rate_value', RoundedNumberJSON(FVideo.FrameRateNum /
+      FVideo.FrameRateDen, 3));
+    Info.Add('duration_seconds', RoundedNumberJSON(FLoop.FramesRead *
+      FVideo.FrameRateDen / FVideo.FrameRateNum, 3));
+    if not FVideo.HasAudio then Info.Add('sound', 'none')
+    else if IsVideoSoundCopied(FVideo.AudioCodec) then Info.Add('sound', 'copied')
+    else Info.Add('sound', 'aac');
+    Info.Add('bytes', TJSONInt64Number.Create(FileByteSize(FileName)));
+    AddVideoInfo(Info);
+    Info.Add('seconds_per_frame', RoundedNumberJSON((GetTickCount64() -
+      LoopStartTick) / 1000 / FLoop.FramesRead, 3));
+    Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
+  finally
+    Frame.Free;
+    FreeAndNil(FLoop);
+  end;
 end;
 
 { TWebUIVideoUpscaleJob }
@@ -677,10 +958,9 @@ constructor TWebUIVideoUpscaleJob.CreateForSource(const ATitle: string;
   ASettings: TJSONObject; AStepDelayMs: integer);
 begin
   inherited Create(csWebUIVideoUpscaleKind, ATitle, TWebUIUpscaleCheckpoint,
-    ACatalogue, ASlot, AStore, AEntry, ASettings, AStepDelayMs, false, 'mp4');
-  AddCompanion('poster', 'poster.png');
+    ACatalogue, ASlot, AStore, AEntry, ASettings, AStepDelayMs);
   FDoingText := 'enlarging the video';
-  FSmallerText := 'Choose a smaller video.';
+  FFramesPhaseText := 'Enlarging the frames';
 end;
 
 function TWebUIVideoUpscaleJob.CreateSession(
@@ -689,91 +969,34 @@ begin
   Result := CreateUpscaleSession(Local);
 end;
 
-function TWebUIVideoUpscaleJob.IsStopRequested(): boolean;
-begin
-  Result := CancelRequested;
-end;
-
 procedure TWebUIVideoUpscaleJob.TileStep(TileIndex, TileCount: integer);
 begin
   CheckCancelled();
 end;
 
-procedure TWebUIVideoUpscaleJob.Generate(Loaded: TWebUILoadedCheckpoint;
-  const FileName: string; Info: TJSONObject);
-var
-  Upscaler: TWebUIUpscaler;
-  Video: TWebUIVideoInfo;
-  Loop: TWebUIVideoFrameLoop;
-  Frame, Enlarged: TNNetVolume;
-  StartTick, LoopStartTick: QWord;
-  FrameCount: integer;
+procedure TWebUIVideoUpscaleJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+  const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer);
 begin
-  StartTick := GetTickCount64();
-  Upscaler := (Loaded as TWebUIUpscaleCheckpoint).Session;
-  AddPhase('Reading the video');
-  ReportStep(-1, 0, 0, 'Reading the video');
-  if not FileExists(SourceFile.FileName) then
-    raise EWebUIOutputError.Create(UploadNotHereText(wukVideo));
-  try
-    Prober.Probe(SourceFile.FileName, Video, @IsStopRequested);
-  except
-    on E: EWebUIUploadRefused do raise EWebUIOutputError.Create(E.Message);
-  end;
-  Loop := TWebUIVideoFrameLoop.Create(Prober.Ffmpeg, SourceFile.FileName, Video,
-    Video.Width * Upscaler.Scale(), Video.Height * Upscaler.Scale(),
-    Prober.MaxFrames, FileName, @IsStopRequested);
-  Frame := TNNetVolume.Create;
-  try
-    Loop.Start();
-    AddPhase('Enlarging the frames');
-    // The ETA counts the frames only.
-    RestartGeneratingClock();
-    LoopStartTick := GetTickCount64();
-    FrameCount := Video.FrameCount;
-    while Loop.ReadFrame(Frame) do
-    begin
-      // The index may count a frame more or less than the decoder gives.
-      FrameCount := Max(FrameCount, Loop.FramesRead);
-      ReportStep((Loop.FramesRead - 1) / FrameCount, Loop.FramesRead,
-        FrameCount, Format('Frame %d of %d', [Loop.FramesRead, FrameCount]));
-      Enlarged := Upscaler.Upscale(Frame, @TileStep);
-      try
-        if Loop.FramesRead = 1 then
-          SaveImageFromVolumeIntoPNGFile(Enlarged, CompanionTempName('poster.png'));
-        Loop.WriteFrame(Enlarged);
-      finally
-        Enlarged.Free;
-      end;
-    end;
-    if Loop.FramesRead = 0 then
-      raise EWebUIOutputError.Create('This video holds no frames.' +
-        csVideoDamagedAdvice);
-    AddPhase('Finishing the video');
-    ReportProgress(1, Loop.FramesRead, Loop.FramesRead, 'Finishing the video');
-    Loop.Finish();
-    Info.Add('frames', Loop.FramesRead);
-    Info.Add('input_width', Video.Width);
-    Info.Add('input_height', Video.Height);
-    Info.Add('width', Video.Width * Upscaler.Scale());
-    Info.Add('height', Video.Height * Upscaler.Scale());
-    Info.Add('scale', Upscaler.Scale());
-    Info.Add('frame_rate', VideoFrameRateText(Video));
-    Info.Add('frame_rate_value', RoundedNumberJSON(Video.FrameRateNum /
-      Video.FrameRateDen, 3));
-    Info.Add('duration_seconds', RoundedNumberJSON(Loop.FramesRead *
-      Video.FrameRateDen / Video.FrameRateNum, 3));
-    if not Video.HasAudio then Info.Add('sound', 'none')
-    else if IsVideoSoundCopied(Video.AudioCodec) then Info.Add('sound', 'copied')
-    else Info.Add('sound', 'aac');
-    Info.Add('bytes', TJSONInt64Number.Create(FileByteSize(FileName)));
-    Info.Add('seconds_per_frame', RoundedNumberJSON((GetTickCount64() -
-      LoopStartTick) / 1000 / Loop.FramesRead, 3));
-    Info.Add('elapsed_seconds', (GetTickCount64() - StartTick) / 1000);
-  finally
-    Frame.Free;
-    Loop.Free;
-  end;
+  FUpscaler := (Loaded as TWebUIUpscaleCheckpoint).Session;
+  OutWidth := AVideo.Width * FUpscaler.Scale();
+  OutHeight := AVideo.Height * FUpscaler.Scale();
+end;
+
+function TWebUIVideoUpscaleJob.ConvertFrame(Frame: TNNetVolume): TNNetVolume;
+begin
+  FreeAndNil(FEnlarged);
+  FEnlarged := FUpscaler.Upscale(Frame, @TileStep);
+  Result := FEnlarged;
+end;
+
+procedure TWebUIVideoUpscaleJob.EndFrames();
+begin
+  FreeAndNil(FEnlarged);
+end;
+
+procedure TWebUIVideoUpscaleJob.AddVideoInfo(Info: TJSONObject);
+begin
+  Info.Add('scale', FUpscaler.Scale());
 end;
 
 function TWebUIVideoUpscaleJob.GenerateFailureText(const Reason: string): string;
@@ -782,56 +1005,257 @@ begin
     ' video and try again.';
 end;
 
+{ TWebUIVideoCutoutJob }
+
+constructor TWebUIVideoCutoutJob.CreateForSource(const ATitle: string;
+  ACatalogue: TWebUICheckpointCatalogue; ASlot: TWebUICheckpointSlot;
+  AStore: TWebUIOutputStore; AEntry: TWebUICheckpointEntry;
+  ASettings: TJSONObject; AStepDelayMs: integer);
+begin
+  inherited Create(csWebUIVideoCutoutKind, ATitle, TWebUIRVMCheckpoint,
+    ACatalogue, ASlot, AStore, AEntry, ASettings, AStepDelayMs);
+  FDoingText := 'cutting out the video';
+  FFramesPhaseText := 'Cutting out the frames';
+  // The feature checked the name.
+  FBackground := csWebUICutoutBackgrounds[Max(0, CutoutBackgroundIndex(
+    Settings.Get('background', '')))];
+  FIsTransparent := Settings.Get('transparent', false);
+  if FIsTransparent then AddCompanion('transparent', 'webm');
+  FCutFrame := TNNetVolume.Create;
+  FCutoutImage := TNNetVolume.Create;
+  FComposed := TNNetVolume.Create;
+end;
+
+destructor TWebUIVideoCutoutJob.Destroy;
+begin
+  FComposed.Free;
+  FCutoutImage.Free;
+  FCutFrame.Free;
+  inherited Destroy;
+end;
+
+function TWebUIVideoCutoutJob.CreateSession(
+  const Local: TWebUICheckpointLocal): TObject;
+begin
+  Result := CreateRVMSession(Local);
+end;
+
+procedure TWebUIVideoCutoutJob.PrepareVideo(Loaded: TWebUILoadedCheckpoint;
+  const AVideo: TWebUIVideoInfo; out OutWidth, OutHeight: integer);
+var
+  ShapeText: string;
+begin
+  // H.264 and VP9 in 4:2:0 take even sides only: an odd side loses its last
+  // column or row, in both files.
+  FCutWidth := AVideo.Width and not 1;
+  FCutHeight := AVideo.Height and not 1;
+  ShapeText := CutoutShapeText('video', AVideo.Width, AVideo.Height, FCutWidth,
+    FCutHeight);
+  if ShapeText <> '' then raise EWebUIOutputError.Create(ShapeText);
+  FMatter := (Loaded as TWebUIRVMCheckpoint).Session;
+  if FMatter.NeedsBuild(FCutWidth, FCutHeight) then
+    BuildModelForSize(@FMatter.Build, FCutWidth, FCutHeight);
+  // One video is one clip for RVM: its state starts empty here only.
+  FMatter.ResetState();
+  OutWidth := FCutWidth;
+  OutHeight := FCutHeight;
+end;
+
+procedure TWebUIVideoCutoutJob.AddOutputs();
+begin
+  if FIsTransparent then
+    FTransparentOutputPos := Loop.AddOutput(wveVp9AlphaWebm,
+      CompanionTempName('webm'));
+end;
+
+function TWebUIVideoCutoutJob.ConvertFrame(Frame: TNNetVolume): TNNetVolume;
+begin
+  if (Frame.SizeX <> FCutWidth) or (Frame.SizeY <> FCutHeight) then
+  begin
+    FCutFrame.CopyCropping(Frame, 0, 0, FCutWidth, FCutHeight);
+    Frame := FCutFrame;
+  end;
+  FMatter.CutOut(Frame, FCutoutImage);
+  if FIsTransparent then Loop.WriteFrame(FCutoutImage, FTransparentOutputPos);
+  ComposeOverBackground(FCutoutImage, FBackground, FComposed);
+  Result := FComposed;
+end;
+
+procedure TWebUIVideoCutoutJob.EndFrames();
+begin
+  if FMatter <> nil then FMatter.ReleaseOutputs();
+end;
+
+procedure TWebUIVideoCutoutJob.AddVideoInfo(Info: TJSONObject);
+begin
+  Info.Add('background', FBackground.Name);
+  Info.Add('transparent', FIsTransparent);
+  if FIsTransparent then
+    Info.Add('transparent_bytes', TJSONInt64Number.Create(FileByteSize(
+      CompanionTempName('webm'))));
+  Info.Add('variant', FMatter.Variant());
+  Info.Add('downsample_ratio', FMatter.DownsampleRatio());
+end;
+
+function TWebUIVideoCutoutJob.GenerateFailureText(const Reason: string): string;
+begin
+  Result := 'The video could not be cut out (' + Reason + '). Choose another' +
+    ' video and try again.';
+end;
+
+{ TWebUIVideoSourceFeature }
+
+constructor TWebUIVideoSourceFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+  AProber: TWebUIVideoProber; AJobClass: TWebUIImageSourceJobClass;
+  const AEndpoint, ATask, AModelWord, AActionWord, AButtonName,
+  ATitlePrefix: string);
+begin
+  inherited Create(ACatalogue, AStore, AEndpoint);
+  FUploads := AUploads;
+  FProber := AProber;
+  FJobClass := AJobClass;
+  FTask := ATask;
+  FModelWord := AModelWord;
+  FActionWord := AActionWord;
+  FButtonName := AButtonName;
+  FTitlePrefix := ATitlePrefix;
+end;
+
+function TWebUIVideoSourceFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+begin
+  Result := true;
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+end;
+
+function TWebUIVideoSourceFeature.CheckRequest(RequestObject: TJSONObject;
+  out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
+  out Status: integer; out ErrorCode, ErrorText: string): boolean;
+var
+  Source: TWebUISourceFile;
+  Upload: TWebUIUpload;
+  KindPos, ActiveCount: integer;
+begin
+  Settings := nil;
+  Entry := nil;
+  if FProber.UnavailableText() <> '' then
+    Exit(WebUIRefuse(409, 'ffmpeg_missing', FProber.UnavailableText(), Status,
+      ErrorCode, ErrorText));
+  if not FindGenerateEntry(FCatalogue, RequestObject, FTask, FModelWord, Entry,
+    Status, ErrorCode, ErrorText) then
+    Exit(false);
+  VideoStartLock.Enter;
+  try
+    ActiveCount := VideoStartsReserved;
+    for KindPos := 0 to High(csWebUIVideoJobKinds) do
+      Inc(ActiveCount, Handler.JobSystem.Jobs.ActiveCount(
+        csWebUIVideoJobKinds[KindPos]));
+    if ActiveCount < csWebUIMaxActiveVideoJobs then Inc(VideoStartsReserved);
+  finally
+    VideoStartLock.Leave;
+  end;
+  if ActiveCount >= csWebUIMaxActiveVideoJobs then
+    Exit(WebUIRefuse(429, 'video_jobs_busy', Format('%d videos are already' +
+      ' being made or waiting (Image Enlarge and Cut Out together). Wait until' +
+      ' one is done, or stop one, then press %s again.',
+      [csWebUIMaxActiveVideoJobs, FButtonName]), Status, ErrorCode, ErrorText));
+  Result := false;
+  Settings := TJSONObject.Create;
+  try
+    Result := CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
+      ErrorText);
+    // Last: it takes the upload.
+    if Result then
+      Result := CheckUploadSourceRequest(RequestObject, FUploads, wukVideo,
+        FActionWord, FButtonName, Settings, Source, Upload, Status, ErrorCode,
+        ErrorText);
+  finally
+    // Accepted: Submitted releases the start.
+    if not Result then
+    begin
+      FreeAndNil(Settings);
+      ReleaseVideoStart();
+    end;
+  end;
+end;
+
+procedure TWebUIVideoSourceFeature.Submitted();
+begin
+  ReleaseVideoStart();
+end;
+
+function TWebUIVideoSourceFeature.CreateJob(Entry: TWebUICheckpointEntry;
+  Settings: TJSONObject): TWebUIGenerateJob;
+var
+  Job: TWebUIImageSourceJob;
+begin
+  Job := FJobClass.CreateForSource(WebUIJobTitle(FTitlePrefix,
+    TJSONObject(Settings.Objects['source']).Get('name', 'video')), FCatalogue,
+    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
+    Handler.Options.TestStepDelayMs);
+  (Job as TWebUIVideoSourceJob).Prober := FProber;
+  Result := Job;
+end;
+
 { TWebUIVideoUpscaleFeature }
 
 constructor TWebUIVideoUpscaleFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
   AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
   AProber: TWebUIVideoProber);
 begin
-  inherited Create(ACatalogue, AStore, csWebUIVideoUpscalePath);
-  FUploads := AUploads;
-  FProber := AProber;
+  inherited Create(ACatalogue, AStore, AUploads, AProber, TWebUIVideoUpscaleJob,
+    csWebUIVideoUpscalePath, 'upscale', 'image enlarge model', 'enlarge',
+    'Enlarge video', 'Enlarge video');
 end;
 
-function TWebUIVideoUpscaleFeature.CheckRequest(RequestObject: TJSONObject;
-  out Entry: TWebUICheckpointEntry; out Settings: TJSONObject;
-  out Status: integer; out ErrorCode, ErrorText: string): boolean;
-var
-  Source: TWebUISourceFile;
-  Upload: TWebUIUpload;
+{ TWebUIVideoCutoutFeature }
+
+constructor TWebUIVideoCutoutFeature.Create(ACatalogue: TWebUICheckpointCatalogue;
+  AStore: TWebUIOutputStore; AUploads: TWebUIUploadStore;
+  AProber: TWebUIVideoProber);
 begin
-  Settings := nil;
-  if not FindGenerateEntry(FCatalogue, RequestObject, 'upscale',
-    'image enlarge model', Entry, Status, ErrorCode, ErrorText) then
-    Exit(false);
-  if FProber.UnavailableText() <> '' then
-    Exit(WebUIRefuse(409, 'ffmpeg_missing', FProber.UnavailableText(), Status,
-      ErrorCode, ErrorText));
-  if Handler.JobSystem.Jobs.ActiveCount(csWebUIVideoUpscaleKind) >=
-    csWebUIMaxActiveVideoJobs then
-    Exit(WebUIRefuse(429, 'video_jobs_busy', Format('%d videos are already' +
-      ' being enlarged or waiting. Wait until one is done, or stop one, then' +
-      ' press Enlarge video again.', [csWebUIMaxActiveVideoJobs]), Status,
-      ErrorCode, ErrorText));
-  Settings := TJSONObject.Create;
-  // Last: it takes the upload.
-  Result := CheckUploadSourceRequest(RequestObject, FUploads, wukVideo,
-    'enlarge', 'Enlarge', Settings, Source, Upload, Status, ErrorCode,
+  inherited Create(ACatalogue, AStore, AUploads, AProber, TWebUIVideoCutoutJob,
+    csWebUIVideoCutoutPath, 'cutout', 'cut out model', 'cut out',
+    'Cut out video', 'Cut out video');
+end;
+
+function TWebUIVideoCutoutFeature.CheckOwnFields(RequestObject,
+  Settings: TJSONObject; out Status: integer;
+  out ErrorCode, ErrorText: string): boolean;
+var
+  Value: TJSONData;
+  Name: string;
+  Names: array of string;
+  BackgroundPos: integer;
+begin
+  Result := inherited CheckOwnFields(RequestObject, Settings, Status, ErrorCode,
     ErrorText);
-  if not Result then FreeAndNil(Settings);
+  Name := csWebUICutoutBackgrounds[0].Name;
+  Value := FindRequestValue(RequestObject, 'background');
+  if Value <> nil then
+  begin
+    Name := '';
+    if Value.JSONType = jtString then Name := Value.AsString;
+    if CutoutBackgroundIndex(Name) < 0 then
+    begin
+      SetLength(Names, Length(csWebUICutoutBackgrounds));
+      for BackgroundPos := 0 to High(Names) do
+        Names[BackgroundPos] := csWebUICutoutBackgrounds[BackgroundPos].Name;
+      Exit(WebUIRefuse(400, 'background_not_supported', 'Choose the' +
+        ' background colour from the list: ' + WebUIListText(Names, false,
+        ' or ') + '.', Status, ErrorCode, ErrorText));
+    end;
+  end;
+  Settings.Add('background', Name);
+  Settings.Add('transparent', FProber.Ffmpeg.TransparentVideoUnavailableText = '');
 end;
 
-function TWebUIVideoUpscaleFeature.CreateJob(Entry: TWebUICheckpointEntry;
-  Settings: TJSONObject): TWebUIGenerateJob;
-var
-  Job: TWebUIVideoUpscaleJob;
-begin
-  Job := TWebUIVideoUpscaleJob.CreateForSource(WebUIJobTitle('Enlarge video',
-    TJSONObject(Settings.Objects['source']).Get('name', 'video')), FCatalogue,
-    Handler.JobSystem.CheckpointSlot, FStore, Entry, Settings,
-    Handler.Options.TestStepDelayMs);
-  Job.Prober := FProber;
-  Result := Job;
-end;
-
+initialization
+  VideoStartLock := TCriticalSection.Create;
+finalization
+  VideoStartLock.Free;
 end.

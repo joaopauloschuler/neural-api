@@ -890,6 +890,30 @@ begin
   end;
 end;
 
+// A test clip of 5 frames, 48 x 32 at 24 per second (testsrc), with a 0.25 s
+// AAC tone when HasSound, made by Ffmpeg; false with ErrorText.
+function MakeTestClip(Ffmpeg: TWebUIFfmpeg; const FileName: string;
+  HasSound: boolean; out ErrorText: string; const Size: string = '48x32';
+  const PixelFormat: string = 'yuv420p'): boolean;
+var
+  SoundArguments: TStringArray;
+  Run: TWebUIFfmpegRun;
+begin
+  SoundArguments := nil;
+  if HasSound then
+    SoundArguments := TStringArray.Create('-f', 'lavfi', '-i',
+      'sine=frequency=440:duration=0.25', '-c:a', 'aac');
+  Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(TStringArray.Create(
+    '-f', 'lavfi', '-i', 'testsrc=size=' + Size + ':rate=24'), SoundArguments,
+    TStringArray.Create('-frames:v', '5', '-c:v', 'libx264', '-pix_fmt',
+    PixelFormat, '-f', 'mp4', '-y', FileName)), 60000);
+  try
+    Result := Run.Execute('test clip', '', ErrorText);
+  finally
+    Run.Free;
+  end;
+end;
+
 // The whole file as raw bytes.
 function FileBytes(const FileName: string): string;
 var
@@ -8962,7 +8986,8 @@ function RunWebUISelfTest(): integer;
   end;
 
   // POST /api/cutout with the pico RVM fixture: catalogue, limits, refusals,
-  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads.
+  // records and pixels (kept net, rebuild, refiner), Enlarge, Stop, uploads;
+  // with ffmpeg, POST /api/cutout/video on a 5-frame clip.
   procedure CutoutChecks(const ClientDir: string);
   const
     csPicoRevision = '0123456789abcdef0123456789abcdef01234567';
@@ -8982,6 +9007,10 @@ function RunWebUISelfTest(): integer;
     Output, Info: TJSONObject;
     MaxDiff: double;
     IsDone: boolean;
+    Ffmpeg: TWebUIFfmpeg;
+    Prober: TWebUIVideoProber;
+    // The downloaded RVM MobileNetV3 of the catalogue (it may be absent).
+    RealModelFile, RealModelEntry: string;
 
     // Submits RequestBody to Path, waits until the job ends in State; Phases
     // gets its phases, error and title.
@@ -9051,6 +9080,349 @@ function RunWebUISelfTest(): integer;
       Result := not FileExists(Uploads.UploadsDir + Id + '.png');
     end;
 
+    // The frames of VideoFile as raw bytes of PixelFormat ('rgb24', 'rgba');
+    // Decoder before the input ('libvpx-vp9' keeps a WebM's alpha) or ''.
+    function DecodedFrames(const VideoFile, Demuxer, Decoder,
+      PixelFormat: string): string;
+    var
+      Run: TWebUIFfmpegRun;
+      DecoderArguments: TStringArray;
+    begin
+      DecoderArguments := nil;
+      if Decoder <> '' then DecoderArguments := TStringArray.Create('-c:v',
+        Decoder);
+      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(DecoderArguments,
+        FfmpegInputArguments(Demuxer, VideoFile), TStringArray.Create('-vf',
+        'scale=flags=bicubic,format=' + PixelFormat, '-f', 'rawvideo', '-y',
+        'file:' + TempRoot + '/frames.raw')), 60000);
+      try
+        Result := '';
+        if Run.Execute('decode', '', ErrorText) then
+          Result := FileBytes(TempRoot + '/frames.raw');
+      finally
+        Run.Free;
+      end;
+    end;
+
+    // Video Cut Out of 5-frame clips with sound: facts, pixels, the
+    // state, an odd size, refusals, the bound shared with Video Enlarge, Stop.
+    procedure VideoCutoutChecks();
+    const
+      csWidth = 48;
+      csHeight = 32;
+      csFrames = 5;
+    var
+      ClipFile, OddClipFile, VideoDir, Stem, KeptFiles: string;
+      Background: TWebUICutoutBackground;
+      Composed: TNNetVolume;
+      ProbedInfo: TWebUIVideoInfo;
+      IsTransparent: boolean;
+      StartTick, ChecksStartTick: QWord;
+      BusyJobIds: array[0..1] of integer;
+
+      // Result Stem (.mp4, .webm) against TRVMMatting of ModelFile on the
+      // clip's frames, state carried; TWebUIRVMMatter in process gives the same.
+      procedure CheckVideoPixels(const AClipFile, AStem, ModelFile,
+        ModelName: string);
+      var
+        SourceBytes, ResultBytes, AlphaBytes: string;
+        Matting: TRVMMatting;
+        Matter: TWebUIRVMMatter;
+        MatterIn, MatterOut: TNNetVolume;
+        Config: TRVMConfig;
+        FramePos, PixelPos, ChannelPos, PassPos, FrameBase: integer;
+        // [0]: state carried; [1]: an empty state for each frame.
+        ColorDiff: array[0..1] of double;
+        AlphaDiff, ReferenceGap, MatterDiff: double;
+        IsAlphaRead: boolean;
+      begin
+        // The source frames decoded as the frame loop reads them.
+        SourceBytes := DecodedFrames(AClipFile, 'mov', '', 'rgb24');
+        ResultBytes := DecodedFrames(AStem + '.mp4', 'mov', '', 'rgb24');
+        AlphaBytes := '';
+        IsAlphaRead := IsTransparent;
+        if IsTransparent then
+        begin
+          AlphaBytes := DecodedFrames(AStem + '.webm', 'webm', 'libvpx-vp9',
+            'rgba');
+          if (AlphaBytes = '') and (Pos('Unknown decoder', ErrorText) > 0) then
+          begin
+            Skip('cutout video, ' + ModelName + ': the WebM''s alpha is RVM''s',
+              'this ffmpeg encodes VP9 but has no libvpx-vp9 decoder');
+            IsAlphaRead := false;
+          end;
+        end;
+        ColorDiff[0] := 99;
+        ColorDiff[1] := 99;
+        AlphaDiff := 99;
+        MatterDiff := 99;
+        ReferenceGap := 0;
+        if (Length(SourceBytes) = csWidth * csHeight * 3 * csFrames) and
+          (Length(ResultBytes) = Length(SourceBytes)) and (not IsAlphaRead or
+          (Length(AlphaBytes) = csWidth * csHeight * 4 * csFrames)) then
+        begin
+          AlphaDiff := 0;
+          MatterDiff := 0;
+          Matting := TRVMMatting.Create(BuildRVMFromSafeTensors(ModelFile,
+            csWidth, csHeight, RVMDefaultDownsampleRatio(csWidth, csHeight),
+            Config, {pTrainable=}false));
+          Matter := TWebUIRVMMatter.Create(ModelFile);
+          MatterIn := TNNetVolume.Create(csWidth, csHeight, 3);
+          MatterOut := TNNetVolume.Create;
+          Served.ReSize(csWidth, csHeight, 3 * csFrames);
+          try
+            Matter.Build(csWidth, csHeight);
+            Matter.ResetState();
+            for PassPos := 0 to 1 do
+            begin
+              ColorDiff[PassPos] := 0;
+              Matting.ResetState();
+              for FramePos := 0 to csFrames - 1 do
+              begin
+                if PassPos = 1 then Matting.ResetState();
+                FrameBase := FramePos * csWidth * csHeight;
+                Frame.ReSize(csWidth, csHeight, 3);
+                for PixelPos := 0 to csWidth * csHeight * 3 - 1 do
+                begin
+                  Frame.FData[PixelPos] := Ord(SourceBytes[FrameBase * 3 +
+                    PixelPos + 1]) / 255;
+                  MatterIn.FData[PixelPos] := Frame.FData[PixelPos] * 255;
+                end;
+                Matting.Step(Frame, Expected);
+                Expected.Mul(255);
+                if PassPos = 0 then
+                begin
+                  Matter.CutOut(MatterIn, MatterOut);
+                  for PixelPos := 0 to Expected.Size - 1 do
+                    MatterDiff := Max(MatterDiff, Abs(MatterOut.FData[PixelPos] -
+                      Expected.FData[PixelPos]));
+                end;
+                ComposeOverBackground(Expected, Background, Composed);
+                for PixelPos := 0 to csWidth * csHeight - 1 do
+                begin
+                  for ChannelPos := 0 to 2 do
+                  begin
+                    ColorDiff[PassPos] := ColorDiff[PassPos] + Abs(Ord(
+                      ResultBytes[(FrameBase + PixelPos) * 3 + ChannelPos + 1]) -
+                      Composed.FData[PixelPos * 3 + ChannelPos]);
+                    // Served keeps the carried pass for the gap between passes.
+                    if PassPos = 0 then
+                      Served.FData[(FrameBase + PixelPos) * 3 + ChannelPos] :=
+                        Composed.FData[PixelPos * 3 + ChannelPos]
+                    else ReferenceGap := ReferenceGap + Abs(Served.FData[
+                      (FrameBase + PixelPos) * 3 + ChannelPos] -
+                      Composed.FData[PixelPos * 3 + ChannelPos]);
+                  end;
+                  if IsAlphaRead and (PassPos = 0) then
+                    AlphaDiff := AlphaDiff + Abs(Ord(AlphaBytes[(FrameBase +
+                      PixelPos) * 4 + 4]) - Expected.FData[PixelPos * 4 + 3]);
+                end;
+              end;
+              ColorDiff[PassPos] := ColorDiff[PassPos] / (csWidth * csHeight *
+                3 * csFrames);
+            end;
+          finally
+            MatterOut.Free;
+            MatterIn.Free;
+            Matter.Free;
+            Matting.Free;
+          end;
+          AlphaDiff := AlphaDiff / (csWidth * csHeight * csFrames);
+          ReferenceGap := ReferenceGap / (csWidth * csHeight * 3 * csFrames);
+        end;
+        Check((ColorDiff[0] <= 4) and (AlphaDiff <= 4) and (MatterDiff < 0.5)
+          and (ReferenceGap > 0), Format('cutout video, %s: the MP4''s frames' +
+          ' are RVM''s cut-out over blue with the recurrent state carried' +
+          ' (mean |diff| %.2f; %.2f against an empty state per frame), the' +
+          ' WebM''s alpha is RVM''s (mean |diff| %.2f%s); in process' +
+          ' TWebUIRVMMatter.CutOut frame after frame equals TRVMMatting with' +
+          ' the state carried (largest |diff| %.4f), whose frames differ from' +
+          ' an empty state per frame (mean |diff| %.3f)', [ModelName,
+          ColorDiff[0], ColorDiff[1], AlphaDiff, BoolToStr(IsAlphaRead, '',
+          ', not read'), MatterDiff, ReferenceGap]));
+      end;
+
+    begin
+      ChecksStartTick := GetTickCount64();
+      ClipFile := TempRoot + '/clip.mp4';
+      IsDone := MakeTestClip(Ffmpeg, ClipFile, true, ErrorText);
+      Check(IsDone, 'cutout video: ffmpeg makes a 5-frame test clip: ' +
+        ErrorText);
+      if not IsDone then exit;
+      VideoDir := Server.Store.KindDir(csWebUIVideoCutoutKind);
+      Background := csWebUICutoutBackgrounds[CutoutBackgroundIndex('blue')];
+      Composed := TNNetVolume.Create;
+      try
+        // Two pixels of one colour: alpha 0, then alpha 255.
+        Expected.ReSize(2, 1, 4);
+        Expected.FData[0] := 200;
+        Expected.FData[1] := 100;
+        Expected.FData[2] := 50;
+        Expected.FData[3] := 0;
+        Expected.FData[4] := 200;
+        Expected.FData[5] := 100;
+        Expected.FData[6] := 50;
+        Expected.FData[7] := 255;
+        ComposeOverBackground(Expected, Background, Composed);
+        Check((Composed.Depth = 3) and (Composed.FData[0] = 0) and
+          (Composed.FData[1] = 71) and (Composed.FData[2] = 187) and
+          (Composed.FData[3] = 200) and (Composed.FData[4] = 100) and
+          (Composed.FData[5] = 50), 'cutout video: ComposeOverBackground gives' +
+          ' the colour where alpha is 0 and the subject where it is 255');
+        UploadId := Server.PostUpload(FileBytes(ClipFile),
+          csWebUIVideoUploadsPath);
+        ErrorText := Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '", "background": "pink"}') + '|' +
+          Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+          '", "background": 3}');
+        Check((ErrorText = '400 background_not_supported|400' +
+          ' background_not_supported') and
+          FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
+          ' a background name not in the list and a number are refused, the' +
+          ' upload stays: ' + ErrorText);
+        StartTick := GetTickCount64();
+        IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+          '", "name": "clip.mp4", "background": "blue"}', 'done');
+        Output := Server.OutputOfJob();
+        Info := nil;
+        if IsDone then Info := Output.Objects['info'];
+        IsTransparent := Ffmpeg.TransparentVideoUnavailableText = '';
+        ProbedInfo := Default(TWebUIVideoInfo);
+        Stem := '';
+        ErrorText := '';
+        if Info <> nil then
+        begin
+          Stem := VideoDir + Output.Get('id', '');
+          try
+            Prober.Probe(Stem + '.mp4', ProbedInfo);
+          except
+            on E: Exception do ErrorText := E.Message;
+          end;
+        end;
+        Check(IsDone and (Info <> nil) and (Info.Get('frames', 0) = csFrames) and
+          (Info.Get('width', 0) = csWidth) and (Info.Get('height', 0) =
+          csHeight) and (Info.Get('frame_rate', '') = '24/1') and
+          (Info.Get('sound', '') = 'copied') and (Info.Get('background', '') =
+          'blue') and (Info.Get('transparent', false) = IsTransparent) and
+          (ProbedInfo.Width = csWidth) and (ProbedInfo.Height = csHeight) and
+          (ProbedInfo.FrameCount = csFrames) and
+          (VideoFrameRateText(ProbedInfo) = '24/1') and ProbedInfo.HasAudio and
+          (Output.Get('poster_url', '') <> '') and
+          ((Output.Get('transparent_url', '') <> '') = IsTransparent) and
+          not FileExists(Uploads.UploadsDir + UploadId + '.mp4') and
+          (FilesIn(VideoDir, '.tmp') = '') and (Pos('"Cutting out the frames"',
+          Phases) > 0) and (Pos('Cut out video · clip.mp4', Phases) > 0),
+          Format('cutout video: a 48 x 32 clip of 5 frames with sound becomes' +
+          ' an MP4 of 5 frames at 24/1, 48 x 32, its AAC sound copied (read' +
+          ' back with ffprobe), a poster, a WebM when ffmpeg has libvpx-vp9 and' +
+          ' libopus (%s), the upload gone; %d ms %s %s', [BoolToStr(
+          IsTransparent, 'yes', 'no'), GetTickCount64() - StartTick, ErrorText,
+          Phases]));
+        if Info = nil then exit;
+        CheckVideoPixels(ClipFile, Stem, FixtureFile, 'the pico model');
+        if not FileExists(RealModelFile) then
+          Skip('cutout video: with RVM MobileNetV3 the frames are RVM''s with' +
+            ' the recurrent state carried', 'the model is not downloaded: ' +
+            RealModelFile)
+        else
+        begin
+          UploadId := Server.PostUpload(FileBytes(ClipFile),
+            csWebUIVideoUploadsPath);
+          if RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+            '", "background": "blue", "model": "real-rvm"}', 'done') then
+            CheckVideoPixels(ClipFile, VideoDir + Server.OutputOfJob().Get('id',
+              ''), RealModelFile, 'RVM MobileNetV3')
+          else Check(false, 'cutout video: RVM MobileNetV3 cuts out the clip: ' +
+            Phases);
+        end;
+        // An odd size loses its last column and row in both files.
+        OddClipFile := TempRoot + '/odd.mp4';
+        if not MakeTestClip(Ffmpeg, OddClipFile, true, ErrorText, '49x33',
+          'yuv444p') then
+          Check(false, 'cutout video: ffmpeg makes a 49 x 33 test clip: ' +
+            ErrorText)
+        else
+        begin
+          UploadId := Server.PostUpload(FileBytes(OddClipFile),
+            csWebUIVideoUploadsPath);
+          IsDone := RunJob(csWebUIVideoCutoutPath, '{"upload": "' + UploadId +
+            '"}', 'done');
+          Info := nil;
+          ProbedInfo := Default(TWebUIVideoInfo);
+          Body := '';
+          if IsDone then
+          begin
+            Output := Server.OutputOfJob();
+            Info := Output.Objects['info'];
+            Stem := VideoDir + Output.Get('id', '');
+            try
+              Prober.Probe(Stem + '.mp4', ProbedInfo);
+            except
+              on E: Exception do ErrorText := E.Message;
+            end;
+            if IsTransparent then
+              Body := DecodedFrames(Stem + '.webm', 'webm', '', 'rgb24');
+          end;
+          Check(IsDone and (Info <> nil) and (Info.Get('input_width', 0) = 49) and
+            (Info.Get('input_height', 0) = 33) and (Info.Get('width', 0) = 48) and
+            (Info.Get('height', 0) = 32) and (ProbedInfo.Width = 48) and
+            (ProbedInfo.Height = 32) and (ProbedInfo.FrameCount = csFrames) and
+            ProbedInfo.HasAudio and (not IsTransparent or
+            (Length(Body) = 48 * 32 * 3 * csFrames)), 'cutout video: a 49 x 33' +
+            ' clip gives an MP4 (and a WebM) of 48 x 32, 5 frames, sound kept: ' +
+            ErrorText + ' ' + Phases);
+        end;
+        // The bound of 2 video jobs counts Video Enlarge and Video Cut Out
+        // together: a third start is refused and its upload stays.
+        Server.Handler.Options.TestStepDelayMs := 300;
+        BusyJobIds[0] := Server.Submit(csWebUIVideoCutoutPath, '{"upload": "' +
+          Server.PostUpload(FileBytes(ClipFile), csWebUIVideoUploadsPath) +
+          '"}');
+        BusyJobIds[1] := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' +
+          Server.PostUpload(FileBytes(ClipFile), csWebUIVideoUploadsPath) +
+          '"}');
+        UploadId := Server.PostUpload(FileBytes(ClipFile),
+          csWebUIVideoUploadsPath);
+        ErrorText := Server.Refusal(csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '"}');
+        Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[0]) + '/cancel', '');
+        Server.Call('POST', '/api/jobs/' + IntToStr(BusyJobIds[1]) + '/cancel', '');
+        IsDone := Server.WaitJob(BusyJobIds[0], 'cancelled', 20000) and
+          Server.WaitJob(BusyJobIds[1], 'cancelled', 20000);
+        Server.Handler.Options.TestStepDelayMs := 0;
+        Check((BusyJobIds[0] > 0) and (BusyJobIds[1] > 0) and IsDone and
+          (ErrorText = '429 video_jobs_busy') and
+          FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'cutout video:' +
+          ' with a Cut Out video and an Enlarge video under way a third video' +
+          ' start is 429 video_jobs_busy, its upload kept: ' + ErrorText);
+        DeleteFile(Uploads.UploadsDir + UploadId + '.mp4');
+        // Stop at frame 2 of 5 leaves nothing.
+        KeptFiles := FilesIn(VideoDir, '');
+        UploadId := Server.PostUpload(FileBytes(ClipFile),
+          csWebUIVideoUploadsPath);
+        Server.Handler.Options.TestStepDelayMs := 300;
+        JobId := Server.Submit(csWebUIVideoCutoutPath, '{"upload": "' +
+          UploadId + '", "background": "white"}');
+        StartTick := GetTickCount64();
+        repeat
+          Sleep(50);
+          Body := Server.Call('GET', '/api/jobs/' + IntToStr(JobId), '');
+        until (Pos('Frame 2 of 5', Body) > 0) or
+          (GetTickCount64() - StartTick > 20000);
+        Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+        IsDone := Server.WaitJob(JobId, 'cancelled', 20000);
+        Server.Handler.Options.TestStepDelayMs := 0;
+        Check(IsDone and (Pos('Frame 2 of 5', Body) > 0) and
+          (FilesIn(VideoDir, '') = KeptFiles) and
+          not FileExists(Uploads.UploadsDir + UploadId + '.mp4'),
+          'cutout video: Stop at frame 2 of 5 ends the job as cancelled, keeps' +
+          ' no output, no temporary file and no upload' + Format(' (the video' +
+          ' cut-out checks took %d ms)', [GetTickCount64() - ChecksStartTick]));
+      finally
+        Composed.Free;
+      end;
+    end;
+
   begin
     DefaultCatalogue := TWebUICheckpointCatalogue.Create;
     try
@@ -9064,6 +9436,10 @@ function RunWebUISelfTest(): integer;
         (Entry.Sources[0].FileNames[0] = 'rvm_mobilenetv3.pth'),
         'cutout: webui/catalogue recommends RVM MobileNetV3 (family rvm, GPL' +
         ' 3.0 licence line, one .pth at a pinned revision)');
+      RealModelFile := '';
+      if Entry <> nil then
+        RealModelFile := HubLocalPath(Entry.Sources[0].RepoId,
+          Entry.Sources[0].FileNames[0], Entry.Sources[0].Revision);
     finally
       DefaultCatalogue.Free;
     end;
@@ -9097,6 +9473,16 @@ function RunWebUISelfTest(): integer;
       csPicoRevision));
     SaveBytes(HubLocalPath('test/broken-rvm', 'rvm_mobilenetv3.pth',
       csPicoRevision), 'not a checkpoint');
+    RealModelEntry := '';
+    if FileExists(RealModelFile) then
+    begin
+      ForceDirectories(ExtractFileDir(HubLocalPath('test/real-rvm',
+        'rvm_mobilenetv3.pth', csPicoRevision)));
+      CopyFixture(RealModelFile, HubLocalPath('test/real-rvm',
+        'rvm_mobilenetv3.pth', csPicoRevision));
+      RealModelEntry := ', ' + Format(csRvmEntry, ['real-rvm', 'Real RVM',
+        'false', 'real-rvm', csPicoRevision]);
+    end;
     WriteTextFile(HubLocalPath('test/gen-music', 'config.json'), '{}');
     CatDir := TempRoot + '/catalogue/';
     ForceDirectories(CatDir);
@@ -9125,31 +9511,41 @@ function RunWebUISelfTest(): integer;
       Format(csRvmEntry, ['broken-rvm', 'Broken RVM', 'false', 'broken-rvm',
       csPicoRevision]) + ', ' +
       Format(csRvmEntry, ['missing-rvm', 'Missing RVM', 'false', 'missing-rvm',
-      csPicoRevision]) + ']}',
+      csPicoRevision]) + RealModelEntry + ']}',
       [FileByteCount(BundledFile), csCAISuperResolutionFileName]));
     Catalogue := TWebUICheckpointCatalogue.Create;
     Uploads := TWebUIUploadStore.Create(TempRoot + '/data/' + csWebUIUploadsFolder);
     Served := TNNetVolume.Create;
     Frame := TNNetVolume.Create;
     Expected := TNNetVolume.Create;
+    Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
+    Prober := TWebUIVideoProber.Create(Ffmpeg);
     Server := nil;
     try
       Catalogue.LoadFromFile(CatDir + 'cutout-test.json');
       Uploads.RemoveAllFiles();
       Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
-      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
+      Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
       Server.Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
       Server.Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads));
+      Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
+        Server.Store, Uploads, Prober));
       CutoutDir := Server.Store.KindDir('cutout');
       Server.Start('cutout');
       Check(Server.Code = 200, 'cutout: GET /api/outputs/cutout answers');
       Body := Server.Call('GET', '/api/checkpoints/pico-rvm', '');
-      Check(Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
-        ' "upload_bytes_max" : 33554432 }', Body) > 0,
-        'cutout: GET /api/checkpoints/<id> gives the picture limits: ' +
-        Copy(Body, Pos('"limits"', Body), 120));
+      Check((Pos('"limits" : { "side_max" : 4096, "pixels_max" : 4194304,' +
+        ' "upload_bytes_max" : 33554432, "video" : { "upload_bytes_max" :' +
+        ' 536870912,', Body) > 0) and (Pos('"backgrounds" : [{ "name" :' +
+        ' "green", "color" : "#00b140" }, { "name" : "blue", "color" :' +
+        ' "#0047bb" }', Body) > 0),
+        'cutout: GET /api/checkpoints/<id> gives the picture limits, the' +
+        ' video limits and the background colours: ' +
+        Copy(Body, Pos('"limits"', Body), 400));
 
       UploadId := Server.PostUpload(SamplePng(44, 36, true));
       NarrowId := Server.PostUpload(SamplePng(1000, 2, false));
@@ -9275,8 +9671,15 @@ function RunWebUISelfTest(): integer;
       Server.Handler.Options.TestStepDelayMs := 0;
       Check(IsDone and UploadGone(UploadId) and (FilesIn(CutoutDir, '.tmp') = ''),
         'cutout: Stop ends the job cancelled, no temporary file, the upload gone');
+      if Prober.UnavailableText() <> '' then
+        Skip('cutout video: a 5-frame clip cut out over blue, its pixels, the' +
+          ' WebM, refusals and Stop', 'no ffmpeg with ffprobe, libx264 and aac' +
+          ' on the PATH: ' + Prober.UnavailableText())
+      else VideoCutoutChecks();
     finally
       Server.Free;
+      Prober.Free;
+      Ffmpeg.Free;
       Expected.Free;
       Frame.Free;
       Served.Free;
@@ -10861,7 +11264,6 @@ function RunWebUISelfTest(): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     Uploads: TWebUIUploadStore;
-    Run: TWebUIFfmpegRun;
     Arguments: TStringArray;
     Output, Info: TJSONObject;
     ProbedInfo: TWebUIVideoInfo;
@@ -10887,26 +11289,6 @@ function RunWebUISelfTest(): integer;
       Reply.Free;
     end;
 
-    // A test clip of FrameCount frames, 48 x 32 at 24 per second, made by ffmpeg.
-    function MakeClip(const FileName: string; HasSound: boolean): boolean;
-    var
-      SoundArguments: TStringArray;
-    begin
-      SoundArguments := nil;
-      if HasSound then
-        SoundArguments := TStringArray.Create('-f', 'lavfi', '-i',
-          'sine=frequency=440:duration=0.25', '-c:a', 'aac');
-      Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, Concat(TStringArray.Create(
-        '-f', 'lavfi', '-i', 'testsrc=size=48x32:rate=24'), SoundArguments,
-        TStringArray.Create('-frames:v', '5', '-c:v', 'libx264', '-pix_fmt',
-        'yuv420p', '-f', 'mp4', '-y', FileName)), 60000);
-      try
-        Result := Run.Execute('test clip', '', ErrorText);
-      finally
-        Run.Free;
-      end;
-    end;
-
   begin
     ChecksStartTick := GetTickCount64();
     // The box structure decides, not the name.
@@ -10928,8 +11310,10 @@ function RunWebUISelfTest(): integer;
     // Every name stays one "file:" argument after a fixed "-f mov".
     Arguments := Concat(FfprobeVideoArguments(csHostileName),
       FfmpegRawFramesOutArguments(csHostileName, 0, '24/1', 48, 32, 10),
-      FfmpegH264FromRawFramesArguments(96, 64, '24/1', '1/1', csHostileName,
-      '1.000000', 1, true, csHostileName));
+      FfmpegVideoFromRawFramesArguments(wveH264Mp4, 96, 64, '24/1', '1/1',
+      csHostileName, '1.000000', 1, true, csHostileName),
+      FfmpegVideoFromRawFramesArguments(wveVp9AlphaWebm, 96, 64, '24/1', '1/1',
+      csHostileName, '1.000000', 1, false, csHostileName));
     FileArgCount := 0;
     for ArgPos := 0 to High(Arguments) do
       if Arguments[ArgPos] = 'file:' + csHostileName then
@@ -10940,9 +11324,9 @@ function RunWebUISelfTest(): integer;
           '-protocol_whitelist') then
           if Arguments[ArgPos - 1] <> '-y' then FileArgCount := -100;
       end;
-    Check(FileArgCount = 4, 'video: ffprobe, the frame reader and the encoder' +
-      ' give each path as one "file:" argument, inputs after -protocol_whitelist' +
-      ' file -f mov: ' + string.Join(' ', Arguments));
+    Check(FileArgCount = 6, 'video: ffprobe, the frame reader and both' +
+      ' encoders (MP4, WebM) give each path as one "file:" argument, inputs' +
+      ' after -protocol_whitelist file -f mov: ' + string.Join(' ', Arguments));
     Ffmpeg := TWebUIFfmpeg.Create('', GetEnvironmentVariable('PATH'));
     Missing := TWebUIFfmpeg.Create('/nonexistent/ffmpeg-' +
       IntToStr(GetProcessID()), '');
@@ -10969,13 +11353,16 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads, Prober));
       Server.Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue,
         Server.Store, Uploads, Prober));
+      Server.Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue,
+        Server.Store, Uploads, MissingProber));
       Server.Start(csWebUIVideoUpscaleKind);
       VideoDir := Server.Store.KindDir(csWebUIVideoUpscaleKind);
       ClipSound := TempRoot + '/sound.mp4';
       ClipQuiet := TempRoot + '/quiet.mp4';
       ForceDirectories(TempRoot);
       ErrorText := '';
-      IsDone := MakeClip(ClipSound, true) and MakeClip(ClipQuiet, false);
+      IsDone := MakeTestClip(Ffmpeg, ClipSound, true, ErrorText) and
+        MakeTestClip(Ffmpeg, ClipQuiet, false, ErrorText);
       Check(IsDone, 'video: ffmpeg makes two 5-frame test clips: ' + ErrorText);
       if not IsDone then exit;
       // Refusals: a text named .mp4, a clip beyond a lowered limit, no ffmpeg.
@@ -10996,8 +11383,12 @@ function RunWebUISelfTest(): integer;
         on E: EWebUIUploadRefused do
           ErrorText := IntToStr(E.Status) + ' ' + E.Code;
       end;
-      Check(ErrorText = '409 ffmpeg_missing', 'video: without ffmpeg a video' +
-        ' is refused as 409 ffmpeg_missing: ' + ErrorText);
+      ErrorText := ErrorText + '|' + Server.Refusal(csWebUIVideoCutoutPath,
+        '{"upload": "' + UploadId + '", "background": "blue"}');
+      Check((ErrorText = '409 ffmpeg_missing|409 ffmpeg_missing') and
+        FileExists(Uploads.UploadsDir + UploadId + '.mp4'), 'video: without' +
+        ' ffmpeg a video is refused as 409 ffmpeg_missing, by the prober and by' +
+        ' POST /api/cutout/video (the upload stays): ' + ErrorText);
       // Enlarge the clip with sound.
       StartTick := GetTickCount64();
       JobId := Server.Submit(csWebUIVideoUpscalePath, '{"upload": "' + UploadId +

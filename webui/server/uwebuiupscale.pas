@@ -131,13 +131,7 @@ begin
     'pixels_max', csWebUIUpscaleMaxPixels,
     'side_max', csWebUIUpscaleMaxSide,
     'upload_bytes_max', csWebUIMaxUploadBytes,
-    'video', TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadVideoBytes,
-      'seconds_max', csWebUIMaxVideoSeconds,
-      'frames_max', csWebUIMaxVideoFrames,
-      'frame_rate_min', csWebUIMinVideoFrameRate,
-      'frame_rate_max', csWebUIMaxVideoFrameRate,
-      'pixels_max', csWebUIUpscaleMaxPixels,
-      'side_max', csWebUIUpscaleMaxSide])]);
+    'video', UploadedVideoLimitsJSON()]);
 end;
 
 function CreateUpscaleSession(const Local: TWebUICheckpointLocal): TObject;

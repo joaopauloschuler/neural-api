@@ -355,7 +355,7 @@ follows a redirect to another host; see
 the `PATH` of the server (the person who starts the server chooses both; on
 the `PATH` only absolute folders count, and only a file this user may run).
 It runs twice at start (`-version`, `-encoders`), once per MP3
-(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video (below);
+(`POST /api/outputs/<kind>/<id>/mp3`) and three times per video, four for a Video Cut Out with its WebM (below);
 `ffprobe` from the same folder runs once at start (`-version`) and on each
 video. `TWebUIFfmpegRun` gives the program
 an argument list through `TProcess.Parameters`: no shell, no command string,
@@ -467,20 +467,27 @@ refused):
 -frames:v <frames_max + 1> -f rawvideo -pix_fmt rgb24 pipe:1
 ```
 
-**The encoder** (raw RGB frames from the server on stdin; the sound stream is
-the only thing it reads of the upload):
+**The encoders** (raw frames from the server on stdin; the sound stream is
+the only thing they read of the upload). Every video gets the H.264 MP4;
+Video Cut Out adds the see-through WebM (VP9 with alpha) when ffmpeg has
+`libvpx-vp9` and `libopus`, a second run fed the same frames with their alpha:
 
 ```
 -hide_banner -nostdin -nostats -loglevel error -xerror
--f rawvideo -pixel_format rgb24 -video_size <W>x<H> -framerate <N>/<D> -i pipe:0
+-f rawvideo -pixel_format rgb24|rgba -video_size <W>x<H> -framerate <N>/<D> -i pipe:0
 -t <frames × D / N in microseconds>us -protocol_whitelist file -f mov -i file:<uploads>/<id>.mp4   (only with sound)
--map 0:v:0 -map 1:<sound stream index> -c:a copy | -c:a aac -b:a 192k  (only with sound)
+-map 0:v:0
+-map 1:<sound stream index> -c:a copy | -c:a aac -b:a 192k | -c:a libopus -b:a 128k (WebM)   (only with sound)
 -map_metadata -1 -map_chapters -1
--vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=<n>/<d>
--c:v libx264 -preset medium -crf 18 -colorspace bt709 -color_primaries bt709
--color_trc bt709 -color_range tv -movflags +faststart
--f mp4 -y file:<outputs>/video_upscale/<id>.mp4.tmp
+-vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p|yuva420p,setsar=<n>/<d>
+-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv
+MP4:  -c:v libx264 -preset medium -crf 18 -movflags +faststart -f mp4 -y file:<outputs>/<kind>/<id>.mp4.tmp
+WebM: -c:v libvpx-vp9 -crf 30 -b:v 0 -deadline good -cpu-used 4 -row-mt 1 -auto-alt-ref 0 -f webm -y file:<outputs>/video_cutout/<id>.webm.tmp
 ```
+
+The background colour of Video Cut Out is a name from a fixed list
+(`csWebUICutoutBackgrounds`; another value is refused) and is never in an
+argument: the server composites the frames itself.
 
 Every value in these lists is a number the server computed from ffprobe's
 answer (stream indexes, sizes, the frame rate and the sample aspect ratio as
@@ -508,7 +515,7 @@ the output is kept). SIGPIPE is ignored by the program from its start
 (`IgnoreBrokenPipes` in `WebUIServer.lpr`, before the selftest too), so a
 write to an encoder that ended is an error sentence, not the end of the
 server. No frame is written to disk: the only files are the
-upload, the output's `.tmp` and its poster's `.tmp`, deleted on failure and
+upload, the output's `.tmp` files (and the WebM's) and its poster's `.tmp`, deleted on failure and
 Stop, and at start (`*.tmp` of the outputs, every upload).
 
 **What stays a risk.** ffmpeg's and ffprobe's H.264, HEVC, AAC and other

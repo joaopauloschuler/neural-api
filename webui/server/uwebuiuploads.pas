@@ -89,8 +89,8 @@ const
   csWebUIVideoUploadBodyTimeMs = 10 * 60 * 1000;
   // Videos no job has taken yet (each up to 512 MiB on disk).
   csWebUIMaxWaitingVideoUploads = 2;
-  // The videos Video Enlarge takes: at most this long and this many frames
-  // (each frame is one Image Enlarge run), at a frame rate of 1 to 120.
+  // The videos Video Enlarge and Video Cut Out take: at most this long and this
+  // many frames (each frame is one picture's run), at a frame rate of 1 to 120.
   csWebUIMaxVideoSeconds = 600;
   csWebUIMaxVideoFrames = 36000;
   csWebUIMinVideoFrameRate = 1;
@@ -312,6 +312,9 @@ procedure RefuseUpload(const Code, Text: string);
 function UploadedImageLimitsJSON(): TJSONObject;
 // UploadedImageLimitsJSON as the "limits" of an entry (RegisterWebUIEntryLimits).
 function UploadedImageEntryLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
+// The limits of a video upload (csWebUIMaxVideo*, the picture limits per
+// frame): "video" of an entry's limits.
+function UploadedVideoLimitsJSON(): TJSONObject;
 // The upload as the routes answer it, per kind (docs/API.md "Uploads").
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
 // 4194304 -> "4,194,304".
@@ -1308,6 +1311,17 @@ end;
 function UploadedImageEntryLimitsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 begin
   Result := UploadedImageLimitsJSON();
+end;
+
+function UploadedVideoLimitsJSON(): TJSONObject;
+begin
+  Result := TJSONObject.Create(['upload_bytes_max', csWebUIMaxUploadVideoBytes,
+    'seconds_max', csWebUIMaxVideoSeconds,
+    'frames_max', csWebUIMaxVideoFrames,
+    'frame_rate_min', csWebUIMinVideoFrameRate,
+    'frame_rate_max', csWebUIMaxVideoFrameRate,
+    'pixels_max', csWebUIMaxUploadPixels,
+    'side_max', csWebUIMaxUploadSide]);
 end;
 
 function UploadedImageLimitsJSON(): TJSONObject;

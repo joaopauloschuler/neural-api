@@ -9772,7 +9772,9 @@ that need it are shown disabled with a reason sentence.
       read; for RVM keep the recurrent state in the job across
       `ReadFrame` calls (one job is one video). The sound and
       `-map_metadata -1` come with the loop.
-- [ ] V4. BLOCKED on 2026-12-15, waiting for the owner's decision. Step A
+- [ ] V4. LEFT BEHIND by the owner's decision of 2026-12-15 ("Leave V4
+      behind"): not built, not queued, and the library task it would
+      need is not authorised. What was found: step A
       (run the example with real weights before coding) showed that the
       library's RIFE importer cannot load a real RIFE checkpoint: with
       `hzwer/RIFE` `RIFEv4.26_0921` and with the older `RIFE_train_log`
@@ -9785,9 +9787,9 @@ that need it are shown disabled with a reason sentence.
       (the open item "Real Practical-RIFE checkpoint parity" further up
       says the same). The weights exist only as a `.pkl` inside a zip, so
       the catalogue also needs a converted safetensors that downloads
-      without a login. Nothing of the feature was built. Needed first: a
-      library task in `neural/` (the real Practical-RIFE v4 network,
-      checked against PyTorch), which is the owner's to authorise.
+      without a login. Nothing of the feature was built. It would need
+      first a library task in `neural/` (the real Practical-RIFE v4
+      network, checked against PyTorch).
       Original text of the task:
       Video Frame Interpolation with RIFE. The library has the
       importer `BuildRIFEFromSafeTensors` (`neural/neuralpretrained.pas`)
@@ -9801,7 +9803,7 @@ that need it are shown disabled with a reason sentence.
       AnimateDiff is not part of this: the library has no working
       AnimateDiff example (its importer is an open item further up), and
       it makes video from text, it does not interpolate.
-- [ ] V5. Video Cut Out (approved by the owner on 2026-12-15). The Cut
+- [x] V5. Video Cut Out (approved by the owner on 2026-12-15). The Cut
       Out model, RVM, is a video matting model by design: it carries a
       recurrent state from one frame to the next. The frame loop of V3
       with the Cut Out routine of `uwebuicutout.pas` (called, not
@@ -9811,6 +9813,108 @@ that need it are shown disabled with a reason sentence.
       video over a plain background colour the user picks, and, if it
       plays in the page, a format with transparency. The original sound
       is kept. First check to report: one short clip with a person.
+      Done 2026-12-15 (webui/ only; neural/ unchanged). Step A: the
+      state can be carried with the library as it is: `TRVMMatting.Step`
+      copies the GRU outputs into the four state inputs and `ResetState`
+      zeroes them; the picture route called `ResetState` per picture
+      (fresh state) and still does. Two frames of the clip below went
+      through `POST /api/cutout` on Colab after the download route got
+      `rvm-mobilenetv3` (15,217,721 bytes): 0.87 s (with the build) and
+      0.48 s. Built: `POST /api/cutout/video`, output kind `video_cutout`;
+      a common base `TWebUIVideoSourceJob` / `TWebUIVideoSourceFeature`
+      for both video jobs (Video Enlarge moved onto it, its behaviour
+      unchanged); `TWebUIRVMMatter.CutOut` (state carried), `ResetState`
+      once per video, `ReleaseOutputs`; the frame loop takes more than
+      one encoder (`AddOutput`), the RGBA one by `TWebUIVideoEncoding`.
+      Result: an H.264 MP4 over a colour from the fixed list green, blue,
+      white, black, grey (composited in Pascal, `ComposeOverBackground`),
+      rate and sound of the upload kept, its size made even (an odd last
+      column or row is cropped, in both files); plus a WebM (VP9 with
+      alpha, `yuva420p`, Opus) when ffmpeg has `libvpx-vp9` and `libopus`
+      (checked at start). Page: a Picture / Video switch on Cut Out
+      (`#cutout/video`), `enlarge-video.js` became the shared
+      `video-mode.js` (`webui.createVideoMode`) used by both screens; the
+      page plays the MP4 and offers the WebM to save ("Save see-through
+      video" beside "Save video"). Measured on Colab (T4 High-RAM VM, 8 CPU
+      threads, on the CPU), through the page: Tears of Steel (Blender
+      Foundation, CC BY 3.0) from 0:28, 24 frames, 320 × 134, 24 fps, AAC,
+      two people on a bridge, over blue: 0.52 s per frame, 12.9 s in the
+      job, 13.2 s from Start to result in the page; server VmHWM 344 MB;
+      MP4 42,696 bytes, h264 24 frames 24/1 320 × 134 with AAC 44.1 kHz
+      stereo copied; WebM 85,647 bytes, vp9 `alpha_mode` 1, 24 frames,
+      Opus 48 kHz. In Chromium the WebM played (before the review; the
+      page no longer plays it); a frame drawn on a canvas had alpha 0 at
+      the corner and 255 on a person, 77 % of pixels below 8. Frames 10-12: both people kept with their outlines steady; the
+      bridge railing in front of them stays part of the subject; edges
+      ragged at the woman's right sleeve and the man's left hand. Stop at
+      frame 3 left no file and no upload. After the review (same day): an
+      odd size works (above; a 321 × 135 cut of the same clip gave both
+      files at 320 × 134, 24 frames, 13 s); the page plays the MP4 only,
+      since no browser interface says whether VP9's alpha is shown; an
+      upload the page sends again for a later Start is the choice's and
+      is deleted when that start is refused; the bound of 2 video jobs is
+      checked and reserved under one lock until the submit; Save of a WebM
+      above 2 GB is hidden as for the MP4; the build-for-size block and
+      the "too narrow" sentence are one routine each
+      (`BuildModelForSize`, `CutoutShapeText`); the files a crash leaves
+      without a record are already removed at start
+      (`RemoveOrphanFiles`, every kind). Selftest 690 PASS, 4 SKIP; the
+      video cut-out checks take 5.8 s: in process `TWebUIRVMMatter`
+      frame after frame equals `TRVMMatting` with the state carried, and
+      differs from an empty state per frame (also with the pico model),
+      the 49 × 33 clip, the bound shared by the two kinds. Open: Safari
+      does not show VP9's alpha (from documentation, not tested); no
+      other browser than Chromium was tried; RVM keeps objects in front
+      of a person (the railing) as part of them.
+
+## Task list clean-up (owner's request of 2026-12-15: "The task list is becoming a history book")
+
+- [ ] T1. Remove every completed task from this file, in the whole file
+      and not only in the web UI sections. Runs after V5 is committed
+      and before G1. Kept: every open task with its full text; every
+      task left behind, blocked or set aside, with its reason (so that
+      nobody repeats the check); the owner's decisions and rules that
+      open tasks still depend on; from a removed task, only the facts an
+      open task names or needs (moved into that open task as one or two
+      lines). A section whose tasks are all removed goes with them. The
+      removed text stays in git history; the commit that removes it is
+      named at the top of the file. No task is reworded, re-ordered or
+      re-numbered, and no code or other document is touched.
+
+## Web UI: the graphics card and inference mode for every task that does not train (owner's request of 2026-12-15)
+
+The owner: "Are we using inference mode (we should on all non training
+tasks)?" and "opencl support for inference is very high". Found by
+reading `webui/server` on 2026-12-15: Chat, Music and Image ask the
+library for OpenCL through the `--gpu` setting; Enlarge, Cut Out (both
+for pictures and for videos), Speak, Text and Classify never ask, so
+they run on the CPU on a machine with a graphics card. Enlarge, Cut Out
+and Text set `SetTrainable(false)`; Classify only turns dropouts off;
+Chat, Speak, Music and Image call library loaders that were not read.
+Runs before the Synth tasks. Scope: `webui/` only; the limits of the
+other web UI tasks hold (few frames in video tests, model and GPU tests
+on Colab, no Windows build).
+
+- [ ] G1. OpenCL for Enlarge, Cut Out, Speak, Text and Classify. Each of
+      these tasks follows the existing `--gpu` / `--cpu` setting and the
+      chosen platform and device exactly as Chat, Music and Image do
+      (one shared routine, called, not copied), falls back to the CPU
+      when the program was built without OpenCL or no device works, and
+      reports the outcome where the other tasks report theirs. The video
+      modes of Enlarge and Cut Out get it through their picture
+      routines. Measure on Colab, CPU against graphics card: one
+      picture and a clip of about 24 frames for Enlarge and for Cut Out,
+      one short sentence for Speak, one short recording for Text, one
+      picture for Classify; the results are compared with the CPU
+      results (same picture within rounding). A layer that turns out to
+      have no OpenCL version is reported with its class name and left
+      alone.
+- [ ] G2. Inference mode in every task that does not train. Classify
+      sets `SetTrainable(false)` after loading. For Chat, Speak, Music
+      and Image: read what their loaders do and set it in the web UI
+      where it is missing. Report the peak memory of each changed task
+      before and after. Training a classifier is the only task left
+      trainable.
 
 ## Synth: the music and sound effect synthesizer of schu-video-generator in Pascal (queued by the owner on 2026-12-15)
 

@@ -405,7 +405,8 @@ nothing). The MP3 is an `<id>.*` file, so delete, cap and start-up clean-up
 need no change. An encode of a clip these features make takes well under a
 second, so no job and no lane is used and nothing waits behind a model job.
 `TWebUIFfmpeg` also checks `libx264`, `aac` and the `ffprobe` beside the
-ffmpeg (`ProbePath`, `VideoUnavailableText`). A run can be piped
+ffmpeg (`ProbePath`, `VideoUnavailableText`), and `libvpx-vp9` with
+`libopus` for Cut Out's see-through WebM (`TransparentVideoUnavailableText`). A run can be piped
 (`TWebUIFfmpegRun.Start` instead of `Execute`): stdin and stdout are the
 caller's (`ReadStdout`, `WriteStdin`, `CloseStdin`; the stdin pipe is
 non-blocking on Unix, so neither call ever blocks: 0 means "not now"),
@@ -414,7 +415,7 @@ stderr is read apart by `Service` (which also applies the time limit,
 runs kills it. `CreateWithFlags` runs another program of the installation
 (ffprobe) with its own fixed flags.
 
-**Video Enlarge and the frame loop (`server/uwebuivideo.pas`)**:
+**The videos of Image Enlarge and Cut Out and the frame loop (`server/uwebuivideo.pas`)**:
 `TWebUIVideoProber` (a `TWebUIVideoProbe` of `uwebuiuploads`, so the upload
 store calls it without knowing ffmpeg) runs ffprobe on a stored upload (a
 piped run: stdout only; `StopCheck` makes it stoppable from a job) and fills
@@ -429,21 +430,50 @@ is refused before the body is read; `TWebUIJobList.ActiveCount(Kind)`
 bounds the video jobs. `TWebUIVideoFrameLoop` is the
 shared part of V3 to V5: `Create(Ffmpeg, Video, Info, OutWidth, OutHeight,
 MaxFrames, OutFile, StopCheck)`, optional `OutFrameRate` (V4 writes its
-higher rate here before `Start`), `Start` (two piped runs: the frame reader
-and the H.264 encoder, which also takes the sound from the upload),
+higher rate here before `Start`), `AddOutput(Encoding, FileName)` (a further
+encoder before `Start`; output 0, the H.264 MP4, comes from `Create`),
+`Start` (piped runs: the frame reader and one encoder per output, each taking
+the sound from the upload; the arguments come from
+`FfmpegVideoFromRawFramesArguments` of `uwebuiffmpeg` with a
+`TWebUIVideoEncoding`: `wveH264Mp4` reads rgb24, `wveVp9AlphaWebm` rgba),
 `ReadFrame(Volume): boolean` (one frame as a `TNNetVolume` of W × H × 3,
-values 0..255, the layout `TWebUIUpscaler.Upscale` reads), `WriteFrame(Volume)`
-(rounded and clamped), `Finish`; freeing it before `Finish` ends both runs.
+values 0..255, the layout `TWebUIUpscaler.Upscale` reads),
+`WriteFrame(Volume, OutputPos = 0)` (rounded and clamped; the volume's depth
+must be the encoding's, 3 or 4), `Finish` (closes every encoder's input, waits
+for each and checks its file); freeing it before `Finish` ends every run.
 The caller's loop decides how many frames it writes per frame read, so V4
 (RIFE) keeps the previous frame and writes frame, middle frames, ...; V5
 (RVM) keeps its recurrent state in its own job across `ReadFrame` calls and
 resets it per job (one job is one video). Frames never touch the disk.
-`TWebUIVideoUpscaleJob` (a `TWebUIImageSourceJob` with extension `mp4`, the
-checkpoint class and session of Image Enlarge through `CreateUpscaleSession`,
-so the loaded model is shared with the picture mode) re-probes the upload,
-reads, enlarges with `TWebUIUpscaler.Upscale` and writes each frame
-(`ReportStep` per frame: "Frame N of M"; the tile callback checks Stop), saves
-the first enlarged frame as the `poster` companion, and finishes. The
+The two video jobs share the base `TWebUIVideoSourceJob` (a
+`TWebUIImageSourceJob` with extension `mp4` and the `poster` companion): its
+`Generate` re-probes the upload, calls `PrepareVideo` (the job's model for
+this video and the output size), creates the loop, calls `AddOutputs`, then
+reads each frame, hands it to `ConvertFrame` (which writes the frame or
+frames of its outputs) with `ReportStep` per frame ("Frame N of M"), calls
+`EndFrames` in a `finally`, saves the first written frame as the poster,
+finishes the loop and writes the common `info` fields, then `AddVideoInfo`.
+The features share `TWebUIVideoSourceFeature` (the order of the request
+checks; `video_jobs_busy` counts both kinds together, and a start that
+passed the count holds a reservation, under one lock, until its job is
+submitted: `TWebUIGenerateFeature.Submitted`, so two requests cannot both
+take the last place). `TWebUIVideoUpscaleJob`
+takes the checkpoint class and session of Image Enlarge through
+`CreateUpscaleSession`, so the loaded model is shared with the picture mode,
+and enlarges with `TWebUIUpscaler.Upscale` (the tile callback checks Stop).
+`TWebUIVideoCutoutJob` takes Cut Out's through `CreateRVMSession`; its
+`PrepareVideo` makes the size even (an odd last column or row is cropped
+from each frame, since H.264 and VP9 in 4:2:0 need even sides), refuses a
+size RVM cannot take (`CutoutShapeText`, shared with the picture's
+`image_shape_not_supported`), builds the net for that size when needed
+(`BuildModelForSize` of `TWebUIGenerateJob`, also used by the picture job:
+the phase and the weights' failure sentence) and calls
+`TWebUIRVMMatter.ResetState` once, so RVM's recurrent state is carried from
+frame to frame of one video and starts empty for the next; `ConvertFrame`
+calls `TWebUIRVMMatter.CutOut`, writes the RGBA cut-out to the WebM output
+when there is one and `ComposeOverBackground` of `uwebuicutout` to the MP4;
+`EndFrames` calls `ReleaseOutputs`. The colour is an index into the constant
+list `csWebUICutoutBackgrounds`. The
 upload store got `wukVideo`, `AddVideo(Data, Prober)` (box check, write,
 probe; a refusal from the writer is passed on by `Keep`),
 `CheckUploadSourceRequest` (the audio-only check, now for any kind) and
@@ -541,21 +571,29 @@ frame size, `Generate` builds the net for the picture's size when none of
 that size is kept (`BuildRVM` on the open reader with
 `RVMDefaultDownsampleRatio`, the rule `examples/VideoMatting` uses;
 `FIsReadingWeights` is set meanwhile, so a bad file gets the load's
-sentence), runs `TRVMMatting.Step` once from an empty recurrent state, and
+sentence), runs `TWebUIRVMMatter.CutOut` (`TRVMMatting.Step`, the state
+carried) once after `ResetState`, so from an empty recurrent state, and
 writes RVM's foreground and alpha as an RGBA PNG, the input's own alpha
 multiplied in. What stays between requests: the open reader and the config;
 after a picture of at most 512 pixels on its longest side also its net (the
 weights and the outputs of the layers that cannot share memory; the others
 are freed with `ReleaseHostOutputs`); after a larger picture the net is freed,
 since its refiner's full-size outputs do not share. The limits of the details
-reply come from `UploadedImageEntryLimitsJSON` of `uwebuiuploads` (shared
-with Classify) through `RegisterWebUIEntryLimits`. The selftest runs the job on
+reply come from `CutoutLimitsJSON`: `UploadedImageLimitsJSON` of
+`uwebuiuploads`, `UploadedVideoLimitsJSON` (shared with Image Enlarge) and the
+background list, through `RegisterWebUIEntryLimits`. The selftest runs the job on
 `tests/fixtures/tiny_rvm_mobilenetv3.pth` (random weights) and compares the
 served PNG of three pictures with `TRVMMatting.Step` on a new net without
 shared outputs from an empty state (equal after rounding): the first picture,
 the same size again on the kept net, and a 600 × 40 picture that rebuilds the
 net with the refiner; then a cut-out enlarged by Image Enlarge, a 5 × 3
 picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.
+Its video part (48 × 32, 5 frames with sound) checks `ComposeOverBackground`,
+the colour refusals, the result's facts read back by ffprobe, the decoded
+frames of the MP4 and the WebM's alpha against `TRVMMatting.Step` with the
+state carried, and Stop; with the downloaded RVM MobileNetV3 present it also
+checks that the carried state is the one used (closer than an empty state
+per frame), else that check is a SKIP line.
 
 **Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
 image classifier (`tasklist.md`, "Web UI: train an image classifier"; the

@@ -47,8 +47,9 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..7] of string = ('speech', 'music', 'image',
-    'upscale', 'transcript', 'cutout', 'classify', 'video_upscale');
+  csWebUIOutputKinds: array[0..8] of string = ('speech', 'music', 'image',
+    'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
+    'video_cutout');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -169,6 +170,9 @@ type
     procedure AdoptSession(ASession: TObject); override;
   end;
 
+  // Builds a model's net for one frame size (TWebUIRVMMatter.Build).
+  TWebUISizeBuild = procedure(Width, Height: integer) of object;
+
   // A compute job of one output kind: loads its catalogue entry when needed,
   // runs Generate into a temporary file, publishes it. result.stage is
   // "loading" while a load runs, then "generating"; result.output is the
@@ -215,6 +219,9 @@ type
     // Sets result.generating_started_ms to now: call it at the first step
     // when Generate first rebuilt networks, so the ETA counts only steps.
     procedure RestartGeneratingClock();
+    // Build(Width, Height) in the phase "Preparing the model for this size",
+    // reading weights meanwhile (a failure gets the load's text).
+    procedure BuildModelForSize(Build: TWebUISizeBuild; Width, Height: integer);
     // The engine settings LoadCheckpoint builds with (default: none).
     function EngineSettingKinds(): TWebUIEngineSettingSet; virtual;
     // Frees the checkpoint in the slot (compute thread; not while Generate
@@ -260,6 +267,8 @@ type
       virtual; abstract;
     function CreateJob(Entry: TWebUICheckpointEntry;
       Settings: TJSONObject): TWebUIGenerateJob; virtual; abstract;
+    // Called after an accepted request's job was submitted (or failed to be).
+    procedure Submitted(); virtual;
   public
     // The catalogue and the store are not owned.
     constructor Create(ACatalogue: TWebUICheckpointCatalogue;
@@ -1267,6 +1276,10 @@ begin
   Handler.AddRoute('POST', FEndpoint, @HandleGenerate);
 end;
 
+procedure TWebUIGenerateFeature.Submitted();
+begin
+end;
+
 procedure TWebUIGenerateFeature.HandleGenerate(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
@@ -1291,13 +1304,27 @@ begin
     exit;
   end;
   // The job owns Settings from here, also when the submit fails.
-  Job := CreateJob(Entry, Settings);
-  Job.EngineSettings := Handler.EngineSettings;
-  JobId := Handler.JobSystem.Submit(Job);
+  try
+    Job := CreateJob(Entry, Settings);
+    Job.EngineSettings := Handler.EngineSettings;
+    JobId := Handler.JobSystem.Submit(Job);
+  finally
+    Submitted();
+  end;
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
   else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+procedure TWebUIGenerateJob.BuildModelForSize(Build: TWebUISizeBuild; Width,
+  Height: integer);
+begin
+  AddPhase('Preparing the model for this size');
+  ReportStep(-1, 0, 0, 'Preparing the model for this size');
+  FIsReadingWeights := true;
+  Build(Width, Height);
+  FIsReadingWeights := false;
 end;
 
 procedure TWebUIGenerateJob.Execute();

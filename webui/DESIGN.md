@@ -19,7 +19,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/checkpoints-add.js` | The dialog "Add a model from Hugging Face" (`#add-model-dialog`) |
 | `client/js/chat.js` | The Chat screen |
 | `client/js/engine-settings.js` | Speed and memory in the settings panel (Chat, and the link on Music and Image); see `docs/CLIENT.md` |
-| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/enlarge-video.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those screens (`enlarge-video.js`: the Video mode of Image Enlarge); see `docs/CLIENT.md` "Task screens" |
+| `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those screens (`video-mode.js`: the Video mode of Image Enlarge and Cut Out); see `docs/CLIENT.md` "Task screens" |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
 | `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
@@ -727,7 +727,8 @@ One screen like Image Enlarge, with no settings: choose a picture, press Cut
 out, get the same picture with its background removed. The server part is
 `POST /api/cutout` ([`docs/API.md`](docs/API.md#cut-out)); the model is a
 download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
-Home tile say "Cut Out" (tile text "Remove the background of an image.");
+Home tile say "Cut Out" (tile text "Remove the background of an image or a
+video.");
 the navigation link says "Cut" with a scissors icon (ten links fit the phone
 tab bar only with short words). The ids and
 the behaviour are those of Image Enlarge with the prefix `cutout`, except:
@@ -752,6 +753,30 @@ failure title and sentence. A cut-out has no "Cut out" action: the server
 multiplies the input's alpha into the new one, so a second pass only erodes
 soft edges. The screen states are those of Image Enlarge; `unusable` never
 comes, since the model is a download.
+
+### Video mode (`#cutout/video`, `#screen-cutout-video`)
+
+The switch of Image Enlarge, "Picture" (`#cutout-mode-picture`, `#cutout`) /
+"Video" (`#cutout-mode-video`, `#cutout/video`), under the heading of
+`#cutout-screen`. The same script and the same ids as Enlarge's Video mode
+with the prefix `cutout-video`, except:
+
+| Element | Shows / sends |
+| --- | --- |
+| `#cutout-video-checkpoint-place` | The page's one Cut Out checkpoint panel is moved here while the Video mode shows: "Cut Out needs a model" and Download, as in the Picture mode. Start's reason meanwhile: "Download the model first." / "Cut out video turns on when the download finishes." |
+| (above the drop area) | "Works best on videos of people." |
+| `#cutout-video-backgrounds` | "Background colour": five radio buttons, each with a round swatch of its colour: Green, Blue, White, Black, Grey (Green chosen first; the last choice is kept as the other screens' settings), under them "An MP4 video has no see-through parts, so the cut-out is put over this colour." |
+| `#cutout-video-time-note` | "A video takes long: each of its 24 frames is cut out as one picture of 320 × 134, so it takes about 24 times as long as Cut Out takes for one such picture." |
+| `#cutout-video-submit`, `#cutout-video-stop-note` | "Cut out video" / "Stop" with "Stop ends the cutting out; nothing of this video is kept." |
+| `#cutout-video-error` | "The video was not cut out." and the server's sentence; "Video Cut Out cannot run." while `unusable` |
+| `#cutout-video-player`, `#cutout-video-transparent-note` | The MP4 plays (with its poster) in every browser. With a WebM the note says: '"Save video" (MP4) has the blue background. "Save see-through video" (WebM) has no background, for video editors and web pages; Chrome, Edge and Firefox show it see-through, Safari does not.' (Safari: from documentation, not tested.) Without one, when ffmpeg cannot make it: "No see-through video was made. " and the sentence of `ffmpeg.transparent_video_unavailable_text`. The detail: "320 × 134 · 0:01 · 24 frames at 24 frames a second · over blue · sound kept · took 13 s (0.5 s a frame)" |
+| `#cutout-video-download`, `#cutout-video-download-transparent`, `#cutout-video-delete` | "Save video" ("clip-cutout.mp4"), "Save see-through video" ("clip-cutout.webm", only with a WebM of at most 2 GB; a larger file is named in the data folder in `#cutout-video-large-note`), "Delete" ("Delete this cut-out video?") |
+| `#cutout-video-choice-size` | As Enlarge's; a video with an odd side adds "becomes 320 × 134" (its last column or row is dropped) |
+| `#cutout-video-recent` | "Recent cut-out videos" (posters: the MP4's first frame, over the colour); "This computer keeps your newest 200 cut-out videos; ..." |
+
+Announcements: "Cutting out the video: Frame 1 of 24." at the first frame,
+then at most once a minute; "The cut-out video is ready.". Without ffmpeg's
+VP9 or Opus encoder only the MP4 is made and offered.
 
 ### Actions on a picture result
 

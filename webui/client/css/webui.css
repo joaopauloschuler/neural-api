@@ -1817,9 +1817,9 @@ h3[tabindex="-1"]:focus {
   margin: 0;
 }
 
-/* ---------- Image Enlarge: Picture and Video modes ---------- */
+/* ---------- Image Enlarge and Cut Out: Picture and Video modes ---------- */
 
-.enlarge-modes {
+.screen-modes {
   display: inline-flex;
   margin: -0.5rem 0 1.25rem;
   border: 1px solid var(--bs-border-color);
@@ -1827,7 +1827,7 @@ h3[tabindex="-1"]:focus {
   overflow: hidden;
 }
 
-.enlarge-mode {
+.screen-mode {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
@@ -1836,15 +1836,15 @@ h3[tabindex="-1"]:focus {
   text-decoration: none;
 }
 
-.enlarge-mode + .enlarge-mode {
+.screen-mode + .screen-mode {
   border-left: 1px solid var(--bs-border-color);
 }
 
-.enlarge-mode:hover {
+.screen-mode:hover {
   background: var(--bs-tertiary-bg);
 }
 
-.enlarge-mode[aria-current="page"] {
+.screen-mode[aria-current="page"] {
   background: var(--bs-primary);
   color: var(--bs-white);
 }
@@ -1871,6 +1871,33 @@ h3[tabindex="-1"]:focus {
 .video-result figcaption {
   display: flex;
   flex-direction: column;
+}
+
+/* Cut Out video: the background colours as swatches with their names. */
+.background-choice {
+  border: 0;
+  padding: 0;
+}
+
+.background-choice-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.background-choice-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
+.background-swatch {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 50%;
 }
 
 /* The original lies over the result at the same displayed size; the slider wipes it. */

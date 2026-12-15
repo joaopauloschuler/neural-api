@@ -226,6 +226,8 @@ begin
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
   Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
     UploadStore, VideoProber));
+  Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
