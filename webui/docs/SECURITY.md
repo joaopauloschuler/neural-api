@@ -14,6 +14,7 @@ are relative to the `webui/` folder.
 - [Files served](#files-served)
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
+- [Datasets](#datasets)
 - [Hugging Face token](#hugging-face-token)
 
 ## Who can reach the program
@@ -32,11 +33,11 @@ validation, not a login: anyone who can reach the port can use the UI.
 | --- | --- |
 | `Host` is not `127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>` or `<--host>:<port>` (stops DNS rebinding) | 403 |
 | A `Content-Length` that is not 1 to 18 plain digits (`$10`, `+16`, `0x10`, 19 or more digits) | 400 `invalid_content_length` |
-| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads` and `POST /api/uploads/audio`); the body is not read | 413, `error.code` `request_too_large` |
-| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
+| `Content-Length` over the route's limit (1 MiB; 32 MiB for `POST /api/uploads`, `POST /api/uploads/audio` and `POST /api/datasets/pictures/...`); the body is not read | 413, `error.code` `request_too_large` |
+| A binary route (`POST /api/uploads`, `POST /api/uploads/audio`, `POST /api/datasets/pictures/...`) without `Content-Length`, or with a `Transfer-Encoding` | 411 `length_required` |
 | Not GET/HEAD, and an `Origin` header whose `host:port` is not one of the above (`null` included) | 403 |
-| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
-| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time) | 429 `busy` |
+| Not GET/HEAD, a body, and a `Content-Type` that does not start with one of the route's types (`application/json`; for `/api/uploads` and `/api/datasets/pictures/` `application/octet-stream` or `image/`, for `/api/uploads/audio` `application/octet-stream` or `audio/`) | 415 |
+| The route's transfer slots are all taken (uploads: one in transfer per kind, so one image and one sound at a time; dataset pictures: one at a time, on their own slot) | 429 `busy` |
 | The body stopped before its `Content-Length` (the peer ended the stream) | 400 `body_incomplete`; the body is dropped |
 | No byte for `csWebUIReceiveTimeoutMs` (30 s) while the body is read, or the whole body not in the route's time (30 s for JSON, 120 s for uploads) | 408 `request_timeout`; the body is dropped |
 
@@ -247,6 +248,49 @@ recording than the user meant; they give a wrong or empty text, not a fault.
 Size bound: the 32 MiB body limit caps every file, so 600 s is reachable only
 at low rates in mono (16 kHz mono: about 18.3 MiB); at 48 kHz stereo 32 MiB
 holds about 175 s.
+
+## Datasets
+
+The routes are in [`API.md`](API.md#datasets). What a page can make the
+server write and read there:
+
+- **Write**: below `<data>/datasets/` only, and only names the server makes:
+  `<id>/` (a time id it chose), `dataset.json`, `training/` and `held-out/`,
+  `<nnn>/` (a category's position, three digits) and `<pppppp>.png` (a
+  picture number). The dataset name and the class names are checked
+  (`IsWebUIDisplayText`: UTF-8, 1 to 80 or 100 characters, no control
+  characters or text-direction marks) and kept as data in `dataset.json`;
+  none of them is ever part of a path, so `../`, `a/b`, `CON` or `%2e%2e` as
+  a class name changes nothing on disk (the selftest checks it). Each picture
+  passes `DecodeUploadedImage` (the checks under "Uploaded images") and is
+  stored as a PNG the server wrote, shrunk to at most 1024 pixels on its
+  longest side; the bytes as sent are never stored.
+- **How much**: at most 20 datasets, 1,000 classes and 120,000 pictures or
+  4 GiB of PNGs per dataset, 32 MiB per picture body; one picture is
+  received at a time. These are fixed rules of the program, not measured
+  from a machine, so the worst case of the store is 20 × 4 GiB of PNG files:
+  a page on this computer can fill that much disk, as it can fill
+  `outputs/` with generated files.
+- **Cleanup**: a ready dataset stays until the user deletes it. A dataset
+  still being sent is deleted after 1 hour without a request addressed to it,
+  and at every start; so is a broken one (a finish that failed after it began
+  to move files; until then it can only be deleted). Delete removes the
+  record first, then the folder; start-up deletes folders of the dataset id
+  shape without a record.
+- **Links**: when `<data>/datasets` itself is a symbolic link (on Windows any
+  reparse point), the store keeps nothing: at start it reads, writes and
+  deletes nothing through the link, the start-up output names the folder,
+  `POST /api/datasets` and `GET /api/datasets` answer 500
+  `datasets_folder_linked` with a sentence that names the folder, and the
+  other dataset routes find no dataset (404). A linked `<id>` folder inside a
+  plain `datasets` folder is neither listed, read nor deleted. Every deletion
+  goes through `RemoveFolderTree`, which removes a link without following it
+  and refuses an empty, relative or root path.
+- **Read**: the server reads the records it wrote and lists picture files
+  only to count and move them; no route serves a picture of a dataset. A path
+  segment of a dataset route must have the id shape (`IsWebUITimeId`) and name
+  a listed dataset, and the class must be a position number, before any
+  folder is touched.
 
 ## Hugging Face token
 

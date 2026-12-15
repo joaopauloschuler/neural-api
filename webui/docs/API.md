@@ -23,6 +23,7 @@ them too. The request checks every route passes are in
 - [Image Edit](#image-edit)
 - [Transcribe](#transcribe)
 - [Cut Out](#cut-out)
+- [Datasets](#datasets)
 - [Debug](#debug)
 
 ## Conventions
@@ -1643,6 +1644,230 @@ not be loaded (<reason>). ..." as the other features.
    alphas multiply, so a second pass only erodes soft edges). One line
    on the screen says that the model works best on people.
 6. "Recent cut-outs": the gallery of `GET /api/outputs/cutout`.
+
+## Datasets
+
+A **dataset** is a set of pictures sorted into categories, kept by the server
+for training an image classifier. The page calls a category a **class**; the
+code and this document say **category** (`categories` in JSON), so it is never
+read as a Pascal class. Every source of pictures (a folder of the user's now;
+later a Hugging Face dataset or a well-known set) is stored the same way, so
+there is one training procedure. Code: `server/uwebuidatasets.pas`
+(`TWebUIDatasetStore`, `TWebUIDatasetsFeature`).
+
+**On disk** (`<data>/datasets/<id>/`; `<data>` is `--data-dir`, as for
+`outputs/` and `uploads/`):
+
+| Path | Holds |
+| --- | --- |
+| `dataset.json` | The record (below), written as `.tmp` and renamed |
+| `training/<nnn>/<pppppp>.png` | The training pictures of the category at position `<nnn>` (`000` first) |
+| `held-out/<nnn>/<pppppp>.png` | The pictures training never sees, for the held-out accuracy |
+
+Every folder and file name is made by the server: `<id>` is a time id
+(`NewWebUITimeId`), `<nnn>` the category's position in three digits and
+`<pppppp>` a picture number in six digits. A category name is data in the
+record only and never reaches a path. The folder loaders of
+`neural/neuraldatasets.pas` (`CreateFileNameListsFromImagesFromFolder`) sort the
+category folders by name, so their class index is the position in
+`categories`. Every picture is a PNG the server wrote: 8-bit RGB (an alpha
+channel is dropped), at most 1024 pixels on its longest side.
+
+Record:
+
+```json
+{"version": 1, "id": "20261215-120501-123", "name": "Leaves", "state": "ready",
+ "source": {"kind": "folder", "address": ""},
+ "added_ms": 1797300301000, "finished_ms": 1797300399000, "split_seed": 1234567,
+ "stored_bytes": 81234567,
+ "categories": [{"name": "healthy", "training": 90, "held_out": 10},
+                {"name": "sick", "training": 45, "held_out": 5}],
+ "left_out": [{"name": "unsure", "pictures": 1}]}
+```
+
+`state` is `receiving` (pictures may be added), `ready` (finished; a
+training job may read it) or `broken` (a finish failed after it began to move
+files, so the folders may not match the record: pictures and finish are
+refused with 409 `dataset_broken`, "This dataset could not be finished, so it
+cannot be used. Delete it, then send the pictures again."; delete works).
+`left_out[].reason` is `too_few_pictures` or `no_training_pictures`. `source.kind` is `folder` for a dataset the page
+sent; a server job that makes one (C7, C8 in `tasklist.md`) gives its own kind
+(`huggingface`, `well_known`) and address through `CreateDataset`.
+
+**Lifetime.** A ready dataset is kept until the user deletes it. The
+exceptions are datasets nothing can use: a receiving dataset is deleted when
+no request addressed it (a picture, accepted or refused, a get or a finish)
+for `csWebUIDatasetIdleMs` (1 hour; checked by create and list), and at
+start-up the server deletes the folders of receiving and broken datasets and
+the time-id folders without a record (a create or delete that stopped half
+way), and prints how many. A folder whose record cannot be read is left alone
+and not listed (the start-up output says how many); folders of another name
+and linked dataset folders are neither read nor deleted. When `datasets`
+itself is a link, the store keeps nothing: the start-up output says so, and
+create and list answer 500 `datasets_folder_linked` ("The datasets folder
+<folder> is a link to another folder, so this program keeps no datasets there.
+Replace the link with a folder, then start the program again."); the other
+routes find no dataset (404).
+
+**Limits** (software rules, the same on every machine):
+
+| Constant | Value | Why |
+| --- | --- | --- |
+| `csWebUIMaxDatasets` | 20 | Datasets kept, receiving ones included: the list stays one screen, and with the byte limit it bounds the store |
+| `csWebUIMinDatasetCategories` | 2 | A classifier needs two classes |
+| `csWebUIMaxDatasetCategories` | 1,000 | Three-digit folder names; Tiny ImageNet has 200 |
+| `csWebUIMaxDatasetPictures` | 120,000 | Per dataset: Tiny ImageNet with its validation part (110,000), CIFAR-10 (60,000), MNIST (70,000) and the plant leaf set (about 61,000) fit |
+| `csWebUIMaxDatasetBytes` | 4 GiB | Stored PNG bytes per dataset; the plant leaf set at 128 × 128 is about 2 GB |
+| `csWebUIMaxDatasetPictureSide` | 1,024 | Longest side of a stored picture (a larger one is shrunk to it): the bytes of one picture stay at a few MB; classifiers here train on 32 to 256 pixels |
+| `csWebUIMinDatasetPictureSide` | 16 | Smallest `max_side` a request may name |
+| `csWebUIMaxDatasetNameChars`, `csWebUIMaxCategoryNameChars` | 80, 100 | Characters of a dataset name and of a class name |
+| `csWebUIDatasetIdleMs` | 1 hour | A receiving dataset with no picture for this long is deleted |
+| `csWebUIMaxUploadBytes` | 32 MiB | Body of one picture (the upload rule of `POST /api/uploads`) |
+
+### `GET /api/datasets`
+
+`{"now_ms": ..., "datasets": [dataset, ...], "limits": {"datasets_max": 20,
+"categories_min": 2, "categories_max": 1000, "pictures_max": 120000,
+"stored_bytes_max": 4294967296, "name_chars_max": 80,
+"category_name_chars_max": 100, "picture_side_min": 16, "picture_side_max":
+1024, "upload_bytes_max": 33554432, "idle_seconds_max": 3600}}`, newest first.
+A dataset in the list:
+
+```json
+{"id": "20261215-120501-123", "name": "Leaves", "state": "ready",
+ "source": {"kind": "folder", "address": null}, "added_ms": 1797300301000,
+ "category_count": 2, "picture_count": 150, "stored_bytes": 81234567,
+ "in_use": false, "finished_ms": 1797300399000, "split_seed": 1234567,
+ "left_out": [{"name": "unsure", "pictures": 1}]}
+```
+
+`in_use` is true while a job reserved the dataset (`Reserve`); `finished_ms`
+and `split_seed` are `null` while receiving. Datasets need no model, so no
+catalogue task announces them; the routes always exist.
+
+### `POST /api/datasets`
+
+Body `{"name": "Leaves", "categories": ["healthy", "sick", ...]}` (the class
+names in the order the page shows them). The server trims each name and
+answers `{"now_ms": ..., "dataset": dataset}` with `"categories": [{"name",
+"folder": "000", "training": 0, "held_out": 0}, ...]`; the dataset is
+`receiving`. Class names are compared after trimming, case-sensitively
+("Cat" and "cat" are two classes).
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `unknown_field` | Another field | `"path" is not a field of this request. Leave it out.` |
+| 400 `dataset_name_invalid` | No name, empty after trimming, over 80 characters, a control character, a text-direction mark, not UTF-8 | "The dataset name must have 1 to 80 characters, with no line breaks, control characters or text-direction marks. Type another name." (no name: "The request named no dataset. Type a name for the dataset, then try again.") |
+| 400 `categories_invalid` | `categories` is not an array of strings | `"categories" must be a list of class names. Reload the page, then try again.` |
+| 400 `too_few_categories` | Fewer than 2 | "A classifier needs at least 2 classes, and this dataset names 1. Choose a folder with a sub-folder for each class." |
+| 400 `too_many_categories` | More than 1,000 (refused before the items are read) | "This dataset names 1,001 classes; this program takes at most 1,000. Choose a folder with fewer sub-folders." |
+| 400 `category_name_invalid` | The same rule as the dataset name, 100 characters | "The name of class 3 must have 1 to 100 characters, with no line breaks, control characters or text-direction marks. Rename that folder, then choose it again." |
+| 400 `category_name_repeated` | Two names equal after trimming | "The class name "cat" appears twice. Give each class its own name, then choose the folder again." |
+| 409 `too_many_datasets` | 20 datasets kept | "This program keeps at most 20 datasets, and there are 20. Delete a dataset you no longer need, then try again." |
+| 500 `dataset_not_saved` | The folder or record could not be written | "The dataset could not be saved in <folder>. Free some disk space or check the folder's rights, then try again." |
+
+### `POST /api/datasets/pictures/<id>/<category>[?max_side=N]`
+
+Adds one picture to the category at position `<category>` (decimal, from 0)
+of a receiving dataset. The body is the raw bytes of an image file, with the
+body rule of `POST /api/uploads` (`UploadBodyRule`: `application/octet-stream`
+or `image/...`, a `Content-Length`, at most 32 MiB, within 120 s, one picture
+received at a time; this route has its own body slot, so a chat upload never
+waits for it). The server decodes it with `DecodeUploadedImage` (the checks of
+[`SECURITY.md`](SECURITY.md#uploaded-images)), shrinks it to a longest side of
+`max_side` (16 to 1024; default and ceiling 1024) with `ResizeImagePIL`
+(bilinear, PIL's rounding) when it is larger, and writes its own PNG as
+`training/<nnn>/<next number>.png`. A page that shrank the picture already
+sends no `max_side`. An unknown, ready or broken dataset is refused before
+the picture is decoded.
+
+Reply `{"now_ms": ..., "picture": {"category": 0, "width": 256, "height": 192,
+"format": "jpeg", "category_pictures": 17}}`: the stored size, the format of
+the file as it was sent, and the category's pictures so far.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `upload_empty`, `not_an_image`, `image_format_not_accepted`, `image_damaged`, `too_many_pixels` | As `POST /api/uploads` | As there |
+| 400 `max_side_invalid` | `max_side` not a whole number from 16 to 1024 | `"max_side" must be a whole number from 16 to 1024. Reload the page, then send the pictures again.` |
+| 400 `category_unknown` | No category at that position | "This dataset has no class number 5. Reload the page, then send the pictures again." |
+| 404 | `<id>` not of the time-id shape, or `<category>` not 1 to 4 digits | "No such address: ..." |
+| 404 `dataset_not_found` | No such dataset (deleted, or removed as idle or at start-up) | "There is no such dataset: it was deleted, or it was left unfinished. Reload the page to see the current list." |
+| 409 `dataset_not_receiving` | The dataset is ready, or being finished | "This dataset is finished, so no picture can be added to it. Make a new dataset for more pictures." |
+| 409 `dataset_broken` | A finish failed | As under the record above |
+| 409 `dataset_full` | 120,000 pictures, or 4 GiB stored (pictures being written count with the most their PNG can take) | "This dataset holds 120,000 pictures, the most this program keeps in one dataset. Finish it with these pictures, or choose a folder with fewer." / "The pictures of this dataset take 4 GB, the most this program keeps for one dataset. Finish it with these pictures, or send smaller pictures." |
+| 411, 413, 415, 408, 429 | The body rule | As `POST /api/uploads`, with "image" |
+| 500 `picture_not_saved` | The PNG could not be written | "The picture could not be saved in <folder>. Free some disk space or check the folder's rights, then send it again." |
+
+### `POST /api/datasets/<id>/finish`
+
+Body `{}`. The server counts the pictures of each category on disk (this
+changes nothing), then:
+
+1. A category is **left out** when it has fewer than 2 pictures
+   (`too_few_pictures`) or no training picture (`no_training_pictures`, only
+   possible for a server job that wrote held-out pictures itself): its folders
+   are deleted, and it is named in `left_out` with its picture count and
+   reason. The page shows it as "left out" with the reason.
+2. If fewer than 2 categories remain, the finish is refused and nothing
+   changes (the dataset stays receiving: the page may send more pictures and
+   finish again).
+3. Each remaining category without held-out pictures has `n` >= 2 training
+   pictures and moves `max(1, min(n - 1, (n + 5) div 10))` of them to
+   `held-out/<nnn>/` (integer division, halves rounded up: n = 25 moves 3,
+   n = 15 moves 2, n = 2 moves 1), so at least 1 is held out and at least 1
+   stays for training. The pictures are taken in the order
+   `ShuffledPositions(n, seed xor position)` gives over the sorted file names
+   (Fisher-Yates over `SplitMix64` of `neural/neuraldecode.pas`), so a seed
+   always picks the same files. A category that has held-out pictures already
+   keeps both parts as they are (it has at least 1 of each).
+4. The remaining categories are renumbered `000`, `001`, ... in their order,
+   so `categories` and the folders stay in step.
+5. The server checks that each part holds exactly the folders `000` to the
+   last kept position, each with exactly its counted pictures and nothing
+   else; only then does it write the record as `ready`.
+
+A failure in steps 3 to 5 (a move, a deletion, the check, or the record)
+leaves the dataset `broken`: the folders may be half renumbered, so it can
+never become ready, and the next start deletes it. A server stopped in the
+middle leaves a receiving record, so the next start deletes that dataset too.
+
+The seed comes from the system's random source (`CreateGUID`) and is kept in
+the record as `split_seed`. Reply `{"now_ms": ..., "dataset": dataset}` with
+`categories` and `left_out`; the dataset is `ready`.
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 400 `unknown_field` | Any field | `"seed" is not a field of this request. Leave it out.` |
+| 400 `too_few_categories` | Fewer than 2 categories can be kept | "Only 1 class has 2 or more pictures; a classifier needs at least 2 such classes. Add pictures, then finish the dataset again." ("No class has ..." when none) |
+| 404 `dataset_not_found` | No such dataset | As above |
+| 409 `dataset_not_receiving` | Finished already | "This dataset is finished already. Reload the page to see it in the list." |
+| 409 `dataset_broken` | An earlier finish failed | As under the record above |
+| 409 `dataset_busy` | A picture is being written | "A picture is being saved into this dataset. Wait until it has arrived, then finish the dataset again." |
+| 500 `dataset_not_saved` | A failure in steps 3 to 5; the dataset is now broken | "The pictures of this dataset could not be arranged in <folder>, so it cannot be used. Delete it, check the free disk space and the folder's rights, then send the pictures again." (a record that cannot be written: "The dataset could not be saved in <folder>. Free some disk space or check the folder's rights.") |
+
+### `GET /api/datasets/<id>`, `DELETE /api/datasets/<id>`
+
+`GET` answers `{"now_ms": ..., "dataset": dataset}` with `categories`; 404
+`dataset_not_found` when there is none; a path with a segment after `<id>`
+(other than `POST .../finish`) is 404. `DELETE` deletes the record first, then
+the folder (a folder left without a record is deleted at the next start), and
+answers 200 `{"now_ms": ..., "id": "<id>", "deleted": true}`; `"deleted":
+false` when there is no such dataset. A receiving dataset may be deleted
+(the page's Stop).
+
+| Status, `error.code` | When | Sentence |
+| --- | --- | --- |
+| 409 `dataset_in_use` | A job reserved it (`TWebUIDatasetStore.Reserve`; the training job of C3 will) | "A training that is running or waiting uses this dataset. Stop that training or remove it from the queue, then delete the dataset." |
+| 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
+
+**For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
+SourceKind, SourceAddress)` applies the create rules above;
+`AddPicture(Id, CategoryIndex, Part, Picture)` writes a `TNNetVolume` (W, H,
+3 of 0..255) into `training/` or `held-out/` (`wdpTraining`, `wdpHeldOut`)
+with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
+around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
+to give the library's loaders. All are thread-safe (one lock; picture writes
+and the finish's file moves run outside it).
 
 ## Debug
 

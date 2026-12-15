@@ -39,12 +39,12 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  neuralpretrained, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
+  neuralpretrained, Types, Classes, SysUtils, Math, SyncObjs, fpjson, jsonparser,
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
-  uwebuiupscale, uwebuitranscribe, uwebuicutout, neuralthread,
+  uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -1907,34 +1907,6 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
-  // Deletes Folder and everything below it; a symbolic link is removed, never
-  // followed.
-  procedure RemoveTree(const Folder: string);
-  var
-    Info: TSearchRec;
-    Prefix: string;
-  begin
-    if IsSymbolicLink(Folder) then
-    begin
-      // A Windows link to a folder goes with RemoveDir, not DeleteFile.
-      if not DeleteFile(Folder) then RemoveDir(Folder);
-      exit;
-    end;
-    Prefix := IncludeTrailingPathDelimiter(Folder);
-    if FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0 then
-    try
-      repeat
-        if (Info.Name = '.') or (Info.Name = '..') then continue;
-        if (Info.Attr and (faDirectory or faSymLink)) <> 0 then
-          RemoveTree(Prefix + Info.Name)
-        else DeleteFile(Prefix + Info.Name);
-      until FindNext(Info) <> 0;
-    finally
-      FindClose(Info);
-    end;
-    RemoveDir(Folder);
-  end;
-
   // Points the Hub cache at TempRoot/cache, written as ExpandFileName gives it
   // (IsSafeCheckpointPath compares with that form); returns that folder.
   function UseTestCacheDir(const TempRoot: string): string;
@@ -2644,8 +2616,8 @@ function RunWebUISelfTest(): integer;
     Check(ErrorText = '', 'catalogue folder: hidden names (.git, .DS_Store,' +
       ' ._x.json, .#x.json), __MACOSX and files not ending in .json are' +
       ' ignored: ' + ErrorText);
-    RemoveTree(Folder + PathDelim + '.git');
-    RemoveTree(Folder + PathDelim + '__MACOSX');
+    RemoveFolderTree(Folder + PathDelim + '.git');
+    RemoveFolderTree(Folder + PathDelim + '__MACOSX');
     DeleteFile(Folder + PathDelim + '.DS_Store');
     DeleteFile(Folder + PathDelim + 'chat' + PathDelim + '._g0001.json');
     DeleteFile(Folder + PathDelim + 'chat' + PathDelim + '.#g0002.json');
@@ -2670,8 +2642,8 @@ function RunWebUISelfTest(): integer;
         'catalogue folder: two folders of one task in other letter case are' +
         ' refused: ' + ErrorText);
     end;
-    RemoveTree(CacheRoot);
-    RemoveTree(TempRoot);
+    RemoveFolderTree(CacheRoot);
+    RemoveFolderTree(TempRoot);
   end;
 
   procedure CheckpointLoopbackChecks(const ClientDir: string);
@@ -3110,8 +3082,8 @@ function RunWebUISelfTest(): integer;
       FreeAndNil(SlotEventLog);
       HubSetCacheDir(OldCacheDir);
       // The cache first: FindFirst skips the link once its target is gone.
-      RemoveTree(CacheRoot);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(CacheRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -3863,8 +3835,8 @@ function RunWebUISelfTest(): integer;
       JobSystem.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(CacheRoot);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(CacheRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -3971,7 +3943,7 @@ function RunWebUISelfTest(): integer;
       Format('webui-selftest-settings-%d', [GetProcessID()]);
     SettingsFile := IncludeTrailingPathDelimiter(TempRoot) +
       csWebUIEngineSettingsFile;
-    RemoveTree(TempRoot);
+    RemoveFolderTree(TempRoot);
     try
       StartServer([]);
       try
@@ -4163,7 +4135,7 @@ function RunWebUISelfTest(): integer;
       end;
     finally
       FreeAndNil(Reply);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5115,7 +5087,7 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5293,7 +5265,7 @@ function RunWebUISelfTest(): integer;
       Settings.Free;
       Info.Free;
       Store.Free;
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5521,7 +5493,7 @@ function RunWebUISelfTest(): integer;
       Store.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -5754,7 +5726,7 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -6108,7 +6080,7 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -6974,7 +6946,7 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -7392,7 +7364,7 @@ function RunWebUISelfTest(): integer;
       Served.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -7612,7 +7584,7 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -8074,7 +8046,7 @@ function RunWebUISelfTest(): integer;
     Skip('uploads: RemoveAllFiles deletes nothing through a linked folder',
       'makes the link with fpSymlink');
     {$ENDIF}
-    RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
+    RemoveFolderTree(TempRoot + '/' + csWebUIUploadsFolder);
 
     // Held uploads (chat): at most 2 here; borrowed ones are never deleted.
     StartStore := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder,
@@ -8128,7 +8100,7 @@ function RunWebUISelfTest(): integer;
       UploadStream := nil;
       StartStore.Free;
     end;
-    RemoveTree(TempRoot + '/' + csWebUIUploadsFolder);
+    RemoveFolderTree(TempRoot + '/' + csWebUIUploadsFolder);
 
     Store := TWebUIUploadStore.Create(TempRoot + '/' + csWebUIUploadsFolder);
     JobSystem := TWebUIJobSystem.Create(50);
@@ -8565,7 +8537,7 @@ function RunWebUISelfTest(): integer;
 
       // A store that cannot write: 500 upload_not_saved, nothing kept.
       WaitingBefore := Store.WaitingCount();
-      RemoveTree(Store.UploadsDir);
+      RemoveFolderTree(Store.UploadsDir);
       with TStringList.Create do
       try
         Text := 'a file where the folder should be';
@@ -8589,7 +8561,7 @@ function RunWebUISelfTest(): integer;
       Handler.Free;
       JobSystem.Free;
       Store.Free;
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -8981,7 +8953,7 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -9307,7 +9279,642 @@ function RunWebUISelfTest(): integer;
       Uploads.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
-      RemoveTree(TempRoot);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  procedure DatasetChecks(const ClientDir: string);
+  var
+    TempRoot, DatasetsDir, Id, OtherId, Answer, Listing: string;
+    ManyNames: array of string;
+    Store, Restarted: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    Dataset, Twin: TWebUIDataset;
+    Picture: TNNetVolume;
+    Order, OtherOrder: TIntegerDynArray;
+    Reply: TJSONObject;
+    Position, CategoryPos, Removed, Unreadable, TotalBefore: integer;
+    IsPermutation, IsSame, IsKept: boolean;
+    Seen: array of boolean;
+    Counts: array[0..3] of integer;
+    OnDiskCount: integer;
+    OutsideDir, LinkedDir: string;
+
+    // "<code>|<sentence>" of a refused store call, '' when it was accepted.
+    function StoreRefusal(const Name: string;
+      const Categories: array of string): string;
+    begin
+      Result := '';
+      try
+        Store.CreateDataset(Name, Categories, csWebUIDatasetSourceFolder, '');
+      except
+        on E: EWebUIDatasetRefused do Result := E.Code + '|' + E.Message;
+      end;
+    end;
+
+    procedure AddPictures(const DatasetId: string; CategoryIndex, Count: integer);
+    var
+      PicturePos: integer;
+    begin
+      for PicturePos := 1 to Count do
+      begin
+        Picture.Fill(PicturePos * 7 mod 256);
+        Store.AddPicture(DatasetId, CategoryIndex, wdpTraining, Picture);
+      end;
+    end;
+
+    procedure AddValued(const DatasetId: string; CategoryIndex: integer;
+      Part: TWebUIDatasetPart; Count, Value: integer);
+    var
+      PicturePos: integer;
+    begin
+      Picture.Fill(Value);
+      for PicturePos := 1 to Count do
+        Store.AddPicture(DatasetId, CategoryIndex, Part, Picture);
+    end;
+
+    // True when every picture of each part's folder <nnn> has the value
+    // Values[nnn], and each folder holds Counts[nnn] of them in all.
+    function HasLabels(const DatasetId: string; const Values,
+      PictureCounts: array of integer): boolean;
+    var
+      FolderPos, FilePos: integer;
+      Part: TWebUIDatasetPart;
+      Info: TSearchRec;
+      Folder: string;
+      Seen: integer;
+      Loaded: TNNetVolume;
+    begin
+      Result := true;
+      Loaded := TNNetVolume.Create;
+      try
+        for FolderPos := 0 to High(Values) do
+        begin
+          Seen := 0;
+          for Part := Low(Part) to High(Part) do
+          begin
+            Folder := Store.PartFolder(DatasetId, Part) +
+              Format('%.3d', [FolderPos]) + PathDelim;
+            if FindFirst(Folder + '*.png', faAnyFile, Info) = 0 then
+            try
+              repeat
+                Inc(Seen);
+                Result := Result and LoadImageFromFileIntoVolume(Folder +
+                  Info.Name, Loaded);
+                for FilePos := 0 to Loaded.Size - 1 do
+                  Result := Result and (Round(Loaded.Raw[FilePos]) =
+                    Values[FolderPos]);
+              until FindNext(Info) <> 0;
+            finally
+              FindClose(Info);
+            end;
+          end;
+          Result := Result and (Seen = PictureCounts[FolderPos]);
+        end;
+      finally
+        Loaded.Free;
+      end;
+    end;
+
+    function FinishRefusal(const DatasetId: string; Seed: int64): string;
+    begin
+      Result := '';
+      try
+        Dataset := Store.Finish(DatasetId, Seed);
+      except
+        on E: EWebUIDatasetRefused do Result := E.Code + '|' + E.Message;
+      end;
+    end;
+
+    // The sorted names below Folder, one level, joined by ','.
+    function NamesIn(const Folder: string): string;
+    var
+      Info: TSearchRec;
+      List: TStringList;
+    begin
+      List := TStringList.Create;
+      try
+        if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*', faAnyFile or
+          faDirectory, Info) = 0 then
+        try
+          repeat
+            if (Info.Name <> '.') and (Info.Name <> '..') then List.Add(Info.Name);
+          until FindNext(Info) <> 0;
+        finally
+          FindClose(Info);
+        end;
+        List.Sort;
+        List.Delimiter := ',';
+        List.StrictDelimiter := true;
+        Result := List.DelimitedText;
+      finally
+        List.Free;
+      end;
+    end;
+
+    function FilesCount(const Folder: string): integer;
+    var
+      Info: TSearchRec;
+    begin
+      Result := 0;
+      if FindFirst(IncludeTrailingPathDelimiter(Folder) + '*.png', faAnyFile,
+        Info) = 0 then
+      try
+        repeat
+          Inc(Result);
+        until FindNext(Info) <> 0;
+      finally
+        FindClose(Info);
+      end;
+    end;
+
+    function HeldOutNames(const DatasetId: string): string;
+    var
+      FolderPos: integer;
+    begin
+      Result := '';
+      for FolderPos := 0 to 2 do
+        Result := Result + NamesIn(Store.PartFolder(DatasetId, wdpHeldOut) +
+          Format('%.3d', [FolderPos])) + ';';
+    end;
+
+    function PostPicture(const Path, Bytes, ContentType: string): string;
+    var
+      Headers: string;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(HttpCallWithHeaders('POST', Server.BaseURL + Path,
+        Bytes, ['Content-Type: ' + ContentType], Server.Code, Headers));
+      Result := IntToStr(Server.Code);
+      if (Reply <> nil) and (Reply.Find('error') is TJSONObject) and
+        (Reply.Objects['error'].Get('code', '') <> '') then
+        Result := Result + ' ' + Reply.Objects['error'].Get('code', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-datasets-%d', [GetProcessID()]);
+    DatasetsDir := TempRoot + PathDelim + csWebUIDatasetsFolder;
+    RemoveFolderTree(TempRoot);
+    Picture := TNNetVolume.Create(6, 4, 3);
+    Store := TWebUIDatasetStore.Create(DatasetsDir, 4);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := nil;
+    Reply := nil;
+    try
+      Store.LoadAll(Unreadable);
+
+      // The shuffle: a permutation, the same for a seed, another for another.
+      Order := ShuffledPositions(50, 7);
+      OtherOrder := ShuffledPositions(50, 7);
+      SetLength(Seen, 50);
+      IsPermutation := Length(Order) = 50;
+      IsSame := true;
+      for Position := 0 to High(Order) do
+      begin
+        IsPermutation := IsPermutation and (Order[Position] >= 0) and
+          (Order[Position] < 50) and not Seen[Order[Position]];
+        Seen[Order[Position]] := true;
+        IsSame := IsSame and (Order[Position] = OtherOrder[Position]);
+      end;
+      OtherOrder := ShuffledPositions(50, 8);
+      Check(IsPermutation and IsSame and (CompareByte(Order[0], OtherOrder[0],
+        50 * SizeOf(integer)) <> 0), 'datasets: ShuffledPositions is a' +
+        ' permutation, the same for one seed and another for the next');
+
+      // Create refusals, each with its sentence.
+      Answer := StoreRefusal('Leaves', ['healthy']);
+      Check(Pos('too_few_categories|A classifier needs at least 2 classes, and' +
+        ' this dataset names 1.', Answer) = 1, 'datasets: one class is' +
+        ' refused: ' + Answer);
+      Answer := StoreRefusal('Leaves', ['cat', ' cat ']);
+      Check(Pos('category_name_repeated|The class name "cat" appears twice.',
+        Answer) = 1, 'datasets: names equal after trimming are refused: ' + Answer);
+      Answer := StoreRefusal('Leaves', ['ok', 'a'#10'b']);
+      Check(Pos('category_name_invalid|The name of class 2 must have 1 to 100' +
+        ' characters', Answer) = 1, 'datasets: a control character in a class' +
+        ' name is refused: ' + Answer);
+      Check((Pos('category_name_invalid|', StoreRefusal('Leaves', ['ok', '  '])) = 1)
+        and (Pos('category_name_invalid|', StoreRefusal('Leaves', ['ok',
+        StringOfChar('x', 101)])) = 1) and (Pos('category_name_invalid|',
+        StoreRefusal('Leaves', ['ok', 'right'#$E2#$80#$AE'left'])) = 1),
+        'datasets: an empty class name, one of 101 characters and one with a' +
+        ' text-direction mark are refused');
+      Answer := StoreRefusal(' ', ['a', 'b']);
+      Check(Pos('dataset_name_invalid|The dataset name must have 1 to 80' +
+        ' characters', Answer) = 1, 'datasets: an empty dataset name is' +
+        ' refused: ' + Answer);
+      SetLength(ManyNames, 1001);
+      for Position := 0 to High(ManyNames) do
+        ManyNames[Position] := 'c' + IntToStr(Position);
+      Answer := StoreRefusal('Big', ManyNames);
+      Check(Pos('too_many_categories|This dataset names 1,00', Answer) = 1,
+        'datasets: more than 1,000 classes are refused: ' + Answer);
+      Check(NamesIn(DatasetsDir) = '', 'datasets: a refused create writes' +
+        ' nothing: ' + NamesIn(DatasetsDir));
+
+      // Hostile class names are data: only server-made names reach the disk.
+      Dataset := Store.CreateDataset('../../evil', ['../../evil', 'a/b\c',
+        'CON', '..', '%2e%2e'], csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddPictures(Id, 0, 3);
+      AddPictures(Id, 1, 2);
+      AddPictures(Id, 2, 2);
+      AddPictures(Id, 4, 1);
+      Dataset := Store.Finish(Id, 11);
+      Listing := NamesIn(DatasetsDir + PathDelim + Id) + '|' +
+        NamesIn(Store.PartFolder(Id, wdpTraining)) + '|' +
+        NamesIn(Store.PartFolder(Id, wdpHeldOut)) + '|' + NamesIn(TempRoot);
+      Check((Listing = 'dataset.json,held-out,training|000,001,002|' +
+        '000,001,002|' + csWebUIDatasetsFolder) and (Length(Dataset.Categories) = 3)
+        and (Dataset.Categories[0].Name = '../../evil') and
+        (Dataset.Categories[1].Name = 'a/b\c') and (Dataset.Name = '../../evil'),
+        'datasets: hostile class names stay in the record only; the folders are' +
+        ' 000.. and nothing is written outside the dataset: ' + Listing);
+      Check((Length(Dataset.LeftOut) = 2) and (Dataset.LeftOut[0].Name = '..')
+        and (Dataset.LeftOut[0].PictureCount = 0) and
+        (Dataset.LeftOut[1].Name = '%2e%2e') and
+        (Dataset.LeftOut[1].PictureCount = 1) and
+        (Dataset.LeftOut[1].Reason = csWebUILeftOutTooFew),
+        'datasets: classes with fewer than 2 pictures are left out and named');
+      Store.Delete(Id);
+
+      // The split: at least 1 held out per class, about 1 in 10, nothing lost,
+      // the classes renumbered in order; the same seed holds out the same files.
+      Counts[0] := 25; Counts[1] := 2; Counts[2] := 1; Counts[3] := 10;
+      for Position := 0 to 1 do
+      begin
+        Dataset := Store.CreateDataset('Split', ['a', 'b', 'c', 'd'],
+          csWebUIDatasetSourceFolder, '');
+        for CategoryPos := 0 to 3 do
+          AddPictures(Dataset.Id, CategoryPos, Counts[CategoryPos]);
+        if Position = 0 then Id := Dataset.Id else OtherId := Dataset.Id;
+      end;
+      TotalBefore := 25 + 2 + 1 + 10;
+      Dataset := Store.Finish(Id, 42);
+      Twin := Store.Finish(OtherId, 42);
+      Check((Length(Dataset.Categories) = 3) and
+        (Dataset.Categories[0].Name = 'a') and
+        (Dataset.Categories[0].PictureCounts[wdpHeldOut] = 3) and
+        (Dataset.Categories[0].PictureCounts[wdpTraining] = 22) and
+        (Dataset.Categories[1].Name = 'b') and
+        (Dataset.Categories[1].PictureCounts[wdpHeldOut] = 1) and
+        (Dataset.Categories[1].PictureCounts[wdpTraining] = 1) and
+        (Dataset.Categories[2].Name = 'd') and
+        (Dataset.Categories[2].PictureCounts[wdpHeldOut] = 1) and
+        (Dataset.Categories[2].PictureCounts[wdpTraining] = 9) and
+        (Length(NamesIn(Store.PartFolder(Id, wdpTraining) + '002')) > 0) and
+        (Dataset.State = wdsReady) and (Dataset.SplitSeed = 42),
+        'datasets: 25, 2, 1 and 10 pictures split as 22+3, 1+1, left out,' +
+        ' 9+1; class d moves to folder 002');
+      IsKept := true;
+      OnDiskCount := 0;
+      for CategoryPos := 0 to 2 do
+        for Position := 0 to 1 do
+        begin
+          Inc(OnDiskCount, FilesCount(Store.PartFolder(Id,
+            TWebUIDatasetPart(Position)) + Format('%.3d', [CategoryPos])));
+          IsKept := IsKept and (FilesCount(Store.PartFolder(Id,
+            TWebUIDatasetPart(Position)) + Format('%.3d', [CategoryPos])) =
+            Dataset.Categories[CategoryPos].PictureCounts[TWebUIDatasetPart(Position)]);
+        end;
+      Check(IsKept and (OnDiskCount = TotalBefore - 1),
+        'datasets: the files on disk match the counts; only the left-out' +
+        ' picture is gone');
+      Check((HeldOutNames(Id) = HeldOutNames(OtherId)) and
+        (Twin.Categories[0].PictureCounts[wdpHeldOut] = 3),
+        'datasets: the same seed holds out the same pictures: ' + HeldOutNames(Id));
+      Check((Store.Find(Id, Twin)) and (Twin.State = wdsReady) and
+        (Pos('dataset_not_receiving|', FinishRefusal(Id, 1)) = 1),
+        'datasets: a ready dataset cannot be finished again');
+      Store.Delete(OtherId);
+
+      // Finish refuses fewer than 2 classes with 2 pictures; the dataset stays.
+      Dataset := Store.CreateDataset('Few', ['x', 'y', 'z'],
+        csWebUIDatasetSourceFolder, '');
+      OtherId := Dataset.Id;
+      AddPictures(OtherId, 0, 3);
+      AddPictures(OtherId, 1, 1);
+      Answer := FinishRefusal(OtherId, 5);
+      Check((Answer = 'too_few_categories|Only 1 class has 2 or more pictures;' +
+        ' a classifier needs at least 2 such classes. Add pictures, then finish' +
+        ' the dataset again.') and Store.Find(OtherId, Twin) and
+        (Twin.State = wdsReceiving) and (NamesIn(Store.PartFolder(OtherId,
+        wdpHeldOut)) = ''), 'datasets: finish refuses one class with 2' +
+        ' pictures and changes nothing: ' + Answer);
+      AddPictures(OtherId, 1, 1);
+      Check(FinishRefusal(OtherId, 5) = '', 'datasets: after one more picture' +
+        ' the dataset finishes');
+
+      // Reserved by a job: delete is refused until the job ends.
+      Check(Store.Reserve(Id), 'datasets: a ready dataset can be reserved');
+      Answer := '';
+      try
+        Store.Delete(Id);
+      except
+        on E: EWebUIDatasetRefused do Answer := IntToStr(E.Status) + ' ' + E.Code;
+      end;
+      Store.Unreserve(Id);
+      Check((Answer = '409 dataset_in_use') and Store.Delete(Id) and
+        not DirectoryExists(DatasetsDir + PathDelim + Id) and
+        not Store.Delete(Id), 'datasets: delete is refused while reserved,' +
+        ' then deletes the folder: ' + Answer);
+
+      // Labels follow the pictures through leave-out and renumbering: each
+      // class has its own pixel value; b and c have equal counts.
+      Dataset := Store.CreateDataset('Labels', ['a', 'b', 'c', 'd', 'e'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddValued(Id, 0, wdpTraining, 1, 10);
+      AddValued(Id, 1, wdpTraining, 4, 100);
+      AddValued(Id, 2, wdpTraining, 4, 200);
+      AddValued(Id, 3, wdpHeldOut, 2, 50);
+      AddValued(Id, 4, wdpTraining, 3, 150);
+      AddValued(Id, 4, wdpHeldOut, 1, 150);
+      Dataset := Store.Finish(Id, 3);
+      Check((Length(Dataset.Categories) = 3) and
+        (Dataset.Categories[0].Name = 'b') and (Dataset.Categories[1].Name = 'c')
+        and (Dataset.Categories[2].Name = 'e') and
+        (Dataset.Categories[2].PictureCounts[wdpTraining] = 3) and
+        (Dataset.Categories[2].PictureCounts[wdpHeldOut] = 1) and
+        HasLabels(Id, [100, 200, 150], [4, 4, 4]) and
+        (Length(Dataset.LeftOut) = 2) and
+        (Dataset.LeftOut[0].Reason = csWebUILeftOutTooFew) and
+        (Dataset.LeftOut[1].Name = 'd') and
+        (Dataset.LeftOut[1].Reason = csWebUILeftOutNoTraining),
+        'datasets: after leave-out and renumbering each folder holds only its' +
+        ' class''s pictures (checked by pixel value); a class with held-out' +
+        ' pictures only is left out as no_training_pictures, one with both' +
+        ' parts is kept as it was');
+      Store.Delete(Id);
+
+      // A finish that fails after pictures moved: the dataset is broken and
+      // can only be deleted. A file planted at held-out/000 makes removing
+      // class A's folders fail after B's and C's held-out moves.
+      Dataset := Store.CreateDataset('Broken', ['A', 'B', 'C'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddValued(Id, 0, wdpTraining, 1, 10);
+      AddValued(Id, 1, wdpTraining, 5, 100);
+      AddValued(Id, 2, wdpTraining, 5, 200);
+      ForceDirectories(Store.PartFolder(Id, wdpHeldOut));
+      SaveBytes(Store.PartFolder(Id, wdpHeldOut) + '000', 'planted');
+      Answer := '';
+      try
+        Store.Finish(Id, 9);
+      except
+        on E: EWebUIDatasetSaveError do Answer := E.Message;
+      end;
+      Check((Pos('could not be arranged in', Answer) > 0) and
+        (Pos('Delete it', Answer) > 0) and Store.Find(Id, Twin) and
+        (Twin.State = wdsBroken) and (Length(Twin.Categories) = 3) and
+        (FilesCount(Store.PartFolder(Id, wdpHeldOut) + '001') = 1),
+        'datasets: a finish that fails midway leaves the dataset broken: ' +
+        Answer);
+      Answer := FinishRefusal(Id, 9);
+      try
+        AddValued(Id, 1, wdpTraining, 1, 100);
+      except
+        on E: EWebUIDatasetRefused do Answer := Answer + ',' + E.Code;
+      end;
+      Check((Pos('dataset_broken|This dataset could not be finished', Answer) = 1)
+        and (Pos(',dataset_broken', Answer) > 0) and Store.Delete(Id) and
+        not DirectoryExists(DatasetsDir + PathDelim + Id),
+        'datasets: a broken dataset takes no finish and no picture, and is' +
+        ' deleted: ' + Answer);
+
+      // The layout check: a folder beyond the classes makes the finish fail.
+      Dataset := Store.CreateDataset('Extra', ['x', 'y'],
+        csWebUIDatasetSourceFolder, '');
+      Id := Dataset.Id;
+      AddValued(Id, 0, wdpTraining, 3, 10);
+      AddValued(Id, 1, wdpTraining, 3, 20);
+      ForceDirectories(Store.PartFolder(Id, wdpTraining) + '007');
+      Answer := '';
+      try
+        Store.Finish(Id, 9);
+      except
+        on E: EWebUIDatasetSaveError do Answer := E.Message;
+      end;
+      Check((Pos('could not be arranged in', Answer) > 0) and Store.Find(Id,
+        Twin) and (Twin.State = wdsBroken) and Store.Delete(Id),
+        'datasets: a planted extra class folder is found before the dataset' +
+        ' becomes ready: ' + Answer);
+
+      // The count limit (4 in this store).
+      Store.CreateDataset('n2', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Store.CreateDataset('n3', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Dataset := Store.CreateDataset('n4', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+      Answer := StoreRefusal('n5', ['a', 'b']);
+      Check(Pos('too_many_datasets|This program keeps at most 4 datasets, and' +
+        ' there are 4.', Answer) = 1, 'datasets: the count limit: ' + Answer);
+
+      // Start-up: receiving datasets and folders without a record go; ready
+      // ones stay; other folders are not touched.
+      ForceDirectories(DatasetsDir + PathDelim + '20200101-000000-000');
+      ForceDirectories(DatasetsDir + PathDelim + 'notes');
+      OutsideDir := TempRoot + PathDelim + 'outside-id';
+      ForceDirectories(OutsideDir);
+      SaveBytes(OutsideDir + PathDelim + csWebUIDatasetRecordFile,
+        '{"state": "receiving"}');
+      LinkedDir := DatasetsDir + PathDelim + '20200104-000000-000';
+      {$IFDEF UNIX}
+      fpSymlink(PChar(OutsideDir), PChar(LinkedDir));
+      {$ENDIF}
+      Restarted := TWebUIDatasetStore.Create(DatasetsDir);
+      try
+        Removed := Restarted.LoadAll(Unreadable);
+        Check((Removed = 4) and (Unreadable = 0) and (Restarted.Count() = 1) and
+          Restarted.Find(OtherId, Twin) and (Twin.State = wdsReady) and
+          (Twin.Categories[1].Name = 'y') and
+          (Twin.Categories[1].PictureCounts[wdpHeldOut] = 1) and
+          not DirectoryExists(DatasetsDir + PathDelim + Dataset.Id) and
+          DirectoryExists(DatasetsDir + PathDelim + 'notes') and
+          FileExists(OutsideDir + PathDelim + csWebUIDatasetRecordFile),
+          Format('datasets: a restart deletes 3 receiving datasets and a' +
+          ' folder without a record, keeps the ready one, and neither reads' +
+          ' nor deletes through a linked dataset folder (%d removed, %d kept)',
+          [Removed, Restarted.Count()]));
+      finally
+        Restarted.Free;
+      end;
+
+      // Idle receiving datasets go after the idle time.
+      Restarted := TWebUIDatasetStore.Create(DatasetsDir, 4, 50);
+      try
+        Restarted.LoadAll(Unreadable);
+        Dataset := Restarted.CreateDataset('idle', ['a', 'b'],
+          csWebUIDatasetSourceFolder, '');
+        Sleep(120);
+        Restarted.RemoveIdle();
+        Check(not Restarted.Find(Dataset.Id, Twin) and Restarted.Find(OtherId,
+          Twin) and not DirectoryExists(DatasetsDir + PathDelim + Dataset.Id),
+          'datasets: a receiving dataset idle past its time is deleted, a' +
+          ' ready one stays');
+      finally
+        Restarted.Free;
+      end;
+      {$IFDEF UNIX}
+      OutsideDir := TempRoot + PathDelim + 'elsewhere';
+      ForceDirectories(OutsideDir + PathDelim + '20200103-000000-000');
+      LinkedDir := TempRoot + PathDelim + 'linked-datasets';
+      if fpSymlink(PChar(OutsideDir), PChar(LinkedDir)) = 0 then
+      begin
+        Restarted := TWebUIDatasetStore.Create(LinkedDir);
+        try
+          Removed := Restarted.LoadAll(Unreadable);
+          Answer := '';
+          try
+            Restarted.CreateDataset('n', ['a', 'b'], csWebUIDatasetSourceFolder, '');
+          except
+            on E: EWebUIDatasetRefused do Answer := IntToStr(E.Status) + ' ' + E.Code;
+          end;
+          try
+            Restarted.ListJSON().Free;
+          except
+            on E: EWebUIDatasetRefused do Answer := Answer + ',' + E.Code;
+          end;
+          Check(Restarted.IsFolderLinked and (Removed = 0) and
+            (Answer = '500 datasets_folder_linked,datasets_folder_linked') and
+            DirectoryExists(OutsideDir + PathDelim + '20200103-000000-000') and
+            (NamesIn(OutsideDir) = '20200103-000000-000'),
+            'datasets: a linked datasets folder is not used: nothing deleted' +
+            ' or written through it, create and list refused: ' + Answer);
+        finally
+          Restarted.Free;
+        end;
+      end
+      else Check(false, 'datasets: made a linked datasets folder');
+      {$ELSE}
+      Skip('datasets: a linked datasets folder is not used',
+        'makes the link with fpSymlink');
+      {$ENDIF}
+      FreeAndNil(Store);
+      RemoveFolderTree(TempRoot);
+
+      // The routes.
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Store := TWebUIDatasetStore.Create(DatasetsDir);
+      Store.LoadAll(Unreadable);
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Start('image');
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath, ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('datasets') is TJSONArray) and
+        (Reply.Arrays['datasets'].Count = 0) and
+        (Reply.Find('limits') is TJSONObject) and
+        (Reply.Objects['limits'].Get('categories_max', 0) = 1000),
+        'datasets: GET /api/datasets lists none, with the limits');
+      FreeAndNil(Reply);
+      Check((Server.Refusal(csWebUIDatasetsPath, '{"name": "x", "categories":' +
+        ' ["a", "b"], "path": "/etc"}') = '400 unknown_field') and
+        (Server.Refusal(csWebUIDatasetsPath, '{"name": "x", "categories": "a"}') =
+        '400 categories_invalid') and (Server.Refusal(csWebUIDatasetsPath,
+        '{"name": "x", "categories": ["a", 3]}') = '400 categories_invalid') and
+        (Server.Refusal(csWebUIDatasetsPath, '{"categories": ["a", "b"]}') =
+        '400 dataset_name_invalid') and (Server.Refusal(csWebUIDatasetsPath,
+        '{"name": "x", "categories": ["a"]}') = '400 too_few_categories'),
+        'datasets: POST /api/datasets refuses an unknown field, a class list' +
+        ' that is not names, no name and one class');
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIDatasetsPath,
+        '{"name": "Leaves", "categories": ["healthy", "sick"]}'));
+      Id := '';
+      if (Reply <> nil) and (Reply.Find('dataset') is TJSONObject) then
+        Id := Reply.Objects['dataset'].Get('id', '');
+      Check((Server.Code = 200) and (Id <> '') and
+        (Reply.Objects['dataset'].Get('state', '') = 'receiving') and
+        (Reply.Objects['dataset'].Arrays['categories'].Count = 2),
+        'datasets: POST /api/datasets makes a receiving dataset: ' + Id);
+      FreeAndNil(Reply);
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/0?max_side=16',
+        SamplePng(40, 20, false), 'application/octet-stream');
+      Check((Answer = '200') and (Reply.Find('picture') is TJSONObject) and
+        (Reply.Objects['picture'].Get('width', 0) = 16) and
+        (Reply.Objects['picture'].Get('height', 0) = 8) and
+        (Reply.Objects['picture'].Get('category_pictures', 0) = 1) and
+        FileExists(Store.PartFolder(Id, wdpTraining) + '000' + PathDelim +
+        '000001.png'), 'datasets: a 40 x 20 picture with max_side 16 is stored' +
+        ' as 16 x 8 in training/000/000001.png: ' + Answer);
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/2',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0?max_side=8',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0', 'hello',
+        'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0',
+        SamplePng(8, 8, false), 'application/json') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + '20200101-000000-000/0',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/..%2f0',
+        SamplePng(8, 8, false), 'application/octet-stream');
+      Check(Answer = '400 category_unknown,400 max_side_invalid,400' +
+        ' not_an_image,415,404 dataset_not_found,404', 'datasets: picture' +
+        ' refusals: unknown class, max_side, not an image, wrong type, unknown' +
+        ' dataset, a class that is not a number: ' + Answer);
+      for Position := 1 to 2 do
+        PostPicture(csWebUIDatasetPicturesPath + Id + '/0', SamplePng(8, 8,
+          false), 'application/octet-stream');
+      PostPicture(csWebUIDatasetPicturesPath + Id + '/1', SamplePng(8, 8, false),
+        'application/octet-stream');
+      Check(Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/finish', '') =
+        '400 too_few_categories', 'datasets: finish over HTTP refuses a class' +
+        ' with 1 picture as the only other class');
+      PostPicture(csWebUIDatasetPicturesPath + Id + '/1', SamplePng(8, 8, false),
+        'application/octet-stream');
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIDatasetsPath + '/' +
+        Id + '/finish', ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('dataset') is TJSONObject) and
+        (Reply.Objects['dataset'].Get('state', '') = 'ready') and
+        (Reply.Objects['dataset'].Arrays['categories'].Objects[0].Get('training',
+        0) = 2) and (Reply.Objects['dataset'].Arrays['categories'].Objects[0].Get(
+        'held_out', 0) = 1) and (Reply.Objects['dataset'].Arrays['categories'].
+        Objects[1].Get('held_out', 0) = 1), 'datasets: POST' +
+        ' /api/datasets/<id>/finish splits 3 and 2 pictures into 2+1 and 1+1');
+      FreeAndNil(Reply);
+      Answer := PostPicture(csWebUIDatasetPicturesPath + Id + '/0',
+        SamplePng(8, 8, false), 'application/octet-stream') + ',' +
+        Server.Refusal(csWebUIDatasetsPath + '/' + Id + '/finish', '');
+      Check(Answer = '409 dataset_not_receiving,409 dataset_not_receiving',
+        'datasets: a ready dataset takes no picture and no second finish: ' +
+        Answer);
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath + '/' + Id, ''));
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('dataset') is TJSONObject) and
+        (Reply.Objects['dataset'].Get('picture_count', 0) = 5),
+        'datasets: GET /api/datasets/<id> answers the counts');
+      FreeAndNil(Reply);
+      Store.Reserve(Id);
+      Answer := Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id, '');
+      Answer := IntToStr(Server.Code);
+      Store.Unreserve(Id);
+      Reply := ParseJSONObject(Server.Call('DELETE', csWebUIDatasetsPath + '/' +
+        Id, ''));
+      Check((Answer = '409') and (Server.Code = 200) and (Reply <> nil) and
+        Reply.Get('deleted', false) and not DirectoryExists(DatasetsDir +
+        PathDelim + Id), 'datasets: DELETE is 409 while a job reserved the' +
+        ' dataset, then deletes it');
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('DELETE', csWebUIDatasetsPath + '/' +
+        Id, ''));
+      Answer := IntToStr(Server.Code);
+      Server.Call('DELETE', csWebUIDatasetsPath + '/..%2f..%2foutputs', '');
+      Answer := Answer + ',' + IntToStr(Server.Code);
+      Server.Call('GET', csWebUIDatasetsPath + '/' + Id + '/x', '');
+      Answer := Answer + ',' + IntToStr(Server.Code);
+      Server.Call('DELETE', csWebUIDatasetsPath + '/' + Id + '/x', '');
+      Check((Answer = '200,404,404') and (Reply <> nil) and
+        not Reply.Get('deleted', true) and (Server.Code = 404),
+        'datasets: a second DELETE answers deleted false; an id of another' +
+        ' shape and an extra path segment (GET, DELETE) are 404: ' + Answer);
+    finally
+      Reply.Free;
+      Server.Free;
+      Store.Free;
+      Catalogue.Free;
+      Picture.Free;
+      RemoveFolderTree(TempRoot);
     end;
   end;
 
@@ -9343,6 +9950,7 @@ begin
     if ClientDir <> '' then ImageEditChecks(ClientDir);
     if ClientDir <> '' then TranscribeChecks(ClientDir);
     if ClientDir <> '' then CutoutChecks(ClientDir);
+    if ClientDir <> '' then DatasetChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

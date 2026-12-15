@@ -228,6 +228,14 @@ type
     property BodyTimeMs: integer read FBodyTimeMs write FBodyTimeMs;
   end;
 
+// The body rule of POST /api/uploads (Kind wukImage) and /api/uploads/audio:
+// size, time, content types and the sentences; Slots not owned.
+function UploadBodyRule(Kind: TWebUIUploadKind; Slots: TWebUIBodySlots;
+  BodyTimeMs: integer): TWebUIBodyRule;
+// The body bytes of a request on a route of UploadBodyRule; nil after it sent
+// 400 upload_empty. The request owns the stream.
+function UploadRequestBody(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind): TMemoryStream;
 // True for an id the store gives: a NewWebUITimeId, '-', 32 random hex digits.
 function IsWebUIUploadId(const Id: string): boolean;
 // Checks Data (a whole image file) for a format this program reads, a sound
@@ -243,6 +251,10 @@ function CheckUploadedWav(Bytes: PByte; ByteCount: int64;
 // {"side_max", "pixels_max", "upload_bytes_max"}: the picture POST /api/uploads takes.
 function UploadedImageLimitsJSON(): TJSONObject;
 function UploadJSON(const Upload: TWebUIUpload): TJSONObject;
+// 4194304 -> "4,194,304".
+function GroupedNumber(Value: int64): string;
+// The size of FileName in bytes; 0 when it cannot be read.
+function StoredFileBytes(const FileName: string): int64;
 // Seconds as "1 minute 5 seconds", "45 seconds", "10 minutes".
 function SpokenDuration(Seconds: int64): string;
 // Raises EWebUIUploadRefused too_many_pixels (two sentences naming the size and
@@ -402,7 +414,6 @@ begin
     ' program. Save the image as PNG or JPEG, then choose it again.');
 end;
 
-// 4194304 -> "4,194,304".
 function GroupedNumber(Value: int64): string;
 var
   DigitPos: integer;
@@ -1196,7 +1207,6 @@ begin
     System.Copy(GUIDToString(Guid), 2, 36), '-', '', [rfReplaceAll]));
 end;
 
-// The size of FileName in bytes; 0 when it cannot be read.
 function StoredFileBytes(const FileName: string): int64;
 var
   Info: TSearchRec;
@@ -1632,7 +1642,8 @@ begin
   inherited Destroy;
 end;
 
-procedure TWebUIUploadsFeature.RegisterRoutes();
+function UploadBodyRule(Kind: TWebUIUploadKind; Slots: TWebUIBodySlots;
+  BodyTimeMs: integer): TWebUIBodyRule;
 const
   // Per kind: the Content-Type prefix besides application/octet-stream, how
   // to send less ("a smaller image"), and the advice of the size refusal.
@@ -1641,66 +1652,75 @@ const
     'a shorter recording');
   csTooLargeAdvice: array[TWebUIUploadKind] of string = ('Choose a smaller' +
     ' image, for example one saved as JPEG.', 'Choose a shorter recording.');
+var
+  Noun, TimeText: string;
+begin
+  if BodyTimeMs >= 60 * 1000 then
+    TimeText := IntToStr(BodyTimeMs div (60 * 1000)) + ' minutes'
+  else
+    TimeText := IntToStr(Max(1, BodyTimeMs div 1000)) + ' seconds';
+  Noun := csUploadNouns[Kind];
+  Result := Default(TWebUIBodyRule);
+  Result.MaxBodyBytes := csWebUIMaxUploadBytes;
+  Result.MaxBodyMs := BodyTimeMs;
+  // Neither is a type a form or a request without a CORS preflight can send.
+  Result.ContentTypePrefixes := ['application/octet-stream', csTypePrefixes[Kind]];
+  Result.ContentTypeText := 'application/octet-stream or an ' +
+    csTypePrefixes[Kind] + ' type';
+  Result.WrongTypeText := 'The ' + Noun + ' was sent in a form this program' +
+    ' does not take. Reload the page, then send the ' + Noun + ' again.';
+  Result.IsBinary := true;
+  Result.Slots := Slots;
+  Result.IncompleteText := 'The ' + Noun + ' did not arrive completely. Check' +
+    ' the connection, then send the ' + Noun + ' again.';
+  Result.TooSlowText := 'The ' + Noun + ' took longer than ' + TimeText +
+    ' to arrive. Choose ' + csSmallerTexts[Kind] + ', or check the' +
+    ' connection, then send it again.';
+  Result.TooLargeText := SysUtils.Format('This file is larger than %d MB. %s',
+    [csWebUIMaxUploadBytes div (1024 * 1024), csTooLargeAdvice[Kind]]);
+  Result.BusyText := 'Another ' + Noun + ' is being received. Wait until it' +
+    ' has arrived, then send this one again.';
+end;
+
+function UploadRequestBody(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind): TMemoryStream;
+const
+  csEmptyTexts: array[TWebUIUploadKind] of string = ('The request held no' +
+    ' image. Choose an image file, then send it again.', 'The request held no' +
+    ' sound. Choose a sound file, then send it again.');
+begin
+  Result := nil;
+  if ARequest is TWebUIConnectionRequest then
+    Result := TWebUIConnectionRequest(ARequest).Body;
+  if (Result <> nil) and (Result.Size > 0) then exit;
+  Result := nil;
+  SendError(AResponse, 400, csEmptyTexts[Kind], 'upload_empty');
+end;
+
+procedure TWebUIUploadsFeature.RegisterRoutes();
+const
   csPaths: array[TWebUIUploadKind] of string = (csWebUIUploadsPath,
     csWebUIAudioUploadsPath);
 var
-  Rule: TWebUIBodyRule;
   Kind: TWebUIUploadKind;
-  Noun, TimeText: string;
   Handlers: array[TWebUIUploadKind] of TWebUIRouteHandler;
 begin
   Handlers[wukImage] := @HandleImageUpload;
   Handlers[wukAudio] := @HandleAudioUpload;
-  if FBodyTimeMs >= 60 * 1000 then
-    TimeText := IntToStr(FBodyTimeMs div (60 * 1000)) + ' minutes'
-  else
-    TimeText := IntToStr(Max(1, FBodyTimeMs div 1000)) + ' seconds';
   for Kind := Low(Kind) to High(Kind) do
-  begin
-    Noun := csUploadNouns[Kind];
-    Rule := Default(TWebUIBodyRule);
-    Rule.MaxBodyBytes := csWebUIMaxUploadBytes;
-    Rule.MaxBodyMs := FBodyTimeMs;
-    // Neither is a type a form or a request without a CORS preflight can send.
-    Rule.ContentTypePrefixes := ['application/octet-stream', csTypePrefixes[Kind]];
-    Rule.ContentTypeText := 'application/octet-stream or an ' +
-      csTypePrefixes[Kind] + ' type';
-    Rule.WrongTypeText := 'The ' + Noun + ' was sent in a form this program' +
-      ' does not take. Reload the page, then send the ' + Noun + ' again.';
-    Rule.IsBinary := true;
-    Rule.Slots := FTransferSlots[Kind];
-    Rule.IncompleteText := 'The ' + Noun + ' did not arrive completely. Check' +
-      ' the connection, then send the ' + Noun + ' again.';
-    Rule.TooSlowText := 'The ' + Noun + ' took longer than ' + TimeText +
-      ' to arrive. Choose ' + csSmallerTexts[Kind] + ', or check the' +
-      ' connection, then send it again.';
-    Rule.TooLargeText := SysUtils.Format('This file is larger than %d MB. %s',
-      [csWebUIMaxUploadBytes div (1024 * 1024), csTooLargeAdvice[Kind]]);
-    Rule.BusyText := 'Another ' + Noun + ' is being received. Wait until it' +
-      ' has arrived, then send this one again.';
-    Handler.AddRoute('POST', csPaths[Kind], Handlers[Kind], Rule);
-  end;
+    Handler.AddRoute('POST', csPaths[Kind], Handlers[Kind],
+      UploadBodyRule(Kind, FTransferSlots[Kind], FBodyTimeMs));
   Handler.AddRoute('DELETE', csWebUIUploadsPath + '/', @HandleDelete);
 end;
 
 procedure TWebUIUploadsFeature.ReceiveUpload(ARequest: TFPHTTPConnectionRequest;
   AResponse: TFPHTTPConnectionResponse; Kind: TWebUIUploadKind);
-const
-  csEmptyTexts: array[TWebUIUploadKind] of string = ('The request held no' +
-    ' image. Choose an image file, then send it again.', 'The request held no' +
-    ' sound. Choose a sound file, then send it again.');
 var
   Body: TMemoryStream;
   Upload: TWebUIUpload;
 begin
-  Body := nil;
-  if ARequest is TWebUIConnectionRequest then
-    Body := TWebUIConnectionRequest(ARequest).Body;
-  if (Body = nil) or (Body.Size = 0) then
-  begin
-    SendError(AResponse, 400, csEmptyTexts[Kind], 'upload_empty');
-    exit;
-  end;
+  Body := UploadRequestBody(ARequest, AResponse, Kind);
+  if Body = nil then exit;
   try
     if Kind = wukAudio then
       Upload := FStore.AddAudio(Body, csWebUIMaxUploadAudioSeconds)

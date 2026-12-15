@@ -38,6 +38,7 @@ reach it.
 3. One compute worker thread runs compute jobs (load, unload, chat, speech, music, image, upscale, transcript, cutout) strictly one at a time.
 4. That compute thread alone touches `TWebUICheckpointSlot`: at most one checkpoint in memory; `EnsureLoaded` unloads the previous one first, also when the same checkpoint was built with other engine settings (`IsLoadedWith` and `IsBuiltWithOther` read that on any thread). `EnsureLoaded`, `Unload` and `Current` raise `EWebUIWrongThread` on any other thread; only the slot's destructor (run after the workers are joined) skips the check.
 5. One download worker thread runs download jobs, beside the compute job.
+6. Dataset routes (`server/uwebuidatasets.pas`) decode, shrink and write each picture on the HTTP thread that received it, as uploads do. `TWebUIDatasetStore`'s lock covers its list, its counts and a new dataset's folder and record; picture writes, a finish's file moves and the file removal of delete and of the idle cleanup run outside it (the dataset is taken out of the list, or marked as writing or finishing, first).
 
 ## The model list while the server runs
 
@@ -479,3 +480,31 @@ shared outputs from an empty state (equal after rounding): the first picture,
 the same size again on the kept net, and a 600 × 40 picture that rebuilds the
 net with the refiner; then a cut-out enlarged by Image Enlarge, a 5 × 3
 picture, a broken file, Stop, and the catalogue's revision rule for `rvm`.
+
+**Datasets (`server/uwebuidatasets.pas`)**: the picture store for training an
+image classifier (`tasklist.md`, "Web UI: train an image classifier"; the
+routes and rules are in [`API.md`](API.md#datasets)). `TWebUIDatasetStore`
+owns `<data>/datasets/`: `CreateDataset` (the name and category checks),
+`AddPicture` (a `TNNetVolume` written as the next PNG of a category in
+`training/` or `held-out/`), `Finish` (`SplitPictures`: unusable categories left out, about 1 in 10 of
+each other category held out by `ShuffledPositions` of the seed, folders
+renumbered, then `CheckLayout` compares every folder with the kept categories;
+the ready record is written only after that, and any failure past the first
+change leaves the dataset `broken`, which only Delete accepts), `Delete`, and
+`Reserve` / `Unreserve` for a job that reads a ready dataset (Delete answers
+409 meanwhile). The code says category; the page says class. The folder of a
+category is its position (`000`, `001`, ...), because the library's folder
+loaders (`TClassesAndElements.LoadFoldersAsClasses`, through
+`CreateFileNameListsFromImagesFromFolder`) sort folder names and number the
+classes in that order. `TWebUIDatasetsFeature` serves the routes; its picture
+route reuses `UploadBodyRule`, `UploadRequestBody` and `DecodeUploadedImage`
+of `uwebuiuploads` and `ResizeImagePIL` of `neural/neuralimageresize.pas`.
+`WebUIServer.lpr` calls `LoadAll` at start (receiving and broken datasets and
+record-less folders are deleted; a linked `datasets` folder disables the store). A later training job (C3) calls `Reserve`, reads
+`PartFolder(Id, wdpTraining)` and `PartFolder(Id, wdpHeldOut)`, and calls
+`Unreserve` when it ends; a download job (C7, C8) calls `CreateDataset` with
+its own source kind, `AddPicture` with the part each picture belongs to, and
+`Finish`, which keeps the held-out pictures a category already has. The
+selftest checks each route and refusal, the split (counts, nothing lost, the
+same files for one seed), hostile class names, the start-up and idle cleanup,
+and delete.

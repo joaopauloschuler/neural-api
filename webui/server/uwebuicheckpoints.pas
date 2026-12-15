@@ -568,6 +568,9 @@ function TestHubURL(const Endpoint, URL: string): string;
 // True when Path is a symbolic link; on Windows any reparse point (a junction
 // too). The link itself is tested, never its target.
 function IsSymbolicLink(const Path: string): boolean;
+// Deletes Folder (absolute, not a root) and everything below it; a link is
+// removed, never followed. True when nothing is left at Folder.
+function RemoveFolderTree(const Folder: string): boolean;
 // True when Path lies below Root (both absolute) and no folder between them
 // is a symbolic link (IsSymbolicLink); else ProblemPath is that link, or Path.
 function IsSafeCheckpointPath(const Root, Path: string;
@@ -1430,6 +1433,37 @@ var
 begin
   PathAttr := FileGetAttr(Path);
   Result := (PathAttr <> -1) and ((PathAttr and faSymLink) <> 0);
+end;
+
+function RemoveFolderTree(const Folder: string): boolean;
+var
+  Info: TSearchRec;
+  Path, Prefix: string;
+begin
+  Path := ExcludeTrailingPathDelimiter(Folder);
+  // An empty, relative or root path would delete from somewhere unmeant.
+  if (Path = '') or (ExpandFileName(Path) <> Path) or
+    (ExtractFileDir(Path) = Path) then Exit(false);
+  if IsSymbolicLink(Path) then
+  begin
+    // A Windows link to a folder goes with RemoveDir, not DeleteFile.
+    if not DeleteFile(Path) then RemoveDir(Path);
+    Exit(not IsSymbolicLink(Path));
+  end;
+  Prefix := IncludeTrailingPathDelimiter(Path);
+  if FindFirst(Prefix + '*', faAnyFile or faSymLink, Info) = 0 then
+  try
+    repeat
+      if (Info.Name = '.') or (Info.Name = '..') then continue;
+      if (Info.Attr and (faDirectory or faSymLink)) <> 0 then
+        RemoveFolderTree(Prefix + Info.Name)
+      else DeleteFile(Prefix + Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  RemoveDir(Path);
+  Result := not DirectoryExists(Path) and not FileExists(Path);
 end;
 
 function IsSafeCheckpointPath(const Root, Path: string;

@@ -9500,6 +9500,25 @@ every recurrence currently trains as a strict per-token left-to-right scan.)
       6.3 s per highres image (512 -> 768, L4); no time measured after it.
       Keeping the base nets would need the OpenCL output sharing item above.
 
+## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 below)
+
+The owner: "If is there a further optimization of Stable Diffusion that
+you see value in doing it, please queue this task." One coding agent,
+then the read-only review; same rules as the second task (same picture
+for a seed, no limit from one machine, measurements labelled as one
+machine's).
+- [ ] M1 The host peak of a large picture is now the loading of the sized
+      UNet, with the graphics card almost empty: 10.78 GB at 768 x 768
+      and 18.10 GB at 1024 x 1024 in the example program (L4, per-phase
+      sampling of step 4 of the second task); 23.2 GB through the web UI
+      server at 1024 x 1024. Not traced. Find what is allocated while the
+      sized net is built and armed (layer outputs before the sharing plan
+      applies, per-layer scratch, weights held on host and card) and
+      remove what the run does not need.
+- [ ] M2 `BuildVaeEncoderNet` does not share host outputs while it
+      builds, unlike the decoder's builder: the 768 x 768 encode phase of
+      the high res fix reached 9.61 GB.
+
 ## Web UI: train an image classifier (owner's proposal of 2026-12-15, not started)
 
 Visual proposal: https://claude.ai/artifact/NH6s4ZAfzxYPC61pLewN4i (screens
@@ -9514,12 +9533,21 @@ further. Each item below is sized for one coding agent, with its own docs
 order. "Category names" means the class folder names, to keep them apart
 from Pascal layer class names.
 
+Owner's decisions of 2026-12-15 on the open points: pictures are a fixed
+64 x 64 in the first version; every dataset is kept until the user
+deletes it, an uploaded folder too; the three lists (datasets, training
+jobs, trained models) are one "Classifiers" screen; layer cards show the
+weight count beside the output size; the optimizers offered are SGD with
+momentum, Adam, AdamW and Lion, default Adam (Adafactor and Muon left
+out); while a training job runs every other task waits (one compute
+slot); C13 is not built unless he says so.
+
 - [ ] C0 (read-only, before C8): find out how a Hugging Face image dataset
       can be read without a Parquet reader: the dataset viewer service
       (rows as JSON with picture links, class names, page size, limits,
       which datasets it serves) against the Parquet files themselves.
       Result: which datasets the first version can offer, and how.
-- [ ] C1 Server, dataset store. A dataset is `<data>/datasets/<id>/` with
+- [x] C1 Server, dataset store. A dataset is `<data>/datasets/<id>/` with
       `training/<nnn>/` and `held-out/<nnn>/` picture folders (server-made
       folder names, never user text) and one record file (name, source,
       category names, picture counts, added time, state). Routes: create,
@@ -9528,6 +9556,37 @@ from Pascal layer class names.
       least 1 held-out picture per category; refuses fewer than 2
       categories or a category with fewer than 2 pictures, each with its
       sentence), list, get, delete (refused while a job uses it).
+      Done 2026-12-15: `webui/server/uwebuidatasets.pas`
+      (`TWebUIDatasetStore`, `TWebUIDatasetsFeature`); routes `GET`/`POST
+      /api/datasets`, `GET`/`DELETE /api/datasets/<id>`, `POST
+      /api/datasets/<id>/finish`, `POST
+      /api/datasets/pictures/<id>/<category>[?max_side=N]` (webui/docs/API.md,
+      "Datasets"). Decision: a category with fewer than 2 pictures, or (job
+      parts only) with no training picture, is left out at finish and named
+      in `left_out` with its reason; finish is refused only when fewer than
+      2 categories remain. Finish counts first (a refusal changes nothing),
+      then moves, renumbers and checks every folder against the kept
+      categories before it writes the ready record; any failure after the
+      first change leaves the dataset `broken` (only Delete; deleted at the
+      next start), so a half-renumbered dataset never gets labels. Stored
+      pictures are server-written RGB PNGs, at most 1024 on the longest
+      side. Limits (software rules): 20 datasets, 1,000 categories, 120,000
+      pictures and 4 GiB per dataset (writes in progress counted). Every
+      ready dataset is kept until the user deletes it; the exceptions are
+      unfinished (`receiving`) datasets, deleted after 1 hour without a
+      request addressed to them and at every start, and `broken` ones,
+      deleted at every start. A linked `<data>/datasets` folder disables the
+      store (start-up line, 500 `datasets_folder_linked`). Shared code
+      instead of copies: `UploadBodyRule`, `UploadRequestBody`,
+      `GroupedNumber`, `StoredFileBytes` (uwebuiuploads) and
+      `RemoveFolderTree` (uwebuicheckpoints, now refusing empty, relative and
+      root paths; the selftest's copy is gone). Selftest on Colab T4:
+      SELFTEST OK, 636 PASS (37 dataset checks), 4 SKIP. Open: no job
+      calls `Reserve` yet (C3); the 64 x 64
+      decision is not applied in the store (C2 can send `max_side=64`, which
+      keeps the aspect ratio; `TNeuralImageLoadingFit.FitLoading` stretches
+      every picture to its pSizeX x pSizeY with `CopyResizing`); no client
+      (C2).
 - [ ] C2 Client, step "1 Pictures" for a folder, and the Datasets list.
       Choose or drop a folder (`webkitdirectory`, folder drop), read the
       sub-folders as categories, shrink each picture in the browser
@@ -9551,6 +9610,13 @@ from Pascal layer class names.
       and a training record (dataset, settings, epochs done, best
       held-out accuracy). Trained models are listed, renamed and deleted
       through the models routes, marked `trained_by_user`.
+      Note for C3 (from the C1 review): `FindAllDirectories` and
+      `FindAllFiles` of `neural/neuraldatasets.pas` (lines 979-1013) keep
+      paths in ShortString (cut at 255 characters) and `FindAllFiles`
+      ignores its mask, but that copy is inside `{$IFNDEF FPC}` (Delphi
+      only); the FPC build uses LazUtils' `fileutil` versions, which take
+      the mask and long paths. Check this again if C3 is built with Delphi,
+      or keep dataset paths short.
 - [ ] C4 Server, classify a picture with a trained model. `POST
       /api/classify` (upload or earlier output as the source, through
       `TWebUIImageSourceFeature` / `TWebUIImageSourceJob`), job kind
@@ -9569,7 +9635,10 @@ from Pascal layer class names.
       the module). Trained models list on "Classifiers" (Classify with
       it, Rename, Delete) and the mark "Trained by you" on the Models
       screen.
-- [ ] C7 Server, well-known sets as datasets. A download job fetches a
+- [ ] C7 (set aside by the owner on 2026-12-15: "Forget 'datasets from
+      colab' for now"; not built until he says so; CIFAR-10 and MNIST can
+      still be reached as Hugging Face datasets through C8) Server,
+      well-known sets as datasets. A download job fetches a
       set from its public source and writes it as one folder per category
       into the dataset store (its own training and test parts kept as the
       two folder trees): CIFAR-10 and MNIST first (the library reads
@@ -9583,8 +9652,8 @@ from Pascal layer class names.
       convert job into the dataset store, by the way C0 found. Same
       address checks as models (`uwebuiaddedmodels.pas` refuses dataset
       addresses today: share the parser, do not copy it).
-- [ ] C9 Client, the sources "A dataset from Hugging Face" and "A
-      well-known set" on step "1 Pictures": the three source cards, "Look
+- [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
+      Pictures" (the "well-known set" card waits with C7): the source cards, "Look
       it up", "Download and convert" with progress, and the same table of
       categories for all three sources.
 - [ ] C10 Server, a network built by hand. `POST /api/networks/check`
@@ -9592,11 +9661,17 @@ from Pascal layer class names.
       normalisation, dropout, fully connected; no Pascal class names from
       the page) and answers each layer's output size and weight count and
       the first error sentence; the server adds the input layer and the
-      final category layer itself. Limits are software constants (layer
-      count, total weights), not a machine's memory. The training job
-      accepts such a list in place of the ready-made network. Needs the
-      owner's word: a shape-only build in `neural/` instead of one size
-      formula per layer kind in the server.
+      final category layer itself. Owner's decision (2026-12-15): the
+      check really builds the network, layer by layer, with the library's
+      own layers and reads sizes and weight counts from them; no size
+      rules are copied into the server and nothing changes in `neural/`.
+      Before it adds a convolution or a fully connected layer the server
+      multiplies out that layer's weight count from its settings and the
+      real output size of the layer before it, and refuses above a
+      software limit (layer count and total weights; not a machine's
+      memory) with a sentence. The training job accepts such a list in
+      place of the ready-made network. To find out: how long one build
+      takes when the page asks after each change.
 - [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
       stack of layer cards with settings, drag (plain HTML5, no library)
       and up/down/remove buttons, output size and weight count from
@@ -9609,9 +9684,8 @@ from Pascal layer class names.
       schedule; "epochs" means more epochs), saves a new model and leaves
       the old one, and extends the training record. Client: the "Starting
       point" card on step 3 and "Train more" in the Trained models list.
-      Open, needs the owner's word: saving the optimizer's state beside
-      the model (a `neural/` change), without which Adam-like optimizers
-      restart their running averages.
+      The optimizer's state is never saved (owner's decision, 2026-12-15):
+      continuing starts the optimizer afresh on the saved weights.
 - [ ] C13 (optional, last) Classify with a downloaded model: a ViT from
       the Hub with its own category names (`BuildViTFromSafeTensors`,
       `ReadId2LabelFromJSONFile`), as catalogue entries of task

@@ -47,7 +47,8 @@ uses
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
-  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuiselftest;
+  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiselftest;
 
 // ---------------------------------------------------------------------------
 // Ctrl+C / SIGTERM
@@ -107,9 +108,11 @@ var
   Catalogue: TWebUICheckpointCatalogue;
   OutputStore: TWebUIOutputStore;
   UploadStore: TWebUIUploadStore;
+  DatasetStore: TWebUIDatasetStore;
   CheckpointFeature: TWebUICheckpointFeature;
   OutputsDir, SettingsFileNote, AddedModelsNote: string;
-  ArgPos, StaleTempCount, OrphanCount, OldUploadCount: integer;
+  ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
+    UnreadableDatasetCount: integer;
 begin
   Args := TStringList.Create;
   for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
@@ -164,6 +167,10 @@ begin
   UploadStore := TWebUIUploadStore.Create(IncludeTrailingPathDelimiter(
     Opt.DataDir) + csWebUIUploadsFolder);
   OldUploadCount := UploadStore.RemoveAllFiles();
+  // A dataset the page was still sending when the program stopped is deleted.
+  DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
+    Opt.DataDir) + csWebUIDatasetsFolder);
+  OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
   JobSystem := TWebUIJobSystem.Create(50);
   Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
   SettingsFileNote := Handler.EngineSettings.LoadFromFile(
@@ -188,6 +195,7 @@ begin
     UploadStore));
   Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
     UploadStore));
+  Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
   Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
   // Printed by the first AcceptIdle: only once the port is bound.
   Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
@@ -207,6 +215,17 @@ begin
     if OldUploadCount > 0 then
       WriteLn('Uploads:           removed ', OldUploadCount,
         ' file(s) of an earlier run');
+    if DatasetStore.IsFolderLinked then
+      WriteLn('Datasets:          ', DatasetStore.DatasetsDir, ' is a link to' +
+        ' another folder: no dataset is kept, and the dataset requests are' +
+        ' refused. Replace the link with a folder, then restart.');
+    if OldDatasetCount > 0 then
+      WriteLn('Datasets:          removed ', OldDatasetCount,
+        ' unfinished or broken dataset(s) of an earlier run');
+    if UnreadableDatasetCount > 0 then
+      WriteLn('Datasets:          ', UnreadableDatasetCount, ' folder(s) of ',
+        DatasetStore.DatasetsDir, ' have an unreadable dataset.json and are' +
+        ' not listed');
     WriteLn('Browser files:     ', Opt.ClientDir);
     WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
       ' models)');
@@ -247,5 +266,6 @@ begin
     Catalogue.Free;
     OutputStore.Free;
     UploadStore.Free;
+    DatasetStore.Free;
   end;
 end.
