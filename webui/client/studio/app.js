@@ -1,15 +1,16 @@
 // The Synth studio, the page (the "Music from a score" mode of the Synth screen): the top bar's
 // preset picker, the song strip (strip.js), transport, the timeline (timeline.js), the track list
 // (tracks.js), the inspector (inspector.js), the score file editable both ways (json_edit.js),
-// the check (check.js), Save (save.js) and the status line. State lives on the server (the
-// session); every committed edit is a new version, then rendered and played on from the same
-// moment. Not loaded until their tasks: notes.js (S15, S16), variations.js (S17).
+// the check (check.js), Save (save.js), the listening notes (notes.js) and the status line. State
+// lives on the server (the session); every committed edit is a new version, then rendered and
+// played on from the same moment. Not loaded until its task: variations.js (S17).
 
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, forgetCheck, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { html } from "./dom.js";
 import { initInspector, showInspector, tickInspector } from "./inspector.js";
 import { initYamlEditor, showScoreText } from "./json_edit.js";
+import { initNotes, pinNote, setNotes, showNotes, showTab, tickNotes } from "./notes.js";
 import { Player } from "./player.js";
 import { initSave, showSave } from "./save.js";
 import { initStrip, showChords, showFacts, tickChords } from "./strip.js";
@@ -181,6 +182,7 @@ function show(doc, before = null) {
   showVersions();
   showSave();
   showCheckVersion();
+  setNotes(doc);
   $("yaml-name").textContent = state.session ? `· ${state.session.title} · v${state.score?.version ?? "–"}` : "";
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
   showFacts();
@@ -188,6 +190,7 @@ function show(doc, before = null) {
   showTracks();
   showInspector();
   showScoreText(state.score?.text || "", state.score?.problems || [], before);
+  showNotes();
 }
 
 function selectTrack(name) {
@@ -396,6 +399,7 @@ function onTick(seconds) {
   tickMeters(seconds, section, player.playing);
   tickInspector(seconds, section, player.playing);
   tickCheck(seconds);
+  tickNotes(seconds);
 }
 
 function onPlayState(playing) {
@@ -491,7 +495,8 @@ function showPane(name) {
 function wirePanes() {
   $("pane-tabs").addEventListener("click", (e) => {
     const name = e.target.closest(".pane-tab")?.dataset.pane;
-    if (name) showPane(name);
+    if (name === "inspector") showPane(name);
+    else if (name) showTab(name); // the score file / notes tabs, which show their pane
   });
   $("pane-tabs").addEventListener("keydown", (e) => {
     const tabs = [...document.querySelectorAll(".pane-tab")];
@@ -504,7 +509,7 @@ function wirePanes() {
     next.click();
   });
   const saved = storage("webui.synth.studio.pane");
-  showPane(saved === "yaml" ? saved : "inspector");
+  showPane(saved === "yaml" || saved === "notes" ? saved : "inspector");
   ctx.showPane = showPane;
 }
 
@@ -518,9 +523,13 @@ function setHelp(open) {
   if (open) $("shortcuts-close").focus();
 }
 
-// L: loop the section playing (again: the whole piece); M / S: mute / solo the selected track.
-// True when the key was one of them. V (variations) comes with S17.
+// L: loop the section playing (again: the whole piece); M / S: mute / solo the selected track;
+// N: pin a listening note. True when the key was one of them. V (variations) comes with S17.
 function letterKey(key) {
+  if (key === "n") {
+    pinNote();
+    return true;
+  }
   if (key === "l") {
     const section = state.loop ? null : sectionAt(state.time)?.name;
     setLoop(section);
@@ -647,6 +656,7 @@ function wire() {
   initVersions(ctx);
   initCheck(ctx);
   initSave(ctx);
+  initNotes(ctx);
   wirePanes();
   $("synth-studio").addEventListener("studio-load-text", (e) => loadText(e.detail));
 }

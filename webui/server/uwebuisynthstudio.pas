@@ -25,7 +25,8 @@ Coded by Claude (AI).
 // from the MIT-licensed schu-video-generator by the same authors
 // (src/vidgen/studio_app/session.py and the session part of app.py):
 //   TWebUISynthSessionStore  <data>/synth-sessions/<id>/session.json and
-//                            versions/v0001.json ... (a version is never changed);
+//                            versions/v0001.json ... (a version is never changed)
+//                            and notes.json, the listening notes (notes.py);
 //   TWebUISynthStudioRenderJob a version rendered on the compute lane into an
 //                            output of kind synth_render, with the listening
 //                            WAV beside it (+12 dB, as the original plays it);
@@ -40,7 +41,7 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
-  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, uwebuihttp,
+  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthnotes, uwebuihttp,
   uwebuijobs, uwebuioutputs, uwebuisynth, uwebuiffmpeg;
 
 const
@@ -68,6 +69,14 @@ const
   csSynthStudioEditAttempts = 3;
   // A kept check's "format" (checks.py STUDIO_CHECK_FORMAT; bump when what is kept changes).
   csSynthStudioCheckFormat = 1;
+  // notes.json's "format" (notes.py NOTES_FORMAT).
+  csSynthStudioNotesFormat = 1;
+  // The longest listening note in characters (notes.py MAX_NOTE_CHARS).
+  csSynthStudioNoteMaxChars = 500;
+  // The most notes a session holds at once (this port's; every state answer carries them all).
+  csSynthStudioMaxNotes = 1000;
+  // The highest note number: ids are n1 ... n99999 (notes.py NOTE_ID).
+  csSynthStudioMaxNoteNumber = 99999;
 
 type
   // A refused studio request: Status, error.code and the sentence; Problems
@@ -114,6 +123,13 @@ type
     function StateJSON(Data: TJSONObject): TJSONObject;
     // Version (0: the current one) of Data, checked to exist.
     function ChosenVersion(Data: TJSONObject; Version: integer): integer;
+    function NotesFileName(const Id: string): string;
+    // notes.json of session Id as {format, next, notes}; empty when there is none (500 notes_unreadable).
+    function ReadNotes(const Id: string): TJSONObject;
+    // Writes notes.json as notes.json.part, then renames it (500 notes_not_saved).
+    procedure SaveNotes(const Id: string; Notes: TJSONObject);
+    // NoteBook.shown: every note of session Id with "at", its place in Outline (as made when Outline is not an object).
+    function ShownNotes(const Id: string; Outline: TJSONData): TJSONArray;
   public
     constructor Create(const ASessionsDir: string);
     destructor Destroy; override;
@@ -136,6 +152,11 @@ type
     function SetCurrent(const Id: string; Version: integer): TJSONObject;
     function UpdateVersion(const Id: string; Version: integer; HasLabel: boolean;
       const NewLabel: string; HasStar, Starred: boolean): TJSONObject;
+    // app.add_note: a listening note pinned at moment Seconds of Version (0: current); the state and "note" (its id).
+    function AddNote(const Id: string; Version: integer; Seconds: double; const Text: string): TJSONObject;
+    // app.update_note: the note's words and / or status ("open", "resolved"), or the note deleted; the state.
+    function UpdateNote(const Id, NoteId: string; HasText: boolean; const Text: string;
+      HasStatus: boolean; const Status: string; IsDelete: boolean): TJSONObject;
     // The sessions, newest first (at most csSynthStudioListedSessions).
     function ListJSON(): TJSONArray;
     // The text of Version (0: current) of session Id and its number.
@@ -323,6 +344,7 @@ uses
 const
   csVersionsFolder = 'versions';
   csSessionFile = 'session.json';
+  csNotesFile = 'notes.json';
   csListenExtension = 'listen.wav';
   csExportsFolder = 'exports';
   csWavHeaderBytes = 44;
@@ -920,6 +942,7 @@ end;
 function TWebUISynthSessionStore.StateJSON(Data: TJSONObject): TJSONObject;
 var
   Current: integer;
+  Notes: TJSONArray;
 begin
   Result := TJSONObject.Create();
   try
@@ -927,7 +950,19 @@ begin
     Current := VersionNumberOf(Data.Find('current'));
     if Current <> 0 then Result.Add('score', ScoreJSON(Data, Current))
     else Result.Add('score', TJSONNull.Create());
-    Result.Add('notes', TJSONArray.Create());
+    // A notes.json that cannot be read leaves the session usable: no notes, and the sentence why.
+    try
+      if Result.Find('score') is TJSONObject then
+        Notes := ShownNotes(Data.Get('id', ''), Result.Objects['score'].Find('outline'))
+      else Notes := ShownNotes(Data.Get('id', ''), nil);
+      Result.Add('notes', Notes);
+    except
+      on E: Exception do
+      begin
+        Result.Add('notes', TJSONArray.Create());
+        Result.Add('notes_problem', E.Message);
+      end;
+    end;
     Result.Add('proposals', TJSONArray.Create());
     Result.Add('revision', TJSONInt64Number.Create(Data.Get('revision', int64(0))));
   except
@@ -942,6 +977,235 @@ begin
   if Version = 0 then Result := VersionNumberOf(Data.Find('current'))
   else Result := Version;
   VersionEntry(Data, Result);
+end;
+
+function TWebUISynthSessionStore.NotesFileName(const Id: string): string;
+begin
+  Result := SessionDir(Id) + csNotesFile;
+end;
+
+// True when Data reads as notes.json: {next: a whole number, notes: [{id: text, ...}]}.
+function IsNotesData(Data: TJSONData): boolean;
+var
+  Notes: TJSONArray;
+  NotePos: integer;
+begin
+  Result := (Data is TJSONObject) and (TJSONObject(Data).Find('notes') is TJSONArray) and
+    (TJSONObject(Data).Find('next') is TJSONIntegerNumber);
+  if not Result then exit;
+  Notes := TJSONObject(Data).Arrays['notes'];
+  for NotePos := 0 to Notes.Count - 1 do
+    if not (Notes.Items[NotePos] is TJSONObject) or
+      not (Notes.Objects[NotePos].Find('id') is TJSONString) or
+      not (Notes.Objects[NotePos].Find('section') is TJSONString) or
+      not (Notes.Objects[NotePos].Find('answers') is TJSONArray) then Exit(false);
+end;
+
+function TWebUISynthSessionStore.ReadNotes(const Id: string): TJSONObject;
+var
+  Data: TJSONData;
+begin
+  if not FileExists(NotesFileName(Id)) then
+    Exit(TJSONObject.Create(['format', csSynthStudioNotesFormat, 'next', 1, 'notes', TJSONArray.Create()]));
+  try
+    Data := ReadJSONFile(NotesFileName(Id));
+  except
+    Data := nil;
+  end;
+  if not IsNotesData(Data) then
+  begin
+    Data.Free;
+    raise Refused(500, 'notes_unreadable', Format('The file %s is not listening notes this' +
+      ' program wrote. Move it away to start the notes again.', [NotesFileName(Id)]));
+  end;
+  Result := TJSONObject(Data);
+end;
+
+procedure TWebUISynthSessionStore.SaveNotes(const Id: string; Notes: TJSONObject);
+var
+  FileName: string;
+  IsWritten: boolean;
+begin
+  FileName := NotesFileName(Id);
+  IsWritten := true;
+  try
+    SaveTextFile(FileName + '.part', Notes.FormatJSON() + #10);
+  except
+    IsWritten := false;
+  end;
+  if not IsWritten or not ReplaceFileWith(FileName + '.part', FileName) then
+  begin
+    DeleteFile(FileName + '.part');
+    raise Refused(500, 'notes_not_saved', Format('The file %s could not be written.' +
+      ' Check that the data folder is writable, then try again.', [FileName]));
+  end;
+end;
+
+function TWebUISynthSessionStore.ShownNotes(const Id: string; Outline: TJSONData): TJSONArray;
+var
+  Book, Note, Shown, Placed: TJSONObject;
+  NotePos: integer;
+begin
+  Book := ReadNotes(Id);
+  try
+    Result := TJSONArray.Create();
+    try
+      for NotePos := 0 to Book.Arrays['notes'].Count - 1 do
+      begin
+        Note := Book.Arrays['notes'].Objects[NotePos];
+        Shown := TJSONObject(Note.Clone);
+        Result.Add(Shown);
+        Placed := nil;
+        if Outline is TJSONObject then
+          try
+            Placed := SynthNotePlace(TJSONObject(Outline), Note);
+          except
+            on ESynthNoteRefused do Placed := nil;
+          end;
+        if Placed = nil then
+        begin
+          Placed := TJSONObject.Create();
+          Placed.Add('seconds', Note.Get('seconds', 0.0));
+          Placed.Add('bar', Note.Get('bar', 1));
+          Placed.Add('beat', Note.Get('beat', 1));
+          Placed.Add('section', Note.Get('section', ''));
+          Placed.Add('moved', TJSONNull.Create());
+        end;
+        Shown.Add('at', Placed);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    Book.Free;
+  end;
+end;
+
+// clean_text: the note's words with runs of white space as one space; 400 note_invalid when empty or too long.
+function CleanNoteText(const Text: string): string;
+begin
+  Result := CollapsedSpaces(Text);
+  if Result = '' then
+    raise Refused(400, 'note_invalid', 'A note needs a few words.');
+  if CharCount(Result) > csSynthStudioNoteMaxChars then
+    raise Refused(400, 'note_invalid', Format('A note is at most %d characters.',
+      [csSynthStudioNoteMaxChars]));
+end;
+
+function TWebUISynthSessionStore.AddNote(const Id: string; Version: integer;
+  Seconds: double; const Text: string): TJSONObject;
+var
+  Data, Book, Note, Outline, Located: TJSONObject;
+  Number, NextNumber, FieldPos: integer;
+  Words: string;
+  Facts: TJSONObject;
+begin
+  Words := CleanNoteText(Text);
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    Book := nil;
+    try
+      Number := ChosenVersion(Data, Version);
+      Book := ReadNotes(Id);
+      NextNumber := Book.Get('next', 1);
+      if Book.Arrays['notes'].Count >= csSynthStudioMaxNotes then
+        raise Refused(409, 'notes_full', Format('This session has %d notes, the most it' +
+          ' keeps. Delete some, then pin this one again.', [csSynthStudioMaxNotes]));
+      if NextNumber > csSynthStudioMaxNoteNumber then
+        raise Refused(409, 'notes_full', Format('This session has used every note number' +
+          ' up to n%d. Start another session for more notes.', [csSynthStudioMaxNoteNumber]));
+      Facts := KeptFacts(VersionText(Data, Number));
+      try
+        if not (Facts.Find('outline') is TJSONObject) then
+          raise Refused(400, 'score_problems', Format('Version %d has problems; fix them' +
+            ' first.', [Number]));
+        Outline := Facts.Objects['outline'];
+        try
+          Located := SynthNoteLocate(Outline, Seconds);
+        except
+          on E: ESynthNoteRefused do
+            raise Refused(400, 'note_refused', UpCase(E.Message[1]) + Copy(E.Message, 2, MaxInt) + '.');
+        end;
+      finally
+        Facts.Free;
+      end;
+      Note := TJSONObject.Create(['id', 'n' + IntToStr(NextNumber), 'text', Words]);
+      Book.Arrays['notes'].Add(Note);
+      for FieldPos := 0 to Located.Count - 1 do
+        Note.Add(Located.Names[FieldPos], Located.Items[FieldPos].Clone);
+      Located.Free;
+      Note.Add('version', Number);
+      Note.Add('created', NowText());
+      Note.Add('status', 'open');
+      Note.Add('answers', TJSONArray.Create());
+      Book.Delete('next');
+      Book.Add('next', NextNumber + 1);
+      SaveNotes(Id, Book);
+      SaveSession(Data);
+      Result := StateJSON(Data);
+      Result.Add('note', 'n' + IntToStr(NextNumber));
+    finally
+      Book.Free;
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.UpdateNote(const Id, NoteId: string; HasText: boolean;
+  const Text: string; HasStatus: boolean; const Status: string; IsDelete: boolean): TJSONObject;
+var
+  Data, Book, Note: TJSONObject;
+  Notes: TJSONArray;
+  NotePos, FoundPos: integer;
+  Words: string;
+begin
+  Words := '';
+  if HasText and not IsDelete then Words := CleanNoteText(Text);
+  if HasStatus and not IsDelete and (Status <> 'open') and (Status <> 'resolved') then
+    raise Refused(400, 'status_invalid', Format('A note''s status is open or resolved,' +
+      ' not "%s".', [WebUIOneLineStart(Status, csSynthStudioQuotedBytes)]));
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    Book := nil;
+    try
+      Book := ReadNotes(Id);
+      Notes := Book.Arrays['notes'];
+      FoundPos := -1;
+      for NotePos := 0 to Notes.Count - 1 do
+        if Notes.Objects[NotePos].Get('id', '') = NoteId then FoundPos := NotePos;
+      if FoundPos < 0 then
+        raise Refused(404, 'note_unknown', Format('There is no note "%s" in this session.' +
+          ' Reload the page to see its notes.', [WebUIOneLineStart(NoteId, csSynthStudioQuotedBytes)]));
+      if IsDelete then Notes.Delete(FoundPos)
+      else
+      begin
+        Note := Notes.Objects[FoundPos];
+        if HasText then
+        begin
+          Note.Delete('text');
+          Note.Add('text', Words);
+        end;
+        if HasStatus then
+        begin
+          Note.Delete('status');
+          Note.Add('status', Status);
+        end;
+      end;
+      SaveNotes(Id, Book);
+      SaveSession(Data);
+      Result := StateJSON(Data);
+    finally
+      Book.Free;
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
 end;
 
 function TWebUISynthSessionStore.Load(const Preset, Text: string; HasPreset,
@@ -2688,7 +2952,7 @@ begin
       Answer := SpectrogramJSON(SessionId, ARequest.QueryFields.Values['key']);
     end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export']) then
+      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -2714,8 +2978,8 @@ procedure TWebUISynthStudioFeature.HandlePost(ARequest: TFPHTTPConnectionRequest
 var
   RequestObject: TJSONObject;
   Answer: TJSONData;
-  Preset, Text, Title, NewLabel: string;
-  HasPreset, HasText, HasTitle, HasLabel: boolean;
+  Preset, Text, Title, NewLabel, NoteStatus: string;
+  HasPreset, HasText, HasTitle, HasLabel, HasNoteStatus: boolean;
   Node, DryRunNode, OpsRequest: TJSONData;
   Facts: TJSONObject;
 begin
@@ -2726,7 +2990,8 @@ begin
     exit;
   end;
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-    'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export']) then
+    'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
+    'notes', 'notes/update']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -2813,6 +3078,34 @@ begin
       else if PathRest = 'check' then Answer := Check(RequestObject)
       else if PathRest = 'check/apply' then Answer := ApplyCheck(RequestObject)
       else if PathRest = 'export' then Answer := ExportFile(RequestObject)
+      else if PathRest = 'notes' then
+      begin
+        Node := FindRequestValue(RequestObject, 'seconds');
+        if Node = nil then
+          raise Refused(400, 'seconds_missing', 'The request has no "seconds". Send the' +
+            ' moment of the piece to pin the note at.');
+        if (Node.JSONType <> jtNumber) or IsNan(Node.AsFloat) or IsInfinite(Node.AsFloat) then
+          raise Refused(400, 'seconds_invalid', Format('"seconds" must be a number, not %s.',
+            [WebUIJSONTypeWords(Node)]));
+        Answer := FSessions.AddNote(RequiredTextOf(RequestObject, 'session'),
+          WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0),
+          Node.AsFloat, RequiredTextOf(RequestObject, 'text'));
+      end
+      else if PathRest = 'notes/update' then
+      begin
+        Text := TextOf(RequestObject, 'text', HasText);
+        NoteStatus := TextOf(RequestObject, 'status', HasNoteStatus);
+        Node := FindRequestValue(RequestObject, 'delete');
+        if (Node <> nil) and (Node.JSONType <> jtBoolean) then
+          raise Refused(400, 'delete_invalid', Format('"delete" must be true or false,' +
+            ' not %s.', [WebUIJSONTypeWords(Node)]));
+        if not HasText and not HasNoteStatus and ((Node = nil) or not Node.AsBoolean) then
+          raise Refused(400, 'note_change_missing', 'Send the note''s new "text", its' +
+            ' "status", or "delete": true.');
+        Answer := FSessions.UpdateNote(RequiredTextOf(RequestObject, 'session'),
+          RequiredTextOf(RequestObject, 'id'), HasText, Text, HasNoteStatus, NoteStatus,
+          (Node <> nil) and (Node.JSONType = jtBoolean) and Node.AsBoolean);
+      end
       else Answer := Render(RequestObject);
     except
       on E: ESynthStudioRefused do

@@ -8028,9 +8028,43 @@ Rules that shape the port:
       clean-up removes exports older than an hour. S16: a proposal's export works as any version once
       it is rendered. S17: a variation has no export route yet (`savedRender` needs `!r.variation`).
       S19: `SynthExportAudio` is engine code a `Synth export` command could call.
-- [ ] S15. Listening notes (`notes.py` 185): notes at bar and beat,
+- [x] S15. Listening notes (`notes.py` 185): notes at bar and beat,
       followed across versions; `notes.json` per session; the notes
       lane and tab.
+      Done (2026-12-16): engine `neural/neuralsynthnotes.pas` (`SynthNoteLocate` = `notes.locate`, `SynthNotePlace` =
+      `notes.place`, on the outline JSON; in the engine so that tests/TestNeuralSynthNotes.pas reaches it without the
+      server). Store: `notes.json` per session (`ReadNotes`, `SaveNotes` as `.part` then rename, under the store's
+      lock; `AddNote`, `UpdateNote`; each bumps `revision` as the original's `touch`); every state's `notes` carry
+      `at` (`NoteBook.shown`). Routes `POST notes` and `POST notes/update` (API.md "Listening notes"). Rule kept as
+      the original: the same bar of the section found by name and the same point in the bar; a shorter section: its
+      last bar; a section gone or renamed: the same bar of the piece (or the last); the original's "moved" words.
+      Limits: 500 characters (original `MAX_NOTE_CHARS`), ids n1 to n99999 (original `NOTE_ID`), at most 1,000
+      notes at once (mine: every state carries them all), the 1 MiB body (S11). Differences: an unknown note is 404
+      (original 400); the gone branch falls back to the first section where the original would raise (a bar before
+      the first, never made by locate). Page: `notes.js` adapted (markup through `dom.js`, the words as text nodes
+      and the textarea's value; "+ note" disabled with its reason), loaded by `app.js`; the lane, "+ note", the Notes
+      tab beside the score file and as a pane tab, the N key in `letterKey` and the `?` list. Left out for S16: Ask an
+      agent, the proposal bar and the 1.5 s poll (the original polls for MCP proposals; nothing else adds notes).
+      Checks: tools/synth_notes_fixture.py (the original's locate and place) -> tests/fixtures/synth/notes.json;
+      TestNeuralSynthNotes passes (20 moments located, 90 placements in 11 changed versions, 60 of them moved,
+      equal to the original); selftest +2 checks (pin, edit, status, followed after a 2-bar first section with the
+      "was bar 2 on v1" words, delete; six refusals; 762 PASS / 5 SKIP, SELFTEST OK on the Colab CPU VM); browser 1280 x 900 once (N at 0:24 pins n1 at bar 13 beat 1 of
+      drive, shown in the lane and the list, `<b>` typed shows as text; clicking its time seeks to 0:22; after a
+      reload it is still there; no console errors).
+      Review round: an unreadable `notes.json` no longer blocks the session (state: `notes: []` and `notes_problem`,
+      shown in the Notes tab; add / update still 500 `notes_unreadable`); a moment far past the end no longer
+      overflows `Floor` (clamped as Python's `min`; the original does not refuse it); the page keeps typed words when
+      the lane, "+ note", a pin or edit is clicked, saves once on a double Enter, and sends the version playing when the
+      editor opened (the draft's place text is left out when that is not the shown version); 400 `delete_invalid`,
+      `note_change_missing`. TestFarMoment added (6e9 s and 1e300 s equal the original's 30 s moment); selftest +2
+      checks, 764 PASS / 5 SKIP, SELFTEST OK.
+      For S16: the hand-off reads the notes through `TWebUISynthSessionStore.ReadNotes(id)` (raw `notes.json`) or the
+      placed ones through `ShownNotes(id, outline)` (as `agent.handoff` takes `NoteBook.shown`); notes carry
+      `status` and `answers` ([] now) as the original, so `make_proposal`'s `answer` and `decide`'s resolve need only
+      a store method that adds to `answers`/sets `status` under the lock and `SaveNotes`. The page's answers lines,
+      `.answered` pins and the `ask-card` CSS are kept; `notes.js` needs back `drawProposals`, `drawHandoff`, the poll.
+      For S17/S18: notes.json is small (at most 1,000 notes of 500 characters); the clean-up (S18) keeps it with
+      the session. For S19: none.
 - [ ] S16. Ask an agent, the portable part (`agent.py`, about 400 of
       581): the hand-off file and the prompt to copy, a pasted reply,
       proposals as versions that are not current, keep or discard, a

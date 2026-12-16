@@ -569,6 +569,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .yaml.on-notes .yaml-only, .studio .yaml.on-notes .code-wrap { display: none !important; }
 .studio .notes-panel { padding-top: 4px; }
 .studio .notes-empty { font-size: 12px; margin: 4px 0 12px; }
+.studio .notes-problem { font-size: 12px; margin: 4px 0 8px; color: var(--accent); }
 .studio .note-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .studio .note-list .note { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 6px 6px 6px 4px; border-radius: 6px; border: 1px solid transparent; }
 .studio .note-list .note:hover { background: var(--surface); }

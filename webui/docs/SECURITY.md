@@ -350,9 +350,10 @@ What a page can make the server write and read there:
 
 - **Write**: below `<data>/synth-sessions/` only, and only names the server
   makes: `<id>/` (`YYYYMMDD-HHMMSS-xxxx`, made by the server), `session.json`,
-  `versions/v<number>.json` (the number written by the server), and while
-  writing them `session.json.tmp` and `versions/v<number>.json.tmp`, renamed
-  over the file at once. A session id
+  `versions/v<number>.json` (the number written by the server), `notes.json`,
+  and while writing them `session.json.tmp`, `versions/v<number>.json.tmp` and
+  `notes.json.part`, renamed over the file at once. A note's words are user
+  text: kept as data in `notes.json`, shown by the page only as text nodes. A session id
   from a request must have that shape (`IsSynthSessionId`) and name a folder
   with a `session.json` before anything else is read; a version is a whole
   number looked up in `session.json`. Titles, labels and score texts are kept
@@ -360,7 +361,8 @@ What a page can make the server write and read there:
   as sent (line ends made `\n`), and only when it reads (load and text write
   nothing for a score with problems). A title and a version's name are at
   most 120 characters.
-- **How much**: a score's text is at most the 1 MiB body; there is no limit
+- **How much**: a score's text is at most the 1 MiB body; a session holds at
+  most 1,000 listening notes of at most 500 characters each; there is no limit
   on versions per session or on sessions (the original has none; their
   clean-up is task S18), so a page on this computer can fill the disk with
   sessions as it can with outputs. Every render that is not in the cache

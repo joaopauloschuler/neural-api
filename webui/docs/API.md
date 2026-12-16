@@ -2673,10 +2673,12 @@ grows with every change of the session (the page polls it). `can_undo`: the
 current version has a parent; `can_redo`: the last of `redo` is a child of
 the current version.
 
-**The state** (`result` of load, open, text, edit, undo, redo, current and of
-`GET session`): `{"session", "score", "notes": [], "proposals": [],
-"revision"}`; `score` is the current version as `GET score` gives it.
-`notes` and `proposals` stay empty until tasks S15 and S16.
+**The state** (`result` of load, open, text, edit, undo, redo, current, the
+note routes and of `GET session`): `{"session", "score", "notes",
+"proposals": [], "revision"}`; `score` is the current version as `GET score`
+gives it; `notes` are the session's listening notes placed in it (below);
+`proposals` stay empty until task S16; `notes_problem` is present only when
+`notes.json` cannot be read (below).
 
 **A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
 as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
@@ -2724,6 +2726,8 @@ does not read. The outline of all 17 templates equals the original's
 | `GET spectrogram?session=ID&key=KEY` | Below |
 | `POST export` `{"session", "version"?, "format", "length"?, "count"?, "level"?}` | Below |
 | `GET download?session=ID&name=NAME` | Below |
+| `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
+| `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
 
 A text a session stores is the text as sent with its line ends made `\n`;
 the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
@@ -2946,6 +2950,52 @@ it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
 `json` for `yaml`), else 404 `export_unknown`; a name not there (or still
 `.part`) is a plain 404.
 
+**Listening notes** (`notes.py`, `app.add_note` / `app.update_note`; where a
+note sits is `neural/neuralsynthnotes.pas`, tests/TestNeuralSynthNotes.pas
+compares it with the original's on 90 placements). A session's notes are
+`notes.json` in its folder, `{"format": 1, "next", "notes": [...]}`, written
+as `notes.json.part` and renamed, under the store's lock. `POST notes` pins
+a note at moment `seconds` of version `version` (default: the current one):
+`{"id": "n3", "text", "seconds", "bar", "beat", "section", "bar_in_section",
+"frac", "version", "created", "status": "open", "answers": []}` (bar and
+beat from 1; `frac` the point in the bar, 0 to 0.999; a moment past the
+last bar is the last bar's end); the answer is the state plus `"note":
+"<id>"`. `POST notes/update` changes a note's `text` and / or `status`
+(`open`, `resolved`), or deletes it with `"delete": true`; the answer is the
+state. Both bump the session's `revision`. The words: runs of white space
+become one space; 1 to 500 characters (the original's `MAX_NOTE_CHARS`).
+In every state each note carries `"at": {"seconds", "bar", "beat",
+"section", "bar_in_section", "frac", "moved"}`, its place in the current
+version (as the original's `NoteBook.shown`): the same bar of its section
+(found by name) and the same point in the bar; when the section is shorter
+now, its last bar (`moved`: "the chorus is 2 bars now: moved to its last
+bar"); when no section has that name (removed or renamed), the same bar of
+the piece or its last bar ("the chorus is gone: kept at bar 7 (in the
+drop)"); else, when the bar number changed, "was bar 3 on v1; the sections
+before it changed length"; otherwise `moved` is null. A current version
+with problems shows the notes as made: `at` is then `{"seconds", "bar",
+"beat", "section", "moved": null}`, without `bar_in_section` and `frac`. A
+moment past the last bar is the last bar's end (as the original: `seconds`
+is not refused for its size). A `notes.json` that cannot be read does not
+block the session: every state then has `"notes": []` and `"notes_problem":
+"<the sentence of 500 notes_unreadable>"` (the page shows it in the Notes
+tab), while adding or changing a note is refused with that 500. Limits: at most 1,000 notes at once
+(this port's: every state answer carries them all), ids `n1` to `n99999`
+(the original's `NOTE_ID`; past it 409 `notes_full`), the 1 MiB body.
+Refused: 400 `seconds_missing`, `seconds_invalid` (not a finite number),
+`note_invalid` (no words, more than 500 characters), `text_missing`,
+`score_problems` (the version has problems), `note_refused` (the score has
+no sections to pin a note to; not reached by a score that reads),
+`status_invalid`, `delete_invalid` (`delete` neither true, false nor null),
+`note_change_missing` (an update with no `text`, `status` or `delete:
+true`); 404
+`note_unknown`; 409 `notes_full`; 500 `notes_unreadable` (a `notes.json`
+this server did not write; the sentence names it), `notes_not_saved`.
+Differences from the original: `/api/notes` is `POST notes` and
+`/api/notes/update` is `POST notes/update` with `session`; an unknown note
+is 404 (the original's 400); the original has no limit on the number of
+notes.
+
 | Status, `code` | When |
 | --- | --- |
 | 400 `session_missing`, 400 `session_invalid` | no `session`, or not text |
@@ -2973,6 +3023,7 @@ it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
 | 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
 | 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
+| 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 

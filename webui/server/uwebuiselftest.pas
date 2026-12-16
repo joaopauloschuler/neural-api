@@ -6566,6 +6566,64 @@ function RunWebUISelfTest(): integer;
         ' version''s text; export of 3 loops at the listening level is a WAV of 3 passes (header' +
         ' and length), true peak at most -1 dBTP; refused: 65 loops, yaml, MP3 without ffmpeg, no render: ' +
         ErrorCodes);
+      // Task S15: listening notes pinned, edited, followed across a version, deleted.
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      EditId := '';
+      if Session <> nil then EditId := Session.Get('id', '');
+      Reply := Post('notes', '{"session": "' + EditId + '", "seconds": 2.5, "text": "  this ' +
+        '  part drags "}');
+      IsRight := (Reply <> nil) and (Reply.Get('note', '') = 'n1') and
+        (Reply.Arrays['notes'].Count = 1) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'this part drags') and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('bar', 0) = 2) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('beat', 0) = 2) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('section', '') = 'b') and
+        (Pos('"id" : "n1"', FileBytes(SessionsDir + '/' + EditId + '/notes.json')) > 0) and
+        not FileExists(SessionsDir + '/' + EditId + '/notes.json.part');
+      Reply := Post('notes/update', '{"session": "' + EditId + '", "id": "n1", "text":' +
+        ' "love this bell", "status": "resolved"}');
+      IsRight := IsRight and (Reply <> nil) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'love this bell') and
+        (Reply.Arrays['notes'].Objects[0].Get('status', '') = 'resolved');
+      Reply := Post('text', '{"session": "' + EditId + '", "text": ' + Quoted(StringReplace(
+        csStudioScore, '"name": "a", "bars": 1', '"name": "a", "bars": 2', [])) + '}');
+      IsRight := IsRight and (CurrentOf(Reply) = 2) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('bar', 0) = 3) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('moved', '') =
+        'was bar 2 on v1; the sections before it changed length');
+      Reply := Post('notes/update', '{"session": "' + EditId + '", "id": "n1", "delete": true}');
+      Check(IsRight and (Reply <> nil) and (Reply.Arrays['notes'].Count = 0), 'studio: a note' +
+        ' pinned at 2.5 s is bar 2, beat 2 of b in notes.json; its words and status change;' +
+        ' with a 2-bar a it is bar 3 ("was bar 2 on v1; ..."); deleted');
+      Body := '';
+      for ItemPos := 1 to csSynthStudioNoteMaxChars + 1 do Body := Body + 'x';
+      ErrorCodes := Server.Refusal(csStudio + 'notes', '{"session": "' + EditId +
+        '", "seconds": 1, "text": "   "}') + ', ' + Server.Refusal(csStudio + 'notes',
+        '{"session": "' + EditId + '", "seconds": 1, "text": "' + Body + '"}') + ', ' +
+        Server.Refusal(csStudio + 'notes', '{"session": "' + EditId + '", "seconds": "x",' +
+        ' "text": "a"}') + ', ' + Server.Refusal(csStudio + 'notes', '{"session": "' +
+        EditId + '", "text": "a"}') + ', ' + Server.Refusal(csStudio + 'notes/update',
+        '{"session": "' + EditId + '", "id": "n1", "text": "a"}') + ', ' +
+        Server.Refusal(csStudio + 'notes/update', '{"session": "' + EditId + '", "id": "n1",' +
+        ' "status": "done"}');
+      Check(ErrorCodes = '400 note_invalid, 400 note_invalid, 400 seconds_invalid, 400' +
+        ' seconds_missing, 404 note_unknown, 400 status_invalid', 'studio: notes refuse empty' +
+        ' words, 501 characters, seconds not a number or missing, an unknown note, an unknown' +
+        ' status: ' + ErrorCodes);
+      ErrorCodes := Server.Refusal(csStudio + 'notes/update', '{"session": "' + EditId +
+        '", "id": "n1", "delete": "yes"}') + ', ' + Server.Refusal(csStudio + 'notes/update',
+        '{"session": "' + EditId + '", "id": "n1"}');
+      Check(ErrorCodes = '400 delete_invalid, 400 note_change_missing', 'studio: notes/update' +
+        ' refuses "delete" that is not true or false, and no change at all: ' + ErrorCodes);
+      SaveTextFile(SessionsDir + '/' + EditId + '/notes.json', '{broken');
+      Reply := Post('open', '{"session": "' + EditId + '"}');
+      ErrorCodes := Server.Refusal(csStudio + 'notes', '{"session": "' + EditId +
+        '", "seconds": 1, "text": "a"}');
+      Check((CurrentOf(Reply) = 2) and (Reply.Arrays['notes'].Count = 0) and
+        (Pos('notes.json', Reply.Get('notes_problem', '')) > 0) and
+        (ErrorCodes = '500 notes_unreadable'), 'studio: a broken notes.json leaves the session' +
+        ' open with no notes and "notes_problem"; adding a note is 500 notes_unreadable: ' + ErrorCodes);
     finally
       FreeAndNil(Answer);
       Server.Free;

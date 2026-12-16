@@ -549,6 +549,7 @@
               <dt><kbd>Space</kbd></dt><dd>play / pause (outside text fields)</dd>
               <dt><kbd>L</kbd></dt><dd>loop the section playing; again: the whole piece</dd>
               <dt><kbd>M</kbd> · <kbd>S</kbd></dt><dd>mute / solo the selected track (what plays, not the score)</dd>
+              <dt><kbd>N</kbd></dt><dd>pin a listening note at the moment playing</dd>
               <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo: back to the version before</dd>
               <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>redo</dd>
               <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>move in the step grid; a symbol key writes it, <kbd>Backspace</kbd> a rest</dd>
@@ -593,6 +594,7 @@
               <label class="loop"><span aria-hidden="true">⟳</span> loop
                 <select id="loop" aria-label="Loop"><option value="">whole</option></select>
               </label>
+              <button type="button" class="btn add-note" id="add-note" disabled title="Load a score that reads first: a note is pinned to its bars">+ note <kbd>N</kbd></button>
               <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
               <span class="time" id="time">0:00 / 0:00</span>
               <span class="render-badge" id="render-badge" hidden>rendering…</span>
@@ -604,13 +606,16 @@
               <svg class="energy" id="energy" aria-hidden="true" preserveAspectRatio="none"></svg>
               <div class="playhead" id="playhead" aria-hidden="true"></div>
             </div>
+            <div class="note-lane" id="note-lane" title="Click to pin a listening note at that moment (or press N while listening)" aria-label="Listening notes: click to pin one"></div>
+            <div class="note-editor" id="note-editor" role="dialog" aria-label="Listening note" hidden></div>
             <div class="section-bar" id="section-bar" aria-label="Section"></div>
           </section>
 
           <div class="work" id="work" data-pane="inspector">
-            <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Inspector or score file">
+            <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Inspector, score file or notes">
               <button type="button" class="pane-tab" role="tab" id="pane-inspector" data-pane="inspector" aria-selected="true" aria-controls="inspector-panel">Inspector</button>
               <button type="button" class="pane-tab" role="tab" id="pane-yaml" data-pane="yaml" aria-selected="false" aria-controls="yaml-panel">Score file</button>
+              <button type="button" class="pane-tab" role="tab" id="pane-notes" data-pane="notes" aria-selected="false" aria-controls="yaml-panel">Notes <span class="count" id="pane-notes-count"></span></button>
             </div>
             <section class="panel tracks" aria-labelledby="tracks-title">
               <h2 id="tracks-title">Tracks <span class="dim" id="mute-note"></span></h2>
@@ -627,8 +632,14 @@
             </section>
             <section class="panel yaml" id="yaml-panel" aria-labelledby="yaml-title">
               <div class="yaml-head">
-                <h2 id="yaml-title">Score file <span class="dim yaml-only" id="yaml-name"></span><span class="yaml-state yaml-only" id="yaml-state" aria-live="polite"></span></h2>
+                <h2 id="yaml-title" role="tablist" aria-label="Score file or notes"><button type="button" class="tab" id="tab-yaml" role="tab" aria-selected="true" aria-controls="yaml-panel">Score file</button><button type="button" class="tab" id="tab-notes" role="tab" aria-selected="false" aria-controls="notes-panel">Notes <span class="count" id="notes-count"></span></button>
+                  <span class="dim yaml-only" id="yaml-name"></span><span class="yaml-state yaml-only" id="yaml-state" aria-live="polite"></span></h2>
                 <div class="yaml-problems yaml-only" id="yaml-problems" role="alert" hidden></div>
+              </div>
+              <div class="notes-panel" id="notes-panel" role="tabpanel" aria-labelledby="tab-notes" hidden>
+                <p class="notes-empty dim" id="notes-empty">No notes yet. While listening, click the lane under the timeline or press <kbd>N</kbd> to pin a note at that moment: “this part drags”, “love this bell”, “goosebumps here”.</p>
+                <p class="notes-problem" id="notes-problem" role="alert" hidden></p>
+                <ol class="note-list" id="note-list"></ol>
               </div>
               <div class="code-wrap">
                 <pre class="code" id="yaml" aria-hidden="true"></pre>
