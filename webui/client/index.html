@@ -9,6 +9,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/bootstrap-5.3.9/css/bootstrap.min.css">
 <link rel="stylesheet" href="css/webui.css">
+<link rel="stylesheet" href="studio/studio.css">
 <script src="js/webui-theme.js"></script>
 </head>
 <body>
@@ -506,52 +507,170 @@
     </section>
 
     <!-- ============================== Synth ============================== -->
-    <section class="screen screen-task" id="screen-synth" data-screen="synth" data-screen-title="Synth" data-screen-state="ready" aria-labelledby="synth-heading" hidden>
+    <section class="screen screen-task" id="screen-synth" data-synth-mode="score" data-screen="synth" data-screen-title="Synth" data-screen-state="ready" aria-labelledby="synth-heading" hidden>
       <div class="screen-wide">
         <h1 tabindex="-1" id="synth-heading" class="screen-heading">Synth</h1>
 
-        <div class="task-layout">
-          <form class="task-form" id="synth-form">
-            <fieldset class="mb-3 synth-mode">
-              <legend class="visually-hidden">What to make</legend>
-              <div class="btn-group w-100" role="group">
-                <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-score" value="score" checked>
-                <label class="btn btn-outline-primary" for="synth-mode-score">Music from a score</label>
-                <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-sound" value="sound">
-                <label class="btn btn-outline-primary" for="synth-mode-sound">Sound effect</label>
-              </div>
-            </fieldset>
+        <fieldset class="mb-3 synth-mode">
+          <legend class="visually-hidden">What to make</legend>
+          <div class="btn-group" role="group">
+            <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-score" value="score" checked>
+            <label class="btn btn-outline-primary" for="synth-mode-score">Music from a score</label>
+            <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-sound" value="sound">
+            <label class="btn btn-outline-primary" for="synth-mode-sound">Sound effect</label>
+          </div>
+        </fieldset>
 
+        <!-- The studio (Music from a score): the body of schu-video-generator's studio page
+             (studio_app/static/index.html), adapted; its scripts and styles are webui/client/studio/. -->
+        <div class="studio" id="synth-studio">
+          <div class="topbar">
+            <div class="picker">
+              <button type="button" class="btn select" id="preset-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="preset-list">
+                <span class="dim">Preset</span> <span id="preset-name">…</span> <span class="caret" aria-hidden="true">▾</span>
+              </button>
+              <ul class="menu" id="preset-list" role="listbox" aria-label="Presets: the built-in scores" tabindex="-1" hidden></ul>
+            </div>
+            <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
+            <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
+            <span class="spacer"></span>
+            <div class="versions-wrap">
+              <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">v–</span> <span class="caret" aria-hidden="true">▾</span></button>
+              <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Versions" hidden></ul>
+            </div>
+            <button type="button" class="btn icon-only" id="undo" disabled aria-label="Undo" title="Nothing to undo">↶</button>
+            <button type="button" class="btn icon-only" id="redo" disabled aria-label="Redo" title="Nothing to redo">↷</button>
+            <button type="button" class="btn" id="yaml-toggle" aria-pressed="true" title="Show or hide the score file">Score file</button>
+            <button type="button" class="btn icon-only" id="help-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcuts" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+          </div>
+          <section class="shortcuts" id="shortcuts" role="dialog" aria-labelledby="shortcuts-title" hidden>
+            <div class="ex-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2><button type="button" class="btn icon-only small" id="shortcuts-close" aria-label="Close the shortcuts">×</button></div>
+            <dl class="keys">
+              <dt><kbd>Space</kbd></dt><dd>play / pause (outside text fields)</dd>
+              <dt><kbd>L</kbd></dt><dd>loop the section playing; again: the whole piece</dd>
+              <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo: back to the version before</dd>
+              <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>redo</dd>
+              <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>move in the step grid; a symbol key writes it, <kbd>Backspace</kbd> a rest</dd>
+              <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>on a section's edge: one bar shorter / longer; on a volume bar or pan knob: a step</dd>
+              <dt><kbd>Enter</kbd> · <kbd>Esc</kbd></dt><dd>keep / leave what is being typed; Esc also closes menus</dd>
+              <dt><kbd>?</kbd></dt><dd>this list</dd>
+            </dl>
+            <p class="dim small">On a Mac, <kbd>⌘</kbd> works for <kbd>Ctrl</kbd>.</p>
+          </section>
+          <aside class="first-hint" id="hint" aria-labelledby="hint-title" hidden>
+            <h2 id="hint-title">Music from a score</h2>
+            <ol>
+              <li>Pick a <b>preset</b> (a built-in score) and press <kbd>Space</kbd> to listen.</li>
+              <li>Change <b>one thing</b>: a track's pattern, a slider, the tempo. Each change is a new version, rendered on this computer.</li>
+              <li>Read the <b>Check</b> at the bottom, then <b>A/B</b> it against the original.</li>
+              <li>Keep what you like with <b>Save</b>, <b>Save as MP3</b> or <b>Save score</b>.</li>
+            </ol>
+            <div class="hint-acts"><span class="dim small">Shortcuts: <kbd>?</kbd></span><button type="button" class="btn small primary" id="hint-close">Got it</button></div>
+          </aside>
+
+          <section class="strip" aria-label="Song">
+            <div class="facts">
+              <span class="fact"><label class="label" for="f-tonic">Key</label>
+                <select id="f-tonic" class="field" aria-label="Key: tonic"></select><select id="f-mode" class="field" aria-label="Key: mode"></select></span>
+              <span class="fact"><label class="label" for="f-tempo">Tempo</label>
+                <input id="f-tempo" class="field num" type="number" min="40" max="240" step="1" inputmode="decimal"><span class="unit">BPM</span></span>
+              <span class="fact"><span class="label">Time</span> <span class="value" id="f-time">–</span></span>
+              <span class="fact"><label class="label" for="f-seed">Seed</label>
+                <input id="f-seed" class="field num seed" type="number" min="0" step="1" inputmode="numeric" title="The pads' phases and the noises: another seed, another take of the same notes"></span>
+              <span class="fact"><span class="label">Bars</span> <span class="value" id="f-bars">–</span></span>
+              <span class="fact problem" id="strip-problem" role="alert" hidden></span>
+            </div>
+            <div class="chords-row">
+              <span class="label" id="chords-label">Chords</span>
+              <div class="chords" id="chords" role="button" tabindex="0" aria-describedby="chords-hint" title="Click to edit the chords (Roman numerals of the key, or chord names)"></div>
+              <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" hidden>
+              <span class="hint" id="chords-hint"></span>
+            </div>
+            <div class="transport">
+              <button type="button" class="btn play" id="play" aria-label="Play" title="Play / pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+              <button type="button" class="btn icon-only" id="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
+              <label class="loop"><span aria-hidden="true">⟳</span> loop
+                <select id="loop" aria-label="Loop"><option value="">whole</option></select>
+              </label>
+              <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
+              <span class="time" id="time">0:00 / 0:00</span>
+              <span class="render-badge" id="render-badge" hidden>rendering…</span>
+            </div>
+          </section>
+
+          <section class="timeline-wrap" aria-label="Timeline">
+            <div class="timeline" id="timeline">
+              <svg class="energy" id="energy" aria-hidden="true" preserveAspectRatio="none"></svg>
+              <div class="playhead" id="playhead" aria-hidden="true"></div>
+            </div>
+            <div class="section-bar" id="section-bar" aria-label="Section"></div>
+          </section>
+
+          <div class="work" id="work" data-pane="inspector">
+            <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Inspector or score file">
+              <button type="button" class="pane-tab" role="tab" id="pane-inspector" data-pane="inspector" aria-selected="true" aria-controls="inspector-panel">Inspector</button>
+              <button type="button" class="pane-tab" role="tab" id="pane-yaml" data-pane="yaml" aria-selected="false" aria-controls="yaml-panel">Score file</button>
+            </div>
+            <section class="panel tracks" aria-labelledby="tracks-title">
+              <h2 id="tracks-title">Tracks <span class="dim" id="mute-note"></span></h2>
+              <div class="track-list" id="tracks" role="list"></div>
+              <div class="add-wrap">
+                <button type="button" class="btn add" id="add-track" aria-haspopup="listbox" aria-expanded="false" aria-controls="instrument-list">+ track</button>
+                <ul class="menu instruments" id="instrument-list" role="listbox" aria-label="Instrument of the new track" tabindex="-1" hidden></ul>
+              </div>
+            </section>
+            <section class="panel inspector" id="inspector-panel" aria-labelledby="inspector-title">
+              <h2 id="inspector-title">Inspector <span class="dim" id="inspector-track"></span></h2>
+              <p class="draft-note" role="status">The score file has typed text with problems: fix it or revert it there, then the controls follow again.</p>
+              <div id="inspector"><p class="empty-text">Select a track to see its instrument and settings.</p></div>
+            </section>
+            <section class="panel yaml" id="yaml-panel" aria-labelledby="yaml-title">
+              <div class="yaml-head">
+                <h2 id="yaml-title">Score file <span class="dim yaml-only" id="yaml-name"></span><span class="yaml-state yaml-only" id="yaml-state" aria-live="polite"></span></h2>
+                <div class="yaml-problems yaml-only" id="yaml-problems" role="alert" hidden></div>
+              </div>
+              <div class="code-wrap">
+                <pre class="code" id="yaml" aria-hidden="true"></pre>
+                <textarea class="code-input" id="yaml-input" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
+                  aria-label="The score file (JSON): type to change it; valid text becomes the next version"></textarea>
+              </div>
+            </section>
+          </div>
+
+          <div class="check" id="check-panel" role="region" aria-labelledby="check-title">
+            <div class="check-head">
+              <h2 id="check-title">Check <span class="dim" id="check-for"></span></h2>
+              <span class="verdict" id="check-verdict"><span class="dim">the check runs with each render</span></span>
+              <span class="headline" id="check-headline"></span>
+              <span class="check-state" id="check-state" aria-live="polite"></span>
+              <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body">details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
+              <span class="status" id="status" role="status" aria-live="polite"></span>
+            </div>
+            <div class="check-body" id="check-body" hidden>
+              <div class="advice-col">
+                <h3>Advice</h3>
+                <div class="advice" id="check-advice"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="save-row">
+            <button type="button" class="btn" id="save-wav" title="The current version as a WAV file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</button>
+            <button type="button" class="btn" id="save-mp3" title="The current version as an MP3 file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as MP3</button>
+            <button type="button" class="btn" id="save-score" title="The current version's score as a JSON file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save score</button>
+            <span class="disabled-reason" id="save-reason"></span>
+          </div>
+          <audio id="audio" preload="none"></audio>
+        </div>
+
+        <div class="task-layout" id="synth-sound-layout" hidden>
+          <form class="task-form" id="synth-form">
             <div class="alert alert-warning synth-catalogue-problem" id="synth-catalogue-problem" role="alert" hidden>
               <span id="synth-catalogue-problem-text"></span>
               <button type="button" class="btn btn-sm btn-outline-secondary ms-1" id="synth-catalogue-retry">Try again</button>
             </div>
 
-            <div id="synth-score-fields">
-              <div class="mb-3">
-                <label class="form-label" for="synth-template">Start from a template</label>
-                <select class="form-select" id="synth-template" aria-describedby="synth-template-help">
-                  <option value="">Choose a template…</option>
-                </select>
-                <div class="form-text" id="synth-template-help"></div>
-              </div>
-              <div class="mb-3">
-                <label class="form-label" for="synth-score">Score</label>
-                <textarea class="form-control synth-score" id="synth-score" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="A score in JSON, for example:&#10;{&quot;key&quot;: &quot;A minor&quot;, &quot;tempo&quot;: 100, &quot;bars&quot;: 2, &quot;progression&quot;: &quot;i VI&quot;,&#10; &quot;tracks&quot;: {&quot;kick&quot;: {&quot;instrument&quot;: &quot;kick&quot;, &quot;steps&quot;: &quot;x... x... x... x...&quot;}}}&#10;(Ctrl+Enter renders)" aria-describedby="synth-score-help"></textarea>
-                <div class="form-text" id="synth-score-help">The score format is described in examples/Synth/SCORE-FORMAT.md beside this program.</div>
-              </div>
-              <div class="alert alert-warning synth-problems" id="synth-problems" role="alert" hidden>
-                <strong id="synth-problems-title">The score has problems:</strong>
-                <ul class="synth-problem-list" id="synth-problem-list"></ul>
-              </div>
-              <div class="form-check mb-3">
-                <input class="form-check-input" type="checkbox" id="synth-check" checked aria-describedby="synth-check-help">
-                <label class="form-check-label" for="synth-check">Check how it sits under a voice</label>
-                <div class="form-text" id="synth-check-help">A short report with advice beside the music: loudness, the voice's range, bass, highs, key, sections. Takes a few seconds more.</div>
-              </div>
-            </div>
-
-            <div id="synth-sound-fields" hidden>
+            <div id="synth-sound-fields">
               <div class="mb-3">
                 <label class="form-label" for="synth-sound">Sound</label>
                 <select class="form-select" id="synth-sound" aria-describedby="synth-sound-description"></select>
@@ -579,7 +698,6 @@
             <details class="advanced mb-3" id="synth-advanced">
               <summary>Advanced</summary>
               <div class="advanced-grid">
-                <div id="synth-bars-field"><label class="form-label" for="synth-bars">Bars</label><input type="text" class="form-control" id="synth-bars" placeholder="All" aria-describedby="synth-bars-help"><div class="form-text" id="synth-bars-help">Render part of the score: 9-16, one bar such as 9, or a section's name.</div></div>
                 <div><label class="form-label" for="synth-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-seed" data-min="0" data-max="2147483647" aria-describedby="synth-seed-help"><div class="form-text" id="synth-seed-help">The same seed and settings make the same result again.</div></div>
               </div>
             </details>
@@ -2295,6 +2413,7 @@
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
 <script src="js/synth.js"></script>
+<script type="module" src="studio/app.js"></script>
 <script src="js/image.js"></script>
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>

@@ -512,37 +512,64 @@ name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
 
 ## Synth
 
-Synth (`client/js/synth.js`): one screen with no model (`config.task` null,
-kind `synth`, `POST /api/synth`) and two modes chosen by a two-button group:
-"Music from a score" and "Sound effect". `GET /api/synth/catalogue` fills the
-template picker ("Calm · C major, 72 BPM, 60 s") and the sound picker. A
-template chosen fills the score box from `GET /api/synth/templates/<name>`;
-when the box holds text the user wrote, a confirm dialog asks first
-("Replace the score in the box?"). The score box is plain monospace text; the
-client does not parse it. A refused score lists `error.details.problems` as
-"place: sentence" under the box (`#synth-problems`, `role="alert"`) and the
-error area shows the server's sentence; the next Render empties the list. The
-sound mode shows the sound's description and use, and three sliders whose
-ranges and defaults are the sound's `settings` (choosing another sound
-resets them). Under the score box (score mode), the tick box "Check how it
-sits under a voice" (ticked by default; the form keeps it) sends `check`.
-Advanced holds Bars (score mode only: "9-16", "9" or a
-section's name; empty: all) and Seed (empty: the score's own seed, or the
-sound's default). Render is disabled with its reason while the score box is
-empty, the sound list is loading, or the seed is not a whole number in
-range. The progress text is the job's `detail` ("Track 3 of 7: bass",
-"Finishing the piece", "Checking the piece", "Writing the WAV"). The result shows the name, the
-mode, the length and the seed, the render's warnings as a list, the check's
-report when `info.check` is there (a `details` block closed by default: its
-line is "Under a voice: <verdict>"; open, one line per finding, its level
-"OK", "Note" or "Fix", its topic and sentence, and the advice under a finding
-as a small list; the parts of a sentence in backticks are shown as `code`;
-every text goes in by `textContent`), Save, Save
-as MP3, "Edit this score" (the score's text from `score_url`, fetched as text,
-back in the box with its bars, seed and tick box) or "Use these settings" for a sound,
-and Delete. A row shows the title (or sound name), "Music", "Music · bars
-9-16" or "Sound effect", and the length; the saved file is
-`synth-<id>.wav` or `sound-<id>.wav`.
+Synth (`client/js/synth.js`, a plain script): one screen with no model and
+two modes chosen by a two-button group above both: "Music from a score" is
+the studio (`#synth-studio`, below); "Sound effect" is a task screen
+(`config.task` null, kind `synth`, `POST /api/synth`). The mode shown last is
+kept in `localStorage` (`webui.synth.mode`); score mode sets
+`data-synth-mode="score"` on `#screen-synth`, which widens the screen.
+`GET /api/synth/catalogue` fills the sound picker; the sound mode shows the
+sound's description and use, and three sliders whose ranges and defaults are
+the sound's `settings` (choosing another sound resets them). Advanced holds
+Seed (empty: the sound's default). Render is disabled with its reason while
+the sound list is loading or the seed is not a whole number in range. The
+result shows the name, the mode, the length and the seed, the render's
+warnings, the check's report when `info.check` is there (renders of a score
+made before the studio), Save, Save as MP3, "Use these settings" (a sound)
+or "Edit this score" (a score: its text from `score_url`, fetched as text;
+the page switches to score mode and dispatches the event `studio-load-text`
+with the text on `#synth-studio`, which loads it as a new session), and
+Delete. A row shows the title (or sound name), "Music" or "Sound effect",
+and the length; the saved file is `synth-<id>.wav` or `sound-<id>.wav`.
+
+### Synth studio (`client/studio/`)
+
+The studio is schu-video-generator's studio page (commit d809763,
+`src/vidgen/studio_app/static/`) copied whole into `client/studio/` with the
+original file names, then adapted. Its scripts are **ES modules**, the only
+modules of the client (no build step): `index.html` loads
+`<script type="module" src="studio/app.js">` after the plain scripts (a
+module runs deferred, so `window.webui` is there) and
+`<link rel="stylesheet" href="studio/studio.css">`. They load under the
+same CSP (`script-src 'self'`; no inline script, no `blob:`, no `eval`)
+from the server's static file handler, which serves `.js` as
+`text/javascript` in subfolders; the server needed no change for them. The
+original `index.html` is not a file here: its body, adapted, is the section
+`#synth-studio` of `client/index.html` (the original ids kept; none collides).
+
+| File | Copy? | What changed |
+| --- | --- | --- |
+| `app.js` | copy, adapted | Wires once and starts the first time the studio is on screen (a MutationObserver on `#screen-synth`); the keys act only while it is shown (`ctx.isShown`); render progress beside "rendering…" from the task (`webui.jobProgressText`); the event `studio-load-text`; Save in place of the export, variations and notes; no theme switch (the web UI's), the connection from `webui.connection`; storage keys `webui.synth.studio.*`; preset list built with `dom.js` |
+| `api.js` | rewritten | `window.webui.api` on `/api/synth/studio/` with the `{now_ms, result}` envelope; `session` on every call, remembered in `localStorage` (a reload reopens it; an unknown one falls back to the newest, then to the empty state); a render is a task followed with `webui.watchJob`, then asked again for the cached answer (a task cancelled with `superseded` means "ask again"; one stopped in Activity is an error); `mute`, `narration`, `variation` and `section` are sent only when set; problems `{place, sentence}` become `{where, message, line}` here, the one place they are received, the line computed from the place over the JSON text (`json_view.lineOf`); the energy curve is `check.facts.bar_lufs` |
+| `check.js` | copy, adapted | The check comes with the render answer (no `/api/check`): verdict, the headline numbers ported from the original's `checks.headline` (voice, bass, highs, lift / build, loudness from `facts` and `sections`), the findings and advice; no spectrogram, no full report, no Apply buttons yet (S13; the Apply code stays, unreachable) |
+| `dom.js` | ours | `` html`…` ``: the page's own markup parsed once through a `<template>`; every value goes in as a text node or by `setAttribute`, never as markup. Every copied file that built HTML from strings uses it |
+| `inspector.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons; the per-section wording in JSON (`"sections"`, `"only"`, `"rest"`) |
+| `json_edit.js` | from `yaml_edit.js` | A JSON editor: highlighting, line numbers, problems marked by line, validate as you type with the original's debounce; the last good version keeps playing, the draft is kept; markup through `dom.js` |
+| `json_view.js` | from `yaml_view.js` | JSON highlighting by line (DOM spans), the changed lines, and `lineOf(text, place)`: the line of `line N, column M`, or of a path (`tracks.kick.steps`, `sections[1].bars`), its nearest written parent when the path is not written |
+| `player.js` | copy, unchanged | |
+| `save.js` | ours | Save (the render's WAV at the score's level), Save as MP3 (`webui.taskScreen.saveMp3File`, the same as every screen's) and Save score (`score_url`) of the current version's whole render, each disabled with its reason |
+| `stepgrid.js`, `strip.js`, `timeline.js`, `tracks.js`, `versions.js` | copy, adapted | Markup through `dom.js`; reasons on disabled buttons. `tracks.js`: no meter and no mute / solo buttons in a row (S12). `versions.js`: no batches, disk use or cleanup rows; the session list stays |
+| `studio.css` | copy, adapted | Every rule scoped to `.studio`; the colours are Bootstrap variables (theme switch, no true black), the fonts the web UI's, `.btn.icon` renamed `.icon-only` and `.placeholder` `.empty-text` (Bootstrap has both), a disabled `.btn` keeps its title; the window-width rules became container queries on `#screen-synth` (`container: studio`); the work band's height follows the window; rows without meter and mute / solo |
+| `exports.js`, `notes.js`, `variations.js`, `favicon.svg` | copy, unchanged | **Not loaded** (nothing imports them): export choices (S14), listening notes and Ask an agent (S15, S16), variations (S17). Kept unchanged so the later tasks' diffs show only their own changes |
+
+Left out of the page (not shown disabled): variations, the export popover
+(Save, Save as MP3 and Save score are there instead), listening notes and
+the note lane, Ask an agent, narration, mute / solo and the meters, the
+spectrogram and full report, disk use and cleanup, the theme button, the
+server-gone banner (the web UI's connection banner does it) and the brand.
+`webui.taskScreen` gained `saveUrl(url, fileName)`, `saveMp3File(kind,
+outputId, fileName)` and `mp3UnavailableText()`, taken out of
+`createTaskScreen` so the studio uses the same code.
 
 ## Picture screens (`client/js/picture-screen.js`)
 

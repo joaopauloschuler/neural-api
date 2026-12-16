@@ -25,6 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/studio/` | The studio, "Music from a score" on the Synth screen: schu-video-generator's studio page (`studio_app/static/`) copied and adapted. Its scripts are ES modules (`<script type="module" src="studio/app.js">`), the one place in the client that uses modules: they load under the same CSP (`script-src 'self'`, no inline script, no `blob:`) from the server's static file handler; see `docs/CLIENT.md` "Synth studio" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -553,21 +554,41 @@ Home tile `#home-tile-synth`.
 
 | Element | Shows / sends |
 | --- | --- |
-| `#synth-mode-score`, `#synth-mode-sound` | Two-button group "Music from a score" / "Sound effect"; shows `#synth-score-fields` or `#synth-sound-fields` |
-| `#synth-catalogue-problem`, `#synth-catalogue-retry` | Under the mode buttons, in both modes, when the catalogue did not load: "The lists of templates and sounds could not be loaded: <reason>" and "Try again" (loads it again; the focus goes to the picker of the mode) |
-| `#synth-template`, `#synth-template-help` | "Start from a template": "Choose a template…", then one option per template, "Calm · C major, 72 BPM, 60 s"; the help line is the chosen template's description. Choosing one puts its score in the box; when the box holds text the user wrote, the confirm dialog asks first: "Replace the score in the box?", "The template "calm" takes the place of the score you wrote.", Replace / Keep mine. Keep mine puts the picker and help line back on what the box holds (its template when unchanged, else "Choose a template…"); of quick changes the last one fills the box. A template's text left unchanged stays the template's after a reload (the saved form keeps `template` and `isTemplateText`). On the first open with nothing saved the box holds the Calm template. With no template folder the picker is disabled and the help line says where the program looked (`templates_problem`) |
-| `#synth-score` | "Score": the JSON text, monospace, no spell check; the placeholder is a short example and "(Ctrl+Enter renders)"; the help line names `examples/Synth/SCORE-FORMAT.md` |
-| `#synth-problems`, `#synth-problem-list` | Under the box after a refused score: "The score has problems:" and one line per problem, the place in bold code and its sentence ("tempo: 300 is out of range (40 to 240)"); `role="alert"`; emptied by the next Render |
+| `#synth-mode-score`, `#synth-mode-sound` | Two-button group "Music from a score" / "Sound effect" above both modes; shows the studio `#synth-studio` or the sound form and its renders `#synth-sound-layout`; the page remembers the mode (`webui.synth.mode`). In score mode the screen is wider (`data-synth-mode="score"` on `#screen-synth` lifts `.screen-wide`'s limit) |
+| `#synth-studio` | The studio (below): preset picker, versions with undo / redo, A/B, the song strip, transport, timeline, tracks, inspector, score file, check, Save |
+| `#synth-catalogue-problem`, `#synth-catalogue-retry` | Sound mode, when the catalogue did not load: "The list of sounds could not be loaded: <reason>" and "Try again" (loads it again; the focus goes to the sound picker) |
 | `#synth-sound`, `#synth-sound-description` | "Sound": the 41 sounds by name; under it the description and "Use: ..." |
 | `#synth-duration`, `#synth-pitch`, `#synth-intensity` | Sliders with their values ("1.2 s", "+2 semitones", "0.7") and ends; ranges and defaults are the sound's; another sound resets them |
-| `#synth-check`, `#synth-check-help` | Score mode, under the score box: tick box "Check how it sits under a voice", ticked by default (the check costs no second render, a few seconds of measuring: skyline 60 s on 8 threads, 26.2 s render and 3.7 s more); help "A short report with advice beside the music: loudness, the voice's range, bass, highs, key, sections. Takes a few seconds more." |
-| `#synth-advanced` | Bars (score mode: "Render part of the score: 9-16, one bar such as 9, or a section's name.", placeholder "All") and Seed (placeholder "The score's own", or the sound's default), each with one hint |
-| `#synth-submit` | "Render"; disabled with its reason: "Write a score or choose a template first.", "The list of sounds is loading.", "The list of sounds could not be loaded; press Try again in the warning above.", or the seed box's reason |
+| `#synth-advanced` | Seed (placeholder: the sound's default), with one hint |
+| `#synth-submit` | "Render"; disabled with its reason: "The list of sounds is loading.", "The list of sounds could not be loaded; press Try again in the warning above.", or the seed box's reason |
 | `#synth-progress-text` | "Track 3 of 7: bass", "Finishing the piece", "Checking the piece" (with the check; Stop ends it), "Writing the WAV" |
 | `#synth-result-text`, `#synth-result-warnings` | "High Pass · Music · bars 9-16 · 21.9 s · seed 7" (a sound: "chime · Sound effect · 1.2 s · seed 4"); the render's warnings as a small list, hidden when none |
 | `#synth-report`, `#synth-report-verdict`, `#synth-report-list` | The check's report, hidden without one: a block closed by default whose line is "Under a voice: fine under narration" (or "needs work: 2 things to fix (voice range, sections)"); open, one line per finding: "OK" / "Note" (warning colour) / "Fix" (danger colour), the topic, the sentence, and the advice under it as a small list; the score's keys in the sentences in code type; the lines wrap with a hanging indent (no sideways scroll at 390 px) |
-| `#synth-download`, `#synth-save-mp3`, `#synth-reuse`, `#synth-delete` | Save, Save as MP3, "Edit this score" (a sound: "Use these settings"; the focus goes to `#synth-score` or `#synth-sound`), Delete |
+| `#synth-download`, `#synth-save-mp3`, `#synth-reuse`, `#synth-delete` | Save, Save as MP3, "Edit this score" (a score rendered by `POST /api/synth` before the studio: switches to score mode and opens its text in the studio as a new session) or "Use these settings" (a sound; the focus goes to `#synth-sound`), Delete |
 | `#synth-recent` | "Recent renders"; a row: title or sound name, "Music" / "Music · bars 9-16" / "Sound effect", length; "This computer keeps your newest 200 renders; older ones are deleted automatically." |
+
+### The studio (`#synth-studio`)
+
+The original's page (a "mini DAW": strip, timeline, tracks, inspector, score
+file, check) inside the web UI's frame (navigation, status bar, Activity,
+theme switch, connection-lost banner), with the web UI's colours: every
+studio colour is a Bootstrap variable, so the theme switch changes them and
+nothing is true black. It opens the session it had (the id in
+`localStorage`, `webui.synth.studio.session`), else the newest, else the
+default preset. Rules as on every screen: no "job" in visible text; "Save",
+"Save as MP3" and "Save score" (the current version's whole render as WAV at
+the score's level, its MP3, its JSON text; disabled with the reason while it
+renders, while a section is looped, while A/B plays A, or without ffmpeg's MP3 encoder); every
+disabled control has its reason in its title; no memory estimates; the
+keyboard shortcuts of the original (Space, L, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y,
+the arrows in the step grid and on edges, Enter / Esc, `?` for the list) act
+only while the studio is on screen and not while typing in a field; the
+first-run hint shows once (`webui.synth.studio.hint-seen`). From 980 px of
+studio width down the panels stack in one column and the page scrolls; the
+timeline and the step grid are the only parts that scroll sideways. The
+controls of later tasks (variations, listening notes, Ask an agent, mute /
+solo and meters, narration, the export choices, disk use) are not on the
+page.
 
 ## Image (`#screen-image`)
 

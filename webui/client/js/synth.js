@@ -1,9 +1,10 @@
 /*
- * synth.js -- the Synth screen (no model): music from a JSON score (a template
- * picked from GET /api/synth/catalogue fills the box) or one sound effect with
- * its duration, pitch and intensity, rendered by POST /api/synth through
- * webui.createTaskScreen (kind "synth", config.task null). A refused score
- * lists its problems ({place, sentence}) under the score box.
+ * synth.js -- the Synth screen (no model). Two modes: "Music from a score" is
+ * the studio (webui/client/studio/, ES modules: it fills #synth-studio itself);
+ * "Sound effect" renders one sound with its duration, pitch and intensity by
+ * POST /api/synth through webui.createTaskScreen (kind "synth", config.task
+ * null). The recent list keeps every render of kind "synth", also the scores
+ * rendered there before the studio: "Edit this score" opens one in the studio.
  */
 (function () {
   'use strict';
@@ -13,31 +14,21 @@
 
   var modeScore = byId('synth-mode-score');
   var modeSound = byId('synth-mode-sound');
-  var scoreFields = byId('synth-score-fields');
-  var soundFields = byId('synth-sound-fields');
-  var templateSelect = byId('synth-template');
-  var templateHelp = byId('synth-template-help');
-  var scoreBox = byId('synth-score');
-  var problemsBox = byId('synth-problems');
-  var problemsTitle = byId('synth-problems-title');
-  var problemList = byId('synth-problem-list');
+  var screen = byId('screen-synth');
+  var studio = byId('synth-studio');
+  var soundLayout = byId('synth-sound-layout');
   var soundSelect = byId('synth-sound');
   var soundDescription = byId('synth-sound-description');
-  var barsField = byId('synth-bars-field');
-  var barsBox = byId('synth-bars');
   var seedBox = byId('synth-seed');
-  var checkBox = byId('synth-check');
   var reuseButton = byId('synth-reuse');
   var catalogueProblem = byId('synth-catalogue-problem');
   var catalogueProblemText = byId('synth-catalogue-problem-text');
   var catalogueRetry = byId('synth-catalogue-retry');
   var SLIDERS = ['duration', 'pitch', 'intensity'];
-  var FIRST_TEMPLATE = 'calm';   // what the box holds on the first open
+  var MODE_KEY = 'webui.synth.mode'; // the mode shown last: score or sound
 
   var catalogue = null;          // GET /api/synth/catalogue
   var isCatalogueFailed = false; // the last load of the catalogue failed
-  var pendingTemplate = '';      // the template to show in the picker once the catalogue lists it
-  var templateRequest = 0;       // counts template choices: only the last one fills the box
   var pendingSound = null;       // remembered sound values, until the catalogue lists the sounds
   var taskScreen = null;
 
@@ -74,13 +65,19 @@
     });
   }
 
+  // Score: the studio; sound: the form and its renders. The studio leaves the screen wider.
   function showMode() {
     var isSound = isSoundMode();
-    scoreFields.hidden = isSound;
-    soundFields.hidden = !isSound;
-    barsField.hidden = isSound;
+    studio.hidden = isSound;
+    soundLayout.hidden = !isSound;
+    screen.setAttribute('data-synth-mode', isSound ? 'sound' : 'score');
     var sound = soundOf(soundSelect.value);
-    seedBox.placeholder = isSound ? String((sound && sound.seed.default) || 1) : 'The score\'s own';
+    seedBox.placeholder = String((sound && sound.seed.default) || 1);
+  }
+
+  function onModeChange() {
+    webui.storage.set(MODE_KEY, isSoundMode() ? 'sound' : 'score');
+    showMode();
   }
 
   // The sound's ranges on the sliders; ResetValues: its defaults too.
@@ -105,31 +102,12 @@
     showSliderValues();
   }
 
-  function showProblems(problems, title) {
-    problemList.textContent = '';
-    (problems || []).forEach(function (problem) {
-      var item = document.createElement('li');
-      var place = document.createElement('code');
-      place.textContent = problem.place;
-      item.appendChild(place);
-      item.appendChild(document.createTextNode(': ' + problem.sentence));
-      problemList.appendChild(item);
-    });
-    problemsTitle.textContent = title || 'The score has problems:';
-    problemsBox.hidden = !problems || problems.length === 0;
-  }
-
   // ------------------------------------------------------------ form
 
   function readForm() {
     var values = {
-      mode: isSoundMode() ? 'sound' : 'score',
-      score: scoreBox.value,
-      template: boxTemplate(),
-      isTemplateText: boxTemplate() !== '',
-      bars: barsBox.value.trim(),
+      mode: 'sound',
       seed: seedBox.value.trim(),
-      check: checkBox.checked,
       sound: soundSelect.value || (pendingSound && pendingSound.sound) || ''
     };
     SLIDERS.forEach(function (name) {
@@ -138,32 +116,19 @@
     return values;
   }
 
+  // The form holds a sound's settings only (a score's are the studio's).
   function writeForm(values) {
-    if (values.mode === 'sound' || values.mode === 'score') {
-      modeSound.checked = values.mode === 'sound';
-      modeScore.checked = !modeSound.checked;
-    }
-    if (typeof values.score === 'string') {
-      scoreBox.value = values.score;
-      // A template's text as it came stays the template's (not the user's own) after a reload.
-      setBoxTemplate(values.isTemplateText === true && typeof values.template === 'string' ? values.template : '');
-      pendingTemplate = boxTemplate();
-      showPickedTemplate(pendingTemplate);
-    }
-    if (typeof values.bars === 'string') {
-      barsBox.value = values.bars;
+    if (values.mode !== 'sound') {
+      return;
     }
     if (typeof values.seed === 'string' || typeof values.seed === 'number') {
       seedBox.value = String(values.seed);
-    }
-    if (typeof values.check === 'boolean') {
-      checkBox.checked = values.check;
     }
     if (typeof values.sound === 'string' && values.sound !== '') {
       pendingSound = values;
       applyPendingSound();
     }
-    if (barsBox.value !== '' || seedBox.value !== '') {
+    if (seedBox.value !== '') {
       byId('synth-advanced').open = true;
     }
     showMode();
@@ -185,39 +150,25 @@
   }
 
   function validate(values) {
-    if (values.mode === 'sound') {
-      if (!catalogue) {
-        return isCatalogueFailed ? 'The list of sounds could not be loaded; press Try again in the warning above.' :
-          'The list of sounds is loading.';
-      }
-      if (!values.sound) {
-        return 'Choose a sound first.';
-      }
-    } else if (values.score.trim() === '') {
-      return 'Write a score or choose a template first.';
+    if (!catalogue) {
+      return isCatalogueFailed ? 'The list of sounds could not be loaded; press Try again in the warning above.' :
+        'The list of sounds is loading.';
+    }
+    if (!values.sound) {
+      return 'Choose a sound first.';
     }
     if (!webui.readNumberBox(seedBox, true).isValid) {
-      return webui.numberBoxReason(seedBox, true, 'under Advanced',
-        values.mode === 'sound' ? 'the sound\'s default' : 'the score\'s own seed');
+      return webui.numberBoxReason(seedBox, true, 'under Advanced', 'the sound\'s default');
     }
     return '';
   }
 
   function requestBody(values) {
-    var body;
-    if (values.mode === 'sound') {
-      body = { sound: values.sound, duration: values.duration, pitch: values.pitch, intensity: values.intensity };
-    } else {
-      body = { score: values.score, check: values.check };
-      if (values.bars !== '') {
-        body.bars = values.bars;
-      }
-    }
+    var body = { sound: values.sound, duration: values.duration, pitch: values.pitch, intensity: values.intensity };
     var seed = webui.readNumberBox(seedBox, true).value;
     if (seed !== null) {
       body.seed = seed;
     }
-    showProblems(null);
     return body;
   }
 
@@ -322,7 +273,7 @@
     });
   }
 
-  // The output's settings back in the form; a score's text comes from its score_url.
+  // A sound's settings back in the form; a score's text (its score_url) opens in the studio.
   function reuseOutput() {
     var output = taskScreen.currentOutput();
     if (!output) {
@@ -344,30 +295,19 @@
       }
       return response.text();
     }).then(function (text) {
-      taskScreen.reuseSettings({ settings: { mode: 'score', score: text, bars: settings.bars || '',
-        seed: settings.seed, check: settings.check !== false } });
+      modeScore.checked = true;
+      onModeChange();
+      studio.dispatchEvent(new CustomEvent('studio-load-text', { detail: text }));
+      webui.byId('synth-heading').focus();
     }, function (error) {
       taskScreen.showError('The score was not opened.', error.message);
     });
   }
 
-  // ------------------------------------------------------------ templates
+  // ------------------------------------------------------------ sounds
 
   function fillCatalogue(reply) {
     catalogue = reply;
-    templateSelect.querySelectorAll('option[value]:not([value=""])').forEach(function (option) {
-      option.remove();
-    });
-    reply.templates.forEach(function (template) {
-      if (template.problems) {
-        return;
-      }
-      var option = document.createElement('option');
-      option.value = template.name;
-      option.textContent = (template.title || template.name).replace(/ \(template\)$/, '') + ' · ' +
-        template.key + ', ' + template.tempo + ' BPM, ' + Math.round(template.seconds) + ' s';
-      templateSelect.appendChild(option);
-    });
     soundSelect.textContent = '';
     reply.sounds.forEach(function (sound) {
       var option = document.createElement('option');
@@ -375,17 +315,10 @@
       option.textContent = sound.name.replace(/_/g, ' ');
       soundSelect.appendChild(option);
     });
-    templateSelect.disabled = reply.templates.length === 0;
     applySound(true);
     applyPendingSound();
-    showPickedTemplate(pendingTemplate);
     showMode();
     taskScreen.validate();
-    // The first open (nothing saved): a template in the box to start from.
-    if (!taskScreen.wasFormRestored() && scoreBox.value === '' && templateOf(FIRST_TEMPLATE)) {
-      templateSelect.value = FIRST_TEMPLATE;
-      onTemplateChange();
-    }
   }
 
   function loadCatalogue() {
@@ -393,88 +326,15 @@
     isCatalogueFailed = false;
     catalogueProblem.hidden = true;
     if (hadFocus) {
-      (isSoundMode() ? soundSelect : templateSelect).focus();
+      soundSelect.focus();
     }
     webui.api.get('/api/synth/catalogue').then(function (reply) {
       fillCatalogue(reply);
     }, function (error) {
       isCatalogueFailed = true;
-      catalogueProblemText.textContent = 'The lists of templates and sounds could not be loaded: ' + error.message;
+      catalogueProblemText.textContent = 'The list of sounds could not be loaded: ' + error.message;
       catalogueProblem.hidden = false;
       taskScreen.validate();
-    });
-  }
-
-  function templateOf(name) {
-    return ((catalogue && catalogue.templates) || []).filter(function (template) {
-      return template.name === name;
-    })[0] || null;
-  }
-
-  // The template whose text the box holds unchanged; '' when the box holds the user's own text.
-  function boxTemplate() {
-    var name = scoreBox.getAttribute('data-template-name') || '';
-    return name !== '' && scoreBox.getAttribute('data-template-text') === scoreBox.value ? name : '';
-  }
-
-  function setBoxTemplate(name) {
-    if (name) {
-      scoreBox.setAttribute('data-template-name', name);
-      scoreBox.setAttribute('data-template-text', scoreBox.value);
-    } else {
-      scoreBox.removeAttribute('data-template-name');
-      scoreBox.removeAttribute('data-template-text');
-    }
-  }
-
-  // The picker and its help line on Name ('' the "Choose a template" line); without a folder of
-  // templates the help line says where the program looked.
-  function showPickedTemplate(name) {
-    var template = templateOf(name);
-    templateSelect.value = template ? name : '';
-    templateHelp.textContent = template ? template.description || '' : (catalogue && catalogue.templates_problem) || '';
-  }
-
-  function onTemplateChange() {
-    var name = templateSelect.value;
-    var request = ++templateRequest;
-    var isLast = function () {
-      return request === templateRequest;
-    };
-    showPickedTemplate(name);
-    if (!name) {
-      return;
-    }
-    var hasOwnText = scoreBox.value.trim() !== '' && boxTemplate() === '';
-    (hasOwnText ? webui.confirm({
-      title: 'Replace the score in the box?',
-      text: 'The template "' + name + '" takes the place of the score you wrote.',
-      acceptLabel: 'Replace',
-      cancelLabel: 'Keep mine'
-    }) : Promise.resolve(true)).then(function (isAccepted) {
-      if (!isAccepted) {
-        // Keep mine: the picker shows again what the box holds.
-        if (isLast()) {
-          showPickedTemplate(boxTemplate());
-        }
-        return null;
-      }
-      return webui.api.get('/api/synth/templates/' + encodeURIComponent(name)).then(function (reply) {
-        if (!isLast()) {
-          return;
-        }
-        scoreBox.value = reply.text;
-        setBoxTemplate(name);
-        barsBox.value = '';
-        showProblems(null);
-        taskScreen.rememberForm();
-        taskScreen.validate();
-      });
-    }).catch(function (error) {
-      if (isLast()) {
-        showPickedTemplate(boxTemplate());
-        taskScreen.showError('The template was not opened.', error.message);
-      }
     });
   }
 
@@ -507,18 +367,9 @@
     writeForm: writeForm,
     validate: validate,
     requestBody: requestBody,
-    // Using a render's settings again: the field of its mode, not the mode buttons.
+    // Using a sound's settings again: its picker, not the mode buttons.
     reuseFocus: function () {
-      return isSoundMode() ? soundSelect : scoreBox;
-    },
-    onRefused: function (body, error) {
-      var details = error && error.details;
-      if (details && Array.isArray(details.problems)) {
-        showProblems(details.problems);
-        if (body.score !== undefined) {
-          scoreBox.focus();
-        }
-      }
+      return soundSelect;
     },
     hasMp3: true,
     playerId: 'synth-player',
@@ -528,8 +379,10 @@
   });
 
   [modeScore, modeSound].forEach(function (radio) {
-    radio.addEventListener('change', showMode);
+    radio.addEventListener('change', onModeChange);
   });
+  modeSound.checked = webui.storage.get(MODE_KEY) === 'sound';
+  modeScore.checked = !modeSound.checked;
   soundSelect.addEventListener('change', function () {
     applySound(true);
     showMode();
@@ -537,7 +390,6 @@
   SLIDERS.forEach(function (name) {
     byId('synth-' + name).addEventListener('input', showSliderValues);
   });
-  templateSelect.addEventListener('change', onTemplateChange);
   reuseButton.addEventListener('click', reuseOutput);
   catalogueRetry.addEventListener('click', loadCatalogue);
   showMode();

@@ -7876,7 +7876,7 @@ Rules that shape the port:
       the indented and the compact form. Known differences left: a path index of non-ASCII digits is refused
       (Python's `\d` accepts them); repr escapes only ASCII control characters (Python's also non-printable
       Unicode).
-- [ ] S11. The copied page. Copy `studio_app/static/` whole, then adapt:
+- [x] S11. The copied page. Copy `studio_app/static/` whole, then adapt:
       JSON editor in place of the YAML one, our wording rules, our
       colours and theme, the routes of S9/S10, removal of the parts that
       are not queued. Working after this task: editor with problems by
@@ -7887,6 +7887,31 @@ Rules that shape the port:
       Apply, exports, notes, ask, variations) are left out until their
       task, not shown broken. Checked in a headless browser at desktop
       and phone widths.
+      Done (2026-12-16): `webui/client/studio/` (file table in
+      `webui/docs/CLIENT.md` "Synth studio"); the studio is `#synth-studio`
+      in `index.html`, score mode of the Synth screen; synth.js keeps the
+      sound mode and opens an old score render in the studio (event
+      `studio-load-text`). No server change. Not loaded yet (nothing
+      imports them; unchanged copies): `exports.js` (S14), `notes.js`
+      (S15, S16), `variations.js` (S17), `favicon.svg`. Where the later
+      controls plug in:
+      S12: `tracks.js` rows get back the meter span and the `.ms` mute /
+      solo buttons (the code that drives them, `showMuted`, `tickMeters`,
+      stays and finds none); the row grid in `studio.css` (`.track`) gets
+      its two columns back; `api.render` already sends `mute` when not
+      empty; the M / S keys go back in `app.js` `letterKey` and the `?` list.
+      S13: `check.js` `apply()` / `api.applyCheck` are kept, unreachable:
+      the Apply buttons come back in `adviceHtml` once findings carry edits;
+      the spectrogram figure and full report go back into `#check-body`
+      (`tickCheck` returns while there is no image).
+      S14: `save.js` is the place (the export popover of `exports.js` or
+      more choices beside Save / Save as MP3 / Save score).
+      S15 / S16: the note lane under the timeline, the Notes tab of the
+      score file panel and the pane tab, `N` key; `app.js` imports
+      `notes.js` again. S17: the Variations button in the top bar,
+      `versions.js` batches menu, `V` key, `state.variation` (already
+      passed to `api.render`, sent only when set). S18: the disk row of
+      the versions menu (removed from `versions.js`).
 - [ ] S12. Fast re-render, mute/solo, meters (`stems.py` 322). Engine: a
       public mix of kept tracks (`mix_track_stems`, the private finish
       of the piece exposed) and track power per 50 ms. Server: a key per
@@ -8224,3 +8249,32 @@ Open points left by removed tasks (C1-C6, L1, L2):
 - From C6: no "show more classes" control; Delete of a loaded but idle
   model stays enabled (the page unloads it first); "Several pictures at
   once" is not built and has no task number.
+
+## Qwen Image memory and time (Q0-Q6 approved by the owner on 2026-12-16; last in the queue by his word)
+
+From the read-only diagnosis of 2026-12-16. The model is Qwen-Image-2.1 (7B transformer, 32 blocks,
+Qwen3-VL-8B text encoder, 33.1 GB download). Every saving below is inferred from the code; Q0 measures.
+Rules: the same picture for the same seed before and after each task (md5 of the PNG); runs with the
+model happen on a High-RAM Colab session with a graphics card (the owner expects a G4 card may
+be needed, which is why these tasks are last); `neural/pascoremath32.pas` is not
+modified; limits come from the model and the software, not from the test card.
+
+- [ ] Q0 Measure first. The pico fixture locally, then the real model at 256x256 and 1024x1024 on
+      Colab, example and web UI: host peak, card peak, time per phase, md5. These numbers judge Q1-Q6.
+- [ ] Q1 Web UI: return freed host memory before the builds in the Qwen path
+      (`ReturnFreedHostMemory` in `TWebUIQwenImagePipeline.PipelinePhase`, as the SD path does).
+- [ ] Q2 The Qwen VAE nets set the output sharing flag before the build, not after
+      (each `PrepareNet` before `BuildQwenImage21Vae*Net`). Inferred: 1-2 GB while a tile net is built.
+- [ ] Q3 The weightless layers of the transformer block attach inference-only
+      (`InferenceOnlyUnlessTrainable` in `AddQwenImage21Block`). Inferred: 0.9-1.9 GB at 1024x1024.
+- [ ] Q4 Host output sharing on the step and prefix nets (needs Q3; `ShareHostOutputsByLiveness` in
+      `PrepareStepPass` and `EncodePrefix`; audit `CanShareHostOutput` for ChannelMulByLayer,
+      AxialRotaryEmbedding and SwiGLU; mind the block chain and the First-Block Cache downloads).
+      Inferred: about 2 GB of host memory at 1024x1024.
+- [ ] Q5 Card output sharing for the step net (`ShareOpenCLOutputsByLiveness`; mind
+      `KeepLastOutputOnOpenCL`). Inferred: 1-1.5 GB of card memory at 1024x1024.
+- [ ] Q6 Web UI: keep the Qwen model loaded between pictures (`LoadComponents` in
+      `TWebUIQwenImagePipeline.Load`). Measured on an L4: 133 s of a 207 s picture is reloading.
+
+Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
+the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).

@@ -3075,28 +3075,21 @@ h3[tabindex="-1"]:focus {
 
 /* ------------------------------------------------------------ Synth */
 
+/* The mode switch sits above both modes: the studio (studio/studio.css) and the sound form. */
+.synth-mode .btn-group {
+  width: 100%;
+  max-width: 28rem;
+}
+
 .synth-mode .btn {
   flex: 1 1 0;
+  white-space: nowrap;
 }
 
-.synth-score {
-  font-family: var(--bs-font-monospace);
-  font-size: 0.85rem;
-  white-space: pre;
-  overflow-wrap: normal;
-  overflow-x: auto;
-}
-
-.synth-problem-list,
 .synth-warning-list {
   margin: 0.5rem 0 0;
   padding-left: 1.25rem;
   overflow-wrap: anywhere;
-}
-
-.synth-problem-list code {
-  color: inherit;
-  font-weight: 600;
 }
 
 .synth-warning-list {

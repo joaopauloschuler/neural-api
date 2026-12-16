@@ -583,12 +583,6 @@
 
     // ------------------------------------------------------------ MP3 (config.hasMp3)
 
-    // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
-    function mp3UnavailableText() {
-      var ffmpeg = webui.system && webui.system.ffmpeg;
-      return (ffmpeg && ffmpeg.mp3_unavailable_text) || '';
-    }
-
     function renderMp3Button(button, output, isRow) {
       if (!button || !output) {
         return;
@@ -629,17 +623,8 @@
       webui.setAlertText(errorElement, '');
       mp3MakingIds[output.id] = true;
       renderMp3Buttons();
-      webui.announce('Making the MP3…');
-      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(output.id) + '/mp3', {},
-        { timeoutMs: MP3_TIMEOUT_MS }).then(function (reply) {
-        var link = document.createElement('a');
-        link.href = reply.url;
-        link.setAttribute('download', baseName(config.fileName(output)) + '.mp3');
-        link.hidden = true;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        webui.announce('The MP3 is ready.');
+      saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
+        return null;
       }, function (error) {
         webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message);
       }).finally(function () {
@@ -897,6 +882,34 @@
     return (output.settings && output.settings.source) || {};
   }
 
+  // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
+  function mp3UnavailableText() {
+    var ffmpeg = webui.system && webui.system.ffmpeg;
+    return (ffmpeg && ffmpeg.mp3_unavailable_text) || '';
+  }
+
+  // The browser saves the file at Url as FileName (a hidden link with "download").
+  function saveUrl(url, fileName) {
+    var link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', fileName);
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  // POST /api/outputs/<kind>/<id>/mp3 (the server makes <id>.mp3 once and keeps it beside the
+  // WAV), then the browser saves it as FileName; announces "Making the MP3…" and "The MP3 is ready.".
+  function saveMp3File(kind, outputId, fileName) {
+    webui.announce('Making the MP3…');
+    return webui.api.post('/api/outputs/' + kind + '/' + encodeURIComponent(outputId) + '/mp3', {},
+      { timeoutMs: MP3_TIMEOUT_MS }).then(function (reply) {
+      saveUrl(reply.url, fileName);
+      webui.announce('The MP3 is ready.');
+    });
+  }
+
   // A file name without its extension: "photo.jpg" -> "photo".
   function baseName(fileName) {
     return fileName.replace(/\.[^.]*$/, '');
@@ -949,6 +962,9 @@
     tookText: tookText,
     outputSource: outputSource,
     baseName: baseName,
+    mp3UnavailableText: mp3UnavailableText,
+    saveUrl: saveUrl,
+    saveMp3File: saveMp3File,
     jobDetailText: jobDetailText,
     playQuietly: playQuietly
   };
