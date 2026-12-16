@@ -100,7 +100,9 @@ function SynthCloseVoicing(const Chord: TSynthChord; Octave: integer): TSynthInt
 // empty, else the inversion whose mean pitch is nearest Previous's.
 function SynthLedVoicing(const Chord: TSynthChord; Octave: integer; const Previous: TSynthIntegerArray): TSynthIntegerArray;
 
-// Python difflib.get_close_matches(Name, Known, n=1, cutoff=0.6): '' when none.
+// Python difflib.get_close_matches(Name, Known, n=MaxCount, cutoff=0.6): best first.
+function SynthClosestNames(const Name: string; const Known: array of string; MaxCount: integer): TStringArray;
+// The same with n=1: '' when none.
 function SynthClosestName(const Name: string; const Known: array of string): string;
 // "; did you mean 'x'?" for the closest known name, else ''.
 function SynthDidYouMean(const Name: string; const Known: array of string): string;
@@ -481,24 +483,46 @@ begin
   Result := 2.0 * MatchedCount(0, Length(A), 0, Length(B)) / (Length(A) + Length(B));
 end;
 
-function SynthClosestName(const Name: string; const Known: array of string): string;
+function SynthClosestNames(const Name: string; const Known: array of string; MaxCount: integer): TStringArray;
 var
-  KnownPos: integer;
-  Score, BestScore: Double;
+  KnownPos, PlacePos, FoundCount: integer;
+  Score: Double;
+  Scores: array of Double;
 begin
-  Result := '';
-  BestScore := -1;
+  Result := nil;
+  SetLength(Result, MaxCount);
+  SetLength(Scores, MaxCount);
+  FoundCount := 0;
   for KnownPos := 0 to High(Known) do
   begin
     Score := SequenceRatio(Known[KnownPos], Name);
     if Score < 0.6 then Continue;
     // heapq.nlargest on (score, name): a tie goes to the larger name.
-    if (Score > BestScore) or ((Score = BestScore) and (Known[KnownPos] > Result)) then
+    PlacePos := FoundCount;
+    while (PlacePos > 0) and ((Score > Scores[PlacePos - 1]) or
+      ((Score = Scores[PlacePos - 1]) and (Known[KnownPos] > Result[PlacePos - 1]))) do
     begin
-      BestScore := Score;
-      Result := Known[KnownPos];
+      if PlacePos < MaxCount then
+      begin
+        Scores[PlacePos] := Scores[PlacePos - 1];
+        Result[PlacePos] := Result[PlacePos - 1];
+      end;
+      Dec(PlacePos);
     end;
+    if PlacePos >= MaxCount then Continue;
+    Scores[PlacePos] := Score;
+    Result[PlacePos] := Known[KnownPos];
+    if FoundCount < MaxCount then Inc(FoundCount);
   end;
+  SetLength(Result, FoundCount);
+end;
+
+function SynthClosestName(const Name: string; const Known: array of string): string;
+var
+  Closest: TStringArray;
+begin
+  Closest := SynthClosestNames(Name, Known, 1);
+  if Length(Closest) = 0 then Result := '' else Result := Closest[0];
 end;
 
 function SynthDidYouMean(const Name: string; const Known: array of string): string;

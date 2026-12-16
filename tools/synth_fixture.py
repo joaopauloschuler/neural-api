@@ -11,7 +11,9 @@ README there says what each holds and which comparison the Pascal side makes):
                     structure and the note events: equal.
   instruments-table.json  the 44 instruments' settings (default, range,
                     choices) and the effects' fields: equal.
-  sounds.json       the 41 built-in sound effects (3 settings each) and
+  sounds.json       the 41 built-in sound effects (3 settings each, their
+                    descriptions and settings), measured as instruments.json
+                    (a random one: 24 seeds and an allowance per measure).
   effects.json      the track effects' processing (effects.py: curves, smooth,
                     swept filter, echo, widen, duck dip, gate window) on
                     formula inputs: within a tolerance (no reverb: it draws noise).
@@ -32,6 +34,7 @@ Needs numpy and PyYAML (the original's own needs).
 """
 import argparse
 import dataclasses
+import inspect
 import json
 import math
 import os
@@ -51,13 +54,22 @@ BAND_EDGES = (63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
 #: Seeds the ranges of a random sound come from (besides the original's), and the further
 #: seeds the tool checks against the widened ranges.
 RANGE_SEEDS, CHECK_SEEDS = 8, 4
-#: The same for the orchestral instruments (seeded, or percussion): a section of players spreads its
-#: measures wider, so their range comes from more seeds and carries its own allowance per measure.
-ORCHESTRAL_RANGE_SEEDS, ORCHESTRAL_CHECK_SEEDS = 23, 12
-#: An orchestral allowance: max(RANGE_WIDENING x width, SPREAD_SDS x the seeds' standard deviation) + the margin.
+#: The same for the orchestral instruments (seeded, or percussion) and the random sound effects: a section
+#: of players, or a sparse sound (typing, crackle: 53 of 3480 of the original's own renders fell outside
+#: 9-seed ranges), spreads its measures wider, so the range comes from more seeds with an allowance per measure.
+WIDE_RANGE_SEEDS, WIDE_CHECK_SEEDS = 23, 12
+#: A wide allowance: max(RANGE_WIDENING x width, SPREAD_SDS x the seeds' standard deviation) + the margin.
 SPREAD_SDS = 3.0
 #: How far the Pascal side may stand outside a random sound's observed range.
 RANGE_WIDENING = 0.5
+#: The means rule of a random sound effect: its measures (MEAN_UNITS) averaged over MEAN_SEEDS of the
+#: original's seeds at the default settings; the port's mean over its own seeds lies within MEAN_SES standard
+#: errors (both sides') plus a floor (MEAN_FLOORS) of the original's. Band shares in dB over a floor of
+#: BAND_DB_FLOOR (a share of 1e-9), so a faint layer counts.
+MEAN_SEEDS = 64
+MEAN_SES = 5.0
+BAND_DB_FLOOR = -90.0
+MEAN_FLOORS = {"peak_db": 0.1, "rms_db": 0.1, "lufs": 0.1, "centroid_octaves": 0.01, "band_db": 0.3, "energy_quarter": 0.005}
 MARGINS = {"peak_db": 1.5, "rms_db": 1.0, "lufs": 0.5, "band_share": 0.03, "centroid_ratio": 0.1, "energy_quarter": 0.05}
 #: The comparison of a sound that draws no random numbers (sounds are float32 out of sfx._finish).
 EXACT_RULE = {"samples": "equal", "peak, rms, centroid_hz": "relative 1e-5", "loudest_400ms_lufs": "absolute 1e-4",
@@ -608,11 +620,11 @@ def outside(m, rng, ref, allowance=None):
     return bad
 
 
-def seeded_case(render, with_measures, failures, label, orchestral=False):
+def seeded_case(render, with_measures, failures, label, wide=False):
     """The reference measures, whether ``render`` draws random numbers, and for one that
     does the observed range over RANGE_SEEDS seeds, checked against CHECK_SEEDS more;
-    ``orchestral``: over ORCHESTRAL_RANGE_SEEDS, with an ``allowance`` per measure."""
-    range_seeds, check_seeds = (ORCHESTRAL_RANGE_SEEDS, ORCHESTRAL_CHECK_SEEDS) if orchestral else (RANGE_SEEDS, CHECK_SEEDS)
+    ``wide``: over WIDE_RANGE_SEEDS, with an ``allowance`` per measure."""
+    range_seeds, check_seeds = (WIDE_RANGE_SEEDS, WIDE_CHECK_SEEDS) if wide else (RANGE_SEEDS, CHECK_SEEDS)
     with SeedShift(0):
         reference = render()
     with SeedShift(1):
@@ -625,7 +637,7 @@ def seeded_case(render, with_measures, failures, label, orchestral=False):
         with SeedShift(shift):
             found.append(with_measures(render()))
     out["range"] = observed_range(found)
-    if orchestral:
+    if wide:
         out["range_seeds"] = range_seeds + 1
         out["allowance"] = allowances(found)
     for shift in range(range_seeds + 1, range_seeds + check_seeds + 1):
@@ -636,6 +648,25 @@ def seeded_case(render, with_measures, failures, label, orchestral=False):
     return out
 
 
+def mean_units(m):
+    """The measures of the means rule in their units (README): dB, LUFS, octaves, band dB, shares."""
+    return {"peak_db": [_db(m["peak"])], "rms_db": [_db(m["rms"])], "lufs": [m["loudest_400ms_lufs"]],
+            "centroid_octaves": [math.log2(max(m["centroid_hz"], 1e-30))],
+            "band_db": [max(10 * math.log10(max(v, 1e-30)), BAND_DB_FLOOR) for v in m["band_shares"]],
+            "energy_quarter": list(m["energy_quarters"])}
+
+
+def sound_means(sfx, name):
+    """Per measure of mean_units (lists: per element), [mean, standard deviation] over MEAN_SEEDS
+    of the original's seeds (shift 0 to MEAN_SEEDS - 1) at pitch 0, intensity 0.5."""
+    found = []
+    for shift in range(MEAN_SEEDS):
+        with SeedShift(shift):
+            found.append(mean_units(with_lufs(sfx, sound_render(sfx, name, 0.0, 0.5))))
+    return {key: [[short(float(np.mean(col))), short(float(np.std(col, ddof=1)))] for col in zip(*[f[key] for f in found])]
+            for key in found[0]}
+
+
 def sound_cases(sfx, failures):
     cases = []
     for name, sound in sfx.BUILTIN_SOUNDS.items():
@@ -643,12 +674,29 @@ def sound_cases(sfx, failures):
             assert np.array_equal(sound_render(sfx, name, 0.0, 0.5), sfx.synthesize(name)), name
         renders = []
         for pitch, intensity in ((0.0, 0.5), (12.0, 0.5), (0.0, 1.0)):
-            case = seeded_case(lambda: sound_render(sfx, name, pitch, intensity), lambda y: with_lufs(sfx, y), failures, f"{name} {pitch:+g} {intensity:g}")
+            case = seeded_case(lambda: sound_render(sfx, name, pitch, intensity), lambda y: with_lufs(sfx, y), failures, f"{name} {pitch:+g} {intensity:g}", wide=True)
             renders.append({"pitch": pitch, "intensity": intensity, **case})
         uses_random = any(r["uses_random"] for r in renders)
-        cases.append({"name": name, "duration": sound.duration, "duration_range": list(sound.duration_range), "uses_random": uses_random,
-                      "compare": "range" if uses_random else "exact", "renders": renders})
+        case = {"name": name, "description": sound.description, "use": sound.use, "duration": sound.duration,
+                "duration_range": list(sound.duration_range), "uses_random": uses_random,
+                "compare": "range" if uses_random else "exact", "renders": renders}
+        if uses_random:
+            case["means"] = sound_means(sfx, name)
+        cases.append(case)
     return cases
+
+
+def sound_settings(sfx, config):
+    """The defaults, ranges and words of pitch and intensity (``synthesize``'s defaults, ``config.SfxParams``'s
+    bounds and descriptions), and the words of duration."""
+    defaults = inspect.signature(sfx.synthesize).parameters
+    fields = config.SfxParams.model_fields
+    out = {"duration": {"words": fields["duration"].description}}
+    for key in ("pitch", "intensity"):
+        bounds = {type(m).__name__: m for m in fields[key].metadata}
+        out[key] = {"default": defaults[key].default, "low": bounds["Ge"].ge, "high": bounds["Le"].le, "words": fields[key].description}
+    assert [out["pitch"]["low"], out["pitch"]["high"]] == list(sfx.PITCH_RANGE)
+    return out
 
 
 def instrument_call(inst, music, render):
@@ -714,7 +762,7 @@ def main():
         print(f"warning: the source is at {head}{' with changes' if dirty else ''}, the port is pinned to {PINNED_COMMIT}")
     commit = head + (" (changed files)" if dirty else "")
     sys.path.insert(0, os.path.join(args.source, "src"))
-    from vidgen import loudness, music, sfx
+    from vidgen import config, loudness, music, sfx
     from vidgen.studio import effects, events, instruments, render, score_file
 
     only = set(args.only.split(",")) if args.only else {"dsp", "parsed", "table", "sounds", "instruments", "effects", "render"}
@@ -744,7 +792,11 @@ def main():
     common = {"source": commit, "rate": RATE, "band_edges_hz": list(BAND_EDGES), "exact_rule": EXACT_RULE, "range_margins": MARGINS, "range_widening": RANGE_WIDENING,
               "range_seeds": RANGE_SEEDS + 1}
     if "sounds" in only:
-        write_json(os.path.join(out, "sounds.json"), {**common, "routine": "vidgen.sfx.synthesize(name, None, pitch, intensity)", "sounds": sound_cases(sfx, failures)})
+        write_json(os.path.join(out, "sounds.json"), {**common, "range_seeds": WIDE_RANGE_SEEDS + 1, "routine": "vidgen.sfx.synthesize(name, None, pitch, intensity)",
+                                                     "settings": sound_settings(sfx, config),
+                                                     "mean_rule": {"seeds": MEAN_SEEDS, "standard_errors": MEAN_SES, "band_db_floor": BAND_DB_FLOOR,
+                                                                   "floors": MEAN_FLOORS},
+                                                     "sounds": sound_cases(sfx, failures)})
         print("sounds.json written")
     if "instruments" in only:
         cases = instrument_cases(instruments, render, music, failures)

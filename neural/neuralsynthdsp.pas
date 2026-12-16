@@ -193,6 +193,12 @@ function SynthRandomUniforms(var Rng: TSynthRandom; Count: integer;
 function SynthRandomNormal(var Rng: TSynthRandom): Double; overload;
 function SynthRandomNormal(var Rng: TSynthRandom; Mean, Std: Double): Double; overload;
 function SynthRandomNormals(var Rng: TSynthRandom; Count: integer): TSynthSignal;
+{ Gamma(Shape, scale 1), Shape > 0: Marsaglia and Tsang's squeeze method (2000); a Shape
+  under 1 draws Gamma(Shape + 1) times U^(1 / Shape). }
+function SynthRandomGamma(var Rng: TSynthRandom; Shape: Double): Double;
+{ Beta(A, B), A and B > 0, by numpy's random_beta's method: Johnk's (log-space when both
+  powers underflow) when A and B <= 1, else X / (X + Y) with X ~ Gamma(A), Y ~ Gamma(B). }
+function SynthRandomBeta(var Rng: TSynthRandom; A, B: Double): Double;
 // Whole number in [Low, High) without bias (numpy's integers).
 function SynthRandomInteger(var Rng: TSynthRandom; Low, High: Int64): Int64;
 function SynthRandomChoice(var Rng: TSynthRandom; const Values: array of Double): Double;
@@ -1074,6 +1080,64 @@ begin
   SetLength(Result, Count);
   for SamplePos := 0 to Count - 1 do
     Result[SamplePos] := SynthRandomNormal(Rng);
+end;
+
+function SynthRandomGamma(var Rng: TSynthRandom; Shape: Double): Double;
+var
+  Offset, Spread, Normal, Cube, Uniform: Double;
+begin
+  if not (Shape > 0) then
+    raise Exception.Create('SynthRandomGamma: Shape must be above 0.');
+  if Shape < 1 then
+  begin
+    Result := SynthRandomGamma(Rng, Shape + 1);
+    // 1 - U lies in (0, 1]: never a power of 0.
+    Exit(Result * Power(1 - SynthRandomUniform(Rng), 1 / Shape));
+  end;
+  Offset := Shape - 1 / 3;
+  Spread := 1 / Sqrt(9 * Offset);
+  repeat
+    repeat
+      Normal := SynthRandomNormal(Rng);
+      Cube := 1 + Spread * Normal;
+    until Cube > 0;
+    Cube := Cube * Cube * Cube;
+    Uniform := 1 - SynthRandomUniform(Rng);
+    if Uniform < 1 - 0.0331 * Sqr(Sqr(Normal)) then Exit(Offset * Cube);
+  until Ln(Uniform) < 0.5 * Sqr(Normal) + Offset * (1 - Cube + Ln(Cube));
+  Result := Offset * Cube;
+end;
+
+function SynthRandomBeta(var Rng: TSynthRandom; A, B: Double): Double;
+var
+  GammaA, GammaB, U, V, X, Y, LogX, LogY, LogMax: Double;
+begin
+  if not ((A > 0) and (B > 0)) then
+    raise Exception.Create('SynthRandomBeta: A and B must be above 0.');
+  if (A <= 1) and (B <= 1) then
+  begin
+    repeat
+      U := SynthRandomUniform(Rng);
+      V := SynthRandomUniform(Rng);
+      if U + V = 0 then Continue;
+      if U = 0 then Exit(0);
+      if V = 0 then Exit(1);
+      X := Power(U, 1 / A);
+      Y := Power(V, 1 / B);
+      if X + Y > 1 then Continue;
+      if X + Y > 0 then Exit(X / (X + Y));
+      // Both powers underflowed: X / (X + Y) from their logarithms.
+      LogX := Ln(U) / A;
+      LogY := Ln(V) / B;
+      LogMax := Max(LogX, LogY);
+      LogX := LogX - LogMax;
+      LogY := LogY - LogMax;
+      Exit(Exp(LogX - Ln(Exp(LogX) + Exp(LogY))));
+    until False;
+  end;
+  GammaA := SynthRandomGamma(Rng, A);
+  GammaB := SynthRandomGamma(Rng, B);
+  Result := GammaA / (GammaA + GammaB);
 end;
 
 function SynthRandomInteger(var Rng: TSynthRandom; Low, High: Int64): Int64;

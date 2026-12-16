@@ -7647,10 +7647,27 @@ agent, then the read-only review. They run after V1-V5 above.
       would change).
       For S8: `SynthRenderTrackStem` gives a track before the master filter, as `render_track_stem`; seam ratio and a
       numpy-style percentile live in `tests/TestNeuralSynthRender.pas` (`SeamRatio`, `Quantile`): move them for check.py.
-- [ ] S6. Sound effects: the 41 named sounds with duration, pitch and
-      intensity, and their descriptions (`sfx.py`). Checked by the
-      original's properties (pitch follows the setting, intensity
-      changes the level, same seed same samples).
+- [x] S6. Done: `neural/neuralsynthsounds.pas` (the 41 sounds of `sfx.py`, their table, lookup, refusals, render);
+      `SynthRandomBeta` (numpy's method: Johnk's for A, B <= 1, else gammas) and `SynthRandomGamma` (Marsaglia-Tsang)
+      in `neuralsynthdsp`, moments tested down to Beta(0.001, 0.001); `SynthClosestNames` (difflib, n names) in
+      `neuralsynththeory`; `SynthStrikeEnvelope` in `neuralsynthblocks` (its 5 inline copies there use it).
+      `tests/TestNeuralSynthSounds.pas` (12 tests, 45 s on the T4 VM's 8 threads; the suite renders on a pool of
+      threads): the table equals `sounds.json` (descriptions, uses, settings and their words); 12 exact sounds x 3
+      renders (largest relative error: peak 4.2e-12, rms 2.9e-8); 29 random x 3 renders x 3 seeds inside the range
+      (the orchestral rule now: 24 seeds, an allowance per measure); the 29 random sounds' means of 18 measures over 24
+      seeds against the original's over 64 (`mean_rule`: 5 standard errors plus a floor; caught crackle without its
+      buzz, thunder without its crack, step_stone an octave up); pitch, the finisher's loudness and length,
+      test_sound_is_clean's checks, seeds, refusals.
+      For S7: `SynthRenderSound(Fft, Name, Duration, Pitch, Intensity, Seed)` gives one channel (mono, as the original),
+      finished (`_finish`, float32 values), ready for `SynthWriteWav`; the table: `SynthSoundCount`, `SynthSoundAt` (`Name`,
+      `Description`, `Use`, `Duration`, `DurationLow/High`), `SynthSoundSettings` (duration, pitch, intensity: default,
+      low, high, unit, words); `ESynthSoundRefused` sentences (`SynthSoundRefusal` without rendering,
+      `SynthUnknownSoundMessage` with up to 2 close names and the list; the original's tail about `vidgen list-sfx` is
+      left out). Duration has no "0 = default": pass `Duration` of the table. Seed 0..2147483647, default 1 (ours: the
+      original seeds with the name only); seed text `sfx:<seed>:<name>`. One `TSynthFFT` per thread; release it after a
+      long sound. On the VM, one thread: the 41 at their default length 5.4 s together; a 20 s drone 2.4 s.
+      For S8: nothing new; a sound's level is -27 LUFS (loudest 400 ms) + (intensity - 0.5) x 6 dB unless the -9 dBFS
+      peak ceiling holds it (26 of 123 renders: 41 sounds x intensity 0, 0.5, 1 at pitch 0).
 - [ ] S7. What an AI agent calls, and the screen. A command-line program
       in `examples/` (render a score, render a sound effect, list
       instruments and effects, list and write templates; `--json`

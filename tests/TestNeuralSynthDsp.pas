@@ -37,6 +37,8 @@ type
     procedure TestRandomDifferentSeedsDiffer;
     procedure TestRandomUniformMoments;
     procedure TestRandomNormalMoments;
+    // Beta(1.2, 3) (step_gravel's) and Beta(0.5, 0.5) (a gamma shape under 1): mean and variance.
+    procedure TestRandomBetaMoments;
     procedure TestRandomIntegersAndChoice;
     procedure TestRandomPermutation;
     // 6 lengths through one TSynthFFT (4 plans kept), then the first again; release.
@@ -606,6 +608,44 @@ begin
   for DrawPos := 1 to 10000 do
     Sum := Sum + SynthRandomNormal(Rng, 3.0, 0.5);
   AssertTrue('normal(3, 0.5) mean', Abs(Sum / 10000 - 3.0) <= 5 * 0.5 / 100);
+end;
+
+procedure TTestNeuralSynthDsp.TestRandomBetaMoments;
+const
+  csDraws = 200000;
+  csShapes: array[0..2, 0..1] of Double = ((1.2, 3.0), (0.5, 0.5), (0.001, 0.001));
+  // Exact mean and variance, and 5 standard errors of each over csDraws (from the 4th central moment).
+  // Beta(0.001, 0.001): both powers of Johnk's method underflow, the log-space branch.
+  csMeans: array[0..2] of Double = (0.285714285714, 0.5, 0.5);
+  csVariances: array[0..2] of Double = (0.0392464678179, 0.125, 0.249500998004);
+  csMeanErrors: array[0..2] of Double = (0.00221, 0.00395, 0.00558);
+  csVarianceErrors: array[0..2] of Double = (0.000588, 0.000988, 0.000102);
+var
+  Rng: TSynthRandom;
+  CasePos, DrawPos: integer;
+  Sum, SumSq, Mean, Variance, Value: Double;
+begin
+  for CasePos := 0 to High(csShapes) do
+  begin
+    SynthRandomInit(Rng, 'beta moments ' + IntToStr(CasePos));
+    Sum := 0;
+    SumSq := 0;
+    for DrawPos := 1 to csDraws do
+    begin
+      Value := SynthRandomBeta(Rng, csShapes[CasePos, 0], csShapes[CasePos, 1]);
+      AssertTrue(Format('beta(%g, %g) %g: finite, in [0, 1]', [csShapes[CasePos, 0], csShapes[CasePos, 1], Value]),
+        (Value >= 0) and (Value <= 1));
+      Sum := Sum + Value;
+      SumSq := SumSq + Value * Value;
+    end;
+    Mean := Sum / csDraws;
+    Variance := SumSq / csDraws - Mean * Mean;
+    WriteLn(Format('synth random beta(%g, %g): mean %.5f (%.5f +- %.5f), variance %.6f (%.6f +- %.6f)',
+      [csShapes[CasePos, 0], csShapes[CasePos, 1], Mean, csMeans[CasePos], csMeanErrors[CasePos], Variance,
+      csVariances[CasePos], csVarianceErrors[CasePos]]));
+    AssertTrue('beta mean', Abs(Mean - csMeans[CasePos]) <= csMeanErrors[CasePos]);
+    AssertTrue('beta variance', Abs(Variance - csVariances[CasePos]) <= csVarianceErrors[CasePos]);
+  end;
 end;
 
 procedure TTestNeuralSynthDsp.TestRandomIntegersAndChoice;

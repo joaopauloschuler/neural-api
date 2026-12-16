@@ -26,13 +26,13 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 | `parsed/<group>/<name>.json` (29) | per score: the structure the original's reader builds and the note events | **equal** (floats relative 1e-9) |
 | `instruments-table.json` | the 44 instruments (kind, group, words, level, octave, harmonics, seeded, range of notes, settings with default, low, high, words, choices), the effects' fields | **equal** |
 | `dsp.json` | filters, tone, fades, band sweep, K-weighting, loudness, finishing steps, WAV sample rule | **within a tolerance**: each block names its own (`compare`) |
-| `sounds.json` | the 41 built-in sound effects, 3 renders each, as measures | per sound `compare`: `exact` or `range` |
+| `sounds.json` | the 41 built-in sound effects (name, description, use, duration and its range; pitch and intensity settings), 3 renders each, as measures | the table **equal**; per sound `compare`: `exact` or `range` |
 | `instruments.json` | the 44 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
 | `effects.json` | the track effects' processing (`effects.py`) on formula inputs: curves, smooth, swept filter, echo, widen, duck dip, gate window | **within a tolerance**: each block names its own (`compare`) |
 | `render.json` | a one-shot and a loop of deterministic instruments rendered whole (measures, every 401st sample, dense windows); the 17 templates and 3 examples' length, loudness, peak, warnings | see "render.json" below |
 
-Total size: 2.01 MB. By part: scores 0.31 MB (indented, for reading), parsed
-0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.12 MB,
+Total size: 2.05 MB. By part: scores 0.31 MB (indented, for reading), parsed
+0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.17 MB,
 instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB.
 
 ## The JSON score format
@@ -252,25 +252,45 @@ to round((k + 1) n / 4)); sounds also `loudest_400ms_lufs` (`sfx.loudness`).
   half the range's width plus `range_margins` on each side, measured in dB for
   peak (1.5) and rms (1.0), in LU for loudness (0.5), in octaves for the
   centroid (log2 1.1), and absolute for band shares (0.03) and energy quarters
-  (0.05). These come from data: 4 further seeds (9-12) of every random sound and
+  (0.05). These come from data: 4 further seeds (9-12) of every random
   instrument of S4 are inside the widened ranges (the tool prints the count).
-  The orchestral 17 (seeded, or percussion) spread wider: 9 seeds of a
-  four-player low_brass section gave band share 4 a range of 0.236-0.357,
-  24 seeds give 0.197-0.461, and with 9 seeds some further seeds fell
-  outside. Their `range` comes from 24 seeds (`range_seeds`), and each carries
+  The orchestral 17 (seeded, or percussion) and the 29 random sound effects
+  spread wider: 9 seeds of a four-player low_brass section gave band share 4 a
+  range of 0.236-0.357, 24 seeds give 0.197-0.461, and with 9 seeds some further
+  seeds fell outside; in a one-off count while porting the sounds (S6; not a
+  step of the tool), 53 of 3480 of the original's own sound renders (seeds
+  20-59) fell outside 9-seed sound ranges (typing 16 of 120, crackle 12 of 120,
+  splash 7 of 120: sparse sounds). Their `range` comes
+  from 24 seeds (`range_seeds`), and each carries
   an `allowance` per measure, in the measure's unit (dB, octaves or plain):
   max(half the range's width, 3 times the seeds' standard deviation) plus the
   margin. The Pascal check widens the range by the allowance where there is
-  one. 12 further seeds of each are checked by the tool (0 outside).
+  one. 12 further seeds of each are checked by the tool: 0 instrument renders
+  outside, 2 of 1044 sound renders (step_grass +12: rms and loudness; thunder
+  at intensity 1: loudness).
   A first try with the margins alone, no widening, left 28 of 408 checks (102 random renders, 4 seeds each)
   outside (crackle, typing, step_grass and other sparse sounds), so the
   widening by half the width is part of the rule. Energy per quarter replaces a
   10-segment envelope, which varied by up to 47 dB between seeds on sparse
   sounds (crackle, typing, footsteps).
+- `means` (each random sound effect, `mean_rule`): the range rule is wide
+  enough for a missing layer or a shifted pitch to pass on a sparse sound, so
+  each random sound also carries, per measure, [mean, standard deviation] over
+  `mean_rule.seeds` (64) of the original's seeds at pitch 0, intensity 0.5, in
+  these units: `peak_db` and `rms_db` (dB), `lufs`, `centroid_octaves` (log2 of
+  the centroid in Hz), `band_db` (10 log10 of each band share, not under
+  `band_db_floor`, -90 dB: a faint layer counts) and `energy_quarter` (plain).
+  The Pascal check renders its own seeds and requires |its mean - the
+  original's mean| <= `standard_errors` (5) x sqrt(sd_original^2 / 64 +
+  sd_port^2 / port seeds) + the measure's floor in `floors` (peak and rms 0.1
+  dB, loudness 0.1 LU, centroid 0.01 octave, band 0.3 dB, quarter 0.005).
 
-`sounds.json`: per sound, renders at (pitch 0, intensity 0.5), (12, 0.5),
+`sounds.json`: per sound its `description` and `use` (the original's words),
+`duration` and `duration_range`, and renders at (pitch 0, intensity 0.5), (12, 0.5),
 (0, 1.0), at its default duration, through the original's `_builtin` steps
-(the same samples as `sfx.synthesize`, checked). Pitch +12 doubles
+(the same samples as `sfx.synthesize`, checked). `settings`: pitch and
+intensity (default from `sfx.synthesize`, low and high from `config.SfxParams`),
+and the `words` of each setting (the field descriptions of `config.SfxParams`). Pitch +12 doubles
 `centroid_hz` roughly; intensity 1 is 3 dB louder unless the -9 dBFS peak
 ceiling holds it. `instruments.json`: per instrument the call made (`call`): a
 drum `make(defaults, 0.5 s)`, a note A3 (220 Hz) held 0.5 s plus its `ring`
