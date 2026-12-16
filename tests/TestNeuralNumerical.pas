@@ -994,6 +994,9 @@ type
     // ShareHostOutputsByLiveness on the CPU: identical to unshared, serial and
     // parallel; fewer host bytes; suffix forwards refused; trainable nets unshared.
     procedure TestShareHostOutputsByLiveness;
+    // ShareHostOutputsByLiveness through attention, GEGLU, FiLM, pad and crop
+    // layers: the same output as unshared over passes on reused storage.
+    procedure TestShareHostOutputsAttentionPadCrop;
     // ShareHostOutputsByLiveness with outputs of several sizes: a slot grows to
     // its largest user, smaller outputs view its prefix; identical to unshared.
     procedure TestShareHostOutputsGrowingSlots;
@@ -85885,6 +85888,88 @@ begin
   AssertTrue('OpenCL not compiled in: SKIP', true);
 end;
 {$ENDIF}
+
+function BuildAttentionPadCropShareTestNet(): TNNet;
+var
+  Attention, KeyValue, CrossAttention, GateInput, Gate, Condition, Crop: TNNetLayer;
+  LayerCnt, NeuronCnt, WeightCnt: integer;
+begin
+  Result := TNNet.Create();
+  Result.AddLayer(TNNetInput.Create(8, 1, 24));
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(48));
+  Attention := Result.AddLayer(TNNetScaledDotProductAttention.Create(16));
+  KeyValue := Result.AddLayerAfter(TNNetPointwiseConvLinear.Create(32), 0);
+  Result.AddLayerAfter(TNNetPointwiseConvLinear.Create(16), Attention);
+  CrossAttention := Result.AddLayer(TNNetCrossAttention.Create(16, false, KeyValue));
+  GateInput := Result.AddLayer(TNNetPointwiseConvLinear.Create(32));
+  Gate := Result.AddLayer(TNNetGEGLUErf.Create());
+  Condition := Result.AddLayerAfter(TNNetAvgChannel.Create(), GateInput);
+  Result.AddLayer(TNNetFiLM.Create([Gate, Condition]));
+  Result.AddLayer(TNNetPadXY.Create(1, 1));
+  Crop := Result.AddLayer(TNNetCrop.Create(1, 1, 8, 1));
+  Result.AddLayer(TNNetSum.Create([Crop, CrossAttention, Attention]));
+  Result.AddLayer(TNNetPointwiseConvLinear.Create(4));
+  Result.SetTrainable(false, {pLowMemory=}false);
+  for LayerCnt := 0 to Result.GetLastLayerIdx() do
+  begin
+    for NeuronCnt := 0 to Result.Layers[LayerCnt].Neurons.Count - 1 do
+    begin
+      for WeightCnt := 0 to
+        Result.Layers[LayerCnt].Neurons[NeuronCnt].Weights.Size - 1 do
+        Result.Layers[LayerCnt].Neurons[NeuronCnt].Weights.Raw[WeightCnt] :=
+          0.05 + 0.1 * Sin(LayerCnt * 1.3 + NeuronCnt * 0.7 + WeightCnt * 0.31);
+      Result.Layers[LayerCnt].Neurons[NeuronCnt].BiasWeight :=
+        0.1 * Cos(LayerCnt + NeuronCnt * 0.13);
+    end;
+    Result.Layers[LayerCnt].FlushWeightCache();
+  end;
+end;
+
+procedure TTestNeuralNumerical.TestShareHostOutputsAttentionPadCrop;
+var
+  NetOff, NetOn: TNNet;
+  Input: TNNetVolume;
+  PassPos, ElementPos, MaxElementPos, LayerPos: integer;
+  Layer: TNNetLayer;
+  WasPoisoned: boolean;
+begin
+  NetOff := BuildAttentionPadCropShareTestNet();
+  NetOn := BuildAttentionPadCropShareTestNet();
+  Input := TNNetVolume.Create(8, 1, 24);
+  WasPoisoned := NeuralPoisonAllocatedData;
+  // Shared storage starts as quiet NaN: a read before a write shows.
+  NeuralPoisonAllocatedData := true;
+  try
+    NetOn.ShareHostOutputsByLiveness := true;
+    for LayerPos := 0 to NetOn.GetLastLayerIdx() do
+    begin
+      Layer := NetOn.Layers[LayerPos];
+      if (Layer is TNNetScaledDotProductAttention) or
+        (Layer is TNNetCrossAttention) or (Layer is TNNetGEGLUErf) or
+        (Layer is TNNetFiLM) or (Layer is TNNetPadXY) or (Layer is TNNetCrop) then
+        AssertTrue(Layer.ClassName + ' shares', Layer.CanShareHostOutput());
+    end;
+    MaxElementPos := Input.Size - 1;
+    for PassPos := 0 to 2 do
+    begin
+      // A new input each pass: a stale read of reused storage would show.
+      for ElementPos := 0 to MaxElementPos do
+        Input.Raw[ElementPos] := 0.7 * Sin(ElementPos * 0.037 + PassPos) + 0.05;
+      NetOff.Compute(Input);
+      NetOn.Compute(Input);
+      AssertEquals('pass ' + IntToStr(PassPos) + ': shared vs private', 0,
+        MaxAbsDiffOfVolumes(NetOn.GetLastLayer().Output,
+        NetOff.GetLastLayer().Output), 0);
+    end;
+    AssertTrue('layers share host storage',
+      NetOn.HostSharedOutputLayerCount() > 0);
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Input.Free;
+    NetOn.Free;
+    NetOff.Free;
+  end;
+end;
 
 procedure TTestNeuralNumerical.TestShareHostOutputsByLiveness;
 var

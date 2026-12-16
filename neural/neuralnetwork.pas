@@ -1796,6 +1796,7 @@ type
     constructor Create(PaddingX, PaddingY: integer; PadMode: TNNetPadMode;
       TrailingPaddingX: integer = -1); reintroduce; overload;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -1839,6 +1840,7 @@ type
   public
     constructor Create(StartX, StartY, LenX, LenY: integer); reintroduce; overload;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -2837,6 +2839,7 @@ type
   public
     constructor Create(); override;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -5020,6 +5023,8 @@ type
     destructor Destroy(); override;
     function SaveStructureToString(): string; override;
     procedure Compute(); override;
+    // This class only: each subclass has forwards of its own.
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
     procedure AppendInputLayers(pList: TList); override;
     {$IFDEF OpenCL}
@@ -5910,6 +5915,7 @@ type
     function SetTrainable(pTrainable: boolean = False; pLowMemory: boolean = True): TNNetLayer; override;
     function SaveStructureToString(): string; override;
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
     procedure AppendInputLayers(pList: TList); override;
     {$IFDEF OpenCL}
@@ -15824,6 +15830,7 @@ type
     {$ENDIF}
 
     procedure Compute(); override;
+    function CanShareHostOutput(): boolean; override;
     procedure Backpropagate(); override;
   end;
 
@@ -20521,6 +20528,8 @@ type
 
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       function CalcOutputSize(pInputSize: integer): integer; virtual;
+      // False: SetPrevLayer sizes no FMaxPosX/FMaxPosY (two output-sized arrays).
+      function UsesMaxPositions(): boolean; virtual;
       procedure BackpropagateDefaultStride();
       procedure BackpropagateWithStride();
       procedure ComputePreviousLayerError(); override;
@@ -20983,6 +20992,7 @@ type
       {$ENDIF}
       procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
       function CalcOutputSize(pInputSize: integer) : integer; override;
+      function UsesMaxPositions(): boolean; override;
       {$IFDEF OpenCL}
       // True unless the spacing is random (FSpacing = 1: a per-forward plan).
       function HasGatherCopyPlan(): boolean; override;
@@ -28255,6 +28265,11 @@ begin
 end;
 {$ENDIF}
 
+function TNNetCrop.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetCrop.Compute;
 var
   StartTime: double;
@@ -28386,6 +28401,11 @@ begin
     FPaddingX, FPaddingY, FPadMode);
 end;
 {$ENDIF}
+
+function TNNetPadXY.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
 
 procedure TNNetPadXY.Compute;
 var
@@ -30311,6 +30331,11 @@ constructor TNNetGEGLUErf.Create();
 begin
   inherited Create();
   FGateActFlag := 3; // gelu-erf
+end;
+
+function TNNetGEGLUErf.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
 end;
 
 procedure TNNetGEGLUErf.Compute();
@@ -37960,7 +37985,12 @@ begin
   Inc(FForwardCPUCnt);
   StartTime := Now();
   Prev := FPrevLayer.FOutput;
-  if CacheOverflows(Prev.SizeX) then exit;
+  if CacheOverflows(Prev.SizeX) then
+  begin
+    // Error path: the output is still written whole.
+    FOutput.Fill(0);
+    exit;
+  end;
   // A sink logit seeds the running max and joins the normalizer once per token.
   Sinks := SinkLogits();
   HasSink := Assigned(Sinks);
@@ -38454,6 +38484,12 @@ begin
       Inc(ValuePos, RowStride);
     end;
   end;
+end;
+
+function TNNetScaledDotProductAttention.CanShareHostOutput(): boolean;
+begin
+  Result := (not FIsTrainable) and
+    (ClassType = TNNetScaledDotProductAttention);
 end;
 
 procedure TNNetScaledDotProductAttention.Compute();
@@ -42642,6 +42678,11 @@ begin
 end;
 {$ENDIF}
 
+function TNNetCrossAttention.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetCrossAttention.Compute();
 const
   // Minimum query SeqLen to offload to OpenCL; below this the kernel launch +
@@ -42659,6 +42700,8 @@ begin
   {$IFDEF OpenCL}
   if Assigned(FPrevLayer) then FPrevLayer.ForceOutputOnRAM();
   if Assigned(FKVLayer) then FKVLayer.ForceOutputOnRAM();
+  // Both paths below write the whole host output.
+  MarkOutputWrittenOnRAM();
   {$ENDIF}
   {$IFDEF OpenCL}
   // Offload to the device when OpenCL is enabled and the query sequence is long
@@ -94935,6 +94978,11 @@ begin
 end;
 {$ENDIF}
 
+function TNNetFiLM.CanShareHostOutput(): boolean;
+begin
+  Result := not FIsTrainable;
+end;
+
 procedure TNNetFiLM.Compute();
 var
   MaxOutputX: integer;
@@ -118988,14 +119036,17 @@ begin
     FOutput.ReSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
     SetOutputErrorSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
   end;
-  SetLength(FMaxPosX, 0);
-  SetLength(FMaxPosY, 0);
 end;
 
 { TNNetDeMaxPool }
 function TNNetDeMaxPool.CalcOutputSize(pInputSize: integer): integer;
 begin
   Result := pInputSize * FPoolSize;
+end;
+
+function TNNetDeMaxPool.UsesMaxPositions(): boolean;
+begin
+  Result := false;
 end;
 
 constructor TNNetDeMaxPool.Create(pPoolSize: integer; pSpacing: integer = 0;
@@ -123230,8 +123281,11 @@ begin
 
   FOutput.ReSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
   SetOutputErrorSize(FOutputSizeX, FOutputSizeY, FOutputSizeD);
-  SetLength(FMaxPosX, FOutput.Size);
-  SetLength(FMaxPosY, FOutput.Size);
+  if UsesMaxPositions() then
+  begin
+    SetLength(FMaxPosX, FOutput.Size);
+    SetLength(FMaxPosY, FOutput.Size);
+  end;
   if ((FStride = FPoolSize) and (FPadding = 0)) then
   begin
     MaxInputDivPool := Max(pPrevLayer.Output.SizeX, pPrevLayer.Output.SizeY) + 1;
@@ -123243,6 +123297,11 @@ begin
   {$IFDEF OpenCL}
   FShouldOpenCL := (Int64(FOutput.Size) >= cNeuralOpenCLMinWork);
   {$ENDIF}
+end;
+
+function TNNetPoolBase.UsesMaxPositions(): boolean;
+begin
+  Result := true;
 end;
 
 function TNNetPoolBase.CalcOutputSize(pInputSize: integer): integer;
@@ -155247,7 +155306,8 @@ begin
     Result := false;
     exit;
   end;
-  if FOutputOnOpenCL and not(FOutputOnRAM) then
+  // No host storage (TNNet.ReleaseHostOutputs freed it): nothing reads it.
+  if FOutputOnOpenCL and not(FOutputOnRAM) and FOutput.HasData() then
   begin
     MoveOutputToRAM();
   end;

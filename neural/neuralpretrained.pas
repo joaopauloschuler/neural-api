@@ -111530,7 +111530,7 @@ begin
     EncoderConfig := FVaeEncoderConfig;
     EncoderConfig.LatentGrid := VaeGrid;
     Net := BuildVaeEncoderFromSafeTensorsEx(VaeWeightsFile, EncoderConfig,
-      {pTrainable=}false);
+      {pTrainable=}false, DefaultShareHostOutputs());
     try
       PrepareComponent(Net, {IsUNet=}false);
       MarigoldEncodePadded(Net, Padded, ImageLatent);

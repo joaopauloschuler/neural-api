@@ -24,6 +24,9 @@ type
     // ShareDataPrefixWith: a volume viewing the prefix of larger storage reads
     // and writes only its Size elements; ReSize/UnshareData detach it.
     procedure TestVolumeSharePrefixView;
+    // AllocateData's storage behaves as a SetLength array (length, writes,
+    // resizing, a second reference) and is poisoned when asked.
+    procedure TestVolumeAllocateDataArray;
     // ReSize after ReleaseData: a new shape of the same element count gets
     // storage; ReSizeWithoutData keeps only the shape.
     procedure TestVolumeResizeAfterReleaseData;
@@ -449,6 +452,48 @@ begin
     AssertEquals('After resize total size should be 1500', 1500, V.Size);
   finally
     V.Free;
+  end;
+end;
+
+procedure TTestNeuralVolume.TestVolumeAllocateDataArray;
+var
+  Storage: TNNetVolume;
+  Second: TNeuralFloatDynArr;
+  ElementPos: integer;
+  WasPoisoned: boolean;
+begin
+  Storage := TNNetVolume.Create(4, 3, 2);
+  WasPoisoned := NeuralPoisonAllocatedData;
+  try
+    Storage.AllocateData(1000);
+    AssertEquals('length', 1000, Length(Storage.FData));
+    AssertEquals('high', 999, High(Storage.FData));
+    AssertTrue('DataPtr', Storage.DataPtr = @Storage.FData[0]);
+    for ElementPos := 0 to 999 do Storage.FData[ElementPos] := ElementPos * 0.5;
+    for ElementPos := 0 to 999 do
+      AssertEquals('read back', ElementPos * 0.5, Storage.FData[ElementPos], 0);
+    Second := Storage.FData;
+    Second[0] := -1;
+    AssertEquals('a second reference shares', -1, Storage.FData[0], 0);
+    Storage.ReleaseData();
+    AssertEquals('the second reference keeps the data', 999 * 0.5, Second[999], 0);
+    SetLength(Second, 1500);
+    AssertEquals('grown length', 1500, Length(Second));
+    AssertEquals('grown keeps', 998 * 0.5, Second[998], 0);
+    AssertEquals('grown zeroes', 0, Second[1499], 0);
+    SetLength(Second, 10);
+    AssertEquals('shrunk length', 10, Length(Second));
+    AssertEquals('shrunk keeps', 9 * 0.5, Second[9], 0);
+    Second := nil;
+    NeuralPoisonAllocatedData := true;
+    Storage.AllocateData(50);
+    {$IFDEF FPC}
+    for ElementPos := 0 to 49 do
+      AssertTrue('poisoned', IsNan(Storage.FData[ElementPos]));
+    {$ENDIF}
+  finally
+    NeuralPoisonAllocatedData := WasPoisoned;
+    Storage.Free;
   end;
 end;
 
