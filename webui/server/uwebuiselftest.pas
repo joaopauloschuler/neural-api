@@ -46,7 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  neuralthread,
+  uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -12194,10 +12194,14 @@ function RunWebUISelfTest(): integer;
   // one epoch and before the first, the trained entry's rules, a restart;
   // then POST /api/classify with the trained classifiers.
   procedure ClassifierTrainingChecks(const ClientDir: string);
+  const
+    // A tiny network built by hand: the "Colour late stop" training's.
+    csHandBuiltLayers = '[{"kind": "convolution", "filters": 4}, {"kind":' +
+      ' "max_pool", "size": 4}, {"kind": "fully_connected", "units": 8}]';
   var
     TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
       FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
-      LateId: string;
+      LateId, ContinuedId, ChainId: string;
     Store: TWebUIDatasetStore;
     Uploads: TWebUIUploadStore;
     Catalogue, Restarted: TWebUICheckpointCatalogue;
@@ -12308,6 +12312,567 @@ function RunWebUISelfTest(): integer;
         Stream.Free;
         Writer.Free;
         Image.Free;
+      end;
+    end;
+
+    // True when Layers (a check's report) gives NN's sizes and weights: item k
+    // is layer k; the last item the last layer with its fully connected weights.
+    function IsAsLibrary(Layers: TJSONArray; NN: TNNet): boolean;
+    var
+      ItemPos: integer;
+      Item, Output: TJSONObject;
+      Layer: TNNetLayer;
+      Weights: int64;
+    begin
+      Result := (Layers <> nil) and (Layers.Count = NN.Layers.Count - 1);
+      if not Result then exit;
+      for ItemPos := 0 to Layers.Count - 1 do
+      begin
+        Item := Layers.Objects[ItemPos];
+        Layer := NN.Layers[ItemPos];
+        Weights := Layer.CountWeights();
+        if ItemPos = Layers.Count - 1 then Layer := NN.GetLastLayer();
+        Output := Item.Objects['output'];
+        if (Item.Get('position', -1) <> ItemPos) or
+          (Output.Get('width', 0) <> Layer.Output.SizeX) or
+          (Output.Get('height', 0) <> Layer.Output.SizeY) or
+          (Output.Get('depth', 0) <> Layer.Output.Depth) or
+          (Item.Get('weights', int64(-1)) <> Weights) then Result := false;
+      end;
+    end;
+
+    // POST /api/networks/check of Body; Reply keeps the answer. "<status>
+    // <error.code>" of a refusal, else "<error.code> <position>" or "valid".
+    function CheckAnswer(const Body: string): string;
+    var
+      Network: TJSONObject;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUINetworkCheckPath, Body));
+      Result := IntToStr(Server.Code);
+      if Reply = nil then exit;
+      if Reply.Find('error') is TJSONObject then
+        Exit(Result + ' ' + Reply.Objects['error'].Get('code', ''));
+      if not (Reply.Find('network') is TJSONObject) then exit;
+      Network := Reply.Objects['network'];
+      if Network.Find('error') is TJSONObject then
+        Result := Network.Objects['error'].Get('code', '') + ' ' +
+          Network.Objects['error'].Elements['position'].AsJSON
+      else if Network.Get('is_valid', false) then Result := 'valid';
+    end;
+
+    // GET /api/networks and POST /api/networks/check: the vocabulary, a list
+    // and the ready-made stack against the library's own layers, the refusals.
+    procedure NetworkChecks();
+    var
+      ReadyLayers: TJSONArray;
+      Direct, Built: TNNet;
+      Specs: TWebUILayerSpecArray;
+      NetworkError: TWebUINetworkError;
+      LayerList, CheckText: string;
+      LayerPos: integer;
+      IsBuilt: boolean;
+      ElapsedMs: QWord;
+    begin
+      ReadyLayers := nil;
+      Reply := ParseJSONObject(Server.Call('GET', csWebUINetworksPath, ''));
+      if (Reply <> nil) and (Reply.Find('starting_stacks') is TJSONArray) and
+        (Reply.Arrays['starting_stacks'].Count > 0) then
+        ReadyLayers := TJSONArray(Reply.Arrays['starting_stacks'].Objects[0].
+          Arrays['layers'].Clone);
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Arrays['kinds'].Count = 6) and
+        (Reply.Objects['limits'].Get('layers_max', 0) = csWebUIMaxNetworkLayers) and
+        (Reply.Arrays['starting_stacks'].Objects[0].Get('id', '') = 'ready_made')
+        and (ReadyLayers <> nil) and (ReadyLayers.Count = 11), 'networks: GET' +
+        ' /api/networks gives the 6 kinds, the limits and the ready-made stack');
+      Direct := TNNet.Create();
+      try
+        // Every kind, defaults among them, for 3 categories.
+        CheckText := CheckAnswer('{"categories": 3, "layers": [{"kind":' +
+          ' "convolution", "filters": 8}, {"kind": "max_pool"}, {"kind":' +
+          ' "normalisation", "method": "per_channel"}, {"kind": "average_pool",' +
+          ' "size": 2}, {"kind": "dropout", "percent": 25}, {"kind":' +
+          ' "fully_connected", "units": 16, "activation": "linear"}]}');
+        Direct.AddLayer([TNNetInput.Create(64, 64, 3),
+          TNNetConvolutionReLU.Create(8, 3, 1, 1), TNNetMaxPool.Create(2),
+          TNNetChannelStdNormalization.Create(), TNNetAvgPool.Create(2),
+          TNNetDropout.Create(0.25), TNNetFullConnectLinear.Create(16),
+          TNNetFullConnectLinear.Create(3), TNNetSoftMax.Create(1)]);
+        Check((CheckText = 'valid') and IsAsLibrary(Reply.Objects['network'].
+          Arrays['layers'], Direct) and (Reply.Objects['network'].Get(
+          'total_weights', int64(0)) = Direct.CountWeights()), 'networks: a list' +
+          ' of every kind gives the sizes and weight counts of the same layers' +
+          ' built by the library: ' + CheckText);
+      finally
+        Direct.Free;
+      end;
+      // The ready-made stack through the list's words, for the dataset's 2.
+      Direct := THistoricalNets.Create();
+      Built := TNNet.Create();
+      try
+        THistoricalNets(Direct).AddSimpleImageClassifier(64, 2);
+        CheckText := 'no stack';
+        if ReadyLayers <> nil then
+          CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": ' +
+            ReadyLayers.AsJSON + '}');
+        IsBuilt := BuildClassifierNetwork(Built, ReadyMadeLayerSpecs(), 2, nil,
+          NetworkError);
+        Check((CheckText = 'valid') and IsAsLibrary(Reply.Objects['network'].
+          Arrays['layers'], Direct) and (Reply.Objects['network'].Get(
+          'total_weights', int64(0)) = Direct.CountWeights()) and IsBuilt and
+          (Built.SaveStructureToString() = Direct.SaveStructureToString()),
+          Format('networks: the ready-made stack in the list''s words gives the' +
+          ' sizes, weights and structure of AddSimpleImageClassifier (check %d' +
+          ' ms): %s', [Reply.Objects['network'].Get('check_ms', -1),
+          CheckText]));
+      finally
+        Built.Free;
+        Direct.Free;
+      end;
+      // A large allowed network: about 4.6 million weights.
+      CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": [' +
+        '{"kind": "convolution", "filters": 128}, {"kind": "convolution",' +
+        ' "filters": 128}, {"kind": "max_pool"}, {"kind": "convolution",' +
+        ' "filters": 256}, {"kind": "convolution", "filters": 256}, {"kind":' +
+        ' "max_pool"}, {"kind": "convolution", "filters": 512}, {"kind":' +
+        ' "convolution", "filters": 512}, {"kind": "max_pool"}]}');
+      Check((CheckText = 'valid') and (Reply.Objects['network'].Get(
+        'total_weights', int64(0)) > 4000000), Format('networks: a large allowed' +
+        ' network (%d weights) is built in %d ms', [Reply.Objects['network'].Get(
+        'total_weights', int64(0)), Reply.Objects['network'].Get('check_ms', -1)]));
+      // Refusals: of the request (status and code), of a layer (code, position).
+      LayerList := '';
+      for LayerPos := 1 to csWebUIMaxNetworkLayers + 1 do
+        LayerList := LayerList + ', {"kind": "dropout"}';
+      CheckText := CheckAnswer('{"layers": [{"kind": "lstm"}]}') + ',' +
+        CheckAnswer('{"layers": [{"kind": "max_pool", "stride": 2}]}') + ',' +
+        CheckAnswer('{"layers": [{"kind": "convolution", "filters": 2.5}]}') +
+        ',' + CheckAnswer('{"layers": [{"kind": "convolution", "size": 3,' +
+        ' "padding": 3}]}') + ',' + CheckAnswer('{"layers": [{"kind":' +
+        ' "dropout", "percent": 30}]}') + ',' + CheckAnswer('{"layers":' +
+        ' [{"kind": "fully_connected", "activation": "tanh"}]}') + ',' +
+        CheckAnswer('{"layers": [3]}') + ',' + CheckAnswer('{"layers": [' +
+        Copy(LayerList, 3, MaxInt) + ']}') + ',' + CheckAnswer('{"layers": 5}') +
+        ',' + CheckAnswer('{"layers": [], "x": 1}') + ',' + CheckAnswer(
+        '{"layers": [{"kind": {"a": 1}}]}') + ',' + CheckAnswer('{"layers": [],' +
+        ' "categories": 1}') + ',' + CheckAnswer('{"layers": [], "dataset":' +
+        ' "nope"}') + ',' + CheckAnswer('{"layers": [{"kind": "max_pool",' +
+        ' "size": 8}, {"kind": "max_pool", "size": 8}, {"kind": "max_pool"}]}') +
+        ',' + CheckAnswer('{"layers": [{"kind": "convolution", "filters": 512},' +
+        ' {"kind": "convolution", "filters": 512}]}');
+      Check(CheckText = 'unknown_kind 1,unknown_setting 1,setting_invalid 1,' +
+        'setting_invalid 1,setting_invalid 1,setting_invalid 1,layer_invalid 1,' +
+        'too_many_layers null,400 layers_invalid,400 unknown_field,400' +
+        ' too_deep,400 categories_out_of_range,404 dataset_not_found,' +
+        'picture_too_small 3,layer_too_large 2', 'networks: refusals (unknown' +
+        ' kind and setting, a fraction, padding of the filter size, a dropout' +
+        ' percentage and an activation not offered, a layer not an object, 33' +
+        ' layers, no list, an unknown field, nesting, 1 category, an unknown' +
+        ' dataset, a picture that vanishes, a convolution too large): ' +
+        CheckText);
+      CheckAnswer('{"layers": [{"kind": "max_pool", "size": 8}, {"kind":' +
+        ' "max_pool", "size": 8}, {"kind": "max_pool"}]}');
+      Check(Reply.Objects['network'].Objects['error'].Get('message', '') =
+        'Layer 3 (max pool): the picture reaching it is 1 x 1, smaller than its' +
+        ' size 2, so it would not do its work. Remove it, make its size' +
+        ' smaller, or keep more of the picture in the layers before it.', 'networks: the first error is a sentence' +
+        ' naming the layer by its position and kind: ' + Reply.AsJSON);
+      // 6.1 billion weights asked: refused before anything is made for it.
+      StartTick := GetTickCount64();
+      CheckText := CheckAnswer('{"layers": [{"kind": "convolution", "filters":' +
+        ' 512, "size": 11, "padding": 0}, {"kind": "fully_connected", "units":' +
+        ' 4096}]}');
+      ElapsedMs := GetTickCount64() - StartTick;
+      Check((CheckText = 'too_many_weights 2') and (ElapsedMs < 1000) and
+        (Reply.Objects['network'].Arrays['layers'].Count = 2), Format('networks:' +
+        ' a layer of too many weights is refused in %d ms, before it is made: %s',
+        [ElapsedMs, CheckText]));
+      // Lists that hold too many values, refused before they are built whole:
+      // a wide 1 x 1 convolution with 31 dropouts, and 31 growing convolutions.
+      LayerList := '';
+      for LayerPos := 1 to csWebUIMaxNetworkLayers - 1 do
+        LayerList := LayerList + ', {"kind": "dropout"}';
+      StartTick := GetTickCount64();
+      CheckText := CheckAnswer('{"categories": 2, "layers": [{"kind":' +
+        ' "convolution", "filters": 512, "size": 1, "padding": 0}' + LayerList +
+        ']}');
+      ElapsedMs := GetTickCount64() - StartTick;
+      LayerList := '';
+      for LayerPos := 1 to csWebUIMaxNetworkLayers - 1 do
+        LayerList := LayerList + ', {"kind": "convolution", "filters": 1,' +
+          ' "size": 11, "padding": 10}';
+      StartTick := GetTickCount64();
+      CheckText := CheckText + ' (' + IntToStr(ElapsedMs) + ' ms), ' +
+        CheckAnswer('{"categories": 2, "layers": [' + Copy(LayerList, 3,
+        MaxInt) + ']}');
+      ElapsedMs := Max(ElapsedMs, GetTickCount64() - StartTick);
+      CheckText := CheckText + ' (' + IntToStr(GetTickCount64() - StartTick) +
+        ' ms)';
+      Check((Pos('network_too_large ', CheckText) = 1) and
+        (Pos('), network_too_large ', CheckText) > 0) and
+        (Pos(' null', CheckText) = 0) and (Pos('too_large 1 ', CheckText) = 0)
+        and (ElapsedMs < 1000), 'networks: a list holding too many values (a' +
+        ' 512-wide 1 x 1 convolution and 31 dropouts; 31 convolutions growing' +
+        ' the picture) is refused quickly at a named layer: ' + CheckText);
+      Specs := nil;
+      Check(ReadNetworkLayers(ReadyLayers, Specs, NetworkError) and
+        (LayerSpecsJSON(Specs).AsJSON = ReadyLayers.AsJSON), 'networks: the' +
+        ' ready-made stack reads back as the same list');
+      Check(Train(', "batch_size": 4, "layers": [{"kind": "lstm"}]') + ',' +
+        Train(', "batch_size": 4, "layers": [{"kind": "convolution", "filters":' +
+        ' 512, "size": 11, "padding": 0}, {"kind": "fully_connected", "units":' +
+        ' 4096}]') = '400 unknown_kind,400 too_many_weights', 'classifiers: a' +
+        ' training refuses the lists the check refuses');
+      FreeAndNil(Reply);
+      ReadyLayers.Free;
+    end;
+
+    // The training record and result of the classifier LateId, trained with
+    // csHandBuiltLayers, hold that list with its defaults filled in.
+    procedure HandBuiltRecordCheck(const ClassifierId: string;
+      TrainingResult: TJSONObject);
+    var
+      Root: TJSONData;
+      Request: TJSONData;
+      Specs: TWebUILayerSpecArray;
+      NetworkError: TWebUINetworkError;
+      Expected: TJSONArray;
+      RecordName: string;
+    begin
+      RecordName := ClassifiersDir + Catalogue.FindById(ClassifierId).Sources[0].
+        TrainedFolderName + PathDelim + csWebUIClassifierRecordFile;
+      Root := nil;
+      Request := GetJSON(csHandBuiltLayers);
+      Expected := nil;
+      try
+        ReadNetworkLayers(Request, Specs, NetworkError);
+        Expected := LayerSpecsJSON(Specs);
+        try
+          Root := uwebuioutputs.ReadJSONFile(RecordName);
+        except
+          on E: Exception do Root := nil;
+        end;
+        Check((Root is TJSONObject) and (TJSONObject(Root).Find('network') is
+          TJSONObject) and (TJSONObject(Root).Objects['network'].Get('kind', '') =
+          'own') and (TJSONObject(Root).Objects['network'].Arrays['layers'].AsJSON
+          = Expected.AsJSON) and (Expected.Objects[0].Get('padding', -1) = 1) and
+          (TrainingResult.Objects['network'].Arrays['layers'].AsJSON =
+          Expected.AsJSON),
+          'classifiers: a training with a hand-built list keeps it, defaults' +
+          ' filled in, in training.json and the job result: ' + Expected.AsJSON);
+      finally
+        Expected.Free;
+        Request.Free;
+        Root.Free;
+      end;
+    end;
+
+    // "name size md5;" of each file of Folder, in name order.
+    function FolderFingerprint(const Folder: string): string;
+    var
+      Names: TStringList;
+      NamePos: integer;
+    begin
+      Result := '';
+      Names := TStringList.Create;
+      try
+        Names.Delimiter := ',';
+        Names.StrictDelimiter := true;
+        Names.DelimitedText := FolderNames(Folder);
+        for NamePos := 0 to Names.Count - 1 do
+          Result := Result + Format('%s %d %s;', [Names[NamePos],
+            HubLocalFileSize(Folder + PathDelim + Names[NamePos]),
+            MD5Print(MD5File(Folder + PathDelim + Names[NamePos]))]);
+      finally
+        Names.Free;
+      end;
+    end;
+
+    // A ready dataset Name of CategoryNames, 2 training pictures each; its id.
+    function SmallDataset(const Name: string;
+      const CategoryNames: array of string): string;
+    var
+      SmallCategoryPos, SmallPicturePos: integer;
+    begin
+      Result := Store.CreateDataset(Name, CategoryNames,
+        csWebUIDatasetSourceFolder, '').Id;
+      for SmallCategoryPos := 0 to High(CategoryNames) do
+        for SmallPicturePos := 1 to 2 do
+          Store.AddPicture(Result, SmallCategoryPos, wdpTraining, Picture);
+      Store.Finish(Result, 3);
+    end;
+
+    // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
+    // more epoch: refusals, the matching filters, the new model and its record,
+    // the old files unchanged; ContinuedId is the new model.
+    procedure ContinueChecks();
+    var
+      OtherNamesId, ThreeId, OldFolder, NewFolder, OldPrint, Refusals,
+        Body, Phases, JobText: string;
+      Matches: array[0..2] of string;
+      OldRecord, NewRecord: TJSONData;
+      Facts, Info: TJSONObject;
+      NewEpochs, Stretches: TJSONArray;
+      IsDone, IsRight: boolean;
+      RecordName, SavedRecord: string;
+      Edited: TJSONObject;
+      ChainEpochs: TJSONArray;
+
+      // RecordName's text, or Text written as RecordName.
+      function RecordText(): string;
+      var
+        Lines: TStringList;
+      begin
+        Lines := TStringList.Create;
+        try
+          Lines.LoadFromFile(RecordName);
+          Result := Lines.Text;
+        finally
+          Lines.Free;
+        end;
+      end;
+
+      procedure WriteRecord(const Text: string);
+      var
+        Lines: TStringList;
+      begin
+        Lines := TStringList.Create;
+        try
+          Lines.Text := Text;
+          Lines.SaveToFile(RecordName);
+        finally
+          Lines.Free;
+        end;
+      end;
+
+      // SavedRecord with epochs_done and best_epoch set.
+      procedure WriteEpochs(EpochsDone, BestEpoch: int64);
+      begin
+        Edited := TJSONObject(GetJSON(SavedRecord));
+        try
+          Edited.Int64s['epochs_done'] := EpochsDone;
+          Edited.Int64s['best_epoch'] := BestEpoch;
+          WriteRecord(Edited.FormatJSON());
+        finally
+          FreeAndNil(Edited);
+        end;
+      end;
+
+      function Continuing(const DatasetId, Fields: string): string;
+      begin
+        Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '", "start_from": ' + Fields + '}');
+      end;
+
+      // The ids of the items of the GET answer's list Field, joined by ','.
+      function ListedIds(const Query, Field: string): string;
+      var
+        Items: TJSONArray;
+        ItemPos: integer;
+      begin
+        Result := '';
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+          '?' + Query, ''));
+        if (Reply = nil) or not (Reply.Find(Field) is TJSONArray) then
+          Exit(IntToStr(Server.Code));
+        Items := Reply.Arrays[Field];
+        for ItemPos := 0 to Items.Count - 1 do
+          Result := Result + Items.Objects[ItemPos].Get('id', '') + ',';
+      end;
+
+    begin
+      OldRecord := nil;
+      NewRecord := nil;
+      try
+        OldFolder := ClassifiersDir + Catalogue.FindById(LateId).Sources[0].
+          TrainedFolderName;
+        OldPrint := FolderFingerprint(OldFolder);
+        OtherNamesId := SmallDataset('Other names', ['red', 'green']);
+        ThreeId := SmallDataset('Three', ['red', 'blue', 'green']);
+        Refusals := Continuing(Id, '"' + LateId + '", "layers": ' +
+          csHandBuiltLayers) + ',' + Continuing(Id, '5') + ',' +
+          Continuing(Id, '"nope"') + ',' + Continuing(Id, '"fake-c"') + ',' +
+          Continuing(OtherNamesId, '"' + LateId + '"') + ',' +
+          Continuing(ThreeId, '"' + LateId + '"');
+        Check(Refusals = '400 layers_with_start_from,400 start_from_invalid,404' +
+          ' start_from_not_found,400 start_from_not_classifier,400' +
+          ' categories_differ,400 categories_differ', 'classifiers: continuing' +
+          ' refuses layers with start_from, a start that is not a text, a' +
+          ' missing id, a model that is not a trained classifier, other class' +
+          ' names and another class count: ' + Refusals);
+        Body := Server.Call('POST', csWebUIClassifierTrainingPath, '{"dataset":' +
+          ' "' + OtherNamesId + '", "start_from": "' + LateId + '"}');
+        Check(Pos('Class 2 of Colour late stop is \"blue\", but class 2 of' +
+          ' dataset Other names is \"green\".', Body) > 0, 'classifiers: other' +
+          ' class names are refused with the first difference: ' + Body);
+        Matches[0] := ListedIds('dataset=' + Id, 'starting_points');
+        Matches[1] := ListedIds('dataset=' + OtherNamesId, 'starting_points');
+        Matches[2] := ListedIds('start_from=' + LateId, 'datasets');
+        Check((Pos(LateId + ',', Matches[0]) = 1) and (Pos(EntryId + ',',
+          Matches[0]) > 0) and (Matches[1] = '') and (Matches[2] = Id + ','),
+          'classifiers: GET ?dataset= lists the models of the same classes,' +
+          ' newest first, none for other names; ?start_from= lists the dataset' +
+          ' of the same classes only: ' + Matches[0] + ' / ' + Matches[1] + ' / ' +
+          Matches[2]);
+        FreeAndNil(Reply);
+
+        // 1 more epoch: the fit's own epoch counter numbers it 2 only when it
+        // got InitialEpoch 1.
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          Id + '", "name": "Colour more", "start_from": "' + LateId + '",' +
+          ' "epochs": 1, "batch_size": 4}');
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        JobText := '';
+        if Server.JobObject <> nil then JobText := Server.JobObject.AsJSON;
+        ContinuedId := '';
+        if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+          ContinuedId := Outcome.Objects['classifier'].Get('id', '');
+        Check((ContinuedId <> '') and
+          (Outcome.Find('start_from') is TJSONObject) and
+          (Outcome.Find('network') is TJSONObject) and (ContinuedId <> LateId) and
+          (Outcome.Get('epoch_count', 0) = 2) and
+          (Outcome.Arrays['epochs'].Count = 2) and
+          (Outcome.Arrays['epochs'].Objects[0].Get('epoch', 0) = 1) and
+          (Outcome.Arrays['epochs'].Objects[1].Get('epoch', 0) = 2) and
+          (Outcome.Objects['start_from'].Get('id', '') = LateId) and
+          (Outcome.Objects['start_from'].Get('epochs', 0) = 1) and
+          (Outcome.Objects['network'].Get('kind', '') = 'own') and
+          (Pos('Continued "Colour late stop" (1 epoch) with 1 more epoch.',
+          Outcome.Get('summary', '')) = 1), 'classifiers: continuing for 1' +
+          ' more epoch keeps a new model; the fit numbers its epoch 2 (InitialEpoch' +
+          ' 1), after the carried epoch 1: ' + JobText);
+        if ContinuedId = '' then exit;
+        NewFolder := ClassifiersDir + Catalogue.FindById(ContinuedId).Sources[0].
+          TrainedFolderName;
+        OldRecord := uwebuioutputs.ReadJSONFile(OldFolder + PathDelim +
+          csWebUIClassifierRecordFile);
+        NewRecord := uwebuioutputs.ReadJSONFile(NewFolder + PathDelim +
+          csWebUIClassifierRecordFile);
+        try
+          NewEpochs := TJSONObject(NewRecord).Arrays['epochs'];
+          Stretches := TJSONObject(NewRecord).Arrays['stretches'];
+          IsRight := (TJSONObject(NewRecord).Objects['start_from'].AsJSON =
+          '{ "id" : "' + LateId + '", "name" : "Colour late stop", "epochs" : 1 }')
+          and (TJSONObject(NewRecord).Get('epochs_done', 0) = 2) and
+          (NewEpochs.Count = 2) and (NewEpochs.Items[0].AsJSON =
+          TJSONObject(OldRecord).Arrays['epochs'].Items[0].AsJSON) and
+          (NewEpochs.Objects[1].Get('epoch', 0) = 2) and (Stretches.Count = 2) and
+          (Stretches.Objects[0].Get('first_epoch', 0) = 1) and
+          (Stretches.Objects[1].Get('first_epoch', 0) = 2) and
+          (Stretches.Objects[1].Objects['settings'].Get('epochs', 0) = 1) and
+          (TJSONObject(NewRecord).Objects['network'].AsJSON =
+          TJSONObject(OldRecord).Objects['network'].AsJSON);
+        except
+          on E: Exception do IsRight := false;
+        end;
+        Check(IsRight and (FolderFingerprint(OldFolder) = OldPrint), 'classifiers: the' +
+          ' old model''s files are byte-identical, and the new record holds the' +
+          ' start, epoch 1 carried then epoch 2, both stretches and the' +
+          ' network: ' + OldPrint + ' / ' + NewRecord.AsJSON);
+
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' +
+          ContinuedId, ''));
+        Facts := nil;
+        if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) and
+          (Reply.Objects['checkpoint'].Find('classifier') is TJSONObject) then
+          Facts := Reply.Objects['checkpoint'].Objects['classifier'];
+        Check((Facts <> nil) and (Facts.Get('epochs_done', 0) = 2) and
+          (Facts.Find('network') is TJSONObject) and
+          (Facts.Find('start_from') is TJSONObject) and
+          (Facts.Objects['network'].AsJSON = '{ "kind" : "own", "layer_count" : 3 }')
+          and (Facts.Objects['start_from'].Get('id', '') = LateId) and
+          (Facts.Objects['start_from'].Get('epochs', 0) = 1), 'classifiers: the' +
+          ' detail of a continued model gives its network and its start');
+        FreeAndNil(Reply);
+
+        JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + ContinuedId +
+          '", "upload": "' + Server.PostUpload(ColourPng(1)) + '"}');
+        IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+          (Server.OutputOfJob() <> nil);
+        Phases := '';
+        if Server.JobObject <> nil then Phases := Server.JobObject.AsJSON;
+        Info := nil;
+        if IsDone then Info := Server.OutputOfJob().Objects['info'];
+        Check(IsDone and (Info.Get('category_count', 0) = 2) and
+          (Info.Arrays['categories'].Count = 2), 'classifiers: Classify loads' +
+          ' the continued model and answers with its 2 classes: ' + Phases);
+        JobId := Server.Submit('/api/unload', '');
+        Server.WaitJob(JobId, 'done', 10000);
+
+        // A chain, whose saved network is not its last epoch's: the record of
+        // ContinuedId says 3 epochs, best 2 (written here, not learned).
+        RecordName := NewFolder + PathDelim + csWebUIClassifierRecordFile;
+        SavedRecord := RecordText();
+        Edited := TJSONObject(GetJSON(SavedRecord));
+        try
+          Edited.Integers['epochs_done'] := 3;
+          Edited.Integers['best_epoch'] := 2;
+          Edited.Arrays['epochs'].Add(Edited.Arrays['epochs'].Items[1].Clone);
+          Edited.Arrays['epochs'].Objects[2].Integers['epoch'] := 3;
+          Edited.Arrays['stretches'].Objects[1].Integers['epoch_count'] := 2;
+          WriteRecord(Edited.FormatJSON());
+        finally
+          FreeAndNil(Edited);
+        end;
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          Id + '", "name": "Colour chain", "start_from": "' + ContinuedId + '",' +
+          ' "epochs": 1, "batch_size": 4}');
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        JobText := '';
+        if Server.JobObject <> nil then JobText := Server.JobObject.AsJSON;
+        ChainId := '';
+        if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+          ChainId := Outcome.Objects['classifier'].Get('id', '');
+        IsRight := false;
+        if ChainId <> '' then
+        try
+          FreeAndNil(NewRecord);
+          NewRecord := uwebuioutputs.ReadJSONFile(ClassifiersDir +
+            Catalogue.FindById(ChainId).Sources[0].TrainedFolderName + PathDelim +
+            csWebUIClassifierRecordFile);
+          ChainEpochs := TJSONObject(NewRecord).Arrays['epochs'];
+          Stretches := TJSONObject(NewRecord).Arrays['stretches'];
+          IsRight := (Outcome.Objects['start_from'].Get('epochs', 0) = 2) and
+            (ChainEpochs.Count = 3) and
+            (ChainEpochs.Objects[1].Get('epoch', 0) = 2) and
+            (ChainEpochs.Objects[2].Get('epoch', 0) = 3) and
+            (Stretches.Count = 3) and
+            (Stretches.Objects[1].Get('epoch_count', 0) = 1) and
+            (Stretches.Objects[2].Get('first_epoch', 0) = 3) and
+            (TJSONObject(NewRecord).Get('epochs_done', 0) = 3);
+        except
+          on E: Exception do IsRight := false;
+        end;
+        Check(IsRight, 'classifiers: a chain goes on from the saved network''s' +
+          ' epoch (best 2 of 3): the first new epoch is 3, the carried list and' +
+          ' stretches end at epoch 2: ' + JobText);
+        // A huge epochs_done is refused as a record; a chain past its cap in words.
+        WriteEpochs(2147483600, 2);
+        Body := Server.Call('POST', csWebUIClassifierTrainingPath, '{"dataset":' +
+          ' "' + Id + '", "start_from": "' + ContinuedId + '", "epochs": 1}');
+        Refusals := IntToStr(Server.Code);
+        WriteEpochs(csWebUIClassifierMaxChainEpochs, 4990);
+        Phases := Server.Call('POST', csWebUIClassifierTrainingPath, '{"dataset":' +
+          ' "' + Id + '", "start_from": "' + ContinuedId + '", "epochs": 11,' +
+          ' "batch_size": 4}');
+        WriteRecord(SavedRecord);
+        Check((Refusals = '409') and (Pos('start_from_unusable', Body) > 0) and
+          (Pos('epochs_done', Body) > 0) and (Pos('epochs_beyond_chain', Phases) >
+          0) and (Pos('goes on from its epoch 4990, and a model trains at most' +
+          ' 5000 epochs in all, so it can take 10 more.', Phases) > 0),
+          'classifiers: a record with a huge epochs_done is refused, and a chain' +
+          ' past 5000 epochs says how many more it can take: ' + Body + ' / ' +
+          Phases);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + OtherNamesId, '');
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + ThreeId, '');
+      finally
+        NewRecord.Free;
+        OldRecord.Free;
       end;
     end;
 
@@ -12571,6 +13136,7 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
         Store, DataDir));
+      Server.Handler.AddFeature(TWebUINetworksFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
         Server.Store, Uploads));
@@ -12593,6 +13159,7 @@ function RunWebUISelfTest(): integer;
         ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
         ' with its own rate, momentum only for SGD) and the input side');
       FreeAndNil(Reply);
+      NetworkChecks();
 
       // Refusals, each with its code; one sentence in full.
       Answer := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
@@ -12733,7 +13300,8 @@ function RunWebUISelfTest(): integer;
 
       // Stop after the first epoch keeps that epoch's network.
       JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
-        '", "epochs": 5, "batch_size": 4, "optimizer": "sgd"}');
+        '", "epochs": 5, "batch_size": 4, "optimizer": "sgd", "layers": ' +
+        csHandBuiltLayers + '}');
       if WaitEpochs(1) then
         Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
       Server.WaitJob(JobId, 'cancelled', 60000);
@@ -12749,8 +13317,10 @@ function RunWebUISelfTest(): integer;
         ' epoch and says so: ' + Outcome.Get('summary', ''));
 
       // A Stop once the last epoch ended is too late: the job is done.
+      // ... with a network built by hand; the classify checks load it.
       JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
-        '", "name": "Colour late stop", "epochs": 1, "batch_size": 4}');
+        '", "name": "Colour late stop", "epochs": 1, "batch_size": 4,' +
+        ' "layers": ' + csHandBuiltLayers + '}');
       if WaitEpochs(1) then
         Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
       Server.WaitJob(JobId, 'done', 60000);
@@ -12764,15 +13334,40 @@ function RunWebUISelfTest(): integer;
       LateId := '';
       if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
         LateId := Outcome.Objects['classifier'].Get('id', '');
+      if LateId <> '' then HandBuiltRecordCheck(LateId, Outcome);
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
+      ContinuedId := '';
+      ChainId := '';
+      if LateId <> '' then ContinueChecks();
       if LateId <> '' then
       begin
         Feature := TWebUICheckpointFeature.Create(Catalogue);
         Feature.Handler := Server.Handler;
         Feature.RemoveAddedEntry(LateId, false, FreedBytes, Status, ErrorCode,
           ErrorText);
+        // The record is self-contained: its start deleted, it still lists and
+        // is offered to train more.
+        if ContinuedId <> '' then
+        begin
+          Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' +
+            ContinuedId, ''));
+          Answer := Server.Call('GET', csWebUIClassifierTrainingPath +
+            '?start_from=' + ContinuedId, '');
+          Check((Catalogue.FindById(LateId) = nil) and (Reply <> nil) and
+            (Reply.Objects['checkpoint'].Get('state', '') = 'on_disk') and
+            (Reply.Objects['checkpoint'].Find('classifier') is TJSONObject) and
+            (Server.Code = 200) and (Pos('"id" : "' + Id + '"', Answer) > 0),
+            'classifiers: a continued model whose start was deleted still lists' +
+            ' and is offered its dataset: ' + Answer);
+          FreeAndNil(Reply);
+          Feature.RemoveAddedEntry(ContinuedId, false, FreedBytes, Status,
+            ErrorCode, ErrorText);
+          if ChainId <> '' then
+            Feature.RemoveAddedEntry(ChainId, false, FreedBytes, Status,
+              ErrorCode, ErrorText);
+        end;
         FreeAndNil(Feature);
       end;
 

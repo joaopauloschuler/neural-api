@@ -729,7 +729,8 @@
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3
-  // view, a classification to the Classify view of its model (docs/CLIENT.md "Classifiers").
+  // view, a classification to the Classify view of its model, a dataset's download to step 1
+  // (docs/CLIENT.md "Classifiers").
   function jobScreenHash(job) {
     var downloadHash = job.kind === 'download' && webui.checkpoints ? webui.checkpoints.downloadJobHash(job) : null;
     if (job.kind === 'training' && job.result && job.result.dataset) {
@@ -737,6 +738,9 @@
     }
     if (job.kind === 'classify' && job.result && job.result.checkpoint) {
       return '#classifiers/classify/' + encodeURIComponent(job.result.checkpoint.id);
+    }
+    if (job.kind === 'dataset_download') {
+      return '#classifiers/new/download/' + job.id;
     }
     return downloadHash || SCREEN_HASH_OF_KIND[job.kind] || '#home';
   }

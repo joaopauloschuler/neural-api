@@ -49,6 +49,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  uwebuinetworks,
   uwebuiselftest;
 
 // ---------------------------------------------------------------------------
@@ -232,6 +233,7 @@ begin
     Opt.TestHubEndpoint));
   Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
     DatasetStore, Opt.DataDir));
+  Handler.AddFeature(TWebUINetworksFeature.Create(DatasetStore));
   Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
     UploadStore));
   Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));

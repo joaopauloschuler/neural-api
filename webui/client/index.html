@@ -1518,7 +1518,7 @@
                 <tbody id="classifiers-dataset-list"></tbody>
               </table>
             </div>
-            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures.</p>
+            <p class="empty-hint" id="classifiers-datasets-empty" hidden>No datasets yet. Press "Train a new classifier" and choose a folder of pictures or a dataset from Hugging Face.</p>
             <p class="recent-note">Every dataset is kept on this computer until you delete it.</p>
           </section>
           <section class="classifiers-block" id="classifiers-trainings" aria-labelledby="classifiers-trainings-heading">
@@ -1550,14 +1550,23 @@
         <div id="classifiers-steps" hidden>
           <ol class="classifiers-steps" aria-label="Steps">
             <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
-            <li class="classifiers-step-later"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="visually-hidden"> (not available yet)</span></li>
+            <li id="classifiers-step-network"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="classifiers-step-note" id="classifiers-step-network-note"></span></li>
             <li id="classifiers-step-train"><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
           </ol>
-          <p class="form-text classifiers-steps-note">Step 2, a network of your own, comes in a later version of this program. Until then the program trains its ready-made network, so step 1 leads straight to step 3.</p>
         </div>
 
         <div id="classifiers-new" hidden>
           <div class="classifiers-pictures" id="classifiers-pictures" data-state="empty">
+            <fieldset class="classifiers-source" data-show-when="empty chosen hub">
+              <legend class="form-label">Where the pictures come from</legend>
+              <div class="classifiers-choice-cards">
+                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-folder" value="folder" checked>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span class="classifiers-choice-name">A folder of yours</span><span class="classifiers-choice-text">One folder inside it for each class</span></label>
+                <input type="radio" class="btn-check" name="classifiers-source" id="classifiers-source-hub" value="huggingface">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-source-hub"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg><span class="classifiers-choice-name">A dataset from Hugging Face</span><span class="classifiers-choice-text">A public picture dataset with a class column</span></label>
+              </div>
+            </fieldset>
+
             <div data-show-when="empty reading">
               <p class="form-label" id="classifiers-folder-label">Folder of pictures</p>
               <div class="file-choice-drop" id="classifiers-drop" role="group" aria-labelledby="classifiers-folder-label" aria-describedby="classifiers-folder-hint">
@@ -1609,6 +1618,89 @@
               </div>
             </div>
 
+            <div class="classifiers-hub" data-show-when="hub">
+              <form class="classifiers-hub-look-up" id="classifiers-hub-form" novalidate>
+                <label class="form-label" for="classifiers-hub-address">Dataset name or address</label>
+                <div class="classifiers-hub-address-row">
+                  <input type="text" class="form-control" id="classifiers-hub-address" autocomplete="off" spellcheck="false" placeholder="owner/name" aria-describedby="classifiers-hub-address-hint">
+                  <button type="submit" class="btn btn-outline-primary" id="classifiers-hub-look-up" aria-describedby="classifiers-hub-look-up-reason">Look it up</button>
+                </div>
+                <div class="form-text" id="classifiers-hub-address-hint">As owner/name, such as uoft-cs/cifar10, or the address of its page on huggingface.co. The program reads only public datasets, without an account.</div>
+                <div class="disabled-reason" id="classifiers-hub-look-up-reason"></div>
+              </form>
+              <p class="file-choice-status" id="classifiers-hub-status" role="status"></p>
+              <div class="alert alert-danger screen-error" id="classifiers-hub-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+                <div id="classifiers-hub-error-text"></div>
+              </div>
+              <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
+
+              <div id="classifiers-hub-facts" hidden>
+                <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
+                <p class="classifiers-found-summary" id="classifiers-hub-summary"></p>
+                <p class="result-note mb-1" id="classifiers-hub-licence"></p>
+                <p class="result-note" id="classifiers-hub-revision"></p>
+                <div class="classifiers-hub-choices">
+                  <div id="classifiers-hub-config-box" hidden>
+                    <label class="form-label" for="classifiers-hub-config">Config</label>
+                    <select class="form-select" id="classifiers-hub-config" aria-describedby="classifiers-hub-config-hint classifiers-hub-config-reason"></select>
+                    <div class="form-text" id="classifiers-hub-config-hint">This dataset comes in several versions; each has its own classes.</div>
+                    <div class="disabled-reason" id="classifiers-hub-config-reason"></div>
+                  </div>
+                  <div id="classifiers-hub-column-box" hidden>
+                    <label class="form-label" for="classifiers-hub-column">Class column</label>
+                    <select class="form-select" id="classifiers-hub-column" aria-describedby="classifiers-hub-column-hint classifiers-hub-column-reason"></select>
+                    <div class="form-text" id="classifiers-hub-column-hint">This dataset sorts its pictures in more than one way; choose the classes to train on.</div>
+                    <div class="disabled-reason" id="classifiers-hub-column-reason"></div>
+                  </div>
+                </div>
+                <p class="result-note" id="classifiers-hub-choice-note" hidden></p>
+                <div id="classifiers-hub-classes">
+                  <div class="table-responsive classifiers-table-box">
+                    <table class="table table-sm classifiers-table" aria-labelledby="classifiers-hub-heading">
+                      <thead><tr><th scope="col">Class</th><th scope="col" class="text-end">For training</th><th scope="col" class="text-end">Held out</th></tr></thead>
+                      <tbody id="classifiers-hub-class-list"></tbody>
+                    </table>
+                  </div>
+                  <p class="result-note mt-2" id="classifiers-hub-parts"></p>
+                  <div class="classifiers-hub-caps">
+                    <div>
+                      <label class="form-label" for="classifiers-hub-training">Pictures per class for training</label>
+                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-training" autocomplete="off" aria-describedby="classifiers-hub-training-reason">
+                      <div class="form-check" id="classifiers-hub-training-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-training-all"><label class="form-check-label" for="classifiers-hub-training-all">All of them</label></div>
+                      <div class="disabled-reason" id="classifiers-hub-training-reason"></div>
+                    </div>
+                    <div id="classifiers-hub-held-out-box">
+                      <label class="form-label" for="classifiers-hub-held-out">Pictures per class held out</label>
+                      <input type="text" inputmode="numeric" class="form-control" id="classifiers-hub-held-out" autocomplete="off" aria-describedby="classifiers-hub-held-out-reason">
+                      <div class="form-check" id="classifiers-hub-held-out-all-box" hidden><input class="form-check-input" type="checkbox" id="classifiers-hub-held-out-all"><label class="form-check-label" for="classifiers-hub-held-out-all">All of them</label></div>
+                      <div class="disabled-reason" id="classifiers-hub-held-out-reason"></div>
+                    </div>
+                  </div>
+                  <p class="classifiers-hub-estimate" id="classifiers-hub-estimate" aria-live="polite"></p>
+                  <div class="mb-3 mt-3">
+                    <label class="form-label" for="classifiers-hub-name">Dataset name</label>
+                    <input type="text" class="form-control" id="classifiers-hub-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-hub-name-hint">
+                    <div class="form-text" id="classifiers-hub-name-hint">The name in the list of datasets.</div>
+                  </div>
+                  <p class="result-note mb-3">The program stores every picture at 64 pixels on its longest side, enlarged or shrunk.</p>
+                  <button type="button" class="btn btn-primary btn-lg w-100" id="classifiers-hub-download" aria-describedby="classifiers-hub-download-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Download and convert</button>
+                  <div class="disabled-reason" id="classifiers-hub-download-reason"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="classifiers-hub" data-show-when="downloading">
+              <h2 class="classifiers-found" id="classifiers-hub-task-title" tabindex="-1"></h2>
+              <div class="progress-panel">
+                <div class="progress-caption"><span id="classifiers-hub-progress-text"></span><span id="classifiers-hub-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" id="classifiers-hub-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+                <p class="result-note mt-2 mb-0">You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far.</p>
+                <button type="button" class="btn btn-danger w-100 mt-3" id="classifiers-hub-stop" aria-describedby="classifiers-hub-stop-reason"><svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop</button>
+                <div class="disabled-reason" id="classifiers-hub-stop-reason"></div>
+              </div>
+            </div>
+
             <div data-show-when="saved">
               <h2 class="classifiers-found" id="classifiers-saved-heading" tabindex="-1"></h2>
               <div class="table-responsive classifiers-table-box">
@@ -1621,11 +1713,63 @@
               <p class="classifiers-refused-title" id="classifiers-refused-title" hidden></p>
               <ul class="classifiers-left-out" id="classifiers-refused-list" aria-labelledby="classifiers-refused-title" hidden></ul>
               <div class="result-actions">
-                <a class="btn btn-primary" id="classifiers-saved-train" href="#classifiers">Train with these pictures</a>
+                <a class="btn btn-primary" id="classifiers-saved-train" href="#classifiers">Next: network</a>
                 <a class="btn btn-outline-secondary" id="classifiers-saved-back" href="#classifiers">Back to classifiers</a>
                 <button type="button" class="btn btn-outline-secondary" id="classifiers-again">Save another folder</button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div class="classifiers-network" id="classifiers-network" data-state="loading" hidden>
+          <p class="file-choice-status" id="classifiers-network-status" role="status" data-show-when="loading"></p>
+          <div class="alert alert-danger screen-error" id="classifiers-network-unavailable" role="alert" data-show-when="unusable">
+            <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+            <div><span id="classifiers-network-unavailable-text"></span> <a href="#classifiers">Back to classifiers</a></div>
+          </div>
+
+          <div data-show-when="ready">
+            <h2 class="classifiers-found" id="classifiers-network-heading" tabindex="-1"></h2>
+            <p class="classifiers-found-summary" id="classifiers-network-dataset-summary"></p>
+            <fieldset class="classifiers-source">
+              <legend class="form-label">The network to train</legend>
+              <div class="classifiers-choice-cards">
+                <input type="radio" class="btn-check" name="classifiers-network-mode" id="classifiers-network-ready-made" value="ready_made" checked>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-ready-made"><svg class="icon" aria-hidden="true"><use href="#icon-checkpoint"/></svg><span class="classifiers-choice-name">Ready-made</span><span class="classifiers-choice-text">The program's network; nothing to set</span></label>
+                <input type="radio" class="btn-check" name="classifiers-network-mode" id="classifiers-network-own" value="own">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-network-own"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg><span class="classifiers-choice-name">My own</span><span class="classifiers-choice-text">Stack the layers yourself</span></label>
+              </div>
+            </fieldset>
+
+            <p class="result-note" id="classifiers-network-ready-made-note"></p>
+
+            <div class="network-own" id="classifiers-network-own-part" hidden>
+              <div class="network-starts">
+                <span class="form-label mb-0" id="classifiers-network-starts-label">Start from</span>
+                <div class="network-start-buttons" id="classifiers-network-starts" role="group" aria-labelledby="classifiers-network-starts-label"></div>
+              </div>
+              <div class="network-layout">
+                <section class="network-palette" aria-labelledby="classifiers-network-palette-heading">
+                  <h3 class="classifiers-block-heading" id="classifiers-network-palette-heading" tabindex="-1">Add a layer</h3>
+                  <p class="form-text mt-0">A new layer goes last, just before the classes.</p>
+                  <div class="network-kinds" id="classifiers-network-kinds"></div>
+                  <div class="disabled-reason" id="classifiers-network-add-reason"></div>
+                </section>
+                <section class="network-stack-box" aria-labelledby="classifiers-network-stack-heading">
+                  <h3 class="classifiers-block-heading" id="classifiers-network-stack-heading">Your network</h3>
+                  <p class="form-text mt-0">The picture goes through the layers from top to bottom. Each layer shows the size of what it hands on (width × height × depth) and its weights, the numbers training learns. An empty box uses the default, shown in grey.</p>
+                  <ol class="network-stack" id="classifiers-network-stack"></ol>
+                  <p class="network-total" id="classifiers-network-total"></p>
+                  <div class="alert alert-danger" id="classifiers-network-check-error" role="alert" hidden>
+                    <span id="classifiers-network-check-error-text"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary ms-2" id="classifiers-network-check-again">Check again</button>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <button type="button" class="btn btn-primary btn-lg w-100 mt-3" id="classifiers-network-next" aria-describedby="classifiers-network-next-reason">Next: train</button>
+            <div class="disabled-reason" id="classifiers-network-next-reason"></div>
           </div>
         </div>
 
@@ -1642,6 +1786,28 @@
           </div>
 
           <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+            <fieldset class="classifiers-source" id="classifiers-train-start-card">
+              <legend class="form-label">Starting point</legend>
+              <div class="classifiers-choice-cards">
+                <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-nothing" value="nothing" checked>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">From nothing</span><span class="classifiers-choice-text">A new network, as step 2 chose it</span></label>
+                <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-model" value="model" aria-describedby="classifiers-train-start-model-reason">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">From a trained model</span><span class="classifiers-choice-text">Train it more; it stays as it is</span></label>
+              </div>
+              <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
+              <p class="result-note mt-2 mb-0" id="classifiers-train-start-note" hidden></p>
+              <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
+                <label class="form-label" for="classifiers-train-start-select">Trained model</label>
+                <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
+                <div class="form-text" id="classifiers-train-start-help">Only the models whose classes are this dataset's, the same names in the same order, are offered.</div>
+                <div class="mt-2" id="classifiers-train-start-dataset-box" hidden>
+                  <label class="form-label" for="classifiers-train-start-dataset">Dataset with the same classes</label>
+                  <select class="form-select" id="classifiers-train-start-dataset"></select>
+                </div>
+                <p class="result-note mt-2 mb-0" id="classifiers-train-start-optimizer"></p>
+              </div>
+            </fieldset>
+            <p class="mb-3"><span id="classifiers-train-network"></span> <a id="classifiers-train-network-link" href="#classifiers">Change the network</a></p>
             <div class="mb-3">
               <label class="form-label" for="classifiers-train-name">Model name</label>
               <input type="text" class="form-control" id="classifiers-train-name" autocomplete="off" spellcheck="false" aria-describedby="classifiers-train-name-help">
@@ -1650,7 +1816,7 @@
             <div class="advanced-grid mb-3">
               <div><label class="form-label" for="classifiers-train-optimizer">Optimizer</label><select class="form-select" id="classifiers-train-optimizer" aria-describedby="classifiers-train-optimizer-help"></select><div class="form-text" id="classifiers-train-optimizer-help">The method that changes the network's weights after each batch of pictures.</div></div>
               <div><label class="form-label" for="classifiers-train-learning-rate">Learning rate</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate" aria-describedby="classifiers-train-learning-rate-help"><div class="form-text" id="classifiers-train-learning-rate-help">How big each change is: too high and training jumps around, too low and it is slow.</div></div>
-              <div><label class="form-label" for="classifiers-train-epochs">Epochs</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-epochs" aria-describedby="classifiers-train-epochs-help"><div class="form-text" id="classifiers-train-epochs-help">How many times training goes through all the training pictures.</div></div>
+              <div><label class="form-label" for="classifiers-train-epochs"><span id="classifiers-train-epochs-label">Epochs</span> <span class="classifiers-so-far" id="classifiers-train-epochs-so-far"></span></label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-epochs" aria-describedby="classifiers-train-epochs-help"><div class="form-text" id="classifiers-train-epochs-help">How many times training goes through all the training pictures.</div><div class="form-text" id="classifiers-train-best-note" hidden></div></div>
               <div><label class="form-label" for="classifiers-train-batch-size">Batch size</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-batch-size" aria-describedby="classifiers-train-batch-size-help"><div class="form-text" id="classifiers-train-batch-size-help">How many pictures the network sees before each change of its weights.</div></div>
             </div>
             <details class="advanced mb-3" id="classifiers-train-more">
@@ -1707,6 +1873,7 @@
                   <tbody id="classifiers-train-epoch-list"></tbody>
                 </table>
               </div>
+              <p class="result-note" id="classifiers-train-continued-note" hidden></p>
               <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
             </section>
           </div>
@@ -2371,6 +2538,33 @@
   </tr>
 </template>
 
+<template id="tpl-network-kind">
+  <button type="button" class="btn btn-outline-primary network-kind" aria-describedby="classifiers-network-add-reason"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="network-kind-name" data-field="name"></span><span class="network-kind-text" data-field="text"></span></button>
+</template>
+
+<template id="tpl-network-layer">
+  <li class="network-card">
+    <div class="network-card-head">
+      <h4 class="network-card-name"><span class="network-card-number" data-field="number"></span> <span data-field="name"></span></h4>
+      <p class="network-card-figures"><span data-field="output"></span><span data-field="weights"></span></p>
+    </div>
+    <p class="network-card-note" data-field="note"></p>
+    <div class="network-card-settings" data-field="settings"></div>
+    <p class="network-card-error" data-field="error"></p>
+    <div class="network-card-actions" data-field="actions">
+      <button type="button" class="text-button" data-action="up">Move up<span class="visually-hidden" data-field="action-name"></span></button>
+      <button type="button" class="text-button" data-action="down">Move down<span class="visually-hidden" data-field="action-name"></span></button>
+      <button type="button" class="text-button" data-action="remove"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Remove<span class="visually-hidden" data-field="action-name"></span></button>
+    </div>
+  </li>
+</template>
+
+<template id="tpl-network-setting">
+  <div class="network-setting">
+    <label class="form-label" data-field="label"></label>
+  </div>
+</template>
+
 <template id="tpl-training-row">
   <tr data-job-id="" data-state="queued">
     <th scope="row"><span data-field="name"></span><span class="classifiers-row-state" data-field="error"></span></th>
@@ -2388,7 +2582,7 @@
 <template id="tpl-trained-row">
   <tr data-checkpoint-id="" data-state="idle">
     <th scope="row">
-      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
+      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="facts" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
       <form class="classifiers-rename" data-show-when="renaming" novalidate>
         <label class="visually-hidden" data-field="rename-label">New name</label>
         <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
@@ -2406,8 +2600,10 @@
     <td data-field="trained" data-label="Trained"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <div class="disabled-reason" data-field="train-more-reason"></div>
       <div class="disabled-reason" data-field="delete-reason"></div>
     </td>
   </tr>
@@ -2470,6 +2666,8 @@
 <script src="js/cutout.js"></script>
 <script src="js/transcribe.js"></script>
 <script src="js/classifiers.js"></script>
+<script src="js/classifiers-hub.js"></script>
+<script src="js/classifiers-network.js"></script>
 <script src="js/classifiers-train.js"></script>
 <script src="js/classifiers-classify.js"></script>
 </body>

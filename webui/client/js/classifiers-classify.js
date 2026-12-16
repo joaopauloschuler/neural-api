@@ -4,7 +4,8 @@
  * page, classified by a trained model with POST /api/classify on the shared picture
  * screen (picture-screen.js); and the Trained models list of the lists view
  * (catalogue entries of task "classify" with trained_by_user; Rename and Delete
- * through /api/added-models/<id>, as on the Models screen). classifiers.js picks
+ * through /api/added-models/<id>, as on the Models screen; "Train more" opens step 3 of a
+ * dataset GET /api/classifier-training?start_from=<id> offers). classifiers.js picks
  * the view and calls open / close. See docs/CLIENT.md "Classifiers".
  */
 (function () {
@@ -25,6 +26,11 @@
   var modelRows = {};       // Trained models list rows by model id
   var rowSerial = 0;        // makes the ids of a row's parts
   var rowRenames = {};      // the name box of each row (webui.checkpointParts.wireAddedRename) by model id
+  // GET /api/classifier-training?start_from=<id> by model id: {datasets} or {error}, kept while it is asked
+  // again (isStale), so the button does not flicker; null before the first answer.
+  var trainMoreAnswers = {};
+  var trainMoreAsked = {};  // model ids with a request on its way
+  var START_STORAGE_KEY = 'webui.classifiers.start';
 
   function parts() {
     return webui.classifiers;
@@ -101,6 +107,13 @@
 
   function trainedText(facts) {
     return parts().addedText(facts.trained_ms, webui.jobs.serverNow());
+  }
+
+  // "your own network of 3 layers · continued from "Shapes" after its epoch 6"; '' when the record says neither.
+  function originText(facts) {
+    return [facts.network ? webui.classifierNetwork.networkWords(facts.network) : '', facts.start_from
+      ? 'continued from ' + parts().quoted(facts.start_from.name) + ' after its epoch ' + facts.start_from.epochs : '']
+      .filter(Boolean).join(' · ');
   }
 
   // ---------------------------------------------------------------- the result
@@ -201,8 +214,8 @@
     }
     webui.setTextIfChanged(byId('classify-model-facts'), facts ? ['Trained on ' + parts().quoted(facts.dataset_name),
       parts().count(facts.category_count, 'class', 'classes') + ': ' + parts().namedList(facts.categories,
-        NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), 'trained ' + trainedText(facts)].join(' · ')
-      : '');
+        NAMED_CLASSES_MAX), 'held-out accuracy ' + accuracyText(facts), parts().count(facts.epochs_done, 'epoch'),
+      originText(facts), 'trained ' + trainedText(facts)].filter(Boolean).join(' · ') : '');
   }
 
   // The model of the address is the task's model; an address without one takes the last used.
@@ -318,6 +331,48 @@
     });
   }
 
+  // Asks once which datasets the model can train more on; the Datasets list's reads ask again.
+  function askTrainMore(id) {
+    var kept = trainMoreAnswers[id];
+    if (trainMoreAsked[id] || (kept && !kept.isStale)) {
+      return;
+    }
+    trainMoreAsked[id] = true;
+    trainMoreAnswers[id] = kept || null;
+    webui.api.get('/api/classifier-training?start_from=' + encodeURIComponent(id)).then(function (reply) {
+      return { datasets: reply.datasets || [] };
+    }, function (error) {
+      return { error: parts().failureText(error) };
+    }).then(function (answer) {
+      delete trainMoreAsked[id];
+      trainMoreAnswers[id] = answer;
+      renderModels();
+    });
+  }
+
+  function trainMoreReason(id) {
+    var answer = trainMoreAnswers[id];
+    if (!answer) {
+      return 'Looking for datasets with the classes of this model…';
+    }
+    if (answer.error) {
+      return answer.error;
+    }
+    return answer.datasets.length ? '' : 'No dataset has the classes of this model (the same names in the same' +
+      ' order), so it cannot be trained more.';
+  }
+
+  // Step 3 of the dataset it was trained on (else the first with its classes), this model as the starting point.
+  function trainMore(id) {
+    var answer = trainMoreAnswers[id];
+    if (!answer || !answer.datasets || !answer.datasets.length) {
+      return;
+    }
+    var datasetId = answer.datasets[0].id;
+    webui.storage.set(START_STORAGE_KEY, JSON.stringify({ datasetId: datasetId, modelId: id }));
+    window.location.hash = parts().trainHash(datasetId);
+  }
+
   function createModelRow(id) {
     var row = webui.cloneTemplate('tpl-trained-row');
     rowSerial += 1;
@@ -333,6 +388,12 @@
     webui.field(row, 'delete-reason').id = idPrefix + 'delete-reason';
     var deleteButton = row.querySelector('[data-action="delete"]');
     deleteButton.setAttribute('aria-describedby', idPrefix + 'delete-reason');
+    var trainMoreButton = row.querySelector('[data-action="train-more"]');
+    webui.field(row, 'train-more-reason').id = idPrefix + 'train-more-reason';
+    trainMoreButton.setAttribute('aria-describedby', idPrefix + 'train-more-reason');
+    trainMoreButton.addEventListener('click', function () {
+      trainMore(id);
+    });
     var renameButton = row.querySelector('[data-action="rename"]');
     rowRenames[id] = webui.checkpointParts.wireAddedRename({
       box: row,
@@ -363,11 +424,13 @@
       name: entry.name,
       state: isEntryUsable ? '' : store.stateText(entry),
       dataset: facts ? facts.dataset_name : '',
+      facts: facts ? originText(facts) : '',
       classes: facts ? facts.category_count.toLocaleString('en-US') : '',
       accuracy: facts ? accuracyText(facts) : '',
       trained: facts ? trainedText(facts) : '',
       'classify-name': ' ' + entry.name,
       'rename-name': ' ' + entry.name,
+      'train-more-name': ' ' + entry.name,
       'delete-name': ' ' + entry.name
     });
     var classifyLink = row.querySelector('[data-action="classify"]');
@@ -376,6 +439,12 @@
       classifyLink.setAttribute('href', classifyHash(entry.id));
     }
     row.querySelector('[data-action="rename"]').hidden = !isEntryUsable;
+    var trainMoreButton = row.querySelector('[data-action="train-more"]');
+    trainMoreButton.hidden = !isEntryUsable;
+    if (isEntryUsable) {
+      askTrainMore(entry.id);
+    }
+    webui.setDisabledReason(trainMoreButton, 'datasets', isEntryUsable ? trainMoreReason(entry.id) : null);
     webui.setDisabledReason(row.querySelector('[data-action="delete"]'), 'state',
       webui.checkpointParts.removeBlockedReason(entry));
   }
@@ -415,6 +484,21 @@
   store.subscribe(function () {
     renderModels();
     renderView();
+  });
+  // Ready datasets come and go: the Train more buttons ask again then, not at every read of the list.
+  var readyDatasetsKey = null;
+  parts().onList(function () {
+    var key = parts().readyDatasetsKey();
+    if (key === readyDatasetsKey) {
+      return;
+    }
+    readyDatasetsKey = key;
+    Object.keys(trainMoreAnswers).forEach(function (id) {
+      if (trainMoreAnswers[id]) {
+        trainMoreAnswers[id].isStale = true;
+      }
+    });
+    renderModels();
   });
   webui.jobs.subscribe(function (jobsStore, changes) {
     if (changes.some(function (change) {

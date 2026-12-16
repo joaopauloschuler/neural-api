@@ -8633,14 +8633,26 @@ slot); C13 is not built unless he says so.
         checks the name it uses (given or default) before the task starts.
       - The record's `source` has `kind` `huggingface`, `address`,
         `config`, `column`, `revision`, the caps and `licence`.
-- [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
+- [x] C9 Client, the source "A dataset from Hugging Face" on step "1
       Pictures" (the "well-known set" card waits with C7): the source cards, "Look
       it up", "Download and convert" with progress, and the same table of
       categories for all three sources.
       From C0 (2026-12-16): a config and category-column choice when the
       dataset has several, and the per-category cap with the time the
       download is expected to take (about 0.23 s per picture, measured).
-- [ ] C10 Server, a network built by hand. `POST /api/networks/check`
+      Done (2026-12-16): `client/js/classifiers-hub.js`; two source cards
+      (no well-known-set card existed and none is shown while C7 is set
+      aside); the download at `#classifiers/new/download/<job id>`, ending
+      in step 1's saved state; words in `webui/DESIGN.md` ("The Hugging Face
+      source"), code in `webui/docs/CLIENT.md`. Page only, no server change.
+      Notes for C10-C12: step 1 now has the states `hub` and `downloading`
+      beside the folder's; `showSaved(dataset, leftOut, refused, againLabel)`
+      and `newDatasetReason(name)` in `webui.classifiers` serve both sources.
+      Not checked: a dataset with several configs or class columns, or
+      without a test part, in a browser (the code paths exist; C8's real
+      runs had none in the page); the Stop button during a real download
+      (CIFAR-10 3 + 2 per class ended in 2.5 s).
+- [x] C10 Server, a network built by hand. `POST /api/networks/check`
       takes a JSON list of layers (convolution, max pool, average pool,
       normalisation, dropout, fully connected; no Pascal class names from
       the page) and answers each layer's output size and weight count and
@@ -8661,13 +8673,79 @@ slot); C13 is not built unless he says so.
       Classify view sends 64 and reads `classifier.input_side` nowhere
       (change it if a network may take another side); step "2 Network"
       (`.classifiers-step-later`) has no route yet.
-- [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
+      Done (2026-12-16): `server/uwebuinetworks.pas`; routes, vocabulary,
+      limits and sentences in `docs/API.md` ("Networks built by hand"),
+      rules in `docs/SECURITY.md`. Nothing changed in `neural/`. The
+      training job now builds every network (the ready-made one too, from
+      `ReadyMadeLayerSpecs`) through `BuildClassifierNetwork`; the selftest
+      checks that the ready-made stack gives `AddSimpleImageClassifier`'s
+      structure string. Input side stays 64. Notes for C11:
+      - `GET /api/networks`: `kinds[]` (`kind`, `name` in words, `settings[]`
+        with `name`, `caption`, `min`/`max`/`default` or `choices`/`default`;
+        padding has `max_rule` "size - 1" and `default_rule` "size div 2"),
+        `input` 64 x 64 x 3, `limits` (32 layers, 5,000,000 weights,
+        16,777,216 values per convolution, 67,108,864 values held by all
+        layers (`network_values_max`, code `network_too_large`), 2 checks
+        at once),
+        `starting_stacks` `ready_made` (11 layers, all in the vocabulary),
+        `small` (4) and `empty`. The fixed first card is the input, the
+        fixed last card "categories" (one output per class, softmax).
+      - Vocabulary: `convolution` (filters 1-512 = 32, size 1-11 = 3, stride
+        1-4 = 1, padding 0..size-1 = size div 2, activation relu|linear =
+        relu), `max_pool` and `average_pool` (size 2-8 = 2), `normalisation`
+        (method whole|per_channel = whole), `dropout` (percent 5, 10, 20, 25,
+        33, 50 = 50), `fully_connected` (units 1-4096 = 128, activation).
+      - `POST /api/networks/check` `{"layers", "dataset"}` (or
+        `"categories"`; neither: 10) -> 200 `network` {`is_valid`,
+        `categories`, `layers[]` (`position` 0..n+1, `kind`, `output`
+        {width, height, depth}, `weights`), `total_weights`, `error` null or
+        {code, message, position}, `check_ms`}. On an error the layers
+        before it are given; show "-" on the later cards and the message as
+        the reason "Next: train" is disabled. 400/404/413/429 only for a
+        malformed request (`network_check_busy` 429: retry).
+      - Timings (selftest, Colab T4 machine's CPU): ready-made 14 ms, a
+        4.6 M-weight network 135 ms, a refused huge layer 9 ms per request.
+        A check after each change is fine; debounce typing in a number box
+        (about 300 ms) and drop answers older than the last request.
+      - Training: send the same `layers` in `POST /api/classifier-training`
+        (absent: ready-made); the same check runs there (400 with the
+        check's code and sentence). The result and `training.json` hold
+        `network` {`kind` ready_made|own, `layers` with every setting
+        filled in}: "Train again" can send `result.network.layers` back.
+      Notes for C12: a trained model is loaded from `classifier.nn` as
+      before (`LoadTrainedClassifierNetwork`), whatever its list; continuing
+      needs no list, but `training.json`'s `network` says how it was built
+      and should be carried into the extended record.
+      Not checked: the page side; a 429 under real load; the bytes per
+      weight of `classifier.nn` (the 5,000,000 limit assumes about 13).
+- [x] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
       stack of layer cards with settings, drag (plain HTML5, no library)
       and up/down/remove buttons, output size and weight count from
       C10's route on every change, starting stacks, the fixed first and
       last cards, "Next: train" disabled with the first error as its
       reason.
-- [ ] C12 Continue training a trained model, server and client. Server:
+      Done (2026-12-16): `client/js/classifiers-network.js`, route
+      `#classifiers/network/<dataset id>`; words in `webui/DESIGN.md` ("Step
+      2 \"Network\""), code in `webui/docs/CLIENT.md`. Page only, no server
+      change. Buttons only, no drag (Move up / Move down work with mouse,
+      finger and keyboard; a drag in a long page on a phone starts by
+      mistake). Step numbers unchanged (step 2 was already in the row);
+      `#classifiers/train/<id>` still opens step 3; "Train with it" and step
+      1's saved button ("Next: network") now lead to step 2. A failed check
+      shows "-" on every card, its sentence and "Check again". Notes for C12:
+      - The trained model's page does not say which network it was trained
+        with: the `classifier` detail of `GET /api/checkpoints/<id>`
+        (`ReadTrainedClassifierFacts`) has no `network`. C12 extends the
+        record: add `network` {`kind`, layer count} there, and the Classify
+        view and the Trained models list can show it with
+        `webui.classifierNetwork.networkWords(network)`.
+      - "Train more" keeps the saved network: step 3 must not send
+        `requestLayers()` then, and the network line should name the
+        model's network instead of step 2's choice (no "Change the network").
+      - The classes card shows the server's output "2 × 1 × 1" (the
+        softmax's `SizeX` is the class count); it reads as a size, which it
+        is.
+- [x] C12 Continue training a trained model, server and client. Server:
       a training job may start from a trained model on a dataset with the
       same categories (`InitialEpoch` continues the learning rate
       schedule; "epochs" means more epochs), saves a new model and leaves
@@ -8681,6 +8759,23 @@ slot); C13 is not built unless he says so.
       `result.settings` (that memory should hold the starting point too);
       the "Starting point" card fits above the optimizer row; "Train more"
       belongs in `tpl-trained-row` beside Rename.
+      Done (2026-12-16): `start_from` on `POST /api/classifier-training`,
+      the filters `?dataset=` and `?start_from=` on its GET; "same classes"
+      = same count, same names compared exactly, same order
+      (`CategoryMismatchText`); the record keeps `start_from` and
+      `stretches` (one per training of the chain, each with its settings)
+      and the whole epoch list; `network` {kind, layer_count} and
+      `start_from` in the `classifier` detail. Routes, record and sentences
+      in `docs/API.md` ("Continuing a trained model"), page in
+      `webui/DESIGN.md` and `docs/CLIENT.md`. Nothing changed in `neural/`.
+      Training goes on from the model's `best_epoch` (the epoch whose
+      network `classifier.nn` holds), carrying only the epochs and
+      stretches up to it; a chain is capped at 5000 epochs
+      (`csWebUIClassifierMaxChainEpochs`, 10 x the 500 of one training).
+      Not checked: a model removed while a training from it waited in the
+      queue (the code path exists, `TakeStart`); a starting record without
+      `network` or `stretches` (an older model) continued; the page when
+      reading the matching models fails (read only).
 - [ ] C13 (optional, last) Classify with a downloaded model: a ViT from
       the Hub with its own category names (`BuildViTFromSafeTensors`,
       `ReadId2LabelFromJSONFile`), as catalogue entries of task
