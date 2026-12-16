@@ -8447,11 +8447,109 @@ momentum, Adam, AdamW and Lion, default Adam (Adafactor and Muon left
 out); while a training job runs every other task waits (one compute
 slot); C13 is not built unless he says so.
 
-- [ ] C0 (read-only, before C8): find out how a Hugging Face image dataset
+- [x] C0 (read-only, before C8): find out how a Hugging Face image dataset
       can be read without a Parquet reader: the dataset viewer service
       (rows as JSON with picture links, class names, page size, limits,
       which datasets it serves) against the Parquet files themselves.
       Result: which datasets the first version can offer, and how.
+      Result (2026-12-16, anonymous requests from the small VM; "seen" =
+      verified by a request today, "docs" = read in
+      huggingface.co/docs/dataset-viewer only):
+      Recommended: the dataset viewer (`https://datasets-server.huggingface.co`),
+      no Parquet reader. Routes and fields (all seen):
+      `/is-valid?dataset=D` -> `{"viewer","preview","filter","statistics"}`;
+      `/splits?dataset=D` -> `splits[]{config,split}`; `/info?dataset=D` ->
+      `dataset_info.<config>.features.<col>` (`{"_type":"Image"}`,
+      `{"_type":"ClassLabel","names":[...]}`), `splits.<s>.num_examples`,
+      top-level `partial`; `/statistics?dataset&config&split` -> the
+      ClassLabel column's `column_statistics.frequencies` {name: count} =
+      the look-up's per-category counts in one request;
+      `/rows?dataset&config&split&offset&length` -> `features[]`
+      (`name`,`type`), `rows[]{row_idx,row:{<img>:{src,height,width},
+      <label>:int}}`, `num_rows_total`, `partial`; length max 100 (101 ->
+      422 "Parameter 'length' must not be greater than 100"); offset past
+      the end -> 200 with `rows:[]`. `/filter` with `where="label"=7` and
+      offset/length gives one category's rows in row order (seen,
+      food101: 750 rows of label 7) -> "first K per category" without
+      scanning. Every viewer answer carries header `x-revision: <commit
+      SHA>` (seen); the viewer serves only the current main revision.
+      Pictures (seen): `src` = `https://datasets-server.huggingface.co/
+      cached-assets/<D>/--/<sha>/--/<config>/<split>/<row>/<col>/image.jpg
+      ?Expires=..&Signature=..&Key-Pair-Id=..`, same host, no redirect,
+      served by S3/CloudFront as `binary/octet-stream`; signed for 1 hour
+      (Expires = request time + 3600); a changed signature -> 403. Always
+      JPEG, re-encoded: CIFAR-10 (PNG inside the Parquet, seen) and a WebP
+      column (clip-benchmark/wds_vtab-cifar10) both come as JFIF JPEG; MNIST
+      as 1-channel JPEG; at the stored size (32, 28, 300x280, food101
+      512x512; resizing of larger pictures not verified). So the server
+      needs only its JPEG reader; PNG accepted too for safety (docs do not
+      promise JPEG). Sizes: CIFAR 0.9 KB, food101 47 KB per picture.
+      Cost (seen): a 100-row page 0.48-0.84 s (33-66 KB JSON), one picture
+      0.20-0.36 s (mean 0.22 s over 10), one connection each, no keep-alive:
+      about 0.23 s per picture, i.e. CIFAR-10's 60,000 = ~3.8 h on one
+      connection, ~1 h on four. No rate-limit header and no 429 from the
+      viewer in ~40 requests; huggingface.co/api answers `ratelimit-policy:
+      "fixed window";"api";q=500;w=300` (500 API calls per 5 min,
+      anonymous) - the viewer is not counted there as far as seen.
+      Limits seen: `/rows` and `/first-rows` refuse a dataset whose row
+      groups are too big: huggan/wikiart -> 422/501 `x-error-code:
+      TooBigContentError` "Scan size limit exceeded ... limit is 300000000
+      bytes". Large parquet-native sets are served to the end
+      (benjamin-paine/imagenet-1k-256x256, 1,281,167 rows, offset 1,281,000
+      -> rows, partial false). Docs: a set not stored as Parquet or larger
+      than 5 GB is converted only up to 5 GB ("partial-train" folders,
+      `partial: true`); not seen today.
+      Errors seen: gated/private/missing (ILSVRC/imagenet-1k, a made-up
+      name) -> 401 `ExternalUnauthenticatedError`, one sentence for all
+      three; script dataset (nlphuji/flickr30k) -> 501 `ConfigNamesError`;
+      renamed (nelorth/oxford-flowers) -> 404 "The dataset has been
+      renamed". huggingface.co/api/datasets/D gives `sha`, `gated` (false
+      or "auto"), `private`, `disabled`, `cardData.license` (seen).
+      Offer rule: viewer true and filter true in /is-valid; one config
+      (else the user picks one from /splits); exactly one Image column;
+      a ClassLabel column with 2-1,000 names (several, as cifar100's
+      fine_label/coarse_label: the user picks; a plain integer such as
+      wds `cls`: refused); `partial` false; the capped total <= 120,000
+      (`csWebUIMaxDatasetPictures`). Parts: split `train` -> training;
+      `test`, else `validation`/`valid` -> test (tiny-imagenet has
+      `valid`); only `train` -> the store's own test share. Cap: the user
+      picks pictures per category (offer a default such as 500 training /
+      100 test), filled by `/filter` per category; whole set allowed
+      when it is within the cap. Refusals: 401 -> "<D> was not found, or it
+      is private or gated; this program reads only public datasets without
+      a token."; no viewer/501 -> "Hugging Face cannot show <D> as rows
+      (<error>), so this program cannot read it."; no ClassLabel -> "<D>
+      has no category column (a ClassLabel), so it cannot train a
+      classifier."; no Image -> "<D> has no picture column."; 422
+      TooBigContentError -> "Hugging Face refuses to serve rows of <D>
+      (its files are too large to page), so this program cannot read it.";
+      partial -> "Hugging Face converted only part of <D>; ...".
+      Pinning: the look-up records `x-revision`; every page of the
+      download must carry the same SHA, else stop with "<D> changed on
+      Hugging Face since the look-up; look it up again". A dataset cannot
+      be fetched at an older revision this way (refuse /tree/<rev> links
+      other than main or the current SHA).
+      Hosts: datasets-server.huggingface.co (JSON and pictures) and
+      huggingface.co (/api/datasets/D) only; no redirect is needed, so
+      the client may turn redirects off; bound a page at 1 MB and a
+      picture at e.g. 4 MB. Addresses: `org/name`,
+      `huggingface.co/datasets/org/name`, `.../viewer/<config>/<split>`
+      (take config and split), `.../tree/<rev>`; refuse model and Space
+      addresses, and anything not on huggingface.co/hf.co.
+      Parquet instead (seen): `/parquet` lists `url` on huggingface.co
+      `/resolve/refs%2Fconvert%2Fparquet/...` (302 to us.aws.cdn.hf.co,
+      range requests work, 206), CIFAR-10 143 MB in 2 files, imagenet-256
+      19.8 GB in 45; row groups of 100 rows; picture as struct
+      `img.bytes`/`img.path` BYTE_ARRAY holding the original PNG; Snappy,
+      RLE_DICTIONARY + PLAIN + RLE, parquet-cpp-arrow 12/17. A reader
+      needs Thrift compact (footer, page headers), Snappy, data pages v1/v2,
+      RLE/bit-packed levels and dictionary, nested struct levels - about
+      1,000-1,500 lines plus hostile-input hardening, and ZSTD/GZIP for
+      uploaded Parquet. Not needed for C8; its gain (original PNG, ~100x
+      fewer requests, label chunks ~200 bytes readable by range) matters
+      only for sets beyond the cap. Not verified: viewer throttling under
+      load, picture resizing above 512, a `partial` set, an Image column
+      holding PNG with alpha.
 - [ ] C7 (set aside by the owner on 2026-12-15: "Forget 'datasets from
       colab' for now"; not built until he says so; CIFAR-10 and MNIST can
       still be reached as Hugging Face datasets through C8) Server,
@@ -8472,10 +8570,25 @@ slot); C13 is not built unless he says so.
       Note for C8 and C9 (from C4, done): a dataset the server makes must
       store its pictures at 64, as step 1 sends them, not up to 1024:
       training stretches by nearest pixel, classify shrinks bilinearly.
+      From C0 (2026-12-16): by the dataset viewer (`/is-valid`, `/info`,
+      `/splits`, `/statistics`, `/filter`, cached-assets pictures; no
+      Parquet reader); the user picks pictures per category (a cap), the
+      whole set when it fits the store's limit; the revision is the
+      look-up's `x-revision` and the job stops if it changes; the parser
+      takes `owner/name`, `huggingface.co/datasets/owner/name`,
+      `.../viewer/<config>/<split>`, and `.../tree/<rev>` only when it is
+      main or the current SHA; split train is the training part, test
+      (else validation/valid) the test part, and when only train exists
+      the store's own test share is used; a dataset needs one Image column
+      and a ClassLabel column with 2 to 1,000 names; with several
+      ClassLabel columns or several configs the user picks one.
 - [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
       Pictures" (the "well-known set" card waits with C7): the source cards, "Look
       it up", "Download and convert" with progress, and the same table of
       categories for all three sources.
+      From C0 (2026-12-16): a config and category-column choice when the
+      dataset has several, and the per-category cap with the time the
+      download is expected to take (about 0.23 s per picture, measured).
 - [ ] C10 Server, a network built by hand. `POST /api/networks/check`
       takes a JSON list of layers (convolution, max pool, average pool,
       normalisation, dropout, fully connected; no Pascal class names from
