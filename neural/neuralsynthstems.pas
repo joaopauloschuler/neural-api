@@ -116,6 +116,9 @@ type
     procedure MakeRoomForMissing;
   end;
 
+{ The track's volume (dB) when it is one number for the whole track (written or 0, no section
+  changing it, stems.py plain_volume); False otherwise. }
+function SynthPlainVolume(Spec: TJSONData; out VolumeDb: Double): boolean;
 { Each track's key for the score's parsed JSON Data and the checked Score (in its track order);
   Stamp: the engine's build, part of every key. The same key, the same samples. }
 function SynthTrackKeys(Data: TJSONData; const Score: TSynthScore; const Stamp: string): TSynthTrackKeys;
@@ -198,7 +201,7 @@ end;
 
 { The track's volume (dB) when it is one number for the whole track (written or 0, no section
   changing it), so that its sound is its sound at 0 dB times one gain; False otherwise. }
-function PlainVolume(Spec: TJSONData; out VolumeDb: Double): boolean;
+function SynthPlainVolume(Spec: TJSONData; out VolumeDb: Double): boolean;
 var
   Volume, Sections: TJSONData;
   SectionPos: integer;
@@ -263,7 +266,7 @@ begin
       try
         Result[TrackPos].Key := Digest(Doc);
         Result[TrackPos].LevelKey := '';
-        if PlainVolume(Spec, Result[TrackPos].VolumeDb) then
+        if SynthPlainVolume(Spec, Result[TrackPos].VolumeDb) then
         begin
           if Track is TJSONObject then TJSONObject(Track).Delete('volume');
           Result[TrackPos].LevelKey := Digest(Doc);

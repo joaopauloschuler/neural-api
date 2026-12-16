@@ -1047,12 +1047,6 @@ begin
   end;
 end;
 
-// {"op": "set", "path": Path, "value": Value} (check.py _set; Value is owned by the result).
-function SetOp(const Path: string; Value: TJSONData): TJSONObject;
-begin
-  Result := TJSONObject.Create(['op', 'set', 'path', Path, 'value', Value]);
-end;
-
 { Adds to Ops the edits VolumeText names (check.py _volume_ops): False, adding nothing, when a
   volume curve is in the way or Track plays in none of Sections. }
 function VolumeOps(const Score: TSynthScore; const Track: TSynthTrack; const Sections: TStringArray;
@@ -1064,7 +1058,7 @@ var
 begin
   if IsOneVolume(Score, Track, Sections, Playing, Level) then
   begin
-    Ops.Add(SetOp('tracks.' + Track.Name + '.volume', SynthRoundedJSON(Level + Change, 2)));
+    Ops.Add(SynthSetOp('tracks.' + Track.Name + '.volume', SynthRoundedJSON(Level + Change, 2)));
     Exit(True);
   end;
   Result := False;
@@ -1074,7 +1068,7 @@ begin
   for SectionPos := 0 to High(Playing) do
   begin
     PartVolume(Score, Track, Playing[SectionPos], Level);
-    Ops.Add(SetOp('tracks.' + Track.Name + '.sections.' + Playing[SectionPos] + '.volume', SynthRoundedJSON(Level + Change, 2)));
+    Ops.Add(SynthSetOp('tracks.' + Track.Name + '.sections.' + Playing[SectionPos] + '.volume', SynthRoundedJSON(Level + Change, 2)));
   end;
   Result := True;
 end;
@@ -1122,7 +1116,7 @@ begin
   for PartPos := 0 to High(Track.Parts) do
     if ((Key = 'lowpass') and (Length(Track.Parts[PartPos].Lowpass.Points) > 0)) or
       ((Key = 'highpass') and (Length(Track.Parts[PartPos].Highpass.Points) > 0)) then Exit(NoEdit);
-  Result := EditOf(EditLabel, TJSONArray.Create([SetOp('tracks.' + Track.Name + '.' + Key, TJSONIntegerNumber.Create(Hz))]));
+  Result := EditOf(EditLabel, TJSONArray.Create([SynthSetOp('tracks.' + Track.Name + '.' + Key, TJSONIntegerNumber.Create(Hz))]));
 end;
 
 // The edit of the advice that takes Track out of Band otherwise than by its volume (check.py _alternative_edit).
@@ -1141,7 +1135,7 @@ begin
           if Track.Parts[PartPos].Octave <> Octave then Exit(NoEdit);
         if (Octave = csSynthNoOctave) or (Octave >= 8) then Exit(NoEdit);
         Result := EditOf(Format('move %s an octave up (octave %d)', [Track.Name, Octave + 1]),
-          TJSONArray.Create([SetOp('tracks.' + Track.Name + '.octave', TJSONIntegerNumber.Create(Octave + 1))]));
+          TJSONArray.Create([SynthSetOp('tracks.' + Track.Name + '.octave', TJSONIntegerNumber.Create(Octave + 1))]));
       end
       else if Track.Instrument.Kind = sikPad then
         Result := FilterEdit(Track, 'lowpass', 1500, Format('darken %s (lowpass 1500 Hz)', [Track.Name]))
@@ -1526,7 +1520,7 @@ begin
   if (Band = cbHighs) and (Score.Lowpass > 8000) then
     AddFix(Result, Format('the score''s `"master": {"lowpass": %s}` lets highs through that the default 4500 Hz would ' +
       'soften: remove it or lower it to 6000', [SynthShortText(Score.Lowpass)]), [EditOf('master lowpass down to 6000 Hz',
-      TJSONArray.Create([SetOp('master.lowpass', TJSONIntegerNumber.Create(6000))]))]);
+      TJSONArray.Create([SynthSetOp('master.lowpass', TJSONIntegerNumber.Create(6000))]))]);
   if Band = cbBass then What := 'the bass' else What := 'the highs';
   Advice := LowerTracks(Score, Stems, Band, ExcessDb, AllSectionNames(Score), What, 0, AllFrames, LowerEdit, OtherEdit);
   AddFix(Result, Advice, [LowerEdit, OtherEdit]);
@@ -1661,9 +1655,9 @@ begin
   SweepEdit := NoEdit;
   if IsHere then
   begin
-    RampEdit := EditOf(Format('volume ramp on %s through the %s', [Target, Name]), TJSONArray.Create([SetOp('tracks.' + Target +
+    RampEdit := EditOf(Format('volume ramp on %s through the %s', [Target, Name]), TJSONArray.Create([SynthSetOp('tracks.' + Target +
       '.sections.' + Name + '.volume', TJSONObject.Create(['from', -6, 'to', 0]))]));
-    SweepEdit := EditOf(Format('filter sweep on %s through the %s', [Target, Name]), TJSONArray.Create([SetOp('tracks.' + Target +
+    SweepEdit := EditOf(Format('filter sweep on %s through the %s', [Target, Name]), TJSONArray.Create([SynthSetOp('tracks.' + Target +
       '.sections.' + Name + '.lowpass', TJSONObject.Create(['from', 800, 'to', 4000]))]));
   end;
   AddFix(Result, Format('a volume ramp: `"%s": {"sections": {"%s": {"volume": {"from": -6, "to": 0}}}}`', [Target, Name]),
@@ -1694,7 +1688,7 @@ begin
     AddFix(Result, Format('or a riser in its last bars: `"riser": {"instrument": "riser", "only": ["%s"], "steps": ' +
       '". | . | x | -"}` (at `"volume": 6` or more: at its normal level a riser is felt more than it is measured)', [Name]),
       [EditOf(Format('add a riser (%s) in the %s''s last bars at volume 6', [NewName, Name]), TJSONArray.Create([
-      SetOp('tracks.' + NewName, TJSONObject.Create(['instrument', 'riser', 'only', TJSONArray.Create([Name]),
+      SynthSetOp('tracks.' + NewName, TJSONObject.Create(['instrument', 'riser', 'only', TJSONArray.Create([Name]),
       'steps', '. | . | x | -', 'volume', 6]))]))]);
     Exit;
   end;

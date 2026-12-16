@@ -8088,6 +8088,41 @@ Rules that shape the port:
 - [ ] S17. Variations (`variations.py` 1049, operators about 830): the
       four kinds, rendered and checked as tasks in the lane, cards, keep,
       more like this. Two agents: operators, then batches and page.
+      S17a done (operators; not committed by its agent): `neural/neuralsynthvariations.pas` ports variations.py lines
+      1-832 (the 14 operator functions of the four kinds, 15 names: `tone` gives darker or brighter; `_candidates`, `make_variations`). Interface:
+      `SynthMakeVariations(ScoreText, Shuffle, First = '', Count = 4): TSynthVariations` (= `make_variations`; First
+      is the kind shown first, for "more like this"; '' or an unknown kind: the order harmony, pattern, mix, energy),
+      `SynthVariationCandidates(ScoreText, Kind, Shuffle)` (= `_candidates`, one kind's list), `SynthIsVariationKind`,
+      `csSynthVariationKinds`, `csSynthVariationCount` (4, the original's `LETTERS`), `csSynthMaxShuffle` (999),
+      `csSynthNothingToVary` (the sentence `VariationBatches.start` raises when the list is empty),
+      `ESynthVariationRefused` (shuffle out of 0..999, "the score has problems to fix first (place: sentence)", an
+      unknown kind for `SynthVariationCandidates`). Each `TSynthVariation` has `Kind`, `Name` (the operator: revoice,
+      substitute, invert, reseed, rotate, accent, degrees, hat, darker, brighter, balance, intro, lift, build,
+      breathe), `LabelText` (the original's words), `OpsJSON` (the path ops as a JSON list: `set` ops only, the
+      original's `Variation.ops`) and `Text` (the score after `SynthApplyEdits`, checked, 2-space JSON). There are no
+      random numbers in the original: "shuffle" is a counter that turns each kind's list (`shuffle % len`); the same
+      text and shuffle give the same variations. Check: tests/TestNeuralSynthVariations.pas against
+      tests/fixtures/synth/variations.json (tools/synth_variations_fixture.py). Left for the second agent
+      (variations.py 835-1049): `VariationBatches` (batch ids b0001, `variations/<batch>/batch.json` and the
+      candidate texts, the worker that renders all candidates first and then checks them, newest batch wins, state
+      and progress words, `mark_kept`), `check_brief`, `agent_variations` (MCP, not queued), and in app.py the keep
+      (a version with `origin: variation`, label `variation: <label>`, parent the version varied; kept again: no
+      second version) and "more like this" (`make_variations(candidate text, first=its kind)`, `chain` of labels,
+      the label of a kept variation of a chain joined with '; '). For it to know: a variation's `Text` is in the
+      port's layout, not the version's (the original keeps comments and layout; JSON has neither); the original
+      dedupes candidates by `render_key` (key order aside) and by text, the port the same (`SameDataAnyKeyOrder`,
+      then the text); `SynthMakeVariations` reads and checks the score itself and each candidate once (306 calls on the 18 test
+      scores took 9.0 s on the Colab CPU VM, about 30 ms a call; the original runs it on the request before the
+      batch's thread starts, `timing.made`). Differences from the original: an operator that raises any exception
+      but an access violation, out of memory or an invalid pointer offers nothing (the original catches only VidgenError; others would end the request); "the peak opens up"
+      skips a pad whose peak section plays an instrument without `tone` (the original raises KeyError there); the
+      helpers `SynthSetOp`, `SynthPythonText` (neuralsynthedit) and `SynthPlainVolume` (neuralsynthstems) were made
+      public for this unit (`neuralsynthcheck` now uses `SynthSetOp` too). The step-token reader is
+      `SynthMatchStepToken` in neuralsynthpatterns; remaining step to match the original's single reader (`_TOKEN`):
+      rewrite `SynthParseSteps` on it (its own inline reader is still there). Fixture check: 334 candidates of 18 scores (the original test's VARI and the 17
+      templates; every operator offers at least once) equal the original's in name, label, ops (numbers within a
+      relative 1e-9) and result (SHA-1 of the JSON; VARI's also whole); 306 `make_variations` calls (5 first kinds x
+      shuffles 0, 1, 7, and count 6) equal in kind, name and label; 3 refusals equal.
 - [ ] S18. Disk clean-up for sessions (`cleanup.py` 197).
       From S12: muted listening mixes `<id>.m<tag>.listen.wav` (and their section cuts) pile up beside
       each render, one per mute set tried; the clean-up removes them.

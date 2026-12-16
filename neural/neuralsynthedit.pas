@@ -176,6 +176,10 @@ function SynthScoreDataOutlineJSON(const Score: TSynthScore; Data: TJSONObject):
 function SynthSameScoreJSON(const TextA, TextB: string): boolean;
 // The version label of an edit: Given, else the labels joined by '; ', else 'an edit'; at most 120 characters.
 function SynthEditLabel(const Given: string; const Labels: TStringArray): string;
+// The path operation {"op": "set", "path": Path, "value": Value}; it owns Value.
+function SynthSetOp(const Path: string; Value: TJSONData): TJSONObject;
+// Python's str() of a JSON value: a text as it is, anything else as its repr.
+function SynthPythonText(Data: TJSONData): string;
 
 // The song operations (song.py): the path ops they stand for, their label (and notes).
 function SynthAddTrackOps(Data: TJSONObject; const Score: TSynthScore; const InstrumentName: string;
@@ -207,7 +211,7 @@ const
 // ----- Python's words for values ---------------------------------------------------------------
 
 // Python's str() of a JSON value: text as it is, anything else as its repr.
-function PythonText(Data: TJSONData): string;
+function SynthPythonText(Data: TJSONData): string;
 begin
   if (Data <> nil) and (Data.JSONType = jtString) then Result := SynthJSONBytes(Data.AsString)
   else Result := SynthPythonRepr(Data);
@@ -216,7 +220,7 @@ end;
 // Python's str(op.get(Name, Default)) of an op's member.
 function MemberText(Op: TJSONObject; const Name, Default: string): string;
 begin
-  if Op.Find(Name) = nil then Result := Default else Result := PythonText(Op.Find(Name));
+  if Op.Find(Name) = nil then Result := Default else Result := SynthPythonText(Op.Find(Name));
 end;
 
 // Python's truth of a JSON value (bool() of what YAML or JSON gives).
@@ -479,7 +483,7 @@ begin
         HasVoicing := True;
         AddText(Items, MemberText(TJSONObject(Item), 'chord', ''));
       end
-      else AddText(Items, PythonText(Item));
+      else AddText(Items, SynthPythonText(Item));
     end;
   if Length(Items) = 0 then Exit;
   SetLength(Result.Chords, Length(Items));
@@ -613,11 +617,11 @@ begin
   if Spec = nil then Exit;
   Steps := Spec.Find('steps');
   if (Steps = nil) or (Steps.JSONType = jtNull) then Exit;
-  if Steps.JSONType <> jtArray then Exit(PythonText(Steps));
+  if Steps.JSONType <> jtArray then Exit(SynthPythonText(Steps));
   for ItemPos := 0 to Steps.Count - 1 do
   begin
     if ItemPos > 0 then Result := Result + ' | ';
-    Result := Result + PythonText(Steps.Items[ItemPos]);
+    Result := Result + SynthPythonText(Steps.Items[ItemPos]);
   end;
 end;
 
@@ -1165,7 +1169,7 @@ begin
     Refuse('edit: each edit is an object like {"op": "set", "path": "tempo", "value": 126}');
   Kind := TJSONObject(Op).Find('op');
   Path := TJSONObject(Op).Find('path');
-  KindText := PythonText(Kind);
+  KindText := SynthPythonText(Kind);
   if (Path = nil) or (Path.JSONType <> jtString) then
     Refuse('edit: ' + KindText + ': give the path of the value (e.g. tracks.bass.volume)');
   PathString := SynthJSONBytes(Path.AsString);
@@ -1220,7 +1224,7 @@ end;
 
 // ----- building ops ----------------------------------------------------------------------------
 
-function SetOp(const Path: string; Value: TJSONData): TJSONObject;
+function SynthSetOp(const Path: string; Value: TJSONData): TJSONObject;
 begin
   Result := TJSONObject.Create(['op', 'set', 'path', Path, 'value', Value]);
 end;
@@ -1247,7 +1251,7 @@ begin
   Result := True;
   if (Value <> nil) and (Value.JSONType = jtString) then AddText(Names, SynthJSONBytes(Value.AsString))
   else if (Value <> nil) and (Value.JSONType = jtArray) then
-    for ItemPos := 0 to Value.Count - 1 do AddText(Names, PythonText(Value.Items[ItemPos]))
+    for ItemPos := 0 to Value.Count - 1 do AddText(Names, SynthPythonText(Value.Items[ItemPos]))
   else Result := False;
 end;
 
@@ -1310,7 +1314,7 @@ begin
   if (InstrumentName = 'riser') and (Length(Score.Sections) > 1) then
     Spec.Add('only', TJSONArray.Create([Score.Sections[High(Score.Sections)].Name]));
   Spec.Add('volume', csSynthNewTrackVolume);
-  Result := TJSONArray.Create([SetOp('tracks.' + Name, Spec)]);
+  Result := TJSONArray.Create([SynthSetOp('tracks.' + Name, Spec)]);
   OpLabel := '+ track ' + Name + ' (' + InstrumentName + ')';
 end;
 
@@ -1399,7 +1403,7 @@ begin
           Continue;
         NamesOf(Spec.Find('rest'), Listed);
         AddText(Listed, Name);
-        Result.Add(SetOp('tracks.' + Tracks.Names[TrackPos] + '.rest', NamesJSON(Listed)));
+        Result.Add(SynthSetOp('tracks.' + Tracks.Names[TrackPos] + '.rest', NamesJSON(Listed)));
       end;
   except
     Item.Free;
@@ -1443,7 +1447,7 @@ begin
       for NamePos := 0 to High(Listed) do
         if Listed[NamePos] <> Name then AddText(Left, Listed[NamePos]);
       Path := 'tracks.' + Tracks.Names[TrackPos] + '.' + Field;
-      if Length(Left) = 0 then Result.Add(PathOp('delete', Path)) else Result.Add(SetOp(Path, NamesJSON(Left)));
+      if Length(Left) = 0 then Result.Add(PathOp('delete', Path)) else Result.Add(SynthSetOp(Path, NamesJSON(Left)));
     end;
     if (Spec.Find('sections') is TJSONObject) and (TJSONObject(Spec.Find('sections')).Find(Name) <> nil) then
     begin
@@ -1483,7 +1487,7 @@ begin
       if (NameData <> nil) and (NameData.JSONType = jtString) and (NameData.AsString = NewName) then
         Refuse('rename section: there is already a section ' + SynthQuoted(NewName));
     end;
-  Result := TJSONArray.Create([SetOp('sections[' + IntToStr(Index) + '].name', TJSONString.Create(NewName))]);
+  Result := TJSONArray.Create([SynthSetOp('sections[' + IntToStr(Index) + '].name', TJSONString.Create(NewName))]);
   Tracks := TracksOf(Data);
   if Tracks <> nil then
     for TrackPos := 0 to Tracks.Count - 1 do
@@ -1498,8 +1502,8 @@ begin
         for NamePos := 0 to High(Listed) do
           if Listed[NamePos] = Name then Listed[NamePos] := NewName;
         if Value.JSONType = jtString then
-          Result.Add(SetOp('tracks.' + Tracks.Names[TrackPos] + '.' + Field, TJSONString.Create(Listed[0])))
-        else Result.Add(SetOp('tracks.' + Tracks.Names[TrackPos] + '.' + Field, NamesJSON(Listed)));
+          Result.Add(SynthSetOp('tracks.' + Tracks.Names[TrackPos] + '.' + Field, TJSONString.Create(Listed[0])))
+        else Result.Add(SynthSetOp('tracks.' + Tracks.Names[TrackPos] + '.' + Field, NamesJSON(Listed)));
       end;
       if (Spec.Find('sections') is TJSONObject) and (TJSONObject(Spec.Find('sections')).Find(Name) <> nil) then
         Result.Add(TJSONObject.Create(['op', 'rename', 'path', 'tracks.' + Tracks.Names[TrackPos] + '.sections.' + Name,
@@ -1591,7 +1595,7 @@ begin
   OldInstrument := SynthFindInstrument(MemberText(Spec, 'instrument', 'None'));
   if (OldInstrument = nil) or (OldInstrument = NewInstrument) then Exit(TJSONArray.Create);
   Base := 'tracks.' + Track;
-  Result := TJSONArray.Create([SetOp(Base + '.instrument', TJSONString.Create(NewInstrument.Name))]);
+  Result := TJSONArray.Create([SynthSetOp(Base + '.instrument', TJSONString.Create(NewInstrument.Name))]);
   Kept := nil;
   Dropped := nil;
   Overrides(Spec, Sections);
@@ -1620,7 +1624,7 @@ begin
       if (Value is TJSONNumber) and not ((SettingLow <= Value.AsFloat) and (Value.AsFloat <= SettingHigh)) then
       begin
         Inside := Min(Max(Value.AsFloat, SettingLow), SettingHigh);
-        Result.Add(SetOp(Where + '.settings.' + KeyName, SynthNumberJSON(Inside)));
+        Result.Add(SynthSetOp(Where + '.settings.' + KeyName, SynthNumberJSON(Inside)));
         AddText(Notes, KeyName + ' ' + SynthShortText(Value.AsFloat) + ' ' + csArrow + ' ' + SynthShortText(Inside) + ' (' +
           NewInstrument.Name + '''s range is ' + SynthShortText(SettingLow) + ' to ' + SynthShortText(SettingHigh) + ')');
       end
@@ -1653,14 +1657,14 @@ begin
     Steps := SynthDefaultSteps(NewInstrument, Score.TimeBeats, Score.TimeUnit);
     if Steps = '' then Steps := '*';
     Result.Add(PathOp('unset', Base + '.play'));
-    Result.Add(SetOp(Base + '.steps', TJSONString.Create(Steps)));
+    Result.Add(SynthSetOp(Base + '.steps', TJSONString.Create(Steps)));
     AddText(Notes, NewInstrument.Name + ' cannot hold chords: plays a first pattern instead ("' + Steps + '")');
   end
   else if (NewInstrument.Kind = sikDrum) and (Spec.Find('steps') <> nil) and IsPitched(Spec.Find('steps')) then
   begin
     Steps := SynthDefaultSteps(NewInstrument, Score.TimeBeats, Score.TimeUnit);
     if Steps = '' then Steps := 'x';
-    Result.Add(SetOp(Base + '.steps', TJSONString.Create(Steps)));
+    Result.Add(SynthSetOp(Base + '.steps', TJSONString.Create(Steps)));
     if Spec.Find('accent') <> nil then Result.Add(PathOp('unset', Base + '.accent'));
     AddText(Notes, 'the steps had notes and ' + NewInstrument.Name + ' has no pitch: a first ' + NewInstrument.Name +
       ' pattern instead ("' + Steps + '")');
@@ -1722,7 +1726,7 @@ begin
       end;
       AddText(Notes, 'drops the steps ' + Sections[SectionPos] + ' played');
     end;
-    Result.Add(SetOp(Base + '.play', TJSONString.Create('chords')));
+    Result.Add(SynthSetOp(Base + '.play', TJSONString.Create('chords')));
     OpLabel := Track + ': holds the chords';
     Exit;
   end;
@@ -1732,7 +1736,7 @@ begin
     for BeatPos := 2 to Score.TimeBeats do Steps := Steps + ' -';
   end
   else Steps := '*';
-  Result := TJSONArray.Create([PathOp('unset', Base + '.play'), SetOp(Base + '.steps', TJSONString.Create(Steps))]);
+  Result := TJSONArray.Create([PathOp('unset', Base + '.play'), SynthSetOp(Base + '.steps', TJSONString.Create(Steps))]);
   OpLabel := Track + ': plays steps';
   AddText(Notes, 'plays the chord on each bar''s first beat, held ("' + Steps + '"); edit the steps to change it');
 end;
@@ -1793,9 +1797,9 @@ begin
   if Spec.Find('only') <> nil then
   begin
     if Length(Playing) = Length(Names) then Result.Add(PathOp('unset', Base + '.only'))
-    else Result.Add(SetOp(Base + '.only', NamesJSON(Playing)));
+    else Result.Add(SynthSetOp(Base + '.only', NamesJSON(Playing)));
   end
-  else if Length(Resting) > 0 then Result.Add(SetOp(Base + '.rest', NamesJSON(Resting)))
+  else if Length(Resting) > 0 then Result.Add(SynthSetOp(Base + '.rest', NamesJSON(Resting)))
   else Result.Add(PathOp('unset', Base + '.rest'));
   if not Plays and (Spec.Find('sections') is TJSONObject) and (TJSONObject(Spec.Find('sections')).Find(Section) <> nil) then
   begin

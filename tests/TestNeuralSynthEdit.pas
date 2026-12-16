@@ -47,6 +47,9 @@ type
     procedure TestValuesAsWritten;
   end;
 
+// '' when Actual equals Expected (numbers within a relative 1e-9), else the first difference's place.
+function SynthJSONDifference(Expected, Actual: TJSONData; const Place: string): string;
+
 implementation
 
 const
@@ -88,8 +91,7 @@ begin
   Result := SynthJSONBytes(Data.AsString);
 end;
 
-// '' when Actual equals Expected (numbers within csRelative), else the first difference's place.
-function Difference(Expected, Actual: TJSONData; const Place: string): string;
+function SynthJSONDifference(Expected, Actual: TJSONData; const Place: string): string;
 var
   ItemPos: integer;
   Name: string;
@@ -121,7 +123,7 @@ begin
           Exit(Place + ': expected ' + IntToStr(Expected.Count) + ' items, got ' + IntToStr(Actual.Count));
         for ItemPos := 0 to Expected.Count - 1 do
         begin
-          Result := Difference(Expected.Items[ItemPos], Actual.Items[ItemPos], Place + '[' + IntToStr(ItemPos) + ']');
+          Result := SynthJSONDifference(Expected.Items[ItemPos], Actual.Items[ItemPos], Place + '[' + IntToStr(ItemPos) + ']');
           if Result <> '' then Exit;
         end;
       end;
@@ -132,7 +134,7 @@ begin
         for ItemPos := 0 to Expected.Count - 1 do
         begin
           Name := TJSONObject(Expected).Names[ItemPos];
-          Result := Difference(Expected.Items[ItemPos], TJSONObject(Actual).Find(Name), Place + '.' + Name);
+          Result := SynthJSONDifference(Expected.Items[ItemPos], TJSONObject(Actual).Find(Name), Place + '.' + Name);
           if Result <> '' then Exit;
         end;
       end;
@@ -200,7 +202,7 @@ begin
         Tracks.Objects[TrackPos].Delete('spec');
         Tracks.Objects[TrackPos].Delete('settings');
       end;
-      Found := Difference(Outlines.Items[TemplatePos], Ours, Name);
+      Found := SynthJSONDifference(Outlines.Items[TemplatePos], Ours, Name);
       AssertEquals('outline of ' + Name, '', Found);
     finally
       Ours.Free;
@@ -326,7 +328,7 @@ begin
       end;
       List.Add(TJSONObject.Create(['name', Item.Get('name', ''), 'fields', Fields]));
     end;
-    Found := Difference(Expected, Built, 'patches');
+    Found := SynthJSONDifference(Expected, Built, 'patches');
     AssertEquals('patch catalogue', '', Found);
     // Every instrument also carries its words, plays and level, as patch_catalog.
     Item := Ours.Arrays['instruments'].Objects[0];
