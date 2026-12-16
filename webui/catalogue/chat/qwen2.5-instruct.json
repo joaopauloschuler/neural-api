@@ -1,0 +1,64 @@
+{
+  "version": 2,
+  "group": "qwen2.5-instruct",
+  "name": "Qwen2.5 Instruct",
+  "maker": "Qwen",
+  "task": "chat",
+  "family": "chat-engine",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "qwen2.5-0.5b-instruct",
+      "variant": "0.5B",
+      "name": "Qwen2.5 0.5B Instruct",
+      "description": "A small, fast chat model that runs well on any computer.",
+      "recommended": true,
+      "size_bytes": 995137675,
+      "ram_bytes": 2500000000,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen2.5-0.5B-Instruct",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    },
+    {
+      "id": "qwen2.5-1.5b-instruct",
+      "variant": "1.5B",
+      "name": "Qwen2.5 1.5B Instruct",
+      "description": "A chat model that answers better than the 0.5B one and is still quick.",
+      "recommended": false,
+      "size_bytes": 3094506996,
+      "ram_bytes": 7000000000,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    },
+    {
+      "id": "qwen2.5-3b-instruct",
+      "variant": "3B",
+      "name": "Qwen2.5 3B Instruct",
+      "description": "A larger chat model for better answers; it needs more memory and time.",
+      "recommended": false,
+      "size_bytes": 6179002426,
+      "ram_bytes": 14000000000,
+      "licence": "Licence: research and non-commercial use only (Qwen Research).",
+      "licence_kind": "non-commercial",
+      "sources": [
+        {
+          "repo": "Qwen/Qwen2.5-3B-Instruct",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    }
+  ]
+}

@@ -42,9 +42,7 @@ type
   begin
     WriteLn('Creating Neural Network...');
     NN := THistoricalNets.Create();
-    NN.AddSuperResolution({pSizeX=}16, {pSizeY=}16,
-      {BottleNeck=}csExampleBottleNeck, {pNeurons=}csExampleNeuronCount,
-      {pLayerCnt=}csExampleLayerCount, {IsSeparable=}csExampleIsSeparable);
+    NN.AddCAISuperResolution({pSizeX=}16, {pSizeY=}16);
     LoadResizingWeights(NN, csExampleFileName);
     NN.DebugStructure();
 

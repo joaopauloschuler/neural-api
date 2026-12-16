@@ -1,0 +1,562 @@
+{
+  "version": 1,
+  "title": "Cartoon (template)",
+  "description": "Playful bed in G major at 128 BPM - pizzicato melody, bouncing bass, oom-pah chords, woodblocks.",
+  "key": "G major",
+  "tempo": 128,
+  "seed": 1,
+  "chord_bars": 1,
+  "sections": [
+    {
+      "name": "a1",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "C",
+          "notes": [
+            "G3",
+            "C4",
+            "E4",
+            "G4"
+          ],
+          "bass": "C3"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        }
+      ]
+    },
+    {
+      "name": "a2",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "Em",
+          "notes": [
+            "G3",
+            "B3",
+            "E4",
+            "G4"
+          ],
+          "bass": "E2"
+        },
+        {
+          "chord": "A7",
+          "notes": [
+            "G3",
+            "A3",
+            "C#4",
+            "E4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        }
+      ]
+    },
+    {
+      "name": "b",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "C",
+          "notes": [
+            "G3",
+            "C4",
+            "E4",
+            "G4"
+          ],
+          "bass": "C3"
+        },
+        {
+          "chord": "G/B",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "B2"
+        },
+        {
+          "chord": "Am",
+          "notes": [
+            "A3",
+            "C4",
+            "E4",
+            "A4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        }
+      ]
+    },
+    {
+      "name": "a3",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "C",
+          "notes": [
+            "G3",
+            "C4",
+            "E4",
+            "G4"
+          ],
+          "bass": "C3"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        }
+      ]
+    },
+    {
+      "name": "c",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "Em",
+          "notes": [
+            "G3",
+            "B3",
+            "E4",
+            "G4"
+          ],
+          "bass": "E2"
+        },
+        {
+          "chord": "Am",
+          "notes": [
+            "A3",
+            "C4",
+            "E4",
+            "A4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        }
+      ]
+    },
+    {
+      "name": "turn",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "C",
+          "notes": [
+            "G3",
+            "C4",
+            "E4",
+            "G4"
+          ],
+          "bass": "C3"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "G",
+          "notes": [
+            "G3",
+            "B3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "D7",
+          "notes": [
+            "F#3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        }
+      ]
+    }
+  ],
+  "master": {
+    "lowpass": 16000,
+    "highpass": 10
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 4200,
+        "air": 0.15,
+        "swell": 24,
+        "sub": 0.55
+      },
+      "volume": -9.5
+    },
+    "melody": {
+      "instrument": "pizzicato",
+      "volume": 5.3,
+      "pan": 0.2,
+      "settings": {
+        "decay": 0.2,
+        "tone": 4200,
+        "ring": 0.97
+      },
+      "sections": {
+        "a1": {
+          "steps": [
+            "D5 . G5 . F#5 G5 A5 .",
+            "G5 . E5 . C5 . E5 G5",
+            "F#5 . A5 F#5 D5 . C5 .",
+            "B4 D5 G5 . G5 . . D5"
+          ]
+        },
+        "a2": {
+          "steps": [
+            "D5 . G5 . F#5 G5 B5 .",
+            "B5 . G5 . E5 . G5 B5",
+            "A5 . C#6 A5 G5 . E5 .",
+            "F#5 . D5 . C5 D5 F#5 A5"
+          ]
+        },
+        "b": {
+          "steps": [
+            "E5 . . C5 G5 . . E5",
+            "D5 . . B4 G5 . . D5",
+            "C5 . E5 . A5 . G5 E5",
+            "F#5 . D5 . A5 G5 F#5 E5"
+          ]
+        },
+        "a3": {
+          "steps": [
+            "G5 . B5 . A5 B5 D6 .",
+            "C6 . G5 . E5 . G5 C6",
+            "A5 . C6 A5 F#5 . D5 .",
+            "G5 . . . B4 . D5 ."
+          ]
+        },
+        "c": {
+          "steps": [
+            "B4 D5 E5 . . . . .",
+            "C5 E5 A5 . . . . .",
+            "F#5 A5 C6 . A5 . F#5 .",
+            "G5 . D5 . B4 . . ."
+          ]
+        },
+        "turn": {
+          "steps": [
+            "E5 . G5 E5 C5 . E5 .",
+            "F#5 . A5 F#5 D5 . F#5 .",
+            "G5 . D5 . B4 D5 G5 .",
+            "A5 . F#5 . D5 E5 F#5 E5"
+          ]
+        }
+      }
+    },
+    "bass": {
+      "instrument": "pizzicato",
+      "volume": 8.5,
+      "settings": {
+        "decay": 0.32,
+        "tone": 4200,
+        "ring": 1.27
+      },
+      "sections": {
+        "a1": {
+          "steps": [
+            "G2 . . . D3 . . .",
+            "C3 . . . G2 . . .",
+            "D2 . . . A2 . . .",
+            "G2 . . . D3 . . F#2?"
+          ]
+        },
+        "a2": {
+          "steps": [
+            "G2 . . . D3 . . .",
+            "E2 . . . B2 . . .",
+            "A2 . . . E2 . . .",
+            "D2 . . . A2 . . B2?"
+          ]
+        },
+        "b": {
+          "steps": [
+            "C3 . . . G2 . . .",
+            "B2 . . . G2 . . .",
+            "A2 . . . E3 . . .",
+            "D2 . . . A2 . . F#2?"
+          ]
+        },
+        "a3": {
+          "steps": [
+            "G2 . . . D3 . . .",
+            "C3 . . . G2 . . .",
+            "D2 . . . A2 . . .",
+            "G2 . . . D3 . . B2?"
+          ]
+        },
+        "c": {
+          "steps": [
+            "E2 . . . B2 . . .",
+            "A2 . . . E3 . . .",
+            "D2 . . . A2 . . .",
+            "G2 . . . D3 . . B2?"
+          ]
+        },
+        "turn": {
+          "steps": [
+            "C3 . . . G2 . . .",
+            "D2 . . . A2 . . .",
+            "G2 . . . D3 . . .",
+            "D2 . . . A2 . . F#2?"
+          ]
+        }
+      }
+    },
+    "chords": {
+      "instrument": "pizzicato",
+      "steps": ". . v2+v3+v4 . . . v2+v3+v4 .",
+      "volume": 1.2,
+      "pan": -0.35,
+      "settings": {
+        "decay": 0.1,
+        "tone": 4200,
+        "ring": 0.37
+      }
+    },
+    "tick": {
+      "instrument": "snap",
+      "settings": {
+        "tone": 2200,
+        "decay": 0.018
+      },
+      "volume": 9.9,
+      "steps": [
+        "..x...x.",
+        "..x...x.",
+        "..x...x.",
+        "..x....."
+      ],
+      "sections": {
+        "b": {
+          "steps": [
+            "......x.",
+            "......x.",
+            "......x.",
+            "..x....."
+          ]
+        },
+        "c": {
+          "steps": [
+            "..x.....",
+            "..x.....",
+            "..x.....",
+            "..x....."
+          ]
+        }
+      }
+    },
+    "wood_high": {
+      "instrument": "woodblock",
+      "settings": {
+        "tone": 4200
+      },
+      "volume": 8.5,
+      "pan": 0.4,
+      "steps": [
+        "...D#6...D#6",
+        "...D#6...D#6",
+        "...D#6...D#6",
+        ".....D#6.D#6"
+      ],
+      "sections": {
+        "a1": {
+          "steps": [
+            ".......D#6",
+            ".......D#6",
+            ".......D#6",
+            ".....D#6.D#6"
+          ]
+        },
+        "b": {
+          "steps": [
+            "........",
+            "........",
+            "........",
+            ".....D#6.D#6"
+          ]
+        },
+        "c": {
+          "steps": [
+            "....D#6D#6..",
+            "....D#6D#6..",
+            "....D#6D#6..",
+            ".....D#6.D#6"
+          ]
+        },
+        "turn": {
+          "steps": [
+            ".......D#6",
+            ".......D#6",
+            ".......D#6",
+            ".....D#6.D#6"
+          ]
+        }
+      }
+    },
+    "wood_low": {
+      "instrument": "woodblock",
+      "settings": {
+        "tone": 4200
+      },
+      "volume": 8.5,
+      "pan": -0.4,
+      "steps": [
+        ".....A5..",
+        ".....A5..",
+        ".....A5..",
+        "......A5."
+      ],
+      "sections": {
+        "a1": {
+          "steps": [
+            "........",
+            "........",
+            "........",
+            "......A5."
+          ]
+        },
+        "b": {
+          "steps": [
+            "...A5....",
+            "...A5....",
+            "...A5....",
+            "......A5."
+          ]
+        },
+        "c": {
+          "steps": [
+            "......A5A5",
+            "......A5A5",
+            "......A5A5",
+            "......A5."
+          ]
+        },
+        "turn": {
+          "steps": [
+            "...A5....",
+            "...A5....",
+            "...A5....",
+            "......A5."
+          ]
+        }
+      }
+    }
+  }
+}

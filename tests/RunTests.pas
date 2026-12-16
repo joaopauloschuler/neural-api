@@ -17,14 +17,15 @@ uses
   TestNeuralKD, TestNeuralNLPMetrics, TestNeuralMinHash, TestNeuralPacking,
   TestNeuralLengthGrouped,
   TestNeuralMaskedLM,
-  TestNeuralHFTokenizer, TestNeuralHFHub, TestNeuralNumpy,
+  TestNeuralHFTokenizer, TestNeuralHFHub, TestNeuralMusicGenSession,
+  TestNeuralNumpy,
   TestNeuralTokenizer, TestNeuralImagePreprocess, TestNeuralGIF,
   TestNeuralDiffusion, TestNeuralImageMetrics, TestNeuralAudio,
   TestNeuralAugment, TestNeuralRegistry, TestNeuralCallbacks,
   TestNeuralSWA, TestNeuralFusedSDPA, TestNeuralABFun, TestNeuralReduction,
   TestNeuralBytePrediction, TestNeuralG2P, TestNeuralPlainOps,
   TestNeuralDecision, TestNeuralAnyJev, TestNeuralDecisionHeads,
-  TestNeuralGaussianSplat, TestNeuralMesh{$IFDEF OpenCL}, neuralopencl{$ENDIF};
+  TestNeuralGaussianSplat, TestNeuralMesh, TestNeuralSynthDsp, TestNeuralSynthScore, TestNeuralSynthInstruments{$IFDEF OpenCL}, neuralopencl{$ENDIF};
 
 type
   TMyTestRunner = class(TTestRunner)

@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "title": "Lab (template)",
+  "description": "Modern tech bed in F minor at 108 BPM - steady kick, syncopated bass, echoing FM plucks, glitchy clicks.",
+  "key": "F minor",
+  "tempo": 108,
+  "seed": 1,
+  "bars": 20,
+  "chord_bars": 2,
+  "progression": [
+    {
+      "chord": "Fm9",
+      "notes": [
+        "F2",
+        "C3",
+        "G3",
+        "Ab3",
+        "C4"
+      ],
+      "bass": "F2"
+    },
+    {
+      "chord": "Dbmaj7",
+      "notes": [
+        "Db3",
+        "Ab3",
+        "C4",
+        "F4"
+      ],
+      "bass": "Db2"
+    },
+    {
+      "chord": "Bbm9",
+      "notes": [
+        "Bb2",
+        "F3",
+        "Ab3",
+        "C4",
+        "Db4"
+      ],
+      "bass": "Bb2"
+    },
+    {
+      "chord": "Ebsus2",
+      "notes": [
+        "Eb3",
+        "Bb3",
+        "Eb4",
+        "F4"
+      ],
+      "bass": "Eb2"
+    },
+    {
+      "chord": "Fm9",
+      "notes": [
+        "F2",
+        "C3",
+        "G3",
+        "Ab3",
+        "C4"
+      ],
+      "bass": "F2"
+    },
+    {
+      "chord": "Abmaj7",
+      "notes": [
+        "Ab2",
+        "Eb3",
+        "G3",
+        "C4",
+        "Eb4"
+      ],
+      "bass": "Ab2"
+    },
+    {
+      "chord": "Dbmaj7(#11)",
+      "notes": [
+        "Db3",
+        "Ab3",
+        "C4",
+        "G4"
+      ],
+      "bass": "Db2"
+    },
+    {
+      "chord": "Bbm7",
+      "notes": [
+        "Bb2",
+        "F3",
+        "Ab3",
+        "Db4"
+      ],
+      "bass": "Bb2"
+    },
+    {
+      "chord": "Gm7b5",
+      "notes": [
+        "G2",
+        "Db3",
+        "F3",
+        "Bb3"
+      ],
+      "bass": "G2"
+    },
+    {
+      "chord": "C7",
+      "notes": [
+        "C3",
+        "E3",
+        "G3",
+        "Bb3"
+      ],
+      "bass": "C2"
+    }
+  ],
+  "master": {
+    "lowpass": 4800
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 2000,
+        "air": 0.2,
+        "swell": 20,
+        "sub": 0.55
+      },
+      "volume": -1.2,
+      "duck": {
+        "to": "beat",
+        "depth": 0.5,
+        "release": 0.13
+      }
+    },
+    "kick": {
+      "instrument": "kick",
+      "settings": {
+        "high": 105,
+        "low": 50,
+        "decay": 0.13,
+        "click": 0.08
+      },
+      "steps": "x... x... x... x...",
+      "volume": -0.35
+    },
+    "snap": {
+      "instrument": "snap",
+      "steps": "....x.......x...",
+      "pan": 0.1
+    },
+    "click_low": {
+      "instrument": "tick",
+      "settings": {
+        "tone": 3800
+      },
+      "steps": "..x. .... ..x. ..x.",
+      "pan": 0.5,
+      "volume": 1.9
+    },
+    "click_high": {
+      "instrument": "tick",
+      "settings": {
+        "tone": 5200
+      },
+      "steps": "...x .... .... .x..",
+      "volume": 1.9
+    },
+    "stutter": {
+      "instrument": "tick",
+      "settings": {
+        "tone": 5200
+      },
+      "pan": -0.2,
+      "steps": ". | . | . | ........ ........ ........ xxxxxxxx",
+      "volume": [
+        [
+          3.75,
+          -6
+        ],
+        [
+          4,
+          3.8
+        ],
+        [
+          7.75,
+          -6
+        ],
+        [
+          8,
+          3.8
+        ],
+        [
+          11.75,
+          -6
+        ],
+        [
+          12,
+          3.8
+        ],
+        [
+          15.75,
+          -6
+        ],
+        [
+          16,
+          3.8
+        ],
+        [
+          19.75,
+          -6
+        ],
+        [
+          20,
+          3.8
+        ]
+      ]
+    },
+    "bass": {
+      "instrument": "synth_bass",
+      "steps": "..Xx ..x. ..Xx ..x.",
+      "volume": -3.5,
+      "settings": {
+        "decay": 0.08,
+        "tone": 450,
+        "ring": 0.04
+      }
+    },
+    "plucks": {
+      "instrument": "fm_pluck",
+      "pan": 0.35,
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.33,
+        "repeats": 2
+      },
+      "settings": {
+        "ring": 0.36
+      },
+      "steps": [
+        "v2' . . v3' . . v4' . v5' . v2' . . v3' . .",
+        "v3' . . v4' . . v5' . v2' . v3' . . v4' . .",
+        "v2' . . v3' . . v4' . v2' . v3' . . v4' . .",
+        "v3' . . v4' . . v2' . v3' . v4' . . v2' . .",
+        "v2' . . v3' . . v4' . v5' . v2' . . v3' . .",
+        "v3' . . v4' . . v5' . v2' . v3' . . v4' . .",
+        "v2' . . v3' . . v4' . v2' . v3' . . v4' . .",
+        "v3' . . v4' . . v2' . v3' . v4' . . v2' . .",
+        "v2' . . v3' . . v4' . v5' . v2' . . v3' . .",
+        "v3' . . v4' . . v5' . v2' . v3' . . v4' . .",
+        "v2' . . v3' . . v4' . v5' . v2' . . v3' . .",
+        "v3' . . v4' . . v5' . v2' . v3' . . v4' . .",
+        "v2' . . v3' . . v4' . v2' . v3' . . v4' . .",
+        "v3' . . v4' . . v2' . v3' . v4' . . v2' . .",
+        "v2' . . v3' . . v4' . v2' . v3' . . v4' . .",
+        "v3' . . v4' . . v2' . v3' . v4' . . v2' . .",
+        "v2' . . v3' . . v4' . v2' . v3' . . v4' . .",
+        "v3' . . v4' . . v2' . v3' . v4' . . v2' . .",
+        "v2' . . v3' . . v4' . v2' . v3' . . v4' . .",
+        "v3' . . v4' . . v2' . v3' . v4' . . v2' . ."
+      ]
+    }
+  }
+}

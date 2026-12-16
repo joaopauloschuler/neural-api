@@ -129,6 +129,11 @@ type
   function fNTL: TNeuralThreadList; {$IFDEF FPC}{$IFDEF Release} inline; {$ENDIF}{$ENDIF}
   procedure CreateNeuralThreadListIfRequired();
   function NeuralDefaultThreadCount: integer;
+  // A "Name:  <n> kB" field of a /proc file (MemTotal of /proc/meminfo) in kB;
+  // -1 when the file or the field is unreadable (any OS without /proc).
+  function ReadProcFieldKB(const ProcFileName, FieldName: string): int64;
+  // ReadProcFieldKB of /proc/self/status: VmRSS, VmHWM, VmData of this process.
+  function ProcessStatusKB(const FieldName: string): int64;
   // Portable interlocked helpers for the layer-graph inference scheduler
   // (TNNet.ComputeParallel): claim/publish per-layer compute states and
   // count remaining layers across worker threads. All are full memory
@@ -310,6 +315,40 @@ begin
     {$ENDIF}
     vDefaultThreadCountCached := Result;
   end;
+end;
+
+function ReadProcFieldKB(const ProcFileName, FieldName: string): int64;
+var
+  ProcLines: TStringList;
+  LinePos: integer;
+  FieldText: string;
+begin
+  Result := -1;
+  if not FileExists(ProcFileName) then exit;
+  ProcLines := TStringList.Create;
+  try
+    try
+      ProcLines.LoadFromFile(ProcFileName);
+    except
+      exit;
+    end;
+    for LinePos := 0 to ProcLines.Count - 1 do
+      if Pos(FieldName + ':', ProcLines[LinePos]) = 1 then
+      begin
+        FieldText := Trim(Copy(ProcLines[LinePos], Length(FieldName) + 2,
+          MaxInt));
+        Result := StrToInt64Def(Trim(Copy(FieldText, 1,
+          Pos(' ', FieldText + ' ') - 1)), -1);
+        exit;
+      end;
+  finally
+    ProcLines.Free;
+  end;
+end;
+
+function ProcessStatusKB(const FieldName: string): int64;
+begin
+  Result := ReadProcFieldKB('/proc/self/status', FieldName);
 end;
 
 procedure DebugThreadCount;

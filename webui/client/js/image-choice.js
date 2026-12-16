@@ -1,0 +1,334 @@
+/*
+ * image-choice.js -- the picture a task starts from, shared by Image Enlarge,
+ * Cut Out and the Image screen's editing: the file choice of file-choice.js for an
+ * image (read in the page, checked against the limits, converted to PNG when
+ * needed, sent with POST /api/uploads); and the before / after view of a
+ * result with its original; the picture reading, checks, thumbnail and conversion
+ * are shared with Chat (webui.imageChoice). See docs/CLIENT.md "Picture choice".
+ */
+(function () {
+  'use strict';
+
+  var webui = window.webui;
+  var byId = webui.byId;
+
+  var PREVIEW_SIDE_MAX = 1024;
+  var THUMBNAIL_SIDE_MAX = 96;
+  var THUMBNAIL_QUALITY = 0.8;
+  // Bytes read from the start of a JPEG to find its Exif orientation.
+  var EXIF_SEARCH_BYTES = 64 * 1024;
+  var PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  var JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
+
+  // ------------------------------------------------------------ words
+
+  function sizeText(width, height) {
+    return width + ' × ' + height;
+  }
+
+  // The refusal for an image above limits {side_max, pixels_max, taker}, in pixels; '' when it fits.
+  function tooLargeText(width, height, limits) {
+    if (!limits) {
+      return '';
+    }
+    if (Math.max(width, height) > limits.side_max) {
+      return 'This image is ' + sizeText(width, height) + ' pixels; a side may be at most ' +
+        limits.side_max.toLocaleString('en-US') + ' pixels. Choose a smaller image, or make this one smaller first.';
+    }
+    if (width * height > limits.pixels_max) {
+      var side = Math.round(Math.sqrt(limits.pixels_max));
+      return 'This image is ' + sizeText(width, height) + ' pixels, more than the ' +
+        limits.pixels_max.toLocaleString('en-US') + ' pixels' + (side * side === limits.pixels_max
+          ? ' (' + sizeText(side, side) + ')' : '') + ' ' + limits.taker +
+        ' takes. Choose a smaller image, or make this one smaller first.';
+    }
+    return '';
+  }
+
+  function tooManyBytesText(bytes, limits) {
+    return limits && bytes > limits.upload_bytes_max ? 'This file is larger than ' +
+      webui.formatBytes(limits.upload_bytes_max) + '; ' + limits.taker + ' takes files up to that size.' +
+      ' Choose a smaller image, for example one saved as JPEG.' : '';
+  }
+
+  // ------------------------------------------------------------ reading a file
+
+  function startsWith(bytes, signature) {
+    return signature.every(function (value, bytePos) {
+      return bytes[bytePos] === value;
+    });
+  }
+
+  // The Exif orientation (tag 0x0112) of a JPEG's first bytes; 1 when absent or unreadable.
+  function jpegOrientation(bytes) {
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var markerPos = 2;
+    try {
+      while (markerPos + 4 <= bytes.length && bytes[markerPos] === 0xff && bytes[markerPos + 1] !== 0xda) {
+        var segmentLength = view.getUint16(markerPos + 2);
+        if (bytes[markerPos + 1] === 0xe1 && view.getUint32(markerPos + 4) === 0x45786966) {
+          var tiffPos = markerPos + 10;
+          var isLittle = view.getUint16(tiffPos) === 0x4949;
+          var ifdPos = tiffPos + view.getUint32(tiffPos + 4, isLittle);
+          var entryCount = view.getUint16(ifdPos, isLittle);
+          for (var entryPos = 0; entryPos < entryCount; entryPos += 1) {
+            var tagPos = ifdPos + 2 + entryPos * 12;
+            if (view.getUint16(tagPos, isLittle) === 0x0112) {
+              return view.getUint16(tagPos + 8, isLittle);
+            }
+          }
+          return 1;
+        }
+        markerPos += 2 + segmentLength;
+      }
+    } catch (rangeError) {
+      // A cut or damaged Exif block reads as no orientation.
+    }
+    return 1;
+  }
+
+  // True when the file goes as it is: a PNG, or a JPEG the server shows upright.
+  function isSentAsIs(file) {
+    return file.slice(0, EXIF_SEARCH_BYTES).arrayBuffer().then(function (buffer) {
+      var bytes = new Uint8Array(buffer);
+      return startsWith(bytes, PNG_SIGNATURE) || (startsWith(bytes, JPEG_SIGNATURE) && jpegOrientation(bytes) === 1);
+    });
+  }
+
+  // A canvas with the bitmap at most sideMax pixels on its long side; background
+  // (a CSS colour) is painted first when given, for a format without transparency.
+  function scaledCanvas(bitmap, sideMax, background) {
+    var shrink = Math.min(1, sideMax / Math.max(bitmap.width, bitmap.height));
+    var canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * shrink));
+    canvas.height = Math.max(1, Math.round(bitmap.height * shrink));
+    var context = canvas.getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    if (background) {
+      context.fillStyle = background;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  // A small copy for the preview (img-src allows data: URLs, not blob: URLs).
+  function previewUrl(bitmap) {
+    return scaledCanvas(bitmap, PREVIEW_SIDE_MAX).toDataURL('image/png');
+  }
+
+  // A thumbnail small enough to keep in localStorage: a JPEG data: URL of a few KB.
+  function thumbnailUrl(bitmap) {
+    return scaledCanvas(bitmap, THUMBNAIL_SIDE_MAX, '#fff').toDataURL('image/jpeg', THUMBNAIL_QUALITY);
+  }
+
+  // Opens a picture file: a promise of {isSentAsIs, bitmap} (upright), rejected when the browser cannot;
+  // isSendingFile false skips the read of the file's first bytes (isSentAsIs is then false).
+  function readPicture(file, isSendingFile) {
+    var bitmapRead = window.createImageBitmap(file, { imageOrientation: 'from-image' });
+    return Promise.all([
+      isSendingFile === false ? false : isSentAsIs(file),
+      bitmapRead
+    ]).then(function (results) {
+      return { isSentAsIs: results[0], bitmap: results[1] };
+    }, function (error) {
+      bitmapRead.then(function (bitmap) {
+        bitmap.close();
+      }, function () {});
+      throw error;
+    });
+  }
+
+  function unreadableText(name) {
+    return 'This browser cannot open ' + (name ? '"' + name + '"' : 'this file') +
+      ' as an image. Choose a PNG or JPEG image.';
+  }
+
+  function canvasToPng(canvas) {
+    return new Promise(function (resolve, reject) {
+      canvas.toBlob(function (blob) {
+        if (blob) {
+          resolve(blob);
+        } else {
+          reject(new Error('This browser could not convert the image to PNG. Save it as PNG or JPEG, then choose it again.'));
+        }
+      }, 'image/png');
+    });
+  }
+
+  // The bytes to send: the file as it is, or the upright image drawn into a PNG.
+  function fileToSend(image) {
+    if (image.isSentAsIs) {
+      return Promise.resolve(image.file);
+    }
+    // Drawn inside the chain, so a drawing error rejects instead of throwing.
+    return Promise.resolve().then(function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.getContext('2d').drawImage(image.bitmap, 0, 0);
+      return canvasToPng(canvas);
+    });
+  }
+
+  // A promise of a PNG of the bitmap shrunk to at most sideMax pixels on its long side (never enlarged).
+  function shrunkPng(bitmap, sideMax) {
+    return Promise.resolve().then(function () {
+      return canvasToPng(scaledCanvas(bitmap, sideMax));
+    });
+  }
+
+  // ------------------------------------------------------------ the choice
+
+  // config: see docs/CLIENT.md "Picture choice"; the ids of the file choice (file-choice.js)
+  // and <prefix>-choice-image, the preview.
+  function createImageChoice(config) {
+    var choiceImage = byId(config.prefix + '-choice-image');
+
+    function resultSizeText(width, height) {
+      var result = config.resultSize(width, height);
+      if (!width || !height) {
+        return '';
+      }
+      return result ? sizeText(width, height) + ' → ' + sizeText(result.width, result.height) : sizeText(width, height);
+    }
+
+    // An item's image fields: width, height, isSentAsIs, and bitmap (kept only while a PNG
+    // conversion needs it; closed here when the item is replaced).
+    function forgetBitmap(item) {
+      if (item.bitmap) {
+        item.bitmap.close();
+        item.bitmap = null;
+      }
+    }
+
+    return webui.createFileChoice({
+      prefix: config.prefix,
+      screen: config.screen,
+      isAccepting: config.isAccepting,
+      waitingButtons: config.waitingButtons,
+      onChange: config.onChange,
+      focusAfterChoice: config.focusAfterChoice,
+      uploadPath: '/api/uploads',
+      pasteType: /^image\//,
+      words: {
+        waitRead: 'Wait until the image has been read.',
+        reading: 'Reading the image…',
+        waitSent: 'Wait until the image has been sent.',
+        preparing: 'Preparing the image…',
+        sending: 'Sending the image…'
+      },
+      read: readPicture,
+      take: function (item, picture) {
+        var bitmap = picture.bitmap;
+        // With config.sendSideMax every picture is sent shrunk to it (as PNG), so its bitmap is kept.
+        item.isSentAsIs = picture.isSentAsIs && !config.sendSideMax;
+        item.width = bitmap.width;
+        item.height = bitmap.height;
+        choiceImage.src = previewUrl(bitmap);
+        // The full-size bitmap is kept only for the PNG conversion of an image that fits.
+        if (item.isSentAsIs || tooLargeText(bitmap.width, bitmap.height, config.limits())) {
+          bitmap.close();
+        } else {
+          item.bitmap = bitmap;
+        }
+      },
+      discard: function (picture) {
+        picture.bitmap.close();
+      },
+      forget: forgetBitmap,
+      takeOutput: function (item, output) {
+        var info = output.info || {};
+        item.width = info.width || 0;
+        item.height = info.height || 0;
+        item.isSentAsIs = true;
+        choiceImage.src = output.url;
+      },
+      unreadableText: function (item) {
+        return unreadableText(item.name);
+      },
+      problemText: function (item) {
+        var limits = config.limits();
+        return tooManyBytesText(item.file && item.isSentAsIs ? item.file.size : 0, limits) ||
+          tooLargeText(item.width, item.height, limits) ||
+          (config.shapeText ? config.shapeText(item.width, item.height) : '');
+      },
+      detailText: function (item) {
+        return resultSizeText(item.width, item.height);
+      },
+      chosenText: function (item) {
+        var result = config.resultSize(item.width, item.height);
+        return (item.name ? item.name + ': ' : '') + sizeText(item.width, item.height) + ' pixels' +
+          (result ? ', ' + config.resultWords + ' ' + sizeText(result.width, result.height) : '') + '.';
+      },
+      renderChosen: function (item) {
+        if (!item || item.isReading || item.problem) {
+          choiceImage.removeAttribute('src');
+        }
+        if (item) {
+          choiceImage.alt = item.name ? 'Chosen image: ' + item.name : 'Chosen image';
+        }
+      },
+      isConverted: function (item) {
+        return !item.isSentAsIs;
+      },
+      fileToSend: function (item) {
+        return config.sendSideMax ? shrunkPng(item.bitmap, config.sendSideMax) : fileToSend(item);
+      },
+      sentProblemText: function (blob) {
+        return tooManyBytesText(blob.size, config.limits());
+      }
+    });
+  }
+
+  // ------------------------------------------------------------ before / after
+
+  // The result <prefix>-result-image with its original <prefix>-input-image over it, cut
+  // at --compare-wipe by <prefix>-compare-range; resultWord names the result's end.
+  function createCompareView(prefix, resultWord) {
+    var compare = byId(prefix + '-compare');
+    var range = byId(prefix + '-compare-range');
+    var resultImage = byId(prefix + '-result-image');
+    var inputImage = byId(prefix + '-input-image');
+
+    function setWipe() {
+      var value = Number(range.value);
+      compare.style.setProperty('--compare-wipe', value + '%');
+      range.setAttribute('aria-valuetext', value + '% original, ' + (100 - value) + '% ' + resultWord);
+    }
+
+    // The width and height attributes keep the page still while the files load.
+    function show(output) {
+      var info = output.info || {};
+      if (resultImage.getAttribute('src') !== output.url) {
+        resultImage.width = info.width || 0;
+        resultImage.height = info.height || 0;
+        resultImage.src = output.url;
+        if (output.input_url) {
+          inputImage.src = output.input_url;
+        } else {
+          inputImage.removeAttribute('src');
+        }
+      }
+      compare.setAttribute('data-compare', output.input_url ? 'on' : 'off');
+      byId(prefix + '-compare-control').hidden = !output.input_url;
+    }
+
+    range.addEventListener('input', setWipe);
+    setWipe();
+    return { show: show };
+  }
+
+  webui.createImageChoice = createImageChoice;
+  webui.createCompareView = createCompareView;
+  webui.imageChoice = {
+    sizeText: sizeText,
+    tooLargeText: tooLargeText,
+    tooManyBytesText: tooManyBytesText,
+    readPicture: readPicture,
+    thumbnailUrl: thumbnailUrl,
+    fileToSend: fileToSend,
+    shrunkPng: shrunkPng,
+    unreadableText: unreadableText
+  };
+})();

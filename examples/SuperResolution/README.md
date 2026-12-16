@@ -10,7 +10,7 @@ Loading input file: street.png
 Input image size: 79x107x3
 Creating Neural Network...
 Resizing...
-Neural network file found at ../../../examples/SuperResolution : super-resolution-7-64-sep.nn
+Neural network file found at ../../../webui/catalogue/upscale/ : super-resolution-7-64-sep.nn
 Saving output file: street2.png
 
 #SuperResolution -i street2.png -o street3.png
@@ -18,7 +18,7 @@ Loading input file: street2.png
 Input image size: 158x214x3
 Creating Neural Network...
 Resizing with tiles...
-Neural network file found at ../../../examples/SuperResolution : super-resolution-7-64-sep.nn
+Neural network file found at ../../../webui/catalogue/upscale/ : super-resolution-7-64-sep.nn
 Padding input image.
 Resizing with tiles to: 288x416x3
 Saving output file: street3.png
@@ -26,7 +26,7 @@ Saving output file: street3.png
 Besides the command line tool above, this **SuperResolution** folder has these main components:
 * **SuperResolutionTrain.lpi**: trains a neural network for increasing image resolution with the CIFAR-10 dataset.
 * **Cifar10ImageClassifierSuperResolution.lpi**: can we better classify 32x32 pixels images if we first upscale to 64x64 pixels? This experiment shows it!
-* **super-resolution-7-64-sep.nn**: ready to use already trained neural network.
+* **super-resolution-7-64-sep.nn**: ready to use already trained neural network. It lives in [`webui/catalogue/upscale/`](../../webui/catalogue/upscale/), where the web UI's Image Enlarge task finds it too; the programs here look for it in the current folder first, then there (from this folder or from `bin/<cpu>-<os>/bin`).
 * **SuperResolutionApp.lpi**: visually tests the trained neural network with CIFAR-10 images by upscaling 32x32 images up 256x256 images.
 
 ## SuperResolutionTrain

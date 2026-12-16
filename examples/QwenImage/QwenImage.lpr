@@ -206,17 +206,9 @@ type
 // VmRSS and VmHWM of /proc/self/status in MB ('?' when unreadable); false
 // without that file.
 function ReadProcMemory(out Rss, Peak: string): boolean;
-var
-  Status: TStringList;
-  LinePos: integer;
-  Line: string;
 
-  function Megabytes(const StatusLine: string): string;
-  var
-    Kilobytes: int64;
+  function Megabytes(Kilobytes: int64): string;
   begin
-    Kilobytes := StrToInt64Def(Trim(StringReplace(Copy(StatusLine,
-      Pos(':', StatusLine) + 1, MaxInt), 'kB', '', [])), -1);
     if Kilobytes < 0 then Result := '?'
     else Result := IntToStr(Kilobytes div 1024);
   end;
@@ -226,22 +218,8 @@ begin
   Peak := '?';
   Result := FileExists('/proc/self/status');
   if not Result then exit;
-  Status := TStringList.Create;
-  try
-    try
-      Status.LoadFromFile('/proc/self/status');
-    except
-      exit;
-    end;
-    for LinePos := 0 to Status.Count - 1 do
-    begin
-      Line := Status[LinePos];
-      if Pos('VmRSS:', Line) = 1 then Rss := Megabytes(Line)
-      else if Pos('VmHWM:', Line) = 1 then Peak := Megabytes(Line);
-    end;
-  finally
-    Status.Free;
-  end;
+  Rss := Megabytes(ProcessStatusKB('VmRSS'));
+  Peak := Megabytes(ProcessStatusKB('VmHWM'));
 end;
 
 // 'RSS 123 MB, peak 456 MB' from /proc/self/status; '' elsewhere.

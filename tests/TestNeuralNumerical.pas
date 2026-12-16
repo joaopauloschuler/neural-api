@@ -2016,6 +2016,9 @@ type
     // OnAttentionProbabilities on TNNetScaledDotProductAttention and
     // TNNetCrossAttention: the edited map drives the output; unhooked = plain.
     procedure TestAttentionProbabilitiesHook;
+    // TNNetScaledDotProductAttention holds its SeqLen x SeqLen map only while
+    // trainable or KeepAttentionWeights; outputs match the trainable forward.
+    procedure TestAttentionWeightsOnDemand;
     procedure TestScaledDotProductAttentionGradientCheck;
     procedure TestScaledDotProductAttentionCausalGradientCheck;
     procedure TestScaledDotProductAttentionSeqLenStressGradientCheck;
@@ -93470,6 +93473,95 @@ begin
   {$ENDIF}
 end;
 
+procedure TTestNeuralNumerical.TestAttentionWeightsOnDemand;
+const
+  cSeqLen = 40;
+  cDk = 4;
+
+  procedure RunCase(UseOpenCL: boolean);
+  var
+    NN: TNNet;
+    Input, TrainableOutput: TNNetVolume;
+    Head: TNNetScaledDotProductAttention;
+    QueryPos, MaxQueryPos, GPUCount: integer;
+    CaseName: string;
+    {$IFDEF OpenCL}
+    PlatformId: cl_platform_id;
+    DeviceId: cl_device_id;
+    {$ENDIF}
+  begin
+    NN := TNNet.Create();
+    Input := TNNetVolume.Create(cSeqLen, 1, 3 * cDk);
+    TrainableOutput := TNNetVolume.Create();
+    try
+      CaseName := 'CPU';
+      NN.AddLayer(TNNetInput.Create(cSeqLen, 1, 3 * cDk));
+      Head := TNNetScaledDotProductAttention.Create(cDk, false);
+      NN.AddLayer(Head);
+      {$IFDEF OpenCL}
+      if UseOpenCL then
+      begin
+        if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then exit;
+        NN.EnableOpenCL(PlatformId, DeviceId);
+        CaseName := 'OpenCL';
+      end;
+      {$ENDIF}
+      AssertEquals(CaseName + ' no map before a forward', 1,
+        Head.AttentionWeights.Size);
+      Input.RandomizeGaussian();
+      NN.Compute(Input);
+      Head.ForceOutputOnRAM();
+      TrainableOutput.Copy(Head.Output);
+      AssertEquals(CaseName + ' trainable keeps the map for the backward',
+        cSeqLen * cSeqLen, Head.AttentionWeights.Size);
+      NN.SetTrainable(false);
+      {$IFDEF OpenCL}
+      // On OpenCL the inference-only forward is the flash kernel.
+      AssertEquals(CaseName + ' flash forward', UseOpenCL, Head.WillOpenCL());
+      {$ENDIF}
+      GPUCount := Head.ForwardGPUCnt;
+      NN.Compute(Input);
+      Head.ForceOutputOnRAM();
+      AssertEquals(CaseName + ' inference-only device forwards', Ord(UseOpenCL),
+        Head.ForwardGPUCnt - GPUCount);
+      AssertEquals(CaseName + ' inference-only frees the map', 1,
+        Head.AttentionWeights.Size);
+      if UseOpenCL
+        then AssertTrue(CaseName + ' inference-only output',
+          Head.Output.SumDiff(TrainableOutput) < 1e-5 * cSeqLen * cDk)
+        else AssertEquals(CaseName + ' inference-only output', 0,
+          Head.Output.SumDiff(TrainableOutput), 0);
+      Head.KeepAttentionWeights := true;
+      NN.Compute(Input);
+      Head.ForceOutputOnRAM();
+      AssertEquals(CaseName + ' kept output', 0,
+        Head.Output.SumDiff(TrainableOutput), 0);
+      AssertEquals(CaseName + ' kept map', cSeqLen * cSeqLen,
+        Head.AttentionWeights.Size);
+      MaxQueryPos := cSeqLen - 1;
+      for QueryPos := 0 to MaxQueryPos do
+        AssertEquals(CaseName + ' kept row ' + IntToStr(QueryPos), 1,
+          TNNetVolume.Sum(Head.AttentionWeights.GetRawPtr(0, QueryPos),
+          cSeqLen), 1e-5);
+      Head.KeepAttentionWeights := false;
+      NN.Compute(Input);
+      AssertEquals(CaseName + ' unkept map freed', 1,
+        Head.AttentionWeights.Size);
+    finally
+      TrainableOutput.Free;
+      Input.Free;
+      NN.Free;
+    end;
+  end;
+
+begin
+  RandSeed := 20261215;
+  RunCase(false);
+  {$IFDEF OpenCL}
+  RunCase(true);
+  {$ENDIF}
+end;
+
 procedure TTestNeuralNumerical.TestFusedSDPAOpenCLExtremeScores;
 {$IFDEF OpenCL}
 var
@@ -106166,31 +106258,8 @@ end;
 // The suite links cmem, so GetFPCHeapStatus is blind and a leak is only
 // visible as growth of the process image.
 function ReadVmDataKB(): int64;
-var
-  Lines: TStringList;
-  i, SpacePos: integer;
-  Line: string;
 begin
-  Result := -1;
-  if not FileExists('/proc/self/status') then Exit;
-  Lines := TStringList.Create();
-  try
-    Lines.LoadFromFile('/proc/self/status');
-    for i := 0 to Lines.Count - 1 do
-    begin
-      Line := Trim(Lines[i]);
-      if Copy(Line, 1, 7) = 'VmData:' then
-      begin
-        Line := Trim(Copy(Line, 8, Length(Line)));
-        SpacePos := Pos(' ', Line);
-        if SpacePos > 0 then Line := Copy(Line, 1, SpacePos - 1);
-        Result := StrToInt64Def(Line, -1);
-        Exit;
-      end;
-    end;
-  finally
-    Lines.Free;
-  end;
+  Result := ProcessStatusKB('VmData');
 end;
 
 // TEasyOpenCL.CompileProgram takes a caller-owned PChar copy of the program

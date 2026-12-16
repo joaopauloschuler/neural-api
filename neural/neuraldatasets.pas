@@ -203,6 +203,10 @@ type
   procedure LoadVolumeIntoImage(Vol:TNNetVolume; M: TFPMemoryImage);
   // A depth-4 volume saved as .png keeps its alpha channel (0..255 each).
   function SaveImageFromVolumeIntoFile(V:TNNetVolume; ImageFileName:string):boolean;
+  // V (0..255 each) as PNG whatever the file name's extension; a depth-4
+  // volume keeps its alpha channel.
+  function SaveImageFromVolumeIntoPNGFile(V: TNNetVolume;
+    const FileName: string): boolean;
   // Channel 0 of V, clamped to [0,1], as a 16-bit grayscale PNG (value*65535,
   // as diffusers export_depth_to_16bit_png). False when the save fails.
   function SaveGray16PNGFromVolume(V: TNNetVolume; const FileName: string): boolean;
@@ -3088,24 +3092,39 @@ function SaveImageFromVolumeIntoFile(V: TNNetVolume; ImageFileName: string
   ): boolean;
 var
   M: TFPMemoryImage;
-  PngWriter: TFPWriterPNG;
 begin
+  if LowerCase(ExtractFileExt(ImageFileName)) = '.png' then
+    Exit(SaveImageFromVolumeIntoPNGFile(V, ImageFileName));
   M := TFPMemoryImage.Create(V.SizeX, V.SizeY);
-  PngWriter := nil;
   try
     LoadVolumeIntoImage(V, M);
-    if (V.Depth = 4) and (LowerCase(ExtractFileExt(ImageFileName)) = '.png') then
+    Result := M.SaveToFile(ImageFileName);
+  finally
+    M.Free;
+  end;
+end;
+
+function SaveImageFromVolumeIntoPNGFile(V: TNNetVolume;
+  const FileName: string): boolean;
+var
+  M: TFPMemoryImage;
+  PngWriter: TFPWriterPNG;
+begin
+  M := nil;
+  PngWriter := nil;
+  try
+    M := TFPMemoryImage.Create(V.SizeX, V.SizeY);
+    PngWriter := TFPWriterPNG.Create;
+    LoadVolumeIntoImage(V, M);
+    if V.Depth = 4 then
     begin
       // The default PNG writer drops alpha. With UseAlpha, an alpha stored as
       // byte shl 8 (never $FFFF) makes it write 8-bit colour type 6, RGBA.
-      PngWriter := TFPWriterPNG.Create;
       PngWriter.UseAlpha := true;
       PngWriter.WordSized := false;
-      M.SaveToFile(ImageFileName, PngWriter);
-      Result := true;
-    end
-    else
-      Result := M.SaveToFile(ImageFileName);
+    end;
+    M.SaveToFile(FileName, PngWriter);
+    Result := true;
   finally
     PngWriter.Free;
     M.Free;

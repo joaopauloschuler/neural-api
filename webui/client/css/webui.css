@@ -1,0 +1,3074 @@
+/* CAI Neural API browser client. Loaded after Bootstrap 5.3; colours come from Bootstrap variables so light and dark both work. */
+
+:root {
+  --webui-radius: 0.75rem;
+  --webui-tabbar-height: 3.75rem;
+}
+
+/* ---------- State-driven visibility (see webui/DESIGN.md, "State attributes") ---------- */
+
+[data-screen-state="missing"] [data-show-in]:not([data-show-in~="missing"]),
+[data-screen-state="downloading"] [data-show-in]:not([data-show-in~="downloading"]),
+[data-screen-state="loading"] [data-show-in]:not([data-show-in~="loading"]),
+[data-screen-state="ready"] [data-show-in]:not([data-show-in~="ready"]),
+[data-screen-state="generating"] [data-show-in]:not([data-show-in~="generating"]),
+[data-screen-state="failed"] [data-show-in]:not([data-show-in~="failed"]),
+[data-screen-state="unusable"] [data-show-in]:not([data-show-in~="unusable"]),
+[data-state="not-downloaded"] [data-show-when]:not([data-show-when~="not-downloaded"]),
+[data-state="partial"] [data-show-when]:not([data-show-when~="partial"]),
+[data-state="downloading"] [data-show-when]:not([data-show-when~="downloading"]),
+[data-state="on-disk"] [data-show-when]:not([data-show-when~="on-disk"]),
+[data-state="loading"] [data-show-when]:not([data-show-when~="loading"]),
+[data-state="loaded"] [data-show-when]:not([data-show-when~="loaded"]),
+[data-state="missing"] [data-show-when]:not([data-show-when~="missing"]),
+[data-state="ready"] [data-show-when]:not([data-show-when~="ready"]),
+[data-state="unusable"] [data-show-when]:not([data-show-when~="unusable"]),
+[data-state="bundled"] [data-show-when]:not([data-show-when~="bundled"]),
+[data-state="empty"] [data-show-when]:not([data-show-when~="empty"]),
+[data-state="chosen"] [data-show-when]:not([data-show-when~="chosen"]),
+[data-state="idle"] [data-show-when]:not([data-show-when~="idle"]),
+[data-state="renaming"] [data-show-when]:not([data-show-when~="renaming"]),
+[data-state="queued"] [data-show-when]:not([data-show-when~="queued"]),
+[data-state="running"] [data-show-when]:not([data-show-when~="running"]),
+[data-state="done"] [data-show-when]:not([data-show-when~="done"]),
+[data-state="failed"] [data-show-when]:not([data-show-when~="failed"]),
+[data-state="cancelled"] [data-show-when]:not([data-show-when~="cancelled"]),
+[data-state="streaming"] [data-show-when]:not([data-show-when~="streaming"]),
+[data-state="editing"] [data-show-when]:not([data-show-when~="editing"]),
+[data-state="stopped"] [data-show-when]:not([data-show-when~="stopped"]),
+[data-state="one"] [data-show-when]:not([data-show-when~="one"]),
+[data-state="many"] [data-show-when]:not([data-show-when~="many"]),
+[data-state="reading"] [data-show-when]:not([data-show-when~="reading"]),
+[data-state="sending"] [data-show-when]:not([data-show-when~="sending"]),
+[data-state="saved"] [data-show-when]:not([data-show-when~="saved"]),
+[data-state="ask"] [data-show-when]:not([data-show-when~="ask"]),
+[data-state="checking"] [data-show-when]:not([data-show-when~="checking"]),
+[data-state="found"] [data-show-when]:not([data-show-when~="found"]),
+[data-state="adding"] [data-show-when]:not([data-show-when~="adding"]),
+[data-state="listed"] [data-show-when]:not([data-show-when~="listed"]),
+[data-field="error"]:empty,
+.form-error:empty,
+.alert:has(> [data-field="error"]:empty),
+.disabled-reason:empty,
+.job-row-detail > span:empty,
+.progress-file:empty {
+  display: none !important;
+}
+
+/* ---------- Shared pieces ---------- */
+
+.icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.2em;
+}
+
+.icon-solid {
+  fill: currentColor;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.icon-button,
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--bs-secondary-color);
+  text-decoration: none;
+}
+
+.icon-button {
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  font-size: 1.05rem;
+}
+
+.text-button {
+  padding: 0.35rem 0.5rem;
+  font-size: 0.875rem;
+}
+
+.icon-button:hover,
+.text-button:hover {
+  background: var(--bs-secondary-bg);
+  color: var(--bs-emphasis-color);
+}
+
+.empty-hint {
+  margin: 1.5rem 0;
+  color: var(--bs-secondary-color);
+  text-align: center;
+}
+
+.disabled-reason {
+  margin-top: 0.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+/* The sentence under a field the server or the page refused. */
+.form-error {
+  margin-top: 0.3rem;
+  color: var(--bs-danger-text-emphasis);
+  font-size: 0.875rem;
+}
+
+.slider-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.slider-label output {
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+}
+
+.advanced {
+  border-top: 1px solid var(--bs-border-color);
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.advanced > summary {
+  padding: 0.75rem 0.25rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.advanced-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem 1rem;
+  padding: 0.25rem 0.25rem 1rem;
+}
+
+.advanced-grid .form-label {
+  margin-bottom: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.advanced-grid-full {
+  grid-column: 1 / -1;
+}
+
+.seed-choice legend {
+  float: none;
+}
+
+.seed-choice .form-control {
+  margin-top: 0.5rem;
+}
+
+.progress-caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0.4rem 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-caption > :last-child {
+  color: var(--bs-secondary-color);
+  text-align: right;
+}
+
+.progress-file {
+  overflow: hidden;
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-indeterminate {
+  background-image: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: webui-indeterminate 1.4s linear infinite;
+}
+
+@keyframes webui-indeterminate {
+  from { background-position: -70% 0; }
+  to { background-position: 170% 0; }
+}
+
+@keyframes webui-blink {
+  50% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-indeterminate,
+  .chat-message[data-state="streaming"] .markdown-body > :last-child::after {
+    animation: none;
+  }
+
+  .home-tile {
+    transition: none;
+  }
+}
+
+/* A screen's h1 takes the focus on a screen change so screen readers start
+   there (also the Models pane's h2 when it opens, and the add dialog's result
+   h3); it is not a control, so
+   it gets no focus ring. */
+h1[tabindex="-1"]:focus,
+h2[tabindex="-1"]:focus,
+h3[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.progress-panel,
+.checkpoint-panel {
+  margin-bottom: 1.5rem;
+  padding: 1.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  background: var(--bs-tertiary-bg);
+}
+
+.checkpoint-panel {
+  border-color: var(--bs-primary-border-subtle);
+  background: var(--bs-primary-bg-subtle);
+}
+
+.checkpoint-panel-title,
+.progress-panel-title {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+}
+
+.checkpoint-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  margin-top: 1rem;
+}
+
+.checkpoint-panel .progress {
+  margin-top: 0.75rem;
+  background: var(--bs-body-bg);
+}
+
+.phase-log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9rem;
+}
+
+.phase-log li {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+  color: var(--bs-secondary-color);
+}
+
+.phase-log li::before {
+  content: "\2713";
+  width: 1rem;
+  flex: none;
+  text-align: center;
+}
+
+.phase-log li[data-state="running"] {
+  color: var(--bs-emphasis-color);
+  font-weight: 500;
+}
+
+.phase-log li[data-state="running"]::before {
+  content: "\2026";
+}
+
+.phase-log li[data-state="failed"] {
+  color: var(--bs-danger-text-emphasis);
+}
+
+.phase-log li[data-state="failed"]::before {
+  content: "\00d7";
+}
+
+.screen-error {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.screen-error .icon {
+  margin-top: 0.2rem;
+}
+
+.screen-error strong {
+  display: block;
+}
+
+/* Bootstrap's blue is below 4.5:1 contrast on the dark grey of the chat list. */
+[data-bs-theme="dark"] .btn-outline-primary {
+  --bs-btn-color: var(--bs-primary-text-emphasis);
+  --bs-btn-border-color: var(--bs-primary-text-emphasis);
+}
+
+/* Bootstrap's red is below 4.5:1 contrast on the dark red of an error alert. */
+[data-bs-theme="dark"] .btn-outline-danger {
+  --bs-btn-color: var(--bs-danger-text-emphasis);
+  --bs-btn-border-color: var(--bs-danger-text-emphasis);
+}
+
+/* Bootstrap's grey outline text is below 4.5:1 contrast on the dark background. */
+[data-bs-theme="dark"] .btn-outline-secondary {
+  --bs-btn-color: #ced4da;
+  --bs-btn-border-color: #868e96;
+}
+
+/* ---------- Page frame ---------- */
+
+.app {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "brand jobs"
+    "main main"
+    "status status"
+    "nav nav";
+  height: 100vh;
+  height: 100dvh;
+}
+
+.app-brand,
+.app-nav,
+.app-jobs {
+  background: var(--bs-body-bg);
+}
+
+.app-brand,
+.app-jobs {
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.app-brand {
+  grid-area: brand;
+  display: flex;
+  align-items: center;
+  padding: 0.75rem 1rem;
+  color: var(--bs-emphasis-color);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.app-nav {
+  grid-area: nav;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  height: var(--webui-tabbar-height);
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.app-nav a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  border-top: 3px solid transparent;
+  color: var(--bs-secondary-color);
+  font-size: 0.72rem;
+  text-decoration: none;
+}
+
+.app-nav a .icon {
+  font-size: 1.25rem;
+}
+
+.app-nav a:hover {
+  color: var(--bs-emphasis-color);
+}
+
+.app-nav a[aria-current="page"] {
+  border-top-color: var(--bs-primary);
+  color: var(--bs-primary-text-emphasis);
+  font-weight: 600;
+}
+
+.app-nav a:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Ten tabs below 45 px: "Enlarge" and "Models" fit only in a smaller font. */
+@media (max-width: 449.98px) {
+  .app-nav a {
+    font-size: 0.64rem;
+  }
+}
+
+/* Below 40 px a tab takes a smaller font still and cuts what does not fit. */
+@media (max-width: 399.98px) {
+  .app-nav a {
+    overflow: hidden;
+    font-size: 0.58rem;
+  }
+
+  .app-nav a span {
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+
+.app-jobs {
+  grid-area: jobs;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 1rem 0 0;
+}
+
+.job-indicator {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  overflow: hidden;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 2rem;
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  font-size: 0.875rem;
+}
+
+.job-indicator:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.job-indicator-text {
+  display: none;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-indicator-progress {
+  color: var(--bs-secondary-color);
+}
+
+.job-indicator-bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: var(--bs-secondary-bg);
+}
+
+.job-indicator-bar > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-color: var(--bs-primary);
+}
+
+.job-indicator-cancel {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border-radius: 50%;
+}
+
+
+#job-indicator-count:empty {
+  display: none;
+}
+
+.app-main {
+  grid-area: main;
+  position: relative;
+  overflow: auto;
+}
+
+.connection-lost {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 0.75rem;
+  margin: 0;
+  border-radius: 0;
+}
+
+.app-status {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 0.3rem 1rem;
+  overflow: hidden;
+  border-top: 1px solid var(--bs-border-color);
+  background: var(--bs-tertiary-bg);
+  color: var(--bs-secondary-color);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+/* The theme toggle, at the right end of the status line. */
+.app-status-theme {
+  margin-left: auto;
+  flex: none;
+  min-height: 1.5rem;
+  padding: 0 0.4rem;
+  font-size: inherit;
+  color: var(--bs-body-color);
+}
+
+/* On a phone the toggle shares the line with the name of the model in memory. */
+@media (max-width: 575.98px) {
+  .app-status {
+    gap: 0.75rem;
+  }
+}
+
+.app-status-item {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-status-item:not(:first-child) {
+  flex: none;
+}
+
+.app-status-item > span:last-child {
+  color: var(--bs-body-color);
+}
+
+.app-status-example {
+  margin-left: auto;
+  flex: none;
+  font-style: italic;
+}
+
+.screen-narrow,
+.screen-wide {
+  margin: 0 auto;
+  padding: 1.25rem 1rem 2.5rem;
+}
+
+.screen-narrow {
+  max-width: 52rem;
+}
+
+.screen-wide {
+  max-width: 70rem;
+}
+
+.screen-heading {
+  margin-bottom: 1.25rem;
+  font-size: 1.6rem;
+}
+
+@media (min-width: 992px) {
+  .app {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "brand nav jobs"
+      "main main main"
+      "status status status";
+  }
+
+  /* Links that do not fit beside the brand and Activity (a running task's title) wrap to a second row. */
+  .app-nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    height: auto;
+    padding: 0.5rem 1rem;
+    border-top: 0;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .app-nav a {
+    flex-direction: row;
+    gap: 0.45rem;
+    padding: 0.4rem 0.75rem;
+    border: 0;
+    border-radius: 0.5rem;
+    font-size: 0.95rem;
+  }
+
+  .app-nav a .icon {
+    font-size: 1.05rem;
+  }
+
+  .app-nav a[aria-current="page"] {
+    background: var(--bs-primary-bg-subtle);
+  }
+
+  .app-nav a:focus-visible {
+    outline-offset: 2px;
+  }
+
+  .screen-narrow,
+  .screen-wide {
+    padding: 2rem 1.5rem 3rem;
+  }
+}
+
+/* Ten links, the brand and Activity share one row only with tighter links below 1200 px. */
+@media (min-width: 992px) and (max-width: 1199.98px) {
+  .app-nav {
+    gap: 0.125rem;
+    padding: 0.5rem;
+  }
+
+  .app-nav a {
+    gap: 0.25rem;
+    padding: 0.4rem 0.375rem;
+    font-size: 0.85rem;
+  }
+}
+
+/* From 576 px the short progress ("42%") or "Activity"; the title from 1200 px. */
+@media (min-width: 576px) {
+  .job-indicator-text {
+    display: inline;
+  }
+
+  #job-indicator-title {
+    display: none;
+  }
+}
+
+@media (min-width: 1200px) {
+  /* A long title gives way to the progress, which is cut last. */
+  .job-indicator-text {
+    max-width: 22rem;
+  }
+
+  #job-indicator-title {
+    display: inline-block;
+    max-width: 11rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+  }
+
+  .job-indicator[data-state="running"] + .job-indicator-cancel {
+    display: inline-flex;
+  }
+}
+
+/* ---------- Home ---------- */
+
+.home-heading {
+  margin: 0.5rem 0 0.75rem;
+  font-size: 1.6rem;
+  text-align: center;
+}
+
+/* The web UI as a whole is unfinished; said once, on the first screen. */
+.home-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  margin: 0 0 1.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.9rem;
+}
+
+.home-tiles {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.75rem;
+}
+
+.home-tile {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  background: var(--bs-body-bg);
+  color: var(--bs-body-color);
+  text-decoration: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.home-tile:hover,
+.home-tile:focus-visible {
+  border-color: var(--bs-primary);
+  box-shadow: 0 0.25rem 1rem rgba(var(--bs-primary-rgb), 0.15);
+}
+
+.home-tile-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+  font-size: 1.5rem;
+}
+
+.home-tile-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.home-tile-title {
+  color: var(--bs-emphasis-color);
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.home-tile-description {
+  color: var(--bs-secondary-color);
+}
+
+.home-tile-status {
+  margin-top: 0.4rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.home-tile[data-state="ready"] .home-tile-status {
+  color: var(--bs-success-text-emphasis);
+}
+
+.home-tile[data-state="unusable"] .home-tile-status {
+  color: var(--bs-danger-text-emphasis);
+}
+
+.home-note {
+  margin-top: 1.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+@media (min-width: 576px) {
+  .home-tiles {
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+  }
+
+  .home-tile {
+    padding: 1.5rem;
+  }
+}
+
+@media (min-width: 992px) {
+  .home-heading {
+    margin: 2rem 0 2rem;
+    font-size: 2rem;
+  }
+}
+
+/* Four columns, two full rows of the eight tiles, in a Home-only wider container. */
+@media (min-width: 1200px) {
+  .screen-home .screen-narrow {
+    max-width: 76rem;
+  }
+
+  .home-tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* Icon above the text: the text gets the tile's full width, and titles line up along a row. */
+  .home-tile {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* ---------- Chat ---------- */
+
+.screen-chat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+}
+
+.chat-sidebar-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  height: 100%;
+  padding: 1rem;
+  overflow: auto;
+}
+
+.conversation-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.conversation-row {
+  display: flex;
+  align-items: center;
+  border-radius: 0.5rem;
+}
+
+.conversation-row:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.conversation-row[aria-current="true"] {
+  background: var(--bs-secondary-bg);
+  font-weight: 600;
+}
+
+.conversation-open {
+  flex: 1;
+  min-width: 0;
+  padding: 0.6rem 0.75rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--bs-body-color);
+  font-weight: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-row .icon-button {
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.95rem;
+}
+
+.conversation-row:not([aria-current="true"]):not(:hover):not(:focus-within) .icon-button {
+  display: none;
+}
+
+.conversation-row[data-state="renaming"] [data-action="rename"] {
+  display: none;
+}
+
+.chat-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.chat-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 1rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-checkpoint-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-title {
+  display: none;
+}
+
+.chat-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 1rem;
+  overflow: auto;
+}
+
+.chat-column {
+  max-width: 48rem;
+  margin: 0 auto;
+}
+
+.chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.chat-message-user {
+  align-self: flex-end;
+  max-width: 88%;
+}
+
+.chat-message-user .chat-message-text {
+  padding: 0.6rem 0.9rem;
+  border-radius: 1rem 1rem 0.25rem 1rem;
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-emphasis-color);
+  white-space: pre-wrap;
+}
+
+.chat-message-user .chat-message-actions {
+  justify-content: flex-end;
+}
+
+.chat-message-user[data-state="editing"] {
+  width: 88%;
+}
+
+.chat-message-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.chat-message-actions {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.chat-message-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-top: 0.25rem;
+}
+
+.chat-message-stats {
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-message-assistant:not(:last-child) [data-action="regenerate"] {
+  display: none;
+}
+
+/* Transparent, not hidden: the buttons stay in the tab order and show on focus. */
+@media (hover: hover) {
+  .chat-message:not(:nth-last-child(-n+2)):not(:hover):not(:focus-within) .chat-message-actions {
+    opacity: 0;
+  }
+}
+
+.phase-details {
+  margin-top: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color);
+}
+
+.phase-details pre {
+  max-height: 12rem;
+  margin: 0.25rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-message-error {
+  margin: 0.5rem 0;
+}
+
+.chat-reasoning {
+  margin-bottom: 0.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.9rem;
+}
+
+.chat-reasoning > summary {
+  display: inline-block;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 1rem;
+  cursor: pointer;
+}
+
+.chat-reasoning > summary::after {
+  content: " \25B8";
+}
+
+.chat-reasoning[open] > summary::after {
+  content: " \25BE";
+}
+
+.chat-reasoning-text {
+  margin-top: 0.5rem;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--bs-border-color);
+  white-space: pre-wrap;
+}
+
+.chat-message[data-state="streaming"] .markdown-body > :last-child::after {
+  content: "\258D";
+  margin-left: 0.1em;
+  color: var(--bs-primary);
+  animation: webui-blink 1s steps(1) infinite;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body pre,
+.code-block {
+  margin-bottom: 1rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: var(--bs-tertiary-bg);
+}
+
+.markdown-body pre {
+  padding: 0.75rem 1rem;
+  overflow-x: auto;
+  font-size: 0.875rem;
+}
+
+.code-block pre {
+  margin: 0;
+  border: 0;
+  background: none;
+}
+
+.code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.1rem 0.25rem 0.1rem 1rem;
+  border-bottom: 1px solid var(--bs-border-color);
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+}
+
+/* highlight.js token colours (no vendored theme), light then dark. */
+.hljs-comment,
+.hljs-quote {
+  color: #6a737d;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-meta .hljs-keyword {
+  color: #a626a4;
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-meta .hljs-string {
+  color: #22863a;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-variable.constant_ {
+  color: #b35900;
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+  color: #005cc5;
+}
+
+.hljs-type,
+.hljs-title.class_,
+.hljs-attr,
+.hljs-attribute {
+  color: #986801;
+}
+
+.hljs-meta,
+.hljs-deletion {
+  color: #b31d28;
+}
+
+[data-bs-theme="dark"] .hljs-comment,
+[data-bs-theme="dark"] .hljs-quote {
+  color: #9198a1;
+}
+
+[data-bs-theme="dark"] .hljs-keyword,
+[data-bs-theme="dark"] .hljs-selector-tag,
+[data-bs-theme="dark"] .hljs-built_in,
+[data-bs-theme="dark"] .hljs-meta .hljs-keyword {
+  color: #d2a8ff;
+}
+
+[data-bs-theme="dark"] .hljs-string,
+[data-bs-theme="dark"] .hljs-regexp,
+[data-bs-theme="dark"] .hljs-addition,
+[data-bs-theme="dark"] .hljs-meta .hljs-string {
+  color: #7ee787;
+}
+
+[data-bs-theme="dark"] .hljs-number,
+[data-bs-theme="dark"] .hljs-literal,
+[data-bs-theme="dark"] .hljs-symbol,
+[data-bs-theme="dark"] .hljs-variable.constant_ {
+  color: #ffa657;
+}
+
+[data-bs-theme="dark"] .hljs-title,
+[data-bs-theme="dark"] .hljs-title.function_,
+[data-bs-theme="dark"] .hljs-section {
+  color: #79c0ff;
+}
+
+[data-bs-theme="dark"] .hljs-type,
+[data-bs-theme="dark"] .hljs-title.class_,
+[data-bs-theme="dark"] .hljs-attr,
+[data-bs-theme="dark"] .hljs-attribute {
+  color: #e3b341;
+}
+
+[data-bs-theme="dark"] .hljs-meta,
+[data-bs-theme="dark"] .hljs-deletion {
+  color: #ff7b72;
+}
+
+.markdown-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.markdown-body th,
+.markdown-body td {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--bs-border-color);
+}
+
+.markdown-body blockquote {
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--bs-border-color);
+  color: var(--bs-secondary-color);
+}
+
+.chat-composer {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.chat-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.chat-composer textarea {
+  max-height: 12rem;
+  resize: none;
+}
+
+.chat-composer .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.chat-composer .disabled-reason {
+  text-align: left;
+}
+
+/* Pictures and sounds: the cards above the message box and above a sent message. */
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-message-attachments {
+  justify-content: flex-end;
+}
+
+.chat-attachment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  padding: 0.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: var(--bs-tertiary-bg);
+  font-size: 0.875rem;
+}
+
+.chat-attachment[data-attachment-state="gone"] {
+  border-color: var(--bs-danger-border-subtle);
+}
+
+.chat-attachment-thumbnail,
+.chat-attachment-icon {
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.35rem;
+  object-fit: cover;
+}
+
+.chat-attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bs-secondary-bg);
+  color: var(--bs-secondary-color);
+  font-size: 1.25rem;
+}
+
+.chat-attachment-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 12rem;
+  padding-right: 0.25rem;
+}
+
+.chat-attachment-name {
+  overflow: hidden;
+  color: var(--bs-emphasis-color);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-attachment-detail {
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-attachment-detail:empty {
+  display: none;
+}
+
+.chat-attachment-remove {
+  width: 2rem;
+  height: 2rem;
+}
+
+.chat-attachment-gone {
+  flex-basis: 100%;
+  max-width: 20rem;
+  padding: 0 0.25rem 0.25rem;
+  color: var(--bs-danger-text-emphasis);
+}
+
+.chat-attachment-gone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.chat-message-note {
+  margin: 0 0 0.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  text-align: right;
+}
+
+.chat-attach-button {
+  padding-right: 0.6rem;
+  padding-left: 0.6rem;
+}
+
+.chat-scroll[data-drop-over="true"] {
+  outline: 2px dashed var(--bs-primary);
+  outline-offset: -0.5rem;
+}
+
+@media (min-width: 768px) {
+  .screen-chat {
+    grid-template-columns: 17rem minmax(0, 1fr);
+  }
+
+  .chat-sidebar {
+    min-height: 0;
+    border-right: 1px solid var(--bs-border-color);
+    background: var(--bs-tertiary-bg);
+  }
+
+  .chat-checkpoint-choice {
+    flex: none;
+  }
+
+  .chat-checkpoint-choice .form-select {
+    width: 13rem;
+  }
+
+  .chat-title {
+    display: block;
+  }
+}
+
+/* ---------- Speak, Music, Image ---------- */
+
+.task-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+}
+
+.task-form .form-label {
+  font-weight: 500;
+}
+
+.task-form legend.form-label {
+  float: none;
+  font-size: 1rem;
+}
+
+.result-panel {
+  margin-bottom: 2rem;
+}
+
+.result-caption {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-weight: 500;
+}
+
+/* One plain line under a result or a recent list, and the small muted lines
+   of the loading panels, the download panels and above the submit buttons. */
+.result-note,
+.recent-note,
+.swap-note,
+.progress-wait,
+.progress-elapsed,
+.download-note,
+.checkpoint-licence,
+.checkpoint-entry-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.recent-note:empty,
+.progress-elapsed:empty,
+.checkpoint-entry-note:empty {
+  display: none;
+}
+
+.swap-note {
+  margin: 0 0 0.75rem;
+}
+
+.progress-wait {
+  margin: 0 0 0.5rem;
+}
+
+.chat-message-wait {
+  margin: 0 0 0.25rem;
+  color: var(--bs-secondary-color);
+  font-style: italic;
+}
+
+.recent-more {
+  margin-top: 0.5rem;
+}
+
+/* The reason an Advanced box of Chat settings holds no usable number. */
+.settings-invalid {
+  margin: 0.75rem 0 0;
+  color: var(--bs-form-invalid-color);
+}
+
+.settings-invalid:empty {
+  display: none;
+}
+
+/* Speed and memory: below the chat settings, or alone when a Music or Image
+   link opens the panel (data-scope="engine" on #chat-settings). */
+.engine-settings {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+#chat-settings[data-scope="engine"] [data-settings-part="chat"] {
+  display: none;
+}
+
+#chat-settings[data-scope="engine"] .engine-settings-heading {
+  display: none;
+}
+
+#chat-settings[data-scope="engine"] .engine-settings {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.engine-settings legend {
+  float: none;
+  font-size: 1rem;
+}
+
+.engine-graphics-card-state:empty {
+  display: none;
+}
+
+.engine-reload-note {
+  margin: 0.75rem 0 0;
+  font-weight: 500;
+}
+
+.engine-settings-link {
+  margin: 0 0 0.75rem;
+}
+
+/* "Seed 123456" and its "Use this seed" button, under the caption. */
+.result-seed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin: -0.25rem 0 0.5rem;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.result-detail {
+  display: block;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.audio-player {
+  display: block;
+  width: 100%;
+}
+
+.recent-heading {
+  margin-bottom: 0.5rem;
+  font-size: 1.1rem;
+}
+
+.clip-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.clip-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.clip-play {
+  border: 1px solid var(--bs-border-color);
+  border-radius: 50%;
+  color: var(--bs-primary-text-emphasis);
+}
+
+.clip-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.clip-excerpt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clip-detail {
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+}
+
+/* "MP3" in place of an icon: Save as MP3 of a recent clip. */
+.clip-mp3-text {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.clip-mp3:disabled {
+  opacity: 0.5;
+}
+
+/* Under the result's buttons, left-aligned with them. */
+.mp3-reason,
+.mp3-error {
+  margin-top: 0.5rem;
+  text-align: left;
+}
+
+.size-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.size-options .btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.6rem 0.25rem;
+}
+
+.size-options small {
+  font-size: 0.75rem;
+  opacity: 0.85;
+}
+
+/* Faded, the pixel size of the chosen button is below 4.5:1 on Bootstrap's dark grey. */
+[data-bs-theme="dark"] .size-options small {
+  opacity: 1;
+}
+
+/* High res fix: "Enlarge by", the scales and the enlarged size on one line. */
+.highres-scales {
+  margin-top: 0.5rem;
+}
+
+.highres-scales .highres-legend {
+  float: left;
+  width: auto;
+  margin: 0 1rem 0 0;
+  padding: 0;
+  font-size: 0.875em;
+  line-height: 1.5;
+}
+
+.size-shape {
+  width: 1.4rem;
+  height: 1.4rem;
+  margin-bottom: 0.2rem;
+  border: 2px solid currentColor;
+  border-radius: 3px;
+}
+
+.size-shape-portrait {
+  width: 1rem;
+}
+
+.size-shape-landscape {
+  width: 1.9rem;
+  height: 1.25rem;
+  margin-top: 0.15rem;
+}
+
+.image-result {
+  margin: 0;
+}
+
+/* The image (and an edit's original over it) sits in the shared compare view. */
+.image-result .compare {
+  margin-bottom: 0.75rem;
+}
+
+/* The Image form draws a new image or edits the chosen one (data-mode on #image-form). */
+#image-form[data-mode="draw"] [data-show-mode="edit"],
+#image-form[data-mode="edit"] [data-show-mode="draw"] {
+  display: none !important;
+}
+
+.image-drop {
+  padding: 0.75rem;
+}
+
+.file-choice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 1rem;
+}
+
+/* "needs about 13 GB of memory ... (an estimate)": above Generate and in the panel. */
+.memory-warning {
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.image-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.image-card-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+}
+
+.image-card-open img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.image-card-prompt {
+  display: -webkit-box;
+  min-height: 3em;
+  margin: 0.4rem 0 0;
+  overflow: hidden;
+  font-size: 0.85rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* A narrow card puts the icon buttons on a second line. */
+.image-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.image-card-actions .text-button {
+  margin-right: auto;
+  padding-left: 0;
+  white-space: nowrap;
+}
+
+.image-card-actions .icon-button {
+  width: 2rem;
+  height: 2rem;
+}
+
+/* ---------- File choice (Image Enlarge, Video Enlarge, Image edit, Transcribe) and compare view ---------- */
+
+.file-choice-drop {
+  padding: 1.25rem;
+  border: 2px dashed var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  background: var(--bs-tertiary-bg);
+  text-align: center;
+}
+
+.file-choice-drop[data-drop-over="true"] {
+  border-color: var(--bs-primary);
+  background: var(--bs-primary-bg-subtle);
+}
+
+.file-choice-icon {
+  font-size: 2rem;
+  color: var(--bs-secondary-color);
+}
+
+.file-choice-text {
+  margin: 0.5rem 0 0.75rem;
+  color: var(--bs-secondary-color);
+}
+
+.image-choice-figure {
+  margin: 0;
+}
+
+.image-choice-figure img {
+  display: block;
+  max-width: 100%;
+  max-height: 16rem;
+  margin: 0 auto 0.5rem;
+  border-radius: 0.5rem;
+}
+
+.image-choice-figure figcaption {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The live region stays rendered while empty, so its next sentence is spoken. */
+.file-choice-status:empty {
+  margin: 0;
+}
+
+.file-choice-chosen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* ---------- Transcribe ---------- */
+
+.transcript-text {
+  max-height: 24rem;
+  overflow-y: auto;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: var(--bs-tertiary-bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.transcript-text[data-empty="true"] {
+  color: var(--bs-secondary-color);
+  font-style: italic;
+}
+
+.transcript-text + .result-detail {
+  margin-top: 0.5rem;
+}
+
+.transcript-row-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.transcript-row-open:hover {
+  background: var(--bs-secondary-bg);
+}
+
+.transcript-row-open .clip-excerpt {
+  font-weight: 500;
+}
+
+.transcript-row-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.picture-result {
+  margin: 0;
+}
+
+/* ---------- Image Enlarge and Cut Out: Picture and Video modes ---------- */
+
+.screen-modes {
+  display: inline-flex;
+  margin: -0.5rem 0 1.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  overflow: hidden;
+}
+
+.screen-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 1rem;
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
+.screen-mode + .screen-mode {
+  border-left: 1px solid var(--bs-border-color);
+}
+
+.screen-mode:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.screen-mode[aria-current="page"] {
+  background: var(--bs-primary);
+  color: var(--bs-white);
+}
+
+.video-choice-text {
+  display: flex;
+  flex-direction: column;
+  margin: 0.5rem 0;
+}
+
+.video-result {
+  margin: 0;
+}
+
+.video-result video {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin-bottom: 0.5rem;
+  border-radius: var(--webui-radius);
+  background: #000;
+}
+
+.video-result figcaption {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Cut Out video: the background colours as swatches with their names. */
+.background-choice {
+  border: 0;
+  padding: 0;
+}
+
+.background-choice-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.background-choice-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
+.background-swatch {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 50%;
+}
+
+/* The original lies over the result at the same displayed size; the slider wipes it. */
+.compare {
+  --compare-wipe: 50%;
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin-bottom: 0.5rem;
+  overflow: hidden;
+  border-radius: var(--webui-radius);
+  vertical-align: top;
+}
+
+.compare img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+}
+
+.compare .compare-before {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  clip-path: inset(0 calc(100% - var(--compare-wipe)) 0 0);
+}
+
+.compare-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--compare-wipe);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--bs-body-bg);
+  box-shadow: 0 0 0 1px var(--bs-border-color);
+}
+
+.compare[data-compare="off"] .compare-before,
+.compare[data-compare="off"] .compare-line {
+  display: none;
+}
+
+.compare-control {
+  margin-bottom: 0.5rem;
+}
+
+.compare-control .form-label {
+  margin-bottom: 0;
+  font-weight: 500;
+}
+
+.compare-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--bs-secondary-color);
+  font-size: 0.85rem;
+}
+
+.picture-card-size {
+  color: var(--bs-secondary-color);
+}
+
+/* Transparent pixels (a cut-out, an enlarged cut-out) show over a checkerboard of 0.5rem squares
+   in the colours of the theme; an opaque picture covers it. */
+.compare,
+.image-card-open,
+.image-choice-figure img {
+  background-color: var(--bs-body-bg);
+  background-image: conic-gradient(var(--bs-secondary-bg) 0 25%, transparent 0 50%,
+    var(--bs-secondary-bg) 0 75%, transparent 0);
+  background-size: 1rem 1rem;
+}
+
+@media (min-width: 992px) {
+  .task-layout {
+    grid-template-columns: minmax(0, 24rem) minmax(0, 1fr);
+    gap: 3rem;
+  }
+}
+
+/* ---------- Checkpoints ---------- */
+
+.checkpoints-layout {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 2.5rem;
+}
+
+/* The heading with "Add a model from Hugging Face" at its right; on a phone the button goes under it. */
+.checkpoints-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.checkpoints-head .screen-heading {
+  margin-bottom: 0;
+}
+
+.checkpoints-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.checkpoints-search {
+  flex: 1 1 18rem;
+}
+
+.checkpoints-sort {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.checkpoints-sort .form-select {
+  width: auto;
+}
+
+.checkpoints-tasks {
+  min-width: 0;
+  margin-bottom: 0.75rem;
+}
+
+/* A legend is no flex item: it floats beside the options. */
+.checkpoints-tasks legend {
+  width: auto;
+  margin: 0 0.75rem 0 0;
+  font-size: 1rem;
+  line-height: 2.1rem;
+}
+
+/* On a phone the task switch scrolls sideways instead of wrapping. */
+.checkpoints-task-options {
+  display: flex;
+  gap: 0.4rem;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px;
+}
+
+.checkpoints-task-options .btn {
+  flex: none;
+  border-radius: 2rem;
+}
+
+.checkpoints-task-count {
+  margin-left: 0.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.checkpoints-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.checkpoints-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1.5rem;
+  flex: 1 1 24rem;
+}
+
+.checkpoints-filters .form-check {
+  margin: 0;
+}
+
+.checkpoints-more-filters > summary {
+  color: var(--bs-body-color);
+  cursor: pointer;
+}
+
+.checkpoints-more-filters[open] {
+  flex-basis: 100%;
+}
+
+.checkpoints-more-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 0 0.25rem;
+}
+
+.checkpoints-more-grid .form-label {
+  margin-bottom: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.checkpoints-fits-reason {
+  margin: -0.75rem 0 1.25rem;
+}
+
+.checkpoints-summary {
+  flex-basis: 100%;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.checkpoints-summary code {
+  color: var(--bs-body-color);
+  overflow-wrap: anywhere;
+}
+
+.checkpoints-block {
+  margin-bottom: 1.75rem;
+}
+
+.checkpoints-block-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 1rem;
+}
+
+.checkpoints-block-heading {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+}
+
+.checkpoints-block-count {
+  color: var(--bs-secondary-color);
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+
+.checkpoints-hidden-line {
+  margin: 0 0 0.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.checkpoints-hidden-line .text-button {
+  color: var(--bs-link-color);
+  text-decoration: underline;
+}
+
+.checkpoints-empty {
+  margin: 1rem 0 1.75rem;
+  padding: 1.25rem;
+  border: 1px dashed var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  text-align: center;
+}
+
+.checkpoints-empty p {
+  margin-bottom: 0.75rem;
+}
+
+.checkpoints-empty p:last-child {
+  margin-bottom: 0;
+}
+
+.checkpoints-empty-add {
+  margin-top: 0.75rem;
+}
+
+.checkpoint-row-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--webui-radius);
+  list-style: none;
+}
+
+.checkpoint-row + .checkpoint-row {
+  border-top: 1px solid var(--bs-border-color);
+}
+
+/* A row is one button: name and badges, task, sizes, download sizes, then the
+   description (all models) or the state of each size (on this computer). */
+.checkpoint-row-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.75rem;
+  width: 100%;
+  padding: 0.75rem 2.5rem 0.75rem 1rem;
+  position: relative;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: var(--bs-body-color);
+  text-align: left;
+}
+
+.checkpoint-row:first-child .checkpoint-row-open {
+  border-top-left-radius: var(--webui-radius);
+  border-top-right-radius: var(--webui-radius);
+}
+
+.checkpoint-row:last-child .checkpoint-row-open {
+  border-bottom-left-radius: var(--webui-radius);
+  border-bottom-right-radius: var(--webui-radius);
+}
+
+.checkpoint-row-open:hover {
+  background: var(--bs-tertiary-bg);
+}
+
+.checkpoint-row-open:focus-visible {
+  outline-offset: -2px;
+}
+
+.checkpoint-row-open[aria-current] {
+  background: var(--bs-primary-bg-subtle);
+}
+
+.checkpoint-row-open > [data-field]:empty {
+  display: none;
+}
+
+.checkpoint-row-title {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.checkpoint-badges .badge,
+.checkpoint-row-title .badge {
+  margin-left: 0.25rem;
+  font-weight: 500;
+  vertical-align: 0.1em;
+}
+
+.checkpoint-badges .badge:first-child {
+  margin-left: 0;
+}
+
+.checkpoint-badge-licence {
+  background: var(--bs-warning-bg-subtle);
+  color: var(--bs-warning-text-emphasis);
+}
+
+.checkpoint-badge-user {
+  background: var(--bs-info-bg-subtle);
+  color: var(--bs-info-text-emphasis);
+}
+
+.checkpoint-memory-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.25rem;
+  color: var(--bs-warning-text-emphasis);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.checkpoint-row-task,
+.checkpoint-row-variants,
+.checkpoint-row-size {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.checkpoint-row-description {
+  flex: 1 1 100%;
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.checkpoint-row-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.25rem;
+  font-size: 0.875rem;
+}
+
+.checkpoint-row-chevron {
+  position: absolute;
+  top: 50%;
+  right: 0.85rem;
+  margin-top: -0.6em;
+  color: var(--bs-secondary-color);
+}
+
+/* From 768 px a row of all models reads as columns. */
+@media (min-width: 768px) {
+  .checkpoint-row-open {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 4rem 7.5rem 8rem;
+    grid-template-areas:
+      "title task variants size"
+      "description description description description";
+  }
+
+  .checkpoint-row[data-block="local"] .checkpoint-row-open {
+    grid-template-areas: "title task states states";
+  }
+
+  .checkpoint-row-title { grid-area: title; }
+  .checkpoint-row-task { grid-area: task; }
+  .checkpoint-row-variants { grid-area: variants; }
+  .checkpoint-row-size { grid-area: size; }
+  .checkpoint-row-states { grid-area: states; }
+  .checkpoint-row-description { grid-area: description; }
+}
+
+/* The detail pane: a column beside the list from 992 px, below that a full view. */
+.screen-checkpoints[data-pane="closed"] .checkpoint-pane {
+  display: none;
+}
+
+.checkpoint-pane-top {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.checkpoint-pane-close {
+  display: none;
+}
+
+.checkpoint-pane-heading {
+  margin-bottom: 0.4rem;
+  font-size: 1.35rem;
+}
+
+.checkpoint-badges {
+  margin-bottom: 0.5rem;
+}
+
+.checkpoint-badges:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.checkpoint-pane-description {
+  margin-bottom: 0.4rem;
+}
+
+.checkpoint-pane-meta {
+  margin-bottom: 0.4rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+#checkpoint-pane-licence:empty {
+  display: none;
+}
+
+.checkpoint-variant-list {
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checkpoint-variant {
+  padding: 1rem 0;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.checkpoint-variant-name {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+.checkpoint-variant-facts,
+.checkpoint-variant-description,
+.checkpoint-variant-details,
+.checkpoint-variant-repo {
+  margin: 0 0 0.25rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+.checkpoint-variant-description:empty,
+.checkpoint-variant-details:empty {
+  display: none;
+}
+
+.checkpoint-variant-repo a {
+  overflow-wrap: anywhere;
+}
+
+.checkpoint-variant-state {
+  margin: 0.4rem 0 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.checkpoint-variant[data-state="on-disk"] .checkpoint-variant-state,
+.checkpoint-variant[data-state="loaded"] .checkpoint-variant-state {
+  color: var(--bs-success-text-emphasis);
+}
+
+.checkpoint-variant-download {
+  margin-top: 0.5rem;
+}
+
+.checkpoint-variant .alert {
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.checkpoint-variant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0.5rem;
+}
+
+/* Rename and Remove from list of a model the user added, under its sizes. */
+.checkpoint-pane-added {
+  padding-top: 1rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.checkpoint-pane-added-actions,
+.checkpoint-pane-rename-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.checkpoint-pane-rename-actions {
+  margin-top: 0.5rem;
+}
+
+.checkpoint-pane-added .disabled-reason {
+  flex-basis: 100%;
+  text-align: start;
+}
+
+.checkpoint-pane-added .alert {
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+@media (max-width: 991.98px) {
+  .screen-checkpoints[data-pane="open"] .checkpoints-main {
+    display: none;
+  }
+}
+
+@media (min-width: 992px) {
+  .checkpoints-layout {
+    padding: 2rem 1.5rem 3rem;
+  }
+
+  .screen-checkpoints[data-pane="open"] .checkpoints-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 26rem;
+    align-items: start;
+    gap: 2rem;
+  }
+
+  .checkpoint-pane {
+    position: sticky;
+    top: 1rem;
+    /* Room for a header whose links wrap to a second row (a running task's Activity title). */
+    max-height: calc(100dvh - 10.5rem);
+    overflow: auto;
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--webui-radius);
+    box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.15);
+  }
+
+  .checkpoint-pane-top {
+    justify-content: flex-end;
+    margin-bottom: 0;
+    float: right;
+  }
+
+  .checkpoint-pane-back {
+    display: none;
+  }
+
+  .checkpoint-pane-close {
+    display: block;
+  }
+}
+
+/* On a phone the checkboxes stack and the disk summary goes under them. */
+@media (max-width: 575.98px) {
+  .checkpoints-filters {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .checkpoints-sort {
+    flex: 1 1 100%;
+  }
+
+  .checkpoints-sort .form-select {
+    flex: 1;
+  }
+}
+
+/* ---------- Model choice on the task screens ---------- */
+
+.checkpoint-choice-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.checkpoint-choice-more {
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.chat-checkpoint-choice .checkpoint-choice-single {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The header has no room for "More models" on a phone: the settings panel's copy has it. */
+@media (max-width: 575.98px) {
+  .chat-checkpoint-choice .checkpoint-choice-more {
+    display: none;
+  }
+}
+
+@media (min-width: 576px) {
+  .chat-settings-checkpoint-choice {
+    display: none !important;
+  }
+}
+
+/* ---------- Jobs panel ---------- */
+
+.jobs-heading {
+  margin: 0;
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.jobs-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 1.5rem;
+}
+
+.job-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.job-row {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.job-row-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.job-row-title {
+  min-width: 0;
+  color: inherit;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.job-row .progress {
+  height: 0.4rem;
+  margin: 0.5rem 0 0.35rem;
+}
+
+.job-row-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-row-detail > span + span:not(:empty)::before {
+  content: "\00b7\00a0";
+}
+
+.job-row[data-state="failed"] .job-row-state,
+.job-row-error {
+  color: var(--bs-danger-text-emphasis);
+}
+
+.job-row-error {
+  margin-top: 0.25rem;
+  font-size: 0.875rem;
+}
+
+/* ---------- Add a model from Hugging Face (#add-model-dialog) ---------- */
+
+.add-model-dialog .form-text {
+  margin-top: 0.4rem;
+}
+
+.add-model-repo {
+  margin-bottom: 0.25rem;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.add-model-facts,
+.add-model-gated {
+  margin-bottom: 0.75rem;
+}
+
+.add-model-facts {
+  color: var(--bs-secondary-color);
+}
+
+.add-model-licence {
+  margin: 0.75rem 0 0.5rem;
+}
+
+.add-model-accept {
+  margin-bottom: 0.75rem;
+}
+
+.add-model-details {
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.add-model-details > summary {
+  cursor: pointer;
+}
+
+.add-model-revision {
+  margin: 0.5rem 0 0.25rem;
+}
+
+.add-model-files {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--bs-secondary-color);
+  overflow-wrap: anywhere;
+}
+
+.add-model-error {
+  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.add-model-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+  color: var(--bs-secondary-color);
+  overflow-wrap: anywhere;
+}
+
+.add-model-status:empty {
+  display: none;
+}
+
+.add-model-status::before {
+  content: "";
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  border: 0.15em solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spinner-border 0.75s linear infinite;
+}
+
+/* The reason a button waits ("Accept the licence first.") stands above the buttons. */
+.add-model-reason {
+  flex-basis: 100%;
+  margin: 0 0 0.25rem;
+  text-align: end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add-model-status::before {
+    animation: none;
+  }
+}
+
+/* ---------- Classifiers ---------- */
+
+.classifiers-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.classifiers-head .screen-heading {
+  margin-bottom: 0;
+}
+
+.classifiers-block-heading {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+}
+
+.classifiers-block-count {
+  color: var(--bs-secondary-color);
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+
+/* A long class list scrolls inside its box; the head row stays in view. */
+.classifiers-table-box {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.classifiers-table {
+  margin-bottom: 0;
+}
+
+.classifiers-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.classifiers-table th,
+.classifiers-table td {
+  vertical-align: middle;
+}
+
+.classifiers-row-state {
+  display: block;
+  max-width: 28rem;
+  color: var(--bs-secondary-color);
+  font-size: 0.85rem;
+  font-weight: 400;
+}
+
+.classifiers-row-state:empty {
+  display: none;
+}
+
+.classifiers-row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.classifiers-row-actions .disabled-reason {
+  white-space: normal;
+}
+
+/* On a phone the rows of the three lists stack, as the clip rows do: the name,
+   then each value after its column's word (data-label), then the buttons. */
+@media (max-width: 575.98px) {
+  .classifiers-list-table thead {
+    display: none;
+  }
+
+  .classifiers-list-table,
+  .classifiers-list-table tbody {
+    display: block;
+  }
+
+  .classifiers-list-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.15rem 1rem;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .classifiers-list-table th,
+  .classifiers-list-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    text-align: left !important;
+  }
+
+  .classifiers-list-table th[scope="row"],
+  .classifiers-list-table .classifiers-row-actions {
+    flex: 1 1 100%;
+  }
+
+  .classifiers-list-table td[data-label] {
+    font-size: 0.875rem;
+  }
+
+  .classifiers-list-table td[data-label]:empty {
+    display: none;
+  }
+
+  .classifiers-list-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    color: var(--bs-secondary-color);
+  }
+
+  .classifiers-list-table .classifiers-row-actions {
+    padding-top: 0.35rem;
+    white-space: normal;
+  }
+}
+
+.classifiers-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  margin: 0 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  color: var(--bs-secondary-color);
+}
+
+.classifiers-steps li[aria-current="step"] {
+  color: var(--bs-emphasis-color);
+  font-weight: 600;
+}
+
+.classifiers-step-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-right: 0.25rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 50%;
+  font-size: 0.85rem;
+}
+
+[aria-current="step"] > .classifiers-step-number {
+  border-color: var(--bs-primary);
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+}
+
+.classifiers-steps-note {
+  margin: 0 0 1.25rem;
+}
+
+.classifiers-found {
+  margin-bottom: 0.25rem;
+  font-size: 1.15rem;
+}
+
+.classifiers-found-summary {
+  margin-bottom: 0.5rem;
+  color: var(--bs-secondary-color);
+}
+
+.classifiers-left-out {
+  margin: 0.75rem 0 0.5rem;
+  padding-left: 1.25rem;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.classifiers-left-out:empty {
+  display: none;
+}
+
+.classifiers-refused-title {
+  margin: 0.75rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+/* Step 2 has no view yet: a plain step with a dashed number, which cannot be reached. */
+.classifiers-step-later > .classifiers-step-number {
+  border-style: dashed;
+}
+
+.classifiers-train-form {
+  max-width: 48rem;
+}
+
+.classifiers-train-ending,
+.classifiers-epochs {
+  margin-top: 1.25rem;
+}
+
+/* The accuracy chart (classifiers-train.js): the first two slots of the dataviz reference palette,
+   stepped for each theme; training is also dashed, so the lines never differ by colour alone. */
+.classifiers-epochs {
+  --chart-held-out: #257de0;
+  --chart-training: #f47230;
+}
+
+[data-bs-theme="dark"] .classifiers-epochs {
+  --chart-held-out: #338ced;
+  --chart-training: #e76624;
+}
+
+.training-chart {
+  margin-bottom: 0.75rem;
+}
+
+.training-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin: 0 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  color: var(--bs-secondary-color);
+}
+
+.training-chart-key {
+  display: inline-block;
+  width: 1.5rem;
+  margin-right: 0.25rem;
+  vertical-align: middle;
+  border-top: 2px solid var(--chart-held-out);
+}
+
+.training-chart-key[data-series="training"] {
+  border-top: 2px dashed var(--chart-training);
+}
+
+.training-chart svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.training-chart-grid {
+  stroke: var(--bs-border-color);
+  stroke-width: 1;
+}
+
+.training-chart-axis {
+  fill: var(--bs-secondary-color);
+  font-size: 12px;
+}
+
+.training-chart-line {
+  fill: none;
+  stroke: var(--chart-held-out);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.training-chart-line[data-series="training"] {
+  stroke: var(--chart-training);
+  stroke-dasharray: 6 4;
+}
+
+.training-chart-dot {
+  fill: var(--chart-held-out);
+  stroke: var(--bs-body-bg);
+  stroke-width: 2;
+}
+
+.training-chart-dot[data-series="training"] {
+  fill: var(--chart-training);
+}
+
+/* ---------- Classify view of the Classifiers screen ---------- */
+
+.classify-model {
+  max-width: 40rem;
+  margin-bottom: 1.5rem;
+}
+
+.classify-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}
+
+/* The picture as the model saw it (at most 64 pixels on a side), drawn larger with visible pixels. */
+.classify-picture {
+  width: 8rem;
+  height: auto;
+  border-radius: 0.5rem;
+  image-rendering: pixelated;
+}
+
+.classify-answer-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.classify-best {
+  margin-bottom: 0.5rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.classify-classes {
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.classify-class {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.15rem 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.classify-class-name {
+  overflow-wrap: anywhere;
+}
+
+.classify-class-percent {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.classify-class-bar {
+  grid-column: 1 / -1;
+  height: 0.5rem;
+}
+
+.classify-class:first-child .classify-class-name,
+.classify-class:first-child .classify-class-percent {
+  font-weight: 600;
+}
+
+.classify-class:not(:first-child) .progress-bar {
+  background-color: var(--bs-secondary-color);
+}
+
+.classifiers-rename {
+  min-width: 14rem;
+}
+
+.classifiers-rename-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+/* A card shows the small picture whole, with visible pixels, as the result does. */
+.classify-gallery .image-card-open img {
+  object-fit: contain;
+  image-rendering: pixelated;
+}

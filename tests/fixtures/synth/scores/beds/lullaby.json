@@ -1,0 +1,287 @@
+{
+  "version": 1,
+  "title": "Lullaby (template)",
+  "description": "Gentle waltz in F major at 64 BPM, 3/4 - music-box melody and broken chords, warm pad, soft bass.",
+  "key": "F major",
+  "tempo": 64,
+  "time": "3/4",
+  "seed": 1,
+  "chord_bars": 1,
+  "sections": [
+    {
+      "name": "p1",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "F",
+          "notes": [
+            "F3",
+            "A3",
+            "C4",
+            "F4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "Bb/F",
+          "notes": [
+            "F3",
+            "Bb3",
+            "D4",
+            "F4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "F",
+          "notes": [
+            "F3",
+            "A3",
+            "C4",
+            "F4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "C7",
+          "notes": [
+            "E3",
+            "G3",
+            "Bb3",
+            "C4"
+          ],
+          "bass": "C2"
+        }
+      ]
+    },
+    {
+      "name": "p2",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "F",
+          "notes": [
+            "F3",
+            "A3",
+            "C4",
+            "F4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "Dm",
+          "notes": [
+            "F3",
+            "A3",
+            "D4",
+            "F4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "Gm7",
+          "notes": [
+            "F3",
+            "Bb3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "C7",
+          "notes": [
+            "E3",
+            "G3",
+            "Bb3",
+            "C4"
+          ],
+          "bass": "C2"
+        }
+      ]
+    },
+    {
+      "name": "p3",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "Bb",
+          "notes": [
+            "F3",
+            "Bb3",
+            "D4",
+            "F4"
+          ],
+          "bass": "Bb2"
+        },
+        {
+          "chord": "F/A",
+          "notes": [
+            "F3",
+            "A3",
+            "C4",
+            "F4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "Gm7",
+          "notes": [
+            "F3",
+            "Bb3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "C7",
+          "notes": [
+            "E3",
+            "G3",
+            "Bb3",
+            "C4"
+          ],
+          "bass": "C2"
+        }
+      ]
+    },
+    {
+      "name": "p4",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "F",
+          "notes": [
+            "F3",
+            "A3",
+            "C4",
+            "F4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "Dm7",
+          "notes": [
+            "F3",
+            "A3",
+            "C4",
+            "D4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "Gm7",
+          "notes": [
+            "F3",
+            "Bb3",
+            "D4",
+            "G4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "C7",
+          "notes": [
+            "E3",
+            "G3",
+            "Bb3",
+            "C4"
+          ],
+          "bass": "C2"
+        }
+      ]
+    }
+  ],
+  "master": {
+    "lowpass": 16000,
+    "highpass": 10
+  },
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 3600,
+        "air": 0.3,
+        "swell": 8,
+        "sub": 0.55
+      },
+      "volume": -2.7
+    },
+    "bass": {
+      "instrument": "pluck",
+      "steps": "x . .",
+      "volume": 2.2,
+      "settings": {
+        "decay": 0.9,
+        "bright": 0.2,
+        "tone": 3600,
+        "ring": 1.56
+      }
+    },
+    "broken": {
+      "instrument": "music_box",
+      "volume": -2.2,
+      "pan": -0.25,
+      "settings": {
+        "decay": 0.7,
+        "tone": 3600,
+        "ring": 1.53
+      },
+      "steps": "v1'! v3' v2' v3' v4' v3'",
+      "sections": {
+        "p2": {
+          "steps": "v1'! v2' v3' v4' v3' v2'"
+        },
+        "p4": {
+          "steps": "v1'! v3' v4' v3' v2' v3'"
+        }
+      }
+    },
+    "melody": {
+      "instrument": "music_box",
+      "volume": 7.4,
+      "pan": 0.2,
+      "settings": {
+        "decay": 1.3,
+        "tone": 3600,
+        "ring": 2.06
+      },
+      "sections": {
+        "p1": {
+          "steps": [
+            "A5 . G5",
+            "F5 Bb5 A5",
+            "C6 . A5",
+            "G5 . E5"
+          ]
+        },
+        "p2": {
+          "steps": [
+            "F5 A5 C6",
+            "D6 . C6",
+            "Bb5 A5 G5",
+            "G5 . ."
+          ]
+        },
+        "p3": {
+          "steps": [
+            "F5 Bb5 D6",
+            "C6 A5 F5",
+            "Bb5 G5 F5",
+            "E5 . G5"
+          ]
+        },
+        "p4": {
+          "steps": [
+            "A5 . C6",
+            "D6 C6 A5",
+            "Bb5 . G5",
+            "E5 . C5"
+          ]
+        }
+      }
+    }
+  }
+}

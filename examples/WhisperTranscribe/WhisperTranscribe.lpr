@@ -80,36 +80,17 @@ var
   Enc, Dec: TNNet;
   Config: TWhisperConfig;
   Tokenizer: TNeuralHFTokenizer;
-  Mel, DecToks, Logits: TNNetVolume;
-  EncStates: TNNetLayer;
-  Prologue: array of integer;
-  Generated: array of integer;
+  Mel, DecToks: TNNetVolume;
+  Prologue: TNeuralIntegerArray;
+  Generated: TNeuralIntegerArray;
   MaxNewTokens, DecSeqLen: integer;
-  StepCnt, PosCnt, TokCnt, BestId, CurLen: integer;
-  RowBase, VocabM1: integer;
-  BestLogit, CurLogit: TNeuralFloat;
+  PosCnt, TokCnt: integer;
   StartTicks: QWord;
   WantWordTimestamps: boolean;
   AlignTokens: array of integer;
   AlignHeads: TWhisperAlignmentHeads;
   WordTs: TWhisperWordTimestamps;
   ArgCnt, TextStart, WordCnt: integer;
-
-// Appends the id of Token to Prologue when the tokenizer knows it (the
-// *.en checkpoints have no language/task specials).
-procedure TryAppendSpecial(const Token: string);
-var
-  Id: integer;
-begin
-  Id := Tokenizer.TokenToId(Token);
-  if Id >= 0 then
-  begin
-    SetLength(Prologue, Length(Prologue) + 1);
-    Prologue[High(Prologue)] := Id;
-  end
-  else
-    WriteLn('  (vocabulary has no ', Token, ' - skipped)');
-end;
 
 begin
   if ParamCount < 2 then
@@ -154,11 +135,7 @@ begin
 
   // The decode prologue: <|startoftranscript|> is decoder_start_token_id;
   // language/task/timestamps come from the tokenizer's added specials.
-  SetLength(Prologue, 1);
-  Prologue[0] := Config.DecoderStartTokenId;
-  TryAppendSpecial('<|en|>');
-  TryAppendSpecial('<|transcribe|>');
-  TryAppendSpecial('<|notimestamps|>');
+  Prologue := WhisperPrologue(Tokenizer, Config, 'en');
   Write('Prologue ids:');
   for TokCnt := 0 to High(Prologue) do Write(' ', Prologue[TokCnt]);
   WriteLn;
@@ -177,8 +154,7 @@ begin
 
   // ---- WAV -> log-mel -> encoder ----
   Mel := TNNetVolume.Create;
-  DecToks := TNNetVolume.Create;
-  Logits := TNNetVolume.Create;
+  DecToks := TNNetVolume.Create(DecSeqLen, 1, 1);
   try
     StartTicks := GetTickCount64;
     WhisperLogMelFromWavFile(WavPath, Mel, Config.NumMelBins,
@@ -189,54 +165,13 @@ begin
     Enc.Compute(Mel);
     WriteLn('Encoded to ', Config.MaxSourcePositions,
       ' hidden states in ', (GetTickCount64 - StartTicks) div 1000, ' s');
-    // The encoder states are constant across decode steps: copy them into
-    // the decoder's second input ONCE (the RunT5/T5EncoderStatesInput
-    // convention shared with the T5/Marian importers).
-    EncStates := T5EncoderStatesInput(Dec);
-    EncStates.Output.Copy(Enc.GetLastLayer().Output);
 
     // ---- greedy decode from the multi-token prologue ----
-    // Each step re-runs the full decoder on the growing prefix; unused
-    // positions are padded with the start id, which the causal mask makes
-    // invisible to the rows actually read.
     StartTicks := GetTickCount64;
-    SetLength(Generated, 0);
-    CurLen := Length(Prologue);
-    DecToks.ReSize(DecSeqLen, 1, 1);
-    // Pack the prologue + start-id padding ONCE; each decode step then only
-    // writes its newly accepted token (nothing else mutates DecToks between
-    // steps).
-    for PosCnt := 0 to DecSeqLen - 1 do
-      if PosCnt < CurLen then
-        DecToks.FData[PosCnt] := Prologue[PosCnt]
-      else
-        DecToks.FData[PosCnt] := Config.DecoderStartTokenId;
+    Generated := DecodeWhisperGreedy(Dec, Enc.GetLastLayer().Output, Prologue,
+      Config);
     Write('Tokens:');
-    VocabM1 := Config.VocabSize - 1;
-    while CurLen < DecSeqLen do
-    begin
-      Dec.Compute(DecToks);
-      Dec.GetOutput(Logits);
-      // argmax over the logits row at the last prefix position
-      RowBase := (CurLen - 1) * Config.VocabSize;
-      BestId := 0;
-      BestLogit := Logits.FData[RowBase];
-      for TokCnt := 1 to VocabM1 do
-      begin
-        CurLogit := Logits.FData[RowBase + TokCnt];
-        if CurLogit > BestLogit then
-        begin
-          BestLogit := CurLogit;
-          BestId := TokCnt;
-        end;
-      end;
-      Write(' ', BestId);
-      if BestId = Config.EosTokenId then break;
-      SetLength(Generated, Length(Generated) + 1);
-      Generated[High(Generated)] := BestId;
-      DecToks.FData[CurLen] := BestId;
-      Inc(CurLen);
-    end;
+    for TokCnt := 0 to High(Generated) do Write(' ', Generated[TokCnt]);
     WriteLn;
     WriteLn('Decoded ', Length(Generated), ' tokens in ',
       (GetTickCount64 - StartTicks) div 1000, ' s');
@@ -279,7 +214,6 @@ begin
            WordTs[WordCnt].Confidence, WordTs[WordCnt].Word]));
     end;
   finally
-    Logits.Free;
     DecToks.Free;
     Mel.Free;
     Dec.Free;

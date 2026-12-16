@@ -1,0 +1,262 @@
+unit SynthMeasures;
+(*
+The measures of a signal as tests/fixtures/synth/README.md defines them for
+sounds.json and instruments.json (sample count, channels, peak, RMS, loudest
+400 ms, band shares, centroid, energy per quarter), and the two comparison rules
+of those files: exact (within exact_rule) and range (inside the observed range
+widened as range_margins and range_widening say). Shared by the instrument tests
+(S4) and the sound effect tests (S6).
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils, Math, fpjson, neuralsynthdsp;
+
+const
+  csSynthBandCount = 10;
+  csSynthQuarterCount = 4;
+  // exact_rule of the fixtures: relative for peak, rms and centroid; absolute for the rest.
+  csExactRelative = 1e-5;
+  csExactLufs = 1e-4;
+  csExactShare = 1e-6;
+
+type
+  { The README's measures of one signal. Lufs: the loudest 400 ms (NegInfinity for
+    silence), set only when HasLufs. }
+  // Coded by Claude (AI).
+  TSynthMeasures = record
+    Samples, Channels: integer;
+    Peak, Rms, CentroidHz: Double;
+    BandShares: array[0..csSynthBandCount - 1] of Double;
+    EnergyQuarters: array[0..csSynthQuarterCount - 1] of Double;
+    HasLufs: boolean;
+    Lufs: Double;
+  end;
+
+  { Largest errors of an exact comparison, per measure (relative for peak, rms and
+    centroid; absolute for loudness, band shares and quarters), and whether it passes. }
+  // Coded by Claude (AI).
+  TSynthExactErrors = record
+    SamplesEqual: boolean;
+    Peak, Rms, Centroid, Lufs, BandShare, Quarter: Double;
+    Passed: boolean;
+  end;
+
+  { A range comparison: the measures outside their widened range, and the measure that
+    used most of its allowance (Use: 0 inside the observed range, 1 at the widened limit). }
+  // Coded by Claude (AI).
+  TSynthRangeResult = record
+    Outside: string;
+    WorstName: string;
+    WorstUse: Double;
+    CheckCount: integer;
+  end;
+
+// The measures of Channels (equal lengths); the loudness too when WithLufs.
+function SynthMeasuresOf(var Fft: TSynthFFT; const Channels: TSynthChannels; WithLufs: boolean): TSynthMeasures;
+// A fixture's measures object (a `reference`); loudness null is NegInfinity.
+function SynthMeasuresFromJson(Measures: TJSONObject): TSynthMeasures;
+function SynthExactErrors(const Actual, Reference: TSynthMeasures): TSynthExactErrors;
+// Actual against Range (a fixture's `range` object), with Margins (`range_margins`) and Widening.
+function SynthRangeCheck(const Actual, Reference: TSynthMeasures; Range, Margins: TJSONObject;
+  Widening: Double): TSynthRangeResult;
+
+implementation
+
+const
+  csBandEdges: array[0..csSynthBandCount] of Double =
+    (0.0, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0, 48000.0);
+
+function SynthMeasuresOf(var Fft: TSynthFFT; const Channels: TSynthChannels; WithLufs: boolean): TSynthMeasures;
+var
+  Power, Energy, Re, Im: TSynthSignal;
+  SampleCount, ChannelPos, SamplePos, BinPos, BandPos, QuarterPos, BinCount: integer;
+  Total, SampleSeconds, BinStep, Hz, Whole, WeightedSum: Double;
+  Bounds: array[0..csSynthQuarterCount] of integer;
+begin
+  Result := Default(TSynthMeasures);
+  SampleCount := Length(Channels[0]);
+  Result.Samples := SampleCount;
+  Result.Channels := Length(Channels);
+  BinCount := SampleCount div 2 + 1;
+  SetLength(Power, BinCount);
+  SetLength(Energy, SampleCount);
+  for ChannelPos := 0 to High(Channels) do
+  begin
+    SynthRealFFT(Fft, Channels[ChannelPos], Re, Im);
+    for BinPos := 0 to BinCount - 1 do
+      Power[BinPos] := Power[BinPos] + Sqr(Re[BinPos]) + Sqr(Im[BinPos]);
+    for SamplePos := 0 to SampleCount - 1 do
+    begin
+      Energy[SamplePos] := Energy[SamplePos] + Sqr(Channels[ChannelPos][SamplePos]);
+      Result.Peak := Max(Result.Peak, Abs(Channels[ChannelPos][SamplePos]));
+    end;
+  end;
+  Whole := 0;
+  for SamplePos := 0 to SampleCount - 1 do Whole := Whole + Energy[SamplePos];
+  Result.Rms := Sqrt(Whole / (Int64(SampleCount) * Length(Channels)));
+  // numpy.fft.rfftfreq(n, 1 / 48000): bin k at k * (1 / (n * (1 / 48000))), each step in Double
+  // as numpy does it (a bin can sit exactly on a band edge: 1000 Hz is bin 550 of 26400 samples).
+  SampleSeconds := 1.0;
+  SampleSeconds := SampleSeconds / csSynthRate; // at run time: a folded constant may be Single or Extended
+  BinStep := 1.0 / (SampleCount * SampleSeconds);
+  Total := 0;
+  for BinPos := 0 to BinCount - 1 do Total := Total + Power[BinPos];
+  if Total = 0 then Total := 1.0;
+  WeightedSum := 0;
+  for BinPos := 0 to BinCount - 1 do
+  begin
+    Hz := BinPos * BinStep;
+    WeightedSum := WeightedSum + Hz * Power[BinPos];
+    for BandPos := 0 to csSynthBandCount - 1 do
+      if (Hz >= csBandEdges[BandPos]) and (Hz < csBandEdges[BandPos + 1]) then
+        Result.BandShares[BandPos] := Result.BandShares[BandPos] + Power[BinPos];
+  end;
+  for BandPos := 0 to csSynthBandCount - 1 do
+    Result.BandShares[BandPos] := Result.BandShares[BandPos] / Total;
+  Result.CentroidHz := WeightedSum / Total;
+  for QuarterPos := 0 to csSynthQuarterCount do
+    Bounds[QuarterPos] := Round(QuarterPos * SampleCount / 4);
+  if Whole = 0 then Whole := 1.0;
+  for QuarterPos := 0 to csSynthQuarterCount - 1 do
+  begin
+    for SamplePos := Bounds[QuarterPos] to Bounds[QuarterPos + 1] - 1 do
+      Result.EnergyQuarters[QuarterPos] := Result.EnergyQuarters[QuarterPos] + Energy[SamplePos];
+    Result.EnergyQuarters[QuarterPos] := Result.EnergyQuarters[QuarterPos] / Whole;
+  end;
+  Result.HasLufs := WithLufs;
+  if WithLufs then Result.Lufs := SynthLoudness(Fft, Channels);
+end;
+
+function SynthMeasuresFromJson(Measures: TJSONObject): TSynthMeasures;
+var
+  ValuePos: integer;
+begin
+  Result := Default(TSynthMeasures);
+  Result.Samples := Measures.Integers['samples'];
+  Result.Channels := Measures.Integers['channels'];
+  Result.Peak := Measures.Floats['peak'];
+  Result.Rms := Measures.Floats['rms'];
+  Result.CentroidHz := Measures.Floats['centroid_hz'];
+  for ValuePos := 0 to csSynthBandCount - 1 do
+    Result.BandShares[ValuePos] := Measures.Arrays['band_shares'].Floats[ValuePos];
+  for ValuePos := 0 to csSynthQuarterCount - 1 do
+    Result.EnergyQuarters[ValuePos] := Measures.Arrays['energy_quarters'].Floats[ValuePos];
+  Result.HasLufs := Measures.IndexOfName('loudest_400ms_lufs') >= 0;
+  if Result.HasLufs then
+    if Measures.Elements['loudest_400ms_lufs'].JSONType = jtNull then
+      Result.Lufs := NegInfinity
+    else
+      Result.Lufs := Measures.Floats['loudest_400ms_lufs'];
+end;
+
+function RelativeError(Actual, Reference: Double): Double;
+begin
+  Result := Abs(Actual - Reference) / Max(Abs(Reference), 1e-300);
+end;
+
+function SynthExactErrors(const Actual, Reference: TSynthMeasures): TSynthExactErrors;
+var
+  ValuePos: integer;
+begin
+  Result := Default(TSynthExactErrors);
+  Result.SamplesEqual := (Actual.Samples = Reference.Samples) and (Actual.Channels = Reference.Channels);
+  Result.Peak := RelativeError(Actual.Peak, Reference.Peak);
+  Result.Rms := RelativeError(Actual.Rms, Reference.Rms);
+  Result.Centroid := RelativeError(Actual.CentroidHz, Reference.CentroidHz);
+  if Reference.HasLufs then
+  begin
+    if IsInfinite(Reference.Lufs) or IsInfinite(Actual.Lufs) then
+    begin
+      if IsInfinite(Reference.Lufs) <> IsInfinite(Actual.Lufs) then Result.Lufs := Infinity;
+    end
+    else
+      Result.Lufs := Abs(Actual.Lufs - Reference.Lufs);
+  end;
+  for ValuePos := 0 to csSynthBandCount - 1 do
+    Result.BandShare := Max(Result.BandShare, Abs(Actual.BandShares[ValuePos] - Reference.BandShares[ValuePos]));
+  for ValuePos := 0 to csSynthQuarterCount - 1 do
+    Result.Quarter := Max(Result.Quarter, Abs(Actual.EnergyQuarters[ValuePos] - Reference.EnergyQuarters[ValuePos]));
+  Result.Passed := Result.SamplesEqual and (Result.Peak <= csExactRelative) and (Result.Rms <= csExactRelative) and
+    (Result.Centroid <= csExactRelative) and (Result.Lufs <= csExactLufs) and (Result.BandShare <= csExactShare) and
+    (Result.Quarter <= csExactShare);
+end;
+
+type
+  TMeasureUnit = (muPlain, muDecibel, muOctave);
+
+function InUnit(Value: Double; MeasureUnit: TMeasureUnit): Double;
+begin
+  case MeasureUnit of
+    muDecibel: Result := 20 * Log10(Max(Value, 1e-30));
+    muOctave: Result := Log2(Max(Value, 1e-30));
+  else
+    Result := Value;
+  end;
+end;
+
+// Value against [ObservedLow, ObservedHigh] widened by Margin plus Widening times its width (in MeasureUnit); recorded in Check.
+procedure CheckOne(var Check: TSynthRangeResult; const MeasureName: string; Value, ObservedLow, ObservedHigh, Margin, Widening: Double;
+  MeasureUnit: TMeasureUnit);
+var
+  UnitValue, UnitLow, UnitHigh, Extra, Use: Double;
+begin
+  Inc(Check.CheckCount);
+  UnitValue := InUnit(Value, MeasureUnit);
+  UnitLow := InUnit(ObservedLow, MeasureUnit);
+  UnitHigh := InUnit(ObservedHigh, MeasureUnit);
+  Extra := Margin + Widening * (UnitHigh - UnitLow);
+  Use := Max(0.0, Max(UnitLow - UnitValue, UnitValue - UnitHigh)) / Extra;
+  if Use > Check.WorstUse then
+  begin
+    Check.WorstUse := Use;
+    Check.WorstName := MeasureName;
+  end;
+  if Use > 1 then
+    Check.Outside := Check.Outside + Format(' %s=%.6g [%.6g, %.6g]', [MeasureName, Value, ObservedLow, ObservedHigh]);
+end;
+
+function SynthRangeCheck(const Actual, Reference: TSynthMeasures; Range, Margins: TJSONObject;
+  Widening: Double): TSynthRangeResult;
+var
+  ValuePos: integer;
+
+  function RangeLow(const Key: string): Double;
+  begin
+    Result := Range.Arrays[Key].Floats[0];
+  end;
+
+  function RangeHigh(const Key: string): Double;
+  begin
+    Result := Range.Arrays[Key].Floats[1];
+  end;
+
+begin
+  Result := Default(TSynthRangeResult);
+  Result.Outside := '';
+  Inc(Result.CheckCount);
+  if (Actual.Samples <> Reference.Samples) or (Actual.Channels <> Reference.Channels) then
+    Result.Outside := Format(' samples/channels %d/%d, expected %d/%d',
+      [Actual.Samples, Actual.Channels, Reference.Samples, Reference.Channels]);
+  CheckOne(Result, 'peak', Actual.Peak, RangeLow('peak'), RangeHigh('peak'), Margins.Floats['peak_db'], Widening, muDecibel);
+  CheckOne(Result, 'rms', Actual.Rms, RangeLow('rms'), RangeHigh('rms'), Margins.Floats['rms_db'], Widening, muDecibel);
+  CheckOne(Result, 'centroid_hz', Actual.CentroidHz, RangeLow('centroid_hz'), RangeHigh('centroid_hz'),
+    Log2(1 + Margins.Floats['centroid_ratio']), Widening, muOctave);
+  if Range.IndexOfName('loudest_400ms_lufs') >= 0 then
+    CheckOne(Result, 'loudest_400ms_lufs', Actual.Lufs, RangeLow('loudest_400ms_lufs'), RangeHigh('loudest_400ms_lufs'),
+      Margins.Floats['lufs'], Widening, muPlain);
+  for ValuePos := 0 to csSynthBandCount - 1 do
+    CheckOne(Result, Format('band_shares[%d]', [ValuePos]), Actual.BandShares[ValuePos],
+      Range.Arrays['band_shares'].Arrays[ValuePos].Floats[0], Range.Arrays['band_shares'].Arrays[ValuePos].Floats[1],
+      Margins.Floats['band_share'], Widening, muPlain);
+  for ValuePos := 0 to csSynthQuarterCount - 1 do
+    CheckOne(Result, Format('energy_quarters[%d]', [ValuePos]), Actual.EnergyQuarters[ValuePos],
+      Range.Arrays['energy_quarters'].Arrays[ValuePos].Floats[0],
+      Range.Arrays['energy_quarters'].Arrays[ValuePos].Floats[1], Margins.Floats['energy_quarter'], Widening, muPlain);
+end;
+
+end.

@@ -1200,6 +1200,10 @@ type
     FLen: array of integer;          // per-attention-layer live cache length
     FSinks: array of integer;        // per-attention-layer eviction sink count
     FWindow: array of integer;       // per-attention-layer eviction window
+    // Per attention layer: the index of the layer whose cache it read (a KV
+    // alias of the capturing session, whose entries above hold no rows), or
+    // -1. A restore takes an alias's rows from that entry.
+    FAliasOf: array of integer;
     FH: array of TNNetVolume;        // per-SSM-layer recurrent state h (deep copy)
     FSteps: array of integer;        // per-SSM-layer step count
     function GetSDPACount(): integer;
@@ -1336,6 +1340,10 @@ type
     FNet: TNNet;
     FParallel: boolean;              // StepForward via TNNet.ComputeParallel
     FSDPAs: array of TNNetScaledDotProductAttention;
+    // Per FSDPAs entry: the index of the entry whose KV cache it reads (a
+    // TNNetFusedSDPA KV alias, see NeuralShareKVCaches), or -1.
+    FAliasOf: array of integer;
+    FMaxCacheLen: integer;
     // Recurrent fixed-state layers: TNNetRecurrentDecodeBase descendants,
     // TNNetDiagonalSSM and TNNetTokenShift (identical incremental-decode
     // contract, three class families - dispatched by the State* helpers).
@@ -1347,6 +1355,10 @@ type
     FHiddenLayer: TNNetLayer;        // lazily resolved last-hidden-state layer
     // Writes AbsPos to every collected position layer before a forward.
     procedure SetWindowPosition(AbsPos: integer);
+    // Gives KV alias i a cache of its own again (empty session only).
+    procedure UnbindKVAlias(i: integer);
+    // After the owners' caches changed length: the aliases follow.
+    procedure SyncKVAliases();
     function GetSDPACount(): integer;
     function GetSSMCount(): integer;
     function GetRopeCount(): integer;
@@ -1447,6 +1459,9 @@ type
     // Rows the smallest collected attention cache can hold (its MaxContext);
     // 0 when the net has no attention layers.
     function MaxCacheLen(): integer;
+    // Attention layers that read another layer's KV cache (cross-layer KV
+    // sharing; see NeuralShareKVCaches) instead of holding their own.
+    function KVAliasCount(): integer;
     // PREFIX-CACHE REUSE / cache fork. Snapshot() deep-copies this session's
     // entire live state (every attention layer's KV cache + length + eviction
     // policy, every SSM layer's recurrent state + step count) into a new owned
@@ -1512,6 +1527,12 @@ type
   // with the ids from FirstPos; replaces Session.StepForwardToHidden.
   TNNetPrefillStepEvent = procedure(Session: TNNetStreamingDecoder;
     Window: TNNetVolume; FirstPos: integer) is nested;
+var
+  // TNNetStreamingDecoder binds a TNNetFusedSDPA whose K and V sources are
+  // those of an earlier one (e.g. Gemma 4's KV-shared layers) to that
+  // layer's cache instead of giving it an identical copy. Output is
+  // bit-identical either way; false keeps one cache per layer (A/B tests).
+  NeuralShareKVCaches: boolean = true;
 
 const
   csDecodeEOSToken = 1; // chr(1), the codebase end-of-sequence marker.
@@ -1551,10 +1572,6 @@ function LengthPenaltyDenominator(L: integer; Alpha: TNeuralFloat): TNeuralFloat
 // Numerically-safe natural log of a probability (clamps tiny / zero probs so a
 // dead-but-not-impossible token never produces -Inf and poisons the sum).
 function SafeLogProb(P: TNeuralFloat): TNeuralFloat;
-
-// The splitmix64 output function: adds the golden gamma, then mixes. A fast,
-// well-mixing 64-bit hash, bijective on UInt64.
-function SplitMix64(X: UInt64): UInt64;
 
 // WATERMARK DETECTION (Kirchenbauer et al. 2023). Given a candidate token
 // sequence and the same (Key, Gamma) the generator used, recomputes the green
@@ -5785,21 +5802,6 @@ begin
   AppendToken(TokenId);
 end;
 
-// The add/multiply steps wrap around UInt64 on purpose: checks stay off here
-// even in debug builds, where -Co would turn the wrap into EIntOverflow. The
-// watermark uses it as its green-list PRNG, so the partition is bit-identical
-// in the processor and in DetectWatermark.
-{$PUSH}
-{$Q-}{$R-}
-function SplitMix64(X: UInt64): UInt64;
-begin
-  X := X + UInt64($9E3779B97F4A7C15);
-  X := (X xor (X shr 30)) * UInt64($BF58476D1CE4E5B9);
-  X := (X xor (X shr 27)) * UInt64($94D049BB133111EB);
-  Result := X xor (X shr 31);
-end;
-{$POP}
-
 { TNNetWatermarkLogitsProcessor }
 
 // Green-list membership for a token given the ALREADY-COMPUTED per-step seed
@@ -6141,6 +6143,7 @@ begin
   SetLength(FLen, 0);
   SetLength(FSinks, 0);
   SetLength(FWindow, 0);
+  SetLength(FAliasOf, 0);
   SetLength(FH, 0);
   SetLength(FSteps, 0);
 end;
@@ -6387,7 +6390,6 @@ begin
       n := Length(FSDPAs);
       SetLength(FSDPAs, n + 1);
       FSDPAs[n] := TNNetScaledDotProductAttention(Layer);
-      FSDPAs[n].BeginIncrementalDecode(pMaxCacheLen, pInt8KV);
     end;
     if IsRecurrentStateLayer(Layer) then
     begin
@@ -6423,6 +6425,60 @@ begin
       FAttnTemps[n] := TNNetLlama4AttnTemperature(Layer);
     end;
   end;
+  // Arm the caches in layer order. A TNNetFusedSDPA whose K and V come from
+  // the same layers as an earlier one's (cross-layer KV sharing, e.g. Gemma
+  // 4's num_kv_shared_layers) reads that layer's cache instead of holding an
+  // identical copy: same output, no second cache.
+  FMaxCacheLen := pMaxCacheLen;
+  SetLength(FAliasOf, Length(FSDPAs));
+  // Bindings left by an earlier session on this net go first: an owner is
+  // re-armed only without aliases.
+  for i := 0 to High(FSDPAs) do
+    if FSDPAs[i] is TNNetFusedSDPA then
+      TNNetFusedSDPA(FSDPAs[i]).UnbindKVCacheOwner();
+  for i := 0 to High(FSDPAs) do
+  begin
+    FAliasOf[i] := -1;
+    if NeuralShareKVCaches and (FSDPAs[i] is TNNetFusedSDPA) then
+      for n := 0 to i - 1 do
+        if (FAliasOf[n] < 0) and (FSDPAs[n] is TNNetFusedSDPA) and
+           TNNetFusedSDPA(FSDPAs[i]).CanShareKVCacheOf(
+             TNNetFusedSDPA(FSDPAs[n])) then
+        begin
+          FAliasOf[i] := n;
+          break;
+        end;
+    if FAliasOf[i] >= 0 then
+      TNNetFusedSDPA(FSDPAs[i]).BeginIncrementalDecodeSharing(
+        TNNetFusedSDPA(FSDPAs[FAliasOf[i]]))
+    else
+      FSDPAs[i].BeginIncrementalDecode(pMaxCacheLen, pInt8KV);
+  end;
+end;
+
+procedure TNNetStreamingDecoder.UnbindKVAlias(i: integer);
+begin
+  if FAliasOf[i] < 0 then exit;
+  FSDPAs[i].BeginIncrementalDecode(FMaxCacheLen,
+    FSDPAs[FAliasOf[i]].Int8KVCache);
+  FAliasOf[i] := -1;
+end;
+
+procedure TNNetStreamingDecoder.SyncKVAliases();
+var
+  i: integer;
+begin
+  for i := 0 to High(FSDPAs) do
+    if FAliasOf[i] >= 0 then TNNetFusedSDPA(FSDPAs[i]).SyncKVCacheLength();
+end;
+
+function TNNetStreamingDecoder.KVAliasCount(): integer;
+var
+  i: integer;
+begin
+  Result := 0;
+  for i := 0 to High(FAliasOf) do
+    if FAliasOf[i] >= 0 then Inc(Result);
 end;
 
 destructor TNNetStreamingDecoder.Destroy();
@@ -6499,7 +6555,12 @@ var
   i, HiSDPA: integer;
 begin
   HiSDPA := High(FSDPAs);
-  for i := 0 to HiSDPA do FSDPAs[i].TruncateCache(CommittedLen);
+  try
+    for i := 0 to HiSDPA do
+      if FAliasOf[i] < 0 then FSDPAs[i].TruncateCache(CommittedLen);
+  finally
+    SyncKVAliases();
+  end;
 end;
 
 procedure TNNetStreamingDecoder.EnableEviction(SinkTokens, RecentWindow: integer);
@@ -6507,7 +6568,26 @@ var
   i, HiSDPA: integer;
 begin
   HiSDPA := High(FSDPAs);
-  for i := 0 to HiSDPA do FSDPAs[i].EnableEviction(SinkTokens, RecentWindow);
+  // An alias cannot replay its owner's evictions: on an empty session the
+  // aliases get caches of their own again; past that, eviction is refused.
+  // Gemma 4's sliding layers, the models that share KV caches, refuse
+  // eviction anyway: checked first, so a refusal leaves the sharing on.
+  if (SinkTokens > 0) and (KVAliasCount() > 0) then
+  begin
+    for i := 0 to HiSDPA do
+      if (RecentWindow < 1) or (FSDPAs[i].Window > 0) then
+        raise Exception.Create('TNNetStreamingDecoder.EnableEviction: this ' +
+          'session shares KV caches between layers and has sliding-window ' +
+          'attention (or RecentWindow < 1): no eviction.');
+    for i := 0 to HiSDPA do
+      if FSDPAs[i].CacheLength <> 0 then
+        raise Exception.Create('TNNetStreamingDecoder.EnableEviction: this ' +
+          'session shares KV caches between layers; enable eviction before ' +
+          'the first token.');
+    for i := 0 to HiSDPA do UnbindKVAlias(i);
+  end;
+  for i := 0 to HiSDPA do
+    if FAliasOf[i] < 0 then FSDPAs[i].EnableEviction(SinkTokens, RecentWindow);
 end;
 
 procedure TNNetStreamingDecoder.DisableEviction();
@@ -6583,9 +6663,24 @@ begin
     SetLength(Snap.FSinks, Length(FSDPAs));
     SetLength(Snap.FWindow, Length(FSDPAs));
   end;
+  SetLength(Snap.FAliasOf, Length(FSDPAs));
   HiSDPA := High(FSDPAs);
   for i := 0 to HiSDPA do
   begin
+    Snap.FAliasOf[i] := FAliasOf[i];
+    if FAliasOf[i] >= 0 then
+    begin
+      // A KV alias holds no rows: its owner's entry has them.
+      FreeAndNil(Snap.FK[i]);
+      FreeAndNil(Snap.FV[i]);
+      FreeAndNil(Snap.FKQ[i]);
+      FreeAndNil(Snap.FVQ[i]);
+      Snap.FInt8[i] := FSDPAs[i].Int8KVCache;
+      Snap.FLen[i] := FSDPAs[i].CacheLength;
+      Snap.FSinks[i] := 0;
+      Snap.FWindow[i] := 0;
+      continue;
+    end;
     // Capture whichever storage is live: the int8 cache keeps its codes and
     // per-row scales, the FP32 cache its volumes. Only the live pair is
     // allocated on first use; the other stays nil.
@@ -6628,7 +6723,8 @@ end;
 
 procedure TNNetStreamingDecoder.RestoreSnapshot(Snap: TNNetDecoderSessionSnapshot);
 var
-  i, HiSDPA, HiSSM: integer;
+  i, s, HiSDPA, HiSSM: integer;
+  Src: array of integer;
   Fits: boolean;
   Reason: string;
 begin
@@ -6646,6 +6742,24 @@ begin
   end;
   HiSDPA := High(FSDPAs);
   HiSSM := High(FSSMs);
+  // Where each layer's rows are in the snapshot: its own entry, or, for a
+  // layer that was a KV alias at capture, its owner's.
+  SetLength(Src, Length(FSDPAs));
+  for i := 0 to HiSDPA do
+  begin
+    Src[i] := i;
+    if (i < Length(Snap.FAliasOf)) and (Snap.FAliasOf[i] >= 0) and
+       (Snap.FAliasOf[i] < i) then
+      Src[i] := Snap.FAliasOf[i];
+  end;
+  // An alias cannot follow an evicting owner: a snapshot taken with
+  // eviction on (in a session without shared caches) is refused here.
+  if KVAliasCount() > 0 then
+    for i := 0 to HiSDPA do
+      if Snap.FSinks[Src[i]] > 0 then
+        raise Exception.Create('TNNetStreamingDecoder.RestoreSnapshot: the ' +
+          'snapshot was taken with KV eviction on, and this session shares ' +
+          'KV caches between layers (see NeuralShareKVCaches).');
   // The snapshot holds whichever storage was live when it was taken, so the
   // destination layer must be in the SAME cache mode - restoring int8 codes
   // into an FP32 cache (or the reverse) would install the wrong storage while
@@ -6653,32 +6767,40 @@ begin
   // a mismatch means the snapshot came from a differently-configured session.
   for i := 0 to HiSDPA do
   begin
-    if Snap.FInt8[i] <> FSDPAs[i].Int8KVCache then
+    // A KV alias of this session takes its length from its owner.
+    if FAliasOf[i] >= 0 then continue;
+    s := Src[i];
+    if Snap.FInt8[s] <> FSDPAs[i].Int8KVCache then
       raise Exception.Create('TNNetStreamingDecoder.RestoreSnapshot: attention ' +
         'layer ' + IntToStr(i) + ' was captured with the ' +
-        BoolToStr(Snap.FInt8[i], 'int8', 'FP32') + ' KV cache but this session ' +
+        BoolToStr(Snap.FInt8[s], 'int8', 'FP32') + ' KV cache but this session ' +
         'runs the ' + BoolToStr(FSDPAs[i].Int8KVCache, 'int8', 'FP32') +
         ' cache (mismatched session configuration).');
     // Every layer is checked before any is written, so a refused snapshot
     // leaves the session untouched instead of half restored.
-    if Snap.FInt8[i]
-      then Fits := FSDPAs[i].CanRestoreCacheState(Snap.FKQ[i].SizeX,
-        Snap.FKQ[i].SizeY, Snap.FKQ[i].Depth, Snap.FLen[i], Snap.FSinks[i],
-        Snap.FWindow[i], Reason)
-      else Fits := FSDPAs[i].CanRestoreCacheState(Snap.FK[i].SizeX,
-        Snap.FK[i].SizeY, Snap.FK[i].Depth, Snap.FLen[i], Snap.FSinks[i],
-        Snap.FWindow[i], Reason);
+    if Snap.FInt8[s]
+      then Fits := FSDPAs[i].CanRestoreCacheState(Snap.FKQ[s].SizeX,
+        Snap.FKQ[s].SizeY, Snap.FKQ[s].Depth, Snap.FLen[s], Snap.FSinks[s],
+        Snap.FWindow[s], Reason)
+      else Fits := FSDPAs[i].CanRestoreCacheState(Snap.FK[s].SizeX,
+        Snap.FK[s].SizeY, Snap.FK[s].Depth, Snap.FLen[s], Snap.FSinks[s],
+        Snap.FWindow[s], Reason);
     if not Fits then
       raise Exception.Create('TNNetStreamingDecoder.RestoreSnapshot: attention ' +
         'layer ' + IntToStr(i) + ': ' + Reason + '.');
   end;
   for i := 0 to HiSDPA do
-    if Snap.FInt8[i] then
-      FSDPAs[i].RestoreCacheStateInt8(Snap.FKQ[i], Snap.FVQ[i],
-        Snap.FLen[i], Snap.FSinks[i], Snap.FWindow[i])
+  begin
+    if FAliasOf[i] >= 0 then continue;
+    s := Src[i];
+    if Snap.FInt8[s] then
+      FSDPAs[i].RestoreCacheStateInt8(Snap.FKQ[s], Snap.FVQ[s],
+        Snap.FLen[s], Snap.FSinks[s], Snap.FWindow[s])
     else
-      FSDPAs[i].RestoreCacheState(Snap.FK[i], Snap.FV[i],
-        Snap.FLen[i], Snap.FSinks[i], Snap.FWindow[i]);
+      FSDPAs[i].RestoreCacheState(Snap.FK[s], Snap.FV[s],
+        Snap.FLen[s], Snap.FSinks[s], Snap.FWindow[s]);
+  end;
+  SyncKVAliases();
   for i := 0 to HiSSM do
     StateRestore(FSSMs[i], Snap.FH[i], Snap.FSteps[i]);
 end;

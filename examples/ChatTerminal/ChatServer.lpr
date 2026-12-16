@@ -10,7 +10,9 @@ It is the HTTP sibling of the ChatTerminal REPL: both are thin frontends
 over the shared engine unit neural/neuralchatengine.pas (TChatEngine), and
 both take the SAME command line (model directory + sampling/memory/GPU
 flags). Server-specific flags: --host (default 127.0.0.1, loopback only)
-and --port (default 8080).
+and --port (default 8080). The chat endpoints below, with their SSE
+streaming, are TChatHTTPHandler (neural/neuralchathttp.pas); this program
+adds POST /v1/systemone and the --decision-* flags.
 
   ChatServer /path/to/model --temperature 0.8 --top-p 0.9 --port 8080
 
@@ -108,34 +110,11 @@ uses
   // cmem is skipped in the Debug build mode: it enables Valgrind (-gv), and
   // FPC then pulls in cmem itself, so naming it here is a duplicate.
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads,{$ENDIF}
-  Classes, SysUtils, DateUtils, Math, fpjson, jsonparser, fphttpserver,
-  neuralvolume, neuralchat, neuralchatengine, neuralpretrained, neuraldecision,
-  neuralanyjev, neuraldecisionheads;
-
-const
-  // Conversation slots when --kv-slots is not given: alternating clients
-  // resume their own conversation instead of re-prefilling it.
-  csChatServerDefaultKVSlots = 4;
+  Classes, SysUtils, Math, fpjson, jsonparser, fphttpserver,
+  neuralvolume, neuralchat, neuralchatengine, neuralchathttp, neuralpretrained,
+  neuraldecision, neuralanyjev, neuraldecisionheads;
 
 type
-  // TFPHTTPServer keeps the listen Address protected; republish it so the
-  // server can honor --host.
-  TChatHTTPServer = class(TFPHTTPServer)
-  public
-    property Address;
-  end;
-
-  // TFPHTTPConnectionResponse keeps Connection protected. Streaming needs the
-  // raw socket (one write per token, after SendHeaders), so the same
-  // republishing trick as Address: a cast to this same-unit subclass makes
-  // Connection.Socket reachable. The socket writes unbuffered and fcl-web
-  // already sets MSG_NOSIGNAL, so a vanished client raises a stream error
-  // instead of killing the process with SIGPIPE.
-  TStreamableResponse = class(TFPHTTPConnectionResponse)
-  public
-    property Connection;
-  end;
-
   // The --decision-* flags: which scorer answers /v1/systemone and how.
   TDecisionServerOptions = record
     Level: TAnyJevLevel;
@@ -185,297 +164,25 @@ begin
 end;
 
 // ---------------------------------------------------------------------------
-// Request parsing (pure: JSON in, records out - exercised by --selftest).
-// ---------------------------------------------------------------------------
-
-// Flattens a message "content" node to text. Accepts the legacy string form
-// and the OpenAI content-parts array ([{"type":"text","text":...}, ...]) that
-// current SDKs (openai-python, smolagents/bpsa, LangChain) send by default;
-// the text parts are joined with newlines. Non-text parts (image_url, ...)
-// are rejected: this server is text-only. False + ErrMsg on any other shape.
-function ContentNodeToText(ContentNode: TJSONData; MsgIdx: integer;
-  out Text: string; out ErrMsg: string): boolean;
-var
-  Parts: TJSONArray;
-  Part: TJSONObject;
-  TypeNode, TextNode: TJSONData;
-  Cnt: integer;
-begin
-  Result := false;
-  Text := '';
-  ErrMsg := '';
-  if not Assigned(ContentNode) then
-  begin
-    ErrMsg := Format('messages[%d].content is missing', [MsgIdx]);
-    exit;
-  end;
-  if ContentNode.JSONType = jtString then
-  begin
-    Text := ContentNode.AsString;
-    Result := true;
-    exit;
-  end;
-  if ContentNode.JSONType <> jtArray then
-  begin
-    ErrMsg := Format('messages[%d].content must be a string or an array of ' +
-      '{"type":"text","text":...} parts', [MsgIdx]);
-    exit;
-  end;
-  Parts := TJSONArray(ContentNode);
-  for Cnt := 0 to Parts.Count - 1 do
-  begin
-    if Parts.Items[Cnt].JSONType <> jtObject then
-    begin
-      ErrMsg := Format('messages[%d].content[%d] is not an object',
-        [MsgIdx, Cnt]);
-      exit;
-    end;
-    Part := TJSONObject(Parts.Items[Cnt]);
-    TypeNode := Part.Find('type');
-    if not (Assigned(TypeNode) and (TypeNode.JSONType = jtString)) then
-    begin
-      ErrMsg := Format('messages[%d].content[%d].type must be a string',
-        [MsgIdx, Cnt]);
-      exit;
-    end;
-    if TypeNode.AsString <> 'text' then
-    begin
-      ErrMsg := Format('messages[%d].content[%d].type "%s" is not supported ' +
-        '(text-only server)', [MsgIdx, Cnt, TypeNode.AsString]);
-      exit;
-    end;
-    TextNode := Part.Find('text');
-    if not (Assigned(TextNode) and (TextNode.JSONType = jtString)) then
-    begin
-      ErrMsg := Format('messages[%d].content[%d].text must be a string',
-        [MsgIdx, Cnt]);
-      exit;
-    end;
-    if Cnt > 0 then Text := Text + LineEnding;
-    Text := Text + TextNode.AsString;
-  end;
-  Result := true;
-end;
-
-// Reads the "messages" array of a chat completions request into TChatMessages.
-// False + ErrMsg when the field is missing/malformed (role must be a
-// non-empty string; content is a string or a text content-parts array, see
-// ContentNodeToText, and may be empty).
-function ParseRequestMessages(Req: TJSONObject; out Msgs: TChatMessages;
-  out ErrMsg: string): boolean;
-var
-  Node: TJSONData;
-  Arr: TJSONArray;
-  Item: TJSONObject;
-  RoleNode: TJSONData;
-  Content: string;
-  Cnt: integer;
-begin
-  Result := false;
-  ErrMsg := '';
-  SetLength(Msgs, 0);
-  Node := Req.Find('messages');
-  if not (Assigned(Node) and (Node.JSONType = jtArray)) then
-  begin
-    ErrMsg := '"messages" must be an array';
-    exit;
-  end;
-  Arr := TJSONArray(Node);
-  if Arr.Count = 0 then
-  begin
-    ErrMsg := '"messages" is empty';
-    exit;
-  end;
-  SetLength(Msgs, Arr.Count);
-  for Cnt := 0 to Arr.Count - 1 do
-  begin
-    if Arr.Items[Cnt].JSONType <> jtObject then
-    begin
-      ErrMsg := Format('messages[%d] is not an object', [Cnt]);
-      exit;
-    end;
-    Item := TJSONObject(Arr.Items[Cnt]);
-    RoleNode := Item.Find('role');
-    if not (Assigned(RoleNode) and (RoleNode.JSONType = jtString) and
-      (RoleNode.AsString <> '')) then
-    begin
-      ErrMsg := Format('messages[%d].role must be a non-empty string', [Cnt]);
-      exit;
-    end;
-    if not ContentNodeToText(Item.Find('content'), Cnt, Content, ErrMsg) then
-      exit;
-    Msgs[Cnt] := ChatMessage(RoleNode.AsString, Content);
-  end;
-  Result := true;
-end;
-
-// Overlays the request's sampling fields on the launch defaults: each field
-// PRESENT in the request replaces the launch value; absent fields keep it
-// (absence is JSON-level, so an explicit 0.0 counts as set). Stream reports
-// a literal "stream":true (any non-boolean spelling is rejected) and
-// IncludeUsage a "stream_options":{"include_usage":true}. Rejects "n" <> 1.
-// IgnoredStop reports a present "stop" field so the caller can log that it
-// is ignored.
-function OverlayRequestOptions(const Base: TChatOptions; Req: TJSONObject;
-  out GenOpt: TChatOptions; out ErrMsg: string; out IgnoredStop: boolean;
-  out Stream: boolean; out IncludeUsage: boolean): boolean;
-var
-  Node, SubNode: TJSONData;
-begin
-  Result := false;
-  ErrMsg := '';
-  IgnoredStop := false;
-  Stream := false;
-  IncludeUsage := false;
-  GenOpt := Base;
-  // Only a literal JSON boolean is accepted (not a string "true", a 1, a
-  // null...): a client that asked for SSE in a spelling we would silently
-  // read as false must fail loudly, never sit waiting on a JSON body it
-  // will mis-parse as an SSE stream (or the other way around).
-  Node := Req.Find('stream');
-  if Assigned(Node) then
-  begin
-    if Node.JSONType <> jtBoolean then
-    begin
-      ErrMsg := '"stream" must be a JSON boolean';
-      exit;
-    end;
-    Stream := Node.AsBoolean;
-  end;
-  // stream_options is only meaningful on a streaming request (the OpenAI
-  // API rejects it otherwise too); include_usage asks for the usage chunk
-  // before [DONE].
-  Node := Req.Find('stream_options');
-  if Assigned(Node) then
-  begin
-    if Node.JSONType <> jtObject then
-    begin
-      ErrMsg := '"stream_options" must be an object';
-      exit;
-    end;
-    if not Stream then
-    begin
-      ErrMsg := '"stream_options" requires "stream": true';
-      exit;
-    end;
-    SubNode := TJSONObject(Node).Find('include_usage');
-    if Assigned(SubNode) then
-    begin
-      if SubNode.JSONType <> jtBoolean then
-      begin
-        ErrMsg := '"stream_options.include_usage" must be a JSON boolean';
-        exit;
-      end;
-      IncludeUsage := SubNode.AsBoolean;
-    end;
-  end;
-  // AsFloat, not AsInteger: 1.0 must pass, 1.5 must not round to "close
-  // enough", and a huge value must not overflow Round into a 500.
-  Node := Req.Find('n');
-  if Assigned(Node) and
-    not ((Node.JSONType = jtNumber) and (Node.AsFloat = 1.0)) then
-  begin
-    ErrMsg := 'only "n": 1 is supported';
-    exit;
-  end;
-  Node := Req.Find('temperature');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-    GenOpt.Temperature := Node.AsFloat;
-  Node := Req.Find('top_p');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-    GenOpt.TopP := Node.AsFloat;
-  // A request top_k maps to the HF-style WEIGHTED top-k (this library's plain
-  // top-k draws uniformly - the same mapping generation_config top_k gets).
-  // Range-checked through AsFloat first so an absurd value 400s instead of
-  // overflowing Round into a 500.
-  Node := Req.Find('top_k');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-  begin
-    if (Node.AsFloat < 0) or (Node.AsFloat > 1e9) then
-    begin
-      ErrMsg := 'top_k out of range';
-      exit;
-    end;
-    GenOpt.TopK := Node.AsInteger;
-    GenOpt.WeightedTopK := true;
-  end;
-  Node := Req.Find('min_p');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-    GenOpt.MinP := Node.AsFloat;
-  Node := Req.Find('repetition_penalty');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-    GenOpt.RepetitionPenalty := Node.AsFloat;
-  Node := Req.Find('frequency_penalty');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-    GenOpt.FrequencyPenalty := Node.AsFloat;
-  Node := Req.Find('presence_penalty');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-    GenOpt.PresencePenalty := Node.AsFloat;
-  // max_tokens is the classic name, max_completion_tokens the newer one;
-  // when both are present the newer wins. Same range stance as top_k.
-  Node := Req.Find('max_completion_tokens');
-  if not (Assigned(Node) and (Node.JSONType = jtNumber)) then
-    Node := Req.Find('max_tokens');
-  if Assigned(Node) and (Node.JSONType = jtNumber) then
-  begin
-    if (Node.AsFloat < 1) or (Node.AsFloat > 1e9) then
-    begin
-      ErrMsg := 'max_tokens must be between 1 and 1e9';
-      exit;
-    end;
-    GenOpt.MaxNewTokens := Node.AsInteger;
-  end;
-  IgnoredStop := Assigned(Req.Find('stop'));
-  Result := true;
-end;
-
-// ---------------------------------------------------------------------------
-// The server: one engine, one accept loop (non-threaded = serialized).
+// The server: the neuralchathttp chat endpoints plus POST /v1/systemone, one
+// engine, one accept loop (non-threaded = serialized).
 // ---------------------------------------------------------------------------
 type
-  TServerApp = class(TObject)
+  TServerApp = class(TChatHTTPHandler)
   public
-    Engine: TChatEngine;
-    ModelName: string;          // reported in responses: the model dir's name
-    RequestCount: integer;      // completion ids + console log lines
     DecisionScorer: TDecisionScorer;  // owned; nil = /v1/systemone answers 501
     // Non-empty = decision-only: the chat endpoints answer 501 with this reason.
     DecisionOnlyReason: string;
     procedure NoticeOut(const S: string);
-    procedure HandleRequest(Sender: TObject;
-      var ARequest: TFPHTTPConnectionRequest;
-      var AResponse: TFPHTTPConnectionResponse);
+    function RouteRequest(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse): boolean; override;
+  protected
+    procedure AddModelEntries(Models: TJSONArray); override;
+    function EndpointListText(): string; override;
   private
-    // Live only while a streaming request is being served (the server is
-    // non-threaded, so one at a time by construction).
-    SSEResp: TFPHTTPConnectionResponse;
-    SSEHeadersSent: boolean;
-    SSEChat: boolean;           // chat.completion.chunk vs text_completion
-    SSEIncludeUsage: boolean;
-    SSEId: string;
-    SSECreated: int64;
-    procedure SendJSON(var AResponse: TFPHTTPConnectionResponse;
-      Code: integer; Obj: TJSONObject);
-    procedure SendError(var AResponse: TFPHTTPConnectionResponse;
-      Code: integer; const Msg: string);
-    procedure HandleChatCompletions(Req: TJSONObject;
-      var AResponse: TFPHTTPConnectionResponse);
-    procedure HandleCompletions(Req: TJSONObject;
-      var AResponse: TFPHTTPConnectionResponse);
-    procedure HandleModels(var AResponse: TFPHTTPConnectionResponse);
     function DecisionResponse(const Body: string; out Code: integer): string;
     procedure HandleDecision(const Body: string;
-      var AResponse: TFPHTTPConnectionResponse);
-    function UsageObject(): TJSONObject;
-    function StreamChunkFrame(const ContentDelta: string; WithRole: boolean;
-      const FinishReason: string): string;
-    procedure StreamWrite(const S: string);
-    procedure StreamEnsureHeaders();
-    procedure StreamTokenOut(const S: string);
-    procedure StreamFinish();
-    procedure RunStreaming(ChatMode: boolean; const Msgs: TChatMessages;
-      const PromptIds: TNeuralIntegerArray; const GenOpt: TChatOptions;
-      IncludeUsage: boolean; var AResponse: TFPHTTPConnectionResponse);
+      AResponse: TFPHTTPConnectionResponse);
   end;
 
 procedure TServerApp.NoticeOut(const S: string);
@@ -483,413 +190,18 @@ begin
   WriteLn(S);
 end;
 
-// Serializes Obj into the response and frees it. fpjson's AsJSON does the
-// string escaping, so reply text with quotes/newlines/UTF-8 is safe.
-procedure TServerApp.SendJSON(var AResponse: TFPHTTPConnectionResponse;
-  Code: integer; Obj: TJSONObject);
+procedure TServerApp.AddModelEntries(Models: TJSONArray);
 begin
-  try
-    AResponse.Code := Code;
-    AResponse.ContentType := 'application/json';
-    AResponse.Content := Obj.AsJSON;
-  finally
-    Obj.Free;
-  end;
-end;
-
-// The OpenAI error envelope: {"error":{"message":...,"type":...}}.
-procedure TServerApp.SendError(var AResponse: TFPHTTPConnectionResponse;
-  Code: integer; const Msg: string);
-var
-  Root, Err: TJSONObject;
-  Kind: string;
-begin
-  if Code >= 500 then Kind := 'server_error'
-  else Kind := 'invalid_request_error';
-  Err := TJSONObject.Create(['message', Msg, 'type', Kind]);
-  Root := TJSONObject.Create(['error', Err]);
-  SendJSON(AResponse, Code, Root);
-  WriteLn('[error ', Code, '] ', Msg);
-end;
-
-function TServerApp.UsageObject(): TJSONObject;
-begin
-  Result := TJSONObject.Create([
-    'prompt_tokens', Engine.LastPromptTokens,
-    'completion_tokens', Engine.LastCompletionTokens,
-    'total_tokens', Engine.LastPromptTokens + Engine.LastCompletionTokens]);
-end;
-
-// ---------------------------------------------------------------------------
-// Streaming (SSE): one "data: {chunk}" frame per decoded token, then a
-// finish_reason frame, an optional usage frame, and "data: [DONE]".
-// ---------------------------------------------------------------------------
-
-// One SSE frame carrying an OpenAI streaming chunk. Chat mode emits
-// chat.completion.chunk objects with a delta ({"role":"assistant",
-// "content":""} on the first frame, {"content": token} afterwards, {} with
-// the finish_reason on the last); completions mode emits text_completion
-// chunks whose delta is the "text" field itself.
-function TServerApp.StreamChunkFrame(const ContentDelta: string;
-  WithRole: boolean; const FinishReason: string): string;
-var
-  Root, Choice, Delta: TJSONObject;
-  ObjKind: string;
-begin
-  if SSEChat then
-  begin
-    Delta := TJSONObject.Create();
-    if WithRole then
-    begin
-      Delta.Add('role', 'assistant');
-      Delta.Add('content', '');
-    end
-    else if ContentDelta <> '' then
-      Delta.Add('content', ContentDelta);
-    Choice := TJSONObject.Create(['index', 0, 'delta', Delta]);
-    ObjKind := 'chat.completion.chunk';
-  end
-  else
-  begin
-    Choice := TJSONObject.Create(['index', 0, 'text', ContentDelta]);
-    ObjKind := 'text_completion';
-  end;
-  if FinishReason = '' then
-    Choice.Add('finish_reason', TJSONNull.Create())
-  else
-    Choice.Add('finish_reason', FinishReason);
-  Root := TJSONObject.Create([
-    'id', SSEId,
-    'object', ObjKind,
-    'created', SSECreated,
-    'model', ModelName,
-    'choices', TJSONArray.Create([Choice])]);
-  try
-    Result := 'data: ' + Root.AsJSON + #10#10;
-  finally
-    Root.Free;
-  end;
-end;
-
-// Raw socket write: TSocketStream is unbuffered, so every frame is on the
-// wire before the next token decodes - that per-token flush IS the point of
-// streaming. A disconnected client raises here (MSG_NOSIGNAL is set by
-// fcl-web), which aborts generation through the engine's exception path.
-procedure TServerApp.StreamWrite(const S: string);
-begin
-  if (SSEResp = nil) or (S = '') then exit;
-  TStreamableResponse(SSEResp).Connection.Socket.WriteBuffer(S[1], Length(S));
-end;
-
-// Headers go out LAZILY, with the first token: anything that fails before
-// decoding starts (template error, context full) can still be answered with
-// an ordinary JSON 400, because nothing is on the wire yet. No
-// Content-Length is ever set (so none is emitted - CollectHeaders skips
-// unset headers): the stream ends when the connection closes after [DONE],
-// which fcl-web 3.2.2 does after every request anyway.
-procedure TServerApp.StreamEnsureHeaders();
-begin
-  if SSEHeadersSent then exit;
-  SSEResp.Code := 200;
-  SSEResp.ContentType := 'text/event-stream';
-  SSEResp.SetCustomHeader('Cache-Control', 'no-cache');
-  SSEResp.SetCustomHeader('Connection', 'close');
-  SSEResp.SendHeaders();
-  SSEHeadersSent := true;
-  // The first chat chunk carries the role so clients can build the
-  // assistant message before any text arrives (api.openai.com does this).
-  if SSEChat then StreamWrite(StreamChunkFrame('', true, ''));
-end;
-
-// The engine's OnToken sink while a streaming request is served.
-procedure TServerApp.StreamTokenOut(const S: string);
-begin
-  StreamEnsureHeaders();
-  if S <> '' then StreamWrite(StreamChunkFrame(S, false, ''));
-end;
-
-// Trailer after a successful generation: the finish_reason frame, the usage
-// frame when stream_options.include_usage asked for it, then [DONE]. A
-// zero-token reply reaches this without headers sent - EnsureHeaders covers
-// it (role chunk + finish frame, no content frames).
-procedure TServerApp.StreamFinish();
-var
-  Root: TJSONObject;
-begin
-  StreamEnsureHeaders();
-  StreamWrite(StreamChunkFrame('', false, Engine.LastFinishReason));
-  if SSEIncludeUsage then
-  begin
-    Root := TJSONObject.Create([
-      'id', SSEId,
-      'object', 'chat.completion.chunk',
-      'created', SSECreated,
-      'model', ModelName,
-      'choices', TJSONArray.Create(),
-      'usage', UsageObject()]);
-    if not SSEChat then Root.Strings['object'] := 'text_completion';
-    try
-      StreamWrite('data: ' + Root.AsJSON + #10#10);
-    finally
-      Root.Free;
-    end;
-  end;
-  StreamWrite('data: [DONE]'#10#10);
-  SSEResp := nil;
-end;
-
-// Serves one streaming generation end to end (both endpoints: ChatMode
-// picks ChatReply(Msgs) vs GenerateFromIds(PromptIds), the unused argument
-// is nil). Pre-decode failures 400 as plain JSON; a failure AFTER the
-// status line is on the wire can only be reported in-band, so it becomes a
-// best-effort "data: {error}" frame and the connection closes. The engine
-// invalidates its KV cache on any generation exception, so the next
-// request decodes cleanly either way.
-procedure TServerApp.RunStreaming(ChatMode: boolean;
-  const Msgs: TChatMessages; const PromptIds: TNeuralIntegerArray;
-  const GenOpt: TChatOptions; IncludeUsage: boolean;
-  var AResponse: TFPHTTPConnectionResponse);
-var
-  TStart: QWord;
-  Err: TJSONObject;
-  Kind, What: string;
-begin
-  Inc(RequestCount);
-  if ChatMode then
-  begin
-    SSEId := 'chatcmpl-' + IntToStr(RequestCount);
-    Kind := 'chat.completion';
-    What := 'conversation';
-  end
-  else
-  begin
-    SSEId := 'cmpl-' + IntToStr(RequestCount);
-    Kind := 'text_completion';
-    What := 'prompt';
-  end;
-  SSEChat := ChatMode;
-  SSECreated := DateTimeToUnix(Now, false);
-  SSEIncludeUsage := IncludeUsage;
-  SSEResp := AResponse;
-  SSEHeadersSent := false;
-  TStart := GetTickCount64();
-  Engine.OnToken := @StreamTokenOut;
-  try
-    try
-      if ChatMode then
-        Engine.ChatReply(Msgs, GenOpt)
-      else
-        Engine.GenerateFromIds(PromptIds, GenOpt);
-    finally
-      Engine.OnToken := nil;
-    end;
-  except
-    on E: ENeuralChatError do
-    begin
-      // Template rendering fails before any decode step, so nothing is on
-      // the wire yet and a plain 400 is still possible.
-      SSEResp := nil;
-      SendError(AResponse, 400, 'chat template error: ' + E.Message);
-      exit;
-    end;
-    on E: Exception do
-    begin
-      if not SSEHeadersSent then
-      begin
-        SSEResp := nil;
-        raise; // the HandleRequest catch-all turns it into a JSON 500
-      end;
-      Err := TJSONObject.Create(['error', TJSONObject.Create([
-        'message', E.ClassName + ': ' + E.Message,
-        'type', 'server_error'])]);
-      try
-        try
-          StreamWrite('data: ' + Err.AsJSON + #10#10);
-        except
-          // the usual cause IS a dead client socket - nothing to tell it
-        end;
-      finally
-        Err.Free;
-      end;
-      SSEResp := nil;
-      WriteLn('[error mid-stream] ', E.ClassName, ': ', E.Message);
-      exit;
-    end;
-  end;
-  if Engine.ContextFull then
-  begin
-    // The engine bails out before the first decode step, so no frame has
-    // been written and this is still a plain JSON 400.
-    SSEResp := nil;
-    SendError(AResponse, 400, Format('prompt is %d tokens but the context' +
-      ' window is %d - shorten the %s or relaunch with a larger --ctx',
-      [Engine.LastPromptTokens, Engine.SeqLen, What]));
-    exit;
-  end;
-  StreamFinish();
-  WriteLn(Format('[%s %d streamed] %d prompt + %d completion tokens,' +
-    ' %.1fs, finish %s', [Kind, RequestCount, Engine.LastPromptTokens,
-    Engine.LastCompletionTokens, (GetTickCount64() - TStart) / 1000,
-    Engine.LastFinishReason]));
-end;
-
-procedure TServerApp.HandleChatCompletions(Req: TJSONObject;
-  var AResponse: TFPHTTPConnectionResponse);
-var
-  Msgs: TChatMessages;
-  GenOpt: TChatOptions;
-  Reply, ErrMsg: string;
-  IgnoredStop, Stream, IncludeUsage: boolean;
-  Root, Choice, Msg: TJSONObject;
-  TStart: QWord;
-begin
-  if Engine.RawMode then
-  begin
-    SendError(AResponse, 400, 'the server was launched with --format raw' +
-      ' (no chat template) - use POST /v1/completions');
-    exit;
-  end;
-  if not ParseRequestMessages(Req, Msgs, ErrMsg) then
-  begin
-    SendError(AResponse, 400, ErrMsg);
-    exit;
-  end;
-  if not OverlayRequestOptions(Engine.Opt, Req, GenOpt, ErrMsg,
-    IgnoredStop, Stream, IncludeUsage) then
-  begin
-    SendError(AResponse, 400, ErrMsg);
-    exit;
-  end;
-  if IgnoredStop then
-    WriteLn('[request "stop" ignored - the engine stops on EOS and the chat',
-      ' format''s end-of-turn marker]');
-  if Stream then
-  begin
-    RunStreaming(true, Msgs, nil, GenOpt, IncludeUsage, AResponse);
-    exit;
-  end;
-  TStart := GetTickCount64();
-  try
-    Reply := Engine.ChatReply(Msgs, GenOpt);
-  except
-    on E: ENeuralChatError do
-    begin
-      // e.g. a system message on a chat format without a system role.
-      SendError(AResponse, 400, 'chat template error: ' + E.Message);
-      exit;
-    end;
-  end;
-  if Engine.ContextFull then
-  begin
-    SendError(AResponse, 400, Format('prompt is %d tokens but the context' +
-      ' window is %d - shorten the conversation or relaunch with a larger' +
-      ' --ctx', [Engine.LastPromptTokens, Engine.SeqLen]));
-    exit;
-  end;
-  Inc(RequestCount);
-  Msg := TJSONObject.Create(['role', 'assistant', 'content', Reply]);
-  Choice := TJSONObject.Create(['index', 0, 'message', Msg,
-    'finish_reason', Engine.LastFinishReason]);
-  Root := TJSONObject.Create([
-    'id', 'chatcmpl-' + IntToStr(RequestCount),
-    'object', 'chat.completion',
-    'created', DateTimeToUnix(Now, false),
-    'model', ModelName,
-    'choices', TJSONArray.Create([Choice]),
-    'usage', UsageObject()]);
-  SendJSON(AResponse, 200, Root);
-  WriteLn(Format('[chat.completion %d] %d prompt + %d completion tokens,' +
-    ' %.1fs, finish %s', [RequestCount, Engine.LastPromptTokens,
-    Engine.LastCompletionTokens, (GetTickCount64() - TStart) / 1000,
-    Engine.LastFinishReason]));
-end;
-
-procedure TServerApp.HandleCompletions(Req: TJSONObject;
-  var AResponse: TFPHTTPConnectionResponse);
-var
-  Node: TJSONData;
-  GenOpt: TChatOptions;
-  PromptIds: TNeuralIntegerArray;
-  Reply, ErrMsg: string;
-  IgnoredStop, Stream, IncludeUsage: boolean;
-  Root, Choice: TJSONObject;
-  TStart: QWord;
-begin
-  Node := Req.Find('prompt');
-  if not (Assigned(Node) and (Node.JSONType = jtString)) then
-  begin
-    SendError(AResponse, 400, '"prompt" must be a string');
-    exit;
-  end;
-  if not OverlayRequestOptions(Engine.Opt, Req, GenOpt, ErrMsg,
-    IgnoredStop, Stream, IncludeUsage) then
-  begin
-    SendError(AResponse, 400, ErrMsg);
-    exit;
-  end;
-  if IgnoredStop then
-    WriteLn('[request "stop" ignored - the engine stops on EOS]');
-  TStart := GetTickCount64();
-  // No chat template: the prompt is encoded verbatim and the model continues
-  // it (the ChatTerminal --format raw path, available in every server mode).
-  PromptIds := Engine.Tokenizer.Encode(Node.AsString);
-  if Length(PromptIds) = 0 then
-  begin
-    // A BOS-less tokenizer encodes '' to zero ids; there is no last token
-    // to feed the first decode step, so decoding cannot start.
-    SendError(AResponse, 400, '"prompt" encodes to 0 tokens');
-    exit;
-  end;
-  if Stream then
-  begin
-    RunStreaming(false, nil, PromptIds, GenOpt, IncludeUsage, AResponse);
-    exit;
-  end;
-  Reply := Engine.GenerateFromIds(PromptIds, GenOpt);
-  if Engine.ContextFull then
-  begin
-    SendError(AResponse, 400, Format('prompt is %d tokens but the context' +
-      ' window is %d - shorten the prompt or relaunch with a larger --ctx',
-      [Engine.LastPromptTokens, Engine.SeqLen]));
-    exit;
-  end;
-  Inc(RequestCount);
-  Choice := TJSONObject.Create(['index', 0, 'text', Reply,
-    'finish_reason', Engine.LastFinishReason]);
-  Root := TJSONObject.Create([
-    'id', 'cmpl-' + IntToStr(RequestCount),
-    'object', 'text_completion',
-    'created', DateTimeToUnix(Now, false),
-    'model', ModelName,
-    'choices', TJSONArray.Create([Choice]),
-    'usage', UsageObject()]);
-  SendJSON(AResponse, 200, Root);
-  WriteLn(Format('[text_completion %d] %d prompt + %d completion tokens,' +
-    ' %.1fs, finish %s', [RequestCount, Engine.LastPromptTokens,
-    Engine.LastCompletionTokens, (GetTickCount64() - TStart) / 1000,
-    Engine.LastFinishReason]));
-end;
-
-procedure TServerApp.HandleModels(var AResponse: TFPHTTPConnectionResponse);
-var
-  Models: TJSONArray;
-
-  procedure AddModel(const Id: string);
-  begin
-    Models.Add(TJSONObject.Create([
-      'id', Id,
-      'object', 'model',
-      'created', DateTimeToUnix(Now, false),
-      'owned_by', 'neural-api']));
-  end;
-
-begin
-  Models := TJSONArray.Create();
-  if DecisionOnlyReason = '' then AddModel(ModelName);
+  if DecisionOnlyReason = '' then inherited AddModelEntries(Models);
   if Assigned(DecisionScorer) and
     ((DecisionOnlyReason <> '') or (DecisionScorer.ModelName <> ModelName)) then
-    AddModel(DecisionScorer.ModelName);
-  SendJSON(AResponse, 200, TJSONObject.Create(['object', 'list', 'data', Models]));
+    Models.Add(ModelListEntry(DecisionScorer.ModelName));
+end;
+
+function TServerApp.EndpointListText(): string;
+begin
+  Result := 'POST /v1/chat/completions, POST /v1/completions,' +
+    ' POST /v1/systemone, GET /v1/models';
 end;
 
 // The /v1/systemone reply to a raw request body. The raw string goes to
@@ -934,7 +246,7 @@ begin
 end;
 
 procedure TServerApp.HandleDecision(const Body: string;
-  var AResponse: TFPHTTPConnectionResponse);
+  AResponse: TFPHTTPConnectionResponse);
 var
   Code: integer;
   TStart: QWord;
@@ -953,74 +265,26 @@ begin
     WriteLn('[error ', Code, '] ', AResponse.Content);
 end;
 
-procedure TServerApp.HandleRequest(Sender: TObject;
-  var ARequest: TFPHTTPConnectionRequest;
-  var AResponse: TFPHTTPConnectionResponse);
+function TServerApp.RouteRequest(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse): boolean;
 var
   Path: string;
-  Parser: TJSONParser;
-  Root: TJSONData;
 begin
+  Result := true;
   Path := ARequest.URI;
-  try
-    if (ARequest.Method = 'GET') and (Path = '/v1/models') then
-    begin
-      HandleModels(AResponse);
-      exit;
-    end;
-    if (ARequest.Method = 'POST') and (Path = '/v1/systemone') then
-    begin
-      HandleDecision(ARequest.Content, AResponse);
-      exit;
-    end;
-    if (ARequest.Method = 'POST') and
-      ((Path = '/v1/chat/completions') or (Path = '/v1/completions')) then
-    begin
-      if DecisionOnlyReason <> '' then
-      begin
-        SendError(AResponse, 501, DecisionOnlyReason +
-          ', so this server only answers POST /v1/systemone');
-        exit;
-      end;
-      Root := nil;
-      try
-        try
-          Parser := TJSONParser.Create(ARequest.Content, []);
-          try
-            Root := Parser.Parse();
-          finally
-            Parser.Free;
-          end;
-        except
-          on E: Exception do
-          begin
-            SendError(AResponse, 400, 'invalid JSON: ' + E.Message);
-            exit;
-          end;
-        end;
-        if not (Assigned(Root) and (Root.JSONType = jtObject)) then
-        begin
-          SendError(AResponse, 400, 'request body must be a JSON object');
-          exit;
-        end;
-        if Path = '/v1/chat/completions' then
-          HandleChatCompletions(TJSONObject(Root), AResponse)
-        else
-          HandleCompletions(TJSONObject(Root), AResponse);
-      finally
-        Root.Free;
-      end;
-      exit;
-    end;
-    SendError(AResponse, 404, 'no such endpoint: ' + ARequest.Method + ' ' +
-      Path + ' (POST /v1/chat/completions, POST /v1/completions,' +
-      ' POST /v1/systemone, GET /v1/models)');
-  except
-    // Nothing may escape into the accept loop: any unexpected failure
-    // becomes a 500 and the server keeps serving.
-    on E: Exception do
-      SendError(AResponse, 500, E.ClassName + ': ' + E.Message);
+  if (ARequest.Method = 'POST') and (Path = '/v1/systemone') then
+  begin
+    HandleDecision(ARequest.Content, AResponse);
+    exit;
   end;
+  if (ARequest.Method = 'POST') and (DecisionOnlyReason <> '') and
+    ((Path = '/v1/chat/completions') or (Path = '/v1/completions')) then
+  begin
+    SendError(AResponse, 501, DecisionOnlyReason +
+      ', so this server only answers POST /v1/systemone');
+    exit;
+  end;
+  Result := inherited RouteRequest(ARequest, AResponse);
 end;
 
 function DecisionLevelText(const DecisionOpt: TDecisionServerOptions): string;
@@ -1106,11 +370,10 @@ begin
       else ChatArgs.Add(Arg);
       Inc(ArgPos);
     end;
-    Result := ParseArgs(ChatArgs, Opt);
+    Result := ParseChatServerArgs(ChatArgs, Opt);
   finally
     ChatArgs.Free;
   end;
-  Opt.DefaultKVSlots := csChatServerDefaultKVSlots;
   if DecisionError = '' then
   begin
     if (DecisionOpt.AdapterDir <> '') and (AnyJevFlag <> '') then
@@ -1343,6 +606,7 @@ var
   LayoutRoot: string;
   Req: TJSONObject;
   Msgs: TChatMessages;
+  ReqAtts: TRequestAttachments;
   ErrMsg: string;
   IgnoredStop, Stream, IncludeUsage: boolean;
   ServerArgs: TStringList;
@@ -1748,7 +1012,64 @@ begin
   try
     Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
       (Pos('image_url', ErrMsg) > 0),
-      'non-text content part rejected');
+      'an image_url that is not a data: URI rejected');
+  finally
+    Req.Free;
+  end;
+  // attachments: markers where the parts are, the parts in order
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},' +
+    '{"type":"input_audio","input_audio":{"data":"BBBB","format":"wav"}},' +
+    '{"type":"text","text":"What is it?"}]}]}');
+  try
+    Check(ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Length(ReqAtts) = 2) and (ReqAtts[0].Kind = cakImage) and
+      (ReqAtts[0].Ext = '.png') and (ReqAtts[0].Data64 = 'AAAA') and
+      (ReqAtts[1].Kind = cakAudio) and (ReqAtts[1].Data64 = 'BBBB') and
+      (Msgs[0].Content = '<|image|><|audio|>What is it?'),
+      'image_url + input_audio parts become markers and attachments');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"image_url","image_url":"data:image/webp;base64,AAAA"}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('webp', ErrMsg) > 0), 'an unsupported image type rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"input_audio","input_audio":{"data":"AAAA","format":"mp3"}}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('wav', ErrMsg) > 0), 'audio other than wav rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":' +
+    '[{"type":"video_url","video_url":{"url":"x"}}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
+      (Pos('video_url', ErrMsg) > 0), 'other part types rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":' +
+    '"look: <|image|>"}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ErrMsg) and
+      (Pos('reserved marker <|image|>', ErrMsg) > 0),
+      'a typed marker in string content rejected');
+  finally
+    Req.Free;
+  end;
+  Req := ParseObj('{"messages":[{"role":"user","content":[' +
+    '{"type":"text","text":"hear <|audio|>"}]}]}');
+  try
+    Check(not ParseRequestMessages(Req, Msgs, ReqAtts, ErrMsg) and
+      (Pos('content[0].text', ErrMsg) > 0),
+      'a typed marker in a text part rejected');
   finally
     Req.Free;
   end;

@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "group": "smollm2-instruct",
+  "name": "SmolLM2 Instruct",
+  "maker": "Hugging Face",
+  "task": "chat",
+  "family": "chat-engine",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "smollm2-1.7b-instruct",
+      "variant": "1.7B",
+      "name": "SmolLM2 1.7B Instruct",
+      "description": "A compact chat model that writes English well.",
+      "recommended": false,
+      "size_bytes": 3424887312,
+      "ram_bytes": 7500000000,
+      "sources": [
+        {
+          "repo": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "generation_config.json"]
+        }
+      ]
+    }
+  ]
+}

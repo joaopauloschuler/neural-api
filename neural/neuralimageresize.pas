@@ -32,6 +32,13 @@ procedure ResizeImagePIL(Source, Dest: TNNetVolume; NewSizeX,
 procedure ResizeImageLanczos(Source, Dest: TNNetVolume; NewSizeX,
   NewSizeY: integer);
 
+// Image (W,H,C+1) -> Color (W,H,C) and Alpha (W,H,1), its last channel.
+procedure SplitColorAndAlpha(Image, Color, Alpha: TNNetVolume);
+
+// Dest (W2,H2,C+1) := Color (W2,H2,C) with Alpha (W,H,1) resized bilinearly to
+// W2 x H2 as its last channel. Dest may be Alpha, not Color.
+procedure MergeColorAndResizedAlpha(Color, Alpha, Dest: TNNetVolume);
+
 // PIL convert to L/RGB/RGBA (Channels 1/3/4) + resize, RGBA premultiplied, in
 // float; 0..255 maps to [OutputMin, OutputMax]. Dest may be Source.
 procedure ConvertAndResizeImagePIL(Source, Dest: TNNetVolume; Width, Height,
@@ -550,6 +557,47 @@ procedure ResizeImageLanczos(Source, Dest: TNNetVolume; NewSizeX,
   NewSizeY: integer);
 begin
   ResizeImagePIL(Source, Dest, NewSizeX, NewSizeY, irfLanczos);
+end;
+
+procedure SplitColorAndAlpha(Image, Color, Alpha: TNNetVolume);
+var
+  PixelPos, MaxPixelPos, ColorDepth, ImageDepth: integer;
+begin
+  ImageDepth := Image.Depth;
+  ColorDepth := ImageDepth - 1;
+  Color.ReSize(Image.SizeX, Image.SizeY, ColorDepth);
+  Alpha.ReSize(Image.SizeX, Image.SizeY, 1);
+  MaxPixelPos := Image.SizeX * Image.SizeY - 1;
+  for PixelPos := 0 to MaxPixelPos do
+  begin
+    Move(Image.FData[PixelPos * ImageDepth],
+      Color.FData[PixelPos * ColorDepth], ColorDepth * csNeuralFloatSize);
+    Alpha.FData[PixelPos] := Image.FData[PixelPos * ImageDepth + ColorDepth];
+  end;
+end;
+
+procedure MergeColorAndResizedAlpha(Color, Alpha, Dest: TNNetVolume);
+var
+  AlphaResized: TNNetVolume;
+  PixelPos, MaxPixelPos, ColorDepth, DestDepth: integer;
+begin
+  ColorDepth := Color.Depth;
+  DestDepth := ColorDepth + 1;
+  AlphaResized := TNNetVolume.Create;
+  try
+    ResizeImagePIL(Alpha, AlphaResized, Color.SizeX, Color.SizeY, irfBilinear);
+    Dest.ReSize(Color.SizeX, Color.SizeY, DestDepth);
+    MaxPixelPos := Color.SizeX * Color.SizeY - 1;
+    for PixelPos := 0 to MaxPixelPos do
+    begin
+      Move(Color.FData[PixelPos * ColorDepth],
+        Dest.FData[PixelPos * DestDepth], ColorDepth * csNeuralFloatSize);
+      Dest.FData[PixelPos * DestDepth + ColorDepth] :=
+        AlphaResized.FData[PixelPos];
+    end;
+  finally
+    AlphaResized.Free;
+  end;
 end;
 
 procedure ConvertAndResizeImagePIL(Source, Dest: TNNetVolume; Width, Height,

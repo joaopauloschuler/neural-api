@@ -89,6 +89,10 @@ cells), averages the predictions where windows overlap and steps the whole
 canvas once; --panorama-wrap wraps the windows in X for a 360-degree panorama.
 --vae-tile N decodes and encodes in N-pixel tiles (diffusers
 enable_vae_tiling).
+--highres-scale S [--highres-strength D] is the "highres fix" of text to
+image: the image is made at --width x --height, decoded, enlarged S times
+(PIL Lanczos) and refined at the larger size by image-to-image at strength D
+(default 0.5), with the same prompt, guidance and sampler, noise from seed + 1.
 --tile-upscale N --init-image PNG upscales the image N times: PIL bicubic to N
 times its size, then image-to-image at a low --strength (default 0.35) over
 --panorama windows every half window, encoded and decoded with --vae-tile; --controlnet DIR
@@ -121,16 +125,6 @@ uses {$IFDEF UNIX} cthreads, {$ENDIF}
 
 const
   PicoModelFolder = '../../tests/fixtures/tiny_sd15';
-  // --sampler names of the methods TStableDiffusionPipeline maps to.
-  SamplerOptionNames: array[0..6] of string =
-    ('ddim', 'pndm', 'euler', 'euler-a', 'dpm++2m', 'dpm++2m-sde', 'lcm');
-  SamplerOptionMethods: array[0..6] of TNNetSamplerMethod =
-    (smDDIM, smPNDM, smEuler, smEulerAncestral, smDPMSolverPP2M,
-     smDPMSolverPP2M, smLCM);
-  // The DPM-Solver++ algorithm of each name (read for dpm++2m* only).
-  SamplerOptionDPMAlgorithms: array[0..6] of TNNetDPMSolverAlgorithm =
-    (dpaDPMSolverPP, dpaDPMSolverPP, dpaDPMSolverPP, dpaDPMSolverPP,
-     dpaDPMSolverPP, dpaSDEDPMSolverPP, dpaDPMSolverPP);
   // --freeu presets of the FreeU paper (s1, s2, b1, b2).
   FreeUPresetNames: array[0..1] of string = ('sd15', 'sd21');
   FreeUPresetFactors: array[0..1, 0..3] of TNeuralFloat =
@@ -197,7 +191,7 @@ type
     // --lora files and their scales, in load order.
     LoRAFiles: array of string;
     LoRAScales: array of TNeuralFloat;
-    // 'auto' (the scheduler config's) or one of SamplerOptionNames.
+    // 'auto' (the scheduler config's) or an Id of csNNetSamplerOptions.
     SamplerName: string;
     // --karras-sigmas 1, --no-karras-sigmas 0, -1: the scheduler config's.
     KarrasSigmas: integer;
@@ -241,6 +235,8 @@ type
   // Prints the pipeline's stages and steps as they run.
   TStableDiffusionReporter = class(TObject)
   public
+    // Read by OnStep for the pass of a highres fix.
+    Pipeline: TStableDiffusionPipeline;
     procedure OnPhase(Phase: TStableDiffusionPipelinePhase);
     procedure OnStep(StepIndex, StepCount: integer; Timestep: double;
       Latents: TNNetVolume);
@@ -249,7 +245,7 @@ type
 const
   PhaseNames: array[TStableDiffusionPipelinePhase] of string = (
     'loading the text encoder', 'encoding the prompt', 'loading the UNet',
-    'denoising', 'loading the VAE decoder', 'decoding', 'done');
+    'denoising', 'loading the VAE', 'decoding', 'done');
   PhaseRowNames: array[TStableDiffusionPipelinePhase] of string = (
     'load text encoder', 'encode prompt', 'load UNet', 'denoise', 'load VAE',
     'VAE decode', 'done');
@@ -327,7 +323,14 @@ end;
 procedure TStableDiffusionReporter.OnStep(StepIndex, StepCount: integer;
   Timestep: double; Latents: TNNetVolume);
 begin
-  WriteLn(Format('    step %d/%d  t=%.6g', [StepIndex + 1, StepCount, Timestep]));
+  if Assigned(Pipeline) and (Pipeline.GeneratePassCount > 1) then
+    WriteLn(Format('    pass %d/%d step %d/%d (%d/%d of all)  t=%.6g',
+      [Pipeline.GeneratePassIndex + 1, Pipeline.GeneratePassCount,
+      StepIndex + 1, StepCount, Pipeline.GenerateStepOffset + StepIndex + 1,
+      Pipeline.GenerateStepCount, Timestep]))
+  else
+    WriteLn(Format('    step %d/%d  t=%.6g', [StepIndex + 1, StepCount,
+      Timestep]));
 end;
 
 procedure PrintUsage();
@@ -507,10 +510,18 @@ begin
   WriteLn('  --relight-added-prompt TEXT appended to the prompt after ", " ',
     '(default');
   WriteLn('                    "best quality"; "" adds nothing)');
-  WriteLn('  --highres-scale S the highres pass size factor, sides rounded to ',
-    'multiples of');
-  WriteLn('                    64 (default 1.5; 0 skips the pass)');
-  WriteLn('  --highres-strength S the highres pass strength (default 0.5)');
+  WriteLn('  --highres-scale S text to image: the highres fix, 1..4 (default ',
+    '1 = off): the');
+  WriteLn('                    image is made at --width x --height, enlarged ',
+    'S times (PIL');
+  WriteLn('                    Lanczos, sides rounded to the VAE factor) and ',
+    'refined by');
+  WriteLn('                    image-to-image; --relight: its highres pass, ',
+    'sides rounded');
+  WriteLn('                    to multiples of 64 (default 1.5; 0 skips it)');
+  WriteLn('  --highres-strength S the highres strength (default 0.5): text to ',
+    'image runs the');
+  WriteLn('                    last int(steps * S) steps at the larger size');
   WriteLn('  --noise-level N   noise added to --upscale-image, 0..max_noise_level ',
     '(350;');
   WriteLn('                    default 20); more noise lets the UNet invent ',
@@ -589,27 +600,15 @@ begin
   WriteLn('  --gpu-device N    OpenCL device index (default 0)');
 end;
 
-// Position of Name in SamplerOptionNames, or -1.
-function SamplerOptionIndex(const Name: string): integer;
-var
-  NamePos: integer;
-begin
-  Result := -1;
-  for NamePos := 0 to High(SamplerOptionNames) do
-    if SamplerOptionNames[NamePos] = Name then Result := NamePos;
-end;
-
+// The --sampler name of Method (csNNetSamplerOptions), else its number.
 function SamplerText(Method: TNNetSamplerMethod;
   DPMAlgorithm: TNNetDPMSolverAlgorithm): string;
 var
-  NamePos: integer;
+  OptionPos: integer;
 begin
-  Result := 'method ' + IntToStr(Ord(Method));
-  for NamePos := High(SamplerOptionMethods) downto 0 do
-    if (SamplerOptionMethods[NamePos] = Method) and
-      ((Method <> smDPMSolverPP2M) or
-      (SamplerOptionDPMAlgorithms[NamePos] = DPMAlgorithm)) then
-      Result := SamplerOptionNames[NamePos];
+  OptionPos := NNetSamplerOptionOf(Method, DPMAlgorithm);
+  if OptionPos < 0 then Result := 'method ' + IntToStr(Ord(Method))
+  else Result := csNNetSamplerOptions[OptionPos].Id;
 end;
 
 // --freeu value: a preset name or four comma-separated factors.
@@ -992,10 +991,22 @@ begin
     raise Exception.Create('--relight and --iclight go together');
   if (Opt.RelightImageFile = '') and ((Opt.RelightBackgroundFile <> '') or
     (Opt.BiRefNetFile <> '') or (Opt.LightDirection <> sdlNone) or
-    (Opt.RelightAddedPrompt <> ICLightAddedPrompt) or
-    (Opt.HighResScale >= 0) or (Opt.HighResStrength >= 0)) then
-    raise Exception.Create('--relight-background, --birefnet, --light, ' +
-      '--relight-added-prompt and --highres-* need --relight');
+    (Opt.RelightAddedPrompt <> ICLightAddedPrompt)) then
+    raise Exception.Create('--relight-background, --birefnet, --light and ' +
+      '--relight-added-prompt need --relight');
+  if (Opt.RelightImageFile = '') and (Opt.HighResStrength >= 0) and
+    (Opt.HighResScale < 0) then
+    raise Exception.Create('--highres-strength needs --highres-scale ' +
+      '(or --relight)');
+  if (Opt.RelightImageFile = '') and (Opt.HighResScale >= 0) and
+    ((Opt.InitImageFile <> '') or (Opt.EditImageFile <> '') or
+    (Opt.UpscaleImageFile <> '') or (Opt.EditPrompt <> '') or
+    (Opt.InvertImageFile <> '') or (Opt.ControlNetFolder <> '') or
+    (Opt.IPAdapterFile <> '') or (Opt.GLIGENFile <> '')) then
+    raise Exception.Create('--highres-scale runs plain text to image; it ' +
+      'cannot be combined with --init-image, --tile-upscale, --edit-image, ' +
+      '--upscale-image, --edit-prompt, --invert-image, --controlnet, ' +
+      '--ip-adapter or --gligen');
   if (Opt.BiRefNetConfigFile <> '') and (Opt.BiRefNetFile = '') then
     raise Exception.Create('--birefnet-config needs --birefnet');
   if (Opt.RelightImageFile <> '') and ((Opt.InitImageFile <> '') or
@@ -1029,7 +1040,7 @@ begin
     raise Exception.Create('--upscale-image sets the output size; drop ' +
       '--width / --height / --size');
   if (Opt.SamplerName <> 'auto') and
-    (SamplerOptionIndex(Opt.SamplerName) < 0) then
+    (FindNNetSamplerOption(Opt.SamplerName) < 0) then
     raise Exception.Create('unknown --sampler: ' + Opt.SamplerName);
   if ((Opt.InvertSteps <> -1) or (Opt.InvertGuidanceScale >= 0)) and
     (Opt.InvertImageFile = '') then
@@ -1173,7 +1184,7 @@ var
   SourceImageFile: string;
   ComputeText, ImageFile, EmbeddingFile, EmbeddingToken, EditText: string;
   ImageWidth, ImageHeight, ImagePos, EmbeddingPos, LoRAPos: integer;
-  BoxPos: integer;
+  HighResWidth, HighResHeight, BoxPos: integer;
   BoxPhrase: string;
   Box: array[0..3] of double;
   PerturbedGuidance: TNNetPerturbedGuidance;
@@ -1435,13 +1446,19 @@ begin
       end;
     end;
     Pipeline.VaeTileSize := Opt.VaeTileSize;
+    if (Opt.RelightImageFile = '') and (Opt.HighResScale >= 0) then
+    begin
+      Pipeline.HighResScale := Opt.HighResScale;
+      if Opt.HighResStrength >= 0 then
+        Pipeline.HighResStrength := Opt.HighResStrength;
+    end;
     if (Opt.TileUpscale > 0) and (Opt.VaeTileSize = 0) then
       Pipeline.VaeTileSize := Min(Pipeline.PanoramaWindowWidth,
         Pipeline.PanoramaWindowHeight);
     if Opt.SamplerName <> 'auto' then
       Pipeline.SelectSampler(
-        SamplerOptionMethods[SamplerOptionIndex(Opt.SamplerName)],
-        SamplerOptionDPMAlgorithms[SamplerOptionIndex(Opt.SamplerName)]);
+        csNNetSamplerOptions[FindNNetSamplerOption(Opt.SamplerName)].Method,
+        csNNetSamplerOptions[FindNNetSamplerOption(Opt.SamplerName)].Algorithm);
     if Opt.KarrasSigmas >= 0 then Pipeline.KarrasSigmas := Opt.KarrasSigmas = 1;
     StepCount := Opt.Steps;
     GuidanceScale := Opt.GuidanceScale;
@@ -1522,6 +1539,7 @@ begin
     {$ENDIF}
     Pipeline.OnPhase := @Reporter.OnPhase;
     Pipeline.OnStep := @Reporter.OnStep;
+    Reporter.Pipeline := Pipeline;
     WriteLn('Model:    ', Opt.ModelFolder);
     WriteLn('Prompt:   "', Opt.Prompt, '"');
     WriteLn(Format('Image:    %dx%d, %d steps, guidance %.2f, seed %d, %s',
@@ -1537,7 +1555,7 @@ begin
         Pipeline.Scheduler.DPMSolverAlgorithm), ' with the ',
         Pipeline.SchedulerClassName, ' config''s betas and timestep spacing');
     if Pipeline.KarrasSigmas and
-      (Pipeline.Sampler in [smEuler, smEulerAncestral, smDPMSolverPP2M]) then
+      (Pipeline.Sampler in csNNetKarrasSamplerMethods) then
       WriteLn('Sigmas:   Karras (rho 7)');
     if (Opt.SamplerName = 'auto') and (Pipeline.SamplerNotice <> '') then
       WriteLn('Notice:   ', Pipeline.SamplerNotice);
@@ -1579,6 +1597,14 @@ begin
     if Pipeline.VaeTileSize > 0 then
       WriteLn(Format('VAE:      decoded in %d-pixel tiles',
         [Pipeline.VaeTileSize]));
+    if Pipeline.HighResScale > 1 then
+    begin
+      Pipeline.HighResSizeFor(ImageWidth, ImageHeight, HighResWidth,
+        HighResHeight);
+      WriteLn(Format('Highres:  %dx%d -> %dx%d (PIL Lanczos), strength %.2f',
+        [ImageWidth, ImageHeight, HighResWidth, HighResHeight,
+        Pipeline.HighResStrength]));
+    end;
     for EmbeddingPos := 0 to High(Opt.Embeddings) do
     begin
       SplitEmbeddingSpec(Opt.Embeddings[EmbeddingPos], EmbeddingFile,
@@ -1675,8 +1701,8 @@ begin
       else WriteLn('Light:    none (starts from noise)');
       if ICLight.HighResScale > 0 then
         WriteLn(Format('Highres:  %dx%d, strength %.2f',
-          [ICLightHighResSide(ImageWidth, ICLight.HighResScale,
-           ICLight.HighResMultiple), ICLightHighResSide(ImageHeight,
+          [HighResSide(ImageWidth, ICLight.HighResScale,
+           ICLight.HighResMultiple), HighResSide(ImageHeight,
            ICLight.HighResScale, ICLight.HighResMultiple),
            ICLight.HighResStrength]))
       else WriteLn('Highres:  off');

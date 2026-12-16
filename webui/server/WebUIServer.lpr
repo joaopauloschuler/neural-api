@@ -1,0 +1,313 @@
+program WebUIServer;
+(*
+WebUIServer: the HTTP server of the CAI Neural API browser user interface
+(webui/client). It serves the client files, a JSON API under /api/ and the
+generated files of the data folder under /files/. There is no login: it
+listens on 127.0.0.1 by default, so only this computer can reach it.
+
+  WebUIServer [--host 127.0.0.1] [--port 8090] [--checkpoint-dir DIR]
+              [--data-dir DIR] [--client-dir DIR] [--catalogue PATH]
+              [--debug-endpoints] [--test-hub-endpoint URL]
+
+The job system (webui/server/uwebuijobs.pas) runs compute jobs one at a time
+on one worker thread and downloads on a second one; the HTTP side
+(webui/server/uwebuihttp.pas) is threaded and only submits jobs and reads
+snapshots. webui/docs/API.md lists the endpoints and their JSON.
+
+Ctrl+C (SIGINT) or SIGTERM stops the program: running jobs are cancelled,
+then the server and the job threads end. A second Ctrl+C ends it at once.
+
+--selftest runs the offline checks (no checkpoint, no internet) and exits.
+
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+uses
+  // cmem is skipped in the Debug build mode: it enables Valgrind (-gv), and
+  // FPC then pulls in cmem itself, so naming it here is a duplicate.
+  {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
+  Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
+  uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
+  uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
+  uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuiselftest;
+
+// ---------------------------------------------------------------------------
+// Ctrl+C / SIGTERM
+// ---------------------------------------------------------------------------
+var
+  // The handler the stop signals stop; set while the server runs.
+  SignalStopHandler: TWebUIHTTPHandler = nil;
+
+{$IFDEF UNIX}
+// Only sets the handler's stop flag; the accept-idle loop acts on it.
+procedure HandleStopSignal(Signal: cint; Info: PSigInfo; Context: PSigContext); cdecl;
+begin
+  if SignalStopHandler <> nil then SignalStopHandler.RequestStop();
+end;
+
+// SIGINT/SIGTERM request a clean stop (SA_RESETHAND: a second one kills).
+procedure InstallStopSignals();
+var
+  Action: SigActionRec;
+begin
+  FillChar(Action, SizeOf(Action), 0);
+  Action.sa_handler := SigActionHandler(@HandleStopSignal);
+  Action.sa_flags := SA_SIGINFO or SA_RESETHAND;
+  fpSigEmptySet(Action.sa_mask);
+  fpSigAction(SIGINT, @Action, nil);
+  fpSigAction(SIGTERM, @Action, nil);
+end;
+
+// Before the selftest and the server: a browser closing a connection, or an
+// ffmpeg that ended while frames were written to it, is an error, not the end.
+procedure IgnoreBrokenPipes();
+var
+  Action: SigActionRec;
+begin
+  FillChar(Action, SizeOf(Action), 0);
+  Action.sa_handler := SigActionHandler(SIG_IGN);
+  fpSigEmptySet(Action.sa_mask);
+  fpSigAction(SIGPIPE, @Action, nil);
+end;
+{$ELSE}
+// Ctrl+C / Ctrl+Break: the first requests a clean stop (true: handled); the
+// next returns false, so the default handler ends the program.
+function HandleCtrlBreak(IsCtrlBreak: boolean): boolean;
+begin
+  Result := (SignalStopHandler <> nil) and not SignalStopHandler.StopRequested();
+  if Result then SignalStopHandler.RequestStop();
+end;
+
+procedure InstallStopSignals();
+begin
+  SysSetCtrlBreakHandler(@HandleCtrlBreak);
+end;
+
+procedure IgnoreBrokenPipes();
+begin
+end;
+{$ENDIF}
+
+// ---------------------------------------------------------------------------
+// Main.
+// ---------------------------------------------------------------------------
+var
+  Opt: TWebUIOptions;
+  Args: TStringList;
+  JobSystem: TWebUIJobSystem;
+  Handler: TWebUIHTTPHandler;
+  Server: TChatHTTPServer;
+  Catalogue: TWebUICheckpointCatalogue;
+  OutputStore: TWebUIOutputStore;
+  UploadStore: TWebUIUploadStore;
+  DatasetStore: TWebUIDatasetStore;
+  CheckpointFeature: TWebUICheckpointFeature;
+  Ffmpeg: TWebUIFfmpeg;
+  VideoProber: TWebUIVideoProber;
+  OutputsDir, SettingsFileNote, AddedModelsNote: string;
+  ArgPos, StaleTempCount, OrphanCount, OldUploadCount, OldDatasetCount,
+    UnreadableDatasetCount, PartialClassifierCount,
+    UnlistedClassifierCount: integer;
+begin
+  IgnoreBrokenPipes();
+  Args := TStringList.Create;
+  for ArgPos := 1 to ParamCount do Args.Add(ParamStr(ArgPos));
+  if not ParseWebUIOptions(Args, Opt) then
+  begin
+    Args.Free;
+    WriteLn('Error: ', Opt.ErrorMsg);
+    WriteLn;
+    PrintWebUIUsage();
+    Halt(1);
+  end;
+  Args.Free;
+  if Opt.SelfTest then
+  begin
+    if RunWebUISelfTest() > 0 then Halt(1);
+    Halt(0);
+  end;
+  if Opt.ShowHelp then
+  begin
+    PrintWebUIUsage();
+    Halt(0);
+  end;
+  if Opt.CheckpointDir <> '' then HubSetCacheDir(Opt.CheckpointDir);
+  // An absolute folder: the delete rules compare expanded paths.
+  HubSetCacheDir(ExpandFileName(HubGetCacheDir));
+  // Every Halt comes before the job system exists: no worker thread is left.
+  Catalogue := TWebUICheckpointCatalogue.Create;
+  try
+    Catalogue.LoadFromPath(Opt.CataloguePath);
+  except
+    on E: EWebUICatalogueError do
+    begin
+      WriteLn(StdErr, 'Error: ', E.Message);
+      Halt(1);
+    end;
+  end;
+  OutputsDir := IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIOutputsFolder;
+  if not ForceDirectories(OutputsDir) then
+  begin
+    WriteLn(StdErr, 'Error: cannot create the data folder ', OutputsDir,
+      '; choose another with --data-dir');
+    Halt(1);
+  end;
+  // After the data folder exists: an unreadable file is renamed there.
+  AddedModelsNote := Catalogue.LoadAddedModels(
+    IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIAddedModelsFile);
+  OutputStore := TWebUIOutputStore.Create(OutputsDir);
+  // Left by a program that stopped while a job wrote its output.
+  StaleTempCount := OutputStore.RemoveStaleTempFiles();
+  OrphanCount := OutputStore.RemoveOrphanFiles();
+  // An upload lives only until its job ends: none survives a restart.
+  UploadStore := TWebUIUploadStore.Create(IncludeTrailingPathDelimiter(
+    Opt.DataDir) + csWebUIUploadsFolder);
+  OldUploadCount := UploadStore.RemoveAllFiles();
+  // A dataset the page was still sending when the program stopped is deleted.
+  DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
+    Opt.DataDir) + csWebUIDatasetsFolder);
+  OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
+  // A .partial folder is left by a program killed while training (a clean stop
+  // acts as Stop: the best network of the ended epochs is kept and listed);
+  // after LoadAddedModels: an unlisted trained folder goes too.
+  RemoveUnusedClassifierFolders(Opt.DataDir, Catalogue,
+    PartialClassifierCount, UnlistedClassifierCount);
+  // Found once; when missing only what needs it is off.
+  Ffmpeg := TWebUIFfmpeg.Create(Opt.FfmpegPath, GetEnvironmentVariable('PATH'));
+  VideoProber := TWebUIVideoProber.Create(Ffmpeg);
+  JobSystem := TWebUIJobSystem.Create(50);
+  Handler := TWebUIHTTPHandler.Create(Opt, JobSystem);
+  SettingsFileNote := Handler.EngineSettings.LoadFromFile(
+    IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUIEngineSettingsFile);
+  if Opt.DebugEndpoints then Handler.AddFeature(TWebUIDebugFeature.Create);
+  CheckpointFeature := TWebUICheckpointFeature.Create(Catalogue,
+    Opt.TestHubEndpoint);
+  Handler.AddFeature(CheckpointFeature);
+  Handler.AddFeature(TWebUIAddedModelsFeature.Create(CheckpointFeature,
+    Opt.TestHubEndpoint));
+  Handler.AddFeature(TWebUIChatFeature.Create(Catalogue, UploadStore));
+  Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
+  Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUIImageEditFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUITranscribeFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUICutoutFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUIDatasetsFeature.Create(DatasetStore));
+  Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
+    DatasetStore, Opt.DataDir));
+  Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue, OutputStore,
+    UploadStore));
+  Handler.AddFeature(TWebUIFfmpegFeature.Create(OutputStore, Ffmpeg));
+  Handler.AddFeature(TWebUIVideoUpscaleFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
+  Handler.AddFeature(TWebUIVideoCutoutFeature.Create(Catalogue, OutputStore,
+    UploadStore, VideoProber));
+  Server := CreateWebUIHTTPServer(Handler, Opt.Host, Opt.Port);
+  // Printed by the first AcceptIdle: only once the port is bound.
+  Handler.ListeningText := Format('Ready: open http://%s:%d/ in a browser' +
+    ' (Ctrl+C stops)', [Opt.Host, Opt.Port]);
+  try
+    WriteLn(csWebUIProgramName, ' ', csWebUIVersion);
+    if not IsLoopbackHost(Opt.Host) then
+      WriteLn(Format('Warning: --host %s is not a loopback address: other' +
+        ' computers can reach this program, and it has no login.', [Opt.Host]));
+    WriteLn('Checkpoint folder: ', ExcludeTrailingPathDelimiter(HubGetCacheDir));
+    WriteLn('Data folder:       ', Opt.DataDir);
+    WriteLn('Settings file:     ', Handler.EngineSettings.FileName);
+    if SettingsFileNote <> '' then WriteLn(SettingsFileNote);
+    if StaleTempCount + OrphanCount > 0 then
+      WriteLn('Outputs:           removed ', StaleTempCount + OrphanCount,
+        ' unfinished file(s) of an earlier run');
+    if OldUploadCount > 0 then
+      WriteLn('Uploads:           removed ', OldUploadCount,
+        ' file(s) of an earlier run');
+    if DatasetStore.IsFolderLinked then
+      WriteLn('Datasets:          ', DatasetStore.DatasetsDir, ' is a link to' +
+        ' another folder: no dataset is kept, and the dataset requests are' +
+        ' refused. Replace the link with a folder, then restart.');
+    if OldDatasetCount > 0 then
+      WriteLn('Datasets:          removed ', OldDatasetCount,
+        ' unfinished or broken dataset(s) of an earlier run');
+    if UnreadableDatasetCount > 0 then
+      WriteLn('Datasets:          ', UnreadableDatasetCount, ' folder(s) of ',
+        DatasetStore.DatasetsDir, ' have an unreadable dataset.json and are' +
+        ' not listed');
+    if PartialClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', PartialClassifierCount,
+        ' unfinished training(s) of an earlier run');
+    if UnlistedClassifierCount > 0 then
+      WriteLn('Classifiers:       removed ', UnlistedClassifierCount,
+        ' trained classifier folder(s) that ', csWebUIAddedModelsFile,
+        ' does not list');
+    WriteLn('Browser files:     ', Opt.ClientDir);
+    WriteLn('Model list:        ', Opt.CataloguePath, ' (', Catalogue.Count(),
+      ' models)');
+    Write(AddedModelsNote);
+    WriteLn(Ffmpeg.StartLine());
+    if Opt.TestHubEndpoint <> '' then
+      WriteLn('Test downloads:    ', Opt.TestHubEndpoint,
+        ' (not huggingface.co)');
+    if Opt.DebugEndpoints then
+      WriteLn('Debug endpoints:   POST /api/debug/job is enabled');
+    Flush(Output);
+    SignalStopHandler := Handler;
+    InstallStopSignals();
+    try
+      Server.Active := true; // blocks: the accept loop, until a stop signal
+    except
+      on E: Exception do
+      begin
+        WriteLn(StdErr, Format('Error: this program cannot use port %d on %s,' +
+          ' because another program uses it already (or the address is not' +
+          ' one of this computer''s). Close the other program, or start this' +
+          ' one with another port, for example --port %d. (%s)',
+          [Opt.Port, Opt.Host, Opt.Port + 1, E.Message]));
+        ExitCode := 1;
+      end;
+    end;
+    if ExitCode = 0 then WriteLn('Stopping: cancelling the running jobs.');
+  finally
+    // Jobs are cancelled first so connection threads that wait on a job end,
+    // then the server waits for them, then the job threads stop.
+    Handler.RequestStop();
+    JobSystem.Jobs.CancelAll();
+    Server.Free;
+    SignalStopHandler := nil;
+    Handler.Free;
+    JobSystem.Free;
+    // Download jobs point at catalogue entries until the job system is gone;
+    // generation jobs at the output store too.
+    Catalogue.Free;
+    OutputStore.Free;
+    UploadStore.Free;
+    DatasetStore.Free;
+    VideoProber.Free;
+    Ffmpeg.Free;
+  end;
+end.

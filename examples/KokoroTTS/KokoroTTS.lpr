@@ -53,7 +53,7 @@ any later version.
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Classes, process,
-  neuralvolume, neuralpretrained, neuralg2p, neuralkokorosession;
+  neuralvolume, neuralpretrained, neuralg2p, neuralkokorosession, neuralthread;
 
 type
   TKokoroArgs = record
@@ -585,34 +585,11 @@ end;
 // Peak resident memory (VmHWM) in MB from /proc/self/status, or '?'.
 function PeakRssMegabytes(): string;
 var
-  Status: TStringList;
-  LinePos: integer;
-  Line: string;
   Kilobytes: int64;
 begin
-  Result := '?';
-  if not FileExists('/proc/self/status') then exit;
-  Status := TStringList.Create;
-  try
-    try
-      Status.LoadFromFile('/proc/self/status');
-    except
-      exit;
-    end;
-    for LinePos := 0 to Status.Count - 1 do
-    begin
-      Line := Status[LinePos];
-      if Pos('VmHWM:', Line) = 1 then
-      begin
-        Kilobytes := StrToInt64Def(Trim(StringReplace(Copy(Line, 7, MaxInt),
-          'kB', '', [])), -1);
-        if Kilobytes >= 0 then Result := IntToStr(Kilobytes div 1024);
-        exit;
-      end;
-    end;
-  finally
-    Status.Free;
-  end;
+  Kilobytes := ProcessStatusKB('VmHWM');
+  if Kilobytes < 0 then Result := '?'
+  else Result := IntToStr(Kilobytes div 1024);
 end;
 
 // ---------------------------------------------------------------------------

@@ -427,6 +427,7 @@ type
       FDeviceId: cl_device_id;
       {$ENDIF}
       FProcs: TNeuralThreadList;
+      FWorkerProc: TNeuralProc;
       FOptimizer: TNeuralOptimizer;
       FOptimizerOwned: boolean;
       FScheduler: TNeuralLRScheduler;
@@ -457,6 +458,10 @@ type
       // Runs pRunThread AccumulationSteps times, summing the deltas and the
       // hit/loss/error counters, then calls Optimize() once.
       procedure RunAccumulatedTrainingBatch(pRunThread: TNeuralProc);
+      // Runs pWorkerProc on every thread of FProcs and waits. A worker that raises sets ShouldQuit,
+      // so workers waiting for its count leave; ShouldQuit is then restored and its error re-raised.
+      procedure RunWorkers(pWorkerProc: TNeuralProc);
+      procedure RunWorkerOrQuit(index, threadnum: integer);
       procedure SetAccumulationSteps(Value: integer);
       procedure CheckLearningRate(iEpochCount: integer);
       procedure Optimize();
@@ -1083,7 +1088,7 @@ begin
     begin
       AuxVolume := TNNetVolume.Create();
       ImageId := TNeuralThreadList.GetRandomNumberOnWorkingRange(ThreadId, FThreadNum, FTrainingFileNames.Count, MaxLen);
-      ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen,100));
+      ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen + 1, 100));
       FTrainingFileNames.GetImageVolumePairFromId(ImageId, AuxVolume, pOutput, false);
       pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
       LocalCacheVolume.Copy(pInput);
@@ -1104,7 +1109,7 @@ begin
   begin
     AuxVolume := TNNetVolume.Create();
     ImageId := TNeuralThreadList.GetRandomNumberOnWorkingRange(ThreadId, FThreadNum, FTrainingFileNames.Count, MaxLen);
-    ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen,100));
+    ImageId := FTrainingSampleProcessedCnt.GetSmallestIdxInRange(ImageId, Min(MaxLen + 1, 100));
     FTrainingFileNames.GetImageVolumePairFromId(ImageId, AuxVolume, pOutput, false);
     pInput.CopyResizing(AuxVolume, FSizeX, FSizeY);
     pInput.Tag := AuxVolume.Tag;
@@ -2108,7 +2113,8 @@ begin
 
   BlockSize := (FTestSize div FThreadNum) {$IFDEF MakeQuick}div 10{$ENDIF};
   StartPos  := BlockSize * index;
-  FinishPos := BlockSize * (index + 1) - 1;
+  FinishPos := BlockSize * (index + 1);
+  if index = FThreadNum - 1 then FinishPos := FTestSize;
 
   LocalNN := FThreadNN[Index];
   LocalNN.CopyWeights(FAvgWeight);
@@ -2311,12 +2317,7 @@ begin
   FLocalTestPair   := FGetValidationPair;
   FLocalTestProc   := FGetValidationProc;
   FMessageProc('Starting Validation.');
-  {$IFDEF HASTHREADS}
-  //ProcThreadPool.DoParallel(@TestNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-  FProcs.StartProc({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
-  {$ELSE}
-  TestNNThread(0, 1);
-  {$ENDIF}
+  RunWorkers({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
   FGlobalTotal := (FGlobalHit + FGlobalMiss);
 end;
 
@@ -2330,12 +2331,7 @@ begin
   FLocalTestPair   := FGetTestPair;
   FLocalTestProc   := FGetTestProc;
   FMessageProc('Starting Testing.');
-  {$IFDEF HASTHREADS}
-  //ProcThreadPool.DoParallel(@TestNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-  FProcs.StartProc({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
-  {$ELSE}
-  TestNNThread(0, 1);
-  {$ENDIF}
+  RunWorkers({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
   FGlobalTotal := (FGlobalHit + FGlobalMiss);
 end;
 
@@ -2669,15 +2665,45 @@ begin
     ClearFinishedThread();
     FNN.ClearTime();
     FNN.RefreshDropoutMask();
-    {$IFDEF HASTHREADS}
-    //ProcThreadPool.DoParallel(@RunNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-    FProcs.StartProc(pRunThread);
-    {$ELSE}
-    pRunThread(0, 1);
-    {$ENDIF}
+    try
+      RunWorkers(pRunThread);
+    except
+      // The step is dropped: no partial batch may reach a later Optimize().
+      FNN.ClearDeltas();
+      raise;
+    end;
   end;
   FCurrentAccumulationStep := 0;
   Optimize();
+end;
+
+procedure TNeuralFitBase.RunWorkers(pWorkerProc: TNeuralProc);
+var
+  WasQuitting: boolean;
+begin
+  WasQuitting := FShouldQuit;
+  try
+    {$IFDEF HASTHREADS}
+    FWorkerProc := pWorkerProc;
+    FProcs.StartProc({$IFDEF FPC}@RunWorkerOrQuit{$ELSE}RunWorkerOrQuit{$ENDIF});
+    {$ELSE}
+    pWorkerProc(0, 1);
+    {$ENDIF}
+  except
+    // Every worker has ended: the flag was only needed while others waited.
+    FShouldQuit := WasQuitting;
+    raise;
+  end;
+end;
+
+procedure TNeuralFitBase.RunWorkerOrQuit(index, threadnum: integer);
+begin
+  try
+    FWorkerProc(index, threadnum);
+  except
+    FShouldQuit := true;
+    raise;
+  end;
 end;
 
 constructor TNeuralFitBase.Create();
@@ -3229,12 +3255,7 @@ var
           FGlobalTotalLoss := 0;
           FGlobalErrorSum  := 0;
           FMessageProc('Starting Testing.');
-          {$IFDEF HASTHREADS}
-          //ProcThreadPool.DoParallel(@TestNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-          FProcs.StartProc({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
-          {$ELSE}
-          TestNNThread(0, 1);
-          {$ENDIF}
+          RunWorkers({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
 
           FGlobalTotal := (FGlobalHit + FGlobalMiss);
           if (FGlobalTotal > 0) then
@@ -3473,12 +3494,7 @@ begin
         FGlobalTotalLoss := 0;
         FGlobalErrorSum  := 0;
         FMessageProc('Starting Validation.');
-        {$IFDEF HASTHREADS}
-        //ProcThreadPool.DoParallel(@TestNNThread, 0, FThreadNN.Count-1, Nil, FThreadNN.Count);
-        FProcs.StartProc({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
-        {$ELSE}
-        TestNNThread(0, 1);
-        {$ENDIF}
+        RunWorkers({$IFDEF FPC}@TestNNThread{$ELSE}TestNNThread{$ENDIF});
 
         FGlobalTotal := (FGlobalHit + FGlobalMiss);
         if (FGlobalTotal > 0) then
@@ -3960,7 +3976,7 @@ var
   LocalImg, CropSrc: TNNetVolume;
   pOutput, vOutput, sumOutput: TNNetVolume;
   I, ImgIdx: integer;
-  StartPos, FinishPos, FinishPosM1: integer;
+  StartPos, FinishPos: integer;
   OutputValue, CurrentLoss: TNeuralFloat;
   LocalHit, LocalMiss: integer;
   LocalTotalLoss, LocalErrorSum: TNeuralFloat;
@@ -3992,8 +4008,7 @@ begin
   LocalNN := FThreadNN[Index];
   LocalNN.CopyWeights(FAvgWeight);
   LocalNN.EnableDropouts(false);
-  FinishPosM1 := FinishPos - 1;
-  for I := StartPos to FinishPosM1 do
+  for I := StartPos to FinishPos do
   begin
     if FShouldQuit then Break;
     sumOutput.Fill(0);
@@ -4108,6 +4123,7 @@ begin
   ImgInput := TNNetVolume.Create();
   ImgInputCp := TNNetVolume.Create();
   sumOutput := TNNetVolume.Create(pNN.GetLastLayer().Output);
+  sumOutput.Fill(0);
 
   ImgInput.Copy( pImgInput );
   pNN.Compute( ImgInput );

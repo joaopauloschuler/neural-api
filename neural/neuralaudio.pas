@@ -79,6 +79,11 @@ function LoadWav16ToVolume(const FileName: string;
 procedure SaveVolumeToWav16(Samples: TNNetVolume; const FileName: string;
   SampleRate: integer = 16000);
 
+// Writes the 44-byte header of a 16-bit PCM RIFF/WAVE file whose data chunk holds
+// FrameCount frames of NumChannels interleaved samples; raises above 4 GiB of data.
+procedure WriteWav16Header(Stream: TStream; NumChannels: word;
+  SampleRate, FrameCount: longword);
+
 // Sample-rate conversion of a mono waveform (floats in [-1, 1], laid out
 // along FData as LoadWav16ToVolume reads them) from SourceRate to TargetRate.
 // Returns a NEWLY created TNNetVolume of shape (round(N * TargetRate /
@@ -768,24 +773,11 @@ begin
   Result := TargetRate;
 end;
 
-procedure SaveVolumeToWav16(Samples: TNNetVolume; const FileName: string;
-  SampleRate: integer = 16000);
+procedure WriteWav16Header(Stream: TStream; NumChannels: word;
+  SampleRate, FrameCount: longword);
 var
-  FS: TFileStream;
-  NumFrames, i: integer;
-  NumFramesM1: integer;
-  DataBytes, ByteRate, FileTail: longword;
-  ChunkSize16: longword;
-  NumChannels, BlockAlign, BitsPerSample, AudioFormat: word;
-  SR: longword;
-  Raw: array of smallint;
-  V: TNeuralFloat;
-  Scaled: double;
-
-  procedure WriteBytes(const Buf; Count: integer);
-  begin
-    FS.WriteBuffer(Buf, Count);
-  end;
+  DataBytes, ByteRate, FileTail, ChunkSize16: longword;
+  BlockAlign, BitsPerSample, AudioFormat: word;
 
   procedure WriteTag(const Tag: string);
   var
@@ -793,22 +785,48 @@ var
     k: integer;
   begin
     for k := 0 to 3 do A[k] := AnsiChar(Tag[k + 1]);
-    WriteBytes(A, 4);
+    Stream.WriteBuffer(A, 4);
   end;
 
 begin
-  NumFrames := Samples.Size;
-  NumChannels := 1;
   BitsPerSample := 16;
   AudioFormat := 1;            // PCM
-  SR := longword(SampleRate);
   BlockAlign := NumChannels * (BitsPerSample div 8);
-  ByteRate := SR * BlockAlign;
-  DataBytes := longword(NumFrames) * BlockAlign;
+  // The RIFF size fields are 32 bits: 36 header bytes plus the data must fit.
+  if QWord(FrameCount) * BlockAlign + 36 > High(longword) then
+    raise Exception.Create('WriteWav16Header: the audio is too long for a WAV file ' +
+      '(more than 4 GiB of samples).');
+  ByteRate := SampleRate * BlockAlign;
+  DataBytes := FrameCount * BlockAlign;
   ChunkSize16 := 16;
   // RIFF chunk size = 4 ("WAVE") + (8 + 16) fmt + (8 + DataBytes) data.
   FileTail := 4 + (8 + 16) + (8 + DataBytes);
+  WriteTag('RIFF');
+  Stream.WriteBuffer(FileTail, 4);
+  WriteTag('WAVE');
+  WriteTag('fmt ');
+  Stream.WriteBuffer(ChunkSize16, 4);
+  Stream.WriteBuffer(AudioFormat, 2);
+  Stream.WriteBuffer(NumChannels, 2);
+  Stream.WriteBuffer(SampleRate, 4);
+  Stream.WriteBuffer(ByteRate, 4);
+  Stream.WriteBuffer(BlockAlign, 2);
+  Stream.WriteBuffer(BitsPerSample, 2);
+  WriteTag('data');
+  Stream.WriteBuffer(DataBytes, 4);
+end;
 
+procedure SaveVolumeToWav16(Samples: TNNetVolume; const FileName: string;
+  SampleRate: integer = 16000);
+var
+  FS: TFileStream;
+  NumFrames, i: integer;
+  NumFramesM1: integer;
+  Raw: array of smallint;
+  V: TNeuralFloat;
+  Scaled: double;
+begin
+  NumFrames := Samples.Size;
   SetLength(Raw, NumFrames);
   NumFramesM1 := NumFrames - 1;
   for i := 0 to NumFramesM1 do
@@ -827,21 +845,9 @@ begin
 
   FS := TFileStream.Create(FileName, fmCreate);
   try
-    WriteTag('RIFF');
-    WriteBytes(FileTail, 4);
-    WriteTag('WAVE');
-    WriteTag('fmt ');
-    WriteBytes(ChunkSize16, 4);
-    WriteBytes(AudioFormat, 2);
-    WriteBytes(NumChannels, 2);
-    WriteBytes(SR, 4);
-    WriteBytes(ByteRate, 4);
-    WriteBytes(BlockAlign, 2);
-    WriteBytes(BitsPerSample, 2);
-    WriteTag('data');
-    WriteBytes(DataBytes, 4);
+    WriteWav16Header(FS, 1, longword(SampleRate), longword(NumFrames));
     if NumFrames > 0 then
-      WriteBytes(Raw[0], NumFrames * 2);
+      FS.WriteBuffer(Raw[0], NumFrames * 2);
   finally
     FS.Free;
   end;

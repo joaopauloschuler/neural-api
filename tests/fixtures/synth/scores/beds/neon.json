@@ -1,0 +1,227 @@
+{
+  "version": 1,
+  "title": "Neon (template)",
+  "description": "Synthwave bed in F# minor at 116 BPM - saw strings, octave analog bass, square-pluck arpeggio, gated snare.",
+  "key": "F# minor",
+  "tempo": 116,
+  "seed": 1,
+  "bars": 24,
+  "chord_bars": 2,
+  "progression": [
+    {
+      "chord": "F#m(add9)",
+      "notes": [
+        "F#2",
+        "F#3",
+        "A3",
+        "C#4",
+        "G#4"
+      ],
+      "bass": "F#2"
+    },
+    {
+      "chord": "Dmaj7",
+      "notes": [
+        "D2",
+        "F#3",
+        "A3",
+        "C#4",
+        "D4"
+      ],
+      "bass": "D2"
+    },
+    {
+      "chord": "A(add9)",
+      "notes": [
+        "A2",
+        "E3",
+        "A3",
+        "B3",
+        "C#4"
+      ],
+      "bass": "A2"
+    },
+    {
+      "chord": "E6",
+      "notes": [
+        "E2",
+        "E3",
+        "G#3",
+        "B3",
+        "C#4"
+      ],
+      "bass": "E2"
+    },
+    {
+      "chord": "F#m7",
+      "notes": [
+        "F#2",
+        "E3",
+        "A3",
+        "C#4",
+        "E4"
+      ],
+      "bass": "F#2"
+    },
+    {
+      "chord": "Dmaj9",
+      "notes": [
+        "D2",
+        "E3",
+        "F#3",
+        "A3",
+        "C#4"
+      ],
+      "bass": "D2"
+    },
+    {
+      "chord": "Bm9",
+      "notes": [
+        "B2",
+        "F#3",
+        "A3",
+        "C#4",
+        "D4"
+      ],
+      "bass": "B2"
+    },
+    {
+      "chord": "C#7sus4",
+      "notes": [
+        "C#3",
+        "F#3",
+        "G#3",
+        "C#4",
+        "F#4"
+      ],
+      "bass": "C#2"
+    },
+    {
+      "chord": "F#m(add9)",
+      "notes": [
+        "F#2",
+        "F#3",
+        "A3",
+        "C#4",
+        "G#4"
+      ],
+      "bass": "F#2"
+    },
+    {
+      "chord": "Dmaj7(#11)",
+      "notes": [
+        "D2",
+        "F#3",
+        "G#3",
+        "A3",
+        "C#4"
+      ],
+      "bass": "D2"
+    },
+    {
+      "chord": "E(add9)",
+      "notes": [
+        "E2",
+        "E3",
+        "F#3",
+        "G#3",
+        "B3"
+      ],
+      "bass": "E2"
+    },
+    {
+      "chord": "C#",
+      "notes": [
+        "C#3",
+        "E#3",
+        "G#3",
+        "C#4",
+        "E#4"
+      ],
+      "bass": "C#2"
+    }
+  ],
+  "master": {
+    "lowpass": 4400
+  },
+  "tracks": {
+    "strings": {
+      "instrument": "saw_pad",
+      "play": "chords",
+      "settings": {
+        "tone": 1700,
+        "detune": 24,
+        "fade": 1.0
+      },
+      "duck": {
+        "to": "beat",
+        "depth": 0.3,
+        "release": 0.18
+      }
+    },
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 1500,
+        "air": 0.3,
+        "swell": 12,
+        "sub": 0.55
+      },
+      "volume": -9.5,
+      "duck": {
+        "to": "beat",
+        "depth": 0.3,
+        "release": 0.18
+      }
+    },
+    "kick": {
+      "instrument": "kick",
+      "settings": {
+        "high": 95,
+        "low": 48,
+        "decay": 0.2,
+        "click": 0.06
+      },
+      "steps": "x... x... x... x..."
+    },
+    "snare": {
+      "instrument": "gated_snare",
+      "steps": "....x.......x..."
+    },
+    "hat": {
+      "instrument": "hat",
+      "settings": {
+        "decay": 0.018,
+        "tone": 6000
+      },
+      "steps": "ooxo ooxo ooxo ooxo",
+      "volume": -1.6,
+      "spread": 0.3
+    },
+    "bass": {
+      "instrument": "analog_bass",
+      "octave": 2,
+      "steps": "1 8 1 8 1 8 1 8",
+      "accent": "2",
+      "volume": -2.9,
+      "settings": {
+        "ring": 0
+      }
+    },
+    "arp": {
+      "instrument": "square_pluck",
+      "volume": 2.5,
+      "spread": 0.3,
+      "settings": {
+        "decay": 0.09,
+        "tone": 2200,
+        "ring": 0.12
+      },
+      "steps": [
+        "v2' v3'? v4'? v2' v3'? v5'? v2' v3'? v4' v2'? v3'? v5' v4'? v3'? v2' v3'?",
+        "v5' v4'? v3'? v5' v4'? v2'? v5' v4'? v3' v5'? v4'? v2' v3'? v4'? v5' v4'?"
+      ]
+    }
+  }
+}

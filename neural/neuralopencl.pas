@@ -227,6 +227,9 @@ type
     function CreateContext(): cl_context;
     function CreateCommandQueue(): cl_command_queue;
     function CreateBuffer(flags: cl_mem_flags; size: csize_t; ptr: Pointer = nil): cl_mem; overload;
+    // CreateBuffer for an allocation the caller falls back from (nil): printed
+    // the same, not counted in OpenCLFailureCount.
+    function TryCreateBuffer(flags: cl_mem_flags; size: csize_t; ptr: Pointer = nil): cl_mem;
     function MapBuffer(buffer: cl_mem; cb: csize_t; map_flags: cl_map_flags; blocking: cl_bool = CL_TRUE): Pointer; overload;
     function MapHostInputBuffer(buffer: cl_mem; cb: csize_t): Pointer; overload;
     function UnmapMemObject(buffer: cl_mem; mapped_ptr: Pointer): cl_int;
@@ -1061,6 +1064,10 @@ procedure AddOpenCLTransferDelta(var Total: TOpenCLTransferCounts;
   const After, Before: TOpenCLTransferCounts);
 // OpenCLProcessTransfers read field by field with NeuralAtomicRead64.
 function OpenCLProcessTransferTotals(): TOpenCLTransferCounts;
+
+/// Failed TEasyOpenCL calls in this process (launches, buffers, transfers,
+/// clFinish): still only printed; compare two reads to see a failure between.
+function OpenCLFailureCount(): integer;
 
 /// clBuildProgram calls made by TEasyOpenCL.CompileProgram in this process, and
 /// the compiles it served from the process program cache instead.
@@ -2379,6 +2386,22 @@ var
   // The TEasyOpenCL instances that hold a ring of stored events.
   vOpenCLProfiledQueueOwners: TList = nil;
 
+var
+  // Failed calls counted by CountOpenCLFailure (OpenCLFailureCount).
+  vOpenCLFailureCount: longint = 0;
+
+function OpenCLFailureCount(): integer;
+begin
+  Result := {$IFDEF FPC}InterLockedExchangeAdd{$ELSE}AtomicIncrement{$ENDIF}(
+    vOpenCLFailureCount, 0);
+end;
+
+procedure CountOpenCLFailure();
+begin
+  {$IFDEF FPC}InterLockedIncrement{$ELSE}AtomicIncrement{$ENDIF}(
+    vOpenCLFailureCount);
+end;
+
 function OpenCLEventProfiling(): boolean;
 begin
   if not vOpenCLEventProfilingLoaded then
@@ -2994,7 +3017,8 @@ begin
   FUpsampleFoldWeightsKernel :=
     FDotProductKernel.CreateKernel('cai_conv_upsample_fold_weights');
   if not Assigned(FUpsampleFoldWeightsKernel) then exit;
-  FUpsampleFoldBuffer := FDotProductKernel.CreateBuffer(CL_MEM_READ_WRITE,
+  // Without it the conv runs unfolded.
+  FUpsampleFoldBuffer := FDotProductKernel.TryCreateBuffer(CL_MEM_READ_WRITE,
     csize_t(FNumAs) * (FSize div 9) * 16 * csNeuralFloatSize);
   if not Assigned(FUpsampleFoldBuffer) then
   begin
@@ -3285,7 +3309,9 @@ begin
   if (FPartialBuffer = nil) or (NeededPartial > FCapPartial) then
   begin
     if Assigned(FPartialBuffer) then clReleaseMemObject(FPartialBuffer);
-    FPartialBuffer := FDotProductKernel.CreateBuffer(NeededPartial);
+    // Without it the int8 path runs single-pass (int4 counts it below).
+    FPartialBuffer := FDotProductKernel.TryCreateBuffer(CL_MEM_READ_WRITE,
+      NeededPartial);
     FCapPartial := NeededPartial;
   end;
   Result := Assigned(FPartialBuffer);
@@ -3646,6 +3672,7 @@ begin
   // Int4 has no single-pass kernel: its pass 1 runs with KSplits = 1 instead.
   if FInt4Ready and (not PrepareSplitK(Splits)) then
   begin
+    CountOpenCLFailure();
     ErrorProc('Error: TDotProductSharedKernel.ComputeResidentCodes - ' +
       'the device rejected cai_dot_product_int4_splitk.');
     exit;
@@ -4739,6 +4766,12 @@ begin
 end;
 
 function TEasyOpenCL.CreateBuffer(flags: cl_mem_flags; size: csize_t; ptr: Pointer = nil): cl_mem;
+begin
+  Result := TryCreateBuffer(flags, size, ptr);
+  if Result = nil then CountOpenCLFailure();
+end;
+
+function TEasyOpenCL.TryCreateBuffer(flags: cl_mem_flags; size: csize_t; ptr: Pointer = nil): cl_mem;
 var
   err: integer; // error code returned from api calls
 begin
@@ -4748,6 +4781,8 @@ begin
   if (err <> CL_SUCCESS) or (Result = nil) then
   begin
     FErrorProc('clCreateBuffer :'+ IntToStr(err)+ ' Size:'+ IntToStr(size)+' bytes.');
+    if Assigned(Result) then clReleaseMemObject(Result);
+    Result := nil;
   end;
 end;
 
@@ -4762,6 +4797,7 @@ begin
     {num_events=}0, {events_list=}nil, {event=}nil, {$IFDEF FPC}err{$ELSE}@err{$ENDIF});
   if (err <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     FErrorProc('clEnqueueMapBuffer :'+ IntToStr(err)+ ' Size:'+ IntToStr(cb)+' bytes.');
   end;
 end;
@@ -4776,6 +4812,7 @@ begin
   Result := clEnqueueUnmapMemObject(FCommands, buffer, mapped_ptr, {num_events=}0, {events_list=}nil, {event=}nil);
   if (Result <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     FErrorProc('UnmapMemObject :'+ IntToStr(Result)+'.');
   end;
 end;
@@ -4843,6 +4880,7 @@ begin
       FQueueOwner.FUploadsEnqueued);
   if (Result <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     FErrorProc('clEnqueueWriteBuffer :'+ IntToStr(Result)+ ' Size:'+ IntToStr(cb)+' bytes.');
   end;
 end;
@@ -4858,6 +4896,7 @@ begin
     MarkUploadsCompleted(UploadCount);
   if (Result <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     if (Result = CL_OUT_OF_RESOURCES)
     then FErrorProc('ERROR: Out of computing resources - probably out of memory.')
     else FErrorProc('ERROR: Failed to read output array: ' + IntToStr(Result));
@@ -4873,6 +4912,7 @@ begin
       FQueueOwner.FUploadsEnqueued);
   if (Result <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     FErrorProc('ERROR: Failed to write buffer slice: ' + IntToStr(Result) +
       ' Offset:' + IntToStr(offsetBytes) + ' Size:' + IntToStr(cb) + ' bytes.');
   end;
@@ -4889,6 +4929,7 @@ begin
     MarkUploadsCompleted(UploadCount);
   if (Result <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     FErrorProc('ERROR: Failed to read buffer slice: ' + IntToStr(Result) +
       ' Offset:' + IntToStr(offsetBytes) + ' Size:' + IntToStr(cb) + ' bytes.');
   end;
@@ -4901,6 +4942,7 @@ begin
     dstOffsetBytes, cb, 0, nil, nil);
   if (Result <> CL_SUCCESS) then
   begin
+    CountOpenCLFailure();
     FErrorProc('ERROR: Failed to copy buffer: ' + IntToStr(Result) +
       ' Size:' + IntToStr(cb) + ' bytes.');
   end;
@@ -5175,6 +5217,7 @@ begin
     if (Result = CL_SUCCESS) and Assigned(LaunchEvent) then
       FQueueOwner.StoreProfiledLaunch(pKernel, LaunchEvent);
   end;
+  if Result <> CL_SUCCESS then CountOpenCLFailure();
 end;
 
 // The kernel is retained with its event: a layer may release its kernel
@@ -5435,7 +5478,8 @@ begin
   if (Owner.FQueueScratch = nil) or (pBytes > Owner.FQueueScratchBytes) then
   begin
     if Assigned(Owner.FQueueScratch) then clReleaseMemObject(Owner.FQueueScratch);
-    Owner.FQueueScratch := Owner.CreateBuffer(pBytes);
+    // nil: the split-K caller falls back; a copy into it fails and counts.
+    Owner.FQueueScratch := Owner.TryCreateBuffer(CL_MEM_READ_WRITE, pBytes);
     if Assigned(Owner.FQueueScratch)
       then Owner.FQueueScratchBytes := pBytes
       else Owner.FQueueScratchBytes := 0;
@@ -5471,6 +5515,7 @@ begin
     FMessageProc('clFinish OK!')
   else
   begin
+    CountOpenCLFailure();
     if Result = CL_INVALID_COMMAND_QUEUE
     then FErrorProc('ERROR while running OpenCL code.')
     else FErrorProc('Error at clFinish:' + IntToStr(Result));

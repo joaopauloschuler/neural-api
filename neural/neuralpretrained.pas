@@ -541,6 +541,11 @@ uses
 
 type
   EPretrainedImportError = class(Exception);
+  // An OpenCL call failed while a pipeline computed (OpenCLFailureCount rose):
+  // its result is not delivered.
+  ENeuralOpenCLFailure = class(Exception);
+  // TNNetKokoro.SynthesizeText: the text gives no phonemes (no words to speak).
+  EKokoroNoWords = class(EPretrainedImportError);
 
   TGPT2Config = record
     NLayers: integer;    // number of transformer blocks (n_layer)
@@ -3911,6 +3916,17 @@ procedure BuildWhisperFromSafeTensors(const FileName: string;
   DecSeqLen: integer; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
+// The decode prologue: decoder_start_token_id, then <|LanguageCode|> ('' =
+// none), <|transcribe|> and <|notimestamps|>, each only when Tokenizer has it.
+function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
+  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+
+// Greedy argmax decode of one window: EncoderStates into DecoderNet's second
+// input, then steps from Prologue to EOS or the decoder's width; no prologue, no EOS.
+function DecodeWhisperGreedy(DecoderNet: TNNet; EncoderStates: TNNetVolume;
+  const Prologue: array of integer; const Config: TWhisperConfig;
+  Parallel: boolean = false): TNeuralIntegerArray;
+
 // -------------------- WHISPER WORD-LEVEL TIMESTAMPS -----------------------
 // Port of openai-whisper / transformers `return_timestamps="word"` (the
 // find_alignment / dynamic-time-warp path). After a greedy decode of one
@@ -4656,7 +4672,10 @@ type
     // Inverse: RVQ-decodes Codes (UseQuantizers stages, <=0 = all) and runs
     // the conv decoder, writing the reconstructed mono waveform to Waveform.
     procedure DecodeCodesToAudio(const Codes: TNNetIntArr2D;
-      out Waveform: TNeuralFloatDynArr; UseQuantizers: integer = 0);
+      out Waveform: TNeuralFloatDynArr; UseQuantizers: integer = 0); overload;
+    // Same, writing the waveform to Audio resized to (samples, 1, 1).
+    procedure DecodeCodesToAudio(const Codes: TNNetIntArr2D;
+      Audio: TNNetVolume; UseQuantizers: integer = 0); overload;
     // Convenience full round trip waveform -> codes -> waveform.
     procedure Reconstruct(const Waveform: array of TNeuralFloat;
       out ReconOut: TNeuralFloatDynArr);
@@ -4670,6 +4689,12 @@ type
 function ReadEnCodecConfigFromJSONFile(const FileName: string): TEnCodecConfig;
 
 function EnCodecConfigToString(const Config: TEnCodecConfig): string;
+
+// Samples per EnCodec frame: the product of upsampling_ratios.
+function EnCodecHopLength(const Config: TEnCodecConfig): integer;
+// EnCodec frames covering Seconds of audio, at least 1.
+function EnCodecFrameCountForSeconds(const Config: TEnCodecConfig;
+  Seconds: TNeuralFloat): integer;
 
 {$IFDEF OpenCL}
 // OPT-IN OpenCL offload for the channel-major conv1d inner loops of the
@@ -5383,6 +5408,8 @@ const
   // Phonemes per chunk in kokoro KPipeline (max_position_embeddings 512 minus
   // the two wrapping 0s; the voice packs have 510 rows).
   KokoroMaxChunkPhonemes = 510;
+  // TNNetKokoro.Synthesize: stage A, stage B, the stage C decoder, the generator.
+  KokoroSynthesisStageCount = 4;
   // Generator.m_source (SourceModuleHnNSF): sine_amp, add_noise_std and
   // voiced_threshod as the kokoro package hard-codes them.
   KokoroHarmonicSineAmp = 0.1;
@@ -5565,6 +5592,14 @@ type
   // that checkpoint while a plain stage runs (Values is reused after).
   TKokoroPlainCheckpointProc = procedure(const CheckpointName: string;
     Values: TNNetVolume) of object;
+
+  // Fired by TNNetKokoro.SynthesizeText before chunk ChunkIndex (0-based) of
+  // ChunkCount; an exception raised here ends the call, the model stays usable.
+  TKokoroChunkEvent = procedure(ChunkIndex, ChunkCount: integer) of object;
+
+  // Fired by TNNetKokoro.Synthesize after stage StageIndex (1-based) of
+  // KokoroSynthesisStageCount; an exception ends the call, the model stays usable.
+  TKokoroStageEvent = procedure(StageIndex, StageCount: integer) of object;
 
   // Base of the plain-code Kokoro stages: the OnCheckpoint hook.
   TKokoroPlainStage = class
@@ -5790,6 +5825,8 @@ type
     // English G2P of the last text call (its accent) and its dictionary folder.
     FEnglishG2P: TNeuralEnglishG2P;
     FEnglishDictionaryDir: string;
+    FOnChunk: TKokoroChunkEvent;
+    FOnStage: TKokoroStageEvent;
     {$IFDEF OpenCL}
     // Set when the stage-A owner is armed in the OpenCL context.
     FStageAOwnerOnOpenCL: boolean;
@@ -5893,6 +5930,10 @@ type
       write SetEnglishDictionaryDir;
     // nil until the first text call.
     property EnglishG2P: TNeuralEnglishG2P read FEnglishG2P;
+    // Called by SynthesizeText before each chunk (progress, cancel).
+    property OnChunk: TKokoroChunkEvent read FOnChunk write FOnChunk;
+    // Called by Synthesize after stages A, B and the C decoder (progress, cancel).
+    property OnStage: TKokoroStageEvent read FOnStage write FOnStage;
     property StageAFrontOwner: TNNet read FStageAFrontOwner;
     property StageABlockOwner: TNNet read FStageABlockOwner;
     property StageATailOwner: TNNet read FStageATailOwner;
@@ -6147,6 +6188,10 @@ type
     HasMaxLength: boolean;  MaxLength: integer;       // max_length
   end;
 
+  // Fired by TMusicGenModel after decode step StepIndex (0-based) of StepCount.
+  // An exception raised here ends the generation; the model stays usable.
+  TMusicGenStepEvent = procedure(StepIndex, StepCount: integer) of object;
+
   { TMusicGenModel }
   // Holds the imported MusicGen decoder: the K embedding tables, the
   // sinusoidal position table, enc_to_dec_proj, and the transformer-block
@@ -6175,6 +6220,7 @@ type
     // TNNetVolume.Create.
     FInEmb: TNNetVolume;
     FDecSeqLen, FEncSeqLen: integer;
+    FOnStep: TMusicGenStepEvent;
     {$IFDEF OpenCL}
     // OpenCL offload state. When FGpuEnabled the prefill decoder (FDecoder) is
     // already offloaded; the platform/device ids are retained so the lazily
@@ -6208,6 +6254,8 @@ type
     property Decoder: TNNet read FDecoder;
     property DecSeqLen: integer read FDecSeqLen;
     property EncSeqLen: integer read FEncSeqLen;
+    // Called by Generate, GenerateCFG and GenerateEx after every decode step.
+    property OnStep: TMusicGenStepEvent read FOnStep write FOnStep;
     {$IFDEF OpenCL}
     // Offloads the decoder conv/linear matmuls to the given OpenCL device. Must
     // be called AFTER the model is built (FDecoder assigned). Offloads the
@@ -8198,12 +8246,12 @@ procedure BuildClipFromSafeTensors(const FileName: string;
   TextSeqLen: integer = 0; pTrainable: boolean = true;
   const ConfigFileName: string = '');
 
-// CLIP TEXT tower alone from Reader ("text_model.*" or unprefixed): (SeqLen,1,1) ids -> per-token
-// features; '' projection: post-LN last_hidden_state. ExtraTokenRows: rows after the vocab.
+// CLIP TEXT tower from Reader ("text_model.*" or unprefixed): ids -> per-token features, post-LN
+// with '' projection; ExtraTokenRows: rows after the vocab; pQuantizeInt8: int8 built while loading.
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
-  ExtraTokenRows: TNNetVolume = nil): TNNet;
+  ExtraTokenRows: TNNetVolume = nil; pQuantizeInt8: boolean = false): TNNet;
 
 // Builds + loads the CLIP ViT VISION tower alone (the reusable half: a
 // plain pre-LN ViT with a class token). Prefix is the tensor-name prefix
@@ -12333,10 +12381,11 @@ function LatentGridYOf(const Config: TVaeDecoderConfig): integer; overload;
 // every weight layer borrows its weights and Reader may be nil.
 function BuildVaeDecoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeDecoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeDecoderFromSafeTensors(const FileName: string;
   out Config: TVaeDecoderConfig; pTrainable: boolean = true;
@@ -12373,6 +12422,11 @@ function BuildTinyVaeDecoderFromSafeTensors(const FileName: string;
   out Config: TTinyVaeDecoderConfig; pTrainable: boolean = true;
   const ConfigFileName: string = ''): TNNet;
 
+type
+  // Called after tile TileIndex (0-based) of TileCount is merged; an exception
+  // raised here ends the tiled run (the partial output is freed).
+  TNNetTileEvent = procedure(TileIndex, TileCount: integer) of object;
+
 // Runs Net (its TNNetInput is the tile) over Source in tiles stepping by tile -
 // 2*Pad - Overlap, dropping Pad on interior sides and feathering Overlap seams;
 // returns OutputLayer's (nil: the last layer's) tiled output. The net scales by
@@ -12380,7 +12434,8 @@ function BuildTinyVaeDecoderFromSafeTensors(const FileName: string;
 // of the coarser grid (input pixels when upscaling, output pixels when
 // downscaling), so every tile starts on a whole output pixel.
 function TiledNetCompute(Net: TNNet; Source: TNNetVolume;
-  Overlap, Pad: integer; OutputLayer: TNNetLayer = nil): TNNetVolume;
+  Overlap, Pad: integer; OutputLayer: TNNetLayer = nil;
+  OnTile: TNNetTileEvent = nil): TNNetVolume;
 
 // Net input side for an ImageSide image: the image padded to SizeMultiple when
 // Tile <= 0 or it fits one tile, else Tile + 2*TilePad, each rounded up.
@@ -12390,7 +12445,8 @@ function TiledNetInputSide(ImageSide, Tile, TilePad,
 // Reflect-pads Image right/bottom to a multiple of SizeMultiple (at least NN's
 // input), runs NN whole or tiled (TiledNetCompute), crops to Image x scale.
 function PaddedTiledNetCompute(NN: TNNet; Image: TNNetVolume;
-  SizeMultiple, TilePad, TileOverlap: integer): TNNetVolume;
+  SizeMultiple, TilePad, TileOverlap: integer;
+  OnTile: TNNetTileEvent = nil): TNNetVolume;
 
 // Tiled VAE decode (port of diffusers' AutoencoderKL.enable_vae_tiling +
 // tiled_decode). Decodes a LARGE latent volume in OVERLAPPING spatial tiles
@@ -12441,6 +12497,10 @@ function TiledVaeEncode(Encoder: TNNet; Image: TNNetVolume;
 // (0: one pass covers it), clamped to the shorter side; raises off ScaleFactor.
 function VaeTileCellsForGrid(TileSize, ScaleFactor, GridX, GridY: integer;
   const Owner: string): integer;
+// The tile after a failed VAE pass in TileCells tiles (0: one pass) over a
+// GridX x GridY latent: half the side, fitted; 0 when below MinTileCells.
+function HalvedVaeTileCells(TileCells, GridX, GridY,
+  MinTileCells: integer): integer;
 
 // ---------------------------------------------------------------------------
 // STABLE DIFFUSION UNet IMPORT (diffusers UNet2DConditionModel - the text-
@@ -12625,15 +12685,17 @@ type
   // B = LayersPerBlock runs both blocks whole. Empty for a 1-block UNet.
   TSDUNetDeepCacheLayout = array of TSDUNetDeepCacheSplit;
 
-// BuildSDUNet that also returns the DeepCache split of every branch; it raises
-// when a shallow layer would read a deep one.
+// BuildSDUNet also returning each branch's DeepCache split (raises if a shallow layer reads a deep
+// one); pShareHostOutputs: ShareHostOutputsByLiveness; pQuantizeInt8: int8 built while loading.
 function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   const Config: TSDUNetConfig; out DeepCacheLayout: TSDUNetDeepCacheLayout;
   pTrainable: boolean = true; pWithControl: boolean = false;
   pWithAdapter: boolean = false;
   IPAdapterReader: TNNetSafeTensorsReader = nil;
   pWeightOwner: TNNet = nil;
-  GLIGENReader: TNNetSafeTensorsReader = nil): TNNet; overload;
+  GLIGENReader: TNNetSafeTensorsReader = nil;
+  pShareHostOutputs: boolean = false;
+  pQuantizeInt8: boolean = false): TNNet; overload;
 
 // IPAdapterFile '' builds no IP-Adapter attention.
 function BuildSDUNetFromSafeTensorsEx(const FileName: string;
@@ -13183,6 +13245,10 @@ type
     FTextEncoderSeqLen, FTextEncoderClipSkip: integer;
     FUNetGridX, FUNetGridY, FUNetTextSeqLen: integer;
     FUNetWithControl, FUNetWithAdapter: boolean;
+    // The kept FUNet / FVaeDecoder / FVaeEncoder was armed with
+    // ShareOpenCLOutputsByLiveness.
+    FUNetSharesOpenCLOutputs, FVaeDecoderSharesOpenCLOutputs,
+      FVaeEncoderSharesOpenCLOutputs: boolean;
     FUNetIPAdapterFile, FUNetGLIGENFile: string;
     // During Denoise: the UNet's extra inputs, the conditioners that fill
     // them, and the step running (0-based) out of StepCount.
@@ -13222,6 +13288,11 @@ type
     FVaeGridX, FVaeGridY, FVaeEncoderGridX, FVaeEncoderGridY: integer;
     // Bumped whenever kept nets become stale (OpenCL, int8, unload).
     FComponentEpoch: integer;
+    // OpenCLFailureCount when last checked (CheckOpenCLFailures) or when the
+    // outermost BeginOpenCLWatch started; FOpenCLWatchDepth: open watches.
+    FOpenCLFailureMark, FOpenCLWatchDepth: integer;
+    // Running Denoise / inversion passes that hold the UNet from AcquireUNet.
+    FUNetHoldCount: integer;
     FConditioner: TStableDiffusionConditioner;
     // Runs Denoise when Conditioner is nil.
     FPlainConditioner: TStableDiffusionConditioner;
@@ -13240,8 +13311,15 @@ type
     FPanoramaTimestep: TNeuralFloat;
     // DecodeLatents tile side in pixels (0: one decode of the whole image).
     FVaeTileSize: integer;
+    FShareHostOutputs: boolean;
+    FHighResScale, FHighResStrength: double;
+    // During GenerateFromEmbeds: the pass running, the passes, the steps of
+    // all passes and of the passes before the running one.
+    FGeneratePassIndex, FGeneratePassCount: integer;
+    FGenerateStepCount, FGenerateStepOffset: integer;
     {$IFDEF OpenCL}
     FUseOpenCL: boolean;
+    FShareOpenCLOutputs: boolean;
     FOpenCLPlatform: cl_platform_id;
     FOpenCLDevice: cl_device_id;
     // Created by EnableOpenCLDevice.
@@ -13258,10 +13336,23 @@ type
     // and fires OnPhase.
     procedure DoPhase(Phase: TStableDiffusionPipelinePhase);
     procedure EndPhase();
+    // Raises ENeuralOpenCLFailure, naming Where, when an OpenCL call failed
+    // since the last check (TEasyOpenCL only prints it and carries on).
+    procedure CheckOpenCLFailures(const Where: string);
+    // Around every computing entry: the outermost one takes the failure mark,
+    // so a failure counted between runs does not fail the next one.
+    procedure BeginOpenCLWatch();
+    procedure EndOpenCLWatch();
+    // Frees the kept UNet and VAE nets of one size (their owners stay).
+    procedure ReleaseSizeBoundNets();
     // Zeroes the time and bytes of Phases in ImageStats.
     procedure ClearPhaseStats(Phases: array of TStableDiffusionPipelinePhase);
-    // Quantizes Net (QuantizeInt8) and arms OpenCL when EnableOpenCL asked.
-    procedure PrepareComponent(Net: TNNet; QuantizeInt8: boolean);
+    // Quantizes Net (QuantizeInt8) and arms OpenCL when EnableOpenCL asked, with
+    // TNNet.ShareOpenCLOutputsByLiveness := pShareOpenCLOutputs.
+    procedure PrepareComponent(Net: TNNet; QuantizeInt8: boolean;
+      pShareOpenCLOutputs: boolean = false);
+    // True when the pipeline runs on OpenCL and ShareOpenCLOutputs is on.
+    function IsOpenCLOutputSharingOn(): boolean;
     procedure SetUNetInt8(Value: boolean);
     procedure SetTextEncoderInt8(Value: boolean);
     // Latent grid of a Width x Height image; raises unless both sides are a
@@ -13270,6 +13361,19 @@ type
     // The VaeTileSize tile in latent cells for a GridX x GridY latent, 0 when
     // one VAE pass covers it; raises on a VaeTileSize off the VAE factor.
     function VaeTileCellsFor(GridX, GridY: integer): integer;
+    // GridX x GridY becomes the grid of the VAE net that runs it in TileCells
+    // tiles (0: one pass).
+    procedure VaeNetGridFor(TileCells: integer; var GridX, GridY: integer);
+    // After an OpenCL failure in a VAE pass in TileCells tiles: frees the kept
+    // nets (the UNet only when unheld) and halves TileCells; false: none left.
+    function FreeNetsAndHalveVaeTile(var TileCells: integer;
+      GridX, GridY: integer): boolean;
+    // One VAE decode / encode in TileCells tiles (0: one pass of the image).
+    procedure DecodeLatentsAtTileCells(Latents: TNNetVolume; GridX, GridY,
+      TileCells: integer; Image: TNNetVolume);
+    procedure EncodeVaeImageAtTileCells(VaeImage, Latents: TNNetVolume;
+      SampleNoise: TNNetVolume; ApplyScalingFactor: boolean; GridX, GridY,
+      TileCells: integer);
     function UNetStepConfig(GridX, GridY, TextSeqLen: integer): TSDUNetConfig;
     // The kept net of that shape, or a new one (kept when ComponentsLoaded)
     // after starting its load phase; ReleaseComponent ends its use.
@@ -13277,8 +13381,9 @@ type
     function AcquireUNet(GridX, GridY, TextSeqLen: integer;
       WithControl, WithAdapter: boolean; const IPAdapterFile,
       GLIGENFile: string; out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
-    function AcquireVaeDecoder(GridX, GridY: integer): TNNet;
-    function AcquireVaeEncoder(GridX, GridY: integer): TNNet;
+    // The VAE net for a GridX x GridY latent in TileCells tiles.
+    function AcquireVaeDecoder(GridX, GridY, TileCells: integer): TNNet;
+    function AcquireVaeEncoder(GridX, GridY, TileCells: integer): TNNet;
     // The UNet / VAE nets read from their weights file (WeightFileLoadCount);
     // pWeightOwner set: the net borrows its weights and nothing is read.
     function BuildUNet(GridX, GridY, TextSeqLen: integer; WithControl,
@@ -13294,6 +13399,7 @@ type
     // Zeroes the control / adapter inputs, then FPassConditioners fill them.
     procedure FillUNetInputs(Latents, Embeds: TNNetVolume;
       Timestep: TNeuralFloat; Inputs: TStableDiffusionPassInputs);
+    // Frees Net, or (kept) frees its shared activations (TNNet.ReleaseHostOutputs).
     procedure ReleaseComponent(Net: TNNet);
     procedure FreeKeptComponents();
     // Builds text_encoder/ once for every list; Embeds[i] := its hidden state
@@ -13371,6 +13477,23 @@ type
       StepCount: integer; Latents: TNNetVolume; IsInversion: boolean;
       Edit: TSDPromptToPromptEdit = nil; EditEmbeds: TNNetVolume = nil;
       EditLatents: TNNetVolume = nil; UncondEmbeds: TNNetVolumeList = nil);
+    // The schedule RunSteps walks for StepCount steps of StepConditioner (its
+    // image start and strength); returns the steps it runs (PNDM: one more).
+    function PlanSteps(StepCount: integer; IsInversion: boolean;
+      StepConditioner: TStableDiffusionConditioner;
+      out UseSigmaSchedule: boolean; out Schedule: TNeuralIntegerArray;
+      out SigmaSchedule: TNNetSigmaSchedule): integer;
+    // Between the passes of a highres fix: Image := the decode of Latents in
+    // truncated bytes, PIL Lanczos to the highres size; Latents := noise of Seed + 1.
+    procedure StartHighResPass(Latents: TNNetVolume; Width, Height,
+      HighResWidth, HighResHeight: integer; Seed: cardinal; Image: TNNetVolume);
+    // Frees the kept VAE encoder net (its weights stay in FVaeEncoderOwner).
+    procedure ReleaseVaeEncoder();
+    // Values in the largest activation of the VAE nets for a GridX x GridY
+    // latent: per resolution level, its widest channel count times its area.
+    function VaeLargestLayerSize(GridX, GridY: integer): int64;
+    procedure SetHighResScale(Value: double);
+    procedure SetHighResStrength(Value: double);
     // Plans FPanoramaWindows / FPanoramaPixelWindows over a Width x Height
     // image (both nil when the panorama window is off).
     procedure PlanPanorama(Width, Height: integer);
@@ -13391,6 +13514,10 @@ type
     // Description saying why, when none exists ("platform / device" otherwise).
     function EnableOpenCLDevice(PlatformIndex, DeviceIndex: integer;
       out Description: string): boolean;
+    // TNNet.ShareOpenCLOutputsByLiveness on the UNet (not with DeepCache) and VAE nets;
+    // true unless NEURAL_OPENCL_SHARE_OUTPUTS=0. A kept net armed otherwise is rebuilt.
+    property ShareOpenCLOutputs: boolean read FShareOpenCLOutputs
+      write FShareOpenCLOutputs;
     {$ENDIF}
     // Builds the text encoder, the UNet and the VAE decoder for Width x Height
     // (< 1: DefaultImageSize) and keeps them for every later call.
@@ -13508,9 +13635,17 @@ type
     // true. Else false and Window is untouched.
     function PanoramaWindowOf(Canvas, Window: TNNetVolume): boolean;
     // Denoise + DecodeLatents; InitialLatents (noise) = nil draws it from Seed.
+    // HighResScale > 1 adds the highres pass: Image is then HighResSizeFor's size.
     procedure GenerateFromEmbeds(PromptEmbeds: TNNetVolume; Width, Height,
       StepCount: integer; Seed: cardinal; Image: TNNetVolume;
       InitialLatents: TNNetVolume = nil; UncondEmbeds: TNNetVolumeList = nil);
+    // The image size GenerateFromEmbeds makes for Width x Height: each side
+    // times HighResScale, rounded to a multiple of VaeScaleFactor.
+    procedure HighResSizeFor(Width, Height: integer; out HighResWidth,
+      HighResHeight: integer);
+    // The steps (OnStep events) of a highres run's second pass for StepCount,
+    // at HighResStrength with the current sampler, whatever HighResScale is.
+    function HighResPassStepCount(StepCount: integer): integer;
     // Encodes Prompt (and the negative prompt, in the same text encoder load).
     procedure Generate(const Prompt: string; Width, Height, StepCount: integer;
       Seed: cardinal; Image: TNNetVolume);
@@ -13561,6 +13696,9 @@ type
     // unet sample_size * VaeScaleFactor (512 for SD 1.5, 768 for SD 2.1).
     property DefaultImageSize: integer read GetDefaultImageSize;
     property ComponentsLoaded: boolean read FKeepComponents;
+    // The kept VAE nets (test hook); nil when none is kept.
+    property LoadedVaeDecoder: TNNet read FVaeDecoder;
+    property LoadedVaeEncoder: TNNet read FVaeEncoder;
     property ImageStats: TStableDiffusionImageStats read FImageStats;
     // int8 weights (TNNet.QuantizeWeightsInt8) for the UNet / the text
     // encoder built from now on; a kept net of a changed one is rebuilt.
@@ -13632,8 +13770,26 @@ type
     // this many pixels run TiledVaeDecode / TiledVaeEncode on square tiles of
     // this side (clamped to the shorter image side; a multiple of
     // VaeScaleFactor), overlap 0.25 as diffusers enable_vae_tiling. 0
-    // (default): one decode / encode.
+    // (default): one decode / encode. A counted OpenCL failure in a VAE pass
+    // retries it in smaller tiles (HalvedVaeTileCells); VaeTileSize stays.
     property VaeTileSize: integer read FVaeTileSize write FVaeTileSize;
+    // TNNet.ShareHostOutputsByLiveness on the UNet (not with DeepCache) and the
+    // VAE nets; true unless NEURAL_SHARE_HOST_OUTPUTS=0. Read at each use.
+    property ShareHostOutputs: boolean read FShareHostOutputs
+      write FShareHostOutputs;
+    // Highres fix of GenerateFromEmbeds, 1..4 (1, default: off): decode, PIL
+    // Lanczos to HighResSizeFor, then img2img; ImageStats adds both passes.
+    property HighResScale: double read FHighResScale write SetHighResScale;
+    // The img2img strength of that pass, (0, 1] (default 0.5): it runs the
+    // last Trunc(StepCount * HighResStrength) of StepCount steps.
+    property HighResStrength: double read FHighResStrength
+      write SetHighResStrength;
+    // For OnStep in GenerateFromEmbeds (else 0, 1, 0, 0): the pass (1: highres),
+    // passes, steps of all (0 with a Conditioner) and of the earlier passes.
+    property GeneratePassIndex: integer read FGeneratePassIndex;
+    property GeneratePassCount: integer read FGeneratePassCount;
+    property GenerateStepCount: integer read FGenerateStepCount;
+    property GenerateStepOffset: integer read FGenerateStepOffset;
   end;
 
 // A1111 / lpw_stable_diffusion parse_prompt_attention: "(a:1.3)", "(a)" x 1.1,
@@ -13847,9 +14003,11 @@ procedure DiffusersDepthToLatentGrid(Depth: TNNetVolume; GridX, GridY: integer;
 // IC-Light's img2img step count: int(round(StepCount / Strength)), so that
 // about StepCount steps run at Strength.
 function ICLightStepCount(StepCount: integer; Strength: double): integer;
-// IC-Light's highres side: int(round(Side * Scale / Multiple)) * Multiple.
-function ICLightHighResSide(Side: integer; Scale: double;
-  Multiple: integer): integer;
+// A highres pass side (IC-Light's rounding): int(round(Side * Scale /
+// Multiple)) * Multiple; raises below Multiple.
+function HighResSide(Side: integer; Scale: double; Multiple: integer): integer;
+// Raises "<Context> X is outside (0, 1]." unless 0 < Value <= 1.
+procedure CheckDenoiseStrength(const Context: string; Value: double);
 
 type
   // diffusers StableDiffusionControlNetPipeline: a ControlNetModel folder
@@ -13955,6 +14113,8 @@ type
     // From BeginDenoise: encodes VaeImage, the image ResizeSourceImage made,
     // into FImageLatents (see there) and any other per-run inputs.
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); virtual; abstract;
+    // True: BeginDenoise neither resizes nor encodes an image (base: false).
+    function HasImageLatents(): boolean; virtual;
     // Noise := standard-normal (SizeX, SizeY, Depth) unless IsSupplied, when
     // it must already hold that many values.
     procedure PrepareUnitNoise(Noise: TNNetVolume; IsSupplied: boolean;
@@ -13986,6 +14146,9 @@ type
     FImageSampleNoise: TNNetVolume;
     FHasSampleNoise: boolean;
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+    // True when BeginDenoise prepares the sample noise (base: unless
+    // HasImageLatents); false draws nothing from the global RNG.
+    function DrawsSampleNoise(): boolean; virtual;
   public
     constructor Create();
     destructor Destroy(); override;
@@ -14005,8 +14168,11 @@ type
     FStrength: double;
     // Scratch: the image latents at one step's noise level.
     FNoisedImageLatents: TNNetVolume;
+    // SetImageLatents' latents (empty: encode the image).
+    FGivenImageLatents: TNNetVolume;
     procedure SetStrength(Value: double);
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+    function HasImageLatents(): boolean; override;
     // Where Mask is 0, Latents := the image latents noised by the run's unit
     // noise to SqrtAb, SqrtOneMinusAb (InpaintBlend); 1 keeps Latents.
     procedure BlendNoisedImageLatents(Latents, Mask: TNNetVolume;
@@ -14020,6 +14186,9 @@ type
     function StartsFromImage(): boolean; override;
     procedure NoiseImageLatents(Latents: TNNetVolume;
       SqrtAb, SqrtOneMinusAb: TNeuralFloat); override;
+    // Plain img2img only: start from these VAE latents (grid, latent channels)
+    // instead of encoding an image; nil clears.
+    procedure SetImageLatents(Latents: TNNetVolume);
     // diffusers strength in (0, 1]; 1 still starts from the noised image.
     property Strength: double read FStrength write SetStrength;
   end;
@@ -14136,6 +14305,8 @@ type
     // The foreground on gray 127 by its matte, resize_and_center_crop, / 127 - 1.
     procedure ResizeSourceImage(Latents, VaeImage: TNNetVolume); override;
     procedure EncodeImage(VaeImage, Latents: TNNetVolume); override;
+    // False: EncodeImage takes the latent mean, so no sample noise is drawn.
+    function DrawsSampleNoise(): boolean; override;
   public
     constructor Create();
     destructor Destroy(); override;
@@ -14153,10 +14324,6 @@ type
       Image: TNNetVolume; Width, Height: integer);
     function AcceptsUNetInChannels(InChannels,
       LatentChannels: integer): boolean; override;
-    // Zero-fills the inherited sample noise so BeginDenoise draws none from the
-    // global RNG; EncodeImage never reads it, so SetSampleNoise has no effect.
-    procedure BeginDenoise(Pipeline: TStableDiffusionPipeline;
-      Latents: TNNetVolume; TextSeqLen: integer); override;
     // Strength (default 0.9) when StartsFromImage, else 1.
     function DenoiseStrength(): double; override;
     // True with init latents or a light direction.
@@ -14178,7 +14345,7 @@ type
     // SetInitLatents / EncodeInitImage's latents; empty when cleared.
     property InitLatents: TNNetVolume read FInitLatents;
     // highres_scale (1.5; <= 0 skips the pass): each side becomes
-    // ICLightHighResSide(side, HighResScale, HighResMultiple).
+    // HighResSide(side, HighResScale, HighResMultiple).
     property HighResScale: double read FHighResScale write FHighResScale;
     // highres_denoise (0.5), the strength of the highres pass.
     property HighResStrength: double read FHighResStrength
@@ -17866,6 +18033,14 @@ function BuildRVMFromSafeTensors(const FileName: string;
   out Config: TRVMConfig; pTrainable: boolean = true;
   const pRefiner: string = ''; pSegmentationPass: boolean = false): TNNet;
 
+// The RVM README "portrait" ratio: 1 up to 512 px on the longest side, else
+// 480 / longest side (0.375 at 1280x720, 0.25 at 1920x1080).
+function RVMDefaultDownsampleRatio(FrameWidth, FrameHeight: integer): double;
+// The low-resolution frame BuildRVM runs the backbone at: floor(size * ratio),
+// as torch interpolate(scale_factor); a side may come out 0 (BuildRVM refuses).
+procedure RVMDownsampledSize(FrameWidth, FrameHeight: integer;
+  DownsampleRatio: double; out LowWidth, LowHeight: integer);
+
 type
   // Per-frame driver of a BuildRVM net: copies the four GRU outputs back into
   // the state inputs after each frame, so consecutive Step calls are a video.
@@ -19146,6 +19321,22 @@ begin
   raise EPretrainedImportError.Create(Msg);
 end;
 
+// The default of the importers' ShareHostOutputs: true unless the environment
+// sets NEURAL_SHARE_HOST_OUTPUTS=0.
+function DefaultShareHostOutputs(): boolean;
+begin
+  Result := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+end;
+
+{$IFDEF OpenCL}
+// The default of the pipelines' ShareOpenCLOutputs: true unless the environment
+// sets NEURAL_OPENCL_SHARE_OUTPUTS=0.
+function DefaultShareOpenCLOutputs(): boolean;
+begin
+  Result := GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+end;
+{$ENDIF}
+
 // Loads the text file FileName into JsonText; a Git LFS pointer file raises
 // EPretrainedImportError instead.
 procedure LoadImportJSONText(JsonText: TStrings; const FileName: string);
@@ -19387,6 +19578,16 @@ begin
   else if (Layer is TNNetEmbedding) and
      TNNetEmbedding(Layer).WeightsQuantizedInt8 then
     TNNetEmbedding(Layer).DequantizeWeightsInt8();
+end;
+
+// Raises when int8 weights are asked for a trainable net: an int8 layer
+// cannot backpropagate.
+procedure CheckInt8BuildInferenceOnly(pTrainable, pQuantizeInt8: boolean;
+  const ImportName: string);
+begin
+  if pTrainable and pQuantizeInt8 then
+    ImportError(ImportName + ': int8 weights (pQuantizeInt8) need an ' +
+      'inference-only net (pTrainable false).');
 end;
 
 // Writes the constant 1x1 conv Out[o] = sum_c Coefs[o * InCh + c] * In[c] +
@@ -41373,6 +41574,7 @@ begin
           Delayed[k_i][t] := best;
         end;
       end;
+      if Assigned(FOnStep) then FOnStep(step, Steps);
     end;
     // Undelay: code (row k, frame f) lives at delayed column f + Off + 1
     // (column 0 is the shared BOS prompt), Off = k div Chan.
@@ -41600,6 +41802,7 @@ begin
             Delayed[k_i][t] := SelectToken(GuidedLogits, base);
           end;
         end;
+        if Assigned(FOnStep) then FOnStep(step, Steps);
       end;
 
       if StepCount > 0 then
@@ -41689,6 +41892,7 @@ begin
             Delayed[k_i][t] := SelectToken(StepLogits, base);
           end;
         end;
+        if Assigned(FOnStep) then FOnStep(step, Steps);
       end;
       if StepCount > 0 then
         WriteLn('[decode] summary: ', StepCount, ' steps, ',
@@ -41809,6 +42013,7 @@ begin
           Delayed[k_i][t] := vbest;
         end;
       end;
+      if Assigned(FOnStep) then FOnStep(step, Steps);
     end;
     if StepCount > 0 then
       WriteLn('[decode] summary: ', StepCount, ' steps, ',
@@ -46555,6 +46760,67 @@ begin
     DecoderNet, DecSeqLen, pTrainable);
 end;
 
+function WhisperPrologue(Tokenizer: TNeuralHFTokenizer;
+  const Config: TWhisperConfig; const LanguageCode: string): TNeuralIntegerArray;
+
+  procedure TryAppendSpecial(const Token: string);
+  var
+    Id: integer;
+  begin
+    Id := Tokenizer.TokenToId(Token);
+    if Id < 0 then exit;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := Id;
+  end;
+
+begin
+  SetLength(Result, 1);
+  Result[0] := Config.DecoderStartTokenId;
+  if LanguageCode <> '' then TryAppendSpecial('<|' + LanguageCode + '|>');
+  TryAppendSpecial('<|transcribe|>');
+  TryAppendSpecial('<|notimestamps|>');
+end;
+
+function DecodeWhisperGreedy(DecoderNet: TNNet; EncoderStates: TNNetVolume;
+  const Prologue: array of integer; const Config: TWhisperConfig;
+  Parallel: boolean): TNeuralIntegerArray;
+var
+  DecToks, Logits: TNNetVolume;
+  DecSeqLen, CurLen, PosCnt, BestId, GeneratedCount: integer;
+begin
+  SetLength(Result, 0);
+  DecSeqLen := DecoderNet.GetFirstLayer().Output.Size;
+  // The encoder states are constant across decode steps: copied ONCE, also
+  // when nothing is decoded (callers read the decoder after this call).
+  T5EncoderStatesInput(DecoderNet).Output.Copy(EncoderStates);
+  if Length(Prologue) >= DecSeqLen then exit;
+  Logits := DecoderNet.GetLastLayer().Output;
+  DecToks := TNNetVolume.Create(DecSeqLen, 1, 1);
+  try
+    // Each step re-runs the full decoder on the growing prefix; unused
+    // positions hold the start id, which the causal mask hides from the rows read.
+    CurLen := Length(Prologue);
+    for PosCnt := 0 to DecSeqLen - 1 do
+      if PosCnt < CurLen then DecToks.FData[PosCnt] := Prologue[PosCnt]
+      else DecToks.FData[PosCnt] := Config.DecoderStartTokenId;
+    SetLength(Result, DecSeqLen - CurLen);
+    GeneratedCount := 0;
+    while CurLen < DecSeqLen do
+    begin
+      DecoderNet.Compute(DecToks, 0, Parallel);
+      BestId := Logits.GetClassOnPixel(CurLen - 1, 0);
+      if BestId = Config.EosTokenId then break;
+      Result[GeneratedCount] := BestId;
+      Inc(GeneratedCount);
+      DecToks.FData[CurLen] := BestId;
+      Inc(CurLen);
+    end;
+    SetLength(Result, GeneratedCount);
+  finally
+    DecToks.Free;
+  end;
+end;
+
 // -------------------- WHISPER WORD-LEVEL TIMESTAMPS -----------------------
 
 function WhisperAllAlignmentHeads(NumDecoderLayers,
@@ -50002,6 +50268,23 @@ begin
     BoolToStr(Config.UseCausalConv, True) + ' norm=' + Config.NormType;
 end;
 
+function EnCodecHopLength(const Config: TEnCodecConfig): integer;
+var
+  RatioPos: integer;
+begin
+  Result := 1;
+  for RatioPos := 0 to Length(Config.UpsamplingRatios) - 1 do
+    Result := Result * Config.UpsamplingRatios[RatioPos];
+end;
+
+function EnCodecFrameCountForSeconds(const Config: TEnCodecConfig;
+  Seconds: TNeuralFloat): integer;
+begin
+  // frame rate = sampling_rate / product(upsampling_ratios)
+  Result := Max(1, Round(Seconds * Config.SamplingRate /
+    EnCodecHopLength(Config)));
+end;
+
 // --- ELU activation (alpha = 1), elementwise. ---
 function EnCodecELU(X: TNeuralFloat): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
 begin
@@ -51324,6 +51607,16 @@ begin
   SetLength(Waveform, Length(Sig[0]));
   SigLenM1 := Length(Sig[0]) - 1;
   Move(Sig[0][0], Waveform[0], Length(Sig[0]) * csNeuralFloatSize);
+end;
+
+procedure TEnCodecModel.DecodeCodesToAudio(const Codes: TNNetIntArr2D;
+  Audio: TNNetVolume; UseQuantizers: integer);
+var
+  Waveform: TNeuralFloatDynArr;
+begin
+  DecodeCodesToAudio(Codes, Waveform, UseQuantizers);
+  Audio.ReSize(Length(Waveform), 1, 1);
+  Audio.Copy(Waveform);
 end;
 
 procedure TEnCodecModel.Reconstruct(const Waveform: array of TNeuralFloat;
@@ -58999,10 +59292,9 @@ begin
   FConfig := Config;
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
-  FShareOpenCLOutputs :=
-    GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
   {$ENDIF}
   FStageAInput := TNNetVolume.Create();
   FPlainWorkspace := TKokoroPlainWorkspace.Create();
@@ -59412,9 +59704,12 @@ begin
       Durations);
     // Stage A's activations are the largest allocation of a line.
     ReleaseStageA();
+    if Assigned(FOnStage) then FOnStage(1, KokoroSynthesisStageCount);
     RunStageB(DurationFeatures, Durations, ProsodyStyle, F0Curve, NCurve);
+    if Assigned(FOnStage) then FOnStage(2, KokoroSynthesisStageCount);
     RunStageCDecoder(TextFeatures, Durations, F0Curve, NCurve, DecoderStyle,
       DecoderFeatures);
+    if Assigned(FOnStage) then FOnStage(3, KokoroSynthesisStageCount);
     ComputeHarmonicSpectrum(F0Curve, HarmonicSpectrum);
     RunStageCGenerator(DecoderFeatures, HarmonicSpectrum, DecoderStyle, Audio);
   finally
@@ -59501,7 +59796,7 @@ begin
     MaxChunkPhonemes(Voice));
   Report := nil;
   if Length(Chunks) = 0 then
-    ImportError('Kokoro: the text has no words to speak.');
+    raise EKokoroNoWords.Create('Kokoro: the text has no words to speak.');
   SetLength(Report, Length(Chunks));
   Samples := nil;
   SampleCount := 0;
@@ -59509,6 +59804,7 @@ begin
   try
     for ChunkPos := 0 to High(Chunks) do
     begin
+      if Assigned(FOnChunk) then FOnChunk(ChunkPos, Length(Chunks));
       Report[ChunkPos].G2PChunk := Chunks[ChunkPos];
       SynthesizePhonemes(Chunks[ChunkPos].Phonemes, Voice, Speed, ChunkAudio,
         Report[ChunkPos].SkippedSymbols);
@@ -65502,6 +65798,8 @@ var
   EmbeddingProjection: TNNetLayer;
   BranchInput, QBand, KBand, VBand, QSlice, KSlice, VSlice, HeadPack,
   PLEGelu, PLESlice: TNNetLayer;
+  EmbChunkRows, EmbRowsInChunk, EmbRow: integer;
+  EmbFan: TQuantRowChunkFan;
   HeadOutputs: array of TNNetLayer;
   Channels: array of integer;
   LayerScalars: array of TNeuralFloat;
@@ -65796,16 +66094,51 @@ begin
       // embed_tokens with the sqrt(hidden_size) scale folded into the rows
       // (HF EmbeddingGemma2TextScaledWordEmbedding, fp32 scale).
       TensorNameStr := Config.Prefix + 'embed_tokens.weight';
-      Reader.LoadTensorFlat(TensorNameStr, Tmp);
-      Tmp.Mul(Sqrt(Config.HiddenSize));
-      EnsureWritableImportWeights(EmbeddingLayer);
-      if EmbeddingLayer.FArrNeurons[0].Weights.Size <> Tmp.Size then
-        ImportError('EmbeddingGemma2 import: embed_tokens.weight element ' +
-          'count ' + IntToStr(Tmp.Size) + ' does not match the embedding ' +
-          'table size ' +
-          IntToStr(EmbeddingLayer.FArrNeurons[0].Weights.Size) + '.');
-      EmbeddingLayer.FArrNeurons[0].Weights.Copy(Tmp);
-      EmbeddingLayer.FlushWeightCache();
+      if QuantizeSweeps and (EmbeddingLayer is TNNetEmbedding) and
+        TNNetEmbedding(EmbeddingLayer).WeightsQuantizedInt8 and
+        (TNNetEmbedding(EmbeddingLayer).VocabSize = Config.VocabSize) and
+        (TNNetEmbedding(EmbeddingLayer).EmbeddingSize = Config.HiddenSize) and
+        Reader.CanStreamTensorRows(TensorNameStr) then
+      begin
+        // int8 load: ~4 MB of rows per read quantize straight into the int8
+        // table with the sqrt(hidden_size) scale in the row scales, so
+        // neither the FP32 vocab table nor a vocab-sized transient is built
+        // (same direct path as the Llama-family embed load).
+        EmbChunkRows := (4 * 1024 * 1024) div (Config.HiddenSize * 4);
+        if EmbChunkRows < 1 then EmbChunkRows := 1;
+        EmbFan := TQuantRowChunkFan.Create;
+        try
+          EmbRow := 0;
+          while EmbRow < Config.VocabSize do
+          begin
+            EmbRowsInChunk := EmbChunkRows;
+            if EmbRow + EmbRowsInChunk > Config.VocabSize then
+              EmbRowsInChunk := Config.VocabSize - EmbRow;
+            Reader.LoadTensorRowsFlat(TensorNameStr, EmbRow, EmbRowsInChunk,
+              Config.HiddenSize, Tmp);
+            EmbFan.RunEmbedding(TNNetEmbedding(EmbeddingLayer), nil, Tmp,
+              EmbRow, EmbRowsInChunk, Config.HiddenSize,
+              Sqrt(Config.HiddenSize), 1.0);
+            Inc(EmbRow, EmbRowsInChunk);
+          end;
+        finally
+          EmbFan.Free;
+        end;
+        EmbeddingLayer.FlushWeightCache();
+      end
+      else
+      begin
+        Reader.LoadTensorFlat(TensorNameStr, Tmp);
+        Tmp.Mul(Sqrt(Config.HiddenSize));
+        EnsureWritableImportWeights(EmbeddingLayer);
+        if EmbeddingLayer.FArrNeurons[0].Weights.Size <> Tmp.Size then
+          ImportError('EmbeddingGemma2 import: embed_tokens.weight element ' +
+            'count ' + IntToStr(Tmp.Size) + ' does not match the embedding ' +
+            'table size ' +
+            IntToStr(EmbeddingLayer.FArrNeurons[0].Weights.Size) + '.');
+        EmbeddingLayer.FArrNeurons[0].Weights.Copy(Tmp);
+        EmbeddingLayer.FlushWeightCache();
+      end;
       MarkConsumed(TensorNameStr);
       Tmp.ReSize(1, 1, 1); // release the vocab-sized transient
       // PLE model projection (hidden_size^-0.5 folded) + slice norm.
@@ -68388,7 +68721,7 @@ end;
 function BuildClipTextTower(Reader: TNNetSafeTensorsReader;
   const Config: TClipConfig; TextSeqLen: integer;
   const ProjectionTensorName: string; pTrainable: boolean;
-  ExtraTokenRows: TNNetVolume): TNNet;
+  ExtraTokenRows: TNNetVolume; pQuantizeInt8: boolean): TNNet;
 var
   NN: TNNet;
   TokEmb, PosEmb, FinalLN, Proj: TNNetLayer;
@@ -68396,6 +68729,7 @@ var
   SeqLen, BlockCnt, TextNumLayersM1, ExtraTokenCount: integer;
   TextPrefix: string;
 begin
+  CheckInt8BuildInferenceOnly(pTrainable, pQuantizeInt8, 'CLIP import');
   TextPrefix := DetectOptionalTensorPrefix(Reader, 'text_model.',
     'embeddings.token_embedding.weight');
   ExtraTokenCount := 0;
@@ -68420,6 +68754,7 @@ begin
       IntToStr(Config.TextMaxPositions) + '.');
   NN := TNNet.Create();
   try
+    NN.BuildQuantInt8 := pQuantizeInt8;
     NN.AddLayer( TNNetInput.Create(SeqLen, 1, 1) );
     // EncodeZero=1: token id 0 (<|startoftext|>) is a REAL vocab row.
     TokEmb := NN.AddLayer( TNNetEmbedding.Create(
@@ -68450,15 +68785,20 @@ begin
       TextPrefix + 'embeddings.position_embedding.weight',
       Config.TextMaxPositions, Config.Text.HiddenSize);
     for BlockCnt := 0 to TextNumLayersM1 do
+    begin
       LoadClipEncoderBlockWeights(Reader, Blocks[BlockCnt],
         TextPrefix + 'encoder.layers.' + IntToStr(BlockCnt) + '.',
         Config.Text);
+      // Quantizes the layers loaded so far: at most one block stays FP32.
+      if pQuantizeInt8 then NN.QuantizeWeightsInt8();
+    end;
     LoadLayerNormWeights(Reader, FinalLN,
       TextPrefix + 'final_layer_norm.weight',
       TextPrefix + 'final_layer_norm.bias', Config.Text.HiddenSize);
     if Proj <> nil then
       LoadLlamaLinearWeights(Reader, Proj, ProjectionTensorName,
         Config.Text.HiddenSize, Config.ProjectionDim); // bias-free
+    if pQuantizeInt8 then NN.QuantizeWeightsInt8();
   except
     NN.Free;
     raise;
@@ -79416,11 +79756,12 @@ end;
 
 // Adds (architecture) one diffusers ResnetBlock2D with GroupNorm norms.
 procedure AddVaeResnetBlock(NN: TNNet; const Config: TVaeDecoderConfig;
-  InCh, OutCh: integer; out Refs: TVaeResnetLayers);
+  InCh, OutCh: integer; out Refs: TVaeResnetLayers;
+  pTrainable: boolean = true);
 begin
   AddVaeResnetBlockWithNorms(NN, InCh, OutCh,
     CreateGroupNorm(Config.NormNumGroups, Config.NormEps),
-    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs);
+    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs, pTrainable);
 end;
 
 // Loads Prefix norm1/conv1/norm2/conv2 and, when present, the 1x1 shortcut
@@ -79452,7 +79793,7 @@ procedure AddVaeAttentionWithNorm(NN: TNNet; Channels: integer;
   Norm: TNNetLayer; out Refs: TVaeAttnLayers; pTrainable: boolean = true);
 var
   ResidualIn: TNNetLayer;
-  H, W: integer;
+  H, W, LayerPos, MaxLayerPos: integer;
 begin
   ResidualIn := NN.GetLastLayer();
   H := ResidualIn.Output.SizeY;
@@ -79465,6 +79806,14 @@ begin
   Refs.QKV := NN.AddLayer( VaeLayerTrainable(
     TNNetPointwiseConvLinear.Create(3 * Channels), pTrainable) );
   Refs.AttnOut := NN.AddMultiHeadSelfAttention({Heads=}1, {CausalMask=}false);
+  // AddMultiHeadSelfAttention attaches its layers trainable: drop their error
+  // buffers now rather than at the end of the build.
+  if not pTrainable then
+  begin
+    MaxLayerPos := NN.GetLastLayerIdx();
+    for LayerPos := Refs.QKV.LayerIdx + 1 to MaxLayerPos do
+      NN.Layers[LayerPos].SetTrainable(false);
+  end;
   // Fold the tokens back to the (W, H, C) grid (SizeX=W, SizeY=H).
   NN.AddLayer( VaeLayerTrainable(TNNetReshape.Create(W, H, Channels),
     pTrainable) );
@@ -79475,10 +79824,10 @@ end;
 // Adds the MID spatial self-attention (diffusers AttentionBlock / Attention)
 // with a GroupNorm before it; the residual branch is the norm's INPUT.
 procedure AddVaeAttention(NN: TNNet; const Config: TVaeDecoderConfig;
-  Channels: integer; out Refs: TVaeAttnLayers);
+  Channels: integer; out Refs: TVaeAttnLayers; pTrainable: boolean = true);
 begin
   AddVaeAttentionWithNorm(NN, Channels,
-    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs);
+    CreateGroupNorm(Config.NormNumGroups, Config.NormEps), Refs, pTrainable);
 end;
 
 procedure LoadVaeAttention(Reader: TNNetSafeTensorsReader;
@@ -79502,7 +79851,7 @@ end;
 
 function BuildVaeDecoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 var
   NN: TNNet;
   PostQuant, ConvIn, NormOut, ConvOut: TNNetLayer;
@@ -79527,20 +79876,23 @@ begin
   SetLength(UpConv, Config.NumBlockOut);
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
     // ---------------- Architecture ----------------
     NN.AddLayer( TNNetInput.Create(Config.LatentGrid, LatentGridYOf(Config),
       Config.LatentChannels) );
     // Undo the SD latent scaling, then post_quant_conv (1x1) + conv_in (3x3).
-    NN.AddLayer( TNNetMulByConstant.Create(1.0 / Config.ScalingFactor) );
+    NN.AddLayer( VaeLayerTrainable(
+      TNNetMulByConstant.Create(1.0 / Config.ScalingFactor), pTrainable) );
     PostQuant := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.LatentChannels, 1, 0, 1, 0).SetTrainable(pTrainable) );
     ConvIn := NN.AddLayer(
       TNNetConvolutionLinear.Create(TopC, 3, 1, 1, 0).SetTrainable(pTrainable) );
     // MID: resnet -> attention -> resnet (all at width TopC).
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1);
-    AddVaeAttention(NN, Config, TopC, MidAttn);
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1, pTrainable);
+    AddVaeAttention(NN, Config, TopC, MidAttn, pTrainable);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2, pTrainable);
     // UP blocks: REVERSED block_out_channels. Block r (0..N-1) maps from the
     // previous width to BlockOutChannels[reversed]; the FIRST up block's input
     // is TopC. Each has nResnet ResNet blocks; every block EXCEPT the last
@@ -79554,13 +79906,13 @@ begin
       for m := 0 to nResnetM1 do
       begin
         if m = 0 then b := InCh else b := OutCh;
-        AddVaeResnetBlock(NN, Config, b, OutCh, UpRes[r][m]);
+        AddVaeResnetBlock(NN, Config, b, OutCh, UpRes[r][m], pTrainable);
       end;
       InCh := OutCh;
       if r < Config.NumBlockOut - 1 then
       begin
         // Nearest 2x upsample (TNNetDeMaxPool spacing 0) + 3x3 conv.
-        NN.AddLayer( TNNetDeMaxPool.Create(2) );
+        NN.AddLayer( VaeLayerTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
         UpConv[r] := NN.AddLayer(
           TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
       end
@@ -79568,8 +79920,9 @@ begin
         UpConv[r] := nil;
     end;
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> RGB).
-    NormOut := NN.AddLayer( CreateGroupNorm(Config.NormNumGroups, Config.NormEps) );
-    NN.AddLayer( TNNetSiLU.Create() );
+    NormOut := NN.AddLayer( VaeLayerTrainable(
+      CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
+    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
@@ -79623,13 +79976,15 @@ begin
 end;
 
 function BuildVaeDecoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 var
   Reader: TNNetSafeTensorsReader;
 begin
   Reader := CreatePretrainedTensorReader(FileName);
   try
-    Result := BuildVaeDecoder(Reader, Config, pTrainable);
+    Result := BuildVaeDecoder(Reader, Config, pTrainable, nil,
+      pShareHostOutputs);
   finally
     Reader.Free;
   end;
@@ -79914,7 +80269,8 @@ begin
 end;
 
 function TiledNetCompute(Net: TNNet; Source: TNNetVolume;
-  Overlap, Pad: integer; OutputLayer: TNNetLayer): TNNetVolume;
+  Overlap, Pad: integer; OutputLayer: TNNetLayer;
+  OnTile: TNNetTileEvent): TNNetVolume;
 var
   TileW, TileH, OutTileW, OutTileH, StrideX, StrideY: integer;
   InCell, OutCell, TileCellsW, TileCellsH: integer;  // pixels per tile cell
@@ -79978,91 +80334,99 @@ begin
   OutPad := Pad * OutCell;
   invOv := 1.0 / (OutOverlap + 1);
   Result := TNNetVolume.Create;
-  Result.ReSize((Source.SizeX div InCell) * OutCell,
-    (Source.SizeY div InCell) * OutCell, OutChannels);
-  Result.Fill(0);
-
-  Tile := TNNetVolume.Create;
   try
-    Tile.ReSize(TileW, TileH, Source.Depth);
-    TileRowFloats := TileW * Source.Depth;
-    MaxStartXPos := High(StartsX);
-    MaxStartYPos := High(StartsY);
-    MaxTileYPos := TileH - 1;
-    MaxOutChannelPos := OutChannels - 1;
-    for nj := 0 to MaxStartYPos do
-    begin
-      // An interior tile side drops OutPad output pixels (basicsr tile_pad):
-      // they saw the tile's zero border instead of the neighbouring image.
-      if nj > 0 then KeepY0 := OutPad else KeepY0 := 0;
-      if nj < MaxStartYPos then MaxKeptRowPos := OutTileH - OutPad - 1
-      else MaxKeptRowPos := OutTileH - 1;
-      gyBase := StartsY[nj] * OutCell;
-      for nx := 0 to MaxStartXPos do
-      begin
-        // Each tile row is one contiguous run in both volumes.
-        for ty := 0 to MaxTileYPos do
-          Move(Source.FData[Source.GetRawPos(StartsX[nx] * InCell,
-            StartsY[nj] * InCell + ty, 0)],
-            Tile.FData[Tile.GetRawPos(0, ty, 0)],
-            TileRowFloats * csNeuralFloatSize);
-        Net.Compute(Tile);
-        OutputLayer.ForceOutputOnRAM();
-        TileOut := OutputLayer.Output;
+    Result.ReSize((Source.SizeX div InCell) * OutCell,
+      (Source.SizeY div InCell) * OutCell, OutChannels);
+    Result.Fill(0);
 
-        if nx > 0 then KeepX0 := OutPad else KeepX0 := 0;
-        if nx < MaxStartXPos then KeepX1 := OutTileW - OutPad
-        else KeepX1 := OutTileW;
-        gxBase := StartsX[nx] * OutCell;
-        // Feather the left OutOverlap kept columns into the tile to the left
-        // and the top OutOverlap kept rows into the tile above (diffusers
-        // blend_h / blend_v linear ramp); the rest of the kept span overwrites.
-        if nx > 0 then FeatherCols := OutOverlap else FeatherCols := 0;
-        if FeatherCols > KeepX1 - KeepX0 then FeatherCols := KeepX1 - KeepX0;
-        MaxFeatherColPos := FeatherCols - 1;
-        RunLen := (KeepX1 - KeepX0 - FeatherCols) * OutChannels;
-        for ty := KeepY0 to MaxKeptRowPos do
+    Tile := TNNetVolume.Create;
+    try
+      Tile.ReSize(TileW, TileH, Source.Depth);
+      TileRowFloats := TileW * Source.Depth;
+      MaxStartXPos := High(StartsX);
+      MaxStartYPos := High(StartsY);
+      MaxTileYPos := TileH - 1;
+      MaxOutChannelPos := OutChannels - 1;
+      for nj := 0 to MaxStartYPos do
+      begin
+        // An interior tile side drops OutPad output pixels (basicsr tile_pad):
+        // they saw the tile's zero border instead of the neighbouring image.
+        if nj > 0 then KeepY0 := OutPad else KeepY0 := 0;
+        if nj < MaxStartYPos then MaxKeptRowPos := OutTileH - OutPad - 1
+        else MaxKeptRowPos := OutTileH - 1;
+        gyBase := StartsY[nj] * OutCell;
+        for nx := 0 to MaxStartXPos do
         begin
-          if (nj > 0) and (ty - KeepY0 < OutOverlap) then
-            wy := (ty - KeepY0 + 1) * invOv
-          else
-            wy := 1.0;
-          ResultBase := Result.GetRawPos(gxBase + KeepX0, gyBase + ty, 0);
-          TileOutBase := TileOut.GetRawPos(KeepX0, ty, 0);
-          // Feather prefix: wx ramps per column. Fused scalar blend: the run is
-          // only OutChannels (=3) floats, below the bulk-call dispatch cost.
-          for tx := 0 to MaxFeatherColPos do
+          // Each tile row is one contiguous run in both volumes.
+          for ty := 0 to MaxTileYPos do
+            Move(Source.FData[Source.GetRawPos(StartsX[nx] * InCell,
+              StartsY[nj] * InCell + ty, 0)],
+              Tile.FData[Tile.GetRawPos(0, ty, 0)],
+              TileRowFloats * csNeuralFloatSize);
+          Net.Compute(Tile);
+          OutputLayer.ForceOutputOnRAM();
+          TileOut := OutputLayer.Output;
+
+          if nx > 0 then KeepX0 := OutPad else KeepX0 := 0;
+          if nx < MaxStartXPos then KeepX1 := OutTileW - OutPad
+          else KeepX1 := OutTileW;
+          gxBase := StartsX[nx] * OutCell;
+          // Feather the left OutOverlap kept columns into the tile to the left
+          // and the top OutOverlap kept rows into the tile above (diffusers
+          // blend_h / blend_v linear ramp); the rest of the kept span overwrites.
+          if nx > 0 then FeatherCols := OutOverlap else FeatherCols := 0;
+          if FeatherCols > KeepX1 - KeepX0 then FeatherCols := KeepX1 - KeepX0;
+          MaxFeatherColPos := FeatherCols - 1;
+          RunLen := (KeepX1 - KeepX0 - FeatherCols) * OutChannels;
+          for ty := KeepY0 to MaxKeptRowPos do
           begin
-            wx := (tx + 1) * invOv;
-            w := wx * wy;
-            oneMinusW := 1.0 - w;
-            for d := 0 to MaxOutChannelPos do
-              Result.FData[ResultBase + d] :=
-                oneMinusW * Result.FData[ResultBase + d] +
-                w * TileOut.FData[TileOutBase + d];
-            Inc(ResultBase, OutChannels);
-            Inc(TileOutBase, OutChannels);
-          end;
-          // Interior: w = wy across the row and the run is contiguous in both
-          // volumes, so one bulk call per row.
-          if RunLen > 0 then
-          begin
-            if wy = 1.0 then
-              Move(TileOut.FData[TileOutBase], Result.FData[ResultBase],
-                RunLen * csNeuralFloatSize)
+            if (nj > 0) and (ty - KeepY0 < OutOverlap) then
+              wy := (ty - KeepY0 + 1) * invOv
             else
+              wy := 1.0;
+            ResultBase := Result.GetRawPos(gxBase + KeepX0, gyBase + ty, 0);
+            TileOutBase := TileOut.GetRawPos(KeepX0, ty, 0);
+            // Feather prefix: wx ramps per column. Fused scalar blend: the run is
+            // only OutChannels (=3) floats, below the bulk-call dispatch cost.
+            for tx := 0 to MaxFeatherColPos do
             begin
-              oneMinusW := 1.0 - wy;
-              TNNetVolume.Mul(Result.GetRawPtr(ResultBase), oneMinusW, RunLen);
-              TNNetVolume.MulAdd(Result.GetRawPtr(ResultBase),
-                TileOut.GetRawPtr(TileOutBase), wy, RunLen);
+              wx := (tx + 1) * invOv;
+              w := wx * wy;
+              oneMinusW := 1.0 - w;
+              for d := 0 to MaxOutChannelPos do
+                Result.FData[ResultBase + d] :=
+                  oneMinusW * Result.FData[ResultBase + d] +
+                  w * TileOut.FData[TileOutBase + d];
+              Inc(ResultBase, OutChannels);
+              Inc(TileOutBase, OutChannels);
+            end;
+            // Interior: w = wy across the row and the run is contiguous in both
+            // volumes, so one bulk call per row.
+            if RunLen > 0 then
+            begin
+              if wy = 1.0 then
+                Move(TileOut.FData[TileOutBase], Result.FData[ResultBase],
+                  RunLen * csNeuralFloatSize)
+              else
+              begin
+                oneMinusW := 1.0 - wy;
+                TNNetVolume.Mul(Result.GetRawPtr(ResultBase), oneMinusW, RunLen);
+                TNNetVolume.MulAdd(Result.GetRawPtr(ResultBase),
+                  TileOut.GetRawPtr(TileOutBase), wy, RunLen);
+              end;
             end;
           end;
+          if Assigned(OnTile) then
+            OnTile(nj * Length(StartsX) + nx, Length(StartsX) * Length(StartsY));
         end;
       end;
+    finally
+      Tile.Free;
     end;
-  finally
-    Tile.Free;
+  except
+    // A tile that raised (OnTile included) leaves no output to the caller.
+    FreeAndNil(Result);
+    raise;
   end;
 end;
 
@@ -80105,6 +80469,14 @@ begin
   // a side above the tile); else the square tile fits the shorter side.
   if (Result >= GridX) and (Result >= GridY) then Result := 0
   else Result := Min(Result, Min(GridX, GridY));
+end;
+
+function HalvedVaeTileCells(TileCells, GridX, GridY,
+  MinTileCells: integer): integer;
+begin
+  if TileCells = 0 then TileCells := Max(GridX, GridY);
+  Result := Min(TileCells div 2, Min(GridX, GridY));
+  if Result < MinTileCells then Result := 0;
 end;
 
 function TiledVaeEncode(Encoder: TNNet; Image: TNNetVolume;
@@ -80947,7 +81319,7 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   FConfig := Config;
   LoadFromReader(Reader);
 end;
@@ -81066,10 +81438,9 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
-  FShareOpenCLOutputs :=
-    GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
   {$ENDIF}
   Folder := IncludeTrailingPathDelimiter(VaeFolder);
   FConfig := ReadQwenImage21VaeConfig(Folder + 'config.json');
@@ -81088,10 +81459,9 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   {$IFDEF OpenCL}
-  FShareOpenCLOutputs :=
-    GetEnvironmentVariable('NEURAL_OPENCL_SHARE_OUTPUTS') <> '0';
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
   {$ENDIF}
   FConfig := Config;
   LoadFromReader(Reader);
@@ -82435,9 +82805,12 @@ function BuildSDUNet(Reader: TNNetSafeTensorsReader;
   pWithAdapter: boolean = false;
   IPAdapterReader: TNNetSafeTensorsReader = nil;
   pWeightOwner: TNNet = nil;
-  GLIGENReader: TNNetSafeTensorsReader = nil): TNNet;
+  GLIGENReader: TNNetSafeTensorsReader = nil;
+  pShareHostOutputs: boolean = false;
+  pQuantizeInt8: boolean = false): TNNet;
 var
   NN: TNNet;
+  QuantizeSweeps: boolean;
   IPKeyInput, IPValueInput, GLIGENObjects: TNNetLayer;
   IPConfig: TIPAdapterConfig;
   IPKeyId: integer;
@@ -82491,7 +82864,14 @@ var
     end;
   end;
 
+  // Quantizes the layers loaded so far, so at most one block is held in FP32.
+  procedure QuantizeLoadedLayers();
+  begin
+    if QuantizeSweeps then NN.QuantizeWeightsInt8();
+  end;
+
 begin
+  CheckInt8BuildInferenceOnly(pTrainable, pQuantizeInt8, 'SD UNet import');
   n := Config.NumBlockOut;
   nM1 := n - 1;
   d0 := Config.BlockOutChannels[0];
@@ -82511,7 +82891,12 @@ begin
   if n >= 2 then SetLength(DeepCacheLayout, NumResnet + 1);
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no planned activations.
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
+    // A borrowing build sizes no weights, so it arms nothing.
+    QuantizeSweeps := pQuantizeInt8 and (pWeightOwner = nil);
+    NN.BuildQuantInt8 := QuantizeSweeps;
     SetLength(DownRes, n);
     SetLength(DownAttn, n);
     SetLength(DownSamp, n);
@@ -82809,6 +83194,8 @@ begin
     // wants [cos|sin]; swap the two halves at load.
     half := d0 div 2;
     halfM1 := half - 1;
+    // The swap edits FP32 rows: an armed int8 TFc0 takes the FP32 route.
+    EnsureWritableImportWeights(TFc0);
     LoadLlamaLinearWeights(Reader, TFc0, 'time_embedding.linear_1.weight',
       d0, Config.TimeEmbedDim, 0, -1, 0, 'time_embedding.linear_1.bias');
     TimeEmbedDimM1 := Config.TimeEmbedDim - 1;
@@ -82852,6 +83239,7 @@ begin
         Config.TimeEmbedDim, Config.TimeEmbedDim, 0, -1, 0,
         'add_embedding.linear_2.bias');
     end;
+    QuantizeLoadedLayers();
 
     // down blocks.
     InCh := d0;
@@ -82863,10 +83251,12 @@ begin
         if j = 0 then b := InCh else b := OutCh;
         Prefix := 'down_blocks.' + IntToStr(i) + '.resnets.' + IntToStr(j) + '.';
         LoadSDResnetBlock(Reader, DownRes[i][j], Prefix, b, OutCh, Config);
+        QuantizeLoadedLayers();
         if Config.DownHasAttn[i] then
           LoadSDTransformer2D(Reader, DownAttn[i][j],
             'down_blocks.' + IntToStr(i) + '.attentions.' + IntToStr(j) + '.',
             OutCh, Config);
+        QuantizeLoadedLayers();
       end;
       InCh := OutCh;
       if DownSamp[i] <> nil then
@@ -82874,12 +83264,16 @@ begin
           'down_blocks.' + IntToStr(i) + '.downsamplers.0.conv.weight',
           'down_blocks.' + IntToStr(i) + '.downsamplers.0.conv.bias',
           OutCh, OutCh, 3);
+      QuantizeLoadedLayers();
     end;
 
     // mid block.
     LoadSDResnetBlock(Reader, MidRes1, 'mid_block.resnets.0.', MidCh, MidCh, Config);
+    QuantizeLoadedLayers();
     LoadSDTransformer2D(Reader, MidAttn, 'mid_block.attentions.0.', MidCh, Config);
+    QuantizeLoadedLayers();
     LoadSDResnetBlock(Reader, MidRes2, 'mid_block.resnets.1.', MidCh, MidCh, Config);
+    QuantizeLoadedLayers();
 
     // up blocks.
     PrevOut := Config.BlockOutChannels[nM1];
@@ -82896,10 +83290,12 @@ begin
         Prefix := 'up_blocks.' + IntToStr(i) + '.resnets.' + IntToStr(j) + '.';
         LoadSDResnetBlock(Reader, UpRes[i][j], Prefix, ResnetIn + ResSkip,
           OutCh, Config);
+        QuantizeLoadedLayers();
         if Config.UpHasAttn[i] then
           LoadSDTransformer2D(Reader, UpAttn[i][j],
             'up_blocks.' + IntToStr(i) + '.attentions.' + IntToStr(j) + '.',
             OutCh, Config);
+        QuantizeLoadedLayers();
       end;
       PrevOut := OutCh;
       if UpSamp[i] <> nil then
@@ -82907,6 +83303,7 @@ begin
           'up_blocks.' + IntToStr(i) + '.upsamplers.0.conv.weight',
           'up_blocks.' + IntToStr(i) + '.upsamplers.0.conv.bias',
           OutCh, OutCh, 3);
+      QuantizeLoadedLayers();
     end;
 
     LoadVaeGroupNorm(Reader, NormOut, 'conv_norm_out', d0, SDUNET_RES_EPS);
@@ -82948,6 +83345,7 @@ begin
               'up_blocks.' + IntToStr(i) + '.attentions.' + IntToStr(j) + '.',
               Config.BlockOutChannels[nM1 - i], Config);
     end;
+    QuantizeLoadedLayers();
     Result := NN;
   except
     NN.Free;
@@ -82965,14 +83363,15 @@ begin
 end;
 
 // BuildSDUNetFromSafeTensorsEx (LoRA) returning the DeepCache layout; the
-// net is inference-only.
+// net is inference-only. pQuantizeInt8: as BuildSDUNet's.
 function BuildSDUNetFromSafeTensorsWithLayout(const FileName: string;
   const Config: TSDUNetConfig; const LoRAFiles: array of string;
   const LoRAScales: array of TNeuralFloat;
   out DeepCacheLayout: TSDUNetDeepCacheLayout; pWithControl,
   pWithAdapter: boolean; const IPAdapterFile: string;
   pTrainable: boolean = false; const GLIGENFile: string = '';
-  const OffsetFile: string = ''): TNNet;
+  const OffsetFile: string = ''; pShareHostOutputs: boolean = false;
+  pQuantizeInt8: boolean = false): TNNet;
 var
   Reader, IPAdapterReader, GLIGENReader: TNNetSafeTensorsReader;
 begin
@@ -82990,7 +83389,8 @@ begin
     if GLIGENFile <> '' then
       GLIGENReader := CreatePretrainedTensorReader(GLIGENFile);
     Result := BuildSDUNet(Reader, Config, DeepCacheLayout, pTrainable,
-      pWithControl, pWithAdapter, IPAdapterReader, nil, GLIGENReader);
+      pWithControl, pWithAdapter, IPAdapterReader, nil, GLIGENReader,
+      pShareHostOutputs, pQuantizeInt8);
   finally
     GLIGENReader.Free;
     IPAdapterReader.Free;
@@ -86258,7 +86658,7 @@ begin
       for m := 0 to nResnetM1 do
       begin
         if m = 0 then b := InCh else b := OutCh;
-        AddVaeResnetBlock(NN, Config, b, OutCh, DownRes[d][m]);
+        AddVaeResnetBlock(NN, Config, b, OutCh, DownRes[d][m], pTrainable);
       end;
       InCh := OutCh;
       if d < Config.NumBlockOut - 1 then
@@ -86269,21 +86669,24 @@ begin
         DownConv[d] := nil;
     end;
     // MID: resnet -> attention -> resnet (all at width TopC).
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1);
-    AddVaeAttention(NN, Config, TopC, MidAttn);
-    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes1, pTrainable);
+    AddVaeAttention(NN, Config, TopC, MidAttn, pTrainable);
+    AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2, pTrainable);
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> 2*lat) ->
     // quant_conv (1x1).
-    NormOut := NN.AddLayer( CreateGroupNorm(Config.NormNumGroups, Config.NormEps) );
-    NN.AddLayer( TNNetSiLU.Create() );
+    NormOut := NN.AddLayer( VaeLayerTrainable(
+      CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
+    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 3, 1, 1, 0).SetTrainable(pTrainable) );
     QuantConv := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 1, 0, 1, 0).SetTrainable(pTrainable) );
     // DiagonalGaussianDistribution deterministic latent: take the mean (first
     // LatentChannels channels) and apply the SD scaling_factor.
-    NN.AddLayer( TNNetSplitChannels.Create(0, Config.LatentChannels) );
-    NN.AddLayer( TNNetMulByConstant.Create(Config.ScalingFactor) );
+    NN.AddLayer( VaeLayerTrainable(
+      TNNetSplitChannels.Create(0, Config.LatentChannels), pTrainable) );
+    NN.AddLayer( VaeLayerTrainable(
+      TNNetMulByConstant.Create(Config.ScalingFactor), pTrainable) );
     if not pTrainable then NN.SetTrainable();
 
     if pWeightOwner <> nil then
@@ -87320,7 +87723,8 @@ begin
 end;
 
 function PaddedTiledNetCompute(NN: TNNet; Image: TNNetVolume;
-  SizeMultiple, TilePad, TileOverlap: integer): TNNetVolume;
+  SizeMultiple, TilePad, TileOverlap: integer;
+  OnTile: TNNetTileEvent): TNNetVolume;
 var
   Scale, TileW, TileH, PaddedW, PaddedH: integer;
   Padded, Full: TNNetVolume;
@@ -87369,15 +87773,21 @@ begin
       NN.Compute(Padded);
       Full := TNNetVolume.Create;
       Full.Copy(NN.GetLastLayer().Output);
+      if Assigned(OnTile) then OnTile(0, 1);
     end
     else
       // Pad and overlap stay multiples of SizeMultiple so every tile start
       // keeps the same down-sampling phase as the whole image.
       Full := TiledNetCompute(NN, Padded,
         RoundUpToMultiple(Max(TileOverlap, 0), SizeMultiple),
-        RoundUpToMultiple(Max(TilePad, 0), SizeMultiple));
+        RoundUpToMultiple(Max(TilePad, 0), SizeMultiple), nil, OnTile);
     Result := TNNetVolume.Create;
-    Result.CopyCropping(Full, 0, 0, Image.SizeX * Scale, Image.SizeY * Scale);
+    try
+      Result.CopyCropping(Full, 0, 0, Image.SizeX * Scale, Image.SizeY * Scale);
+    except
+      FreeAndNil(Result);
+      raise;
+    end;
   finally
     Full.Free;
     Padded.Free;
@@ -87435,9 +87845,9 @@ procedure TRRDBNetUpscaler.Upscale(Image, Upscaled: TNNetVolume);
 var
   TileConfig: TRRDBNetConfig;
   NN: TNNet;
-  Color, Alpha, AlphaUpscaled, NetOutput: TNNetVolume;
+  Color, Alpha, NetOutput: TNNetVolume;
   HasAlpha: boolean;
-  PixelPos, MaxPixelPos, ColorDepth, ImageDepth: integer;
+  ColorDepth, ImageDepth: integer;
 begin
   ColorDepth := FConfig.NumInCh;
   ImageDepth := Image.Depth;
@@ -87453,20 +87863,13 @@ begin
   NN := nil;
   Color := nil;
   Alpha := nil;
-  AlphaUpscaled := nil;
   NetOutput := nil;
   try
-    MaxPixelPos := Image.SizeX * Image.SizeY - 1;
     if HasAlpha then
     begin
-      Color := TNNetVolume.Create(Image.SizeX, Image.SizeY, ColorDepth);
-      Alpha := TNNetVolume.Create(Image.SizeX, Image.SizeY, 1);
-      for PixelPos := 0 to MaxPixelPos do
-      begin
-        Move(Image.FData[PixelPos * ImageDepth],
-          Color.FData[PixelPos * ColorDepth], ColorDepth * csNeuralFloatSize);
-        Alpha.FData[PixelPos] := Image.FData[PixelPos * ImageDepth + ColorDepth];
-      end;
+      Color := TNNetVolume.Create;
+      Alpha := TNNetVolume.Create;
+      SplitColorAndAlpha(Image, Color, Alpha);
     end;
     NN := BuildRRDBNetFromSafeTensorsEx(FFileName, TileConfig,
       {pTrainable=}false);
@@ -87487,21 +87890,7 @@ begin
     FreeAndNil(NN);
     TNNetVolume.ReluL(Addr(NetOutput.FData[0]), Addr(NetOutput.FData[0]), 0, 1,
       0, NetOutput.Size);
-    if HasAlpha then
-    begin
-      AlphaUpscaled := TNNetVolume.Create;
-      ResizeImagePIL(Alpha, AlphaUpscaled, NetOutput.SizeX, NetOutput.SizeY,
-        irfBilinear);
-      Upscaled.ReSize(NetOutput.SizeX, NetOutput.SizeY, ImageDepth);
-      MaxPixelPos := NetOutput.SizeX * NetOutput.SizeY - 1;
-      for PixelPos := 0 to MaxPixelPos do
-      begin
-        Move(NetOutput.FData[PixelPos * ColorDepth],
-          Upscaled.FData[PixelPos * ImageDepth], ColorDepth * csNeuralFloatSize);
-        Upscaled.FData[PixelPos * ImageDepth + ColorDepth] :=
-          AlphaUpscaled.FData[PixelPos];
-      end;
-    end
+    if HasAlpha then MergeColorAndResizedAlpha(NetOutput, Alpha, Upscaled)
     else
     begin
       // Copy keeps the destination's shape when only the sizes match.
@@ -87510,7 +87899,6 @@ begin
     end;
   finally
     NetOutput.Free;
-    AlphaUpscaled.Free;
     Alpha.Free;
     Color.Free;
     NN.Free;
@@ -111243,8 +111631,18 @@ begin
   FPromptWeighting := true;
   FMaxPromptChunkCount := 3;
   FOpenPhase := sdphDone;
+  {$IFDEF OpenCL}
+  FOpenCLFailureMark := OpenCLFailureCount();
+  {$ENDIF}
   FPlainConditioner := TStableDiffusionConditioner.Create();
   FPanoramaWindowIdx := -1;
+  FShareHostOutputs := DefaultShareHostOutputs();
+  {$IFDEF OpenCL}
+  FShareOpenCLOutputs := DefaultShareOpenCLOutputs();
+  {$ENDIF}
+  FHighResScale := 1;
+  FHighResStrength := 0.5;
+  FGeneratePassCount := 1;
   IndexFile := FModelFolder + 'model_index.json';
   TokenizerConfigFile := ComponentFolder('tokenizer') + 'tokenizer_config.json';
   SpecialTokensFile := ComponentFolder('tokenizer') + 'special_tokens_map.json';
@@ -111366,11 +111764,59 @@ end;
 
 procedure TStableDiffusionPipeline.DoPhase(
   Phase: TStableDiffusionPipelinePhase);
+const
+  PhaseNames: array[TStableDiffusionPipelinePhase] of string = (
+    'loading the text encoder', 'encoding the prompt', 'loading the UNet',
+    'denoising', 'loading the VAE', 'the VAE decode', 'a point outside any phase');
+var
+  EndedPhase: TStableDiffusionPipelinePhase;
 begin
+  EndedPhase := FOpenPhase;
   EndPhase();
+  CheckOpenCLFailures(PhaseNames[EndedPhase]);
   FOpenPhase := Phase;
   FOpenPhaseMark := NeuralPhaseMarkNow();
   if Assigned(FOnPhase) then FOnPhase(Phase);
+end;
+
+procedure TStableDiffusionPipeline.CheckOpenCLFailures(const Where: string);
+{$IFDEF OpenCL}
+var
+  FailureCount, NewFailures: integer;
+{$ENDIF}
+begin
+  {$IFDEF OpenCL}
+  FailureCount := OpenCLFailureCount();
+  NewFailures := FailureCount - FOpenCLFailureMark;
+  if NewFailures = 0 then exit;
+  FOpenCLFailureMark := FailureCount;
+  raise ENeuralOpenCLFailure.Create('TStableDiffusionPipeline: ' +
+    IntToStr(NewFailures) + ' OpenCL call(s) failed up to ' + Where +
+    ' (the ERROR lines printed before this one); the picture would be ' +
+    'wrong, so none is made. Error -4 or -5 is the device out of memory: ' +
+    'try a smaller size or a smaller high res scale, or a device with ' +
+    'more memory.');
+  {$ENDIF}
+end;
+
+procedure TStableDiffusionPipeline.BeginOpenCLWatch();
+begin
+  {$IFDEF OpenCL}
+  if FOpenCLWatchDepth = 0 then FOpenCLFailureMark := OpenCLFailureCount();
+  {$ENDIF}
+  Inc(FOpenCLWatchDepth);
+end;
+
+procedure TStableDiffusionPipeline.EndOpenCLWatch();
+begin
+  Dec(FOpenCLWatchDepth);
+end;
+
+procedure TStableDiffusionPipeline.ReleaseSizeBoundNets();
+begin
+  FreeAndNil(FUNet);
+  FreeAndNil(FVaeDecoder);
+  FreeAndNil(FVaeEncoder);
 end;
 
 procedure TStableDiffusionPipeline.ClearPhaseStats(
@@ -111389,12 +111835,21 @@ begin
 end;
 
 procedure TStableDiffusionPipeline.PrepareComponent(Net: TNNet;
-  QuantizeInt8: boolean);
+  QuantizeInt8: boolean; pShareOpenCLOutputs: boolean);
 begin
   if QuantizeInt8 then Net.QuantizeWeightsInt8();
   {$IFDEF OpenCL}
-  if FUseOpenCL then Net.EnableOpenCL(FOpenCLPlatform, FOpenCLDevice);
+  if FUseOpenCL then
+  begin
+    Net.ShareOpenCLOutputsByLiveness := pShareOpenCLOutputs;
+    Net.EnableOpenCL(FOpenCLPlatform, FOpenCLDevice);
+  end;
   {$ENDIF}
+end;
+
+function TStableDiffusionPipeline.IsOpenCLOutputSharingOn(): boolean;
+begin
+  Result := {$IFDEF OpenCL}FUseOpenCL and FShareOpenCLOutputs{$ELSE}false{$ENDIF};
 end;
 
 {$IFDEF OpenCL}
@@ -111456,23 +111911,29 @@ var
   DeepCacheLayout: TSDUNetDeepCacheLayout;
   GridX, GridY: integer;
 begin
-  if Width < 1 then Width := GetDefaultImageSize();
-  if Height < 1 then Height := GetDefaultImageSize();
-  LatentGridFor(Width, Height, GridX, GridY);
-  FKeepComponents := true;
+  BeginOpenCLWatch();
   try
-    AcquireTextEncoder(FMaxTokenCount, FClipSkip);
-    AcquireUNet(GridX, GridY, FMaxTokenCount,
-      ActiveConditioner().UNetWithControl(),
-      ActiveConditioner().UNetWithAdapter(),
-      ActiveConditioner().UNetIPAdapterFile(),
-      ActiveConditioner().UNetGLIGENFile(), DeepCacheLayout);
-    AcquireVaeDecoder(GridX, GridY);
-  except
-    UnloadComponents();
-    raise;
+    if Width < 1 then Width := GetDefaultImageSize();
+    if Height < 1 then Height := GetDefaultImageSize();
+    LatentGridFor(Width, Height, GridX, GridY);
+    FKeepComponents := true;
+    try
+      AcquireTextEncoder(FMaxTokenCount, FClipSkip);
+      AcquireUNet(GridX, GridY, FMaxTokenCount,
+        ActiveConditioner().UNetWithControl(),
+        ActiveConditioner().UNetWithAdapter(),
+        ActiveConditioner().UNetIPAdapterFile(),
+        ActiveConditioner().UNetGLIGENFile(), DeepCacheLayout);
+      AcquireVaeDecoder(GridX, GridY, VaeTileCellsFor(GridX, GridY));
+      DoPhase(sdphDone);
+    except
+      UnloadComponents();
+      raise;
+    end;
+    CheckOpenCLFailures('the end of the component load');
+  finally
+    EndOpenCLWatch();
   end;
-  DoPhase(sdphDone);
 end;
 
 procedure TStableDiffusionPipeline.UnloadComponents();
@@ -111483,7 +111944,8 @@ end;
 
 procedure TStableDiffusionPipeline.ReleaseComponent(Net: TNNet);
 begin
-  if not FKeepComponents then Net.Free;
+  if FKeepComponents then Net.ReleaseHostOutputs()
+  else Net.Free;
 end;
 
 function TStableDiffusionPipeline.UNetStepConfig(GridX, GridY,
@@ -111529,7 +111991,7 @@ begin
     SkippedConfig := FTextConfig;
     Dec(SkippedConfig.Text.NumLayers, ClipSkip);
     Result := BuildClipTextTower(Reader, SkippedConfig, SeqLen, '',
-      {pTrainable=}false, ExtraTokenRows);
+      {pTrainable=}false, ExtraTokenRows, FTextEncoderInt8);
   finally
     ExtraTokenRows.Free;
     Reader.Free;
@@ -111562,7 +112024,8 @@ begin
       ComponentFolder('unet'), 'diffusion_pytorch_model'),
       UNetStepConfig(GridX, GridY, TextSeqLen), FLoRAFiles, FLoRAScales,
       DeepCacheLayout, WithControl, WithAdapter, IPAdapterFile,
-      pTrainable, GLIGENFile, FUNetOffsetFile));
+      pTrainable, GLIGENFile, FUNetOffsetFile, FShareHostOutputs,
+      FUNetInt8 and not pTrainable));
   end;
   IPAdapterReader := nil;
   GLIGENReader := nil;
@@ -111573,7 +112036,7 @@ begin
       GLIGENReader := CreatePretrainedTensorReader(GLIGENFile);
     Result := BuildSDUNet(nil, UNetStepConfig(GridX, GridY, TextSeqLen),
       DeepCacheLayout, {pTrainable=}false, WithControl, WithAdapter,
-      IPAdapterReader, pWeightOwner, GLIGENReader);
+      IPAdapterReader, pWeightOwner, GLIGENReader, FShareHostOutputs);
   finally
     GLIGENReader.Free;
     IPAdapterReader.Free;
@@ -111586,12 +112049,17 @@ function TStableDiffusionPipeline.AcquireUNet(GridX, GridY,
   out DeepCacheLayout: TSDUNetDeepCacheLayout): TNNet;
 var
   OwnerLayout: TSDUNetDeepCacheLayout;
+  IsOpenCLOutputShared: boolean;
 begin
+  // DeepCache runs suffix forwards, which shared outputs refuse.
+  IsOpenCLOutputShared := IsOpenCLOutputSharingOn() and
+    (FDeepCacheInterval <= 1);
   if Assigned(FUNet) and (FUNetGridX = GridX) and (FUNetGridY = GridY) and
     (FUNetTextSeqLen = TextSeqLen) and (FUNetWithControl = WithControl) and
     (FUNetWithAdapter = WithAdapter) and
     (FUNetIPAdapterFile = IPAdapterFile) and
-    (FUNetGLIGENFile = GLIGENFile) then
+    (FUNetGLIGENFile = GLIGENFile) and
+    (FUNetSharesOpenCLOutputs = IsOpenCLOutputShared) then
   begin
     DeepCacheLayout := FUNetDeepCacheLayout;
     exit(FUNet);
@@ -111609,7 +112077,6 @@ begin
         GLIGENFile, OwnerLayout);
       FUNetOwnerIPAdapterFile := IPAdapterFile;
       FUNetOwnerGLIGENFile := GLIGENFile;
-      if FUNetInt8 then FUNetOwner.QuantizeWeightsInt8();
     end;
     Result := BuildUNet(GridX, GridY, TextSeqLen, WithControl, WithAdapter,
       IPAdapterFile, GLIGENFile, DeepCacheLayout, FUNetOwner);
@@ -111619,7 +112086,8 @@ begin
       IPAdapterFile, GLIGENFile, DeepCacheLayout);
   try
     // A borrowing net links the owner's int8 tables.
-    PrepareComponent(Result, FUNetInt8 and not FKeepComponents);
+    PrepareComponent(Result, FUNetInt8 and not FKeepComponents,
+      IsOpenCLOutputShared);
   except
     Result.Free;
     raise;
@@ -111633,6 +112101,7 @@ begin
     FUNetTextSeqLen := TextSeqLen;
     FUNetWithControl := WithControl;
     FUNetWithAdapter := WithAdapter;
+    FUNetSharesOpenCLOutputs := IsOpenCLOutputShared;
     FUNetIPAdapterFile := IPAdapterFile;
     FUNetGLIGENFile := GLIGENFile;
   end;
@@ -111654,11 +112123,12 @@ begin
   DecoderConfig.LatentGrid := GridX;
   DecoderConfig.LatentGridY := GridY;
   if pWeightOwner <> nil then
-    exit(BuildVaeDecoder(nil, DecoderConfig, {pTrainable=}false, pWeightOwner));
+    exit(BuildVaeDecoder(nil, DecoderConfig, {pTrainable=}false, pWeightOwner,
+      FShareHostOutputs));
   Inc(FWeightFileLoadCount);
   Result := BuildVaeDecoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
     ComponentFolder('vae'), 'diffusion_pytorch_model'), DecoderConfig,
-    {pTrainable=}false);
+    {pTrainable=}false, FShareHostOutputs);
 end;
 
 function TStableDiffusionPipeline.BuildVaeEncoderNet(GridX, GridY: integer;
@@ -111671,17 +112141,30 @@ begin
   EncoderConfig.LatentGrid := GridX;
   EncoderConfig.LatentGridY := GridY;
   if pWeightOwner <> nil then
-    exit(BuildVaeEncoder(nil, EncoderConfig, {pTrainable=}false, pWeightOwner));
-  Inc(FWeightFileLoadCount);
-  Result := BuildVaeEncoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
-    ComponentFolder('vae'), 'diffusion_pytorch_model'), EncoderConfig,
-    {pTrainable=}false);
+    Result := BuildVaeEncoder(nil, EncoderConfig, {pTrainable=}false,
+      pWeightOwner)
+  else
+  begin
+    Inc(FWeightFileLoadCount);
+    Result := BuildVaeEncoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
+      ComponentFolder('vae'), 'diffusion_pytorch_model'), EncoderConfig,
+      {pTrainable=}false);
+  end;
+  // EncodeVaeImage reads quant_conv (the moments) and the mean split after
+  // Compute: they keep their outputs when the others share theirs.
+  Result.Layers[Result.GetLastLayerIdx() - 2].OutputPinned := true;
+  Result.Layers[Result.GetLastLayerIdx() - 1].OutputPinned := true;
 end;
 
-function TStableDiffusionPipeline.AcquireVaeDecoder(GridX,
-  GridY: integer): TNNet;
+function TStableDiffusionPipeline.AcquireVaeDecoder(GridX, GridY,
+  TileCells: integer): TNNet;
+var
+  IsOpenCLOutputShared: boolean;
 begin
-  if Assigned(FVaeDecoder) and (FVaeGridX = GridX) and (FVaeGridY = GridY) then
+  VaeNetGridFor(TileCells, GridX, GridY);
+  IsOpenCLOutputShared := IsOpenCLOutputSharingOn();
+  if Assigned(FVaeDecoder) and (FVaeGridX = GridX) and (FVaeGridY = GridY) and
+    (FVaeDecoderSharesOpenCLOutputs = IsOpenCLOutputShared) then
     exit(FVaeDecoder);
   DoPhase(sdphLoadVae);
   FreeAndNil(FVaeDecoder);
@@ -111691,7 +112174,7 @@ begin
     then Result := BuildVaeDecoderNet(GridX, GridY, FVaeDecoderOwner)
     else Result := BuildVaeDecoderNet(GridX, GridY);
   try
-    PrepareComponent(Result, {QuantizeInt8=}false);
+    PrepareComponent(Result, {QuantizeInt8=}false, IsOpenCLOutputShared);
   except
     Result.Free;
     raise;
@@ -111699,16 +112182,24 @@ begin
   if FKeepComponents then
   begin
     FVaeDecoder := Result;
+    FVaeDecoderSharesOpenCLOutputs := IsOpenCLOutputShared;
     FVaeGridX := GridX;
     FVaeGridY := GridY;
   end;
 end;
 
-function TStableDiffusionPipeline.AcquireVaeEncoder(GridX,
-  GridY: integer): TNNet;
+function TStableDiffusionPipeline.AcquireVaeEncoder(GridX, GridY,
+  TileCells: integer): TNNet;
+var
+  IsOpenCLOutputShared: boolean;
 begin
+  VaeNetGridFor(TileCells, GridX, GridY);
+  IsOpenCLOutputShared := IsOpenCLOutputSharingOn();
   if Assigned(FVaeEncoder) and (FVaeEncoderGridX = GridX) and
-    (FVaeEncoderGridY = GridY) then exit(FVaeEncoder);
+    (FVaeEncoderGridY = GridY) and
+    (FVaeEncoderSharesOpenCLOutputs = IsOpenCLOutputShared) then
+    exit(FVaeEncoder);
+  DoPhase(sdphLoadVae);
   FreeAndNil(FVaeEncoder);
   if FKeepComponents and (FVaeEncoderOwner = nil) then
     FVaeEncoderOwner := BuildVaeEncoderNet(1, 1);
@@ -111716,7 +112207,7 @@ begin
     then Result := BuildVaeEncoderNet(GridX, GridY, FVaeEncoderOwner)
     else Result := BuildVaeEncoderNet(GridX, GridY);
   try
-    PrepareComponent(Result, {QuantizeInt8=}false);
+    PrepareComponent(Result, {QuantizeInt8=}false, IsOpenCLOutputShared);
   except
     Result.Free;
     raise;
@@ -111724,6 +112215,7 @@ begin
   if FKeepComponents then
   begin
     FVaeEncoder := Result;
+    FVaeEncoderSharesOpenCLOutputs := IsOpenCLOutputShared;
     FVaeEncoderGridX := GridX;
     FVaeEncoderGridY := GridY;
   end;
@@ -111732,19 +112224,42 @@ end;
 procedure TStableDiffusionPipeline.EncodeVaeImage(VaeImage,
   Latents: TNNetVolume; SampleNoise: TNNetVolume; ApplyScalingFactor: boolean);
 var
+  GridX, GridY, TileCells: integer;
+begin
+  BeginOpenCLWatch();
+  try
+    LatentGridFor(VaeImage.SizeX, VaeImage.SizeY, GridX, GridY);
+    TileCells := VaeTileCellsFor(GridX, GridY);
+    CheckOpenCLFailures('the start of the VAE encode');
+    while true do
+    try
+      EncodeVaeImageAtTileCells(VaeImage, Latents, SampleNoise,
+        ApplyScalingFactor, GridX, GridY, TileCells);
+      break;
+    except
+      on ENeuralOpenCLFailure do
+        if not FreeNetsAndHalveVaeTile(TileCells, GridX, GridY) then raise;
+    end;
+  finally
+    EndOpenCLWatch();
+  end;
+end;
+
+procedure TStableDiffusionPipeline.EncodeVaeImageAtTileCells(VaeImage,
+  Latents: TNNetVolume; SampleNoise: TNNetVolume; ApplyScalingFactor: boolean;
+  GridX, GridY, TileCells: integer);
+var
   Net: TNNet;
   MomentsLayer, Mean: TNNetLayer;
   Moments, TiledMoments: TNNetVolume;
-  GridX, GridY, TileCells, LatentChannels, CellPos, MaxCellPos, ChannelPos,
-    MaxChannelPos, LatentPos, MomentPos: integer;
+  LatentChannels, CellPos, MaxCellPos, ChannelPos, MaxChannelPos, LatentPos,
+    MomentPos: integer;
   LogVar, StdScale, LatentScale: TNeuralFloat;
 begin
-  LatentGridFor(VaeImage.SizeX, VaeImage.SizeY, GridX, GridY);
-  TileCells := VaeTileCellsFor(GridX, GridY);
-  if TileCells > 0 then Net := AcquireVaeEncoder(TileCells, TileCells)
-  else Net := AcquireVaeEncoder(GridX, GridY);
+  Net := AcquireVaeEncoder(GridX, GridY, TileCells);
   TiledMoments := nil;
   try
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
     if ApplyScalingFactor then LatentScale := FVaeConfig.ScalingFactor
     else LatentScale := 1;
     // BuildVaeEncoder ends quant_conv (mean | logvar), mean split, scale.
@@ -111789,6 +112304,7 @@ begin
       Moments := MomentsLayer.Output;
       if Assigned(SampleNoise) then MomentsLayer.ForceOutputOnRAM();
     end;
+    CheckOpenCLFailures('the VAE encode');
     if Assigned(SampleNoise) then
     begin
       if SampleNoise.Size <> Latents.Size then
@@ -111818,6 +112334,7 @@ begin
     TiledMoments.Free;
     ReleaseComponent(Net);
   end;
+  CheckOpenCLFailures('the end of the VAE encode');
 end;
 
 function TStableDiffusionPipeline.VaeTileCellsFor(GridX,
@@ -111825,6 +112342,32 @@ function TStableDiffusionPipeline.VaeTileCellsFor(GridX,
 begin
   Result := VaeTileCellsForGrid(FVaeTileSize, VaeScaleFactor, GridX, GridY,
     'TStableDiffusionPipeline');
+end;
+
+procedure TStableDiffusionPipeline.VaeNetGridFor(TileCells: integer;
+  var GridX, GridY: integer);
+begin
+  if TileCells = 0 then exit;
+  GridX := TileCells;
+  GridY := TileCells;
+end;
+
+function TStableDiffusionPipeline.FreeNetsAndHalveVaeTile(
+  var TileCells: integer; GridX, GridY: integer): boolean;
+begin
+  // The failed net may hold buffers of the failed calls; CheckOpenCLFailures
+  // already moved the failure mark past them. A kept UNet that no running
+  // pass holds is freed too, so the smaller tiles get its device memory.
+  if FUNetHoldCount = 0 then ReleaseSizeBoundNets()
+  else
+  begin
+    FreeAndNil(FVaeDecoder);
+    FreeAndNil(FVaeEncoder);
+  end;
+  // The smallest tile, VaeScaleFactor latent cells, is a chosen floor, not
+  // a limit of the VAE or of any machine.
+  TileCells := HalvedVaeTileCells(TileCells, GridX, GridY, VaeScaleFactor);
+  Result := TileCells > 0;
 end;
 
 function TStableDiffusionPipeline.GetVaeScaleFactor(): integer;
@@ -112833,27 +113376,33 @@ var
   TokenIds: TNNetVolume;
   SeqLen, ListPos, MaxListPos, TokenPos, MaxTokenPos: integer;
 begin
-  SeqLen := Length(TokenLists[0]);
-  MaxListPos := High(TokenLists);
-  for ListPos := 0 to MaxListPos do
-    if Length(TokenLists[ListPos]) <> SeqLen then
-      ImportError('TStableDiffusionPipeline: token lists differ in length.');
-  TextNet := AcquireTextEncoder(SeqLen, ClipSkip);
-  TokenIds := TNNetVolume.Create(SeqLen, 1, 1);
+  BeginOpenCLWatch();
   try
-    DoPhase(sdphEncodePrompt);
-    MaxTokenPos := SeqLen - 1;
+    SeqLen := Length(TokenLists[0]);
+    MaxListPos := High(TokenLists);
     for ListPos := 0 to MaxListPos do
-    begin
-      for TokenPos := 0 to MaxTokenPos do
-        TokenIds.FData[TokenPos] := TokenLists[ListPos][TokenPos];
-      TextNet.Compute(TokenIds);
-      TextNet.GetOutput(Embeds[ListPos]);
+      if Length(TokenLists[ListPos]) <> SeqLen then
+        ImportError('TStableDiffusionPipeline: token lists differ in length.');
+    TextNet := AcquireTextEncoder(SeqLen, ClipSkip);
+    TokenIds := TNNetVolume.Create(SeqLen, 1, 1);
+    try
+      DoPhase(sdphEncodePrompt);
+      MaxTokenPos := SeqLen - 1;
+      for ListPos := 0 to MaxListPos do
+      begin
+        for TokenPos := 0 to MaxTokenPos do
+          TokenIds.FData[TokenPos] := TokenLists[ListPos][TokenPos];
+        TextNet.Compute(TokenIds);
+        TextNet.GetOutput(Embeds[ListPos]);
+      end;
+    finally
+      EndPhase();
+      TokenIds.Free;
+      ReleaseComponent(TextNet);
     end;
+    CheckOpenCLFailures('the end of the prompt encode');
   finally
-    EndPhase();
-    TokenIds.Free;
-    ReleaseComponent(TextNet);
+    EndOpenCLWatch();
   end;
 end;
 
@@ -112938,7 +113487,8 @@ begin
   LatentGridFor(Width, Height, GridX, GridY);
   Latents.ReSize(GridX, GridY, FVaeConfig.LatentChannels);
   SavedSeed := RandSeed;
-  RandSeed := Seed;
+  // Not RandSeed := Seed: FPC skips that reseed after some earlier seed histories.
+  RestartRandSeed(Seed);
   Latents.RandomizeGaussian(1.0);
   RandSeed := SavedSeed;
 end;
@@ -112947,8 +113497,14 @@ procedure TStableDiffusionPipeline.Denoise(PromptEmbeds: TNNetVolume; Width,
   Height, StepCount: integer; Latents: TNNetVolume;
   UncondEmbeds: TNNetVolumeList);
 begin
-  RunSteps(PromptEmbeds, Width, Height, StepCount, Latents, false, nil, nil,
-    nil, UncondEmbeds);
+  BeginOpenCLWatch();
+  try
+    RunSteps(PromptEmbeds, Width, Height, StepCount, Latents, false, nil, nil,
+      nil, UncondEmbeds);
+  finally
+    EndOpenCLWatch();
+  end;
+  CheckOpenCLFailures('the end of the denoising');
 end;
 
 procedure TStableDiffusionPipeline.InvertLatents(PromptEmbeds: TNNetVolume;
@@ -112959,11 +113515,14 @@ var
 begin
   SavedGuidanceScale := FGuidanceScale;
   FGuidanceScale := GuidanceScale;
+  BeginOpenCLWatch();
   try
     RunSteps(PromptEmbeds, Width, Height, StepCount, Latents, true);
   finally
+    EndOpenCLWatch();
     FGuidanceScale := SavedGuidanceScale;
   end;
+  CheckOpenCLFailures('the end of the inversion');
 end;
 
 procedure TStableDiffusionPipeline.EnsureNegativePromptEmbeds(
@@ -113093,6 +113652,7 @@ begin
   Gradient := TNNetVolume.Create();
   FirstMoment := TNNetVolume.Create(Uncond.SizeX, Uncond.SizeY, Uncond.Depth);
   SecondMoment := TNNetVolume.Create(Uncond.SizeX, Uncond.SizeY, Uncond.Depth);
+  Inc(FUNetHoldCount);
   try
     DoPhase(sdphDenoise);
     if not UsesInferenceUNet then Net.SetBatchUpdate(true);
@@ -113174,6 +113734,7 @@ begin
     Uncond.Free;
     Current.Free;
     Trajectory.Free;
+    Dec(FUNetHoldCount);
     if UsesInferenceUNet then
     begin
       Net.SetErrorOnlyBackprop(false);
@@ -113215,8 +113776,14 @@ begin
   if not SourceLatents.SameSize(TargetLatents) then
     ImportError('TStableDiffusionPipeline.DenoiseEdit: the source and target ' +
       'latents differ in size.');
-  RunSteps(SourceEmbeds, Width, Height, StepCount, SourceLatents, false, Edit,
-    TargetEmbeds, TargetLatents, UncondEmbeds);
+  BeginOpenCLWatch();
+  try
+    RunSteps(SourceEmbeds, Width, Height, StepCount, SourceLatents, false,
+      Edit, TargetEmbeds, TargetLatents, UncondEmbeds);
+  finally
+    EndOpenCLWatch();
+  end;
+  CheckOpenCLFailures('the end of the denoising');
 end;
 
 procedure TStableDiffusionPipeline.GenerateEditFromEmbeds(SourceEmbeds,
@@ -113246,6 +113813,45 @@ begin
     TargetLatents.Free;
     SourceLatents.Free;
   end;
+end;
+
+function TStableDiffusionPipeline.PlanSteps(StepCount: integer;
+  IsInversion: boolean; StepConditioner: TStableDiffusionConditioner;
+  out UseSigmaSchedule: boolean; out Schedule: TNeuralIntegerArray;
+  out SigmaSchedule: TNNetSigmaSchedule): integer;
+begin
+  Schedule := nil;
+  SigmaSchedule := Default(TNNetSigmaSchedule);
+  // diffusers Euler / Euler a (linspace: fractional timesteps) and Karras
+  // sigmas sample at continuous sigmas; image starts truncate that schedule.
+  UseSigmaSchedule := (not IsInversion) and
+    StepConditioner.AcceptsSigmaSchedule() and
+    (((FSampler in csNNetKarrasSamplerMethods) and FKarrasSigmas) or
+    ((FSampler in [smEuler, smEulerAncestral]) and
+    (FScheduler.ConfigSpacing = tsUniform)));
+  if UseSigmaSchedule then
+  begin
+    if StepConditioner.StartsFromImage() then
+      SigmaSchedule := FScheduler.BuildImg2ImgSigmaSchedule(StepCount,
+        FScheduler.ConfigSpacing, FSampler, FKarrasSigmas,
+        StepConditioner.DenoiseStrength())
+    else SigmaSchedule := FScheduler.BuildSigmaSchedule(StepCount,
+      FScheduler.ConfigSpacing, FSampler, FKarrasSigmas);
+    exit(Length(SigmaSchedule.ModelTimesteps));
+  end;
+  if IsInversion then
+  begin
+    Schedule := FScheduler.BuildInversionSchedule(StepCount,
+      FScheduler.ConfigSpacing);
+    // The inversion schedule has no clean-image anchor to step to.
+    exit(Length(Schedule));
+  end;
+  if StepConditioner.StartsFromImage() then
+    Schedule := FScheduler.BuildImg2ImgSchedule(StepCount,
+      FScheduler.ConfigSpacing, FSampler, StepConditioner.DenoiseStrength())
+  else Schedule := FScheduler.BuildSamplerSchedule(StepCount,
+    FScheduler.ConfigSpacing, FSampler);
+  Result := Length(Schedule) - 1;
 end;
 
 procedure TStableDiffusionPipeline.RunSteps(PromptEmbeds: TNNetVolume;
@@ -113327,6 +113933,7 @@ begin
     FreePanorama();
     raise;
   end;
+  Inc(FUNetHoldCount);
   Pred := TNNetVolume.Create();
   StepNoise := nil;
   EditPred := nil;
@@ -113343,6 +113950,9 @@ begin
         FDeepCaches[CachePos].Reset();
       end;
     end;
+    // DeepCache runs suffix forwards, which shared outputs refuse.
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs and
+      (FDeepCacheInterval <= 1);
     PreparePerturbedGuidance(Net);
     PrepareSelfAttentionGuidance(Net, PassGridX, PassGridY, FSAGScale > 0);
     StepConditioner.BeginDenoise(Self, Latents, PromptEmbeds.SizeX);
@@ -113350,46 +113960,30 @@ begin
       IPAdapterFile <> '', WithAdapter, WithControl, GLIGENFile <> '');
     StepConditioner.CollectConditioners(FPassConditioners);
     DoPhase(sdphDenoise);
-    // diffusers Euler / Euler a (linspace: fractional timesteps) and Karras
-    // sigmas sample at continuous sigmas; image starts truncate that schedule.
-    UseSigmaSchedule := (not IsInversion) and
-      StepConditioner.AcceptsSigmaSchedule() and
-      (((FSampler in [smEuler, smEulerAncestral]) and (FKarrasSigmas or
-      (FScheduler.ConfigSpacing = tsUniform))) or
-      ((FSampler = smDPMSolverPP2M) and FKarrasSigmas));
+    FStepCount := PlanSteps(StepCount, IsInversion, StepConditioner,
+      UseSigmaSchedule, Schedule, SigmaSchedule);
+    MaxStepPos := FStepCount - 1;
     if UseSigmaSchedule and StepConditioner.StartsFromImage() then
     begin
-      SigmaSchedule := FScheduler.BuildImg2ImgSigmaSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler, FKarrasSigmas,
-        StepConditioner.DenoiseStrength());
       FScheduler.AlphaBarRootsAtSigma(SigmaSchedule.Sigmas[0], SqrtAb,
         SqrtOneMinusAb);
       StepConditioner.NoiseImageLatents(Latents, SqrtAb, SqrtOneMinusAb);
     end
     else if UseSigmaSchedule then
     begin
-      SigmaSchedule := FScheduler.BuildSigmaSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler, FKarrasSigmas);
       NoiseScale := FScheduler.InitialNoiseScaleAtSigma(FSampler,
         FScheduler.ConfigSpacing, SigmaSchedule.Sigmas[0]);
       if NoiseScale <> 1 then Latents.Mul(NoiseScale);
     end
-    else if IsInversion then
-      Schedule := FScheduler.BuildInversionSchedule(StepCount,
-        FScheduler.ConfigSpacing)
-    else if StepConditioner.StartsFromImage() then
+    else if (not IsInversion) and StepConditioner.StartsFromImage() then
     begin
       // Start from the image latents noised to the first timestep of the
       // strength schedule (no init sigma).
-      Schedule := FScheduler.BuildImg2ImgSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler, StepConditioner.DenoiseStrength());
       FScheduler.AlphaBarRootsAt(Schedule[0] - 1, SqrtAb, SqrtOneMinusAb);
       StepConditioner.NoiseImageLatents(Latents, SqrtAb, SqrtOneMinusAb);
     end
-    else
+    else if not IsInversion then
     begin
-      Schedule := FScheduler.BuildSamplerSchedule(StepCount,
-        FScheduler.ConfigSpacing, FSampler);
       // diffusers scales the given latents by init_noise_sigma.
       NoiseScale := FScheduler.InitialNoiseScale(FSampler,
         FScheduler.ConfigSpacing, Schedule[0]);
@@ -113401,11 +113995,6 @@ begin
     if (not IsInversion) and FScheduler.StepTakesNoise(FSampler) and
       Assigned(FOnAncestralNoise) then
       StepNoise := TNNetVolume.Create(Latents);
-    if UseSigmaSchedule then MaxStepPos := High(SigmaSchedule.ModelTimesteps)
-    // The inversion schedule has no clean-image anchor to step to.
-    else if IsInversion then MaxStepPos := High(Schedule)
-    else MaxStepPos := Length(Schedule) - 2;
-    FStepCount := MaxStepPos + 1;
     if Assigned(UncondEmbeds) then
     begin
       if IsInversion or (FSampler <> smDDIM) then
@@ -113491,6 +114080,14 @@ begin
           StepConditioner.AfterStep(EditLatents, SqrtAb, SqrtOneMinusAb);
         end;
       end;
+      // A highres run counts its steps across both passes, as OnStep callers do.
+      if FGeneratePassCount > 1 then
+        CheckOpenCLFailures('denoising step ' +
+          IntToStr(FGenerateStepOffset + StepPos + 1) + ' of ' +
+          IntToStr(FGenerateStepCount))
+      else
+        CheckOpenCLFailures('denoising step ' + IntToStr(StepPos + 1) +
+          ' of ' + IntToStr(MaxStepPos + 1));
       if Assigned(FOnStep) then FOnStep(StepPos, MaxStepPos + 1, Timestep, Latents);
     end;
   finally
@@ -113515,6 +114112,7 @@ begin
     EditPred.Free;
     StepNoise.Free;
     Pred.Free;
+    Dec(FUNetHoldCount);
     ReleaseComponent(Net);
   end;
 end;
@@ -113625,16 +114223,36 @@ end;
 procedure TStableDiffusionPipeline.DecodeLatents(Latents: TNNetVolume; Width,
   Height: integer; Image: TNNetVolume);
 var
-  Net: TNNet;
-  Tiled: TNNetVolume;
   GridX, GridY, TileCells: integer;
 begin
-  LatentGridFor(Width, Height, GridX, GridY);
-  TileCells := VaeTileCellsFor(GridX, GridY);
-  ClearPhaseStats([sdphLoadVae, sdphDecode]);
-  if TileCells > 0 then Net := AcquireVaeDecoder(TileCells, TileCells)
-  else Net := AcquireVaeDecoder(GridX, GridY);
+  BeginOpenCLWatch();
   try
+    LatentGridFor(Width, Height, GridX, GridY);
+    TileCells := VaeTileCellsFor(GridX, GridY);
+    ClearPhaseStats([sdphLoadVae, sdphDecode]);
+    CheckOpenCLFailures('the start of the VAE decode');
+    while true do
+    try
+      DecodeLatentsAtTileCells(Latents, GridX, GridY, TileCells, Image);
+      break;
+    except
+      on ENeuralOpenCLFailure do
+        if not FreeNetsAndHalveVaeTile(TileCells, GridX, GridY) then raise;
+    end;
+  finally
+    EndOpenCLWatch();
+  end;
+end;
+
+procedure TStableDiffusionPipeline.DecodeLatentsAtTileCells(
+  Latents: TNNetVolume; GridX, GridY, TileCells: integer; Image: TNNetVolume);
+var
+  Net: TNNet;
+  Tiled: TNNetVolume;
+begin
+  Net := AcquireVaeDecoder(GridX, GridY, TileCells);
+  try
+    Net.ShareHostOutputsByLiveness := FShareHostOutputs;
     DoPhase(sdphDecode);
     // The decoder applies 1/scaling_factor; diffusers postprocess is
     // (x / 2 + 0.5) clamped to [0, 1].
@@ -113653,6 +114271,7 @@ begin
       Net.Compute(Latents);
       Net.GetOutput(Image);
     end;
+    CheckOpenCLFailures('the VAE decode');
     TNNetVolume.ClampAbs(Image.DataPtr, 1.0, Image.Size);
     Image.Mul(0.5);
     Image.Add(0.5);
@@ -113660,6 +114279,7 @@ begin
     EndPhase();
     ReleaseComponent(Net);
   end;
+  CheckOpenCLFailures('the end of the VAE decode');
 end;
 
 procedure TStableDiffusionPipeline.GenerateFromEmbeds(
@@ -113667,22 +114287,228 @@ procedure TStableDiffusionPipeline.GenerateFromEmbeds(
   Seed: cardinal; Image: TNNetVolume; InitialLatents: TNNetVolume;
   UncondEmbeds: TNNetVolumeList);
 var
-  Latents: TNNetVolume;
+  Latents, ImageLatents: TNNetVolume;
+  HighResImg2Img: TStableDiffusionImg2Img;
+  FirstPassStats: TStableDiffusionImageStats;
+  HighResWidth, HighResHeight, HighResGridX, HighResGridY,
+    PassStepCount: integer;
+  StepNoiseSeed: cardinal;
+  UseSigmaSchedule: boolean;
+  Schedule: TNeuralIntegerArray;
+  SigmaSchedule: TNNetSigmaSchedule;
+  Phase: TStableDiffusionPipelinePhase;
 begin
-  Latents := TNNetVolume.Create();
-  try
-    if Assigned(InitialLatents) then
-    begin
-      Latents.ReSize(InitialLatents);
-      Latents.Copy(InitialLatents);
-    end
-    else MakeInitialLatents(Width, Height, Seed, Latents);
-    Denoise(PromptEmbeds, Width, Height, StepCount, Latents, UncondEmbeds);
-    DecodeLatents(Latents, Width, Height, Image);
-    DoPhase(sdphDone);
-  finally
-    Latents.Free;
+  HighResSizeFor(Width, Height, HighResWidth, HighResHeight);
+  HighResImg2Img := nil;
+  if FHighResScale > 1 then
+  begin
+    if Assigned(FConditioner) then
+      ImportError('TStableDiffusionPipeline: the highres fix runs plain text ' +
+        'to image; it does not combine with a Conditioner (' +
+        FConditioner.ClassName + ': ControlNet, adapters, image inputs).');
+    if Assigned(UncondEmbeds) then
+      ImportError('TStableDiffusionPipeline: the highres fix does not ' +
+        'combine with per-step unconditional embeds (null-text inversion).');
+    LatentGridFor(HighResWidth, HighResHeight, HighResGridX, HighResGridY);
+    VaeNetGridFor(VaeTileCellsFor(HighResGridX, HighResGridY), HighResGridX,
+      HighResGridY);
+    if VaeLargestLayerSize(HighResGridX, HighResGridY) > High(integer) then
+      ImportError('TStableDiffusionPipeline: a ' + IntToStr(HighResWidth) +
+        'x' + IntToStr(HighResHeight) + ' highres image needs a VAE layer ' +
+        'of ' + IntToStr(VaeLargestLayerSize(HighResGridX, HighResGridY)) +
+        ' values, more than a volume holds; set VaeTileSize or lower ' +
+        'HighResScale.');
+    HighResImg2Img := TStableDiffusionImg2Img.Create();
+    HighResImg2Img.Strength := FHighResStrength;
   end;
+  Latents := TNNetVolume.Create();
+  ImageLatents := TNNetVolume.Create();
+  try
+    try
+      // Both passes are planned first: a strength that leaves no step raises
+      // here. A conditioner may set its strength only in BeginDenoise.
+      if FConditioner = nil then
+        FGenerateStepCount := PlanSteps(StepCount, false, FPlainConditioner,
+          UseSigmaSchedule, Schedule, SigmaSchedule);
+      PassStepCount := FGenerateStepCount;
+      if Assigned(HighResImg2Img) then
+      begin
+        FGeneratePassCount := 2;
+        Inc(FGenerateStepCount, PlanSteps(StepCount, false, HighResImg2Img,
+          UseSigmaSchedule, Schedule, SigmaSchedule));
+      end;
+      if Assigned(InitialLatents) then
+      begin
+        Latents.ReSize(InitialLatents);
+        Latents.Copy(InitialLatents);
+      end
+      else MakeInitialLatents(Width, Height, Seed, Latents);
+      Denoise(PromptEmbeds, Width, Height, StepCount, Latents, UncondEmbeds);
+      if Assigned(HighResImg2Img) then
+      begin
+        // MakeInitialLatents restarts the global stream at its saved seed: pass 2's
+        // step noise continues pass 1's through a seed drawn from it.
+        StepNoiseSeed := cardinal(Random(High(integer)));
+        StartHighResPass(Latents, Width, Height, HighResWidth, HighResHeight,
+          Seed, Image);
+        FirstPassStats := FImageStats;
+        // Kept nets of the first size free their OpenCL memory before the
+        // highres nets build; the next run rebuilds them from the owners.
+        ReleaseSizeBoundNets();
+        // Encoded (the latent mean) before pass 2 builds its UNet.
+        try
+          EncodeImageLatents(Image, HighResWidth, HighResHeight, ImageLatents,
+            nil);
+        finally
+          ReleaseVaeEncoder();
+        end;
+        HighResImg2Img.SetImageLatents(ImageLatents);
+        RestartRandSeed(StepNoiseSeed);
+        FGeneratePassIndex := 1;
+        FGenerateStepOffset := PassStepCount;
+        FConditioner := HighResImg2Img;
+        Denoise(PromptEmbeds, HighResWidth, HighResHeight, StepCount, Latents);
+        // The kept highres UNet goes before the highres VAE decoder builds.
+        FreeAndNil(FUNet);
+      end;
+      DecodeLatents(Latents, HighResWidth, HighResHeight, Image);
+      if Assigned(HighResImg2Img) then
+      begin
+        // The kept highres decoder goes too: the next run is at the base size.
+        ReleaseSizeBoundNets();
+        // Each pass clears the UNet and VAE phases it runs: pass 1's are added.
+        for Phase := sdphLoadUNet to sdphDecode do
+        begin
+          FImageStats.PhaseMs[Phase] := FImageStats.PhaseMs[Phase] +
+            FirstPassStats.PhaseMs[Phase];
+          Inc(FImageStats.PhaseUploadBytes[Phase],
+            FirstPassStats.PhaseUploadBytes[Phase]);
+          Inc(FImageStats.PhaseDownloadBytes[Phase],
+            FirstPassStats.PhaseDownloadBytes[Phase]);
+        end;
+        Inc(FImageStats.UNetPassCount, FirstPassStats.UNetPassCount);
+        Inc(FImageStats.UNetCachedPassCount,
+          FirstPassStats.UNetCachedPassCount);
+        Inc(FImageStats.ControlNetShallowRunCount,
+          FirstPassStats.ControlNetShallowRunCount);
+      end;
+      DoPhase(sdphDone);
+    except
+      // The kept UNet and VAE nets may hold buffers of the failed calls.
+      on ENeuralOpenCLFailure do
+      begin
+        ReleaseSizeBoundNets();
+        {$IFDEF OpenCL}
+        FOpenCLFailureMark := OpenCLFailureCount();
+        {$ENDIF}
+        raise;
+      end;
+    end;
+  finally
+    if Assigned(HighResImg2Img) then FConditioner := nil;
+    FGeneratePassIndex := 0;
+    FGeneratePassCount := 1;
+    FGenerateStepCount := 0;
+    FGenerateStepOffset := 0;
+    ImageLatents.Free;
+    Latents.Free;
+    HighResImg2Img.Free;
+  end;
+end;
+
+procedure TStableDiffusionPipeline.HighResSizeFor(Width, Height: integer;
+  out HighResWidth, HighResHeight: integer);
+begin
+  HighResWidth := Width;
+  HighResHeight := Height;
+  if FHighResScale = 1 then exit;
+  HighResWidth := HighResSide(Width, FHighResScale, VaeScaleFactor);
+  HighResHeight := HighResSide(Height, FHighResScale, VaeScaleFactor);
+end;
+
+function TStableDiffusionPipeline.HighResPassStepCount(
+  StepCount: integer): integer;
+var
+  PassImg2Img: TStableDiffusionImg2Img;
+  UseSigmaSchedule: boolean;
+  Schedule: TNeuralIntegerArray;
+  SigmaSchedule: TNNetSigmaSchedule;
+begin
+  PassImg2Img := TStableDiffusionImg2Img.Create();
+  try
+    PassImg2Img.Strength := FHighResStrength;
+    Result := PlanSteps(StepCount, false, PassImg2Img, UseSigmaSchedule,
+      Schedule, SigmaSchedule);
+  finally
+    PassImg2Img.Free;
+  end;
+end;
+
+procedure TStableDiffusionPipeline.StartHighResPass(Latents: TNNetVolume;
+  Width, Height, HighResWidth, HighResHeight: integer; Seed: cardinal;
+  Image: TNNetVolume);
+var
+  Enlarged: TNNetVolume;
+  HighResSeed: cardinal;
+  ValuePos, MaxValuePos: integer;
+begin
+  DecodeLatents(Latents, Width, Height, Image);
+  // pytorch2numpy: the decoded image as bytes.
+  Image.Mul(255);
+  MaxValuePos := Image.Size - 1;
+  for ValuePos := 0 to MaxValuePos do
+    Image.FData[ValuePos] := Trunc(Image.FData[ValuePos]);
+  Enlarged := TNNetVolume.Create();
+  try
+    ResizeImagePIL(Image, Enlarged, HighResWidth, HighResHeight, irfLanczos,
+      {RoundToBytes=}true);
+    Image.ReSize(Enlarged);
+    Image.Copy(Enlarged);
+  finally
+    Enlarged.Free;
+  end;
+  if Seed = High(cardinal) then HighResSeed := 0
+  else HighResSeed := Seed + 1;
+  MakeInitialLatents(HighResWidth, HighResHeight, HighResSeed, Latents);
+end;
+
+procedure TStableDiffusionPipeline.ReleaseVaeEncoder();
+begin
+  FreeAndNil(FVaeEncoder);
+end;
+
+function TStableDiffusionPipeline.VaeLargestLayerSize(GridX,
+  GridY: integer): int64;
+var
+  LevelPos, MaxLevelPos, Channels: integer;
+  LevelArea: int64;
+begin
+  Result := 0;
+  MaxLevelPos := FVaeConfig.NumBlockOut - 1;
+  for LevelPos := 0 to MaxLevelPos do
+  begin
+    // A level also holds the next level's channels, upsampled into it.
+    Channels := FVaeConfig.BlockOutChannels[LevelPos];
+    if LevelPos < MaxLevelPos then
+      Channels := Max(Channels, FVaeConfig.BlockOutChannels[LevelPos + 1]);
+    LevelArea := int64(GridX * VaeScaleFactor shr LevelPos) *
+      (GridY * VaeScaleFactor shr LevelPos);
+    Result := Max(Result, Channels * LevelArea);
+  end;
+end;
+
+procedure TStableDiffusionPipeline.SetHighResScale(Value: double);
+begin
+  if not ((Value >= 1) and (Value <= 4)) then
+    ImportError('TStableDiffusionPipeline: highres scale ' +
+      FloatToStr(Value) + ' is outside [1, 4] (1: off).');
+  FHighResScale := Value;
+end;
+
+procedure TStableDiffusionPipeline.SetHighResStrength(Value: double);
+begin
+  CheckDenoiseStrength('TStableDiffusionPipeline: highres strength', Value);
+  FHighResStrength := Value;
 end;
 
 procedure TStableDiffusionPipeline.Generate(const Prompt: string; Width,
@@ -114086,15 +114912,20 @@ begin
   Result := Round(StepCount / Strength);
 end;
 
-function ICLightHighResSide(Side: integer; Scale: double;
-  Multiple: integer): integer;
+procedure CheckDenoiseStrength(const Context: string; Value: double);
+begin
+  if not ((Value > 0) and (Value <= 1)) then
+    ImportError(Context + ' ' + FloatToStr(Value) + ' is outside (0, 1].');
+end;
+
+function HighResSide(Side: integer; Scale: double; Multiple: integer): integer;
 begin
   if Multiple < 1 then
-    ImportError('ICLightHighResSide: multiple ' + IntToStr(Multiple) +
+    ImportError('HighResSide: multiple ' + IntToStr(Multiple) +
       ' must be positive.');
   Result := Round(Side * Scale / Multiple) * Multiple;
   if Result < Multiple then
-    ImportError('ICLightHighResSide: ' + IntToStr(Side) + ' times ' +
+    ImportError('HighResSide: ' + IntToStr(Side) + ' times ' +
       FloatToStr(Scale) + ' rounds to no multiple of ' + IntToStr(Multiple) +
       '.');
 end;
@@ -115326,6 +116157,7 @@ var
   VaeImage: TNNetVolume;
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  if HasImageLatents() then exit;
   if FSourceImage.Size = 0 then
     ImportError(ClassName + ': call SetImage first.');
   VaeImage := TNNetVolume.Create();
@@ -115336,6 +116168,11 @@ begin
   finally
     VaeImage.Free;
   end;
+end;
+
+function TStableDiffusionImageConditioner.HasImageLatents(): boolean;
+begin
+  Result := false;
 end;
 
 constructor TStableDiffusionSampledImageConditioner.Create();
@@ -115362,9 +116199,15 @@ procedure TStableDiffusionSampledImageConditioner.BeginDenoise(
   Pipeline: TStableDiffusionPipeline; Latents: TNNetVolume;
   TextSeqLen: integer);
 begin
-  PrepareUnitNoise(FImageSampleNoise, FHasSampleNoise, Latents.SizeX,
-    Latents.SizeY, Latents.Depth);
+  if DrawsSampleNoise() then
+    PrepareUnitNoise(FImageSampleNoise, FHasSampleNoise, Latents.SizeX,
+      Latents.SizeY, Latents.Depth);
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+end;
+
+function TStableDiffusionSampledImageConditioner.DrawsSampleNoise(): boolean;
+begin
+  Result := not HasImageLatents();
 end;
 
 procedure TStableDiffusionSampledImageConditioner.EncodeImage(VaeImage,
@@ -115378,11 +116221,15 @@ begin
   inherited Create();
   FNoise := TNNetVolume.Create();
   FNoisedImageLatents := TNNetVolume.Create();
+  FGivenImageLatents := TNNetVolume.Create();
+  // Empty: no given latents.
+  FGivenImageLatents.ReSize(0, 0, 0);
   FStrength := 0.8;
 end;
 
 destructor TStableDiffusionImg2Img.Destroy();
 begin
+  FGivenImageLatents.Free;
   FNoisedImageLatents.Free;
   FNoise.Free;
   inherited Destroy();
@@ -115390,10 +116237,26 @@ end;
 
 procedure TStableDiffusionImg2Img.SetStrength(Value: double);
 begin
-  if not ((Value > 0) and (Value <= 1)) then
-    ImportError(ClassName + ': strength ' + FloatToStr(Value) +
-      ' is outside (0, 1].');
+  CheckDenoiseStrength(ClassName + ': strength', Value);
   FStrength := Value;
+end;
+
+procedure TStableDiffusionImg2Img.SetImageLatents(Latents: TNNetVolume);
+begin
+  if ClassType <> TStableDiffusionImg2Img then
+    ImportError(ClassName + ': SetImageLatents is for plain img2img only.');
+  if Latents = nil then
+  begin
+    FGivenImageLatents.ReSize(0, 0, 0);
+    exit;
+  end;
+  FGivenImageLatents.ReSize(Latents);
+  FGivenImageLatents.Copy(Latents);
+end;
+
+function TStableDiffusionImg2Img.HasImageLatents(): boolean;
+begin
+  Result := FGivenImageLatents.Size > 0;
 end;
 
 procedure TStableDiffusionImg2Img.BeginDenoise(
@@ -115401,6 +116264,19 @@ procedure TStableDiffusionImg2Img.BeginDenoise(
   TextSeqLen: integer);
 begin
   inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  if HasImageLatents() then
+  begin
+    if not FGivenImageLatents.SameSize(Latents) then
+      ImportError(ClassName + ': the image latents are ' +
+        IntToStr(FGivenImageLatents.SizeX) + 'x' +
+        IntToStr(FGivenImageLatents.SizeY) + 'x' +
+        IntToStr(FGivenImageLatents.Depth) + ', the run ' +
+        IntToStr(Latents.SizeX) + 'x' + IntToStr(Latents.SizeY) + 'x' +
+        IntToStr(Latents.Depth) + '.');
+    FImageLatents.ReSize(FGivenImageLatents);
+    FImageLatents.Copy(FGivenImageLatents);
+    FNoisedImageLatents.ReSize(FImageLatents);
+  end;
   FNoise.ReSize(Latents);
   FNoise.Copy(Latents);
 end;
@@ -115719,9 +116595,7 @@ end;
 
 procedure TStableDiffusionICLight.SetHighResStrength(Value: double);
 begin
-  if not ((Value > 0) and (Value <= 1)) then
-    ImportError(ClassName + ': highres strength ' + FloatToStr(Value) +
-      ' is outside (0, 1].');
+  CheckDenoiseStrength(ClassName + ': highres strength', Value);
   FHighResStrength := Value;
 end;
 
@@ -115851,15 +116725,9 @@ begin
   else FImageLatents.ReSize(0, 0, 0);
 end;
 
-procedure TStableDiffusionICLight.BeginDenoise(
-  Pipeline: TStableDiffusionPipeline; Latents: TNNetVolume;
-  TextSeqLen: integer);
+function TStableDiffusionICLight.DrawsSampleNoise(): boolean;
 begin
-  // IC-Light encodes the latent mode: the img2img sample noise stays unused.
-  FImageSampleNoise.ReSize(Latents.SizeX, Latents.SizeY, Latents.Depth);
-  FImageSampleNoise.Fill(0);
-  FHasSampleNoise := true;
-  inherited BeginDenoise(Pipeline, Latents, TextSeqLen);
+  Result := false;
 end;
 
 function TStableDiffusionICLight.DenoiseStrength(): double;
@@ -115889,45 +116757,61 @@ var
   SavedConditioner: TStableDiffusionConditioner;
   SavedStrength: double;
   Latents: TNNetVolume;
-  PassStepCount, HighResWidth, HighResHeight, ValuePos, MaxValuePos: integer;
-  HighResSeed: cardinal;
+  PassStepCount, HighResWidth, HighResHeight: integer;
 begin
   SavedConditioner := Pipeline.Conditioner;
   SavedStrength := FStrength;
   Latents := TNNetVolume.Create();
   Pipeline.Conditioner := Self;
+  Pipeline.BeginOpenCLWatch();
   try
-    Pipeline.MakeInitialLatents(Width, Height, Seed, Latents);
-    if StartsFromImage() then
-      PassStepCount := ICLightStepCount(StepCount, FStrength)
-    else PassStepCount := StepCount;
-    Pipeline.Denoise(PromptEmbeds, Width, Height, PassStepCount, Latents);
-    if FHighResScale > 0 then
-    begin
-      HighResWidth := ICLightHighResSide(Width, FHighResScale,
-        FHighResMultiple);
-      HighResHeight := ICLightHighResSide(Height, FHighResScale,
-        FHighResMultiple);
+    try
+      Pipeline.MakeInitialLatents(Width, Height, Seed, Latents);
+      if StartsFromImage() then
+        PassStepCount := ICLightStepCount(StepCount, FStrength)
+      else PassStepCount := StepCount;
+      Pipeline.Denoise(PromptEmbeds, Width, Height, PassStepCount, Latents);
+      if FHighResScale > 0 then
+      begin
+        HighResWidth := HighResSide(Width, FHighResScale,
+          FHighResMultiple);
+        HighResHeight := HighResSide(Height, FHighResScale,
+          FHighResMultiple);
+        Pipeline.StartHighResPass(Latents, Width, Height, HighResWidth,
+          HighResHeight, Seed, Image);
+        // Kept nets of the first size free their OpenCL memory first.
+        Pipeline.ReleaseSizeBoundNets();
+        // Image has the highres size already: EncodeInitImage resizes nothing.
+        try
+          EncodeInitImage(Pipeline, Image, HighResWidth, HighResHeight);
+        finally
+          Pipeline.ReleaseVaeEncoder();
+        end;
+        FStrength := FHighResStrength;
+        Pipeline.Denoise(PromptEmbeds, HighResWidth, HighResHeight,
+          ICLightStepCount(StepCount, FHighResStrength), Latents);
+        // The kept highres UNet goes before the highres VAE decoder builds.
+        Pipeline.ReleaseSizeBoundNets();
+        Width := HighResWidth;
+        Height := HighResHeight;
+      end;
       Pipeline.DecodeLatents(Latents, Width, Height, Image);
-      // pytorch2numpy: the decoded image as bytes.
-      Image.Mul(255);
-      MaxValuePos := Image.Size - 1;
-      for ValuePos := 0 to MaxValuePos do
-        Image.FData[ValuePos] := Trunc(Image.FData[ValuePos]);
-      EncodeInitImage(Pipeline, Image, HighResWidth, HighResHeight);
-      FStrength := FHighResStrength;
-      if Seed = High(cardinal) then HighResSeed := 0
-      else HighResSeed := Seed + 1;
-      Pipeline.MakeInitialLatents(HighResWidth, HighResHeight, HighResSeed,
-        Latents);
-      Pipeline.Denoise(PromptEmbeds, HighResWidth, HighResHeight,
-        ICLightStepCount(StepCount, FHighResStrength), Latents);
-      Width := HighResWidth;
-      Height := HighResHeight;
+      // The kept highres decoder goes too: the next run is at the base size.
+      if FHighResScale > 0 then Pipeline.ReleaseSizeBoundNets();
+      Pipeline.DoPhase(sdphDone);
+    except
+      // The kept UNet and VAE nets may hold buffers of the failed calls.
+      on ENeuralOpenCLFailure do
+      begin
+        Pipeline.ReleaseSizeBoundNets();
+        {$IFDEF OpenCL}
+        Pipeline.FOpenCLFailureMark := OpenCLFailureCount();
+        {$ENDIF}
+        raise;
+      end;
     end;
-    Pipeline.DecodeLatents(Latents, Width, Height, Image);
-    Pipeline.DoPhase(sdphDone);
   finally
+    Pipeline.EndOpenCLWatch();
     FStrength := SavedStrength;
     SetInitLatents(nil);
     Pipeline.Conditioner := SavedConditioner;
@@ -116824,7 +117708,7 @@ begin
   inherited Create();
   FParallel := true;
   FMaxThreads := 0;
-  FShareHostOutputs := GetEnvironmentVariable('NEURAL_SHARE_HOST_OUTPUTS') <> '0';
+  FShareHostOutputs := DefaultShareHostOutputs();
   FConfig := Config;
   FProcessor := Processor;
   if Config.Depth < 1 then
@@ -124905,9 +125789,8 @@ begin
   HasRefiner := IsDownsampled and not Config.SegmentationPass;
   if IsDownsampled then
   begin
-    // torch interpolate(scale_factor=r) sizes the output floor(size * r).
-    LowWidth := Trunc(Config.FrameWidth * Config.DownsampleRatio);
-    LowHeight := Trunc(Config.FrameHeight * Config.DownsampleRatio);
+    RVMDownsampledSize(Config.FrameWidth, Config.FrameHeight,
+      Config.DownsampleRatio, LowWidth, LowHeight);
     if (LowWidth < 1) or (LowHeight < 1) then
       ImportError(csRVMImporter + ': the downsampled frame is empty.');
   end;
@@ -125157,6 +126040,24 @@ begin
   finally
     Reader.Free;
   end;
+end;
+
+function RVMDefaultDownsampleRatio(FrameWidth, FrameHeight: integer): double;
+var
+  LongestSide: integer;
+begin
+  LongestSide := Max(FrameWidth, FrameHeight);
+  if LongestSide <= 512 then
+    Result := 1
+  else
+    Result := 480 / LongestSide;
+end;
+
+procedure RVMDownsampledSize(FrameWidth, FrameHeight: integer;
+  DownsampleRatio: double; out LowWidth, LowHeight: integer);
+begin
+  LowWidth := Trunc(FrameWidth * DownsampleRatio);
+  LowHeight := Trunc(FrameHeight * DownsampleRatio);
 end;
 
 { TRVMMatting }

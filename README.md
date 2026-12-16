@@ -12,6 +12,7 @@ CAI NEURAL API is a Pascal deep-learning library optimized for the AVX, AVX2 and
 * 🎨 **Text-to-image** — turn a text prompt into a 1024x1024 image with [`QwenImage`](examples/QwenImage) (Qwen-Image-2.1: Qwen3-VL text encoder, 7B MMDiT transformer, VAE decoder; int8/int4 weights, OpenCL GPU by default).
 * 🎵 **Text-to-music** — turn a text prompt into audio with [`MusicGenText`](examples/MusicGenText) (T5 encoder + MusicGen decoder).
 * 🔊 **More audio** — separate a song into stems with [`MusicSourceSeparation`](examples/MusicSourceSeparation), talk to an audio-aware model with [`Qwen2AudioChat`](examples/Qwen2AudioChat), or turn English text into speech with [`KokoroTTS`](examples/KokoroTTS) (Kokoro-82M; a pure Pascal G2P reads misaki's dictionaries; REPL or one-shot).
+* **Web UI** — a browser interface for chat, speech, music and images on this computer. Build `webui/server/WebUIServer.lpi`, run it, open http://127.0.0.1:8090/. See [`webui/README.md`](webui/README.md).
 * 🧠 **Modern architectures, built in** — GPT-style transformers, Mixture-of-Experts, RWKV, xLSTM, spiking neurons and normalizing flows, all as native Pascal layers.
 * 🖼️ **Image super-resolution** — upscale images with a trained network via the [`SuperResolution`](examples/SuperResolution) command-line tool (ships with a ready-to-use model).
 * ⚡ **Fast everywhere** — AVX/AVX2/AVX512 CPU paths plus OpenCL offload for AMD, Intel and NVIDIA GPUs.

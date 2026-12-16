@@ -1,0 +1,545 @@
+{
+  "version": 1,
+  "title": "Ascent (template)",
+  "description": "Uplifting trance in A minor at 136 BPM - groove, build with riser and clap roll, a bright lift, a settle.",
+  "key": "A minor",
+  "tempo": 136,
+  "seed": 1,
+  "chord_bars": 2,
+  "sections": [
+    {
+      "name": "groove",
+      "bars": 12,
+      "progression": [
+        {
+          "chord": "Am(add9)",
+          "notes": [
+            "A2",
+            "E3",
+            "A3",
+            "B3",
+            "C4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "Fmaj7",
+          "notes": [
+            "F2",
+            "F3",
+            "A3",
+            "C4",
+            "E4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "C(add9)",
+          "notes": [
+            "C3",
+            "G3",
+            "C4",
+            "D4",
+            "E4"
+          ],
+          "bass": "C3"
+        },
+        {
+          "chord": "Gsus4",
+          "notes": [
+            "G2",
+            "D3",
+            "G3",
+            "C4",
+            "D4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "Am7",
+          "notes": [
+            "A2",
+            "E3",
+            "G3",
+            "C4",
+            "E4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "Fmaj9",
+          "notes": [
+            "F2",
+            "C3",
+            "G3",
+            "A3",
+            "C4"
+          ],
+          "bass": "F2"
+        }
+      ]
+    },
+    {
+      "name": "build",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "Dm7",
+          "notes": [
+            "D2",
+            "D3",
+            "F3",
+            "A3",
+            "C4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "E",
+          "notes": [
+            "E2",
+            "E3",
+            "G#3",
+            "B3",
+            "E4"
+          ],
+          "bass": "E2"
+        }
+      ]
+    },
+    {
+      "name": "lift",
+      "bars": 12,
+      "progression": [
+        {
+          "chord": "F(add9)",
+          "notes": [
+            "F2",
+            "F3",
+            "A3",
+            "C4",
+            "G4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "C",
+          "notes": [
+            "C3",
+            "G3",
+            "C4",
+            "E4",
+            "G4"
+          ],
+          "bass": "C3"
+        },
+        {
+          "chord": "G(add9)/B",
+          "notes": [
+            "B2",
+            "G3",
+            "A3",
+            "D4",
+            "G4"
+          ],
+          "bass": "B2"
+        },
+        {
+          "chord": "Am(add9)",
+          "notes": [
+            "A2",
+            "E3",
+            "A3",
+            "B3",
+            "E4"
+          ],
+          "bass": "A2"
+        },
+        {
+          "chord": "F(add9)",
+          "notes": [
+            "F2",
+            "F3",
+            "A3",
+            "C4",
+            "G4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "C/E",
+          "notes": [
+            "E2",
+            "E3",
+            "G3",
+            "C4",
+            "E4"
+          ],
+          "bass": "E2"
+        }
+      ]
+    },
+    {
+      "name": "settle",
+      "bars": 4,
+      "progression": [
+        {
+          "chord": "Gsus4",
+          "notes": [
+            "G2",
+            "D3",
+            "G3",
+            "C4",
+            "D4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "G",
+          "notes": [
+            "G2",
+            "D3",
+            "G3",
+            "B3",
+            "D4"
+          ],
+          "bass": "G2"
+        }
+      ]
+    }
+  ],
+  "master": {
+    "lowpass": 4600
+  },
+  "tracks": {
+    "saw_dark": {
+      "instrument": "supersaw",
+      "play": "chords",
+      "rest": [
+        "lift"
+      ],
+      "settings": {
+        "tone": 900,
+        "detune": 28,
+        "fade": 0.5
+      },
+      "volume": [
+        [
+          0,
+          -1.0
+        ],
+        [
+          6,
+          -1.8
+        ],
+        [
+          12,
+          -3.0
+        ]
+      ],
+      "duck": {
+        "to": "beat",
+        "depth": 0.55,
+        "release": 0.13
+      },
+      "sections": {
+        "build": {
+          "volume": [
+            [
+              0,
+              -3.0
+            ],
+            [
+              2,
+              -6.2
+            ],
+            [
+              4,
+              -12.6
+            ]
+          ]
+        },
+        "settle": {
+          "volume": [
+            [
+              0,
+              -60
+            ],
+            [
+              1,
+              -11.3
+            ],
+            [
+              2,
+              -5.6
+            ],
+            [
+              3,
+              -2.7
+            ],
+            [
+              4,
+              -1.0
+            ]
+          ]
+        }
+      }
+    },
+    "saw_bright": {
+      "instrument": "supersaw",
+      "play": "chords",
+      "settings": {
+        "tone": 3200,
+        "detune": 34,
+        "fade": 0.5
+      },
+      "volume": [
+        [
+          0,
+          -6.9
+        ],
+        [
+          6,
+          -4.6
+        ],
+        [
+          12,
+          -3.0
+        ]
+      ],
+      "duck": {
+        "to": "beat",
+        "depth": 0.55,
+        "release": 0.13
+      },
+      "sections": {
+        "build": {
+          "volume": [
+            [
+              0,
+              -3.0
+            ],
+            [
+              2,
+              -1.2
+            ],
+            [
+              4,
+              -0.2
+            ]
+          ]
+        },
+        "lift": {
+          "volume": 0
+        },
+        "settle": {
+          "volume": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              -0.3
+            ],
+            [
+              2,
+              -1.4
+            ],
+            [
+              3,
+              -3.4
+            ],
+            [
+              4,
+              -6.9
+            ]
+          ]
+        }
+      }
+    },
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 700,
+        "air": 0,
+        "sub": 0.55
+      },
+      "volume": -5.5,
+      "duck": {
+        "to": "beat",
+        "depth": 0.55,
+        "release": 0.13
+      }
+    },
+    "kick": {
+      "instrument": "kick",
+      "settings": {
+        "high": 118,
+        "low": 50,
+        "decay": 0.16,
+        "click": 0.08
+      },
+      "steps": "x... x... x... x...",
+      "volume": 0.3,
+      "sections": {
+        "build": {
+          "steps": [
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... ...."
+          ]
+        }
+      }
+    },
+    "open_hat": {
+      "instrument": "open_hat",
+      "steps": "..x. ..x. ..x. ..x.",
+      "pan": 0.2,
+      "volume": -1.9,
+      "sections": {
+        "lift": {
+          "volume": 1.6
+        },
+        "settle": {
+          "volume": {
+            "from": 1.6,
+            "to": -1.9
+          }
+        }
+      }
+    },
+    "hat": {
+      "instrument": "hat",
+      "only": [
+        "lift",
+        "settle"
+      ],
+      "steps": ".x.x .x.x .x.x .x.x",
+      "volume": -4.7,
+      "sections": {
+        "settle": {
+          "volume": {
+            "from": -4.7,
+            "to": -40
+          }
+        }
+      }
+    },
+    "clap": {
+      "instrument": "clap",
+      "steps": "....x.......x...",
+      "volume": -1.2,
+      "sections": {
+        "lift": {
+          "volume": 0
+        },
+        "settle": {
+          "volume": {
+            "from": 0,
+            "to": -1.2
+          }
+        }
+      }
+    },
+    "roll": {
+      "instrument": "clap",
+      "only": [
+        "build"
+      ],
+      "pan": 0.1,
+      "steps": ". | . | xxxxxxxx | xxxxxxxxxxxxxxxx",
+      "volume": [
+        [
+          2,
+          -16.3
+        ],
+        [
+          4,
+          -4.2
+        ]
+      ]
+    },
+    "ostinato": {
+      "instrument": "synth_bass",
+      "octave": 3,
+      "steps": "1 5 8 1 5 v3 1 5 8 1 5 v3 8 5 1 5",
+      "accent": "3+3+2",
+      "volume": -7.5,
+      "spread": 0.15,
+      "settings": {
+        "decay": 0.05,
+        "tone": 1300,
+        "ring": 0.06
+      },
+      "sections": {
+        "lift": {
+          "volume": -9.4
+        }
+      }
+    },
+    "bass": {
+      "instrument": "synth_bass",
+      "steps": ".x.x.x.x",
+      "volume": -0.2,
+      "settings": {
+        "decay": 0.09,
+        "tone": 560,
+        "ring": 0
+      },
+      "sections": {
+        "lift": {
+          "steps": ".xxx .xxx .xxx .xxx",
+          "volume": -3.2,
+          "settings": {
+            "decay": 0.06,
+            "tone": 600
+          }
+        }
+      }
+    },
+    "arp": {
+      "instrument": "fm_pluck",
+      "only": [
+        "lift"
+      ],
+      "pan": 0.35,
+      "volume": -3.7,
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.35,
+        "repeats": 2
+      },
+      "settings": {
+        "decay": 0.14,
+        "index": 1.4,
+        "tone": 3000,
+        "ring": 0.34
+      },
+      "steps": [
+        "v3' . . v4' . . v5' . v3' . . v4' . . v5' .",
+        "v4' . . v5' . . v3' . v4' . . v5' . . v3' ."
+      ]
+    },
+    "riser": {
+      "instrument": "riser",
+      "only": [
+        "build"
+      ],
+      "steps": "x | - | - | -",
+      "settings": {
+        "low": 300,
+        "high": 3000
+      }
+    },
+    "boom": {
+      "instrument": "boom",
+      "only": [
+        "lift"
+      ],
+      "steps": "x | . | . | . | . | . | . | . | . | . | . | ."
+    }
+  }
+}

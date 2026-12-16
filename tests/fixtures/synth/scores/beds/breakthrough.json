@@ -1,0 +1,346 @@
+{
+  "version": 1,
+  "title": "Breakthrough (template)",
+  "description": "Two-part documentary bed at 112 BPM - tension in C minor lifting to a release in E-flat major halfway.",
+  "key": "C minor",
+  "tempo": 112,
+  "seed": 1,
+  "chord_bars": 2,
+  "sections": [
+    {
+      "name": "tension",
+      "bars": 12,
+      "progression": [
+        {
+          "chord": "Cm(add9)",
+          "notes": [
+            "C3",
+            "G3",
+            "C4",
+            "D4",
+            "Eb4"
+          ],
+          "bass": "C2"
+        },
+        {
+          "chord": "Abmaj7",
+          "notes": [
+            "Ab2",
+            "Eb3",
+            "G3",
+            "C4",
+            "Eb4"
+          ],
+          "bass": "Ab2"
+        },
+        {
+          "chord": "Fm9",
+          "notes": [
+            "F2",
+            "C3",
+            "G3",
+            "Ab3",
+            "C4"
+          ],
+          "bass": "F2"
+        },
+        {
+          "chord": "Cm(add9)/G",
+          "notes": [
+            "G2",
+            "G3",
+            "C4",
+            "D4",
+            "Eb4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "Abmaj7(#11)",
+          "notes": [
+            "Ab2",
+            "Eb3",
+            "G3",
+            "C4",
+            "D4"
+          ],
+          "bass": "Ab2"
+        },
+        {
+          "chord": "G7sus4",
+          "notes": [
+            "G2",
+            "D3",
+            "F3",
+            "G3",
+            "C4"
+          ],
+          "bass": "G2"
+        }
+      ]
+    },
+    {
+      "name": "release",
+      "bars": 12,
+      "key": "Eb major",
+      "progression": [
+        {
+          "chord": "Eb(add9)",
+          "notes": [
+            "Eb3",
+            "Bb3",
+            "Eb4",
+            "F4",
+            "G4"
+          ],
+          "bass": "Eb2"
+        },
+        {
+          "chord": "Bb(add9)/D",
+          "notes": [
+            "D3",
+            "F3",
+            "Bb3",
+            "C4",
+            "F4"
+          ],
+          "bass": "D2"
+        },
+        {
+          "chord": "Abmaj9",
+          "notes": [
+            "Ab2",
+            "Eb3",
+            "G3",
+            "Bb3",
+            "C4"
+          ],
+          "bass": "Ab2"
+        },
+        {
+          "chord": "Eb/G",
+          "notes": [
+            "G2",
+            "Eb3",
+            "G3",
+            "Bb3",
+            "Eb4"
+          ],
+          "bass": "G2"
+        },
+        {
+          "chord": "Bb(add9)",
+          "notes": [
+            "Bb2",
+            "F3",
+            "Bb3",
+            "C4",
+            "D4"
+          ],
+          "bass": "Bb2"
+        },
+        {
+          "chord": "G",
+          "notes": [
+            "G2",
+            "D3",
+            "G3",
+            "B3",
+            "D4"
+          ],
+          "bass": "G2"
+        }
+      ]
+    }
+  ],
+  "master": {
+    "lowpass": 4300
+  },
+  "tracks": {
+    "pad_dark": {
+      "instrument": "pad",
+      "play": "chords",
+      "only": [
+        "tension"
+      ],
+      "settings": {
+        "tone": 900,
+        "air": 0,
+        "sub": 0.55
+      },
+      "volume": 2.3
+    },
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 3200,
+        "air": 0.35,
+        "swell": 24,
+        "sub": 0.55
+      },
+      "volume": -10.1,
+      "sections": {
+        "release": {
+          "volume": 2.5,
+          "duck": {
+            "to": "beat",
+            "depth": 0.35,
+            "release": 0.16
+          }
+        }
+      }
+    },
+    "arp": {
+      "instrument": "pluck",
+      "accent": "2",
+      "spread": 0.25,
+      "volume": -4.9,
+      "settings": {
+        "decay": 0.18,
+        "bright": 0.3,
+        "tone": 1900,
+        "ring": 0.63
+      },
+      "sections": {
+        "tension": {
+          "steps": [
+            "v5 v4 v3 v2 v1 v2 v3 v4",
+            "v1 v2 v3 v5 v4 v3 v2 v3",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v3 v2 v4 v3 v5 v4 v2"
+          ]
+        },
+        "release": {
+          "volume": -12.9,
+          "steps": [
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v2 v3 v5 v4 v3 v2 v3",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v2 v3 v5 v4 v3 v2 v3",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v2 v3 v5 v4 v3 v2 v3",
+            "v1 v3 v2 v4 v3 v5 v4 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v2 v3 v4 v5 v4 v3 v2",
+            "v1 v3 v2 v4 v3 v5 v4 v2"
+          ]
+        }
+      }
+    },
+    "arp_bright": {
+      "instrument": "pluck",
+      "only": [
+        "release"
+      ],
+      "accent": "2",
+      "spread": 0.25,
+      "volume": -8.4,
+      "settings": {
+        "decay": 0.2,
+        "bright": 0.45,
+        "tone": 3200,
+        "ring": 0.73
+      },
+      "steps": [
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v3' v2' v4' v3' v5' v4' v2'",
+        "v1' v2' v3' v4' v5' v4' v3' v2'",
+        "v5' v4' v3' v2' v1' v2' v3' v4'"
+      ]
+    },
+    "kick": {
+      "instrument": "kick",
+      "steps": "x... .... x... ....",
+      "volume": -0.6,
+      "sections": {
+        "release": {
+          "steps": "x... x... x... x...",
+          "volume": -0.4
+        }
+      }
+    },
+    "hat": {
+      "instrument": "hat",
+      "only": [
+        "release"
+      ],
+      "steps": "..x. ..x. ..x. ..x.",
+      "pan": 0.3,
+      "volume": 4.4
+    },
+    "tick": {
+      "instrument": "tick",
+      "only": [
+        "tension"
+      ],
+      "steps": "Xxxx Xxxx Xxxx Xxxx",
+      "pan": -0.3,
+      "volume": {
+        "from": -14,
+        "to": -3.1
+      }
+    },
+    "bass": {
+      "instrument": "synth_bass",
+      "steps": "X x X x",
+      "volume": -3.5,
+      "settings": {
+        "decay": 0.09,
+        "tone": 600,
+        "ring": 0
+      },
+      "sections": {
+        "release": {
+          "steps": "X x X x X x X x",
+          "volume": -4.1,
+          "settings": {
+            "decay": 0.1,
+            "tone": 700
+          }
+        }
+      }
+    },
+    "riser": {
+      "instrument": "riser",
+      "only": [
+        "tension"
+      ],
+      "steps": ". | . | . | . | . | . | . | . | x | - | - | -",
+      "settings": {
+        "low": 250,
+        "high": 2200
+      }
+    },
+    "boom": {
+      "instrument": "boom",
+      "only": [
+        "release"
+      ],
+      "steps": "x | . | . | . | . | . | . | . | . | . | . | .",
+      "volume": 0.8,
+      "settings": {
+        "low": 38,
+        "decay": 0.9
+      }
+    }
+  }
+}

@@ -1,0 +1,488 @@
+# Model list (catalogue)
+
+The list of models the server offers: the catalogue folder `webui/catalogue`
+and its file format, the models that are part of the program, the licence
+fields, how to add a model, the memory estimates, when the server reads the
+checkpoint folder, and the chat models the user adds from Hugging Face with
+their file `added-models.json`. The endpoints that serve the list are in
+[`API.md`](API.md#models). Paths such as `server/` are relative to the
+`webui/` folder.
+
+## Contents
+
+- [Catalogue folder and file format](#catalogue-folder-and-file-format)
+- [Models that are part of the program (`bundled_file`)](#models-that-are-part-of-the-program-bundled_file)
+- [Licence fields](#licence-fields)
+- [How to add a model](#how-to-add-a-model)
+- [Memory estimates (`ram_bytes`)](#memory-estimates-ram_bytes)
+- [Disk states: when the server reads the checkpoint folder](#disk-states-when-the-server-reads-the-checkpoint-folder)
+- [Models the user adds (Hugging Face)](#models-the-user-adds-hugging-face)
+- [`added-models.json`](#added-modelsjson)
+
+## Catalogue folder and file format
+
+Read once at start (`TWebUICheckpointCatalogue.LoadFromPath`); the chat
+models the user adds come after it (see "Models the user adds"). The folder
+holds one file per model **group** (one model in several sizes):
+`webui/catalogue/<task>/<group>.json`. Each size is a **variant**, which is
+one catalogue entry with its own `id`. The task folders are `chat`, `speech`,
+`music`, `image`, `upscale`, `transcribe`, `cutout` and `classify` (whose
+entries come only from training, so its folder can hold no valid entry);
+another folder, or a `.json` file outside a
+task folder, is an error. Ignored: names that start with `.` (`.git`, `.DS_Store`, the
+`._x.json` and `.#x.json` files of macOS and Emacs), `__MACOSX`, and files
+not ending in `.json`. Letter case does not matter in task folder names and
+between `group` and its file name (`Chat/Qwen3.json` holds group `qwen3`),
+on Linux as on Windows; two folders of one task (`chat` and `Chat`) are an
+error.
+
+```jsonc
+{"version": 2,                       // 2 = one group per file
+ "group": "qwen2.5-instruct",        // the file name without .json; a-z 0-9 . _ -
+ "name": "Qwen2.5 Instruct",         // the group's display name
+ "maker": "Qwen",                    // who made the model, in plain words
+ "task": "chat",                     // the name of the file's folder
+ "family": "chat-engine",
+ "description": "...",               // optional here: each variant may give its own
+ "licence_kind": "open",             // open | non-commercial | research | other
+ "variants": [
+   {"id": "qwen2.5-0.5b-instruct", "variant": "0.5B",
+    "name": "Qwen2.5 0.5B Instruct", "recommended": true,
+    "size_bytes": 995137675, "ram_bytes": 2500000000, "sources": [...]},
+   {"id": "qwen2.5-3b-instruct", "variant": "3B", "name": "Qwen2.5 3B Instruct",
+    "size_bytes": 6179002426,
+    "licence": "Licence: research and non-commercial use only (Qwen Research).",
+    "licence_kind": "non-commercial", "sources": [...]}]}
+```
+
+`version`, `group`, `name`, `maker`, `task` and `family` belong to the group
+only. `id`, `variant` (optional; absent when the group has one unnamed
+size), `name`, `recommended`, `size_bytes` and `ram_bytes` belong to a variant
+only. Every other field of an entry (`description`, `licence`,
+`licence_kind`, `ram_bytes_is_lower_bound`, `sources`, `sources_from`,
+`voices`, `sizes`, `defaults`, `can_edit`, `attachments`) may stand on the group, the variant or both: a
+variant's field replaces the group's (a variant's `sources` or
+`sources_from` replaces both of the group's). After that each variant must
+have `description` and `licence_kind`.
+
+Rules over every file: an unknown field is an error naming the file and the
+field (a typing mistake is not silently ignored); a file that is not valid
+JSON names itself; an `id` in two files is an error naming both files; a
+group in two task folders likewise; chat, speech, music and image each have
+exactly one `recommended` entry, and so do upscale, transcribe and cutout
+when they have entries (the error lists the files of the ones marked; upscale,
+transcribe and cutout are the optional tasks: without entries their feature refuses with
+`unknown_model`). The
+order of the entries, which every list reply keeps: the task folders in the
+order chat, speech, music, image, upscale, transcribe, cutout; within a folder the files by name in byte order
+(`CompareStr`); within a file the variants as written.
+
+`--catalogue` also takes one file of version 1, the format before the
+folder, which keeps working: `{"version": 1, "checkpoints": [entry, ...]}`
+with the entry fields below and without `variant`, `maker` and
+`licence_kind`; each entry is then its own group (`group` = `id`,
+`group_name` = `name`; `variant`, `maker` and `licence_kind` are null in the
+replies). It must hold one recommended entry per task (upscale, transcribe
+and cutout: none, or one when they have entries). A version 1 file
+inside the folder is an error, and so is a version 2 file given alone: one
+group is one task, so it is read only inside a folder.
+
+The entry fields, as a version 1 entry writes them. Sizes are whole numbers of
+bytes from 1 to 100 TB, `width` / `height` whole numbers from 16 to twice the
+family's native side, with at most twice its pixel count (`stable-diffusion`:
+multiples of 8 up to 1024, at most 524288 pixels; `qwen-image-2.1`: multiples
+of 32 up to 2048, at most 2097152 pixels; another family: up to 8192), an
+id is never `.` or `..`, and one source never lists the same file twice
+(across `files`, `optional_files`, `weights`, `url_files`, the voices, and
+`config.json` plus the weights layouts of `model_repo`).
+
+```jsonc
+{"version": 1, "checkpoints": [{
+  "id": "qwen2.5-0.5b-instruct",          // a-z 0-9 . _ - ; the slot id too
+  "name": "Qwen2.5 0.5B Instruct",
+  "task": "chat",                          // chat | speech | music | image | upscale | transcribe | cutout | classify
+  "family": "chat-engine",                 // which loader: see the table below
+  "description": "One plain sentence.",
+  "recommended": true,                     // exactly one per task
+  "size_bytes": 1000000000,                // download size
+  "ram_bytes": 2500000000,                 // optional: memory needed while it
+                                           // works, an estimate (see below)
+  "ram_bytes_is_lower_bound": false,       // optional: true when ram_bytes
+                                           // counts only part of the use
+  "licence": "Licence: ...",               // optional: the full sentence the
+                                           // page shows before Download
+  "sources": [{
+    "repo": "Qwen/Qwen2.5-0.5B-Instruct", "revision": "main",
+    "model_repo": true,      // config.json + optional tokenizer.json + the first
+                             // of HubModelWeightLayouts (FetchModel's rule)
+    "files": ["tokenizer.json"],              // required
+    "optional_files": ["generation_config.json"],  // a 404 is skipped
+    "weights": ["unet/diffusion_pytorch_model"],   // <stem>.safetensors.index.json
+                             // with its shards, else <stem>.safetensors
+    "url_files": [{"url": "https://...", "file": "misaki/us_gold.json"}]
+                             // https only; a same-host redirect is followed
+  }],
+  "sources_from": "musicgen",   // instead of "sources": MusicGenSessionFiles
+                                // (DefaultMusicGenRepos) at run time
+  "voices": {"default": "af_heart", "ids": ["af_heart", "bf_emma"]},  // speech:
+                                // voices/<id>.pt; the default is required
+  "sizes": [{"name": "Square", "width": 512, "height": 512}],  // image, at most 3
+  "defaults": {"steps": 25}     // free object, passed to the client; a music
+                                // entry gives only "seconds" (the server resolves
+                                // guidance, top_k and temperature); an image
+                                // entry may give "steps" and "guidance" (the
+                                // loader checks their range) and, for a family
+                                // with samplers, "sampler" and "karras_sigmas",
+                                // and for a family with the high res fix
+                                // "highres_scale" (1.5) and
+                                // "highres_strength" ((0, 1]) (see POST
+                                // /api/image); an entry with
+                                // "can_edit" must give "edit_pixels" and
+                                // "edit_steps", no other entry may
+  "can_edit": true,             // optional, default false: an image model that
+                                // changes a picture by an instruction
+                                // (POST /api/image-edit)
+  "attachments": ["image", "audio"]  // optional, chat only, default []: what a
+                                // message to this model may carry
+}]}
+```
+
+`attachments` says what a chat message to the model may carry: `"image"`
+(pictures), `"audio"` (sounds), each at most once; another task or another
+item stops the program at start. `/api/catalogue` gives it on every entry
+(`[]` when absent), so the page can show it before a download. It is a
+statement about the model, not a check: what decides a request is the
+checkpoint's files (`"attachments"` of `GET /api/chat/defaults/<id>`, read by
+the engine's own test, see
+[`API.md`](API.md#pictures-and-sounds-in-a-chat-message)). The Gemma 4 group
+(`chat/gemma-4.json`: E2B and E4B, `google/gemma-4-E2B-it` and
+`google/gemma-4-E4B-it`, Apache 2.0, not gated) gives `["image", "audio"]`
+and lists `chat_template.jinja` as required: these repositories keep the
+chat template only there, and without it the engine would fall back to
+ChatML.
+
+`can_edit` says what the checkpoint is, not only what the code can do: set it
+on an image entry whose model was trained for editing as well as for drawing
+(Qwen-Image 2.1 is one model for both, `image=` in diffusers'
+`QwenImage21Pipeline`). The loader refuses it for a family whose pipeline
+cannot edit (`CanEdit` in `csWebUIImageFamilies`: only `qwen-image-2.1`).
+`/api/catalogue` gives it on every entry (false when absent); the page offers
+editing only for those entries. An entry that can edit also needs its image
+processor config on disk (`processor/preprocessor_config.json` for
+Qwen-Image 2.1, listed in its `optional_files`); without it an edit is
+refused (`model_files_incomplete`) before its upload is taken.
+
+An entry with `can_edit` true needs two edit defaults, and the loader refuses
+them on any other entry:
+
+- `defaults.edit_pixels`: the pixels of an edited picture, a whole number from
+  1024 to 4194304 (`limits.edit.area_pixels`; the picture keeps the source's
+  aspect, see `POST /api/image-edit`). Qwen-Image 2.1: 1048576 (1024 × 1024,
+  diffusers' `output_resolution` 1024). It is its own field so that
+  reordering the size presets never changes an edit.
+- `defaults.edit_steps`: the steps of an edit sent without `steps`, a whole
+  number in the family's step range. Qwen-Image 2.1: 40, the provider's edit
+  example; its text to image default (`defaults.steps`, else the family's
+  18) is not used for editing.
+
+The high res fix has no catalogue flag: it belongs to the family
+(`HasHighResFix` in `csWebUIImageFamilies`: only `stable-diffusion`, whose
+pipeline has `HighResScale`), so every Stable Diffusion entry offers it and
+`GET /api/checkpoints/<id>` says so in `limits.highres_fix`. An entry may set
+`defaults.highres_scale` (the scale the page's switch runs: one of
+`csWebUIImageHighResScales`: 1.5 or 2) and `defaults.highres_strength` (the strength of
+a request without one, above 0 and at most 1); without them the family's 1.5
+and 0.5 apply. The loader refuses both for a family without the high res fix.
+
+The catalogue object keeps each entry's `IsAddedByUser` (`added_by_user`,
+true only for the models the user adds) and reads every file into a list that
+is checked as a whole before it replaces the entries (`ReadCatalogueText`,
+then `Commit`). Ids and groups that start with `added.` are refused here: they
+are kept for the models the user adds, so a later catalogue never takes one of
+their ids.
+
+`family` must be one of the values of the entry's `task`; another value stops
+the program at start with a sentence that names the allowed ones:
+
+| `task` | `family` | Loaded by |
+| --- | --- | --- |
+| `chat` | `chat-engine` | `server/uwebuichat.pas` (`TChatEngine`) |
+| `speech` | `kokoro` | `server/uwebuispeech.pas` (`TKokoroSession`) |
+| `music` | `musicgen` | `server/uwebuimusic.pas` (`TMusicGenSession`) |
+| `image` | `stable-diffusion`, `qwen-image-2.1` | `server/uwebuiimage.pas` |
+| `upscale` | `cai-super-resolution` | `server/uwebuiupscale.pas` (`TWebUICAISuperResolutionUpscaler`) |
+| `transcribe` | `whisper` | `server/uwebuitranscribe.pas` (`TWebUIWhisperModel`); files `config.json`, `tokenizer.json`, `model.safetensors` of an `openai/whisper-*` repository (FP32 safetensors) |
+| `cutout` | `rvm` | `server/uwebuicutout.pas` (`TWebUIRVMMatter`); one source with one file, an RVM checkpoint `rvm_mobilenetv3.pth` or `rvm_resnet50.pth` as the RVM authors publish it (or a `.safetensors` copy), read by `BuildRVMFromSafeTensors` |
+| `classify` | `cai-image-classifier` | `server/uwebuiclassify.pas` (`TWebUIImageClassifier`, through `LoadTrainedClassifier` of `server/uwebuiclassifiers.pas`); one `trained_classifier` source, only in `added-models.json` (see there) |
+
+## Models that are part of the program (`bundled_file`)
+
+A source may be a file bundled with the program instead of a Hub repository:
+`"sources": [{"bundled_file": "super-resolution-7-64-sep.nn"}]`. The family
+decides the kind: a `cai-super-resolution` entry needs this source, and no
+other family may use it (the third column of `csWebUITaskFamilies`). The value is
+a plain file name (no folder, no `..`, not starting with `.`) in the folder of
+the catalogue file that names it; the source has no other field and is the
+entry's only source; `added-models.json` may not use it. Such an entry is
+never downloaded and never deleted: `POST /api/checkpoints/<id>/download` and
+`DELETE /api/checkpoints/<id>` answer 409 `bundled` ("<name> is part of this
+program, so there is nothing to download." / "... so it cannot be
+deleted."). Its disk
+state is `on_disk` when the file is there with exactly `size_bytes` bytes,
+else `unusable` (never `missing` or `partial`); a request for it then answers
+409 `model_not_downloaded` with "<name> is part of this program, but its file
+<path> is missing or damaged. Install the program again to get the file
+back.", and a load failure says to install the program again instead of
+deleting and downloading. The file is in no snapshot folder, so no other entry
+shares it and `folder_bytes` does not count it. The catalogue folder ignores
+files that do not end in `.json`, so the file sits beside its catalogue file:
+`webui/catalogue/upscale/super-resolution-7-64-sep.nn` (335,213 bytes) is
+the one copy in the repository (`.gitattributes` there keeps `*.nn` byte for
+byte); the `examples/SuperResolution` programs and `examples/Cifar10Resize`
+look for it there.
+
+## Licence fields
+
+`licence` is the whole sentence the page shows in the Models detail pane and in the
+download panel ("Licence: non-commercial use only (CC BY-NC 4.0)."); an entry
+without one shows no line. The entries of `webui/catalogue` give it
+for `qwen2.5-3b-instruct` and `qwen-image-2.1` (Qwen Research licence),
+`musicgen-small` (CC BY-NC 4.0) and `stable-diffusion-1.5` (CreativeML
+OpenRAIL-M), as their Hugging Face pages stated on 2026-12-14; the others are
+Apache 2.0 and have none, except `rvm-mobilenetv3` below.
+`facebook/encodec_32khz`, which `musicgen-small` also downloads, states no
+licence on its Hub page.
+
+`rvm-mobilenetv3` (Cut Out) comes from `SJTU-TES/RobustVideoMatting`, a copy
+on the Hub of the RVM authors' `rvm_mobilenetv3.pth` (GitHub release v1.0.0
+of `PeterL1n/RobustVideoMatting`, which the program cannot download: it
+downloads only from the Hub). The copy is byte for byte the release file
+(SHA-256
+`3c7c1d92033f7c38d6577c481d13a195d7d80a159b960f4f3119ac7b534cf4f8`,
+15,217,721 bytes, compared on 2026-12-14);
+the entry pins the copy's commit (`revision`
+`3c88b194e7e4efe55e6fe0f81088419df264e8b4`), so a later change there is
+not downloaded; the catalogue loader refuses an `rvm` entry whose
+`revision` is not a full 40-digit commit id. The copy's page states no licence; the authors publish the
+code and the weights under GPL-3.0, which the entry's `licence` sentence
+says (`licence_kind` `open`). No Hub copy of `rvm_resnet50.pth` was found,
+so the larger variant is not listed.
+
+`licence_kind` sorts the licences for a filter: `open` (Apache 2.0: every
+entry without a `licence` sentence; GPL-3.0 for RVM), `non-commercial` (Qwen Research, CC BY-NC
+4.0), `research` (none yet) and `other` (CreativeML OpenRAIL-M, whose use
+rules are neither). `maker` is who made the model, in plain words: `Meta` for
+`facebook/`, `Hugging Face` for `HuggingFaceTB/`, `Runway` for Stable
+Diffusion 1.5 (its publisher; `stable-diffusion-v1-5/` is a community
+mirror), `ByteDance` for Robust Video Matting (where its authors made it, as
+its README says; `SJTU-TES/` is a copy).
+
+## How to add a model
+
+1. Find the Hugging Face repository and the files the loader of its family
+   reads (the table above; `examples/` shows each loader in use).
+2. Another size of a model already listed: add a variant to its group file
+   (`webui/catalogue/<task>/<group>.json`) with a new `id`, its `variant`,
+   `name`, `size_bytes` (the sum of the file sizes) and `sources`; give
+   `description`, `licence` or `licence_kind` only where they differ from the
+   group's. A new model: copy a group file of the same task to
+   `<group>.json`, set `group` to that file name without `.json`, and fill
+   `name`, `maker`, `family`, `licence_kind` and the variants. Add `ram_bytes`
+   and `licence` when known.
+3. Set `"recommended": true` on it only when it should replace the task's
+   current recommended entry (exactly one per task, over all files), and false
+   there.
+4. Run `WebUIServer --selftest`: its catalogue check loads `webui/catalogue`
+   and names any file, entry and field it refuses.
+5. Start the program, open the Models screen, open the new model's row,
+   press Download in its detail pane, then use it on its screen.
+
+A chat model only for yourself needs no file: add it on the page by its
+Hugging Face name (see "Models the user adds").
+
+## Memory estimates (`ram_bytes`)
+
+`ram_bytes` is the memory a checkpoint needs while it makes an output, as an
+estimate; `ram_bytes_is_lower_bound` (default false) marks one that counts
+only part of the use. The client rounds it and `total_ram_bytes` of
+`GET /api/system` to GB as it shows them (one decimal below 10 GB, else
+whole) and compares those numbers, so the sentence never contradicts itself.
+When the estimate is larger it shows "<name> needs about <ram> GB of memory
+while it works (an estimate)." ("needs at least about <ram> GB of memory
+while it works." for a lower bound) followed by "This computer has <total>
+GB. The program may become very slow or stop. Choose a smaller model, or use
+a computer with more memory." in the checkpoint panel (before the download),
+for the entry's size in the Models detail pane, and above the submit button of each
+task screen (`#chat-`, `#speak-`, `#music-`, `#image-memory-warning`) while
+that checkpoint is the chosen one. Download, Send, Speak and Generate then
+ask once per model and page load through the confirm dialog ("Try anyway" /
+"Cancel"; `webui.checkpoints.confirmMemory(entry)`); the server never refuses
+for memory. Where the two image numbers come from:
+
+| Entry | `ram_bytes` | Source |
+| --- | --- | --- |
+| `stable-diffusion-1.5` | 4266665305, `ram_bytes_is_lower_bound` | The download size. The Image feature keeps the text encoder and the UNet in int8 and the VAE decoder in FP32 (`LoadComponents`); activations come on top, so the real need is higher. Measured peak RSS (Colab L4, OpenCL on, 25 steps, 2026-12-15, a VM build with the VAE loading patch "patch 1" of `tasklist.md`): 7.2 GB for a fresh server's first 256 x 256 image; 14.8 GB for a 512 x 512 image made by that server after it had made the 256 x 256 one (a fresh server's 512 x 512 peak was not measured) |
+| `qwen-image-2.1` | 13600000000 | The peak RSS of 12.7 GB measured in `examples/QwenImage/README.md` ("Performance and memory"), read as GiB (the example prints RSS in MiB): one-shot loading, int4 transformer and int8 text encoder, 1024 x 1024, which is the mode the Image feature uses. That run had OpenCL for the transformer step pass and the VAE decode; a CPU-only run was not measured |
+
+The chat and speech entries' `ram_bytes` (2.5, 7, 14, 7.5 and 5 GB; 0.7 GB)
+came with the catalogue and have no recorded source.
+
+## Disk states: when the server reads the checkpoint folder
+
+Files live where `neuralhfhub` puts them: `<checkpoint folder>/<repo>/<revision>/<file>`;
+a URL file goes into the snapshot folder of its source. An entry is
+`on_disk` when every required file, URL file and weights group is present
+(a shard index counts only with all its shards), `partial` when some file is,
+else `missing`. Names ending in `.part` never count.
+
+The server keeps each entry's disk state (`missing`, `partial`, `on_disk`)
+and bytes on disk, and the bytes below the checkpoint folder
+(`TWebUICheckpointCatalogue.StoredDiskState`, `ReadScanTotals`). It reads
+every entry's files and walks the folder once, at the first request that
+needs a state, then re-reads only what an event changes: the entry and every
+entry with a source in the same snapshot folder when a download has written a
+file (each shard of a weights group too) and when it ends (done, failed or
+cancelled), after a `DELETE`, on `GET /api/checkpoints/<id>`, and before a
+load (`ResolveLocal`). Load and unload change no file: the slot state is
+combined with the stored disk state at each reply.
+
+A **rescan** (`RescanAll`) re-reads every entry and walks the folder again,
+for files that another program changes (the `examples/` programs share the
+folder): 31 ms for 3000 entries with almost nothing on disk in `--selftest`'s
+"catalogue folder" checks; files on disk take longer. It reads the disk
+without holding the state lock, so downloads, loads, deletes and replies go
+on meanwhile; a refresh made during the scan wins over what the scan read.
+One rescan runs at a time, and one asked for within 2 s
+(`csWebUIRescanMinIntervalMs`) of the end of the last reuses its result.
+These ask for a rescan: `GET /api/checkpoint-states?rescan=1` (the page
+sends it at page load and when the Models screen opens from another screen), and every
+`GET /v1/models`.
+
+`folder_bytes` is exact after a rescan. In between it changes by the bytes
+of the snapshot folders a refresh reads again (every file any entry there may
+have, `.part` files included, each counted once), so files that are no
+entry's, or that another program changes, show only at the next rescan; a
+file written while a rescan walks the folder may be missed until the next.
+
+## Models the user adds (Hugging Face)
+
+A chat model that is not in the catalogue is added on the page by its
+Hugging Face name; the server works out the rest
+(`server/uwebuiaddedmodels.pas`). The user pastes `owner/name` or the address
+of the model page; the server reads the repository on the Hub, and the page
+shows what it found before anything changes.
+
+Limits:
+- Chat models only, in the Transformers layout: `config.json`, the weights as
+  `model.safetensors` or `pytorch_model.bin` (one file, or shards with their
+  `.index.json`), and `tokenizer.json`.
+- The `model_type` of `config.json` must be one that
+  `PretrainedModelTypeCanBuildWeightTwin` (`neural/neuralpretrained.pas`)
+  accepts: `llama`, `mistral`, `qwen2`, `qwen3`, `qwen3_moe`, `qwen3_vl`,
+  `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `gemma`, `gemma2`, `gemma3_text`,
+  `gemma4`, `gemma4_text`, `phi3`, `olmo2`, `olmoe`, `mixtral`, `glm4`,
+  `granite`, `granitemoe`, `minicpm`, `bitnet`. `BuildFromPretrained` builds
+  more types (`gpt_neox`, `gpt2`, `phi`, `falcon`, ...), but no exported
+  routine lists them, so the check refuses them for now.
+- A gated or private model needs `HF_TOKEN` set when the program starts;
+  there is no token field on the page.
+- An added model has `"attachments": []` in the model list (its
+  `added-models.json` item has no such field). Once it is downloaded, its
+  files decide: a `gemma4` checkpoint with a vision or audio tower reads
+  pictures or sounds (`"attachments"` of `GET /api/chat/defaults/<id>`, the
+  engine's own test of `config.json` and the weights file), so the page
+  should read that field, not the model list's.
+- The server builds every Hub address itself from the name it parsed; it
+  never fetches an address the user typed. It sets `HF_TOKEN` (as
+  `Authorization: Bearer`) only on requests to huggingface.co
+  (`HubCreateClient` of `neuralhfhub`), never on those to a test server. But
+  `fphttpclient` keeps that header when it follows a redirect, to any host and
+  scheme: when huggingface.co sends a request on (for example a weights file
+  to its LFS or Xet download hosts), the token goes there too. The checks and
+  the downloads share this.
+
+**Accepted names**: `owner/name`, and `https://huggingface.co/owner/name`
+(also `http://`, `www.`, `hf.co/`, without a scheme), with an optional
+`/tree/<rev>`, `/blob/<rev>/...`, `/resolve/<rev>/...` or `/commit/<rev>` for
+a revision (else `main`); a query or `#...` is dropped. Owner and name follow
+the Hub's rule: letters, digits, `.`, `_`, `-`, at most 96 characters each, no
+`--` or `..`, not starting or ending with `.` or `-`. A revision has the same
+characters (no `/`). Owner, name and revision are also refused when Windows
+keeps them for a device or drops their end (`IsAliasedPathSegment` of
+`uwebuihttp`: `con`, `prn`, `aux`, `nul`, `com1`-`com9`, `lpt1`-`lpt9`, also
+with an extension, or ending in `.` or a space), since they become folder
+names. `datasets/...` and `spaces/...` are refused with their own sentence;
+`huggingface.co/<owner>` or `<owner>/` says that the model's name is missing.
+The whole text is at most 512 characters.
+
+**Hub checks**: inspect and add each read the Hub on the HTTP thread, so
+neither job lane waits. At most `csWebUIMaxHubChecks` (2) run at a time, all
+pages together; a third is 429 `hub_busy`. A check makes at most three
+requests, each with 10 s to connect and 15 s per read, and reads at most 16 MB
+of model information and 4 MB of `config.json` or an index. fpjson parses
+recursively without a depth limit, so before each parse
+`IsJSONNestingWithin` (`uwebuihttp`, also used for every request body) scans
+the text once and refuses arrays and objects nested deeper than 64
+(`hub_error`; a request body: 400). At most 50000 siblings
+(`csHubMaxSiblings`, else `hub_error`) and 4096 shards of an index
+(`csHubMaxShards`, else `no_readable_weights`) are read; the siblings are
+looked up in a sorted list. A sibling size that is not a whole number from 0
+to 1 TiB counts as not given (null); a sum above 100 TB is `hub_error`:
+
+1. `GET {hub}/api/models/<repo>[/revision/<rev>]?blobs=true`: the fields used
+   are `id` (the Hub's spelling, used from then on), `siblings[].rfilename`
+   with `siblings[].lfs.size` or `siblings[].size`, `gated` (`false`,
+   `"auto"`, `"manual"`), `cardData.license` (a text or a list) or else the
+   first `license:<tag>` of `tags`, and `pipeline_tag`.
+2. `GET {hub}/<repo>/resolve/<rev>/config.json`: `model_type`.
+3. For sharded weights, the index, for the shard names (`HubIndexShardPaths`).
+
+The endpoints are in [`API.md`](API.md#models): `POST /api/hub/inspect`, `POST /api/added-models`, `POST /api/added-models/<id>` and `DELETE /api/added-models/<id>`.
+
+## `added-models.json`
+
+```json
+{"version": 1,
+ "models": [{"id": "added.hubtest.chat-sharded.v1", "name": "My Sharded",
+   "task": "chat", "family": "chat-engine",
+   "description": "A chat model from Hugging Face (hubtest/chat-sharded).",
+   "size_bytes": 3123, "licence": "Licence on Hugging Face: llama3.2.",
+   "sources": [{"repo": "hubtest/chat-sharded", "revision": "v1",
+     "model_repo": true, "files": ["tokenizer.json"],
+     "optional_files": ["chat_template.jinja"]}],
+   "maker": "hubtest", "added_by_user": true, "added_ms": 1797252815822}]}
+```
+
+In `<data>`, beside `engine-settings.json`, written to a `.tmp` file and
+renamed over the old one (`WriteFileReplacing`). The lpr reads it after the
+catalogue (`LoadAddedModels`) and prints "Models you added: <n>, listed from
+<file>." An item is read by the catalogue reader (`ReadCatalogueText` with the
+item's position): the fields above only, `added_by_user` true, `id` starting
+with `added.`, task `chat` or `classify`; an error names the item (`model 3 ("<id>"), field
+"name" is empty. The model is left out of the list.`).
+
+An image classifier trained here ([`API.md`](API.md#classifier-training)) is
+an item of task `classify`, family `cai-image-classifier`, without `maker`,
+whose one source is `{"trained_classifier": "<folder>"}`: `<folder>` (digits
+and `-`, at most 40 characters: the server's time id) names
+`<data>/classifiers/<folder>/`, and its file is `classifier.nn` there. Only
+`added-models.json` may use that source, and only that family has it (the
+third column of `csWebUITaskFamilies`, as for `bundled_file`). The disk state
+follows the `bundled_file` rule (the file there with exactly `size_bytes`
+bytes, else `unusable`); the entry is never downloaded, and its files go only
+when it is removed from the list. Two items naming one folder are handled
+like two of one repository.
+A bad item gets one line at each start, is left out of the list and is saved
+back unchanged with the next change. An item whose id, or whose repository at
+that revision (letter case aside), an earlier item has is left out the same
+way (the first stays), but saved back with `"duplicate_id"` in place of
+`"id"`: it stays left out after the first is removed. A file that is not JSON,
+nests deeper than 64, is not an object, not `"version": 1` or has no `models`
+list is renamed to `added-models.json.unreadable` (or `.unreadable-2`, ...:
+never over an earlier one) with one line, and the next add starts a new file;
+when even the rename fails, changes answer `added_models_not_saved`. A file
+that cannot be read (rights, another program holding it) or is larger than
+32 MB (`csWebUIMaxAddedModelsFileBytes`) is left where it is with one line;
+the models it holds are not listed and every change answers
+`added_models_not_saved` with the reason, so the file is never overwritten. When a later catalogue ships a repository the user
+added, both entries are listed and share the files; the user may remove theirs.

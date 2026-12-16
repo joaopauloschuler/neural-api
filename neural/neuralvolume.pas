@@ -1864,6 +1864,9 @@ type
 
   // True iff x > 0 and x is a power of two.
   function IsPowerOfTwo(x: integer): boolean; {$IFDEF Release} inline; {$ENDIF}
+  { The splitmix64 output function: adds the golden gamma, then mixes. A fast,
+    well-mixing 64-bit hash, bijective on UInt64 (watermark, chat cache, synth seeds). }
+  function SplitMix64(X: UInt64): UInt64;
 
   { In-place radix-2 complex FFT of Re/Im[0..N-1], N a power of two. Inverse uses
     exp(+i) and divides by N. CosTab/SinTab (cos/sin(2*pi*j/N), j < N/2) are optional. }
@@ -5664,6 +5667,19 @@ function IsPowerOfTwo(x: integer): boolean;
 begin
   Result := (x > 0) and ((x and (x - 1)) = 0);
 end;
+
+// The add/multiply steps wrap around UInt64 on purpose: checks stay off here
+// even in debug builds, where -Co would turn the wrap into EIntOverflow.
+{$IFDEF FPC} {$PUSH} {$ELSE} {$PUSHOPT} {$ENDIF}
+{$Q-}{$R-}
+function SplitMix64(X: UInt64): UInt64;
+begin
+  X := X + UInt64($9E3779B97F4A7C15);
+  X := (X xor (X shr 30)) * UInt64($BF58476D1CE4E5B9);
+  X := (X xor (X shr 27)) * UInt64($94D049BB133111EB);
+  Result := X xor (X shr 31);
+end;
+{$IFDEF FPC} {$POP} {$ELSE} {$POPOPT} {$ENDIF}
 
 procedure FFTRadix2InPlace(var Re, Im: array of Double; N: integer;
   Inverse: boolean; const CosTab, SinTab: array of Double);
@@ -12993,14 +13009,15 @@ end;
 {$IFDEF AVX2}
 // AVXAdafactorDelta / AVXClampAbs are defined later in this file under
 // {$IFDEF AVX64}; forward-declare them so the dispatchers below can call them.
-  {$IFDEF AVX64}
+  {$IFDEF FPC}
 procedure AVXAdafactorDelta(PtrDelta, PtrV: TNeuralFloatArrPtr;
   Beta2, k, c, Epsilon: TNeuralFloat; NumElements: integer); forward;
 procedure AVXClampAbs(PtrA: TNeuralFloatArrPtr; Value: TNeuralFloat;
   NumElements: integer); forward;
 procedure AVXLionDelta(PtrDelta, PtrM: TNeuralFloatArrPtr;
   Beta1, k1, Beta2, k2, NegLR, PosLR: TNeuralFloat; NumElements: integer); forward;
-  {$ENDIF AVX64}
+  {$ENDIF}
+
 {$ENDIF}
 class procedure TNNetVolume.AdafactorDelta(PtrDelta, PtrV: TNeuralFloatArrPtr;
   Beta2, k, c, Epsilon: TNeuralFloat; N: integer);
@@ -13013,11 +13030,11 @@ begin
   if N <= 0 then exit;
 
   {$IFDEF AVX2}
-    {$IFDEF AVX64}
+    {$IFDEF FPC}
   AVXAdafactorDelta(PtrDelta, PtrV, Beta2, k, c, Epsilon, N);
     {$ELSE}
   _AVXAdafactorDelta(PSingle(PtrDelta), PSingle(PtrV), Beta2, k, c, Epsilon, N);
-    {$ENDIF CPU64}
+    {$ENDIF FPC}
   {$ELSE}
   // Every intermediate lands in a TNeuralFloat before it is used again, so each
   // operation rounds exactly once - the same rounding sequence the AVX kernel

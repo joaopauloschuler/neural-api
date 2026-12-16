@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "group": "qwen3.6",
+  "name": "Qwen3.6",
+  "maker": "Qwen",
+  "task": "chat",
+  "family": "chat-engine",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "qwen3.6-27b",
+      "variant": "27B",
+      "name": "Qwen3.6 27B",
+      "description": "A very large chat model; needs a computer with a very large memory.",
+      "recommended": false,
+      "size_bytes": 55575948907,
+      "sources": [
+        {
+          "repo": "Qwen/Qwen3.6-27B",
+          "model_repo": true,
+          "files": ["tokenizer.json"],
+          "optional_files": ["tokenizer_config.json", "chat_template.jinja", "generation_config.json"]
+        }
+      ]
+    }
+  ]
+}

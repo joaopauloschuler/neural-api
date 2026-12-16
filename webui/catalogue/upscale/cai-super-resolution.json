@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "group": "cai-super-resolution",
+  "name": "CAI Super Resolution",
+  "maker": "CAI Neural API",
+  "task": "upscale",
+  "family": "cai-super-resolution",
+  "licence_kind": "open",
+  "variants": [
+    {
+      "id": "cai-super-resolution-2x",
+      "variant": "2×",
+      "name": "CAI Super Resolution 2×",
+      "description": "Makes an image twice as wide and twice as tall. Small and quick.",
+      "recommended": true,
+      "size_bytes": 335213,
+      "licence": "Licence: LGPL 2.1 with a linking exception.",
+      "sources": [
+        {"bundled_file": "super-resolution-7-64-sep.nn"}
+      ]
+    }
+  ]
+}

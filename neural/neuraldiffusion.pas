@@ -116,6 +116,33 @@ type
   // that injects sigma_next*sqrt(1-exp(-2h)) of fresh noise.
   TNNetDPMSolverAlgorithm = (dpaDPMSolverPP, dpaSDEDPMSolverPP);
 
+  // A sampler a caller names: Id as examples/StableDiffusion --sampler, Name
+  // for people; Algorithm is read for smDPMSolverPP2M only.
+  TNNetSamplerOption = record
+    Id, Name: string;
+    Method: TNNetSamplerMethod;
+    Algorithm: TNNetDPMSolverAlgorithm;
+  end;
+
+const
+  // The samplers TStableDiffusionPipeline.SelectSampler runs.
+  csNNetSamplerOptions: array[0..6] of TNNetSamplerOption = (
+    (Id: 'ddim'; Name: 'DDIM'; Method: smDDIM; Algorithm: dpaDPMSolverPP),
+    (Id: 'pndm'; Name: 'PNDM'; Method: smPNDM; Algorithm: dpaDPMSolverPP),
+    (Id: 'euler'; Name: 'Euler'; Method: smEuler; Algorithm: dpaDPMSolverPP),
+    (Id: 'euler-a'; Name: 'Euler a'; Method: smEulerAncestral;
+     Algorithm: dpaDPMSolverPP),
+    (Id: 'dpm++2m'; Name: 'DPM++ 2M'; Method: smDPMSolverPP2M;
+     Algorithm: dpaDPMSolverPP),
+    (Id: 'dpm++2m-sde'; Name: 'DPM++ 2M SDE'; Method: smDPMSolverPP2M;
+     Algorithm: dpaSDEDPMSolverPP),
+    (Id: 'lcm'; Name: 'LCM'; Method: smLCM; Algorithm: dpaDPMSolverPP));
+  // The methods that step at continuous sigmas (BuildSigmaSchedule,
+  // StepAtSigma), so the ones that take Karras sigmas.
+  csNNetKarrasSamplerMethods = [smEuler, smEulerAncestral, smDPMSolverPP2M];
+
+type
+
   // Timestep SPACING for the Sample() driver.
   //   tsUniform : evenly strided timesteps in 1..T (the original behaviour).
   //   tsKarras  : Karras et al. (2022) rho=7 sigma spacing. The sampling sigmas
@@ -771,6 +798,12 @@ function DiffusersSchedulerSampler(const ConfigJson: string;
 // True when the config is an Euler or DPM-Solver multistep scheduler with
 // use_karras_sigmas (follow it with BuildSigmaSchedule).
 function DiffusersSchedulerUsesKarrasSigmas(const ConfigJson: string): boolean;
+// The csNNetSamplerOptions position of Id; -1: none.
+function FindNNetSamplerOption(const Id: string): integer;
+// The first csNNetSamplerOptions position of Method (Algorithm: smDPMSolverPP2M
+// only); -1: none.
+function NNetSamplerOptionOf(Method: TNNetSamplerMethod;
+  Algorithm: TNNetDPMSolverAlgorithm): integer;
 
 // Blended (no-retrain) inpainting composite, in place on Latents:
 // Latents := Known + Mask * (Latents - Known). Mask is 1 in the hole (follow
@@ -2252,7 +2285,7 @@ var
   LinspaceStride, SigmaMin, SigmaMax, InvRhoMin, InvRhoMax, Ramp: double;
   IsDPM: boolean;
 begin
-  if not (Method in [smEuler, smEulerAncestral, smDPMSolverPP2M]) then
+  if not (Method in csNNetKarrasSamplerMethods) then
     raise Exception.Create('BuildSigmaSchedule: only Euler, Euler a and ' +
       'DPM++ 2M sample at continuous sigmas.');
   IsDPM := Method = smDPMSolverPP2M;
@@ -2336,7 +2369,7 @@ procedure TNNetDiffusionScheduler.StepAtSigma(Xt, RawPred: TNNetVolume;
 var
   InvSqrtAb, SqrtAb, NextInvSqrtAb: double;
 begin
-  if not (Method in [smEuler, smEulerAncestral, smDPMSolverPP2M]) then
+  if not (Method in csNNetKarrasSamplerMethods) then
     raise Exception.Create('StepAtSigma: only Euler, Euler a and DPM++ 2M ' +
       'step at continuous sigmas.');
   if not (Sigma > 0) then
@@ -3536,6 +3569,24 @@ begin
     raise Exception.Create('img2img strength ' + FloatToStr(Strength) +
       ' with ' + IntToStr(NumSteps) + ' steps leaves no step to run; raise ' +
       'the strength or the step count.');
+end;
+
+function FindNNetSamplerOption(const Id: string): integer;
+begin
+  for Result := 0 to High(csNNetSamplerOptions) do
+    if csNNetSamplerOptions[Result].Id = Id then exit;
+  Result := -1;
+end;
+
+function NNetSamplerOptionOf(Method: TNNetSamplerMethod;
+  Algorithm: TNNetDPMSolverAlgorithm): integer;
+begin
+  for Result := 0 to High(csNNetSamplerOptions) do
+    if (csNNetSamplerOptions[Result].Method = Method) and
+      ((Method <> smDPMSolverPP2M) or
+      (csNNetSamplerOptions[Result].Algorithm = Algorithm)) then
+      exit;
+  Result := -1;
 end;
 
 function DiffusersSchedulerSampler(const ConfigJson: string;

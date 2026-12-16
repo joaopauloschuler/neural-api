@@ -132,9 +132,13 @@ type
     FWeights: TNNetPlainConvWeights;
     FInMin, FInMax, FOutMin, FOutMax: TNeuralFloat;
     FClampIn, FClampOut: boolean;
-    FScratch: TNNetVolume;
+    FScratch: TNNetVolume;     // the clamped input copy
+    FOwnsScratch: boolean;
   public
-    constructor Create();
+    // AScratch: a volume shared by the linears of one tower (they run one at
+    // a time), so a tower holds one input-sized copy, not one per linear;
+    // nil = a private one.
+    constructor Create(AScratch: TNNetVolume = nil);
     destructor Destroy(); override;
     procedure Load(Reader: TNNetSafeTensorsReader; const Prefix: string;
       OutFeatures, InFeatures: integer; Tmp: TNNetVolume);
@@ -153,6 +157,7 @@ type
     FQ, FK, FV, FO, FGate, FUp, FDown: array of TGemma4ClipLinear;
     FInvFreq: array of TNeuralFloat;
     FH, FT, FQb, FKb, FVb, FAttn, FTmp, FG, FU: TNNetVolume;
+    FClipScratch: TNNetVolume;   // shared by the clamped linears
     // Attention job: packed K rows / V^T rows per kv head, per-thread scores.
     FPackedK, FPackedVT: array of TNNetVolume;
     FScores: array of TNNetVolume;
@@ -177,6 +182,7 @@ type
     FConfig: TGemma4AudioConfig;
     FTextHidden: integer;
     FOps: TNNetPlainOps;
+    FClipScratch: TNNetVolume;       // shared by the clamped linears
     FConv0, FConv1: TNNetVolume;     // packed [Cout][3][3][Cin] rows
     FNorm0, FNorm1: TNNetVolume;
     FInputProj, FOutputProj, FEmbedProj: TNNetPlainConvWeights;
@@ -533,16 +539,18 @@ end;
 
 // --------------------------------------------------------- clip linear
 
-constructor TGemma4ClipLinear.Create();
+constructor TGemma4ClipLinear.Create(AScratch: TNNetVolume);
 begin
   inherited Create();
-  FScratch := TNNetVolume.Create();
+  FOwnsScratch := AScratch = nil;
+  if FOwnsScratch then FScratch := TNNetVolume.Create()
+  else FScratch := AScratch;
 end;
 
 destructor TGemma4ClipLinear.Destroy();
 begin
   FWeights.Free;
-  FScratch.Free;
+  if FOwnsScratch then FScratch.Free;
   inherited Destroy();
 end;
 
@@ -805,7 +813,7 @@ var
 
   function Clip(const Name: string; OutF, InF: integer): TGemma4ClipLinear;
   begin
-    Result := TGemma4ClipLinear.Create();
+    Result := TGemma4ClipLinear.Create(FClipScratch);
     try
       Result.Load(Reader, P + Name + '.', OutF, InF, Tmp);
     except
@@ -820,6 +828,7 @@ begin
   FConfig := Config.Vision;
   FTextHidden := Config.Text.HiddenSize;
   FOps := TNNetPlainOps.Create(pThreaded);
+  FClipScratch := TNNetVolume.Create();
   Hd := FConfig.HiddenSize;
   D := FConfig.HeadDim;
   QW := FConfig.NumHeads * D;
@@ -908,6 +917,7 @@ begin
   FPosTable.Free; FStdBias.Free; FStdScale.Free;
   FH.Free; FT.Free; FQb.Free; FKb.Free; FVb.Free; FAttn.Free; FTmp.Free;
   FG.Free; FU.Free;
+  FClipScratch.Free;
   FOps.Free;
   inherited Destroy();
 end;
@@ -1140,7 +1150,7 @@ var
 
   function Clip(const Name: string; OutF, InF: integer): TGemma4ClipLinear;
   begin
-    Result := TGemma4ClipLinear.Create();
+    Result := TGemma4ClipLinear.Create(FClipScratch);
     try
       Result.Load(Reader, Pre + Name + '.', OutF, InF, Tmp);
     except
@@ -1178,6 +1188,7 @@ begin
   FConfig := Config.Audio;
   FTextHidden := Config.Text.HiddenSize;
   FOps := TNNetPlainOps.Create(pThreaded);
+  FClipScratch := TNNetVolume.Create();
   Hd := FConfig.HiddenSize;
   Tmp := TNNetVolume.Create();
   PE := TNNetVolume.Create();
@@ -1285,6 +1296,7 @@ begin
   FInputProj.Free; FOutputProj.Free; FEmbedProj.Free;
   FX.Free; FT.Free; FT2.Free; FQb.Free; FKb.Free; FVb.Free; FAttn.Free;
   FTmp.Free;
+  FClipScratch.Free;
   FOps.Free;
   inherited Destroy();
 end;

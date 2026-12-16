@@ -81,7 +81,7 @@ uses
   {$ENDIF}
   Classes, SysUtils, Math, fpjson, jsonparser,
   neuralvolume, neuralnetwork, neuralpretrained, neuralhftokenizer,
-  neuralchat, neuraldecode;
+  neuralchat, neuraldecode, neuralsafetensors, neuralgemma4mm;
 
 const
   // Default --ctx when the user gives none, clamped to the checkpoint's own
@@ -112,6 +112,9 @@ const
   csMaxCacheCheckpoints = 2048;
   // --kv-slots N: the cap on saved conversation slots.
   csMaxKVSlots = 64;
+  // Conversation slots of a chat server when --kv-slots is not given:
+  // alternating clients resume their own conversation instead of re-prefilling it.
+  csChatServerDefaultKVSlots = 4;
   // Start value of a token-prefix hash (the hash of the empty prefix).
   csTokenPrefixHashSeed = QWord($CBF29CE484222325);
   // Token ids a TTokenPrefixGuard keeps before its position.
@@ -171,6 +174,11 @@ type
   // cwmInt4 is int4 on the convolution/projection layers, int8 elsewhere.
   TChatWeightMode = (cwmFP32, cwmInt8, cwmInt4);
 
+  // The first rule a --prefill-window / --prefill-tail-window pair breaks:
+  // none, window not 0 or >= 2, tail negative, tail above 1 and not below window.
+  TPrefillWindowFault = (pwfNone, pwfWindowRange, pwfTailRange,
+    pwfTailNotBelowWindow);
+
   TChatOptions = record
     GrammarFile: string;         // --grammar FILE: GBNF grammar every reply has
                                  // to follow ('' = none)
@@ -209,8 +217,10 @@ type
     Seed: integer;               // < 0 = Randomize
     FormatName: string;          // '' = autodetect
     // How much reasoning the chat template asks for. Only the formats with a
-    // reasoning control react (FormatHasReasoningControl): Qwen3.8 to all
-    // four values, Qwen3.5/3.6 to reOff. reXHigh is the HF default of both.
+    // reasoning control react (FormatHasReasoningControl): Qwen3.8 to every
+    // value, Qwen3.5/3.6 and Gemma 4 to thinking on/off (reOff = off).
+    // reDefault (the default) is each template's HF default: xhigh for Qwen,
+    // off for Gemma 4 (ResolveReasoningEffort).
     ReasoningEffort: TChatReasoningEffort;
     SystemPrompt: string;
     Prompt: string;              // ChatTerminal only: -p "text" runs this one
@@ -236,7 +246,7 @@ type
                                  // (0 = off; at most 64). -1 = not given:
                                  // LoadModel uses DefaultKVSlots
     DefaultKVSlots: integer;     // slots when --kv-slots is not given (0 =
-                                 // off; ChatServer sets 4)
+                                 // off; ParseChatServerArgs sets 4)
     KVInt8: boolean;             // int8-quantized KV cache (~1/4 the KV RAM at
                                  // long context; logits not bit-exact). Follows
                                  // the weight mode (on with int8 weights, off
@@ -292,7 +302,11 @@ type
                                  // (csDefaultPrefillTailWindow), 1 = none;
                                  // LoadModel resolves it (1 when no tail
                                  // twin was built)
-    Host: string;                // ChatServer only: HTTP listen address
+    ImageSoftTokens: integer;    // --image-tokens N: soft tokens per attached
+                                 // image on a Gemma 4 checkpoint (70, 140,
+                                 // 280, 560 or 1120; 0 = the checkpoint's
+                                 // vision_soft_tokens_per_image)
+    Host: string;              // ChatServer only: HTTP listen address
     Port: integer;               // ChatServer only: HTTP listen port
     ErrorMsg: string;
   end;
@@ -314,6 +328,34 @@ type
   // time, without a trailing newline (load progress, [bracketed] notices).
   TChatTextEvent = procedure(const S: string) of object;
   TChatNotifyEvent = procedure() of object;
+
+  // A picture or a sound clip attached to a prompt of a Gemma 4 / MedGemma 2
+  // checkpoint. Data is an RGB image (W,H,3) in 0..255
+  // (LoadImageFromFileIntoVolume) or mono samples (N,1,1) at 16 kHz
+  // (LoadWavResampledToVolume); the caller owns it and keeps it alive for the
+  // call. In the messages each attachment is its marker
+  // (ChatAttachmentMarker: '<|image|>' / '<|audio|>') where the HF content
+  // list has its item, the attachments listed in prompt order.
+  TChatAttachmentKind = (cakImage, cakAudio);
+  TChatAttachment = record
+    Kind: TChatAttachmentKind;
+    Data: TNNetVolume;
+  end;
+  TChatAttachments = array of TChatAttachment;
+
+  // One attachment of the call in progress: its placeholder count, the key
+  // of its content, its tower input, and its soft tokens once encoded.
+  TChatSoftSource = record
+    Kind: TChatAttachmentKind;
+    Key: UInt64;                 // hash of the content (and the image budget)
+    Count: integer;              // soft tokens = placeholder rows
+    Patches: TNNetVolume;        // owned: image patches (Gemma4PreprocessImage)
+    PosX, PosY: TNeuralIntegerArray;
+    Mel: TNNetVolume;            // owned: audio log-mel (Gemma4AudioLogMel)
+    Mask: TNeuralBooleanArray;
+    Tokens: TNNetVolume;         // owned: the soft tokens, nil until a prefill
+                                 // window needs one of them
+  end;
 
   { TChatEngine }
 
@@ -482,6 +524,21 @@ type
                                  // into text, the per-step streaming pieces
                                  // plus the final whole-reply decode (not the
                                  // OnToken host time); any call sets it
+    // Attachments (Gemma 4 / MedGemma 2, model_type "gemma4" with a
+    // vision_config or an audio_config). In the prompt cache every
+    // placeholder row is a negative key id derived from its attachment's
+    // content, so the cache, the checkpoints and the conversation slots match
+    // a picture by what it shows, never by its placeholder id alone; the
+    // prefill feeds the pad id there and writes the soft tokens over its
+    // embedding row. A tower loads, and an attachment is encoded, only when
+    // a prefill window reaches one of its rows: an attachment inside the
+    // reused prefix costs its preprocessing and hash only.
+    HasMM: boolean;              // the checkpoint has a vision or audio tower
+    MMMarkersOK: boolean;        // the tokenizer encodes each marker to its
+                                 // placeholder id (ChatReply with attachments)
+    MMConfig: TGemma4MultimodalConfig;
+    LastEncodedAttachments: integer; // attachments the last call encoded
+    LastAttachmentMs: double;    // and the time spent (towers loaded included)
     // Lifetime totals over every GenerateFromIds call of this engine, for a
     // host that reports usage for as long as it runs (the [stats] totals
     // lines). Input = prompt tokens and the prefill time; cached = the part
@@ -505,6 +562,14 @@ type
     // ChatTerminal printed its newline exactly here). Not fired on the
     // context-full/empty-prompt early exits. A server leaves it nil.
     OnReplyDone: TChatNotifyEvent;
+    // Fired once per sampled token (EOS and end-of-turn included), before the
+    // token's text reaches OnToken. A host may raise from it to cancel the
+    // call; the engine then resets its live state.
+    OnDecodeStep: TChatNotifyEvent;
+    // Fired before each prefill forward of FeedPrefillLadder (one window of
+    // prompt ids, or one id). A host may raise from it to cancel the call;
+    // the engine then resets its live state.
+    OnPrefillStep: TChatNotifyEvent;
     constructor Create();
     destructor Destroy(); override;
     // Loads tokenizer + model + KV-cache session from AOpt.ModelDir and
@@ -516,7 +581,24 @@ type
     // template, encodes, generates. Raises ENeuralChatError on a template
     // error (e.g. a system prompt on a format without a system role).
     function ChatReply(const Msgs: TChatMessages;
-      const GenOpt: TChatOptions): string;
+      const GenOpt: TChatOptions): string; overload;
+    // The same with pictures and sound clips: Attachments in the order their
+    // markers (ChatAttachmentMarker) appear in the rendered prompt. Needs
+    // HasMM and MMMarkersOK; raises ENeuralChatError when the markers and the
+    // attachments do not pair up.
+    function ChatReply(const Msgs: TChatMessages;
+      const Attachments: array of TChatAttachment;
+      const GenOpt: TChatOptions): string; overload;
+    // GenerateFromIds for a prompt with attachments: PromptIds holds ONE
+    // placeholder id (MMConfig.ImageTokenId / AudioTokenId) per attachment,
+    // in order, which becomes begin marker, one row per soft token, end
+    // marker (the processor's expansion); the boundary counts are in the ids
+    // as given. No attachments = GenerateFromIds.
+    function GenerateFromIdsWithAttachments(const PromptIds: TNeuralIntegerArray;
+      const Attachments: array of TChatAttachment; const GenOpt: TChatOptions;
+      SystemPromptTokenCount: integer = 0; LastUserTokenCount: integer = 0;
+      AllButLastTwoTokenCount: integer = 0;
+      FirstHalfTokenCount: integer = 0): string;
     // One reply from PromptIds sampled with GenOpt; the counts are where the
     // system, last user, Msgs[0..High-2], Msgs[0..High div 2] end (0 = unknown).
     function GenerateFromIds(const PromptIds: TNeuralIntegerArray;
@@ -614,14 +696,58 @@ type
     // nil without recurrent layers or before the first prefix).
     DecisionPrefixIds: TNeuralIntegerArray;
     DecisionPrefixState: TNNetDecoderStateCheckpoint;
+    // Attachments: the checkpoint the towers load from, the towers (loaded
+    // at first use, kept), and the call in progress - its sources and, per
+    // prompt position, the source (-1 = none) and soft-token row.
+    MMWeightsFile: string;
+    VisionTower: TGemma4VisionTower;
+    AudioTower: TGemma4AudioTower;
+    SoftSources: array of TChatSoftSource;
+    SoftSourceOf, SoftRowOf: TNeuralIntegerArray;
+    function ReplyFromMessages(const Msgs: TChatMessages;
+      const Attachments: array of TChatAttachment;
+      const GenOpt: TChatOptions): string;
+    // Count and key of an attachment, and its tower input.
+    procedure PrepareSoftSource(const Attachment: TChatAttachment;
+      const GenOpt: TChatOptions; var Source: TChatSoftSource);
+    procedure EncodeSoftSource(var Source: TChatSoftSource);
+    procedure ClearSoftSources();
+    // Writes Tokens[FirstPos..FirstPos+Count-1] into InV, the pad id at the
+    // attachment rows, whose soft tokens it arms on ASession's embedding;
+    // returns that embedding (nil when nothing was armed). The caller clears
+    // the overrides after the forward, also when it raises.
+    function LoadPromptWindow(ASession: TNNetStreamingDecoder;
+      InV: TNNetVolume; const Tokens: TNeuralIntegerArray;
+      FirstPos, Count: integer): TNNetEmbedding;
+    // PromptIds with the attachment keys back to their placeholder ids.
+    function PlaceholderPromptIds(
+      const PromptIds: TNeuralIntegerArray): TNeuralIntegerArray;
   end;
+
+// '<|image|>' / '<|audio|>': where an attachment goes in a message's content.
+function ChatAttachmentMarker(Kind: TChatAttachmentKind): string;
+// An attachment record.
+function ChatAttachment(Kind: TChatAttachmentKind;
+  Data: TNNetVolume): TChatAttachment;
+// The key id of soft-token row Row of an attachment whose content hashes to
+// Key: negative, so it never equals a token id.
+function SoftTokenKeyId(Key: UInt64; Row: integer): integer;
 
 function DefaultChatOptions(): TChatOptions;
 // 'none', 'live cache', 'checkpoint' or 'conversation slot'.
 function ChatResumeRouteName(Route: TChatResumeRoute): string;
 // 'System', 'FirstHalf', 'AllButLastTwo', 'LastUser', 'PromptEnd', 'ReplyEnd'.
 function CacheCheckpointKindName(Kind: TCacheCheckpointKind): string;
+// 'fp32' | 'int8' | 'int4', the name of the flag that selects the mode.
+function ChatWeightModeName(WeightMode: TChatWeightMode): string;
+// The prefill window rules that need no context length (LoadModel checks
+// the window against --ctx); a tail of 0 is automatic, 1 is none.
+function PrefillWindowFault(PrefillWindow,
+  PrefillTailWindow: integer): TPrefillWindowFault;
 function ParseArgs(Args: TStringList; var Opt: TChatOptions): boolean;
+// ParseArgs plus the launch defaults of a chat server (ChatServer, WebUIServer,
+// PrefillBench's server runs): conversation slots on (csChatServerDefaultKVSlots).
+function ParseChatServerArgs(Args: TStringList; var Opt: TChatOptions): boolean;
 // The shared block of the --help text (every option ParseArgs understands
 // except the server-only --host/--port, which the server's usage adds).
 procedure PrintChatOptionsHelp();
@@ -672,10 +798,25 @@ function ReadConfigInt(const ConfigFile, Field: string;
 function ReadGenerationConfig(const FileName: string): TGenConfigDefaults;
 procedure ApplySamplingDefaults(var Opt: TChatOptions;
   const Cfg: TGenConfigDefaults);
+// Reads Opt.ModelDir's generation_config.json into Cfg and applies it with
+// ApplySamplingDefaults: the sampling defaults LoadModel resolves.
+procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
+  out Cfg: TGenConfigDefaults);
 // A microsecond clock for timing spans shorter than GetTickCount64's
 // millisecond: CLOCK_MONOTONIC on Linux, QueryPerformanceCounter on Windows,
 // gettimeofday (not monotonic) on other Unix. Only differences mean anything.
 function ChatClockMicroseconds(): Int64;
+
+// Loads an attachment file: a .wav clip (mono, resampled to 16 kHz) or an
+// image in any format LoadImageFromFileIntoVolume reads (RGB 0..255). Kind
+// says which; the caller owns the volume. Raises ENeuralChatError when the
+// file cannot be read.
+function LoadChatAttachmentFile(const FileName: string;
+  out Kind: TChatAttachmentKind): TNNetVolume;
+// True when the checkpoint in ModelDir has a Gemma 4 vision or audio tower and
+// its weights file; false + Problem ('' when it simply has none).
+function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
+  out Config: TGemma4MultimodalConfig; out WeightsFile, Problem: string): boolean;
 
 const
   // U+FFFD, emitted for bytes that never completed a sequence.
@@ -683,10 +824,9 @@ const
 
 implementation
 
-{$IFDEF UNIX}
 uses
-  {$IFDEF LINUX}Linux, UnixType{$ELSE}Unix{$ENDIF};
-{$ENDIF}
+  {$IFDEF UNIX}{$IFDEF LINUX}Linux, UnixType,{$ELSE}Unix,{$ENDIF}{$ENDIF}
+  neuraldatasets, neuralaudio;
 
 {$IFDEF WINDOWS}
 // Declared here instead of using the Windows unit, whose names would shadow
@@ -915,6 +1055,70 @@ begin
   FMachine.FeedString(FText[TokenId]);
 end;
 
+function LoadChatAttachmentFile(const FileName: string;
+  out Kind: TChatAttachmentKind): TNNetVolume;
+begin
+  if not FileExists(FileName) then
+    raise ENeuralChatError.Create('attachment not found: ' + FileName);
+  Result := TNNetVolume.Create();
+  try
+    if LowerCase(ExtractFileExt(FileName)) = '.wav' then
+    begin
+      Kind := cakAudio;
+      LoadWavResampledToVolume(FileName, Result, 16000);
+    end
+    else
+    begin
+      Kind := cakImage;
+      if not LoadImageFromFileIntoVolume(FileName, Result) then
+        raise ENeuralChatError.Create('cannot read the image ' + FileName);
+    end;
+  except
+    on E: ENeuralChatError do
+    begin
+      Result.Free;
+      raise;
+    end;
+    on E: Exception do
+    begin
+      Result.Free;
+      raise ENeuralChatError.Create('cannot read ' + FileName + ': ' +
+        E.Message);
+    end;
+  end;
+end;
+
+function ReadChatAttachmentConfig(const ModelDir, ModelType: string;
+  out Config: TGemma4MultimodalConfig; out WeightsFile, Problem: string): boolean;
+begin
+  Result := false;
+  Config := Default(TGemma4MultimodalConfig);
+  WeightsFile := '';
+  Problem := '';
+  if ModelType <> 'gemma4' then exit;
+  try
+    Config := ReadGemma4MultimodalConfigFromJSONFile(
+      IncludeTrailingPathDelimiter(ModelDir) + 'config.json');
+  except
+    on E: Exception do
+    begin
+      Problem := E.Message;
+      exit;
+    end;
+  end;
+  if not (Config.HasVision or Config.HasAudio) then exit;
+  WeightsFile := IncludeTrailingPathDelimiter(ModelDir) +
+    'model.safetensors.index.json';
+  if not FileExists(WeightsFile) then
+    WeightsFile := IncludeTrailingPathDelimiter(ModelDir) + 'model.safetensors';
+  if not FileExists(WeightsFile) then
+  begin
+    Problem := 'no model.safetensors(.index.json) for the towers';
+    exit;
+  end;
+  Result := true;
+end;
+
 procedure PrintChatOptionsHelp();
 begin
   WriteLn('Options:');
@@ -941,10 +1145,12 @@ begin
   WriteLn('                        continues a running transcript of what you type.');
   WriteLn('                        No end-of-turn marker - stops on EOS or the');
   WriteLn('                        --max-new-tokens cap (use a small cap, e.g. 128)');
-  WriteLn('  --reasoning-effort E  off|low|medium|xhigh (default xhigh). Qwen3.8 turns');
-  WriteLn('                        this into its reasoning_effort system instruction;');
-  WriteLn('                        Qwen3.5/3.6 only honour off (thinking disabled);');
-  WriteLn('                        every other format ignores it');
+  WriteLn('  --reasoning-effort E  off|low|medium|xhigh|default (default: the');
+  WriteLn('                        template''s own, xhigh for Qwen, off for Gemma 4).');
+  WriteLn('                        Qwen3.8 turns this into its reasoning_effort system');
+  WriteLn('                        instruction; Qwen3.5/3.6 and Gemma 4 think unless it');
+  WriteLn('                        is off (Gemma 4: on only when asked); every other');
+  WriteLn('                        format ignores it');
   WriteLn('  --system "msg"        initial system prompt');
   WriteLn('  --grammar FILE        GBNF grammar (entry rule: root) every reply must follow');
   WriteLn('  --int8                int8 weight-only quantized inference (DEFAULT; less');
@@ -1057,6 +1263,9 @@ begin
   WriteLn('                        Shares the weights like the width-N twin and');
   WriteLn('                        holds its own activations and KV cache; not built');
   WriteLn('                        on the full-second-build fallback');
+  WriteLn('  --image-tokens N      soft tokens per attached image on a Gemma 4 /');
+  WriteLn('                        MedGemma 2 checkpoint: 70, 140, 280, 560 or 1120');
+  WriteLn('                        (default 0 = the checkpoint''s own budget)');
   WriteLn('  --serial              serial layer loop (default: layer-graph parallel');
   WriteLn('                        forward across independent layers; the parallel');
   WriteLn('                        path also threads large conv/linear layers');
@@ -1071,7 +1280,6 @@ begin
   WriteLn('  --help                this text');
 end;
 
-// 'fp32' | 'int8' | 'int4', the name of the flag that selects the mode.
 function ChatWeightModeName(WeightMode: TChatWeightMode): string;
 begin
   case WeightMode of
@@ -1079,6 +1287,16 @@ begin
     cwmInt4: Result := 'int4';
     else Result := 'int8';
   end;
+end;
+
+function PrefillWindowFault(PrefillWindow,
+  PrefillTailWindow: integer): TPrefillWindowFault;
+begin
+  if (PrefillWindow < 0) or (PrefillWindow = 1) then Result := pwfWindowRange
+  else if PrefillTailWindow < 0 then Result := pwfTailRange
+  else if (PrefillTailWindow > 1) and (PrefillTailWindow >= PrefillWindow) then
+    Result := pwfTailNotBelowWindow
+  else Result := pwfNone;
 end;
 
 function ChatResumeRouteName(Route: TChatResumeRoute): string;
@@ -1129,7 +1347,7 @@ begin
   Result.RepPenaltySet := false;
   Result.Seed := -1;
   Result.FormatName := '';
-  Result.ReasoningEffort := reXHigh;
+  Result.ReasoningEffort := reDefault;
   Result.SystemPrompt := '';
   Result.Prompt := ''; // '' = interactive REPL; -p "text" runs one turn
   Result.SelfTest := false;
@@ -1144,7 +1362,8 @@ begin
   Result.PrefillWindow := csDefaultPrefillWindow; // --prefill-window N
   Result.PrefillWindowSet := false;
   Result.PrefillTailWindow := 0; // auto (--prefill-tail-window T)
-  Result.KVInt8 := false;    // resolved after parsing: follows the weight mode
+  Result.ImageSoftTokens := 0; // the checkpoint's budget (--image-tokens N)
+  Result.KVInt8 := false;   // resolved after parsing: follows the weight mode
   Result.KVInt8Set := false; // unless --kv-int8/--kv-fp32 picked explicitly
   Result.Serial := false; // parallel layer-graph forward by default (--serial)
   Result.MaxThreads := 0; // 0 = every CPU thread (--max-threads N caps it)
@@ -1259,7 +1478,7 @@ begin
     else if Arg = '--prefill-window' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if (IVal < 0) or (IVal = 1) then
+      if PrefillWindowFault(IVal, 0) <> pwfNone then
       begin
         Opt.ErrorMsg := '--prefill-window: must be 0 (off) or at least 2';
         exit(false);
@@ -1270,13 +1489,26 @@ begin
     else if Arg = '--prefill-tail-window' then
     begin
       if not NextInt(Arg, IVal) then exit(false);
-      if IVal < 0 then
+      // Window 0 here: LoadModel checks the tail against the final window.
+      if PrefillWindowFault(0, IVal) = pwfTailRange then
       begin
         Opt.ErrorMsg := '--prefill-tail-window: must be 0 (auto), 1 (none)' +
           ' or a width below --prefill-window';
         exit(false);
       end;
       Opt.PrefillTailWindow := IVal;
+    end
+    else if Arg = '--image-tokens' then
+    begin
+      if not NextInt(Arg, IVal) then exit(false);
+      if (IVal <> 0) and (IVal <> 70) and (IVal <> 140) and (IVal <> 280) and
+        (IVal <> 560) and (IVal <> 1120) then
+      begin
+        Opt.ErrorMsg := '--image-tokens: must be 70, 140, 280, 560 or 1120' +
+          ' (0 = the checkpoint''s default)';
+        exit(false);
+      end;
+      Opt.ImageSoftTokens := IVal;
     end
     else if Arg = '--kv-int8' then
     begin
@@ -1390,7 +1622,7 @@ begin
       if not NextValue(Arg, SVal) then exit(false);
       if not ReasoningEffortFromName(SVal, Opt.ReasoningEffort) then
       begin
-        Opt.ErrorMsg := Arg + ': not off|low|medium|xhigh: ' + SVal;
+        Opt.ErrorMsg := Arg + ': not off|low|medium|xhigh|default: ' + SVal;
         exit(false);
       end;
     end
@@ -1443,6 +1675,12 @@ begin
   // and GPU (the cached decode path is the same code).
   if not Opt.KVInt8Set then Opt.KVInt8 := Opt.WeightMode <> cwmFP32;
   Result := true;
+end;
+
+function ParseChatServerArgs(Args: TStringList; var Opt: TChatOptions): boolean;
+begin
+  Result := ParseArgs(Args, Opt);
+  Opt.DefaultKVSlots := csChatServerDefaultKVSlots;
 end;
 
 // The end-of-turn marker the assistant reply terminates with in each format
@@ -1862,6 +2100,14 @@ begin
   end;
 end;
 
+procedure ApplyModelSamplingDefaults(var Opt: TChatOptions;
+  out Cfg: TGenConfigDefaults);
+begin
+  Cfg := ReadGenerationConfig(
+    IncludeTrailingPathDelimiter(Opt.ModelDir) + 'generation_config.json');
+  ApplySamplingDefaults(Opt, Cfg);
+end;
+
 { TChatEngine }
 
 constructor TChatEngine.Create();
@@ -1925,6 +2171,13 @@ begin
   TotalOutputTokens := 0;
   TotalOutputMs := 0;
   FillChar(CheckpointResumes, SizeOf(CheckpointResumes), 0);
+  HasMM := false;
+  MMMarkersOK := false;
+  LastEncodedAttachments := 0;
+  LastAttachmentMs := 0;
+  MMWeightsFile := '';
+  VisionTower := nil;
+  AudioTower := nil;
   Loaded := false;
   {$IFDEF OpenCL}
   GpuCL := nil;
@@ -1951,6 +2204,9 @@ begin
   FreeAndNil(WindowIn);
   FreeAndNil(TailIn);
   FreeAndNil(TransferSnap);
+  ClearSoftSources();
+  FreeAndNil(VisionTower);
+  FreeAndNil(AudioTower);
   {$IFDEF OpenCL}
   FreeAndNil(GpuCL); // after NN.Free; nil when GPU was off or fell back to CPU
   {$ENDIF}
@@ -2396,6 +2652,24 @@ procedure TChatEngine.FeedPrefillLadder(const Tokens: TNeuralIntegerArray;
   out WindowsFed, TailWindowsFed: integer);
 var
   RungWindowsFed: array[0..2] of integer;
+
+  // Fires OnPrefillStep, then arms the attachment rows of the window
+  // (LoadPromptWindow) around the forward; text-only windows only step.
+  procedure StepWindow(StepSession: TNNetStreamingDecoder; Window: TNNetVolume;
+    FirstPos: integer);
+  var
+    Armed: TNNetEmbedding;
+  begin
+    if Assigned(OnPrefillStep) then OnPrefillStep();
+    Armed := LoadPromptWindow(StepSession, Window, Tokens, FirstPos,
+      Window.SizeX);
+    try
+      StepSession.StepForwardToHidden(Window, FirstPos);
+    finally
+      if Assigned(Armed) then Armed.ClearRowOverrides();
+    end;
+  end;
+
 begin
   RungWindowsFed[0] := 0;
   RungWindowsFed[1] := 0;
@@ -2403,7 +2677,7 @@ begin
   try
     neuraldecode.FeedPrefillLadder([WindowSession, TailSession, Session],
       [WindowIn, TailIn, InV], Tokens, FromPos, ToPos, SeqLen, TransferSnap,
-      ActiveSession, RungWindowsFed, OnFed);
+      ActiveSession, RungWindowsFed, OnFed, @StepWindow);
   finally
     // also after a raise: the windows fed before it
     WindowsFed := RungWindowsFed[0];
@@ -2443,6 +2717,8 @@ var
                                 // upload; of those, with half block scales
   {$ENDIF}
   SlotPos: integer;
+  ChannelId: integer;           // a Gemma 4 thought-channel delimiter id
+  MarkerTokenIds: TNeuralIntegerArray; // an attachment marker, encoded
 begin
   Result := false;
   ErrorMsg := '';
@@ -2564,9 +2840,10 @@ begin
     exit;
   end;
   // The tail twin's width: below the window, or there is none (1).
-  if Opt.PrefillWindow = 0 then
+  if PrefillWindowFault(Opt.PrefillWindow, Opt.PrefillTailWindow) =
+    pwfTailNotBelowWindow then
   begin
-    if Opt.PrefillTailWindow > 1 then
+    if Opt.PrefillWindow = 0 then
     begin
       if PrefillWindowIsDefault then Line := Format(' (the default window' +
         ' %d is off: --ctx %d is not above it)',
@@ -2574,11 +2851,20 @@ begin
       else Line := '';
       ErrorMsg := Format('--prefill-tail-window %d: needs --prefill-window N' +
         ' with N above it%s', [Opt.PrefillTailWindow, Line]);
-      FreeAndNil(Tokenizer);
-      exit;
+    end
+    else
+    begin
+      if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
+        ' --prefill-window N, or 1 builds no tail twin)'
+      else Line := ' (1 builds no tail twin)';
+      ErrorMsg := Format('--prefill-tail-window %d: must be below' +
+        ' --prefill-window %d%s',
+        [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
     end;
-    Opt.PrefillTailWindow := 1;
-  end
+    FreeAndNil(Tokenizer);
+    exit;
+  end;
+  if Opt.PrefillWindow = 0 then Opt.PrefillTailWindow := 1
   else if Opt.PrefillTailWindow = 0 then
   begin
     Opt.PrefillTailWindow := DefaultPrefillTailWindow(Opt.PrefillWindow);
@@ -2587,17 +2873,6 @@ begin
       Notice(Format('[--prefill-window %d: no tail twin, the default tail' +
         ' width %d is not below it (--prefill-tail-window T picks one)]',
         [Opt.PrefillWindow, csDefaultPrefillTailWindow]));
-  end
-  else if Opt.PrefillTailWindow >= Opt.PrefillWindow then
-  begin
-    if PrefillWindowIsDefault then Line := ' (the default; raise it with' +
-      ' --prefill-window N, or 1 builds no tail twin)'
-    else Line := ' (1 builds no tail twin)';
-    ErrorMsg := Format('--prefill-tail-window %d: must be below' +
-      ' --prefill-window %d%s',
-      [Opt.PrefillTailWindow, Opt.PrefillWindow, Line]);
-    FreeAndNil(Tokenizer);
-    exit;
   end;
   // One slot cannot hold both turn-boundary checkpoints, and a store past
   // the cap is a typo; both stop the load like the window flags.
@@ -3063,9 +3338,9 @@ begin
   // control, so say which of the two happened rather than dropping it
   // silently.
   if FormatHasReasoningControl(ChatFormat) then
-    Notice('[reasoning effort ' + ReasoningEffortName(Opt.ReasoningEffort) +
-      ']')
-  else if Opt.ReasoningEffort <> reXHigh then
+    Notice('[reasoning effort ' + ReasoningEffortName(
+      ResolveReasoningEffort(ChatFormat, Opt.ReasoningEffort)) + ']')
+  else if Opt.ReasoningEffort <> reDefault then
     Notice('[reasoning effort ' + ReasoningEffortName(Opt.ReasoningEffort) +
       ' ignored - ' + BoolToStr(RawMode, 'raw mode',
       ChatFormatName(ChatFormat)) + ' has no reasoning control]');
@@ -3148,9 +3423,7 @@ begin
   // Sampling defaults: explicit flag > the model's generation_config.json >
   // built-in fallback (top-p 0.2 + repetition-penalty 1.05); --greedy
   // overrides everything (deterministic argmax, the CPU/GPU parity mode).
-  GenCfg := ReadGenerationConfig(
-    IncludeTrailingPathDelimiter(Opt.ModelDir) + 'generation_config.json');
-  ApplySamplingDefaults(Opt, GenCfg);
+  ApplyModelSamplingDefaults(Opt, GenCfg);
   if Opt.Greedy then
     Notice('[sampling: greedy argmax (--greedy) - deterministic]')
   else
@@ -3178,6 +3451,16 @@ begin
   Marker := EndOfTurnMarker(ChatFormat);
   if Marker <> '' then MarkerIds := Tokenizer.Encode(Marker)
   else SetLength(MarkerIds, 0);
+  // Gemma 4 thinks in a '<|channel>thought ... <channel|>' block: special
+  // tokens, kept in the reply text so that the template's strip_thinking
+  // (Gemma4StripThinking) can cut the thought from the next turn's history.
+  if ChatFormat = cfGemma4 then
+  begin
+    ChannelId := Tokenizer.TokenToId(csGemma4ThinkingStart);
+    if ChannelId >= 0 then Tokenizer.KeepOnDecode(ChannelId);
+    ChannelId := Tokenizer.TokenToId(csGemma4ThinkingEnd);
+    if ChannelId >= 0 then Tokenizer.KeepOnDecode(ChannelId);
+  end;
 
   if Opt.GrammarFile <> '' then
   begin
@@ -3201,11 +3484,75 @@ begin
     Notice('[--grammar ' + Opt.GrammarFile + ']');
   end;
 
+  // Attachments: a Gemma 4 composite checkpoint (model_type "gemma4") with a
+  // vision_config or an audio_config. The towers load at first use.
+  MMMarkersOK := false;
+  HasMM := ReadChatAttachmentConfig(Opt.ModelDir, ModelType, MMConfig,
+    MMWeightsFile, Line);
+  if Line <> '' then Notice('[attachments off: ' + Line + ']');
+  if HasMM then
+  begin
+    MMMarkersOK := not RawMode;
+    if MMMarkersOK and MMConfig.HasVision then
+    begin
+      MarkerTokenIds := Tokenizer.Encode(ChatAttachmentMarker(cakImage));
+      MMMarkersOK := (Length(MarkerTokenIds) = 1) and
+        (MarkerTokenIds[0] = MMConfig.ImageTokenId);
+    end;
+    if MMMarkersOK and MMConfig.HasAudio then
+    begin
+      MarkerTokenIds := Tokenizer.Encode(ChatAttachmentMarker(cakAudio));
+      MMMarkersOK := (Length(MarkerTokenIds) = 1) and
+        (MarkerTokenIds[0] = MMConfig.AudioTokenId);
+    end;
+    Line := '';
+    if MMConfig.HasVision then
+    begin
+      Cnt := Opt.ImageSoftTokens;
+      if Cnt <= 0 then Cnt := MMConfig.VisionSoftTokensPerImage;
+      Line := Format('images (%d soft tokens each)', [Cnt]);
+    end;
+    if MMConfig.HasAudio then
+    begin
+      if Line <> '' then Line := Line + ' and ';
+      Line := Line + 'audio (16 kHz, up to 30 s)';
+    end;
+    if MMMarkersOK then
+      Notice('[attachments: ' + Line + '; the towers load at first use]')
+    else
+      Notice('[attachments: ' + Line + ' by placeholder ids only - the' +
+        ' tokenizer does not encode the ' + ChatAttachmentMarker(cakImage) +
+        ' / ' + ChatAttachmentMarker(cakAudio) + ' markers to them]');
+  end;
+
   Loaded := true;
   Result := true;
 end;
 
 function TChatEngine.ChatReply(const Msgs: TChatMessages;
+  const GenOpt: TChatOptions): string;
+begin
+  Result := ReplyFromMessages(Msgs, [], GenOpt);
+end;
+
+function TChatEngine.ChatReply(const Msgs: TChatMessages;
+  const Attachments: array of TChatAttachment;
+  const GenOpt: TChatOptions): string;
+begin
+  if (Length(Attachments) > 0) and not MMMarkersOK then
+  begin
+    if not HasMM then
+      raise ENeuralChatError.Create('TChatEngine.ChatReply: attachments need' +
+        ' a Gemma 4 checkpoint with a vision or audio tower');
+    raise ENeuralChatError.Create('TChatEngine.ChatReply: the tokenizer does' +
+      ' not encode ' + ChatAttachmentMarker(cakImage) + ' / ' +
+      ChatAttachmentMarker(cakAudio) + ' to the placeholder ids of config.json');
+  end;
+  Result := ReplyFromMessages(Msgs, Attachments, GenOpt);
+end;
+
+function TChatEngine.ReplyFromMessages(const Msgs: TChatMessages;
+  const Attachments: array of TChatAttachment;
   const GenOpt: TChatOptions): string;
 var
   PromptIds: TNeuralIntegerArray;
@@ -3242,11 +3589,350 @@ begin
     end;
   end;
   BoundaryUs := ChatClockMicroseconds() - BoundaryStartUs;
-  Result := GenerateFromIds(PromptIds, GenOpt, SystemTokens, LastUserTokens,
-    AllButLastTwoTokens, FirstHalfTokens);
+  if Length(Attachments) > 0 then
+    Result := GenerateFromIdsWithAttachments(PromptIds, Attachments, GenOpt,
+      SystemTokens, LastUserTokens, AllButLastTwoTokens, FirstHalfTokens)
+  else
+    Result := GenerateFromIds(PromptIds, GenOpt, SystemTokens, LastUserTokens,
+      AllButLastTwoTokens, FirstHalfTokens);
   LastEncodeUs := EncodeUs;
   LastEncodeTokens := Length(PromptIds);
   LastBoundaryEncodeUs := BoundaryUs;
+end;
+
+// ---------------------------------------------------------------------------
+// Attachments (Gemma 4 / MedGemma 2)
+// ---------------------------------------------------------------------------
+
+function ChatAttachmentMarker(Kind: TChatAttachmentKind): string;
+begin
+  if Kind = cakImage then Result := '<|image|>'
+  else Result := '<|audio|>';
+end;
+
+function ChatAttachment(Kind: TChatAttachmentKind;
+  Data: TNNetVolume): TChatAttachment;
+begin
+  Result.Kind := Kind;
+  Result.Data := Data;
+end;
+
+{$PUSH}{$Q-}{$R-}
+function SoftTokenKeyId(Key: UInt64; Row: integer): integer;
+begin
+  Result := -1 - integer(SplitMix64(Key + UInt64(Row)) and $3FFFFFFF);
+end;
+
+// The content key of an attachment: kind, shape, the image budget and every
+// byte of the data, folded 8 bytes at a time.
+function ChatAttachmentKey(const Attachment: TChatAttachment;
+  Budget: integer): UInt64;
+var
+  Words: PQWord;
+  Bytes: PByte;
+  ByteCount, WordCnt, ByteCnt: PtrInt;
+  Hash: UInt64;
+begin
+  Hash := csTokenPrefixHashSeed;
+  Hash := SplitMix64(Hash xor UInt64(Ord(Attachment.Kind) + 1));
+  Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.SizeX)));
+  Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.SizeY)));
+  Hash := SplitMix64(Hash xor UInt64(UInt32(Attachment.Data.Depth)));
+  Hash := SplitMix64(Hash xor UInt64(UInt32(Budget)));
+  ByteCount := PtrInt(Attachment.Data.Size) * SizeOf(TNeuralFloat);
+  if ByteCount > 0 then
+  begin
+    Words := PQWord(@Attachment.Data.FData[0]);
+    for WordCnt := 0 to ByteCount div 8 - 1 do
+      Hash := (Hash xor Words[WordCnt]) * QWord($100000001B3);
+    Bytes := PByte(@Attachment.Data.FData[0]);
+    for ByteCnt := (ByteCount div 8) * 8 to ByteCount - 1 do
+      Hash := (Hash xor Bytes[ByteCnt]) * QWord($100000001B3);
+  end;
+  Result := SplitMix64(Hash);
+end;
+{$POP}
+
+procedure TChatEngine.PrepareSoftSource(const Attachment: TChatAttachment;
+  const GenOpt: TChatOptions; var Source: TChatSoftSource);
+var
+  Budget: integer;
+begin
+  Source.Kind := Attachment.Kind;
+  Source.Count := 0;
+  Source.Patches := nil;
+  Source.Mel := nil;
+  Source.Tokens := nil;
+  SetLength(Source.PosX, 0);
+  SetLength(Source.PosY, 0);
+  SetLength(Source.Mask, 0);
+  if Attachment.Data = nil then
+    raise ENeuralChatError.Create('TChatEngine: an attachment without data');
+  if Attachment.Kind = cakImage then
+  begin
+    if not MMConfig.HasVision then
+      raise ENeuralChatError.Create('TChatEngine: this checkpoint has no' +
+        ' vision tower');
+    if (Attachment.Data.Depth <> 3) or (Attachment.Data.SizeX < 1) or
+      (Attachment.Data.SizeY < 1) then
+      raise ENeuralChatError.Create('TChatEngine: an image attachment must be' +
+        ' (W,H,3) RGB');
+    Budget := GenOpt.ImageSoftTokens;
+    if Budget <= 0 then Budget := MMConfig.VisionSoftTokensPerImage;
+    Source.Patches := TNNetVolume.Create();
+    Gemma4PreprocessImage(Attachment.Data, MMConfig.Vision.PatchSize, Budget,
+      MMConfig.Vision.PoolingKernelSize, Source.Patches, Source.PosX,
+      Source.PosY, Source.Count);
+  end
+  else
+  begin
+    if not MMConfig.HasAudio then
+      raise ENeuralChatError.Create('TChatEngine: this checkpoint has no' +
+        ' audio tower');
+    if (Attachment.Data.SizeY <> 1) or (Attachment.Data.Depth <> 1) then
+      raise ENeuralChatError.Create('TChatEngine: an audio attachment must be' +
+        ' (N,1,1) mono samples at 16 kHz');
+    Budget := 0;
+    Source.Mel := TNNetVolume.Create();
+    Gemma4AudioLogMel(Attachment.Data, Source.Mel, Source.Mask);
+    Source.Count := Gemma4AudioSoftTokenCount(Source.Mask);
+  end;
+  if Source.Count <= 0 then
+    raise ENeuralChatError.Create('TChatEngine: an attachment that yields no' +
+      ' soft tokens (too short?)');
+  Source.Key := ChatAttachmentKey(Attachment, Budget);
+end;
+
+procedure TChatEngine.EncodeSoftSource(var Source: TChatSoftSource);
+var
+  StartMs, LoadMs: QWord;
+  Reader: TNNetSafeTensorsReader;
+  What: string;
+begin
+  if Assigned(Source.Tokens) then exit;
+  StartMs := GetTickCount64();
+  if ((Source.Kind = cakImage) and (VisionTower = nil)) or
+    ((Source.Kind = cakAudio) and (AudioTower = nil)) then
+  begin
+    Reader := CreatePretrainedTensorReader(MMWeightsFile);
+    try
+      if Source.Kind = cakImage then
+        VisionTower := TGemma4VisionTower.Create(Reader, MMConfig)
+      else AudioTower := TGemma4AudioTower.Create(Reader, MMConfig);
+    finally
+      Reader.Free;
+    end;
+    LoadMs := GetTickCount64() - StartMs;
+    if Source.Kind = cakImage then What := 'vision' else What := 'audio';
+    Notice(Format('[%s tower loaded in %.1fs, kept for the next attachments]',
+      [What, LoadMs / 1000]));
+  end;
+  Source.Tokens := TNNetVolume.Create();
+  if Source.Kind = cakImage then
+  begin
+    VisionTower.Encode(Source.Patches, Source.PosX, Source.PosY, Source.Tokens);
+    What := 'image';
+  end
+  else
+  begin
+    AudioTower.Encode(Source.Mel, Source.Mask, Source.Tokens);
+    What := 'audio';
+  end;
+  if Source.Tokens.SizeX <> Source.Count then
+    raise ENeuralChatError.CreateFmt('TChatEngine: the %s tower gave %d soft' +
+      ' tokens for %d placeholders', [What, Source.Tokens.SizeX, Source.Count]);
+  Inc(LastEncodedAttachments);
+  LastAttachmentMs := LastAttachmentMs + (GetTickCount64() - StartMs);
+  Notice(Format('[%s attachment: %d soft tokens in %.1fs]', [What,
+    Source.Count, (GetTickCount64() - StartMs) / 1000]));
+end;
+
+procedure TChatEngine.ClearSoftSources();
+var
+  SourceCnt: integer;
+begin
+  for SourceCnt := 0 to High(SoftSources) do
+  begin
+    FreeAndNil(SoftSources[SourceCnt].Patches);
+    FreeAndNil(SoftSources[SourceCnt].Mel);
+    FreeAndNil(SoftSources[SourceCnt].Tokens);
+  end;
+  SetLength(SoftSources, 0);
+  SetLength(SoftSourceOf, 0);
+  SetLength(SoftRowOf, 0);
+end;
+
+function TChatEngine.LoadPromptWindow(ASession: TNNetStreamingDecoder;
+  InV: TNNetVolume; const Tokens: TNeuralIntegerArray;
+  FirstPos, Count: integer): TNNetEmbedding;
+var
+  Row, Id, TokenPos, SourceIdx, Armed, Hidden: integer;
+  Rows: array of integer;
+  Rowptrs: array of TNeuralFloatArrPtr;
+begin
+  Result := nil;
+  Armed := 0;
+  for Row := 0 to Count - 1 do
+  begin
+    TokenPos := FirstPos + Row;
+    Id := Tokens[TokenPos];
+    if Id >= 0 then
+    begin
+      InV.FData[Row] := Id;
+      continue;
+    end;
+    // An attachment row: the call in progress must know its source.
+    if (TokenPos >= Length(SoftSourceOf)) or (SoftSourceOf[TokenPos] < 0) then
+      raise ENeuralChatError.CreateFmt('TChatEngine: attachment key %d at' +
+        ' position %d without its attachment', [Id, TokenPos]);
+    SourceIdx := SoftSourceOf[TokenPos];
+    EncodeSoftSource(SoftSources[SourceIdx]);
+    if Armed = 0 then
+    begin
+      SetLength(Rows, Count);
+      SetLength(Rowptrs, Count);
+    end;
+    Hidden := SoftSources[SourceIdx].Tokens.Depth;
+    InV.FData[Row] := MMConfig.Text.PadTokenId;
+    Rows[Armed] := Row;
+    Rowptrs[Armed] := TNeuralFloatArrPtr(
+      @SoftSources[SourceIdx].Tokens.FData[SoftRowOf[TokenPos] * Hidden]);
+    Inc(Armed);
+  end;
+  if Armed = 0 then exit;
+  if (ASession.Net.Layers.Count <= 2) or
+    not (ASession.Net.Layers[1] is TNNetEmbedding) then
+    raise ENeuralChatError.Create('TChatEngine: attachments need the Gemma 4' +
+      ' decoder (layer 1 the token embedding)');
+  Result := TNNetEmbedding(ASession.Net.Layers[1]);
+  if Result.EmbeddingSize <> Hidden then
+    raise ENeuralChatError.CreateFmt('TChatEngine: soft tokens of width %d,' +
+      ' the embedding is %d wide', [Hidden, Result.EmbeddingSize]);
+  SetLength(Rows, Armed);
+  SetLength(Rowptrs, Armed);
+  Result.ClearRowOverrides();
+  Result.OverrideNextRows(Rows, Rowptrs);
+end;
+
+function TChatEngine.PlaceholderPromptIds(
+  const PromptIds: TNeuralIntegerArray): TNeuralIntegerArray;
+var
+  TokenPos: integer;
+begin
+  Result := Copy(PromptIds);
+  for TokenPos := 0 to High(Result) do
+    if (Result[TokenPos] < 0) and (TokenPos < Length(SoftSourceOf)) and
+      (SoftSourceOf[TokenPos] >= 0) then
+    begin
+      if SoftSources[SoftSourceOf[TokenPos]].Kind = cakImage then
+        Result[TokenPos] := MMConfig.ImageTokenId
+      else Result[TokenPos] := MMConfig.AudioTokenId;
+    end;
+end;
+
+function TChatEngine.GenerateFromIdsWithAttachments(
+  const PromptIds: TNeuralIntegerArray;
+  const Attachments: array of TChatAttachment; const GenOpt: TChatOptions;
+  SystemPromptTokenCount, LastUserTokenCount, AllButLastTwoTokenCount,
+  FirstHalfTokenCount: integer): string;
+var
+  Expanded: TNeuralIntegerArray;
+  // Per given id: the expanded position it moves to.
+  MovedTo: TNeuralIntegerArray;
+  IdPos, Id, Next, OutPos, Row, Total: integer;
+  Kind: TChatAttachmentKind;
+
+  function MapCount(Count: integer): integer;
+  begin
+    if Count <= 0 then Result := Count
+    else if Count >= Length(PromptIds) then Result := Length(Expanded)
+    else Result := MovedTo[Count];
+  end;
+begin
+  if Length(Attachments) = 0 then
+    exit(GenerateFromIds(PromptIds, GenOpt, SystemPromptTokenCount,
+      LastUserTokenCount, AllButLastTwoTokenCount, FirstHalfTokenCount));
+  if not Loaded then
+    raise Exception.Create('TChatEngine.GenerateFromIdsWithAttachments before' +
+      ' LoadModel');
+  if not HasMM then
+    raise ENeuralChatError.Create('TChatEngine: attachments need a Gemma 4' +
+      ' checkpoint with a vision or audio tower');
+  ClearSoftSources();
+  try
+    SetLength(SoftSources, Length(Attachments));
+    for Next := 0 to High(SoftSources) do
+    begin
+      SoftSources[Next].Patches := nil;
+      SoftSources[Next].Mel := nil;
+      SoftSources[Next].Tokens := nil;
+    end;
+    Total := Length(PromptIds);
+    for Next := 0 to High(Attachments) do
+    begin
+      PrepareSoftSource(Attachments[Next], GenOpt, SoftSources[Next]);
+      Inc(Total, SoftSources[Next].Count + 1);
+    end;
+    // One placeholder per attachment becomes begin, Count rows, end.
+    SetLength(Expanded, Total);
+    SetLength(SoftSourceOf, Total);
+    SetLength(SoftRowOf, Total);
+    SetLength(MovedTo, Length(PromptIds));
+    OutPos := 0;
+    Next := 0;
+    for IdPos := 0 to High(PromptIds) do
+    begin
+      MovedTo[IdPos] := OutPos;
+      Id := PromptIds[IdPos];
+      if (Id = MMConfig.VideoTokenId) and (Id >= 0) then
+        raise ENeuralChatError.Create('TChatEngine: video attachments are not' +
+          ' supported yet');
+      if (Id <> MMConfig.ImageTokenId) and (Id <> MMConfig.AudioTokenId) then
+      begin
+        Expanded[OutPos] := Id;
+        SoftSourceOf[OutPos] := -1;
+        SoftRowOf[OutPos] := 0;
+        Inc(OutPos);
+        continue;
+      end;
+      if Id = MMConfig.ImageTokenId then Kind := cakImage else Kind := cakAudio;
+      if Next > High(Attachments) then
+        raise ENeuralChatError.CreateFmt('TChatEngine: the prompt has more' +
+          ' attachment markers than the %d attachments given',
+          [Length(Attachments)]);
+      if Attachments[Next].Kind <> Kind then
+        raise ENeuralChatError.CreateFmt('TChatEngine: attachment %d is' +
+          ' %s, its marker in the prompt is %s', [Next,
+          ChatAttachmentMarker(Attachments[Next].Kind),
+          ChatAttachmentMarker(Kind)]);
+      if Kind = cakImage then Expanded[OutPos] := MMConfig.BoiTokenId
+      else Expanded[OutPos] := MMConfig.BoaTokenId;
+      SoftSourceOf[OutPos] := -1;
+      SoftRowOf[OutPos] := 0;
+      Inc(OutPos);
+      for Row := 0 to SoftSources[Next].Count - 1 do
+      begin
+        Expanded[OutPos] := SoftTokenKeyId(SoftSources[Next].Key, Row);
+        SoftSourceOf[OutPos] := Next;
+        SoftRowOf[OutPos] := Row;
+        Inc(OutPos);
+      end;
+      if Kind = cakImage then Expanded[OutPos] := MMConfig.EoiTokenId
+      else Expanded[OutPos] := MMConfig.EoaTokenId;
+      SoftSourceOf[OutPos] := -1;
+      SoftRowOf[OutPos] := 0;
+      Inc(OutPos);
+      Inc(Next);
+    end;
+    if Next <> Length(Attachments) then
+      raise ENeuralChatError.CreateFmt('TChatEngine: %d attachments given,' +
+        ' the prompt has %d markers', [Length(Attachments), Next]);
+    Result := GenerateFromIds(Expanded, GenOpt,
+      MapCount(SystemPromptTokenCount), MapCount(LastUserTokenCount),
+      MapCount(AllButLastTwoTokenCount), MapCount(FirstHalfTokenCount));
+  finally
+    ClearSoftSources();
+  end;
 end;
 
 function TChatEngine.CountLastUserTokens(const Msgs: TChatMessages;
@@ -3687,6 +4373,8 @@ begin
   LastEncodeTokens := 0;
   LastBoundaryEncodeUs := 0;
   LastDetokenizeUs := 0;
+  LastEncodedAttachments := 0;
+  LastAttachmentMs := 0;
   Len := Length(PromptIds);
   // An empty prompt has no last token to feed as the first decode step's
   // input (a BOS-less tokenizer encodes '' to zero ids): decoding cannot
@@ -3704,6 +4392,11 @@ begin
       ' conversation or rebuild with a larger --ctx]', [Len, SeqLen]));
     exit;
   end;
+  // The last prompt id is the first decode step's input, fed as a plain id:
+  // never an attachment row (a template always closes an attachment).
+  if PromptIds[Len - 1] < 0 then
+    raise ENeuralChatError.Create('TChatEngine.GenerateFromIds: the prompt' +
+      ' ends inside an attachment');
   CacheReuse := ReuseOK and not GenOpt.NoCacheReuse;
   // The checkpoint route needs a store (LoadModel sizes none at
   // --cache-checkpoints 0); --no-cache-reuse disables both routes.
@@ -3801,7 +4494,10 @@ begin
   // next call, so invalidate both before re-raising.
   try
   try
-    Chain.Reset(PromptIds);
+    // The penalty history sees the placeholder ids, as HF's input_ids do.
+    if Length(SoftSourceOf) > 0 then
+      Chain.Reset(PlaceholderPromptIds(PromptIds))
+    else Chain.Reset(PromptIds);
     // Prefill the prompt, reusing the KV-cache prefix shared with the last
     // call when possible. Reused = length of the cached prefix that still
     // matches this prompt. The LAST prompt token is fed as the first decode
@@ -4044,6 +4740,7 @@ begin
       Inc(Len);
       Inc(Produced);
       if Produced = 1 then TFirst := GetTickCount64(); // TTFT boundary
+      if Assigned(OnDecodeStep) then OnDecodeStep();
       // Grow by doubling: an exact regrow per token copies the whole reply
       // again on every step.
       if GenCount >= GenCap then

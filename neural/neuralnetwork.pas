@@ -4919,6 +4919,11 @@ type
     // Returns true if it handled the forward; false to fall back to the naive
     // path (any feature outside the standard-softmax v1 scope). Coded by Claude (AI).
     function ComputeTiled(): boolean;
+    // Sizes FAttn to the AttnHeadCount maps of SeqLen x SeqLen.
+    procedure SizeAttentionWeights();
+    // After a forward: collapses FAttn when AttentionWeightsSizedPerForward, the
+    // layer is inference-only and KeepAttentionWeights is off.
+    procedure FreeUnreadAttentionWeights();
     procedure SetBlockCausalSeg(pValue: boolean);
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     function NonWeightBytes(): int64; override;
@@ -4931,6 +4936,9 @@ type
     function InputDepthRequired(): integer; virtual;
     function OutputDepthRequired(): integer; virtual;
     function AttnHeadCount(): integer; virtual;
+    // True when every forward of this class that writes FAttn sizes it first, so
+    // SetPrevLayer leaves FAttn at 1 element; true for the exact base class only.
+    function AttentionWeightsSizedPerForward(): boolean; virtual;
     // One logit per query head that joins every softmax denominator with no
     // value row (gpt-oss attention sinks); nil (the base class) = none.
     function SinkLogits(): TNNetVolume; virtual;
@@ -5081,6 +5089,12 @@ type
     // Makes the FP32 K/V cache share Source's host storage (both armed and
     // empty, equal MaxContext and width; raises otherwise): for dead caches.
     procedure ShareCacheStorageWith(Source: TNNetScaledDotProductAttention);
+    // Raises when this layer is a TNNetFusedSDPA KV alias (see
+    // BeginIncrementalDecodeSharing), whose cache state lives on its owner.
+    procedure RefuseOnKVAlias(const Caller: string);
+    // Raises when Sinks > 0 (eviction) and KV aliases read this layer.
+    procedure RefuseEvictionWithKVAliases(Sinks: integer;
+      const Caller: string);
     // True while the K and V caches use Source's host storage.
     function CacheStorageSharedWith(
       Source: TNNetScaledDotProductAttention): boolean;
@@ -5173,8 +5187,8 @@ type
     procedure DisableTiledForward();
     property TiledForward: boolean read FTiledForward;
     property TileBc: integer read FTileBc;
-    // Post-softmax map, X = key j, Y = query i (rows sum to 1); only the host
-    // paths fill it, so a reader sets KeepAttentionWeights on an OpenCL net.
+    // Post-softmax map, X = key j, Y = query i, filled by host paths only. A reader of an
+    // inference-only layer of this exact class sets KeepAttentionWeights (CPU too).
     property AttentionWeights: TNNetVolume read FAttn;
     // True keeps the forward off the flash kernel so AttentionWeights is filled.
     property KeepAttentionWeights: boolean read FKeepAttentionWeights
@@ -5685,6 +5699,14 @@ type
     // Bumped by SetRowKeyEnds (never 0), so the OpenCL helper re-uploads
     // the ends only when they change.
     FRowKeyEndsVersion: integer;
+    // Cross-layer KV sharing (see BeginIncrementalDecodeSharing): the layer
+    // whose cache this one reads instead of keeping its own, or nil; and, on
+    // an owner, how many layers read its cache.
+    FKVCacheOwner: TNNetFusedSDPA;
+    FKVAliasCount: integer;
+    // The layer whose K/V storage the cached forward reads: the owner for a
+    // KV alias, else Self.
+    function KVCacheSource(): TNNetFusedSDPA; inline;
     // Identity scores for heads h1..h2: every token row's head h output is
     // its own V slice of KV group h div FGroupSize.
     procedure ComputeIdentityScoreHeads(h1, h2: integer);
@@ -5754,18 +5776,49 @@ type
     // [StartRange..FinRange]; the cache append happens ONCE beforehand in
     // PrepareChunkedForward. Coded by Claude (AI).
     procedure ComputeRange(StartRange, FinRange: integer); override;
+    {$IFDEF OpenCL}
+    // The residency sources stay the packed input: a KV alias reads its
+    // owner's cache, never its output.
+    procedure AppendResidencySources(pList: TList); override;
+    {$ENDIF}
   public
     constructor Create(pQHeads, pKVHeads, pHeadDim: integer;
       pCausalMask: boolean = false; pWindow: integer = 0;
       pScoreSoftCap: TNeuralFloat = 0;
       pCachedForwardNonCausal: boolean = false;
       pHasSinks: boolean = false); reintroduce; overload;
+    // A KV alias also waits for its owner, whose forward appends the rows
+    // the alias reads.
+    procedure AppendInputLayers(pList: TList); override;
     // With sinks, adds the sink neuron (logits 0) the first time a source is set.
     procedure SetPrevLayer(pPrevLayer: TNNetLayer); override;
     procedure Compute(); override;
     procedure Backpropagate(); override;
     procedure BeginIncrementalDecode(pMaxContext: integer;
       pInt8KV: boolean = false); override;
+    // True when this layer may read Owner's KV cache instead of keeping its
+    // own: both are TNNetFusedSDPA (exact class) fed by packed [Q|K|V]
+    // concats whose K and V sources are the SAME layers (cross-layer KV
+    // sharing, e.g. Gemma 4's num_kv_shared_layers), with equal KV heads,
+    // head size and window, Owner earlier in the net, and no OpenCL on
+    // either. Their caches would then hold identical rows.
+    function CanShareKVCacheOf(Owner: TNNetFusedSDPA): boolean;
+    // Arms the cached path as a KV ALIAS of Owner (armed, empty; see
+    // CanShareKVCacheOf): this layer keeps no K/V storage, never appends, and
+    // scores its own queries over Owner's cache rows, so its output is
+    // bit-identical to a private cache. Owner's forward must run first in
+    // every forward (AppendInputLayers lists it). Truncate/Reset keep the
+    // length in step; int8 follows Owner; eviction and cache-state capture,
+    // restore and external appends are refused - TNNetStreamingDecoder
+    // handles them on the owner. EndIncrementalDecode or a plain
+    // BeginIncrementalDecode unbinds it.
+    procedure BeginIncrementalDecodeSharing(Owner: TNNetFusedSDPA);
+    // Drops the alias binding (no-op when there is none).
+    procedure UnbindKVCacheOwner();
+    // After the owner's cache was restored or truncated: this alias's length
+    // follows it.
+    procedure SyncKVCacheLength();
+    property KVCacheOwner: TNNetFusedSDPA read FKVCacheOwner;
     // Copies Logits (QHeads values, query head order) into the sink logits.
     procedure SetSinkLogits(Logits: TNNetVolume);
     // Appends K.SizeX token rows of externally computed keys and values (each
@@ -26127,6 +26180,9 @@ type
       procedure AddLeCunLeNet5(IncludeInput: boolean);
       procedure AddAlexNet(IncludeInput: boolean);
       procedure AddVGGNet(IncludeInput: boolean);
+      // The image classifier of examples/SimplePlantLeafDisease: an input of
+      // InputSide x InputSide x 3 and one softmax output per category.
+      procedure AddSimpleImageClassifier(InputSide, CategoryCount: integer);
       procedure AddResNetUnit(pNeurons: integer);
       function AddDenseNetBlock(pUnits, k: integer;
         BottleNeck: integer = 0;
@@ -26209,6 +26265,9 @@ type
         ): TNNetLayer;
       function AddSuperResolution(pSizeX, pSizeY, BottleNeck, pNeurons,
         pLayerCnt: integer; IsSeparable:boolean): TNNetLayer;
+      // AddSuperResolution with the settings csCAISuperResolutionFileName was
+      // trained with: 2x upscale, RGB values as x/64-2 in and out.
+      function AddCAISuperResolution(pSizeX, pSizeY: integer): TNNetLayer;
   end;
 
   { TNNetDataParallelism }
@@ -26586,6 +26645,15 @@ type
   function NeuralGridSourceIndex(c: TNeuralFloat; Dim: integer;
     AlignCorners, BorderPad: boolean; out dPixeldNorm: TNeuralFloat): TNeuralFloat; {$IFDEF Release} inline; {$ENDIF}
   {$ENDIF}
+
+const
+  // The super resolution network examples/SuperResolution trained (2x, RGB):
+  // its file and the AddSuperResolution settings of THistoricalNets.AddCAISuperResolution.
+  csCAISuperResolutionFileName = 'super-resolution-7-64-sep.nn';
+  csCAISuperResolutionBottleNeck = 16;
+  csCAISuperResolutionNeuronCount = 64;
+  csCAISuperResolutionLayerCount = 7;
+  csCAISuperResolutionIsSeparable = true;
 
 implementation
 
@@ -37310,14 +37378,31 @@ begin
   Result := true;
 end;
 
+procedure TNNetScaledDotProductAttention.RefuseOnKVAlias(const Caller: string);
+begin
+  if (Self is TNNetFusedSDPA) and
+     Assigned(TNNetFusedSDPA(Self).KVCacheOwner) then
+    raise Exception.Create(ClassName + '.' + Caller + ': this layer is a KV ' +
+      'alias - it reads its owner''s cache and keeps none of its own.');
+end;
+
+procedure TNNetScaledDotProductAttention.RefuseEvictionWithKVAliases(
+  Sinks: integer; const Caller: string);
+begin
+  if (Sinks > 0) and (Self is TNNetFusedSDPA) and
+     (TNNetFusedSDPA(Self).FKVAliasCount > 0) then
+    raise Exception.Create(ClassName + '.' + Caller + ': other layers read ' +
+      'this layer''s KV cache, and they cannot follow its evictions.');
+end;
+
 procedure TNNetScaledDotProductAttention.EndIncrementalDecode();
 begin
+  if Self is TNNetFusedSDPA then TNNetFusedSDPA(Self).UnbindKVCacheOwner();
   ForceCacheOnRAM();
   FCacheEnabled := false;
   // The full-sequence forward and Backpropagate read FAttn again.
-  if Assigned(FPrevLayer) then
-    FAttn.ReSize(FPrevLayer.FOutput.SizeX,
-      FPrevLayer.FOutput.SizeX * AttnHeadCount(), 1);
+  if Assigned(FPrevLayer) and not AttentionWeightsSizedPerForward() then
+    SizeAttentionWeights();
   FCacheLen := 0;
   FEvictSinks := 0;
   FEvictWindow := 0;
@@ -37335,6 +37420,7 @@ end;
 procedure TNNetScaledDotProductAttention.ShareCacheStorageWith(
   Source: TNNetScaledDotProductAttention);
 begin
+  RefuseOnKVAlias('ShareCacheStorageWith');
   if (not FCacheEnabled) or (not Source.FCacheEnabled) or FKVQuantInt8 or
      Source.FKVQuantInt8 or (FCacheMax <> Source.FCacheMax) or
      (FKCache.Size <> Source.FKCache.Size) or (FCacheLen <> 0) or
@@ -37376,6 +37462,8 @@ end;
 
 procedure TNNetScaledDotProductAttention.EnableEviction(SinkTokens, RecentWindow: integer);
 begin
+  RefuseOnKVAlias('EnableEviction');
+  RefuseEvictionWithKVAliases(SinkTokens, 'EnableEviction');
   ForceCacheOnRAM();
   if not FCacheEnabled then
   begin
@@ -37589,6 +37677,7 @@ procedure TNNetScaledDotProductAttention.CaptureCacheState(DstK, DstV: TNNetVolu
 var
   KVHeads, Capacity: integer;
 begin
+  RefuseOnKVAlias('CaptureCacheState');
   Len := 0; Sinks := 0; Window := 0;
   if not FCacheEnabled then
   begin
@@ -37626,6 +37715,8 @@ procedure TNNetScaledDotProductAttention.RestoreCacheState(SrcK, SrcV: TNNetVolu
 var
   Reason: string;
 begin
+  RefuseOnKVAlias('RestoreCacheState');
+  RefuseEvictionWithKVAliases(Sinks, 'RestoreCacheState');
   if FKVQuantInt8 then
   begin
     FErrorProc('TNNetScaledDotProductAttention.RestoreCacheState does not ' +
@@ -37655,6 +37746,7 @@ procedure TNNetScaledDotProductAttention.CaptureCacheStateInt8(
 var
   KVHeads, Capacity: integer;
 begin
+  RefuseOnKVAlias('CaptureCacheStateInt8');
   Len := 0; Sinks := 0; Window := 0;
   if not FCacheEnabled then
   begin
@@ -37698,6 +37790,8 @@ procedure TNNetScaledDotProductAttention.RestoreCacheStateInt8(
 var
   Reason: string;
 begin
+  RefuseOnKVAlias('RestoreCacheStateInt8');
+  RefuseEvictionWithKVAliases(Sinks, 'RestoreCacheStateInt8');
   if not FKVQuantInt8 then
   begin
     FErrorProc('TNNetScaledDotProductAttention.RestoreCacheStateInt8 requires ' +
@@ -37960,10 +38054,10 @@ begin
   // with H > 1 attention maps (fused subclass), head h's map occupies the
   // Y-row band [h*SeqLen .. (h+1)*SeqLen-1]. The KV-cached decode scores into
   // FCacheScores instead, so a layer inside a decode session keeps FAttn
-  // collapsed (BeginIncrementalDecode) until EndIncrementalDecode.
-  if FCacheEnabled then FAttn.ReSize(1, 1, 1)
-  else FAttn.ReSize(pPrevLayer.FOutput.SizeX,
-    pPrevLayer.FOutput.SizeX * AttnHeadCount(), 1);
+  // collapsed (BeginIncrementalDecode) until EndIncrementalDecode. A class whose
+  // forwards size FAttn themselves keeps it collapsed until a forward needs it.
+  if FCacheEnabled or AttentionWeightsSizedPerForward() then FAttn.ReSize(1, 1, 1)
+  else SizeAttentionWeights();
   if Assigned(FSegLayer) then
   begin
     if FSegLayer.FOutput.SizeY <> 1 then
@@ -38010,6 +38104,23 @@ end;
 function TNNetScaledDotProductAttention.AttnHeadCount(): integer;
 begin
   Result := 1;
+end;
+
+function TNNetScaledDotProductAttention.AttentionWeightsSizedPerForward(): boolean;
+begin
+  Result := (Self.ClassType = TNNetScaledDotProductAttention);
+end;
+
+procedure TNNetScaledDotProductAttention.SizeAttentionWeights();
+begin
+  FAttn.ReSize(FPrevLayer.FOutput.SizeX,
+    FPrevLayer.FOutput.SizeX * AttnHeadCount(), 1);
+end;
+
+procedure TNNetScaledDotProductAttention.FreeUnreadAttentionWeights();
+begin
+  if AttentionWeightsSizedPerForward() and (not FIsTrainable) and
+    (not FKeepAttentionWeights) then FAttn.ReSize(1, 1, 1);
 end;
 
 function TNNetScaledDotProductAttention.SinkLogits(): TNNetVolume;
@@ -38402,7 +38513,11 @@ var
   HasSeg, HasSoftCap: boolean;
 begin
   {$IFDEF OpenCL}
-  if ForwardOnOpenCL() then exit;
+  if ForwardOnOpenCL() then
+  begin
+    FreeUnreadAttentionWeights();
+    exit;
+  end;
   if Assigned(FSegLayer) then FSegLayer.ForceOutputOnRAM();
   {$ENDIF}
   if FCacheEnabled then
@@ -38423,7 +38538,9 @@ begin
      (FPrevLayer.FOutput.SizeX >= csSDPAOpenCLMinSeqLen) then
   begin
     Inc(FForwardGPUCnt);
+    SizeAttentionWeights();
     ComputeOpenCL();
+    FreeUnreadAttentionWeights();
     exit;
   end;
   {$ENDIF}
@@ -38431,8 +38548,13 @@ begin
   // Handles the standard-softmax v1 scope; returns false (falls through to the
   // naive path below) for any feature it does not support.
   if FTiledForward and (not Assigned(FOnAttentionProbabilities)) and
-    ComputeTiled() then exit;
+    ComputeTiled() then
+  begin
+    FreeUnreadAttentionWeights();
+    exit;
+  end;
   FLastForwardTiled := false;
+  SizeAttentionWeights();
   Inc(FForwardCPUCnt);
   StartTime := Now();
   Prev := FPrevLayer.FOutput;
@@ -38575,6 +38697,7 @@ begin
     FOnAttentionProbabilities(Self, FAttn);
     AttentionValueSum(FAttn, Prev, TwoFDk, FOutput);
   end;
+  FreeUnreadAttentionWeights();
   FForwardTime := FForwardTime + (Now() - StartTime);
 end;
 
@@ -38747,6 +38870,7 @@ var
   dOutPtr, qPtr, dQPtr: pointer;
   Prev, PrevErr: TNNetVolume;
   SumDAttnAttn, A, dS, TanhVal: TNeuralFloat;
+  AttnHasMaps: boolean;
 begin
   Inc(FBackPropCallCurrentCnt);
   if FBackPropCallCurrentCnt < FDepartingBranchesCnt then exit;
@@ -38759,7 +38883,13 @@ begin
     FErrorProc('TNNetScaledDotProductAttention: the tiled online-softmax '
       + 'forward (EnableTiledForward) is forward/inference-only and cannot be '
       + 'backpropagated. Disable it (DisableTiledForward) for training.');
-  if (FPrevLayer.Output.Size > 0) and
+  AttnHasMaps := FAttn.Size >= FPrevLayer.Output.SizeX *
+    FPrevLayer.Output.SizeX * AttnHeadCount();
+  if not AttnHasMaps then
+    FErrorProc(ClassName + '.Backpropagate: no attention map from a full ' +
+      'host forward (none since SetPrevLayer or EndIncrementalDecode, or ' +
+      'SkipAttentionScores was on); the backward is skipped.');
+  if AttnHasMaps and (FPrevLayer.Output.Size > 0) and
      (FPrevLayer.Output.Size = FPrevLayer.OutputError.Size) then
   begin
     StartTime := Now();
@@ -39299,6 +39429,7 @@ function TNNetFusedSDPA.CacheRowsAppendable(RowCount: integer;
   const Caller: string): boolean;
 begin
   Result := false;
+  RefuseOnKVAlias(Caller);
   if not FCacheEnabled then
   begin
     FErrorProc('TNNetFusedSDPA.' + Caller + ' requires the cached ' +
@@ -39396,8 +39527,25 @@ procedure TNNetFusedSDPA.AppendCacheRows();
 var
   p, SeqLenM1: integer;
 begin
-  FCacheBaseLen := FCacheLen;
   SeqLenM1 := FPrevLayer.FOutput.SizeX - 1;
+  if Assigned(FKVCacheOwner) then
+  begin
+    // A KV alias appends nothing: its owner appended these very rows in
+    // this forward, so the live cache is the owner's.
+    if FKVCacheOwner.FCacheLen - FKVCacheOwner.FCacheBaseLen <> SeqLenM1 + 1
+      then
+    begin
+      FErrorProc('TNNetFusedSDPA KV alias: the owner appended ' +
+        IntToStr(FKVCacheOwner.FCacheLen - FKVCacheOwner.FCacheBaseLen) +
+        ' rows in this forward, the alias has ' + IntToStr(SeqLenM1 + 1) +
+        ' tokens.');
+      exit;
+    end;
+    FCacheBaseLen := FKVCacheOwner.FCacheBaseLen;
+    FCacheLen := FKVCacheOwner.FCacheLen;
+    exit;
+  end;
+  FCacheBaseLen := FCacheLen;
   if FCacheLen + SeqLenM1 + 1 > FCacheMax then
   begin
     FErrorProc('TNNetFusedSDPA KV cache overflow: ' + IntToStr(FCacheLen) +
@@ -39427,18 +39575,24 @@ var
   OutPtr, QueryPtr: TNeuralFloatArrPtr;
   KCodesPtr, VCodesPtr: TNeuralInt8ArrPtr;
   KScalePtr, VScalePtr: TNeuralFloatArrPtr;
+  KVSrc: TNNetFusedSDPA;
+  KCache, VCache: TNNetVolume;
 begin
   Prev := FPrevLayer.FOutput;
   Sinks := SinkLogits();
+  // A KV alias scores over its owner's storage (same slots, same rows).
+  KVSrc := KVCacheSource();
+  KCache := KVSrc.FKCache;
+  VCache := KVSrc.FVCache;
   HasSink := Assigned(Sinks);
   SinkLogit := 0;
   MaxScoreSeed := -1e30;
   // Cache bases hoisted above the head loop (#11); the containers are
   // preallocated at MaxContext and never resized during a decode step.
-  KCodesPtr := FKCacheQ.DataPtr;
-  VCodesPtr := FVCacheQ.DataPtr;
-  KScalePtr := FKCacheQ.ScalePtr;
-  VScalePtr := FVCacheQ.ScalePtr;
+  KCodesPtr := KVSrc.FKCacheQ.DataPtr;
+  VCodesPtr := KVSrc.FVCacheQ.DataPtr;
+  KScalePtr := KVSrc.FKCacheQ.ScalePtr;
+  VScalePtr := KVSrc.FVCacheQ.ScalePtr;
   if (FWindow > 0) and (LiveLen > FWindow)
     then jStart := LiveLen - FWindow
     else jStart := 0;
@@ -39447,7 +39601,7 @@ begin
   // Both the storage format and the soft-cap are layer state: they resolve the
   // same way for every head and every key, so the key loops below are split on
   // the format and test a boolean local for the cap (#20).
-  QuantInt8 := FKVQuantInt8;
+  QuantInt8 := KVSrc.FKVQuantInt8;
   HasSoftCap := FScoreSoftCap > 0;
   g := h1 div FGroupSize;
   gHeadCnt := h1 mod FGroupSize;
@@ -39490,7 +39644,7 @@ begin
       for j := jStart to LiveLenM1 do
       begin
         Score := TNNetVolume.DotProduct(QueryPtr,
-          TNeuralFloatArrPtr(@FKCache.FData[CodeBase]), FDk) * FInvSqrtDk;
+          TNeuralFloatArrPtr(@KCache.FData[CodeBase]), FDk) * FInvSqrtDk;
         if HasSoftCap then
           Score := FScoreSoftCap * pcr_tanhf(Score * FInvScoreSoftCap);
         FCacheScores[ScoreBase + j] := Score;
@@ -39528,7 +39682,7 @@ begin
         for j := jStart to LiveLenM1 do
         begin
           TNNetVolume.MulAdd(OutPtr,
-            TNeuralFloatArrPtr(@FVCache.FData[CodeBase]),
+            TNeuralFloatArrPtr(@VCache.FData[CodeBase]),
             FCacheScores[pos] * InvSumExp, FDk);
           Inc(CodeBase, FDk);
           Inc(pos);
@@ -39732,6 +39886,13 @@ begin
   if not FCacheEnabled then
   begin
     Result := FullForwardWillOpenCL();
+    exit;
+  end;
+  // A KV alias, and an owner read by aliases, keep the host path: the
+  // OpenCL helper keeps its own cache copy and always appends.
+  if Assigned(FKVCacheOwner) or (FKVAliasCount > 0) then
+  begin
+    Result := false;
     exit;
   end;
   Result := Assigned(FFusedSDPACL) and FHasOpenCL
@@ -40010,6 +40171,14 @@ end;
 procedure TNNetFusedSDPA.BeginIncrementalDecode(pMaxContext: integer;
   pInt8KV: boolean);
 begin
+  // A fresh session: no alias binding either way (the decoder binds the
+  // aliases after arming their owners). An owner whose aliases are still
+  // bound cannot change size or mode under them.
+  if FKVAliasCount > 0 then
+    raise Exception.Create('TNNetFusedSDPA.BeginIncrementalDecode: ' +
+      IntToStr(FKVAliasCount) + ' layer(s) still read this layer''s KV ' +
+      'cache; unbind them first (UnbindKVCacheOwner).');
+  UnbindKVCacheOwner();
   ForceCacheOnRAM();
   if pMaxContext < 1 then
   begin
@@ -40050,8 +40219,111 @@ begin
   FKVQuantInt8 := pInt8KV;
 end;
 
+function TNNetFusedSDPA.KVCacheSource(): TNNetFusedSDPA;
+begin
+  if Assigned(FKVCacheOwner) then Result := FKVCacheOwner else Result := Self;
+end;
+
+function TNNetFusedSDPA.CanShareKVCacheOf(Owner: TNNetFusedSDPA): boolean;
+var
+  MyQKV, OwnerQKV: TNNetConcatBase;
+begin
+  Result := false;
+  if (Owner = nil) or (Owner = Self) or
+     (Self.ClassType <> TNNetFusedSDPA) or
+     (Owner.ClassType <> TNNetFusedSDPA) or
+     (Owner.FKVCacheOwner <> nil) then exit;
+  if (FKVHeads <> Owner.FKVHeads) or (FDk <> Owner.FDk) or
+     (FWindow <> Owner.FWindow) or (FCausal <> Owner.FCausal) then exit;
+  if (Owner.LayerIdx < 0) or (LayerIdx <= Owner.LayerIdx) then exit;
+  {$IFDEF OpenCL}
+  if FHasOpenCL or Owner.FHasOpenCL then exit;
+  {$ENDIF}
+  if not ((FPrevLayer is TNNetDeepConcat) and
+          (Owner.FPrevLayer is TNNetDeepConcat)) then exit;
+  MyQKV := TNNetConcatBase(FPrevLayer);
+  OwnerQKV := TNNetConcatBase(Owner.FPrevLayer);
+  if (MyQKV.FPrevLayerList.Count <> 3) or
+     (OwnerQKV.FPrevLayerList.Count <> 3) then exit;
+  Result := (MyQKV.FPrevLayerList[1] = OwnerQKV.FPrevLayerList[1]) and
+    (MyQKV.FPrevLayerList[2] = OwnerQKV.FPrevLayerList[2]);
+end;
+
+procedure TNNetFusedSDPA.BeginIncrementalDecodeSharing(Owner: TNNetFusedSDPA);
+begin
+  if not CanShareKVCacheOf(Owner) then
+    raise Exception.Create('TNNetFusedSDPA.BeginIncrementalDecodeSharing: ' +
+      'this layer cannot read that layer''s KV cache (see CanShareKVCacheOf).');
+  if (not Owner.FCacheEnabled) or (Owner.FCacheLen <> 0) then
+    raise Exception.Create('TNNetFusedSDPA.BeginIncrementalDecodeSharing: ' +
+      'the owner needs an armed, empty cache.');
+  UnbindKVCacheOwner();
+  ForceCacheOnRAM();
+  if not Assigned(FKCache) then FKCache := TNNetVolume.Create();
+  if not Assigned(FVCache) then FVCache := TNNetVolume.Create();
+  // No K/V storage of its own: the one-element placeholders, no codes.
+  FKCache.ReSize(1, 1, 1);
+  FVCache.ReSize(1, 1, 1);
+  FKCacheQ.ReSize(0, 0, 0);
+  FVCacheQ.ReSize(0, 0, 0);
+  // The query-side scratch is this layer's own: one score band per head.
+  SetLength(FCacheScores, Owner.FCacheMax * FQHeads);
+  FAttn.ReSize(1, 1, 1);
+  FCacheMax := Owner.FCacheMax;
+  FCacheLen := 0;
+  FCacheBaseLen := 0;
+  FCacheEnabled := true;
+  FEvictSinks := 0;
+  FEvictWindow := 0;
+  FKVQuantInt8 := Owner.FKVQuantInt8;
+  FKVCacheOwner := Owner;
+  Inc(Owner.FKVAliasCount);
+  // The scheduler's dependency lists now include the owner.
+  if Assigned(FNN) then TNNet(FNN).InvalidateInferencePlan();
+end;
+
+procedure TNNetFusedSDPA.UnbindKVCacheOwner();
+begin
+  if not Assigned(FKVCacheOwner) then exit;
+  if FKVCacheOwner.FKVAliasCount > 0 then Dec(FKVCacheOwner.FKVAliasCount);
+  FKVCacheOwner := nil;
+  // Unbound, the layer has no cache until it is armed again.
+  FCacheEnabled := false;
+  FCacheLen := 0;
+  if Assigned(FNN) then TNNet(FNN).InvalidateInferencePlan();
+end;
+
+procedure TNNetFusedSDPA.SyncKVCacheLength();
+begin
+  if Assigned(FKVCacheOwner) then
+  begin
+    FCacheLen := FKVCacheOwner.FCacheLen;
+    FCacheBaseLen := FCacheLen;
+    FKVQuantInt8 := FKVCacheOwner.FKVQuantInt8;
+  end;
+end;
+
+procedure TNNetFusedSDPA.AppendInputLayers(pList: TList);
+begin
+  inherited AppendInputLayers(pList);
+  if Assigned(FKVCacheOwner) then pList.Add(FKVCacheOwner);
+end;
+
+{$IFDEF OpenCL}
+procedure TNNetFusedSDPA.AppendResidencySources(pList: TList);
+begin
+  inherited AppendInputLayers(pList);
+end;
+{$ENDIF}
+
 procedure TNNetFusedSDPA.EnableInt8KV();
 begin
+  if Assigned(FKVCacheOwner) then
+  begin
+    // The codes are the owner's: follow its mode (it is switched first).
+    FKVQuantInt8 := FKVCacheOwner.FKVQuantInt8;
+    exit;
+  end;
   ForceCacheOnRAM();
   if FKVQuantInt8 then exit; // idempotent (e.g. armed at Begin)
   if not FCacheEnabled then
@@ -40076,6 +40348,11 @@ end;
 
 procedure TNNetFusedSDPA.DisableInt8KV();
 begin
+  if Assigned(FKVCacheOwner) then
+  begin
+    FKVQuantInt8 := FKVCacheOwner.FKVQuantInt8;
+    exit;
+  end;
   ForceCacheOnRAM();
   if FCacheLen <> 0 then
   begin
@@ -95834,6 +96111,27 @@ begin
   AddLayer( TNNetSoftMax.Create() );
 end;
 
+procedure THistoricalNets.AddSimpleImageClassifier(InputSide,
+  CategoryCount: integer);
+begin
+  AddLayer([
+    TNNetInput.Create(InputSide, InputSide, 3),
+    TNNetConvolutionLinear.Create({Features=}64, {FeatureSize=}5, {Padding=}4, {Stride=}1),
+    TNNetMaxPool.Create(2),
+    TNNetMovingStdNormalization.Create(),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetMaxPool.Create(2),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}1),
+    TNNetConvolutionReLU.Create({Features=}64, {FeatureSize=}3, {Padding=}1, {Stride=}2),
+    TNNetDropout.Create(0.5),
+    TNNetMaxPool.Create(2),
+    TNNetFullConnectLinear.Create(CategoryCount),
+    TNNetSoftMax.Create({SkipBackpropDerivative=}1)
+  ]);
+end;
+
 procedure THistoricalNets.AddVGGNet(IncludeInput: boolean);
 begin
   if IncludeInput then AddLayer( TNNetInput.Create(224, 224, 3) );
@@ -96269,6 +96567,15 @@ begin
     {RandomAmplifier=}0
   );
   Result := AddLayer( TNNetConvolutionLinear.Create(3,1,0,0) );
+end;
+
+function THistoricalNets.AddCAISuperResolution(pSizeX, pSizeY: integer): TNNetLayer;
+begin
+  Result := AddSuperResolution({pSizeX=}pSizeX, {pSizeY=}pSizeY,
+    {BottleNeck=}csCAISuperResolutionBottleNeck,
+    {pNeurons=}csCAISuperResolutionNeuronCount,
+    {pLayerCnt=}csCAISuperResolutionLayerCount,
+    {IsSeparable=}csCAISuperResolutionIsSeparable);
 end;
 
 function TNNet.AddSEBlock(InputLayer: TNNetLayer; ReductionRatio: integer): TNNetLayer;
@@ -151691,7 +151998,7 @@ begin
   for SlotPos := 0 to MaxSlotPos do FOpenCLOutputSlots[SlotPos] := nil;
   for SlotPos := 0 to MaxSlotPos do
   begin
-    FOpenCLOutputSlots[SlotPos] := FDotProductKernel.CreateBuffer(
+    FOpenCLOutputSlots[SlotPos] := FDotProductKernel.TryCreateBuffer(
       CL_MEM_READ_WRITE, FOpenCLOutputPlan.SlotBytes[SlotPos]);
     if not Assigned(FOpenCLOutputSlots[SlotPos]) then
     begin

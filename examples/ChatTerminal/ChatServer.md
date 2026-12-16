@@ -49,19 +49,38 @@ template - the `--format raw` path), `POST /v1/systemone` (typed
 decisions, see *Typed decisions* below), `GET /v1/models`. A message
 `content` is either a string or the OpenAI content-parts array
 (`[{"type":"text","text":"..."}, ...]`) that current SDKs such as
-openai-python and smolagents send by default; text parts are joined
-with newlines and any non-text part (`image_url`, ...) is a 400, since
-the server is text-only. With
+openai-python and smolagents send by default; consecutive text parts are
+joined with newlines. On a Gemma 4 checkpoint with a vision / audio tower
+(google/medgemma-2-E4B-it, gemma-4-E2B/E4B-it) a part may also be a
+picture, `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}`
+(png, jpeg or bmp), or a clip, `{"type":"input_audio","input_audio":
+{"data":"<base64>","format":"wav"}}` (any rate, resampled to 16 kHz, up to
+30 s). The attachment goes where its part is in the message. Only `data:`
+URIs are taken: the server fetches no URL and reads no path. Any other
+part type, a non-data URL, another image type or audio format, or an
+attachment on a model without the towers, is a 400. The towers load at the
+first attachment and stay loaded; a picture is encoded once per request
+that needs it, and the prompt cache keys its rows by its content, so a
+next turn that resends the same conversation resumes after it (E4B int8 on
+a Ryzen AI MAX+ 395: an 1161-token image turn took 88 s, the follow-up
+turn with the same image 11 s). With
 `"stream": true` both POST endpoints stream the reply as OpenAI-style
 Server-Sent Events - one `data:` chunk per decoded token, a
 `finish_reason` chunk, then `data: [DONE]`.
 `"stream_options": {"include_usage": true}` appends the usage chunk.
+Every `usage` object (streamed or not) has the OpenAI fields
+`prompt_tokens`, `completion_tokens` and `total_tokens`, plus two of this
+server: `time_to_first_token_ms` (prompt prefill until the first reply token)
+and `tokens_per_second` (decode speed after the first token); each is `null`
+when the reply had too few tokens to measure it.
 Only a literal JSON boolean is accepted for `stream` (a `"true"` string
 is a 400, never a mis-parsed hang), and `"n"` other than 1 is rejected.
 Response headers go out with the first token, so pre-generation failures
-(bad template, context overflow) are still ordinary JSON 400s; if the
-client disconnects mid-stream, generation aborts and the engine
-invalidates its KV cache so the next request decodes cleanly.
+(bad template, context overflow) are still ordinary JSON 400s; a context
+overflow also carries `"code": "context_length_exceeded"` in its `error`
+object. If the client disconnects mid-stream (also while the headers are
+being written), generation aborts and the engine invalidates its KV cache
+so the next request decodes cleanly.
 Request fields `temperature`, `top_p`,
 `top_k`, `min_p`, `repetition_penalty`, `frequency_penalty`,
 `presence_penalty` and `max_tokens`/`max_completion_tokens` override the
