@@ -57,6 +57,8 @@ const
 
 type
   TSynthStepKind = (sskRest, sskHold, sskHit, sskChord, sskDegree, sskVoice, sskNote, sskStack);
+  // The kinds of token of a steps text (patterns.py _TOKEN's groups).
+  TSynthStepTokenKind = (sstBar, sstMark, sstSlur, sstNote, sstDegree, sstVoice, sstChar, sstPlus, sstSpace);
 
   { One note of a stack (C4+E4+G4): a degree, a voicing note or a note. }
   // Coded by Claude (AI).
@@ -122,6 +124,10 @@ function SynthAccentFits(const Groups: TSynthIntegerArray; StepCount: integer): 
 function SynthAccented(const Groups: TSynthIntegerArray; StepCount, StepPos: integer): boolean;
 // Whether Item matches [a-z][a-z0-9_]*(-[a-z0-9_]+)*(=[^\s=\[\]]+)? (a setting item).
 function SynthIsSettingItem(const Item: string): boolean;
+{ The step token (patterns.py _TOKEN) at byte At of Text: its kind, its end (excluded) and the digit of
+  a degree or voicing note; False when no token starts there. }
+function SynthMatchStepToken(const Text: string; At: integer; out Kind: TSynthStepTokenKind; out EndPos: integer;
+  out Digit: char): boolean;
 
 implementation
 
@@ -783,6 +789,70 @@ begin
   begin
     if StepPos mod Cycle = Start then Exit(True);
     Inc(Start, Groups[GroupPos]);
+  end;
+end;
+
+function SynthMatchStepToken(const Text: string; At: integer; out Kind: TSynthStepTokenKind; out EndPos: integer;
+  out Digit: char): boolean;
+var
+  Size, Scan: integer;
+
+  procedure TakeOctavesAndMark;
+  begin
+    while (EndPos <= Length(Text)) and (Text[EndPos] in ['''', ',']) do Inc(EndPos);
+    if (EndPos <= Length(Text)) and (Text[EndPos] in ['!', '?']) then Inc(EndPos);
+  end;
+
+begin
+  Result := True;
+  Digit := #0;
+  Kind := sstSpace;
+  EndPos := At + 1;
+  case Text[At] of
+    '|': Kind := sstBar;
+    '(', ')': Kind := sstSlur;
+    '+': Kind := sstPlus;
+    '[':
+      begin
+        Scan := At + 1;
+        while (Scan <= Length(Text)) and not (Text[Scan] in ['[', ']']) do Inc(Scan);
+        if (Scan > Length(Text)) or (Text[Scan] <> ']') then Exit(False);
+        Kind := sstMark;
+        EndPos := Scan + 1;
+      end;
+    'A'..'G':
+      begin
+        if (At + 1 <= Length(Text)) and (Text[At + 1] in ['0'..'9']) then EndPos := At + 2
+        else if (At + 2 <= Length(Text)) and (Text[At + 1] in ['#', 'b']) and (Text[At + 2] in ['0'..'9']) then
+          EndPos := At + 3
+        else Exit(False);
+        Kind := sstNote;
+        if (EndPos <= Length(Text)) and (Text[EndPos] in ['!', '?']) then Inc(EndPos);
+      end;
+    '1'..'9':
+      begin
+        Kind := sstDegree;
+        Digit := Text[At];
+        TakeOctavesAndMark;
+      end;
+    'v':
+      begin
+        if (At + 1 > Length(Text)) or not (Text[At + 1] in ['1'..'9']) then Exit(False);
+        Kind := sstVoice;
+        Digit := Text[At + 1];
+        EndPos := At + 2;
+        TakeOctavesAndMark;
+      end;
+    'x', 'X', 'o', '*', '.', '-':
+      begin
+        Kind := sstChar;
+        TakeOctavesAndMark;
+      end;
+  else
+    Size := SynthSpaceAt(Text, At);
+    if Size = 0 then Exit(False);
+    EndPos := At;
+    while (EndPos <= Length(Text)) and (SynthSpaceAt(Text, EndPos) > 0) do EndPos := EndPos + SynthSpaceAt(Text, EndPos);
   end;
 end;
 

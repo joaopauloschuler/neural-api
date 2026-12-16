@@ -81,204 +81,43 @@
     },
     {
       "file": "examples/ascension.json",
-      "from": "examples/orchestral-shorts/ascension/assets/music/ascension.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "toms",
-        "trumpet",
-        "violas",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/ascension/assets/music/ascension.yaml"
     },
     {
       "file": "examples/choir_of_the_void.json",
-      "from": "examples/orchestral-shorts/choir-of-the-void/assets/music/choir_of_the_void.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "trumpet",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/choir-of-the-void/assets/music/choir_of_the_void.yaml"
     },
     {
       "file": "examples/eclipse.json",
-      "from": "examples/orchestral-shorts/eclipse/assets/music/eclipse.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "organ",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "trumpet",
-        "violas",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/eclipse/assets/music/eclipse.yaml"
     },
     {
       "file": "examples/first_light.json",
-      "from": "examples/orchestral-shorts/first-light/assets/music/first_light.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "trumpet",
-        "violas",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/first-light/assets/music/first_light.yaml"
     },
     {
       "file": "examples/gate_of_stars.json",
-      "from": "examples/orchestral-shorts/gate-of-stars/assets/music/gate_of_stars.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "organ",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "trumpet",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/gate-of-stars/assets/music/gate_of_stars.yaml"
     },
     {
       "file": "examples/orchestra_test.json",
-      "from": "examples/orchestral-shorts/orchestra/assets/music/orchestra_test.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "trumpet",
-        "violas",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/orchestra/assets/music/orchestra_test.yaml"
     },
     {
       "file": "examples/the_signal.json",
-      "from": "examples/orchestral-shorts/the-signal/assets/music/the_signal.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "toms",
-        "trumpet",
-        "violas",
-        "violins"
-      ]
+      "from": "examples/orchestral-shorts/the-signal/assets/music/the_signal.yaml"
     },
     {
       "file": "examples/outbound.json",
-      "from": "examples/outbound/assets/music/outbound.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "frame_drum",
-        "horn",
-        "low_brass",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "violas",
-        "violins"
-      ]
+      "from": "examples/outbound/assets/music/outbound.yaml"
     },
     {
       "file": "examples/parallel_space.json",
-      "from": "examples/parallel-space/assets/music/parallel_space.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "cellos",
-        "choir",
-        "horn",
-        "organ",
-        "violas"
-      ]
+      "from": "examples/parallel-space/assets/music/parallel_space.yaml"
     },
     {
       "file": "examples/signal_fire.json",
-      "from": "examples/signal-fire/assets/music/signal_fire.yaml",
-      "orchestral": "refused in the first version",
-      "orchestral_instruments": [
-        "bass_drum",
-        "cellos",
-        "choir",
-        "cymbal",
-        "double_basses",
-        "horn",
-        "low_brass",
-        "snare_drum",
-        "taiko",
-        "tam_tam",
-        "timpani",
-        "trumpet",
-        "violins"
-      ]
+      "from": "examples/signal-fire/assets/music/signal_fire.yaml"
     }
   ]
 }

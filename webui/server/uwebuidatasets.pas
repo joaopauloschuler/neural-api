@@ -82,8 +82,10 @@ const
     ('receiving', 'ready', 'broken');
   csWebUIDatasetPartFolders: array[TWebUIDatasetPart] of string =
     ('training', 'held-out');
-  // Source kinds: a folder the page sent; later 'huggingface', 'well_known'.
+  // Source kinds: a folder the page sent, a Hugging Face dataset
+  // (uwebuihubdatasets); later 'well_known'.
   csWebUIDatasetSourceFolder = 'folder';
+  csWebUIDatasetSourceHuggingFace = 'huggingface';
   // Why Finish left a category out (left_out[].reason).
   csWebUILeftOutTooFew = 'too_few_pictures';
   csWebUILeftOutNoTraining = 'no_training_pictures';
@@ -114,6 +116,9 @@ type
 
   TWebUIDataset = record
     Id, Name, SourceKind, SourceAddress: string;
+    // The source's other fields as a JSON object's text ('' none), kept in
+    // the record's "source" beside kind and address.
+    SourceDetails: string;
     State: TWebUIDatasetState;
     AddedMs, FinishedMs, LastRequestMs: int64;
     SplitSeed: int64;
@@ -162,7 +167,8 @@ type
     // Checks Name and CategoryNames (raises EWebUIDatasetRefused), writes the
     // folder and its record; the dataset is receiving.
     function CreateDataset(const Name: string; const CategoryNames: array of string;
-      const SourceKind, SourceAddress: string): TWebUIDataset;
+      const SourceKind, SourceAddress: string;
+      const SourceDetails: string = ''): TWebUIDataset;
     // Writes Picture (W, H, 3 of 0..255) as the next PNG of the category at
     // CategoryIndex in Part; returns the category's picture count there.
     function AddPicture(const Id: string; CategoryIndex: integer;
@@ -178,7 +184,9 @@ type
     function Find(const Id: string; out Dataset: TWebUIDataset): boolean;
     // Deletes the dataset's files; false when there is none. Raises 409 while
     // a job reserved it or a picture or Finish is being written.
-    function Delete(const Id: string): boolean;
+    // IsOnlyReceiving: a dataset no longer receiving is left (false), for a
+    // download cleaning up a dataset another request may have finished.
+    function Delete(const Id: string; IsOnlyReceiving: boolean = false): boolean;
     // For a job that reads a ready dataset: Delete refuses until Unreserve.
     // False when there is no such ready dataset.
     function Reserve(const Id: string): boolean;
@@ -235,6 +243,11 @@ function DatasetJSON(const Dataset: TWebUIDataset;
   WithCategories: boolean): TJSONObject;
 // The limits of the store's rules, for GET /api/datasets.
 function DatasetLimitsJSON(): TJSONObject;
+// '' when CreateDataset takes Name, else the sentence of its refusal.
+function DatasetNameProblem(const Name: string): string;
+// Names made to pass CreateDataset's rule for class names, in order: trimmed,
+// cut to the length, a refused one as "class <n>", a repeated one with " (2)".
+function DatasetCategoryNames(const Names: array of string): TStringArray;
 // Decodes Data (an image file) through DecodeUploadedImage into Picture
 // (W, H, 3 of 0..255), shrunk to a longest side of MaxSide when larger.
 procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
@@ -242,6 +255,10 @@ procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
 // Picture (W, H, 3 of 0..255) shrunk as the store keeps it: bilinear into
 // whole values, aspect kept, a longest side of at most MaxSide.
 procedure ShrinkDatasetPicture(Picture: TNNetVolume; MaxSide: integer);
+// Picture resized, larger or smaller, to a longest side of exactly Side with
+// the same bilinear filter (aspect kept): for pictures the server fetches
+// itself (a Hugging Face dataset), which classify will meet at that side.
+procedure FitDatasetPicture(Picture: TNNetVolume; Side: integer);
 // Positions 0..Count-1 in an order that depends on Seed only.
 function ShuffledPositions(Count: integer; Seed: int64): TIntegerDynArray;
 
@@ -344,6 +361,29 @@ begin
   Result.Sort;
 end;
 
+// The object of Dataset.SourceDetails without kind and address; empty when
+// there are none.
+function SourceDetailsJSON(const Dataset: TWebUIDataset): TJSONObject;
+var
+  Parsed: TJSONData;
+begin
+  Parsed := nil;
+  if Dataset.SourceDetails <> '' then
+  try
+    Parsed := GetJSON(Dataset.SourceDetails);
+  except
+    Parsed := nil;
+  end;
+  if Parsed is TJSONObject then Result := TJSONObject(Parsed)
+  else
+  begin
+    Parsed.Free;
+    Result := TJSONObject.Create;
+  end;
+  if Result.IndexOfName('kind') >= 0 then Result.Delete('kind');
+  if Result.IndexOfName('address') >= 0 then Result.Delete('address');
+end;
+
 function DatasetJSON(const Dataset: TWebUIDataset;
   WithCategories: boolean): TJSONObject;
 var
@@ -351,7 +391,8 @@ var
   CategoryPos: integer;
   Source: TJSONObject;
 begin
-  Source := TJSONObject.Create(['kind', Dataset.SourceKind]);
+  Source := SourceDetailsJSON(Dataset);
+  Source.Add('kind', Dataset.SourceKind);
   if Dataset.SourceAddress = '' then Source.Add('address', TJSONNull.Create)
   else Source.Add('address', Dataset.SourceAddress);
   Result := TJSONObject.Create([
@@ -407,6 +448,67 @@ begin
     'idle_seconds_max', csWebUIDatasetIdleMs div 1000]);
 end;
 
+function DatasetNameProblem(const Name: string): string;
+begin
+  Result := '';
+  if not IsWebUIDisplayText(Name, csWebUIMaxDatasetNameChars) then
+    Result := Format('The dataset name must have 1 to %d characters, with no' +
+      ' line breaks, control characters or text-direction marks. Type another' +
+      ' name.', [csWebUIMaxDatasetNameChars]);
+end;
+
+function DatasetCategoryNames(const Names: array of string): TStringArray;
+var
+  SafeNames: TStringArray;
+  NamePos, Copies: integer;
+  Name, Base: string;
+
+  // Text cut to MaxChars characters (a surrogate pair kept whole), trimmed.
+  function CutToChars(const Text: string; MaxChars: integer): string;
+  var
+    WideText: UnicodeString;
+    CutPos: integer;
+  begin
+    WideText := UTF8Decode(Text);
+    CutPos := Min(Length(WideText), MaxChars);
+    if (CutPos > 0) and (CutPos < Length(WideText)) and
+      (Ord(WideText[CutPos]) >= $D800) and (Ord(WideText[CutPos]) <= $DBFF) then
+      Dec(CutPos);
+    Result := Trim(UTF8Encode(Copy(WideText, 1, CutPos)));
+  end;
+
+  function IsTaken(const Candidate: string): boolean;
+  var
+    TakenPos: integer;
+  begin
+    for TakenPos := 0 to NamePos - 1 do
+      if SafeNames[TakenPos] = Candidate then Exit(true);
+    Result := false;
+  end;
+
+begin
+  SafeNames := nil;
+  SetLength(SafeNames, Length(Names));
+  for NamePos := 0 to High(Names) do
+  begin
+    Name := Trim(Names[NamePos]);
+    if not IsWebUIDisplayText(Name, csWebUIMaxCategoryNameChars) then
+      Name := CutToChars(Name, csWebUIMaxCategoryNameChars);
+    if not IsWebUIDisplayText(Name, csWebUIMaxCategoryNameChars) then
+      Name := Format('class %d', [NamePos + 1]);
+    Base := Name;
+    Copies := 1;
+    while IsTaken(Name) do
+    begin
+      Inc(Copies);
+      Name := CutToChars(Base, csWebUIMaxCategoryNameChars - 8) +
+        Format(' (%d)', [Copies]);
+    end;
+    SafeNames[NamePos] := Name;
+  end;
+  Result := SafeNames;
+end;
+
 procedure ReadDatasetPicture(Data: TMemoryStream; MaxSide: integer;
   Picture: TNNetVolume; out Format: string);
 var
@@ -433,6 +535,17 @@ begin
     ResizeImagePIL(Picture, Picture,
       Max(1, Round(Picture.SizeX * MaxSide / LongSide)),
       Max(1, Round(Picture.SizeY * MaxSide / LongSide)), irfBilinear, true);
+end;
+
+procedure FitDatasetPicture(Picture: TNNetVolume; Side: integer);
+var
+  LongSide: integer;
+begin
+  LongSide := Max(Picture.SizeX, Picture.SizeY);
+  if (LongSide > 0) and (LongSide <> Side) then
+    ResizeImagePIL(Picture, Picture,
+      Max(1, Round(Picture.SizeX * Side / LongSide)),
+      Max(1, Round(Picture.SizeY * Side / LongSide)), irfBilinear, true);
 end;
 
 // The most bytes the PNG of Picture can take: raw RGB rows with their filter
@@ -517,8 +630,9 @@ var
   CategoryPos: integer;
   IsSaved: boolean;
 begin
-  Source := TJSONObject.Create(['kind', Dataset.SourceKind,
-    'address', Dataset.SourceAddress]);
+  Source := SourceDetailsJSON(Dataset);
+  Source.Add('kind', Dataset.SourceKind);
+  Source.Add('address', Dataset.SourceAddress);
   Categories := TJSONArray.Create;
   for CategoryPos := 0 to High(Dataset.Categories) do
     Categories.Add(TJSONObject.Create([
@@ -591,6 +705,14 @@ begin
       Dataset.State := wdsReady;
       Dataset.SourceKind := Root.Objects['source'].Get('kind', '');
       Dataset.SourceAddress := Root.Objects['source'].Get('address', '');
+      Item := TJSONObject(Root.Objects['source'].Clone);
+      try
+        if Item.IndexOfName('kind') >= 0 then Item.Delete('kind');
+        if Item.IndexOfName('address') >= 0 then Item.Delete('address');
+        if Item.Count > 0 then Dataset.SourceDetails := Item.AsJSON;
+      finally
+        Item.Free;
+      end;
       Dataset.AddedMs := Root.Get('added_ms', int64(0));
       Dataset.FinishedMs := Root.Get('finished_ms', int64(0));
       Dataset.LastRequestMs := Dataset.FinishedMs;
@@ -723,7 +845,7 @@ end;
 
 function TWebUIDatasetStore.CreateDataset(const Name: string;
   const CategoryNames: array of string;
-  const SourceKind, SourceAddress: string): TWebUIDataset;
+  const SourceKind, SourceAddress, SourceDetails: string): TWebUIDataset;
 var
   CategoryPos, OtherPos: integer;
   Trimmed: string;
@@ -735,10 +857,8 @@ var
 
 begin
   RefuseIfFolderLinked();
-  if not IsWebUIDisplayText(Name, csWebUIMaxDatasetNameChars) then
-    Refuse(400, 'dataset_name_invalid', Format('The dataset name must have 1' +
-      ' to %d characters, with no line breaks, control characters or' +
-      ' text-direction marks. Type another name.', [csWebUIMaxDatasetNameChars]));
+  if DatasetNameProblem(Name) <> '' then
+    Refuse(400, 'dataset_name_invalid', DatasetNameProblem(Name));
   if Length(CategoryNames) < csWebUIMinDatasetCategories then
     Refuse(400, 'too_few_categories', Format('A classifier needs at least %d' +
       ' classes, and this dataset names %d. Choose a folder with a sub-folder' +
@@ -769,6 +889,7 @@ begin
   Result.Name := Trim(Name);
   Result.SourceKind := SourceKind;
   Result.SourceAddress := SourceAddress;
+  Result.SourceDetails := SourceDetails;
   Result.State := wdsReceiving;
   RemoveIdle();
   FLock.Enter;
@@ -1146,14 +1267,16 @@ begin
   end;
 end;
 
-function TWebUIDatasetStore.Delete(const Id: string): boolean;
+function TWebUIDatasetStore.Delete(const Id: string;
+  IsOnlyReceiving: boolean): boolean;
 var
   Index: integer;
 begin
   FLock.Enter;
   try
     Index := IndexOf(Id);
-    Result := Index >= 0;
+    Result := (Index >= 0) and not (IsOnlyReceiving and
+      (FDatasets[Index].State <> wdsReceiving));
     if not Result then exit;
     if FDatasets[Index].ReservationCount > 0 then
       Refuse(409, 'dataset_in_use', 'A training that is running or waiting' +

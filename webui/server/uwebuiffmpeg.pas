@@ -223,6 +223,11 @@ function FfmpegInputArguments(const Demuxer, FileName: string): TStringArray;
 function FfmpegOutputArguments(const Muxer, FileName: string): TStringArray;
 // The MP3 arguments for WavFileName to Mp3TempName (VBR quality 2).
 function FfmpegMp3Arguments(const WavFileName, Mp3TempName: string): TStringArray;
+// False with the 409 refusal (ffmpeg_missing, mp3_encoder_missing) when Ffmpeg (nil: none) cannot make MP3 files.
+function WebUIMp3Possible(Ffmpeg: TWebUIFfmpeg; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+// WavFileName as the MP3 Mp3TempName; false with FailureText (Mp3TempName deleted) when not made.
+function WebUIEncodeMp3(Ffmpeg: TWebUIFfmpeg; const WavFileName, Mp3TempName: string;
+  StopCheck: TWebUIStopCheck; out FailureText: string): boolean;
 // ffprobe's arguments: the streams and the container of the MP4/MOV FileName
 // as JSON on stdout.
 function FfprobeVideoArguments(const FileName: string): TStringArray;
@@ -298,6 +303,45 @@ begin
     TStringArray.Create('-map', '0:a:0', '-map_metadata', '-1', '-codec:a',
       csWebUIMp3EncoderName, '-q:a', '2'),
     FfmpegOutputArguments('mp3', Mp3TempName)]);
+end;
+
+function WebUIMp3Possible(Ffmpeg: TWebUIFfmpeg; out Status: integer; out ErrorCode, ErrorText: string): boolean;
+begin
+  Status := 200;
+  ErrorCode := '';
+  ErrorText := '';
+  if Ffmpeg = nil then
+    Exit(WebUIRefuse(409, 'ffmpeg_missing', 'MP3 files cannot be made: this server runs' +
+      ' without ffmpeg.' + csInstallAdvice, Status, ErrorCode, ErrorText));
+  if not Ffmpeg.IsAvailable() then
+    Exit(WebUIRefuse(409, 'ffmpeg_missing', Ffmpeg.UnavailableText, Status,
+      ErrorCode, ErrorText));
+  if not Ffmpeg.HasMp3Encoder then
+    Exit(WebUIRefuse(409, 'mp3_encoder_missing', Ffmpeg.Mp3UnavailableText,
+      Status, ErrorCode, ErrorText));
+  Result := true;
+end;
+
+function WebUIEncodeMp3(Ffmpeg: TWebUIFfmpeg; const WavFileName, Mp3TempName: string;
+  StopCheck: TWebUIStopCheck; out FailureText: string): boolean;
+var
+  Run: TWebUIFfmpegRun;
+begin
+  Run := TWebUIFfmpegRun.Create(Ffmpeg.Path, FfmpegMp3Arguments(WavFileName,
+    Mp3TempName), csWebUIMp3TimeLimitMs);
+  try
+    Run.StopCheck := StopCheck;
+    Result := Run.Execute('The MP3 was not made', csDamagedAdvice, FailureText);
+  finally
+    Run.Free;
+  end;
+  if Result and (FileByteSize(Mp3TempName) <= 0) then
+  begin
+    Result := false;
+    FailureText := 'The MP3 was not made: ffmpeg ended without writing it.' +
+      csDamagedAdvice;
+  end;
+  if not Result then DeleteFile(Mp3TempName);
 end;
 
 function FfprobeVideoArguments(const FileName: string): TStringArray;
@@ -991,7 +1035,6 @@ function TWebUIFfmpegFeature.MakeMp3(const Kind, Id: string;
 var
   Item: TJSONObject;
   WavName, TempName, FailureText: string;
-  Run: TWebUIFfmpegRun;
 begin
   Mp3Name := '';
   IsMade := false;
@@ -1011,12 +1054,7 @@ begin
   if LowerCase(ExtractFileExt(WavName)) <> '.wav' then
     Exit(WebUIRefuse(400, 'not_audio', 'This output is not a sound clip, so' +
       ' it cannot be saved as MP3.', Status, ErrorCode, ErrorText));
-  if not FFfmpeg.IsAvailable() then
-    Exit(WebUIRefuse(409, 'ffmpeg_missing', FFfmpeg.UnavailableText, Status,
-      ErrorCode, ErrorText));
-  if not FFfmpeg.HasMp3Encoder then
-    Exit(WebUIRefuse(409, 'mp3_encoder_missing', FFfmpeg.Mp3UnavailableText,
-      Status, ErrorCode, ErrorText));
+  if not WebUIMp3Possible(FFfmpeg, Status, ErrorCode, ErrorText) then Exit(false);
   Mp3Name := Id + '.mp3';
   FMp3Lock.Enter;
   try
@@ -1026,33 +1064,17 @@ begin
       Exit(WebUIRefuse(503, 'stopping', csWebUIStoppingText, Status,
         ErrorCode, ErrorText));
     TempName := FStore.TempFileName(Kind, Id, 'mp3');
-    Run := TWebUIFfmpegRun.Create(FFfmpeg.Path, FfmpegMp3Arguments(
-      FStore.KindDir(Kind) + WavName, TempName), csWebUIMp3TimeLimitMs);
-    try
-      Run.StopCheck := @IsStopping;
-      Result := Run.Execute('The MP3 was not made', csDamagedAdvice,
-        FailureText);
-    finally
-      Run.Free;
-    end;
-    if Result and (FileByteSize(TempName) <= 0) then
-    begin
-      Result := false;
-      FailureText := 'The MP3 was not made: ffmpeg ended without writing it.' +
-        csDamagedAdvice;
-    end;
-    if not Result then
-    begin
-      DeleteFile(TempName);
+    if not WebUIEncodeMp3(FFfmpeg, FStore.KindDir(Kind) + WavName, TempName,
+      @IsStopping, FailureText) then
       Exit(WebUIRefuse(500, 'mp3_failed', FailureText, Status, ErrorCode,
         ErrorText));
-    end;
     // Renamed only while the output still exists (a Delete may have come).
     if not FStore.PublishItemFile(Kind, Id, 'mp3') then
       Exit(WebUIRefuse(404, 'unknown_output', 'The output was deleted while' +
         ' its MP3 was made. Reload the page to see the current list.', Status,
         ErrorCode, ErrorText));
     IsMade := true;
+    Result := true;
   finally
     FMp3Lock.Leave;
   end;

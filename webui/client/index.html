@@ -9,6 +9,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/bootstrap-5.3.9/css/bootstrap.min.css">
 <link rel="stylesheet" href="css/webui.css">
+<link rel="stylesheet" href="studio/studio.css">
 <script src="js/webui-theme.js"></script>
 </head>
 <body>
@@ -18,6 +19,7 @@
   <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M5 5h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4V6a1 1 0 0 1 1-1z"/></symbol>
   <symbol id="icon-speak" viewBox="0 0 24 24"><path d="M4 9h3l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6"/><path d="M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="icon-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  <symbol id="icon-synth" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
   <symbol id="icon-checkpoint" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></symbol>
   <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></symbol>
@@ -56,6 +58,7 @@
     <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
     <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
     <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
+    <a href="#synth" data-screen-link="synth"><svg class="icon" aria-hidden="true"><use href="#icon-synth"/></svg><span>Synth</span></a>
     <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
     <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
     <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
@@ -184,6 +187,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Train Image Classifiers</span>
               <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-synth" href="#synth" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-synth"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Synth</span>
+              <span class="home-tile-description">Play a written score with built-in instruments, or make a sound effect. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
             </span>
           </a>
         </div>
@@ -487,6 +500,318 @@
               </ul>
               <p class="recent-note" id="music-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="music-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Synth ============================== -->
+    <section class="screen screen-task" id="screen-synth" data-synth-mode="score" data-screen="synth" data-screen-title="Synth" data-screen-state="ready" aria-labelledby="synth-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="synth-heading" class="screen-heading">Synth</h1>
+
+        <fieldset class="mb-3 synth-mode">
+          <legend class="visually-hidden">What to make</legend>
+          <div class="btn-group" role="group">
+            <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-score" value="score" checked>
+            <label class="btn btn-outline-primary" for="synth-mode-score">Music from a score</label>
+            <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-sound" value="sound">
+            <label class="btn btn-outline-primary" for="synth-mode-sound">Sound effect</label>
+          </div>
+        </fieldset>
+
+        <!-- The studio (Music from a score): the body of schu-video-generator's studio page
+             (studio_app/static/index.html), adapted; its scripts and styles are webui/client/studio/. -->
+        <div class="studio" id="synth-studio">
+          <div class="topbar">
+            <div class="picker">
+              <button type="button" class="btn select" id="preset-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="preset-list">
+                <span class="dim">Preset</span> <span id="preset-name">…</span> <span class="caret" aria-hidden="true">▾</span>
+              </button>
+              <ul class="menu" id="preset-list" role="listbox" aria-label="Presets: the built-in scores" tabindex="-1" hidden></ul>
+            </div>
+            <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
+            <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
+            <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
+            <span class="spacer"></span>
+            <div class="versions-wrap">
+              <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">v–</span> <span class="caret" aria-hidden="true">▾</span></button>
+              <ul class="menu versions-menu" id="version-list" role="menu" aria-label="Versions" hidden></ul>
+            </div>
+            <button type="button" class="btn icon-only" id="undo" disabled aria-label="Undo" title="Nothing to undo">↶</button>
+            <button type="button" class="btn icon-only" id="redo" disabled aria-label="Redo" title="Nothing to redo">↷</button>
+            <button type="button" class="btn" id="yaml-toggle" aria-pressed="true" title="Show or hide the score file">Score file</button>
+            <button type="button" class="btn icon-only" id="help-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="shortcuts" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+          </div>
+          <section class="shortcuts" id="shortcuts" role="dialog" aria-labelledby="shortcuts-title" hidden>
+            <div class="ex-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2><button type="button" class="btn icon-only small" id="shortcuts-close" aria-label="Close the shortcuts">×</button></div>
+            <dl class="keys">
+              <dt><kbd>Space</kbd></dt><dd>play / pause (outside text fields)</dd>
+              <dt><kbd>L</kbd></dt><dd>loop the section playing; again: the whole piece</dd>
+              <dt><kbd>M</kbd> · <kbd>S</kbd></dt><dd>mute / solo the selected track (what plays, not the score)</dd>
+              <dt><kbd>N</kbd></dt><dd>pin a listening note at the moment playing</dd>
+              <dt><kbd>V</kbd></dt><dd>four variations of the version shown</dd>
+              <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo: back to the version before</dd>
+              <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>redo</dd>
+              <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>move in the step grid; a symbol key writes it, <kbd>Backspace</kbd> a rest</dd>
+              <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>on a section's edge: one bar shorter / longer; on a volume bar or pan knob: a step</dd>
+              <dt><kbd>Enter</kbd> · <kbd>Esc</kbd></dt><dd>keep / leave what is being typed; Esc also closes menus</dd>
+              <dt><kbd>?</kbd></dt><dd>this list</dd>
+            </dl>
+            <p class="dim small">On a Mac, <kbd>⌘</kbd> works for <kbd>Ctrl</kbd>.</p>
+          </section>
+          <aside class="first-hint" id="hint" aria-labelledby="hint-title" hidden>
+            <h2 id="hint-title">Music from a score</h2>
+            <ol>
+              <li>Pick a <b>preset</b> (a built-in score) and press <kbd>Space</kbd> to listen.</li>
+              <li>Change <b>one thing</b>: a track's pattern, a slider, the tempo. Each change is a new version, rendered on this computer.</li>
+              <li>Read the <b>Check</b> at the bottom, then <b>A/B</b> it against the original.</li>
+              <li>Keep what you like with <b>Save</b>, <b>Save as MP3</b> or <b>Save score</b>.</li>
+            </ol>
+            <div class="hint-acts"><span class="dim small">Shortcuts: <kbd>?</kbd></span><button type="button" class="btn small primary" id="hint-close">Got it</button></div>
+          </aside>
+
+          <section class="strip" aria-label="Song">
+            <div class="facts">
+              <span class="fact"><label class="label" for="f-tonic">Key</label>
+                <select id="f-tonic" class="field" aria-label="Key: tonic"></select><select id="f-mode" class="field" aria-label="Key: mode"></select></span>
+              <span class="fact"><label class="label" for="f-tempo">Tempo</label>
+                <input id="f-tempo" class="field num" type="number" min="40" max="240" step="1" inputmode="decimal"><span class="unit">BPM</span></span>
+              <span class="fact"><span class="label">Time</span> <span class="value" id="f-time">–</span></span>
+              <span class="fact"><label class="label" for="f-seed">Seed</label>
+                <input id="f-seed" class="field num seed" type="number" min="0" step="1" inputmode="numeric" title="The pads' phases and the noises: another seed, another take of the same notes"></span>
+              <span class="fact"><span class="label">Bars</span> <span class="value" id="f-bars">–</span></span>
+              <span class="fact problem" id="strip-problem" role="alert" hidden></span>
+            </div>
+            <div class="chords-row">
+              <span class="label" id="chords-label">Chords</span>
+              <div class="chords" id="chords" role="button" tabindex="0" aria-describedby="chords-hint" title="Click to edit the chords (Roman numerals of the key, or chord names)"></div>
+              <input class="field chords-input" id="chords-input" type="text" spellcheck="false" autocomplete="off" aria-label="Chord progression" hidden>
+              <span class="hint" id="chords-hint"></span>
+            </div>
+            <div class="transport">
+              <button type="button" class="btn play" id="play" aria-label="Play" title="Play / pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg></button>
+              <button type="button" class="btn icon-only" id="stop" aria-label="Stop" title="Stop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button>
+              <label class="loop"><span aria-hidden="true">⟳</span> loop
+                <select id="loop" aria-label="Loop"><option value="">whole</option></select>
+              </label>
+              <button type="button" class="btn add-note" id="add-note" disabled title="Load a score that reads first: a note is pinned to its bars">+ note <kbd>N</kbd></button>
+              <input type="range" class="seek" id="seek" min="0" max="1000" value="0" step="1" aria-label="Position">
+              <span class="time" id="time">0:00 / 0:00</span>
+              <span class="render-badge" id="render-badge" hidden>rendering…</span>
+            </div>
+          </section>
+
+          <section class="timeline-wrap" aria-label="Timeline">
+            <div class="timeline" id="timeline">
+              <svg class="energy" id="energy" aria-hidden="true" preserveAspectRatio="none"></svg>
+              <div class="playhead" id="playhead" aria-hidden="true"></div>
+            </div>
+            <div class="note-lane" id="note-lane" title="Click to pin a listening note at that moment (or press N while listening)" aria-label="Listening notes: click to pin one"></div>
+            <div class="note-editor" id="note-editor" role="dialog" aria-label="Listening note" hidden></div>
+            <div class="section-bar" id="section-bar" aria-label="Section"></div>
+            <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
+            <section class="variations-panel" id="variations-panel" aria-labelledby="variations-title" hidden>
+              <div class="v-head">
+                <h2 id="variations-title">Variations</h2>
+                <span class="v-chain dim" id="variations-chain"></span>
+                <span class="v-progress" id="variations-progress" role="status" aria-live="polite"></span>
+                <span class="spacer"></span>
+                <div class="batches-wrap">
+                  <button type="button" class="btn small" id="variations-earlier" aria-haspopup="menu" aria-expanded="false" aria-controls="variations-list" title="Every batch of this session: candidates not kept can still be played and kept">Batches <span class="caret" aria-hidden="true">▾</span></button>
+                  <ul class="menu batches-menu" id="variations-list" role="menu" aria-label="Variation batches" hidden></ul>
+                </div>
+                <button type="button" class="btn small" id="variations-shuffle" title="Four other variations of the same version (the same shuffle always gives the same four)">⤮ Shuffle</button>
+                <button type="button" class="btn icon-only small" id="variations-close" aria-label="Close the variations" title="Close the variations">×</button>
+              </div>
+              <div class="v-cards" id="variations-cards"></div>
+            </section>
+          </section>
+
+          <div class="work" id="work" data-pane="inspector">
+            <div class="pane-tabs" id="pane-tabs" role="tablist" aria-label="Inspector, score file or notes">
+              <button type="button" class="pane-tab" role="tab" id="pane-inspector" data-pane="inspector" aria-selected="true" aria-controls="inspector-panel">Inspector</button>
+              <button type="button" class="pane-tab" role="tab" id="pane-yaml" data-pane="yaml" aria-selected="false" aria-controls="yaml-panel">Score file</button>
+              <button type="button" class="pane-tab" role="tab" id="pane-notes" data-pane="notes" aria-selected="false" aria-controls="yaml-panel">Notes <span class="count" id="pane-notes-count"></span></button>
+            </div>
+            <section class="panel tracks" aria-labelledby="tracks-title">
+              <h2 id="tracks-title">Tracks <span class="dim" id="mute-note"></span></h2>
+              <div class="track-list" id="tracks" role="list"></div>
+              <div class="add-wrap">
+                <button type="button" class="btn add" id="add-track" aria-haspopup="listbox" aria-expanded="false" aria-controls="instrument-list">+ track</button>
+                <ul class="menu instruments" id="instrument-list" role="listbox" aria-label="Instrument of the new track" tabindex="-1" hidden></ul>
+              </div>
+            </section>
+            <section class="panel inspector" id="inspector-panel" aria-labelledby="inspector-title">
+              <h2 id="inspector-title">Inspector <span class="dim" id="inspector-track"></span></h2>
+              <p class="draft-note" role="status">The score file has typed text with problems: fix it or revert it there, then the controls follow again.</p>
+              <div id="inspector"><p class="empty-text">Select a track to see its instrument and settings.</p></div>
+            </section>
+            <section class="panel yaml" id="yaml-panel" aria-labelledby="yaml-title">
+              <div class="yaml-head">
+                <h2 id="yaml-title" role="tablist" aria-label="Score file or notes"><button type="button" class="tab" id="tab-yaml" role="tab" aria-selected="true" aria-controls="yaml-panel">Score file</button><button type="button" class="tab" id="tab-notes" role="tab" aria-selected="false" aria-controls="notes-panel">Notes <span class="count" id="notes-count"></span></button>
+                  <span class="dim yaml-only" id="yaml-name"></span><span class="yaml-state yaml-only" id="yaml-state" aria-live="polite"></span></h2>
+                <div class="yaml-problems yaml-only" id="yaml-problems" role="alert" hidden></div>
+              </div>
+              <div class="notes-panel" id="notes-panel" role="tabpanel" aria-labelledby="tab-notes" hidden>
+                <p class="notes-empty dim" id="notes-empty">No notes yet. While listening, click the lane under the timeline or press <kbd>N</kbd> to pin a note at that moment: “this part drags”, “love this bell”, “goosebumps here”.</p>
+                <p class="notes-problem" id="notes-problem" role="alert" hidden></p>
+                <ol class="note-list" id="note-list"></ol>
+                <section class="ask-card" aria-labelledby="ask-title">
+                  <h3 id="ask-title">Ask an agent</h3>
+                  <p class="dim small">Hands the score, the open notes, the check and the last change to an assistant of your choice: you copy the prompt and paste its reply here (this page calls no assistant). The reply comes back as a new version with one line per note on what it changed and why; you A/B it, keep what you like, add notes, repeat.</p>
+                  <button type="button" class="btn primary" id="ask" disabled title="Open a score first">Ask an agent</button>
+                  <div class="handoff" id="handoff" hidden></div>
+                </section>
+              </div>
+              <div class="code-wrap">
+                <pre class="code" id="yaml" aria-hidden="true"></pre>
+                <textarea class="code-input" id="yaml-input" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
+                  aria-label="The score file (JSON): type to change it; valid text becomes the next version"></textarea>
+              </div>
+            </section>
+          </div>
+
+          <div class="check" id="check-panel" role="region" aria-labelledby="check-title">
+            <div class="check-head">
+              <h2 id="check-title">Check <span class="dim" id="check-for"></span></h2>
+              <span class="verdict" id="check-verdict"><span class="dim">the check follows each render</span></span>
+              <span class="headline" id="check-headline"></span>
+              <span class="check-state" id="check-state" aria-live="polite"></span>
+              <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body">details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
+              <span class="status" id="status" role="status" aria-live="polite"></span>
+            </div>
+            <div class="check-body" id="check-body" hidden>
+              <figure class="spectro" id="check-spectro" title="Click to play from that moment" hidden>
+                <canvas id="check-canvas" role="img" aria-label="Spectrogram"></canvas>
+                <span class="spectro-head" id="check-playhead" hidden></span>
+              </figure>
+              <div class="advice-col">
+                <h3>Advice</h3>
+                <div class="advice" id="check-advice"></div>
+                <details class="report"><summary>Full report</summary><pre id="check-report"></pre></details>
+              </div>
+            </div>
+          </div>
+
+          <div class="save-row">
+            <label for="save-length">Length</label>
+            <span class="save-len"><select id="save-length" class="field"><option value="once">once</option><option value="loops">N loops</option><option value="seconds">N seconds (faded out)</option></select>
+              <input id="save-count" class="field num" type="number" min="1" step="1" aria-label="How many" hidden><span class="dim" id="save-count-unit" hidden></span></span>
+            <label for="save-level">Level</label>
+            <select id="save-level" class="field">
+              <option value="video">video level: &minus;28 LUFS (for a video or another editor)</option>
+              <option value="listening">listening level: &minus;16 LUFS (as heard here)</option>
+            </select>
+            <button type="button" class="btn" id="save-wav" title="The current version as a WAV file (16-bit, 48 kHz)" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</button>
+            <button type="button" class="btn" id="save-mp3" title="The current version as an MP3 file" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save as MP3</button>
+            <button type="button" class="btn" id="save-score" title="The current version's score as a JSON file, as written" aria-describedby="save-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save score</button>
+            <span class="disabled-reason" id="save-reason"></span>
+            <span class="save-note" id="save-note" role="status"></span>
+          </div>
+          <audio id="audio" preload="none"></audio>
+        </div>
+
+        <div class="task-layout" id="synth-sound-layout" hidden>
+          <form class="task-form" id="synth-form">
+            <div class="alert alert-warning synth-catalogue-problem" id="synth-catalogue-problem" role="alert" hidden>
+              <span id="synth-catalogue-problem-text"></span>
+              <button type="button" class="btn btn-sm btn-outline-secondary ms-1" id="synth-catalogue-retry">Try again</button>
+            </div>
+
+            <div id="synth-sound-fields">
+              <div class="mb-3">
+                <label class="form-label" for="synth-sound">Sound</label>
+                <select class="form-select" id="synth-sound" aria-describedby="synth-sound-description"></select>
+                <div class="form-text" id="synth-sound-description"></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label slider-label" for="synth-duration"><span>Duration</span><output id="synth-duration-value" for="synth-duration"></output></label>
+                <input type="range" class="form-range" id="synth-duration" step="0.05">
+                <div class="slider-ends" aria-hidden="true"><span id="synth-duration-min"></span><span id="synth-duration-max"></span></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label slider-label" for="synth-pitch"><span>Pitch</span><output id="synth-pitch-value" for="synth-pitch"></output></label>
+                <input type="range" class="form-range" id="synth-pitch" step="1" min="-24" max="24" value="0" aria-describedby="synth-pitch-help">
+                <div class="slider-ends" aria-hidden="true"><span id="synth-pitch-min"></span><span id="synth-pitch-max"></span></div>
+                <div class="form-text" id="synth-pitch-help">Semitones up or down.</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label slider-label" for="synth-intensity"><span>Intensity</span><output id="synth-intensity-value" for="synth-intensity"></output></label>
+                <input type="range" class="form-range" id="synth-intensity" step="0.05" min="0" max="1" value="0.5" aria-describedby="synth-intensity-help">
+                <div class="slider-ends" aria-hidden="true"><span id="synth-intensity-min"></span><span id="synth-intensity-max"></span></div>
+                <div class="form-text" id="synth-intensity-help">Softer and plainer, or louder and fuller.</div>
+              </div>
+            </div>
+
+            <details class="advanced mb-3" id="synth-advanced">
+              <summary>Advanced</summary>
+              <div class="advanced-grid">
+                <div><label class="form-label" for="synth-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-seed" data-min="0" data-max="2147483647" aria-describedby="synth-seed-help"><div class="form-text" id="synth-seed-help">The same seed and settings make the same result again.</div></div>
+              </div>
+            </details>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="synth-submit" data-show-in="ready failed" disabled aria-describedby="synth-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-synth"/></svg> Render
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="synth-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="synth-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed">
+            <div class="progress-panel" id="synth-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="synth-loading-name"></span></h2>
+                <ol class="phase-log" id="synth-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="synth-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="synth-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="synth-progress-text" aria-live="polite"></span><span id="synth-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Render progress" aria-valuemin="0" aria-valuemax="100" id="synth-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="synth-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="synth-error-title"></strong>
+                <span id="synth-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="synth-result" data-show-in="ready failed">
+              <p class="empty-hint" id="synth-result-empty">Your music and sounds appear here.</p>
+              <div id="synth-result-clip" hidden>
+                <p class="result-caption" id="synth-result-text"></p>
+                <audio class="audio-player" id="synth-player" controls preload="none" aria-label="Rendered audio"></audio>
+                <ul class="synth-warning-list" id="synth-result-warnings" aria-label="Warnings" hidden></ul>
+                <details class="synth-report" id="synth-report" hidden>
+                  <summary><span class="synth-report-title">Under a voice:</span> <span id="synth-report-verdict"></span></summary>
+                  <ul class="synth-report-list" id="synth-report-list" aria-label="What the check found"></ul>
+                </details>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="synth-download" href="#" download="synth.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="synth-save-mp3" aria-describedby="synth-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="synth-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> <span data-field="label">Edit this score</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="synth-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason mp3-reason" id="synth-mp3-reason"></div>
+                <div class="form-error mp3-error" id="synth-mp3-error" role="alert"></div>
+              </div>
+            </div>
+
+            <section class="recent" id="synth-recent" aria-labelledby="synth-recent-heading" hidden>
+              <h2 class="recent-heading" id="synth-recent-heading">Recent renders</h2>
+              <ul class="clip-list" id="synth-clip-list">
+              </ul>
+              <p class="recent-note" id="synth-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="synth-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -2137,6 +2462,8 @@
 <script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
+<script src="js/synth.js"></script>
+<script type="module" src="studio/app.js"></script>
 <script src="js/image.js"></script>
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>

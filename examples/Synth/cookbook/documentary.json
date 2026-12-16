@@ -1,0 +1,74 @@
+{
+  "title": "Field Notes",
+  "key": "D dorian",
+  "tempo": 84,
+  "chord_bars": 2,
+  "progression": "i IV i VII",
+  "sections": [
+    {
+      "name": "open",
+      "bars": 4
+    },
+    {
+      "name": "body",
+      "bars": 8
+    },
+    {
+      "name": "lift",
+      "bars": 4,
+      "progression": "VII IV i i"
+    }
+  ],
+  "tracks": {
+    "pad": {
+      "instrument": "pad",
+      "play": "chords",
+      "settings": {
+        "tone": 1500,
+        "air": 0.25
+      },
+      "volume": -2,
+      "sections": {
+        "lift": {
+          "settings": {
+            "tone": 2400
+          },
+          "volume": 0
+        }
+      }
+    },
+    "piano": {
+      "instrument": "piano",
+      "octave": 3,
+      "volume": -6,
+      "steps": "1 . 5 . 8 . . . | 3' . . . 5 . . ."
+    },
+    "bass": {
+      "instrument": "sub",
+      "steps": "x . . . . . . . | x . . . . . x .",
+      "rest": [
+        "open"
+      ]
+    },
+    "kick": {
+      "instrument": "kick",
+      "settings": {
+        "decay": 0.25,
+        "click": 0.02
+      },
+      "volume": -6,
+      "steps": "x... .... x... ....",
+      "rest": [
+        "open"
+      ]
+    },
+    "bell": {
+      "instrument": "bell",
+      "only": [
+        "lift"
+      ],
+      "volume": 2,
+      "steps": "A5 - - - - - - - | F5 - - - E5 - - -"
+    }
+  }
+}

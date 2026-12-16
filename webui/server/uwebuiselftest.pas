@@ -43,9 +43,10 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -129,8 +130,9 @@ type
   end;
 
   // A stand-in for huggingface.co on 127.0.0.1: serves FakeHubBody's files
-  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL), and
-  // FakeHubAddedAnswer's model information and files of hubtest/*.
+  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL),
+  // FakeHubAddedAnswer's model information and files of hubtest/*, and
+  // FakeHubDatasetAnswer's dataset viewer of hubdata/*.
   TFakeHubThread = class(TThread)
   private
     FServer: TChatHTTPServer;
@@ -544,6 +546,285 @@ begin
   else Code := 0;
 end;
 
+const
+  csFakeViewerPrefix = '/__url/datasets-server.huggingface.co/';
+  csFakeHubDatasetsPrefix = '/__url/huggingface.co/api/datasets/';
+  csFakeRevision = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
+  csFakeOtherRevision = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';
+  csFakeForeignLink = 'https://evil.example/x.jpg';
+
+// A W x H JPEG of one colour: red for an even Category, else blue.
+function SampleJpeg(W, H, Category: integer): string;
+var
+  Picture: TFPMemoryImage;
+  Writer: TFPWriterJPEG;
+  Stream: TMemoryStream;
+  X, Y: integer;
+  Colour: TFPColor;
+begin
+  Picture := TFPMemoryImage.Create(W, H);
+  Writer := TFPWriterJPEG.Create;
+  Stream := TMemoryStream.Create;
+  try
+    Colour := FPColor($FFFF * ((Category + 1) mod 2), 0, $FFFF * (Category mod 2));
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do Picture.Colors[X, Y] := Colour;
+    Picture.SaveToStream(Stream, Writer);
+    SetString(Result, PChar(Stream.Memory), Stream.Size);
+  finally
+    Stream.Free;
+    Writer.Free;
+    Picture.Free;
+  end;
+end;
+
+// The rows the fake viewer has of Category in Split of Dataset.
+function FakeViewerRowCount(const Dataset, Split: string; Category: integer):
+  integer;
+begin
+  Result := 0;
+  if Dataset = 'hubdata/sorted' then Result := 150
+  else if Split = 'test' then Result := 1
+  else if Dataset = 'hubdata/slow' then Result := 10
+  else if Split = 'train' then Result := 3 - Category;
+end;
+
+// A ClassLabel feature of Names (JSON strings, comma separated).
+function FakeClassLabel(const Names: string): string;
+begin
+  Result := '{"_type":"ClassLabel","names":[' + Names + ']}';
+end;
+
+// The class of each row of Split of Dataset, in the split's order: the
+// classes in turn (hubdata/sorted: all of class 0, then all of class 1).
+function FakeViewerLabels(const Dataset, Split: string): TIntegerDynArray;
+var
+  Counts: array[0..1] of integer;
+  Category, RowPos: integer;
+begin
+  Result := nil;
+  if Dataset = 'hubdata/sorted' then
+  begin
+    SetLength(Result, 300);
+    for RowPos := 0 to 299 do Result[RowPos] := Ord(RowPos >= 150);
+    exit;
+  end;
+  for Category := 0 to 1 do
+    Counts[Category] := FakeViewerRowCount(Dataset, Split, Category);
+  while Counts[0] + Counts[1] > 0 do
+    for Category := 0 to 1 do
+      if Counts[Category] > 0 then
+      begin
+        Dec(Counts[Category]);
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Category;
+      end;
+end;
+
+// The JSON of a /rows or /filter page: the rows of Labels at RowIndexes.
+// hubdata/foreign links elsewhere except in the look-up's one-row probe
+// (IsProbe); hubdata/foreignprobe always.
+function FakeViewerPage(const Dataset, Split: string;
+  const Labels, RowIndexes: TIntegerDynArray; Total: integer;
+  IsProbe: boolean): string;
+var
+  Rows, Link: string;
+  ItemPos: integer;
+begin
+  Rows := '';
+  for ItemPos := 0 to High(RowIndexes) do
+  begin
+    Link := Format('https://datasets-server.huggingface.co/cached-assets/%s/--/' +
+      '%s/--/default/%s/c%d-%d/image/image.jpg?Expires=1&Signature=x',
+      [Dataset, csFakeRevision, Split, Labels[RowIndexes[ItemPos]],
+      RowIndexes[ItemPos]]);
+    if ((Dataset = 'hubdata/foreign') and not IsProbe) or
+      (Dataset = 'hubdata/foreignprobe') then
+      Link := csFakeForeignLink;
+    if Rows <> '' then Rows := Rows + ',';
+    Rows := Rows + Format('{"row_idx":%d,"row":{"image":{"src":"%s",' +
+      '"height":80,"width":80},"img":{"src":"%s"},"label":%d},' +
+      '"truncated_cells":[]}', [RowIndexes[ItemPos], Link, Link,
+      Labels[RowIndexes[ItemPos]]]);
+  end;
+  Result := Format('{"features":[],"rows":[%s],"num_rows_total":%d,' +
+    '"num_rows_per_page":100,"partial":false}', [Rows, Total]);
+end;
+
+// The fake answer of the dataset viewer and the hub's dataset information
+// (Path below /__url/); Code 0 = not one of them.
+function FakeHubDatasetAnswer(const Path: string; Query: TStrings;
+  out Code: integer; out Revision, ErrorCode, Location: string): string;
+var
+  Dataset, Route, Split, Features, Where: string;
+  Category, Offset, Length_, RowPos, NamePos: integer;
+  Labels, RowIndexes: TIntegerDynArray;
+begin
+  Code := 200;
+  Revision := csFakeRevision;
+  ErrorCode := '';
+  Location := '';
+  Result := '';
+  if Copy(Path, 1, Length(csFakeHubDatasetsPrefix)) = csFakeHubDatasetsPrefix then
+  begin
+    Revision := '';
+    Dataset := LowerCase(Copy(Path, Length(csFakeHubDatasetsPrefix) + 1, MaxInt));
+    if Dataset = 'hubdata/colours' then
+      Result := '{"id":"hubdata/Colours","cardData":{"license":"mit"}}'
+    else if Dataset = 'hubdata/old' then
+    begin
+      Code := 307;
+      Location := '/api/datasets/hubdata/new';
+    end
+    else
+    begin
+      Code := 404;
+      Result := '{"error":"Repository not found"}';
+    end;
+    exit;
+  end;
+  if Copy(Path, 1, Length(csFakeViewerPrefix)) <> csFakeViewerPrefix then
+  begin
+    Code := 0;
+    exit;
+  end;
+  Route := Copy(Path, Length(csFakeViewerPrefix) + 1, MaxInt);
+  if Copy(Route, 1, 14) = 'cached-assets/' then
+  begin
+    Revision := '';
+    if Pos('/hubdata/slow/', Route) > 0 then Sleep(300);
+    // Class 1 of hubdata/colours is smaller than the store's side.
+    if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c1-', Route) > 0) then
+      Result := SampleJpeg(32, 24, 1)
+    else Result := SampleJpeg(80, 80, Ord(Pos('/c1-', Route) > 0));
+    exit;
+  end;
+  Dataset := LowerCase(Query.Values['dataset']);
+  Split := Query.Values['split'];
+  if Dataset = 'hubdata/absent' then
+  begin
+    Code := 401;
+    ErrorCode := 'ExternalUnauthenticatedError';
+    Exit('{"error":"The dataset does not exist, or is not accessible without' +
+      ' authentication (private or gated)."}');
+  end;
+  if Dataset = 'hubdata/old' then
+  begin
+    Code := 404;
+    Exit('{"error":"The dataset has been renamed. Please use the new name."}');
+  end;
+  if Route = 'is-valid' then
+  begin
+    if Dataset = 'hubdata/noviewer' then
+      Result := '{"viewer":false,"preview":false,"filter":false,"statistics":false}'
+    else Result := '{"viewer":true,"preview":true,"filter":true,"statistics":true}';
+  end
+  else if Route = 'splits' then
+  begin
+    if Dataset = 'hubdata/script' then
+    begin
+      Code := 501;
+      ErrorCode := 'ConfigNamesError';
+      Result := '{"error":"Cannot get the config names for the dataset."}';
+    end
+    else if Dataset = 'hubdata/configs' then
+      Result := '{"splits":[{"dataset":"hubdata/configs","config":"a","split":' +
+        '"train"},{"dataset":"hubdata/configs","config":"a","split":' +
+        '"validation"},{"dataset":"hubdata/configs","config":"b","split":' +
+        '"train"}],"pending":[],"failed":[]}'
+    else
+      Result := '{"splits":[{"dataset":"' + Dataset + '","config":"default",' +
+        '"split":"train"},{"dataset":"' + Dataset + '","config":"default",' +
+        '"split":"test"}],"pending":[],"failed":[]}';
+  end
+  else if Route = 'info' then
+  begin
+    Features := '"image":{"_type":"Image"},"label":' +
+      FakeClassLabel('"red","blue"');
+    if Dataset = 'hubdata/noimage' then
+      Features := '"text":{"_type":"Value","dtype":"string"},"label":' +
+        FakeClassLabel('"red","blue"')
+    else if Dataset = 'hubdata/nolabel' then
+      Features := '"image":{"_type":"Image"},"label":{"_type":"Value",' +
+        '"dtype":"int64"}'
+    else if Dataset = 'hubdata/one' then
+      Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel('"only"')
+    else if Dataset = 'hubdata/many' then
+    begin
+      Features := '"x0"';
+      for NamePos := 1 to 1000 do
+        Features := Features + ',"x' + IntToStr(NamePos) + '"';
+      Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel(Features);
+    end
+    else if Dataset = 'hubdata/hostile' then
+      Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel(
+        '"  ","a\u0007b","' + StringOfChar('x', 150) + '","dup","dup","../..",' +
+        '"a‮b"')
+    else if (Dataset = 'hubdata/configs') and (Query.Values['config'] = 'a') then
+      Features := '"img":{"_type":"Image"},"fine_label":' +
+        FakeClassLabel('"x","y","z"') + ',"coarse_label":' +
+        FakeClassLabel('"p","q"');
+    Result := '{"dataset_info":{"features":{' + Features + '}},"partial":' +
+      BoolToStr(Dataset = 'hubdata/partial', 'true', 'false') + '}';
+  end
+  else if (Route = 'rows') or (Route = 'filter') then
+  begin
+    if Dataset = 'hubdata/big' then
+    begin
+      Code := 422;
+      ErrorCode := 'TooBigContentError';
+      Exit('{"error":"Scan size limit exceeded."}');
+    end;
+    // hubdata/shifty: the test split's pages are of another revision.
+    if (Dataset = 'hubdata/shifty') and (Split = 'test') then
+      Revision := csFakeOtherRevision;
+    Labels := FakeViewerLabels(Dataset, Split);
+    Offset := StrToIntDef(Query.Values['offset'], 0);
+    Length_ := Min(100, StrToIntDef(Query.Values['length'], 100));
+    Category := -1;
+    if Route = 'filter' then
+    begin
+      Where := Query.Values['where'];
+      Category := StrToIntDef(Copy(Where, Pos('=', Where) + 1, MaxInt), -1);
+    end;
+    RowIndexes := nil;
+    NamePos := 0;
+    for RowPos := 0 to High(Labels) do
+      if (Category < 0) or (Labels[RowPos] = Category) then
+      begin
+        if (NamePos >= Offset) and (Length(RowIndexes) < Length_) then
+        begin
+          SetLength(RowIndexes, Length(RowIndexes) + 1);
+          RowIndexes[High(RowIndexes)] := RowPos;
+        end;
+        Inc(NamePos);
+      end;
+    Result := FakeViewerPage(Dataset, Split, Labels, RowIndexes, NamePos,
+      Length_ = 1);
+  end
+  else if Route = 'statistics' then
+  begin
+    if Dataset = 'hubdata/huge' then
+      Result := '{"statistics":[{"column_name":"label","column_statistics":' +
+        '{"frequencies":{"red":70000,"blue":70000}}}]}'
+    else if (Dataset = 'hubdata/configs') or (Dataset = 'hubdata/hostile') then
+    begin
+      Code := 404;
+      Result := '{"error":"not ready"}';
+    end
+    else
+      Result := Format('{"statistics":[{"column_name":"label","column_type":' +
+        '"class_label","column_statistics":{"frequencies":{"red":%d,"blue":%d}' +
+        '}}],"partial":false}', [FakeViewerRowCount(Dataset, Split, 0),
+        FakeViewerRowCount(Dataset, Split, 1)]);
+  end
+  else
+  begin
+    Code := 404;
+    Result := '{"error":"no such route"}';
+  end;
+end;
+
 constructor TFakeHubThread.Create(APort: word);
 begin
   inherited Create(true);
@@ -597,7 +878,7 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
 var
-  Body, Path: string;
+  Body, Path, Revision, ErrorCode, Location: string;
   Code: integer;
 begin
   FLock.Enter;
@@ -625,6 +906,18 @@ begin
     AResponse.Code := 302;
     AResponse.Location := Format('http://127.0.0.1:%d%s', [FServer.Port,
       ARequest.URI]);
+    exit;
+  end;
+  Body := FakeHubDatasetAnswer(Path, ARequest.QueryFields, Code, Revision,
+    ErrorCode, Location);
+  if Code <> 0 then
+  begin
+    AResponse.Code := Code;
+    if Revision <> '' then AResponse.SetCustomHeader('x-revision', Revision);
+    if ErrorCode <> '' then AResponse.SetCustomHeader('X-Error-Code', ErrorCode);
+    if Location <> '' then AResponse.Location := Location;
+    AResponse.FreeContentStream := true;
+    AResponse.ContentStream := TStringStream.Create(Body);
     exit;
   end;
   Body := FakeHubAddedAnswer(Path, Code);
@@ -1084,6 +1377,7 @@ begin
     FServerThread.Free;
   end
   else JobSystem.Jobs.CancelAll();
+  JobSystem.StopWorkers();
   Handler.Free;
   JobSystem.Free;
   Store.Free;
@@ -5752,6 +6046,1552 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  procedure SynthChecks(const ClientDir: string);
+  const
+    csTinyScore = '{"key": "A minor", "tempo": 120, "bars": 1, "progression":' +
+      ' "i", "tracks": {"kick": {"instrument": "kick", "steps": "x... x..."},' +
+      ' "bass": {"instrument": "sub", "steps": "1 . . . 5 . . ."}}}';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    TempRoot, Body, ErrorCodes, Wav: string;
+    Answer, Output, Info: TJSONObject;
+    JobId: integer;
+    IsDone: boolean;
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-synth-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUISynthFeature.Create(Server.Store));
+      Body := Server.Start('synth');
+      Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
+        'synth: GET /api/outputs/synth answers an empty list');
+      Answer := ParseJSONObject(Server.Call('GET', '/api/synth/catalogue', ''));
+      Check((Server.Code = 200) and (Answer <> nil) and
+        (Answer.Arrays['instruments'].Count = 44) and
+        (Answer.Arrays['sounds'].Count = 41) and
+        (Answer.Arrays['effects'].Count > 0) and
+        (Answer.Arrays['templates'].Count > 0),
+        'synth: GET /api/synth/catalogue lists 44 instruments, 41 sounds, the' +
+        ' effects and the templates of examples/Synth/templates');
+      Answer.Free;
+      Answer := ParseJSONObject(Server.Call('GET', '/api/synth/templates/calm', ''));
+      Check((Server.Code = 200) and (Answer <> nil) and
+        (Pos('"title"', Answer.Get('text', '')) > 0),
+        'synth: GET /api/synth/templates/calm gives the template''s text');
+      Answer.Free;
+      Server.Call('GET', '/api/synth/templates/..%2Fcalm', '');
+      Check(Server.Code = 404, 'synth: a template name outside the list is' +
+        ' not found');
+      ErrorCodes := Server.Refusal('/api/synth', '{}') + ', ' +
+        Server.Refusal('/api/synth', '{"sound": "wosh"}') + ', ' +
+        Server.Refusal('/api/synth', '{"sound": "chime", "duration": 99}') +
+        ', ' + Server.Refusal('/api/synth', '{"score": "' +
+        StringReplace(csTinyScore, '"', '\"', [rfReplaceAll]) +
+        '", "bars": "9"}');
+      Check(ErrorCodes = '400 score_missing, 400 sound_unknown, 400' +
+        ' duration_out_of_range, 400 score_problems', 'synth: refuses a' +
+        ' request with nothing to render, an unknown sound, a duration out' +
+        ' of range and bars outside the score: ' + ErrorCodes);
+      ErrorCodes := Server.Refusal('/api/synth', '{"score": 5}') + ', ' +
+        Server.Refusal('/api/synth', '{"score": "{}", "sound": "chime"}') +
+        ', ' + Server.Refusal('/api/synth', '{"sound": "chime", "bars": "1"}') +
+        ', ' + Server.Refusal('/api/synth', '{"score": ' + csTinyScore +
+        ', "bars": 1.5}') + ', ' + Server.Refusal('/api/synth', '{"score": ' +
+        csTinyScore + ', "bars": 1e300}') + ', ' + Server.Refusal('/api/synth',
+        '{"score": ' + csTinyScore + ', "bars": "9"}') + ', ' +
+        Server.Refusal('/api/synth', '{"sound": "chime", "seed": "abc"}') +
+        ', ' + Server.Refusal('/api/synth', '{"sound": "chime", "pitch": 1e300}') +
+        ', ' + Server.Refusal('/api/synth', '{"sound": "chime", "seed": 2.5}');
+      Check(ErrorCodes = '400 score_invalid, 400 score_and_sound, 400' +
+        ' bars_with_sound, 400 bars_out_of_range, 400 bars_out_of_range, 400' +
+        ' score_problems, 400 seed_invalid, 400 pitch_out_of_range, 400' +
+        ' seed_out_of_range', 'synth: refuses a score that is a number, a' +
+        ' score with a sound, bars with a sound, bars 1.5 and 1e300, and' +
+        ' reads a score sent as an object (bars 9 is outside it), a seed as' +
+        ' text, a pitch of 1e300 and a seed of 2.5: ' + ErrorCodes);
+      Answer := ParseJSONObject(Server.Call('POST', '/api/synth', '{"score": ' +
+        csTinyScore + ', "bars": 1e300}'));
+      Check((Answer <> nil) and (Answer.Objects['error'].Get('message', '') =
+        'A bar number must be a whole number from 1 to 1; got 1e+300.'),
+        'synth: bars 1e300 is refused with a sentence that gives the range');
+      Answer.Free;
+      Answer := ParseJSONObject(Server.Call('POST', '/api/synth',
+        '{"score": "{\"key\": \"A minr\", \"tempo\": 300}"}'));
+      Check((Server.Code = 400) and (Answer <> nil) and
+        (Answer.Objects['error'].Get('code', '') = 'score_problems') and
+        (Pos('"place" : "key"', Answer.Objects['error'].Arrays['problems'].AsJSON) > 0)
+        and (Pos('"place" : "tempo"', Answer.Objects['error'].Arrays['problems'].AsJSON) > 0),
+        'synth: a score with problems is refused with every problem in' +
+        ' error.problems [{place, sentence}] (key and tempo among them)');
+      Answer.Free;
+      JobId := Server.Submit('/api/synth', '{"score": "' +
+        StringReplace(csTinyScore, '"', '\"', [rfReplaceAll]) +
+        '", "seed": 3}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Output := Server.OutputOfJob();
+      Wav := '';
+      if IsDone and (Output <> nil) then
+        Wav := Server.Call('GET', Output.Get('url', ''), '');
+      Info := nil;
+      if (Output <> nil) and (Output.Find('info') is TJSONObject) then
+        Info := Output.Objects['info'];
+      Check(IsDone and (Output <> nil) and (Copy(Wav, 1, 4) = 'RIFF') and
+        (Output.Get('kind', '') = 'synth') and (Info <> nil) and
+        (Info.Get('channels', 0) = 2) and (Output.Get('score_url', '') <> '') and
+        (Output.Find('checkpoint') = nil),
+        'synth: a tiny score renders to a stereo WAV of kind synth with its' +
+        ' score beside it and no model named');
+      Check((Info <> nil) and (Info.Find('check') is TJSONObject) and
+        (Pos('needs work', Info.Objects['check'].Get('verdict', '')) = 1) and
+        (Info.Objects['check'].Arrays['findings'].Count > 0) and
+        (Pos('verdict:', Info.Objects['check'].Get('text', '')) > 0) and
+        (Output.Objects['settings'].Get('check', false)),
+        'synth: by default the score is checked: info.check holds the verdict' +
+        ' (the tiny score''s bass is boomy), the findings and the text');
+      if (Output <> nil) and (Output.Get('score_url', '') <> '') then
+      begin
+        Body := Server.Call('GET', Output.Get('score_url', ''), '');
+        Check(Body = csTinyScore, 'synth: the score_url serves the score text');
+      end;
+      ErrorCodes := Server.Refusal('/api/synth', '{"sound": "chime", "check":' +
+        ' true}') + ', ' + Server.Refusal('/api/synth', '{"score": ' +
+        csTinyScore + ', "check": "yes"}');
+      Check(ErrorCodes = '400 check_with_sound, 400 check_invalid', 'synth:' +
+        ' refuses the check with a sound and a check that is not true or' +
+        ' false: ' + ErrorCodes);
+      JobId := Server.Submit('/api/synth', '{"score": ' + csTinyScore +
+        ', "check": false}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output <> nil) and
+        (Output.Objects['info'].Find('check') = nil) and
+        (Output.Objects['info'].Find('warnings') <> nil) and
+        not Output.Objects['settings'].Get('check', true),
+        'synth: "check": false renders without the report');
+      JobId := Server.Submit('/api/synth', '{"sound": "chime", "pitch": 2,' +
+        ' "intensity": 0.7, "seed": 4}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output <> nil) and
+        (Output.Objects['info'].Get('channels', 0) = 1) and
+        (Output.Objects['settings'].Get('sound', '') = 'chime'),
+        'synth: the sound "chime" renders to a mono WAV of kind synth');
+    finally
+      Server.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  procedure SynthStudioChecks(const ClientDir: string);
+  const
+    csStudioScore = '{"key": "A minor", "tempo": 120, "sections": [{"name":' +
+      ' "a", "bars": 1}, {"name": "b", "bars": 1}], "progression": "i",' +
+      ' "tracks": {"kick": {"instrument": "kick", "steps": "x... x... x... x..."}}}';
+    csStudio = '/api/synth/studio/';
+    // Bright bells with the master's lowpass opened (tools/synth_check_edits_fixture.py "highs").
+    csHarshScore = '{"key": "A minor", "tempo": 120, "progression": "i VI III VII",' +
+      ' "sections": [{"name": "intro", "bars": 2}, {"name": "build", "bars": 2},' +
+      ' {"name": "lift", "bars": 2}], "master": {"lowpass": 16000}, "tracks": {"bell":' +
+      ' {"instrument": "bell", "octave": 7, "steps": "1 3 5 3 1 3 5 8", "volume": 12},' +
+      ' "keys": {"instrument": "piano", "steps": "* . . . * . . .", "volume": -10}}}';
+  var
+    CheckKey: string;
+    HighsDb: double;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    SessionStore: TWebUISynthSessionStore;
+    TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key,
+      Url, Reindented, AgentId: string;
+    Answer, Reply, Session: TJSONObject;
+    Versions: TJSONArray;
+    ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
+    IsDone, IsRight: boolean;
+    StudioFeature: TWebUISynthStudioFeature;
+
+    // A JSON string of Text.
+    function Quoted(const Text: string): string;
+    begin
+      Quoted := '"' + StringToJSONString(Text) + '"';
+    end;
+
+    // POST csStudio + Tail; the answer's "result" (owned by Answer), or nil.
+    function Post(const Tail, RequestBody: string): TJSONObject;
+    begin
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('POST', csStudio + Tail, RequestBody));
+      Post := nil;
+      if (Answer <> nil) and (Answer.Find('result') is TJSONObject) then
+        Post := Answer.Objects['result'];
+    end;
+
+    function Get(const TailAndQuery: string): TJSONObject;
+    begin
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('GET', csStudio + TailAndQuery, ''));
+      Get := nil;
+      if (Answer <> nil) and (Answer.Find('result') is TJSONObject) then
+        Get := Answer.Objects['result'];
+    end;
+
+    // The current version of a state answer, -1 without one.
+    function CurrentOf(State: TJSONObject): integer;
+    begin
+      CurrentOf := -1;
+      if (State <> nil) and (State.Find('score') is TJSONObject) then
+        CurrentOf := State.Objects['score'].Get('version', -1);
+    end;
+
+    function SessionOf(State: TJSONObject): TJSONObject;
+    begin
+      SessionOf := nil;
+      if (State <> nil) and (State.Find('session') is TJSONObject) then
+        SessionOf := State.Objects['session'];
+    end;
+
+    // The job's state, then " superseded" when its result says so.
+    function JobStateOf(JobId: integer): string;
+    var
+      JobReply: TJSONObject;
+    begin
+      JobStateOf := '';
+      JobReply := ParseJSONObject(Server.Call('GET', '/api/jobs/' +
+        IntToStr(JobId), ''));
+      try
+        if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
+          with JobReply.Objects['job'] do
+          begin
+            JobStateOf := Get('state', '');
+            if (Find('result') is TJSONObject) and
+              Objects['result'].Get('superseded', false) then
+              JobStateOf := Get('state', '') + ' superseded';
+          end;
+      finally
+        JobReply.Free;
+      end;
+    end;
+
+    // The job id of a render answer, -1 without one.
+    function RenderJobId(State: TJSONObject): integer;
+    begin
+      RenderJobId := -1;
+      if (State <> nil) and (State.Find('job') is TJSONObject) then
+        RenderJobId := State.Objects['job'].Get('id', -1);
+    end;
+
+    // A session folder with Content as its session.json.
+    procedure PlantSession(const SessionId, Content: string);
+    begin
+      ForceDirectories(SessionsDir + '/' + SessionId + '/versions');
+      SaveTextFile(SessionsDir + '/' + SessionId + '/session.json', Content);
+    end;
+
+    // A text edit of the session: the score with Tempo; the state.
+    function TypeTempo(Tempo: integer): TJSONObject;
+    begin
+      TypeTempo := Post('text', '{"session": "' + Id + '", "text": ' +
+        Quoted(StringReplace(csStudioScore, '"tempo": 120', '"tempo": ' +
+        IntToStr(Tempo), [])) + '}');
+    end;
+
+
+    // Task S17: variations of the original test's VARI score: a batch of four rendered and checked
+    // as tasks in the lane, one kept and undone, "more like this", newest batch wins, refusals.
+    procedure VariationChecks;
+    const
+      csVari = '{"title": "Vari", "key": "A minor", "tempo": 120, "seed": 2, "progression":' +
+        ' "i VI III VII", "sections": [{"name": "intro", "bars": 1}, {"name": "lift", "bars": 2}],' +
+        ' "tracks": {"pad": {"instrument": "pad", "play": "chords", "settings": {"tone": 2000}},' +
+        ' "kick": {"instrument": "kick", "steps": "x... x... x... x..."}, "hat": {"instrument":' +
+        ' "hat", "steps": "..x. ..x. ..x. ..x."}, "arp": {"instrument": "pluck", "steps":' +
+        ' "1358 5315 1358 5318", "accent": "3+3+2", "volume": -4}}}';
+    var
+      VariId, Words, PatternLetter, PatternLabel, KindOfC, LabelOfC, Codes: string;
+      Found: TSynthVariations;
+      Doc, Item: TJSONObject;
+      ItemPos, VariJobId, QueuedId, LaneJobId: integer;
+      IsGood: boolean;
+
+      // The batch's document once it no longer runs (nil after 120 s).
+      function WaitBatch(const Batch: string): TJSONObject;
+      var
+        Waited: integer;
+        Found: TJSONObject;
+      begin
+        WaitBatch := nil;
+        for Waited := 1 to 2400 do
+        begin
+          Found := Get('variations?session=' + VariId + '&batch=' + Batch);
+          WaitBatch := Found;
+          if (Found = nil) or (Found.Get('state', '') <> 'running') then exit;
+          Sleep(50);
+        end;
+        WaitBatch := nil;
+      end;
+
+      // The id of the first queued task whose title has Words, -1 without one.
+      function QueuedTaskId(const TitleWords: string): integer;
+      var
+        Jobs: TJSONObject;
+        JobPos: integer;
+      begin
+        QueuedTaskId := -1;
+        Jobs := ParseJSONObject(Server.Call('GET', '/api/jobs', ''));
+        try
+          if (Jobs <> nil) and (Jobs.Find('jobs') is TJSONArray) then
+            for JobPos := 0 to Jobs.Arrays['jobs'].Count - 1 do
+              with Jobs.Arrays['jobs'].Objects[JobPos] do
+                if (Get('state', '') = 'queued') and (Pos(TitleWords, Get('title', '')) > 0) then
+                  Exit(Get('id', -1));
+        finally
+          Jobs.Free;
+        end;
+      end;
+
+{$IFDEF UNIX}
+      // Task S18 on VARI's session after the checks above (v1 current, v2 a kept candidate, batches
+      // b0001-b0003): the disk answer against the files, the clean-up's list and removal, path safety.
+      procedure CleanupChecks;
+      var
+        Dir, OutputsDir, Plan, Listed, Expected, Codes, CurrentMix, FirstMix, FirstCut, FirstId,
+          Outside, SharingId: string;
+        Doc: TJSONObject;
+        Rows: TJSONArray;
+        Info: TSearchRec;
+        RowPos, Tempo, LaneJobId, QueuedId: integer;
+        RenderBytes, RemovedBytes: int64;
+        IsGood, IsKept: boolean;
+        Names, NewestKeys: TStringList;
+
+        // Whether Path is a symbolic link itself.
+        function IsLink(const Path: string): boolean;
+        var
+          Status: Stat;
+        begin
+          Result := (FpLStat(Path, Status) = 0) and FpS_ISLNK(Status.st_mode);
+        end;
+
+        // Bytes of the regular files below Folder (links neither counted nor followed).
+        function TreeBytes(const Folder: string): int64;
+        var
+          Found: TSearchRec;
+          Status: Stat;
+        begin
+          Result := 0;
+          if FindFirst(Folder + '/*', faAnyFile or faDirectory, Found) = 0 then
+          try
+            repeat
+              if (Found.Name = '.') or (Found.Name = '..') or
+                (FpLStat(Folder + '/' + Found.Name, Status) <> 0) then continue;
+              if FpS_ISDIR(Status.st_mode) then Inc(Result, TreeBytes(Folder + '/' + Found.Name))
+              else if FpS_ISREG(Status.st_mode) then Inc(Result, Status.st_size);
+            until FindNext(Found) <> 0;
+          finally
+            FindClose(Found);
+          end;
+        end;
+
+        // The render outputs of the session: their files' bytes; Names gets "render <id>" of each candidate's
+        // render that the newest batch does not name (cleanup.py keeps those).
+        function SessionRenderBytes(): int64;
+        var
+          Sidecar: TJSONObject;
+          Status: Stat;
+          Found: TSearchRec;
+        begin
+          Result := 0;
+          if FindFirst(OutputsDir + '*.json', faAnyFile, Info) = 0 then
+          try
+            repeat
+              Sidecar := ParseJSONObject(ReadFileBytes(OutputsDir + Info.Name));
+              try
+                if (Sidecar = nil) or not (Sidecar.Find('settings') is TJSONObject) or
+                  (Sidecar.Objects['settings'].Get('session', '') <> VariId) then continue;
+                if (Sidecar.Objects['settings'].Get('variation', '') <> '') and
+                  (NewestKeys.IndexOf(Sidecar.Objects['settings'].Get('render_key', '')) < 0) then
+                  Names.Add('render ' + Sidecar.Get('id', ''));
+                if FindFirst(OutputsDir + Sidecar.Get('id', '') + '.*', faAnyFile, Found) = 0 then
+                try
+                  repeat
+                    if (FpLStat(OutputsDir + Found.Name, Status) = 0) and FpS_ISREG(Status.st_mode) then
+                      Inc(Result, Status.st_size);
+                  until FindNext(Found) <> 0;
+                finally
+                  FindClose(Found);
+                end;
+              finally
+                Sidecar.Free;
+              end;
+            until FindNext(Info) <> 0;
+          finally
+            FindClose(Info);
+          end;
+        end;
+
+        // The URL of a render answer, after the task it names when there is one.
+        function PlayedUrl(const RequestBody: string): string;
+        var
+          JobId: integer;
+        begin
+          Result := '';
+          Doc := Post('render', RequestBody);
+          JobId := RenderJobId(Doc);
+          if JobId > 0 then
+          begin
+            Server.WaitJob(JobId, 'done', 120000);
+            Doc := Post('render', RequestBody);
+          end;
+          if (Doc <> nil) and Doc.Get('cached', false) then
+            Result := Copy(Doc.Get('url', ''), Length(csWebUIFilesURL + csWebUISynthRenderKind + '/') + 1, MaxInt);
+        end;
+
+        // The rows of a clean-up answer as sorted "kind name" lines.
+        function RowsText(Answer: TJSONObject): string;
+        var
+          Lines: TStringList;
+          LinePos: integer;
+        begin
+          Result := '';
+          if (Answer = nil) or not (Answer.Find('remove') is TJSONArray) then exit;
+          Lines := TStringList.Create;
+          try
+            Rows := Answer.Arrays['remove'];
+            for LinePos := 0 to Rows.Count - 1 do
+              Lines.Add(Rows.Objects[LinePos].Get('kind', '') + ' ' + Rows.Objects[LinePos].Get('name', ''));
+            Lines.Sort;
+            Result := Lines.CommaText;
+          finally
+            Lines.Free;
+          end;
+        end;
+
+        // Whether the file a row names is there.
+        function RowFileExists(Row: TJSONObject): boolean;
+        begin
+          if Row.Get('kind', '') = 'render' then Result := FileExists(OutputsDir + Row.Get('name', '') + '.json')
+          else if Row.Get('kind', '') = 'mix' then Result := FileExists(OutputsDir + Row.Get('name', ''))
+          else Result := FileExists(Dir + '/' + Row.Get('name', ''));
+        end;
+
+      begin
+        Dir := SessionsDir + '/' + VariId;
+        OutputsDir := Server.Store.KindDir(csWebUISynthRenderKind);
+        // v3 to v12 (the tempo changed), v3 starred, v12 current and played without the kick; v1 without
+        // the hat and its intro alone.
+        for Tempo := 121 to 130 do
+          Post('text', '{"session": "' + VariId + '", "text": ' + Quoted(StringReplace(csVari, '"tempo": 120',
+            '"tempo": ' + IntToStr(Tempo), [])) + '}');
+        Post('version', '{"session": "' + VariId + '", "version": 3, "starred": true}');
+        PlayedUrl('{"session": "' + VariId + '"}');
+        CurrentMix := PlayedUrl('{"session": "' + VariId + '", "mute": ["kick"]}');
+        FirstMix := PlayedUrl('{"session": "' + VariId + '", "version": 1, "mute": ["hat"]}');
+        FirstCut := PlayedUrl('{"session": "' + VariId + '", "version": 1, "section": "intro"}');
+        FirstId := Copy(FirstCut, 1, Pos('.', FirstCut) - 1);
+        Post('export', '{"session": "' + VariId + '", "format": "json"}');
+        // A stale check, an old saved file, a read inbox file; a crafted name and links to a file outside.
+        Outside := TempRoot + '/outside.txt';
+        SaveTextFile(Outside, 'not the session''s');
+        ForceDirectories(Dir + '/checks');
+        ForceDirectories(Dir + '/exports');
+        SaveTextFile(Dir + '/checks/0000000000000000beef.json', '{"format": 1}');
+        SaveTextFile(Dir + '/checks/0000000000000000beef.spectrogram', StringOfChar('x', 300));
+        FpSymlink(PChar(Outside), PChar(Dir + '/checks/1111111111111111beef.json'));
+        SaveTextFile(Dir + '/exports/old-take.wav', StringOfChar('w', 1000));
+        SaveTextFile(Dir + '/exports/Evil.wav', 'w');
+        FileSetDate(Dir + '/exports/old-take.wav', DateTimeToFileDate(Now - 2 / 24));
+        FileSetDate(Dir + '/exports/Evil.wav', DateTimeToFileDate(Now - 2 / 24));
+        FileSetDate(Outside, DateTimeToFileDate(Now - 2 / 24));
+        FpSymlink(PChar(Outside), PChar(Dir + '/exports/linked-take.wav'));
+        ForceDirectories(Dir + '/inbox');
+        SaveTextFile(Dir + '/inbox/20261216-120000-abcdef.json.read', '{}');
+        SaveTextFile(Dir + '/inbox/notes.read', 'kept');
+        Names := TStringList.Create;
+        NewestKeys := TStringList.Create;
+        try
+          Doc := Get('variations?session=' + VariId + '&batch=b0003');
+          if Doc <> nil then
+            for RowPos := 0 to Doc.Arrays['items'].Count - 1 do
+              NewestKeys.Add(Doc.Arrays['items'].Objects[RowPos].Get('key', ''));
+          RenderBytes := SessionRenderBytes();
+          Doc := Get('disk?session=' + VariId);
+          IsGood := (Doc <> nil) and (Doc.Get('session_renders', int64(-1)) = RenderBytes) and
+            (Doc.Get('total', int64(-1)) = RenderBytes + TreeBytes(Dir)) and
+            (Doc.Objects['kinds'].Get('checks', int64(-1)) = TreeBytes(Dir + '/checks')) and
+            (Doc.Objects['kinds'].Get('exports', int64(-1)) = TreeBytes(Dir + '/exports')) and
+            (Doc.Objects['kinds'].Get('variations', int64(-1)) = TreeBytes(Dir + '/variations')) and
+            (Doc.Objects['kinds'].Get('mixes', int64(0)) > 0) and (Doc.Get('studio_renders', int64(0)) >= RenderBytes);
+          Check(IsGood, 'studio: GET disk gives the bytes of the files there: the session''s renders ' +
+            IntToStr(RenderBytes) + ', its folder by kind (links not counted)');
+          // The list: the candidates' renders (v2's among them: an old version), v1's mix and cut (not the
+          // current one's), the stale check, the old saved file, the read inbox file.
+          Names.Add('mix ' + FirstMix);
+          Names.Add('mix ' + FirstCut);
+          Names.Add('check checks/0000000000000000beef.json');
+          Names.Add('check checks/0000000000000000beef.spectrogram');
+          Names.Add('export exports/old-take.wav');
+          Names.Add('inbox inbox/20261216-120000-abcdef.json.read');
+          Names.Sort;
+          Expected := Names.CommaText;
+        finally
+          NewestKeys.Free;
+          Names.Free;
+        end;
+        Doc := Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}');
+        Listed := RowsText(Doc);
+        Plan := '';
+        IsKept := Doc <> nil;
+        if Doc <> nil then
+        begin
+          Plan := Doc.Get('plan', '');
+          for RowPos := 0 to Doc.Arrays['remove'].Count - 1 do
+            IsKept := IsKept and RowFileExists(Doc.Arrays['remove'].Objects[RowPos]);
+        end;
+        Check((Listed = Expected) and IsKept and (Pos('render ', Listed) > 0) and (CurrentMix <> '') and
+          (FirstId <> ''), 'studio: a dry run lists the renders of old versions and old batches, the mixes' +
+          ' of a kept render but the current one''s, a check no version names, a saved file older than an hour,' +
+          ' a read inbox file, and removes nothing: ' + Listed);
+        Doc := Post('cleanup', '{"session": "' + VariId + '", "plan": "' + Plan + '"}');
+        IsGood := (Doc <> nil) and (RowsText(Doc) = Expected) and (Doc.Get('busy', -1) = 0);
+        RemovedBytes := 0;
+        if IsGood then
+          for RowPos := 0 to Doc.Arrays['remove'].Count - 1 do
+            with Doc.Arrays['remove'].Objects[RowPos] do
+            begin
+              IsGood := IsGood and Get('removed', false) and not RowFileExists(Doc.Arrays['remove'].Objects[RowPos]);
+              if IsStringInList(Get('kind', ''), ['render', 'mix']) then Inc(RemovedBytes, Get('bytes', int64(0)));
+            end;
+        IsGood := IsGood and (Doc.Objects['disk'].Get('session_renders', int64(-1)) = RenderBytes - RemovedBytes);
+        // What stays: the current render and its mix, v1's render, versions, a crafted name, links and their target.
+        IsGood := IsGood and FileExists(OutputsDir + CurrentMix) and FileExists(OutputsDir + FirstId + '.json') and
+          FileExists(OutputsDir + FirstId + '.listen.wav') and FileExists(Dir + '/versions/v0002.json') and
+          FileExists(Dir + '/exports/Evil.wav') and FileExists(Dir + '/inbox/notes.read') and
+          IsLink(Dir + '/checks/1111111111111111beef.json') and
+          IsLink(Dir + '/exports/linked-take.wav') and
+          (ReadFileBytes(Outside) = 'not the session''s');
+        Check(IsGood, 'studio: the clean-up with the dry run''s plan removes exactly what it listed (disk' +
+          ' renders down by the bytes listed); the current render and its mix, the first version''s render,' +
+          ' every version, a crafted name, links into the folder and the file they point at stay');
+        Doc := Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}');
+        IsGood := (Doc <> nil) and (Doc.Get('files', -1) = 0);
+        Doc := Post('render', '{"session": "' + VariId + '"}');
+        IsGood := IsGood and (Doc <> nil) and Doc.Get('cached', false);
+        Reply := Get('session?session=' + VariId);
+        IsGood := IsGood and (CurrentOf(Reply) = 12) and (SessionOf(Reply).Arrays['versions'].Count = 12) and
+          SessionOf(Reply).Arrays['versions'].Objects[2].Get('starred', false);
+        Reply := Post('undo', '{"session": "' + VariId + '"}');
+        IsGood := IsGood and (CurrentOf(Reply) = 11);
+        // A new batch after the clean-up takes the next number (asked with the lane busy, then stopped).
+        LaneJobId := Server.Submit('/api/debug/job', '{"lane": "compute", "seconds": 30}');
+        Doc := Post('variations', '{"session": "' + VariId + '"}');
+        IsGood := IsGood and (Doc <> nil) and (Doc.Get('id', '') = 'b0004');
+        QueuedId := QueuedTaskId(', variation ');
+        if QueuedId > 0 then Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '{}');
+        Server.Call('POST', '/api/jobs/' + IntToStr(LaneJobId) + '/cancel', '{}');
+        Doc := WaitBatch('b0004');
+        IsGood := IsGood and (QueuedId > 0) and (Doc <> nil) and (Doc.Get('state', '') = 'stopped') and
+          Server.WaitJob(LaneJobId, 'cancelled', 60000);
+        Check(IsGood, 'studio: after the clean-up a second dry run lists nothing, the current version v12 plays' +
+          ' from the cache, v3 is still starred, undo goes to v11, and a new batch is b0004');
+        Codes := Server.Refusal(csStudio + 'cleanup', '{"session": "' + VariId + '"}') + ', ' +
+          Server.Refusal(csStudio + 'cleanup', '{"session": "' + VariId + '", "dry_run": "yes"}') + ', ' +
+          Server.Refusal(csStudio + 'cleanup', '{"session": "../' + VariId + '", "dry_run": true}') + ', ' +
+          Server.Refusal(csStudio + 'cleanup', '{"session": "' + VariId + '", "plan": "../../x"}');
+        Server.Call('GET', csStudio + 'disk', '');
+        Codes := Codes + ', ' + IntToStr(Server.Code);
+        Server.Call('GET', csStudio + 'cleanup', '');
+        Codes := Codes + ', ' + IntToStr(Server.Code);
+        Check(Codes = '400 plan_missing, 400 dry_run_invalid, 404 session_unknown, 409 cleanup_changed, 400,' +
+          ' 405', 'studio: clean-up refuses no plan, a dry_run not true or false, a crafted session id, a plan' +
+          ' that is not the list''s; GET disk without a session, GET cleanup: ' + Codes);
+        // Renders are shared by key: v4 (tempo 122, kept by no rule) rendered here is listed, until a second
+        // session opened on the same score has it as its current version and gets the same output.
+        FirstId := PlayedUrl('{"session": "' + VariId + '", "version": 4}');
+        FirstId := Copy(FirstId, 1, Pos('.', FirstId) - 1);
+        Listed := RowsText(Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}'));
+        IsGood := (FirstId <> '') and (Pos('render ' + FirstId, Listed) > 0);
+        Doc := Post('load', '{"text": ' + Quoted(StringReplace(csVari, '"tempo": 120', '"tempo": 122', [])) + '}');
+        SharingId := '';
+        if SessionOf(Doc) <> nil then SharingId := SessionOf(Doc).Get('id', '');
+        IsGood := IsGood and (Pos(FirstId + '.', PlayedUrl('{"session": "' + SharingId + '"}')) = 1);
+        Listed := RowsText(Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}'));
+        Check(IsGood and (Pos('render ' + FirstId, Listed) = 0), 'studio: a render shared by key with a second' +
+          ' session''s current version is not in the first session''s clean-up list: ' + Listed);
+      end;
+{$ENDIF}
+
+    begin
+      Reply := Post('load', '{"text": ' + Quoted(csVari) + '}');
+      VariId := '';
+      if SessionOf(Reply) <> nil then VariId := SessionOf(Reply).Get('id', '');
+      // As the original's test: v1 rendered first, so a candidate renders only what it changed.
+      VariJobId := RenderJobId(Post('render', '{"session": "' + VariId + '"}'));
+      IsGood := (VariJobId > 0) and Server.WaitJob(VariJobId, 'done', 120000);
+      Found := SynthMakeVariations(csVari, 0);
+      Doc := Post('variations', '{"session": "' + VariId + '"}');
+      IsGood := IsGood and (Doc <> nil) and (Doc.Get('id', '') = 'b0001') and (Doc.Get('root', 0) = 1) and
+        (Doc.Arrays['items'].Count = 4) and (Length(Found) = 4);
+      if IsGood then
+        for ItemPos := 0 to 3 do
+          with Doc.Arrays['items'].Objects[ItemPos] do
+            IsGood := IsGood and (Get('letter', '') = csSynthStudioVariationLetters[ItemPos + 1]) and
+              (Get('kind', '') = Found[ItemPos].Kind) and (Get('label', '') = Found[ItemPos].LabelText);
+      Doc := WaitBatch('b0001');
+      Words := '';
+      PatternLetter := '';
+      PatternLabel := '';
+      KindOfC := '';
+      LabelOfC := '';
+      IsGood := IsGood and (Doc <> nil) and (Doc.Get('state', '') = 'done') and
+        (Doc.Objects['timing'].Find('render') <> nil) and (Doc.Objects['timing'].Find('check') <> nil) and
+        FileExists(SessionsDir + '/' + VariId + '/variations/b0001/batch.json') and
+        FileExists(SessionsDir + '/' + VariId + '/variations/b0001/a.json') and
+        not FileExists(SessionsDir + '/' + VariId + '/variations/b0001/batch.json.part');
+      if IsGood then
+        for ItemPos := 0 to 3 do
+        begin
+          Item := Doc.Arrays['items'].Objects[ItemPos];
+          IsGood := IsGood and (Item.Get('status', '') = 'done') and (Item.Find('render') is TJSONObject) and
+            (Item.Find('check') is TJSONObject) and (Item.Objects['check'].Get('verdict', '') <> '') and
+            (Item.Objects['check'].Find('headline') is TJSONArray) and
+            (Item.Objects['check'].Find('image') is TJSONObject) and
+            (Item.Objects['check'].Find('fix') is TJSONIntegerNumber) and
+            FileExists(SessionsDir + '/' + VariId + '/checks/' + Item.Get('key', '') + '.json');
+          if Item.Get('kind', '') = 'pattern' then
+          begin
+            PatternLetter := Item.Get('letter', '');
+            PatternLabel := Item.Get('label', '');
+            Words := '';
+            for VariJobId := 0 to Item.Objects['render'].Arrays['tracks'].Count - 1 do
+              Words := Words + Item.Objects['render'].Arrays['tracks'].Strings[VariJobId] + ' ';
+          end;
+          if Item.Get('letter', '') = 'c' then
+          begin
+            KindOfC := Item.Get('kind', '');
+            LabelOfC := Item.Get('label', '');
+          end;
+        end;
+      IsGood := IsGood and (PatternLetter <> '') and (Words = 'arp ');
+      Check(IsGood, 'studio: a batch of VARI gives four candidates a-d with the engine''s kinds and' +
+        ' labels, each rendered then checked (verdict, headline, spectrogram, kept check file);' +
+        ' the pattern candidate renders only the arp: ' + Words);
+      // Each task in Activity under the variation's name.
+      Answer.Free;
+      Answer := ParseJSONObject(Server.Call('GET', '/api/jobs', ''));
+      Words := '';
+      if Answer <> nil then Words := Answer.AsJSON;
+      Check((Pos('Vari, variation d', Words) > 0) and (Pos('checking Vari, variation d', Words) > 0),
+        'studio: a batch''s renders and checks are tasks named "Vari, variation <letter>" in Activity');
+      Reply := Post('render', '{"session": "' + VariId + '", "variation": "b0001/' + PatternLetter + '"}');
+      IsGood := (Reply <> nil) and Reply.Get('cached', false) and (Reply.Find('version') is TJSONNull) and
+        (Reply.Get('variation', '') = 'b0001/' + PatternLetter);
+      Reply := Get('session?session=' + VariId);
+      IsGood := IsGood and (SessionOf(Reply) <> nil) and (SessionOf(Reply).Arrays['versions'].Count = 1);
+      Reply := Post('variations/keep', '{"session": "' + VariId + '", "batch": "b0001", "letter": "' +
+        PatternLetter + '"}');
+      IsGood := IsGood and (CurrentOf(Reply) = 2) and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('origin', '') = 'variation') and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('parent', 0) = 1) and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('label', '') = 'variation: ' + PatternLabel);
+      Reply := Post('variations/keep', '{"session": "' + VariId + '", "batch": "b0001", "letter": "' +
+        PatternLetter + '"}');
+      IsGood := IsGood and (CurrentOf(Reply) = 2) and (SessionOf(Reply).Arrays['versions'].Count = 2);
+      Reply := Get('variations?session=' + VariId + '&batch=b0001');
+      IsGood := IsGood and (Reply <> nil) and (Reply.Arrays['items'].Objects[Pos(PatternLetter, 'abcd') -
+        1].Get('kept', 0) = 2);
+      Reply := Post('undo', '{"session": "' + VariId + '"}');
+      Check(IsGood and (CurrentOf(Reply) = 1), 'studio: a candidate plays through render "variation"' +
+        ' (from the cache, version null) and is no version until kept; keep makes v2 (origin variation,' +
+        ' parent v1, "variation: <label>"), marked kept; kept again: no second version; undo goes to v1');
+      // More like this with the lane busy: its waiting render is dropped by a newer batch.
+      LaneJobId := Server.Submit('/api/debug/job', '{"lane": "compute", "seconds": 30}');
+      Doc := Post('variations', '{"session": "' + VariId + '", "batch": "b0001", "letter": "c"}');
+      IsGood := (LaneJobId > 0) and (Doc <> nil) and (Doc.Get('id', '') = 'b0002') and
+        (Doc.Get('root', 0) = 1) and (Doc.Objects['base'].Get('batch', '') = 'b0001') and
+        (Doc.Objects['base'].Get('letter', '') = 'c') and (Doc.Get('first', '') = KindOfC) and
+        (Doc.Arrays['items'].Objects[0].Get('kind', '') = KindOfC) and
+        (Doc.Arrays['chain'].Count = 1) and (Doc.Arrays['chain'].Strings[0] = LabelOfC);
+      QueuedId := QueuedTaskId(', variation ');
+      Doc := Post('variations', '{"session": "' + VariId + '", "shuffle": 1}');
+      IsGood := IsGood and (QueuedId > 0) and (Doc <> nil) and (Doc.Get('id', '') = 'b0003') and
+        (Doc.Get('shuffle', 0) = 1) and Server.WaitJob(QueuedId, 'cancelled', 5000) and
+        (JobStateOf(QueuedId) = 'cancelled superseded');
+      Reply := Get('variations?session=' + VariId + '&batch=b0002');
+      IsGood := IsGood and (Reply <> nil) and (Reply.Get('state', '') = 'stopped') and
+        (Reply.Get('progress', '') = 'stopped (a newer batch was asked for)');
+      // Stop in Activity on b0003's task waiting behind the busy lane stops the batch.
+      QueuedId := QueuedTaskId(', variation ');
+      IsGood := IsGood and (QueuedId > 0);
+      if QueuedId > 0 then Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '{}');
+      Server.Call('POST', '/api/jobs/' + IntToStr(LaneJobId) + '/cancel', '{}');
+      Doc := WaitBatch('b0003');
+      IsGood := IsGood and (Doc <> nil) and (Doc.Get('state', '') = 'stopped') and
+        (Doc.Get('progress', '') = 'stopped (a task of this batch was stopped in Activity)') and
+        Server.WaitJob(LaneJobId, 'cancelled', 60000);
+      Reply := Get('variations?session=' + VariId);
+      Words := '';
+      if (Answer <> nil) and (Answer.Find('result') is TJSONArray) then
+        for ItemPos := 0 to Answer.Arrays['result'].Count - 1 do
+          Words := Words + Answer.Arrays['result'].Objects[ItemPos].Get('id', '') + ' ';
+      Check(IsGood and (Words = 'b0003 b0002 b0001 '), 'studio: more like this of c is b0002 (base b0001/c,' +
+        ' led by c''s kind, chain [c''s label]); a newer batch drops its waiting render (cancelled' +
+        ' superseded) and marks it stopped; Stop on b0003''s (shuffle 1) waiting task stops that batch; the list' +
+        ' is newest first: ' +
+        Words);
+      Codes := Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "shuffle": 1000}') +
+        ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "shuffle": "x"}') +
+        ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "batch": "b0001"}') +
+        ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "batch": "../x",' +
+        ' "letter": "a"}') + ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId +
+        '", "batch": "b0001", "letter": "e"}') + ', ' + Server.Refusal(csStudio + 'variations',
+        '{"session": "' + VariId + '", "batch": "b0009", "letter": "a"}') + ', ' + Server.Refusal(csStudio +
+        'render', '{"session": "' + VariId + '", "variation": "b0001"}') + ', ' + Server.Refusal(csStudio +
+        'variations/keep', '{"session": "' + VariId + '", "batch": "b0009", "letter": "a"}');
+      Check(Codes = '400 shuffle_invalid, 400 shuffle_invalid, 400 letter_missing, 400 batch_invalid, 400' +
+        ' letter_invalid, 404 batch_unknown, 400 variation_invalid, 404 batch_unknown', 'studio: variations' +
+        ' refuse shuffle 1000 or text, more like this without a letter, a bad batch id, letter e, an' +
+        ' unknown batch; render refuses "variation" without a letter; keep an unknown batch: ' + Codes);
+      {$IFDEF UNIX}
+      CleanupChecks;
+      {$ENDIF}
+    end;
+
+    // variations.check_brief on three reports, against the original's answers (d809763; the loudness
+    // title with the port's words, neuralsynthagent: "as a video plays it" without "at volume 0").
+    procedure CheckBriefChecks;
+    const
+      csDoc0 = '{"facts":{"voice_share":0.4251,"bass_share":0.125,"highs_db":-17.5,"lufs":-28.04,"true_p' +
+        'eak":-9.95},"findings":[{"topic":"voice range","level":"fix","text":"too much"},{"topic"' +
+        ':"bass","level":"note","text":"a lot"},{"topic":"sections","level":"note","text":"the li' +
+        'ft is flat"},{"topic":"sections","level":"fix","text":"the lift drops"},{"topic":"sectio' +
+        'ns","level":"note","text":"the build is weak"},{"topic":"bass","level":"ok","text":"fine' +
+        ' after all"}],"sections":[{"name":"intro"},{"name":"build","build_db":2.25},{"name":"lif' +
+        't","lift_db":-0.04}],"key":"k0","verdict":"verdict 0","level":"fix","spectrogram":{"rows' +
+        '":1}}';
+      csBrief0 = '{"key":"k0","verdict":"verdict 0","level":"fix","headline":[{"name":"voice","value":"43 ' +
+        '%","level":"fix","title":"share of the sound in the voice''s range (300 Hz-3 kHz); the l' +
+        'oudest bar there must stay under the limit"},{"name":"bass","value":"12 %","level":"ok",' +
+        '"title":"share of the power under 150 Hz"},{"name":"highs","value":"-18 dB","level":"ok"' +
+        ',"title":"level above 5 kHz against the whole"},{"name":"build","value":"+2.2 dB","level' +
+        '":"note","title":"the build: the build is weak"},{"name":"lift","value":"-0.0 dB","level' +
+        '":"fix","title":"the lift: the lift is flat; the lift drops"},{"name":"loudness","value"' +
+        ':"-28.0 LUFS","level":"ok","title":"integrated, as a video plays it; true pe' +
+        'ak -9.9 dBTP"}],"fix":2,"note":3}';
+      csDoc1 = '{"facts":{"voice_share":0.005,"bass_share":0.995,"highs_db":0.5,"lufs":-27.95,"true_peak' +
+        '":-1.05},"findings":[],"sections":[],"key":"k1","verdict":"verdict 1","level":"ok","spec' +
+        'trogram":{"rows":1}}';
+      csBrief1 = '{"key":"k1","verdict":"verdict 1","level":"ok","headline":[{"name":"voice","value":"0 %"' +
+        ',"level":"ok","title":"share of the sound in the voice''s range (300 Hz-3 kHz); the loud' +
+        'est bar there must stay under the limit"},{"name":"bass","value":"100 %","level":"ok","t' +
+        'itle":"share of the power under 150 Hz"},{"name":"highs","value":"0 dB","level":"ok","ti' +
+        'tle":"level above 5 kHz against the whole"},{"name":"loudness","value":"-27.9 LUFS","lev' +
+        'el":"ok","title":"integrated, as a video plays it; true peak -1.1 dBTP"}],"f' +
+        'ix":0,"note":0}';
+      csDoc2 = '{"facts":{"voice_share":0.2,"bass_share":0.3,"highs_db":-9.0,"lufs":-28.0,"true_peak":-3' +
+        '.0},"findings":[{"topic":"highs","level":"fix","text":"harsh"},{"topic":"bass","level":"' +
+        'fix","text":"boomy"}],"sections":[{"name":"a"},{"name":"b","lift_db":0.5}],"key":"k2","v' +
+        'erdict":"verdict 2","level":"fix","spectrogram":{"rows":1}}';
+      csBrief2 = '{"key":"k2","verdict":"verdict 2","level":"fix","headline":[{"name":"voice","value":"20 ' +
+        '%","level":"ok","title":"share of the sound in the voice''s range (300 Hz-3 kHz); the lo' +
+        'udest bar there must stay under the limit"},{"name":"bass","value":"30 %","level":"fix",' +
+        '"title":"share of the power under 150 Hz"},{"name":"highs","value":"-9 dB","level":"fix"' +
+        ',"title":"level above 5 kHz against the whole"},{"name":"lift","value":"+0.5 dB","level"' +
+        ':"ok","title":"the b: "},{"name":"loudness","value":"-28.0 LUFS","level":"ok","title":"i' +
+        'ntegrated, as a video plays it; true peak -3.0 dBTP"}],"fix":2,"note":0}';
+      csDocs: array[0..2] of string = (csDoc0, csDoc1, csDoc2);
+      csBriefs: array[0..2] of string = (csBrief0, csBrief1, csBrief2);
+    var
+      CasePos: integer;
+      Doc, Brief, Expected: TJSONObject;
+      Mismatches: string;
+      HasImage: boolean;
+    begin
+      Mismatches := '';
+      for CasePos := 0 to 2 do
+      begin
+        Doc := ParseJSONObject(csDocs[CasePos]);
+        Expected := ParseJSONObject(csBriefs[CasePos]);
+        Brief := nil;
+        try
+          Brief := SynthStudioCheckBrief(Doc);
+          HasImage := Brief.Find('image') is TJSONObject;
+          Brief.Delete('image');
+          if not HasImage or (Brief.AsJSON <> Expected.AsJSON) then
+            Mismatches := Mismatches + ' ' + IntToStr(CasePos) + ': ' + Brief.AsJSON;
+        finally
+          Brief.Free;
+          Expected.Free;
+          Doc.Free;
+        end;
+      end;
+      Check(Mismatches = '', 'studio: check_brief of three reports equals the original''s (key,' +
+        ' verdict, level, headline, fix and note counts; "image" holds the spectrogram''s facts);' +
+        ' cases that differ:' + Mismatches);
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-studio-%d', [GetProcessID()]);
+    SessionsDir := TempRoot + '/data/' + csWebUISynthSessionsFolder;
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    SessionStore := TWebUISynthSessionStore.Create(SessionsDir);
+    Answer := nil;
+    try
+      StudioFeature := TWebUISynthStudioFeature.Create(SessionStore, Server.Store);
+      Server.Handler.AddFeature(StudioFeature);
+      Server.Handler.AddFeature(TWebUIDebugFeature.Create);
+      Server.Start(csWebUISynthRenderKind);
+      Reply := Get('info');
+      Check((Reply <> nil) and (Reply.Get('default_preset', '') = 'momentum') and
+        (Reply.Get('audition_gain_db', 0.0) = 12.0),
+        'studio: GET info names the default template and the +12 dB listening level');
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('GET', csStudio + 'presets', ''));
+      IsRight := (Server.Code = 200) and (Answer <> nil) and
+        (Answer.Find('result') is TJSONArray) and (Answer.Arrays['result'].Count = 17);
+      if IsRight then
+        for ItemPos := 0 to 16 do
+          with Answer.Arrays['result'].Objects[ItemPos] do
+            IsRight := IsRight and (Get('one_line', '') <> '') and
+              (Length(Get('one_line', '')) <= 3 * csSynthStudioOneLineChars);
+      Check(IsRight, 'studio: GET presets lists the 17 templates, each with its' +
+        ' one-line description');
+      ErrorCodes := Server.Refusal(csStudio + 'load', '{}') + ', ' +
+        Server.Refusal(csStudio + 'load', '{"preset": "calm", "text": "{}"}') +
+        ', ' + Server.Refusal(csStudio + 'load', '{"preset": "calmm"}') + ', ' +
+        Server.Refusal(csStudio + 'load', '{"text": 5}') + ', ' +
+        Server.Refusal(csStudio + 'load', '{"text": ' + Quoted(StringReplace(
+        csStudioScore, '"tempo": 120', '"tempo": 400', [])) + '}');
+      Check(ErrorCodes = '400 load_needs_one, 400 load_needs_one, 404' +
+        ' preset_unknown, 400 text_invalid, 400 score_problems', 'studio: load' +
+        ' refuses nothing to load, both a template and a text, an unknown' +
+        ' template, a text that is a number and a score with problems: ' +
+        ErrorCodes);
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      if Session <> nil then Id := Session.Get('id', '');
+      Versions := nil;
+      if (Session <> nil) and (Session.Find('versions') is TJSONArray) then
+        Versions := Session.Arrays['versions'];
+      Check((Server.Code = 200) and (Session <> nil) and IsSynthSessionId(Id) and
+        (Session.Get('current', 0) = 1) and (Versions <> nil) and
+        (Versions.Count = 1) and (Versions.Objects[0].Get('origin', '') = 'text') and
+        (Versions.Objects[0].Find('parent').JSONType = jtNull) and
+        (CurrentOf(Reply) = 1) and (Length(Reply.Objects['score'].Get(
+        'render_key', '')) = 20) and
+        (FileBytes(SessionsDir + '/' + Id + '/versions/v0001.json') = csStudioScore) and
+        FileExists(SessionsDir + '/' + Id + '/session.json'),
+        'studio: load of a text makes a session whose version 1 (origin text, no' +
+        ' parent) is the text as given, in versions/v0001.json');
+      Reply := Post('validate', '{"text": ' + Quoted(StringReplace(csStudioScore,
+        '"tempo": 120', '"tempo": 400', [])) + '}');
+      Check((Reply <> nil) and not Reply.Get('ok', true) and
+        (Pos('"place" : "tempo"', Reply.Arrays['problems'].AsJSON) > 0),
+        'studio: validate of a bad score answers ok false and the problem at' +
+        ' place "tempo", rendering nothing');
+      Reply := Post('validate', '{"text": ' + Quoted(csStudioScore) + '}');
+      Check((Reply <> nil) and Reply.Get('ok', false) and
+        (Reply.Arrays['problems'].Count = 0), 'studio: validate of a good' +
+        ' score answers ok true and no problems');
+      Reply := Post('text', '{"session": "' + Id + '", "text": ' +
+        Quoted('{"key": "A minr"') + '}');
+      Check((Reply <> nil) and not Reply.Get('ok', true) and
+        (Reply.Arrays['problems'].Count > 0) and
+        not FileExists(SessionsDir + '/' + Id + '/versions/v0002.json'),
+        'studio: text with problems answers ok false with the problems and' +
+        ' writes no version');
+      Reply := Post('text', '{"session": "' + Id + '", "text": ' +
+        Quoted(csStudioScore) + '}');
+      Check((Reply <> nil) and Reply.Get('unchanged', false) and
+        (CurrentOf(Reply) = 1), 'studio: the same text again is unchanged');
+      TypeTempo(100);
+      Reply := TypeTempo(110);
+      Session := SessionOf(Reply);
+      Check((CurrentOf(Reply) = 3) and (Session <> nil) and
+        Session.Get('can_undo', false) and not Session.Get('can_redo', true) and
+        (Session.Arrays['versions'].Objects[2].Get('parent', 0) = 2) and
+        (Session.Arrays['versions'].Objects[2].Get('origin', '') = 'edit'),
+        'studio: two typed texts are versions 2 and 3 (origin edit, each the' +
+        ' child of the one before); undo possible, redo not');
+      IsRight := CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 2;
+      IsRight := IsRight and (CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 1);
+      IsRight := IsRight and (CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 1);
+      Reply := Post('redo', '{"session": "' + Id + '"}');
+      IsRight := IsRight and (CurrentOf(Reply) = 2) and
+        SessionOf(Reply).Get('can_redo', false);
+      Check(IsRight, 'studio: undo goes 3 -> 2 -> 1 and stops at the first' +
+        ' version; redo goes back to 2 and can go on');
+      Reply := TypeTempo(90);
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 4) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[3].Get('parent', 0) = 2) and
+        not Session.Get('can_redo', true);
+      IsRight := IsRight and (CurrentOf(Post('redo', '{"session": "' + Id + '"}')) = 4);
+      IsRight := IsRight and (CurrentOf(Post('current', '{"session": "' + Id +
+        '", "version": 3}')) = 3);
+      IsRight := IsRight and (CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 2);
+      Check(IsRight, 'studio: a text after an undo starts a branch (v4, child of' +
+        ' v2), redo is forgotten; set current to v3, then undo goes to its parent v2');
+      Reply := Post('version', '{"session": "' + Id + '", "version": 3,' +
+        ' "label": "  the \t fast one ", "starred": true}');
+      IsRight := (Reply <> nil) and (Reply.Find('session') is TJSONObject);
+      if IsRight then
+        with Reply.Objects['session'].Arrays['versions'].Objects[2] do
+          IsRight := (Get('label', '') = 'the fast one') and Get('starred', false);
+      Check(IsRight, 'studio: version renames v3 (spaces collapsed) and stars it');
+      ErrorCodes := Server.Refusal(csStudio + 'version', '{"session": "' + Id +
+        '", "version": 3, "label": "  "}') + ', ' + Server.Refusal(csStudio +
+        'version', '{"session": "' + Id + '", "version": 3, "starred": "yes"}') +
+        ', ' + Server.Refusal(csStudio + 'version', '{"session": "' + Id +
+        '", "label": "x"}') + ', ' + Server.Refusal(csStudio + 'current',
+        '{"session": "' + Id + '", "version": 9}') + ', ' + Server.Refusal(
+        csStudio + 'current', '{"session": "' + Id + '", "version": "x"}') +
+        ', ' + Server.Refusal(csStudio + 'current', '{"session": "' + Id +
+        '", "version": 1.5}') + ', ' + Server.Refusal(csStudio + 'open',
+        '{"session": "../x"}') + ', ' + Server.Refusal(csStudio + 'open',
+        '{"session": "20260101-000000-abcd"}') + ', ' + Server.Refusal(csStudio +
+        'undo', '{}') + ', ' + Server.Refusal(csStudio + 'validate', '{}') +
+        ', ' + Server.Refusal(csStudio + 'text', '{"session": "' + Id + '"}');
+      Check(ErrorCodes = '400 label_invalid, 400 starred_invalid, 400' +
+        ' version_missing, 404 version_unknown, 400 version_invalid, 400' +
+        ' version_invalid, 404 session_unknown, 404 session_unknown, 400' +
+        ' session_missing, 400 text_missing, 400 text_missing', 'studio:' +
+        ' refuses an empty name, a star that is not true or false, no version,' +
+        ' an unknown version, a version as text or 1.5, a session id with a' +
+        ' path in it, an unknown session, no session and no text: ' + ErrorCodes);
+      Reply := Post('load', '{"preset": "calm", "title": "Second"}');
+      SecondId := '';
+      if SessionOf(Reply) <> nil then SecondId := SessionOf(Reply).Get('id', '');
+      // Answer, which Reply points into, is replaced here.
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('GET', csStudio + 'sessions', ''));
+      IsRight := (Answer <> nil) and (Answer.Find('result') is TJSONArray) and
+        (Answer.Arrays['result'].Count = 2) and (SecondId <> Id) and
+        (SecondId <> '');
+      if IsRight then
+        for ItemPos := 0 to 1 do
+          with Answer.Arrays['result'].Objects[ItemPos] do
+            if Get('id', '') = Id then
+              IsRight := IsRight and (Get('versions', 0) = 4)
+            else IsRight := IsRight and (Get('title', '') = 'Second') and
+              (Get('preset', '') = 'calm') and (Get('versions', 0) = 1);
+      Check(IsRight, 'studio: a template loads as a second session (title' +
+        ' given); sessions lists both with their version counts');
+      Reply := Post('open', '{"session": "' + Id + '"}');
+      IsRight := (CurrentOf(Reply) = 2) and (Reply.Get('revision', 0) > 0);
+      Body := '';
+      if IsRight then Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + Id + '&since=' + Body);
+      IsRight := IsRight and (Reply <> nil) and Reply.Get('unchanged', false);
+      Reply := Get('session?session=' + Id + '&since=0');
+      IsRight := IsRight and (CurrentOf(Reply) = 2);
+      Reply := Get('score?session=' + Id + '&version=1');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('text', '') =
+        csStudioScore);
+      Check(IsRight, 'studio: open gives the session at v2; session?since= its' +
+        ' revision is unchanged, an older one the state; score gives v1''s text');
+      Server.Call('GET', csStudio + 'undo', '');
+      IsRight := Server.Code = 405;
+      Server.Call('POST', csStudio + 'nothing', '{}');
+      Check(IsRight and (Server.Code = 404), 'studio: GET of a POST address is' +
+        ' 405, an unknown address 404');
+      ErrorCodes := Server.Refusal(csStudio + 'render', '{"session": "' + Id +
+        '", "mute": "kick"}') + ', ' + Server.Refusal(csStudio + 'render',
+        '{"session": "' + Id + '", "narration": true}') + ', ' +
+        Server.Refusal(csStudio + 'render', '{"session": "' + Id +
+        '", "variation": "b0001/a"}') + ', ' + Server.Refusal(csStudio + 'render',
+        '{"session": "' + Id + '", "section": "c"}') + ', ' +
+        Server.Refusal(csStudio + 'render', '{"session": "' + Id + '", "version": 7}');
+      Check(ErrorCodes = '400 mute_invalid, 400 narration_not_available,' +
+        ' 404 batch_unknown, 400 section_unknown, 404 version_unknown',
+        'studio: render refuses a mute that is not a list, narration, a variation of no batch,' +
+        ' an unknown section and an unknown version: ' + ErrorCodes);
+      // Render v1: a task, then the same request answers from the cache.
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      Key := '';
+      if Reply <> nil then Key := Reply.Get('key', '');
+      IsDone := (JobId > 0) and not Reply.Get('cached', true) and
+        Server.WaitJob(JobId, 'done', 120000);
+      Check(IsDone and (Server.OutputOfJob() <> nil) and
+        (Server.OutputOfJob().Get('kind', '') = csWebUISynthRenderKind) and
+        (Server.OutputOfJob().Get('listen_url', '') <> ''),
+        'studio: render of v1 is a task in the compute lane that makes an' +
+        ' output of kind synth_render with its listening WAV');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
+      Url := '';
+      if Reply <> nil then Url := Reply.Get('url', '');
+      Check((Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('job').JSONType = jtNull) and (Reply.Get('key', '') = Key) and
+        (Copy(Server.Call('GET', Url, ''), 1, 4) = 'RIFF') and
+        (Reply.Find('check') = nil),
+        'studio: render of the unchanged v1 again answers from the cache with no' +
+        ' new task (its WAV; the check is asked for apart)');
+      // Task S12: the meters and the mix gain; a mute mixes the kept stems now, with no task.
+      IsRight := (Reply <> nil) and (Reply.Find('mix_gain') is TJSONNumber) and
+        (Reply.Find('meters') is TJSONObject) and
+        (Reply.Objects['meters'].Find('kick') is TJSONArray) and
+        (Reply.Objects['meters'].Arrays['kick'].Count = (Reply.Get('samples', 0) + 2399) div 2400) and
+        (Abs(Reply.Get('meter_seconds', 0.0) - 0.05) < 1e-12);
+      Check(IsRight, 'studio: a render answers mix_gain and per-track meters every 50 ms');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1, "mute":' +
+        ' ["kick", "nope"]}');
+      IsRight := (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('job').JSONType = jtNull) and (Reply.Find('timing') is TJSONObject) and
+        (Reply.Find('muted') is TJSONArray) and (Reply.Arrays['muted'].AsJSON = '["kick"]') and
+        (Pos('.m', Reply.Get('url', '')) > 0) and (Reply.Get('url', '') <> Url);
+      if IsRight then
+      begin
+        Body := Server.Call('GET', Reply.Get('url', ''), '');
+        // The only track muted: the listening mix is the piece's length in silence.
+        IsRight := (Copy(Body, 1, 4) = 'RIFF') and (Length(Body) = 44 + 4 *
+          Reply.Get('samples', 0)) and (Body = Copy(Body, 1, 44) + StringOfChar(#0,
+          Length(Body) - 44));
+      end;
+      Check(IsRight, 'studio: render with mute ["kick", "nope"] mixes the kept stems' +
+        ' at once (no task; unknown names left out): silence of the piece''s length');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1, "mute":' +
+        ' ["kick"]}');
+      Check((Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('timing') = nil) and (Pos('.m', Reply.Get('url', '')) > 0),
+        'studio: the same mute again answers the listening mix already made');
+      Reindented := StringReplace(StringReplace(csStudioScore, ', ', ','#10'    ',
+        [rfReplaceAll]), '{"key"', '{'#10'  "key"', []);
+      Reply := Post('text', '{"session": "' + Id + '", "version": 1, "text": ' +
+        Quoted(Reindented) + '}');
+      IsRight := CurrentOf(Reply) = 5;
+      Reply := Post('render', '{"session": "' + Id + '"}');
+      Check(IsRight and (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Get('version', 0) = 5) and (Reply.Get('key', '') = Key),
+        'studio: the score re-indented is a new version (v5) with the same' +
+        ' render key, answered from the cache');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1,' +
+        ' "section": "b"}');
+      IsRight := (Reply <> nil) and (Reply.Find('section') is TJSONObject);
+      if IsRight then
+      begin
+        Body := Server.Call('GET', Reply.Get('url', ''), '');
+        IsRight := (Pos('.s2.listen.wav', Reply.Get('url', '')) > 0) and
+          (Reply.Objects['section'].Get('start', 0.0) = 2.0) and
+          (Copy(Body, 1, 4) = 'RIFF') and (Length(Body) = 44 + 2 * 48000 * 4);
+      end;
+      Check(IsRight, 'studio: render of section b gives its cut of the' +
+        ' listening WAV (from 2 s, the last 2 s of the piece)');
+      // Newest request wins: with the lane busy, a session's older waiting
+      // render is dropped unless another session waits on it.
+      DebugJobId := Server.Submit('/api/debug/job', '{"lane": "compute",' +
+        ' "seconds": 30}');
+      OlderJobId := RenderJobId(Post('render', '{"session": "' + Id +
+        '", "version": 2}'));
+      Reply := Post('load', '{"text": ' + Quoted(StringReplace(csStudioScore,
+        '"tempo": 120', '"tempo": 100', [])) + '}');
+      ThirdId := '';
+      if SessionOf(Reply) <> nil then ThirdId := SessionOf(Reply).Get('id', '');
+      SharedJobId := RenderJobId(Post('render', '{"session": "' + ThirdId + '"}'));
+      NewerJobId := RenderJobId(Post('render', '{"session": "' + Id +
+        '", "version": 3}'));
+      IsRight := (DebugJobId > 0) and (OlderJobId > 0) and (NewerJobId > 0) and
+        (OlderJobId <> NewerJobId) and (SharedJobId = OlderJobId) and
+        (JobStateOf(OlderJobId) = 'queued');
+      Check(IsRight, 'studio: two sessions asking for one score share its task;' +
+        ' a newer render of the first leaves it waiting for the second');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
+      IsRight := (Reply <> nil) and Reply.Get('cached', false) and
+        Server.WaitJob(NewerJobId, 'cancelled', 5000) and
+        (JobStateOf(NewerJobId) = 'cancelled superseded');
+      Check(IsRight, 'studio: a newer render answered from the cache drops the' +
+        ' session''s render still waiting, marked superseded');
+      Post('text', '{"session": "' + ThirdId + '", "text": ' +
+        Quoted(csStudioScore) + '}');
+      Reply := Post('render', '{"session": "' + ThirdId + '"}');
+      IsRight := (Reply <> nil) and Reply.Get('cached', false) and
+        Server.WaitJob(OlderJobId, 'cancelled', 5000) and
+        (JobStateOf(OlderJobId) = 'cancelled superseded');
+      Server.Call('POST', '/api/jobs/' + IntToStr(DebugJobId) + '/cancel', '{}');
+      IsRight := IsRight and Server.WaitJob(DebugJobId, 'cancelled', 60000) and
+        (JobStateOf(DebugJobId) = 'cancelled');
+      Check(IsRight, 'studio: when its last waiting session leaves, the shared' +
+        ' render is dropped too; a task stopped with Stop is not superseded');
+      // Files left by a failed write and session.json files this server did not write.
+      SaveTextFile(SessionsDir + '/' + Id + '/versions/v0006.json', 'left over');
+      Reply := TypeTempo(130);
+      IsRight := (CurrentOf(Reply) = 6) and (Pos('"tempo": 130', FileBytes(
+        SessionsDir + '/' + Id + '/versions/v0006.json')) > 0);
+      Check(IsRight, 'studio: a version file session.json does not list is' +
+        ' replaced by the next version, not a lasting refusal');
+      PlantSession('20260101-000000-aaa1', 'not json');
+      PlantSession('20260101-000000-aaa2', '{"format": 1, "id":' +
+        ' "20260101-000000-aaa2", "created": "x", "preset": null, "title": "t",' +
+        ' "current": 9, "versions": [], "redo": [], "revision": 1}');
+      PlantSession('20260101-000000-aaa3', '{"format": 1, "id":' +
+        ' "20260101-000000-aaa3", "created": "x", "preset": null, "title": "t",' +
+        ' "current": 1, "versions": [{"number": 1e30, "parent": null,' +
+        ' "origin": "text", "label": "l", "created": "x", "starred": false}],' +
+        ' "redo": [], "revision": 1}');
+      ErrorCodes := Server.Refusal(csStudio + 'open',
+        '{"session": "20260101-000000-aaa1"}') + ', ' + Server.Refusal(csStudio +
+        'open', '{"session": "20260101-000000-aaa2"}') + ', ' + Server.Refusal(
+        csStudio + 'text', '{"session": "20260101-000000-aaa3", "text": ' +
+        Quoted(csStudioScore) + '}') + ', ' + Server.Refusal(csStudio + 'load',
+        '{"preset": "calm", "title": "' + StringOfChar('t', 121) + '"}');
+      Check(ErrorCodes = '500 session_unreadable, 500 session_unreadable, 500' +
+        ' session_unreadable, 400 title_invalid', 'studio: a session.json that' +
+        ' is not JSON, one whose current names no version and one with a version' +
+        ' number out of range are unreadable; a title of 121 characters is' +
+        ' refused: ' + ErrorCodes);
+      // Task S10: the outline, the edit operations and the patch catalogue.
+      Reply := Post('load', '{"preset": "momentum"}');
+      EditId := '';
+      if SessionOf(Reply) <> nil then EditId := SessionOf(Reply).Get('id', '');
+      IsRight := (Reply <> nil) and (Reply.Find('score') is TJSONObject) and
+        (Reply.Objects['score'].Find('outline') is TJSONObject);
+      if IsRight then
+        with Reply.Objects['score'].Objects['outline'] do
+          IsRight := (Arrays['sections'].Count = 2) and (Arrays['tracks'].Count = 7) and
+            (Objects['progression'].Arrays['chords'].Objects[0].Get('numeral', '') =
+            'i(add9)') and (Arrays['sections'].Objects[1].Get('first_bar', 0) = 23) and
+            (Get('steps_per_bar', 0) = 16);
+      Check(IsRight, 'studio: the momentum template''s score has its outline (2' +
+        ' sections, 7 tracks, first chord i(add9), the turn from bar 23)');
+      Reply := Post('validate', '{"text": ' + Quoted(csStudioScore) + '}');
+      Check((Reply <> nil) and (Reply.Find('outline') is TJSONObject) and
+        (Reply.Objects['outline'].Arrays['tracks'].Objects[0].Get('steps', '') =
+        'x... x... x... x...'), 'studio: validate answers the outline');
+      Reply := Get('patches');
+      IsRight := (Reply <> nil) and (Reply.Find('instruments') is TJSONArray) and
+        (Reply.Arrays['instruments'].Count = 44) and
+        (Reply.Arrays['effects'].Count > 0) and
+        (Reply.Arrays['instruments'].Objects[0].Get('group', '') = 'drums');
+      if IsRight then
+        for ItemPos := 0 to 43 do
+          with Reply.Arrays['instruments'].Objects[ItemPos] do
+            if Get('name', '') = 'pad' then
+              IsRight := IsRight and (Objects['settings'].Objects['tone'].Get('unit',
+                '') = 'Hz') and (Objects['settings'].Objects['tone'].Get('scale',
+                '') = 'log');
+      Check(IsRight, 'studio: GET patches lists the 44 instruments (drums first)' +
+        ' and the effects; pad''s tone is in Hz on a log slider');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tempo", "value": 100}]}');
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 2) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[1].Get('origin', '') = 'edit') and
+        (Session.Arrays['versions'].Objects[1].Get('label', '') = 'tempo 100') and
+        (Session.Arrays['versions'].Objects[1].Get('parent', 0) = 1) and
+        (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 100) and
+        (Pos('"tempo": 100,', FileBytes(SessionsDir + '/' + EditId +
+        '/versions/v0002.json')) > 0);
+      Check(IsRight, 'studio: edit set tempo is version 2 (origin edit, parent 1,' +
+        ' label "tempo 100"), written with the score''s layout');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op":' +
+        ' "add_track", "instrument": "hat"}, {"op": "delete_track", "name": "riser"},' +
+        ' {"op": "rename_section", "name": "turn", "to": "ending"}, {"op":' +
+        ' "add_section", "after": 0, "name": "bridge", "bars": 2}, {"op":' +
+        ' "remove_section", "name": "bridge"}]}');
+      IsRight := (CurrentOf(Reply) = 3) and (Reply.Find('labels') is TJSONArray) and
+        (Reply.Arrays['labels'].Count = 5) and
+        (Reply.Arrays['labels'].Strings[0] = '+ track hat_2 (hat)');
+      if IsRight then
+        with Reply.Objects['score'].Objects['outline'] do
+          IsRight := (Arrays['tracks'].Count = 7) and
+            (Arrays['sections'].Objects[1].Get('name', '') = 'ending') and
+            (Arrays['sections'].Count = 2);
+      Check(IsRight, 'studio: edit adds and deletes a track, renames, adds and' +
+        ' removes a section in one version (v3, five labels)');
+      Reply := Post('edit', '{"session": "' + EditId + '", "label": "brighter",' +
+        ' "ops": [{"op": "change_instrument", "track": "ostinato", "instrument":' +
+        ' "bell"}, {"op": "play_mode", "track": "pad", "mode": "steps"}, {"op":' +
+        ' "section_plays", "track": "kick", "section": "ending", "plays": false}]}');
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 4) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[3].Get('label', '') = 'brighter') and
+        (Reply.Find('edit_notes') is TJSONArray) and
+        (Reply.Arrays['edit_notes'].Strings[0] = 'keeps tone, ring');
+      Check(IsRight, 'studio: edit changes an instrument (its notes answered), a' +
+        ' play mode and where a track plays, named by the label given');
+      Reply := Post('edit', '{"session": "' + EditId + '", "dry_run": true, "ops":' +
+        ' [{"op": "set", "path": "tempo", "value": 90}]}');
+      IsRight := (Reply <> nil) and Reply.Get('ok', false) and
+        (Pos('"tempo": 90,', Reply.Get('text', '')) > 0) and
+        (Reply.Objects['outline'].Get('tempo', 0) = 90) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0005.json');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tempo", "value": 400}]}');
+      IsRight := IsRight and (Reply <> nil) and not Reply.Get('ok', true) and
+        (Pos('"place" : "tempo"', Reply.Arrays['problems'].AsJSON) > 0) and
+        (Reply.Find('outline').JSONType = jtNull) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0005.json');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tracks.kick.volume", "value": 100000000000000000000}]}');
+      IsRight := IsRight and (Reply <> nil) and not Reply.Get('ok', true) and
+        (Pos('100000000000000000000 is out of range', Reply.Arrays['problems'].AsJSON) > 0);
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tempo", "value": 100}]}');
+      IsRight := IsRight and (Reply <> nil) and Reply.Get('unchanged', false) and
+        (CurrentOf(Reply) = 4);
+      Check(IsRight, 'studio: a dry run answers the text and outline and writes' +
+        ' nothing; a result with problems answers them and writes nothing (a' +
+        ' number beyond 64 bits keeps its digits); the same score is unchanged');
+      Reply := Post('edit', '{"session": "' + EditId + '", "version": 2, "ops":' +
+        ' [{"op": "set", "path": "tempo", "value": 110}]}');
+      Session := SessionOf(Reply);
+      Check((CurrentOf(Reply) = 5) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[4].Get('parent', 0) = 2) and
+        (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 110) and
+        (Pos('"tempo": 110,', FileBytes(SessionsDir + '/' + EditId +
+        '/versions/v0005.json')) > 0), 'studio: edit of version 2 while 4 is' +
+        ' current makes version 5, a child of 2, and current');
+      ErrorCodes := Server.Refusal(csStudio + 'edit', '{"session": "' + EditId +
+        '", "ops": [{"op": "delete", "path": "tracks.nope"}]}') + ', ' +
+        Server.Refusal(csStudio + 'edit', '{"session": "' + EditId +
+        '", "ops": {"op": "set"}}') + ', ' + Server.Refusal(csStudio + 'edit',
+        '{"session": "' + EditId + '", "ops": []}') + ', ' + Server.Refusal(
+        csStudio + 'edit', '{"session": "' + EditId + '", "ops": [{"op":' +
+        ' "change_instrument", "track": "pad", "instrument": "bel"}]}');
+      Body := '';
+      for ItemPos := 0 to csSynthMaxEditOps do
+        Body := Body + ', {"op": "set", "path": "tempo", "value": 100}';
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'edit',
+        '{"session": "' + EditId + '", "ops": [' + Copy(Body, 3, MaxInt) + ']}');
+      Check(ErrorCodes = '400 edit_refused, 400 ops_invalid, 400 ops_invalid, 400' +
+        ' edit_refused, 400 ops_invalid', 'studio: edit refuses a path with nothing' +
+        ' there, ops that are not a list or an empty list, an unknown instrument,' +
+        ' 1001 ops: ' + ErrorCodes);
+      // Task S12: a muted mix whose stems are no longer kept is a task on the lane that
+      // renders them; its WAV equals the mix made at once from kept stems.
+      Reply := Post('load', '{"text": ' + Quoted(StringReplace(csStudioScore, '}}}',
+        '}, "kick2": {"instrument": "kick", "steps": "..x. ..x. ..x. ..x."}}}', [])) + '}');
+      Session := SessionOf(Reply);
+      SecondId := '';
+      if Session <> nil then SecondId := Session.Get('id', '');
+      Reply := Post('render', '{"session": "' + SecondId + '"}');
+      JobId := RenderJobId(Reply);
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('render', '{"session": "' + SecondId + '", "mute": ["kick2"]}');
+      IsRight := IsDone and (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('timing') is TJSONObject) and (Reply.Find('output') is TJSONObject);
+      Url := '';
+      Body := '';
+      if IsRight then
+      begin
+        Url := Reply.Get('url', '');
+        Body := Server.Call('GET', Url, '');
+        // The mix file away and every stem dropped, as after a restart.
+        IsRight := DeleteFile(ExtractFilePath(Server.Store.ItemFileName(
+          csWebUISynthRenderKind, Reply.Objects['output'].Get('id', ''), 'wav')) +
+          Copy(Url, LastDelimiter('/', Url) + 1, MaxInt));
+        StudioFeature.Stems.MakeRoom(StudioFeature.Stems.Budget, nil);
+      end;
+      Reply := Post('render', '{"session": "' + SecondId + '", "mute": ["kick2"]}');
+      JobId := RenderJobId(Reply);
+      IsDone := IsRight and (JobId > 0) and not Reply.Get('cached', true) and
+        Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('render', '{"session": "' + SecondId + '", "mute": ["kick2"]}');
+      Check(IsDone and (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Get('url', '') = Url) and (Copy(Body, 1, 4) = 'RIFF') and
+        (Server.Call('GET', Url, '') = Body), 'studio: with the stems gone a muted' +
+        ' render is a task that renders them; its listening mix equals the one' +
+        ' made from kept stems');
+      // Task S13: the check of a version as a task, kept; its advice applied as a version.
+      Reply := Post('load', '{"text": ' + Quoted(csHarshScore) + '}');
+      Session := SessionOf(Reply);
+      ThirdId := '';
+      if Session <> nil then ThirdId := Session.Get('id', '');
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Get('status', '') = 'pending') and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      CheckKey := '';
+      EditId := '';
+      HighsDb := 0;
+      IsRight := IsDone and (Reply <> nil) and (Reply.Get('status', '') = 'done') and
+        (Reply.Get('version', 0) = 1) and (Reply.Find('spectrogram') is TJSONObject) and
+        (Reply.Find('findings') is TJSONArray) and (Reply.Find('facts') is TJSONObject);
+      if IsRight then
+      begin
+        CheckKey := Reply.Get('key', '');
+        HighsDb := Reply.Objects['facts'].Get('highs_db', 0.0);
+        for ItemPos := 0 to Reply.Arrays['findings'].Count - 1 do
+          with Reply.Arrays['findings'].Objects[ItemPos] do
+            if (Get('topic', '') = 'highs') and (Find('edits') is TJSONArray) and
+              (Arrays['edits'].Count > 0) and (Arrays['edits'].Objects[0].Get('label', '') =
+              'master lowpass down to 6000 Hz') then
+              EditId := Arrays['edits'].Objects[0].Get('id', '');
+        Body := IntToStr(Reply.Objects['spectrogram'].Get('rows', 0) *
+          Reply.Objects['spectrogram'].Get('columns', 0));
+        Reply := Get('spectrogram?session=' + ThirdId + '&key=' + CheckKey);
+        IsRight := (EditId <> '') and (Reply <> nil) and (Length(Reply.Get('levels', '')) =
+          4 * ((StrToInt(Body) + 2) div 3));
+      end;
+      Check(IsRight, 'studio: check of v1 is a task, then answered kept: the highs' +
+        ' finding carries the edit "master lowpass down to 6000 Hz"; spectrogram' +
+        ' gives rows x columns levels');
+      Reply := Post('check/apply', '{"session": "' + ThirdId + '", "version": 1,' +
+        ' "key": "' + CheckKey + '", "edit": "' + EditId + '"}');
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 2) and (Session <> nil) and
+        (Session.Arrays['versions'].Count = 2) and
+        (Session.Arrays['versions'].Objects[1].Get('origin', '') = 'check') and
+        (Session.Arrays['versions'].Objects[1].Get('label', '') =
+        'check: master lowpass down to 6000 Hz') and
+        (Pos('"lowpass": 6000', Reply.Objects['score'].Get('text', '')) > 0);
+      ErrorCodes := Server.Refusal(csStudio + 'check/apply', '{"session": "' + ThirdId +
+        '", "version": 2, "key": "' + CheckKey + '", "edit": "' + EditId + '"}');
+      Check(IsRight and (ErrorCodes = '409 check_stale'), 'studio: check/apply makes v2' +
+        ' (origin check, label "check: master lowpass down to 6000 Hz", master lowpass' +
+        ' 6000); the same advice on v2 is 409 check_stale: ' + ErrorCodes);
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      IsRight := IsDone and (Reply <> nil) and (Reply.Get('version', 0) = 2) and
+        (Reply.Find('facts') is TJSONObject) and (Reply.Find('findings') is TJSONArray) and
+        (Reply.Objects['facts'].Get('highs_db', 0.0) < HighsDb - 1);
+      if IsRight then
+        for ItemPos := 0 to Reply.Arrays['findings'].Count - 1 do
+          with Reply.Arrays['findings'].Objects[ItemPos] do
+            if (Get('topic', '') = 'highs') and (Pos('master', Arrays['fixes'].AsJSON) > 0) then
+              IsRight := false;
+      Check(IsRight, 'studio: the check of v2 shows what the advice did: the highs' +
+        ' more than 1 dB lower, no master lowpass advice');
+      // Task S14: exports of a rendered version (the second session's v1, a 4 s loop); the
+      // score file first, so that it is the session's first save (no exports folder yet).
+      Reply := Post('export', '{"session": "' + SecondId + '", "format": "json"}');
+      Reindented := '';
+      if Reply <> nil then Reindented := Server.Call('GET', Reply.Get('url', ''), '');
+      IsRight := (Reply <> nil) and (Reply.Get('name', '') = 'untitled-v1.json') and
+        (Pos('"kick2"', Reindented) > 0);
+      Reply := Post('export', '{"session": "' + SecondId + '", "format": "wav", "length":' +
+        ' "loops", "count": 3, "level": "listening"}');
+      Body := '';
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('samples', 0) = 3 * 192000) and
+        (Reply.Get('name', '') = 'untitled-v1-3loops-listening.wav') and
+        (Reply.Get('true_peak', 0.0) <= -1.0);
+      if IsRight then Body := Server.Call('GET', Reply.Get('url', ''), '');
+      IsRight := IsRight and (Server.Code = 200) and (Copy(Body, 1, 4) = 'RIFF') and
+        (Length(Body) = 44 + 3 * 192000 * 4) and (LEtoN(PLongWord(@Body[41])^) = 3 * 192000 * 4);
+      ErrorCodes := Server.Refusal(csStudio + 'export', '{"session": "' + SecondId +
+        '", "format": "wav", "length": "loops", "count": 65}') + ', ' +
+        Server.Refusal(csStudio + 'export', '{"session": "' + SecondId + '", "format": "yaml"}') +
+        ', ' + Server.Refusal(csStudio + 'export', '{"session": "' + SecondId +
+        '", "format": "mp3"}') + ', ' + Server.Refusal(csStudio + 'export', '{"session": "' +
+        ThirdId + '", "format": "wav"}');
+      Check(IsRight and (ErrorCodes = '400 export_refused, 400 format_invalid, 409' +
+        ' ffmpeg_missing, 409 render_missing'), 'studio: the score file, the session''s first save, is the' +
+        ' version''s text; export of 3 loops at the listening level is a WAV of 3 passes (header' +
+        ' and length), true peak at most -1 dBTP; refused: 65 loops, yaml, MP3 without ffmpeg, no render: ' +
+        ErrorCodes);
+      // Task S15: listening notes pinned, edited, followed across a version, deleted.
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      EditId := '';
+      if Session <> nil then EditId := Session.Get('id', '');
+      Reply := Post('notes', '{"session": "' + EditId + '", "seconds": 2.5, "text": "  this ' +
+        '  part drags "}');
+      IsRight := (Reply <> nil) and (Reply.Get('note', '') = 'n1') and
+        (Reply.Arrays['notes'].Count = 1) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'this part drags') and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('bar', 0) = 2) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('beat', 0) = 2) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('section', '') = 'b') and
+        (Pos('"id" : "n1"', FileBytes(SessionsDir + '/' + EditId + '/notes.json')) > 0) and
+        not FileExists(SessionsDir + '/' + EditId + '/notes.json.part');
+      Reply := Post('notes/update', '{"session": "' + EditId + '", "id": "n1", "text":' +
+        ' "love this bell", "status": "resolved"}');
+      IsRight := IsRight and (Reply <> nil) and
+        (Reply.Arrays['notes'].Objects[0].Get('text', '') = 'love this bell') and
+        (Reply.Arrays['notes'].Objects[0].Get('status', '') = 'resolved');
+      Reply := Post('text', '{"session": "' + EditId + '", "text": ' + Quoted(StringReplace(
+        csStudioScore, '"name": "a", "bars": 1', '"name": "a", "bars": 2', [])) + '}');
+      IsRight := IsRight and (CurrentOf(Reply) = 2) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('bar', 0) = 3) and
+        (Reply.Arrays['notes'].Objects[0].Objects['at'].Get('moved', '') =
+        'was bar 2 on v1; the sections before it changed length');
+      Reply := Post('notes/update', '{"session": "' + EditId + '", "id": "n1", "delete": true}');
+      Check(IsRight and (Reply <> nil) and (Reply.Arrays['notes'].Count = 0), 'studio: a note' +
+        ' pinned at 2.5 s is bar 2, beat 2 of b in notes.json; its words and status change;' +
+        ' with a 2-bar a it is bar 3 ("was bar 2 on v1; ..."); deleted');
+      Body := '';
+      for ItemPos := 1 to csSynthStudioNoteMaxChars + 1 do Body := Body + 'x';
+      ErrorCodes := Server.Refusal(csStudio + 'notes', '{"session": "' + EditId +
+        '", "seconds": 1, "text": "   "}') + ', ' + Server.Refusal(csStudio + 'notes',
+        '{"session": "' + EditId + '", "seconds": 1, "text": "' + Body + '"}') + ', ' +
+        Server.Refusal(csStudio + 'notes', '{"session": "' + EditId + '", "seconds": "x",' +
+        ' "text": "a"}') + ', ' + Server.Refusal(csStudio + 'notes', '{"session": "' +
+        EditId + '", "text": "a"}') + ', ' + Server.Refusal(csStudio + 'notes/update',
+        '{"session": "' + EditId + '", "id": "n1", "text": "a"}') + ', ' +
+        Server.Refusal(csStudio + 'notes/update', '{"session": "' + EditId + '", "id": "n1",' +
+        ' "status": "done"}');
+      Check(ErrorCodes = '400 note_invalid, 400 note_invalid, 400 seconds_invalid, 400' +
+        ' seconds_missing, 404 note_unknown, 400 status_invalid', 'studio: notes refuse empty' +
+        ' words, 501 characters, seconds not a number or missing, an unknown note, an unknown' +
+        ' status: ' + ErrorCodes);
+      ErrorCodes := Server.Refusal(csStudio + 'notes/update', '{"session": "' + EditId +
+        '", "id": "n1", "delete": "yes"}') + ', ' + Server.Refusal(csStudio + 'notes/update',
+        '{"session": "' + EditId + '", "id": "n1"}');
+      Check(ErrorCodes = '400 delete_invalid, 400 note_change_missing', 'studio: notes/update' +
+        ' refuses "delete" that is not true or false, and no change at all: ' + ErrorCodes);
+      SaveTextFile(SessionsDir + '/' + EditId + '/notes.json', '{broken');
+      Reply := Post('open', '{"session": "' + EditId + '"}');
+      ErrorCodes := Server.Refusal(csStudio + 'notes', '{"session": "' + EditId +
+        '", "seconds": 1, "text": "a"}');
+      Check((CurrentOf(Reply) = 2) and (Reply.Arrays['notes'].Count = 0) and
+        (Pos('notes.json', Reply.Get('notes_problem', '')) > 0) and
+        (ErrorCodes = '500 notes_unreadable'), 'studio: a broken notes.json leaves the session' +
+        ' open with no notes and "notes_problem"; adding a note is 500 notes_unreadable: ' + ErrorCodes);
+      // Task S16: Ask an agent without a provider: the hand-off, a pasted reply as a proposal,
+      // keep, discard, refusals, and the proposals Synth propose leaves in the inbox.
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      AgentId := '';
+      if Session <> nil then AgentId := Session.Get('id', '');
+      Post('notes', '{"session": "' + AgentId + '", "seconds": 0.5, "text": "too fast"}');
+      ErrorCodes := Server.Refusal(csStudio + 'proposal/paste', '{"session": "' + AgentId +
+        '", "reply": "x"}');
+      Reply := Post('ask', '{"session": "' + AgentId + '"}');
+      IsRight := (Reply <> nil) and (Reply.Find('request') is TJSONObject) and
+        (Reply.Objects['request'].Find('score') = nil) and
+        (Reply.Objects['request'].Arrays['notes'].Count = 1) and
+        (Reply.Objects['request'].Get('base', 0) = 1) and
+        (Pos('- n1: bar 1, beat 2, in the a (0.5 s): "too fast"', Reply.Get('prompt', '')) > 0) and
+        (Pos('```json', Reply.Get('prompt', '')) > 0) and
+        FileExists(SessionsDir + '/' + AgentId + '/request.json');
+      if IsRight then Body := Reply.Objects['request'].Get('id', '');
+      Reply := Get('ask?session=' + AgentId);
+      IsRight := IsRight and (Reply <> nil) and (Reply.Objects['request'].Get('id', '') = Body);
+      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "reply": ' + Quoted(
+        'summary: slower'#10'```json'#10'[{"op": "set", "path": "tempo", "value": 100}]'#10'```'#10 +
+        'n1: slower now'#10) + '}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('proposal', '') = 'p1') and
+        (CurrentOf(Reply) = 1) and (Reply.Arrays['proposals'].Count = 1) and
+        (Reply.Arrays['proposals'].Objects[0].Get('status', '') = 'pending') and
+        (Reply.Arrays['proposals'].Objects[0].Get('version', 0) = 2) and
+        (Reply.Arrays['proposals'].Objects[0].Get('request', '') = Body) and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('origin', '') = 'agent') and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('label', '') = 'agent: slower') and
+        (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Count = 1) and
+        (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Objects[0].Get('text', '') = 'slower now') and
+        (Pos('"tempo": 100', FileBytes(SessionsDir + '/' + AgentId + '/versions/v0002.json')) > 0);
+      Check(IsRight and (ErrorCodes = '400 ask_first'), 'studio: paste before a hand-off is 400' +
+        ' ask_first; ask writes request.json (its prompt names n1 at bar 1, beat 2, the score in a' +
+        ' json block; GET ask gives it again); a pasted reply with an edit is v2 (origin agent, "agent:' +
+        ' slower"), a proposal that is not current, its line on n1: ' + ErrorCodes);
+      Reply := Post('proposal/decide', '{"session": "' + AgentId + '", "id": "p1", "keep": true}');
+      IsRight := (Reply <> nil) and (CurrentOf(Reply) = 2) and
+        (Reply.Arrays['proposals'].Objects[0].Get('status', '') = 'kept') and
+        (Reply.Arrays['notes'].Objects[0].Get('status', '') = 'resolved') and
+        (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Objects[0].Get('status', '') = 'kept');
+      Reply := Post('undo', '{"session": "' + AgentId + '"}');
+      IsRight := IsRight and (CurrentOf(Reply) = 1);
+      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "reply": ' + Quoted(
+        '```json'#10'{"op": "set", "path": "tempo", "value": 90}'#10'```') + '}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('proposal', '') = 'p2') and (CurrentOf(Reply) = 1);
+      Reply := Post('proposal/decide', '{"session": "' + AgentId + '", "id": "p2", "keep": false}');
+      IsRight := IsRight and (Reply <> nil) and (CurrentOf(Reply) = 1) and
+        (Reply.Arrays['proposals'].Objects[1].Get('status', '') = 'discarded') and
+        (SessionOf(Reply).Arrays['versions'].Count = 3) and
+        (SessionOf(Reply).Arrays['versions'].Objects[2].Get('label', '') =
+        'discarded '#$C2#$B7' agent: changes for the notes');
+      Check(IsRight, 'studio: keep makes the proposal current (n1 resolved, its line kept) and undo' +
+        ' goes back; a second proposal discarded stays in the list as "discarded · agent: ..."');
+      ErrorCodes := Server.Refusal(csStudio + 'proposal/paste', '{"session": "' + AgentId +
+        '", "reply": "no score here"}') + ', ' + Server.Refusal(csStudio + 'proposal/paste',
+        '{"session": "' + AgentId + '", "reply": ' + Quoted('```json'#10 + StringOfChar('x', 200001) +
+        #10'```') + '}') + ', ' + Server.Refusal(csStudio + 'proposal/paste', '{"session": "' +
+        AgentId + '", "reply": ' + Quoted('```json'#10'[{"op": "delete", "path": "tracks.nothing"}]' +
+        #10'```') + '}') + ', ' + Server.Refusal(csStudio + 'proposal/paste', '{"session": "' +
+        AgentId + '", "reply": ' + Quoted('```json'#10 + StringReplace(csStudioScore, '"tempo": 120',
+        '"tempo": 400', []) + #10'```') + '}') + ', ' + Server.Refusal(csStudio + 'proposal/paste',
+        '{"session": "' + AgentId + '", "reply": ' + Quoted('```json'#10 + csStudioScore + #10'```') +
+        '}') + ', ' + Server.Refusal(csStudio + 'proposal/decide', '{"session": "' + AgentId +
+        '", "id": "p1", "keep": false}') + ', ' + Server.Refusal(csStudio + 'proposal/decide',
+        '{"session": "' + AgentId + '", "id": "p9", "keep": true}') + ', ' +
+        Server.Refusal(csStudio + 'proposal/decide', '{"session": "' + AgentId + '", "id": "p2",' +
+        ' "keep": "yes"}');
+      Reply := Get('session?session=' + AgentId);
+      Check((ErrorCodes = '400 reply_no_score, 400 reply_too_large, 400 edit_refused, 400' +
+        ' score_problems, 400 score_unchanged, 400 proposal_decided, 404 proposal_unknown, 400' +
+        ' keep_invalid') and (Reply <> nil) and (Reply.Arrays['proposals'].Count = 2) and
+        (SessionOf(Reply).Arrays['versions'].Count = 3), 'studio: a reply without a score, a score' +
+        ' over 200000 characters, an edit that does not apply, a score with problems, the base''s own' +
+        ' score, a proposal decided twice, an unknown one and "keep" not a boolean are refused,' +
+        ' nothing kept: ' + ErrorCodes);
+      // A keep cut short before proposals.json (p1 pending again, its v2 current): discarding it is refused.
+      Post('current', '{"session": "' + AgentId + '", "version": 2}');
+      Body := FileBytes(SessionsDir + '/' + AgentId + '/proposals.json');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/proposals.json', StringReplace(Body, '"kept"', '"pending"', []));
+      ErrorCodes := Server.Refusal(csStudio + 'proposal/decide', '{"session": "' + AgentId +
+        '", "id": "p1", "keep": false}');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/proposals.json', Body);
+      Reply := Post('current', '{"session": "' + AgentId + '", "version": 1}');
+      Check((ErrorCodes = '409 proposal_current') and (CurrentOf(Reply) = 1) and (Pos('"pending"', Body) = 0),
+        'studio: after a keep cut short by a crash, discarding the proposal whose version is current is 409' +
+        ' proposal_current: ' + ErrorCodes);
+      // Synth propose writes inbox files; the poll turns them into proposals (a broken one too).
+      ForceDirectories(SessionsDir + '/' + AgentId + '/inbox');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120000-abcdef.json',
+        '{"format": 1, "base": 1, "score": ' + Quoted(StringReplace(csStudioScore, '"tempo": 120',
+        '"tempo": 80', [])) + ', "explanations": {"n1": "from the inbox"}, "summary": "via file",' +
+        ' "agent": "tester", "request": null}');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120001-abcdef.json', '{broken');
+      Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      IsRight := (Reply <> nil) and (Reply.Find('made') is TJSONArray) and
+        (Reply.Arrays['made'].Count = 2) and (Reply.Arrays['proposals'].Count = 4) and
+        (Reply.Arrays['proposals'].Objects[2].Get('status', '') = 'pending') and
+        (Reply.Arrays['proposals'].Objects[2].Get('source', '') = 'propose') and
+        (Reply.Arrays['proposals'].Objects[2].Get('agent', '') = 'tester') and
+        (Reply.Arrays['proposals'].Objects[2].Get('version', 0) = 4) and
+        (Reply.Arrays['proposals'].Objects[3].Get('status', '') = 'invalid') and
+        (CurrentOf(Reply) = 1) and
+        not FileExists(SessionsDir + '/' + AgentId + '/inbox/20261216-120000-abcdef.json') and
+        not FileExists(SessionsDir + '/' + AgentId + '/inbox/20261216-120001-abcdef.json');
+      Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      Check(IsRight and (Reply <> nil) and Reply.Get('unchanged', false), 'studio: the poll turns' +
+        ' two inbox files into proposals (v4 from "tester"; the broken file an invalid one), removes' +
+        ' them, and answers unchanged afterwards');
+      // Untrusted inbox files: nested past the JSON depth limit, and a link (to /dev/zero).
+      SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120002-abcdef.json',
+        StringOfChar('[', 200000));
+      {$IFDEF UNIX}
+      fpSymlink(PChar('/dev/zero'), PChar(SessionsDir + '/' + AgentId + '/inbox/20261216-120003-abcdef.json'));
+      {$ENDIF}
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      IsRight := (Reply <> nil) and (Reply.Find('made') is TJSONArray) and
+        (Reply.Arrays['made'].Count = 1) and (Reply.Arrays['proposals'].Count = 5) and
+        (Reply.Arrays['proposals'].Objects[4].Get('status', '') = 'invalid') and
+        (Pos('nests deeper', Reply.Arrays['proposals'].Objects[4].Arrays['problems'].Objects[0].Get(
+        'sentence', '')) > 0) and (CurrentOf(Reply) = 1);
+      {$IFDEF UNIX}
+      IsRight := IsRight and FileExists(SessionsDir + '/' + AgentId + '/inbox/20261216-120003-abcdef.json');
+      {$ENDIF}
+      Body := '0';
+      if Reply <> nil then Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      Check(IsRight and (Reply <> nil) and Reply.Get('unchanged', false), 'studio: an inbox file nested' +
+        ' 200000 levels deep becomes an invalid proposal ("nests deeper") and the session still' +
+        ' answers; a link to /dev/zero in inbox/ is skipped and left alone');
+      VariationChecks;
+      CheckBriefChecks;
+    finally
+      FreeAndNil(Answer);
+      Server.Free;
+      SessionStore.Free;
+      Catalogue.Free;
       RemoveFolderTree(TempRoot);
     end;
   end;
@@ -11022,6 +12862,383 @@ function RunWebUISelfTest(): integer;
 
   // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
   // the real encodes only where the PATH has an ffmpeg with libmp3lame.
+  procedure HubDatasetChecks(const ClientDir: string);
+  var
+    Store: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    FakeHub: TFakeHubThread;
+    Reply, Facts, Source: TJSONObject;
+    Dataset: TWebUIDataset;
+    Picture: TFPMemoryImage;
+    TempRoot, HubURL, Answer, Expected, Id, Folder, Names, State,
+      LongName: string;
+    JobId, CountBefore, NamePos, HubPort: integer;
+    StartTick: QWord;
+    IsSized: boolean;
+    SafeNames: TStringArray;
+
+    // POST look-up of DatasetText (and Config); Facts is the reply's "dataset".
+    procedure LookUp(const DatasetText, Config: string);
+    var
+      Body: string;
+    begin
+      FreeAndNil(Reply);
+      Facts := nil;
+      Body := '{"dataset": "' + DatasetText + '"';
+      if Config <> '' then Body := Body + ', "config": "' + Config + '"';
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIHubLookUpPath, Body + '}'));
+      if (Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('dataset') is TJSONObject) then
+        Facts := Reply.Objects['dataset'];
+    end;
+
+    function JSONText(Data: TJSONData): string;
+    begin
+      if Data = nil then Result := 'nil' else Result := Data.AsJSON;
+    end;
+
+    // "<status> <code>" of a look-up of DatasetText.
+    function LookUpRefusal(const DatasetText: string): string;
+    begin
+      Result := Server.Refusal(csWebUIHubLookUpPath, '{"dataset": "' +
+        DatasetText + '"}');
+    end;
+
+    // The download's job state after it ended (10 s at most), its error in Answer.
+    function DownloadState(const Body: string): string;
+    begin
+      Result := '';
+      Answer := '';
+      JobId := Server.Submit(csWebUIHubDownloadPath, Body);
+      if JobId < 0 then exit;
+      Server.WaitJob(JobId, 'done', 10000);
+      if Server.JobObject <> nil then
+      begin
+        Result := Server.JobObject.Get('state', '');
+        Answer := Server.JobObject.Get('error', '');
+      end;
+    end;
+
+    // The /filter pages the fake viewer served of Dataset (as encoded) whose
+    // address holds Part.
+    function ServedFilterPages(const Dataset, Part: string): integer;
+    var
+      PathPos: integer;
+      Path: string;
+    begin
+      Result := 0;
+      FakeHub.FLock.Enter;
+      try
+        for PathPos := 0 to FakeHub.FServedPaths.Count - 1 do
+        begin
+          Path := FakeHub.FServedPaths[PathPos];
+          if (Pos('/datasets-server.huggingface.co/filter?dataset=' + Dataset +
+            '&', Path) > 0) and (Pos(Part, Path) > 0) then Inc(Result);
+        end;
+      finally
+        FakeHub.FLock.Leave;
+      end;
+    end;
+
+    // "<width>x<height>" of a PNG, '' when it cannot be read.
+    function PictureSize(const FileName: string): string;
+    var
+      Image: TFPMemoryImage;
+    begin
+      Result := '';
+      Image := TFPMemoryImage.Create(1, 1);
+      try
+        try
+          Image.LoadFromFile(FileName);
+          Result := Format('%dx%d', [Image.Width, Image.Height]);
+        except
+          Result := '';
+        end;
+      finally
+        Image.Free;
+      end;
+    end;
+
+    // The dataset id the last job named, '' when none.
+    function JobDatasetId(): string;
+    begin
+      Result := '';
+      if (Server.JobObject <> nil) and
+        (Server.JobObject.FindPath('result.dataset') is TJSONObject) then
+        Result := Server.JobObject.Objects['result'].Objects['dataset'].Get('id', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-hub-datasets-%d', [GetProcessID()]);
+    LongName := StringOfChar('l', 90);
+    RemoveFolderTree(TempRoot);
+    ForceDirectories(TempRoot);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    HubPort := FindFreeLoopbackPort();
+    FakeHub := TFakeHubThread.Create(HubPort);
+    HubURL := Format('http://127.0.0.1:%d', [HubPort]);
+    FakeHub.Start;
+    Server := nil;
+    Reply := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Store.LoadAll(NamePos);
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIHubDatasetsFeature.Create(Store, HubURL));
+      Server.Start('image');
+
+      // A good dataset: the facts the page needs.
+      LookUp('https://huggingface.co/datasets/hubdata/colours/viewer/default/train', '');
+      Check((Facts <> nil) and (Facts.Get('dataset', '') = 'hubdata/Colours') and
+        (Facts.Get('revision', '') = csFakeRevision) and
+        (Facts.Get('licence_tag', '') = 'mit') and
+        (Facts.Get('config', '') = 'default') and
+        (Facts.Get('image_column', '') = 'image') and
+        (Facts.Get('column', '') = 'label') and
+        (Facts.FindPath('parts.training').AsString = 'train') and
+        (Facts.FindPath('parts.held_out').AsString = 'test') and
+        (Facts.Arrays['choices'].Count = 0) and
+        (Facts.Arrays['columns'].Objects[0].Arrays['categories'].AsJSON =
+        '[{ "name" : "red", "training" : 3, "held_out" : 1 }, { "name" :' +
+        ' "blue", "training" : 2, "held_out" : 1 }]') and
+        (Facts.Arrays['columns'].Objects[0].Get('training_pictures', 0) = 5) and
+        (Facts.Arrays['columns'].Objects[0].Get('held_out_pictures', 0) = 2),
+        'hub datasets: the look-up of a viewer address gives the hub''s' +
+        ' spelling, the pinned revision, licence, config, columns, parts and' +
+        ' per-class counts: ' + JSONText(Facts));
+
+      // Refusals with their codes.
+      Answer := LookUpRefusal('hubdata/absent') + ',' +
+        LookUpRefusal('hubdata/script') + ',' + LookUpRefusal('hubdata/noimage') +
+        ',' + LookUpRefusal('hubdata/nolabel') + ',' + LookUpRefusal('hubdata/one') +
+        ',' + LookUpRefusal('hubdata/many') + ',' + LookUpRefusal('hubdata/noviewer') +
+        ',' + LookUpRefusal('hubdata/old') + ',' + LookUpRefusal('hubdata/big') +
+        ',' + LookUpRefusal('hubdata/partial') + ',' +
+        LookUpRefusal('https://huggingface.co/hubdata/colours') + ',' +
+        LookUpRefusal('https://huggingface.co/datasets/hubdata/colours/tree/v1') +
+        ',' + LookUpRefusal('hubdata/foreignprobe') + ',' +
+        Server.Refusal(csWebUIHubLookUpPath, '{"dataset": "hubdata/colours",' +
+        ' "path": "x"}');
+      Expected := '404 dataset_not_found,422 viewer_unavailable,422' +
+        ' no_picture_column,422 no_category_column,422 category_count,422' +
+        ' category_count,422 viewer_unavailable,404 dataset_renamed,422' +
+        ' rows_too_large,422 dataset_partial,400 invalid_dataset,400' +
+        ' revision_not_current,502 hub_error,400 unknown_field';
+      Check(Answer = Expected, 'hub datasets: look-up refusals (not found or' +
+        ' private or gated, a script dataset, no picture column, no class' +
+        ' column, 1 and 1,001 classes, viewer off, renamed, rows too large,' +
+        ' partial, a model address, an old revision, a picture link on another' +
+        ' host, an unknown field): ' + Answer);
+      Answer := Server.Call('POST', csWebUIHubLookUpPath,
+        '{"dataset": "hubdata/old"}') + Server.Call('POST', csWebUIHubLookUpPath,
+        '{"dataset": "hubdata/absent"}') + Server.Call('POST', csWebUIHubLookUpPath,
+        '{"dataset": "hubdata/script"}');
+      Check((Pos('hubdata/old has been renamed on Hugging Face to hubdata/new.',
+        Answer) > 0) and (Pos('hubdata/absent was not found, or it is private or' +
+        ' gated; this program reads only public datasets without a token.',
+        Answer) > 0) and (Pos('Hugging Face cannot show hubdata/script as rows' +
+        ' (ConfigNamesError), so this program cannot read it.', Answer) > 0),
+        'hub datasets: the renamed, not found and script refusals in words, the' +
+        ' new name from the hub''s redirect: ' + Answer);
+
+      // Several configs, several class columns, only a train split.
+      LookUp('hubdata/configs', '');
+      Check((Facts <> nil) and (Facts.Find('config') is TJSONNull) and
+        (Facts.Arrays['configs'].AsJSON = '["a", "b"]') and
+        (Facts.Arrays['choices'].AsJSON = '["config"]') and
+        (Facts.Arrays['columns'].Count = 0), 'hub datasets: with several' +
+        ' configs the look-up lists them and asks for one');
+      LookUp('hubdata/configs', 'a');
+      Check((Facts <> nil) and (Facts.Get('config', '') = 'a') and
+        (Facts.Arrays['choices'].AsJSON = '["column"]') and
+        (Facts.Arrays['columns'].Count = 2) and
+        (Facts.FindPath('parts.held_out').AsString = 'validation') and
+        (Facts.Arrays['columns'].Objects[0].Arrays['categories'].Objects[0].Find(
+        'training') is TJSONNull), 'hub datasets: config a has two class' +
+        ' columns to choose from, validation as the held-out part and no counts');
+      LookUp('hubdata/configs', 'b');
+      Check((Facts <> nil) and (Facts.FindPath('parts.held_out') is TJSONNull) and
+        (Facts.Arrays['choices'].Count = 0), 'hub datasets: config b has only' +
+        ' a train split, so the store makes its own held-out share');
+
+      // Hostile class names become names the store takes.
+      LookUp('hubdata/hostile', '');
+      Names := '';
+      if Facts <> nil then
+        Names := Facts.Arrays['columns'].Objects[0].Arrays['categories'].AsJSON;
+      SafeNames := DatasetCategoryNames(['  ', 'a'#7'b', StringOfChar('x', 150),
+        'dup', 'dup', '../..', 'a'#$E2#$80#$AE'b']);
+      Dataset := Store.CreateDataset('Hostile', SafeNames,
+        csWebUIDatasetSourceHuggingFace, 'hubdata/hostile');
+      Check((Length(SafeNames) = 7) and (SafeNames[0] = 'class 1') and
+        (SafeNames[1] = 'class 2') and (SafeNames[2] = StringOfChar('x', 100)) and
+        (SafeNames[3] = 'dup') and (SafeNames[4] = 'dup (2)') and
+        (SafeNames[5] = '../..') and (SafeNames[6] = 'class 7') and
+        (Pos('"class 1"', Names) > 0) and (Pos('"dup (2)"', Names) > 0) and
+        (Pos('"class 7"', Names) > 0) and (Dataset.Id <> '') and
+        DirectoryExists(Store.PartFolder(Dataset.Id, wdpTraining)),
+        'hub datasets: empty, control-character, too long, repeated and' +
+        ' text-direction class names are made names the store takes; "../.."' +
+        ' stays data: ' + Names);
+      Store.Delete(Dataset.Id);
+
+      // Download refusals before any job.
+      Answer := Server.Refusal(csWebUIHubDownloadPath,
+        '{"dataset": "hubdata/configs"}') + ',' + Server.Refusal(
+        csWebUIHubDownloadPath, '{"dataset": "hubdata/configs", "config": "a"}') +
+        ',' + Server.Refusal(csWebUIHubDownloadPath, '{"dataset":' +
+        ' "hubdata/colours", "training_per_category": 0}') + ',' +
+        Server.Refusal(csWebUIHubDownloadPath, '{"dataset": "hubdata/huge",' +
+        ' "training_per_category": "all"}') + ',' + Server.Refusal(
+        csWebUIHubDownloadPath, '{"dataset": "hubdata/colours", "revision":' +
+        ' "c3c3"}') + ',' + Server.Refusal(csWebUIHubDownloadPath, '{"dataset":' +
+        ' "hubdata/configs", "config": "b", "held_out_per_category": 5}') + ',' +
+        Server.Refusal(csWebUIHubDownloadPath, '{"dataset": "hubdata/configs",' +
+        ' "config": "a", "column": "fine_label", "training_per_category":' +
+        ' "all"}');
+      Check(Answer = '400 config_missing,400 column_missing,400' +
+        ' per_category_invalid,400 too_many_pictures,409 dataset_changed,400' +
+        ' per_category_invalid,400 counts_unknown', 'hub datasets: download' +
+        ' refusals (no config, no column, a cap of 0, over 120,000 pictures, a' +
+        ' changed revision, a held-out cap without a test part, "all" without' +
+        ' counts): ' + Answer);
+
+      // A download into the store.
+      State := DownloadState('{"dataset": "hubdata/colours", "revision": "' +
+        csFakeRevision + '", "training_per_category": 2,' +
+        ' "held_out_per_category": "all", "name": "Colours"}');
+      Answer := State + ' ' + Answer;
+      Id := JobDatasetId();
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath + '/' + Id, ''));
+      Source := nil;
+      if (Reply <> nil) and (Reply.FindPath('dataset.source') is TJSONObject) then
+        Source := TJSONObject(Reply.FindPath('dataset.source'));
+      Folder := Store.PartFolder(Id, wdpTraining) + '000';
+      // Red is 80 x 80 (shrunk), blue 32 x 24 (enlarged): longest side 64.
+      IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '64x64') and
+        (PictureSize(Store.PartFolder(Id, wdpTraining) + '001' + PathDelim +
+        '000001.png') = '64x48');
+      Check((State = 'done') and (Id <> '') and (Source <> nil) and
+        (Reply.FindPath('dataset.state').AsString = 'ready') and
+        (Reply.FindPath('dataset.categories').AsJSON = '[{ "name" : "red",' +
+        ' "folder" : "000", "training" : 2, "held_out" : 1 }, { "name" : "blue",' +
+        ' "folder" : "001", "training" : 2, "held_out" : 1 }]') and
+        (Source.Get('kind', '') = 'huggingface') and
+        (Source.Get('address', '') = 'hubdata/Colours') and
+        (Source.Get('config', '') = 'default') and
+        (Source.Get('column', '') = 'label') and
+        (Source.Get('revision', '') = csFakeRevision) and
+        (Source.Get('training_per_category', 0) = 2) and
+        (Source.Get('held_out_per_category', '') = 'all') and
+        (Source.Get('licence', '') = 'mit') and
+        (FilesIn(Folder, '.png') = '000001.png,000002.png') and
+        (FilesIn(Store.PartFolder(Id, wdpHeldOut) + '001', '.png') = '000003.png')
+        and IsSized and (Server.JobObject.Get('kind', '') = 'dataset_download') and
+        (Server.JobObject.Get('lane', '') = 'download') and
+        (Server.JobObject.Get('title', '') = 'Download Colours') and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.requests').AsInteger = 8) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 0) and
+        (Server.JobObject.FindPath('result.error_code') is TJSONNull),
+        'hub datasets: a download reads one /rows page per part (no /filter),' +
+        ' writes 2 training and 1 test picture per class at a longest side of' +
+        ' 64 (80 x 80 shrunk, 32 x 24 enlarged to 64 x 48), and the source (name, config, column, revision,' +
+        ' caps, licence) in the record (a class numbers its pictures across' +
+        ' both parts): ' + FilesIn(Folder, '.png') + ' ' + FilesIn(
+        Store.PartFolder(Id, wdpHeldOut) + '001', '.png') + ' ' + BoolToStr(
+        IsSized, 'sized', 'not sized') + ' ' + Answer + ' ' + JSONText(Reply) + ' ' +
+        JSONText(Server.JobObject));
+
+      // A split ordered by class: the /rows page holds only red, /filter
+      // tops up blue with a short page.
+      State := DownloadState('{"dataset": "hubdata/sorted",' +
+        ' "training_per_category": 2, "held_out_per_category": 1}');
+      Id := JobDatasetId();
+      Check((State = 'done') and (Server.JobObject <> nil) and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.filter_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 0) and
+        (FilesIn(Store.PartFolder(Id, wdpTraining) + '001', '.png') =
+        '000001.png,000002.png') and (ServedFilterPages('hubdata%2Fsorted',
+        '&length=7') = 1) and (ServedFilterPages('hubdata%2Fsorted',
+        '&length=6') = 1), 'hub datasets: with a split ordered by class, the' +
+        ' class the /rows page missed is topped up by one /filter page per part' +
+        ' asking only for the pictures still wanted + 5 rows: ' + Answer + ' ' +
+        JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      // A long hub name: the suggested and default dataset name are cut to 80.
+      LookUp('hubdata/' + LongName, '');
+      State := DownloadState('{"dataset": "hubdata/' + LongName + '",' +
+        ' "training_per_category": 1}');
+      Id := JobDatasetId();
+      Check((Facts <> nil) and (Facts.Get('suggested_name', '') =
+        StringOfChar('l', 80)) and (State = 'done') and (Server.JobObject <> nil)
+        and (Server.JobObject.FindPath('result.dataset.name').AsString =
+        StringOfChar('l', 80)), 'hub datasets: a 90-character hub name gives an' +
+        ' 80-character suggested and default dataset name: ' + Answer);
+      Store.Delete(Id);
+
+      // Stop removes the partial dataset.
+      CountBefore := Store.Count();
+      JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
+        ' "training_per_category": 10}');
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'never', 30);
+        if (Server.JobObject <> nil) and
+          (Server.JobObject.FindPath('result.pictures_saved') <> nil) and
+          (Server.JobObject.FindPath('result.pictures_saved').AsInteger >= 1) then
+          break;
+      until GetTickCount64() - StartTick > 10000;
+      Id := JobDatasetId();
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 10000);
+      Check((Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'cancelled') and (Id <> '') and
+        (Store.Count() = CountBefore) and not DirectoryExists(
+        Store.DatasetsDir + Id), 'hub datasets: Stop during a download deletes' +
+        ' the dataset it was writing: ' + Id);
+
+      // A revision change, and a picture link on another host, stop the download.
+      CountBefore := Store.Count();
+      State := DownloadState('{"dataset": "hubdata/shifty"}');
+      Answer := State + ' ' + Answer;
+      Id := JobDatasetId();
+      Check((Pos('failed hubdata/shifty changed on Hugging Face since the' +
+        ' look-up; look it up again.', Answer) = 1) and
+        (Server.JobObject.FindPath('result.error_code').AsString =
+        'dataset_changed') and (Store.Count() =
+        CountBefore) and (Id <> '') and not DirectoryExists(Store.DatasetsDir +
+        Id), 'hub datasets: a page of another revision stops the download and' +
+        ' deletes its dataset: ' + Answer);
+      State := DownloadState('{"dataset": "hubdata/foreign"}');
+      Answer := State + ' ' + Answer;
+      Check((Pos('failed Hugging Face gave hubdata/foreign an address outside',
+        Answer) = 1) and (Store.Count() = CountBefore) and
+        (FakeHub.ServedCount('/__url/evil.example/x.jpg') = 0),
+        'hub datasets: a picture link on another host is refused before it is' +
+        ' fetched: ' + Answer);
+    finally
+      FreeAndNil(Reply);
+      Server.Free;
+      FakeHub.Stop;
+      FakeHub.Free;
+      Catalogue.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure FfmpegChecks(const ClientDir: string);
   const
     csHostileText = '"; rm -rf ~; -i http://127.0.0.1:9/x $(id) `id`';
@@ -11515,6 +13732,8 @@ begin
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
+    if ClientDir <> '' then SynthChecks(ClientDir);
+    if ClientDir <> '' then SynthStudioChecks(ClientDir);
     if ClientDir <> '' then FfmpegChecks(ClientDir);
     if ClientDir <> '' then VideoChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
@@ -11525,6 +13744,7 @@ begin
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);
     if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
+    if ClientDir <> '' then HubDatasetChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

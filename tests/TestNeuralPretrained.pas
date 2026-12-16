@@ -40977,7 +40977,7 @@ begin
     // so a plain RandSeed := 42 would continue the stream, not restart it.
     RandSeed := 1;
     Random(2);
-    RandSeed := not cardinal(42);
+    RandSeed := cardinal(not cardinal(42));
     Random(2);
     AssertEquals('RandSeed after seeding with not(42)', 42, int64(RandSeed));
     Pipeline.MakeInitialLatents(128, 64, 42, LatentsB);

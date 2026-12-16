@@ -1,0 +1,117 @@
+{
+  "title": "High Pass",
+  "key": "F# minor",
+  "tempo": 138,
+  "chord_bars": 2,
+  "progression": "VI III VII i",
+  "sections": [
+    {
+      "name": "groove",
+      "bars": 8
+    },
+    {
+      "name": "build",
+      "bars": 8
+    },
+    {
+      "name": "lift",
+      "bars": 8
+    }
+  ],
+  "tracks": {
+    "saws": {
+      "instrument": "supersaw",
+      "play": "chords",
+      "duck": {
+        "to": "kick",
+        "depth": 0.55,
+        "release": 0.13
+      },
+      "lowpass": 900,
+      "sections": {
+        "build": {
+          "lowpass": [
+            [
+              0,
+              900
+            ],
+            [
+              8,
+              3600
+            ]
+          ],
+          "gate": {
+            "steps": "X.xX .xX. X.xX .x-x",
+            "duty": 0.5
+          }
+        },
+        "lift": {
+          "lowpass": 4200,
+          "volume": 2,
+          "width": 1.4
+        }
+      }
+    },
+    "kick": {
+      "instrument": "kick",
+      "steps": "x... x... x... x...",
+      "sections": {
+        "build": {
+          "steps": [
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "x... x... x... x...",
+            "...."
+          ]
+        }
+      }
+    },
+    "bass": {
+      "instrument": "analog_bass",
+      "steps": ".1.1 .1.1 .1.1 .1.1",
+      "settings": {
+        "tone": 900
+      }
+    },
+    "hat": {
+      "instrument": "open_hat",
+      "steps": "..x. ..x. ..x. ..x.",
+      "rest": [
+        "groove"
+      ]
+    },
+    "clap": {
+      "instrument": "clap",
+      "steps": "....x.......x...",
+      "only": [
+        "lift"
+      ]
+    },
+    "arp": {
+      "instrument": "fm_pluck",
+      "steps": "1 5 8 5 1 5 8 5 1 5 8 5 9 8 5 3",
+      "octave": 4,
+      "volume": -6,
+      "echo": {
+        "delay": 0.75,
+        "feedback": 0.35,
+        "repeats": 2
+      },
+      "only": [
+        "lift"
+      ]
+    },
+    "riser": {
+      "instrument": "riser",
+      "only": [
+        "build"
+      ],
+      "steps": ". | . | . | . | x | - | - | -",
+      "volume": 3
+    }
+  }
+}

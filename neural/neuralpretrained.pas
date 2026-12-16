@@ -14793,10 +14793,11 @@ function ReadVaeEncoderConfigFromJSONFile(
 // every weight layer borrows its weights and Reader may be nil.
 function BuildVaeEncoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeEncoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 
 function BuildVaeEncoderFromSafeTensors(const FileName: string;
   out Config: TVaeDecoderConfig; pTrainable: boolean = true;
@@ -79676,7 +79677,7 @@ type
 
 // Returns Layer, switched to inference-only first when pTrainable is false so
 // that attaching it never sizes the backprop buffers.
-function VaeLayerTrainable(Layer: TNNetLayer; pTrainable: boolean): TNNetLayer;
+function InferenceOnlyUnlessTrainable(Layer: TNNetLayer; pTrainable: boolean): TNNetLayer;
 begin
   if not pTrainable then Layer.SetTrainable(false);
   Result := Layer;
@@ -79713,24 +79714,24 @@ var
 begin
   Refs.Shortcut := nil;
   Input := NN.GetLastLayer();
-  Refs.Norm1 := NN.AddLayer( VaeLayerTrainable(Norm1, pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
-  Refs.Conv1 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Refs.Norm1 := NN.AddLayer( InferenceOnlyUnlessTrainable(Norm1, pTrainable) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
+  Refs.Conv1 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     OutCh, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  Refs.Norm2 := NN.AddLayer( VaeLayerTrainable(Norm2, pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
-  Refs.Conv2 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Refs.Norm2 := NN.AddLayer( InferenceOnlyUnlessTrainable(Norm2, pTrainable) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
+  Refs.Conv2 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     OutCh, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
   Branch := NN.GetLastLayer();
   if InCh <> OutCh then
   begin
-    Refs.Shortcut := NN.AddLayerAfter(VaeLayerTrainable(
+    Refs.Shortcut := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
       TNNetConvolutionLinear.Create(OutCh, 1, 0, 1, 0), pTrainable), Input);
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetSum.Create([Branch, Refs.Shortcut]), pTrainable) );
   end
   else
-    NN.AddLayer( VaeLayerTrainable(TNNetSum.Create([Branch, Input]),
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Branch, Input]),
       pTrainable) );
 end;
 
@@ -79739,8 +79740,8 @@ end;
 function AddBottomRightZeroPad(NN: TNNet; Source: TNNetLayer;
   pTrainable: boolean): TNNetLayer;
 begin
-  NN.AddLayerAfter(VaeLayerTrainable(TNNetPadXY.Create(1, 1), pTrainable), Source);
-  Result := NN.AddLayer(VaeLayerTrainable(TNNetCrop.Create(1, 1,
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(TNNetPadXY.Create(1, 1), pTrainable), Source);
+  Result := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetCrop.Create(1, 1,
     Source.Output.SizeX + 1, Source.Output.SizeY + 1), pTrainable));
 end;
 
@@ -79750,7 +79751,7 @@ function AddVaeAsymmetricDownsample(NN: TNNet; OutCh: integer;
   pTrainable: boolean = true): TNNetLayer;
 begin
   AddBottomRightZeroPad(NN, NN.GetLastLayer(), pTrainable);
-  Result := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Result := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     OutCh, 3, {pad=}0, {stride=}2, {bias=}0), pTrainable) );
 end;
 
@@ -79798,12 +79799,12 @@ begin
   ResidualIn := NN.GetLastLayer();
   H := ResidualIn.Output.SizeY;
   W := ResidualIn.Output.SizeX;
-  Refs.Norm := NN.AddLayer( VaeLayerTrainable(Norm, pTrainable) );
+  Refs.Norm := NN.AddLayer( InferenceOnlyUnlessTrainable(Norm, pTrainable) );
   // Flatten the spatial grid row-major to (H*W, 1, C) tokens, exactly the
   // BuildClipVisionTower patch flatten.
-  NN.AddLayer( VaeLayerTrainable(TNNetReshape.Create(H * W, 1, Channels),
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReshape.Create(H * W, 1, Channels),
     pTrainable) );
-  Refs.QKV := NN.AddLayer( VaeLayerTrainable(
+  Refs.QKV := NN.AddLayer( InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(3 * Channels), pTrainable) );
   Refs.AttnOut := NN.AddMultiHeadSelfAttention({Heads=}1, {CausalMask=}false);
   // AddMultiHeadSelfAttention attaches its layers trainable: drop their error
@@ -79815,9 +79816,9 @@ begin
       NN.Layers[LayerPos].SetTrainable(false);
   end;
   // Fold the tokens back to the (W, H, C) grid (SizeX=W, SizeY=H).
-  NN.AddLayer( VaeLayerTrainable(TNNetReshape.Create(W, H, Channels),
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReshape.Create(W, H, Channels),
     pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(
+  NN.AddLayer( InferenceOnlyUnlessTrainable(
     TNNetSum.Create([NN.GetLastLayer(), ResidualIn]), pTrainable) );
 end;
 
@@ -79883,7 +79884,7 @@ begin
     NN.AddLayer( TNNetInput.Create(Config.LatentGrid, LatentGridYOf(Config),
       Config.LatentChannels) );
     // Undo the SD latent scaling, then post_quant_conv (1x1) + conv_in (3x3).
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetMulByConstant.Create(1.0 / Config.ScalingFactor), pTrainable) );
     PostQuant := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.LatentChannels, 1, 0, 1, 0).SetTrainable(pTrainable) );
@@ -79912,7 +79913,7 @@ begin
       if r < Config.NumBlockOut - 1 then
       begin
         // Nearest 2x upsample (TNNetDeMaxPool spacing 0) + 3x3 conv.
-        NN.AddLayer( VaeLayerTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
+        NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
         UpConv[r] := NN.AddLayer(
           TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
       end
@@ -79920,9 +79921,9 @@ begin
         UpConv[r] := nil;
     end;
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> RGB).
-    NormOut := NN.AddLayer( VaeLayerTrainable(
+    NormOut := NN.AddLayer( InferenceOnlyUnlessTrainable(
       CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
@@ -80114,15 +80115,15 @@ var
   Input: TNNetLayer;
 begin
   Input := NN.GetLastLayer();
-  Refs.Conv1 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionReLU.Create(
+  Refs.Conv1 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionReLU.Create(
     Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  Refs.Conv2 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionReLU.Create(
+  Refs.Conv2 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionReLU.Create(
     Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  Refs.Conv3 := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionLinear.Create(
+  Refs.Conv3 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
     Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetSum.Create([Refs.Conv3, Input]),
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Refs.Conv3, Input]),
     pTrainable) );
-  NN.AddLayer( VaeLayerTrainable(TNNetReLU.Create(), pTrainable) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReLU.Create(), pTrainable) );
 end;
 
 function BuildTinyVaeDecoder(Reader: TNNetSafeTensorsReader;
@@ -80152,14 +80153,14 @@ begin
     NN.AddLayer( TNNetInput.Create(Config.LatentWidth, Config.LatentHeight,
       Config.LatentChannels) );
     // tanh((z / scaling + shift) / 3) * 3; the final * 3 is folded into ConvIn.
-    NN.AddLayer( VaeLayerTrainable(TNNetMulByConstant.Create(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetMulByConstant.Create(
       1.0 / (3.0 * Config.ScalingFactor)), pTrainable) );
     if Config.ShiftFactor <> 0 then
-      NN.AddLayer( VaeLayerTrainable(TNNetAddConstant.Create(
+      NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetAddConstant.Create(
         Config.ShiftFactor / 3.0), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(TNNetHyperbolicTangent.Create(),
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetHyperbolicTangent.Create(),
       pTrainable) );
-    ConvIn := NN.AddLayer( VaeLayerTrainable(TNNetConvolutionReLU.Create(
+    ConvIn := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConvolutionReLU.Create(
       Channels, 3, {pad=}1, {stride=}1, {bias=}0), pTrainable) );
     for StagePos := 0 to MaxStagePos do
     begin
@@ -80169,13 +80170,13 @@ begin
         AddTinyVaeBlock(NN, Channels, Blocks[StagePos][BlockPos], pTrainable);
       if StagePos < MaxStagePos then
       begin
-        NN.AddLayer( VaeLayerTrainable(TNNetDeMaxPool.Create(
+        NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeMaxPool.Create(
           Config.UpsampleFactor), pTrainable) );
-        StageConv[StagePos] := NN.AddLayer( VaeLayerTrainable(
+        StageConv[StagePos] := NN.AddLayer( InferenceOnlyUnlessTrainable(
           TNNetConvolutionLinear.Create(Channels, 3, 1, 1, 0), pTrainable) );
       end
       else
-        StageConv[StagePos] := NN.AddLayer( VaeLayerTrainable(
+        StageConv[StagePos] := NN.AddLayer( InferenceOnlyUnlessTrainable(
           TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0),
           pTrainable) );
     end;
@@ -80671,10 +80672,10 @@ end;
 function AddQwenImage21DupUp(NN: TNNet; Source: TNNetLayer; OutCh,
   TemporalFactor: integer; pTrainable: boolean): TNNetLayer;
 begin
-  NN.AddLayerAfter(VaeLayerTrainable(TNNetGatherChannels.Create(
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(TNNetGatherChannels.Create(
     QwenImage21DupUpChannels(Source.Output.Depth, OutCh, TemporalFactor)),
     pTrainable), Source);
-  Result := NN.AddLayer(VaeLayerTrainable(TNNetPixelShuffle.Create(2),
+  Result := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetPixelShuffle.Create(2),
     pTrainable));
 end;
 
@@ -80971,7 +80972,7 @@ begin
   Taps := QwenImage21AvgDownTaps(InCh, OutCh, TemporalFactor, SpatialFactor);
   if (Length(Taps) = 1) and (Taps[0] = 1) then exit(Source);
   Multiplier := OutCh div InCh;
-  Depthwise := NN.AddLayerAfter(VaeLayerTrainable(
+  Depthwise := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
     TNNetDepthwiseConvLinear.Create(Multiplier, SpatialFactor, {pad=}0,
     {stride=}SpatialFactor), pTrainable), Source);
   // A sized net borrows these weights from its BuildWeightOwner.
@@ -81007,7 +81008,7 @@ begin
     for ChannelPos := 0 to MaxChannelPos do
       Channels[ChannelPos] := (ChannelPos mod Multiplier) * InCh +
         ChannelPos div Multiplier;
-    Result := NN.AddLayer(VaeLayerTrainable(TNNetGatherChannels.Create(Channels),
+    Result := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetGatherChannels.Create(Channels),
       pTrainable));
   end;
 end;
@@ -82271,20 +82272,24 @@ type
 // diffusers apply_freeu, then torch.cat: [the first Depth div 2 backbone channels
 // * BackboneScale | the rest | the skip with its low-frequency box * SkipScale].
 procedure AddSDFreeUSkipConcat(NN: TNNet; Backbone, Skip: TNNetLayer;
-  BackboneScale, SkipScale: TNeuralFloat);
+  BackboneScale, SkipScale: TNeuralFloat; pTrainable: boolean);
 var
   BackboneDepth, HalfDepth: integer;
   ScaledHalf, OtherHalf, FilteredSkip: TNNetLayer;
 begin
   BackboneDepth := Backbone.Output.Depth;
   HalfDepth := BackboneDepth div 2;
-  NN.AddLayerAfter(TNNetSplitChannels.Create(0, HalfDepth), Backbone);
-  ScaledHalf := NN.AddLayer(TNNetMulByConstant.Create(BackboneScale));
-  OtherHalf := NN.AddLayerAfter(TNNetSplitChannels.Create(HalfDepth,
-    BackboneDepth - HalfDepth), Backbone);
-  FilteredSkip := NN.AddLayerAfter(TNNetFreeUFourierFilter.Create(SkipScale),
-    Skip);
-  NN.AddLayer(TNNetDeepConcat.Create([ScaledHalf, OtherHalf, FilteredSkip]));
+  NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+    TNNetSplitChannels.Create(0, HalfDepth), pTrainable), Backbone);
+  ScaledHalf := NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetMulByConstant.Create(BackboneScale), pTrainable));
+  OtherHalf := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+    TNNetSplitChannels.Create(HalfDepth, BackboneDepth - HalfDepth),
+    pTrainable), Backbone);
+  FilteredSkip := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+    TNNetFreeUFourierFilter.Create(SkipScale), pTrainable), Skip);
+  NN.AddLayer(InferenceOnlyUnlessTrainable(
+    TNNetDeepConcat.Create([ScaledHalf, OtherHalf, FilteredSkip]), pTrainable));
 end;
 
 // One diffusers ResnetBlock2D with ADDITIVE timestep injection. Same pre-norm
@@ -82302,8 +82307,9 @@ begin
   Refs.GN1 := nil; Refs.Conv1 := nil; Refs.TimeProj := nil; Refs.GN2 := nil;
   Refs.Conv2 := nil; Refs.Shortcut := nil;
   Groups := Config.NormNumGroups;
-  Refs.GN1 := NN.AddLayerAfter( CreateGroupNorm(Groups, SDUNET_RES_EPS), Input );
-  NN.AddLayer( TNNetSiLU.Create() );
+  Refs.GN1 := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(
+    CreateGroupNorm(Groups, SDUNET_RES_EPS), pTrainable), Input );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
   Refs.Conv1 := NN.AddLayer(
     TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
   Conv1Out := NN.GetLastLayer();
@@ -82311,15 +82317,18 @@ begin
   // over the spatial grid -> gamma*h + beta. gamma is loaded as the CONSTANT
   // ones vector (zero weights, bias 1.0) so FiLM reduces to the diffusers
   // ADDITIVE injection h + time_emb_proj(SiLU(temb)); beta = time_emb_proj.
-  TSilu := NN.AddLayerAfter( TNNetSiLU.Create(), TimeCond );
+  TSilu := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable),
+    TimeCond );
   Refs.TimeProj := NN.AddLayer(
     TNNetPointwiseConvLinear.Create(2 * OutCh).SetTrainable(pTrainable) );
   ModVec := Refs.TimeProj;
-  Injected := NN.AddLayer( TNNetFiLM.Create([Conv1Out, ModVec]) );
+  Injected := NN.AddLayer( InferenceOnlyUnlessTrainable(
+    TNNetFiLM.Create([Conv1Out, ModVec]), pTrainable) );
   // continue the main path from the injected hidden state.
-  NN.AddLayerAfter( CreateGroupNorm(Groups, SDUNET_RES_EPS), Injected );
+  NN.AddLayerAfter( InferenceOnlyUnlessTrainable(CreateGroupNorm(Groups, SDUNET_RES_EPS),
+    pTrainable), Injected );
   Refs.GN2 := NN.GetLastLayer();
-  NN.AddLayer( TNNetSiLU.Create() );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
   Refs.Conv2 := NN.AddLayer(
     TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
   Branch := NN.GetLastLayer();
@@ -82327,10 +82336,12 @@ begin
   begin
     Refs.Shortcut := NN.AddLayerAfter(
       [TNNetConvolutionLinear.Create(OutCh, 1, 0, 1, 0).SetTrainable(pTrainable)], Input);
-    NN.AddLayer( TNNetSum.Create([Branch, Refs.Shortcut]) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Branch, Refs.Shortcut]),
+      pTrainable) );
   end
   else
-    NN.AddLayer( TNNetSum.Create([Branch, Input]) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Branch, Input]),
+      pTrainable) );
 end;
 
 procedure LoadSDResnetBlock(Reader: TNNetSafeTensorsReader;
@@ -82374,7 +82385,7 @@ var
   X1, X2, Attn1Out, CrossOut: TNNetLayer;
   HeadOutputs, IPHeadOutputs: array of TNNetLayer;
   QChannels: array of integer;
-  HeadDim, Inner, HeadsM1, HeadDimM1: integer;
+  HeadDim, Inner, HeadsM1, HeadDimM1, LayerPos, MaxLayerPos: integer;
 
   // diffusers Attention of QueryIn over KVSource, plus the IP-Adapter image
   // tokens when KeyTokens is set; returns to_out.0.
@@ -82403,28 +82414,38 @@ var
     begin
       for DimPos := 0 to HeadDimM1 do
         QChannels[DimPos] := HeadPos * HeadDim + DimPos;
-      QSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels), AttnRefs.Q);
-      KSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels), AttnRefs.K);
-      VSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels), AttnRefs.V);
-      KVPack := NN.AddLayer(TNNetDeepConcat.Create([KSlice, VSlice]));
-      HeadOutputs[HeadPos] := NN.AddLayerAfter(
-        TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack), QSlice);
+      QSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.Q);
+      KSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.K);
+      VSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.V);
+      KVPack := NN.AddLayer(InferenceOnlyUnlessTrainable(
+        TNNetDeepConcat.Create([KSlice, VSlice]), pTrainable));
+      HeadOutputs[HeadPos] := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+        TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack),
+        pTrainable), QSlice);
       if KeyTokens <> nil then
       begin
-        KIPSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels),
-          AttnRefs.KIP);
-        VIPSlice := NN.AddLayerAfter(TNNetSplitChannels.Create(QChannels),
-          AttnRefs.VIP);
-        KVPack := NN.AddLayer(TNNetDeepConcat.Create([KIPSlice, VIPSlice]));
-        IPHeadOutputs[HeadPos] := NN.AddLayerAfter(
-          TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack), QSlice);
+        KIPSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+          TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.KIP);
+        VIPSlice := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+          TNNetSplitChannels.Create(QChannels), pTrainable), AttnRefs.VIP);
+        KVPack := NN.AddLayer(InferenceOnlyUnlessTrainable(
+          TNNetDeepConcat.Create([KIPSlice, VIPSlice]), pTrainable));
+        IPHeadOutputs[HeadPos] := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
+          TNNetCrossAttention.Create(HeadDim, {CausalMask=}false, KVPack),
+          pTrainable), QSlice);
       end;
     end;
-    CrossHeads := NN.AddLayer( TNNetDeepConcat.Create(HeadOutputs) );
+    CrossHeads := NN.AddLayer( InferenceOnlyUnlessTrainable(
+      TNNetDeepConcat.Create(HeadOutputs), pTrainable) );
     if KeyTokens <> nil then
     begin
-      NN.AddLayer( TNNetDeepConcat.Create(IPHeadOutputs) );
-      NN.AddLayer( TNNetSum.Create([CrossHeads, NN.GetLastLayer()]) );
+      NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeepConcat.Create(IPHeadOutputs),
+        pTrainable) );
+      NN.AddLayer( InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([CrossHeads, NN.GetLastLayer()]), pTrainable) );
     end;
     AttnRefs.Out := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Channels).SetTrainable(pTrainable) );
@@ -82436,7 +82457,7 @@ var
   begin
     FfProj := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(2 * Inner).SetTrainable(pTrainable) );
-    NN.AddLayer( TNNetGEGLUErf.Create() );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetGEGLUErf.Create(), pTrainable) );
     FfOut := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Channels).SetTrainable(pTrainable) );
   end;
@@ -82452,24 +82473,26 @@ var
     ObjectCount := GLIGENObjects.Output.SizeX;
     FuserRefs.Linear := NN.AddLayerAfter(TNNetPointwiseConvLinear.Create(
       Channels).SetTrainable(pTrainable), GLIGENObjects);
-    NN.AddLayer( TNNetConcat.Create(VisualCount + ObjectCount, 1, Channels,
-      [X, FuserRefs.Linear]) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetConcat.Create(VisualCount + ObjectCount,
+      1, Channels, [X, FuserRefs.Linear]), pTrainable) );
     FuserRefs.LN1 := NN.AddLayer(
       TNNetTokenLayerNorm.Create().SetTrainable(pTrainable) );
     Joint := FuserRefs.LN1;
     // Only the visual queries: the [:n_visual] crop of the attention output.
-    VisualNormed := NN.AddLayerAfter( TNNetCrop.Create(0, 0, VisualCount, 1),
-      Joint );
+    VisualNormed := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(
+      TNNetCrop.Create(0, 0, VisualCount, 1), pTrainable), Joint );
     AddTextAttention(VisualNormed, Joint, nil, nil, FuserRefs.Attn);
     FuserRefs.AttnGate := NN.AddLayer(
       TNNetGatedResidual.Create().SetTrainable(pTrainable) );
-    XAttn := NN.AddLayer( TNNetSum.Create([FuserRefs.AttnGate, X]) );
+    XAttn := NN.AddLayer( InferenceOnlyUnlessTrainable(
+      TNNetSum.Create([FuserRefs.AttnGate, X]), pTrainable) );
     FuserRefs.LN2 := NN.AddLayer(
       TNNetTokenLayerNorm.Create().SetTrainable(pTrainable) );
     AddGEGLUFeedForward(FuserRefs.FfProj, FuserRefs.FfOut);
     FuserRefs.FfGate := NN.AddLayer(
       TNNetGatedResidual.Create().SetTrainable(pTrainable) );
-    Result := NN.AddLayer( TNNetSum.Create([FuserRefs.FfGate, XAttn]) );
+    Result := NN.AddLayer( InferenceOnlyUnlessTrainable(
+      TNNetSum.Create([FuserRefs.FfGate, XAttn]), pTrainable) );
   end;
 
 begin
@@ -82498,8 +82521,18 @@ begin
     NN.AddMultiHeadSelfAttention(Heads, {CausalMask=}false);
     Refs.Self_Out := NN.GetLastLayer();
     Attn1Out := Refs.Self_Out;
+    // AddMultiHeadSelfAttention attaches its layers trainable; inference-only
+    // now, so ReleaseHostOutputs can free their outputs before the next block.
+    if not pTrainable then
+    begin
+      MaxLayerPos := NN.GetLastLayerIdx();
+      for LayerPos := Refs.Self_QKV.LayerIdx + 1 to MaxLayerPos do
+        NN.Layers[LayerPos].SetTrainable(false);
+      NN.ReleaseHostOutputs();
+    end;
   end;
-  X1 := NN.AddLayer( TNNetSum.Create([Attn1Out, Tokens]) );
+  X1 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Attn1Out, Tokens]),
+    pTrainable) );
   Refs.Fuser := Default(TSDGLIGENFuserLayers);
   if GLIGENObjects <> nil then
     X1 := AddGLIGENFuser(X1, Refs.Fuser);
@@ -82509,13 +82542,15 @@ begin
     TNNetTokenLayerNorm.Create().SetTrainable(pTrainable), X1);
   CrossOut := AddTextAttention(Refs.LN2, CrossStates,
     IPKeyTokens, IPValueTokens, Refs.Cross);
-  X2 := NN.AddLayer( TNNetSum.Create([CrossOut, X1]) );
+  X2 := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([CrossOut, X1]),
+    pTrainable) );
 
   // ---- GEGLU feed-forward (pre-norm) ----
   Refs.LN3 := NN.AddLayerAfter(
     TNNetTokenLayerNorm.Create().SetTrainable(pTrainable), X2);
   AddGEGLUFeedForward(Refs.FfProj, Refs.FfOut);
-  Result := NN.AddLayer( TNNetSum.Create([Refs.FfOut, X2]) );
+  Result := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSum.Create([Refs.FfOut, X2]),
+    pTrainable) );
   SetLength(HeadOutputs, 0);
   SetLength(IPHeadOutputs, 0);
   SetLength(QChannels, 0);
@@ -82535,14 +82570,15 @@ begin
   ResidualIn := Input;
   H := ResidualIn.Output.SizeY;
   W := ResidualIn.Output.SizeX;
-  Refs.GN := NN.AddLayerAfter( CreateGroupNorm(Config.NormNumGroups,
-    SDUNET_TR_EPS), Input );
+  Refs.GN := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(CreateGroupNorm(
+    Config.NormNumGroups, SDUNET_TR_EPS), pTrainable), Input );
   // A 1x1 conv is the same per-token map as nn.Linear (use_linear_projection);
   // only the stored tensor shape differs, which LoadSDTransformer2D handles.
   Refs.ProjIn := NN.AddLayer(
     TNNetConvolutionLinear.Create(Channels, 1, 0, 1, 0).SetTrainable(pTrainable) );
   // flatten the spatial grid row-major to (H*W,1,C) tokens.
-  NN.AddLayer( TNNetReshape.Create(H * W, 1, Channels) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetReshape.Create(H * W, 1, Channels),
+    pTrainable) );
   Tokens := NN.GetLastLayer();
   if Depth < 1 then Depth := 1;
   SetLength(Refs.Blocks, Depth);
@@ -82553,10 +82589,12 @@ begin
       IPValueTokens, GLIGENObjects);
 
   // ---- fold tokens back to (W,H,C), proj_out, + residual ----
-  NN.AddLayerAfter( TNNetReshape.Create(W, H, Channels), Tokens );
+  NN.AddLayerAfter( InferenceOnlyUnlessTrainable(TNNetReshape.Create(W, H, Channels),
+    pTrainable), Tokens );
   Refs.ProjOut := NN.AddLayer(
     TNNetConvolutionLinear.Create(Channels, 1, 0, 1, 0).SetTrainable(pTrainable) );
-  NN.AddLayer( TNNetSum.Create([NN.GetLastLayer(), ResidualIn]) );
+  NN.AddLayer( InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([NN.GetLastLayer(), ResidualIn]), pTrainable) );
 end;
 
 // Loads one BasicTransformerBlock's norm1-3, attn1, attn2 (k/v from CrossDim) and
@@ -82720,27 +82758,29 @@ end;
 // only adds controlnet residuals into down_block_res_samples). The control input
 // is appended to CtrlInputs. No-op (returns HLayer) when pWithControl is false.
 function SDUNetSpliceControlSkip(NN: TNNet; HLayer: TNNetLayer;
-  GridX, GridY, Ch: integer; pWithControl: boolean;
+  GridX, GridY, Ch: integer; pWithControl, pTrainable: boolean;
   var CtrlInputs: array of TNNetLayer; var CtrlTop: integer): TNNetLayer;
 var
   Ctrl: TNNetLayer;
 begin
   if not pWithControl then begin Result := HLayer; Exit; end;
-  Ctrl := NN.AddLayer( TNNetInput.Create(GridX, GridY, Ch) );
+  Ctrl := NN.AddLayer( InferenceOnlyUnlessTrainable(
+    TNNetInput.Create(GridX, GridY, Ch), pTrainable) );
   CtrlInputs[CtrlTop] := Ctrl; Inc(CtrlTop);
-  Result := NN.AddLayerAfter( [TNNetSum.Create([HLayer, Ctrl])], HLayer );
+  Result := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+    TNNetSum.Create([HLayer, Ctrl]), pTrainable)], HLayer );
 end;
 
 // T2I-Adapter main-path splice: Sum(HLayer, AdapterInputs[AdapterTop]) -- the
 // hidden state that flows DOWNSTREAM, unlike SDUNetSpliceControlSkip's skip
 // copy. No-op (returns HLayer) when pWithAdapter is false.
 function SDUNetSpliceAdapterMain(NN: TNNet; HLayer: TNNetLayer;
-  pWithAdapter: boolean; const AdapterInputs: array of TNNetLayer;
+  pWithAdapter, pTrainable: boolean; const AdapterInputs: array of TNNetLayer;
   var AdapterTop: integer): TNNetLayer;
 begin
   if not pWithAdapter then begin Result := HLayer; Exit; end;
-  Result := NN.AddLayerAfter( [TNNetSum.Create([HLayer,
-    AdapterInputs[AdapterTop]])], HLayer );
+  Result := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(TNNetSum.Create(
+    [HLayer, AdapterInputs[AdapterTop]]), pTrainable)], HLayer );
   Inc(AdapterTop);
 end;
 
@@ -82951,18 +82991,21 @@ begin
         Config.NumClassEmbeds, Config.TimeEmbedDim, {EncodeZero=}1, 0.02,
         pTrainable) );
     end;
-    TSin := NN.AddLayerAfter( TNNetSinusoidalTimeEmbedding.Create(d0), TInput );
+    TSin := NN.AddLayerAfter( InferenceOnlyUnlessTrainable(
+      TNNetSinusoidalTimeEmbedding.Create(d0), pTrainable), TInput );
     if CondProj <> nil then
-      NN.AddLayer( TNNetSum.Create([TSin, CondProj]) );
+      NN.AddLayer( InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([TSin, CondProj]), pTrainable) );
     TFc0 := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
-    TSilu := NN.AddLayer( TNNetSiLU.Create() );
+    TSilu := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(),
+      pTrainable) );
     TFc2 := NN.AddLayer(
       TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
     TimeCond := TFc2;
     if ClassEmbedding <> nil then
-      TimeCond := NN.AddLayerAfter( [TNNetSum.Create([TFc2, ClassEmbedding])],
-        TFc2 );
+      TimeCond := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([TFc2, ClassEmbedding]), pTrainable)], TFc2 );
 
     // SDXL micro-conditioning (addition_embed_type=="text_time"): an input carries
     // the precomputed add_embeds vector [pooled_text(AdditionEmbedTextDim) |
@@ -82979,12 +83022,13 @@ begin
         TNNetInput.Create(1, 1, Config.AddEmbedsInputDim) );
       AddFc0 := NN.AddLayer(
         TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
-      AddSilu := NN.AddLayer( TNNetSiLU.Create() );
+      AddSilu := NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(),
+        pTrainable) );
       AddFc2 := NN.AddLayer(
         TNNetPointwiseConvLinear.Create(Config.TimeEmbedDim).SetTrainable(pTrainable) );
       // emb = time_emb + aug_emb (FiLM-free additive injection).
-      TimeCond := NN.AddLayerAfter( [TNNetSum.Create([TimeCond, AddFc2])],
-        AddFc2 );
+      TimeCond := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([TimeCond, AddFc2]), pTrainable)], AddFc2 );
     end;
 
     // IP-Adapter image tokens for to_k_ip, then the scaled ones for to_v_ip.
@@ -83030,7 +83074,7 @@ begin
     // conv_in skip (deferred until after the latent/timestep/text inputs so the
     // skip control inputs all sit at TNNetInput index >= 3).
     Skips[SkipTop] := SDUNetSpliceControlSkip(NN, ConvIn, CurGridX, CurGridY,
-      d0, pWithControl, CtrlInputs, CtrlTop);
+      d0, pWithControl, pTrainable, CtrlInputs, CtrlTop);
     SkipCh[SkipTop] := d0;
     SkipGridX[SkipTop] := CurGridX; SkipGridY[SkipTop] := CurGridY;
     Inc(SkipTop);
@@ -83063,9 +83107,9 @@ begin
         // in a plain block after it, in place on the last skip tensor).
         if (j = NumResnetM1) and (Config.DownHasAttn[i] or (i = nM1)) then
           HLayer := SDUNetSpliceAdapterMain(NN, HLayer, pWithAdapter,
-            AdapterInputs, AdapterTop);
+            pTrainable, AdapterInputs, AdapterTop);
         Skips[SkipTop] := SDUNetSpliceControlSkip(NN, HLayer, CurGridX,
-          CurGridY, OutCh, pWithControl, CtrlInputs, CtrlTop);
+          CurGridY, OutCh, pWithControl, pTrainable, CtrlInputs, CtrlTop);
         SkipCh[SkipTop] := OutCh;
         SkipGridX[SkipTop] := CurGridX; SkipGridY[SkipTop] := CurGridY;
         Inc(SkipTop);
@@ -83085,9 +83129,9 @@ begin
         CurGridY := (CurGridY + 1) div 2;
         if not Config.DownHasAttn[i] then
           HLayer := SDUNetSpliceAdapterMain(NN, HLayer, pWithAdapter,
-            AdapterInputs, AdapterTop);
+            pTrainable, AdapterInputs, AdapterTop);
         Skips[SkipTop] := SDUNetSpliceControlSkip(NN, HLayer, CurGridX,
-          CurGridY, OutCh, pWithControl, CtrlInputs, CtrlTop);
+          CurGridY, OutCh, pWithControl, pTrainable, CtrlInputs, CtrlTop);
         SkipCh[SkipTop] := OutCh;
         SkipGridX[SkipTop] := CurGridX; SkipGridY[SkipTop] := CurGridY;
         Inc(SkipTop);
@@ -83112,9 +83156,10 @@ begin
     // mid residual is ADDED into the value flowing into the up blocks.
     if pWithControl then
     begin
-      MidCtrlInput := NN.AddLayer( TNNetInput.Create(CurGridX, CurGridY, MidCh) );
-      HLayer := NN.AddLayerAfter( [TNNetSum.Create([HLayer, MidCtrlInput])],
-        HLayer );
+      MidCtrlInput := NN.AddLayer( InferenceOnlyUnlessTrainable(
+        TNNetInput.Create(CurGridX, CurGridY, MidCh), pTrainable) );
+      HLayer := NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+        TNNetSum.Create([HLayer, MidCtrlInput]), pTrainable)], HLayer );
     end;
 
     // ---- UP blocks ----
@@ -83140,9 +83185,10 @@ begin
         // FreeU acts on the first two up blocks (diffusers resolution_idx 0, 1).
         if Config.UseFreeU and (i <= 1) then
           AddSDFreeUSkipConcat(NN, HLayer, Skips[SkipTop],
-            Config.FreeUBackboneScale[i], Config.FreeUSkipScale[i])
+            Config.FreeUBackboneScale[i], Config.FreeUSkipScale[i], pTrainable)
         else
-          NN.AddLayerAfter( [TNNetDeepConcat.Create([HLayer, Skips[SkipTop]])], HLayer );
+          NN.AddLayerAfter( [InferenceOnlyUnlessTrainable(
+            TNNetDeepConcat.Create([HLayer, Skips[SkipTop]]), pTrainable)], HLayer );
         HLayer := NN.GetLastLayer();
         AddSDResnetBlock(NN, Config, TimeCond, HLayer, ResnetIn + PoppedCh,
           OutCh, pTrainable, UpRes[i][j]);
@@ -83161,11 +83207,11 @@ begin
       begin
         // diffusers upsample_size: nearest 2x, then the next skip's size; for
         // an odd skip side that is the 2x grid minus its last row/column.
-        NN.AddLayer( TNNetDeMaxPool.Create(2) );
+        NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetDeMaxPool.Create(2), pTrainable) );
         if (SkipGridX[SkipTop - 1] <> NN.GetLastLayer().Output.SizeX) or
           (SkipGridY[SkipTop - 1] <> NN.GetLastLayer().Output.SizeY) then
-          NN.AddLayer( TNNetCrop.Create(0, 0, SkipGridX[SkipTop - 1],
-            SkipGridY[SkipTop - 1]) );
+          NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetCrop.Create(0, 0,
+            SkipGridX[SkipTop - 1], SkipGridY[SkipTop - 1]), pTrainable) );
         UpSamp[i] := NN.AddLayer(
           TNNetConvolutionLinear.Create(OutCh, 3, 1, 1, 0).SetTrainable(pTrainable) );
         HLayer := NN.GetLastLayer();
@@ -83175,8 +83221,9 @@ begin
     end;
 
     // ---- OUT ----
-    NormOut := NN.AddLayer( CreateGroupNorm(Config.NormNumGroups, SDUNET_RES_EPS) );
-    NN.AddLayer( TNNetSiLU.Create() );
+    NormOut := NN.AddLayer( InferenceOnlyUnlessTrainable(CreateGroupNorm(
+      Config.NormNumGroups, SDUNET_RES_EPS), pTrainable) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Config.OutChannels, 3, 1, 1, 0).SetTrainable(pTrainable) );
     if not pTrainable then NN.SetTrainable();
@@ -86615,7 +86662,7 @@ end;
 
 function BuildVaeEncoder(Reader: TNNetSafeTensorsReader;
   const Config: TVaeDecoderConfig; pTrainable: boolean = true;
-  pWeightOwner: TNNet = nil): TNNet;
+  pWeightOwner: TNNet = nil; pShareHostOutputs: boolean = false): TNNet;
 var
   NN: TNNet;
   ConvIn, NormOut, ConvOut, QuantConv: TNNetLayer;
@@ -86642,6 +86689,8 @@ begin
   SetLength(DownConv, Config.NumBlockOut);
   NN := TNNet.Create();
   try
+    // Set before the first layer: the build then holds no activations.
+    NN.ShareHostOutputsByLiveness := pShareHostOutputs and not pTrainable;
     NN.BuildWeightOwner := pWeightOwner;
     // ---------------- Architecture ----------------
     NN.AddLayer( TNNetInput.Create(ImgGrid, ImgGridY, Config.OutChannels) );
@@ -86674,18 +86723,18 @@ begin
     AddVaeResnetBlock(NN, Config, TopC, TopC, MidRes2, pTrainable);
     // OUT: conv_norm_out (GroupNorm) -> SiLU -> conv_out (3x3 -> 2*lat) ->
     // quant_conv (1x1).
-    NormOut := NN.AddLayer( VaeLayerTrainable(
+    NormOut := NN.AddLayer( InferenceOnlyUnlessTrainable(
       CreateGroupNorm(Config.NormNumGroups, Config.NormEps), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(TNNetSiLU.Create(), pTrainable) );
+    NN.AddLayer( InferenceOnlyUnlessTrainable(TNNetSiLU.Create(), pTrainable) );
     ConvOut := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 3, 1, 1, 0).SetTrainable(pTrainable) );
     QuantConv := NN.AddLayer(
       TNNetConvolutionLinear.Create(Out2, 1, 0, 1, 0).SetTrainable(pTrainable) );
     // DiagonalGaussianDistribution deterministic latent: take the mean (first
     // LatentChannels channels) and apply the SD scaling_factor.
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetSplitChannels.Create(0, Config.LatentChannels), pTrainable) );
-    NN.AddLayer( VaeLayerTrainable(
+    NN.AddLayer( InferenceOnlyUnlessTrainable(
       TNNetMulByConstant.Create(Config.ScalingFactor), pTrainable) );
     if not pTrainable then NN.SetTrainable();
 
@@ -86736,13 +86785,15 @@ begin
 end;
 
 function BuildVaeEncoderFromSafeTensorsEx(const FileName: string;
-  const Config: TVaeDecoderConfig; pTrainable: boolean = true): TNNet;
+  const Config: TVaeDecoderConfig; pTrainable: boolean = true;
+  pShareHostOutputs: boolean = false): TNNet;
 var
   Reader: TNNetSafeTensorsReader;
 begin
   Reader := CreatePretrainedTensorReader(FileName);
   try
-    Result := BuildVaeEncoder(Reader, Config, pTrainable);
+    Result := BuildVaeEncoder(Reader, Config, pTrainable, nil,
+      pShareHostOutputs);
   finally
     Reader.Free;
   end;
@@ -89733,38 +89784,38 @@ begin
   if Config.Bias then SuppressBias := 0 else SuppressBias := 1;
   Hidden := RestormerHiddenChannels(C, Config.FfnExpansionFactor);
   // --- attention: norm1 -> qkv 1x1 -> 3x3 depthwise -> MDTA -> project_out ---
-  Refs.Norm1 := NN.AddLayerAfter(VaeLayerTrainable(TNNetTokenLayerNorm.Create(
+  Refs.Norm1 := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(TNNetTokenLayerNorm.Create(
     cRestormerNormEps, true, not Config.BiasFreeNorm), pTrainable), Source);
-  Refs.Qkv := NN.AddLayer(VaeLayerTrainable(
+  Refs.Qkv := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(3 * C, SuppressBias), pTrainable));
   // Multiplier 1, pad 1, stride 1; its per-channel bias rides a ChannelBias.
-  Refs.QkvDw := NN.AddLayer(VaeLayerTrainable(
+  Refs.QkvDw := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetDepthwiseConvLinear.Create(1, 3, 1, 1), pTrainable));
   Refs.QkvDwBias := nil;
   if Config.Bias then
-    Refs.QkvDwBias := NN.AddLayer(VaeLayerTrainable(TNNetChannelBias.Create(),
+    Refs.QkvDwBias := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetChannelBias.Create(),
       pTrainable));
-  Refs.Attention := NN.AddLayer(VaeLayerTrainable(
+  Refs.Attention := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetTransposedChannelAttention.Create(Heads), pTrainable));
-  Refs.AttnOut := NN.AddLayer(VaeLayerTrainable(
+  Refs.AttnOut := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(C, SuppressBias), pTrainable));
-  AttnSum := NN.AddLayer(VaeLayerTrainable(
+  AttnSum := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetSum.Create([Refs.AttnOut, Source]), pTrainable));
   // --- GDFN: norm2 -> project_in 1x1 -> 3x3 depthwise -> gate -> project_out ---
-  Refs.Norm2 := NN.AddLayer(VaeLayerTrainable(TNNetTokenLayerNorm.Create(
+  Refs.Norm2 := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetTokenLayerNorm.Create(
     cRestormerNormEps, true, not Config.BiasFreeNorm), pTrainable));
-  Refs.FfnIn := NN.AddLayer(VaeLayerTrainable(
+  Refs.FfnIn := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(2 * Hidden, SuppressBias), pTrainable));
-  Refs.FfnDw := NN.AddLayer(VaeLayerTrainable(
+  Refs.FfnDw := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetDepthwiseConvLinear.Create(1, 3, 1, 1), pTrainable));
   Refs.FfnDwBias := nil;
   if Config.Bias then
-    Refs.FfnDwBias := NN.AddLayer(VaeLayerTrainable(TNNetChannelBias.Create(),
+    Refs.FfnDwBias := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetChannelBias.Create(),
       pTrainable));
-  NN.AddLayer(VaeLayerTrainable(TNNetGEGLUErf.Create(), pTrainable));
-  Refs.FfnOut := NN.AddLayer(VaeLayerTrainable(
+  NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetGEGLUErf.Create(), pTrainable));
+  Refs.FfnOut := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetPointwiseConvLinear.Create(C, SuppressBias), pTrainable));
-  Result := NN.AddLayer(VaeLayerTrainable(
+  Result := NN.AddLayer(InferenceOnlyUnlessTrainable(
     TNNetSum.Create([Refs.FfnOut, AttnSum]), pTrainable));
 end;
 
@@ -89956,7 +90007,7 @@ begin
     InputLayer := NN.AddLayer(TNNetInput.Create(Config.InputWidth,
       Config.InputHeight, Config.InpChannels));
     // torch builds OverlapPatchEmbed(inp_channels, dim): never biased.
-    PatchEmbed := NN.AddLayer(VaeLayerTrainable(
+    PatchEmbed := NN.AddLayer(InferenceOnlyUnlessTrainable(
       TNNetConvolutionLinear.Create(Config.Dim, 3, 1, 1, 1),
       pTrainable));
     Cur := PatchEmbed;
@@ -89967,10 +90018,10 @@ begin
         Config.Heads[LevelPos], Config.NumBlocks[LevelPos], Config, pTrainable,
         EncoderBlocks[LevelPos]);
       // Downsample: conv3x3 C -> C/2 (never biased), PixelUnshuffle(2) -> 2C.
-      DownConvs[LevelPos] := NN.AddLayer(VaeLayerTrainable(
+      DownConvs[LevelPos] := NN.AddLayer(InferenceOnlyUnlessTrainable(
         TNNetConvolutionLinear.Create(C div 2, 3, 1, 1, 1), pTrainable));
-      NN.AddLayer(VaeLayerTrainable(TNNetSpaceToDepth.Create(2), pTrainable));
-      Cur := NN.AddLayer(VaeLayerTrainable(TNNetGatherChannels.Create(
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetSpaceToDepth.Create(2), pTrainable));
+      Cur := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetGatherChannels.Create(
         RestormerPixelUnshuffleChannels(C div 2)), pTrainable));
       C := C * 2;
     end;
@@ -89979,16 +90030,16 @@ begin
     for LevelPos := 2 downto 0 do
     begin
       // Upsample: conv3x3 C -> 2C (never biased), PixelShuffle(2) -> C/2.
-      UpConvs[LevelPos] := NN.AddLayer(VaeLayerTrainable(
+      UpConvs[LevelPos] := NN.AddLayer(InferenceOnlyUnlessTrainable(
         TNNetConvolutionLinear.Create(2 * C, 3, 1, 1, 1), pTrainable));
-      NN.AddLayer(VaeLayerTrainable(TNNetPixelShuffle.Create(2), pTrainable));
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetPixelShuffle.Create(2), pTrainable));
       // torch.cat([up, skip], 1): C/2 + C/2 = C channels.
-      Cur := NN.AddLayer(VaeLayerTrainable(TNNetDeepConcat.Create(
+      Cur := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetDeepConcat.Create(
         [NN.GetLastLayer(), EncoderOut[LevelPos]]), pTrainable));
       ReduceConvs[LevelPos] := nil;
       if LevelPos > 0 then
       begin
-        ReduceConvs[LevelPos] := NN.AddLayer(VaeLayerTrainable(
+        ReduceConvs[LevelPos] := NN.AddLayer(InferenceOnlyUnlessTrainable(
           TNNetPointwiseConvLinear.Create(C div 2, SuppressBias), pTrainable));
         Cur := ReduceConvs[LevelPos];
         C := C div 2;
@@ -90000,15 +90051,15 @@ begin
       Config.NumRefinementBlocks, Config, pTrainable, RefinementBlocks);
     if Config.DualPixelTask then
     begin
-      SkipConv := NN.AddLayerAfter(VaeLayerTrainable(
+      SkipConv := NN.AddLayerAfter(InferenceOnlyUnlessTrainable(
         TNNetPointwiseConvLinear.Create(C, SuppressBias), pTrainable), PatchEmbed);
-      NN.AddLayer(VaeLayerTrainable(TNNetSum.Create([Cur, SkipConv]),
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetSum.Create([Cur, SkipConv]),
         pTrainable));
     end;
-    OutputConv := NN.AddLayer(VaeLayerTrainable(TNNetConvolutionLinear.Create(
+    OutputConv := NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetConvolutionLinear.Create(
       Config.OutChannels, 3, 1, 1, SuppressBias), pTrainable));
     if not Config.DualPixelTask then
-      NN.AddLayer(VaeLayerTrainable(TNNetSum.Create([OutputConv, InputLayer]),
+      NN.AddLayer(InferenceOnlyUnlessTrainable(TNNetSum.Create([OutputConv, InputLayer]),
         pTrainable));
 
     // ---------------- Weights ----------------
@@ -111516,7 +111567,7 @@ begin
     EncoderConfig := FVaeEncoderConfig;
     EncoderConfig.LatentGrid := VaeGrid;
     Net := BuildVaeEncoderFromSafeTensorsEx(VaeWeightsFile, EncoderConfig,
-      {pTrainable=}false);
+      {pTrainable=}false, DefaultShareHostOutputs());
     try
       PrepareComponent(Net, {IsUNet=}false);
       MarigoldEncodePadded(Net, Padded, ImageLatent);
@@ -112142,13 +112193,13 @@ begin
   EncoderConfig.LatentGridY := GridY;
   if pWeightOwner <> nil then
     Result := BuildVaeEncoder(nil, EncoderConfig, {pTrainable=}false,
-      pWeightOwner)
+      pWeightOwner, FShareHostOutputs)
   else
   begin
     Inc(FWeightFileLoadCount);
     Result := BuildVaeEncoderFromSafeTensorsEx(SafeTensorsFolderWeightsFile(
       ComponentFolder('vae'), 'diffusion_pytorch_model'), EncoderConfig,
-      {pTrainable=}false);
+      {pTrainable=}false, FShareHostOutputs);
   end;
   // EncodeVaeImage reads quant_conv (the moments) and the mean split after
   // Compute: they keep their outputs when the others share theirs.
@@ -126910,7 +126961,7 @@ var
 
   function Trainable(Layer: TNNetLayer): TNNetLayer;
   begin
-    Result := VaeLayerTrainable(Layer, pTrainable);
+    Result := InferenceOnlyUnlessTrainable(Layer, pTrainable);
   end;
 
   function BlockName(const Part: string; Pos: integer): string;

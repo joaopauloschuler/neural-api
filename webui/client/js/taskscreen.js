@@ -1,5 +1,5 @@
 /*
- * taskscreen.js -- the shared part of the Speak, Music and Image screens:
+ * taskscreen.js -- the shared part of the Speak, Music, Image and Synth screens:
  * form memory and validation, submit, the screen state while the job loads
  * and generates, progress, Stop, errors, the result area and the recent list
  * of GET /api/outputs/<kind>. Each screen script calls
@@ -58,6 +58,9 @@
       }
     }
 
+    // True when restoreForm found saved values (a returning user).
+    var isFormRestored = false;
+
     function restoreForm() {
       var saved = null;
       try {
@@ -66,14 +69,20 @@
         saved = null;
       }
       if (saved && typeof saved === 'object') {
+        isFormRestored = true;
         config.writeForm(saved);
       }
+    }
+
+    // A screen of no model (config.task null: Synth) is always ready.
+    function isModelReady() {
+      return !config.task || webui.checkpoints.availability(config.task).state === 'ready';
     }
 
     // Until a checkpoint is on disk the checkpoint panel's sentence is the one shown.
     function validate() {
       var reasonText = config.validate(config.readForm()) || null;
-      var isReady = webui.checkpoints.availability(config.task).state === 'ready';
+      var isReady = isModelReady();
       webui.setDisabledReason(submitButton, 'form', isReady || !reasonText ? reasonText : true);
     }
 
@@ -105,8 +114,7 @@
     // Back from loading/generating: the checkpoint panel's state when the
     // checkpoint went away meanwhile, else ready.
     function settleState(state) {
-      var availability = webui.checkpoints.availability(config.task);
-      webui.setScreenState(screen, availability.state === 'ready' ? state : availability.state);
+      webui.setScreenState(screen, isModelReady() ? state : webui.checkpoints.availability(config.task).state);
     }
 
     // When the Stop button had focus it is hidden now: focus what replaced it.
@@ -282,11 +290,11 @@
     // makeBody() returns the body or a promise of it (Image Enlarge uploads first);
     // a refusal on the way shows in the error area. A running job gives way to the new one.
     function send(makeBody, hadFocus) {
-      var entry = webui.checkpoints.selected(config.task);
+      var entry = config.task ? webui.checkpoints.selected(config.task) : null;
       var sentBody = null;
       isSending = true;
       webui.setDisabledReason(submitButton, 'sending', true);
-      return webui.checkpoints.confirmMemory(entry).then(function (isAccepted) {
+      return (entry ? webui.checkpoints.confirmMemory(entry) : Promise.resolve(true)).then(function (isAccepted) {
         if (!isAccepted) {
           return null;
         }
@@ -327,7 +335,7 @@
 
       function onSubmitFailed(error) {
         if (config.onRefused && sentBody) {
-          config.onRefused(sentBody);
+          config.onRefused(sentBody, error);
         }
         showError(word('failureTitle'), error.message);
         if (isPhone()) {
@@ -516,8 +524,10 @@
     function reuseSettings(output) {
       config.writeForm(config.settingsFromOutput ? config.settingsFromOutput(output) : (output.settings || {}));
       onFormChange();
-      // The form's first field the user types in (not the hidden file input of a picture choice).
-      var firstField = form.querySelector('textarea, input:not([type="file"]):not([type="hidden"]):not([hidden]), select');
+      // The screen's own choice (config.reuseFocus), else the form's first field the user types in (not the
+      // hidden file input of a picture choice).
+      var firstField = (config.reuseFocus && config.reuseFocus()) ||
+        form.querySelector('textarea, input:not([type="file"]):not([type="hidden"]):not([hidden]), select');
       if (firstField) {
         firstField.focus();
       }
@@ -573,12 +583,6 @@
 
     // ------------------------------------------------------------ MP3 (config.hasMp3)
 
-    // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
-    function mp3UnavailableText() {
-      var ffmpeg = webui.system && webui.system.ffmpeg;
-      return (ffmpeg && ffmpeg.mp3_unavailable_text) || '';
-    }
-
     function renderMp3Button(button, output, isRow) {
       if (!button || !output) {
         return;
@@ -608,7 +612,7 @@
     // The clip's own words for a failure sentence: its text or description, cut short.
     function clipName(output) {
       var settings = output.settings || {};
-      return excerpt(settings.text || settings.prompt || output.id, 40);
+      return excerpt(settings.text || settings.prompt || settings.title || settings.sound || output.id, 40);
     }
 
     function saveMp3(output, button, isRow) {
@@ -619,17 +623,8 @@
       webui.setAlertText(errorElement, '');
       mp3MakingIds[output.id] = true;
       renderMp3Buttons();
-      webui.announce('Making the MP3…');
-      webui.api.post('/api/outputs/' + config.kind + '/' + encodeURIComponent(output.id) + '/mp3', {},
-        { timeoutMs: MP3_TIMEOUT_MS }).then(function (reply) {
-        var link = document.createElement('a');
-        link.href = reply.url;
-        link.setAttribute('download', baseName(config.fileName(output)) + '.mp3');
-        link.hidden = true;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        webui.announce('The MP3 is ready.');
+      saveMp3File(config.kind, output.id, baseName(config.fileName(output)) + '.mp3').then(function () {
+        return null;
       }, function (error) {
         webui.setAlertText(errorElement, 'Save as MP3 of "' + clipName(output) + '": ' + error.message);
       }).finally(function () {
@@ -734,6 +729,9 @@
     return {
       validate: validate,
       rememberForm: rememberForm,
+      wasFormRestored: function () {
+        return isFormRestored;
+      },
       showError: showError,
       // Starts a job with this body, not from the form (Enlarge again); the
       // focus goes to Stop, since the pressed button goes away. Nothing while a send runs.
@@ -884,6 +882,34 @@
     return (output.settings && output.settings.source) || {};
   }
 
+  // The server's sentence when it cannot make MP3 files (no ffmpeg, no encoder), else ''.
+  function mp3UnavailableText() {
+    var ffmpeg = webui.system && webui.system.ffmpeg;
+    return (ffmpeg && ffmpeg.mp3_unavailable_text) || '';
+  }
+
+  // The browser saves the file at Url as FileName (a hidden link with "download").
+  function saveUrl(url, fileName) {
+    var link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', fileName);
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  // POST /api/outputs/<kind>/<id>/mp3 (the server makes <id>.mp3 once and keeps it beside the
+  // WAV), then the browser saves it as FileName; announces "Making the MP3…" and "The MP3 is ready.".
+  function saveMp3File(kind, outputId, fileName) {
+    webui.announce('Making the MP3…');
+    return webui.api.post('/api/outputs/' + kind + '/' + encodeURIComponent(outputId) + '/mp3', {},
+      { timeoutMs: MP3_TIMEOUT_MS }).then(function (reply) {
+      saveUrl(reply.url, fileName);
+      webui.announce('The MP3 is ready.');
+    });
+  }
+
   // A file name without its extension: "photo.jpg" -> "photo".
   function baseName(fileName) {
     return fileName.replace(/\.[^.]*$/, '');
@@ -936,6 +962,9 @@
     tookText: tookText,
     outputSource: outputSource,
     baseName: baseName,
+    mp3UnavailableText: mp3UnavailableText,
+    saveUrl: saveUrl,
+    saveMp3File: saveMp3File,
     jobDetailText: jobDetailText,
     playQuietly: playQuietly
   };

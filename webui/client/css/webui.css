@@ -392,7 +392,7 @@ h3[tabindex="-1"]:focus {
 .app-nav {
   grid-area: nav;
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-columns: repeat(11, minmax(0, 1fr));
   height: var(--webui-tabbar-height);
   border-top: 1px solid var(--bs-border-color);
 }
@@ -427,14 +427,14 @@ h3[tabindex="-1"]:focus {
   outline-offset: -2px;
 }
 
-/* Ten tabs below 45 px: "Enlarge" and "Models" fit only in a smaller font. */
+/* Eleven tabs below 41 px: "Enlarge" and "Models" fit only in a smaller font. */
 @media (max-width: 449.98px) {
   .app-nav a {
     font-size: 0.64rem;
   }
 }
 
-/* Below 40 px a tab takes a smaller font still and cuts what does not fit. */
+/* Below 37 px a tab takes a smaller font still and cuts what does not fit. */
 @media (max-width: 399.98px) {
   .app-nav a {
     overflow: hidden;
@@ -652,7 +652,7 @@ h3[tabindex="-1"]:focus {
   }
 }
 
-/* Ten links, the brand and Activity share one row only with tighter links below 1200 px. */
+/* Eleven links, the brand and Activity share one row only with tighter links below 1200 px. */
 @media (min-width: 992px) and (max-width: 1199.98px) {
   .app-nav {
     gap: 0.125rem;
@@ -3071,4 +3071,93 @@ h3[tabindex="-1"]:focus {
 .classify-gallery .image-card-open img {
   object-fit: contain;
   image-rendering: pixelated;
+}
+
+/* ------------------------------------------------------------ Synth */
+
+/* The mode switch sits above both modes: the studio (studio/studio.css) and the sound form. */
+.synth-mode .btn-group {
+  width: 100%;
+  max-width: 28rem;
+}
+
+.synth-mode .btn {
+  flex: 1 1 0;
+  white-space: nowrap;
+}
+
+.synth-warning-list {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.synth-warning-list {
+  color: var(--bs-secondary-color);
+  font-size: 0.875rem;
+}
+
+/* The check's report: one line closed; open, a finding per line with its advice under it. */
+.synth-report {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--bs-border-color);
+  border-bottom: 1px solid var(--bs-border-color);
+  font-size: 0.875rem;
+}
+
+.synth-report > summary {
+  padding: 0.5rem 0.25rem;
+  cursor: pointer;
+}
+
+.synth-report-title {
+  font-weight: 500;
+}
+
+.synth-report-list {
+  margin: 0 0 0.5rem;
+  padding-left: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.synth-report-list > li {
+  padding: 0.2rem 0.25rem 0.2rem 3.2rem;
+  text-indent: -2.95rem;
+}
+
+.synth-report-list > li > ul {
+  text-indent: 0;
+}
+
+.synth-report-level {
+  display: inline-block;
+  min-width: 2.6rem;
+  text-indent: 0;
+  margin-right: 0.35rem;
+  font-weight: 600;
+  color: var(--bs-secondary-color);
+}
+
+.synth-report-level[data-level="fix"] {
+  color: var(--bs-danger-text-emphasis);
+}
+
+.synth-report-level[data-level="note"] {
+  color: var(--bs-warning-text-emphasis);
+}
+
+.synth-report-topic {
+  font-weight: 500;
+}
+
+.synth-report-fixes {
+  margin: 0.2rem 0 0;
+  padding-left: 1rem;
+  color: var(--bs-secondary-color);
+}
+
+.synth-report code {
+  color: inherit;
+  font-size: 0.85em;
 }

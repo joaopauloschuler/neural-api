@@ -10,7 +10,7 @@ says **model** for the same thing. "Model" never means anything else here.
 
 | File | Holds |
 | --- | --- |
-| `client/index.html` | All ten screens, the Activity panel, the confirm dialog, the templates |
+| `client/index.html` | All eleven screens, the Activity panel, the confirm dialog, the templates |
 | `client/css/webui.css` | Project styles on top of Bootstrap 5.3.9 |
 | `client/js/webui-theme.js` | Loaded in `<head>`: sets `data-bs-theme` before the first paint and drives `#theme-toggle`; see "Colours" |
 | `client/js/webui-shell.js` | Screen switching from the URL hash |
@@ -25,6 +25,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
+| `client/studio/` | The studio, "Music from a score" on the Synth screen: schu-video-generator's studio page (`studio_app/static/`) copied and adapted. Its scripts are ES modules (`<script type="module" src="studio/app.js">`), the one place in the client that uses modules: they load under the same CSP (`script-src 'self'`, no inline script, no `blob:`) from the server's static file handler; see `docs/CLIENT.md` "Synth studio" |
 | `client/vendor/` | Bootstrap 5.3.9, marked, DOMPurify, highlight.js (with Delphi/Pascal), and `VENDORED.md` (versions, sources, sha256) |
 
 ## Rules that hold for every screen
@@ -39,8 +40,8 @@ all of them are stripped now. Two cases:
 - A **single element with an id** (`#status-ram`, `#image-result-image`,
   `#speak-submit-reason`, ...): keep the element, replace its content.
 
-The eight `.home-tile` elements are fixed, not repeated: keep them, set their state
-(`#home-tile-classifiers` has no state: it needs no model).
+The nine `.home-tile` elements are fixed, not repeated: keep them, set their state
+(`#home-tile-classifiers` has no state; `#home-tile-synth` is always `data-state="ready"`: it needs no model).
 Sizes, speeds, file names and voice names in the examples are invented.
 
 ### State attributes
@@ -129,7 +130,7 @@ program."; the details go to the browser console or the program's output.
 | Element | Shows / does |
 | --- | --- |
 | `#screen-nav a[data-screen-link]` | Navigation. `webui-shell.js` sets `aria-current="page"` on the link of the visible screen |
-| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#classifiers`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
+| `section[data-screen]` | One per screen; `webui-shell.js` sets `hidden` on all but the one named by the hash (`#home`, `#chat`, `#speak`, `#music`, `#synth`, `#image`, `#enlarge`, `#cutout`, `#transcribe`, `#classifiers`, `#checkpoints`), and `data-route` on that one to what follows the first `/` (`#checkpoints/music`: `music`). On a screen change (not on the first page load, not when only the part after `/` changes) its `h1` (`tabindex="-1"`) takes the focus and the page scrolls to the top |
 | `#job-indicator` | The "Activity" button. `data-state`: `idle`, `running`. Opens `#jobs-panel` (Bootstrap offcanvas, no code needed). Its `aria-label` always says everything: "Activity: Download MusicGen Small, 42%", "Activity: nothing is running" |
 | `#job-indicator-title`, `#job-indicator-progress` | Title and short progress ("42%", "Step 12 of 28", "96 tokens") of one running job: the generation or load job when there is one, otherwise a download. The progress shows from 576 px width ("Activity" while idle), the title from 1200 px |
 | `#job-indicator-bar` | Fraction as `style.width`; class `is-indeterminate` when the job has no fraction |
@@ -192,12 +193,14 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 Tiles `#home-tile-chat`, `#home-tile-speak`, `#home-tile-music`,
 `#home-tile-image`, `#home-tile-enlarge`, `#home-tile-cutout`, `#home-tile-transcribe`,
-`#home-tile-classifiers` are links to the screens. `#home-tile-classifiers` ("Train Image Classifiers",
+`#home-tile-classifiers`, `#home-tile-synth` are links to the screens. `#home-tile-classifiers` ("Train Image Classifiers",
 "Teach a model to sort your pictures into classes, then let it sort new pictures.") has no `data-state` and no status line.
+`#home-tile-synth` ("Synth", "Play a written score with built-in instruments, or make a sound effect. No
+download needed.") is the last tile; its status line is always "Ready", like Speak's when its model is on disk.
 
 The grid `.home-tiles` has 1 column below 576 px, 2 columns from 576 px
-and 4 columns from 1200 px (two full rows of the eight tiles; no 3-column
-step, which would leave a row of 2). From 1200 px the Home container
+and 4 columns from 1200 px (two full rows of the first eight tiles, Synth
+alone on a third row; no 3-column step). From 1200 px the Home container
 (`.screen-home .screen-narrow`, Home only) is 76rem wide in place of
 52rem, and each tile puts its icon above the text, so the text has the
 tile's full width (226 px at 1200 px, the same room as on a 360 px phone)
@@ -540,6 +543,60 @@ Same structure as Speak with the prefix `music-`. Differences:
 | `#music-recent-note`, `#music-recent-more` | As in Speak: "This computer keeps your newest 200 music clips; older ones are deleted automatically." and Show more |
 | Clip row `data-field="detail"` | Checkpoint name |
 
+## Synth (`#screen-synth`)
+
+Music from a written score and sound effects, with no model: nothing to
+download, so the screen has no checkpoint panel, no model choice, no loading
+state and no "Speed and memory" link, and its `data-screen-state` starts at
+`ready`. The layout and the result, list and progress parts are Music's with
+the prefix `synth-`. Navigation link "Synth" (an icon of keys) after Music;
+Home tile `#home-tile-synth`.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#synth-mode-score`, `#synth-mode-sound` | Two-button group "Music from a score" / "Sound effect" above both modes; shows the studio `#synth-studio` or the sound form and its renders `#synth-sound-layout`; the page remembers the mode (`webui.synth.mode`). In score mode the screen is wider (`data-synth-mode="score"` on `#screen-synth` lifts `.screen-wide`'s limit) |
+| `#synth-studio` | The studio (below): preset picker, versions with undo / redo, A/B, the song strip, transport, timeline, tracks, inspector, score file, check, Save |
+| `#synth-catalogue-problem`, `#synth-catalogue-retry` | Sound mode, when the catalogue did not load: "The list of sounds could not be loaded: <reason>" and "Try again" (loads it again; the focus goes to the sound picker) |
+| `#synth-sound`, `#synth-sound-description` | "Sound": the 41 sounds by name; under it the description and "Use: ..." |
+| `#synth-duration`, `#synth-pitch`, `#synth-intensity` | Sliders with their values ("1.2 s", "+2 semitones", "0.7") and ends; ranges and defaults are the sound's; another sound resets them |
+| `#synth-advanced` | Seed (placeholder: the sound's default), with one hint |
+| `#synth-submit` | "Render"; disabled with its reason: "The list of sounds is loading.", "The list of sounds could not be loaded; press Try again in the warning above.", or the seed box's reason |
+| `#synth-progress-text` | "Track 3 of 7: bass", "Finishing the piece", "Checking the piece" (with the check; Stop ends it), "Writing the WAV" |
+| `#synth-result-text`, `#synth-result-warnings` | "High Pass · Music · bars 9-16 · 21.9 s · seed 7" (a sound: "chime · Sound effect · 1.2 s · seed 4"); the render's warnings as a small list, hidden when none |
+| `#synth-report`, `#synth-report-verdict`, `#synth-report-list` | The check's report, hidden without one: a block closed by default whose line is "Under a voice: fine under narration" (or "needs work: 2 things to fix (voice range, sections)"); open, one line per finding: "OK" / "Note" (warning colour) / "Fix" (danger colour), the topic, the sentence, and the advice under it as a small list; the score's keys in the sentences in code type; the lines wrap with a hanging indent (no sideways scroll at 390 px) |
+| `#synth-download`, `#synth-save-mp3`, `#synth-reuse`, `#synth-delete` | Save, Save as MP3, "Edit this score" (a score rendered by `POST /api/synth` before the studio: switches to score mode and opens its text in the studio as a new session) or "Use these settings" (a sound; the focus goes to `#synth-sound`), Delete |
+| `#synth-recent` | "Recent renders"; a row: title or sound name, "Music" / "Music · bars 9-16" / "Sound effect", length; "This computer keeps your newest 200 renders; older ones are deleted automatically." |
+
+### The studio (`#synth-studio`)
+
+The original's page (a "mini DAW": strip, timeline, tracks, inspector, score
+file, check) inside the web UI's frame (navigation, status bar, Activity,
+theme switch, connection-lost banner), with the web UI's colours: every
+studio colour is a Bootstrap variable, so the theme switch changes them and
+nothing is true black. It opens the session it had (the id in
+`localStorage`, `webui.synth.studio.session`), else the newest, else the
+default preset. Rules as on every screen: no "job" in visible text; "Save",
+"Save as MP3" and "Save score" (the current version's whole render as WAV at
+the score's level, its MP3, its JSON text; disabled with the reason while it
+renders, while a section is looped, while A/B plays A, or without ffmpeg's MP3 encoder); every
+disabled control has its reason in its title; no memory estimates; the
+keyboard shortcuts of the original (Space, L, M / S, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y,
+the arrows in the step grid and on edges, Enter / Esc, `?` for the list) act
+only while the studio is on screen and not while typing in a field; the
+first-run hint shows once (`webui.synth.studio.hint-seen`). From 980 px of
+studio width down the panels stack in one column and the page scrolls; the
+timeline and the step grid are the only parts that scroll sideways. Each
+track row has a level meter and the M / S buttons (mute / solo: what plays,
+never the score; the line after "Tracks" names the tracks left out). The
+check panel (`#check-panel`) follows each render: "checking vN…" while the
+check is made, the last one dimmed meanwhile; the verdict, the headline
+numbers, and under "details" the spectrogram (`#check-canvas`, drawn in the
+theme's colours, the playhead `#check-playhead`, a click plays from there),
+the advice with "Apply: …" buttons (a new version labelled `check: …`;
+disabled with the reason on a version other than the one checked or with a
+draft) and the full report. The controls of later tasks (variations, listening notes, Ask an agent,
+narration, the export choices, disk use) are not on the page.
+
 ## Image (`#screen-image`)
 
 | Element | Shows / sends |
@@ -609,7 +666,7 @@ or `edit` (an image chosen); its parts with `data-show-mode="draw"` or
 ## Image Enlarge (`#screen-enlarge`)
 
 No settings: choose an image, press Enlarge. The screen title and the Home
-tile say "Image Enlarge"; the navigation link says "Enlarge" (ten links fit
+tile say "Image Enlarge"; the navigation link says "Enlarge" (eleven links fit
 the phone tab bar only with short words).
 
 | Element | Shows / sends |
@@ -687,7 +744,7 @@ sound file, press Transcribe, read the text. The server part is
 ([`docs/API.md`](docs/API.md#transcribe)). The screen title and the Home tile
 say "Transcribe" (tile text "Turn speech into text."); the navigation link
 says "Text" with a microphone icon, the word of "Recent texts", "Copy text" and
-"Save text" (ten links fit the phone tab bar only with short words:
+"Save text" (eleven links fit the phone tab bar only with short words:
 "Transcribe" needs about 58 px, a phone tab has 36 to 45 px).
 
 | Element | Shows / sends |
@@ -729,7 +786,7 @@ out, get the same picture with its background removed. The server part is
 download (Robust Video Matting MobileNetV3, 15 MB). The screen title and the
 Home tile say "Cut Out" (tile text "Remove the background of an image or a
 video.");
-the navigation link says "Cut" with a scissors icon (ten links fit the phone
+the navigation link says "Cut" with a scissors icon (eleven links fit the phone
 tab bar only with short words). The ids and
 the behaviour are those of Image Enlarge with the prefix `cutout`, except:
 
@@ -814,7 +871,7 @@ edit) shows its transparency in both colour themes; an opaque picture covers it.
 Where the user trains an image classifier: a model that sorts pictures into
 classes. The page says **class** for a picture category (the server and
 `docs/API.md` say category) and **model** for the trained network. The
-navigation link says "Train" with a tag icon (ten links fit the phone tab bar
+navigation link says "Train" with a tag icon (eleven links fit the phone tab bar
 only with short words; "Classify" would be cut on a phone below 400 px, and
 the link leads to both training and classifying); the screen title and
 the Home tile say "Train Image Classifiers" (the owner's wording).

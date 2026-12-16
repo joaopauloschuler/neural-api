@@ -53,6 +53,8 @@ type
 function SynthShape(Hz, Lowpass: Double): Double;
 // Harmonic h (1 to Count) at 1 / h^Power: the pads' harmonic amplitudes.
 function SynthPowerHarmonics(Count: integer; Power: Double): TSynthSignal;
+// A strike's envelope over SampleCount samples from 0 s: (1 - e^(-t / Attack)) * e^(-t / Tau).
+function SynthStrikeEnvelope(SampleCount: integer; Attack, Tau: Double): TSynthSignal;
 
 { A struck or plucked note: Partials of Hz shaped by SynthShape, an exponential
   Attack (s), decays Tau * share and a 30 ms linear fade at the end. }
@@ -135,6 +137,20 @@ end;
 function SampleTime(SamplePos: integer): Double; inline;
 begin
   Result := SamplePos / csSynthRate;
+end;
+
+function SynthStrikeEnvelope(SampleCount: integer; Attack, Tau: Double): TSynthSignal;
+var
+  SamplePos: integer;
+  Seconds: Double;
+begin
+  Result := nil;
+  SetLength(Result, Max(SampleCount, 0));
+  for SamplePos := 0 to SampleCount - 1 do
+  begin
+    Seconds := SampleTime(SamplePos);
+    Result[SamplePos] := (1 - Exp(-Seconds / Attack)) * Exp(-Seconds / Tau);
+  end;
 end;
 
 // (ratio, amplitude, decay share) triples as partials.
@@ -238,7 +254,7 @@ function SynthFmPluck(var Fft: TSynthFFT; Hz: Double; SampleCount: integer;
 var
   SamplePos: integer;
   Seconds, Omega: Double;
-  Tone: TSynthSignal;
+  Tone, Envelope: TSynthSignal;
 
   function PluckGain(GainHz: Double): Double;
   begin
@@ -247,12 +263,13 @@ var
 
 begin
   SetLength(Tone, Max(SampleCount, 0));
+  Envelope := SynthStrikeEnvelope(SampleCount, 0.002, Tau);
   Omega := 2 * csSynthPi * Hz;
   for SamplePos := 0 to SampleCount - 1 do
   begin
     Seconds := SampleTime(SamplePos);
     Tone[SamplePos] := Sin(Omega * Seconds + Index * Exp(-Seconds / (0.25 * Tau)) * Sin(2 * csSynthPi * 2 * Hz * Seconds)) *
-      (1 - Exp(-Seconds / 0.002)) * Exp(-Seconds / Tau);
+      Envelope[SamplePos];
   end;
   Result := SynthFiltered(Fft, Tone, @PluckGain);
   SynthLinearFadeOut(Result, SynthSampleCount(0.02));
@@ -261,9 +278,9 @@ end;
 function SynthAnalogBass(Hz: Double; SampleCount: integer; Tau, CutHigh, CutLow, FilterTau,
   Detune: Double): TSynthSignal;
 var
-  Cutoff: TSynthSignal;
+  Cutoff, Envelope: TSynthSignal;
   SamplePos, HarmonicPos, SawPos: integer;
-  SawHz, Phase, Omega, Seconds, Ratio: Double;
+  SawHz, Phase, Omega, Ratio: Double;
 begin
   Result := nil;
   SetLength(Result, Max(SampleCount, 0));
@@ -296,11 +313,8 @@ begin
     end;
     Inc(HarmonicPos);
   end;
-  for SamplePos := 0 to SampleCount - 1 do
-  begin
-    Seconds := SampleTime(SamplePos);
-    Result[SamplePos] := Result[SamplePos] * ((1 - Exp(-Seconds / 0.003)) * Exp(-Seconds / Tau));
-  end;
+  Envelope := SynthStrikeEnvelope(SampleCount, 0.003, Tau);
+  for SamplePos := 0 to SampleCount - 1 do Result[SamplePos] := Result[SamplePos] * Envelope[SamplePos];
   SynthLinearFadeOut(Result, SynthSampleCount(0.015));
   SynthScaleToPeak(Result, 1e-12);
 end;
@@ -309,8 +323,7 @@ function SynthKick(var Fft: TSynthFFT; var Rng: TSynthRandom; HighHz, LowHz, Tau
   Seconds: Double): TSynthSignal;
 var
   SampleCount, SamplePos: integer;
-  Glide, Phase, Burst, Clicked: TSynthSignal;
-  Time: Double;
+  Glide, Phase, Burst, Clicked, Envelope: TSynthSignal;
 
   function ClickGain(Hz: Double): Double;
   begin
@@ -328,11 +341,9 @@ begin
     Burst[SamplePos] := Burst[SamplePos] * Exp(-SampleTime(SamplePos) / 0.003);
   Clicked := SynthFiltered(Fft, Burst, @ClickGain);
   SetLength(Result, SampleCount);
+  Envelope := SynthStrikeEnvelope(SampleCount, 0.002, Tau);
   for SamplePos := 0 to SampleCount - 1 do
-  begin
-    Time := SampleTime(SamplePos);
-    Result[SamplePos] := Sin(Phase[SamplePos]) * (1 - Exp(-Time / 0.002)) * Exp(-Time / Tau) + Click * Clicked[SamplePos];
-  end;
+    Result[SamplePos] := Sin(Phase[SamplePos]) * Envelope[SamplePos] + Click * Clicked[SamplePos];
   SynthLinearFadeOut(Result, SynthSampleCount(0.03));
   SynthScaleToPeak(Result);
 end;
@@ -448,7 +459,7 @@ end;
 function SynthGatedSnare(var Fft: TSynthFFT; var Rng: TSynthRandom; Gate, Body: Double): TSynthChannels;
 var
   SampleCount, SamplePos, ChannelPos: integer;
-  Crack, BodyHz, Tone, Room, GateEnvelope: TSynthSignal;
+  Crack, BodyHz, Tone, Room, GateEnvelope, RoomEnvelope: TSynthSignal;
   Time, CrackPeak, RoomPeak, OutPeak: Double;
 
   function CrackGain(Hz: Double): Double;
@@ -479,15 +490,12 @@ begin
   for SamplePos := 0 to SampleCount - 1 do
     Tone[SamplePos] := Sin(Tone[SamplePos]) * Exp(-SampleTime(SamplePos) / 0.05);
   CrackPeak := SynthPeak(Crack);
+  RoomEnvelope := SynthStrikeEnvelope(SampleCount, 0.012, 0.5);
   SetLength(Result, 2);
   for ChannelPos := 0 to 1 do
   begin
     Room := SynthFiltered(Fft, SynthRandomNormals(Rng, SampleCount), @RoomGain);
-    for SamplePos := 0 to SampleCount - 1 do
-    begin
-      Time := SampleTime(SamplePos);
-      Room[SamplePos] := Room[SamplePos] * ((1 - Exp(-Time / 0.012)) * Exp(-Time / 0.5));
-    end;
+    for SamplePos := 0 to SampleCount - 1 do Room[SamplePos] := Room[SamplePos] * RoomEnvelope[SamplePos];
     RoomPeak := SynthPeak(Room);
     SetLength(Result[ChannelPos], SampleCount);
     for SamplePos := 0 to SampleCount - 1 do
@@ -506,7 +514,7 @@ const
   csProfileWidth = 0.006;
 var
   SampleCount, SamplePos: integer;
-  Glide, Chirp, Burst: TSynthSignal;
+  Glide, Chirp, Burst, Envelope: TSynthSignal;
   Time, BurstPeak: Double;
 
   function BurstGain(Hz: Double): Double;
@@ -526,10 +534,11 @@ begin
     Glide[SamplePos] := LowHz + (HighHz - LowHz) * Exp(-SampleTime(SamplePos) / (Sweep / 3));
   Chirp := SynthTonePhase(Glide);
   Burst := SynthRandomNormals(Rng, SampleCount);
+  Envelope := SynthStrikeEnvelope(SampleCount, 0.0015, Sweep);
   for SamplePos := 0 to SampleCount - 1 do
   begin
     Time := SampleTime(SamplePos);
-    Chirp[SamplePos] := Sin(Chirp[SamplePos]) * (1 - Exp(-Time / 0.0015)) * Exp(-Time / Sweep);
+    Chirp[SamplePos] := Sin(Chirp[SamplePos]) * Envelope[SamplePos];
     // A pulse profile: rises to 1 at csProfileWidth s, then falls.
     Burst[SamplePos] := Burst[SamplePos] * ((Time / csProfileWidth) * Exp(1 - Time / csProfileWidth));
   end;

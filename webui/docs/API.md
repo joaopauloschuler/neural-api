@@ -25,6 +25,7 @@ them too. The request checks every route passes are in
 - [Cut Out](#cut-out) (and Video Cut Out)
 - [Datasets](#datasets)
 - [Classifier training](#classifier-training)
+- [Synth](#synth)
 - [Debug](#debug)
 
 ## Conventions
@@ -166,7 +167,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (a Hugging Face dataset written into the dataset store, on the download lane), `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -729,8 +730,9 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`; another
-kind is 404.
+`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`,
+`synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`) has no
+`checkpoint`.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -756,13 +758,14 @@ answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
 and an output a job still writes, are 404.
 
 **Companion files.** A job may write more files of one output beside it,
-`<id>.<extension>` (`TWebUIGenerateJob.AddCompanion`, `CompanionTempName`):
+`<id>.<extension>` (`TWebUIOutputJob.AddCompanion`, `CompanionTempName`):
 `Publish` renames them from `.tmp` with the output before it writes the
 sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
-input: `"input_url": "/files/cutout/<id>.input.png"`). `DELETE`, the
+input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
+render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
 
@@ -1992,8 +1995,15 @@ files, so the folders may not match the record: pictures and finish are
 refused with 409 `dataset_broken`, "This dataset could not be finished, so it
 cannot be used. Delete it, then send the pictures again."; delete works).
 `left_out[].reason` is `too_few_pictures` or `no_training_pictures`. `source.kind` is `folder` for a dataset the page
-sent; a server job that makes one (C7, C8 in `tasklist.md`) gives its own kind
-(`huggingface`, `well_known`) and address through `CreateDataset`.
+sent and `huggingface` for one a `dataset_download` job made (address: the
+dataset's name, as `uoft-cs/cifar10`); a later job (C7 in `tasklist.md`) gives
+`well_known`. A job's other source fields (`SourceDetails` of
+`CreateDataset`) are kept in `source` beside `kind` and `address`, in the
+record and in every dataset reply; for `huggingface`: `config`, `column`,
+`revision` (the commit the pictures came from), `training_split`,
+`held_out_split` (null when the store made its own share),
+`training_per_category`, `held_out_per_category` (a number, `"all"`, or null
+without a test part) and `licence` (the Hub's tag, or null).
 
 **Lifetime.** A ready dataset is kept until the user deletes it. The
 exceptions are datasets nothing can use: a receiving dataset is deleted when
@@ -2163,13 +2173,184 @@ false` when there is no such dataset. A receiving dataset may be deleted
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
 **For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
-SourceKind, SourceAddress)` applies the create rules above;
+SourceKind, SourceAddress, SourceDetails)` applies the create rules above
+(`DatasetNameProblem` gives its name sentence, `DatasetCategoryNames` makes
+names from elsewhere pass its class-name rule);
 `AddPicture(Id, CategoryIndex, Part, Picture)` writes a `TNNetVolume` (W, H,
 3 of 0..255) into `training/` or `held-out/` (`wdpTraining`, `wdpHeldOut`)
 with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
 around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
 to give the library's loaders. All are thread-safe (one lock; picture writes
 and the finish's file moves run outside it).
+
+### Hugging Face datasets: `POST /api/hub-datasets/look-up`, `POST /api/hub-datasets/download`
+
+A public image dataset on Hugging Face becomes a dataset of the store, read
+through Hugging Face's dataset viewer (`https://datasets-server.huggingface.co`;
+task C0 in `tasklist.md` found the routes; no Parquet reader). Code:
+`server/uwebuihubdatasets.pas` (`TWebUIHubDatasetsFeature`,
+`LookUpHubDataset`, `TWebUIHubDatasetDownloadJob`). Every request is
+anonymous (no token, also when `HF_TOKEN` is set) and goes only to the two
+places of [`SECURITY.md`](SECURITY.md#hugging-face-datasets).
+
+**Look-up.** Body `{"dataset": "<name or address>", "config": "<config>"}`
+(`config` optional). The name is read by the model parser's shared code
+(`ParseHubAddress`, kind dataset): `owner/name`,
+`huggingface.co/datasets/owner/name` (also `hf.co`, `www.`, `http://`, with
+`?...` and `#...` dropped), `.../viewer/<config>[/<split>]` (the config is
+taken, the split ignored) and `.../tree/<rev>` (accepted only when `<rev>` is
+`main` or the commit the viewer serves). The server then asks, in this order:
+`/is-valid` (viewer and filter must be true), `huggingface.co/api/datasets/<D>`
+(the Hub's spelling of the name and `cardData.license`; a failure leaves
+them as typed and the licence unknown), `/splits` (configs and splits; its
+`x-revision` header pins the revision), `/info?config=` (columns),
+`/rows?...&length=1` of the train split (the viewer pages the rows and the
+picture link is on the viewer's host) and `/statistics` of each part's split
+(per-class counts; a failure leaves the counts null). Every viewer answer
+after `/splits` must carry the same `x-revision`. A look-up makes 7 requests (a
+renamed dataset: 2, `/is-valid` and the Hub's redirect; it is cut at 16 and
+16 MiB) over one kept connection per host, holds no lock while it waits; 2
+run at a time (429 `hub_busy`).
+Nothing is stored.
+
+Reply `{"now_ms", "dataset"}`:
+
+```json
+{"dataset": "uoft-cs/cifar10", "revision": "<commit SHA>",
+ "licence_tag": "unknown", "licence": "Licence on Hugging Face: unknown.",
+ "configs": ["plain_text"], "config": "plain_text", "image_column": "img",
+ "parts": {"training": "train", "held_out": "test"},
+ "columns": [{"name": "label", "category_count": 10,
+   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000}, ...],
+   "training_pictures": 50000, "held_out_pictures": 10000}],
+ "column": "label", "choices": [], "suggested_name": "cifar10",
+ "defaults": {"training_per_category": 500, "held_out_per_category": 100},
+ "pictures_max": 120000, "rows_per_page": 100, "seconds_per_picture": 0.01,
+ "seconds_per_rows_page": 0.8, "seconds_per_filter_page": 5.0}
+```
+
+| Field | Holds |
+| --- | --- |
+| `dataset`, `revision` | The name as the Hub spells it; the commit every page of a download must carry |
+| `licence_tag`, `licence` | As for models (`HubLicenceTag`, `AddedLicenceText`): shown, not judged; `licence_tag` null when none is stated |
+| `configs`, `config` | All configs; `config` null while the user must choose one (several configs and none named): then `choices` is `["config"]` and `columns` is empty; ask again with `config` |
+| `image_column` | The one column of type Image |
+| `parts` | The split of each part: `training` is `train`; `held_out` is `test`, else `validation`, else `valid`, else null (the store's own share: `finish` moves about 1 picture in 10, as for a folder) |
+| `columns` | Each ClassLabel column with 2 to 1,000 names whose name has only letters, digits, `.`, `_`, `-` (at most 64): the class names as the store will keep them (`DatasetCategoryNames`: trimmed, cut to 100 characters, a name the store's rule refuses becomes `class <n>`, a repeated one gets ` (2)`), the pictures per class and part (null when not counted), the part totals |
+| `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
+| `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
+| `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | For the time estimate: pictures × `seconds_per_picture` + the sum over parts of ceil(the part's pictures / 100) × `seconds_per_rows_page`. A dataset ordered by class leaves classes short after those pages; each `/filter` page then costs about `seconds_per_filter_page` more, so the estimate is a lower bound. Measured by C8's real runs (Colab CPU VM, one kept connection): 0.008-0.010 s per picture, 0.55-0.80 s per `/rows` page; 5 to 9 s per `/filter` page was derived from a run without a kept connection |
+
+Refusals (`error.code`; sentences shown as the page shows them):
+
+| Status, code | When | Sentence |
+| --- | --- | --- |
+| 400 `invalid_dataset` | The name cannot be read, a model or Space address | The parser's sentence, e.g. "This address is a model, not a dataset. Paste the address of a dataset page; it looks like huggingface.co/datasets/owner/name." |
+| 400 `revision_not_current` | `/tree/<rev>` other than `main` or the served commit | "This program reads <D> only at its current revision (<12 digits>), the one Hugging Face shows as rows. Remove /tree/<rev> from the address, then look it up again." |
+| 400 `config_unknown` | `config` is not one of the dataset's | `"<c>" is not a config of <D>. Choose one of: a, b.` |
+| 404 `dataset_not_found` | The viewer answers 401 or 404 (missing, private and gated cannot be told apart) | "<D> was not found, or it is private or gated; this program reads only public datasets without a token." |
+| 404 `dataset_renamed` | The viewer's 404 says "renamed" | "<D> has been renamed on Hugging Face to <new>. Look up <new> instead." (the new name from the Location of the Hub's redirect of `/api/datasets/<D>`, not followed); without one: "... Look it up under its new name, as its page on huggingface.co shows it." |
+| 422 `viewer_unavailable` | Viewer or filter off; a 501 or another 4xx with an `X-Error-Code` (a loading-script dataset: `ConfigNamesError`); no parts; no picture link | "Hugging Face cannot show <D> as rows (<reason>), so this program cannot read it." |
+| 422 `rows_too_large` | `X-Error-Code: TooBigContentError` | "Hugging Face refuses to serve rows of <D> (its files are too large to page), so this program cannot read it." |
+| 422 `dataset_partial` | `/info` says `partial` | "Hugging Face converted only part of <D>, so this program cannot read all of it." |
+| 422 `no_train_split` | The config has no `train` split | "<D> (config <c>) has no train split, so this program does not know which pictures to train on." |
+| 422 `no_picture_column` | No Image column, or several | "<D> has no picture column, so it cannot train a classifier." / "<D> has 2 picture columns; this program reads datasets with one." |
+| 422 `no_category_column` | No ClassLabel column (a plain integer is not one), or only ones with other characters in their names | "<D> has no class column (a ClassLabel), so it cannot train a classifier." |
+| 422 `category_count` | Every ClassLabel has fewer than 2 or more than 1,000 names | "The class column label of <D> has 1,001 classes; a classifier here needs 2 to 1,000." |
+| 409 `dataset_changed` | Two viewer answers name different commits | "<D> changed on Hugging Face since the look-up; look it up again." |
+| 502 `hub_unreachable`, `hub_error` | No answer, another status, an answer that is not JSON, nests too deep or passes 1 MB, no `x-revision`, a picture link on another host | As for models (`HubAnswerRefusalText`); the link: "Hugging Face gave <D> an address outside https://datasets-server.huggingface.co and huggingface.co/api/datasets/, so this program did not fetch it. Report the dataset to the program's authors." |
+| 429 `hub_busy` | 2 look-ups run | "2 Hugging Face look-ups are running already. Wait until one has finished, then try again." |
+| 400 `unknown_field`, `invalid_field` | Another field, or not a text | As elsewhere |
+
+The class-name sentences say "class", the page's word (C0's draft said
+"category column").
+
+**Download.** Body:
+
+```
+{"dataset": "uoft-cs/cifar10", "config": "plain_text", "column": "label",
+ "revision": "<the look-up's revision>", "training_per_category": 500,
+ "held_out_per_category": 100, "name": "CIFAR-10"}
+```
+
+The server looks the dataset up again (never the page's word), so every
+look-up refusal can come back here. `config` and `column` are needed only
+when the look-up offered a choice. `revision`, when given, must equal the
+commit of this new look-up, else 409 `dataset_changed`. Each
+`..._per_category` is a whole number from 1 to 120,000 or `"all"`; absent:
+500 and 100. `held_out_per_category` must be absent when the dataset has no
+test part. `name` (default: `suggested_name`) follows the dataset name rule;
+it is checked on the HTTP thread, the default too. The planned total is, per part, the sum over classes of
+min(cap, the class's count) (the cap itself when not counted); it must be at
+most 120,000 (`csWebUIMaxDatasetPictures`).
+
+| Status, code | When | Sentence |
+| --- | --- | --- |
+| 400 `config_missing`, `column_missing`, `column_unknown` | A choice not made, or a column not offered | "<D> has several configs (a, b); choose one, then download again." / "<D> has several class columns (fine_label, coarse_label); choose one, then download again." |
+| 400 `per_category_invalid` | Not `"all"` or 1 to 120,000; a held-out cap without a test part | `"training_per_category" must be "all" or a whole number from 1 to 120,000. Choose how many pictures of each class to take.` |
+| 400 `counts_unknown` | `"all"` for a part without counts | "Hugging Face gives no picture counts for <D>, so "all" cannot be checked against the limit of 120,000 pictures. Choose a number of pictures per class." |
+| 400 `too_many_pictures` | The planned total is above 120,000 | "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class." |
+| 400 `dataset_name_invalid` | The dataset name rule | As `POST /api/datasets` |
+| 422 `no_pictures` | The planned total is 0 | "Hugging Face counts no pictures in <D> (config <c>). Choose another config or dataset." |
+
+Reply `{"now_ms", "job"}`: a job of kind `dataset_download` on the
+**download lane** (as model downloads: it waits behind them and they behind
+it; it never waits for the compute slot), titled "Download <name>" (the word
+Download as for models: it is a download from the Hub). The task:
+
+1. makes a receiving dataset (`CreateDataset`, source `huggingface`, the
+   source fields above), so the store's limits (20 datasets) apply here;
+2. for each part with a split, reads `/rows?dataset&config&split&offset&length=100`
+   from the start of the split: every row carries its class, so these pages
+   serve all classes at once; a row whose class already has its pictures is
+   passed over. It reads at most ceil(the part's planned pictures / 100)
+   pages ("all" reads every row once) and stops early after 2 pages in a row
+   that gave nothing (a split ordered by class);
+3. for each class still short, reads
+   `/filter?dataset&config&split&where="<column>"=k&offset&length`, from the
+   offset after the class's rows already seen, with `length` = the pictures
+   still wanted + 5 (at most 100), until the class has them or its rows end;
+   a row already used (the same picture address) is not used twice;
+4. every page must carry the pinned `x-revision`, else the task fails with
+   "<D> changed on Hugging Face since the look-up; look it up again.";
+5. for each row used, takes `row.<image column>.src`, checks it
+   (`IsAllowedHubDatasetURL`) and fetches it (at most 4 MiB); a 403 (the
+   signature is for one hour) or a page older than 50 minutes is answered by
+   asking for the page again (once per picture), not by changing the link.
+   All requests go over one kept HTTP connection (keep-alive), made again
+   when the server closed it;
+6. decodes the picture as the upload route does (`ReadDatasetPicture`), then
+   brings it to a longest side of exactly 64 with the store's bilinear filter
+   (`FitDatasetPicture`, `ResizeImagePIL(..., irfBilinear, true)`), larger or
+   smaller: CIFAR-10's 32 × 32 and MNIST's 28 × 28 are stored at 64 × 64, the
+   side classify meets (uploads keep their own rule: shrunk only); then
+   `AddPicture` into `training/` or `held-out/`. A row without a link or
+   without a valid class, a `/filter` row of another class, or a picture the
+   decoder refuses is skipped and counted;
+7. finishes the dataset (`Finish`, seed from `CreateGUID`).
+
+`detail` is "Saving picture N of M" (M the planned total), with `step` N and
+`step_count` M; while waiting after a 429, a 500 or 502-504 or no answer it is
+"Hugging Face is busy; trying again in S s" (at most 4 retries per request,
+`Retry-After` seconds when given, else 2, 4, 8, 16 s; never more than 60 s).
+`result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
+`column`, `revision`), `pictures_planned`, `pictures_saved`,
+`pictures_skipped`, `stopped`, `summary` ("Saved 50 pictures in 10 classes
+from uoft-cs/cifar10."), `error_code` (null, or the refusal's code when the
+task failed with one: `dataset_changed` means look it up again; `hub_error`,
+`hub_unreachable`, a store code such as `dataset_full`), `seconds`,
+`requests`, `retries` and `seconds_waited` (the retries above, apart from
+the requests), `rows_pages`, `filter_pages`, `pictures_fetched`, and the
+measured `seconds_per_rows_page`, `seconds_per_filter_page`,
+`seconds_per_picture` (null without such requests). Stop (`POST
+/api/jobs/<id>/cancel`) ends it at its next request or within 0.1 s of a
+pause; Stop and every failure delete the dataset (`Delete`) while it is
+still receiving (a dataset another request finished meanwhile is left), and
+a server stopped meanwhile leaves a receiving dataset that the next start
+deletes.
+A download is bounded at 2 × planned pictures + 2,000 requests and planned
+pictures × 1 MiB + 256 MiB of answers; past either it fails with a sentence.
 
 ## Classifier training
 
@@ -2516,6 +2697,755 @@ went wrong). Delete this classifier and train it again."); "This
 computer ran out of memory while classifying the image. Choose a smaller
 image."; "The image could not be classified (<reason>). Choose another image
 and try again."
+
+## Synth
+
+Music from a JSON score and sound effects, with no model
+(`uwebuisynth.pas` over `neural/neuralsynth*.pas`; the score format is
+`examples/Synth/SCORE-FORMAT.md`). The command-line program `examples/Synth`
+renders the same way.
+
+### `GET /api/synth/catalogue`
+
+`{"templates": [...], "instruments": [...], "effects": [...], "sounds":
+[...]}`, the same objects `Synth templates|instruments|effects|sounds --json`
+print (`neuralsynthcatalogue.pas`). A template: `name`, `title`,
+`description`, `key`, `tempo`, `time`, `bars`, `seconds`, `loop`,
+`sections`, `tracks` (one the reader refuses: `name` and `problems`). A
+sound: `name`, `description`, `use`, `settings` (`duration`, `pitch`,
+`intensity`, each `{name, default, low, high, unit, words}`) and `seed`
+`{default, low, high}`. The templates are the `*.json` files of
+`examples/Synth/templates`, found below the current folder, else below the
+program's folder or a parent of it (`SynthFindTemplateDir`); none found gives
+an empty list and `templates_problem`, a sentence that says where the server
+looked.
+
+### `GET /api/synth/templates/<name>`
+
+`{"name", "text"}`: the template's file as it is. A name that is not one of
+the listed templates is 404 `template_not_found` with the nearest name; with
+no template folder, 404 `template_not_found` says where the server looked.
+
+### `POST /api/synth`
+
+A score: `{"score": "<the score's JSON text>", "bars": "9-16", "seed": 7,
+"check": true}`; only `score` is required. `score` is the score's JSON text in a string, or
+the score itself as a JSON object (`{"score": {"key": "A minor", ...}}`; it
+is written out as JSON text, which is what `score_url` keeps). `bars` (a
+string `FIRST-LAST`, one bar, or a section's name, or a whole number from 1
+to the score's bars) renders part of the score; `seed` (a whole number from
+0 to 2147483647) replaces the score's own. `check` (true or false, default
+true) measures the render it makes and adds the report of how the piece sits
+under narration to `info.check` (below); it costs no second render, only a few
+seconds of measuring (skyline, 60 s on 8 threads: 26.2 s render, 3.7 s more).
+
+A sound effect: `{"sound": "chime", "duration": 1.2, "pitch": 2,
+"intensity": 0.7, "seed": 4}`; only `sound` is required. The ranges are the
+sound's own (`settings` in the catalogue); the defaults are the sound's
+duration, pitch 0, intensity 0.5 and seed 1. A request holds a score or a
+sound, never both; `bars` belongs to a score only.
+
+There is no limit on the number of tracks or on the steps per bar (the
+original has none); the score's length is the limit
+(`SynthRenderLimitProblem`), and Stop ends a render at any time.
+
+The body is JSON of at most 1 MiB (the route's body rule); the score text
+goes to the score reader only. The HTTP thread reads the score and checks
+everything:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `score_missing` | neither `sound` nor a non-empty `score` |
+| 400 `score_invalid` | `score` is neither a string nor an object |
+| 400 `score_and_sound` | both `score` and `sound` were sent |
+| 400 `bars_with_sound` | `bars` was sent with `sound` |
+| 400 `check_with_sound` | `check` was sent with `sound` |
+| 400 `check_invalid` | `check` is not true or false |
+| 400 `bars_invalid`, 400 `bars_out_of_range` | `bars` is neither a string nor a number, or a number that is not a whole number from 1 to the score's bars (`1.5`, `1e300`) |
+| 400 `score_problems` | the reader refused the score, the score is longer than the renderer plays (`SynthRenderLimitProblem`), or `bars` is not in the score; `error.problems` lists `{"place", "sentence"}`, every problem at once |
+| 400 `sound_invalid`, 400 `sound_unknown` | `sound` is not a string, or not a sound's name (the sentence names the nearest) |
+| 400 `duration_invalid`, `pitch_invalid`, `intensity_invalid`, `seed_invalid` | a value is not a number (text, true, a list, ...) |
+| 400 `duration_out_of_range`, `pitch_out_of_range`, `intensity_out_of_range`, `seed_out_of_range` | a number outside its range, or a seed that is not whole; the sentence gives the range and the number sent |
+
+```json
+{"error": {"message": "The score has 2 problem(s); fix them and press Render again.",
+  "type": "invalid_request_error", "code": "score_problems",
+  "problems": [{"place": "key", "sentence": "key 'A minr': unknown mode 'minr'; did you mean 'A minor'? (modes: ...)"},
+               {"place": "tempo", "sentence": "300 is out of range (40 to 240)"}]}}
+```
+
+Otherwise it submits a compute job of kind `synth` (`TWebUISynthJob`, a
+`TWebUIOutputJob` with no model), titled `Synth · <title>` or `Sound · <name>`,
+and answers `{"now_ms", "job"}`. A score renders with
+`NeuralDefaultThreadCount` threads (tracks at once); progress has one step
+per track, detail `Track 3 of 7: bass`, then `Finishing the piece`, with
+`check` then `Checking the piece` (the measuring after the render), and
+`Writing the WAV`; Stop ends the render between or inside tracks, and the
+check between its measures (each takes at most a few seconds). `result`
+holds `stage` (`generating`) and at the end `output`: a WAV (stereo for a
+score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
+`sound`); a score's `title`, `seed`, `check` and `bars` (`FIRST-LAST`, only when sent),
+or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
+`duration_seconds`, `sample_rate`, `channels`, `peak_dbfs`; a score's also
+`loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
+notes left out, notes outside an instrument's range), and with `check` the
+report `check`: the report object (`SynthCheckJSON`; the same members as the
+report in `Synth check --json`, without that answer's `command`, `score`,
+`bars`, `seed`, `threads` and `file`): `name`, `kind`, `seconds`, `loop`,
+`verdict`, `facts`, `findings` [{`topic`, `level` (`ok`, `note`, `fix`),
+`text`, `fixes` []}], `sections`, `tracks`, `timings`; plus `text`, the
+report in plain words as the program prints it. A silent piece or bar range
+has one finding (`silence`, a fix), no advice, and null for the numbers.
+The verdict is `fine under narration`, `fine under narration, N notes (...)`
+or `needs work: N things to fix (...)`. A score's text is kept
+as the companion `score` (`score_url`). Failures: "This computer ran out of
+memory while making the music. Render fewer bars or fewer tracks.", "The
+music was not made (<reason>). Change the score and press Render again.",
+"The sound was not made (<reason>)."
+
+### Synth studio: sessions, versions and renders (`/api/synth/studio/...`)
+
+The server side of the studio screen of schu-video-generator
+(`src/vidgen/studio_app`, commit `d809763`), ported in
+`server/uwebuisynthstudio.pas`. The routes keep the original's names after
+the prefix (`/api/presets` there is `/api/synth/studio/presets` here) and its
+JSON fields; the differences are listed at the end. Every answer is
+`{"now_ms", "result": ...}`, where `result` is what the original's `result`
+holds; a refusal is the usual error envelope with `error.code` (the original
+answers `{"ok": false, "error": "<sentence>"}`). Bodies are JSON of at most
+1 MiB (the route's body rule; the original takes 2,000,000 bytes).
+
+A **session** is one piece being worked on: a folder of the session store
+(`<data>/synth-sessions/<id>/`, [`ARCHITECTURE.md`](ARCHITECTURE.md)) with
+`session.json` and one file per **version** of the score
+(`versions/v0001.json`, ...), written once and never changed. A file of the
+next number that `session.json` does not list (left by a write whose
+`session.json` was not saved) is replaced, so it never blocks the session.
+A `session.json` this server did not write as it is (a field missing or of
+another type, a version number that is not a whole number from 1, `current`
+or a `parent` naming a version not listed) is 500 `session_unreadable`. Session ids are
+made by the server only: `YYYYMMDD-HHMMSS-xxxx` (local time, 4 lower-case hex
+digits); any other text is 404 `session_unknown` before a path is built.
+Version numbers are whole numbers from 1. Every request about a session
+names it: `"session": "<id>"` in a POST body, `?session=<id>` in a GET (the
+original keeps one open session in the server instead).
+
+**The session object** (`result.session` of the state below), as
+`session.json` holds it plus two fields:
+
+```json
+{"format": 1, "id": "20261216-061502-3fa0", "created": "2026-12-16T06:15:02",
+ "preset": "calm", "title": "Calm (template)", "current": 2,
+ "versions": [{"number": 1, "parent": null, "origin": "preset", "label": "the calm template",
+               "created": "2026-12-16T06:15:02", "starred": false},
+              {"number": 2, "parent": 1, "origin": "edit", "label": "typed in the score file",
+               "created": "2026-12-16T06:16:40", "starred": false}],
+ "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
+```
+
+`preset` is the template's name, null for a session loaded from text.
+`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
+(`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
+variation, below). `redo` is the
+stack of versions undo left, the last one first to come back; `revision`
+grows with every change of the session (the page polls it). `can_undo`: the
+current version has a parent; `can_redo`: the last of `redo` is a child of
+the current version.
+
+**The state** (`result` of load, open, text, edit, undo, redo, current, the
+note routes and of `GET session`): `{"session", "score", "notes",
+"proposals": [], "revision"}`; `score` is the current version as `GET score`
+gives it; `notes` are the session's listening notes placed in it (below);
+`proposals` stay empty until task S16; `notes_problem` is present only when
+`notes.json` cannot be read (below).
+
+**A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
+as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
+`problems` is `[{place, sentence}]`, `outline` and `render_key` null when the
+text does not read (a stored version always reads; the reader may change in a
+later build).
+
+**The outline** (`song.describe_score`, ported in `neural/neuralsynthedit.pas`)
+is what the page shows of a score, in the original's fields and order:
+`{"title", "key", "tempo", "time": "4/4", "bars", "loop", "seed", "seconds",
+"sections": [{"name", "start" (s, 3 decimals), "bars", "key", "chords": [chord
+names], "first_bar" (from 1), "own_progression", "progression", "chord_seconds":
+[]}], "tracks": [{"name", "instrument", "instruments"? (when a section plays
+another), "plays": "steps" | "chords", "sections": [where it plays], "effects":
+[], "steps": "<the steps as written, on one line>" or "chords", "volume",
+"pan", "settings" (as written), "kind": "drum" | "note" | "pad", "levels":
+{SECTION: [per bar: per step the gain of a hit, 0 a rest, -1 a hold] or null
+(chords)}, "spec": <the track as written>}], "sections_written", "progression", "description", "bar_seconds"
+(6 decimals), "steps_per_bar"}`. A `progression` is `{"text", "written",
+"chords": [{"symbol", "numeral", "name"}]}` (`numeral`: the chord as a Roman
+numeral of its section's key, `i(add9)`, `VImaj7`, `bVII`), or null when it
+does not read. The outline of all 17 templates equals the original's
+(tests/TestNeuralSynthEdit.pas).
+
+| Request | Answer `result` |
+| --- | --- |
+| `GET info` | `{"default_preset": "momentum", "audition_gain_db": 12.0, "render_version": 2}` |
+| `GET patches` | The original's `/api/patches` (`patches.patch_catalog` with `inspector.studio_catalog`): `{"instruments": [{"name", "group", "kind", "plays", "words", "level", "octave" (null: no pitch), "settings": {NAME: {"default", "low", "high", "words", "choices"?, "unit": "Hz" \| "cents" \| "s" \| "bars" \| "beats" \| "dB" \| "", "scale": "log" \| "linear", "integer"}}, "range"?: [low, high], "dynamics"?: true, "slurs"?: true}], "effects": [{"name", "words", "example", "fields": {NAME: {"default", "low", "high", "words", "unit"?, "scale"?, "integer"?}}}]}`; instruments in the original's group order (drums, noises, basses, plucks and keys, leads, brass, organ, strings, percussion, choir, pads); `scale` is `log` for a range in Hz whose top is at least 4 times its bottom; a setting with `choices` has `default` as the index of its choice |
+| `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
+| `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
+| `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
+| `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
+| `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
+| `POST open` `{"session"}` | The state of that session |
+| `POST validate` `{"text"}` | `{"ok", "problems", "outline"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
+| `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems", "outline": null}` (the page keeps it as a draft) |
+| `POST edit` `{"session", "version"?, "ops", "label"?, "dry_run"?}` | Below |
+| `POST undo` `{"session"}` | Back to the current version's parent, which then is current (the version left goes on `redo`); at the first version nothing changes |
+| `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
+| `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
+| `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
+| `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
+| `POST check` `{"session", "version"?}` | Below |
+| `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
+| `GET spectrogram?session=ID&key=KEY` | Below |
+| `POST export` `{"session", "version"?, "format", "length"?, "count"?, "level"?}` | Below |
+| `GET download?session=ID&name=NAME` | Below |
+| `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
+| `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
+| `POST ask` `{"session", "version"?}`, `GET ask?session=ID` | Below (Ask an agent) |
+| `POST proposal/paste` `{"session", "reply"}` | Below |
+| `POST proposal/decide` `{"session", "id", "keep"}` | Below |
+| `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
+| `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
+| `GET disk?session=ID` | Below (Clean-up) |
+| `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
+
+A text a session stores is the text as sent with its line ends made `\n`;
+the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
+version after an undo starts a branch: the versions after it stay, `redo` is
+emptied. There is no limit on the versions of a session or on the sessions
+kept (the original has none, and its clean-up removes no version: below).
+
+**`POST edit`** applies `ops`, a list of operations (`app._apply_ops`, in
+order), to version `version` (default: the current one). The operations are
+those of `Synth edit` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands)):
+`set`, `delete`, `insert`, `rename`, `unset` on a path; `add_track`,
+`delete_track`, `add_section`, `remove_section`, `rename_section`;
+`change_instrument`, `play_mode`, `section_plays`. A result that reads becomes
+the next version (origin `edit`, its parent the version edited, label
+`label` or the operations' labels joined by `; `, at most 120 characters) and
+the current one: `{...the state, "ok": true, "labels": [one per operation; none
+for a song or track operation that changed nothing],
+"edit_notes": [what an operation changed besides, e.g. "keeps tone, ring",
+"decay 0.06 → 0.1 (bell's range is 0.1 to 3)"]}`. The same score (the same
+JSON, whatever the layout): `{...the state, "ok": true, "unchanged": true,
+"labels", "edit_notes"}`, no version. With `"dry_run": true`, or when the
+result has problems, nothing is written: `{"ok", "problems", "outline" (null
+with problems), "notes", "labels", "text"}`. The version is written with 2
+spaces of indent and its keys in their order (the templates' layout): a
+version typed in another layout comes back in this one; only the values are
+kept. An operation that cannot apply is 400 `edit_refused` with the
+original's sentence (`Edit: tracks.nope: nothing there to delete.`); nothing
+is written. At most 1000 operations in one request (400 `ops_invalid`; the
+original has no limit). Path operations work on any version that is JSON
+(they can mend one that does not read); the song and track operations need a
+score that reads, as in the original. The operations run outside the store's
+lock; an edit of the current version (no `version`) whose session moved on
+meanwhile is computed again, at most 3 times, then 409 `session_busy`. A
+number beyond 64 bits in `ops` keeps its digits (the request is read again by
+the score reader for this).
+
+**`POST render`** plays version `version` (default: the current one) of a
+session. The render's cache key `key` is the SHA-1 (first 20 hex digits) of
+the score's canonical JSON (the text parsed and written out again: white
+space and layout do not count, key order does, since the order of tracks is
+the order they are mixed in), the render version (`render_version`, bumped
+when the same score renders otherwise), the server's build (its compile date
+and time: **a rebuilt server renders again** instead of serving a render an
+older engine made) and the render options. When an
+output of kind `synth_render` with that key is kept, the answer comes from
+it at once, with no task:
+
+```json
+{"now_ms": ..., "result": {"version": 1, "variation": null, "key": "1f0c...", "muted": [],
+  "narration": false, "cached": true, "url": "/files/synth_render/<id>.listen.wav",
+  "seconds": 4.0, "samples": 192000, "loop": true, "audition_gain_db": 12.0,
+  "warnings": [], "render_seconds": 0.41, "pass_samples": 192000, "bar_samples": 96000,
+  "loudness": -28.0, "mix_gain": 0.61, "meter_seconds": 0.05,
+  "meters": {"kick": [-14.2, -31.0, ...], ...}, "facts_pending": false,
+  "section": null, "output": {...the output item...}, "job": null}}
+```
+
+`mix_gain` is the linear gain that set the piece to -28 LUFS; `meters` gives
+each track's level every `meter_seconds` (50 ms) from the piece's start, as
+heard (dBFS of the track's own stem times `mix_gain` and the listening gain,
+before the master filter; at least -60, one decimal; `stems.meter_levels`).
+
+Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
+"narration": false, "cached": false, "section": null or {"name"}, "job":
+<the job>}`: a compute task (`TWebUISynthStudioRenderJob`, kind
+`synth_render`, title `Synth · <title>`, the progress of `POST /api/synth`;
+no check: it is asked for apart, below). The page follows the job (`GET /api/jobs/<id>`) and, when it
+is done, asks again: the same request then answers from the cache.
+
+**Fast re-render** (`stems.py`, `neural/neuralsynthstems.pas`): the server
+keeps every track's stem (the track played alone, before the master filter
+and the level) in memory under a key of exactly what its sound depends on:
+the score's shared fields (all top-level keys but `title`, `description`,
+`master` and `tracks`), the track's own spec and name, and, for a track that
+ducks under another, that track's `steps`, `accent`, `play`, `rest`, `only`
+and its sections' `steps` and `accent`; plus the stem version and the
+server's build. A render task mixes the kept stems and renders only the
+tracks whose key is new; a track whose only change is its `volume` (one
+number for the whole track, no section setting one) has its kept stem
+scaled instead. The mix of kept stems equals the full render bit for bit
+(summed in the same order; tests/TestNeuralSynthStems.pas on the 17
+templates). The stems take two channels of 8-byte samples (a minute: 46 MB);
+the least recently used go past 768 MB (the original's budget); when one
+score's stems do not fit together, they are kept only as room allows. A
+restarted server renders them again. `info` of the output adds `mix_gain`,
+`meter_seconds`, `meters`, `stems_rendered` and `stems_scaled` (the tracks
+rendered and scaled by that task).
+
+**`mute`**: a list of track names left out of what plays (mute and solo are
+the page's: it sends the tracks not heard); names that are not tracks are
+left out, the rest sorted (`muted` in the answer). It never changes the
+score. With a kept render, the answer comes at once from the listening mix
+`<id>.m<tag>.listen.wav` (tag: the first 10 hex digits of the SHA-1 of the
+names joined by commas; the original's `app.mute_tag` takes SHA-256, the
+port keeps SHA-1 as for its other keys): the other tracks' kept stems
+summed, through the master filter, at the whole piece's `mix_gain` and
+length with the same fades (muting a track never makes the rest louder),
+made on the HTTP thread the first time, outside the lock other renders wait
+on (then `timing: {"listening_mix", "total"}` in seconds; a second request
+for the same mix meanwhile waits for it) and kept beside the render. When a stem it needs is no
+longer kept, the answer is a task instead (`TWebUISynthStudioMixJob`, kind
+`synth_render`, title `Synth · <title> without <names>`) that renders the
+missing stems and writes the mix; the page follows it and asks again. With
+`section`, the section is cut from the listening mix
+(`<id>.m<tag>.s<N>.listen.wav`). A
+request for a key whose task is still queued or running gets that task, not
+a new one. **Newest request wins**: a new render request of a session, also
+one answered from the cache, drops that session's older render still waiting
+in the lane when no other session waits on it (several sessions asking for
+one key share its task; two pages of one session cannot be told apart). The
+dropped task ends `cancelled` with `result.superseded` true; any other
+cancelled studio render was stopped with Stop. A render already running goes
+on (the original never stops a render). The Activity panel keeps a row per
+studio render (linking to `#synth`) and announces none of them.
+
+The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
+/api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always false),
+`session`, `version`, `render_key`, and two files: `url`, the WAV at the
+score's level (-28 LUFS, the level `POST /api/synth` writes; what a later
+Save gives), and the companion `listen_url`, the same 12 dB louder and
+clipped at full scale, which the page plays (the original's audition WAV,
+-16 LUFS, the same for every version so A/B is level-matched; the original
+has no true-peak guard there, nor here). `info` adds `render_key`, `seconds`,
+`samples`, `first_sample`, `loop`, `audition_gain_db`, `pass_samples`,
+`bar_samples`, `render_seconds`. The outputs of this kind are kept as every
+kind's: the newest 200, the older deleted; a deleted render is made again.
+
+`section` (a section's name) answers, from a kept render, `url` of that
+section's cut of the listening WAV (`<id>.s<N>.listen.wav`, N its position
+from 1, cut once on the HTTP thread, bit-exact, as `app._slice_wav`) and
+`"section": {"name", "start", "seconds"}` (seconds from the piece's start;
+the last section runs to the end of the render, tails included).
+
+**`POST check`** checks version `version` (default: the current one) as
+`Synth check` does (`neural/neuralsynthcheck.pas`, the original's
+`check.check_score`), from the stems the server keeps (a stem no longer kept
+is rendered again). A check kept for the version's render key answers at
+once: `{"status": "done", "version", "key", "format": 1, ...the report
+(SynthCheckJSON: name, kind, seconds, loop, verdict, level, facts, findings,
+sections, tracks, timings), "text": "<the report as Synth check prints it>",
+"spectrogram": {"rows", "columns", "hop", "px_per_second", "top_hz",
+"bottom_hz", "low_db", "high_db", "voice_limit_db"} or null}`. Each finding
+carries `edits`: `[{"id": "<finding>.<k>", "fix": <the index of its line in
+fixes>, "label": "lower bass by 3 dB", "ops": [edit operations]}]`, the
+advice that is mechanical, as the original's `checks.report_doc`
+(tests/TestNeuralSynthCheck.pas compares them with the original's on 7
+scores). Otherwise the answer is `{"status": "pending", "version", "key",
+"job"}`: a compute task (`TWebUISynthStudioCheckJob`, kind `synth_render`,
+title `Synth · checking <title>`) that writes the check into the session's
+folder (`checks/<key>.json`, and `checks/<key>.spectrogram`: rows × columns
+bytes, row 0 the top); the page follows it and asks again. A request for a
+key whose check is queued or running gets that task. **Newest wins**: a
+check request, or a render request, of another key stops that session's
+older check, waiting or running (`result.superseded` true; a running one
+stops at its next step, one already writing its files is kept). Version with problems: 400 `score_problems`.
+
+**`POST check/apply`** applies the advice `edit` (an `id` of a finding's
+`edits`) of the check `key` of version `version`: the operations as `POST
+edit` would, a new version after `version` with origin `check` and label
+`check: <the edit's label>` (the original's), the current one; the answer is
+`POST edit`'s. Refused: 400 `version_missing`; 409 `check_stale` when `key`
+is not version `version`'s render key (`That advice was for other notes than
+version N's; check it again.`); 404 `check_not_kept`; 404 `advice_unknown`.
+
+**`GET spectrogram`** gives the levels of a kept check's spectrogram:
+`{...the check's "spectrogram" object, "key", "levels": "<base64 of rows ×
+columns bytes>"}`. Row r is the frequency `top_hz × (bottom_hz /
+top_hz)^(r / (rows - 1))` (200 rows from 16 kHz to 30 Hz), column c the
+frame centred at `c × hop` samples (`px_per_second` columns a second); a
+byte v is `low_db + v / 255 × (high_db - low_db)` dB (-105 to -30, clipped),
+the original's `measure_frames` image (TestNeuralSynthCheck compares the dB
+before this rounding: within 1e-3 dB). The page draws it in its theme's
+colours. 404 `check_not_kept` for a key with no kept check, 400
+`session_missing`, 404 `session_unknown`.
+
+**`POST export`** (`exports.py`, `app.export`; `neural/neuralsynthexports.pas`)
+makes a file of version `version` (default: the current one) in the
+session's `exports/` folder, for the page's Save buttons. `format`:
+`json` (the version's text as stored; the original's `yaml`), `wav`
+(16-bit, 48 kHz) or `mp3` (the WAV through ffmpeg, LAME VBR quality 2, as
+every "Save as MP3"). Audio is made from the version's kept render (the WAV
+at -28 LUFS, read back from its 16 bits): `length` `once` (default: the
+render as it is, a loop's one pass or a one-pass piece with its tails),
+`loops` (`count` passes of a loop, joined without a seam: a loop's render
+wraps its tails into its start) or `seconds` (`count` seconds, looped as a
+video loops it, a one-pass piece then silent; faded out linearly over the
+last 2 s, at most a quarter of the length, when the music goes on past the
+end); `level` `video` (default, -28 LUFS, the render's level, gain 1) or
+`listening` (+12 dB to -16 LUFS, the gain lowered so that the true peak
+stays at most -1 dBTP), clipped at full scale. Limits: `count` loops a
+whole number from 1 to 64 (the original's `MAX_LOOPS`), and at most 600 s
+in all; `count` seconds from 1 to 600 (600 s is the score's own limit,
+`csSynthMaxSeconds`, the original's `MAX_SECONDS`). The file name is the
+original's `exports.file_name`: `<slug>-v<N>.json`, or
+`<slug>-v<N>-<once | Kloops | Ss>-<level>.<wav | mp3>` (slug: the score's
+title, else the session's, lower-case letters and digits with other runs
+as `-`, at most 40 characters, `piece` when empty; a `.` in the seconds is
+`_`: `momentum-v3-12_5s-video.wav`); a file of that name is replaced. Files
+are written as `<name>.part` and renamed (the MP3's WAV as
+`<name>.wav.part`, deleted after). One export is made at a time, on the
+HTTP thread (the original makes it under its render lock); a 10-minute MP3
+takes some seconds. The answer: `{"url":
+"/api/synth/studio/download?session=ID&name=NAME", "name", "format",
+"version"}` for `json`; for audio also `"seconds", "samples", "length",
+"count" (null for once), "level", "level_words", "gain"` (the linear gain
+applied to the render) `, "loudness"` (LUFS, integrated) `, "true_peak"`
+(dBTP) `, "warnings"` (the render's) `, "export_seconds"`. Mute does not
+reach an export: it is always every track (the original's exports read no
+mute). Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
+`count_invalid` (not a number); 400 `export_refused` (loops of a one-pass
+piece, a count outside its range, more than 600 s; the original's
+sentences, "save" for "export"); 400 `score_problems` (audio of a version
+with problems); 409 `render_missing` (no kept render of the version: play
+it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
+/api/outputs/<kind>/<id>/mp3`); 500 `mp3_failed`; 500 `export_not_saved` (the file could not be written: the sentence names the folder and the cause); 503 `stopping` (the server is stopping).
+
+**`GET download`** sends a file of the session's `exports/` with
+`Content-Disposition: attachment` (also on a 206 range answer) (the original's `/download/<name>`);
+`name` must be a name the studio writes (the original's `EXPORT_NAME`,
+`json` for `yaml`), else 404 `export_unknown`; a name not there (or still
+`.part`) is a plain 404.
+
+**Listening notes** (`notes.py`, `app.add_note` / `app.update_note`; where a
+note sits is `neural/neuralsynthnotes.pas`, tests/TestNeuralSynthNotes.pas
+compares it with the original's on 90 placements). A session's notes are
+`notes.json` in its folder, `{"format": 1, "next", "notes": [...]}`, written
+as `notes.json.part` and renamed, under the store's lock. `POST notes` pins
+a note at moment `seconds` of version `version` (default: the current one):
+`{"id": "n3", "text", "seconds", "bar", "beat", "section", "bar_in_section",
+"frac", "version", "created", "status": "open", "answers": []}` (bar and
+beat from 1; `frac` the point in the bar, 0 to 0.999; a moment past the
+last bar is the last bar's end); the answer is the state plus `"note":
+"<id>"`. `POST notes/update` changes a note's `text` and / or `status`
+(`open`, `resolved`), or deletes it with `"delete": true`; the answer is the
+state. Both bump the session's `revision`. The words: runs of white space
+become one space; 1 to 500 characters (the original's `MAX_NOTE_CHARS`).
+In every state each note carries `"at": {"seconds", "bar", "beat",
+"section", "bar_in_section", "frac", "moved"}`, its place in the current
+version (as the original's `NoteBook.shown`): the same bar of its section
+(found by name) and the same point in the bar; when the section is shorter
+now, its last bar (`moved`: "the chorus is 2 bars now: moved to its last
+bar"); when no section has that name (removed or renamed), the same bar of
+the piece or its last bar ("the chorus is gone: kept at bar 7 (in the
+drop)"); else, when the bar number changed, "was bar 3 on v1; the sections
+before it changed length"; otherwise `moved` is null. A current version
+with problems shows the notes as made: `at` is then `{"seconds", "bar",
+"beat", "section", "moved": null}`, without `bar_in_section` and `frac`. A
+moment past the last bar is the last bar's end (as the original: `seconds`
+is not refused for its size). A `notes.json` that cannot be read does not
+block the session: every state then has `"notes": []` and `"notes_problem":
+"<the sentence of 500 notes_unreadable>"` (the page shows it in the Notes
+tab), while adding or changing a note is refused with that 500. Limits: at most 1,000 notes at once
+(this port's: every state answer carries them all), ids `n1` to `n99999`
+(the original's `NOTE_ID`; past it 409 `notes_full`), the 1 MiB body.
+Refused: 400 `seconds_missing`, `seconds_invalid` (not a finite number),
+`note_invalid` (no words, more than 500 characters), `text_missing`,
+`score_problems` (the version has problems), `note_refused` (the score has
+no sections to pin a note to; not reached by a score that reads),
+`status_invalid`, `delete_invalid` (`delete` neither true, false nor null),
+`note_change_missing` (an update with no `text`, `status` or `delete:
+true`); 404
+`note_unknown`; 409 `notes_full`; 500 `notes_unreadable` (a `notes.json`
+this server did not write; the sentence names it), `notes_not_saved`.
+Differences from the original: `/api/notes` is `POST notes` and
+`/api/notes/update` is `POST notes/update` with `session`; an unknown note
+is 404 (the original's 400); the original has no limit on the number of
+notes.
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `session_missing`, 400 `session_invalid` | no `session`, or not text |
+| 404 `session_unknown` | not an id the store made, or no such session |
+| 500 `session_unreadable`, `version_unreadable`, `session_not_saved`, `version_not_saved` | a file of the session could not be read or written, or `session.json` is not as this server writes it; the sentence names the file |
+| 500 `section_not_saved` | the section's cut of a kept render could not be written (the render was deleted meanwhile, or the disk refused); playing again renders anew |
+| 400 `version_missing` | `current` or `version` without `version` |
+| 400 `version_invalid` | `version` is not a whole number from 1 (text, `1.5`, `0`) |
+| 404 `version_unknown` | the session has no such version |
+| 400 `load_needs_one` | load with neither or both of `preset` and `text` |
+| 404 `preset_unknown` | not a template's name (the sentence names the nearest), or no template folder (the sentence says where the server looked) |
+| 400 `preset_invalid`, `text_invalid`, `title_invalid`, `label_invalid`, `section_invalid` | the field is not text (`label_invalid` also: empty or longer than 120 characters; `title_invalid` also: longer than 120 characters) |
+| 400 `text_missing` | validate or text without `text` |
+| 400 `ops_invalid` | edit whose `ops` is missing, not a list, or empty |
+| 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
+| 400 `dry_run_invalid` | `dry_run` is not true or false |
+| 409 `session_busy` | an edit of the current version found it moved three times |
+| 400 `starred_invalid` | `starred` is not true or false |
+| 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
+| 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
+| 400 `mute_invalid` | `mute` is not a list of texts |
+| 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
+| 400 `narration_not_available` | `narration` other than false: narration is not queued |
+| 400 `variation_invalid` | render with `variation` not `<batch>/<letter>` like `b0001/a` (the original's sentence) |
+| 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
+| 400 `since_invalid` | `since` is not a whole number from 0 |
+| 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
+| 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
+| 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
+| 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
+| 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
+| 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
+| 405 | a GET address asked with POST, or the other way round |
+| 404 | another address below `/api/synth/studio/` |
+
+**Ask an agent** (`agent.py` without its provider and MCP parts: the server
+never runs an agent program and never calls a model). `POST ask` makes the
+hand-off of version `version` (default: the current one; 400 `score_problems`
+when it does not read): `{prompt, file, folder, request}`, where `request` is
+`request.json` of the session folder without its score (`id`, `created`,
+`base`, `title`, `notes` with their places, `check` (the kept check of that
+version's render, else null), `diff` from its parent (unified, at most 80
+lines; when the two line counts multiplied exceed 4,000,000 the diff is one
+line saying it is too large and `changed_lines` is null), `instruction`, `reply_format`) and `prompt` the text to copy (the
+original's `prompt_text`, the score in a ```json block). `GET ask` answers the
+session's last hand-off the same way, or null. `POST proposal/paste` reads
+`reply`, the text an assistant answered (untrusted; at most the 1 MiB body):
+the score is the ```json block (else the largest block, else the
+whole text when it is a JSON object with `tracks`); a block that is a list of
+edit operations, or one object with `op`, is applied to the hand-off's base as
+`POST edit` would; `n1: ...` lines answer notes (at most 600 characters,
+first line per note wins, at most 1,000 notes), `summary: ...` names the version (80). The result
+is a new version, origin `agent`, label `agent: <summary>`, that is NOT made
+current, and a proposal `{id ("p1"...), status "pending", source "paste" |
+"propose", agent, summary, base, version, explanations, unknown_notes,
+problems, created, request}`; each line is kept on its note as an answer
+`{proposal, version, by, text, status}`. The answer is the session state with
+`proposal`, the new id. Refused, nothing stored: 400 `ask_first` (no hand-off
+yet), `reply_no_score`, `reply_too_large` (a score over 200,000 characters,
+`agent.py` MAX_SCORE_CHARS), `edit_refused`, `score_problems` (with
+`error.problems`), `score_unchanged` (the same score as the base),
+`explanations_invalid`. `POST proposal/decide` with `keep` true makes the
+version current (undo goes back) and resolves the notes it answered; false
+leaves the version in the list, labelled `discarded · <label>`; 400
+`keep_invalid`, `proposal_decided` (already kept or discarded),
+`proposal_invalid` (a proposal with problems can only be discarded); 404
+`proposal_unknown`; 409 `proposal_current` on discard when the proposal's
+version is the current one ("Proposal P's version is the current one: keep
+it, or switch to another version first."). Decide writes `proposals.json`
+last: a crash before it leaves the proposal pending, and deciding the same
+way again finishes it (a discarded version is named `discarded · ` once). Every session state carries `proposals` (oldest first).
+`Synth propose` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands))
+writes `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder; `GET session` turns each such file into a proposal (source
+`propose`; a file that does not make one becomes a proposal with `problems`,
+status `invalid`, as does a file over 4 MiB, which is not read), deletes it (a file the server cannot move is not read: the
+state carries `inbox_problem`; links, FIFOs and devices are skipped), and
+answers the state with `made` (the new ids) even when `since` is the current revision. Differences: the original's
+`/api/proposal/send` (OpenRouter) and its MCP tools are not ported; a pasted
+reply that does not make a proposal is refused rather than stored as an
+invalid one; replies are JSON, not YAML.
+
+**Variations** (`variations.py` `VariationBatches`, `app.make_variations`,
+`app.keep_variation`; the four kinds are `neural/neuralsynthvariations.pas`,
+tests/TestNeuralSynthVariations.pas compares them with the original's).
+`POST variations` makes a batch of four candidates of version `version`
+(default: the current one), one per kind, round robin from `shuffle` (a
+counter from 0 to 999, default 0; the same counter always gives the same
+four). With `batch` and `letter` it is "more like this": four variations of
+that candidate's text, led by its kind; the batch keeps the original's
+`root` (the version the first batch varied), `base` `{"batch", "letter"}`
+and `chain` (the labels so far, this candidate's added). The batch is the
+session folder's `variations/bNNNN/` (b0001 up): `<letter>.json`, each
+candidate's text, and `batch.json` `{"format": 1, "id", "created", "root",
+"base" ({"version"} or {"batch", "letter"}), "shuffle", "first" (the kind
+that leads, or null), "chain", "state" ("running", "done", "stopped"),
+"progress" (words), "items": [{"letter", "kind", "name", "label", "status"
+("waiting", "rendering", "rendered", "checking", "done", "failed"), "key"
+(the render key), "render", "check", "kept" (the version it became, or
+null), "error"}], "timing": {"made", "render", "check", "total"}}` (s),
+written as `batch.json.part` and renamed under the store's lock. The answer
+is that document. Each candidate is then rendered, and when all are
+rendered each is checked, as compute tasks of the lane, one after another
+(titles `Synth · <title>, variation a` and `Synth · checking <title>,
+variation a`; Stop in Activity stops the batch: `"stopped (a task of this
+batch was stopped in Activity)"`). A render or check already kept is used
+at once. `render` is `{"key", "url" (the listening WAV), "seconds", "loop",
+"cached", "render_seconds", "tracks", "scaled"}` (the tracks this task
+rendered or scaled: a candidate renders only what it changed); `check` is
+the original's `check_brief` `{"key", "verdict", "level", "headline", "image",
+"fix", "note", "seconds"}` (`headline` as `checks.headline`; `image` the
+spectrogram's facts, its levels from `GET spectrogram`, where the original
+has a PNG address). **Newest batch wins**: a new batch of the session stops
+the older one (`"stopped (a newer batch was asked for)"`); its render still
+waiting is dropped (`result.superseded` true) unless a page waits on it, its
+check is stopped. A batch left running by a server that stopped reads
+`stopped`. `GET variations` gives a batch's document, or without `batch`
+the session's newest 50 batches, newest first `[{"id", "created", "root", "base",
+"shuffle", "chain", "state", "items": [{"letter", "kind", "label", "kept",
+"status"}]}]` (the original lists them all; neither waits for a render). `POST render` with `"variation": "b0001/a"` plays a
+candidate (answer `"version": null`, `"variation": "b0001/a"`; the render
+is shared with the batch's by its key). `POST variations/keep` makes the
+candidate a version: origin `variation`, label `variation: ` and the chain
+and its label joined by `; ` (cut to 119 characters and `…` past 120), its
+parent the batch's root, the current one (undo goes back); the item's
+`kept` is set; keeping it again makes it current with no second version.
+The answer is the state. Refused: 400 `shuffle_invalid` ("variations:
+shuffle is a counter from 0 to 999"), `batch_invalid` ("variations: not a
+batch id: 'x'"), `letter_missing` ("variations: more like this needs the
+batch and the candidate's letter"), `letter_invalid` ("variations: no
+candidate 'e' (a to d)"), `variations_refused` (the score has problems),
+`nothing_to_vary` ("variations: nothing to vary in this score (no chords,
+figures, pads or sections to change)"), `candidate_problems`
+(keep of a candidate that no longer reads); 404 `batch_unknown`
+("variations: no batch b0009 in this session"), `candidate_unknown`; 409
+`batches_full` (past b9999, the id's four digits); 500 `batch_not_saved`.
+Differences: the original's `/api/variations/agent` and MCP part are not
+ported; candidates are JSON; the batch's tasks are queued one at a time in
+the shared lane (the original's worker thread holds its render lock), so a
+page's render waits for one batch task at most.
+
+**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` answers
+the bytes of the files there now (regular files; links are not counted):
+`{"session_renders", "session_exports", "studio_renders", "studio_exports"`
+(the original's four: this session's renders with their listening mixes and
+section cuts, its saved files, and the same for every session), `"kinds":
+{"versions", "renders", "mixes", "checks", "exports", "variations", "notes",
+"other"}`, `"total"}` (`versions`: `session.json` and `versions/`; `renders`:
+the session's render outputs without `mixes`, its muted listening mixes and
+section cuts; `notes`: `notes.json`, `request.json`, `proposals.json`,
+`inbox/`; `other`: anything else in the session folder). `POST cleanup` with
+`"dry_run": true` lists what would go, removing nothing: `{"dry_run": true,
+"plan", "remove": [{"kind", "name", "bytes", "files"}], "files", "bytes",
+"busy", "kept_bytes", "disk"}`; with `"plan"` (the list's fingerprint, 20 hex
+digits) it removes what the list names: the same fields with each row's
+`"removed"` and `"removed": {"files", "bytes", "busy"}` (the original's
+answer) and `disk` after. The rule is the original's for the renders: a
+render (`kind` `render`, `name` the output id; its WAV, listening WAV,
+mixes and sidecar) is kept for the current version, the first, the starred
+ones, the last 8 versions, the candidates of the newest batch and the
+batch under way; the others go, then the kept ones past 1,000,000,000 bytes
+(newest and marked first; the current, first and starred are never dropped
+by that cap). Exports older than an hour go (`kind` `export`, the original's
+`ASKED_EXPORT_AGE`; also a `.part` left by a stopped save). Added by this
+port: the muted listening mixes and section cuts of a kept render other than
+the current version's (`kind` `mix`; made again when played), checks no
+version and no batch names (`kind` `check`: a rebuilt server gives every
+version a new render key, so its old checks are never read again; when a
+batch cannot be read no check goes), and `inbox/*.read` files a crash left
+(`kind` `inbox`). Never removed, as in the original: versions (also a
+discarded proposal's, which the original keeps in the history), notes,
+`request.json`, `proposals.json`, the variations' batches and texts (so a
+batch id is never used again), `session.json`. A file in use is left and
+counted in `busy`: a render output with a file being written beside it, one
+whose listening mix a request or a lane task is making. Only this session's
+files go (its folder and the render outputs whose `settings.session` is its
+id). Renders are shared by key: a session that asks for a render another
+session made already gets the same output, whose `settings.session` stays
+the first session's; so a render (and its mixes) is also kept when its key
+is one that any other session keeps by the same rule (its current, first,
+starred and last 8 versions and its newest batch), or a batch under way in
+any session names. The 1,000,000,000-byte cap counts each kept render's
+files, and the mixes only of the current version's render (the others' go).
+A dry run does not wait for an MP3 save in progress (the removal does, and
+its plan check sees any change). Refused:
+400 `plan_missing` ("Ask for the list first ("dry_run": true), then send its
+"plan" to remove what it names."), `dry_run_invalid`; 409 `cleanup_changed`
+("The session's files changed since the list was made. Look at the new list,
+then clean up again."): the list made again under the locks differs from the
+one the plan names, and nothing is removed. Differences: the original's
+clean-up also trims the other sessions of its folder (their current and
+starred versions' renders kept), runs by itself after a render (at most once
+a minute) and at start, and has no list first; this server serves several
+pages at once and keeps no open session, so it cleans only the session asked
+for, only when asked, after the list; its sentences are this port's (the
+original's route has no refusal).
+
+**Differences from the original's routes**, each for a reason of this
+server:
+- The prefix `/api/synth/studio/` (API.md's addresses are per feature).
+- The envelope `{"now_ms", "result"}` and the error envelope with `code`
+  (this server's convention).
+- Every session route names its session (`session`): this server may serve
+  several pages, so it keeps no open session. `GET sessions` has no `open`
+  field, and `GET session` without `session` answers the empty state.
+- A problem is `{place, sentence}` (the score reader's form), not `{where,
+  message, line}`: the page finds the line from the place in the JSON text.
+- `POST edit`: the original edits the YAML text and keeps its comments and
+  layout; this port parses the JSON and writes it back in the templates'
+  layout, so a user's own layout is not kept. Its words name JSON, not YAML
+  (`is not an object` for `is not a mapping`, `each edit is an object like
+  {"op": "set", ...}`, `write "sections": [...] in the score first`), and a
+  set's label shows the value as JSON (`tracks.pad {"instrument": "pad"}`).
+  JSON allows what block YAML refused there: replacing a list item, adding to
+  an empty object, deleting the last value of an object or list. The success
+  answer adds `labels` and `edit_notes` (the original's `notes` of an edit
+  are hidden by the state's `notes`); the dry-run answer adds `text`. The
+  same JSON in another layout is `unchanged` (the original compares the
+  text). Refusals are 400 `edit_refused`, `ops_invalid` (`{"ok": false,
+  "error"}` there); `dry_run` must be true or false (the original takes any
+  value's truth). Values are written as the original writes them (a whole
+  float below 1e15 as an integer: 2.0 is 2, -0.0 is 0; inf refused). Known
+  differences left: a path index of non-ASCII digits (Python's `\d` takes
+  them) is refused as a path that does not read; Python's repr in a sentence
+  escapes non-printable Unicode characters, the port's only ASCII control
+  characters.
+- A preset has the template's own fields and `one_line` from the
+  template's description; the original's `bed_description`, `use` and
+  `score_bed` come from its built-in beds, which this port does not have.
+- Render is a compute task, not an answer that waits: an answer from the
+  cache is the original's answer (plus `output`, `job`,
+  `loudness`), otherwise the job to follow. `loudness` comes with the render
+  (`facts_pending` false); the original's late `true_peak` and `energy`
+  (`/api/facts`) are not served yet. `timing` comes only with a listening
+  mix made now (the original's per-request timing of the stems rendered,
+  scaled and mixed is in the output's `info`: `stems_rendered`,
+  `stems_scaled`, `render_seconds`; the page reads them there after
+  following a render: "kick, bass rendered", "… at the new volume").
+- `narration` is refused rather than read.
+- Stems: the original keeps stems as float64 too, with the same budget, the
+  same keys (its `vidgen` version there is the server's build here) and the
+  same volume scaling; a variation's render shares the session's stems as a
+  version's does. Its listening mixes live in the
+  session's `renders/` folder, here beside the render output.
+- The check, as the original's, is asked for apart (`POST check`), as a
+  compute task rather than the original's background thread; its kept
+  checks are keyed by the render key (which holds the server's build: a
+  rebuilt server checks again) instead of the score's text hash. The
+  headline numbers are worked out by the page from `facts` and `sections`
+  (the original's `checks.headline` in its answer). The spectrogram is
+  served as levels for the page to draw (`GET spectrogram`), not the
+  original's PNG, so it follows the theme. Refusals are status codes
+  (`check_stale`, `check_not_kept`, `advice_unknown`), not `{"ok": false}`.
+- After load a session's `revision` is 1 (the original saves twice: 2).
+- The session object has no `folder` (the server's paths stay on the
+  server).
+- Redo whose last `redo` entry names a version not listed changes nothing
+  (the original answers an error).
+- `POST text` checks the text before it looks up `version`, as the
+  original: text with problems answers `{"ok": false}` even for an unknown
+  version.
+- A session's `title` is at most 120 characters (`title_invalid`); the
+  original has no limit.
+- Sentences quote at most 80 bytes of a request's text (session id,
+  template or section name), on one line.
 
 ## Debug
 

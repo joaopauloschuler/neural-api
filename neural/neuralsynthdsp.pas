@@ -45,6 +45,10 @@ const
   // Loudness of a finished sound (loudest 400 ms) and of finished music (integrated).
   csSynthSoundLufs = -27.0;
   csSynthMusicLufs = -28.0;
+  // The sample rates SynthReadWav accepts: this software's own range (8x the 96 kHz of studio audio at the
+  // top; FFmpeg reads wider), so that resampling to 48 kHz stays within memory and integer counts.
+  csSynthWavLowestRate = 1000;
+  csSynthWavHighestRate = 768000;
   csSynthPeakCeilingDb = -9.0;
   // dB from intensity 0 to 1, centred on 0.5.
   csSynthIntensityDb = 6.0;
@@ -68,6 +72,18 @@ type
   TSynthFFT = record
     Plans: array of TRealFFTPlan;
     SpecRe, SpecIm, Buffer: TSynthSignal;
+  end;
+
+  // A WAV file SynthReadWav cannot read; the message is the reason.
+  // Coded by Claude (AI).
+  ESynthWavUnreadable = class(Exception);
+
+  { A spectrum for folded circular filtering of Count samples: bins 0..Size div 2 of an
+    FFT of Size samples (Size = SynthFoldedSize(Count, Spans)). }
+  // Coded by Claude (AI).
+  TSynthFoldedSpectrum = record
+    Re, Im: TSynthSignal;
+    Count, Size, Spans: integer;
   end;
 
   { xoshiro256** seeded through SplitMix64; normals by the polar method.
@@ -94,8 +110,22 @@ function SynthKWeightingGain(Hz: Double): Double;
 // X through the zero-phase Gain, FFT zero-padded to 1 shl max(1, bitlength(2n-1)).
 function SynthFiltered(var Fft: TSynthFFT; const X: TSynthSignal;
   Gain: TSynthGain): TSynthSignal;
-// X through Gain over an FFT of its own length (any length): circular.
+// X through Gain over an FFT of its own length (any length): circular, exact.
 function SynthFilteredCircular(var Fft: TSynthFFT; const X: TSynthSignal;
+  Gain: TSynthGain): TSynthSignal;
+{ X through Gain in place, circular folded (CircularFFT; the caller's choice): equal to SynthFilteredCircular
+  only while Gain's response dies out within 2 s each side; faster on long lengths not a power of two. }
+procedure SynthFilterFoldedInPlace(var Fft: TSynthFFT; var X: TSynthSignal; Gain: TSynthGain);
+{ The FFT length of a folded filter of Count samples whose linear result (with its response's
+  2 s each side) reaches Spans times Count: Count under 65536 or a power of two, else a power of two. }
+function SynthFoldedSize(Count: integer; Spans: integer = 1): integer;
+// The spectrum of X zero-padded to Count samples, for folded filtering at Count.
+procedure SynthFoldedSpectrum(var Fft: TSynthFFT; const X: TSynthSignal; Count: integer;
+  out Spectrum: TSynthFoldedSpectrum; Spans: integer = 1);
+// Spectrum times Other, bin by bin (both of the same Count and Spans).
+procedure SynthMultiplySpectra(var Spectrum: TSynthFoldedSpectrum; const Other: TSynthFoldedSpectrum);
+// The Count samples of Spectrum through Gain, folded back around Count (the 2 s rule above).
+function SynthFoldedFiltered(var Fft: TSynthFFT; const Spectrum: TSynthFoldedSpectrum;
   Gain: TSynthGain): TSynthSignal;
 // Every channel circularly through highpass(order 2) times lowpass(order 2).
 function SynthToneFilter(var Fft: TSynthFFT; const Channels: TSynthChannels;
@@ -134,23 +164,53 @@ function SynthInverseRealFFT(var Fft: TSynthFFT; const Re, Im: TSynthSignal; Siz
 // Loudest 400 ms (windows every 10 ms) in LUFS; under 400 ms is padded with silence.
 function SynthLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double; overload;
 function SynthLoudness(var Fft: TSynthFFT; const X: TSynthSignal): Double; overload;
-// BS.1770 gated integrated loudness in LUFS (NegInfinity under 400 ms or silent).
-function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double;
+// BS.1770 gated integrated loudness in LUFS (NegInfinity under 400 ms or silent);
+// Folded: the K-weighting by SynthFilterFoldedInPlace (its response is far under 2 s).
+function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean = False): Double;
+{ Per sample, the K-weighted power of Channels summed over them (loudness.kweighted_power): the
+  filter circular over the whole length, folded (its response is far under 2 s). }
+function SynthKWeightedPower(var Fft: TSynthFFT; const Channels: TSynthChannels): TSynthSignal;
+// The gated integrated loudness (LUFS) of Power[FirstPos..EndPos) (K-weighted, 100 ms steps from FirstPos).
+function SynthGatedLoudness(const Power: TSynthSignal; FirstPos, EndPos: integer): Double;
+// The highest absolute value of Channels upsampled 4x (loudness.peak_envelope's maximum), linear.
+function SynthTruePeak(const Channels: TSynthChannels): Double;
+// The value at Fraction (0 to 1) of X sorted, interpolated as numpy.percentile; X is reordered.
+function SynthQuantile(var X: TSynthSignal; Fraction: Double): Double;
 
 { A sound's finishing step: highpass 25 Hz, fades, mean removed under a Hann, gain
   to csSynthSoundLufs plus intensity, peak ceiling; Single-rounded. Silence is kept. }
 function SynthFinishSound(var Fft: TSynthFFT; const X: TSynthSignal; Intensity: Double;
   FadeIn: Double = 0.002; FadeOut: Double = 0.01): TSynthSignal;
 // The gain that sets Channels to csSynthMusicLufs integrated; 1 for silence.
-function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels): Double;
+function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels): Double; overload;
+// The same, also giving the Level measured (NegInfinity: gated out, the gain is 1).
+function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels; out Level: Double;
+  Folded: boolean = False): Double; overload;
 // Channels times Gain, each sample rounded to Single as the original's float32 output.
 function SynthFinishMusic(const Channels: TSynthChannels; Gain: Double): TSynthChannels;
+// SynthFinishMusic in place.
+procedure SynthFinishMusicInPlace(var Channels: TSynthChannels; Gain: Double);
 
 // clip(round(X * 32767), -32768, 32767), round half to even.
 function SynthWavSample(X: Double): smallint;
 // A 48 kHz 16-bit PCM WAV of the channels (equal lengths), interleaved.
 procedure SynthWriteWav(Stream: TStream; const Channels: TSynthChannels); overload;
 procedure SynthWriteWav(const FileName: string; const Channels: TSynthChannels); overload;
+{ FileName written whole or not at all: the bytes go to FileName.part (SynthCreatePartFile),
+  then SynthCommitPartFile renames it (a failed rename keeps the .part file and its sentence
+  names it); SynthDropPartFile deletes it after a failed write. }
+function SynthCreatePartFile(const FileName: string): TFileStream;
+procedure SynthCommitPartFile(var Stream: TFileStream; const FileName: string);
+procedure SynthDropPartFile(var Stream: TFileStream; const FileName: string);
+// SynthWriteWav and the text's bytes through FileName.part.
+procedure SynthWriteWavFile(const FileName: string; const Channels: TSynthChannels);
+procedure SynthWriteTextFile(const FileName, Text: string);
+{ A WAV file's samples per channel and its SampleRate (PCM 8/16/24/32 bits, float 32/64, also extensible; 16-bit
+  values / Int16Scale); refuses more than MaxChannels (0: any) and a rate outside the csSynthWav* range. }
+function SynthReadWav(const FileName: string; out SampleRate: integer; Int16Scale: Double = 32768;
+  MaxChannels: integer = 0): TSynthChannels;
+// X at SourceRate as TargetRate (neuralaudio's ResampleVolume: windowed sinc, single precision).
+function SynthResample(const X: TSynthSignal; SourceRate, TargetRate: integer): TSynthSignal;
 
 // CRC-32 of the text's bytes (UTF-8), as zlib.crc32: the original's text seeds.
 function SynthSeedFromText(const Text: string): longword;
@@ -165,6 +225,12 @@ function SynthRandomUniforms(var Rng: TSynthRandom; Count: integer;
 function SynthRandomNormal(var Rng: TSynthRandom): Double; overload;
 function SynthRandomNormal(var Rng: TSynthRandom; Mean, Std: Double): Double; overload;
 function SynthRandomNormals(var Rng: TSynthRandom; Count: integer): TSynthSignal;
+{ Gamma(Shape, scale 1), Shape > 0: Marsaglia and Tsang's squeeze method (2000); a Shape
+  under 1 draws Gamma(Shape + 1) times U^(1 / Shape). }
+function SynthRandomGamma(var Rng: TSynthRandom; Shape: Double): Double;
+{ Beta(A, B), A and B > 0, by numpy's random_beta's method: Johnk's (log-space when both
+  powers underflow) when A and B <= 1, else X / (X + Y) with X ~ Gamma(A), Y ~ Gamma(B). }
+function SynthRandomBeta(var Rng: TSynthRandom; A, B: Double): Double;
 // Whole number in [Low, High) without bias (numpy's integers).
 function SynthRandomInteger(var Rng: TSynthRandom; Low, High: Int64): Int64;
 function SynthRandomChoice(var Rng: TSynthRandom; const Values: array of Double): Double;
@@ -182,6 +248,10 @@ const
   csLufsOffset: Double = -0.691;
   csSweepWeightFloor: Double = 1e-3;
   csSynthPlanCacheSize = 4;
+  // A folded filter of at least this many samples (not a power of two) runs on a power
+  // of two with csFoldMargin samples (2 s) of room on each side, folded back.
+  csFoldMinimum = 65536;
+  csFoldMargin = 96000;
   csMomentaryWindow = 19200; // 400 ms
   csMomentaryStep = 480;     // 10 ms
   csGateStep = 4800;         // 100 ms; a gating block is 4 steps
@@ -346,6 +416,113 @@ function SynthFilteredCircular(var Fft: TSynthFFT; const X: TSynthSignal;
   Gain: TSynthGain): TSynthSignal;
 begin
   Result := FilterInto(Fft, X, Length(X), Gain);
+end;
+
+function SynthFoldedSize(Count: integer; Spans: integer): integer;
+var
+  Wanted: Int64;
+begin
+  if (Count < csFoldMinimum) or ((Count and (Count - 1)) = 0) then Exit(Count);
+  Wanted := Int64(Spans) * Count + 2 * csFoldMargin;
+  Result := 1;
+  while Result < Wanted do Result := Result * 2;
+end;
+
+procedure SynthFoldedSpectrum(var Fft: TSynthFFT; const X: TSynthSignal; Count: integer;
+  out Spectrum: TSynthFoldedSpectrum; Spans: integer);
+var
+  PlanPos, BinCount, Copied: integer;
+begin
+  if (Count < 1) or (Length(X) > Count) then
+    raise Exception.Create('SynthFoldedSpectrum: X must hold 1 to Count samples.');
+  Spectrum.Count := Count;
+  Spectrum.Spans := Spans;
+  Spectrum.Size := SynthFoldedSize(Count, Spans);
+  PlanPos := PlanIndex(Fft, Spectrum.Size);
+  Copied := Length(X);
+  if Copied > 0 then Move(X[0], Fft.Buffer[0], Copied * SizeOf(Double));
+  FillChar(Fft.Buffer[Copied], (Spectrum.Size - Copied) * SizeOf(Double), 0);
+  RealFFTForward(Fft.Plans[PlanPos], Fft.Buffer, Fft.SpecRe, Fft.SpecIm);
+  BinCount := Spectrum.Size div 2 + 1;
+  Spectrum.Re := Copy(Fft.SpecRe, 0, BinCount);
+  Spectrum.Im := Copy(Fft.SpecIm, 0, BinCount);
+end;
+
+procedure SynthMultiplySpectra(var Spectrum: TSynthFoldedSpectrum; const Other: TSynthFoldedSpectrum);
+var
+  BinPos: integer;
+  ProductRe: Double;
+begin
+  if (Spectrum.Size <> Other.Size) or (Spectrum.Count <> Other.Count) then
+    raise Exception.Create('SynthMultiplySpectra: the spectra differ in length.');
+  for BinPos := 0 to High(Spectrum.Re) do
+  begin
+    ProductRe := Spectrum.Re[BinPos] * Other.Re[BinPos] - Spectrum.Im[BinPos] * Other.Im[BinPos];
+    Spectrum.Im[BinPos] := Spectrum.Re[BinPos] * Other.Im[BinPos] + Spectrum.Im[BinPos] * Other.Re[BinPos];
+    Spectrum.Re[BinPos] := ProductRe;
+  end;
+end;
+
+{ Output := Fft.Buffer[0..Size-1] (a linear result of Spans * Count samples, CircularFFT.irfft)
+  folded around Count: the samples before the start (the buffer's last) and past Count added in. }
+procedure FoldBuffer(var Fft: TSynthFFT; Count, Size, Spans: integer; var Output: array of Double);
+var
+  Before, SamplePos, OutPos: integer;
+begin
+  if Size = Count then
+  begin
+    Move(Fft.Buffer[0], Output[0], Count * SizeOf(Double));
+    Exit;
+  end;
+  Before := (Size - Spans * Count) div 2;
+  FillChar(Output[0], Count * SizeOf(Double), 0);
+  OutPos := (((-Before) mod Count) + Count) mod Count;
+  for SamplePos := Size - Before to Size - 1 do
+  begin
+    Output[OutPos] := Output[OutPos] + Fft.Buffer[SamplePos];
+    Inc(OutPos);
+    if OutPos = Count then OutPos := 0;
+  end;
+  OutPos := 0;
+  for SamplePos := 0 to Size - Before - 1 do
+  begin
+    Output[OutPos] := Output[OutPos] + Fft.Buffer[SamplePos];
+    Inc(OutPos);
+    if OutPos = Count then OutPos := 0;
+  end;
+end;
+
+function SynthFoldedFiltered(var Fft: TSynthFFT; const Spectrum: TSynthFoldedSpectrum;
+  Gain: TSynthGain): TSynthSignal;
+var
+  PlanPos, BinCnt: integer;
+  BinGain: Double;
+begin
+  PlanPos := PlanIndex(Fft, Spectrum.Size);
+  for BinCnt := 0 to Spectrum.Size div 2 do
+  begin
+    BinGain := Gain(BinHz(BinCnt, Spectrum.Size));
+    Fft.SpecRe[BinCnt] := Spectrum.Re[BinCnt] * BinGain;
+    Fft.SpecIm[BinCnt] := Spectrum.Im[BinCnt] * BinGain;
+  end;
+  RealFFTInverse(Fft.Plans[PlanPos], Fft.SpecRe, Fft.SpecIm, Fft.Buffer);
+  SetLength(Result, Spectrum.Count);
+  FoldBuffer(Fft, Spectrum.Count, Spectrum.Size, Spectrum.Spans, Result);
+end;
+
+procedure SynthFilterFoldedInPlace(var Fft: TSynthFFT; var X: TSynthSignal; Gain: TSynthGain);
+var
+  SampleCount, Size: integer;
+begin
+  SampleCount := Length(X);
+  if SampleCount = 0 then Exit;
+  Size := SynthFoldedSize(SampleCount);
+  PlanIndex(Fft, Size);
+  Move(X[0], Fft.Buffer[0], SampleCount * SizeOf(Double));
+  if Size > SampleCount then
+    FillChar(Fft.Buffer[SampleCount], (Size - SampleCount) * SizeOf(Double), 0);
+  FilterBuffer(Fft, Size, Gain);
+  FoldBuffer(Fft, SampleCount, Size, 1, X);
 end;
 
 function SynthToneFilter(var Fft: TSynthFFT; const Channels: TSynthChannels;
@@ -619,46 +796,13 @@ begin
   Result := SynthLoudness(Fft, Channels);
 end;
 
-function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double;
+// The gated loudness of StepCount 100 ms steps of K-weighted power (LoudnessMeter.integrated).
+function GatedLoudnessOfSteps(const Steps: TSynthSignal; StepCount: integer): Double;
 var
-  SampleCount, BlockLow, BlockHigh, ExtLen, ChannelCnt, ExtPos, SourcePos,
-    SamplePos, StepCount, GateCount, GateCnt, KeptCount: integer;
-  Ext, Weighted, BlockPower, Steps, Gates, Levels: TSynthSignal;
+  GateCount, GateCnt, KeptCount: integer;
+  Gates, Levels: TSynthSignal;
   KeptSum, RelativeGate: Double;
 begin
-  SampleCount := ChannelLength(Channels, 'SynthIntegratedLoudness');
-  // Power per 100 ms step; a last partial step is dropped below.
-  SetLength(Steps, SampleCount div csGateStep + 1);
-  // Blocks of 10 s, each K-weighted circularly with 0.5 s of signal (or zeros) on each side.
-  BlockLow := 0;
-  while BlockLow < SampleCount do
-  begin
-    BlockHigh := Min(SampleCount, BlockLow + csLoudnessBlock);
-    ExtLen := BlockHigh - BlockLow + 2 * csLoudnessMargin;
-    SetLength(Ext, ExtLen);
-    BlockPower := nil;
-    SetLength(BlockPower, BlockHigh - BlockLow);
-    for ChannelCnt := 0 to High(Channels) do
-    begin
-      for ExtPos := 0 to ExtLen - 1 do
-      begin
-        SourcePos := BlockLow - csLoudnessMargin + ExtPos;
-        if (SourcePos >= 0) and (SourcePos < SampleCount) then
-          Ext[ExtPos] := Channels[ChannelCnt][SourcePos]
-        else
-          Ext[ExtPos] := 0;
-      end;
-      Weighted := SynthFilteredCircular(Fft, Ext, @SynthKWeightingGain);
-      for SamplePos := 0 to BlockHigh - BlockLow - 1 do
-        BlockPower[SamplePos] := BlockPower[SamplePos] +
-          Sqr(Weighted[SamplePos + csLoudnessMargin]);
-    end;
-    for SamplePos := BlockLow to BlockHigh - 1 do
-      Steps[SamplePos div csGateStep] := Steps[SamplePos div csGateStep] +
-        BlockPower[SamplePos - BlockLow];
-    BlockLow := BlockHigh;
-  end;
-  StepCount := SampleCount div csGateStep;
   if StepCount < 4 then Exit(NegInfinity);
   // Gating blocks of 400 ms (4 steps, 75 % overlap); gates -70 LUFS and -10 LU.
   GateCount := StepCount - 3;
@@ -691,6 +835,196 @@ begin
       Inc(KeptCount);
     end;
   Result := csLufsOffset + 10 * Log10(KeptSum / KeptCount);
+end;
+
+function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean): Double;
+var
+  SampleCount, BlockLow, BlockHigh, ExtLen, ChannelCnt, ExtPos, SourcePos, SamplePos: integer;
+  Ext, Weighted, BlockPower, Steps: TSynthSignal;
+begin
+  SampleCount := ChannelLength(Channels, 'SynthIntegratedLoudness');
+  // Power per 100 ms step; a last partial step is dropped below.
+  SetLength(Steps, SampleCount div csGateStep + 1);
+  // Blocks of 10 s, each K-weighted circularly with 0.5 s of signal (or zeros) on each side.
+  BlockLow := 0;
+  while BlockLow < SampleCount do
+  begin
+    BlockHigh := Min(SampleCount, BlockLow + csLoudnessBlock);
+    ExtLen := BlockHigh - BlockLow + 2 * csLoudnessMargin;
+    SetLength(Ext, ExtLen);
+    BlockPower := nil;
+    SetLength(BlockPower, BlockHigh - BlockLow);
+    for ChannelCnt := 0 to High(Channels) do
+    begin
+      for ExtPos := 0 to ExtLen - 1 do
+      begin
+        SourcePos := BlockLow - csLoudnessMargin + ExtPos;
+        if (SourcePos >= 0) and (SourcePos < SampleCount) then
+          Ext[ExtPos] := Channels[ChannelCnt][SourcePos]
+        else
+          Ext[ExtPos] := 0;
+      end;
+      if Folded then
+      begin
+        SynthFilterFoldedInPlace(Fft, Ext, @SynthKWeightingGain);
+        Weighted := Ext;
+      end
+      else
+        Weighted := SynthFilteredCircular(Fft, Ext, @SynthKWeightingGain);
+      for SamplePos := 0 to BlockHigh - BlockLow - 1 do
+        BlockPower[SamplePos] := BlockPower[SamplePos] +
+          Sqr(Weighted[SamplePos + csLoudnessMargin]);
+    end;
+    for SamplePos := BlockLow to BlockHigh - 1 do
+      Steps[SamplePos div csGateStep] := Steps[SamplePos div csGateStep] +
+        BlockPower[SamplePos - BlockLow];
+    BlockLow := BlockHigh;
+  end;
+  Result := GatedLoudnessOfSteps(Steps, SampleCount div csGateStep);
+end;
+
+function SynthKWeightedPower(var Fft: TSynthFFT; const Channels: TSynthChannels): TSynthSignal;
+var
+  ChannelCnt, SamplePos: integer;
+  Weighted: TSynthSignal;
+begin
+  Result := nil;
+  SetLength(Result, ChannelLength(Channels, 'SynthKWeightedPower'));
+  for ChannelCnt := 0 to High(Channels) do
+  begin
+    Weighted := Copy(Channels[ChannelCnt]);
+    SynthFilterFoldedInPlace(Fft, Weighted, @SynthKWeightingGain);
+    for SamplePos := 0 to High(Result) do Result[SamplePos] := Result[SamplePos] + Sqr(Weighted[SamplePos]);
+  end;
+end;
+
+function SynthGatedLoudness(const Power: TSynthSignal; FirstPos, EndPos: integer): Double;
+var
+  Steps: TSynthSignal;
+  StepCount, StepPos, SamplePos: integer;
+begin
+  StepCount := Max(0, EndPos - FirstPos) div csGateStep;
+  SetLength(Steps, StepCount);
+  for StepPos := 0 to StepCount - 1 do
+  begin
+    Steps[StepPos] := 0;
+    for SamplePos := FirstPos + StepPos * csGateStep to FirstPos + (StepPos + 1) * csGateStep - 1 do
+      Steps[StepPos] := Steps[StepPos] + Power[SamplePos];
+  end;
+  Result := GatedLoudnessOfSteps(Steps, StepCount);
+end;
+
+// I0, the modified Bessel function of the first kind (its power series), for numpy.kaiser.
+function BesselI0(X: Double): Double;
+var
+  Term: Double;
+  K: integer;
+begin
+  Result := 1;
+  Term := 1;
+  K := 1;
+  repeat
+    Term := Term * Sqr(X / (2 * K));
+    Result := Result + Term;
+    Inc(K);
+  until Term < Result * 1e-17;
+end;
+
+function SynthTruePeak(const Channels: TSynthChannels): Double;
+const
+  csOversample = 4;
+  csTapsHalf = 12;
+  csTapCount = 2 * csTapsHalf * csOversample + 1;
+var
+  Filter: array[0..csTapCount - 1] of Double;
+  Taps: array of Double;
+  TapPos, Phase, ChannelCnt, SampleCount, SamplePos, InputPos, TapCount: integer;
+  Arg, Sum: Double;
+  X: TSynthSignal;
+begin
+  // A Kaiser-windowed sinc (beta 8) over k = -48..48; phase p of the 4x upsampled signal uses taps p, p+4, ...
+  for TapPos := 0 to csTapCount - 1 do
+  begin
+    Arg := (TapPos - csTapsHalf * csOversample) / csOversample;
+    if Arg = 0 then Filter[TapPos] := 1 else Filter[TapPos] := Sin(csSynthPi * Arg) / (csSynthPi * Arg);
+    Filter[TapPos] := Filter[TapPos] * BesselI0(8.0 * Sqrt(Max(0.0, 1 - Sqr(2 * TapPos / (csTapCount - 1) - 1)))) /
+      BesselI0(8.0);
+  end;
+  Result := 0;
+  SampleCount := ChannelLength(Channels, 'SynthTruePeak');
+  for ChannelCnt := 0 to High(Channels) do
+  begin
+    X := Channels[ChannelCnt];
+    Result := Max(Result, SynthPeak(X));
+    for Phase := 1 to csOversample - 1 do
+    begin
+      TapCount := 0;
+      Taps := nil;
+      TapPos := Phase;
+      while TapPos < csTapCount do
+      begin
+        SetLength(Taps, TapCount + 1);
+        Taps[TapCount] := Filter[TapPos];
+        Inc(TapCount);
+        Inc(TapPos, csOversample);
+      end;
+      // numpy.convolve(x, taps, 'full')[12 : 12 + n]
+      for SamplePos := 0 to SampleCount - 1 do
+      begin
+        Sum := 0;
+        InputPos := SamplePos + csTapsHalf;
+        for TapPos := Max(0, InputPos - SampleCount + 1) to Min(TapCount - 1, InputPos) do
+          Sum := Sum + Taps[TapPos] * X[InputPos - TapPos];
+        if Abs(Sum) > Result then Result := Abs(Sum);
+      end;
+    end;
+  end;
+end;
+
+function SynthQuantile(var X: TSynthSignal; Fraction: Double): Double;
+
+  function Select(Rank: integer): Double;
+  var
+    LowPos, HighPos, Left, Right: integer;
+    Pivot, Swap: Double;
+  begin
+    LowPos := 0;
+    HighPos := Length(X) - 1;
+    while LowPos < HighPos do
+    begin
+      Pivot := X[(LowPos + HighPos) div 2];
+      Left := LowPos;
+      Right := HighPos;
+      while Left <= Right do
+      begin
+        while X[Left] < Pivot do Inc(Left);
+        while X[Right] > Pivot do Dec(Right);
+        if Left <= Right then
+        begin
+          Swap := X[Left];
+          X[Left] := X[Right];
+          X[Right] := Swap;
+          Inc(Left);
+          Dec(Right);
+        end;
+      end;
+      if Rank <= Right then HighPos := Right
+      else if Rank >= Left then LowPos := Left
+      else Exit(X[Rank]);
+    end;
+    Result := X[Rank];
+  end;
+
+var
+  Position: Double;
+  Below: integer;
+  BelowValue: Double;
+begin
+  Position := Fraction * (Length(X) - 1);
+  Below := Floor(Position);
+  BelowValue := Select(Below);
+  if Below + 1 > High(X) then Exit(BelowValue);
+  Result := BelowValue + (Select(Below + 1) - BelowValue) * (Position - Below);
 end;
 
 function SynthFinishSound(var Fft: TSynthFFT; const X: TSynthSignal; Intensity: Double;
@@ -750,7 +1084,13 @@ function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels)
 var
   Level: Double;
 begin
-  Level := SynthIntegratedLoudness(Fft, Channels);
+  Result := SynthMusicLevelGain(Fft, Channels, Level);
+end;
+
+function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels; out Level: Double;
+  Folded: boolean): Double;
+begin
+  Level := SynthIntegratedLoudness(Fft, Channels, Folded);
   if IsInfinite(Level) then
     Result := 1.0
   else
@@ -759,19 +1099,24 @@ end;
 
 function SynthFinishMusic(const Channels: TSynthChannels; Gain: Double): TSynthChannels;
 var
+  ChannelCnt: integer;
+begin
+  SetLength(Result, Length(Channels));
+  for ChannelCnt := 0 to High(Channels) do Result[ChannelCnt] := Copy(Channels[ChannelCnt]);
+  SynthFinishMusicInPlace(Result, Gain);
+end;
+
+procedure SynthFinishMusicInPlace(var Channels: TSynthChannels; Gain: Double);
+var
   ChannelCnt, SamplePos: integer;
   Rounded: Single;
 begin
-  SetLength(Result, Length(Channels));
   for ChannelCnt := 0 to High(Channels) do
-  begin
-    SetLength(Result[ChannelCnt], Length(Channels[ChannelCnt]));
     for SamplePos := 0 to High(Channels[ChannelCnt]) do
     begin
       Rounded := Channels[ChannelCnt][SamplePos] * Gain;
-      Result[ChannelCnt][SamplePos] := Rounded;
+      Channels[ChannelCnt][SamplePos] := Rounded;
     end;
-  end;
 end;
 
 function SynthWavSample(X: Double): smallint;
@@ -823,6 +1168,218 @@ begin
     SynthWriteWav(FileStream, Channels);
   finally
     FileStream.Free;
+  end;
+end;
+
+function SynthCreatePartFile(const FileName: string): TFileStream;
+begin
+  Result := TFileStream.Create(FileName + '.part', fmCreate);
+end;
+
+procedure SynthCommitPartFile(var Stream: TFileStream; const FileName: string);
+var
+  PartName: string;
+begin
+  PartName := FileName + '.part';
+  FreeAndNil(Stream);
+  // RenameFile replaces the target on Unix; on Windows it must be deleted first.
+  {$IFDEF WINDOWS}
+  if FileExists(FileName) and not DeleteFile(FileName) then
+  begin
+    DeleteFile(PartName);
+    raise Exception.Create('Cannot replace ' + FileName + '.');
+  end;
+  {$ENDIF}
+  if not RenameFile(PartName, FileName) then
+    raise Exception.Create('Cannot rename ' + PartName + ' to ' + FileName + '; the whole file is kept in ' +
+      PartName + '.');
+end;
+
+procedure SynthDropPartFile(var Stream: TFileStream; const FileName: string);
+begin
+  FreeAndNil(Stream);
+  if FileExists(FileName + '.part') then DeleteFile(FileName + '.part');
+end;
+
+procedure SynthWriteWavFile(const FileName: string; const Channels: TSynthChannels);
+var
+  Stream: TFileStream;
+begin
+  Stream := SynthCreatePartFile(FileName);
+  try
+    SynthWriteWav(Stream, Channels);
+  except
+    SynthDropPartFile(Stream, FileName);
+    raise;
+  end;
+  SynthCommitPartFile(Stream, FileName);
+end;
+
+procedure SynthWriteTextFile(const FileName, Text: string);
+var
+  Stream: TFileStream;
+begin
+  Stream := SynthCreatePartFile(FileName);
+  try
+    if Text <> '' then Stream.WriteBuffer(Text[1], Length(Text));
+  except
+    SynthDropPartFile(Stream, FileName);
+    raise;
+  end;
+  SynthCommitPartFile(Stream, FileName);
+end;
+
+function SynthReadWav(const FileName: string; out SampleRate: integer; Int16Scale: Double;
+  MaxChannels: integer): TSynthChannels;
+const
+  csFormatPcm = 1;
+  csFormatFloat = 3;
+  csFormatExtensible = $FFFE;
+var
+  Input: TFileStream;
+  ChunkId: array[0..3] of AnsiChar;
+  ChunkSize, Rate: longword;
+  FormatTag, ChannelCount, BlockAlign, Bits, SubFormat: word;
+  HasFormat: boolean;
+  Raw: array of byte;
+  ByteCount, FrameCount, FramePos, BytePos, NextChunk: Int64;
+  ChannelPos, SampleBytes: integer;
+  Value: Double;
+  Int32Value: longint;
+  Single32: single;
+  Double64: double;
+
+  procedure Unreadable(const Reason: string);
+  begin
+    raise ESynthWavUnreadable.Create(Reason);
+  end;
+
+  procedure ReadExact(var Buffer; Count: integer);
+  begin
+    if Input.Read(Buffer, Count) <> Count then Unreadable('the file ends inside a chunk header');
+  end;
+
+begin
+  Result := nil;
+  SampleRate := 0;
+  HasFormat := False;
+  FormatTag := 0;
+  ChannelCount := 0;
+  Bits := 0;
+  Input := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    if Input.Read(ChunkId, 4) <> 4 then Unreadable('not a WAV file (no RIFF header)');
+    if ChunkId <> 'RIFF' then Unreadable('not a WAV file (no RIFF header)');
+    ReadExact(ChunkSize, 4);
+    ReadExact(ChunkId, 4);
+    if ChunkId <> 'WAVE' then Unreadable('not a WAV file (a RIFF file of another kind)');
+    while Input.Position + 8 <= Input.Size do
+    begin
+      ReadExact(ChunkId, 4);
+      ReadExact(ChunkSize, 4);
+      ChunkSize := LEtoN(ChunkSize);
+      NextChunk := Input.Position + ChunkSize + (ChunkSize and 1);
+      if ChunkId = 'fmt ' then
+      begin
+        if ChunkSize < 16 then Unreadable('its format chunk is too short');
+        ReadExact(FormatTag, 2);
+        ReadExact(ChannelCount, 2);
+        ReadExact(Rate, 4);
+        ReadExact(ChunkSize, 4);
+        ReadExact(BlockAlign, 2);
+        ReadExact(Bits, 2);
+        FormatTag := LEtoN(FormatTag);
+        ChannelCount := LEtoN(ChannelCount);
+        Rate := LEtoN(Rate);
+        Bits := LEtoN(Bits);
+        if (FormatTag = csFormatExtensible) and (NextChunk - Input.Position >= 10) then
+        begin
+          // cbSize, valid bits, channel mask, then the sub-format GUID whose first 2 bytes are the format.
+          Input.Seek(8, soFromCurrent);
+          ReadExact(SubFormat, 2);
+          FormatTag := LEtoN(SubFormat);
+        end;
+        if not (((FormatTag = csFormatPcm) and (Bits in [8, 16, 24, 32])) or
+          ((FormatTag = csFormatFloat) and (Bits in [32, 64]))) then
+          Unreadable(Format('its samples are of format %d with %d bits (read: PCM of 8, 16, 24 or 32 bits, ' +
+            'float of 32 or 64 bits)', [FormatTag, Bits]));
+        if ChannelCount < 1 then Unreadable('it has no channels');
+        if (MaxChannels > 0) and (ChannelCount > MaxChannels) then
+          Unreadable(Format('it has %d channels; at most %d are read (mix it down first)', [ChannelCount, MaxChannels]));
+        if (Rate < csSynthWavLowestRate) or (Rate > csSynthWavHighestRate) then
+          Unreadable(Format('its sample rate is %u Hz; it must be %d to %d Hz', [Rate, csSynthWavLowestRate,
+            csSynthWavHighestRate]));
+        HasFormat := True;
+      end
+      else if ChunkId = 'data' then
+      begin
+        if not HasFormat then Unreadable('its data comes before its format chunk');
+        SampleBytes := Bits div 8;
+        // A data chunk cut short (a file still being written) is read as far as it goes.
+        ByteCount := Min(Int64(ChunkSize), Input.Size - Input.Position);
+        FrameCount := ByteCount div (SampleBytes * ChannelCount);
+        SetLength(Raw, FrameCount * SampleBytes * ChannelCount);
+        if Length(Raw) > 0 then Input.ReadBuffer(Raw[0], Length(Raw));
+        SetLength(Result, ChannelCount);
+        for ChannelPos := 0 to ChannelCount - 1 do SetLength(Result[ChannelPos], FrameCount);
+        BytePos := 0;
+        for FramePos := 0 to FrameCount - 1 do
+          for ChannelPos := 0 to ChannelCount - 1 do
+          begin
+            case SampleBytes of
+              1: Value := (Raw[BytePos] - 128) / 128;
+              2: Value := smallint(Raw[BytePos] or (Raw[BytePos + 1] shl 8)) / Int16Scale;
+              3: Value := (longint((Raw[BytePos] shl 8) or (Raw[BytePos + 1] shl 16) or
+                   (longword(Raw[BytePos + 2]) shl 24)) div 256) / 8388608;
+              4:
+                begin
+                  Int32Value := longint(longword(Raw[BytePos]) or (longword(Raw[BytePos + 1]) shl 8) or
+                    (longword(Raw[BytePos + 2]) shl 16) or (longword(Raw[BytePos + 3]) shl 24));
+                  if FormatTag = csFormatFloat then
+                  begin
+                    Move(Int32Value, Single32, 4);
+                    Value := Single32;
+                    if IsNan(Value) or IsInfinite(Value) then Unreadable('its samples include NaN or infinity');
+                  end
+                  else Value := Int32Value / 2147483648.0;
+                end;
+            else
+              begin
+                Move(Raw[BytePos], Double64, 8);
+                Value := Double64;
+                if IsNan(Value) or IsInfinite(Value) then Unreadable('its samples include NaN or infinity');
+              end;
+            end;
+            Result[ChannelPos][FramePos] := Value;
+            Inc(BytePos, SampleBytes);
+          end;
+        SampleRate := Rate;
+        if FrameCount = 0 then Unreadable('no audio samples');
+        Exit;
+      end;
+      Input.Position := NextChunk;
+    end;
+    if HasFormat then Unreadable('no audio samples') else Unreadable('it has no format chunk');
+  finally
+    Input.Free;
+  end;
+end;
+
+function SynthResample(const X: TSynthSignal; SourceRate, TargetRate: integer): TSynthSignal;
+var
+  Wave, Resampled: TNNetVolume;
+  SamplePos: integer;
+begin
+  Resampled := nil;
+  Wave := TNNetVolume.Create(Length(X), 1, 1);
+  try
+    for SamplePos := 0 to High(X) do Wave.FData[SamplePos] := X[SamplePos];
+    Resampled := ResampleVolume(Wave, SourceRate, TargetRate);
+    SetLength(Result, Resampled.Size);
+    for SamplePos := 0 to Resampled.Size - 1 do Result[SamplePos] := Resampled.FData[SamplePos];
+  finally
+    Resampled.Free;
+    Wave.Free;
   end;
 end;
 
@@ -918,6 +1475,64 @@ begin
   SetLength(Result, Count);
   for SamplePos := 0 to Count - 1 do
     Result[SamplePos] := SynthRandomNormal(Rng);
+end;
+
+function SynthRandomGamma(var Rng: TSynthRandom; Shape: Double): Double;
+var
+  Offset, Spread, Normal, Cube, Uniform: Double;
+begin
+  if not (Shape > 0) then
+    raise Exception.Create('SynthRandomGamma: Shape must be above 0.');
+  if Shape < 1 then
+  begin
+    Result := SynthRandomGamma(Rng, Shape + 1);
+    // 1 - U lies in (0, 1]: never a power of 0.
+    Exit(Result * Power(1 - SynthRandomUniform(Rng), 1 / Shape));
+  end;
+  Offset := Shape - 1 / 3;
+  Spread := 1 / Sqrt(9 * Offset);
+  repeat
+    repeat
+      Normal := SynthRandomNormal(Rng);
+      Cube := 1 + Spread * Normal;
+    until Cube > 0;
+    Cube := Cube * Cube * Cube;
+    Uniform := 1 - SynthRandomUniform(Rng);
+    if Uniform < 1 - 0.0331 * Sqr(Sqr(Normal)) then Exit(Offset * Cube);
+  until Ln(Uniform) < 0.5 * Sqr(Normal) + Offset * (1 - Cube + Ln(Cube));
+  Result := Offset * Cube;
+end;
+
+function SynthRandomBeta(var Rng: TSynthRandom; A, B: Double): Double;
+var
+  GammaA, GammaB, U, V, X, Y, LogX, LogY, LogMax: Double;
+begin
+  if not ((A > 0) and (B > 0)) then
+    raise Exception.Create('SynthRandomBeta: A and B must be above 0.');
+  if (A <= 1) and (B <= 1) then
+  begin
+    repeat
+      U := SynthRandomUniform(Rng);
+      V := SynthRandomUniform(Rng);
+      if U + V = 0 then Continue;
+      if U = 0 then Exit(0);
+      if V = 0 then Exit(1);
+      X := Power(U, 1 / A);
+      Y := Power(V, 1 / B);
+      if X + Y > 1 then Continue;
+      if X + Y > 0 then Exit(X / (X + Y));
+      // Both powers underflowed: X / (X + Y) from their logarithms.
+      LogX := Ln(U) / A;
+      LogY := Ln(V) / B;
+      LogMax := Max(LogX, LogY);
+      LogX := LogX - LogMax;
+      LogY := LogY - LogMax;
+      Exit(Exp(LogX - Ln(Exp(LogX) + Exp(LogY))));
+    until False;
+  end;
+  GammaA := SynthRandomGamma(Rng, A);
+  GammaB := SynthRandomGamma(Rng, B);
+  Result := GammaA / (GammaA + GammaB);
 end;
 
 function SynthRandomInteger(var Rng: TSynthRandom; Low, High: Int64): Int64;

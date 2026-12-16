@@ -15,7 +15,9 @@ are relative to the `webui/` folder.
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
+- [Hugging Face datasets](#hugging-face-datasets)
 - [Trained classifiers](#trained-classifiers)
+- [Synth studio sessions](#synth-studio-sessions)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
@@ -295,6 +297,78 @@ server write and read there:
   a listed dataset, and the class must be a position number, before any
   folder is touched.
 
+## Hugging Face datasets
+
+The routes are in [`API.md`](API.md#hugging-face-datasets-post-apihub-datasetslook-up-post-apihub-datasetsdownload)
+(`server/uwebuihubdatasets.pas`). What a page, and what Hugging Face's
+answers, can make the server do:
+
+- **Hosts.** Every request goes through `TWebUIHubDatasetClient.Get`, which
+  fetches only an address that `IsAllowedHubDatasetURL` accepts: it starts
+  with `https://datasets-server.huggingface.co/` (the dataset viewer: its JSON
+  routes and the `cached-assets` pictures) or
+  `https://huggingface.co/api/datasets/` (the dataset's information), is at
+  most 4,096 bytes and has no space, control character, `\`, `"`, `<`, `>`
+  or byte above 126. The prefix ends in `/`, so `user@other.host`, another
+  port or another scheme never match. These are the hosts task C0 found
+  (`tasklist.md`). The selftest's test server (`--test-hub-endpoint`) gets
+  the same addresses through `TestHubURL` after the check.
+- **Redirects.** None is followed (`TWebUIHubReader.IsRedirectRefused`): C0
+  saw none on these routes. A 3xx answers as its status; the one 3xx used is
+  the Hub's redirect of a renamed dataset, whose `Location` is read only for
+  a name that passes `IsHubNamePart` twice. The download keeps one HTTP
+  connection open (`TWebUIHubReader.IsConnectionKept`); the redirect rule is
+  set on the kept client at every request, and since fphttpclient's kept
+  socket does not look at the host, a request to another host (or with
+  another endpoint) gets a new client. Every address still passes
+  `IsAllowedHubDatasetURL` first.
+- **No token.** The client is made with an empty endpoint, so
+  `HubCreateClient` never adds `HF_TOKEN`, also when it is set: only public
+  datasets are read.
+- **Picture links.** `src` comes from a remote JSON page, so it is checked by
+  `IsAllowedHubDatasetURL` before it is fetched; a link elsewhere fails the
+  download ("Hugging Face gave <D> an address outside ...") and nothing is
+  fetched from it (the selftest checks that its test server got no request).
+- **Sizes.** A JSON answer is read up to 1 MiB (the Hub's dataset
+  information up to 4 MiB; a larger one leaves the licence unknown), a
+  picture up to 4 MiB (`TWebUIHubReader` stops the transfer past it), each
+  answer within 10 s to connect and 15 s between bytes. A JSON answer nesting
+  deeper than 64 levels is not parsed (`IsJSONNestingWithin`). A look-up may
+  make 16 requests and read 16 MiB; a download 2 × its planned pictures +
+  2,000 requests and planned pictures × 1 MiB + 256 MiB; past them it fails
+  with a sentence. Retries: at most 4 per request, a pause of at most 60 s
+  each (`Retry-After` is honoured up to that).
+- **Numbers from the remote JSON** are never used to size memory: counts are
+  whole numbers from 0 to 1,000,000,000 (else unknown) and only plan the
+  download and its progress; the loop ends when the rows end, the cap is
+  reached, or a bound above is passed. A page with more than 100 rows, a
+  class list of fewer than 2 or more than 1,000 names, more than 10,000
+  `/splits` entries are refused.
+- **Names from the remote JSON.** Class names reach the store only through
+  `DatasetCategoryNames`, which makes them pass `CreateDataset`'s own rule
+  (`IsWebUIDisplayText`, 100 characters, no repeats); as for a folder, a
+  class name is data in `dataset.json`, never part of a path (folders are
+  `000`, `001`, ...). A config name is kept only when it passes the same
+  display rule; a class column is used only when its name has letters,
+  digits, `.`, `_` and `-` (at most 64), since it goes into the `where`
+  filter. Every value put into a query is percent-encoded
+  (`EncodeURLElement`). Hub text in a sentence goes through `QuotedHubText`
+  (64 characters, control characters as `?`).
+- **Pictures.** Each picture passes `ReadDatasetPicture`, that is
+  `DecodeUploadedImage` (the checks under "Uploaded images"), and is stored as
+  the server's own PNG with a longest side of exactly 64 pixels
+  (`FitDatasetPicture`: a smaller picture is enlarged, bilinear); the bytes
+  as received are never stored. A picture the decoder refuses is skipped.
+- **Revision.** The look-up pins the commit of `/splits`' `x-revision`; any
+  later viewer answer (look-up or download page) with another commit or
+  none stops with a sentence, so a download never mixes two versions.
+- **Clean-up.** The download writes into a receiving dataset of the store;
+  Stop and every failure delete it while it is still receiving
+  (`Delete(Id, true)`: a dataset another request finished meanwhile is not
+  the download's to delete; its next `AddPicture` is refused and the task
+  fails), and a server stopped meanwhile leaves it receiving, which the next
+  start deletes (as under "Datasets").
+
 ## Trained classifiers
 
 The routes are in [`API.md`](API.md#classifier-training).
@@ -341,6 +415,96 @@ The routes are in [`API.md`](API.md#classifier-training).
   threads, at most the batch size); nothing scales
   with the dataset but the file lists and the training picture cache the
   library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
+
+## Synth studio sessions
+
+The routes are in [`API.md`](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
+What a page can make the server write and read there:
+
+- **Write**: below `<data>/synth-sessions/` only, and only names the server
+  makes: `<id>/` (`YYYYMMDD-HHMMSS-xxxx`, made by the server), `session.json`,
+  `versions/v<number>.json` (the number written by the server), `notes.json`,
+  and while writing them `session.json.tmp`, `versions/v<number>.json.tmp` and
+  `notes.json.part`, renamed over the file at once. A note's words are user
+  text: kept as data in `notes.json`, shown by the page only as text nodes. A session id
+  from a request must have that shape (`IsSynthSessionId`) and name a folder
+  with a `session.json` before anything else is read; a version is a whole
+  number looked up in `session.json`. Titles, labels and score texts are kept
+  as data in those files, never as part of a path. A score's text is stored
+  as sent (line ends made `\n`), and only when it reads (load and text write
+  nothing for a score with problems). A title and a version's name are at
+  most 120 characters.
+- **How much**: a score's text is at most the 1 MiB body; a session holds at
+  most 1,000 listening notes of at most 500 characters each; there is no limit
+  on versions per session or on sessions (the original has none, and its
+  clean-up never removes a version), so a page on this computer can fill the disk with
+  sessions as it can with outputs. Every render that is not in the cache
+  keeps two WAVs (at the score's level and 12 dB louder for listening), and
+  every section played one more cut; the cap of 200 renders of the kind
+  bounds these, the sessions have no cap.
+- **Renders**: outputs of kind `synth_render` in `<data>/outputs/`
+  ([Files served](#files-served)), capped as every kind at 200; a section's
+  cut is written by the server under `<id>.s<N>.listen.wav` (N a position
+  number), never under a name from the request.
+- **Read**: no route serves a session's files as files; their content comes
+  back only in the JSON answers.
+- **Ask an agent**: the server writes `request.json` (the last hand-off),
+  `proposals.json` (with `.part` files while writing) and reads and deletes
+  `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`
+  (other names are left alone). Trust assumption: any process of the same
+  user can write `inbox/` (that is how `Synth propose` hands a proposal over),
+  so an inbox file is as untrusted as a pasted reply. Only regular files are
+  read (a link, a FIFO or a device is skipped, checked with `lstat` and again
+  on the opened file, opened without following links and without blocking);
+  a file is first renamed to `*.read`, so one the server cannot move is not
+  read and the state says so (`inbox_problem`), and one it cannot delete is
+  never read twice. A file over 4 MiB, or nesting deeper than 64 levels, is
+  not parsed and becomes a proposal marked invalid. A pasted reply and an
+  inbox file are untrusted text from an assistant: bounded by the 1 MiB body
+  (a score in it by 200,000 characters, at most 1,000 note lines of 600
+  characters each, a summary by 80), parsed as data (JSON, edit operations as
+  `POST edit` applies them), never executed and never part of a path; the
+  page shows them only as text nodes. The diff in a hand-off is not made when
+  the two versions' line counts multiplied exceed 4,000,000 (the matcher is
+  quadratic). The server starts no program and contacts no model provider
+  for this.
+- **Clean-up (`POST cleanup`)**: the only route that deletes session files.
+  What it may delete: (1) render outputs of kind `synth_render` whose sidecar
+  names this session (`settings.session`), whole (`<output id>.*` through the
+  output store's `Delete`, which refuses an id still being written), or one
+  file beside a kept one whose name is `<output id>.m<10 hex>.listen.wav`,
+  `.s<N>.listen.wav` or `.m<10 hex>.s<N>.listen.wav` (`DeleteItemFile`, never
+  the main file nor the sidecar); (2) in `<data>/synth-sessions/<id>/` only
+  `checks/<20 hex>.json` and `.spectrogram`, `exports/<a saved file's name>`
+  (with or without `.part`) older than an hour, and
+  `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json.read`. Never a version,
+  `session.json`, `notes.json`, `proposals.json`, `request.json`, a batch or
+  another session's file. How paths are made and checked: the session id from
+  the request must have the server's shape and name a readable `session.json`;
+  every other name comes from the server's own listing of a folder it built
+  from that id and a fixed folder name, and must match the patterns above; no
+  name from the request reaches a path (the request carries only the session
+  id and the list's fingerprint, compared as text). Before a session file is
+  deleted, `lstat` must find the session folder and the file's folder to be
+  folders, not links, and the file a regular file (a link is never listed,
+  followed or deleted, and its target is untouched); the expanded path must
+  start with the session's folder. Files in use are left: a render output
+  with a `.tmp` beside it, one whose listening mix a request or a lane task
+  is making, the renders of any batch under way; the export lock and the
+  feature's render lock are held for the whole removal (the list takes only
+  the render lock). Renders are shared by key across sessions (a session
+  asking for a key already rendered gets the first session's output), so
+  under the session store's lock the clean-up reads every other session and
+  keeps any render whose key that session keeps by the same rule (current,
+  first, starred, last 8 versions, newest batch): one session's clean-up
+  never removes a render another session is using. The list comes first (`dry_run`) and the
+  removal needs its fingerprint, so what the page showed is what goes (409
+  `cleanup_changed` when the files changed meanwhile). Sizes in `GET disk` are
+  `lstat` sizes of regular files; links are not counted and folders behind
+  links are not entered.
+- **Links**: not checked when writing: a `synth-sessions` folder that is a symbolic link
+  is written through like the outputs folder (the clean-up checks only the
+  session's folder and the folders below it).
 
 ## Hugging Face token
 

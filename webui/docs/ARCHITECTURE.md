@@ -96,6 +96,12 @@ JobId := Handler.JobSystem.Submit(TMusicJob.Create('music', 'Music · ' + Prompt
   Handler.Options.TestStepDelayMs));
 ```
 
+**A job that makes a file with no model** (Synth): subclass `TWebUIOutputJob`,
+the base of `TWebUIGenerateJob`, and supply `WriteOutput(FileName, Info)`;
+its route subclasses `TWebUIOutputFeature` and supplies `AcceptRequest`
+(true with the job, else the refusal and optional `Details`, extra fields of
+the error object such as `problems`).
+
 **Any other job**: subclass `TWebUIJob` (`server/uwebuijobs.pas`), override
 `Execute`, report with `ReportProgress` and stop at `CheckCancelled`.
 
@@ -138,6 +144,15 @@ event records the failure sentence) and the chat loads use it.
 **Holding a job**: `Handler.JobSystem.SubmitHeld(Job)` submits it and returns
 it with one extra reference for the caller; `Release` it when done. `Submit`
 returns only the id (the lane may finish and prune the job at once).
+`OnEnded` (set before submitting) is called once the job's final state is
+set, on the thread that ended it (its lane, or the one that cancelled it
+while queued), outside the job's lock; it is read and written under that
+lock, and an exception it raises is logged, not passed on. The studio's
+variation batches chain their next task from it. A holder sets it to nil
+before it lets the job go (`TWebUIHeldJobs.ClearOnEnded`); since a hook
+already read can still run, shutdown stops the lane workers
+(`JobSystem.StopWorkers`, after `Jobs.CancelAll` and the HTTP server) before
+the handler and its features are freed.
 `FindById` also adds a reference. After `Jobs.CancelAll` (the program
 stopping) both raise `EWebUIJobsStopping` and free the job; `HandleRequest`
 answers that exception with 503 and its sentence.
@@ -270,8 +285,14 @@ any other, so the next request prefills from a clean cache. Jobs and loaded chec
 copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
 so the feature may be freed before the job system.
 
-**Generation jobs (`server/uwebuioutputs.pas`)**: a job that
-makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
+**Generation jobs (`server/uwebuioutputs.pas`)**: `TWebUIOutputJob` makes
+one output file: its `Execute` sets `result.stage` to `generating`, allocates
+the output id, calls `WriteOutput` with the temporary file name, publishes the
+file with its sidecar (no `checkpoint` when `OutputCheckpointId` is empty) and
+puts it in `result.output`; it owns the settings, the info, the companions,
+`ReportStep` and the failure rules. A job that
+makes one output file with a model subclasses `TWebUIGenerateJob` (a
+`TWebUIOutputJob`) and supplies the loader
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
 `Loaded <name>`) with the engine settings in force when the job started and
@@ -316,8 +337,9 @@ end;
 
 ```
 
-The POST route of such a job subclasses `TWebUIGenerateFeature`
-(`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
+The POST route of such a job subclasses `TWebUIGenerateFeature` (a
+`TWebUIOutputFeature`, which parses the body, answers a refusal and submits
+the job) (`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
 the body on the HTTP thread (true with the entry and the settings, else the
 status, `error.code` and sentence), `CreateJob` builds the job (which owns the
 settings); the base class parses the body, sends the refusal or submits the
@@ -346,6 +368,79 @@ so the ETA counts steps only.
 per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
 the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
 (`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+
+**Synth (`server/uwebuisynth.pas`)**: `TWebUISynthFeature` (a
+`TWebUIOutputFeature`) serves `POST /api/synth`, `GET /api/synth/catalogue`
+and `GET /api/synth/templates/<name>`. `AcceptRequest` reads the score on the
+HTTP thread (`SynthReadScore`; `ESynthScoreProblems.Places` gives each
+problem's place) and refuses it with `Details` `{"problems": [...]}`
+(`SynthProblemsJSON` of `neural/neuralsynthcatalogue.pas`, shared with the
+program `examples/Synth`). `TWebUISynthJob` (a `TWebUIOutputJob`: no model,
+no slot) renders on the compute lane with `NeuralDefaultThreadCount` threads;
+the renderer's `OnProgress` reports the step and returns `not
+CancelRequested`, so Stop ends the render. The templates are the files of
+`examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
+the tests read.
+
+**Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
+of the studio screen, ported from `session.py` and the session part of
+`app.py` of schu-video-generator. `TWebUISynthSessionStore` keeps
+`<data>/synth-sessions/<id>/session.json` (format, id, created, preset,
+title, current, versions [{number, parent, origin, label, created,
+starred}], redo, revision) and `versions/v0001.json`, ... (the score's text
+as given, line ends made `\n`; written as `.tmp` and renamed, never
+replaced) and `checks/<render key>.json` with `checks/<render key>.spectrogram`
+(the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`), `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`) and `variations/bNNNN/` (a batch of four variations, `POST variations`: `batch.json`, its state, written as `batch.json.part` and renamed under the store's lock, and `a.json` to `d.json`, the candidates' texts; the kinds are `neural/neuralsynthvariations.pas`; the batch's renders and checks are tasks of the compute lane queued one after another by `TWebUISynthVariationRun` through the job's `OnEnded`, never under the store's lock). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
+the compute lane owns `RandSeed`) and checks an id's shape before it builds a
+path; version files are named from the number only. One lock serialises
+every read-modify-write of `session.json` (the original's `RLock`);
+`session.json` is replaced with `ReplaceFileWith`. A refusal is
+`ESynthStudioRefused` (status, code, sentence, problems). The renders are
+not in the session folder (the original's `renders/`) but outputs of kind
+`synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
+`TWebUISynthJob` of that kind (its `ScoreWritten` hook adds the listening
+WAV companion and the render's numbers), so Stop, progress, the check and
+the cap of 200 are those of every output. `TWebUISynthStudioFeature` keeps,
+under its own lock, the map render key -> output id (read once from the
+outputs at the first render, then taken from each finished task), the
+active task per key and the newest task per session (`TWebUIHeldJobs`); a
+new render request drops the session's queued one with
+`TWebUIJob.CancelIfQueued`, which checks the job is still queued under the
+job's lock, so a job the lane has just taken is never stopped by it. The
+feature also owns a `TSynthStemCache` (`neural/neuralsynthstems.pas`, its
+own lock, 768 MB in memory, least recently used out): the render task gives
+the renderer the kept stems through `OnKeptStem` and keeps the new ones from
+`OnStemRendered` (both `TSynthScoreStems`), keyed by `SynthTrackKeys`; a
+muted listening mix (`TWebUISynthStudioMixJob.MixKept`) runs on the HTTP
+thread when every stem it needs is kept, outside the feature's lock: its key
+goes into the feature's `FMixing` list under the lock first, so a second
+request for the same mix waits for that file instead of writing it too; when
+a stem is no longer kept the mix goes to the compute lane as a task that
+renders the missing ones.
+The clean-up (`cleanup.py`, `GET disk` and `POST cleanup`) is the store's
+`DiskJSON` and `CleanUp`, called by the feature's `CleanUpSession` with the
+export lock, the feature's lock and the store's lock taken in that order (the
+order every other path takes them in; the output store's lock last), so no
+export reads a render, no render is found, published or cut and no
+`session.json`, batch or inbox file changes between the list and the
+removal. `CleanUp` reads the render key of every version, ports
+`kept_keys` (current, first, starred, the newest batch's candidates, the last
+8 versions; the keys of the batch under way as `extra`) and the 1 GB cap,
+groups the session's `synth_render` outputs by `settings.render_key`, and
+lists the kinds this port adds (mixes and section cuts beside a kept render
+but the current version's, checks no version or batch names, saved files
+older than an hour, `inbox/*.read`). The list's fingerprint (`plan`, SHA-1 of
+its sorted lines) must come back for the removal, which is computed again
+under the same locks and refused (409) when it differs. A render output with
+a `.tmp` file beside it or a mix being made on a request thread (`FMixing`)
+is in use and left. `GET variations` without `batch` reads at most the
+newest 50 `batch.json` under the store's lock only; the feature's lock is
+taken after it just to read the batch under way, and a batch read
+`running` that is not under way is read again before it is marked stopped.
+`proposal/decide` saves `session.json`, then `notes.json`, then
+`proposals.json`: until the last save the proposal reads pending, and every
+change it makes repeats to the same result, so deciding again after a crash
+finishes it.
 
 **Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
 `TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
@@ -633,6 +728,36 @@ its own source kind, `AddPicture` with the part each picture belongs to, and
 selftest checks each route and refusal, the split (counts, nothing lost, the
 same files for one seed), hostile class names, the start-up and idle cleanup,
 and delete.
+
+**Hugging Face datasets (`server/uwebuihubdatasets.pas`)**: a public image
+dataset on Hugging Face read into the store through Hugging Face's dataset
+viewer (task C0's lane; routes in [`API.md`](API.md#hugging-face-datasets-post-apihub-datasetslook-up-post-apihub-datasetsdownload),
+rules in [`SECURITY.md`](SECURITY.md#hugging-face-datasets)).
+`LookUpHubDataset` runs on the HTTP thread (2 at a time, no retries) and
+returns `TWebUIHubDatasetFacts` (name, pinned revision, configs, parts, class
+columns with counts); `HubDatasetFactsJSON` is its reply. The download is a
+`TWebUIHubDatasetDownloadJob` on the download lane, after a second look-up on
+the HTTP thread; it makes its receiving dataset only when it starts (so the
+store's idle clean-up cannot remove it while it waits), reads `/rows` pages
+of each part (every row carries its class), then `/filter` pages only for
+classes still short, and the pictures, through `TWebUIHubDatasetClient`
+(allowed hosts, one kept connection, request and byte bounds, retries
+counted apart, the revision check), decodes each picture with
+`ReadDatasetPicture` as the upload route does, brings it to a longest side
+of 64 (`FitDatasetPicture`, bilinear, also enlarging), stores it with
+`AddPicture`, and deletes the dataset on Stop or failure while it is still
+receiving (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
+the address parser (`ParseHubAddress`, shared with the model parser), the
+size-capped reader (`TWebUIHubReader`, now with refused redirects and the
+answer's headers), the licence helpers and `HubAnswerRefusalText`; from
+`uwebuidatasets` `DatasetNameProblem`, `DatasetCategoryNames` (names from
+elsewhere made to pass the class-name rule) and the source details kept in
+the record. The selftest's fake Hub (`FakeHubDatasetAnswer`) serves a canned
+viewer for `hubdata/*`: a look-up, each refusal, the config and column
+choices, hostile names, a download (folders, counts, shrunk and enlarged to
+64, the record's source, the pages it read), a split ordered by class (the
+`/filter` top-up and its length), a long name cut to 80, Stop, a revision
+change (with `error_code`) and a foreign picture link.
 
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread

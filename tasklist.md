@@ -3855,7 +3855,8 @@ patches named below were never applied to this tree.
             build (FP32 rows plus `FConcatedWeights`, about 2 x 3.4 GB by
             layer sizes), which "Stable Diffusion memory, second task" step 2
             removed; the web UI at 256 x 256 was not measured again.
-      - [ ] `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
+      - [x] (Done in M1 of the third task, 2026-12-16.)
+            `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
             `AddSDTransformer2D` and `BuildSDUNet` attach their weightless
             layers (GroupNorm, SiLU, FiLM, Sum, split, concat, attention,
             reshape, upsample) as trainable, so during the UNet build each
@@ -3899,12 +3900,15 @@ patches named below were never applied to this tree.
             sd-sc512a, sd-sc512b) are 3ffbe9cf.... Today (2026-12-15) six
             runs, of HEAD's source and of this step's, all gave
             88d943f7....
-      - [ ] Open: the host and card peaks of the high res fix come from its
-            UNet (load and denoising at the large size).
-      - [ ] Open: the VAE encoder's host outputs are not shared while it is
-            built (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the
-            decoder's builder does); the 768 encode phase reached 9.61 GB.
-            Not investigated further.
+      - [x] The host peak of the high res fix came from its UNet (load at
+            the large size): done in M1 of the third task, 2026-12-16.
+      - [ ] Open: the card peak of the high res fix is the large UNet's
+            denoising (10669 MiB at 512 -> 1024 on a Colab T4, example).
+      - [x] (Done in M2 of the third task, 2026-12-16.) Open: the VAE
+            encoder's host outputs are not shared while it is built
+            (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the decoder's
+            builder does); the 768 encode phase reached 9.61 GB. Not
+            investigated further.
       - [ ] Open: nothing tells the caller that a VAE pass was retried in
             tiles (only the OpenCL ERROR lines are printed).
       - Left out (step 4 of this task, done 2026-12-15): VAE tiles above
@@ -7537,10 +7541,10 @@ Owner's decisions of 2026-12-15:
   float64, and a `Single` cannot hold the running phase of a long note).
 - The name is "Synth" (screen, output kind, units): "Music" already
   means the neural MusicGen model in the web UI.
-- First version: tasks S1 to S7, then the check report S8. Ambience and
-  the full studio screen are not queued. The orchestral instruments were
-  not queued at first; the owner added them on 2026-12-15 ("Please add
-  another task so all instruments are ported"): task S4b.
+- First version: tasks S1 to S7, then the check report S8, with all 44
+  instruments of the original (the 17 orchestral ones by S4b, added by the
+  owner on 2026-12-15: "Please add another task so all instruments are
+  ported"). Ambience is not queued; the studio screen is tasks S9 to S19 below.
 
 How it is checked, since sample equality with Python is not the aim:
 parts without randomness (filters, tones, fades, loudness, chords and
@@ -7571,8 +7575,8 @@ agent, then the read-only review. They run after V1-V5 above.
       adds the sound to the same table), from `effects.py` 209-346 the curve and
       duck/gate/echo/reverb parsing with `is_off` and `EFFECTS`, and from
       `render.py` `_track_events`, `_Voicer`, `_Skipped`, `_slot_at`, `_sub_note`
-      (imported by `events.py`). An orchestral instrument name is refused by the
-      reader with one sentence (the 10 marked scores in `scores/manifest.json`).
+      (imported by `events.py`). Until S4b an orchestral instrument name was refused
+      by the reader (S4b removed the refusal and the manifest's marks).
 - [x] S2. Done: `neural/neuralsynthdsp.pas` (filters, tone phase, fades, band sweep,
       K-weighting, momentary and integrated loudness, finishing steps, WAV writer,
       generator) over `TRealFFTPlan` of `neuralvolume.pas` (Double, any length:
@@ -7612,46 +7616,671 @@ agent, then the read-only review. They run after V1-V5 above.
       `SynthFFTRelease` after pads (about 17 MB per thread) and long notes. The table is filled at start-up only.
       For S6: `SynthMeasuresOf`, `SynthExactErrors`, `SynthRangeCheck` in `tests/SynthMeasures.pas` (loudness
       included); sample counts of `duration + tail` through `SynthSampleCount(A, B)`.
-- [ ] S4b. Orchestral instruments (added by the owner on 2026-12-15, so
-      that all 44 instruments of the original are ported). Runs after S4
-      and before S5. The 17 orchestral instruments with their playing
-      styles (strokes, slurs) and settings join S4's instrument table as
-      data and sound; the reader of S3 stops refusing their names and
-      the refusal sentence of S4 goes. `tools/synth_fixture.py` again
-      writes the `parsed/` data of the 10 orchestral example scores
-      (removed in S1, marked "orchestral" in `scores/manifest.json`) and
-      adds the 17 instruments to `instruments.json` and
-      `instruments-table.json` (measures, exact or a range over seeds,
-      as for the 27). Checked as S4: by properties per instrument, and
-      the 10 example scores parse equal to their `parsed/` data.
-- [ ] S5. Render pipeline and the 10 effects (`render.py`,
-      `effects.py`): canvas, hits, held chords, loop wrap, tails, a range
-      of bars, master filter and level; volume, pan, spread, width,
-      lowpass, highpass, duck, gate, echo, reverb. Checked: the JSON
-      templates render; loudness on target; the loop seam; determinism;
-      the limits (512 bars, 600 s) as software rules. Report time and
-      peak memory for a 60 s piece as an observation on one machine.
-- [ ] S6. Sound effects: the 41 named sounds with duration, pitch and
-      intensity, and their descriptions (`sfx.py`). Checked by the
-      original's properties (pitch follows the setting, intensity
-      changes the level, same seed same samples).
-- [ ] S7. What an AI agent calls, and the screen. A command-line program
-      in `examples/` (render a score, render a sound effect, list
-      instruments and effects, list and write templates; `--json`
-      answers; problems as sentences with their place). In the web UI: a
-      generate job that needs no model (split the base class so a job
-      can run without a catalogue entry), a route that takes the score
-      text or a sound effect name, an output kind `synth`, a selftest
-      case, and a simple "Synth" screen (score text box, template
-      picker, Render, player, recent list, problem list) built from the
-      existing task screen parts. The docs for agents: the score format
-      and a short cookbook in `examples/` beside the program. Then the
-      side-by-side renders for the owner.
-- [ ] S8. The check report in words, for agents that cannot listen
+- [x] S4b. Done: the 17 orchestral instruments (`neuralsynth{brass,strings,organ,percussion,choir}.pas`, attached
+      in `AddOrchestra`; a section's shared parts in `neuralsynthadditive`); the refusal is gone. `parsed/` for all 29
+      scores (21919 events, equal); table of 44 equal; the 17 inside their range (24 seeds, an allowance per measure),
+      organ notes exact (detune 0), oracle constants per family, pitch, length, level, every setting end, slurs.
+      For S5: `Note(.., 'studio:<seed>:<track>', Phrase)`; `TSynthPhraseNote` has `Sung`, `Syllable`, `Vowel` (`_sung`,
+      `_phrase`); `Instrument.Respond` (touch), `SlurCheck`, `RangeLow/High` (range warnings), `Seeded`.
+      A seeded note's length is `SynthSampleCount(held, ring)` with the event's own held length (it places its release
+      by ring); never cut a roll shorter than its ring (timpani and toms refuse one). Sections are settings.
+      For S6: none of S4b. For S7: list the strokes (`csSynthStrokes`), the choir's vowels, syllables and
+      morphs (`csSynthVowels`, `csSynthSyllables`, `csSynthMorphs`) and the nine drawbars (`"88 8000 000"`, quoted).
+- [x] S5. Done: `neuralsyntheffects` (the effects' processing) and `neuralsynthrender` (`render.py`); each track on its
+      own canvas, summed in score order: the same samples on any thread count (asserted bit for bit, skyline bar 10).
+      `effects.json` within 1e-12 (curves 1e-11); a one-shot and a loop of deterministic instruments within 1e-7 of the
+      peak (measured 1.4e-9 and 3.4e-13; `render.json`); horizon and time_of_flight whole, 17 pieces as bar 2 with their
+      warnings; bars per track: 0 difference without canvas FFTs, a filtered and reverbed track within 1e-9 of the peak
+      outside the last 0.2 s (zero-phase filters reach back from the next bar); limits refused; cancel within 1.5 s.
+      Folding is ours, not the original's (`render_music_score` filters exactly): the renderer opts into
+      `SynthFilterFoldedInPlace`/`SynthFoldedSpectrum` for long buffers that are not a power of two (exact while the
+      response dies out within 2 s; 20 Hz high-pass on 100003 samples: 5.9e-13 from exact). Skyline on 1 thread: 97.6 s
+      exact, about 41 s folded. `SynthFilteredCircular`/`SynthToneFilter` stay exact. Colab T4 VM, 8 cores, skyline
+      (60 s): 42.7 s, 573 MB on 1 thread (the original: 528 MB here); 24.4 s, 1.26 GB on 8 threads (window 2x threads:
+      16.6 s, 2.3 GB). For S6: `SynthFixtureJson`/`SynthFixturePath`, `SynthBuildInput` in `tests/SynthMeasures.pas`.
+      For S7: `SynthRenderScore(Score, Options)` (`ThreadCount` default 1: FPC 3.2.2 reports 1 processor on Linux, pass
+      `NeuralDefaultThreadCount`; `HasBars` + `SynthParseBarRange`); `OnProgress` runs only on the calling thread,
+      outside any lock, False cancels (`ESynthRenderCancelled`); one long effect is not interrupted (cancel waits for
+      it, about 1.5 s on skyline); a worker's exception reaches the caller with its class; `ESynthRenderRefused`
+      sentences; `SynthScoreWarnings` gives the warnings without audio (75 ms for 20 pieces); `SynthWriteRenderWav`
+      writes `.part` then renames (a failed rename keeps `.part` and says so); `SynthRenderTrackStem` for stems.
+      Memory: each running track holds its canvas (piece length + tails, stereo Doubles), effect copies and FFT plans
+      of a folded length (a 600 s loop with reverb: a 2^26-point transform per thread); at most ThreadCount tracks are
+      taken and not yet summed, running or finished and waiting behind a slow one, plus the sum: ThreadCount + 1
+      canvases, their effect copies and ThreadCount transforms. A finished canvas cannot be held as Single (the sum
+      would change).
+      For S8: `SynthRenderTrackStem` gives a track before the master filter, as `render_track_stem`; seam ratio and a
+      numpy-style percentile live in `tests/TestNeuralSynthRender.pas` (`SeamRatio`, `Quantile`): move them for check.py.
+- [x] S6. Done: `neural/neuralsynthsounds.pas` (the 41 sounds of `sfx.py`, their table, lookup, refusals, render);
+      `SynthRandomBeta` (numpy's method: Johnk's for A, B <= 1, else gammas) and `SynthRandomGamma` (Marsaglia-Tsang)
+      in `neuralsynthdsp`, moments tested down to Beta(0.001, 0.001); `SynthClosestNames` (difflib, n names) in
+      `neuralsynththeory`; `SynthStrikeEnvelope` in `neuralsynthblocks` (its 5 inline copies there use it).
+      `tests/TestNeuralSynthSounds.pas` (12 tests, 45 s on the T4 VM's 8 threads; the suite renders on a pool of
+      threads): the table equals `sounds.json` (descriptions, uses, settings and their words); 12 exact sounds x 3
+      renders (largest relative error: peak 4.2e-12, rms 2.9e-8); 29 random x 3 renders x 3 seeds inside the range
+      (the orchestral rule now: 24 seeds, an allowance per measure); the 29 random sounds' means of 18 measures over 24
+      seeds against the original's over 64 (`mean_rule`: 5 standard errors plus a floor; caught crackle without its
+      buzz, thunder without its crack, step_stone an octave up); pitch, the finisher's loudness and length,
+      test_sound_is_clean's checks, seeds, refusals.
+      For S7: `SynthRenderSound(Fft, Name, Duration, Pitch, Intensity, Seed)` gives one channel (mono, as the original),
+      finished (`_finish`, float32 values), ready for `SynthWriteWav`; the table: `SynthSoundCount`, `SynthSoundAt` (`Name`,
+      `Description`, `Use`, `Duration`, `DurationLow/High`), `SynthSoundSettings` (duration, pitch, intensity: default,
+      low, high, unit, words); `ESynthSoundRefused` sentences (`SynthSoundRefusal` without rendering,
+      `SynthUnknownSoundMessage` with up to 2 close names and the list; the original's tail about `vidgen list-sfx` is
+      left out). Duration has no "0 = default": pass `Duration` of the table. Seed 0..2147483647, default 1 (ours: the
+      original seeds with the name only); seed text `sfx:<seed>:<name>`. One `TSynthFFT` per thread; release it after a
+      long sound. On the VM, one thread: the 41 at their default length 5.4 s together; a 20 s drone 2.4 s.
+      For S8: nothing new; a sound's level is -27 LUFS (loudest 400 ms) + (intensity - 0.5) x 6 dB unless the -9 dBFS
+      peak ceiling holds it (26 of 123 renders: 41 sounds x intensity 0, 0.5, 1 at pitch 0).
+- [x] S7. Done: `examples/Synth` (`Synth render|sound|instruments|effects|sounds|templates|template|help`, every
+      command with `--json`: one object, `ok`, problems as `[{place, sentence}]`, exit 1, 2 for a wrong command line;
+      README.md, SCORE-FORMAT.md, COOKBOOK.md with six scores in `cookbook/`, each rendered once). The 17 templates live
+      only in `examples/Synth/templates/` (the program, the server and the tests read them; the manifest still says
+      `beds/<name>.json`, mapped by `SynthScorePath` in `tests/SynthMeasures.pas` and `score_path` in the two tools).
+      `neural/neuralsynthcatalogue.pas`: the JSON of instruments, effects, sounds, templates and problems, shared by the
+      program and the server; `ESynthScoreProblems.Places` gives each problem's place (a key may hold ": ").
+      Web UI: `TWebUIOutputJob` / `TWebUIOutputFeature` (no model) under `TWebUIGenerateJob` / `TWebUIGenerateFeature`;
+      `uwebuisynth.pas` (`POST /api/synth`, `GET /api/synth/catalogue`, `GET /api/synth/templates/<name>`), kind
+      `synth`, `NeuralDefaultThreadCount` threads, Stop through `OnProgress`; refused scores answer 400
+      `score_problems` with `error.problems`; the Synth screen (11th nav link, 9th Home tile). Selftest 700 PASS / 4 SKIP.
+      Side-by-side WAVs of 4 pieces and 8 sounds (Python and Pascal) were given to the owner outside the repository.
+      Review round: `[drawbars=...]` in a mark is read as nine digits (the original always refused it); every sentence
+      quotes its examples in JSON. Kept as the original's behaviour: a note-name track with no progression is refused
+      (its sentence now says to give one chord); `chord_bars` is checked only where a progression is read.
+      For S8: the program's `--json` answer and the route's job `info` are where the check report goes (`warnings`
+      is already there); `SynthRenderTrackStem` gives the stems; `neuralsynthcatalogue.pas` is the place for the report's
+      JSON; the screen shows `info.warnings` as a list under the player and can show the report the same way.
+- [x] S8. The check report in words, for agents that cannot listen
       (`studio/check.py`, `measure.py`): loudness, voice-band share,
       per-track shares, build and lift, seam, advice; in the
       command-line program and the route. Two agents if S7 shows it is
       too large for one.
+      Done (one agent): `neural/neuralsynthcheck.pas` (`SynthCheckScore`, report as data; one render: the render's new
+      `OnTrackRendered`/`OnTrackStem` hooks hand each track over, the whole-piece measures run on a thread list of their own, created per check, with progress
+      "Checking the piece" and cancel between measures; a silent piece or bar range gets one finding, no advice),
+      `SynthCheckJSON` in `neuralsynthcatalogue.pas`, `SynthKWeightedPower`/`SynthGatedLoudness`/`SynthTruePeak`/
+      `SynthQuantile` in `neuralsynthdsp.pas`, `SynthSeamRatio` (the render test uses it; its copy is gone). `Synth check
+      SCORE.json [--out --bars --threads --seed --json]`; `POST /api/synth` `check` (default true) puts the report in
+      `info.check`; the Synth screen has a tick box (ticked) and a closed report block. Advice keys written as JSON, the
+      program named Synth (listed in examples/Synth/README.md "The check"); the narration demo, spectrogram, `--compare`
+      and the audio-file check are not ported. Skyline 60 s on 8 threads: render alone 24.5 s, check 29.9 s (render
+      26.2 s). `tests/TestNeuralSynthCheck.pas` (17 tests, 77 s on Colab T4 8 threads): render_check and loop_check
+      within 1.5e-7 dB of the original, text equal after the rewordings; 3 pieces within the original's range.
+      Review round: breakthrough's kick highs share (17.5 % here, 8.0-8.4 % in the fixture's 3 seeds) is the drums'
+      own random noise, measured: the score's seed does not reach the drums' noise, so those 3 seeds were one draw;
+      over 6 draws with every random draw shifted (`SeedShift`) the original's kick ranges 5.9-15.7 % and its
+      absolute 5-20 kHz power -82.2 to -76.9 dB under the mix (ours -77.0). The fixture now uses those 6 draws; the
+      special 0.15 margin is gone (the shares' 0.06 applies). Bars 2-3 of render_check are compared exactly.
+
+## Synth studio: the original's studio screen (queued by the owner on 2026-12-16)
+
+The owner, after the diagnosis of what the Synth screen lacks against the
+original's studio (`src/vidgen/studio_app` of `../schu-video-generator`,
+commit `d809763`, read-only): "Please queue this work with the copying of
+js/css/HTML." The page is COPIED, not rewritten: `studio_app/static/`
+(about 4,800 lines of JavaScript, 780 of CSS, `index.html`) goes into
+`webui/client/` whole and is then adapted. The logic behind its routes
+(about 1,900 lines of Python plus the variation operators) is ported to
+Pascal, and the routes keep the original's request and answer shapes
+wherever our rules allow, so that the copied scripts change little.
+Order (placement mine): after M1/M2, before the classifier tasks. One
+Opus coding agent per task, serial, each followed by the read-only review
+and a local commit.
+
+Rules that shape the port:
+- Scores are JSON. `yaml_edit.js` and `yaml_view.js` become a JSON editor
+  (highlighting, line numbers, the line of a problem found from its
+  place); edit operations are path operations on the parsed JSON.
+- The web UI's own rules hold on the copied page: never the word "job";
+  "Download" only for models (exports say "Save"); every disabled control
+  shows its reason; no memory estimates; CSP `script-src 'self'`, no
+  `blob:`, no inline script; our colours and the theme switch; phone
+  width. The copied scripts stay ES modules if the CSP serves them
+  (amend DESIGN.md); they are not rewritten as plain scripts for form.
+- One compute lane: a render, a check or a variation is a task in the
+  lane; the newest request for a session wins and drops its older queued
+  ones.
+- Proposed by me, not yet confirmed by the owner: the studio replaces the
+  "Music from a score" mode of the Synth screen (no new navigation
+  entry); the sound-effect mode stays. "Ask an agent" takes a pasted
+  reply and a `Synth propose` command only.
+- Not queued: save to project, OpenRouter, the MCP inbox, "under
+  narration" and the narration demo (they need a voice recording),
+  ambience loops, the 14 code-made beds, the video-side sound placement.
+
+- [x] S9. Sessions and versions on the server (`session.py` 268 lines,
+      about 400 of `app.py`/`server.py`). A session store beside the
+      output store: `session.json` and `versions/v0001.json` (never
+      changed), with parent, origin, label, star, current and redo.
+      Routes in the original's shapes: load a template or text, list and
+      open sessions, get a version, validate without rendering
+      (`{place, sentence}`), text to a new version, undo, redo, set
+      current, rename, star. Render a version as a task with a cache
+      keyed on the canonical JSON and the engine version, at the
+      listening level; newest request wins. Selftest: every route and
+      refusal, the version tree, a cache hit.
+      Done: `webui/server/uwebuisynthstudio.pas` (`TWebUISynthSessionStore` in `<data>/synth-sessions/<id>/`,
+      `TWebUISynthStudioRenderJob`, `TWebUISynthStudioFeature`); `TWebUISynthJob.CreateForScore` takes the output kind
+      and calls the new hook `ScoreWritten`; `TWebUIJob.CancelIfQueued` (checked under the job's lock against
+      `MarkRunning`); `TWebUIOutputJob.OutputId`; `SaveTextFile` and `SendRefusalWithDetails` (taken out of
+      `HandleGenerate`) public in `uwebuioutputs`; output kind `synth_render`. Renders are outputs of that kind (not
+      the original's per-session `renders/`): the main WAV at -28 LUFS as `POST /api/synth` writes it (what Save will
+      give), the companion `listen_url` +12 dB and clipped as the original's audition WAV (it has no true-peak guard;
+      none here). Cache key: SHA-1 (20 hex) of the score's JSON parsed and written out again (key order kept: it is the
+      mix order), `csSynthStudioRenderVersion` and the options; found through a key -> output id map (filled from the
+      outputs once, then from finished tasks); a deleted render is made again. Newest wins: a new render of a session
+      cancels its queued older render, never the running one (the original never stops a render). Selftest: 22 new
+      checks, 740 PASS / 4 SKIP, SELFTEST OK (Colab T4 VM). API.md, ARCHITECTURE.md, SECURITY.md updated.
+      For S10: add `outline` (song.py `describe_score`) to `GET score`, `POST validate` and `POST text` answers
+      (the original returns it there; S9 leaves it out); the edit route is `POST /api/synth/studio/edit` with
+      `{session, version?, ops, label?, dry_run?}` and adds versions through `TWebUISynthSessionStore` (origin
+      `edit`; `AddVersion` is private: add a public method beside `AddText`, under the store's lock).
+      For S11: routes are `/api/synth/studio/<tail>` with the original's tails: GET `info`, `presets`, `sessions`,
+      `session?session=&since=`, `score?session=&version=`; POST `load`, `open`, `validate`, `text`, `undo`, `redo`,
+      `current`, `version`, `render`. Differences from the original's shapes, each with its reason: (1) answers are
+      `{now_ms, result}` and refusals `{error: {message, type, code, problems?}}` (this server's envelope; api.js
+      `call` reads `doc.result` and `doc.error.message`); (2) every session request carries `session` (body or query):
+      the server serves several pages and keeps no open session, so the page keeps its id (for a reload: localStorage,
+      or the first of `GET sessions`), `GET sessions` has no `open`, and `GET session` without `session` answers the
+      empty state; (3) problems are `{place, sentence}`, not `{where, message, line}`: the page finds the line from the
+      place (`line N, column M` for a JSON syntax error; else a path such as `tracks.kick.instrument`) in the JSON
+      text; (4) presets have the template's fields and `one_line` (from the template's description), no
+      `bed_description`, `use`, `score_bed`; (5) render answers from the cache like the original (plus `output`,
+      `check`, `loudness`, `job: null`), otherwise `{cached: false, job}`: follow `GET /api/jobs/<id>`, then ask again
+      (keep the page's own "a newer wish replaces an older one" loop); no `timing`, no late `true_peak`/`energy`
+      (`facts_pending` is false), no `mix_gain`/`meters` (S12); (6) `mute` other than `[]`, `narration` true and
+      `variation` are refused (400 `*_not_available`) until their tasks; (7) no `outline` until S10. A section render
+      answers `url` of `<id>.s<N>.listen.wav` and `section {name, start, seconds}` as the original. Body limit 1 MiB
+      (the original 2,000,000 bytes). Review round: the cache key also has the server's compile date and time
+      (a rebuilt server renders again); newest wins keeps the sessions waiting on a task and drops it only when the
+      requester was its last one, also for a request answered from the cache; a dropped render has
+      `result.superseded` true, its Activity row reads "Replaced by a newer request", and no studio render is
+      announced (rows link to `#synth`); presets leave out a template that does not read. Further client gaps the
+      reviewer found, checked in the original's `static/` (d809763), for S11 to settle: `api.patches()` reads
+      `/api/patches` at start (app.js:660; not served); the preset button shows `preset.use` (app.js:135; no `use`
+      here); `requestCheck` polls `/api/check` and reads `r.status` `done`/`superseded` (app.js:341, check.js:41-42;
+      not served: the check comes inside the render answer); `lateFacts` reads `/api/facts` and the energy curve
+      (`energy`; not served); `api.edit` (S10); the render loop plays `r.url` (served only from the cache answer, so
+      after a job the page asks again); versions.js:166 filters sessions by `!x.open` (no `open` here: all pass) and
+      versions.js:209 reads `/api/variations` and `/api/disk` (S16, S18), `/api/cleanup` (S18); notes.js:505-531
+      polls with `since` and compares `doc.made` and a revision that only grows (here `made` is absent; the revision
+      grows per session); yaml_edit.js reads `p.where`, `p.message`, `p.line` (here `{place, sentence}`; the
+      fallback for a problem without a line must stay); api.js `call` must add `session` to every session request,
+      and its poll sends `since=0` when there is no revision yet; the page must remember its session id (for
+      example in localStorage), or every reload loads a new session.
+- [x] S10. Engine: score outline and edit operations (`song.py` 385,
+      `inspector.py` 241, `edits.py` 364; far less in JSON). The outline
+      the page draws (sections with start and bars, bar seconds, chords
+      as Roman numerals with names, step levels); path operations (set,
+      delete, insert, rename, unset) with a dry run; song operations
+      (add/delete a track with a default pattern, add/remove/rename a
+      section); inspector operations (change instrument keeping what
+      fits and saying what changes, play mode, section plays); units and
+      slider scales in the catalogue. As `POST .../edit` and in the
+      `Synth` program. Checked against fixtures from the Python original
+      (Roman numerals of the 17 templates; each operation's result).
+      Done: `neural/neuralsynthedit.pas` (outline as data and as JSON; the JSON writer, 2-space indent, key order
+      kept; path ops; song ops; inspector ops; `SynthApplyEdits` = `app._apply_ops`), `SynthStudioCatalogJSON` and
+      `SynthUnitOf` in `neuralsynthcatalogue` (patch_catalog + studio_catalog), `SynthPitchName` in
+      `neuralsynththeory`, `SynthParseScoreJSON`/`SynthIsScoreName`/`SynthJSONBytes` and long integers kept as
+      digits in `neuralsynthscore`. `Synth outline SCORE.json` and `Synth edit SCORE.json --ops JSON [--out]
+      [--dry-run]` (README.md, one COOKBOOK.md example). Server: `outline` in score, validate and text answers;
+      `POST edit`; `GET patches` (API.md). Duplicates removed: `uwebuisynth.ScoreJSONText` (now
+      `SynthCompactJSONText`) and Synth.lpr's `StringsOf` (now `SynthStringsJSON`). Fixture
+      `tests/fixtures/synth/edit.json` (146 KB) by `tools/synth_edit_fixture.py`; `tests/TestNeuralSynthEdit.pas`
+      (10 tests: 17 template outlines, every chord's numeral, default steps of 44 instruments x 3 metres, the patch
+      catalogue, 87 edit cases with results/labels/notes/refusals/problem places equal, layout and key order,
+      large integers, rounding, values as written) passes in under 1 s. `SynthRoundedJSON` now equals Python's `round` (see the review round below).
+      Selftest: 9 new checks, 753 PASS / 4 SKIP, SELFTEST OK (Colab T4 VM).
+      For S11: `GET patches` is the original's `/api/patches` shape (`{instruments: [{name, group, kind, plays,
+      words, level, octave, settings: {k: {default, low, high, words, choices?, unit, scale, integer}}, range?,
+      dynamics?, slurs?}], effects: [{name, words, example, fields: {k: {default, low, high, words, unit?, scale?,
+      integer?}}}]}`) inside `{now_ms, result}`. The outline is the original's `describe_score` field for field
+      (API.md "The outline"), in `score.outline` of every state, in `validate` and in a refused `text`
+      (`outline: null`). `POST edit {session, version?, ops, label?, dry_run?}`: success is the state plus `ok`,
+      `labels` and `edit_notes` (the original's edit `notes` are hidden there by the state's `notes`: read
+      `edit_notes`); `unchanged: true` when the result is the same JSON (the original compares the text); a dry
+      run or a result with problems is `{ok, problems, outline (null with problems), notes, labels, text}` (`text`
+      added); a refused op is 400 `edit_refused` with the original's sentence capitalised and a final period
+      (the original: 400 `{ok: false, error}`), ops not a non-empty list 400 `ops_invalid` (the original's
+      "edit: give a list of edits (ops)" / "ops: expected a list of edits"), `dry_run` not a boolean 400
+      `dry_run_invalid`. Differences in the operations: the score is parsed JSON written back in the templates'
+      layout, so a user's own layout (and nothing else: JSON has no comments) is not kept; JSON words for YAML
+      words (`is not an object`, `the parent of X is not an object`, `each edit is an object like {"op": "set",
+      "path": "tempo", "value": 126}`, `write "sections": [...] in the score first`, `edit: the score is not
+      valid JSON (...)`, `edit: the score is not an object of settings`); a set's label shows the value as compact
+      JSON (`tracks.pad {"instrument": "pad", "play": "chords"}`) where the original writes YAML flow; JSON allows
+      what block YAML refused (replacing a list item, adding to an empty object, deleting the last value of an
+      object or list). The page's `yaml_edit.js` path ops need no change of shape (`{op, path, value|index|to|
+      keep}`). The copied page reads problems as `{where, message}` in more places than yaml_edit.js:
+      app.js:237-238, strip.js:162-163, tracks.js:260-262, inspector.js:643-644 and 824-825 (here `{place,
+      sentence}`); api.js:42 reads `doc.ok`/`doc.error`/`doc.result` (here `{now_ms, result}` and `error.message`);
+      api.js:49 calls `/api/patches` (here `GET /api/synth/studio/patches`); api.js:58 posts `/api/edit {version,
+      ops, label: null, dry_run}` (here also `session`); tracks.js:318 reads `r.meters` from the render answer
+      (S12). Every outline, patch and edit field the page reads is present (reviewer's check).
+      Review round (reviewer compared every operation and the outline with the original): a number beyond Int64
+      keeps its digits through copies (`TSynthJSONLongInteger.Clone`; the reader's threadvar list is gone), an
+      fpjson QWord is written as its digits, and the server reads `ops` again with the score reader; op arguments
+      (index, after, keep, bars) take any int as Python does and a huge path index is echoed as given;
+      `SynthRoundedJSON` is Python's `round` on the exact binary value (the S8 formatter moved to
+      `neuralsynththeory` as `SynthFixedText`/`SynthShortText`/`SynthIsNegative`, also replacing
+      `SynthFormatG`; checked on 3000 doubles against Python); `-0.0` is read and written as Python does
+      (`SynthReadNumber` keeps the sign); `set`/`insert` write values as edits.py `flow` (whole float -> int, inf
+      refused); a new key over 255 bytes is refused with the reader's words; `Synth edit` applies path ops to a
+      score that does not read, refuses `--dry-run` with `--out`, and writes `--out` also when unchanged; at most
+      1000 ops; the server applies ops outside the store's lock (retry, then 409 `session_busy`), reads each
+      text once for outline, problems and render key (`SynthStudioScoreFacts`, `SynthReadScoreData`) and keeps
+      the facts of the last 64 texts. Shared instead of copied: `SynthPythonRepr`/`SynthTextRepr`/
+      `SynthNumberRepr` in neuralsynthscore (the reader's refusals now use Python's repr for lists and objects
+      too), `SynthFirstChars`, `SynthJoinNames(Names, Separator)`, `SynthLoadScoreText`, one JSON writer for
+      the indented and the compact form. Known differences left: a path index of non-ASCII digits is refused
+      (Python's `\d` accepts them); repr escapes only ASCII control characters (Python's also non-printable
+      Unicode).
+- [x] S11. The copied page. Copy `studio_app/static/` whole, then adapt:
+      JSON editor in place of the YAML one, our wording rules, our
+      colours and theme, the routes of S9/S10, removal of the parts that
+      are not queued. Working after this task: editor with problems by
+      line as you type, versions with undo/redo and A/B, the player
+      (seamless switch, loop whole or section), song strip, timeline,
+      track list, inspector, effects, step grid, shortcuts, first-run
+      hint. Controls whose server side comes later (mute/solo, meters,
+      Apply, exports, notes, ask, variations) are left out until their
+      task, not shown broken. Checked in a headless browser at desktop
+      and phone widths.
+      Done (2026-12-16): `webui/client/studio/` (file table in
+      `webui/docs/CLIENT.md` "Synth studio"); the studio is `#synth-studio`
+      in `index.html`, score mode of the Synth screen; synth.js keeps the
+      sound mode and opens an old score render in the studio (event
+      `studio-load-text`). No server change. Not loaded yet (nothing
+      imports them; unchanged copies): `exports.js` (S14), `notes.js`
+      (S15, S16), `variations.js` (S17), `favicon.svg`. Where the later
+      controls plug in:
+      S12: `tracks.js` rows get back the meter span and the `.ms` mute /
+      solo buttons (the code that drives them, `showMuted`, `tickMeters`,
+      stays and finds none); the row grid in `studio.css` (`.track`) gets
+      its two columns back; `api.render` already sends `mute` when not
+      empty; the M / S keys go back in `app.js` `letterKey` and the `?` list.
+      S13: `check.js` `apply()` / `api.applyCheck` are kept, unreachable:
+      the Apply buttons come back in `adviceHtml` once findings carry edits;
+      the spectrogram figure and full report go back into `#check-body`
+      (`tickCheck` returns while there is no image).
+      S14: `save.js` is the place (the export popover of `exports.js` or
+      more choices beside Save / Save as MP3 / Save score).
+      S15 / S16: the note lane under the timeline, the Notes tab of the
+      score file panel and the pane tab, `N` key; `app.js` imports
+      `notes.js` again. S17: the Variations button in the top bar,
+      `versions.js` batches menu, `V` key, `state.variation` (already
+      passed to `api.render`, sent only when set). S18: the disk row of
+      the versions menu (removed from `versions.js`).
+- [x] S12. Fast re-render, mute/solo, meters (`stems.py` 322). Engine: a
+      public mix of kept tracks (`mix_track_stems`, the private finish
+      of the piece exposed) and track power per 50 ms. Server: a key per
+      track from what it depends on, a capped cache, a volume-only
+      change rescales the kept track, listening mixes. Page: the copied
+      mute/solo and meters switched on. Check: a remix of kept tracks
+      equals the full render bit for bit on all templates; an edit
+      renders only its track.
+      Done (2026-12-16): engine `neuralsynthrender` options `OnKeptStem` (asked for every track
+      before any renders; a stem given is mixed, not rendered, also on several threads) and
+      `OnStemRendered`; `SynthMixTrackStems` (a listening mix at a whole piece's `TSynthMixFacts`,
+      cut with the one-shot fades); `FinishRender` is the finish both share. New unit
+      `neural/neuralsynthstems.pas` (stems.py): `SynthTrackKeys` (shared fields, the track's spec and
+      name, the hit inputs of the tracks it ducks under, the stem version, the build stamp; a level key
+      without `volume`), `TSynthStemCache` (768 MB, least recently used out, kept keys of the score being
+      made), `TSynthScoreStems` (one score's stems in the cache: the render hooks, meter powers, the
+      names rendered and scaled; the server and the test share it), `SynthKeptStemAtVolume`,
+      `SynthStemFramePower`, `SynthMeterLevels`. A stem carries its layout's `Before` and `Offset`. Server: the render task
+      mixes kept stems and renders the rest; `info` and the cached answer gain `mix_gain`,
+      `meter_seconds`, `meters` (`info` also `stems_rendered`, `stems_scaled`); `mute` is read (400
+      `mute_invalid` when not a list of texts); a muted listening mix `<id>.m<tag>.listen.wav` is made on
+      the HTTP thread from kept stems outside the render lock (its key in `FMixing` first, so a second
+      request waits for it; `timing.listening_mix`), else by `TWebUISynthStudioMixJob` on the lane;
+      render version 2. The page's status after a followed render reads `stems_rendered` /
+      `stems_scaled` from the output's `info`. Page: meter span and M / S in `tracks.js` rows, the row grid's two columns,
+      the M / S keys and their `?` line. Checks: `tests/TestNeuralSynthStems.pas` (the mix of kept stems
+      equals the render bit for bit on the 17 templates at bar 1; a pluck edit renders only the pluck, a
+      kick edit the kick and the bass ducking under it, both equal to a full render bit for bit; a
+      volume-only edit renders nothing, scaled stem's mix equal to a full render (largest difference 0
+      on this score; tolerance 1e-6 of the peak); without the kick plus the kick alone is the piece within
+      7e-8 of the peak); selftest +4 checks (meters, a muted mix from kept stems, again from the file,
+      the lane mix after the stems are dropped); browser at 1280 x 900 (meters move, mute 1.8 s for the 48 s
+      momentum as a listening mix, S key solos, no "job", no console errors).
+      Decisions: stems kept in memory as Double like the original's float64; the remix bit for bit
+      holds because tracks are summed in score order into the same zeroed canvas; the original says its
+      mix differs from `render_music_score` by float order, this port renders every track on its own
+      canvas already. A listening mix made on the HTTP thread (1.5 to 1.8 s for a 48 s piece, the
+      master filter's FFT) runs outside the render lock, not as a lane task, so a kept-stems mute
+      stays an answer at once. Every studio render still runs the check (kept stems make the
+      re-render cheap; the check's measuring stays, S8: about 5 s of skyline's 30 s).
+      For S13: the check runs inside every render task through `SynthCheckScore`, which passes
+      `OnKeptStem` on, so a re-render of one track still measures every stem; asking for the check
+      apart would let a fast re-render skip it (`Settings.check` of the render task). Save while
+      tracks are muted gives the whole render with every track (`url`), as the original: its
+      `exports.py` and `exports.js` read no mute (checked at d809763); S14 keeps that or says otherwise. `stems.py` `FAST_FFT` and `THREADS` are not ported (the engine has its own FFT
+      lengths and thread count).
+- [x] S13. Check panel with Apply and the spectrogram (`checks.py` 194,
+      about 250 lines of `check.py`). Engine: the advice as edit
+      operations, spectrogram frames. Server: checks kept per version,
+      the Apply route (a version labelled `check: ...`). Page: headline
+      numbers, Apply, spectrogram with playhead.
+      From S9: every studio render runs the check (the original only on
+      request); S8's note above: skyline (60 s, 8 threads) renders alone
+      in 24.5 s, with the check 29.9 s. S12 and S13 decide whether the fast
+      re-render skips it and the check panel asks for it apart.
+      Done: studio renders no longer check (render task and output `settings.check` false); the page
+      asks `POST check` 500 ms after a render plays (the original's order and delay), a lane task
+      (`TWebUISynthStudioCheckJob`) measuring the kept stems, kept as `checks/<render key>.json` and
+      `.spectrogram` in the session folder; newest wins per session. `POST /api/synth` with `check`
+      is unchanged. `neuralsynthcheck.pas` gives each finding `Edits` (`check.py` `Fix.edits`;
+      tests/TestNeuralSynthCheck.pas compares them with the original's on 7 scores,
+      tools/synth_check_edits_fixture.py; the original's `peaks` and `highpass 60 Hz` edits are not in
+      those scores) and `Report.Spectrogram` (`measure_frames`' image in dB, within 1e-3 dB). The
+      page draws the spectrogram on a canvas from levels (`GET spectrogram`), not the original's PNG.
+      Kept for parity: an advice edit setting a track's `volume` or `octave` changes nothing when
+      every section of that track sets its own (the original's `_volume_ops` does the same).
+      For S14: exports read the render output; its `settings.check` is now false, so an export
+      wanting the check reads the kept check (`KeptCheck(session, render key)`).
+      For S15: `.studio .note` of the notes list collided with the check's `.note` level class
+      (`.finding.note`, `.badge.note`, `.num.note`); it is now `.studio .note-list .note`, so the
+      notes list must keep the class `note-list`.
+      For S16: `TWebUISynthSessionStore.Edit` takes an `Origin` (`check` passes `check`), ready for
+      `agent`; the hand-off can read the version's kept check through `KeptCheck` (or ask
+      `POST check`). For S17: variations can reuse `TWebUISynthStudioCheckJob`. For S18: `checks/`
+      grows by one JSON (about 10 KB) and 200 bytes per spectrogram column (20 columns a second)
+      per version checked. For S19: `TSynthCheckReport.Spectrogram` holds the image in dB for a PNG.
+- [x] S14. Exports (`exports.py`, about 130 lines): the score file;
+      WAV/MP3 once, N loops, N seconds with a fade, at the video or the
+      listening level.
+      Done (2026-12-16): engine `neural/neuralsynthexports.pas` (`SynthExportAudio`: once, N loops by
+      tiling the loop's render, N seconds looped and faded with `SynthLinearFadeOut`; the level gain and
+      the listening level's -1 dBTP guard with `SynthTruePeak`; loudness and true peak of the result;
+      `SynthExportLengthProblem`; `SynthExportSlug` / `SynthExportFileName` = `exports.slug` / `file_name`).
+      Server: `POST /api/synth/studio/export` and `GET download` (API.md); files in the session's
+      `exports/`, written `.part` then renamed; made from the version's kept render WAV (409
+      `render_missing` without one), one at a time, on the HTTP thread as the original does under its
+      render lock; MP3 through `WebUIEncodeMp3` / `WebUIMp3Possible`, taken out of
+      `TWebUIFfmpegFeature.MakeMp3` (which uses them). `TWebUISynthStudioFeature.Create` takes the
+      `TWebUIFfmpeg`. Page: `save.js` carries the original's length and level choices beside Save / Save
+      as MP3 / Save score, all through `POST export`; `exports.js` removed (one mechanism). Limits: 64
+      loops (the original's `MAX_LOOPS`), 600 s in all and 1 to 600 s (the score's own limit
+      `csSynthMaxSeconds`). Differences from the original: the score file is JSON (`format: "json"`);
+      audio comes from the 16-bit render WAV, not from a new render (S13's note), so a listening-level
+      file carries the WAV's rounding times 4; level words name Synth, not schu-video-generator's volume 0;
+      refusal sentences say "save"; "N loops" of a one-pass piece is shown disabled with its reason (the
+      original leaves it out); a section loop no longer disables Save (the export always uses the whole
+      render of the version); mute never reaches an export (as the original). Not ported: save into the
+      project (`save_to_project`, not queued). Checks: tools/synth_export_compare.py runs the original's
+      `export_audio` on the render's samples: 3 loops and 5.5 s (fade) at both levels and once equal the
+      server's files within 1 step of 16 bits (384 of 1,152,000 values at the listening level, 5 of 528,000
+      at the video level: the original multiplies by 32767 in float32); loudness and true peak equal the
+      original's to 0.01; the listening gain is +12.0000 dB (the -1 dBTP guard did not engage on that
+      score and was not exercised). Route: WAV of 3 loops 576,000 frames, an MP3 of 2 loops (ffprobe:
+      mp3, 48 kHz, 2 channels, 8.04 s). Selftest +1 check, 760 PASS / 5 SKIP. Browser 1280 x 900: 3 loops
+      at the listening level saved (`s14-loop-v1-3loops-listening.wav`, 12.000 s), 65 loops disabled
+      with its reason, "N loops (this piece plays once)" disabled for a one-pass piece; the Save row's CSS was missing in that run (selects at full width)
+      and was written after it with the studio's `.field` class; review round: one screenshot of the row
+      at 1280 x 900 shows Length, count, Level and the three buttons on one line, 45 px high. Review
+      round fixes: Save score as a session's first save creates `exports/` (selftest now saves the score
+      first; 760 PASS / 5 SKIP); one export at a time and a Stop check also for the score file; write
+      errors are 500 `export_not_saved`; the MP3's temporary WAV is deleted also when its write fails;
+      Content-Disposition also on 206; a silent result's note says "silent".
+      For S15-S19: S18: `exports/` grows by every Save (a file of that name is replaced); the original's
+      clean-up removes exports older than an hour. S16: a proposal's export works as any version once
+      it is rendered. S17: a variation has no export route yet (`savedRender` needs `!r.variation`).
+      S19: `SynthExportAudio` is engine code a `Synth export` command could call.
+- [x] S15. Listening notes (`notes.py` 185): notes at bar and beat,
+      followed across versions; `notes.json` per session; the notes
+      lane and tab.
+      Done (2026-12-16): engine `neural/neuralsynthnotes.pas` (`SynthNoteLocate` = `notes.locate`, `SynthNotePlace` =
+      `notes.place`, on the outline JSON; in the engine so that tests/TestNeuralSynthNotes.pas reaches it without the
+      server). Store: `notes.json` per session (`ReadNotes`, `SaveNotes` as `.part` then rename, under the store's
+      lock; `AddNote`, `UpdateNote`; each bumps `revision` as the original's `touch`); every state's `notes` carry
+      `at` (`NoteBook.shown`). Routes `POST notes` and `POST notes/update` (API.md "Listening notes"). Rule kept as
+      the original: the same bar of the section found by name and the same point in the bar; a shorter section: its
+      last bar; a section gone or renamed: the same bar of the piece (or the last); the original's "moved" words.
+      Limits: 500 characters (original `MAX_NOTE_CHARS`), ids n1 to n99999 (original `NOTE_ID`), at most 1,000
+      notes at once (mine: every state carries them all), the 1 MiB body (S11). Differences: an unknown note is 404
+      (original 400); the gone branch falls back to the first section where the original would raise (a bar before
+      the first, never made by locate). Page: `notes.js` adapted (markup through `dom.js`, the words as text nodes
+      and the textarea's value; "+ note" disabled with its reason), loaded by `app.js`; the lane, "+ note", the Notes
+      tab beside the score file and as a pane tab, the N key in `letterKey` and the `?` list. Left out for S16: Ask an
+      agent, the proposal bar and the 1.5 s poll (the original polls for MCP proposals; nothing else adds notes).
+      Checks: tools/synth_notes_fixture.py (the original's locate and place) -> tests/fixtures/synth/notes.json;
+      TestNeuralSynthNotes passes (20 moments located, 90 placements in 11 changed versions, 60 of them moved,
+      equal to the original); selftest +2 checks (pin, edit, status, followed after a 2-bar first section with the
+      "was bar 2 on v1" words, delete; six refusals; 762 PASS / 5 SKIP, SELFTEST OK on the Colab CPU VM); browser 1280 x 900 once (N at 0:24 pins n1 at bar 13 beat 1 of
+      drive, shown in the lane and the list, `<b>` typed shows as text; clicking its time seeks to 0:22; after a
+      reload it is still there; no console errors).
+      Review round: an unreadable `notes.json` no longer blocks the session (state: `notes: []` and `notes_problem`,
+      shown in the Notes tab; add / update still 500 `notes_unreadable`); a moment far past the end no longer
+      overflows `Floor` (clamped as Python's `min`; the original does not refuse it); the page keeps typed words when
+      the lane, "+ note", a pin or edit is clicked, saves once on a double Enter, and sends the version playing when the
+      editor opened (the draft's place text is left out when that is not the shown version); 400 `delete_invalid`,
+      `note_change_missing`. TestFarMoment added (6e9 s and 1e300 s equal the original's 30 s moment); selftest +2
+      checks, 764 PASS / 5 SKIP, SELFTEST OK.
+      For S16: the hand-off reads the notes through `TWebUISynthSessionStore.ReadNotes(id)` (raw `notes.json`) or the
+      placed ones through `ShownNotes(id, outline)` (as `agent.handoff` takes `NoteBook.shown`); notes carry
+      `status` and `answers` ([] now) as the original, so `make_proposal`'s `answer` and `decide`'s resolve need only
+      a store method that adds to `answers`/sets `status` under the lock and `SaveNotes`. The page's answers lines,
+      `.answered` pins and the `ask-card` CSS are kept; `notes.js` needs back `drawProposals`, `drawHandoff`, the poll.
+      For S17/S18: notes.json is small (at most 1,000 notes of 500 characters); the clean-up (S18) keeps it with
+      the session. For S19: none.
+- [x] S16. Ask an agent, the portable part (`agent.py`, about 400 of
+      581): the hand-off file and the prompt to copy, a pasted reply,
+      proposals as versions that are not current, keep or discard, a
+      `Synth propose` command.
+      Done 2026-12-16: `neural/neuralsynthagent.pas` (hand-off, prompt, reply
+      parser, difflib diff, check headline; fixture `tools/synth_agent_fixture.py`
+      -> `tests/fixtures/synth/agent.json`, `tests/TestNeuralSynthAgent.pas`),
+      store and routes in `uwebuisynthstudio.pas` (`ask`, `proposal/paste`,
+      `proposal/decide`, the inbox picked up in `GET session`), `Synth propose`,
+      notes.js (hand-off card, proposal bar, 1.5 s poll). Not ported: OpenRouter
+      and the MCP tools. For S17: a variation kept is a version like a
+      proposal (`AddVersion` with its origin, not current until kept); the
+      proposal bar shows pending and invalid proposals only, the variation
+      cards can sit beside it. For S18: the clean-up should leave
+      `request.json`, `proposals.json`, `inbox/` alone and may delete `*.read`
+      files left in `inbox/` (an inbox file is renamed so before it is read,
+      and stays so when it cannot be deleted). Also for S18: `proposal/decide`
+      is not atomic (session, proposals and notes are saved one after the
+      other; a failure between them leaves them out of step); `proposals.json`
+      and the versions of a session grow without bound. For S19: none from S16.
+- [x] S17. Variations (`variations.py` 1049, operators about 830): the
+      four kinds, rendered and checked as tasks in the lane, cards, keep,
+      more like this. Two agents: operators, then batches and page.
+      S17a done (operators; not committed by its agent): `neural/neuralsynthvariations.pas` ports variations.py lines
+      1-832 (the 14 operator functions of the four kinds, 15 names: `tone` gives darker or brighter; `_candidates`, `make_variations`). Interface:
+      `SynthMakeVariations(ScoreText, Shuffle, First = '', Count = 4): TSynthVariations` (= `make_variations`; First
+      is the kind shown first, for "more like this"; '' or an unknown kind: the order harmony, pattern, mix, energy),
+      `SynthVariationCandidates(ScoreText, Kind, Shuffle)` (= `_candidates`, one kind's list), `SynthIsVariationKind`,
+      `csSynthVariationKinds`, `csSynthVariationCount` (4, the original's `LETTERS`), `csSynthMaxShuffle` (999),
+      `csSynthNothingToVary` (the sentence `VariationBatches.start` raises when the list is empty),
+      `ESynthVariationRefused` (shuffle out of 0..999, "the score has problems to fix first (place: sentence)", an
+      unknown kind for `SynthVariationCandidates`). Each `TSynthVariation` has `Kind`, `Name` (the operator: revoice,
+      substitute, invert, reseed, rotate, accent, degrees, hat, darker, brighter, balance, intro, lift, build,
+      breathe), `LabelText` (the original's words), `OpsJSON` (the path ops as a JSON list: `set` ops only, the
+      original's `Variation.ops`) and `Text` (the score after `SynthApplyEdits`, checked, 2-space JSON). There are no
+      random numbers in the original: "shuffle" is a counter that turns each kind's list (`shuffle % len`); the same
+      text and shuffle give the same variations. Check: tests/TestNeuralSynthVariations.pas against
+      tests/fixtures/synth/variations.json (tools/synth_variations_fixture.py). Left for the second agent
+      (variations.py 835-1049): `VariationBatches` (batch ids b0001, `variations/<batch>/batch.json` and the
+      candidate texts, the worker that renders all candidates first and then checks them, newest batch wins, state
+      and progress words, `mark_kept`), `check_brief`, `agent_variations` (MCP, not queued), and in app.py the keep
+      (a version with `origin: variation`, label `variation: <label>`, parent the version varied; kept again: no
+      second version) and "more like this" (`make_variations(candidate text, first=its kind)`, `chain` of labels,
+      the label of a kept variation of a chain joined with '; '). For it to know: a variation's `Text` is in the
+      port's layout, not the version's (the original keeps comments and layout; JSON has neither); the original
+      dedupes candidates by `render_key` (key order aside) and by text, the port the same (`SameDataAnyKeyOrder`,
+      then the text); `SynthMakeVariations` reads and checks the score itself and each candidate once (306 calls on the 18 test
+      scores took 9.0 s on the Colab CPU VM, about 30 ms a call; the original runs it on the request before the
+      batch's thread starts, `timing.made`). Differences from the original: an operator that raises any exception
+      but an access violation, out of memory or an invalid pointer offers nothing (the original catches only VidgenError; others would end the request); "the peak opens up"
+      skips a pad whose peak section plays an instrument without `tone` (the original raises KeyError there); the
+      helpers `SynthSetOp`, `SynthPythonText` (neuralsynthedit) and `SynthPlainVolume` (neuralsynthstems) were made
+      public for this unit (`neuralsynthcheck` now uses `SynthSetOp` too). The step-token reader is
+      `SynthMatchStepToken` in neuralsynthpatterns; remaining step to match the original's single reader (`_TOKEN`):
+      rewrite `SynthParseSteps` on it (its own inline reader is still there). Fixture check: 334 candidates of 18 scores (the original test's VARI and the 17
+      templates; every operator offers at least once) equal the original's in name, label, ops (numbers within a
+      relative 1e-9) and result (SHA-1 of the JSON; VARI's also whole); 306 `make_variations` calls (5 first kinds x
+      shuffles 0, 1, 7, and count 6) equal in kind, name and label; 3 refusals equal.
+      S17b done 2026-12-16 (batches and page; not committed by its agent). Server (`uwebuisynthstudio.pas`):
+      `POST variations` (a version, or "more like this" with `batch` and `letter`; `shuffle` 0-999),
+      `GET variations` (a batch, or the session's batches newest first), `POST variations/keep`, and `POST
+      render` with `variation` `bNNNN/x`; refusals with the original's sentences (API.md, Variations). Store:
+      `variations/bNNNN/batch.json` (`.part` and rename, under the store's lock) and `a.json`-`d.json`. The
+      run (`TWebUISynthVariationRun`) queues one task at a time in the compute lane, renders first, then checks,
+      chained through the new `TWebUIJob.OnEnded` (uwebuijobs; `TWebUIHeldJobs.ClearOnEnded`); it never holds
+      the store's lock while a task runs. Renders are shared with pages through `FKeyJobs` (waiter
+      `<session>/variations`); checks are private tasks, apart from the page's check newest-wins. Newest batch
+      wins (the older one marked stopped, its waiting render dropped as superseded, its check cancelled). Stop
+      in Activity stops the batch (the original has no user stop). `SynthStudioCheckBrief` = `check_brief`
+      (`image`: the spectrogram's facts, not a PNG address). Keep: origin `variation`, label `variation: ` +
+      chain + label (119 chars + `…` past 120), parent the batch's root; kept again: current, no second version.
+      `CreateForScore` (uwebuisynth) takes a shown title: task titles `Synth · <title>, variation a`. Page:
+      `variations.js` loaded (button, V key, panel, four cards with check brief and spectrogram canvas, Play
+      through the studio player, Keep, More like this, Shuffle, Batches menu), batches in the versions menu
+      (up to 6), `check.js` exports `fetchLevels` / `levelPicture`. Not ported: `agent_variations` / MCP.
+      Checks: selftest 6 new checks (VARI: four cards with the engine's kinds and labels, rendered then checked,
+      the pattern candidate renders only `arp`; Activity titles; play by `variation`, keep, keep again, undo;
+      more like this b0002 and newest wins b0003 dropping b0002's waiting render; Stop on b0003's waiting task
+      stops that batch; 8 refusals; `check_brief` on
+      three reports equal to the original's (`/home/bpsa/x/bin/python` on d809763), the loudness title in the
+      port's words: neuralsynthagent says "as a video plays it" where the original adds "at volume 0" and
+      `check.js` keeps it, an S16 difference left as it is). Whole selftest 775 PASS, 5 SKIP, 84 s on
+      webui-cpu2 (after the review round: hook under the job's lock and guarded, lane workers stopped before
+      the handler is freed, batch start under the render lock, keep retry without a second version). Browser 1280x900 (momentum): four cards at 0.3 s, all done at 76 s (renders 32.8 s, checks
+      43.6 s), four spectrograms, Play b, Keep b = v2 (origin variation, parent 1), no console errors.
+- [x] S18. Disk clean-up for sessions (`cleanup.py` 197).
+      From S12: muted listening mixes `<id>.m<tag>.listen.wav` (and their section cuts) pile up beside
+      each render, one per mute set tried; the clean-up removes them.
+      From S17: each batch leaves `variations/bNNNN/` in the session folder: `batch.json` (a few KB) and
+      `a.json`-`d.json` (each about the score's size), plus, outside that folder, a `synth_render` output per
+      candidate (WAV and listening WAV, kept as every output: the newest 200) and `checks/<key>.json` with
+      `checks/<key>.spectrogram` (200 x columns bytes) per candidate. A kept candidate's render and check are
+      its version's. The original's clean-up deletes old batches whole (`cleanup.py`); the batch ids go to
+      b9999 (409 `batches_full` past it), so the clean-up must leave the newest number or ids are reused.
+      Also from S17: `GET variations` without `batch` reads every batch.json of the session under the
+      feature's render lock (renders wait meanwhile); with many batches, list from a smaller index or cap it.
+      Done 2026-12-16: `GET disk` and `POST cleanup` (`dry_run`, then `plan`) in uwebuisynthstudio.pas
+      (store `DiskJSON`, `CleanUp`, `KeptRenderKeys`; feature `CleanUpSession` under the export, render and
+      store locks); `TWebUIOutputStore.DeleteItemFile`; versions.js disk row and "Clean up…" through
+      `webui.confirm`. Rule ported from studio_app/cleanup.py (the file is there, not src/vidgen/cleanup.py):
+      renders kept for current, first, starred, last 8, newest batch's candidates (+ the batch under way as
+      `extra`), 1 GB cap; exports older than an hour. The original removes no version, note, proposal,
+      hand-off, batch, candidate text or check; the S17 note above ("deletes old batches whole") was wrong:
+      batches stay, so ids are never reused. Port's extensions: mixes and section cuts of kept renders but
+      the current one's, checks no version or batch names (stale after a rebuild), `inbox/*.read`. Only the
+      session asked for (the original also trims other sessions and cleans by itself; not ported). `GET
+      variations` lists the newest 50 batches off the render lock; `proposal/decide` saves proposals.json
+      last and repeats safely. Selftest +5 checks (780 PASS, 5 SKIP, 84 s on webui-cpu2); browser 1280x900
+      once (disk row, list in the dialog, Remove, figures drop, no console errors).
+      Review round: renders are shared by key, so a render (and its mixes) any other session keeps by the
+      same rule stays (read under the store's lock); the cap counts mixes only where they stay; lane mix
+      tasks and every session's batch under way count as in use; the dry run skips the export lock;
+      discarding a proposal whose version is current is 409 `proposal_current`. Selftest +2 checks (782
+      PASS, 82 s on webui-cpu2).
+      For S19: none from S18. Left: a lane mix task queued for a render the clean-up removes fails with
+      `mix_not_saved` (the page plays again); the cap of 50 batches in the list and the decide crash path
+      are not exercised by a test.
+- [x] S19. Command-line parity: `Synth check --compare`, the check of a
+      WAV file, the spectrogram as a PNG.
+      From S17: a variation's `check_brief` has `image` = the spectrogram's facts (the page draws the levels
+      of `GET spectrogram`); once the spectrogram PNG exists, `image` could carry its address as the original's.
+      `SynthStudioCheckBrief` (uwebuisynthstudio) and `SynthCheckHeadlineJSON` (neuralsynthagent) are the
+      reusable pieces for a `--compare` of two checks.
+      Done 2026-12-16 (from `cli.py` `_music_check` and `check.py` at d809763). `Synth check FILE|SCORE
+      [--compare OTHER] [--png FILE.png]`: a file not named `.json` (or without extension) is audio.
+      Engine: `neuralsynthcheck` `SynthCheckAudio` (= `check_music_audio`: mono on both sides, set to -28
+      LUFS, a loop, 2 s blocks, `file_lufs`, `clipped_runs` and the clipping finding, the original's no-score
+      advice and "stretch" and clock-time words), `SynthCheckScore(..., Hop, ...)` (the pair's common hop,
+      `frame_hop` of the longer), `SynthCheckFrameHop`; the measuring and findings of `_analyse` moved out of
+      `SynthCheckScore` into one routine both use. `neuralsynthcatalogue` `SynthCheckCompareJSON` /
+      `SynthCheckCompareText` (= `compare_rows` / `compare_text`, on two `SynthCheckJSON` documents) and the
+      audio kind in `SynthCheckJSON`. New unit `neural/neuralsynthpicture.pas` (= `spectrogram_image`: the
+      original's sizes, layout, colour table `_STOPS`, -105 to -30 dB; words in `DrawBitmapText`'s 5x7 font;
+      written by `SaveImageFromVolumeIntoPNGFile`). `neuralsynthdsp` `SynthReadWav` (RIFF chunks, PCM 8/16/24/32,
+      float 32/64, extensible) and `SynthResample` (neuralaudio's `ResampleVolume`); the server's
+      `ReadRenderWav` is gone, its export reads through `SynthReadWav` (scale 32767 kept). JSON: `audio`,
+      `files {spectrogram}`, `compare {file, report, table}`; exit codes as before (0 also when the verdict
+      needs work, 1 a problem, 2 a wrong command line). Differences: the original always writes
+      `NAME-check.png` (or `A-vs-B.png`) and a demo MP3 into `--out DIR`; here `--out` stays the measured
+      WAV and the PNG is written only with `--png`; no narration demo (the table's "voice clear of music"
+      is `-`); WAV only (the original: any FFmpeg format), mono or stereo (the original mixes more down),
+      another rate resampled by the library's resampler (the original: FFmpeg's; numbers near, not equal);
+      a silent file is one `silence` finding; the audio sentences name no video program (rewordings in the
+      test); the picture's words are in the bitmap font and the PNG has 16 bits per channel.
+      Not done, one line why: the studio's `check_brief` `image` stays the spectrogram's facts, since a PNG
+      address would need the check task to write PNGs, a route to serve them and the page to show them,
+      while the page already draws the same levels from `GET spectrogram`; not a small change.
+      Checks: `tools/synth_check_compare_fixture.py` (the original run offline here) ->
+      `tests/fixtures/synth/check-compare.json`; TestNeuralSynthCheck +3 tests: the table (15 rows) and
+      text of render_check vs loop_check and voice vs bass equal the original's, picture 198 x 532 and
+      278 x 532 equal; loop_check.wav as `Synth render` writes it (same SHA-1 as the file the original
+      checked): 19 numbers within 6.8e-14 dB and 3.3e-16 of a share, text equal after 2 rewordings,
+      rounded facts equal by name, order and value, picture 118 x 264 equal, 0 of 48,000 spectrogram
+      colour values differ; the reader refuses a text file. The unit's 22 tests: 21 passed in its one
+      whole run (81 s); the audio test failed there on the test's own comparison (a whole-number fact
+      is written `-28` here, `-28.0` by Python), was fixed to compare values and passed run alone. CLI on webui-cpu2:
+      exit 0 for a WAV, a score vs a WAV with `--png`, `--compare --json`; 1 for a text file named
+      `.wav`, a missing file, `--bars` or `--out` with a WAV; 2 for `--png x.jpg` and `render --compare`;
+      a 44.1 kHz mono WAV is read and resampled (3.0 s). Selftest (export reads through the moved
+      reader): 782 PASS, 5 SKIP, 82 s.
+
+Synth studio section complete: S9-S19 are done. Deliberately not ported from the original's studio
+(each named in its task above): saving into a project (`save_to_project`); OpenRouter and the agent
+launcher; the MCP server, its inbox tools and `agent_variations`; "under narration", the narration
+demo and `--narration` (they need a voice recording); ambience loops; the 14 beds made by code; the
+video-side sound placement; `stems.py` `FAST_FFT` and `THREADS` (the engine has its own); the
+clean-up of other sessions and the clean-up by itself (only the session asked for is cleaned); the
+PNG address in a variation's `check_brief` (the page draws the levels); audio formats other than
+WAV and files of more than two channels in `Synth check`; a project piece's name as the argument of
+`Synth check` (the original accepts one). Differs: the original always writes the PNG and a demo MP3
+into `--out DIR`, here `--png FILE.png` writes the PNG and `--out` is the measured WAV; another sample
+rate is resampled by the library's resampler, not FFmpeg's (numbers near, not equal); the PNG has 16
+bits per channel. S19 review round: `SynthReadWav` refuses a rate outside 1000-768000 Hz (this
+software's own range), more than `MaxChannels` right after the format chunk, and NaN or infinite float
+samples; `Synth check` refuses a file that at 48 kHz would hold more samples than an Integer counts (no
+length limit otherwise); the export maps an unreadable render to 409 `render_missing`; the PNG is
+written as `.part`, then renamed. TestWavReaderRefusals added (rate 1 Hz, 3 channels, a NaN sample).
+Possible duplicate-removal task: `SynthReadWav` (neuralsynthdsp) and `LoadWav16ToVolume` (neuralaudio)
+are two RIFF readers; the second could call the first (not changed).
+
+## Test suite under range checking (queued by the owner on 2026-12-16)
+
+The owner: "queue a task to disable range checking only where required."
+- [x] R1. `tests/RunTests` does not compile with range checking on
+      (`-Cr`): two constant range errors in `tests/TestNeuralDecode.pas`,
+      at lines 7384 and 7430 as of commit `b8cab9a3`. Make it compile
+      with `-Cr`. Where a constant is wrong, correct the constant. Where
+      the wrap is intended, switch range checking off only around that
+      expression (`{$PUSH}{$R-}` ... `{$POP}`), with one comment line
+      saying why; no unit-wide and no project-wide switch. Then run the
+      suite once with `-Cr` and report what else fails at run time; fix
+      the same way only what is a test's own intended wrap, and list
+      library findings without changing them.
+      Done 2026-12-16, tests only, no change in `neural/`. Compile: the
+      two keys in `TestNeuralDecode.pas` written as `UInt64($...)` (same
+      bits); `TestNeuralPretrained.pas` 40922 `not cardinal(42)` written
+      as `cardinal(not cardinal(42))`. Run time: `TestNeuralImageMetrics`
+      LCG seed steps under `{$PUSH}{$R-}`; `TestNeuralBytePrediction`
+      `OldSeed` is now `cardinal` (the type of `RandSeed`). `-Cr` run
+      (Colab T4, suites one by one, 360 s cap): 53 of 56 suites,
+      `TTestNeuralSynthRender` cut by the cap, `SynthSounds`,
+      `SynthCheck`, `Pretrained` not run. Library findings, left as they
+      are: (1) `neuraldatasets.pas` `NextRandom` of
+      `TNNetMaskedLMCollator` (1758), `TNNetSpanCorruptionCollator`
+      (1986), `TNNetLengthGroupedBatcher` (2219): LCG
+      `FRngState * 1664525 + 1013904223`, intended wrap; 18 test errors.
+      (2) `pascoremath32.pas` 1476 `pcr_logf` (the owner, 2026-12-16: modifying this unit is forbidden; nothing to do), subnormal input:
+      `ux - UInt32(n shl 23)`, intended wrap (same line at 1090, 2216);
+      `TestTypicalLargeVocabKeptSetMatchesReference`. (3)
+      `neuralnetwork.pas` 106113 `TNNetCondConv.BackpropagateCPU`:
+      `PrevErr.GetRawPtr(prevX, prevY)` on an empty error volume when
+      the previous layer has no error; out-of-range address, not read;
+      two CondConv gradient tests. (4) `neuraldecode.pas` 9381
+      `DecodeBeamSearchAll`: `Chr(Cand[I].LastToken)` with a token above
+      255, a real out-of-range value;
+      `TestConstrainedBeamKeepsTokenAboveByteAlphabet`.
 
 ## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
 
@@ -7660,7 +8289,7 @@ you see value in doing it, please queue this task." One coding agent,
 then the read-only review; same rules as the second task (same picture
 for a seed, no limit from one machine, measurements labelled as one
 machine's).
-- [ ] M1 The host peak of a large picture is now the loading of the sized
+- [x] M1 The host peak of a large picture is now the loading of the sized
       UNet, with the graphics card almost empty: 10.78 GB at 768 x 768
       and 18.10 GB at 1024 x 1024 in the example program (L4, per-phase
       sampling of step 4 of the second task); 23.2 GB through the web UI
@@ -7668,9 +8297,129 @@ machine's).
       sized net is built and armed (layer outputs before the sharing plan
       applies, per-layer scratch, weights held on host and card) and
       remove what the run does not need.
-- [ ] M2 `BuildVaeEncoderNet` does not share host outputs while it
+      Done 2026-12-16. Traced (example, 512 -> 768, int8, OpenCL, one
+      machine: Colab T4 High-RAM): at the end of the 768 UNet's
+      architecture the process held 11.33 GB, of which 6.19 GB error
+      buffers and 3.09 GB outputs of the 1243 weightless layers that
+      `AddSDResnetBlock`, `AddSDBasicTransformerBlock` (and the
+      `AddMultiHeadSelfAttention` it calls), `AddSDTransformer2D` and
+      `BuildSDUNet` attached trainable; arming on OpenCL then sized the
+      host im2col `FInputPrepared` of every int8 spatial convolution
+      (3.03 GB at 768, kept through denoising, never read: the device
+      gathers it). Changed: those builders attach the layers
+      inference-only when `pTrainable` is false (`InferenceOnlyUnlessTrainable`; the
+      self-attention layers are flipped and `ReleaseHostOutputs` frees
+      their outputs); `TNNetConvolutionBase.EnableOpenCL` arms a quantized
+      spatial layer against `FInputPrepared.ReSizeWithoutData` and gives it
+      storage only when `ColumnMatrixBuiltOnDevice` is false (true for
+      `TNNetConvolution` when `ShouldOpenCLIm2Col`), and
+      `PrepareInputForConvolutionFast` gives it storage again when the
+      host builds it. Web UI server: the rest of its extra memory was
+      glibc arena memory freed by the compute thread and kept (malloc_stats:
+      3.13 GB held, 1.71 GB in use after one 512 picture; `malloc_trim`
+      gave back 1.29 GB); `TWebUIStableDiffusionPipeline.PipelinePhase`
+      calls `malloc_trim(0)` (Linux) before each UNet or VAE build. The
+      kept components (int8 UNet owner 0.89 GB of tables, text encoder,
+      VAE owners) stay by design. Same machine, seed 42, 6 steps, before
+      -> after, host peak / card peak / time: example 512 -> 768 11.33 ->
+      3.28 GB / 6785 MiB both / 81.6 -> 74.9 s; example 512 -> 1024 19.06
+      -> 5.16 GB / 10669 MiB both / 120.3 -> 107.0 s; server 512 -> 768
+      15.08 -> 4.51 GB / 7017 MiB both / 82.2 -> 78.1 s; server 512 -> 1024
+      23.22 -> 6.13 GB / 10901 MiB both / 122.2 -> 115.2 s (6.09 GB and
+      116.3 s on a second run; without the trim 7.46 GB and 113.3 s, one
+      run each). Every picture has the same md5 before and after. Left:
+      the UNet's `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
+      `TNNetScaledDotProductAttention` and the VAE encoder's `TNNetPadXY`
+      and `TNNetCrop` do not share host outputs (`CanShareHostOutput` is
+      false for their classes): 1.30 GB at 1024 in the UNet, 1.85 GB in the
+      1024 encoder; the VAE decode is now the example's host peak at both
+      sizes. In the review round the FreeU skip concat, the ControlNet /
+      T2I-Adapter splices, the mid-block control sum and the timestep /
+      add-embedding SiLU and sums were attached the same way.
+- [x] M2 `BuildVaeEncoderNet` does not share host outputs while it
       builds, unlike the decoder's builder: the 768 x 768 encode phase of
       the high res fix reached 9.61 GB.
+      Done 2026-12-16: `BuildVaeEncoder` and
+      `BuildVaeEncoderFromSafeTensorsEx` take `pShareHostOutputs` (set
+      before the first layer) and `BuildVaeEncoderNet` passes
+      `ShareHostOutputs`. The 768 encoder's architecture held 9.72 GB of
+      outputs, now 1.18 GB (Crop and PadXY). Encode phase on the T4:
+      768 10.08 -> 2.77 GB, 1024 17.47 -> 4.62 GB; same pictures.
+      `TMarigoldPipeline` builds its encoder without sharing (not changed).
+- [x] M3 (queued 2026-12-16) `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
+      `TNNetScaledDotProductAttention` do not share host outputs
+      (`CanShareHostOutput` false): 1.30 GB of outputs in the 1024 x 1024
+      UNet (example, Colab T4).
+      Done 2026-12-16: `CanShareHostOutput` is `not FIsTrainable` for the four
+      classes; for `TNNetScaledDotProductAttention` only for the class itself
+      (its ten subclasses have forwards of their own and stay out). Read: every
+      CPU and OpenCL forward writes the whole output without reading it (GEGLU
+      erf rows; FiLM copy, scale, shift; cross attention rows and
+      `AttentionValueSum`, the device value sum; SDPA naive, tiled, identity,
+      cached-step, device and flash paths; the KV-cache step skips its write
+      only on the overflow error). The attention maps (`FAttn`) are not touched.
+      `TNNetCrossAttention.Compute` now marks its output written on RAM
+      (`MarkOutputWrittenOnRAM`), as the other host-writing layers do, so a pass
+      after an eviction does not report it missing. `TNNetLayer.ForceOutputOnRAM`
+      downloads a device output only when the host output has storage: a kept
+      pipeline's `TNNet.ReleaseHostOutputs` frees it, and a later download
+      failed (CL error -30 in `TestStableDiffusionShareOpenCLOutputsImageIdentical`,
+      traced to `TNNetScaledDotProductAttention.Destroy`; the `DisableOpenCL`
+      of the other shareable classes downloads the same way). The KV-cache
+      step zero-fills the output before its overflow-error exit.
+      Test: `TestShareHostOutputsAttentionPadCrop`.
+- [x] M4 (queued 2026-12-16) The VAE encoder's `TNNetPadXY` and `TNNetCrop` do not share
+      host outputs: 1.18 GB at 768, 1.85 GB at 1024 (Colab T4).
+      Done 2026-12-16: `CanShareHostOutput` is `not FIsTrainable` for both
+      (`CopyPadding`, `CopyCropping` and the other pad modes write every cell, the OpenCL gather writes the device copy). Encode phase
+      on the T4: 768 2.77 -> 1.09 GB, 1024 4.62 -> 1.79 GB (with M5's change).
+- [x] M6 (queued 2026-12-16, last, low value) `TMarigoldPipeline` builds its VAE encoder without host output
+      sharing (pass `pShareHostOutputs`); not measured.
+      Done 2026-12-16: the encoder build passes `DefaultShareHostOutputs()`
+      (Marigold has no flag of its own). `MarigoldEncodePadded` and
+      `TiledVaeEncode` read only the input layer's shape and the last layer.
+      `TestMarigoldPipelineMatchesPredict` and `TestMarigoldTiledVaeEncodeDecode`
+      pass (OpenCL test build, tiny fixtures); not measured. The Marigold
+      decoder is built without sharing too (not changed).
+- [x] M5 (queued 2026-12-16; trace first) The VAE decode is the example's host peak after M1: 3.28 GB at
+      512 -> 768, 5.16 GB at 512 -> 1024 (high res fix, int8, Colab T4).
+      Done 2026-12-16. Traced (example, 512 -> 1024, int8, OpenCL, Colab T4):
+      the 1024 decoder's build left 2.56 GB resident (peak 4.65 GB) with 0.20
+      GB of outputs and 0.20 GB of weights: each `TNNetDeMaxPool` (nearest
+      upsample) sized `FMaxPosX`/`FMaxPosY` (two integer arrays of its output
+      size, 1.07 GB each at the last one) in `TNNetPoolBase.SetPrevLayer` and
+      freed them at once (measured: the build's peak and the rises of its
+      resident memory came at the three upsample layers). The decode itself
+      went from 2.56 to 5.15 GB before its first layer ran: the host output
+      plan gives its slots zeroed storage (3.80 GB at 1024, 2.14 GB at 768),
+      and on OpenCL most of these layers never write the host. Changed:
+      `TNNetPoolBase.UsesMaxPositions` (false for `TNNetDeMaxPool` and its
+      subclasses) skips the two arrays; `TNNetVolume.AllocateData` gives
+      storage without zeroing it (FPC: the dynamic array is made with
+      `GetMem` when a probe at unit initialization finds the compiler's array
+      header as assumed, else `SetLength`; other compilers keep `SetLength`).
+      A large block from a fresh OS allocation (FPC heap above 1 MB, glibc
+      malloc) has no page touched before a write: the saving is in resident
+      memory, not in committed memory (a commit-based peak, on Windows or
+      Linux with overcommit off, does not drop). Callers: the host output plan
+      and the volume tests. `NeuralPoisonAllocatedData` (tests; environment
+      `NEURAL_POISON_ALLOCATED_DATA=1`) fills new storage with quiet NaN:
+      with it on, the example 512 -> 768 gave the same md5 (its decode peak
+      rose to 3.29 GB, the poisoned slots being touched), and the pipeline
+      sharing tests (host and OpenCL), `TestStableDiffusionHighResFix`,
+      `TestVaeRoundTrip`, `TestVaeEncoderParity`, the two Marigold tests and
+      `TestShareHostOutputsAttentionPadCrop` pass: no shareable layer of
+      these runs read a host output element before writing it. Left: a 1 GB output that a
+      layer's `SetPrevLayer` sizes before `RegisterLayer` releases it still
+      leaves its freed block in the heap (2.55 GB resident at the end of the
+      1024 VAE load, 1.53 GB at 768).
+      Same machine (Colab T4 High-RAM), seed 42, 6 steps, `--int8 --gpu`,
+      before -> after (M3-M6 together), host peak / card peak / time:
+      example 512 -> 768 3.28 -> 1.83 GB / 6785 MiB both / 71.5 -> 64.8 s;
+      example 512 -> 1024 5.15 -> 3.09 GB / 10669 MiB both / 101.6 -> 93.2 s;
+      same picture md5 at both sizes. Web UI server 512 -> 1024, one run:
+      6.13 -> 3.68 GB / 10901 MiB both / 115.2 -> 105.2 s (before: M1's run),
+      same md5.
 
 ## Web UI: train an image classifier (owner's proposal of 2026-12-15; first version C1-C6 done)
 
@@ -7698,11 +8447,109 @@ momentum, Adam, AdamW and Lion, default Adam (Adafactor and Muon left
 out); while a training job runs every other task waits (one compute
 slot); C13 is not built unless he says so.
 
-- [ ] C0 (read-only, before C8): find out how a Hugging Face image dataset
+- [x] C0 (read-only, before C8): find out how a Hugging Face image dataset
       can be read without a Parquet reader: the dataset viewer service
       (rows as JSON with picture links, class names, page size, limits,
       which datasets it serves) against the Parquet files themselves.
       Result: which datasets the first version can offer, and how.
+      Result (2026-12-16, anonymous requests from the small VM; "seen" =
+      verified by a request today, "docs" = read in
+      huggingface.co/docs/dataset-viewer only):
+      Recommended: the dataset viewer (`https://datasets-server.huggingface.co`),
+      no Parquet reader. Routes and fields (all seen):
+      `/is-valid?dataset=D` -> `{"viewer","preview","filter","statistics"}`;
+      `/splits?dataset=D` -> `splits[]{config,split}`; `/info?dataset=D` ->
+      `dataset_info.<config>.features.<col>` (`{"_type":"Image"}`,
+      `{"_type":"ClassLabel","names":[...]}`), `splits.<s>.num_examples`,
+      top-level `partial`; `/statistics?dataset&config&split` -> the
+      ClassLabel column's `column_statistics.frequencies` {name: count} =
+      the look-up's per-category counts in one request;
+      `/rows?dataset&config&split&offset&length` -> `features[]`
+      (`name`,`type`), `rows[]{row_idx,row:{<img>:{src,height,width},
+      <label>:int}}`, `num_rows_total`, `partial`; length max 100 (101 ->
+      422 "Parameter 'length' must not be greater than 100"); offset past
+      the end -> 200 with `rows:[]`. `/filter` with `where="label"=7` and
+      offset/length gives one category's rows in row order (seen,
+      food101: 750 rows of label 7) -> "first K per category" without
+      scanning. Every viewer answer carries header `x-revision: <commit
+      SHA>` (seen); the viewer serves only the current main revision.
+      Pictures (seen): `src` = `https://datasets-server.huggingface.co/
+      cached-assets/<D>/--/<sha>/--/<config>/<split>/<row>/<col>/image.jpg
+      ?Expires=..&Signature=..&Key-Pair-Id=..`, same host, no redirect,
+      served by S3/CloudFront as `binary/octet-stream`; signed for 1 hour
+      (Expires = request time + 3600); a changed signature -> 403. Always
+      JPEG, re-encoded: CIFAR-10 (PNG inside the Parquet, seen) and a WebP
+      column (clip-benchmark/wds_vtab-cifar10) both come as JFIF JPEG; MNIST
+      as 1-channel JPEG; at the stored size (32, 28, 300x280, food101
+      512x512; resizing of larger pictures not verified). So the server
+      needs only its JPEG reader; PNG accepted too for safety (docs do not
+      promise JPEG). Sizes: CIFAR 0.9 KB, food101 47 KB per picture.
+      Cost (seen): a 100-row page 0.48-0.84 s (33-66 KB JSON), one picture
+      0.20-0.36 s (mean 0.22 s over 10), one connection each, no keep-alive:
+      about 0.23 s per picture, i.e. CIFAR-10's 60,000 = ~3.8 h on one
+      connection, ~1 h on four. No rate-limit header and no 429 from the
+      viewer in ~40 requests; huggingface.co/api answers `ratelimit-policy:
+      "fixed window";"api";q=500;w=300` (500 API calls per 5 min,
+      anonymous) - the viewer is not counted there as far as seen.
+      Limits seen: `/rows` and `/first-rows` refuse a dataset whose row
+      groups are too big: huggan/wikiart -> 422/501 `x-error-code:
+      TooBigContentError` "Scan size limit exceeded ... limit is 300000000
+      bytes". Large parquet-native sets are served to the end
+      (benjamin-paine/imagenet-1k-256x256, 1,281,167 rows, offset 1,281,000
+      -> rows, partial false). Docs: a set not stored as Parquet or larger
+      than 5 GB is converted only up to 5 GB ("partial-train" folders,
+      `partial: true`); not seen today.
+      Errors seen: gated/private/missing (ILSVRC/imagenet-1k, a made-up
+      name) -> 401 `ExternalUnauthenticatedError`, one sentence for all
+      three; script dataset (nlphuji/flickr30k) -> 501 `ConfigNamesError`;
+      renamed (nelorth/oxford-flowers) -> 404 "The dataset has been
+      renamed". huggingface.co/api/datasets/D gives `sha`, `gated` (false
+      or "auto"), `private`, `disabled`, `cardData.license` (seen).
+      Offer rule: viewer true and filter true in /is-valid; one config
+      (else the user picks one from /splits); exactly one Image column;
+      a ClassLabel column with 2-1,000 names (several, as cifar100's
+      fine_label/coarse_label: the user picks; a plain integer such as
+      wds `cls`: refused); `partial` false; the capped total <= 120,000
+      (`csWebUIMaxDatasetPictures`). Parts: split `train` -> training;
+      `test`, else `validation`/`valid` -> test (tiny-imagenet has
+      `valid`); only `train` -> the store's own test share. Cap: the user
+      picks pictures per category (offer a default such as 500 training /
+      100 test), filled by `/filter` per category; whole set allowed
+      when it is within the cap. Refusals: 401 -> "<D> was not found, or it
+      is private or gated; this program reads only public datasets without
+      a token."; no viewer/501 -> "Hugging Face cannot show <D> as rows
+      (<error>), so this program cannot read it."; no ClassLabel -> "<D>
+      has no category column (a ClassLabel), so it cannot train a
+      classifier."; no Image -> "<D> has no picture column."; 422
+      TooBigContentError -> "Hugging Face refuses to serve rows of <D>
+      (its files are too large to page), so this program cannot read it.";
+      partial -> "Hugging Face converted only part of <D>; ...".
+      Pinning: the look-up records `x-revision`; every page of the
+      download must carry the same SHA, else stop with "<D> changed on
+      Hugging Face since the look-up; look it up again". A dataset cannot
+      be fetched at an older revision this way (refuse /tree/<rev> links
+      other than main or the current SHA).
+      Hosts: datasets-server.huggingface.co (JSON and pictures) and
+      huggingface.co (/api/datasets/D) only; no redirect is needed, so
+      the client may turn redirects off; bound a page at 1 MB and a
+      picture at e.g. 4 MB. Addresses: `org/name`,
+      `huggingface.co/datasets/org/name`, `.../viewer/<config>/<split>`
+      (take config and split), `.../tree/<rev>`; refuse model and Space
+      addresses, and anything not on huggingface.co/hf.co.
+      Parquet instead (seen): `/parquet` lists `url` on huggingface.co
+      `/resolve/refs%2Fconvert%2Fparquet/...` (302 to us.aws.cdn.hf.co,
+      range requests work, 206), CIFAR-10 143 MB in 2 files, imagenet-256
+      19.8 GB in 45; row groups of 100 rows; picture as struct
+      `img.bytes`/`img.path` BYTE_ARRAY holding the original PNG; Snappy,
+      RLE_DICTIONARY + PLAIN + RLE, parquet-cpp-arrow 12/17. A reader
+      needs Thrift compact (footer, page headers), Snappy, data pages v1/v2,
+      RLE/bit-packed levels and dictionary, nested struct levels - about
+      1,000-1,500 lines plus hostile-input hardening, and ZSTD/GZIP for
+      uploaded Parquet. Not needed for C8; its gain (original PNG, ~100x
+      fewer requests, label chunks ~200 bytes readable by range) matters
+      only for sets beyond the cap. Not verified: viewer throttling under
+      load, picture resizing above 512, a `partial` set, an Image column
+      holding PNG with alpha.
 - [ ] C7 (set aside by the owner on 2026-12-15: "Forget 'datasets from
       colab' for now"; not built until he says so; CIFAR-10 and MNIST can
       still be reached as Hugging Face datasets through C8) Server,
@@ -7714,7 +8561,7 @@ slot); C13 is not built unless he says so.
       leaf and Tiny ImageNet archives if their sources allow it (check
       licences and addresses; pin them like model revisions). Progress
       "saving picture N of M", Stop, partial sets removed.
-- [ ] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
+- [x] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
       (name or link -> category names, picture counts, parts, or the
       sentence why it cannot train a classifier) and a download-and-
       convert job into the dataset store, by the way C0 found. Same
@@ -7723,10 +8570,76 @@ slot); C13 is not built unless he says so.
       Note for C8 and C9 (from C4, done): a dataset the server makes must
       store its pictures at 64, as step 1 sends them, not up to 1024:
       training stretches by nearest pixel, classify shrinks bilinearly.
+      From C0 (2026-12-16): by the dataset viewer (`/is-valid`, `/info`,
+      `/splits`, `/statistics`, `/filter`, cached-assets pictures; no
+      Parquet reader); the user picks pictures per category (a cap), the
+      whole set when it fits the store's limit; the revision is the
+      look-up's `x-revision` and the job stops if it changes; the parser
+      takes `owner/name`, `huggingface.co/datasets/owner/name`,
+      `.../viewer/<config>/<split>`, and `.../tree/<rev>` only when it is
+      main or the current SHA; split train is the training part, test
+      (else validation/valid) the test part, and when only train exists
+      the store's own test share is used; a dataset needs one Image column
+      and a ClassLabel column with 2 to 1,000 names; with several
+      ClassLabel columns or several configs the user picks one.
+      Done (2026-12-16): `server/uwebuihubdatasets.pas`; routes, fields
+      and sentences in `docs/API.md` ("Hugging Face datasets"), rules in
+      `docs/SECURITY.md` ("Hugging Face datasets"). Notes for C9:
+      - Look-up: `POST /api/hub-datasets/look-up` `{"dataset", "config"?}`
+        -> `{"dataset": facts}` or the usual `{"error": {code, message}}`
+        (the message is the sentence to show). Synchronous, a few seconds.
+      - Facts: `dataset` (the Hub's spelling), `revision`, `licence_tag`,
+        `licence` (the sentence models show), `configs`, `config`,
+        `image_column`, `parts.training`, `parts.held_out` (null: the store
+        makes its own test share, say so), `columns[]` (`name`,
+        `category_count`, `categories[]` of `name`, `training`, `held_out`
+        (null when not counted), `training_pictures`, `held_out_pictures`),
+        `column`, `choices`, `suggested_name`, `defaults`
+        (`training_per_category` 500, `held_out_per_category` 100),
+        `pictures_max` 120,000, `rows_per_page` 100, `seconds_per_picture`
+        0.23, `seconds_per_page` 0.6.
+      - Choices: `choices` = `["config"]` -> show `configs`, look up again
+        with the chosen `config` (`columns` is empty until then);
+        `["column"]` -> show `columns[].name`, pass the chosen one as
+        `column` in the download (no new look-up needed).
+      - Caps: a number 1..120,000 or "all" per part; "all" only when the
+        counts are known; no held-out cap when `parts.held_out` is null.
+        Planned pictures per part = sum over classes of min(cap, count).
+      - Time estimate: planned × `seconds_per_picture` (0.01) + the sum
+        over parts of ceil(the part's planned pictures / `rows_per_page`)
+        × `seconds_per_rows_page` (0.8). A dataset ordered by class needs
+        `/filter` pages for the classes the `/rows` pages leave short, at
+        about `seconds_per_filter_page` (5) each, which the page cannot
+        foresee: show the estimate as "at least". Real runs (Colab CPU VM,
+        2026-12-16), CIFAR-10 3 + 2 per class and MNIST 1 + 1: first
+        version (a `/filter` page per class and part, a new connection
+        per request) 120 s and 181 s; after the review (`/rows` pages,
+        one kept connection) 1.9 s each (52 and 22 requests, no retries).
+      - Download: `POST /api/hub-datasets/download` `{"dataset", "config",
+        "column", "revision" (the look-up's), "training_per_category",
+        "held_out_per_category", "name"}` -> `{"job"}` of kind
+        `dataset_download`, lane download, title "Download <name>" (the
+        word "Download" is used there, as for models). Progress is the
+        job's `detail` "Saving picture N of M" and `step`/`step_count`; the
+        result has `dataset.id` (open it as any ready dataset),
+        `summary`, `pictures_saved`, `pictures_skipped`, and `error_code`
+        when it failed: `dataset_changed` (409 at the route, or in the
+        result) means: look it up again. Stop is the jobs' cancel; Stop and
+        failure delete the dataset.
+      - Pictures are stored at a longest side of exactly 64 (enlarged or
+        shrunk, bilinear): CIFAR-10 and MNIST are stored at 64 x 64.
+        Uploads keep their rule (shrunk only).
+      - `suggested_name` is cut to the store's 80 characters; the route
+        checks the name it uses (given or default) before the task starts.
+      - The record's `source` has `kind` `huggingface`, `address`,
+        `config`, `column`, `revision`, the caps and `licence`.
 - [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
       Pictures" (the "well-known set" card waits with C7): the source cards, "Look
       it up", "Download and convert" with progress, and the same table of
       categories for all three sources.
+      From C0 (2026-12-16): a config and category-column choice when the
+      dataset has several, and the per-category cap with the time the
+      download is expected to take (about 0.23 s per picture, measured).
 - [ ] C10 Server, a network built by hand. `POST /api/networks/check`
       takes a JSON list of layers (convolution, max pool, average pool,
       normalisation, dropout, fully connected; no Pascal class names from
@@ -7799,3 +8712,32 @@ Open points left by removed tasks (C1-C6, L1, L2):
 - From C6: no "show more classes" control; Delete of a loaded but idle
   model stays enabled (the page unloads it first); "Several pictures at
   once" is not built and has no task number.
+
+## Qwen Image memory and time (Q0-Q6 approved by the owner on 2026-12-16; last in the queue by his word)
+
+From the read-only diagnosis of 2026-12-16. The model is Qwen-Image-2.1 (7B transformer, 32 blocks,
+Qwen3-VL-8B text encoder, 33.1 GB download). Every saving below is inferred from the code; Q0 measures.
+Rules: the same picture for the same seed before and after each task (md5 of the PNG); runs with the
+model happen on a High-RAM Colab session with a graphics card (the owner expects a G4 card may
+be needed, which is why these tasks are last); `neural/pascoremath32.pas` is not
+modified; limits come from the model and the software, not from the test card.
+
+- [ ] Q0 Measure first. The pico fixture locally, then the real model at 256x256 and 1024x1024 on
+      Colab, example and web UI: host peak, card peak, time per phase, md5. These numbers judge Q1-Q6.
+- [ ] Q1 Web UI: return freed host memory before the builds in the Qwen path
+      (`ReturnFreedHostMemory` in `TWebUIQwenImagePipeline.PipelinePhase`, as the SD path does).
+- [ ] Q2 The Qwen VAE nets set the output sharing flag before the build, not after
+      (each `PrepareNet` before `BuildQwenImage21Vae*Net`). Inferred: 1-2 GB while a tile net is built.
+- [ ] Q3 The weightless layers of the transformer block attach inference-only
+      (`InferenceOnlyUnlessTrainable` in `AddQwenImage21Block`). Inferred: 0.9-1.9 GB at 1024x1024.
+- [ ] Q4 Host output sharing on the step and prefix nets (needs Q3; `ShareHostOutputsByLiveness` in
+      `PrepareStepPass` and `EncodePrefix`; audit `CanShareHostOutput` for ChannelMulByLayer,
+      AxialRotaryEmbedding and SwiGLU; mind the block chain and the First-Block Cache downloads).
+      Inferred: about 2 GB of host memory at 1024x1024.
+- [ ] Q5 Card output sharing for the step net (`ShareOpenCLOutputsByLiveness`; mind
+      `KeepLastOutputOnOpenCL`). Inferred: 1-1.5 GB of card memory at 1024x1024.
+- [ ] Q6 Web UI: keep the Qwen model loaded between pictures (`LoadComponents` in
+      `TWebUIQwenImagePipeline.Load`). Measured on an L4: 133 s of a 207 s picture is reloading.
+
+Not approved, not queued: Q7 (detect card failures; retry the decoder in smaller tiles) and dropping
+the host copy of the weight codes (3.9 GB int4 / 7 GB int8; the CPU fallback and the prefix pass use it).
