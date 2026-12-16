@@ -588,7 +588,13 @@ studio width down the panels stack in one column and the page scrolls; the
 timeline and the step grid are the only parts that scroll sideways. Each
 track row has a level meter and the M / S buttons (mute / solo: what plays,
 never the score; the line after "Tracks" names the tracks left out). The
-controls of later tasks (variations, listening notes, Ask an agent,
+check panel (`#check-panel`) follows each render: "checking vN…" while the
+check is made, the last one dimmed meanwhile; the verdict, the headline
+numbers, and under "details" the spectrogram (`#check-canvas`, drawn in the
+theme's colours, the playhead `#check-playhead`, a click plays from there),
+the advice with "Apply: …" buttons (a new version labelled `check: …`;
+disabled with the reason on a version other than the one checked or with a
+draft) and the full report. The controls of later tasks (variations, listening notes, Ask an agent,
 narration, the export choices, disk use) are not on the page.
 
 ## Image (`#screen-image`)

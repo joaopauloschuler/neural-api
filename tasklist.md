@@ -7958,7 +7958,7 @@ Rules that shape the port:
       tracks are muted gives the whole render with every track (`url`), as the original: its
       `exports.py` and `exports.js` read no mute (checked at d809763); S14 keeps that or says otherwise. `stems.py` `FAST_FFT` and `THREADS` are not ported (the engine has its own FFT
       lengths and thread count).
-- [ ] S13. Check panel with Apply and the spectrogram (`checks.py` 194,
+- [x] S13. Check panel with Apply and the spectrogram (`checks.py` 194,
       about 250 lines of `check.py`). Engine: the advice as edit
       operations, spectrogram frames. Server: checks kept per version,
       the Apply route (a version labelled `check: ...`). Page: headline
@@ -7967,6 +7967,27 @@ Rules that shape the port:
       request); S8's note above: skyline (60 s, 8 threads) renders alone
       in 24.5 s, with the check 29.9 s. S12 and S13 decide whether the fast
       re-render skips it and the check panel asks for it apart.
+      Done: studio renders no longer check (render task and output `settings.check` false); the page
+      asks `POST check` 500 ms after a render plays (the original's order and delay), a lane task
+      (`TWebUISynthStudioCheckJob`) measuring the kept stems, kept as `checks/<render key>.json` and
+      `.spectrogram` in the session folder; newest wins per session. `POST /api/synth` with `check`
+      is unchanged. `neuralsynthcheck.pas` gives each finding `Edits` (`check.py` `Fix.edits`;
+      tests/TestNeuralSynthCheck.pas compares them with the original's on 7 scores,
+      tools/synth_check_edits_fixture.py; the original's `peaks` and `highpass 60 Hz` edits are not in
+      those scores) and `Report.Spectrogram` (`measure_frames`' image in dB, within 1e-3 dB). The
+      page draws the spectrogram on a canvas from levels (`GET spectrogram`), not the original's PNG.
+      Kept for parity: an advice edit setting a track's `volume` or `octave` changes nothing when
+      every section of that track sets its own (the original's `_volume_ops` does the same).
+      For S14: exports read the render output; its `settings.check` is now false, so an export
+      wanting the check reads the kept check (`KeptCheck(session, render key)`).
+      For S15: `.studio .note` of the notes list collided with the check's `.note` level class
+      (`.finding.note`, `.badge.note`, `.num.note`); it is now `.studio .note-list .note`, so the
+      notes list must keep the class `note-list`.
+      For S16: `TWebUISynthSessionStore.Edit` takes an `Origin` (`check` passes `check`), ready for
+      `agent`; the hand-off can read the version's kept check through `KeptCheck` (or ask
+      `POST check`). For S17: variations can reuse `TWebUISynthStudioCheckJob`. For S18: `checks/`
+      grows by one JSON (about 10 KB) and 200 bytes per spectrogram column (20 columns a second)
+      per version checked. For S19: `TSynthCheckReport.Spectrogram` holds the image in dB for a PNG.
 - [ ] S14. Exports (`exports.py`, about 130 lines): the score file;
       WAV/MP3 once, N loops, N seconds with a fade, at the video or the
       listening level.

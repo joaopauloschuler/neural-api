@@ -6,7 +6,7 @@
 // moment. Not loaded until their tasks: exports.js (S14), notes.js (S15, S16), variations.js (S17).
 
 import { api, onConnection } from "./api.js";
-import { initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
+import { fetchEnergy, forgetCheck, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
 import { html } from "./dom.js";
 import { initInspector, showInspector, tickInspector } from "./inspector.js";
 import { initYamlEditor, showScoreText } from "./json_edit.js";
@@ -297,6 +297,7 @@ async function refreshAudio() {
       state.wantAudio = false;
       if (!state.score || state.score.problems.length) break;
       $("render-badge").textContent = "rendering…";
+      forgetCheck(playingVersion());
       const r = await api.render(playingVersion(), state.loop, mutedTracks(), state.narration, state.variation, () => state.wantAudio, progress);
       if (state.wantAudio || r.stale) continue;
       applyRender(r);
@@ -357,7 +358,8 @@ function applyRender(r) {
   showEnergy();
   renderStatus(r);
   showAB();
-  if (r.version === state.score?.version) requestCheck(r.version, r);
+  if (r.version === state.score?.version) requestCheck(r.version);
+  else fetchEnergy(r);
   showSave();
 }
 
@@ -473,7 +475,7 @@ function resetListening() {
 const isShown = () => $("synth-studio").offsetParent !== null;
 
 const ctx = {
-  state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, activeSection,
+  state, outline, commit, commitText, commitWith, check, status, problem, colour, clock, setLoop, seekTo, refreshAudio, selectTrack, activeSection, showEnergy,
   show, storage, openSession, player, playingVersion, play: () => player.play(), focusByPointer: () => focusByPointer(), isShown,
   serial,
 };

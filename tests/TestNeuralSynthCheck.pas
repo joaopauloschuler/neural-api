@@ -11,7 +11,9 @@ draws, widened, with the same findings; bars 2-3 of render_check exactly; a
 silent bar range; the same report on 1 and 8 threads; the number formats. By properties: the original's test scores (a flat lift and build, a
 loud mid-range part, a boomy, a harsh and an off-key score, a quiet intro, sparse
 loud hits) each raise their finding with the advice the original's test names,
-and the good score raises none; the seam ratio on signals; the tempo words.
+and the good score raises none; the seam ratio on signals; the tempo words. Against
+tests/fixtures/synth/check-edits.json (tools/synth_check_edits_fixture.py): the advice's edits
+(the studio's Apply) on 7 scores of deterministic instruments, and the spectrogram's numbers.
 Runs about 77 s on an 8-core Colab VM (the 3 pieces 17 s, 8 test scores 4 s each, threads 6 s).
 Coded by Claude (AI).
 *)
@@ -52,6 +54,10 @@ type
     procedure TestSparseLoudHits;
     procedure TestSeamRatio;
     procedure TestTempoWords;
+    // check-edits.json: the edits of every finding equal the original's (Finding.edits) on 7 scores.
+    procedure TestEditsMatchPython;
+    // check-edits.json: the spectrogram of loop_check within 1e-3 dB of the original's where shown.
+    procedure TestSpectrogramMatchesPython;
   end;
 
 implementation
@@ -719,10 +725,131 @@ begin
   AssertTrue('none heard', Level = sclOk);
 end;
 
+var
+  EditsFixture: TJSONObject = nil;
+
+function CheckEdits: TJSONObject;
+begin
+  if EditsFixture = nil then EditsFixture := SynthFixtureJson('check-edits.json') as TJSONObject;
+  Result := EditsFixture;
+end;
+
+// Where Expected and Actual (JSON) differ, '' when they are the same (numbers within 1e-9).
+function JSONDifference(Expected, Actual: TJSONData; const Where: string): string;
+var
+  ItemPos: integer;
+begin
+  Result := '';
+  if (Expected is TJSONNumber) and (Actual is TJSONNumber) then
+  begin
+    if Abs(Expected.AsFloat - Actual.AsFloat) > 1e-9 then Result := Where + ': ' + Expected.AsJSON + ' <> ' + Actual.AsJSON;
+    Exit;
+  end;
+  if Expected.JSONType <> Actual.JSONType then Exit(Where + ': ' + Expected.AsJSON + ' <> ' + Actual.AsJSON);
+  case Expected.JSONType of
+    jtArray:
+      begin
+        if Expected.Count <> Actual.Count then Exit(Where + ': ' + Expected.AsJSON + ' <> ' + Actual.AsJSON);
+        for ItemPos := 0 to Expected.Count - 1 do
+        begin
+          Result := JSONDifference(Expected.Items[ItemPos], Actual.Items[ItemPos], Where + '[' + IntToStr(ItemPos) + ']');
+          if Result <> '' then Exit;
+        end;
+      end;
+    jtObject:
+      begin
+        if Expected.Count <> Actual.Count then Exit(Where + ': ' + Expected.AsJSON + ' <> ' + Actual.AsJSON);
+        for ItemPos := 0 to Expected.Count - 1 do
+        begin
+          if TJSONObject(Actual).Find(TJSONObject(Expected).Names[ItemPos]) = nil then
+            Exit(Where + ': ' + Expected.AsJSON + ' <> ' + Actual.AsJSON);
+          Result := JSONDifference(Expected.Items[ItemPos], TJSONObject(Actual).Find(TJSONObject(Expected).Names[ItemPos]),
+            Where + '.' + TJSONObject(Expected).Names[ItemPos]);
+          if Result <> '' then Exit;
+        end;
+      end;
+  else
+    if Expected.AsJSON <> Actual.AsJSON then Result := Where + ': ' + Expected.AsJSON + ' <> ' + Actual.AsJSON;
+  end;
+end;
+
+procedure TTestNeuralSynthCheck.TestEditsMatchPython;
+var
+  Cases, Expected, Finding: TJSONObject;
+  Edits, Ops: TJSONArray;
+  CasePos, FindingPos, EditPos, EditCount: integer;
+  Report: TSynthCheckReport;
+  Where, Difference: string;
+begin
+  Cases := CheckEdits.Objects['cases'];
+  EditCount := 0;
+  for CasePos := 0 to Cases.Count - 1 do
+  begin
+    Expected := Cases.Objects[Cases.Names[CasePos]];
+    Report := Checked(SynthReadScore(Expected.Objects['score'].AsJSON, Cases.Names[CasePos] + '.json'));
+    AssertEquals(Cases.Names[CasePos] + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
+    AssertEquals(Cases.Names[CasePos] + ' findings', Expected.Arrays['findings'].Count, Length(Report.Findings));
+    for FindingPos := 0 to High(Report.Findings) do
+    begin
+      Finding := Expected.Arrays['findings'].Objects[FindingPos];
+      Where := Format('%s finding %d (%s)', [Cases.Names[CasePos], FindingPos, Finding.Strings['topic']]);
+      AssertEquals(Where + ' topic', Finding.Strings['topic'], Report.Findings[FindingPos].Topic);
+      AssertEquals(Where + ' fixes', Finding.Integers['fixes'], Length(Report.Findings[FindingPos].Fixes));
+      Edits := Finding.Arrays['edits'];
+      AssertEquals(Where + ' edits', Edits.Count, Length(Report.Findings[FindingPos].Edits));
+      for EditPos := 0 to Edits.Count - 1 do
+      begin
+        AssertEquals(Where + ' fix of edit', Edits.Objects[EditPos].Integers['fix'], Report.Findings[FindingPos].Edits[EditPos].FixIndex);
+        AssertEquals(Where + ' label', Edits.Objects[EditPos].Strings['label'], Report.Findings[FindingPos].Edits[EditPos].EditLabel);
+        Ops := GetJSON(Report.Findings[FindingPos].Edits[EditPos].Ops) as TJSONArray;
+        try
+          Difference := JSONDifference(Edits.Objects[EditPos].Arrays['ops'], Ops, 'ops');
+        finally
+          Ops.Free;
+        end;
+        AssertEquals(Where + ' ' + Edits.Objects[EditPos].Strings['label'], '', Difference);
+        Inc(EditCount);
+      end;
+    end;
+  end;
+  AssertTrue('edits compared', EditCount >= 20);
+end;
+
+procedure TTestNeuralSynthCheck.TestSpectrogramMatchesPython;
+var
+  Expected: TJSONObject;
+  Values: TJSONArray;
+  Report: TSynthCheckReport;
+  ValuePos, Shown: integer;
+  Python, Largest: Double;
+begin
+  Expected := CheckEdits.Objects['spectrogram'];
+  Report := Checked(SynthReadScore(Expected.Objects['score'].AsJSON, 'loop_check.json'));
+  AssertEquals('rows', Expected.Integers['rows'], Report.Spectrogram.Rows);
+  AssertEquals('columns', Expected.Integers['columns'], Report.Spectrogram.Columns);
+  AssertEquals('hop', Expected.Integers['hop'], Report.Spectrogram.Hop);
+  Values := Expected.Arrays['db'];
+  AssertEquals('values', Values.Count, Length(Report.Spectrogram.Db));
+  Largest := 0;
+  Shown := 0;
+  for ValuePos := 0 to Values.Count - 1 do
+  begin
+    Python := Values.Floats[ValuePos];
+    // Below the picture's range both are the same colour; the fixture keeps 6 decimals.
+    if Max(Python, Report.Spectrogram.Db[ValuePos]) < csSynthSpectrogramLowDb then Continue;
+    Inc(Shown);
+    Largest := Max(Largest, Abs(Python - Report.Spectrogram.Db[ValuePos]));
+  end;
+  WriteLn(Format('loop_check spectrogram: %d values in the shown range, largest difference %.3g dB', [Shown, Largest]));
+  AssertTrue(Format('largest difference %.3g dB over %d values shown', [Largest, Shown]), Largest <= 1e-3);
+  AssertTrue('values shown', Shown > Values.Count div 2);
+end;
+
 initialization
   RegisterTest(TTestNeuralSynthCheck);
 
 finalization
   FreeAndNil(CheckFixture);
   FreeAndNil(RenderFixture);
+  FreeAndNil(EditsFixture);
 end.

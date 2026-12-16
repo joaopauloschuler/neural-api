@@ -456,6 +456,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .headline .num.fix { color: var(--accent); }
 .studio .check-state { color: var(--secondary); font-size: 12px; white-space: nowrap; }
 .studio .check-state:not(:empty)::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--secondary); animation: pulse 1s ease-in-out infinite; }
+.studio .check-state.final::before { display: none; }
 .studio .check.stale .verdict, .studio .check.stale .headline, .studio .check.stale .check-body { opacity: .5; }
 .studio #check-toggle { margin-left: auto; }
 .studio .status { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; }
@@ -463,7 +464,8 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .status.error { color: var(--accent); white-space: normal; }
 .studio .check-body { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 14px; margin-top: 8px; max-height: 38vh; min-height: 0; }
 .studio .spectro { position: relative; margin: 0; align-self: start; justify-self: start; width: fit-content; max-width: 100%; cursor: pointer; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); background: var(--bg); }
-.studio .spectro img { display: block; max-width: 100%; height: auto; }
+.studio .spectro canvas { display: block; max-width: 100%; height: auto; }
+.studio .spectro[hidden] { display: none; }
 .studio .spectro-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); box-shadow: 0 0 0 1px var(--bg); pointer-events: none; }
 .studio .advice-col { min-height: 0; overflow: auto; padding-right: 4px; }
 .studio .advice-col h3 { margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
@@ -584,11 +586,11 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .notes-panel { padding-top: 4px; }
 .studio .notes-empty { font-size: 12px; margin: 4px 0 12px; }
 .studio .note-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.studio .note { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 6px 6px 6px 4px; border-radius: 6px; border: 1px solid transparent; }
-.studio .note:hover { background: var(--surface); }
-.studio .note.lit { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--surface)); }
-.studio .note.resolved .n-text, .studio .note.resolved .n-where { opacity: .55; }
-.studio .note.resolved .n-text { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--dim) 70%, transparent); }
+.studio .note-list .note { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 6px 6px 6px 4px; border-radius: 6px; border: 1px solid transparent; }
+.studio .note-list .note:hover { background: var(--surface); }
+.studio .note-list .note.lit { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, var(--surface)); }
+.studio .note-list .note.resolved .n-text, .studio .note-list .note.resolved .n-where { opacity: .55; }
+.studio .note-list .note.resolved .n-text { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--dim) 70%, transparent); }
 .studio .n-time { padding: 2px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--raised); cursor: pointer; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .studio .n-time:hover { border-color: var(--primary); color: var(--primary); }
 .studio .n-where { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 5px; }

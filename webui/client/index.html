@@ -641,16 +641,21 @@
           <div class="check" id="check-panel" role="region" aria-labelledby="check-title">
             <div class="check-head">
               <h2 id="check-title">Check <span class="dim" id="check-for"></span></h2>
-              <span class="verdict" id="check-verdict"><span class="dim">the check runs with each render</span></span>
+              <span class="verdict" id="check-verdict"><span class="dim">the check follows each render</span></span>
               <span class="headline" id="check-headline"></span>
               <span class="check-state" id="check-state" aria-live="polite"></span>
               <button type="button" class="btn small" id="check-toggle" aria-expanded="false" aria-controls="check-body">details<span id="check-toggle-count"></span> <span class="caret" aria-hidden="true">▾</span></button>
               <span class="status" id="status" role="status" aria-live="polite"></span>
             </div>
             <div class="check-body" id="check-body" hidden>
+              <figure class="spectro" id="check-spectro" title="Click to play from that moment" hidden>
+                <canvas id="check-canvas" role="img" aria-label="Spectrogram"></canvas>
+                <span class="spectro-head" id="check-playhead" hidden></span>
+              </figure>
               <div class="advice-col">
                 <h3>Advice</h3>
                 <div class="advice" id="check-advice"></div>
+                <details class="report"><summary>Full report</summary><pre id="check-report"></pre></details>
               </div>
             </div>
           </div>

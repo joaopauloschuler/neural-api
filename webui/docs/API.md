@@ -2666,8 +2666,8 @@ original keeps one open session in the server instead).
 ```
 
 `preset` is the template's name, null for a session loaded from text.
-`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`); `agent`,
-`variation` and `check` come with tasks S13, S16 and S17. `redo` is the
+`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
+(`POST check/apply`); `agent` and `variation` come with tasks S16 and S17. `redo` is the
 stack of versions undo left, the last one first to come back; `revision`
 grows with every change of the session (the page polls it). `can_undo`: the
 current version has a parent; `can_redo`: the last of `redo` is a child of
@@ -2719,6 +2719,9 @@ does not read. The outline of all 17 templates equals the original's
 | `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
 | `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
 | `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
+| `POST check` `{"session", "version"?}` | Below |
+| `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
+| `GET spectrogram?session=ID&key=KEY` | Below |
 
 A text a session stores is the text as sent with its line ends made `\n`;
 the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
@@ -2772,7 +2775,7 @@ it at once, with no task:
   "seconds": 4.0, "samples": 192000, "loop": true, "audition_gain_db": 12.0,
   "warnings": [], "render_seconds": 0.41, "pass_samples": 192000, "bar_samples": 96000,
   "loudness": -28.0, "mix_gain": 0.61, "meter_seconds": 0.05,
-  "meters": {"kick": [-14.2, -31.0, ...], ...}, "check": {...}, "facts_pending": false,
+  "meters": {"kick": [-14.2, -31.0, ...], ...}, "facts_pending": false,
   "section": null, "output": {...the output item...}, "job": null}}
 ```
 
@@ -2784,8 +2787,8 @@ before the master filter; at least -60, one decimal; `stems.meter_levels`).
 Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
 "narration": false, "cached": false, "section": null or {"name"}, "job":
 <the job>}`: a compute task (`TWebUISynthStudioRenderJob`, kind
-`synth_render`, title `Synth · <title>`, the progress of `POST /api/synth`
-with the check). The page follows the job (`GET /api/jobs/<id>`) and, when it
+`synth_render`, title `Synth · <title>`, the progress of `POST /api/synth`;
+no check: it is asked for apart, below). The page follows the job (`GET /api/jobs/<id>`) and, when it
 is done, asks again: the same request then answers from the cache.
 
 **Fast re-render** (`stems.py`, `neural/neuralsynthstems.pas`): the server
@@ -2835,7 +2838,7 @@ on (the original never stops a render). The Activity panel keeps a row per
 studio render (linking to `#synth`) and announces none of them.
 
 The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
-/api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always true),
+/api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always false),
 `session`, `version`, `render_key`, and two files: `url`, the WAV at the
 score's level (-28 LUFS, the level `POST /api/synth` writes; what a later
 Save gives), and the companion `listen_url`, the same 12 dB louder and
@@ -2851,6 +2854,48 @@ section's cut of the listening WAV (`<id>.s<N>.listen.wav`, N its position
 from 1, cut once on the HTTP thread, bit-exact, as `app._slice_wav`) and
 `"section": {"name", "start", "seconds"}` (seconds from the piece's start;
 the last section runs to the end of the render, tails included).
+
+**`POST check`** checks version `version` (default: the current one) as
+`Synth check` does (`neural/neuralsynthcheck.pas`, the original's
+`check.check_score`), from the stems the server keeps (a stem no longer kept
+is rendered again). A check kept for the version's render key answers at
+once: `{"status": "done", "version", "key", "format": 1, ...the report
+(SynthCheckJSON: name, kind, seconds, loop, verdict, level, facts, findings,
+sections, tracks, timings), "text": "<the report as Synth check prints it>",
+"spectrogram": {"rows", "columns", "hop", "px_per_second", "top_hz",
+"bottom_hz", "low_db", "high_db", "voice_limit_db"} or null}`. Each finding
+carries `edits`: `[{"id": "<finding>.<k>", "fix": <the index of its line in
+fixes>, "label": "lower bass by 3 dB", "ops": [edit operations]}]`, the
+advice that is mechanical, as the original's `checks.report_doc`
+(tests/TestNeuralSynthCheck.pas compares them with the original's on 7
+scores). Otherwise the answer is `{"status": "pending", "version", "key",
+"job"}`: a compute task (`TWebUISynthStudioCheckJob`, kind `synth_render`,
+title `Synth · checking <title>`) that writes the check into the session's
+folder (`checks/<key>.json`, and `checks/<key>.spectrogram`: rows × columns
+bytes, row 0 the top); the page follows it and asks again. A request for a
+key whose check is queued or running gets that task. **Newest wins**: a
+check request, or a render request, of another key stops that session's
+older check, waiting or running (`result.superseded` true; a running one
+stops at its next step, one already writing its files is kept). Version with problems: 400 `score_problems`.
+
+**`POST check/apply`** applies the advice `edit` (an `id` of a finding's
+`edits`) of the check `key` of version `version`: the operations as `POST
+edit` would, a new version after `version` with origin `check` and label
+`check: <the edit's label>` (the original's), the current one; the answer is
+`POST edit`'s. Refused: 400 `version_missing`; 409 `check_stale` when `key`
+is not version `version`'s render key (`That advice was for other notes than
+version N's; check it again.`); 404 `check_not_kept`; 404 `advice_unknown`.
+
+**`GET spectrogram`** gives the levels of a kept check's spectrogram:
+`{...the check's "spectrogram" object, "key", "levels": "<base64 of rows ×
+columns bytes>"}`. Row r is the frequency `top_hz × (bottom_hz /
+top_hz)^(r / (rows - 1))` (200 rows from 16 kHz to 30 Hz), column c the
+frame centred at `c × hop` samples (`px_per_second` columns a second); a
+byte v is `low_db + v / 255 × (high_db - low_db)` dB (-105 to -30, clipped),
+the original's `measure_frames` image (TestNeuralSynthCheck compares the dB
+before this rounding: within 1e-3 dB). The page draws it in its theme's
+colours. 404 `check_not_kept` for a key with no kept check, 400
+`session_missing`, 404 `session_unknown`.
 
 | Status, `code` | When |
 | --- | --- |
@@ -2876,6 +2921,8 @@ the last section runs to the end of the render, tails included).
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
 | 400 `narration_not_available`, `variation_not_available` | `narration` other than false, `variation` other than null: variations come with task S17; narration is not queued |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
+| 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
+| 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 
@@ -2912,7 +2959,7 @@ server:
   template's description; the original's `bed_description`, `use` and
   `score_bed` come from its built-in beds, which this port does not have.
 - Render is a compute task, not an answer that waits: an answer from the
-  cache is the original's answer (plus `output`, `job`, `check`,
+  cache is the original's answer (plus `output`, `job`,
   `loudness`), otherwise the job to follow. `loudness` comes with the render
   (`facts_pending` false); the original's late `true_peak` and `energy`
   (`/api/facts`) are not served yet. `timing` comes only with a listening
@@ -2927,10 +2974,15 @@ server:
   same volume scaling; its stems of a render a variation made are not
   separate here (no variations yet). Its listening mixes live in the
   session's `renders/` folder, here beside the render output.
-- Every render runs the check (`check` in the answer, as `POST /api/synth`
-  with `check`), which the original runs only on request; it makes a render
-  slower (task S8's times, skyline, 60 s, 8 threads: 24.5 s without,
-  29.9 s with).
+- The check, as the original's, is asked for apart (`POST check`), as a
+  compute task rather than the original's background thread; its kept
+  checks are keyed by the render key (which holds the server's build: a
+  rebuilt server checks again) instead of the score's text hash. The
+  headline numbers are worked out by the page from `facts` and `sections`
+  (the original's `checks.headline` in its answer). The spectrogram is
+  served as levels for the page to draw (`GET spectrogram`), not the
+  original's PNG, so it follows the theme. Refusals are status codes
+  (`check_stale`, `check_not_kept`, `advice_unknown`), not `{"ok": false}`.
 - After load a session's `revision` is 1 (the original saves twice: 2).
 - The session object has no `folder` (the server's paths stay on the
   server).

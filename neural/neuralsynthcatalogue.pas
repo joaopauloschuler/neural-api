@@ -98,9 +98,9 @@ function SynthUnitOf(const Words: string): string;
 { The instruments (in the original's group order) and effects as patches.py patch_catalog
   gives them, each setting and ranged field with unit, scale and integer (inspector.py studio_catalog). }
 function SynthStudioCatalogJSON: TJSONObject;
-// The check report as check.py's check_dict: name, kind, seconds, loop, verdict, facts, findings
-// (topic, level, text, fixes), sections, tracks, timings; numbers rounded as the original's.
-function SynthCheckJSON(const Report: TSynthCheckReport): TJSONObject;
+// The check report as check.py's check_dict: name, kind, seconds, loop, verdict, facts, findings (topic, level,
+// text, fixes; WithEdits: edits [id, fix, label, ops] as checks.report_doc), sections, tracks, timings.
+function SynthCheckJSON(const Report: TSynthCheckReport; WithEdits: boolean = False): TJSONObject;
 
 implementation
 
@@ -611,10 +611,10 @@ begin
   end;
 end;
 
-function SynthCheckJSON(const Report: TSynthCheckReport): TJSONObject;
+function SynthCheckJSON(const Report: TSynthCheckReport; WithEdits: boolean): TJSONObject;
 var
-  Facts, Item, Chord, Timings: TJSONObject;
-  Items, Fixes, Values: TJSONArray;
+  Facts, Item, Chord, Timings, Edit: TJSONObject;
+  Items, Fixes, Values, Edits: TJSONArray;
   ItemPos, FixPos: integer;
 begin
   Result := TJSONObject.Create;
@@ -670,9 +670,20 @@ begin
     begin
       Fixes := TJSONArray.Create;
       for FixPos := 0 to High(Report.Findings[ItemPos].Fixes) do Fixes.Add(Report.Findings[ItemPos].Fixes[FixPos]);
-      Items.Add(TJSONObject.Create(['topic', Report.Findings[ItemPos].Topic,
+      Item := TJSONObject.Create(['topic', Report.Findings[ItemPos].Topic,
         'level', csSynthCheckLevelNames[Report.Findings[ItemPos].Level], 'text', Report.Findings[ItemPos].Text,
-        'fixes', Fixes]));
+        'fixes', Fixes]);
+      Items.Add(Item);
+      if not WithEdits then Continue;
+      Edits := TJSONArray.Create;
+      Item.Add('edits', Edits);
+      for FixPos := 0 to High(Report.Findings[ItemPos].Edits) do
+        with Report.Findings[ItemPos].Edits[FixPos] do
+        begin
+          Edit := TJSONObject.Create(['id', Format('%d.%d', [ItemPos, FixPos]), 'fix', FixIndex, 'label', EditLabel]);
+          Edits.Add(Edit);
+          Edit.Add('ops', SynthParseScoreJSON(Ops, 'edit'));
+        end;
     end;
     Items := TJSONArray.Create;
     Result.Add('sections', Items);

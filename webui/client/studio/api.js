@@ -3,15 +3,15 @@
 // webui.api (its envelope {now_ms, result}, its lost-contact banner) to /api/synth/studio/ and name
 // the page's session, which this module remembers (localStorage), so a reload reopens it. Problems
 // arrive as {place, sentence}; they leave here as the page reads them: {where, message, line}, the
-// line found from the place over the score's JSON text. A render is a task: it is followed, then
-// asked again for its answer from the cache.
+// line found from the place over the score's JSON text. A render or a check is a task: it is
+// followed, then asked again for its answer from the cache or the session's kept checks.
 
 import { lineOf } from "./json_view.js";
 
 const webui = window.webui;
 const PREFIX = "/api/synth/studio/";
 const SESSION_KEY = "webui.synth.studio.session";
-const RENDER_RETRIES = 4; // asks again after a render task ended, before it gives up
+const RENDER_RETRIES = 4; // asks again after a render or check task ended, before it gives up
 
 let session = webui.storage.get(SESSION_KEY);
 
@@ -83,12 +83,12 @@ async function openState() {
   return call("GET", "session", undefined, undefined, true);
 }
 
-// Follow render task `job` to its end: "done" (ask again), else an Error. `stale()` true: this
+// Follow render or check task `job` to its end: "done" (ask again), else an Error. `stale()` true: this
 // page has a newer wish, stop following ("stale"). A task superseded by a newer request of the
 // session asks again only when this page has a newer wish; otherwise the newer request came from
 // another page of the session (two tabs would cancel each other in turns), so it is "stale" too.
 // The watcher is stopped on every way out (its page-visibility listener goes with it).
-function follow(job, stale, onJob) {
+function follow(job, stale, onJob, what = "render") {
   return new Promise((resolve, reject) => {
     let watcher = null;
     let ended = false;
@@ -106,8 +106,8 @@ function follow(job, stale, onJob) {
       onFinish: (j) => end(() => {
         if (j.state === "done") resolve("again");
         else if (j.state === "cancelled" && j.result?.superseded) resolve("stale");
-        else if (j.state === "cancelled") reject(new Error("The render was stopped (Stop in Activity). Play or edit to render again."));
-        else reject(new Error(j.error || "The render failed."));
+        else if (j.state === "cancelled") reject(new Error(`The ${what} was stopped (Stop in Activity). Play or edit to ${what} again.`));
+        else reject(new Error(j.error || `The ${what} failed.`));
       }),
       onError: (err) => end(() => reject(failure(err))),
     });
@@ -125,7 +125,9 @@ async function render(version, section, mute, narration = false, variation = nul
   for (let tries = 0; ; tries++) {
     const r = await call("POST", "render", body);
     if (r.cached) {
-      r.energy = r.check?.facts?.bar_lufs ?? null;
+      // the energy curve is the check's bar_lufs, which comes a moment later (check.js)
+      r.energy = null;
+      r.facts_pending = true;
       r.rendered = followed;
       return r;
     }
@@ -134,6 +136,18 @@ async function render(version, section, mute, narration = false, variation = nul
     const how = await follow(r.job, stale, onJob);
     if (how === "stale") return { stale: true };
     followed = true;
+  }
+}
+
+// The check of `version` (app.check): {status: "done", ...the check} once it is made; a task
+// is followed first. {stale: true} when this page has a newer wish or another request replaced it.
+async function check(version, stale = null, onJob = null) {
+  for (let tries = 0; ; tries++) {
+    const r = await call("POST", "check", withSession({ version }));
+    if (r.status === "done") return r;
+    if (tries >= RENDER_RETRIES) throw new Error("The check finished but it was not found. Play again to check anew.");
+    onJob?.(r.job);
+    if (await follow(r.job, stale, onJob, "check") === "stale") return { stale: true };
   }
 }
 
@@ -147,6 +161,9 @@ export const api = {
   loadText: (text) => call("POST", "load", { text }, text, true),
   validate: (text) => call("POST", "validate", { text }, text),
   render,
+  check,
+  applyCheck: (version, key, edit) => call("POST", "check/apply", withSession({ version, key, edit })),
+  spectrogram: (key) => call("GET", `spectrogram?${query({ session, key })}`),
   edit: (version, ops, label, dryRun = false) => call("POST", "edit", withSession({ version, ops, ...(label ? { label } : {}), dry_run: dryRun })),
   text: (version, text) => call("POST", "text", withSession({ version, text }), text),
   undo: () => call("POST", "undo", withSession()),

@@ -29,6 +29,8 @@ Coded by Claude (AI).
 //   TWebUISynthStudioRenderJob a version rendered on the compute lane into an
 //                            output of kind synth_render, with the listening
 //                            WAV beside it (+12 dB, as the original plays it);
+//   TWebUISynthStudioCheckJob a version's check (checks.py) on the compute lane,
+//                            kept in the session's checks/ folder;
 //   TWebUISynthStudioFeature GET and POST /api/synth/studio/<tail>, the
 //                            original's tails and JSON fields (webui/docs/API.md).
 
@@ -64,6 +66,8 @@ const
   csSynthStudioFactsKept = 64;
   // How often an edit is computed again when the session's current version moved meanwhile.
   csSynthStudioEditAttempts = 3;
+  // A kept check's "format" (checks.py STUDIO_CHECK_FORMAT; bump when what is kept changes).
+  csSynthStudioCheckFormat = 1;
 
 type
   // A refused studio request: Status, error.code and the sentence; Problems
@@ -123,10 +127,10 @@ type
     function Score(const Id: string; Version: integer): TJSONObject;
     // Typed Text as the next version after Version (0: current), as app.text.
     function AddText(const Id: string; Version: integer; const Text: string): TJSONObject;
-    // Ops (neuralsynthedit) applied to Version (0: current) as app.edit: a new version of origin
-    // edit, or with DryRun or a result with problems {ok, problems, outline, notes, labels, text}.
+    // Ops (neuralsynthedit) applied to Version (0: current) as app.edit: a new version of Origin,
+    // or with DryRun or a result with problems {ok, problems, outline, notes, labels, text}.
     function Edit(const Id: string; Version: integer; Ops: TJSONArray; const EditLabel: string;
-      DryRun: boolean): TJSONObject;
+      DryRun: boolean; const Origin: string = 'edit'): TJSONObject;
     function Undo(const Id: string): TJSONObject;
     function Redo(const Id: string): TJSONObject;
     function SetCurrent(const Id: string; Version: integer): TJSONObject;
@@ -137,6 +141,8 @@ type
     // The text of Version (0: current) of session Id and its number.
     function RenderSource(const Id: string; Version: integer;
       out Number: integer): string;
+    // checks/<Key>.<Extension> of session Id (checks.py check_path); Id and Key checked by the caller.
+    function CheckFileName(const Id, Key, Extension: string): string;
     property SessionsDir: string read FSessionsDir;
   end;
 
@@ -193,6 +199,26 @@ type
     property Extension: string read FExtension;
   end;
 
+  { The check of one version (app.check, checks.py Checker._run): the report with the advice's edits
+    and the spectrogram, kept as the session's checks/<render key>.json and .spectrogram. Kept
+    stems are measured, not rendered again. }
+  // Coded by Claude (AI).
+  TWebUISynthStudioCheckJob = class(TWebUIJob)
+  private
+    FStems: TSynthScoreStems;
+    FScore: TSynthScore;
+    FKey, FDocFile, FLevelsFile: string;
+    function CheckProgress(const Progress: TSynthRenderProgress): boolean;
+  protected
+    procedure Execute(); override;
+  public
+    // AKey: the version's render key; ADocFile, ALevelsFile: where the check is kept.
+    constructor Create(AStems: TSynthStemCache; const AScore: TSynthScore;
+      const AKeys: TSynthTrackKeys; const AKey, ADocFile, ALevelsFile: string);
+    destructor Destroy; override;
+    property Key: string read FKey;
+  end;
+
   // The studio routes over a session store and the output store (neither owned).
   // Coded by Claude (AI).
   TWebUISynthStudioFeature = class(TWebUIFeature)
@@ -207,6 +233,8 @@ type
     FIsRenderListRead: boolean;
     FStems: TSynthStemCache;        // every track's stem of recent renders (owned)
     FMixing: TStringList;           // mix keys of listening mixes being made on a request thread
+    FCheckJobs: TWebUIHeldJobs;     // "<session id>/<render key>" -> its check job
+    FSessionChecks: TStringList;    // session id=render key of its newest check wish
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandlePost(ARequest: TFPHTTPConnectionRequest;
@@ -233,6 +261,16 @@ type
     // Source: the listening WAV cut (its extension).
     function SectionURL(Item: TJSONObject; SectionPos: integer;
       FirstSample, SampleCount: Int64; const Source: string): string;
+    // Newest request wins: the session's queued check of another render key is dropped. Caller holds FRenderLock.
+    procedure DropOlderCheck(const SessionId, Key: string);
+    // The kept check of render Key in session SessionId when it is whole and current, else nil.
+    function KeptCheck(const SessionId, Key: string): TJSONObject;
+    // POST check: the kept check of a version, or the task making it (app.check).
+    function Check(RequestObject: TJSONObject): TJSONObject;
+    // POST check/apply: one advice of a kept check as the next version (app.apply_check).
+    function ApplyCheck(RequestObject: TJSONObject): TJSONObject;
+    // GET spectrogram: the kept check's spectrogram as levels 0-255.
+    function SpectrogramJSON(const SessionId, Key: string): TJSONObject;
   public
     constructor Create(ASessions: TWebUISynthSessionStore;
       AOutputs: TWebUIOutputStore);
@@ -266,8 +304,8 @@ function SynthStudioOneLine(const Description: string): string;
 implementation
 
 uses
-  Math, jsonparser, sha1, neuralchathttp, neuralaudio, neuralsynththeory,
-  neuralsynthcatalogue, neuralsynthedit, uwebuisettings;
+  Math, jsonparser, sha1, base64, neuralchathttp, neuralaudio, neuralsynththeory,
+  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralthread, uwebuisettings;
 
 const
   csVersionsFolder = 'versions';
@@ -291,6 +329,16 @@ begin
       '-': if Id[CharPos] <> '-' then Exit(false);
       'x': if not (Id[CharPos] in ['0'..'9', 'a'..'f']) then Exit(false);
     end;
+end;
+
+// True for a render key as SynthStudioRenderKey writes it: 20 lower-case hex digits.
+function IsRenderKeyText(const Key: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := Length(Key) = 20;
+  for CharPos := 1 to Length(Key) do
+    if not (Key[CharPos] in ['0'..'9', 'a'..'f']) then Exit(false);
 end;
 
 function Refused(Status: integer; const Code, Text: string;
@@ -565,6 +613,11 @@ end;
 function TWebUISynthSessionStore.SessionDir(const Id: string): string;
 begin
   Result := FSessionsDir + Id + DirectorySeparator;
+end;
+
+function TWebUISynthSessionStore.CheckFileName(const Id, Key, Extension: string): string;
+begin
+  Result := SessionDir(Id) + 'checks' + DirectorySeparator + Key + '.' + Extension;
 end;
 
 function TWebUISynthSessionStore.VersionFileName(const Id: string;
@@ -1015,7 +1068,7 @@ begin
 end;
 
 function TWebUISynthSessionStore.Edit(const Id: string; Version: integer;
-  Ops: TJSONArray; const EditLabel: string; DryRun: boolean): TJSONObject;
+  Ops: TJSONArray; const EditLabel: string; DryRun: boolean; const Origin: string): TJSONObject;
 var
   Data: TJSONObject;
   Base, Attempt: integer;
@@ -1071,7 +1124,7 @@ begin
           KeepFacts(Edited.Text, Facts);
           // The same JSON in another layout is no new version.
           if not IsUnchanged then
-            AddVersion(Data, Edited.Text, 'edit', SynthEditLabel(EditLabel, Edited.Labels), Base, true);
+            AddVersion(Data, Edited.Text, Origin, SynthEditLabel(EditLabel, Edited.Labels), Base, true);
           Result := StateJSON(Data);
           Result.Add('ok', true);
           if IsUnchanged then Result.Add('unchanged', true);
@@ -1493,6 +1546,117 @@ begin
   MixKept();
 end;
 
+{ TWebUISynthStudioCheckJob }
+
+constructor TWebUISynthStudioCheckJob.Create(AStems: TSynthStemCache;
+  const AScore: TSynthScore; const AKeys: TSynthTrackKeys; const AKey, ADocFile,
+  ALevelsFile: string);
+var
+  ShownTitle: string;
+begin
+  ShownTitle := AScore.Title;
+  if ShownTitle = '' then ShownTitle := 'score';
+  inherited Create(csWebUISynthRenderKind, WebUIJobTitle('Synth', 'checking ' +
+    ShownTitle), wjlCompute);
+  FStems := TSynthScoreStems.Create(AStems, AScore, AKeys);
+  FScore := AScore;
+  FKey := AKey;
+  FDocFile := ADocFile;
+  FLevelsFile := ALevelsFile;
+end;
+
+destructor TWebUISynthStudioCheckJob.Destroy;
+begin
+  FStems.Free;
+  inherited Destroy;
+end;
+
+function TWebUISynthStudioCheckJob.CheckProgress(
+  const Progress: TSynthRenderProgress): boolean;
+begin
+  if Progress.IsChecking then
+    ReportProgress(Progress.Fraction, 0, 0, 'Checking the piece')
+  else if Progress.TrackPos < Progress.TrackCount then
+    ReportProgress(-1, Progress.TrackPos, Progress.TrackCount, Format(
+      'Track %d of %d: %s', [Progress.TrackPos + 1, Progress.TrackCount,
+      Progress.TrackName]))
+  else ReportProgress(-1, 0, 0, 'Mixing the tracks');
+  Result := not CancelRequested;
+end;
+
+// Writes Bytes to FileName through a temporary file, so a reader never sees half of it.
+procedure SaveWholeFile(const FileName, Bytes: string);
+begin
+  ForceDirectories(ExtractFilePath(FileName));
+  SaveTextFile(FileName + '.tmp', Bytes);
+  DeleteFile(FileName);
+  if not RenameFile(FileName + '.tmp', FileName) then
+    raise Exception.Create('The check could not be kept in ' + ExtractFilePath(FileName) +
+      '. Check that the data folder is writable, then play again.');
+end;
+
+procedure TWebUISynthStudioCheckJob.Execute();
+var
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  Report: TSynthCheckReport;
+  Doc, Spectrogram: TJSONObject;
+  Levels, Level: string;
+  ValuePos, FindingPos: integer;
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64;
+  ReportProgress(-1, 0, 0, 'Checking the piece');
+  Options := SynthDefaultRenderOptions;
+  Options.ThreadCount := NeuralDefaultThreadCount;
+  Options.OnProgress := @CheckProgress;
+  Options.OnKeptStem := @FStems.KeptStem;
+  Options.OnStemRendered := @FStems.StemRendered;
+  FStems.MakeRoomForMissing;
+  Report := SynthCheckScore(FScore, Options, Render);
+  Render.Channels := nil;
+  CheckCancelled();
+  // checks.report_doc: the report with the edits, its level, the spectrogram's numbers.
+  Doc := SynthCheckJSON(Report, true);
+  try
+    Doc.Add('text', SynthCheckText(Report));
+    Doc.Add('format', csSynthStudioCheckFormat);
+    Doc.Add('key', FKey);
+    Level := 'ok';
+    for FindingPos := 0 to High(Report.Findings) do
+      if Report.Findings[FindingPos].Level = sclFix then Level := 'fix'
+      else if (Report.Findings[FindingPos].Level = sclNote) and (Level = 'ok') then Level := 'note';
+    Doc.Add('level', Level);
+    Doc.Objects['timings'].Add('check', SynthRoundedJSON((GetTickCount64 - StartTick) /
+      1000, 2));
+    Levels := '';
+    with Report.Spectrogram do
+      if Columns > 0 then
+      begin
+        Spectrogram := TJSONObject.Create(['rows', Rows, 'columns', Columns, 'hop', Hop]);
+        Doc.Add('spectrogram', Spectrogram);
+        Spectrogram.Add('px_per_second', SynthNumberJSON(csSynthRate / Hop));
+        Spectrogram.Add('top_hz', SynthNumberJSON(csSynthSpectrogramTopHz));
+        Spectrogram.Add('bottom_hz', SynthNumberJSON(csSynthSpectrogramBottomHz));
+        Spectrogram.Add('low_db', SynthNumberJSON(csSynthSpectrogramLowDb));
+        Spectrogram.Add('high_db', SynthNumberJSON(csSynthSpectrogramHighDb));
+        Spectrogram.Add('voice_limit_db', SynthNumberJSON(csSynthCheckVoiceBarLimitDb));
+        // One byte per value: 0 at low_db or under, 255 at high_db or over.
+        SetLength(Levels, Length(Db));
+        for ValuePos := 0 to High(Db) do
+          Levels[ValuePos + 1] := Chr(Round(EnsureRange((Db[ValuePos] - csSynthSpectrogramLowDb) /
+            (csSynthSpectrogramHighDb - csSynthSpectrogramLowDb), 0, 1) * 255));
+      end
+      else Doc.Add('spectrogram', TJSONNull.Create());
+    // Complete: a Stop now no longer drops it.
+    EndCancel();
+    if Levels <> '' then SaveWholeFile(FLevelsFile, Levels);
+    SaveWholeFile(FDocFile, Doc.AsJSON);
+  finally
+    Doc.Free;
+  end;
+end;
+
 { TWebUISynthStudioFeature }
 
 constructor TWebUISynthStudioFeature.Create(ASessions: TWebUISynthSessionStore;
@@ -1508,6 +1672,8 @@ begin
   FJobSessions := TStringList.Create;
   FStems := TSynthStemCache.Create(csSynthStemCacheBytes);
   FMixing := TStringList.Create;
+  FCheckJobs := TWebUIHeldJobs.Create;
+  FSessionChecks := TStringList.Create;
 end;
 
 destructor TWebUISynthStudioFeature.Destroy;
@@ -1518,6 +1684,8 @@ begin
   FJobSessions.Free;
   FStems.Free;
   FMixing.Free;
+  FCheckJobs.Free;
+  FSessionChecks.Free;
   FRenderLock.Free;
   inherited Destroy;
 end;
@@ -1892,8 +2060,6 @@ begin
         Result.Add('mix_gain', Info.Find('mix_gain').Clone);
         Result.Add('meter_seconds', Info.Find('meter_seconds').Clone);
         Result.Add('meters', Info.Find('meters').Clone);
-        if Info.Find('check') <> nil then Result.Add('check', Info.Find('check').Clone)
-        else Result.Add('check', TJSONNull.Create());
         Result.Add('facts_pending', false);
         if MixSeconds >= 0 then
         begin
@@ -1933,8 +2099,10 @@ begin
         LeaveOlderRender(SessionId, Job);
         if Job = nil then
         begin
+          // The check is asked for apart (POST check), after the render plays.
+          DropOlderCheck(SessionId, Key);
           Settings := TJSONObject.Create(['mode', 'score', 'title', Score.Title,
-            'seed', Score.Seed, 'check', true, 'session', SessionId,
+            'seed', Score.Seed, 'check', false, 'session', SessionId,
             'version', Number, 'render_key', Key]);
           Job := Handler.JobSystem.SubmitHeld(TWebUISynthStudioRenderJob.Create(
             FOutputs, Settings, Score, Text, Handler.Options.TestStepDelayMs,
@@ -1956,6 +2124,177 @@ begin
   except
     Result.Free;
     raise;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.DropOlderCheck(const SessionId, Key: string);
+var
+  OlderKey: string;
+  Older: TWebUIJob;
+  Stopped: boolean;
+begin
+  FCheckJobs.ReleaseFinished(nil);
+  OlderKey := FSessionChecks.Values[SessionId];
+  FSessionChecks.Values[SessionId] := Key;
+  if (OlderKey = '') or (OlderKey = Key) then exit;
+  Older := FCheckJobs.Active(SessionId + '/' + OlderKey, true);
+  if Older = nil then exit;
+  // Marked so that the page does not report it as stopped by the user. A running check stops
+  // too, at its next progress step (the original stops a check once a newer one is wanted);
+  // one past its last step (EndCancel) is kept.
+  Older.SetResultValue('superseded', TJSONBoolean.Create(true));
+  if not Handler.JobSystem.Jobs.RequestCancel(Older.Id, Stopped) or not Stopped then
+    Older.SetResultValue('superseded', TJSONBoolean.Create(false));
+end;
+
+function TWebUISynthStudioFeature.KeptCheck(const SessionId, Key: string): TJSONObject;
+var
+  Data: TJSONData;
+begin
+  Result := nil;
+  if not FileExists(FSessions.CheckFileName(SessionId, Key, 'json')) then exit;
+  try
+    Data := ReadJSONFile(FSessions.CheckFileName(SessionId, Key, 'json'));
+  except
+    exit;
+  end;
+  // checks.kept_check: of this format, with its spectrogram file when it has one.
+  if not (Data is TJSONObject) or (TJSONObject(Data).Get('format', 0) <>
+    csSynthStudioCheckFormat) or ((TJSONObject(Data).Find('spectrogram') is TJSONObject)
+    and not FileExists(FSessions.CheckFileName(SessionId, Key, 'spectrogram'))) then
+  begin
+    Data.Free;
+    exit;
+  end;
+  Result := TJSONObject(Data);
+end;
+
+function TWebUISynthStudioFeature.Check(RequestObject: TJSONObject): TJSONObject;
+var
+  SessionId, Text, Key: string;
+  Number: integer;
+  Score: TSynthScore;
+  Problems: TJSONArray;
+  Job: TWebUIJob;
+begin
+  SessionId := RequiredTextOf(RequestObject, 'session');
+  Text := FSessions.RenderSource(SessionId, WholeNumberOf(FindRequestValue(
+    RequestObject, 'version'), 'version', 0), Number);
+  if not SynthStudioCheckScore(Text, Score, Problems) then
+    raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
+      ' them before checking it.', [Number]), Problems);
+  Key := SynthStudioRenderKey(Text);
+  FRenderLock.Enter;
+  try
+    Result := KeptCheck(SessionId, Key);
+    if Result <> nil then
+    begin
+      Result.Add('status', 'done');
+      Result.Add('version', Number);
+      exit;
+    end;
+    DropOlderCheck(SessionId, Key);
+    Job := FCheckJobs.Active(SessionId + '/' + Key, true);
+    if Job = nil then
+    begin
+      Job := Handler.JobSystem.SubmitHeld(TWebUISynthStudioCheckJob.Create(FStems,
+        Score, TrackKeysOf(Text, Score), Key, FSessions.CheckFileName(SessionId, Key,
+        'json'), FSessions.CheckFileName(SessionId, Key, 'spectrogram')));
+      FCheckJobs.Add(SessionId + '/' + Key, Job);
+    end;
+    Result := TJSONObject.Create(['status', 'pending', 'key', Key, 'version', Number,
+      'job', Handler.JobSystem.Jobs.SnapshotJSON(Job.Id)]);
+  finally
+    FRenderLock.Leave;
+  end;
+end;
+
+function TWebUISynthStudioFeature.ApplyCheck(RequestObject: TJSONObject): TJSONObject;
+var
+  SessionId, Key, EditId, EditLabel: string;
+  Number, FindingPos, EditPos: integer;
+  Doc, Edit: TJSONObject;
+  Findings, Edits, Ops: TJSONArray;
+begin
+  SessionId := RequiredTextOf(RequestObject, 'session');
+  if FindRequestValue(RequestObject, 'version') = nil then
+    raise Refused(400, 'version_missing', 'The request has no "version". Send the' +
+      ' number of the version that was checked.');
+  Key := RequiredTextOf(RequestObject, 'key');
+  EditId := RequiredTextOf(RequestObject, 'edit');
+  // Only the version's own key reaches a file name.
+  if SynthStudioRenderKey(FSessions.RenderSource(SessionId, WholeNumberOf(
+    FindRequestValue(RequestObject, 'version'), 'version', 0), Number)) <> Key then
+    raise Refused(409, 'check_stale', Format('That advice was for other notes than' +
+      ' version %d''s; check it again.', [Number]));
+  FRenderLock.Enter;
+  try
+    Doc := KeptCheck(SessionId, Key);
+  finally
+    FRenderLock.Leave;
+  end;
+  if Doc = nil then
+    raise Refused(404, 'check_not_kept', 'That check is no longer kept; check again.');
+  try
+    // checks.find_edit: the advice "<finding>.<edit>".
+    Ops := nil;
+    EditLabel := '';
+    Findings := Doc.Get('findings', TJSONArray(nil));
+    if Findings <> nil then
+      for FindingPos := 0 to Findings.Count - 1 do
+      begin
+        if not (Findings[FindingPos] is TJSONObject) then continue;
+        Edits := TJSONObject(Findings[FindingPos]).Get('edits', TJSONArray(nil));
+        if Edits = nil then continue;
+        for EditPos := 0 to Edits.Count - 1 do
+        begin
+          if not (Edits[EditPos] is TJSONObject) then continue;
+          Edit := TJSONObject(Edits[EditPos]);
+          if (Edit.Get('id', '') = EditId) and (Edit.Find('ops') is TJSONArray) then
+          begin
+            EditLabel := Edit.Get('label', '');
+            Ops := TJSONArray(Edit.Find('ops'));
+          end;
+        end;
+      end;
+    if Ops = nil then
+      raise Refused(404, 'advice_unknown', Format('This check has no advice "%s" to' +
+        ' apply. Check the version again.', [WebUIOneLineStart(EditId, csSynthStudioQuotedBytes)]));
+    Result := FSessions.Edit(SessionId, Number, Ops, 'check: ' + EditLabel, false, 'check');
+  finally
+    Doc.Free;
+  end;
+end;
+
+function TWebUISynthStudioFeature.SpectrogramJSON(const SessionId, Key: string): TJSONObject;
+var
+  Doc, Spectrogram: TJSONObject;
+  Levels: string;
+begin
+  // The session read first: an id that is not the store's never reaches a file name.
+  FSessions.Score(SessionId, 0).Free;
+  Doc := nil;
+  if IsRenderKeyText(Key) then
+  begin
+    FRenderLock.Enter;
+    try
+      Doc := KeptCheck(SessionId, Key);
+    finally
+      FRenderLock.Leave;
+    end;
+  end;
+  try
+    if (Doc = nil) or not (Doc.Find('spectrogram') is TJSONObject) then
+      raise Refused(404, 'check_not_kept', 'That check is no longer kept; check again.');
+    Spectrogram := Doc.Objects['spectrogram'];
+    Levels := ReadFileBytes(FSessions.CheckFileName(SessionId, Key, 'spectrogram'));
+    if Length(Levels) <> Spectrogram.Get('rows', 0) * Spectrogram.Get('columns', 0) then
+      raise Refused(404, 'check_not_kept', 'That check is no longer kept; check again.');
+    Result := TJSONObject(Spectrogram.Clone);
+    Result.Add('key', Key);
+    Result.Add('levels', EncodeStringBase64(Levels));
+  finally
+    Doc.Free;
   end;
 end;
 
@@ -2039,8 +2378,15 @@ begin
           ' Send the session''s id.');
       Answer := FSessions.Score(SessionId, QueryNumber(ARequest, 'version', 0, 1));
     end
+    else if PathRest = 'spectrogram' then
+    begin
+      if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
+        raise Refused(400, 'session_missing', 'The request has no "session".' +
+          ' Send the session''s id.');
+      Answer := SpectrogramJSON(SessionId, ARequest.QueryFields.Values['key']);
+    end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-      'undo', 'redo', 'current', 'version', 'render']) then
+      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -2072,13 +2418,13 @@ var
   Facts: TJSONObject;
 begin
   if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
-    'session', 'score']) then
+    'session', 'score', 'spectrogram']) then
   begin
     SendMethodNotAllowed(ARequest, AResponse, 'GET');
     exit;
   end;
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-    'undo', 'redo', 'current', 'version', 'render']) then
+    'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -2162,6 +2508,8 @@ begin
           WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0),
           HasLabel, NewLabel, Node <> nil, (Node <> nil) and Node.AsBoolean);
       end
+      else if PathRest = 'check' then Answer := Check(RequestObject)
+      else if PathRest = 'check/apply' then Answer := ApplyCheck(RequestObject)
       else Answer := Render(RequestObject);
     except
       on E: ESynthStudioRefused do

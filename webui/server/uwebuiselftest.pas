@@ -5902,7 +5902,15 @@ function RunWebUISelfTest(): integer;
       ' "a", "bars": 1}, {"name": "b", "bars": 1}], "progression": "i",' +
       ' "tracks": {"kick": {"instrument": "kick", "steps": "x... x... x... x..."}}}';
     csStudio = '/api/synth/studio/';
+    // Bright bells with the master's lowpass opened (tools/synth_check_edits_fixture.py "highs").
+    csHarshScore = '{"key": "A minor", "tempo": 120, "progression": "i VI III VII",' +
+      ' "sections": [{"name": "intro", "bars": 2}, {"name": "build", "bars": 2},' +
+      ' {"name": "lift", "bars": 2}], "master": {"lowpass": 16000}, "tracks": {"bell":' +
+      ' {"instrument": "bell", "octave": 7, "steps": "1 3 5 3 1 3 5 8", "volume": 12},' +
+      ' "keys": {"instrument": "piano", "steps": "* . . . * . . .", "volume": -10}}}';
   var
+    CheckKey: string;
+    HighsDb: double;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     SessionStore: TWebUISynthSessionStore;
@@ -6197,9 +6205,9 @@ function RunWebUISelfTest(): integer;
       Check((Reply <> nil) and Reply.Get('cached', false) and
         (Reply.Find('job').JSONType = jtNull) and (Reply.Get('key', '') = Key) and
         (Copy(Server.Call('GET', Url, ''), 1, 4) = 'RIFF') and
-        (Reply.Find('check') is TJSONObject),
+        (Reply.Find('check') = nil),
         'studio: render of the unchanged v1 again answers from the cache with no' +
-        ' new task (its WAV and check report)');
+        ' new task (its WAV; the check is asked for apart)');
       // Task S12: the meters and the mix gain; a mute mixes the kept stems now, with no task.
       IsRight := (Reply <> nil) and (Reply.Find('mix_gain') is TJSONNumber) and
         (Reply.Find('meters') is TJSONObject) and
@@ -6465,6 +6473,72 @@ function RunWebUISelfTest(): integer;
         (Server.Call('GET', Url, '') = Body), 'studio: with the stems gone a muted' +
         ' render is a task that renders them; its listening mix equals the one' +
         ' made from kept stems');
+      // Task S13: the check of a version as a task, kept; its advice applied as a version.
+      Reply := Post('load', '{"text": ' + Quoted(csHarshScore) + '}');
+      Session := SessionOf(Reply);
+      ThirdId := '';
+      if Session <> nil then ThirdId := Session.Get('id', '');
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Get('status', '') = 'pending') and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      CheckKey := '';
+      EditId := '';
+      HighsDb := 0;
+      IsRight := IsDone and (Reply <> nil) and (Reply.Get('status', '') = 'done') and
+        (Reply.Get('version', 0) = 1) and (Reply.Find('spectrogram') is TJSONObject) and
+        (Reply.Find('findings') is TJSONArray) and (Reply.Find('facts') is TJSONObject);
+      if IsRight then
+      begin
+        CheckKey := Reply.Get('key', '');
+        HighsDb := Reply.Objects['facts'].Get('highs_db', 0.0);
+        for ItemPos := 0 to Reply.Arrays['findings'].Count - 1 do
+          with Reply.Arrays['findings'].Objects[ItemPos] do
+            if (Get('topic', '') = 'highs') and (Find('edits') is TJSONArray) and
+              (Arrays['edits'].Count > 0) and (Arrays['edits'].Objects[0].Get('label', '') =
+              'master lowpass down to 6000 Hz') then
+              EditId := Arrays['edits'].Objects[0].Get('id', '');
+        Body := IntToStr(Reply.Objects['spectrogram'].Get('rows', 0) *
+          Reply.Objects['spectrogram'].Get('columns', 0));
+        Reply := Get('spectrogram?session=' + ThirdId + '&key=' + CheckKey);
+        IsRight := (EditId <> '') and (Reply <> nil) and (Length(Reply.Get('levels', '')) =
+          4 * ((StrToInt(Body) + 2) div 3));
+      end;
+      Check(IsRight, 'studio: check of v1 is a task, then answered kept: the highs' +
+        ' finding carries the edit "master lowpass down to 6000 Hz"; spectrogram' +
+        ' gives rows x columns levels');
+      Reply := Post('check/apply', '{"session": "' + ThirdId + '", "version": 1,' +
+        ' "key": "' + CheckKey + '", "edit": "' + EditId + '"}');
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 2) and (Session <> nil) and
+        (Session.Arrays['versions'].Count = 2) and
+        (Session.Arrays['versions'].Objects[1].Get('origin', '') = 'check') and
+        (Session.Arrays['versions'].Objects[1].Get('label', '') =
+        'check: master lowpass down to 6000 Hz') and
+        (Pos('"lowpass": 6000', Reply.Objects['score'].Get('text', '')) > 0);
+      ErrorCodes := Server.Refusal(csStudio + 'check/apply', '{"session": "' + ThirdId +
+        '", "version": 2, "key": "' + CheckKey + '", "edit": "' + EditId + '"}');
+      Check(IsRight and (ErrorCodes = '409 check_stale'), 'studio: check/apply makes v2' +
+        ' (origin check, label "check: master lowpass down to 6000 Hz", master lowpass' +
+        ' 6000); the same advice on v2 is 409 check_stale: ' + ErrorCodes);
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('check', '{"session": "' + ThirdId + '"}');
+      IsRight := IsDone and (Reply <> nil) and (Reply.Get('version', 0) = 2) and
+        (Reply.Find('facts') is TJSONObject) and (Reply.Find('findings') is TJSONArray) and
+        (Reply.Objects['facts'].Get('highs_db', 0.0) < HighsDb - 1);
+      if IsRight then
+        for ItemPos := 0 to Reply.Arrays['findings'].Count - 1 do
+          with Reply.Arrays['findings'].Objects[ItemPos] do
+            if (Get('topic', '') = 'highs') and (Pos('master', Arrays['fixes'].AsJSON) > 0) then
+              IsRight := false;
+      Check(IsRight, 'studio: the check of v2 shows what the advice did: the highs' +
+        ' more than 1 dB lower, no master lowpass advice');
     finally
       FreeAndNil(Answer);
       Server.Free;

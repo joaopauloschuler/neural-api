@@ -24,8 +24,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 // measures of the whole piece then run on as many threads. The report holds loudness and its steadiness, peaks, the tempo
 // heard, the loop's seam, the voice band's share, bass and highs, the key and each
 // chord's fit, whether a lift lifts and a build builds, per-track shares, and the
-// advice that names the score's keys (as JSON). Limits and words are the original's;
-// its narration demo and spectrogram picture are not ported (no voice recording).
+// advice that names the score's keys (as JSON) with the edits that do it, and the mix's
+// spectrogram as numbers. Limits and words are the original's; its narration demo is not
+// ported (no voice recording), nor its picture (the web UI draws one from the numbers).
 // Ported from the MIT-licensed schu-video-generator by the same authors.
 // Coded by Claude (AI).
 unit neuralsynthcheck;
@@ -47,14 +48,32 @@ uses
 type
   TSynthCheckLevel = (sclOk, sclNote, sclFix);
 
-  { One thing the check says: its Topic, Level, what was measured in words (Text) and the
-    changes that would help (Fixes, naming the score's keys). }
+  { Advice that can be applied as it is (check.py Finding.edits): FixIndex, the line of Fixes it
+    does; EditLabel; Ops, the edit operations (neuralsynthedit's) as compact JSON text. }
+  // Coded by Claude (AI).
+  TSynthCheckEdit = record
+    FixIndex: integer;
+    EditLabel, Ops: string;
+  end;
+  TSynthCheckEdits = array of TSynthCheckEdit;
+
+  { One thing the check says: its Topic, Level, what was measured in words (Text), the
+    changes that would help (Fixes, naming the score's keys) and those of them that are edits. }
   // Coded by Claude (AI).
   TSynthCheckFinding = record
     Topic: string;
     Level: TSynthCheckLevel;
     Text: string;
     Fixes: TStringArray;
+    Edits: TSynthCheckEdits;
+  end;
+
+  { The mix's log-frequency spectrogram (check.py Frames.image): Rows x Columns dB values, row
+    by row from the highest frequency down; a column every Hop samples. Empty for silence. }
+  // Coded by Claude (AI).
+  TSynthCheckSpectrogram = record
+    Rows, Columns, Hop: integer;
+    Db: TSynthSignal;
   end;
 
   { A section as measured: FirstBar 1-based, Start seconds, loudness (LUFS) and brightness
@@ -111,11 +130,21 @@ type
     Sections: array of TSynthCheckSection;
     Tracks: array of TSynthCheckTrack;
     Findings: array of TSynthCheckFinding;
+    Spectrogram: TSynthCheckSpectrogram;
     RenderSeconds, TotalSeconds: Double;
   end;
 
 const
   csSynthCheckLevelNames: array[TSynthCheckLevel] of string = ('ok', 'note', 'fix');
+  // The spectrogram's rows and their frequencies, top and bottom (check.py IMAGE_ROWS, IMAGE_HZ).
+  csSynthSpectrogramRows = 200;
+  csSynthSpectrogramTopHz = 16000.0;
+  csSynthSpectrogramBottomHz = 30.0;
+  // The level range a picture shows, dB of a frame's power at -28 LUFS (check.py IMAGE_DB).
+  csSynthSpectrogramLowDb = -105.0;
+  csSynthSpectrogramHighDb = -30.0;
+  // Each bar's voice-range level must stay under this (check.py LIMITS["voice_bar_db"]).
+  csSynthCheckVoiceBarLimitDb = -26.0;
 
 { Renders Score once (Options: bars, threads, progress) and checks it; Render: the audio of that
   render. With bars, the bars are measured as a one-shot of the sections they overlap. }
@@ -136,15 +165,20 @@ function SynthTempoWords(HasHeard: boolean; Heard, Written: Double; out Level: T
 
 implementation
 
+uses
+  fpjson, neuralsynthcatalogue, neuralsynthedit;
+
 type
   TCheckBand = (cbBass, cbVoice, cbBright, cbHighs, cbAll);
   TChroma = array[0..11] of Double;
 
-  { Per frame: its centre (sample) and each band's power (check.py Frames, no picture). }
+  { Per frame: its centre (sample), each band's power and, when asked, the spectrogram's column
+    (check.py Frames; Image as TSynthCheckSpectrogram.Db). }
   // Coded by Claude (AI).
   TCheckFrames = record
     Centres: array of Int64;
     Bands: array[TCheckBand] of TSynthSignal;
+    Image: TSynthSignal;
   end;
 
   // A chord as the per-chord key check sees it: its section and slot in the excerpt.
@@ -209,6 +243,13 @@ type
   end;
   TTrackShares = array of TTrackShare;
 
+  // A finding's advice as it is built: its lines and the edits among them (check.py's Fix lines).
+  // Coded by Claude (AI).
+  TCheckAdvice = record
+    Fixes: TStringArray;
+    Edits: TSynthCheckEdits;
+  end;
+
   // A section's rows as _analyse keeps them, with the score section it measures.
   // Coded by Claude (AI).
   TSectionSpan = record
@@ -225,7 +266,7 @@ const
   csLimitSteadinessDb = 8.0;
   csLimitPlrDb = 19.0;
   csLimitSeamRatio = 1.0;
-  csLimitVoiceBarDb = -26.0;
+  csLimitVoiceBarDb = csSynthCheckVoiceBarLimitDb;
   csLimitVoiceShare = 0.72;
   csLimitBassShareHigh = 0.85;
   csLimitBassShareLow = 0.05;
@@ -339,16 +380,38 @@ begin
 end;
 
 { Hann-windowed spectra of 4096 samples every Hop samples, centred on the hop's middle (wrapped round
-  for a loop): each band's power, times Response per bin when given (check.py measure_frames). }
+  for a loop): each band's power, times Response per bin when given; WithImage: the picture's dB. }
 function MeasureFrames(var Fft: TSynthFFT; const Mono: TSynthSignal; Loop: boolean; Hop: integer;
-  const Response: TSynthSignal): TCheckFrames;
+  const Response: TSynthSignal; WithImage: boolean = False): TCheckFrames;
 var
-  Window, Frame, Re, Im: TSynthSignal;
-  SampleCount, FrameCount, FramePos, SamplePos, SourcePos, BinPos: integer;
-  Norm, Hz, Power: Double;
+  Window, Frame, Re, Im, BinDb, RowWeight: TSynthSignal;
+  SampleCount, FrameCount, FramePos, SamplePos, SourcePos, BinPos, RowPos: integer;
+  Norm, Hz, Power, RowHz: Double;
   Band: TCheckBand;
   Wrapped: boolean;
+  RowBin: array of integer;
 begin
+  Result.Image := nil;
+  BinDb := nil;
+  RowBin := nil;
+  RowWeight := nil;
+  if WithImage then
+  begin
+    // np.geomspace(16000, 30, 200), each row as np.interp between two bins.
+    SetLength(RowBin, csSynthSpectrogramRows);
+    SetLength(RowWeight, csSynthSpectrogramRows);
+    for RowPos := 0 to csSynthSpectrogramRows - 1 do
+    begin
+      if RowPos = 0 then RowHz := csSynthSpectrogramTopHz
+      else if RowPos = csSynthSpectrogramRows - 1 then RowHz := csSynthSpectrogramBottomHz
+      else RowHz := Math.Power(10, Log10(csSynthSpectrogramTopHz) + (Log10(csSynthSpectrogramBottomHz) -
+        Log10(csSynthSpectrogramTopHz)) * RowPos / (csSynthSpectrogramRows - 1));
+      Hz := RowHz / (csSynthRate / csFrameSize);
+      RowBin[RowPos] := Min(Trunc(Hz), csFrameSize div 2 - 1);
+      RowWeight[RowPos] := Hz - RowBin[RowPos];
+    end;
+    SetLength(BinDb, csFrameSize div 2 + 1);
+  end;
   SampleCount := Length(Mono);
   FrameCount := Max(1, SampleCount div Hop);
   Wrapped := Loop and (SampleCount > csFrameSize);
@@ -363,6 +426,7 @@ begin
     SetLength(Result.Bands[Band], FrameCount);
   end;
   SetLength(Frame, csFrameSize);
+  if WithImage then SetLength(Result.Image, csSynthSpectrogramRows * FrameCount);
   for FramePos := 0 to FrameCount - 1 do
   begin
     Result.Centres[FramePos] := Int64(FramePos) * Hop + Hop div 2;
@@ -385,7 +449,12 @@ begin
       for Band := Low(TCheckBand) to High(TCheckBand) do
         if (Hz >= csBandLow[Band]) and (Hz < csBandHigh[Band]) then
           Result.Bands[Band][FramePos] := Result.Bands[Band][FramePos] + Power;
+      if WithImage then BinDb[BinPos] := 10 * Log10(Max(Power, 1e-14));
     end;
+    if WithImage then
+      for RowPos := 0 to csSynthSpectrogramRows - 1 do
+        Result.Image[RowPos * FrameCount + FramePos] := BinDb[RowBin[RowPos]] * (1 - RowWeight[RowPos]) +
+          BinDb[RowBin[RowPos] + 1] * RowWeight[RowPos];
   end;
 end;
 
@@ -768,7 +837,7 @@ begin
     else if TaskPos = TaskCount - 2 then
       HasTempo := MeasureTempo(Fft, Mono, Tempo)
     else
-      Frames := MeasureFrames(Fft, Mono, Loop, Hop, nil);
+      Frames := MeasureFrames(Fft, Mono, Loop, Hop, nil, True);
   finally
     SynthFFTRelease(Fft);
   end;
@@ -904,16 +973,15 @@ begin
   Result := Round(Min(csMaxCutDb, Max(2.0, Ceil(Value))));
 end;
 
-{ The score change that moves Track's volume by Change dB in Sections: its "volume" when it covers
-  every section the track plays at one level, else its "sections" (check.py _volume_text, as JSON). }
-function VolumeText(const Score: TSynthScore; const Track: TSynthTrack; const Sections: TStringArray;
-  Change: Double): string;
+{ Playing: the sections of Sections that Track plays; True when they are every section it plays,
+  all at one constant volume, OneLevel (the first case of check.py _volume_text and _volume_ops). }
+function IsOneVolume(const Score: TSynthScore; const Track: TSynthTrack; const Sections: TStringArray;
+  out Playing: TStringArray; out OneLevel: Double): boolean;
 var
-  Playing, Owned: TStringArray;
+  Owned: TStringArray;
   SectionPos, CoveredCount: integer;
-  Level, FirstLevel: Double;
-  OneLevel, AllConstant: boolean;
-  Items: string;
+  Level: Double;
+  IsSame, AllConstant: boolean;
 begin
   Playing := nil;
   for SectionPos := 0 to High(Sections) do
@@ -923,16 +991,29 @@ begin
   CoveredCount := 0;
   for SectionPos := 0 to High(Owned) do
     if IsOneOf(Owned[SectionPos], Playing) then Inc(CoveredCount);
-  OneLevel := True;
+  IsSame := True;
   AllConstant := True;
-  FirstLevel := 0;
+  OneLevel := 0;
   for SectionPos := 0 to High(Owned) do
   begin
     if not PartVolume(Score, Track, Owned[SectionPos], Level) then AllConstant := False
-    else if SectionPos = 0 then FirstLevel := Level
-    else if Level <> FirstLevel then OneLevel := False;
+    else if SectionPos = 0 then OneLevel := Level
+    else if Level <> OneLevel then IsSame := False;
   end;
-  if (CoveredCount = Length(Owned)) and AllConstant and OneLevel and (Length(Owned) > 0) then
+  Result := (CoveredCount = Length(Owned)) and AllConstant and IsSame and (Length(Owned) > 0);
+end;
+
+{ The score change that moves Track's volume by Change dB in Sections: its "volume" when it covers
+  every section the track plays at one level, else its "sections" (check.py _volume_text, as JSON). }
+function VolumeText(const Score: TSynthScore; const Track: TSynthTrack; const Sections: TStringArray;
+  Change: Double): string;
+var
+  Playing: TStringArray;
+  SectionPos: integer;
+  Level, FirstLevel: Double;
+  Items: string;
+begin
+  if IsOneVolume(Score, Track, Sections, Playing, FirstLevel) then
     Exit(Format('`"%s": {"volume": %s}` (now %s)', [Track.Name, SynthShortText(FirstLevel + Change), SynthShortText(FirstLevel)]));
   Items := '';
   for SectionPos := 0 to High(Playing) do
@@ -944,6 +1025,150 @@ begin
       Items := Items + Format('"%s": {"volume": ...}', [Playing[SectionPos]]);
   end;
   Result := Format('`"%s": {"sections": {%s}}` (%s dB)', [Track.Name, Items, ShortSigned(Change)]);
+end;
+
+// No edit (check.py's None in a Fix's edits).
+function NoEdit: TSynthCheckEdit;
+begin
+  Result := Default(TSynthCheckEdit);
+  Result.FixIndex := -1;
+end;
+
+// The edit EditLabel doing Ops (freed here); none when Ops is empty.
+function EditOf(const EditLabel: string; Ops: TJSONArray): TSynthCheckEdit;
+begin
+  Result := NoEdit;
+  try
+    if Ops.Count = 0 then Exit;
+    Result.EditLabel := EditLabel;
+    Result.Ops := SynthCompactJSONText(Ops);
+  finally
+    Ops.Free;
+  end;
+end;
+
+// {"op": "set", "path": Path, "value": Value} (check.py _set; Value is owned by the result).
+function SetOp(const Path: string; Value: TJSONData): TJSONObject;
+begin
+  Result := TJSONObject.Create(['op', 'set', 'path', Path, 'value', Value]);
+end;
+
+{ Adds to Ops the edits VolumeText names (check.py _volume_ops): False, adding nothing, when a
+  volume curve is in the way or Track plays in none of Sections. }
+function VolumeOps(const Score: TSynthScore; const Track: TSynthTrack; const Sections: TStringArray;
+  Change: Double; Ops: TJSONArray): boolean;
+var
+  Playing: TStringArray;
+  SectionPos: integer;
+  Level: Double;
+begin
+  if IsOneVolume(Score, Track, Sections, Playing, Level) then
+  begin
+    Ops.Add(SetOp('tracks.' + Track.Name + '.volume', SynthRoundedJSON(Level + Change, 2)));
+    Exit(True);
+  end;
+  Result := False;
+  if Playing = nil then Exit;
+  for SectionPos := 0 to High(Playing) do
+    if not PartVolume(Score, Track, Playing[SectionPos], Level) then Exit;
+  for SectionPos := 0 to High(Playing) do
+  begin
+    PartVolume(Score, Track, Playing[SectionPos], Level);
+    Ops.Add(SetOp('tracks.' + Track.Name + '.sections.' + Playing[SectionPos] + '.volume', SynthRoundedJSON(Level + Change, 2)));
+  end;
+  Result := True;
+end;
+
+{ The edit moving each of the tracks at TrackPositions by Change dB in Sections, as VolumeText says
+  (check.py _volume_edit); none when one of them has a volume curve there. }
+function VolumeEdit(const Score: TSynthScore; const TrackPositions: array of integer; const Sections: TStringArray;
+  Change: Double): TSynthCheckEdit;
+var
+  Ops: TJSONArray;
+  Names, Where: TStringArray;
+  TrackPos, SectionPos, OpPos: integer;
+  EditLabel: string;
+begin
+  Ops := TJSONArray.Create;
+  Names := nil;
+  for TrackPos := 0 to High(TrackPositions) do
+  begin
+    AddText(Names, Score.Tracks[TrackPositions[TrackPos]].Name);
+    if not VolumeOps(Score, Score.Tracks[TrackPositions[TrackPos]], Sections, Change, Ops) then
+    begin
+      Ops.Free;
+      Exit(NoEdit);
+    end;
+  end;
+  Where := nil;
+  for SectionPos := 0 to High(Sections) do
+    for OpPos := 0 to Ops.Count - 1 do
+      if Pos('.sections.' + Sections[SectionPos] + '.', TJSONObject(Ops[OpPos]).Get('path', '')) > 0 then
+      begin
+        AddText(Where, Sections[SectionPos]);
+        Break;
+      end;
+  if Change > 0 then EditLabel := 'raise ' else EditLabel := 'lower ';
+  EditLabel := EditLabel + Joined(Names, ' and ') + ' by ' + SynthShortText(Abs(Change)) + ' dB';
+  if Where <> nil then EditLabel := EditLabel + ' in the ' + Joined(Where, ' and ');
+  Result := EditOf(EditLabel, Ops);
+end;
+
+// "lowpass" or "highpass" Key at Hz on Track, when no part of it has one (check.py _filter_edit).
+function FilterEdit(const Track: TSynthTrack; const Key: string; Hz: integer; const EditLabel: string): TSynthCheckEdit;
+var
+  PartPos: integer;
+begin
+  for PartPos := 0 to High(Track.Parts) do
+    if ((Key = 'lowpass') and (Length(Track.Parts[PartPos].Lowpass.Points) > 0)) or
+      ((Key = 'highpass') and (Length(Track.Parts[PartPos].Highpass.Points) > 0)) then Exit(NoEdit);
+  Result := EditOf(EditLabel, TJSONArray.Create([SetOp('tracks.' + Track.Name + '.' + Key, TJSONIntegerNumber.Create(Hz))]));
+end;
+
+// The edit of the advice that takes Track out of Band otherwise than by its volume (check.py _alternative_edit).
+function AlternativeEdit(const Track: TSynthTrack; Band: TCheckBand): TSynthCheckEdit;
+var
+  PartPos, Octave: integer;
+begin
+  case Band of
+    cbVoice:
+      if (Track.Instrument.Kind = sikNote) and (Track.Instrument.Octave <> csSynthNoOctave) then
+      begin
+        // The one octave every part plays at, below the top one.
+        if Track.Parts = nil then Exit(NoEdit);
+        Octave := Track.Parts[0].Octave;
+        for PartPos := 1 to High(Track.Parts) do
+          if Track.Parts[PartPos].Octave <> Octave then Exit(NoEdit);
+        if (Octave = csSynthNoOctave) or (Octave >= 8) then Exit(NoEdit);
+        Result := EditOf(Format('move %s an octave up (octave %d)', [Track.Name, Octave + 1]),
+          TJSONArray.Create([SetOp('tracks.' + Track.Name + '.octave', TJSONIntegerNumber.Create(Octave + 1))]));
+      end
+      else if Track.Instrument.Kind = sikPad then
+        Result := FilterEdit(Track, 'lowpass', 1500, Format('darken %s (lowpass 1500 Hz)', [Track.Name]))
+      else
+        Result := FilterEdit(Track, 'lowpass', 2000, Format('lowpass 2000 Hz on %s', [Track.Name]));
+    cbBass:
+      if Track.Instrument.SettingIndex('decay') >= 0 then Result := NoEdit
+      else Result := FilterEdit(Track, 'highpass', 60, Format('highpass 60 Hz on %s', [Track.Name]));
+  else
+    Result := FilterEdit(Track, 'lowpass', 5000, Format('lowpass 5000 Hz on %s', [Track.Name]));
+  end;
+end;
+
+{ Adds the line Text to Advice with the Edits that do it (check.py Fix; an edit without ops is
+  left out). }
+procedure AddFix(var Advice: TCheckAdvice; const Text: string; const Edits: array of TSynthCheckEdit);
+var
+  EditPos: integer;
+begin
+  for EditPos := 0 to High(Edits) do
+    if Edits[EditPos].Ops <> '' then
+    begin
+      SetLength(Advice.Edits, Length(Advice.Edits) + 1);
+      Advice.Edits[High(Advice.Edits)] := Edits[EditPos];
+      Advice.Edits[High(Advice.Edits)].FixIndex := Length(Advice.Fixes);
+    end;
+  AddText(Advice.Fixes, Text);
 end;
 
 // Tracks by their share of Band's power in frames centred in [FirstPos, EndPos), largest first (check.py _top).
@@ -1003,10 +1228,12 @@ begin
 end;
 
 { One line of advice: which tracks hold Band between FirstPos and EndPos and how far to lower them
-  (check.py _lower_tracks). }
+  (check.py _lower_tracks), with its edits: lowering them, and the other way for the first. }
 function LowerTracks(const Score: TSynthScore; Stems: TCheckStems; Band: TCheckBand; ExcessDb: Double;
-  const Sections: TStringArray; const What: string; FirstPos, EndPos: Int64): string;
+  const Sections: TStringArray; const What: string; FirstPos, EndPos: Int64;
+  out LowerEdit, OtherEdit: TSynthCheckEdit): string;
 var
+  Picked: array of integer;
   Top: TTrackShares;
   Found: boolean;
   PickedCount, TopPos: integer;
@@ -1016,6 +1243,8 @@ var
   Octave, PartPos: integer;
   Tone: string;
 begin
+  LowerEdit := NoEdit;
+  OtherEdit := NoEdit;
   Top := TopTracks(Stems, Band, FirstPos, EndPos);
   PickedCount := 0;
   while (PickedCount < Length(Top)) and (Top[PickedCount].Share > 0) do Inc(PickedCount);
@@ -1064,6 +1293,10 @@ begin
     Lowered := Lowered + VolumeText(Score, Score.Tracks[Top[TopPos].TrackPos], Sections, Change);
   end;
   First := Score.Tracks[Top[0].TrackPos];
+  SetLength(Picked, PickedCount);
+  for TopPos := 0 to PickedCount - 1 do Picked[TopPos] := Top[TopPos].TrackPos;
+  LowerEdit := VolumeEdit(Score, Picked, Sections, Change);
+  OtherEdit := AlternativeEdit(First, Band);
   Result := Format('%s %s %% of %s: lower %s; ', [Holders, SynthFixedText(100 * Share, 0), What, Lowered]);
   // Another way than its volume to take the first track out of the band (check.py _alternative).
   case Band of
@@ -1153,7 +1386,7 @@ begin
   Result := Track.Instrument.Kind = sikDrum;
 end;
 
-function SteadyFixes(const Score: TSynthScore; const Rows: array of TSynthCheckSection): TStringArray;
+function SteadyFixes(const Score: TSynthScore; const Rows: array of TSynthCheckSection): TCheckAdvice;
 var
   Loud, RowPos, TrackPos, NamePos: integer;
   QuietNames, Lower, OnlyLoud: TStringArray;
@@ -1163,10 +1396,10 @@ var
   Where, Names: string;
   Change: Double;
 begin
-  Result := nil;
+  Result := Default(TCheckAdvice);
   if Length(Rows) < 2 then
   begin
-    AddText(Result, 'a gentler arrangement or a compressor; Synth does not level music within a piece');
+    AddFix(Result, 'a gentler arrangement or a compressor; Synth does not level music within a piece', []);
     Exit;
   end;
   Loud := 0;
@@ -1211,8 +1444,8 @@ begin
       Where := Where + 'the ' + Lower[NamePos];
     end;
     Change := Round(Min(Diff, Gap) - 3);
-    AddText(Result, Format('`%s` is %s dB quieter in %s than in the %s: %s', [Track.Name, SynthShortText(Diff), Where,
-      Rows[Loud].Name, VolumeText(Score, Track, Lower, Change)]));
+    AddFix(Result, Format('`%s` is %s dB quieter in %s than in the %s: %s', [Track.Name, SynthShortText(Diff), Where,
+      Rows[Loud].Name, VolumeText(Score, Track, Lower, Change)]), [VolumeEdit(Score, [TrackPos], Lower, Change)]);
   end;
   OnlyLoud := nil;
   for TrackPos := 0 to High(Score.Tracks) do
@@ -1225,27 +1458,29 @@ begin
     if Names = '' then AddText(OnlyLoud, '`' + Track.Name + '`');
   end;
   if OnlyLoud <> nil then
-    AddText(Result, Format('the %s adds %s: let one of them play softly in the %s too, or lower them in the %s',
-      [Rows[Loud].Name, Joined(OnlyLoud, ', '), QuietNames[0], Rows[Loud].Name]));
+    AddFix(Result, Format('the %s adds %s: let one of them play softly in the %s too, or lower them in the %s',
+      [Rows[Loud].Name, Joined(OnlyLoud, ', '), QuietNames[0], Rows[Loud].Name]), []);
   if Length(QuietNames) = 1 then Names := 'is' else Names := 'are';
-  AddText(Result, Format('the %s %s up to %s dB under the %s: keep sections within about 4 dB, and move with ' +
+  AddFix(Result, Format('the %s %s up to %s dB under the %s: keep sections within about 4 dB, and move with ' +
     '`"volume": {"from": -6, "to": 0}` ramps rather than jumps', [Joined(QuietNames, ' and '), Names, SynthFixedText(Gap, 1),
-    Rows[Loud].Name]));
+    Rows[Loud].Name]), []);
 end;
 
-function PeakFixes(const Score: TSynthScore; Stems: TCheckStems; Plr: Double): TStringArray;
+function PeakFixes(const Score: TSynthScore; Stems: TCheckStems; Plr: Double): TCheckAdvice;
 var
   TrackPos, Loudest: integer;
   Change: Double;
+  Sections: TStringArray;
 begin
-  Result := nil;
+  Result := Default(TCheckAdvice);
   Loudest := 0;
   for TrackPos := 1 to High(Stems.Peaks) do
     if Stems.Peaks[TrackPos] > Stems.Peaks[Loudest] then Loudest := TrackPos;
   Change := -RoundDb(Plr - csLimitPlrDb + 1);
-  AddText(Result, Format('`%s` (%s) makes the highest peaks: lower %s, or soften its hits (`o` or `?` steps)',
+  Sections := PartSectionNames(Score, Score.Tracks[Loudest]);
+  AddFix(Result, Format('`%s` (%s) makes the highest peaks: lower %s, or soften its hits (`o` or `?` steps)',
     [Score.Tracks[Loudest].Name, Score.Tracks[Loudest].Instrument.Name, VolumeText(Score, Score.Tracks[Loudest],
-    PartSectionNames(Score, Score.Tracks[Loudest]), Change)]));
+    Sections, Change)]), [VolumeEdit(Score, [Loudest], Sections, Change)]);
 end;
 
 function SeamFixes(const Score: TSynthScore; Stems: TCheckStems): TStringArray;
@@ -1261,39 +1496,44 @@ begin
 end;
 
 function VoiceFixes(const Score: TSynthScore; Stems: TCheckStems; const LoudBars: array of integer;
-  const BarVoice: TSynthSignal; Bar: Int64): TStringArray;
+  const BarVoice: TSynthSignal; Bar: Int64): TCheckAdvice;
 var
   Firsts, Lasts: TSynthIndexArray;
   RunPos, BarPos: integer;
   Excess: Double;
+  Advice: string;
+  LowerEdit, OtherEdit: TSynthCheckEdit;
 begin
-  Result := nil;
+  Result := Default(TCheckAdvice);
   BarRuns(LoudBars, Firsts, Lasts);
   for RunPos := 0 to Min(2, High(Firsts)) do
   begin
     Excess := -Infinity;
     for BarPos := Firsts[RunPos] to Lasts[RunPos] do Excess := Max(Excess, BarVoice[BarPos]);
     Excess := Excess - csLimitVoiceBarDb + 0.5;
-    AddText(Result, SpanWords(Firsts[RunPos], Lasts[RunPos]) + ': ' + LowerTracks(Score, Stems, cbVoice, Excess,
-      SectionsOf(Score, Firsts[RunPos], Lasts[RunPos]), 'the voice range there', Firsts[RunPos] * Bar,
-      (Lasts[RunPos] + 1) * Bar));
+    Advice := LowerTracks(Score, Stems, cbVoice, Excess, SectionsOf(Score, Firsts[RunPos], Lasts[RunPos]),
+      'the voice range there', Firsts[RunPos] * Bar, (Lasts[RunPos] + 1) * Bar, LowerEdit, OtherEdit);
+    AddFix(Result, SpanWords(Firsts[RunPos], Lasts[RunPos]) + ': ' + Advice, [LowerEdit, OtherEdit]);
   end;
 end;
 
-function BandFixes(const Score: TSynthScore; Stems: TCheckStems; Band: TCheckBand; ExcessDb: Double): TStringArray;
+function BandFixes(const Score: TSynthScore; Stems: TCheckStems; Band: TCheckBand; ExcessDb: Double): TCheckAdvice;
 var
-  What: string;
+  What, Advice: string;
+  LowerEdit, OtherEdit: TSynthCheckEdit;
 begin
-  Result := nil;
+  Result := Default(TCheckAdvice);
   if (Band = cbHighs) and (Score.Lowpass > 8000) then
-    AddText(Result, Format('the score''s `"master": {"lowpass": %s}` lets highs through that the default 4500 Hz would ' +
-      'soften: remove it or lower it to 6000', [SynthShortText(Score.Lowpass)]));
+    AddFix(Result, Format('the score''s `"master": {"lowpass": %s}` lets highs through that the default 4500 Hz would ' +
+      'soften: remove it or lower it to 6000', [SynthShortText(Score.Lowpass)]), [EditOf('master lowpass down to 6000 Hz',
+      TJSONArray.Create([SetOp('master.lowpass', TJSONIntegerNumber.Create(6000))]))]);
   if Band = cbBass then What := 'the bass' else What := 'the highs';
-  AddText(Result, LowerTracks(Score, Stems, Band, ExcessDb, AllSectionNames(Score), What, 0, AllFrames));
+  Advice := LowerTracks(Score, Stems, Band, ExcessDb, AllSectionNames(Score), What, 0, AllFrames, LowerEdit, OtherEdit);
+  AddFix(Result, Advice, [LowerEdit, OtherEdit]);
 end;
 
 function LiftFixes(const Score: TSynthScore; Stems: TCheckStems; const Name, Before: string;
-  const Spans: array of TSectionSpan; Bar: Int64): TStringArray;
+  const Spans: array of TSectionSpan; Bar: Int64): TCheckAdvice;
 var
   TrackPos, Resting, BestResting, PartPos: integer;
   NowDb, PrevDb, BestPower, TrackPower: Double;
@@ -1330,20 +1570,22 @@ var
   end;
 
 begin
-  Result := nil;
+  Result := Default(TCheckAdvice);
   if Before <> '' then
     for TrackPos := 0 to High(Score.Tracks) do
     begin
       Track := Score.Tracks[TrackPos];
       if Plays(Score, Track, Name) and Plays(Score, Track, Before) and PartVolume(Score, Track, Name, NowDb) and
         PartVolume(Score, Track, Before, PrevDb) and (NowDb < PrevDb) then
-        AddText(Result, Format('`%s` is %s dB quieter in the %s than in the %s: %s', [Track.Name, SynthShortText(PrevDb - NowDb),
-          Name, Before, VolumeText(Score, Track, [Name], PrevDb - NowDb + 2)]));
+        AddFix(Result, Format('`%s` is %s dB quieter in the %s than in the %s: %s', [Track.Name, SynthShortText(PrevDb - NowDb),
+          Name, Before, VolumeText(Score, Track, [Name], PrevDb - NowDb + 2)]), [VolumeEdit(Score, [TrackPos], [Name],
+          PrevDb - NowDb + 2)]);
     end;
   SpanOf(Name, FirstPos, EndPos);
   Main := MainPart(FirstPos, EndPos);
-  if (Main >= 0) and (Result = nil) then
-    AddText(Result, 'raise its main part: ' + VolumeText(Score, Score.Tracks[Main], [Name], 3));
+  if (Main >= 0) and (Result.Fixes = nil) then
+    AddFix(Result, 'raise its main part: ' + VolumeText(Score, Score.Tracks[Main], [Name], 3),
+      [VolumeEdit(Score, [Main], [Name], 3)]);
   // A part that rests in the lift but plays elsewhere: not a transition sound, not one only in builds.
   BestResting := -1;
   BestPower := 0;
@@ -1369,25 +1611,28 @@ begin
     for PartPos := 0 to High(Track.Parts) do
       if not IsOneOf(Score.Sections[Track.Parts[PartPos].SectionIndex].Name, csBuildNames) then
         AddText(Playing, Score.Sections[Track.Parts[PartPos].SectionIndex].Name);
-    AddText(Result, Format('bring in a part there: `%s` (%s) plays in the %s but rests in the %s (its `"rest"` / `"only"`)',
-      [Track.Name, Track.Instrument.Name, Joined(Playing, ' and '), Name]));
+    AddFix(Result, Format('bring in a part there: `%s` (%s) plays in the %s but rests in the %s (its `"rest"` / `"only"`)',
+      [Track.Name, Track.Instrument.Name, Joined(Playing, ' and '), Name]), []);
   end
   else
-    AddText(Result, Format('add a part that plays only there (`"only": ["%s"]`): a bell or soft lead line, an open hat, a clap',
-      [Name]));
+    AddFix(Result, Format('add a part that plays only there (`"only": ["%s"]`): a bell or soft lead line, an open hat, a clap',
+      [Name]), []);
   if Before <> '' then
   begin
     SpanOf(Before, FirstPos, EndPos);
     Main := MainPart(FirstPos, EndPos);
     if Main >= 0 then
-      AddText(Result, Format('or make the %s smaller: %s', [Before, VolumeText(Score, Score.Tracks[Main], [Before], -3)]));
+      AddFix(Result, Format('or make the %s smaller: %s', [Before, VolumeText(Score, Score.Tracks[Main], [Before], -3)]),
+        [VolumeEdit(Score, [Main], [Before], -3)]);
   end;
 end;
 
-function BuildFixes(const Score: TSynthScore; Stems: TCheckStems; const Name: string; FirstPos, EndPos: Int64): TStringArray;
+function BuildFixes(const Score: TSynthScore; Stems: TCheckStems; const Name: string; FirstPos, EndPos: Int64): TCheckAdvice;
 var
-  TrackPos, Riser, RaiseDb: integer;
-  Target: string;
+  TrackPos, Riser, RaiseDb, NewPos: integer;
+  Target, NewName: string;
+  IsHere: boolean;
+  RampEdit, SweepEdit: TSynthCheckEdit;
   Top: TTrackShares;
   Share, BestShare, Under: Double;
   MidPos: Int64;
@@ -1403,7 +1648,7 @@ var
   end;
 
 begin
-  Result := nil;
+  Result := Default(TCheckAdvice);
   Target := '';
   for TrackPos := 0 to High(Score.Tracks) do
     if (Target = '') and (Score.Tracks[TrackPos].Instrument.Kind = sikPad) and Plays(Score, Score.Tracks[TrackPos], Name) then
@@ -1411,9 +1656,20 @@ begin
   for TrackPos := 0 to High(Score.Tracks) do
     if (Target = '') and Plays(Score, Score.Tracks[TrackPos], Name) then Target := Score.Tracks[TrackPos].Name;
   if Target = '' then Target := 'pad';
-  AddText(Result, Format('a volume ramp: `"%s": {"sections": {"%s": {"volume": {"from": -6, "to": 0}}}}`', [Target, Name]));
-  AddText(Result, Format('or open a filter through it: `"%s": {"sections": {"%s": {"lowpass": {"from": 800, "to": 4000}}}}`',
-    [Target, Name]));
+  IsHere := TrackPosOf(Score, Target) >= 0;
+  RampEdit := NoEdit;
+  SweepEdit := NoEdit;
+  if IsHere then
+  begin
+    RampEdit := EditOf(Format('volume ramp on %s through the %s', [Target, Name]), TJSONArray.Create([SetOp('tracks.' + Target +
+      '.sections.' + Name + '.volume', TJSONObject.Create(['from', -6, 'to', 0]))]));
+    SweepEdit := EditOf(Format('filter sweep on %s through the %s', [Target, Name]), TJSONArray.Create([SetOp('tracks.' + Target +
+      '.sections.' + Name + '.lowpass', TJSONObject.Create(['from', 800, 'to', 4000]))]));
+  end;
+  AddFix(Result, Format('a volume ramp: `"%s": {"sections": {"%s": {"volume": {"from": -6, "to": 0}}}}`', [Target, Name]),
+    [RampEdit]);
+  AddFix(Result, Format('or open a filter through it: `"%s": {"sections": {"%s": {"lowpass": {"from": 800, "to": 4000}}}}`',
+    [Target, Name]), [SweepEdit]);
   MidPos := (FirstPos + EndPos) div 2;
   Top := TopTracks(Stems, cbAll, MidPos, EndPos);
   Riser := -1;
@@ -1427,8 +1683,19 @@ begin
       end;
   if Riser < 0 then
   begin
-    AddText(Result, Format('or a riser in its last bars: `"riser": {"instrument": "riser", "only": ["%s"], "steps": ' +
-      '". | . | x | -"}` (at `"volume": 6` or more: at its normal level a riser is felt more than it is measured)', [Name]));
+    // A new track named riser, else riser_2, riser_3, ...
+    NewName := 'riser';
+    NewPos := 2;
+    while (TrackPosOf(Score, NewName) >= 0) and (NewPos < 100) do
+    begin
+      NewName := 'riser_' + IntToStr(NewPos);
+      Inc(NewPos);
+    end;
+    AddFix(Result, Format('or a riser in its last bars: `"riser": {"instrument": "riser", "only": ["%s"], "steps": ' +
+      '". | . | x | -"}` (at `"volume": 6` or more: at its normal level a riser is felt more than it is measured)', [Name]),
+      [EditOf(Format('add a riser (%s) in the %s''s last bars at volume 6', [NewName, Name]), TJSONArray.Create([
+      SetOp('tracks.' + NewName, TJSONObject.Create(['instrument', 'riser', 'only', TJSONArray.Create([Name]),
+      'steps', '. | . | x | -', 'volume', 6]))]))]);
     Exit;
   end;
   Share := BestShare;
@@ -1438,13 +1705,13 @@ begin
     RaiseDb := Min(csMaxCutDb, Ceil(10 * Log10(csRiserShare * (1 - Share) / ((1 - csRiserShare) * Share))));
     Raised := '';
     if RaiseDb >= csMaxCutDb then Raised := ', and still use a ramp or a sweep';
-    AddText(Result, Format('or raise the riser: `%s` sits %s dB under the rest of the %s''s second half, too quiet to make ' +
+    AddFix(Result, Format('or raise the riser: `%s` sits %s dB under the rest of the %s''s second half, too quiet to make ' +
       'it build (at its normal level a riser is a hint): %s%s', [Score.Tracks[Riser].Name, SynthFixedText(Under, 0), Name,
-      VolumeText(Score, Score.Tracks[Riser], [Name], RaiseDb), Raised]));
+      VolumeText(Score, Score.Tracks[Riser], [Name], RaiseDb), Raised]), [VolumeEdit(Score, [Riser], [Name], RaiseDb)]);
   end
   else
-    AddText(Result, Format('the riser `%s` is %s %% of the second half: let it start earlier (more bars held) or rise ' +
-      'higher (`"settings": {"high": 5000}`)', [Score.Tracks[Riser].Name, SynthFixedText(100 * Share, 0)]));
+    AddFix(Result, Format('the riser `%s` is %s %% of the second half: let it start earlier (more bars held) or rise ' +
+      'higher (`"settings": {"high": 5000}`)', [Score.Tracks[Riser].Name, SynthFixedText(100 * Share, 0)]), []);
 end;
 
 // ----- tempo words ----------------------------------------------------------------------------------
@@ -1481,13 +1748,25 @@ end;
 // ----- the check ------------------------------------------------------------------------------------
 
 procedure AddFinding(var Report: TSynthCheckReport; const Topic: string; Level: TSynthCheckLevel; const Text: string;
-  const Fixes: TStringArray);
+  const Advice: TCheckAdvice); overload;
 begin
   SetLength(Report.Findings, Length(Report.Findings) + 1);
   Report.Findings[High(Report.Findings)].Topic := Topic;
   Report.Findings[High(Report.Findings)].Level := Level;
   Report.Findings[High(Report.Findings)].Text := Text;
-  Report.Findings[High(Report.Findings)].Fixes := Fixes;
+  Report.Findings[High(Report.Findings)].Fixes := Advice.Fixes;
+  Report.Findings[High(Report.Findings)].Edits := Advice.Edits;
+end;
+
+// A finding whose advice has no edits.
+procedure AddFinding(var Report: TSynthCheckReport; const Topic: string; Level: TSynthCheckLevel; const Text: string;
+  const Fixes: TStringArray); overload;
+var
+  Advice: TCheckAdvice;
+begin
+  Advice := Default(TCheckAdvice);
+  Advice.Fixes := Fixes;
+  AddFinding(Report, Topic, Level, Text, Advice);
 end;
 
 { Under each chord the pitched track that fits it worst (check.py _chord_fits, its minimum over the
@@ -1621,6 +1900,7 @@ var
   NotePos: integer;
   Scale: TSynthIntegerArray;
   IsStopped: boolean;
+  Advice: TCheckAdvice;
 
   // The finished render is being measured (Fraction of it); False from the caller cancels.
   procedure Checking(Fraction: Double);
@@ -1795,6 +2075,10 @@ begin
       end;
       if IsStopped then raise ESynthRenderCancelled.Create('The check was cancelled.');
       Frames := Analysis.Frames;
+      Result.Spectrogram.Rows := csSynthSpectrogramRows;
+      Result.Spectrogram.Columns := Length(Frames.Centres);
+      Result.Spectrogram.Hop := Stems.Hop;
+      Result.Spectrogram.Db := Frames.Image;
       Total := BandSum(Frames, cbAll);
       if Total = 0 then Total := 1e-30;
       // Loudness, steadiness, peaks.
@@ -2106,11 +2390,11 @@ begin
             (Result.Sections[PeakPos].BrightDb >= Row.BrightDb) then
           begin
             Lifted := Result.Findings[High(Result.Findings)].Level = sclOk;
-            if Lifted then Fixes := LiftFixes(Measured, Stems, Row.Name, Result.Sections[PeakPos].Name, Spans, Bar)
-            else Fixes := nil;
+            if Lifted then Advice := LiftFixes(Measured, Stems, Row.Name, Result.Sections[PeakPos].Name, Spans, Bar)
+            else Advice := Default(TCheckAdvice);
             AddFinding(Result, 'sections', sclNote, Format('the %s is %s dB quieter than the %s before it, and no brighter: it ' +
               'may not feel like the high point', [Row.Name, SynthFixedText(Result.Sections[PeakPos].Lufs - Row.Lufs, 1),
-              Result.Sections[PeakPos].Name]), Fixes);
+              Result.Sections[PeakPos].Name]), Advice);
           end;
         end;
         if IsOneOf(Row.Name, csBuildNames) and Row.HasHalves then
