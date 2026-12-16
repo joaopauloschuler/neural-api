@@ -8718,12 +8718,33 @@ slot); C13 is not built unless he says so.
       and should be carried into the extended record.
       Not checked: the page side; a 429 under real load; the bytes per
       weight of `classifier.nn` (the 5,000,000 limit assumes about 13).
-- [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
+- [x] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
       stack of layer cards with settings, drag (plain HTML5, no library)
       and up/down/remove buttons, output size and weight count from
       C10's route on every change, starting stacks, the fixed first and
       last cards, "Next: train" disabled with the first error as its
       reason.
+      Done (2026-12-16): `client/js/classifiers-network.js`, route
+      `#classifiers/network/<dataset id>`; words in `webui/DESIGN.md` ("Step
+      2 \"Network\""), code in `webui/docs/CLIENT.md`. Page only, no server
+      change. Buttons only, no drag (Move up / Move down work with mouse,
+      finger and keyboard; a drag in a long page on a phone starts by
+      mistake). Step numbers unchanged (step 2 was already in the row);
+      `#classifiers/train/<id>` still opens step 3; "Train with it" and step
+      1's saved button ("Next: network") now lead to step 2. A failed check
+      shows "-" on every card, its sentence and "Check again". Notes for C12:
+      - The trained model's page does not say which network it was trained
+        with: the `classifier` detail of `GET /api/checkpoints/<id>`
+        (`ReadTrainedClassifierFacts`) has no `network`. C12 extends the
+        record: add `network` {`kind`, layer count} there, and the Classify
+        view and the Trained models list can show it with
+        `webui.classifierNetwork.networkWords(network)`.
+      - "Train more" keeps the saved network: step 3 must not send
+        `requestLayers()` then, and the network line should name the
+        model's network instead of step 2's choice (no "Change the network").
+      - The classes card shows the server's output "2 × 1 × 1" (the
+        softmax's `SizeX` is the class count); it reads as a size, which it
+        is.
 - [ ] C12 Continue training a trained model, server and client. Server:
       a training job may start from a trained model on a dataset with the
       same categories (`InitialEpoch` continues the learning rate

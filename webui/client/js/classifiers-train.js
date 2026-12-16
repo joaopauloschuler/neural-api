@@ -1,7 +1,8 @@
 /*
  * classifiers-train.js -- step 3 "Train" of the Classifiers screen
  * (#classifiers/train/<dataset id>[/<job id>]): the training settings of
- * GET /api/classifier-training, POST /api/classifier-training, then the job
+ * GET /api/classifier-training, POST /api/classifier-training with the network of step 2
+ * (webui.classifierNetwork), then the job
  * (webui.watchJob) with its epoch table and chart; and the Trainings list of
  * the lists view (jobs of kind "training" from webui.jobs). classifiers.js
  * picks the view and calls open / close. See docs/CLIENT.md "Classifiers".
@@ -222,6 +223,10 @@
         body[fieldInfo.key] = value;
       }
     });
+    var layers = webui.classifierNetwork.requestLayers();
+    if (layers) {
+      body.layers = layers;
+    }
     return body;
   }
 
@@ -287,6 +292,9 @@
     var result = job.result || {};
     var settings = result.settings;
     var items = ['Model ' + parts().quoted(result.name || job.title)];
+    if (result.network) {
+      items.push(webui.classifierNetwork.networkWords(result.network));
+    }
     if (settings) {
       var optimizer = optimizerOf(settings.optimizer);
       items.push((optimizer ? optimizer.name : settings.optimizer) + ', learning rate ' +
@@ -673,12 +681,26 @@
     var job = tracked && tracked.job;
     var snapshot = job ? sentForms[job.id] || (job.result && job.result.settings && info ? snapshotOfSettings(job)
       : null) : null;
-    if (snapshot) {
-      writeForm(snapshot, snapshot.name);
-      formDatasetId = view.datasetId;
-    }
-    isFormFocusWanted = true;
-    window.location.hash = parts().trainHash(view.datasetId);
+    var datasetId = view.datasetId;
+    var taken = job && job.result ? webui.classifierNetwork.takeNetwork(job.result.network) : Promise.resolve(true);
+    taken.then(function () {
+      return '';
+    }, function (error) {
+      return error.message;
+    }).then(function (networkProblem) {
+      if (!view || view.datasetId !== datasetId) {
+        return;
+      }
+      if (snapshot) {
+        writeForm(snapshot, snapshot.name);
+        formDatasetId = datasetId;
+      }
+      isFormFocusWanted = true;
+      window.location.hash = parts().trainHash(datasetId);
+      if (networkProblem) {
+        showStartError('The network was not changed.', networkProblem);
+      }
+    });
   }
 
   // ---------------------------------------------------------------- open / close
@@ -704,6 +726,9 @@
     }
     applyLimits();
     validate();
+    var networkText = webui.classifierNetwork.choiceWords();
+    webui.setTextIfChanged(byId('classifiers-train-network'), 'Network: ' + networkText + '.');
+    byId('classifiers-train-network-link').setAttribute('href', parts().networkHash(dataset.id));
     setState('ready');
     if (isFormFocusWanted) {
       isFormFocusWanted = false;
@@ -747,9 +772,10 @@
     if (shownJob) {
       attach(datasetId, jobId, shownJob.job, shownJob.hasFocus);
     }
+    // The network line waits until the kept network is checked against the server's layer kinds.
     Promise.all([loadInfo(), datasetAnswer.catch(function (error) {
       return { error: error };
-    })]).then(function (answers) {
+    }), webui.classifierNetwork.ready()]).then(function (answers) {
       if (serial !== openSerial) {
         return;
       }

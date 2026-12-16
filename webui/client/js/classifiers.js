@@ -5,7 +5,8 @@
  * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
  * sent one at a time into a new dataset, then finished by the server. The other source of
  * step 1, a dataset from Hugging Face, is classifiers-hub.js. The routes
- * pick the view; step 3 "Train" and the Trainings list are classifiers-train.js,
+ * pick the view; step 2 "Network" is classifiers-network.js, step 3 "Train" and the Trainings list
+ * classifiers-train.js,
  * the Classify view and the Trained models list classifiers-classify.js.
  * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
  */
@@ -17,6 +18,7 @@
   var imageChoice = webui.imageChoice;
 
   var NEW_ROUTE = 'new';
+  var NETWORK_ROUTE = 'network';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
   // #classifiers/new/download/<job id>: step 1 showing a download from Hugging Face.
@@ -610,7 +612,7 @@
   // before the server's left-out classes; refused, the pictures not taken; againLabel, the button's.
   function showSaved(dataset, leftOut, refused, againLabel) {
     webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
-    byId('classifiers-saved-train').setAttribute('href', trainHash(dataset.id));
+    byId('classifiers-saved-train').setAttribute('href', networkHash(dataset.id));
     webui.setTextIfChanged(byId('classifiers-again'), againLabel);
     fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
       return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
@@ -858,7 +860,7 @@
     // A dataset that is not ready has its state sentence instead (it cannot be used).
     var trainLink = row.querySelector('[data-action="train"]');
     trainLink.hidden = dataset.state !== 'ready';
-    trainLink.setAttribute('href', trainHash(dataset.id));
+    trainLink.setAttribute('href', networkHash(dataset.id));
     var button = row.querySelector('[data-action="delete"]');
     var reason = webui.field(row, 'delete-reason');
     reason.id = 'classifiers-dataset-' + dataset.id + '-delete-reason';
@@ -971,11 +973,14 @@
     }
   }
 
-  // The view of a route: 'lists', 'new' (step 1), 'train' (step 3, #classifiers/train/<dataset id>[/<job id>])
-  // or 'classify' (#classifiers/classify[/<model id>]).
+  // The view of a route: 'lists', 'new' (step 1), 'network' (step 2, #classifiers/network/<dataset id>),
+  // 'train' (step 3, #classifiers/train/<dataset id>[/<job id>]) or 'classify' (#classifiers/classify[/<model id>]).
   function routeView(subPath) {
     if (subPath[0] === NEW_ROUTE) {
       return 'new';
+    }
+    if (routeId(subPath, NETWORK_ROUTE)) {
+      return 'network';
     }
     if (subPath[0] === CLASSIFY_ROUTE && (!subPath[1] || routeId(subPath, CLASSIFY_ROUTE))) {
       return 'classify';
@@ -990,26 +995,36 @@
     if (!byId('screen-classify').hidden) {
       return 'classify';
     }
+    if (!byId('classifiers-network').hidden) {
+      return 'network';
+    }
     return byId('classifiers-train').hidden ? 'lists' : 'train';
   }
 
-  var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier', train: 'Train a new classifier',
-    classify: 'Classify pictures' };
+  var VIEW_HEADINGS = { lists: 'Train Image Classifiers', new: 'Train a new classifier',
+    network: 'Train a new classifier', train: 'Train a new classifier', classify: 'Classify pictures' };
 
   function applyRoute(subPath, isScreenChange) {
     var view = routeView(subPath);
     var isNew = view === 'new';
-    var isStep = isNew || view === 'train';
+    var isStep = isNew || view === 'network' || view === 'train';
     var wasView = shownView();
     byId('classifiers-lists').hidden = view !== 'lists';
     byId('classifiers-steps').hidden = !isStep;
     byId('classifiers-new').hidden = !isNew;
+    byId('classifiers-network').hidden = view !== 'network';
     byId('classifiers-train').hidden = view !== 'train';
     byId('classifiers-new-link').hidden = view !== 'lists';
     byId('classifiers-back-link').hidden = view === 'lists';
     markStep(byId('classifiers-step-pictures'), isNew);
+    markStep(byId('classifiers-step-network'), view === 'network');
     markStep(byId('classifiers-step-train'), view === 'train');
     webui.setTextIfChanged(byId('classifiers-heading'), VIEW_HEADINGS[view]);
+    if (view === 'network') {
+      webui.classifierNetwork.open(routeId(subPath, NETWORK_ROUTE));
+    } else {
+      webui.classifierNetwork.close();
+    }
     if (view === 'train') {
       webui.classifierTraining.open(routeId(subPath, TRAIN_ROUTE), subPath[2] || '');
     } else {
@@ -1037,7 +1052,7 @@
     if (view !== wasView && !isScreenChange) {
       byId('classifiers-heading').focus({ preventScroll: true });
     }
-    if (view !== 'train') {
+    if (view !== 'train' && view !== 'network') {
       refreshList();
     }
   }
@@ -1052,6 +1067,10 @@
 
   function trainHash(datasetId) {
     return '#classifiers/' + TRAIN_ROUTE + '/' + encodeURIComponent(datasetId);
+  }
+
+  function networkHash(datasetId) {
+    return '#classifiers/' + NETWORK_ROUTE + '/' + encodeURIComponent(datasetId);
   }
 
   function isTakingDrops() {
@@ -1171,6 +1190,7 @@
         applyRoute(event.detail.subPath, event.detail.isScreenChange);
       } else {
         webui.classifierTraining.close();
+        webui.classifierNetwork.close();
         webui.classifyView.close(false);
         webui.classifierHub.close();
       }
@@ -1198,6 +1218,7 @@
     failureText: failureText,
     datasetPath: datasetPath,
     trainHash: trainHash,
+    networkHash: networkHash,
     refreshList: refreshList,
     fillRows: fillRows,
     setStep: setStep,

@@ -2836,7 +2836,7 @@ h3[tabindex="-1"]:focus {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem 1.5rem;
-  margin: 0 0 0.25rem;
+  margin: 0 0 1.25rem;
   padding: 0;
   list-style: none;
   color: var(--bs-secondary-color);
@@ -2863,10 +2863,6 @@ h3[tabindex="-1"]:focus {
   border-color: var(--bs-primary);
   background: var(--bs-primary-bg-subtle);
   color: var(--bs-primary-text-emphasis);
-}
-
-.classifiers-steps-note {
-  margin: 0 0 1.25rem;
 }
 
 .classifiers-found {
@@ -2896,7 +2892,7 @@ h3[tabindex="-1"]:focus {
   font-weight: 500;
 }
 
-/* Step 1's sources: two cards side by side, stacked on a phone. */
+/* Step 1's sources and step 2's network choice: two cards side by side, stacked on a phone. */
 .classifiers-source {
   margin-bottom: 1rem;
 }
@@ -2906,14 +2902,14 @@ h3[tabindex="-1"]:focus {
   font-size: 1rem;
 }
 
-.classifiers-source-cards {
+.classifiers-choice-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
   gap: 0.5rem;
   max-width: 40rem;
 }
 
-.classifiers-source-card {
+.classifiers-choice-card {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 0 0.6rem;
@@ -2922,17 +2918,17 @@ h3[tabindex="-1"]:focus {
   white-space: normal;
 }
 
-.classifiers-source-card .icon {
+.classifiers-choice-card .icon {
   grid-row: span 2;
   width: 1.4rem;
   height: 1.4rem;
 }
 
-.classifiers-source-name {
+.classifiers-choice-name {
   font-weight: 600;
 }
 
-.classifiers-source-text {
+.classifiers-choice-text {
   font-size: 0.85rem;
   opacity: 0.85;
 }
@@ -2981,9 +2977,178 @@ h3[tabindex="-1"]:focus {
   display: none;
 }
 
-/* Step 2 has no view yet: a plain step with a dashed number, which cannot be reached. */
-.classifiers-step-later > .classifiers-step-number {
-  border-style: dashed;
+/* Step 2 "Network" (classifiers-network.js): the palette beside the stack of layer cards; below
+   992 px under the stack, where a new layer appears. */
+.classifiers-network {
+  max-width: 64rem;
+}
+
+.network-starts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.network-start-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.network-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+}
+
+@media (max-width: 991.98px) {
+  .network-palette {
+    order: 1;
+  }
+}
+
+@media (min-width: 992px) {
+  .network-layout {
+    grid-template-columns: 18rem minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+.network-kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem;
+}
+
+.network-kind {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 0.5rem;
+  align-items: start;
+  text-align: left;
+  white-space: normal;
+}
+
+.network-kind .icon {
+  grid-row: span 2;
+  margin-top: 0.2rem;
+}
+
+.network-kind-name {
+  font-weight: 600;
+}
+
+.network-kind-text {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.network-stack {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.network-card {
+  margin-bottom: 0.5rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: 0.5rem;
+  background: var(--bs-body-bg);
+}
+
+/* The picture and the classes: the fixed first and last cards. */
+.network-card[data-fixed] {
+  background: var(--bs-tertiary-bg);
+}
+
+.network-card[data-error] {
+  border-color: var(--bs-danger-text-emphasis);
+  border-width: 2px;
+}
+
+.network-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+}
+
+.network-card-name {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.network-card-number {
+  color: var(--bs-secondary-color);
+  font-weight: 400;
+}
+
+.network-card-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  margin: 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--bs-secondary-color);
+}
+
+.network-card-figures > span:first-child {
+  color: var(--bs-emphasis-color);
+}
+
+/* A setting is being typed: the figures are those of the stack before it, until the check answers. */
+.network-stack[data-pending] .network-card-figures {
+  opacity: 0.5;
+}
+
+.network-card-note,
+.network-card-error {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+}
+
+.network-card-note {
+  color: var(--bs-secondary-color);
+}
+
+.network-card-error {
+  color: var(--bs-danger-text-emphasis);
+}
+
+.network-card-note:empty,
+.network-card-error:empty,
+.network-card-settings:empty {
+  display: none;
+}
+
+.network-card-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.5rem;
+}
+
+.network-setting .form-label {
+  margin-bottom: 0.15rem;
+  font-size: 0.8rem;
+}
+
+.network-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.35rem;
+}
+
+.network-total {
+  margin: 0.75rem 0;
+  font-weight: 600;
 }
 
 .classifiers-train-form {

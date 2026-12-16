@@ -777,10 +777,12 @@ settings writes the language and selects the model when it is on disk;
 
 `client/js/classifiers.js` ([`DESIGN.md`](../DESIGN.md) "Classifiers") runs
 `#classifiers` (the lists) and `#classifiers/new` (step 1 "Pictures"), and
-picks the view on `webui:route`; `client/js/classifiers-train.js` (loaded
+picks the view on `webui:route`; `client/js/classifiers-network.js` runs step 2
+"Network" (`#classifiers/network/<dataset id>`, `webui.classifierNetwork.open(datasetId)`
+/ `.close()`); `client/js/classifiers-train.js` (loaded
 last) runs step 3 "Train" (`#classifiers/train/<dataset id>[/<job id>]`) and
 the Trainings list. `classifiers.js` gives it `webui.classifiers` (`count`,
-`quoted`, `failureText`, `datasetPath`, `trainHash`, `refreshList`,
+`quoted`, `failureText`, `datasetPath`, `trainHash`, `networkHash`, `refreshList`,
 `isListsShown`) and calls `webui.classifierTraining.open(datasetId, jobId)` /
 `.close()` (also when another screen shows). Neither is a task screen
 (`taskscreen.js` needs a model to load and an output to show; a training has
@@ -798,6 +800,33 @@ neither): step 3 uses `webui.watchJob` directly.
 | Trainings list | `webui.jobs.subscribe`: rows by job id of kind `training` (store order for waiting and running, then ended by `finished_ms`), updated in place and placed with `webui.placeRows` (moved from `checkpoints-screen.js` to `webui.js` and shared), so a focused button keeps the focus. A change of a training's state reads the Datasets list again while it shows. Stop / Remove from the queue: `webui.jobs.cancel`; a failure goes to `#classifiers-trainings-error` |
 | Sources | `#classifiers-source-folder` / `-hub` (radio buttons as cards): `chooseSource(name)` checks the radio, keeps the name in `localStorage` (`webui.classifiers.source`, read at start) and sets the state `empty` / `chosen` (folder) or `hub`, except while reading, sending, downloading or saved. `clearFolder` goes back to the source's own idle state (`IDLE_STATES`). A folder drop is taken in `hub` too and switches to the folder card |
 | A cut send | A `webui:route` away from `#classifiers/new` during a send ends it and deletes the dataset; during the finish the send goes on and its outcome goes to `#classifiers-lists-note`. `pagehide` sends the `DELETE` with `keepalive` (not during the finish). Nothing is kept for the next load: what a reload leaves is the list's "Not finished" row, which the server removes after an hour |
+
+`client/js/classifiers-network.js` (loaded after `classifiers-hub.js`, before
+`classifiers-train.js`) runs step 2. It keeps the choice in module state
+(`mode` `ready_made` / `own`, `layers` = `[{kind, values: {setting: box text}, uid,
+card}]`) and gives step 3 `webui.classifierNetwork.requestLayers()` (null for
+the ready-made network), `choiceWords()` and `networkWords(network)` ("the
+ready-made network", "your own network of 6 layers", also for a job's
+`result.network`), `takeNetwork(network)` ("Train again") and `ready()`.
+
+| Part | Does |
+| --- | --- |
+| Vocabulary | `GET /api/networks` once at start (again after `webui:server-restart`, at the next open). Kinds, setting captions, ranges, defaults, choices, `limits.layers_max`, `input` and `starting_stacks` come only from it; the page holds no range. `default_rule` / `max_rule` ("size div 2", "size - 1") are read by `ruleValue` (a setting name, `-` or `div`, a whole number; any other rule gives no placeholder and the plain `max`) for the padding's grey default and tooltip. `KIND_TEXTS` (the palette's one line per kind) and `CHOICE_WORDS` are the page's words; a kind without a line shows its name alone |
+| Cards | `tpl-network-layer` (also the two fixed cards, without settings and actions), `tpl-network-setting`, `tpl-network-kind`. A layer's card is made once (`layer.card`) and placed with `webui.placeRows`, so a focused box or button keeps the focus through a move; ids `classifiers-network-<uid>-<setting>`. Typing changes `layer.values` and re-renders only that card's placeholders (`renderHints`); a `<select>` is read on `change` only (it fires `input` first) |
+| Check | `scheduleCheck(delayMs)`: `check.serial` grows on every change; `delayMs` 0 for an add, move, removal, starting stack, list choice or mode change (the old answer is dropped), `TYPING_DELAY_MS` 300 for a box (the old answer stays, `data-pending` on the stack dims it). `sendCheck` posts `{layers: layers.map(layerRequest), dataset}`; an answer or failure whose serial is not the latest is ignored; 429 `network_check_busy` is asked again 3 times, 1 s apart; 404 `dataset_not_found` shows the view's `unusable` state. `layerRequest` leaves an empty box out (its default) and sends a number text as a number, any other text as text, so the server's `setting_invalid` sentence names it. `renderFigures` maps `answer.layers[].position` to the card at that place (0 the picture, n + 1 the classes), "-" where none; `error.position` marks its card (`data-error`) |
+| Next | `webui.setDisabledReason(next, 'network', nextReason())`: '' for "Ready-made"; else the failure, "Checking the network…" while the latest check has not answered, the answer's `error.message` |
+| Kept | `localStorage` `webui.classifiers.network` = `{mode, layers: [{kind, values}]}`, written on every change. `readKept` checks the types (mode one of the two, layers an array of objects with a string kind and string values of at most 40 characters) at start, and again with the vocabulary (each kind and setting listed by the server, a list choice one of its `choices` as text, at most `layers_max` layers) when it arrives: a value that fails is replaced by `{mode: "ready_made", layers: []}` with a console warning. The listeners are wired before the first restore |
+| Starting stacks and "Train again" | `valuesOf(serverLayer)`: every listed setting as text, a whole-number value equal to its default (by the rule for the padding) as an empty box, so the padding of a kept stack still follows its filter size. `takeNetwork(result.network)` (a promise) waits for `loadVocabulary()`: `own` with layers of known kinds becomes the stack, after `webui.confirm` when the mode is "My own" and the stack is non-empty and differs (`isSameStack`: every setting written out, an absent one as its default); `ready_made` sets the mode only (the last own stack stays for the next "My own"); it rejects with a sentence when the kinds cannot be read |
+
+Step 3 (`classifiers-train.js`) adds `layers` to its request when
+`requestLayers()` gives a list, waits in `open` for `webui.classifierNetwork.ready()`
+(the kept value checked against the kinds, or their read failed), then writes `choiceWords()` into
+`#classifiers-train-network` and the step 2 address into "Change the network"
+in `prepareForm`, names `result.network` in the settings line, and in `trainAgain`
+waits for `takeNetwork(job.result.network)` before it writes the form and changes the address (a
+rejection shows "The network was not changed." and its sentence). A refusal of the list at
+Start (`layer_invalid`, `picture_too_small`, ...) names no box: it shows as
+"The training did not start." with the server's sentence.
 
 `client/js/classifiers-hub.js` (loaded after `classifiers.js`) runs the Hugging
 Face source. `classifiers.js` calls `webui.classifierHub.open(jobId)` whenever

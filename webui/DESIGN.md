@@ -879,16 +879,16 @@ the link leads to both training and classifying); the screen title and
 the Home tile say "Train Image Classifiers" (the owner's wording).
 The server parts are "Datasets" and "Classifier training" in
 [`docs/API.md`](docs/API.md#datasets). The screen holds the Datasets and
-Trainings lists, step 1 "Pictures", step 3 "Train", the Classify view and,
+Trainings lists, step 1 "Pictures", step 2 "Network", step 3 "Train", the Classify view and,
 below the Trainings list, the Trained models list. The page never says
 "job": a training job is "a training" ("Trainings").
 
 Three views, chosen by the route: `#classifiers` the lists,
 `#classifiers/new` step 1, `#classifiers/new/download/<job id>` step 1 showing that download
-from Hugging Face, `#classifiers/train/<dataset id>` step 3 and
+from Hugging Face, `#classifiers/network/<dataset id>` step 2, `#classifiers/train/<dataset id>` step 3 and
 `#classifiers/train/<dataset id>/<job id>` step 3 showing that training,
 `#classifiers/classify/<model id>` the Classify view of that model
-(`#classifiers-lists`, `#classifiers-new`, `#classifiers-train`,
+(`#classifiers-lists`, `#classifiers-new`, `#classifiers-network`, `#classifiers-train`,
 `#screen-classify`; the others `hidden`; `#classifiers/classify` alone goes
 on to the model used last). Moving between views puts the focus on the `h1`; reload, Back and
 Forward show the view of the address.
@@ -911,7 +911,7 @@ before the end, so it cannot be used. Delete it now, or leave it: the program
 deletes it by itself an hour after its last picture." / the server's broken
 sentence "This dataset could not be finished,
 so it cannot be used. Delete it, then send the pictures again."), and
-`data-action="train"` "Train with it" (a link to `#classifiers/train/<id>`,
+`data-action="train"` "Train with it" (a link to step 2, `#classifiers/network/<id>`,
 only for a ready dataset: the others have their state sentence) and
 `data-action="delete"` "Delete" (each followed by the dataset's name, visually
 hidden).
@@ -922,17 +922,17 @@ training uses the dataset (`in_use`, from C3 on) Delete is disabled with "A
 training that is running or waiting uses this dataset."; while its request
 runs, with "Deleting this dataset…"
 
-**The step row** (`#classifiers-steps`, on both step views): "1 Pictures · 2
+**The step row** (`#classifiers-steps`, on the three step views): "1 Pictures · 2
 Network · 3 Train", an `ol` whose current step has `aria-current="step"`
-(`#classifiers-step-pictures`, `#classifiers-step-train`); no step is a link.
-Step 2 does not exist yet: a dashed number and the visually hidden words "(not
-available yet)", and under the row "Step 2, a network of your own, comes in a
-later version of this program. Until then the program trains its ready-made
-network, so step 1 leads straight to step 3."
+(`#classifiers-step-pictures`, `#classifiers-step-network`,
+`#classifiers-step-train`); no step is a link. The numbers did not change when
+step 2 came (C11): the row always showed it, then as "not available yet", and
+step 3 keeps its address `#classifiers/train/<dataset id>`, so an address kept
+from before still opens step 3 (with the network kept for the next load, below).
 
 **Step 1 "Pictures"** (`#classifiers-new`). Above the rest, while the state is
 `empty`, `chosen` or `hub`, the source cards (`.classifiers-source`, radio
-buttons drawn as two cards side by side, stacked below about 470 px): "A folder of yours" ("One folder
+buttons drawn as two cards side by side (`.classifiers-choice-card`, as step 2's network choice), stacked below about 470 px): "A folder of yours" ("One folder
 inside it for each class", `#classifiers-source-folder`) and "A dataset from
 Hugging Face" ("A public picture dataset with a class column",
 `#classifiers-source-hub`). The choice is kept for the next load
@@ -951,7 +951,7 @@ while the Hugging Face card is chosen is read and switches the card.
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
 | `hub` | The Hugging Face source (below): the look-up form, and the dataset's facts once looked up |
 | `downloading` | The download from Hugging Face (below): its title, progress and Stop |
-| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Train with these pictures" (to step 3 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" ("Download another dataset" after a download) |
+| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Next: network" (to step 2 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" ("Download another dataset" after a download) |
 
 The folder rules, all in the page: each sub-folder of the chosen folder is a
 class named after it; a picture is a file whose name ends in .png, .jpg,
@@ -1072,6 +1072,54 @@ folder; Activity shows its progress meanwhile.' The address, the
 facts of the last look-up and the boxes are kept for the next load
 (`localStorage` `webui.classifiers.hub`).
 
+**Step 2 "Network"** (`#classifiers-network`, `classifiers-network.js`; the
+server's routes are "Networks built by hand" in [`docs/API.md`](docs/API.md)).
+States `loading` ("Reading the dataset…"), `unusable` (the sentences of step 3
+for a missing or unfinished dataset, and "The layer kinds could not be read: "
+with the server's sentence) and `ready`: the header as step 3's ('Dataset
+"shapes"', "2 classes · 8 pictures for training · 2 held out"), then the
+choice "The network to train", two cards as step 1's sources, easiest first:
+"Ready-made" ("The program's network; nothing to set", `#classifiers-network-ready-made`,
+selected by default) and "My own" ("Stack the layers yourself",
+`#classifiers-network-own`). With "Ready-made" the step is one note ("The network
+this program trains when you do not build one: 11 layers made for 64 × 64
+pictures. Press "Next: train" to use it."; 11 and 64 from `GET /api/networks`)
+and `#classifiers-network-next` "Next: train", enabled: a user who wants no
+network design presses Next and nothing else changes for them.
+
+"My own" shows:
+
+| Element | Shows / does |
+| --- | --- |
+| `#classifiers-network-starts` "Start from" | One button per starting stack of the server, with its name: "Ready-made network", "Small network", "Empty". It replaces the stack; when the stack has layers it asks first ("Replace your layers?", 'The 5 layers of your network are replaced by the 4 layers of "Small network".', "Replace" / "Keep"). Announced: 'Started from "Small network": 4 layers.' "My own" chosen the first time starts empty |
+| `#classifiers-network-kinds` "Add a layer" | The palette: one button per kind the server lists, its name ("Convolution", "Max pool", "Average pool", "Normalisation", "Dropout", "Fully connected") and one line of what it does ("Looks for small patterns, such as edges and spots, all over the picture.", "Makes the picture smaller, keeping the strongest value of each patch.", "... keeping the average of each patch.", "Keeps the numbers in a steady range, which steadies training.", "Turns off a share of the values at random while training, so the network does not learn the pictures by heart.", "Joins every value to each of its units; used near the end."). A press appends the layer before the classes card ("Added a convolution as layer 5."; the focus stays on the button, so several can be added). At the server's `layers_max` every button is disabled with "The network has 32 layers, the most this program builds. Remove a layer to add another." Beside the stack from 992 px, under it below (where a new layer appears) |
+| `#classifiers-network-stack` "Your network" | Cards in order: the fixed first card "Picture" ("Every picture enters as 64 × 64 pixels with 3 colour values each. This card is always first."), the user's layers ("1. Convolution", ...), the fixed last card "Classes" ("One output per class (2 classes): how sure the network is of each. This card is always last."). Each card shows, beside its name, "Output 32 × 32 × 16" and "4,640 weights" as the server's check answers them (width × height × depth; weights are the numbers training learns; no conversion to bytes). A layer card has its settings (a box per whole-number setting, a list per choice; labels from the server's captions: "Number of filters", "Filter size", "Stride", "Padding", "Activation", "Pool size", "Method", "Dropout percentage", "Number of units"; choices "ReLU", "linear", "whole layer", "per channel", "50%", the default marked "(default)"), and "Move up", "Move down", "Remove" (each followed by "layer 3, convolution", visually hidden). An empty box uses the default, shown in grey (the padding's grey default follows the filter size by the server's `default_rule`); the box's tooltip gives the range ("A whole number from 0 to 2; empty for the default", the padding's upper end by `max_rule`). The first layer has no "Move up" and the last no "Move down" (hidden, not disabled). After a move the focus stays on the moved card's button (the other one when it is gone), after Remove on the next card's Remove (else the previous one's, else "Add a layer"); each is announced |
+| `#classifiers-network-total` | "Total: 6 layers, 21,424 weights"; "- weights" while the network has an error or is not checked |
+| `#classifiers-network-check-error` | `role="alert"`, when a check request failed (lost contact, a refusal of the request): the sentence and "Check again". Every card then shows "-": the page does not keep figures it cannot vouch for. A check answering that the dataset is gone (404) shows the `unusable` state "There is no such dataset; it may have been deleted." instead |
+| `#classifiers-network-next` "Next: train" | To step 3 of the dataset. With "My own" disabled, with the reason, while the check of the stack shown has not answered ("Checking the network…"), when it failed ("The network could not be checked. " and the sentence), and when the server found an error (its sentence, as 'Layer 7 (max pool): the picture reaching it is 2 x 2, smaller than its size 8, so it would not do its work. Remove it, ...') |
+
+The check: after every change the page asks `POST /api/networks/check` with the
+stack and the dataset (for its class count): at once after an add, a move, a
+removal, a starting stack or a list choice; 300 ms after the last key in a
+box. An answer older than the latest request is ignored. While a box is being
+typed the figures of the stack before it stay, dimmed (they are old); after
+an add, move or removal every card shows "-" until the answer (the old
+figures belong to other positions). The answer's first error marks its card
+(a 2-pixel red border and the sentence under the settings); the cards after
+it show "-". An error of the whole list (`position` null, as "The network has
+33 layers; ...") marks no card and is Next's reason. A box's text is sent as
+typed (a number as a number), so the server's sentence says what is wrong
+with it ("... must be a whole number from 1 to 512.").
+
+Drag-and-drop is not offered: "Move up" and "Move down" do the same with a
+mouse, a finger and the keyboard, and on a phone a drag inside a long
+scrolling page is easy to start by mistake (the owner's rule: ease of use
+first). The choice and the stack are kept for the next load (`localStorage`
+`webui.classifiers.network`, the box texts as typed): a reload shows the same
+stack and asks its check again; a kept value the page did not write (another
+type, a kind or setting the server does not list, more layers than its
+limit) is dropped and the step starts with "Ready-made".
+
 **Step 3 "Train"** (`#classifiers-train`, `classifiers-train.js`). The words
 epoch, learning rate, optimizer and batch are used as they are (owner's
 decision); each control has one help sentence. Every default and limit comes
@@ -1082,7 +1130,7 @@ on `#classifiers-train`:
 | --- | --- |
 | `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
 | `unusable` | `#classifiers-train-unavailable` (`role="alert"`) with a link back: "There is no such dataset; it may have been deleted.", 'The dataset "x" is not finished, so it cannot train a model.', "The training settings could not be read: " and the server's sentence, "The program no longer knows this training: it was restarted, or many newer tasks have ended since.", and for a job id that is not a training of this dataset (a chat job's id typed into the address) "This address names no training of this dataset. Open a training from the list of trainings on the Classifiers screen." (that job is not shown or followed) |
-| `ready` | The header, then the form `#classifiers-train-form` |
+| `ready` | The header, then the form `#classifiers-train-form`, whose first line `#classifiers-train-network` names the network of step 2 ("Network: the ready-made network.", "Network: your own network of 6 layers.") with the link "Change the network" (to step 2); written once the kept network was checked against the server's layer kinds, so the line names what Start sends |
 | `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
@@ -1126,7 +1174,8 @@ it; a refusal that names no box focuses the name box when Start is still
 disabled. No memory estimate is shown.
 
 Start sends `POST /api/classifier-training` (only the typed values; momentum
-only when enabled) and, if the form is still shown, replaces the address with
+only when enabled; `layers` when step 2's choice is "My own", nothing for
+"Ready-made"; a stack the server refuses shows its sentence as any refusal) and, if the form is still shown, replaces the address with
 the training's (`#classifiers/train/<dataset id>/<job id>`), so a reload shows
 the same training; the focus goes to Stop. A user who left the form meanwhile
 stays where they are (Activity and the Trainings list show the training). An
@@ -1135,7 +1184,7 @@ waits or runs:
 
 | Element | Shows |
 | --- | --- |
-| `#classifiers-train-settings-summary` | 'Model "Shapes" · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' (from the job's `settings`; the batch is the one used) |
+| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used) |
 | `#classifiers-train-epoch-text` | "Waiting", "Reading the dataset", "Epoch 3 of 5", "Stopping…" |
 | `#classifiers-train-progress-text`, `-eta`, `-bar` | "Batch 1 of 6" (waiting: "Starts after ..." of `webui.jobProgressText`); "0:08 · about 10 s left" (`jobElapsedText`, `jobEtaText`; the held-out passes are not in the fraction, so the estimate runs a little short) |
 | `#classifiers-train-best` | "Best so far: held-out accuracy 100% on 22 of 22 pictures (epoch 2)." |
@@ -1181,7 +1230,12 @@ first epoch ended, so nothing was kept."), the job's error when it failed, or
 kept: it is in the list of trained models on the Classifiers screen and on
 the Models screen.' ("Models screen" links to `#checkpoints`) and
 `#classifiers-train-classify` "Classify pictures" (to that model's Classify
-view, the first button); `#classifiers-train-again` "Train again" (the form of the same dataset
+view, the first button); `#classifiers-train-again` "Train again" (the training's
+`network` becomes step 2's choice and stack, kept for the next load; when step 2 holds "My own" with
+another, non-empty stack, the page asks first, as a starting stack does: "Replace your layers?", "The 5
+layers of your network in step 2 are replaced by the 6 layers this training used.", "Replace" / "Keep";
+"Keep" leaves step 2's stack, which Start then sends. When the layer kinds cannot be read, the form
+shows "The network was not changed." with the reason; the form of the same dataset
 as it was at that training's Start, held in memory for this page; after a
 reload, from the job's `settings` and `name`: a value equal to its default
 stays an empty box, and the batch is the one used, which can be lower than the
