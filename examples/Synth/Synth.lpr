@@ -31,22 +31,22 @@ program Synth;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, StrUtils, Math, fpjson,
+  Classes, SysUtils, StrUtils, Math, fpjson, jsonparser,
   neuralthread, neuralsynthdsp, neuralsynththeory, neuralsynthinstruments, neuralsynthscore,
-  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue, neuralsynthedit;
+  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue, neuralsynthedit, neuralsynthagent;
 
 const
   csExitProblems = 1;
   csExitCommandLine = 2;
   csMaxThreads = 1024;
-  csValueFlags: array[0..9] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
-    '--intensity', '--templates', '--templates-dir', '--ops');
-  csCommands: array[0..10] of string = ('render', 'check', 'sound', 'instruments', 'effects', 'sounds', 'templates',
-    'template', 'outline', 'edit', 'help');
+  csValueFlags: array[0..12] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
+    '--intensity', '--templates', '--templates-dir', '--ops', '--reply', '--agent', '--base');
+  csCommands: array[0..11] of string = ('render', 'check', 'sound', 'instruments', 'effects', 'sounds', 'templates',
+    'template', 'outline', 'edit', 'propose', 'help');
   // The options each command takes (csCommands' order; --json takes every command).
-  csCommandFlags: array[0..10] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed',
+  csCommandFlags: array[0..11] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed',
     '--out --duration --pitch --intensity --seed', '', '', '', '--templates-dir', '--out --force --templates-dir', '',
-    '--ops --out --dry-run', '');
+    '--ops --out --dry-run', '--reply --ops --agent --base --dry-run', '');
 
 type
   { A problem the program reports: Place (a flag, a setting, "score", "file") and the sentence. }
@@ -93,6 +93,8 @@ type
     procedure RunTemplate;
     procedure RunOutline;
     procedure RunEdit;
+    // agent.agent_propose: a reply (or operations) checked and written into a studio session's inbox/.
+    procedure RunPropose;
   public
     constructor Create;
     destructor Destroy; override;
@@ -127,6 +129,9 @@ begin
   WriteLn('                                (one object or a list: set, delete, insert, rename, unset, add_track,');
   WriteLn('                                delete_track, add_section, remove_section, rename_section,');
   WriteLn('                                change_instrument, play_mode, section_plays; README.md lists them)');
+  WriteLn('  Synth propose SESSION_FOLDER (--reply FILE | --ops JSON) [--agent NAME] [--base N] [--dry-run]');
+  WriteLn('                                an assistant''s answer to the studio''s "Ask an agent" as a proposal:');
+  WriteLn('                                checked, then put in the session''s inbox/, which the web UI picks up');
   WriteLn;
   WriteLn('Every command takes --json: one JSON object on stdout, {"ok": true, ...} or');
   WriteLn('{"ok": false, "problems": [{"place", "sentence"}]} with exit code 1 (2: a wrong command line).');
@@ -777,6 +782,172 @@ begin
   Say('Wrote ' + OutFile + ': ' + SynthEditLabel('', Edited.Labels) + '.');
 end;
 
+// The JSON object in FileName, nil when it is absent or not an object.
+function ReadJSONObjectFile(const FileName: string): TJSONObject;
+var
+  Data: TJSONData;
+begin
+  Result := nil;
+  if not FileExists(FileName) then Exit;
+  try
+    Data := GetJSON(SynthLoadScoreText(FileName));
+  except
+    Exit;
+  end;
+  if Data is TJSONObject then Result := TJSONObject(Data) else Data.Free;
+end;
+
+procedure TSynthCommandRunner.RunPropose;
+var
+  Folder, ReplyText, Text, Summary, InboxFile, Name, RequestId: string;
+  Session, Request, Notes, Doc: TJSONObject;
+  Versions: TJSONArray;
+  Parsed: TSynthAgentReply;
+  Explanations: TJSONObject;
+  Sorted, OpenIds, Missing, Unknown: TStringArray;
+  Base, Current, ItemPos, SortPos: integer;
+  IsListed: boolean;
+  Swap: string;
+  Stream: TStringStream;
+
+  function HasText(const Items: TStringArray; const Item: string): boolean;
+  var
+    ItemNo: integer;
+  begin
+    Result := false;
+    for ItemNo := 0 to High(Items) do
+      if Items[ItemNo] = Item then Exit(true);
+  end;
+
+begin
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'propose takes one session folder: Synth propose ' +
+      'SESSION_FOLDER --reply FILE (the hand-off on the page names the folder)', csExitCommandLine);
+  if HasValue('--reply') = HasValue('--ops') then
+    raise ESynthCommandProblem.CreatePlace('--reply', 'give --reply FILE (an assistant''s reply as text) or ' +
+      '--ops JSON (edit operations), one of the two', csExitCommandLine);
+  Folder := ExcludeTrailingPathDelimiter(ExpandFileName(FPositional[0]));
+  Session := ReadJSONObjectFile(Folder + DirectorySeparator + 'session.json');
+  Request := nil;
+  Notes := nil;
+  Explanations := nil;
+  try
+    if (Session = nil) or not (Session.Find('versions') is TJSONArray) or not (Session.Find('id') is TJSONString) then
+      raise ESynthCommandProblem.CreatePlace('session', 'there is no studio session in ' + SynthQuoted(Folder) +
+        ' (a folder of synth-sessions/ in the web UI''s data folder, with its session.json)');
+    Versions := Session.Arrays['versions'];
+    Current := 0;
+    if Session.Find('current') is TJSONIntegerNumber then Current := Session.Get('current', 0);
+    Request := ReadJSONObjectFile(Folder + DirectorySeparator + 'request.json');
+    // agent_propose: the base is the pending hand-off's, else the current version.
+    if HasValue('--base') then Base := Round(NumberOf('--base', 0, 1, MaxInt, True))
+    else if (Request <> nil) and (Request.Find('base') is TJSONIntegerNumber) then Base := Request.Get('base', 0)
+    else Base := Current;
+    IsListed := false;
+    for ItemPos := 0 to Versions.Count - 1 do
+      if (Versions[ItemPos] is TJSONObject) and (Versions.Objects[ItemPos].Get('number', 0) = Base) then
+        IsListed := true;
+    if not IsListed then
+      raise ESynthCommandProblem.CreatePlace('--base', Format('session %s has no version %d',
+        [Session.Get('id', ''), Base]));
+    RequestId := '';
+    if (Request <> nil) and (Request.Get('base', 0) = Base) and (Request.Find('id') is TJSONString) then
+      RequestId := Request.Get('id', '');
+    if HasValue('--reply') then
+    begin
+      Stream := TStringStream.Create('');
+      try
+        try
+          Stream.LoadFromFile(ValueOf('--reply'));
+        except
+          on E: Exception do
+            raise ESynthCommandProblem.CreatePlace('--reply', 'the file cannot be read (' + E.Message + ')');
+        end;
+        ReplyText := Stream.DataString;
+      finally
+        Stream.Free;
+      end;
+      Parsed := SynthParseAgentReply(ReplyText);
+    end
+    else
+    begin
+      Parsed := Default(TSynthAgentReply);
+      Parsed.HasBlock := True;
+      Parsed.Block := ValueOf('--ops');
+    end;
+    Explanations := SynthAgentExplanationsJSON(Parsed.NoteIds, Parsed.Lines);
+    Text := SynthAgentProposalText(SynthLoadScoreText(Folder + DirectorySeparator + 'versions' +
+      DirectorySeparator + Format('v%.4d.json', [Base])), Base, Parsed.HasBlock, Parsed.Block);
+    OpenIds := nil;
+    Notes := ReadJSONObjectFile(Folder + DirectorySeparator + 'notes.json');
+    if (Notes <> nil) and (Notes.Find('notes') is TJSONArray) then
+      for ItemPos := 0 to Notes.Arrays['notes'].Count - 1 do
+        if (Notes.Arrays['notes'][ItemPos] is TJSONObject) and
+          (Notes.Arrays['notes'].Objects[ItemPos].Get('status', '') = 'open') then
+          OpenIds := Concat(OpenIds, [Notes.Arrays['notes'].Objects[ItemPos].Get('id', '')]);
+    Sorted := nil;
+    for ItemPos := 0 to Explanations.Count - 1 do Sorted := Concat(Sorted, [Explanations.Names[ItemPos]]);
+    for ItemPos := 1 to High(Sorted) do
+      for SortPos := ItemPos downto 1 do
+        if Sorted[SortPos] < Sorted[SortPos - 1] then
+        begin
+          Swap := Sorted[SortPos];
+          Sorted[SortPos] := Sorted[SortPos - 1];
+          Sorted[SortPos - 1] := Swap;
+        end;
+    Missing := nil;
+    for ItemPos := 0 to High(OpenIds) do
+      if not HasText(Sorted, OpenIds[ItemPos]) then Missing := Concat(Missing, [OpenIds[ItemPos]]);
+    Unknown := nil;
+    for ItemPos := 0 to High(Sorted) do
+      if not HasText(OpenIds, Sorted[ItemPos]) then Unknown := Concat(Unknown, [Sorted[ItemPos]]);
+    Doc := TJSONObject.Create(['format', csSynthAgentFormat, 'created',
+      FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss', Now), 'base', Base, 'score', Text]);
+    try
+      Doc.Add('explanations', Explanations);
+      Explanations := nil;
+      if SynthCleanAgentSummary(Parsed.Summary, Parsed.HasSummary, Summary) then Doc.Add('summary', Summary)
+      else Doc.Add('summary', TJSONNull.Create);
+      if SynthCleanAgentName(ValueOf('--agent')) <> '' then Doc.Add('agent', SynthCleanAgentName(ValueOf('--agent')))
+      else Doc.Add('agent', TJSONNull.Create);
+      if RequestId <> '' then Doc.Add('request', RequestId) else Doc.Add('request', TJSONNull.Create);
+      Randomize;
+      Name := FormatDateTime('yyyymmdd"-"hhnnss', Now) + '-' + LowerCase(IntToHex(Random($1000000), 6)) + '.json';
+      InboxFile := Folder + DirectorySeparator + 'inbox' + DirectorySeparator + Name;
+      FAnswer.Add('session', Session.Get('id', ''));
+      FAnswer.Add('base', Base);
+      FAnswer.Add('dry_run', FIsDryRun);
+      FAnswer.Add('explanations', SynthStringsJSON(Sorted));
+      FAnswer.Add('missing_notes', SynthStringsJSON(Missing));
+      FAnswer.Add('unknown_notes', SynthStringsJSON(Unknown));
+      if FIsDryRun then
+      begin
+        FAnswer.Add('file', TJSONNull.Create);
+        Say(Format('The reply makes a proposal from v%d of session %s; nothing written (--dry-run).',
+          [Base, Session.Get('id', '')]));
+        Exit;
+      end;
+      ForceDirectories(ExtractFileDir(InboxFile));
+      SynthWriteTextFile(InboxFile + '.part', Doc.FormatJSON + LineEnding);
+      if not RenameFile(InboxFile + '.part', InboxFile) then
+        raise ESynthCommandProblem.CreatePlace('session', 'the file ' + SynthQuoted(InboxFile) + ' cannot be written');
+      FAnswer.Add('file', InboxFile);
+      FAnswer.Add('next', 'the studio shows it as a new version to A/B (within 1.5 s while the session is ' +
+        'open in a page, else when it is opened); the person keeps or discards it');
+      Say('Wrote ' + InboxFile + ': a proposal from v' + IntToStr(Base) + '. The studio shows it as a new ' +
+        'version to A/B; the person keeps or discards it.');
+      if Length(Missing) > 0 then Say('No line for the open notes ' + string.Join(', ', Missing) + '.');
+    finally
+      Doc.Free;
+    end;
+  finally
+    Explanations.Free;
+    Notes.Free;
+    Request.Free;
+    Session.Free;
+  end;
+end;
+
 function TSynthCommandRunner.Run: integer;
 var
   Problems: TJSONArray;
@@ -810,7 +981,8 @@ begin
       else if FCommand = 'templates' then RunTemplates
       else if FCommand = 'template' then RunTemplate
       else if FCommand = 'outline' then RunOutline
-      else if FCommand = 'edit' then RunEdit;
+      else if FCommand = 'edit' then RunEdit
+      else if FCommand = 'propose' then RunPropose;
     except
       on E: ESynthScoreProblems do
       begin
@@ -831,6 +1003,19 @@ begin
       on E: ESynthSoundRefused do Refuse('sound', E.Message, csExitProblems);
       on E: ESynthTemplateRefused do Refuse('template', E.Message, csExitProblems);
       on E: ESynthEditRefused do Refuse('--ops', E.Message, csExitProblems);
+      on E: ESynthAgentRefused do
+        if E.Problems <> nil then
+        begin
+          FreeAndNil(Problems);
+          Problems := E.Problems;
+          E.Problems := nil;
+          if not FIsJson then
+            for ProblemPos := 0 to Problems.Count - 1 do
+              WriteLn(StdErr, '  ', Problems.Objects[ProblemPos].Get('place', ''), ': ',
+                Problems.Objects[ProblemPos].Get('sentence', ''));
+          Refuse('reply', E.Message, csExitProblems);
+        end
+        else Refuse('reply', E.Message, csExitProblems);
       on E: EFCreateError do Refuse('--out', 'the file cannot be written (' + E.Message + ')', csExitProblems);
       on E: Exception do Refuse('program', E.Message, csExitProblems);
     end;

@@ -8065,10 +8065,26 @@ Rules that shape the port:
       `.answered` pins and the `ask-card` CSS are kept; `notes.js` needs back `drawProposals`, `drawHandoff`, the poll.
       For S17/S18: notes.json is small (at most 1,000 notes of 500 characters); the clean-up (S18) keeps it with
       the session. For S19: none.
-- [ ] S16. Ask an agent, the portable part (`agent.py`, about 400 of
+- [x] S16. Ask an agent, the portable part (`agent.py`, about 400 of
       581): the hand-off file and the prompt to copy, a pasted reply,
       proposals as versions that are not current, keep or discard, a
       `Synth propose` command.
+      Done 2026-12-16: `neural/neuralsynthagent.pas` (hand-off, prompt, reply
+      parser, difflib diff, check headline; fixture `tools/synth_agent_fixture.py`
+      -> `tests/fixtures/synth/agent.json`, `tests/TestNeuralSynthAgent.pas`),
+      store and routes in `uwebuisynthstudio.pas` (`ask`, `proposal/paste`,
+      `proposal/decide`, the inbox picked up in `GET session`), `Synth propose`,
+      notes.js (hand-off card, proposal bar, 1.5 s poll). Not ported: OpenRouter
+      and the MCP tools. For S17: a variation kept is a version like a
+      proposal (`AddVersion` with its origin, not current until kept); the
+      proposal bar shows pending and invalid proposals only, the variation
+      cards can sit beside it. For S18: the clean-up should leave
+      `request.json`, `proposals.json`, `inbox/` alone and may delete `*.read`
+      files left in `inbox/` (an inbox file is renamed so before it is read,
+      and stays so when it cannot be deleted). Also for S18: `proposal/decide`
+      is not atomic (session, proposals and notes are saved one after the
+      other; a failure between them leaves them out of step); `proposals.json`
+      and the versions of a session grow without bound. For S19: none from S16.
 - [ ] S17. Variations (`variations.py` 1049, operators about 830): the
       four kinds, rendered and checked as tasks in the lane, cards, keep,
       more like this. Two agents: operators, then batches and page.

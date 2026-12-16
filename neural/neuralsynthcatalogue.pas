@@ -80,6 +80,9 @@ function SynthSoundsJSON: TJSONArray;
 function SynthProblemsJSON(Problems: ESynthScoreProblems): TJSONArray;
 // One {place, sentence}.
 function SynthProblemJSON(const Place, Sentence: string): TJSONObject;
+// Reads ScoreText and checks the renderer's limits: nil with Score, else its problems
+// [{place, sentence}] (the caller frees them; app.check_text).
+function SynthScoreTextProblems(const ScoreText: string; out Score: TSynthScore): TJSONArray;
 { False when the sound Name plays with these settings; else True with the setting at fault
   (sound, duration, pitch, intensity or seed) and the sentence of neuralsynthsounds. }
 function SynthSoundProblem(const Name: string; Duration, Pitch, Intensity: Double; Seed: Int64;
@@ -103,6 +106,9 @@ function SynthStudioCatalogJSON: TJSONObject;
 function SynthCheckJSON(const Report: TSynthCheckReport; WithEdits: boolean = False): TJSONObject;
 
 implementation
+
+uses
+  neuralsynthrender;
 
 const
   // patches.py's order of the instruments (instruments.py GROUPS) and _KIND_WORDS.
@@ -474,6 +480,21 @@ begin
     if Copy(Sentence, 1, Length(Place) + 2) = Place + ': ' then Delete(Sentence, 1, Length(Place) + 2);
     Result.Add(SynthProblemJSON(Place, Sentence));
   end;
+end;
+
+function SynthScoreTextProblems(const ScoreText: string; out Score: TSynthScore): TJSONArray;
+var
+  LimitText: string;
+begin
+  Result := nil;
+  Score := Default(TSynthScore);
+  try
+    Score := SynthReadScore(ScoreText, 'score');
+  except
+    on E: ESynthScoreProblems do Exit(SynthProblemsJSON(E));
+  end;
+  LimitText := SynthRenderLimitProblem(Score);
+  if LimitText <> '' then Result := TJSONArray.Create([SynthProblemJSON('score', LimitText)]);
 end;
 
 function SynthRoundedJSON(Value: Double; Digits: integer): TJSONData;

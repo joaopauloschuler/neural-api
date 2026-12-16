@@ -175,6 +175,13 @@ export const api = {
   // listening notes (app.add_note, app.update_note): each answers the state, add also `note`
   addNote: (version, seconds, text) => call("POST", "notes", withSession({ version, seconds, text })),
   updateNote: (id, changes) => call("POST", "notes/update", withSession({ id, ...changes })),
+  // what the page polls (app.poll): {revision, unchanged: true}, or the state with `made` (proposals just picked up)
+  poll: (since) => call("GET", `session?${query({ session, since: since ?? 0 })}`),
+  // "Ask an agent" (app.ask, app.last_handoff, app.paste_reply, app.decide_proposal); no provider is called
+  ask: (version) => call("POST", "ask", withSession({ version })),
+  lastHandoff: () => call("GET", `ask?${query({ session })}`),
+  pasteReply: (reply) => call("POST", "proposal/paste", withSession({ reply })),
+  decideProposal: (id, keep) => call("POST", "proposal/decide", withSession({ id, keep })),
   // `open`: the session this page shows (the original's server marks it)
   sessions: async () => (await call("GET", "sessions")).map((x) => ({ ...x, open: x.id === session })),
   openSession: (id) => call("POST", "open", { session: id }, undefined, true),

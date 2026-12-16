@@ -609,6 +609,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio #provider-confirm { display: block; margin-top: 4px; color: var(--secondary); }
 .studio .paste-box { margin-top: 8px; }
 .studio .paste-box textarea { width: 100%; font: 11.5px var(--bs-font-monospace); resize: vertical; }
+.studio .prompt-copy { width: 100%; margin-top: 8px; font: 11.5px var(--bs-font-monospace); resize: vertical; }
 
 .studio .proposal-bar { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .studio .proposal { padding: 7px 10px; border-radius: 8px; font-size: 12px; background: color-mix(in srgb, var(--secondary) 9%, var(--surface)); border: 1px solid color-mix(in srgb, var(--secondary) 55%, var(--line)); }

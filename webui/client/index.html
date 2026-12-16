@@ -609,6 +609,7 @@
             <div class="note-lane" id="note-lane" title="Click to pin a listening note at that moment (or press N while listening)" aria-label="Listening notes: click to pin one"></div>
             <div class="note-editor" id="note-editor" role="dialog" aria-label="Listening note" hidden></div>
             <div class="section-bar" id="section-bar" aria-label="Section"></div>
+            <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
           </section>
 
           <div class="work" id="work" data-pane="inspector">
@@ -640,6 +641,12 @@
                 <p class="notes-empty dim" id="notes-empty">No notes yet. While listening, click the lane under the timeline or press <kbd>N</kbd> to pin a note at that moment: “this part drags”, “love this bell”, “goosebumps here”.</p>
                 <p class="notes-problem" id="notes-problem" role="alert" hidden></p>
                 <ol class="note-list" id="note-list"></ol>
+                <section class="ask-card" aria-labelledby="ask-title">
+                  <h3 id="ask-title">Ask an agent</h3>
+                  <p class="dim small">Hands the score, the open notes, the check and the last change to an assistant of your choice: you copy the prompt and paste its reply here (this page calls no assistant). The reply comes back as a new version with one line per note on what it changed and why; you A/B it, keep what you like, add notes, repeat.</p>
+                  <button type="button" class="btn primary" id="ask" disabled title="Open a score first">Ask an agent</button>
+                  <div class="handoff" id="handoff" hidden></div>
+                </section>
               </div>
               <div class="code-wrap">
                 <pre class="code" id="yaml" aria-hidden="true"></pre>

@@ -375,6 +375,26 @@ What a page can make the server write and read there:
   number), never under a name from the request.
 - **Read**: no route serves a session's files as files; their content comes
   back only in the JSON answers.
+- **Ask an agent**: the server writes `request.json` (the last hand-off),
+  `proposals.json` (with `.part` files while writing) and reads and deletes
+  `inbox/*.json` files whose names have the shape `YYYYMMDD-HHMMSS-xxxxxx.json`
+  (other names are left alone). Trust assumption: any process of the same
+  user can write `inbox/` (that is how `Synth propose` hands a proposal over),
+  so an inbox file is as untrusted as a pasted reply. Only regular files are
+  read (a link, a FIFO or a device is skipped, checked with `lstat` and again
+  on the opened file, opened without following links and without blocking);
+  a file is first renamed to `*.read`, so one the server cannot move is not
+  read and the state says so (`inbox_problem`), and one it cannot delete is
+  never read twice. A file over 4 MiB, or nesting deeper than 64 levels, is
+  not parsed and becomes a proposal marked invalid. A pasted reply and an
+  inbox file are untrusted text from an assistant: bounded by the 1 MiB body
+  (a score in it by 200,000 characters, at most 1,000 note lines of 600
+  characters each, a summary by 80), parsed as data (JSON, edit operations as
+  `POST edit` applies them), never executed and never part of a path; the
+  page shows them only as text nodes. The diff in a hand-off is not made when
+  the two versions' line counts multiplied exceed 4,000,000 (the matcher is
+  quadratic). The server starts no program and contacts no model provider
+  for this.
 - **Links**: not checked: a `synth-sessions` folder that is a symbolic link
   is written through like the outputs folder.
 

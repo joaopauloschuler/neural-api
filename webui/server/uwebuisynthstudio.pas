@@ -27,6 +27,8 @@ Coded by Claude (AI).
 //   TWebUISynthSessionStore  <data>/synth-sessions/<id>/session.json and
 //                            versions/v0001.json ... (a version is never changed)
 //                            and notes.json, the listening notes (notes.py);
+//                            request.json, proposals.json and inbox/, "Ask an
+//                            agent" without a model provider (agent.py);
 //   TWebUISynthStudioRenderJob a version rendered on the compute lane into an
 //                            output of kind synth_render, with the listening
 //                            WAV beside it (+12 dB, as the original plays it);
@@ -40,8 +42,9 @@ Coded by Claude (AI).
 interface
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
-  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthnotes, uwebuihttp,
+  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthnotes, neuralsynthagent, uwebuihttp,
   uwebuijobs, uwebuioutputs, uwebuisynth, uwebuiffmpeg;
 
 const
@@ -77,6 +80,8 @@ const
   csSynthStudioMaxNotes = 1000;
   // The highest note number: ids are n1 ... n99999 (notes.py NOTE_ID).
   csSynthStudioMaxNoteNumber = 99999;
+  // The largest inbox file read (a proposal written by Synth propose; this port's).
+  csSynthStudioMaxInboxBytes = 4 * 1024 * 1024;
 
 type
   // A refused studio request: Status, error.code and the sentence; Problems
@@ -130,6 +135,22 @@ type
     procedure SaveNotes(const Id: string; Notes: TJSONObject);
     // NoteBook.shown: every note of session Id with "at", its place in Outline (as made when Outline is not an object).
     function ShownNotes(const Id: string; Outline: TJSONData): TJSONArray;
+    // Writes Doc as FileName.part, then renames it (500 Code with the file's name).
+    procedure SaveDocFile(const FileName: string; Doc: TJSONObject; const Code: string);
+    // proposals.json of session Id as {format, next, proposals}; empty when there is none.
+    function ReadProposals(const Id: string): TJSONObject;
+    // request.json of session Id (the last hand-off), nil when there is none or it does not read.
+    function ReadRequest(const Id: string): TJSONObject;
+    // Version becomes the current one (session.set_current; not saved).
+    procedure MakeCurrent(Data: TJSONObject; Version: integer);
+    { agent.make_proposal: the score Block stands for, as a version of Base that is not current
+      (origin agent), with its lines attached to their notes; IsRefusing: a reply that cannot be
+      a proposal raises (nothing kept), else it is kept as an invalid proposal. Its id. }
+    function AddProposal(Data, Book, Proposals: TJSONObject; HasBlock: boolean; const Block: string;
+      const NoteIds, Lines: TStringArray; HasSummary: boolean; const Summary, Agent, Source: string;
+      Base: integer; const RequestId: string; IsRefusing: boolean): string;
+    // agent.ingest_inbox: the files Synth propose wrote into inbox/ as proposals, oldest first.
+    function IngestInbox(Data: TJSONObject; out Problem: string): TStringArray;
   public
     constructor Create(const ASessionsDir: string);
     destructor Destroy; override;
@@ -157,6 +178,15 @@ type
     // app.update_note: the note's words and / or status ("open", "resolved"), or the note deleted; the state.
     function UpdateNote(const Id, NoteId: string; HasText: boolean; const Text: string;
       HasStatus: boolean; const Status: string; IsDelete: boolean): TJSONObject;
+    // app.ask: the hand-off of Version (0: current) with CheckDoc (its kept check, nil: none) as
+    // request.json; {request (without score), prompt, file, folder}.
+    function Ask(const Id: string; Version: integer; CheckDoc: TJSONObject): TJSONObject;
+    // app.last_handoff: the session's last hand-off as Ask gave it, or JSON null.
+    function LastHandoff(const Id: string): TJSONData;
+    // app.paste_reply: an assistant's Reply as a proposal for the last hand-off; the state and "proposal".
+    function PasteReply(const Id, Reply: string): TJSONObject;
+    // agent.decide: keep a proposal (its version becomes current) or discard it; the state.
+    function DecideProposal(const Id, ProposalId: string; Keep: boolean): TJSONObject;
     // The sessions, newest first (at most csSynthStudioListedSessions).
     function ListJSON(): TJSONArray;
     // The text of Version (0: current) of session Id and its number.
@@ -297,6 +327,8 @@ type
     function Check(RequestObject: TJSONObject): TJSONObject;
     // POST check/apply: one advice of a kept check as the next version (app.apply_check).
     function ApplyCheck(RequestObject: TJSONObject): TJSONObject;
+    // POST ask: the hand-off of a version with its kept check (app.ask).
+    function AskAgent(RequestObject: TJSONObject): TJSONObject;
     // GET spectrogram: the kept check's spectrogram as levels 0-255.
     function SpectrogramJSON(const SessionId, Key: string): TJSONObject;
     // POST export: a version as its score file or its audio in the session's exports (app.export).
@@ -345,6 +377,9 @@ const
   csVersionsFolder = 'versions';
   csSessionFile = 'session.json';
   csNotesFile = 'notes.json';
+  csRequestFile = 'request.json';
+  csProposalsFile = 'proposals.json';
+  csInboxFolder = 'inbox';
   csListenExtension = 'listen.wav';
   csExportsFolder = 'exports';
   csWavHeaderBytes = 44;
@@ -461,27 +496,9 @@ end;
 
 function SynthStudioCheckScore(const ScoreText: string; out Score: TSynthScore;
   out Problems: TJSONArray): boolean;
-var
-  LimitText: string;
 begin
-  Problems := nil;
-  Score := Default(TSynthScore);
-  try
-    Score := SynthReadScore(ScoreText, 'score');
-  except
-    on E: ESynthScoreProblems do
-    begin
-      Problems := SynthProblemsJSON(E);
-      Exit(false);
-    end;
-  end;
-  LimitText := SynthRenderLimitProblem(Score);
-  if LimitText <> '' then
-  begin
-    Problems := TJSONArray.Create([SynthProblemJSON('score', LimitText)]);
-    Exit(false);
-  end;
-  Result := true;
+  Problems := SynthScoreTextProblems(ScoreText, Score);
+  Result := Problems = nil;
 end;
 
 // The key of a score's canonical JSON text (the renderer's version, build and options added).
@@ -943,6 +960,7 @@ function TWebUISynthSessionStore.StateJSON(Data: TJSONObject): TJSONObject;
 var
   Current: integer;
   Notes: TJSONArray;
+  Proposals: TJSONObject;
 begin
   Result := TJSONObject.Create();
   try
@@ -963,7 +981,17 @@ begin
         Result.Add('notes_problem', E.Message);
       end;
     end;
-    Result.Add('proposals', TJSONArray.Create());
+    // A proposals.json that cannot be read leaves the session usable too (no proposals shown).
+    try
+      Proposals := ReadProposals(Data.Get('id', ''));
+      try
+        Result.Add('proposals', Proposals.Extract('proposals'));
+      finally
+        Proposals.Free;
+      end;
+    except
+      on E: Exception do Result.Add('proposals', TJSONArray.Create());
+    end;
     Result.Add('revision', TJSONInt64Number.Create(Data.Get('revision', int64(0))));
   except
     Result.Free;
@@ -1021,24 +1049,28 @@ begin
   Result := TJSONObject(Data);
 end;
 
-procedure TWebUISynthSessionStore.SaveNotes(const Id: string; Notes: TJSONObject);
+procedure TWebUISynthSessionStore.SaveDocFile(const FileName: string; Doc: TJSONObject;
+  const Code: string);
 var
-  FileName: string;
   IsWritten: boolean;
 begin
-  FileName := NotesFileName(Id);
   IsWritten := true;
   try
-    SaveTextFile(FileName + '.part', Notes.FormatJSON() + #10);
+    SaveTextFile(FileName + '.part', Doc.FormatJSON() + #10);
   except
     IsWritten := false;
   end;
   if not IsWritten or not ReplaceFileWith(FileName + '.part', FileName) then
   begin
     DeleteFile(FileName + '.part');
-    raise Refused(500, 'notes_not_saved', Format('The file %s could not be written.' +
+    raise Refused(500, Code, Format('The file %s could not be written.' +
       ' Check that the data folder is writable, then try again.', [FileName]));
   end;
+end;
+
+procedure TWebUISynthSessionStore.SaveNotes(const Id: string; Notes: TJSONObject);
+begin
+  SaveDocFile(NotesFileName(Id), Notes, 'notes_not_saved');
 end;
 
 function TWebUISynthSessionStore.ShownNotes(const Id: string; Outline: TJSONData): TJSONArray;
@@ -1278,15 +1310,24 @@ end;
 function TWebUISynthSessionStore.State(const Id: string; Since: int64): TJSONObject;
 var
   Data: TJSONObject;
+  Made: TStringArray;
+  InboxProblem: string;
 begin
   FLock.Enter;
   try
     Data := ReadSession(Id);
     try
-      if (Since >= 0) and (Data.Get('revision', int64(0)) = Since) then
+      // app.poll: what Synth propose left in the session's inbox becomes proposals first.
+      Made := IngestInbox(Data, InboxProblem);
+      if (Since >= 0) and (Data.Get('revision', int64(0)) = Since) and (Length(Made) = 0) then
         Result := TJSONObject.Create(['revision', TJSONInt64Number.Create(Since),
           'unchanged', true])
-      else Result := StateJSON(Data);
+      else
+      begin
+        Result := StateJSON(Data);
+        Result.Add('made', SynthStringsJSON(Made));
+        if InboxProblem <> '' then Result.Add('inbox_problem', InboxProblem);
+      end;
     finally
       Data.Free;
     end;
@@ -1483,33 +1524,34 @@ begin
   end;
 end;
 
+procedure TWebUISynthSessionStore.MakeCurrent(Data: TJSONObject; Version: integer);
+var
+  Stack: TJSONArray;
+begin
+  VersionEntry(Data, Version);
+  if Version = VersionNumberOf(Data.Find('current')) then exit;
+  // The redo trail is kept only when Version is where redo would go.
+  Stack := Data.Arrays['redo'];
+  if (Stack.Count > 0) and (VersionNumberOf(Stack.Items[Stack.Count - 1]) = Version) and
+    (VersionNumberOf(VersionEntry(Data, Version).Find('parent')) = VersionNumberOf(Data.Find('current'))) then
+    Stack.Delete(Stack.Count - 1)
+  else Stack.Clear;
+  Data.Delete('current');
+  Data.Add('current', Version);
+end;
+
 function TWebUISynthSessionStore.SetCurrent(const Id: string;
   Version: integer): TJSONObject;
 var
   Data: TJSONObject;
-  Stack: TJSONArray;
-  Current: integer;
 begin
   FLock.Enter;
   try
     Data := ReadSession(Id);
     try
-      Current := VersionNumberOf(Data.Find('current'));
-      if Version <> Current then
+      if Version <> VersionNumberOf(Data.Find('current')) then
       begin
-        // Kept only when it is where redo would go.
-        Stack := Data.Arrays['redo'];
-        if (Stack.Count > 0) and (VersionNumberOf(Stack.Items[Stack.Count - 1]) =
-          Version) and (VersionNumberOf(VersionEntry(Data, Version).Find('parent')) =
-          Current) then
-          Stack.Delete(Stack.Count - 1)
-        else
-        begin
-          VersionEntry(Data, Version);
-          Stack.Clear;
-        end;
-        Data.Delete('current');
-        Data.Add('current', Version);
+        MakeCurrent(Data, Version);
         SaveSession(Data);
       end
       else VersionEntry(Data, Version);
@@ -1552,6 +1594,574 @@ begin
       SaveSession(Data);
       Result := TJSONObject.Create(['session', SessionJSON(Data)]);
     finally
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+{ Ask an agent (agent.py, the part without a model provider) }
+
+function TWebUISynthSessionStore.ReadProposals(const Id: string): TJSONObject;
+var
+  Data: TJSONData;
+  FileName: string;
+begin
+  FileName := SessionDir(Id) + csProposalsFile;
+  if not FileExists(FileName) then
+    Exit(TJSONObject.Create(['format', csSynthAgentFormat, 'next', 1, 'proposals', TJSONArray.Create()]));
+  try
+    Data := ReadJSONFile(FileName);
+  except
+    Data := nil;
+  end;
+  if not ((Data is TJSONObject) and (TJSONObject(Data).Find('proposals') is TJSONArray) and
+    (TJSONObject(Data).Find('next') is TJSONIntegerNumber)) then
+  begin
+    Data.Free;
+    raise Refused(500, 'proposals_unreadable', Format('The file %s is not proposals this program' +
+      ' wrote. Move it away to start the proposals again.', [FileName]));
+  end;
+  Result := TJSONObject(Data);
+end;
+
+function TWebUISynthSessionStore.ReadRequest(const Id: string): TJSONObject;
+var
+  Data: TJSONData;
+begin
+  Result := nil;
+  if not FileExists(SessionDir(Id) + csRequestFile) then exit;
+  try
+    Data := ReadJSONFile(SessionDir(Id) + csRequestFile);
+  except
+    exit;
+  end;
+  if (Data is TJSONObject) and (TJSONObject(Data).Find('id') is TJSONString) and
+    IsVersionNumberNode(TJSONObject(Data).Find('base')) and (TJSONObject(Data).Get('session', '') = Id) then
+    Result := TJSONObject(Data)
+  else Data.Free;
+end;
+
+// The proposal ids of Explanations (an object) not among the notes of Book, sorted as Python's sorted().
+function UnknownNotesJSON(Explanations, Book: TJSONObject): TJSONArray;
+var
+  Unknown: TStringArray;
+  ItemPos, NotePos, SortPos: integer;
+  IsKnown: boolean;
+  Swap: string;
+begin
+  Unknown := nil;
+  for ItemPos := 0 to Explanations.Count - 1 do
+  begin
+    IsKnown := false;
+    for NotePos := 0 to Book.Arrays['notes'].Count - 1 do
+      if Book.Arrays['notes'].Objects[NotePos].Get('id', '') = Explanations.Names[ItemPos] then IsKnown := true;
+    if not IsKnown then Unknown := Concat(Unknown, [Explanations.Names[ItemPos]]);
+  end;
+  for ItemPos := 1 to High(Unknown) do
+    for SortPos := ItemPos downto 1 do
+      if Unknown[SortPos] < Unknown[SortPos - 1] then
+      begin
+        Swap := Unknown[SortPos];
+        Unknown[SortPos] := Unknown[SortPos - 1];
+        Unknown[SortPos - 1] := Swap;
+      end;
+  Result := SynthStringsJSON(Unknown);
+end;
+
+function TWebUISynthSessionStore.AddProposal(Data, Book, Proposals: TJSONObject; HasBlock: boolean;
+  const Block: string; const NoteIds, Lines: TStringArray; HasSummary: boolean; const Summary, Agent,
+  Source: string; Base: integer; const RequestId: string; IsRefusing: boolean): string;
+var
+  Explanations, Proposal, Note: TJSONObject;
+  Problems: TJSONArray;
+  CleanSummary, CleanAgent, Text, Who, AnsweredBy, BaseText: string;
+  Number, ItemPos, NotePos: integer;
+begin
+  BaseText := VersionText(Data, Base);
+  try
+    Explanations := SynthAgentExplanationsJSON(NoteIds, Lines);
+  except
+    on E: ESynthAgentRefused do raise Refused(400, E.Code, E.Message);
+  end;
+  SynthCleanAgentSummary(Summary, HasSummary, CleanSummary);
+  CleanAgent := SynthCleanAgentName(Agent);
+  AnsweredBy := CleanAgent;
+  if AnsweredBy = '' then AnsweredBy := Source;
+  Result := 'p' + IntToStr(Proposals.Get('next', 1));
+  Proposal := TJSONObject.Create(['id', Result, 'status', 'pending', 'source', Source]);
+  try
+    if CleanAgent <> '' then Proposal.Add('agent', CleanAgent) else Proposal.Add('agent', TJSONNull.Create());
+    if CleanSummary <> '' then Proposal.Add('summary', CleanSummary) else Proposal.Add('summary', TJSONNull.Create());
+    Proposal.Add('base', Base);
+    Proposal.Add('version', TJSONNull.Create());
+    Proposal.Add('explanations', Explanations);
+    Proposal.Add('unknown_notes', UnknownNotesJSON(Explanations, Book));
+    Problems := nil;
+    Number := 0;
+    try
+      Text := SynthAgentProposalText(BaseText, Base, HasBlock, Block);
+    except
+      on E: ESynthAgentRefused do
+      begin
+        if IsRefusing then
+        begin
+          Problems := E.Problems;
+          E.Problems := nil;
+          raise Refused(400, E.Code, E.Message, Problems);
+        end;
+        Problems := E.Problems;
+        E.Problems := nil;
+        if Problems = nil then Problems := TJSONArray.Create([SynthProblemJSON('', E.Message)]);
+      end;
+    end;
+    Proposal.Add('problems', TJSONArray.Create());
+    Proposal.Add('created', NowText());
+    if RequestId <> '' then Proposal.Add('request', RequestId) else Proposal.Add('request', TJSONNull.Create());
+    if Problems <> nil then
+    begin
+      Proposal.Strings['status'] := 'invalid';
+      Proposal.Elements['problems'] := Problems;
+    end
+    else
+    begin
+      Who := CleanSummary;
+      if (Who = '') and (CleanAgent <> '') then Who := CleanAgent + '''s changes';
+      if Who = '' then Who := 'changes for the notes';
+      Number := AddVersion(Data, Text, 'agent', SynthFirstChars('agent: ' + Who, csSynthStudioLabelMaxChars),
+        Base, false);
+      Proposal.Integers['version'] := Number;
+      for ItemPos := 0 to Explanations.Count - 1 do
+        for NotePos := 0 to Book.Arrays['notes'].Count - 1 do
+        begin
+          Note := Book.Arrays['notes'].Objects[NotePos];
+          if Note.Get('id', '') <> Explanations.Names[ItemPos] then continue;
+          if not (Note.Find('answers') is TJSONArray) then
+          begin
+            Note.Delete('answers');
+            Note.Add('answers', TJSONArray.Create());
+          end;
+          Note.Arrays['answers'].Add(TJSONObject.Create(['proposal', Result, 'version', Number, 'by',
+            AnsweredBy, 'text', Explanations.Items[ItemPos].AsString,
+            'status', 'pending']));
+        end;
+    end;
+  except
+    Proposal.Free;
+    raise;
+  end;
+  // Listed only now, with its version made: a failure before leaves no proposal behind.
+  Proposals.Arrays['proposals'].Add(Proposal);
+  Proposals.Delete('next');
+  Proposals.Add('next', StrToInt(Copy(Result, 2, MaxInt)) + 1);
+  // A refused reply raised before this: nothing of it is saved.
+  SaveDocFile(SessionDir(Data.Get('id', '')) + csProposalsFile, Proposals, 'proposals_not_saved');
+  SaveNotes(Data.Get('id', ''), Book);
+  SaveSession(Data);
+end;
+
+// The text of an inbox file, read only when it is a regular file (not a link, a FIFO or a device)
+// of at most csSynthStudioMaxInboxBytes; else an exception saying why.
+function ReadInboxText(const FileName: string): string;
+var
+  Size: int64;
+  Got: integer;
+{$IFDEF UNIX}
+  Handle: cint;
+  Info: Stat;
+{$ELSE}
+  Stream: TFileStream;
+{$ENDIF}
+begin
+  Result := '';
+{$IFDEF UNIX}
+  Handle := FpOpen(FileName, O_RDONLY or O_NOFOLLOW or O_NONBLOCK);
+  if Handle < 0 then raise Exception.Create('it cannot be opened');
+  try
+    if (FpFStat(Handle, Info) <> 0) or not FpS_ISREG(Info.st_mode) then
+      raise Exception.Create('it is not a regular file');
+    Size := Info.st_size;
+    if Size > csSynthStudioMaxInboxBytes then
+      raise Exception.CreateFmt('it is larger than %d bytes', [csSynthStudioMaxInboxBytes]);
+    SetLength(Result, Size);
+    if Size > 0 then
+    begin
+      Got := FpRead(Handle, Result[1], Size);
+      if Got < 0 then raise Exception.Create('it cannot be read');
+      SetLength(Result, Got);
+    end;
+  finally
+    FpClose(Handle);
+  end;
+{$ELSE}
+  Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    Size := Stream.Size;
+    if Size > csSynthStudioMaxInboxBytes then
+      raise Exception.CreateFmt('it is larger than %d bytes', [csSynthStudioMaxInboxBytes]);
+    SetLength(Result, Size);
+    if Size > 0 then
+    begin
+      Got := Stream.Read(Result[1], Size);
+      SetLength(Result, Got);
+    end;
+  finally
+    Stream.Free;
+  end;
+{$ENDIF}
+end;
+
+// Whether FileName is a regular file itself (a link, a FIFO or a device is not).
+function IsRegularFile(const FileName: string): boolean;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  Result := (FpLStat(FileName, Info) = 0) and FpS_ISREG(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(FileName) and ((FileGetAttr(FileName) and faSymLink) = 0);
+end;
+{$ENDIF}
+
+function TWebUISynthSessionStore.IngestInbox(Data: TJSONObject; out Problem: string): TStringArray;
+var
+  Id, Folder, FileName, RequestId, Agent, Summary, Text, Claimed: string;
+  Info: TSearchRec;
+  Names: TStringList;
+  NamePos, ItemPos, Base: integer;
+  Book, Proposals, Bad: TJSONObject;
+  Doc: TJSONData;
+  Node, Explanations: TJSONData;
+  NoteIds, Lines: TStringArray;
+  HasSummary: boolean;
+begin
+  Result := nil;
+  Problem := '';
+  Id := Data.Get('id', '');
+  Folder := SessionDir(Id) + csInboxFolder + DirectorySeparator;
+  if not DirectoryExists(Folder) then exit;
+  Names := TStringList.Create;
+  try
+    if FindFirst(Folder + '*.json', faAnyFile, Info) = 0 then
+    try
+      repeat
+        if SynthIsAgentInboxName(Info.Name) then Names.Add(Info.Name);
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+    if Names.Count = 0 then exit;
+    Names.Sort;
+    // Notes or proposals that cannot be read: the files wait (the state says why).
+    try
+      Book := ReadNotes(Id);
+    except
+      exit;
+    end;
+    Proposals := nil;
+    try
+      try
+        Proposals := ReadProposals(Id);
+      except
+        exit;
+      end;
+      for NamePos := 0 to Names.Count - 1 do
+      begin
+        FileName := Folder + Names[NamePos];
+        // Not a regular file: left alone, never opened.
+        if not IsRegularFile(FileName) then continue;
+        // Claimed first, by its new name: a file the server cannot move is not read (it would
+        // come back on every poll).
+        Claimed := FileName + '.read';
+        if not RenameFile(FileName, Claimed) then
+        begin
+          Problem := Format('The proposal file %s in %s cannot be moved, so it is not read; check the' +
+            ' folder''s permissions.', [Names[NamePos], Folder]);
+          continue;
+        end;
+        Doc := nil;
+        try
+          try
+            Text := ReadInboxText(Claimed);
+            if not IsJSONNestingWithin(Text, csWebUIMaxJSONDepth) then
+              raise Exception.CreateFmt('it nests deeper than %d levels', [csWebUIMaxJSONDepth]);
+            Doc := GetJSON(Text);
+            if not (Doc is TJSONObject) then raise Exception.Create('not a JSON object');
+            with TJSONObject(Doc) do
+            begin
+              Node := Find('base');
+              Base := VersionNumberOf(Data.Find('current'));
+              if IsVersionNumberNode(Node) then
+                try
+                  VersionEntry(Data, Node.AsInteger);
+                  Base := Node.AsInteger;
+                except
+                  on ESynthStudioRefused do ;
+                end;
+              Explanations := Find('explanations');
+              NoteIds := nil;
+              Lines := nil;
+              if (Explanations is TJSONObject) and (Explanations.Count > csSynthStudioMaxNotes) then
+                raise Exception.CreateFmt('explanations: at most %d notes', [csSynthStudioMaxNotes]);
+              if Explanations is TJSONObject then
+                for ItemPos := 0 to Explanations.Count - 1 do
+                begin
+                  NoteIds := Concat(NoteIds, [TJSONObject(Explanations).Names[ItemPos]]);
+                  if Explanations.Items[ItemPos] is TJSONString then
+                    Lines := Concat(Lines, [Explanations.Items[ItemPos].AsString])
+                  else Lines := Concat(Lines, ['']);
+                end
+              else if (Explanations <> nil) and (Explanations.JSONType <> jtNull) then
+                raise Exception.Create('explanations: a mapping of note id (n1, n2...) to one line');
+              HasSummary := Find('summary') is TJSONString;
+              Summary := Get('summary', '');
+              Agent := '';
+              if Find('agent') is TJSONString then Agent := Get('agent', '');
+              RequestId := '';
+              if Find('request') is TJSONString then RequestId := Get('request', '');
+              Result := Concat(Result, [AddProposal(Data, Book, Proposals, Find('score') is TJSONString,
+                Get('score', ''), NoteIds, Lines, HasSummary, Summary, Agent, 'propose', Base, RequestId,
+                false)]);
+            end;
+          except
+            on E: Exception do
+            begin
+              // agent.ingest_inbox: a file that cannot be read becomes an invalid proposal saying so.
+              Bad := TJSONObject.Create(['id', 'p' + IntToStr(Proposals.Get('next', 1)), 'status', 'invalid',
+                'source', 'propose', 'agent', TJSONNull.Create(), 'summary', TJSONNull.Create(),
+                'base', VersionNumberJSON(VersionNumberOf(Data.Find('current'))), 'version', TJSONNull.Create(),
+                'explanations', TJSONObject.Create(), 'unknown_notes', TJSONArray.Create(),
+                'created', NowText(), 'request', TJSONNull.Create(), 'problems', TJSONArray.Create([
+                SynthProblemJSON('', Format('The proposal file %s could not be read: %s.', [Names[NamePos],
+                E.Message]))])]);
+              Proposals.Arrays['proposals'].Add(Bad);
+              Result := Concat(Result, [Bad.Get('id', '')]);
+              Proposals.Delete('next');
+              Proposals.Add('next', StrToInt(Copy(Bad.Get('id', ''), 2, MaxInt)) + 1);
+              SaveDocFile(SessionDir(Id) + csProposalsFile, Proposals, 'proposals_not_saved');
+              SaveSession(Data);
+            end;
+          end;
+        finally
+          Doc.Free;
+        end;
+        // Recorded: the file goes (one that cannot be deleted stays as *.read, never read again).
+        DeleteFile(Claimed);
+      end;
+    finally
+      Proposals.Free;
+      Book.Free;
+    end;
+  finally
+    Names.Free;
+  end;
+end;
+
+function TWebUISynthSessionStore.Ask(const Id: string; Version: integer; CheckDoc: TJSONObject): TJSONObject;
+var
+  Data, Facts, Request, Entry, Diff: TJSONObject;
+  Number, Parent: integer;
+  Text, ParentText, VersionLabel, Title, RequestId: string;
+  Shown: TJSONArray;
+begin
+  Shown := nil;
+  Request := nil;
+  Diff := nil;
+  try
+    // The texts and notes under the lock; the diff (slow on large scores) after it, on copies.
+    FLock.Enter;
+    try
+      Data := ReadSession(Id);
+      try
+        Number := ChosenVersion(Data, Version);
+        Text := VersionText(Data, Number);
+        Title := Data.Get('title', '');
+        Facts := KeptFacts(Text);
+        try
+          if not (Facts.Find('outline') is TJSONObject) then
+            raise Refused(400, 'score_problems', Format('Version %d has problems; fix them first.', [Number]));
+          Shown := ShownNotes(Id, Facts.Objects['outline']);
+        finally
+          Facts.Free;
+        end;
+        Entry := VersionEntry(Data, Number);
+        Parent := VersionNumberOf(Entry.Find('parent'));
+        VersionLabel := Entry.Get('label', '');
+        ParentText := '';
+        if Parent <> 0 then ParentText := VersionText(Data, Parent);
+      finally
+        Data.Free;
+      end;
+    finally
+      FLock.Leave;
+    end;
+    if Parent <> 0 then Diff := SynthAgentDiffJSON(ParentText, Text, Parent, Number, VersionLabel);
+    FLock.Enter;
+    try
+      Data := ReadSession(Id);
+      try
+        // Not random (the compute lane owns RandSeed): the time and a counter; the id is no secret.
+        Inc(FIdCount);
+        RequestId := 'r' + FormatDateTime('yyyymmddhhnnss', Now) + '-' + LowerCase(IntToHex((QWord(
+          GetTickCount64 and $FFFF) + QWord(FIdCount and $FFFF) * 40503) and $FFFF, 4));
+        Request := SynthAgentHandoffJSON(RequestId, NowText(), Id, Title, Number, Text, Shown, CheckDoc, Diff);
+        Diff := nil;
+        SaveDocFile(SessionDir(Id) + csRequestFile, Request, 'request_not_saved');
+        SaveSession(Data);
+        Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request),
+          'file', SessionDir(Id) + csRequestFile, 'folder', ExcludeTrailingPathDelimiter(SessionDir(Id))]);
+        Request.Delete('score');
+        Result.Add('request', Request);
+        Request := nil;
+      finally
+        Data.Free;
+      end;
+    finally
+      FLock.Leave;
+    end;
+  finally
+    Diff.Free;
+    Request.Free;
+    Shown.Free;
+  end;
+end;
+
+function TWebUISynthSessionStore.LastHandoff(const Id: string): TJSONData;
+var
+  Data, Request: TJSONObject;
+begin
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    Data.Free;
+    Request := ReadRequest(Id);
+    if Request = nil then Exit(TJSONNull.Create());
+    try
+      Result := TJSONObject.Create(['prompt', SynthAgentPromptText(Request),
+        'file', SessionDir(Id) + csRequestFile, 'folder', ExcludeTrailingPathDelimiter(SessionDir(Id))]);
+      Request.Delete('score');
+      TJSONObject(Result).Add('request', Request);
+      Request := nil;
+    finally
+      Request.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.PasteReply(const Id, Reply: string): TJSONObject;
+var
+  Data, Request, Book, Proposals: TJSONObject;
+  Parsed: TSynthAgentReply;
+  ProposalId: string;
+begin
+  Parsed := SynthParseAgentReply(Reply);
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    Request := nil;
+    Book := nil;
+    Proposals := nil;
+    try
+      Request := ReadRequest(Id);
+      if Request = nil then
+        raise Refused(400, 'ask_first', 'Ask an agent first (the hand-off is made then).');
+      VersionEntry(Data, Request.Get('base', 0));
+      Book := ReadNotes(Id);
+      Proposals := ReadProposals(Id);
+      ProposalId := AddProposal(Data, Book, Proposals, Parsed.HasBlock, Parsed.Block, Parsed.NoteIds,
+        Parsed.Lines, Parsed.HasSummary, Parsed.Summary, '', 'paste', Request.Get('base', 0),
+        Request.Get('id', ''), true);
+      Result := StateJSON(Data);
+      Result.Add('proposal', ProposalId);
+    finally
+      Proposals.Free;
+      Book.Free;
+      Request.Free;
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.DecideProposal(const Id, ProposalId: string; Keep: boolean): TJSONObject;
+var
+  Data, Book, Proposals, Proposal, Entry, Note, Answer: TJSONObject;
+  Items, Answers: TJSONArray;
+  ItemPos, NotePos, AnswerPos, Number: integer;
+  Status, NewStatus: string;
+begin
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    Book := nil;
+    Proposals := nil;
+    try
+      Book := ReadNotes(Id);
+      Proposals := ReadProposals(Id);
+      Items := Proposals.Arrays['proposals'];
+      Proposal := nil;
+      for ItemPos := 0 to Items.Count - 1 do
+        if (Items[ItemPos] is TJSONObject) and (Items.Objects[ItemPos].Get('id', '') = ProposalId) then
+          Proposal := Items.Objects[ItemPos];
+      if Proposal = nil then
+        raise Refused(404, 'proposal_unknown', Format('There is no proposal "%s" in this session.' +
+          ' Reload the page to see its proposals.', [WebUIOneLineStart(ProposalId, csSynthStudioQuotedBytes)]));
+      Status := Proposal.Get('status', '');
+      if (Status <> 'pending') and (Status <> 'invalid') then
+        raise Refused(400, 'proposal_decided', Format('Proposal %s was already %s.', [ProposalId, Status]));
+      if Keep and (Status = 'invalid') then
+        raise Refused(400, 'proposal_invalid', Format('Proposal %s has problems: it cannot be kept.', [ProposalId]));
+      if Keep then NewStatus := 'kept' else NewStatus := 'discarded';
+      Proposal.Strings['status'] := NewStatus;
+      Number := VersionNumberOf(Proposal.Find('version'));
+      if Number <> 0 then
+      begin
+        if Keep then
+        begin
+          MakeCurrent(Data, Number);
+          // The notes it explained are resolved.
+          if Proposal.Find('explanations') is TJSONObject then
+            for ItemPos := 0 to Proposal.Objects['explanations'].Count - 1 do
+              for NotePos := 0 to Book.Arrays['notes'].Count - 1 do
+              begin
+                Note := Book.Arrays['notes'].Objects[NotePos];
+                if Note.Get('id', '') <> Proposal.Objects['explanations'].Names[ItemPos] then continue;
+                Note.Strings['status'] := 'resolved';
+              end;
+        end
+        else
+        begin
+          // Its version stays in the history, named as discarded.
+          Entry := VersionEntry(Data, Number);
+          Entry.Strings['label'] := SynthFirstChars('discarded '#$C2#$B7' ' + Entry.Get('label', ''),
+            csSynthStudioLabelMaxChars);
+        end;
+        for NotePos := 0 to Book.Arrays['notes'].Count - 1 do
+        begin
+          Answers := Book.Arrays['notes'].Objects[NotePos].Find('answers') as TJSONArray;
+          if Answers = nil then continue;
+          for AnswerPos := 0 to Answers.Count - 1 do
+            if Answers[AnswerPos] is TJSONObject then
+            begin
+              Answer := Answers.Objects[AnswerPos];
+              if Answer.Get('proposal', '') <> ProposalId then continue;
+              Answer.Strings['status'] := NewStatus;
+            end;
+        end;
+      end;
+      SaveDocFile(SessionDir(Id) + csProposalsFile, Proposals, 'proposals_not_saved');
+      SaveNotes(Id, Book);
+      SaveSession(Data);
+      Result := StateJSON(Data);
+    finally
+      Proposals.Free;
+      Book.Free;
       Data.Free;
     end;
   finally
@@ -2561,6 +3171,28 @@ begin
   end;
 end;
 
+function TWebUISynthStudioFeature.AskAgent(RequestObject: TJSONObject): TJSONObject;
+var
+  SessionId, Text: string;
+  Number: integer;
+  Doc: TJSONObject;
+begin
+  SessionId := RequiredTextOf(RequestObject, 'session');
+  Text := FSessions.RenderSource(SessionId, WholeNumberOf(FindRequestValue(RequestObject, 'version'),
+    'version', 0), Number);
+  FRenderLock.Enter;
+  try
+    Doc := KeptCheck(SessionId, SynthStudioRenderKey(Text));
+  finally
+    FRenderLock.Leave;
+  end;
+  try
+    Result := FSessions.Ask(SessionId, Number, Doc);
+  finally
+    Doc.Free;
+  end;
+end;
+
 function TWebUISynthStudioFeature.SpectrogramJSON(const SessionId, Key: string): TJSONObject;
 var
   Doc, Spectrogram: TJSONObject;
@@ -2944,6 +3576,13 @@ begin
       SendExport(ARequest, AResponse);
       exit;
     end
+    else if PathRest = 'ask' then
+    begin
+      if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
+        raise Refused(400, 'session_missing', 'The request has no "session".' +
+          ' Send the session''s id.');
+      Answer := FSessions.LastHandoff(SessionId);
+    end
     else if PathRest = 'spectrogram' then
     begin
       if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
@@ -2952,7 +3591,8 @@ begin
       Answer := SpectrogramJSON(SessionId, ARequest.QueryFields.Values['key']);
     end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update']) then
+      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update',
+      'proposal/paste', 'proposal/decide']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -2991,7 +3631,7 @@ begin
   end;
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
     'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
-    'notes', 'notes/update']) then
+    'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -3105,6 +3745,19 @@ begin
         Answer := FSessions.UpdateNote(RequiredTextOf(RequestObject, 'session'),
           RequiredTextOf(RequestObject, 'id'), HasText, Text, HasNoteStatus, NoteStatus,
           (Node <> nil) and (Node.JSONType = jtBoolean) and Node.AsBoolean);
+      end
+      else if PathRest = 'ask' then Answer := AskAgent(RequestObject)
+      else if PathRest = 'proposal/paste' then
+        Answer := FSessions.PasteReply(RequiredTextOf(RequestObject, 'session'),
+          RequiredTextOf(RequestObject, 'reply'))
+      else if PathRest = 'proposal/decide' then
+      begin
+        Node := FindRequestValue(RequestObject, 'keep');
+        if (Node = nil) or (Node.JSONType <> jtBoolean) then
+          raise Refused(400, 'keep_invalid', '"keep" must be true (keep the proposal) or false' +
+            ' (discard it).');
+        Answer := FSessions.DecideProposal(RequiredTextOf(RequestObject, 'session'),
+          RequiredTextOf(RequestObject, 'id'), Node.AsBoolean);
       end
       else Answer := Render(RequestObject);
     except

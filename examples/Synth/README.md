@@ -98,6 +98,18 @@ Synth help
   the layout of the templates: a score in another layout (its own spacing or
   line breaks) comes back in this one, so only the values are kept, not the
   layout.
+- `propose SESSION_FOLDER (--reply FILE | --ops JSON) [--agent NAME] [--base N]`
+  answers the web UI studio's "Ask an agent" (the original's `studio_propose`
+  MCP tool): `--reply` is an assistant's reply as text (the score in a
+  ```json block, or a list of edit operations there; `n1: ...` lines for the
+  notes; `summary: ...`), `--ops` edit operations as `edit` takes them. The
+  base is `--base`, else the hand-off's (`request.json`), else the current
+  version. The result is checked (it must read and differ from the base, else
+  its problems are the answer and nothing is written), then written as
+  `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder (the hand-off
+  names it). The studio picks it up as a proposal: within 1.5 s while the
+  session is open in a page, else when it is opened. `--dry-run` checks and
+  writes nothing. No network: the program only writes the file.
 - `--templates-dir DIR` names the template folder. By default the program
   looks for `examples/Synth/templates` below the current folder, then below
   its own folder and each parent folder.

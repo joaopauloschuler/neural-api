@@ -5915,7 +5915,7 @@ function RunWebUISelfTest(): integer;
     Server: TGenerateTestServer;
     SessionStore: TWebUISynthSessionStore;
     TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key,
-      Url, Reindented: string;
+      Url, Reindented, AgentId: string;
     Answer, Reply, Session: TJSONObject;
     Versions: TJSONArray;
     ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
@@ -6624,6 +6624,128 @@ function RunWebUISelfTest(): integer;
         (Pos('notes.json', Reply.Get('notes_problem', '')) > 0) and
         (ErrorCodes = '500 notes_unreadable'), 'studio: a broken notes.json leaves the session' +
         ' open with no notes and "notes_problem"; adding a note is 500 notes_unreadable: ' + ErrorCodes);
+      // Task S16: Ask an agent without a provider: the hand-off, a pasted reply as a proposal,
+      // keep, discard, refusals, and the proposals Synth propose leaves in the inbox.
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      AgentId := '';
+      if Session <> nil then AgentId := Session.Get('id', '');
+      Post('notes', '{"session": "' + AgentId + '", "seconds": 0.5, "text": "too fast"}');
+      ErrorCodes := Server.Refusal(csStudio + 'proposal/paste', '{"session": "' + AgentId +
+        '", "reply": "x"}');
+      Reply := Post('ask', '{"session": "' + AgentId + '"}');
+      IsRight := (Reply <> nil) and (Reply.Find('request') is TJSONObject) and
+        (Reply.Objects['request'].Find('score') = nil) and
+        (Reply.Objects['request'].Arrays['notes'].Count = 1) and
+        (Reply.Objects['request'].Get('base', 0) = 1) and
+        (Pos('- n1: bar 1, beat 2, in the a (0.5 s): "too fast"', Reply.Get('prompt', '')) > 0) and
+        (Pos('```json', Reply.Get('prompt', '')) > 0) and
+        FileExists(SessionsDir + '/' + AgentId + '/request.json');
+      if IsRight then Body := Reply.Objects['request'].Get('id', '');
+      Reply := Get('ask?session=' + AgentId);
+      IsRight := IsRight and (Reply <> nil) and (Reply.Objects['request'].Get('id', '') = Body);
+      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "reply": ' + Quoted(
+        'summary: slower'#10'```json'#10'[{"op": "set", "path": "tempo", "value": 100}]'#10'```'#10 +
+        'n1: slower now'#10) + '}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('proposal', '') = 'p1') and
+        (CurrentOf(Reply) = 1) and (Reply.Arrays['proposals'].Count = 1) and
+        (Reply.Arrays['proposals'].Objects[0].Get('status', '') = 'pending') and
+        (Reply.Arrays['proposals'].Objects[0].Get('version', 0) = 2) and
+        (Reply.Arrays['proposals'].Objects[0].Get('request', '') = Body) and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('origin', '') = 'agent') and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('label', '') = 'agent: slower') and
+        (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Count = 1) and
+        (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Objects[0].Get('text', '') = 'slower now') and
+        (Pos('"tempo": 100', FileBytes(SessionsDir + '/' + AgentId + '/versions/v0002.json')) > 0);
+      Check(IsRight and (ErrorCodes = '400 ask_first'), 'studio: paste before a hand-off is 400' +
+        ' ask_first; ask writes request.json (its prompt names n1 at bar 1, beat 2, the score in a' +
+        ' json block; GET ask gives it again); a pasted reply with an edit is v2 (origin agent, "agent:' +
+        ' slower"), a proposal that is not current, its line on n1: ' + ErrorCodes);
+      Reply := Post('proposal/decide', '{"session": "' + AgentId + '", "id": "p1", "keep": true}');
+      IsRight := (Reply <> nil) and (CurrentOf(Reply) = 2) and
+        (Reply.Arrays['proposals'].Objects[0].Get('status', '') = 'kept') and
+        (Reply.Arrays['notes'].Objects[0].Get('status', '') = 'resolved') and
+        (Reply.Arrays['notes'].Objects[0].Arrays['answers'].Objects[0].Get('status', '') = 'kept');
+      Reply := Post('undo', '{"session": "' + AgentId + '"}');
+      IsRight := IsRight and (CurrentOf(Reply) = 1);
+      Reply := Post('proposal/paste', '{"session": "' + AgentId + '", "reply": ' + Quoted(
+        '```json'#10'{"op": "set", "path": "tempo", "value": 90}'#10'```') + '}');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('proposal', '') = 'p2') and (CurrentOf(Reply) = 1);
+      Reply := Post('proposal/decide', '{"session": "' + AgentId + '", "id": "p2", "keep": false}');
+      IsRight := IsRight and (Reply <> nil) and (CurrentOf(Reply) = 1) and
+        (Reply.Arrays['proposals'].Objects[1].Get('status', '') = 'discarded') and
+        (SessionOf(Reply).Arrays['versions'].Count = 3) and
+        (SessionOf(Reply).Arrays['versions'].Objects[2].Get('label', '') =
+        'discarded '#$C2#$B7' agent: changes for the notes');
+      Check(IsRight, 'studio: keep makes the proposal current (n1 resolved, its line kept) and undo' +
+        ' goes back; a second proposal discarded stays in the list as "discarded · agent: ..."');
+      ErrorCodes := Server.Refusal(csStudio + 'proposal/paste', '{"session": "' + AgentId +
+        '", "reply": "no score here"}') + ', ' + Server.Refusal(csStudio + 'proposal/paste',
+        '{"session": "' + AgentId + '", "reply": ' + Quoted('```json'#10 + StringOfChar('x', 200001) +
+        #10'```') + '}') + ', ' + Server.Refusal(csStudio + 'proposal/paste', '{"session": "' +
+        AgentId + '", "reply": ' + Quoted('```json'#10'[{"op": "delete", "path": "tracks.nothing"}]' +
+        #10'```') + '}') + ', ' + Server.Refusal(csStudio + 'proposal/paste', '{"session": "' +
+        AgentId + '", "reply": ' + Quoted('```json'#10 + StringReplace(csStudioScore, '"tempo": 120',
+        '"tempo": 400', []) + #10'```') + '}') + ', ' + Server.Refusal(csStudio + 'proposal/paste',
+        '{"session": "' + AgentId + '", "reply": ' + Quoted('```json'#10 + csStudioScore + #10'```') +
+        '}') + ', ' + Server.Refusal(csStudio + 'proposal/decide', '{"session": "' + AgentId +
+        '", "id": "p1", "keep": false}') + ', ' + Server.Refusal(csStudio + 'proposal/decide',
+        '{"session": "' + AgentId + '", "id": "p9", "keep": true}') + ', ' +
+        Server.Refusal(csStudio + 'proposal/decide', '{"session": "' + AgentId + '", "id": "p2",' +
+        ' "keep": "yes"}');
+      Reply := Get('session?session=' + AgentId);
+      Check((ErrorCodes = '400 reply_no_score, 400 reply_too_large, 400 edit_refused, 400' +
+        ' score_problems, 400 score_unchanged, 400 proposal_decided, 404 proposal_unknown, 400' +
+        ' keep_invalid') and (Reply <> nil) and (Reply.Arrays['proposals'].Count = 2) and
+        (SessionOf(Reply).Arrays['versions'].Count = 3), 'studio: a reply without a score, a score' +
+        ' over 200000 characters, an edit that does not apply, a score with problems, the base''s own' +
+        ' score, a proposal decided twice, an unknown one and "keep" not a boolean are refused,' +
+        ' nothing kept: ' + ErrorCodes);
+      // Synth propose writes inbox files; the poll turns them into proposals (a broken one too).
+      ForceDirectories(SessionsDir + '/' + AgentId + '/inbox');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120000-abcdef.json',
+        '{"format": 1, "base": 1, "score": ' + Quoted(StringReplace(csStudioScore, '"tempo": 120',
+        '"tempo": 80', [])) + ', "explanations": {"n1": "from the inbox"}, "summary": "via file",' +
+        ' "agent": "tester", "request": null}');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120001-abcdef.json', '{broken');
+      Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      IsRight := (Reply <> nil) and (Reply.Find('made') is TJSONArray) and
+        (Reply.Arrays['made'].Count = 2) and (Reply.Arrays['proposals'].Count = 4) and
+        (Reply.Arrays['proposals'].Objects[2].Get('status', '') = 'pending') and
+        (Reply.Arrays['proposals'].Objects[2].Get('source', '') = 'propose') and
+        (Reply.Arrays['proposals'].Objects[2].Get('agent', '') = 'tester') and
+        (Reply.Arrays['proposals'].Objects[2].Get('version', 0) = 4) and
+        (Reply.Arrays['proposals'].Objects[3].Get('status', '') = 'invalid') and
+        (CurrentOf(Reply) = 1) and
+        not FileExists(SessionsDir + '/' + AgentId + '/inbox/20261216-120000-abcdef.json') and
+        not FileExists(SessionsDir + '/' + AgentId + '/inbox/20261216-120001-abcdef.json');
+      Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      Check(IsRight and (Reply <> nil) and Reply.Get('unchanged', false), 'studio: the poll turns' +
+        ' two inbox files into proposals (v4 from "tester"; the broken file an invalid one), removes' +
+        ' them, and answers unchanged afterwards');
+      // Untrusted inbox files: nested past the JSON depth limit, and a link (to /dev/zero).
+      SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120002-abcdef.json',
+        StringOfChar('[', 200000));
+      {$IFDEF UNIX}
+      fpSymlink(PChar('/dev/zero'), PChar(SessionsDir + '/' + AgentId + '/inbox/20261216-120003-abcdef.json'));
+      {$ENDIF}
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      IsRight := (Reply <> nil) and (Reply.Find('made') is TJSONArray) and
+        (Reply.Arrays['made'].Count = 1) and (Reply.Arrays['proposals'].Count = 5) and
+        (Reply.Arrays['proposals'].Objects[4].Get('status', '') = 'invalid') and
+        (Pos('nests deeper', Reply.Arrays['proposals'].Objects[4].Arrays['problems'].Objects[0].Get(
+        'sentence', '')) > 0) and (CurrentOf(Reply) = 1);
+      {$IFDEF UNIX}
+      IsRight := IsRight and FileExists(SessionsDir + '/' + AgentId + '/inbox/20261216-120003-abcdef.json');
+      {$ENDIF}
+      Body := '0';
+      if Reply <> nil then Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + AgentId + '&since=' + Body);
+      Check(IsRight and (Reply <> nil) and Reply.Get('unchanged', false), 'studio: an inbox file nested' +
+        ' 200000 levels deep becomes an invalid proposal ("nests deeper") and the session still' +
+        ' answers; a link to /dev/zero in inbox/ is skipped and left alone');
     finally
       FreeAndNil(Answer);
       Server.Free;

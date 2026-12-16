@@ -2728,6 +2728,9 @@ does not read. The outline of all 17 templates equals the original's
 | `GET download?session=ID&name=NAME` | Below |
 | `POST notes` `{"session", "version"?, "seconds", "text"}` | Below |
 | `POST notes/update` `{"session", "id", "text"?, "status"?, "delete"?}` | Below |
+| `POST ask` `{"session", "version"?}`, `GET ask?session=ID` | Below (Ask an agent) |
+| `POST proposal/paste` `{"session", "reply"}` | Below |
+| `POST proposal/decide` `{"session", "id", "keep"}` | Below |
 
 A text a session stores is the text as sent with its line ends made `\n`;
 the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
@@ -3024,8 +3027,51 @@ notes.
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
 | 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
+| 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
+
+**Ask an agent** (`agent.py` without its provider and MCP parts: the server
+never runs an agent program and never calls a model). `POST ask` makes the
+hand-off of version `version` (default: the current one; 400 `score_problems`
+when it does not read): `{prompt, file, folder, request}`, where `request` is
+`request.json` of the session folder without its score (`id`, `created`,
+`base`, `title`, `notes` with their places, `check` (the kept check of that
+version's render, else null), `diff` from its parent (unified, at most 80
+lines; when the two line counts multiplied exceed 4,000,000 the diff is one
+line saying it is too large and `changed_lines` is null), `instruction`, `reply_format`) and `prompt` the text to copy (the
+original's `prompt_text`, the score in a ```json block). `GET ask` answers the
+session's last hand-off the same way, or null. `POST proposal/paste` reads
+`reply`, the text an assistant answered (untrusted; at most the 1 MiB body):
+the score is the ```json block (else the largest block, else the
+whole text when it is a JSON object with `tracks`); a block that is a list of
+edit operations, or one object with `op`, is applied to the hand-off's base as
+`POST edit` would; `n1: ...` lines answer notes (at most 600 characters,
+first line per note wins, at most 1,000 notes), `summary: ...` names the version (80). The result
+is a new version, origin `agent`, label `agent: <summary>`, that is NOT made
+current, and a proposal `{id ("p1"...), status "pending", source "paste" |
+"propose", agent, summary, base, version, explanations, unknown_notes,
+problems, created, request}`; each line is kept on its note as an answer
+`{proposal, version, by, text, status}`. The answer is the session state with
+`proposal`, the new id. Refused, nothing stored: 400 `ask_first` (no hand-off
+yet), `reply_no_score`, `reply_too_large` (a score over 200,000 characters,
+`agent.py` MAX_SCORE_CHARS), `edit_refused`, `score_problems` (with
+`error.problems`), `score_unchanged` (the same score as the base),
+`explanations_invalid`. `POST proposal/decide` with `keep` true makes the
+version current (undo goes back) and resolves the notes it answered; false
+leaves the version in the list, labelled `discarded · <label>`; 400
+`keep_invalid`, `proposal_decided` (already kept or discarded),
+`proposal_invalid` (a proposal with problems can only be discarded); 404
+`proposal_unknown`. Every session state carries `proposals` (oldest first).
+`Synth propose` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands))
+writes `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder; `GET session` turns each such file into a proposal (source
+`propose`; a file that does not make one becomes a proposal with `problems`,
+status `invalid`, as does a file over 4 MiB, which is not read), deletes it (a file the server cannot move is not read: the
+state carries `inbox_problem`; links, FIFOs and devices are skipped), and
+answers the state with `made` (the new ids) even when `since` is the current revision. Differences: the original's
+`/api/proposal/send` (OpenRouter) and its MCP tools are not ported; a pasted
+reply that does not make a proposal is refused rather than stored as an
+invalid one; replies are JSON, not YAML.
 
 **Differences from the original's routes**, each for a reason of this
 server:

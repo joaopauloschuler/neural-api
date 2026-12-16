@@ -3,19 +3,26 @@
 // its bar, beat, section and the version heard, and places it again in every version (the same bar
 // of its section). Notes show as pins on the lane and in the Notes tab (edit, resolve, delete;
 // click to play from a little before). A note's words are the user's: they go in as text only
-// (dom.js html). "Ask an agent", its proposals and the poll for them come with task S16.
+// (dom.js html). "Ask an agent" writes a hand-off into the session folder; the user copies its
+// prompt into any assistant and pastes the reply here, or an assistant that runs commands answers
+// with `Synth propose` (the page polls the session and the proposal appears). The page never calls
+// a model. A proposal is a new version to A/B against the current one, then keep or discard; one
+// with problems can only be dismissed. Replies, prompts and lines are shown as text only.
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
-import { showVersions } from "./versions.js";
+import { abWith, showVersions } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const LEAD_SECONDS = 1.5;   // a note plays from this long before its moment
 const MAX_CHARS = 500;      // notes.py MAX_NOTE_CHARS (the server refuses more)
 const TAB_KEY = "webui.synth.studio.tab";
+const POLL_MS = 1500;       // how often the page asks whether Synth propose added a proposal
 
 let ctx = null;
 let editor = null;          // the note being written or edited: {id: null | "n3", seconds, version, saving}
+let handoff = null;         // the last "Ask an agent" answer: {request, prompt, file, folder}
+let handoffFor = undefined; // the session whose hand-off was looked for
 
 // ----- where a moment is (as the server's notes.locate) ------------------------------------------
 
@@ -42,19 +49,21 @@ const placeText = (at) => `bar ${at.bar} · beat ${at.beat} · ${at.section}`;
 
 // ----- state from the server ---------------------------------------------------------------------
 
-// Take the notes and revision of a server answer (every session state carries them).
+// Take the notes, proposals and revision of a server answer (every session state carries them).
 export function setNotes(doc) {
   if (!doc) return;
   if (Array.isArray(doc.notes)) {
     ctx.state.notes = doc.notes;
     ctx.state.notesProblem = doc.notes_problem || ""; // notes.json could not be read: why, as text
   }
+  if (Array.isArray(doc.proposals)) ctx.state.proposals = doc.proposals;
   if (typeof doc.revision === "number") ctx.state.revision = doc.revision;
 }
 
 export function showNotes() {
   drawPins();
   drawList();
+  drawProposals();
   const count = openCount();
   const problem = $("notes-problem");
   problem.textContent = ctx.state.notesProblem || "";
@@ -65,6 +74,23 @@ export function showNotes() {
   const why = ctx.state.score?.outline ? "" : "Load a score that reads first: a note is pinned to its bars";
   add.disabled = Boolean(why);
   add.title = why || "Pin a listening note at this moment (N)";
+  const ask = $("ask");
+  const askWhy = !ctx.state.session ? "Open a score first" : ctx.state.score?.outline ? "" : "The version shown has problems: fix them first";
+  ask.disabled = Boolean(askWhy);
+  ask.title = askWhy || "Make the hand-off of the version shown: its score, the open notes, the check and the last change";
+  ask.textContent = count ? `Ask an agent about ${count} note${count > 1 ? "s" : ""}` : "Ask an agent";
+  const sessionId = ctx.state.session?.id ?? null;
+  if (handoffFor !== sessionId) {
+    handoffFor = sessionId; // another piece (or the page just loaded): its last hand-off, if any
+    handoff = null;
+    drawHandoff();
+    if (sessionId) loadHandoff(sessionId);
+  } else if (handoff) askAgainLabel(); // the version shown changed: "Ask again about vN"
+  const waiting = $("handoff").querySelector(".waiting");
+  if (handoff && waiting && (ctx.state.proposals || []).some((x) => x.request === handoff.request.id)) {
+    waiting.classList.add("done");
+    waiting.textContent = "answered";
+  }
 }
 
 // ----- pins on the lane --------------------------------------------------------------------------
@@ -272,8 +298,247 @@ export function showTab(name) {
   ctx.storage(TAB_KEY, name);
 }
 
-// A session state from the server: the same version stays shown (only the version list and
-// notes change); another current version is shown and rendered.
+// ----- Ask an agent ------------------------------------------------------------------------------
+
+async function ask() {
+  try {
+    const answer = await api.ask(ctx.state.score?.version);
+    if (answer.stale) return;
+    handoff = answer;
+    drawHandoff();
+    const n = handoff.request.notes.length;
+    ctx.status(`hand-off ready for v${handoff.request.base} with ${n} note${n === 1 ? "" : "s"}: copy the prompt into an assistant, then paste its reply`);
+  } catch (err) {
+    ctx.status(err.message, "error");
+  }
+}
+
+// The session's last hand-off (kept in its folder), shown again after a reload.
+async function loadHandoff(sessionId) {
+  try {
+    const found = await api.lastHandoff();
+    if (found && handoffFor === sessionId && !handoff && found.request?.session === sessionId) {
+      handoff = found;
+      drawHandoff();
+    }
+  } catch {
+    // the card is a nicety: Ask an agent makes it again
+  }
+}
+
+function drawHandoff() {
+  const box = $("handoff");
+  if (!handoff) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const r = handoff.request;
+  const answered = (ctx.state.proposals || []).some((x) => x.request === r.id);
+  const kb = (new TextEncoder().encode(handoff.prompt).length / 1024).toFixed(1);
+  const made = typeof r.created === "string" ? r.created.slice(11, 16) : "";
+  const notes = `${r.notes.length} open note${r.notes.length === 1 ? "" : "s"}`;
+  const command = `Synth propose ${handoff.folder} --reply reply.txt`;
+  box.hidden = false;
+  box.replaceChildren(html`
+    <p class="ho-line">Hand-off for <b>v${r.base}</b>${made ? html` <span class="dim">made at ${made}</span>` : ""}: ${notes},
+      ${r.check ? "the check" : "no check yet"}${r.diff ? `, the change from v${r.diff.parent}` : ""}.
+      <button type="button" class="btn small" id="ask-again"></button>
+      Answer it with:</p>
+    <ol class="ways">
+      <li><b>Any chat assistant</b>: <button type="button" class="btn small" id="copy-prompt">Copy prompt</button> (${kb} KB), paste it there,
+        then <button type="button" class="btn small" id="paste-open">Paste reply</button></li>
+      <li><b>An assistant that runs commands</b>: it saves its reply in a file and runs <code>${command}</code>; the proposal appears above the tracks.
+        <span class="waiting${answered ? " done" : ""}">${answered ? "answered" : "waiting for a proposal…"}</span></li>
+    </ol>
+    <textarea class="field prompt-copy" id="prompt-copy" rows="4" readonly aria-label="The prompt to copy" hidden></textarea>
+    <div class="paste-box" id="paste-box" hidden>
+      <textarea class="field" id="paste-text" rows="6" spellcheck="false" placeholder="Paste the whole reply: the score in a json block (or a list of edits) and the n1: … lines"
+        aria-label="The assistant's reply"></textarea>
+      <div class="ne-actions"><button type="button" class="btn small primary" id="paste-make">Make the proposal</button><button type="button" class="btn small" id="paste-cancel">Cancel</button></div>
+    </div>`);
+  askAgainLabel();
+}
+
+function askAgainLabel() {
+  const button = $("ask-again");
+  if (!button || !handoff) return;
+  const now = ctx.state.score?.version ?? "–";
+  button.textContent = handoff.request.base !== now ? `Ask again about v${now}` : "Ask again";
+  button.title = `Make the hand-off again from v${now} with the notes open now`;
+}
+
+// The prompt to the clipboard; where the browser refuses, the prompt is shown selected for Ctrl+C.
+async function copyPrompt() {
+  const text = handoff?.prompt || "";
+  try {
+    await navigator.clipboard.writeText(text);
+    $("prompt-copy").hidden = true;
+    ctx.status("prompt copied: paste it into a chat assistant, then Paste reply its answer");
+  } catch {
+    const area = $("prompt-copy");
+    area.value = text;
+    area.hidden = false;
+    area.focus();
+    area.select();
+    ctx.status("the browser did not let the page copy: the prompt is selected below, press Ctrl+C");
+  }
+  document.body.dataset.copied = String(text.length);
+}
+
+async function makeFrom(call, words) {
+  ctx.status(words, "busy");
+  try {
+    const doc = await call();
+    if (doc.stale) return false;
+    applyState(doc);
+    const made = (doc.proposals || []).find((x) => x.id === doc.proposal);
+    if (made) ctx.status(`proposal v${made.version} made: A/B it, then keep or discard it`);
+    return true;
+  } catch (err) {
+    const first = err.problems?.[0];
+    ctx.status(first ? `${err.message} ${first.where ? `${first.where}: ` : ""}${first.message}` : err.message, "error");
+    return false;
+  }
+}
+
+async function onHandoffClick(e) {
+  const id = e.target.closest("button")?.id;
+  if (id === "ask-again") ask();
+  else if (id === "copy-prompt") copyPrompt();
+  else if (id === "paste-open") {
+    $("paste-box").hidden = false;
+    $("paste-text").focus();
+  } else if (id === "paste-cancel") $("paste-box").hidden = true;
+  else if (id === "paste-make") {
+    const reply = $("paste-text").value;
+    if (!reply.trim()) {
+      ctx.status("paste the assistant's reply in the box first", "error");
+      return;
+    }
+    if (await makeFrom(() => api.pasteReply(reply), "reading the reply…")) $("paste-box").hidden = true;
+  }
+}
+
+// ----- proposals ---------------------------------------------------------------------------------
+
+function sourceWords(p) {
+  const via = { propose: "through Synth propose", paste: "pasted" }[p.source] || p.source;
+  return p.agent ? `${via} (${p.agent})` : via;
+}
+
+function drawProposals() {
+  const bar = $("proposal-bar");
+  const shown = (ctx.state.proposals || []).filter((p) => p.status === "pending" || p.status === "invalid").slice(-3).reverse();
+  bar.hidden = shown.length === 0;
+  const current = ctx.state.session?.current;
+  const ab = ctx.state.ab || {};
+  bar.replaceChildren(...shown.map((p) => {
+    if (p.status === "invalid") {
+      return html`<div class="proposal invalid" data-id="${p.id}">
+        <div class="p-head"><span class="p-icon" aria-hidden="true">!</span><b>A proposal ${sourceWords(p)} has problems and cannot be kept</b>
+          <span class="spacer"></span><button type="button" class="btn small" data-act="discard">Dismiss</button></div>
+        <ul class="p-problems">${(p.problems || []).slice(0, 6).map((x) => html`<li>${x.place ? html`<code>${x.place}</code> ` : ""}${x.sentence}</li>`)}</ul>
+      </div>`;
+    }
+    const playing = Boolean(ab.on && ab.version === p.version);
+    const lines = Object.entries(p.explanations || {}).map(([id, text]) => {
+      const note = notes().find((n) => n.id === id);
+      const about = note ? html`<span class="dim">${placeText(note.at)} · “${note.text}”</span>` : html`<span class="dim">(no such note)</span>`;
+      return html`<li><b>${id}</b> ${about}<br>${text}</li>`;
+    });
+    const missing = notes().filter((n) => n.status === "open" && !(n.id in (p.explanations || {})) && n.created <= p.created).map((n) => n.id);
+    return html`<div class="proposal pending" data-id="${p.id}" data-version="${p.version}">
+      <div class="p-head"><span class="p-icon" aria-hidden="true">✦</span>
+        <b>An agent proposed v${p.version}</b><span class="dim">from v${p.base} · ${sourceWords(p)}${p.summary ? ` · “${p.summary}”` : ""}</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn small${playing ? " on" : ""}" data-act="ab" aria-pressed="${playing}" title="Hear v${p.version} (A) against v${current} (B) at the same moment; click again for v${current}">${playing ? `▶ hearing v${p.version} · back to v${current}` : `▶ A/B v${p.version} vs v${current}`}</button>
+        <button type="button" class="btn small primary" data-act="keep">Keep v${p.version}</button>
+        <button type="button" class="btn small danger" data-act="discard">Discard</button></div>
+      ${lines.length ? html`<ul class="p-lines">${lines}</ul>` : html`<p class="dim p-none">No line per note came with it.</p>`}
+      ${missing.length ? html`<p class="dim p-none">No line for ${missing.join(", ")}.</p>` : ""}
+    </div>`;
+  }));
+}
+
+async function onProposalClick(e) {
+  const button = e.target.closest("button[data-act]");
+  if (!button) return;
+  const box = button.closest(".proposal");
+  const proposal = (ctx.state.proposals || []).find((p) => p.id === box.dataset.id);
+  if (!proposal) return;
+  const act = button.dataset.act;
+  if (act === "ab") {
+    const on = !(ctx.state.ab.on && ctx.state.ab.version === proposal.version);
+    abWith(proposal.version, on);
+    if (on && !ctx.player.playing) await ctx.play();
+    return;
+  }
+  try {
+    const wasA = ctx.state.ab.version === proposal.version;
+    const doc = await api.decideProposal(proposal.id, act === "keep");
+    if (doc.stale) return;
+    if (wasA) {
+      ctx.state.ab.on = false;
+      ctx.state.ab.version = null;
+    }
+    if (act === "keep") {
+      ctx.state.ab.on = false;
+      ctx.show(doc);
+      ctx.status(`kept v${proposal.version}: the notes it answered are resolved (reopen one if it is not)`);
+      ctx.refreshAudio();
+    } else {
+      applyState(doc);
+      ctx.status(proposal.status === "invalid" ? "dismissed" : `discarded v${proposal.version} (it stays in the version list)`);
+      if (wasA) ctx.refreshAudio();
+    }
+  } catch (err) {
+    ctx.status(err.message, "error");
+  }
+}
+
+// ----- polling: what Synth propose added ---------------------------------------------------------
+
+// The poll asks every POLL_MS while the studio is on screen and the tab visible (the revision only:
+// {unchanged: true} when nothing changed); a hidden tab stops it, showing the tab again polls at once.
+let pollTimer = 0;
+let polling = false;
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!document.hidden) pollTimer = setTimeout(pollAndNext, POLL_MS);
+}
+
+async function pollAndNext() {
+  await poll();
+  schedulePoll();
+}
+
+function pollNow() {
+  clearTimeout(pollTimer);
+  pollAndNext();
+}
+
+async function poll() {
+  if (polling || document.hidden || !ctx.isShown() || !ctx.state.session) return;
+  polling = true;
+  try {
+    const doc = await api.poll(ctx.state.revision);
+    if (doc.unchanged || doc.stale || doc.session?.id !== ctx.state.session?.id || (doc.revision ?? 0) <= (ctx.state.revision ?? -1)) return;
+    applyState(doc);
+    const made = (doc.proposals || []).filter((p) => (doc.made || []).includes(p.id));
+    const fresh = made.find((p) => p.status === "pending");
+    if (fresh) ctx.status(`an agent proposed v${fresh.version} (from v${fresh.base}): A/B it, then keep or discard it`);
+    else if (made.length) ctx.status("an agent's proposal has problems: see above the tracks", "error");
+  } catch {
+    // the next poll tries again
+  } finally {
+    polling = false;
+  }
+}
+
+// A session state from the server: the same version stays shown (only the version list, notes and
+// proposals change); another current version is shown and rendered.
 function applyState(doc) {
   if (!doc?.session || doc.stale) return;
   if (doc.score && doc.score.version !== ctx.state.score?.version) {
@@ -292,7 +557,9 @@ function applyState(doc) {
 export function initNotes(context) {
   ctx = context;
   ctx.state.notes = [];
+  ctx.state.proposals = [];
   ctx.state.revision = 0;
+  ctx.onAB = drawProposals;
   $("note-lane").addEventListener("click", (e) => {
     const pinEl = e.target.closest(".pin");
     if (pinEl?.dataset.id) {
@@ -332,5 +599,10 @@ export function initNotes(context) {
   });
   $("tab-yaml").addEventListener("click", () => showTab("yaml"));
   $("tab-notes").addEventListener("click", () => showTab("notes"));
+  $("ask").addEventListener("click", ask);
+  $("handoff").addEventListener("click", onHandoffClick);
+  $("proposal-bar").addEventListener("click", onProposalClick);
   showTab(ctx.storage(TAB_KEY) === "notes" ? "notes" : "yaml");
+  document.addEventListener("visibilitychange", () => (document.hidden ? clearTimeout(pollTimer) : pollNow()));
+  schedulePoll();
 }
