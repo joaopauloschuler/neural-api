@@ -134,6 +134,8 @@ type
     function ItemJSON(const Kind, Id: string): TJSONObject;
     // Deletes the file and the sidecar; false when no such published item.
     function Delete(const Kind, Id: string): boolean;
+    // Deletes <id>.<Extension> of a published item (not its main file nor its sidecar); false when not deleted.
+    function DeleteItemFile(const Kind, Id, Extension: string): boolean;
     // Deletes every *.tmp file of every kind (left by a stopped program);
     // returns how many. Call it before the job system starts.
     function RemoveStaleTempFiles(): integer;
@@ -1175,6 +1177,28 @@ begin
     if FPendingIds.IndexOf(Kind + '/' + Id) >= 0 then exit;
     Result := FileExists(KindDir(Kind) + Id + csSidecarExtension) and
       DeleteItemFiles(Kind, Id);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIOutputStore.DeleteItemFile(const Kind, Id, Extension: string): boolean;
+var
+  Sidecar: TJSONObject;
+begin
+  Result := false;
+  if not IsWebUIOutputKind(Kind) or not IsWebUIOutputId(Id) or (Extension = '') or
+    (Pos(DirectorySeparator, Extension) > 0) or (Pos('/', Extension) > 0) or
+    (Extension = Copy(csSidecarExtension, 2, MaxInt)) then exit;
+  FLock.Enter;
+  try
+    Sidecar := ReadSidecar(Kind, Id);
+    try
+      if (Sidecar = nil) or (Sidecar.Get('file', '') = Id + '.' + Extension) then exit;
+    finally
+      Sidecar.Free;
+    end;
+    Result := DeleteFile(ItemFileName(Kind, Id, Extension));
   finally
     FLock.Leave;
   end;

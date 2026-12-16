@@ -6062,6 +6062,277 @@ function RunWebUISelfTest(): integer;
         end;
       end;
 
+{$IFDEF UNIX}
+      // Task S18 on VARI's session after the checks above (v1 current, v2 a kept candidate, batches
+      // b0001-b0003): the disk answer against the files, the clean-up's list and removal, path safety.
+      procedure CleanupChecks;
+      var
+        Dir, OutputsDir, Plan, Listed, Expected, Codes, CurrentMix, FirstMix, FirstCut, FirstId,
+          Outside, SharingId: string;
+        Doc: TJSONObject;
+        Rows: TJSONArray;
+        Info: TSearchRec;
+        RowPos, Tempo, LaneJobId, QueuedId: integer;
+        RenderBytes, RemovedBytes: int64;
+        IsGood, IsKept: boolean;
+        Names, NewestKeys: TStringList;
+
+        // Whether Path is a symbolic link itself.
+        function IsLink(const Path: string): boolean;
+        var
+          Status: Stat;
+        begin
+          Result := (FpLStat(Path, Status) = 0) and FpS_ISLNK(Status.st_mode);
+        end;
+
+        // Bytes of the regular files below Folder (links neither counted nor followed).
+        function TreeBytes(const Folder: string): int64;
+        var
+          Found: TSearchRec;
+          Status: Stat;
+        begin
+          Result := 0;
+          if FindFirst(Folder + '/*', faAnyFile or faDirectory, Found) = 0 then
+          try
+            repeat
+              if (Found.Name = '.') or (Found.Name = '..') or
+                (FpLStat(Folder + '/' + Found.Name, Status) <> 0) then continue;
+              if FpS_ISDIR(Status.st_mode) then Inc(Result, TreeBytes(Folder + '/' + Found.Name))
+              else if FpS_ISREG(Status.st_mode) then Inc(Result, Status.st_size);
+            until FindNext(Found) <> 0;
+          finally
+            FindClose(Found);
+          end;
+        end;
+
+        // The render outputs of the session: their files' bytes; Names gets "render <id>" of each candidate's
+        // render that the newest batch does not name (cleanup.py keeps those).
+        function SessionRenderBytes(): int64;
+        var
+          Sidecar: TJSONObject;
+          Status: Stat;
+          Found: TSearchRec;
+        begin
+          Result := 0;
+          if FindFirst(OutputsDir + '*.json', faAnyFile, Info) = 0 then
+          try
+            repeat
+              Sidecar := ParseJSONObject(ReadFileBytes(OutputsDir + Info.Name));
+              try
+                if (Sidecar = nil) or not (Sidecar.Find('settings') is TJSONObject) or
+                  (Sidecar.Objects['settings'].Get('session', '') <> VariId) then continue;
+                if (Sidecar.Objects['settings'].Get('variation', '') <> '') and
+                  (NewestKeys.IndexOf(Sidecar.Objects['settings'].Get('render_key', '')) < 0) then
+                  Names.Add('render ' + Sidecar.Get('id', ''));
+                if FindFirst(OutputsDir + Sidecar.Get('id', '') + '.*', faAnyFile, Found) = 0 then
+                try
+                  repeat
+                    if (FpLStat(OutputsDir + Found.Name, Status) = 0) and FpS_ISREG(Status.st_mode) then
+                      Inc(Result, Status.st_size);
+                  until FindNext(Found) <> 0;
+                finally
+                  FindClose(Found);
+                end;
+              finally
+                Sidecar.Free;
+              end;
+            until FindNext(Info) <> 0;
+          finally
+            FindClose(Info);
+          end;
+        end;
+
+        // The URL of a render answer, after the task it names when there is one.
+        function PlayedUrl(const RequestBody: string): string;
+        var
+          JobId: integer;
+        begin
+          Result := '';
+          Doc := Post('render', RequestBody);
+          JobId := RenderJobId(Doc);
+          if JobId > 0 then
+          begin
+            Server.WaitJob(JobId, 'done', 120000);
+            Doc := Post('render', RequestBody);
+          end;
+          if (Doc <> nil) and Doc.Get('cached', false) then
+            Result := Copy(Doc.Get('url', ''), Length(csWebUIFilesURL + csWebUISynthRenderKind + '/') + 1, MaxInt);
+        end;
+
+        // The rows of a clean-up answer as sorted "kind name" lines.
+        function RowsText(Answer: TJSONObject): string;
+        var
+          Lines: TStringList;
+          LinePos: integer;
+        begin
+          Result := '';
+          if (Answer = nil) or not (Answer.Find('remove') is TJSONArray) then exit;
+          Lines := TStringList.Create;
+          try
+            Rows := Answer.Arrays['remove'];
+            for LinePos := 0 to Rows.Count - 1 do
+              Lines.Add(Rows.Objects[LinePos].Get('kind', '') + ' ' + Rows.Objects[LinePos].Get('name', ''));
+            Lines.Sort;
+            Result := Lines.CommaText;
+          finally
+            Lines.Free;
+          end;
+        end;
+
+        // Whether the file a row names is there.
+        function RowFileExists(Row: TJSONObject): boolean;
+        begin
+          if Row.Get('kind', '') = 'render' then Result := FileExists(OutputsDir + Row.Get('name', '') + '.json')
+          else if Row.Get('kind', '') = 'mix' then Result := FileExists(OutputsDir + Row.Get('name', ''))
+          else Result := FileExists(Dir + '/' + Row.Get('name', ''));
+        end;
+
+      begin
+        Dir := SessionsDir + '/' + VariId;
+        OutputsDir := Server.Store.KindDir(csWebUISynthRenderKind);
+        // v3 to v12 (the tempo changed), v3 starred, v12 current and played without the kick; v1 without
+        // the hat and its intro alone.
+        for Tempo := 121 to 130 do
+          Post('text', '{"session": "' + VariId + '", "text": ' + Quoted(StringReplace(csVari, '"tempo": 120',
+            '"tempo": ' + IntToStr(Tempo), [])) + '}');
+        Post('version', '{"session": "' + VariId + '", "version": 3, "starred": true}');
+        PlayedUrl('{"session": "' + VariId + '"}');
+        CurrentMix := PlayedUrl('{"session": "' + VariId + '", "mute": ["kick"]}');
+        FirstMix := PlayedUrl('{"session": "' + VariId + '", "version": 1, "mute": ["hat"]}');
+        FirstCut := PlayedUrl('{"session": "' + VariId + '", "version": 1, "section": "intro"}');
+        FirstId := Copy(FirstCut, 1, Pos('.', FirstCut) - 1);
+        Post('export', '{"session": "' + VariId + '", "format": "json"}');
+        // A stale check, an old saved file, a read inbox file; a crafted name and links to a file outside.
+        Outside := TempRoot + '/outside.txt';
+        SaveTextFile(Outside, 'not the session''s');
+        ForceDirectories(Dir + '/checks');
+        ForceDirectories(Dir + '/exports');
+        SaveTextFile(Dir + '/checks/0000000000000000beef.json', '{"format": 1}');
+        SaveTextFile(Dir + '/checks/0000000000000000beef.spectrogram', StringOfChar('x', 300));
+        FpSymlink(PChar(Outside), PChar(Dir + '/checks/1111111111111111beef.json'));
+        SaveTextFile(Dir + '/exports/old-take.wav', StringOfChar('w', 1000));
+        SaveTextFile(Dir + '/exports/Evil.wav', 'w');
+        FileSetDate(Dir + '/exports/old-take.wav', DateTimeToFileDate(Now - 2 / 24));
+        FileSetDate(Dir + '/exports/Evil.wav', DateTimeToFileDate(Now - 2 / 24));
+        FileSetDate(Outside, DateTimeToFileDate(Now - 2 / 24));
+        FpSymlink(PChar(Outside), PChar(Dir + '/exports/linked-take.wav'));
+        ForceDirectories(Dir + '/inbox');
+        SaveTextFile(Dir + '/inbox/20261216-120000-abcdef.json.read', '{}');
+        SaveTextFile(Dir + '/inbox/notes.read', 'kept');
+        Names := TStringList.Create;
+        NewestKeys := TStringList.Create;
+        try
+          Doc := Get('variations?session=' + VariId + '&batch=b0003');
+          if Doc <> nil then
+            for RowPos := 0 to Doc.Arrays['items'].Count - 1 do
+              NewestKeys.Add(Doc.Arrays['items'].Objects[RowPos].Get('key', ''));
+          RenderBytes := SessionRenderBytes();
+          Doc := Get('disk?session=' + VariId);
+          IsGood := (Doc <> nil) and (Doc.Get('session_renders', int64(-1)) = RenderBytes) and
+            (Doc.Get('total', int64(-1)) = RenderBytes + TreeBytes(Dir)) and
+            (Doc.Objects['kinds'].Get('checks', int64(-1)) = TreeBytes(Dir + '/checks')) and
+            (Doc.Objects['kinds'].Get('exports', int64(-1)) = TreeBytes(Dir + '/exports')) and
+            (Doc.Objects['kinds'].Get('variations', int64(-1)) = TreeBytes(Dir + '/variations')) and
+            (Doc.Objects['kinds'].Get('mixes', int64(0)) > 0) and (Doc.Get('studio_renders', int64(0)) >= RenderBytes);
+          Check(IsGood, 'studio: GET disk gives the bytes of the files there: the session''s renders ' +
+            IntToStr(RenderBytes) + ', its folder by kind (links not counted)');
+          // The list: the candidates' renders (v2's among them: an old version), v1's mix and cut (not the
+          // current one's), the stale check, the old saved file, the read inbox file.
+          Names.Add('mix ' + FirstMix);
+          Names.Add('mix ' + FirstCut);
+          Names.Add('check checks/0000000000000000beef.json');
+          Names.Add('check checks/0000000000000000beef.spectrogram');
+          Names.Add('export exports/old-take.wav');
+          Names.Add('inbox inbox/20261216-120000-abcdef.json.read');
+          Names.Sort;
+          Expected := Names.CommaText;
+        finally
+          NewestKeys.Free;
+          Names.Free;
+        end;
+        Doc := Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}');
+        Listed := RowsText(Doc);
+        Plan := '';
+        IsKept := Doc <> nil;
+        if Doc <> nil then
+        begin
+          Plan := Doc.Get('plan', '');
+          for RowPos := 0 to Doc.Arrays['remove'].Count - 1 do
+            IsKept := IsKept and RowFileExists(Doc.Arrays['remove'].Objects[RowPos]);
+        end;
+        Check((Listed = Expected) and IsKept and (Pos('render ', Listed) > 0) and (CurrentMix <> '') and
+          (FirstId <> ''), 'studio: a dry run lists the renders of old versions and old batches, the mixes' +
+          ' of a kept render but the current one''s, a check no version names, a saved file older than an hour,' +
+          ' a read inbox file, and removes nothing: ' + Listed);
+        Doc := Post('cleanup', '{"session": "' + VariId + '", "plan": "' + Plan + '"}');
+        IsGood := (Doc <> nil) and (RowsText(Doc) = Expected) and (Doc.Get('busy', -1) = 0);
+        RemovedBytes := 0;
+        if IsGood then
+          for RowPos := 0 to Doc.Arrays['remove'].Count - 1 do
+            with Doc.Arrays['remove'].Objects[RowPos] do
+            begin
+              IsGood := IsGood and Get('removed', false) and not RowFileExists(Doc.Arrays['remove'].Objects[RowPos]);
+              if IsStringInList(Get('kind', ''), ['render', 'mix']) then Inc(RemovedBytes, Get('bytes', int64(0)));
+            end;
+        IsGood := IsGood and (Doc.Objects['disk'].Get('session_renders', int64(-1)) = RenderBytes - RemovedBytes);
+        // What stays: the current render and its mix, v1's render, versions, a crafted name, links and their target.
+        IsGood := IsGood and FileExists(OutputsDir + CurrentMix) and FileExists(OutputsDir + FirstId + '.json') and
+          FileExists(OutputsDir + FirstId + '.listen.wav') and FileExists(Dir + '/versions/v0002.json') and
+          FileExists(Dir + '/exports/Evil.wav') and FileExists(Dir + '/inbox/notes.read') and
+          IsLink(Dir + '/checks/1111111111111111beef.json') and
+          IsLink(Dir + '/exports/linked-take.wav') and
+          (ReadFileBytes(Outside) = 'not the session''s');
+        Check(IsGood, 'studio: the clean-up with the dry run''s plan removes exactly what it listed (disk' +
+          ' renders down by the bytes listed); the current render and its mix, the first version''s render,' +
+          ' every version, a crafted name, links into the folder and the file they point at stay');
+        Doc := Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}');
+        IsGood := (Doc <> nil) and (Doc.Get('files', -1) = 0);
+        Doc := Post('render', '{"session": "' + VariId + '"}');
+        IsGood := IsGood and (Doc <> nil) and Doc.Get('cached', false);
+        Reply := Get('session?session=' + VariId);
+        IsGood := IsGood and (CurrentOf(Reply) = 12) and (SessionOf(Reply).Arrays['versions'].Count = 12) and
+          SessionOf(Reply).Arrays['versions'].Objects[2].Get('starred', false);
+        Reply := Post('undo', '{"session": "' + VariId + '"}');
+        IsGood := IsGood and (CurrentOf(Reply) = 11);
+        // A new batch after the clean-up takes the next number (asked with the lane busy, then stopped).
+        LaneJobId := Server.Submit('/api/debug/job', '{"lane": "compute", "seconds": 30}');
+        Doc := Post('variations', '{"session": "' + VariId + '"}');
+        IsGood := IsGood and (Doc <> nil) and (Doc.Get('id', '') = 'b0004');
+        QueuedId := QueuedTaskId(', variation ');
+        if QueuedId > 0 then Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '{}');
+        Server.Call('POST', '/api/jobs/' + IntToStr(LaneJobId) + '/cancel', '{}');
+        Doc := WaitBatch('b0004');
+        IsGood := IsGood and (QueuedId > 0) and (Doc <> nil) and (Doc.Get('state', '') = 'stopped') and
+          Server.WaitJob(LaneJobId, 'cancelled', 60000);
+        Check(IsGood, 'studio: after the clean-up a second dry run lists nothing, the current version v12 plays' +
+          ' from the cache, v3 is still starred, undo goes to v11, and a new batch is b0004');
+        Codes := Server.Refusal(csStudio + 'cleanup', '{"session": "' + VariId + '"}') + ', ' +
+          Server.Refusal(csStudio + 'cleanup', '{"session": "' + VariId + '", "dry_run": "yes"}') + ', ' +
+          Server.Refusal(csStudio + 'cleanup', '{"session": "../' + VariId + '", "dry_run": true}') + ', ' +
+          Server.Refusal(csStudio + 'cleanup', '{"session": "' + VariId + '", "plan": "../../x"}');
+        Server.Call('GET', csStudio + 'disk', '');
+        Codes := Codes + ', ' + IntToStr(Server.Code);
+        Server.Call('GET', csStudio + 'cleanup', '');
+        Codes := Codes + ', ' + IntToStr(Server.Code);
+        Check(Codes = '400 plan_missing, 400 dry_run_invalid, 404 session_unknown, 409 cleanup_changed, 400,' +
+          ' 405', 'studio: clean-up refuses no plan, a dry_run not true or false, a crafted session id, a plan' +
+          ' that is not the list''s; GET disk without a session, GET cleanup: ' + Codes);
+        // Renders are shared by key: v4 (tempo 122, kept by no rule) rendered here is listed, until a second
+        // session opened on the same score has it as its current version and gets the same output.
+        FirstId := PlayedUrl('{"session": "' + VariId + '", "version": 4}');
+        FirstId := Copy(FirstId, 1, Pos('.', FirstId) - 1);
+        Listed := RowsText(Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}'));
+        IsGood := (FirstId <> '') and (Pos('render ' + FirstId, Listed) > 0);
+        Doc := Post('load', '{"text": ' + Quoted(StringReplace(csVari, '"tempo": 120', '"tempo": 122', [])) + '}');
+        SharingId := '';
+        if SessionOf(Doc) <> nil then SharingId := SessionOf(Doc).Get('id', '');
+        IsGood := IsGood and (Pos(FirstId + '.', PlayedUrl('{"session": "' + SharingId + '"}')) = 1);
+        Listed := RowsText(Post('cleanup', '{"session": "' + VariId + '", "dry_run": true}'));
+        Check(IsGood and (Pos('render ' + FirstId, Listed) = 0), 'studio: a render shared by key with a second' +
+          ' session''s current version is not in the first session''s clean-up list: ' + Listed);
+      end;
+{$ENDIF}
+
     begin
       Reply := Post('load', '{"text": ' + Quoted(csVari) + '}');
       VariId := '';
@@ -6193,6 +6464,9 @@ function RunWebUISelfTest(): integer;
         ' letter_invalid, 404 batch_unknown, 400 variation_invalid, 404 batch_unknown', 'studio: variations' +
         ' refuse shuffle 1000 or text, more like this without a letter, a bad batch id, letter e, an' +
         ' unknown batch; render refuses "variation" without a letter; keep an unknown batch: ' + Codes);
+      {$IFDEF UNIX}
+      CleanupChecks;
+      {$ENDIF}
     end;
 
     // variations.check_brief on three reports, against the original's answers (d809763; the loudness
@@ -6962,6 +7236,17 @@ function RunWebUISelfTest(): integer;
         ' over 200000 characters, an edit that does not apply, a score with problems, the base''s own' +
         ' score, a proposal decided twice, an unknown one and "keep" not a boolean are refused,' +
         ' nothing kept: ' + ErrorCodes);
+      // A keep cut short before proposals.json (p1 pending again, its v2 current): discarding it is refused.
+      Post('current', '{"session": "' + AgentId + '", "version": 2}');
+      Body := FileBytes(SessionsDir + '/' + AgentId + '/proposals.json');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/proposals.json', StringReplace(Body, '"kept"', '"pending"', []));
+      ErrorCodes := Server.Refusal(csStudio + 'proposal/decide', '{"session": "' + AgentId +
+        '", "id": "p1", "keep": false}');
+      SaveTextFile(SessionsDir + '/' + AgentId + '/proposals.json', Body);
+      Reply := Post('current', '{"session": "' + AgentId + '", "version": 1}');
+      Check((ErrorCodes = '409 proposal_current') and (CurrentOf(Reply) = 1) and (Pos('"pending"', Body) = 0),
+        'studio: after a keep cut short by a crash, discarding the proposal whose version is current is 409' +
+        ' proposal_current: ' + ErrorCodes);
       // Synth propose writes inbox files; the poll turns them into proposals (a broken one too).
       ForceDirectories(SessionsDir + '/' + AgentId + '/inbox');
       SaveTextFile(SessionsDir + '/' + AgentId + '/inbox/20261216-120000-abcdef.json',

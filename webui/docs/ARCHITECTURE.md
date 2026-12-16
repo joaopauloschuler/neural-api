@@ -417,6 +417,30 @@ goes into the feature's `FMixing` list under the lock first, so a second
 request for the same mix waits for that file instead of writing it too; when
 a stem is no longer kept the mix goes to the compute lane as a task that
 renders the missing ones.
+The clean-up (`cleanup.py`, `GET disk` and `POST cleanup`) is the store's
+`DiskJSON` and `CleanUp`, called by the feature's `CleanUpSession` with the
+export lock, the feature's lock and the store's lock taken in that order (the
+order every other path takes them in; the output store's lock last), so no
+export reads a render, no render is found, published or cut and no
+`session.json`, batch or inbox file changes between the list and the
+removal. `CleanUp` reads the render key of every version, ports
+`kept_keys` (current, first, starred, the newest batch's candidates, the last
+8 versions; the keys of the batch under way as `extra`) and the 1 GB cap,
+groups the session's `synth_render` outputs by `settings.render_key`, and
+lists the kinds this port adds (mixes and section cuts beside a kept render
+but the current version's, checks no version or batch names, saved files
+older than an hour, `inbox/*.read`). The list's fingerprint (`plan`, SHA-1 of
+its sorted lines) must come back for the removal, which is computed again
+under the same locks and refused (409) when it differs. A render output with
+a `.tmp` file beside it or a mix being made on a request thread (`FMixing`)
+is in use and left. `GET variations` without `batch` reads at most the
+newest 50 `batch.json` under the store's lock only; the feature's lock is
+taken after it just to read the batch under way, and a batch read
+`running` that is not under way is read again before it is marked stopped.
+`proposal/decide` saves `session.json`, then `notes.json`, then
+`proposals.json`: until the last save the proposal reads pending, and every
+change it makes repeats to the same result, so deciding again after a crash
+finishes it.
 
 **Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
 `TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`

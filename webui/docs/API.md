@@ -2734,12 +2734,14 @@ does not read. The outline of all 17 templates equals the original's
 | `POST proposal/decide` `{"session", "id", "keep"}` | Below |
 | `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
 | `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
+| `GET disk?session=ID` | Below (Clean-up) |
+| `POST cleanup` `{"session", "dry_run": true}` or `{"session", "plan"}` | Below (Clean-up) |
 
 A text a session stores is the text as sent with its line ends made `\n`;
 the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
 version after an undo starts a branch: the versions after it stay, `redo` is
 emptied. There is no limit on the versions of a session or on the sessions
-kept (the original has none; their clean-up is task S18).
+kept (the original has none, and its clean-up removes no version: below).
 
 **`POST edit`** applies `ops`, a list of operations (`app._apply_ops`, in
 order), to version `version` (default: the current one). The operations are
@@ -3032,6 +3034,7 @@ notes.
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
 | 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
 | 400 `seconds_missing`, `seconds_invalid`, `note_invalid`, `note_refused`, `status_invalid`, `delete_invalid`, `note_change_missing`, `id_missing`, `id_invalid`; 404 `note_unknown`; 409 `notes_full`; 500 `notes_unreadable`, `notes_not_saved` | notes, notes/update: below |
+| 400 `plan_missing`, `dry_run_invalid`; 409 `cleanup_changed` | cleanup: below |
 | 400 `ask_first`, `reply_no_score`, `reply_too_large`, `score_unchanged`, `explanations_invalid`, `keep_invalid`, `proposal_decided`, `proposal_invalid`; 404 `proposal_unknown`; 500 `proposals_unreadable`, `proposals_not_saved`, `request_not_saved` | ask, proposal/paste, proposal/decide: below |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
@@ -3067,7 +3070,11 @@ version current (undo goes back) and resolves the notes it answered; false
 leaves the version in the list, labelled `discarded · <label>`; 400
 `keep_invalid`, `proposal_decided` (already kept or discarded),
 `proposal_invalid` (a proposal with problems can only be discarded); 404
-`proposal_unknown`. Every session state carries `proposals` (oldest first).
+`proposal_unknown`; 409 `proposal_current` on discard when the proposal's
+version is the current one ("Proposal P's version is the current one: keep
+it, or switch to another version first."). Decide writes `proposals.json`
+last: a crash before it leaves the proposal pending, and deciding the same
+way again finishes it (a discarded version is named `discarded · ` once). Every session state carries `proposals` (oldest first).
 `Synth propose` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands))
 writes `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json` in the session folder; `GET session` turns each such file into a proposal (source
 `propose`; a file that does not make one becomes a proposal with `problems`,
@@ -3113,9 +3120,9 @@ the older one (`"stopped (a newer batch was asked for)"`); its render still
 waiting is dropped (`result.superseded` true) unless a page waits on it, its
 check is stopped. A batch left running by a server that stopped reads
 `stopped`. `GET variations` gives a batch's document, or without `batch`
-the session's batches newest first `[{"id", "created", "root", "base",
+the session's newest 50 batches, newest first `[{"id", "created", "root", "base",
 "shuffle", "chain", "state", "items": [{"letter", "kind", "label", "kept",
-"status"}]}]`. `POST render` with `"variation": "b0001/a"` plays a
+"status"}]}]` (the original lists them all; neither waits for a render). `POST render` with `"variation": "b0001/a"` plays a
 candidate (answer `"version": null`, `"variation": "b0001/a"`; the render
 is shared with the batch's by its key). `POST variations/keep` makes the
 candidate a version: origin `variation`, label `variation: ` and the chain
@@ -3136,6 +3143,62 @@ Differences: the original's `/api/variations/agent` and MCP part are not
 ported; candidates are JSON; the batch's tasks are queued one at a time in
 the shared lane (the original's worker thread holds its render lock), so a
 page's render waits for one batch task at most.
+
+**Clean-up** (`cleanup.py`, `app.disk`, `app.clean_up`). `GET disk` answers
+the bytes of the files there now (regular files; links are not counted):
+`{"session_renders", "session_exports", "studio_renders", "studio_exports"`
+(the original's four: this session's renders with their listening mixes and
+section cuts, its saved files, and the same for every session), `"kinds":
+{"versions", "renders", "mixes", "checks", "exports", "variations", "notes",
+"other"}`, `"total"}` (`versions`: `session.json` and `versions/`; `renders`:
+the session's render outputs without `mixes`, its muted listening mixes and
+section cuts; `notes`: `notes.json`, `request.json`, `proposals.json`,
+`inbox/`; `other`: anything else in the session folder). `POST cleanup` with
+`"dry_run": true` lists what would go, removing nothing: `{"dry_run": true,
+"plan", "remove": [{"kind", "name", "bytes", "files"}], "files", "bytes",
+"busy", "kept_bytes", "disk"}`; with `"plan"` (the list's fingerprint, 20 hex
+digits) it removes what the list names: the same fields with each row's
+`"removed"` and `"removed": {"files", "bytes", "busy"}` (the original's
+answer) and `disk` after. The rule is the original's for the renders: a
+render (`kind` `render`, `name` the output id; its WAV, listening WAV,
+mixes and sidecar) is kept for the current version, the first, the starred
+ones, the last 8 versions, the candidates of the newest batch and the
+batch under way; the others go, then the kept ones past 1,000,000,000 bytes
+(newest and marked first; the current, first and starred are never dropped
+by that cap). Exports older than an hour go (`kind` `export`, the original's
+`ASKED_EXPORT_AGE`; also a `.part` left by a stopped save). Added by this
+port: the muted listening mixes and section cuts of a kept render other than
+the current version's (`kind` `mix`; made again when played), checks no
+version and no batch names (`kind` `check`: a rebuilt server gives every
+version a new render key, so its old checks are never read again; when a
+batch cannot be read no check goes), and `inbox/*.read` files a crash left
+(`kind` `inbox`). Never removed, as in the original: versions (also a
+discarded proposal's, which the original keeps in the history), notes,
+`request.json`, `proposals.json`, the variations' batches and texts (so a
+batch id is never used again), `session.json`. A file in use is left and
+counted in `busy`: a render output with a file being written beside it, one
+whose listening mix a request or a lane task is making. Only this session's
+files go (its folder and the render outputs whose `settings.session` is its
+id). Renders are shared by key: a session that asks for a render another
+session made already gets the same output, whose `settings.session` stays
+the first session's; so a render (and its mixes) is also kept when its key
+is one that any other session keeps by the same rule (its current, first,
+starred and last 8 versions and its newest batch), or a batch under way in
+any session names. The 1,000,000,000-byte cap counts each kept render's
+files, and the mixes only of the current version's render (the others' go).
+A dry run does not wait for an MP3 save in progress (the removal does, and
+its plan check sees any change). Refused:
+400 `plan_missing` ("Ask for the list first ("dry_run": true), then send its
+"plan" to remove what it names."), `dry_run_invalid`; 409 `cleanup_changed`
+("The session's files changed since the list was made. Look at the new list,
+then clean up again."): the list made again under the locks differs from the
+one the plan names, and nothing is removed. Differences: the original's
+clean-up also trims the other sessions of its folder (their current and
+starred versions' renders kept), runs by itself after a render (at most once
+a minute) and at start, and has no list first; this server serves several
+pages at once and keeps no open session, so it cleans only the session asked
+for, only when asked, after the list; its sentences are this port's (the
+original's route has no refusal).
 
 **Differences from the original's routes**, each for a reason of this
 server:

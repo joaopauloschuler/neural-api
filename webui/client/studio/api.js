@@ -188,6 +188,10 @@ export const api = {
   variationBatch: (batch) => call("GET", `variations?${query({ session, batch })}`),
   keepVariation: (batch, letter) => call("POST", "variations/keep", withSession({ batch, letter })),
   variationBatches: () => call("GET", `variations?${query({ session })}`),
+  // Disk use and the clean-up (app.disk, app.clean_up): the list first (dry run), then its plan removed.
+  disk: () => call("GET", `disk?${query({ session })}`),
+  cleanUpList: () => call("POST", "cleanup", withSession({ dry_run: true })),
+  cleanUp: (plan) => call("POST", "cleanup", withSession({ plan })),
   // `open`: the session this page shows (the original's server marks it)
   sessions: async () => (await call("GET", "sessions")).map((x) => ({ ...x, open: x.id === session })),
   openSession: (id) => call("POST", "open", { session: id }, undefined, true),

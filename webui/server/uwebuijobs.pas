@@ -335,6 +335,8 @@ type
     // The newest unfinished job of Key, or nil; with SkipCancelRequested a
     // job whose cancel was requested does not count.
     function Active(const Key: string; SkipCancelRequested: boolean): TWebUIJob;
+    // The keys of every unfinished job held (each once).
+    function ActiveKeys(): TStringArray;
     // Keeps Job (the caller's SubmitHeld reference) under Key.
     procedure Add(const Key: string; Job: TWebUIJob);
     // Sets OnEnded of every job held to nil (its holder is about to be freed).
@@ -1429,6 +1431,26 @@ begin
     Exit;
   end;
   Result := nil;
+end;
+
+function TWebUIHeldJobs.ActiveKeys(): TStringArray;
+var
+  JobPos, KeyPos: integer;
+  IsListed: boolean;
+begin
+  Result := nil;
+  for JobPos := 0 to FJobs.Count - 1 do
+  begin
+    if IsFinishedJobState(TWebUIJob(FJobs.Objects[JobPos]).State) then continue;
+    IsListed := false;
+    for KeyPos := 0 to High(Result) do
+      IsListed := IsListed or (Result[KeyPos] = FJobs[JobPos]);
+    if not IsListed then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := FJobs[JobPos];
+    end;
+  end;
 end;
 
 procedure TWebUIHeldJobs.Add(const Key: string; Job: TWebUIJob);

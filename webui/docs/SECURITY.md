@@ -363,8 +363,8 @@ What a page can make the server write and read there:
   most 120 characters.
 - **How much**: a score's text is at most the 1 MiB body; a session holds at
   most 1,000 listening notes of at most 500 characters each; there is no limit
-  on versions per session or on sessions (the original has none; their
-  clean-up is task S18), so a page on this computer can fill the disk with
+  on versions per session or on sessions (the original has none, and its
+  clean-up never removes a version), so a page on this computer can fill the disk with
   sessions as it can with outputs. Every render that is not in the cache
   keeps two WAVs (at the score's level and 12 dB louder for listening), and
   every section played one more cut; the cap of 200 renders of the kind
@@ -395,8 +395,43 @@ What a page can make the server write and read there:
   the two versions' line counts multiplied exceed 4,000,000 (the matcher is
   quadratic). The server starts no program and contacts no model provider
   for this.
-- **Links**: not checked: a `synth-sessions` folder that is a symbolic link
-  is written through like the outputs folder.
+- **Clean-up (`POST cleanup`)**: the only route that deletes session files.
+  What it may delete: (1) render outputs of kind `synth_render` whose sidecar
+  names this session (`settings.session`), whole (`<output id>.*` through the
+  output store's `Delete`, which refuses an id still being written), or one
+  file beside a kept one whose name is `<output id>.m<10 hex>.listen.wav`,
+  `.s<N>.listen.wav` or `.m<10 hex>.s<N>.listen.wav` (`DeleteItemFile`, never
+  the main file nor the sidecar); (2) in `<data>/synth-sessions/<id>/` only
+  `checks/<20 hex>.json` and `.spectrogram`, `exports/<a saved file's name>`
+  (with or without `.part`) older than an hour, and
+  `inbox/<YYYYMMDD-HHMMSS-xxxxxx>.json.read`. Never a version,
+  `session.json`, `notes.json`, `proposals.json`, `request.json`, a batch or
+  another session's file. How paths are made and checked: the session id from
+  the request must have the server's shape and name a readable `session.json`;
+  every other name comes from the server's own listing of a folder it built
+  from that id and a fixed folder name, and must match the patterns above; no
+  name from the request reaches a path (the request carries only the session
+  id and the list's fingerprint, compared as text). Before a session file is
+  deleted, `lstat` must find the session folder and the file's folder to be
+  folders, not links, and the file a regular file (a link is never listed,
+  followed or deleted, and its target is untouched); the expanded path must
+  start with the session's folder. Files in use are left: a render output
+  with a `.tmp` beside it, one whose listening mix a request or a lane task
+  is making, the renders of any batch under way; the export lock and the
+  feature's render lock are held for the whole removal (the list takes only
+  the render lock). Renders are shared by key across sessions (a session
+  asking for a key already rendered gets the first session's output), so
+  under the session store's lock the clean-up reads every other session and
+  keeps any render whose key that session keeps by the same rule (current,
+  first, starred, last 8 versions, newest batch): one session's clean-up
+  never removes a render another session is using. The list comes first (`dry_run`) and the
+  removal needs its fingerprint, so what the page showed is what goes (409
+  `cleanup_changed` when the files changed meanwhile). Sizes in `GET disk` are
+  `lstat` sizes of regular files; links are not counted and folders behind
+  links are not entered.
+- **Links**: not checked when writing: a `synth-sessions` folder that is a symbolic link
+  is written through like the outputs folder (the clean-up checks only the
+  session's folder and the folders below it).
 
 ## Hugging Face token
 

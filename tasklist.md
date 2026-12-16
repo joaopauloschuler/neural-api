@@ -8150,7 +8150,7 @@ Rules that shape the port:
       webui-cpu2 (after the review round: hook under the job's lock and guarded, lane workers stopped before
       the handler is freed, batch start under the render lock, keep retry without a second version). Browser 1280x900 (momentum): four cards at 0.3 s, all done at 76 s (renders 32.8 s, checks
       43.6 s), four spectrograms, Play b, Keep b = v2 (origin variation, parent 1), no console errors.
-- [ ] S18. Disk clean-up for sessions (`cleanup.py` 197).
+- [x] S18. Disk clean-up for sessions (`cleanup.py` 197).
       From S12: muted listening mixes `<id>.m<tag>.listen.wav` (and their section cuts) pile up beside
       each render, one per mute set tried; the clean-up removes them.
       From S17: each batch leaves `variations/bNNNN/` in the session folder: `batch.json` (a few KB) and
@@ -8161,6 +8161,27 @@ Rules that shape the port:
       b9999 (409 `batches_full` past it), so the clean-up must leave the newest number or ids are reused.
       Also from S17: `GET variations` without `batch` reads every batch.json of the session under the
       feature's render lock (renders wait meanwhile); with many batches, list from a smaller index or cap it.
+      Done 2026-12-16: `GET disk` and `POST cleanup` (`dry_run`, then `plan`) in uwebuisynthstudio.pas
+      (store `DiskJSON`, `CleanUp`, `KeptRenderKeys`; feature `CleanUpSession` under the export, render and
+      store locks); `TWebUIOutputStore.DeleteItemFile`; versions.js disk row and "Clean up…" through
+      `webui.confirm`. Rule ported from studio_app/cleanup.py (the file is there, not src/vidgen/cleanup.py):
+      renders kept for current, first, starred, last 8, newest batch's candidates (+ the batch under way as
+      `extra`), 1 GB cap; exports older than an hour. The original removes no version, note, proposal,
+      hand-off, batch, candidate text or check; the S17 note above ("deletes old batches whole") was wrong:
+      batches stay, so ids are never reused. Port's extensions: mixes and section cuts of kept renders but
+      the current one's, checks no version or batch names (stale after a rebuild), `inbox/*.read`. Only the
+      session asked for (the original also trims other sessions and cleans by itself; not ported). `GET
+      variations` lists the newest 50 batches off the render lock; `proposal/decide` saves proposals.json
+      last and repeats safely. Selftest +5 checks (780 PASS, 5 SKIP, 84 s on webui-cpu2); browser 1280x900
+      once (disk row, list in the dialog, Remove, figures drop, no console errors).
+      Review round: renders are shared by key, so a render (and its mixes) any other session keeps by the
+      same rule stays (read under the store's lock); the cap counts mixes only where they stay; lane mix
+      tasks and every session's batch under way count as in use; the dry run skips the export lock;
+      discarding a proposal whose version is current is 409 `proposal_current`. Selftest +2 checks (782
+      PASS, 82 s on webui-cpu2).
+      For S19: none from S18. Left: a lane mix task queued for a render the clean-up removes fails with
+      `mix_not_saved` (the page plays again); the cap of 50 batches in the list and the decide crash path
+      are not exercised by a test.
 - [ ] S19. Command-line parity: `Synth check --compare`, the check of a
       WAV file, the spectrogram as a PNG.
       From S17: a variation's `check_brief` has `image` = the spectrogram's facts (the page draws the levels
