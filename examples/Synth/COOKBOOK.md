@@ -2,7 +2,8 @@
 
 Each score is a file in [cookbook/](cookbook/); each was rendered once with
 `Synth render cookbook/NAME.json` (8 threads) and the line under it is what the
-program answered. Copy one, change it, render it again. The format is in
+program answered. Copy one, change it (by hand or with `Synth edit`, the section before the
+check's), render it again. The format is in
 [SCORE-FORMAT.md](SCORE-FORMAT.md); `Synth instruments NAME` and
 `Synth effects` give every setting and its range. Recipes 3 to 6 are written
 after the "Genre recipes" and "Making it expressive" sketches of the
@@ -236,6 +237,49 @@ of audio (bars 9-16) in 7.3 s.
 Rendered: `orchestra.wav`, 28.6 s, 2 channels, 48 kHz; loudness -28.0 LUFS,
 peak -12.8 dBFS; made in 47.1 s (the orchestral instruments cost the most
 time).
+
+## Changing a score by `edit`: another instrument and a new track
+
+An agent can change a score without rewriting the file: `Synth outline`
+shows its shape, `Synth edit` applies operations and writes it back (the
+operations are in [README.md](README.md#commands)). On a copy of recipe 3:
+
+```
+$ cp cookbook/documentary.json my.json
+$ Synth outline my.json
+my.json: D dorian, 84 BPM, 4/4, 16 bars of 2.857 s, 45.712 s, loop; seed 1
+Title: Field Notes
+Progression: i IV i VII (Dm G Dm C)
+Sections:
+  open: bars 1-4 from 0 s, D dorian: i IV i VII (Dm G Dm C)
+  body: bars 5-12 from 11.428 s, D dorian: i IV i VII (Dm G Dm C)
+  lift: bars 13-16 from 34.284 s, D dorian: VII IV i i (C G Dm Dm), its own progression
+Tracks (in mix order):
+  pad: pad (pad), plays chords in open, body, lift
+  piano: piano (note), plays steps in open, body, lift; steps "1 . 5 . 8 . . . | 3' . . . 5 . . ."
+  bass: sub (note), plays steps in body, lift; steps "x . . . . . . . | x . . . . . x ."
+  kick: kick (drum), plays steps in body, lift; steps "x... .... x... ...."
+  bell: bell (note), plays steps in lift; steps "A5 - - - - - - - | F5 - - - E5 - - -"
+$ Synth edit my.json --ops '[{"op": "change_instrument", "track": "piano", "instrument": "music_box"},
+                            {"op": "add_track", "instrument": "hat"}]'
+Wrote my.json: piano: piano → music_box; + track hat (hat).
+```
+
+The file changed in two places: the piano track's `"instrument"` is
+`"music_box"` (it plays the same steps), and a new track closes the list:
+
+```
+    "hat": {
+      "instrument": "hat",
+      "steps": "..x. ..x. ..x. ..x.",
+      "volume": -6
+    }
+```
+
+`--dry-run` prints the result and writes nothing; with `--json` the answer
+holds the labels, the notes (for an instrument change: which settings were
+kept, clamped or dropped) and the new outline. Then `Synth check my.json`
+as below.
 
 ## How an agent uses the check
 

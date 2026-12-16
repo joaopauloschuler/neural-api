@@ -99,15 +99,12 @@ type
 
 // "text", "an object", ... for a refusal of a value of the wrong JSON type.
 function WebUIJSONTypeWords(Node: TJSONData): string;
-// Node as JSON text in its key order, numbers as Python writes them (a float
-// keeps its ".0"); the same text for any layout of the same JSON.
-function ScoreJSONText(Node: TJSONData): string;
 
 implementation
 
 uses
   Math, neuralchathttp, neuralthread, neuralsynththeory,
-  neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue;
+  neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue, neuralsynthedit;
 
 { TWebUISynthJob }
 
@@ -309,44 +306,6 @@ begin
   Result := true;
 end;
 
-// fpjson's AsJSON would give 3.0000000000000000E-001 for 0.3.
-function ScoreJSONText(Node: TJSONData): string;
-var
-  ItemPos: integer;
-begin
-  case Node.JSONType of
-    jtObject:
-      begin
-        Result := '{';
-        for ItemPos := 0 to Node.Count - 1 do
-        begin
-          if ItemPos > 0 then Result := Result + ', ';
-          Result := Result + '"' + StringToJSONString(
-            TJSONObject(Node).Names[ItemPos]) + '": ' +
-            ScoreJSONText(Node.Items[ItemPos]);
-        end;
-        Result := Result + '}';
-      end;
-    jtArray:
-      begin
-        Result := '[';
-        for ItemPos := 0 to Node.Count - 1 do
-        begin
-          if ItemPos > 0 then Result := Result + ', ';
-          Result := Result + ScoreJSONText(Node.Items[ItemPos]);
-        end;
-        Result := Result + ']';
-      end;
-    jtNumber:
-      if TJSONNumber(Node).NumberType = ntFloat then
-        Result := SynthNumberText(Node.AsFloat, true)
-      else
-        Result := Node.AsJSON;
-  else
-    Result := Node.AsJSON;
-  end;
-end;
-
 // The refusal of a score with Problems [{place, sentence}] (owned by Details).
 function RefuseScore(Problems: TJSONArray; const Text: string;
   out Details: TJSONObject; out Status: integer; out ErrorCode,
@@ -431,7 +390,7 @@ begin
       ' template, or choose a sound effect.', Status, ErrorCode, ErrorText));
   // The score's JSON text, or the score itself as an object (written out
   // as JSON text for the reader and for score_url).
-  if ScoreNode.JSONType = jtObject then ScoreText := ScoreJSONText(ScoreNode)
+  if ScoreNode.JSONType = jtObject then ScoreText := SynthCompactJSONText(ScoreNode)
   else if ScoreNode.JSONType = jtString then ScoreText := ScoreNode.AsString
   else
     Exit(WebUIRefuse(400, 'score_invalid', 'The score must be the score''s' +

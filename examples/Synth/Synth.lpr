@@ -19,7 +19,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 // Synth: music from a JSON score file and named sound effects, as 16-bit WAV
 // files at 48 kHz, made on this computer without any model. Commands: render,
-// check, sound, instruments, effects, sounds, templates, template. With --json every
+// check, sound, instruments, effects, sounds, templates, template, outline, edit. With --json every
 // command answers one JSON object on stdout; problems come as
 // [{place, sentence}] and the exit code is not 0. README.md beside this file
 // lists the commands; SCORE-FORMAT.md is the score format, COOKBOOK.md examples.
@@ -33,19 +33,20 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, StrUtils, Math, fpjson,
   neuralthread, neuralsynthdsp, neuralsynththeory, neuralsynthinstruments, neuralsynthscore,
-  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue;
+  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue, neuralsynthedit;
 
 const
   csExitProblems = 1;
   csExitCommandLine = 2;
   csMaxThreads = 1024;
-  csValueFlags: array[0..8] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
-    '--intensity', '--templates', '--templates-dir');
-  csCommands: array[0..8] of string = ('render', 'check', 'sound', 'instruments', 'effects', 'sounds', 'templates',
-    'template', 'help');
+  csValueFlags: array[0..9] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
+    '--intensity', '--templates', '--templates-dir', '--ops');
+  csCommands: array[0..10] of string = ('render', 'check', 'sound', 'instruments', 'effects', 'sounds', 'templates',
+    'template', 'outline', 'edit', 'help');
   // The options each command takes (csCommands' order; --json takes every command).
-  csCommandFlags: array[0..8] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed',
-    '--out --duration --pitch --intensity --seed', '', '', '', '--templates-dir', '--out --force --templates-dir', '');
+  csCommandFlags: array[0..10] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed',
+    '--out --duration --pitch --intensity --seed', '', '', '', '--templates-dir', '--out --force --templates-dir', '',
+    '--ops --out --dry-run', '');
 
 type
   { A problem the program reports: Place (a flag, a setting, "score", "file") and the sentence. }
@@ -64,7 +65,7 @@ type
     FCommand: string;
     FPositional: TStringArray;
     FValues: TStringList;
-    FIsJson, FIsForce: boolean;
+    FIsJson, FIsForce, FIsDryRun: boolean;
     FAnswer: TJSONObject;
     FNextProgressTick: QWord;
     function HasValue(const Flag: string): boolean;
@@ -90,6 +91,8 @@ type
     procedure RunSounds;
     procedure RunTemplates;
     procedure RunTemplate;
+    procedure RunOutline;
+    procedure RunEdit;
   public
     constructor Create;
     destructor Destroy; override;
@@ -106,14 +109,6 @@ begin
   ExitCode := AExitCode;
 end;
 
-function StringsOf(const Items: array of string): TJSONArray;
-var
-  ItemPos: integer;
-begin
-  Result := TJSONArray.Create;
-  for ItemPos := 0 to High(Items) do Result.Add(Items[ItemPos]);
-end;
-
 procedure PrintUsage;
 begin
   WriteLn('Synth: music from a JSON score file and sound effects by name, as 16-bit WAV at 48 kHz.');
@@ -127,11 +122,17 @@ begin
   WriteLn('  Synth sounds                  the sound effects with their settings');
   WriteLn('  Synth templates               the score templates');
   WriteLn('  Synth template NAME [--out FILE.json] [--force]   a template''s score (stdout without --out)');
+  WriteLn('  Synth outline SCORE.json      sections, chords as Roman numerals, tracks and their steps');
+  WriteLn('  Synth edit SCORE.json --ops JSON [--out FILE.json] [--dry-run]   change a score by operations');
+  WriteLn('                                (one object or a list: set, delete, insert, rename, unset, add_track,');
+  WriteLn('                                delete_track, add_section, remove_section, rename_section,');
+  WriteLn('                                change_instrument, play_mode, section_plays; README.md lists them)');
   WriteLn;
   WriteLn('Every command takes --json: one JSON object on stdout, {"ok": true, ...} or');
   WriteLn('{"ok": false, "problems": [{"place", "sentence"}]} with exit code 1 (2: a wrong command line).');
   WriteLn('--threads: tracks rendered at once (default: this computer''s processors).');
   WriteLn('--force: template --out overwrites a file that exists. render, check and sound overwrite their --out.');
+  WriteLn('edit writes the score file itself unless --out; --dry-run writes nothing and shows the result.');
   WriteLn('--templates-dir DIR: the template folder (default: examples/Synth/templates found below the current');
   WriteLn('folder or the program''s folder). The score format: examples/Synth/SCORE-FORMAT.md.');
 end;
@@ -169,6 +170,7 @@ begin
     Inc(ArgPos);
     if Arg = '--json' then FIsJson := True
     else if Arg = '--force' then FIsForce := True
+    else if Arg = '--dry-run' then FIsDryRun := True
     else if (Arg = '--help') or (Arg = '-h') then FCommand := 'help'
     else if Copy(Arg, 1, 2) = '--' then
     begin
@@ -217,12 +219,17 @@ begin
   Allowed := csCommandFlags[AnsiIndexStr(FCommand, csCommands)];
   if Allowed = '' then AllowedText := 'none but --json'
   else AllowedText := StringReplace(Allowed, ' ', ', ', [rfReplaceAll]) + ', --json';
-  for FlagPos := -1 to FValues.Count - 1 do
+  for FlagPos := -2 to FValues.Count - 1 do
   begin
-    if FlagPos < 0 then
+    if FlagPos = -2 then
     begin
       if not FIsForce then Continue;
       Flag := '--force';
+    end
+    else if FlagPos = -1 then
+    begin
+      if not FIsDryRun then Continue;
+      Flag := '--dry-run';
     end
     else Flag := FValues.Names[FlagPos];
     if Pos(' ' + Flag + ' ', ' ' + Allowed + ' ') = 0 then
@@ -608,6 +615,168 @@ begin
   Say('Wrote ' + OutFile + ' (the template ' + FPositional[0] + ').');
 end;
 
+function ProgressionText(Progression: TJSONData): string;
+var
+  Chords: TJSONArray;
+  ChordPos: integer;
+  Names: string;
+begin
+  if not (Progression is TJSONObject) then Exit('');
+  Chords := TJSONObject(Progression).Arrays['chords'];
+  Result := '';
+  Names := '';
+  for ChordPos := 0 to Chords.Count - 1 do
+  begin
+    if ChordPos > 0 then
+    begin
+      Result := Result + ' ';
+      Names := Names + ' ';
+    end;
+    Result := Result + Chords.Objects[ChordPos].Get('numeral', '');
+    Names := Names + Chords.Objects[ChordPos].Get('name', '');
+  end;
+  Result := Result + ' (' + Names + ')';
+end;
+
+function JoinedJSONTexts(Items: TJSONArray): string;
+var
+  ItemPos: integer;
+begin
+  Result := '';
+  for ItemPos := 0 to Items.Count - 1 do
+  begin
+    if ItemPos > 0 then Result := Result + ', ';
+    Result := Result + Items.Strings[ItemPos];
+  end;
+end;
+
+procedure TSynthCommandRunner.RunOutline;
+var
+  ScoreFile, Line: string;
+  Data: TJSONData;
+  Outline: TJSONObject;
+  ItemPos: integer;
+  Item: TJSONObject;
+begin
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'outline takes one score file: Synth outline SCORE.json',
+      csExitCommandLine);
+  ScoreFile := FPositional[0];
+  Data := SynthParseScoreJSON(SynthLoadScoreText(ScoreFile), ScoreFile);
+  try
+    Outline := SynthScoreDataOutlineJSON(SynthReadScoreData(Data, ScoreFile), TJSONObject(Data));
+  finally
+    Data.Free;
+  end;
+  FAnswer.Add('score', ScoreFile);
+  FAnswer.Add('outline', Outline);
+  if FIsJson then Exit;
+  Say(Format('%s: %s, %s BPM, %s, %d bars of %s s, %s s, %s; seed %d', [ScoreFile, Outline.Get('key', ''),
+    SynthNumberText(Outline.Elements['tempo'].AsFloat), Outline.Get('time', ''), Outline.Get('bars', 0),
+    SynthNumberText(Outline.Elements['bar_seconds'].AsFloat), SynthNumberText(Outline.Elements['seconds'].AsFloat),
+    BoolToStr(Outline.Get('loop', True), 'loop', 'one-shot'), Outline.Get('seed', 0)]));
+  if Outline.Get('title', '') <> '' then Say('Title: ' + Outline.Get('title', ''));
+  if Outline.Elements['progression'] is TJSONObject then
+    Say('Progression: ' + ProgressionText(Outline.Elements['progression']));
+  Say('Sections:');
+  for ItemPos := 0 to Outline.Arrays['sections'].Count - 1 do
+  begin
+    Item := Outline.Arrays['sections'].Objects[ItemPos];
+    Line := Format('  %s: bars %d-%d from %s s, %s', [Item.Get('name', ''), Item.Get('first_bar', 0),
+      Item.Get('first_bar', 0) + Item.Get('bars', 0) - 1, SynthNumberText(Item.Elements['start'].AsFloat), Item.Get('key', '')]);
+    if Item.Elements['progression'] is TJSONObject then
+      Line := Line + ': ' + ProgressionText(Item.Elements['progression']);
+    if Item.Get('own_progression', False) then Line := Line + ', its own progression';
+    Say(Line);
+  end;
+  Say('Tracks (in mix order):');
+  for ItemPos := 0 to Outline.Arrays['tracks'].Count - 1 do
+  begin
+    Item := Outline.Arrays['tracks'].Objects[ItemPos];
+    Line := Format('  %s: %s (%s), plays %s in %s', [Item.Get('name', ''), Item.Get('instrument', ''),
+      Item.Get('kind', ''), Item.Get('plays', ''), JoinedJSONTexts(Item.Arrays['sections'])]);
+    if Item.Get('plays', '') <> 'chords' then Line := Line + '; steps "' + Item.Get('steps', '') + '"';
+    if Item.Arrays['effects'].Count > 0 then Line := Line + '; effects ' + JoinedJSONTexts(Item.Arrays['effects']);
+    Say(Line);
+  end;
+end;
+
+procedure TSynthCommandRunner.RunEdit;
+var
+  ScoreFile, Text, OutFile: string;
+  OpsData: TJSONData;
+  Ops: TJSONArray;
+  Edited: TSynthEditResult;
+  IsUnchanged: boolean;
+  Outline, Data: TJSONData;
+  ItemPos: integer;
+begin
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'edit takes one score file: Synth edit SCORE.json --ops JSON',
+      csExitCommandLine);
+  if not HasValue('--ops') then
+    raise ESynthCommandProblem.CreatePlace('--ops', 'edit needs --ops: one operation as a JSON object, or a list ' +
+      'of them (e.g. --ops ''{"op": "set", "path": "tempo", "value": 100}'')', csExitCommandLine);
+  if FIsDryRun and HasValue('--out') then
+    raise ESynthCommandProblem.CreatePlace('--out', 'edit --dry-run writes nothing: give --dry-run or --out, not both',
+      csExitCommandLine);
+  ScoreFile := FPositional[0];
+  // Path ops work on any score that is JSON: the score need not read (they may fix it).
+  Text := SynthLoadScoreText(ScoreFile);
+  try
+    OpsData := SynthParseScoreJSON(ValueOf('--ops'), '--ops');
+  except
+    on E: ESynthScoreProblems do
+      raise ESynthCommandProblem.CreatePlace('--ops', 'not JSON: ' + E.Problems[0], csExitCommandLine);
+  end;
+  if OpsData is TJSONObject then Ops := TJSONArray.Create([OpsData])
+  else if (OpsData is TJSONArray) and (OpsData.Count > 0) then Ops := TJSONArray(OpsData)
+  else
+  begin
+    OpsData.Free;
+    raise ESynthCommandProblem.CreatePlace('--ops', 'give one operation as a JSON object or a list of them ' +
+      '(e.g. [{"op": "set", "path": "tempo", "value": 100}])', csExitCommandLine);
+  end;
+  try
+    try
+      Edited := SynthApplyEdits(Text, Ops);
+    except
+      on E: ESynthEditRefused do raise ESynthCommandProblem.CreatePlace('--ops', E.Message);
+    end;
+  finally
+    Ops.Free;
+  end;
+  FAnswer.Add('score', ScoreFile);
+  FAnswer.Add('dry_run', FIsDryRun);
+  FAnswer.Add('labels', SynthStringsJSON(Edited.Labels));
+  FAnswer.Add('label', SynthEditLabel('', Edited.Labels));
+  FAnswer.Add('notes', SynthStringsJSON(Edited.Notes));
+  if FIsDryRun then FAnswer.Add('text', Edited.Text);
+  if FIsDryRun and not FIsJson then Write(Edited.Text);
+  for ItemPos := 0 to High(Edited.Notes) do Say('Note: ' + Edited.Notes[ItemPos]);
+  // The result must read as a score; otherwise its problems are the answer and nothing is written.
+  Data := SynthParseScoreJSON(Edited.Text, ScoreFile);
+  try
+    Outline := SynthScoreDataOutlineJSON(SynthReadScoreData(Data, ScoreFile), TJSONObject(Data));
+  finally
+    Data.Free;
+  end;
+  IsUnchanged := SynthSameScoreJSON(Text, Edited.Text);
+  FAnswer.Add('unchanged', IsUnchanged);
+  FAnswer.Add('outline', Outline);
+  if HasValue('--out') then OutFile := ValueOf('--out') else OutFile := ScoreFile;
+  // The same score is not written over itself; with --out it is written there all the same.
+  if FIsDryRun or (IsUnchanged and (OutFile = ScoreFile)) then
+  begin
+    FAnswer.Add('file', TJSONNull.Create);
+    if IsUnchanged then Say('Unchanged: the operations give the same score; nothing written.');
+    Exit;
+  end;
+  SynthWriteTextFile(OutFile, Edited.Text);
+  FAnswer.Add('file', OutFile);
+  Say('Wrote ' + OutFile + ': ' + SynthEditLabel('', Edited.Labels) + '.');
+end;
+
 function TSynthCommandRunner.Run: integer;
 var
   Problems: TJSONArray;
@@ -630,7 +799,7 @@ begin
       FAnswer.Add('command', FCommand);
       if FCommand = 'help' then
       begin
-        if FIsJson then FAnswer.Add('commands', StringsOf(csCommands)) else PrintUsage;
+        if FIsJson then FAnswer.Add('commands', SynthStringsJSON(csCommands)) else PrintUsage;
       end
       else if FCommand = 'render' then RunRender
       else if FCommand = 'check' then RunCheck
@@ -639,7 +808,9 @@ begin
       else if FCommand = 'effects' then RunEffects
       else if FCommand = 'sounds' then RunSounds
       else if FCommand = 'templates' then RunTemplates
-      else if FCommand = 'template' then RunTemplate;
+      else if FCommand = 'template' then RunTemplate
+      else if FCommand = 'outline' then RunOutline
+      else if FCommand = 'edit' then RunEdit;
     except
       on E: ESynthScoreProblems do
       begin
@@ -659,6 +830,7 @@ begin
       on E: ESynthCommandProblem do Refuse(E.Place, E.Message, E.ExitCode);
       on E: ESynthSoundRefused do Refuse('sound', E.Message, csExitProblems);
       on E: ESynthTemplateRefused do Refuse('template', E.Message, csExitProblems);
+      on E: ESynthEditRefused do Refuse('--ops', E.Message, csExitProblems);
       on E: EFCreateError do Refuse('--out', 'the file cannot be written (' + E.Message + ')', csExitProblems);
       on E: Exception do Refuse('program', E.Message, csExitProblems);
     end;

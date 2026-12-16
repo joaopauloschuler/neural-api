@@ -7808,7 +7808,7 @@ Rules that shape the port:
       fallback for a problem without a line must stay); api.js `call` must add `session` to every session request,
       and its poll sends `since=0` when there is no revision yet; the page must remember its session id (for
       example in localStorage), or every reload loads a new session.
-- [ ] S10. Engine: score outline and edit operations (`song.py` 385,
+- [x] S10. Engine: score outline and edit operations (`song.py` 385,
       `inspector.py` 241, `edits.py` 364; far less in JSON). The outline
       the page draws (sections with start and bars, bar seconds, chords
       as Roman numerals with names, step levels); path operations (set,
@@ -7819,6 +7819,63 @@ Rules that shape the port:
       slider scales in the catalogue. As `POST .../edit` and in the
       `Synth` program. Checked against fixtures from the Python original
       (Roman numerals of the 17 templates; each operation's result).
+      Done: `neural/neuralsynthedit.pas` (outline as data and as JSON; the JSON writer, 2-space indent, key order
+      kept; path ops; song ops; inspector ops; `SynthApplyEdits` = `app._apply_ops`), `SynthStudioCatalogJSON` and
+      `SynthUnitOf` in `neuralsynthcatalogue` (patch_catalog + studio_catalog), `SynthPitchName` in
+      `neuralsynththeory`, `SynthParseScoreJSON`/`SynthIsScoreName`/`SynthJSONBytes` and long integers kept as
+      digits in `neuralsynthscore`. `Synth outline SCORE.json` and `Synth edit SCORE.json --ops JSON [--out]
+      [--dry-run]` (README.md, one COOKBOOK.md example). Server: `outline` in score, validate and text answers;
+      `POST edit`; `GET patches` (API.md). Duplicates removed: `uwebuisynth.ScoreJSONText` (now
+      `SynthCompactJSONText`) and Synth.lpr's `StringsOf` (now `SynthStringsJSON`). Fixture
+      `tests/fixtures/synth/edit.json` (146 KB) by `tools/synth_edit_fixture.py`; `tests/TestNeuralSynthEdit.pas`
+      (10 tests: 17 template outlines, every chord's numeral, default steps of 44 instruments x 3 metres, the patch
+      catalogue, 87 edit cases with results/labels/notes/refusals/problem places equal, layout and key order,
+      large integers, rounding, values as written) passes in under 1 s. `SynthRoundedJSON` now equals Python's `round` (see the review round below).
+      Selftest: 9 new checks, 753 PASS / 4 SKIP, SELFTEST OK (Colab T4 VM).
+      For S11: `GET patches` is the original's `/api/patches` shape (`{instruments: [{name, group, kind, plays,
+      words, level, octave, settings: {k: {default, low, high, words, choices?, unit, scale, integer}}, range?,
+      dynamics?, slurs?}], effects: [{name, words, example, fields: {k: {default, low, high, words, unit?, scale?,
+      integer?}}}]}`) inside `{now_ms, result}`. The outline is the original's `describe_score` field for field
+      (API.md "The outline"), in `score.outline` of every state, in `validate` and in a refused `text`
+      (`outline: null`). `POST edit {session, version?, ops, label?, dry_run?}`: success is the state plus `ok`,
+      `labels` and `edit_notes` (the original's edit `notes` are hidden there by the state's `notes`: read
+      `edit_notes`); `unchanged: true` when the result is the same JSON (the original compares the text); a dry
+      run or a result with problems is `{ok, problems, outline (null with problems), notes, labels, text}` (`text`
+      added); a refused op is 400 `edit_refused` with the original's sentence capitalised and a final period
+      (the original: 400 `{ok: false, error}`), ops not a non-empty list 400 `ops_invalid` (the original's
+      "edit: give a list of edits (ops)" / "ops: expected a list of edits"), `dry_run` not a boolean 400
+      `dry_run_invalid`. Differences in the operations: the score is parsed JSON written back in the templates'
+      layout, so a user's own layout (and nothing else: JSON has no comments) is not kept; JSON words for YAML
+      words (`is not an object`, `the parent of X is not an object`, `each edit is an object like {"op": "set",
+      "path": "tempo", "value": 126}`, `write "sections": [...] in the score first`, `edit: the score is not
+      valid JSON (...)`, `edit: the score is not an object of settings`); a set's label shows the value as compact
+      JSON (`tracks.pad {"instrument": "pad", "play": "chords"}`) where the original writes YAML flow; JSON allows
+      what block YAML refused (replacing a list item, adding to an empty object, deleting the last value of an
+      object or list). The page's `yaml_edit.js` path ops need no change of shape (`{op, path, value|index|to|
+      keep}`). The copied page reads problems as `{where, message}` in more places than yaml_edit.js:
+      app.js:237-238, strip.js:162-163, tracks.js:260-262, inspector.js:643-644 and 824-825 (here `{place,
+      sentence}`); api.js:42 reads `doc.ok`/`doc.error`/`doc.result` (here `{now_ms, result}` and `error.message`);
+      api.js:49 calls `/api/patches` (here `GET /api/synth/studio/patches`); api.js:58 posts `/api/edit {version,
+      ops, label: null, dry_run}` (here also `session`); tracks.js:318 reads `r.meters` from the render answer
+      (S12). Every outline, patch and edit field the page reads is present (reviewer's check).
+      Review round (reviewer compared every operation and the outline with the original): a number beyond Int64
+      keeps its digits through copies (`TSynthJSONLongInteger.Clone`; the reader's threadvar list is gone), an
+      fpjson QWord is written as its digits, and the server reads `ops` again with the score reader; op arguments
+      (index, after, keep, bars) take any int as Python does and a huge path index is echoed as given;
+      `SynthRoundedJSON` is Python's `round` on the exact binary value (the S8 formatter moved to
+      `neuralsynththeory` as `SynthFixedText`/`SynthShortText`/`SynthIsNegative`, also replacing
+      `SynthFormatG`; checked on 3000 doubles against Python); `-0.0` is read and written as Python does
+      (`SynthReadNumber` keeps the sign); `set`/`insert` write values as edits.py `flow` (whole float -> int, inf
+      refused); a new key over 255 bytes is refused with the reader's words; `Synth edit` applies path ops to a
+      score that does not read, refuses `--dry-run` with `--out`, and writes `--out` also when unchanged; at most
+      1000 ops; the server applies ops outside the store's lock (retry, then 409 `session_busy`), reads each
+      text once for outline, problems and render key (`SynthStudioScoreFacts`, `SynthReadScoreData`) and keeps
+      the facts of the last 64 texts. Shared instead of copied: `SynthPythonRepr`/`SynthTextRepr`/
+      `SynthNumberRepr` in neuralsynthscore (the reader's refusals now use Python's repr for lists and objects
+      too), `SynthFirstChars`, `SynthJoinNames(Names, Separator)`, `SynthLoadScoreText`, one JSON writer for
+      the indented and the compact form. Known differences left: a path index of non-ASCII digits is refused
+      (Python's `\d` accepts them); repr escapes only ASCII control characters (Python's also non-printable
+      Unicode).
 - [ ] S11. The copied page. Copy `studio_app/static/` whole, then adapt:
       JSON editor in place of the YAML one, our wording rules, our
       colours and theme, the routes of S9/S10, removal of the parts that

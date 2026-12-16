@@ -91,11 +91,30 @@ function SynthRoundedJSON(Value: Double; Digits: integer): TJSONData;
 function SynthSettingDefaultText(const Setting: TSynthSetting): string;
 // One line per setting: "  name: default D, LOW to HIGH; words" (choices: "one of a, b").
 function SynthSettingLines(Instrument: TSynthInstrument): TStringArray;
+// Items as a JSON list of texts.
+function SynthStringsJSON(const Items: array of string): TJSONArray;
+// The unit a setting's words name (inspector.py unit_of: cents, Hz, s, bars, beats, dB), or ''.
+function SynthUnitOf(const Words: string): string;
+{ The instruments (in the original's group order) and effects as patches.py patch_catalog
+  gives them, each setting and ranged field with unit, scale and integer (inspector.py studio_catalog). }
+function SynthStudioCatalogJSON: TJSONObject;
 // The check report as check.py's check_dict: name, kind, seconds, loop, verdict, facts, findings
 // (topic, level, text, fixes), sections, tracks, timings; numbers rounded as the original's.
 function SynthCheckJSON(const Report: TSynthCheckReport): TJSONObject;
 
 implementation
+
+const
+  // patches.py's order of the instruments (instruments.py GROUPS) and _KIND_WORDS.
+  csSynthGroupOrder: array[0..10] of string = ('drums', 'noises', 'basses', 'plucks and keys', 'leads', 'brass',
+    'organ', 'strings', 'percussion', 'choir', 'pads');
+  csSynthKindWords: array[TSynthInstrumentKind] of string = (
+    'a drum or noise: steps of x X o . - (no pitch)',
+    'notes: steps of degrees, notes, x (the bass note) or * (the chord)',
+    'a pad: play: chords holds the progression, or notes and chords in steps');
+  // In this order: "vibrato depth in cents (5 Hz)" is in cents.
+  csSynthUnitWords: array[0..5] of string = ('cents', 'Hz', 'second', 'bars', 'beats', 'dB');
+  csSynthUnitNames: array[0..5] of string = ('cents', 'Hz', 's', 'bars', 'beats', 'dB');
 
 function TSynthJSONNumber.GetAsString: TJSONStringType;
 begin
@@ -199,7 +218,7 @@ begin
   end;
 end;
 
-function StringsJSON(const Items: array of string): TJSONArray;
+function SynthStringsJSON(const Items: array of string): TJSONArray;
 var
   ItemPos: integer;
 begin
@@ -285,7 +304,7 @@ begin
     if Length(Setting.Choices) > 0 then
     begin
       SettingItem.Add('default', SynthSettingDefaultText(Setting));
-      SettingItem.Add('choices', StringsJSON(Setting.Choices));
+      SettingItem.Add('choices', SynthStringsJSON(Setting.Choices));
     end
     else
     begin
@@ -460,9 +479,136 @@ end;
 function SynthRoundedJSON(Value: Double; Digits: integer): TJSONData;
 begin
   if IsNan(Value) or IsInfinite(Value) then Exit(TJSONNull.Create);
-  // Through the decimal text: the nearest Double to it, as Python's round gives (RoundTo may not).
-  Result := SynthNumberJSON(StrToFloat(FloatToStrF(Value, ffFixed, 18, Digits, SynthFormatSettings),
-    SynthFormatSettings));
+  // Python's round(x, n) is the Double nearest to f"{x:.nf}", which rounds the exact binary value.
+  Result := SynthNumberJSON(StrToFloat(SynthFixedText(Value, Digits), SynthFormatSettings));
+end;
+
+function IsWordCharacter(Character: char): boolean;
+begin
+  Result := Character in ['A'..'Z', 'a'..'z', '0'..'9', '_'];
+end;
+
+// Whether Word (or Word + 's' when Plural) stands in Words between word boundaries (regex \bWords?\b).
+function HasWord(const Words, Word: string; Plural: boolean): boolean;
+var
+  StartPos, EndPos: integer;
+begin
+  Result := False;
+  StartPos := Pos(Word, Words);
+  while StartPos > 0 do
+  begin
+    EndPos := StartPos + Length(Word);
+    if Plural and (EndPos <= Length(Words)) and (Words[EndPos] = 's') and
+      ((EndPos = Length(Words)) or not IsWordCharacter(Words[EndPos + 1])) then Inc(EndPos);
+    if ((StartPos = 1) or not IsWordCharacter(Words[StartPos - 1])) and
+      ((EndPos > Length(Words)) or not IsWordCharacter(Words[EndPos])) then Exit(True);
+    StartPos := Pos(Word, Words, StartPos + 1);
+  end;
+end;
+
+function SynthUnitOf(const Words: string): string;
+var
+  UnitPos: integer;
+begin
+  Result := '';
+  for UnitPos := 0 to High(csSynthUnitWords) do
+    if HasWord(Words, csSynthUnitWords[UnitPos], csSynthUnitWords[UnitPos] = 'second') then
+      Exit(csSynthUnitNames[UnitPos]);
+end;
+
+// inspector.py _slider: unit, scale (log for a frequency spanning two octaves or more) and integer.
+procedure AddSlider(Field: TJSONObject; const Words: string; Low, High: Double; IsInteger: boolean);
+var
+  UnitName: string;
+begin
+  UnitName := SynthUnitOf(Words);
+  Field.Add('unit', UnitName);
+  if (UnitName = 'Hz') and (Low > 0) and (High / Low >= 4) then Field.Add('scale', 'log')
+  else Field.Add('scale', 'linear');
+  Field.Add('integer', IsInteger);
+end;
+
+function SynthStudioCatalogJSON: TJSONObject;
+var
+  Instruments, Effects, Choices: TJSONArray;
+  Item, Settings, SettingItem, Fields, FieldItem: TJSONObject;
+  GroupPos, InstrumentPos, SettingPos, EffectPos, FieldPos: integer;
+  Instrument: TSynthInstrument;
+  Setting: TSynthSetting;
+  Effect: TSynthEffect;
+  Field: TSynthEffectField;
+begin
+  Result := TJSONObject.Create;
+  try
+    Instruments := TJSONArray.Create;
+    Result.Add('instruments', Instruments);
+    for GroupPos := 0 to High(csSynthGroupOrder) do
+      for InstrumentPos := 0 to SynthInstrumentCount - 1 do
+      begin
+        Instrument := SynthInstrumentAt(InstrumentPos);
+        if Instrument.Group <> csSynthGroupOrder[GroupPos] then Continue;
+        Item := TJSONObject.Create(['name', Instrument.Name, 'group', Instrument.Group, 'kind',
+          csSynthKindNames[Instrument.Kind], 'plays', csSynthKindWords[Instrument.Kind], 'words', Instrument.Words]);
+        Instruments.Add(Item);
+        Item.Add('level', SynthNumberJSON(Instrument.Level));
+        if Instrument.Octave = csSynthNoOctave then Item.Add('octave', TJSONNull.Create)
+        else Item.Add('octave', Instrument.Octave);
+        Settings := TJSONObject.Create;
+        Item.Add('settings', Settings);
+        for SettingPos := 0 to High(Instrument.Settings) do
+        begin
+          Setting := Instrument.Settings[SettingPos];
+          SettingItem := TJSONObject.Create;
+          Settings.Add(Setting.Name, SettingItem);
+          SettingItem.Add('default', SynthNumberJSON(Setting.Default));
+          SettingItem.Add('low', SynthNumberJSON(Setting.Low));
+          SettingItem.Add('high', SynthNumberJSON(Setting.High));
+          SettingItem.Add('words', Setting.Words);
+          if Length(Setting.Choices) > 0 then
+          begin
+            Choices := SynthStringsJSON(Setting.Choices);
+            SettingItem.Add('choices', Choices);
+          end;
+          AddSlider(SettingItem, Setting.Words, Setting.Low, Setting.High, Length(Setting.Choices) > 0);
+        end;
+        if Instrument.RangeLow <> '' then
+          Item.Add('range', TJSONArray.Create([Instrument.RangeLow, Instrument.RangeHigh]));
+        if Assigned(Instrument.Respond) then Item.Add('dynamics', True);
+        if Assigned(Instrument.SlurCheck) then Item.Add('slurs', True);
+      end;
+    Effects := TJSONArray.Create;
+    Result.Add('effects', Effects);
+    for EffectPos := 0 to SynthEffectCount - 1 do
+    begin
+      Effect := SynthEffectAt(EffectPos);
+      Item := TJSONObject.Create(['name', Effect.Name, 'words', Effect.Words, 'example', Effect.Example]);
+      Effects.Add(Item);
+      Fields := TJSONObject.Create;
+      Item.Add('fields', Fields);
+      for FieldPos := 0 to High(Effect.Fields) do
+      begin
+        Field := Effect.Fields[FieldPos];
+        FieldItem := TJSONObject.Create;
+        Fields.Add(Field.Name, FieldItem);
+        FieldItem.Add('default', EffectFieldDefault(Field));
+        if Field.HasRange then
+        begin
+          FieldItem.Add('low', SynthNumberJSON(Field.Low));
+          FieldItem.Add('high', SynthNumberJSON(Field.High));
+        end
+        else
+        begin
+          FieldItem.Add('low', TJSONNull.Create);
+          FieldItem.Add('high', TJSONNull.Create);
+        end;
+        FieldItem.Add('words', Field.Words);
+        if Field.HasRange then AddSlider(FieldItem, Field.Words, Field.Low, Field.High, Field.DefaultKind = sfdWhole);
+      end;
+    end;
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 function SynthCheckJSON(const Report: TSynthCheckReport): TJSONObject;

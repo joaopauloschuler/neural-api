@@ -60,6 +60,10 @@ const
   // The most bytes of request text a sentence quotes (WebUIOneLineStart).
   csSynthStudioQuotedBytes = 80;
   csSynthStudioOneLineChars = 110;
+  // The score facts (outline, problems, render key) kept for texts asked for again.
+  csSynthStudioFactsKept = 64;
+  // How often an edit is computed again when the session's current version moved meanwhile.
+  csSynthStudioEditAttempts = 3;
 
 type
   // A refused studio request: Status, error.code and the sentence; Problems
@@ -83,6 +87,11 @@ type
     FLock: TCriticalSection;
     FSessionsDir: string;
     FIdCount: longword;
+    // SHA-1 of a version's text -> its facts (TJSONObject, owned), the newest last.
+    FFacts: TStringList;
+    // {outline, problems, render_key} of Text, from FFacts when it has them (under the lock).
+    function KeptFacts(const Text: string): TJSONObject;
+    procedure KeepFacts(const Text: string; Facts: TJSONObject);
     function SessionDir(const Id: string): string;
     function VersionFileName(const Id: string; Number: integer): string;
     function NewSessionId(): string;
@@ -114,6 +123,10 @@ type
     function Score(const Id: string; Version: integer): TJSONObject;
     // Typed Text as the next version after Version (0: current), as app.text.
     function AddText(const Id: string; Version: integer; const Text: string): TJSONObject;
+    // Ops (neuralsynthedit) applied to Version (0: current) as app.edit: a new version of origin
+    // edit, or with DryRun or a result with problems {ok, problems, outline, notes, labels, text}.
+    function Edit(const Id: string; Version: integer; Ops: TJSONArray; const EditLabel: string;
+      DryRun: boolean): TJSONObject;
     function Undo(const Id: string): TJSONObject;
     function Redo(const Id: string): TJSONObject;
     function SetCurrent(const Id: string; Version: integer): TJSONObject;
@@ -193,6 +206,9 @@ function SynthStudioCheckScore(const ScoreText: string; out Score: TSynthScore;
 // The render cache key of a score's text: 20 hex digits of the SHA-1 of its
 // canonical JSON (layout aside, key order kept), the render version and options.
 function SynthStudioRenderKey(const ScoreText: string): string;
+// {outline, problems, render_key} of a score text, read once: outline and render_key null
+// when it does not read or passes the renderer's limits.
+function SynthStudioScoreFacts(const ScoreText: string): TJSONObject;
 // app.one_line: the first clause of Description (to ':' or a sentence end),
 // cut at a comma to at most csSynthStudioOneLineChars characters.
 function SynthStudioOneLine(const Description: string): string;
@@ -201,7 +217,7 @@ implementation
 
 uses
   Math, jsonparser, sha1, neuralchathttp, neuralaudio, neuralsynththeory,
-  neuralsynthcatalogue, uwebuisettings;
+  neuralsynthcatalogue, neuralsynthedit, uwebuisettings;
 
 const
   csVersionsFolder = 'versions';
@@ -281,7 +297,7 @@ end;
 
 function SynthStudioOneLine(const Description: string): string;
 var
-  CutPos, CharPos, ByteCount, Chars: integer;
+  CutPos, CharPos, ByteCount: integer;
 begin
   Result := Description;
   CutPos := Pos(':', Result);
@@ -296,16 +312,7 @@ begin
   while (Result <> '') and (Result[Length(Result)] = '.') do
     SetLength(Result, Length(Result) - 1);
   if CharCount(Result) <= csSynthStudioOneLineChars then exit;
-  // The bytes of the first csSynthStudioOneLineChars characters.
-  ByteCount := 0;
-  Chars := 0;
-  while (ByteCount < Length(Result)) and (Chars < csSynthStudioOneLineChars) do
-  begin
-    Inc(ByteCount);
-    while (ByteCount < Length(Result)) and
-      ((Ord(Result[ByteCount + 1]) and $C0) = $80) do Inc(ByteCount);
-    Inc(Chars);
-  end;
+  ByteCount := Length(SynthFirstChars(Result, csSynthStudioOneLineChars));
   CutPos := 0;
   for CharPos := ByteCount - 1 downto 2 do
     if Copy(Result, CharPos, 2) = ', ' then
@@ -315,19 +322,7 @@ begin
     end;
   if CutPos > 1 then Result := Copy(Result, 1, CutPos - 1)
   else
-  begin
-    // csSynthStudioOneLineChars - 1 characters and an ellipsis.
-    ByteCount := 0;
-    Chars := 0;
-    while (ByteCount < Length(Result)) and (Chars < csSynthStudioOneLineChars - 1) do
-    begin
-      Inc(ByteCount);
-      while (ByteCount < Length(Result)) and
-        ((Ord(Result[ByteCount + 1]) and $C0) = $80) do Inc(ByteCount);
-      Inc(Chars);
-    end;
-    Result := Copy(Result, 1, ByteCount) + #$E2#$80#$A6;
-  end;
+    Result := SynthFirstChars(Result, csSynthStudioOneLineChars - 1) + #$E2#$80#$A6;
 end;
 
 function SynthStudioCheckScore(const ScoreText: string; out Score: TSynthScore;
@@ -355,26 +350,74 @@ begin
   Result := true;
 end;
 
+// The key of a score's canonical JSON text (the renderer's version, build and options added).
+function RenderKeyOf(const Canonical: string): string;
+var
+  Keyed: string;
+begin
+  Keyed := '{"score": ' + Canonical + ', "renderer": ' +
+    IntToStr(csSynthStudioRenderVersion) + ', "build": "' +
+    StringToJSONString(SynthStudioBuildStamp) + '", "options": {"check": true}}';
+  Result := Copy(LowerCase(SHA1Print(SHA1String(Keyed))), 1, 20);
+end;
+
 function SynthStudioRenderKey(const ScoreText: string): string;
 var
   Data: TJSONData;
   Canonical: string;
 begin
   try
-    Data := GetJSON(ScoreText);
+    Data := SynthParseScoreJSON(ScoreText);
     try
-      Canonical := ScoreJSONText(Data);
+      Canonical := SynthCompactJSONText(Data);
     finally
       Data.Free;
     end;
   except
-    // A text the score reader took but fpjson did not: the text itself.
-    Canonical := ScoreText;
+    // A text that is not JSON (never rendered): the text itself.
+    on ESynthScoreProblems do Canonical := ScoreText;
   end;
-  Canonical := '{"score": ' + Canonical + ', "renderer": ' +
-    IntToStr(csSynthStudioRenderVersion) + ', "build": "' +
-    StringToJSONString(SynthStudioBuildStamp) + '", "options": {"check": true}}';
-  Result := Copy(LowerCase(SHA1Print(SHA1String(Canonical))), 1, 20);
+  Result := RenderKeyOf(Canonical);
+end;
+
+function SynthStudioScoreFacts(const ScoreText: string): TJSONObject;
+var
+  Data: TJSONData;
+  Score: TSynthScore;
+  Problems: TJSONArray;
+  LimitText: string;
+begin
+  Data := nil;
+  Problems := nil;
+  Score := Default(TSynthScore);
+  try
+    try
+      Data := SynthParseScoreJSON(ScoreText, 'score');
+      Score := SynthReadScoreData(Data, 'score');
+    except
+      on E: ESynthScoreProblems do Problems := SynthProblemsJSON(E);
+    end;
+    if Problems = nil then
+    begin
+      LimitText := SynthRenderLimitProblem(Score);
+      if LimitText <> '' then Problems := TJSONArray.Create([SynthProblemJSON('score', LimitText)]);
+    end;
+    Result := TJSONObject.Create();
+    if Problems = nil then
+    begin
+      Result.Add('outline', SynthScoreDataOutlineJSON(Score, TJSONObject(Data)));
+      Result.Add('problems', TJSONArray.Create());
+      Result.Add('render_key', RenderKeyOf(SynthCompactJSONText(Data)));
+    end
+    else
+    begin
+      Result.Add('outline', TJSONNull.Create());
+      Result.Add('problems', Problems);
+      Result.Add('render_key', TJSONNull.Create());
+    end;
+  finally
+    Data.Free;
+  end;
 end;
 
 // The whole number Node of field Name (nil: Default); 400 <Name>_invalid.
@@ -458,10 +501,13 @@ begin
   inherited Create;
   FLock := TCriticalSection.Create;
   FSessionsDir := IncludeTrailingPathDelimiter(ExpandFileName(ASessionsDir));
+  FFacts := TStringList.Create;
+  FFacts.OwnsObjects := true;
 end;
 
 destructor TWebUISynthSessionStore.Destroy;
 begin
+  FFacts.Free;
   FLock.Free;
   inherited Destroy;
 end;
@@ -710,21 +756,43 @@ begin
   Result.Add('can_redo', CanRedo(Data));
 end;
 
+function TWebUISynthSessionStore.KeptFacts(const Text: string): TJSONObject;
+var
+  Hash: string;
+  FactsPos: integer;
+begin
+  Hash := SHA1Print(SHA1String(Text));
+  FactsPos := FFacts.IndexOf(Hash);
+  if FactsPos >= 0 then Exit(TJSONObject(TJSONObject(FFacts.Objects[FactsPos]).Clone));
+  Result := SynthStudioScoreFacts(Text);
+  KeepFacts(Text, Result);
+end;
+
+procedure TWebUISynthSessionStore.KeepFacts(const Text: string; Facts: TJSONObject);
+var
+  Hash: string;
+begin
+  Hash := SHA1Print(SHA1String(Text));
+  if FFacts.IndexOf(Hash) >= 0 then exit;
+  FFacts.AddObject(Hash, Facts.Clone);
+  while FFacts.Count > csSynthStudioFactsKept do FFacts.Delete(0);
+end;
+
 function TWebUISynthSessionStore.ScoreJSON(Data: TJSONObject;
   Number: integer): TJSONObject;
 var
   Text: string;
-  ReadScore: TSynthScore;
-  Problems: TJSONArray;
-  IsReadable: boolean;
+  Facts: TJSONObject;
 begin
   Text := VersionText(Data, Number);
-  IsReadable := SynthStudioCheckScore(Text, ReadScore, Problems);
-  if Problems = nil then Problems := TJSONArray.Create();
-  Result := TJSONObject.Create(['version', Number, 'text', Text, 'problems',
-    Problems]);
-  if IsReadable then Result.Add('render_key', SynthStudioRenderKey(Text))
-  else Result.Add('render_key', TJSONNull.Create());
+  Facts := KeptFacts(Text);
+  try
+    Result := TJSONObject.Create(['version', Number, 'text', Text, 'outline',
+      Facts.Extract('outline'), 'problems', Facts.Extract('problems'),
+      'render_key', Facts.Extract('render_key')]);
+  finally
+    Facts.Free;
+  end;
 end;
 
 function TWebUISynthSessionStore.StateJSON(Data: TJSONObject): TJSONObject;
@@ -875,7 +943,8 @@ begin
     try
       // As app.text: the text is checked before the base version is looked up.
       if not SynthStudioCheckScore(Typed, ReadScore, Problems) then
-        Exit(TJSONObject.Create(['ok', false, 'problems', Problems]));
+        Exit(TJSONObject.Create(['ok', false, 'problems', Problems, 'outline',
+          TJSONNull.Create()]));
       Base := ChosenVersion(Data, Version);
       if Typed = VersionText(Data, Base) then
       begin
@@ -893,6 +962,84 @@ begin
   finally
     FLock.Leave;
   end;
+end;
+
+function TWebUISynthSessionStore.Edit(const Id: string; Version: integer;
+  Ops: TJSONArray; const EditLabel: string; DryRun: boolean): TJSONObject;
+var
+  Data: TJSONObject;
+  Base, Attempt: integer;
+  Text: string;
+  Edited: TSynthEditResult;
+  Facts: TJSONObject;
+  IsUnchanged: boolean;
+begin
+  if Ops.Count = 0 then
+    raise Refused(400, 'ops_invalid', 'Give a list of edits ("ops"), at least one.');
+  if Ops.Count > csSynthMaxEditOps then
+    raise Refused(400, 'ops_invalid', Format('Give at most %d edits in one request' +
+      ' (got %d).', [csSynthMaxEditOps, Ops.Count]));
+  for Attempt := 1 to csSynthStudioEditAttempts do
+  begin
+    FLock.Enter;
+    try
+      Data := ReadSession(Id);
+      try
+        Base := ChosenVersion(Data, Version);
+        Text := VersionText(Data, Base);
+      finally
+        Data.Free;
+      end;
+    finally
+      FLock.Leave;
+    end;
+    // The ops and the reading of the result run outside the lock (a version never changes).
+    try
+      Edited := SynthApplyEdits(Text, Ops);
+    except
+      on E: ESynthEditRefused do
+        raise Refused(400, 'edit_refused', WebUIOneLineStart(UpCase(E.Message[1]) +
+          Copy(E.Message, 2, MaxInt) + '.', 1000));
+    end;
+    Facts := SynthStudioScoreFacts(Edited.Text);
+    try
+      if DryRun or (Facts.Arrays['problems'].Count > 0) then
+      begin
+        Result := TJSONObject.Create(['ok', Facts.Arrays['problems'].Count = 0,
+          'problems', Facts.Extract('problems'), 'outline', Facts.Extract('outline'),
+          'notes', SynthStringsJSON(Edited.Notes), 'labels', SynthStringsJSON(Edited.Labels),
+          'text', Edited.Text]);
+        exit;
+      end;
+      IsUnchanged := SynthSameScoreJSON(Text, Edited.Text);
+      FLock.Enter;
+      try
+        Data := ReadSession(Id);
+        try
+          // Edited from the current version, which another request has moved: compute again.
+          if (Version = 0) and (VersionNumberOf(Data.Find('current')) <> Base) then continue;
+          KeepFacts(Edited.Text, Facts);
+          // The same JSON in another layout is no new version.
+          if not IsUnchanged then
+            AddVersion(Data, Edited.Text, 'edit', SynthEditLabel(EditLabel, Edited.Labels), Base, true);
+          Result := StateJSON(Data);
+          Result.Add('ok', true);
+          if IsUnchanged then Result.Add('unchanged', true);
+          Result.Add('edit_notes', SynthStringsJSON(Edited.Notes));
+          Result.Add('labels', SynthStringsJSON(Edited.Labels));
+          exit;
+        finally
+          Data.Free;
+        end;
+      finally
+        FLock.Leave;
+      end;
+    finally
+      Facts.Free;
+    end;
+  end;
+  raise Refused(409, 'session_busy', 'The session changed while the edit was made,' +
+    ' three times. Send the edit again.');
 end;
 
 function TWebUISynthSessionStore.Undo(const Id: string): TJSONObject;
@@ -1523,6 +1670,7 @@ begin
         'audition_gain_db', SynthNumberJSON(csSynthStudioAuditionGainDb),
         'render_version', csSynthStudioRenderVersion])
     else if PathRest = 'presets' then Answer := PresetsJSON()
+    else if PathRest = 'patches' then Answer := SynthStudioCatalogJSON()
     else if PathRest = 'sessions' then Answer := FSessions.ListJSON()
     else if PathRest = 'session' then
     begin
@@ -1540,8 +1688,8 @@ begin
           ' Send the session''s id.');
       Answer := FSessions.Score(SessionId, QueryNumber(ARequest, 'version', 0, 1));
     end
-    else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'undo',
-      'redo', 'current', 'version', 'render']) then
+    else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
+      'undo', 'redo', 'current', 'version', 'render']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -1569,18 +1717,17 @@ var
   Answer: TJSONData;
   Preset, Text, Title, NewLabel: string;
   HasPreset, HasText, HasTitle, HasLabel: boolean;
-  Node: TJSONData;
-  Score: TSynthScore;
-  Problems: TJSONArray;
+  Node, DryRunNode, OpsRequest: TJSONData;
+  Facts: TJSONObject;
 begin
-  if IsStringInList(PathRest, ['info', 'presets', 'sessions', 'session',
-    'score']) then
+  if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
+    'session', 'score']) then
   begin
     SendMethodNotAllowed(ARequest, AResponse, 'GET');
     exit;
   end;
-  if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'undo',
-    'redo', 'current', 'version', 'render']) then
+  if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
+    'undo', 'redo', 'current', 'version', 'render']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -1599,10 +1746,40 @@ begin
         Answer := FSessions.State(RequiredTextOf(RequestObject, 'session'), -1)
       else if PathRest = 'validate' then
       begin
-        if SynthStudioCheckScore(RequiredTextOf(RequestObject, 'text'), Score,
-          Problems) then Problems := TJSONArray.Create();
-        Answer := TJSONObject.Create(['ok', Problems.Count = 0, 'problems',
-          Problems]);
+        Facts := SynthStudioScoreFacts(RequiredTextOf(RequestObject, 'text'));
+        try
+          Answer := TJSONObject.Create(['ok', Facts.Arrays['problems'].Count = 0,
+            'problems', Facts.Extract('problems'), 'outline', Facts.Extract('outline')]);
+        finally
+          Facts.Free;
+        end;
+      end
+      else if PathRest = 'edit' then
+      begin
+        // The ops read again by the score reader: an integer beyond 64 bits keeps its digits.
+        OpsRequest := nil;
+        try
+          OpsRequest := SynthParseScoreJSON(ARequest.Content, 'request');
+        except
+          on ESynthScoreProblems do OpsRequest := nil;
+        end;
+        try
+          if OpsRequest is TJSONObject then Node := TJSONObject(OpsRequest).Find('ops')
+          else Node := FindRequestValue(RequestObject, 'ops');
+          if (Node = nil) or (Node.JSONType <> jtArray) then
+            raise Refused(400, 'ops_invalid', 'Send "ops" as a list of edits, e.g.' +
+              ' [{"op": "set", "path": "tempo", "value": 100}].');
+          NewLabel := TextOf(RequestObject, 'label', HasLabel);
+          DryRunNode := FindRequestValue(RequestObject, 'dry_run');
+          if (DryRunNode <> nil) and (DryRunNode.JSONType <> jtBoolean) then
+            raise Refused(400, 'dry_run_invalid', Format('"dry_run" must be true' +
+              ' or false, not %s.', [WebUIJSONTypeWords(DryRunNode)]));
+          Answer := FSessions.Edit(RequiredTextOf(RequestObject, 'session'),
+            WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0),
+            TJSONArray(Node), NewLabel, (DryRunNode <> nil) and DryRunNode.AsBoolean);
+        finally
+          OpsRequest.Free;
+        end;
       end
       else if PathRest = 'text' then
         Answer := FSessions.AddText(RequiredTextOf(RequestObject, 'session'),

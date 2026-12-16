@@ -2666,34 +2666,54 @@ original keeps one open session in the server instead).
 ```
 
 `preset` is the template's name, null for a session loaded from text.
-`origin` is `preset` or `text` (version 1), `edit` (typed text); `agent`,
+`origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`); `agent`,
 `variation` and `check` come with tasks S13, S16 and S17. `redo` is the
 stack of versions undo left, the last one first to come back; `revision`
 grows with every change of the session (the page polls it). `can_undo`: the
 current version has a parent; `can_redo`: the last of `redo` is a child of
 the current version.
 
-**The state** (`result` of load, open, text, undo, redo, current and of
+**The state** (`result` of load, open, text, edit, undo, redo, current and of
 `GET session`): `{"session", "score", "notes": [], "proposals": [],
 "revision"}`; `score` is the current version as `GET score` gives it.
 `notes` and `proposals` stay empty until tasks S15 and S16.
 
 **A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
-as stored>", "problems": [], "render_key": "<20 hex digits>"}`; `problems`
-is `[{place, sentence}]` and `render_key` null when the text does not read
-(a stored version always reads; the reader may change in a later build).
+as stored>", "outline": {...}, "problems": [], "render_key": "<20 hex digits>"}`;
+`problems` is `[{place, sentence}]`, `outline` and `render_key` null when the
+text does not read (a stored version always reads; the reader may change in a
+later build).
+
+**The outline** (`song.describe_score`, ported in `neural/neuralsynthedit.pas`)
+is what the page shows of a score, in the original's fields and order:
+`{"title", "key", "tempo", "time": "4/4", "bars", "loop", "seed", "seconds",
+"sections": [{"name", "start" (s, 3 decimals), "bars", "key", "chords": [chord
+names], "first_bar" (from 1), "own_progression", "progression", "chord_seconds":
+[]}], "tracks": [{"name", "instrument", "instruments"? (when a section plays
+another), "plays": "steps" | "chords", "sections": [where it plays], "effects":
+[], "steps": "<the steps as written, on one line>" or "chords", "volume",
+"pan", "settings" (as written), "kind": "drum" | "note" | "pad", "levels":
+{SECTION: [per bar: per step the gain of a hit, 0 a rest, -1 a hold] or null
+(chords)}, "spec": <the track as written>}], "sections_written", "progression", "description", "bar_seconds"
+(6 decimals), "steps_per_bar"}`. A `progression` is `{"text", "written",
+"chords": [{"symbol", "numeral", "name"}]}` (`numeral`: the chord as a Roman
+numeral of its section's key, `i(add9)`, `VImaj7`, `bVII`), or null when it
+does not read. The outline of all 17 templates equals the original's
+(tests/TestNeuralSynthEdit.pas).
 
 | Request | Answer `result` |
 | --- | --- |
 | `GET info` | `{"default_preset": "momentum", "audition_gain_db": 12.0, "render_version": 1}` |
+| `GET patches` | The original's `/api/patches` (`patches.patch_catalog` with `inspector.studio_catalog`): `{"instruments": [{"name", "group", "kind", "plays", "words", "level", "octave" (null: no pitch), "settings": {NAME: {"default", "low", "high", "words", "choices"?, "unit": "Hz" \| "cents" \| "s" \| "bars" \| "beats" \| "dB" \| "", "scale": "log" \| "linear", "integer"}}, "range"?: [low, high], "dynamics"?: true, "slurs"?: true}], "effects": [{"name", "words", "example", "fields": {NAME: {"default", "low", "high", "words", "unit"?, "scale"?, "integer"?}}}]}`; instruments in the original's group order (drums, noises, basses, plucks and keys, leads, brass, organ, strings, percussion, choir, pads); `scale` is `log` for a range in Hz whose top is at least 4 times its bottom; a setting with `choices` has `default` as the index of its choice |
 | `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
 | `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
 | `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
 | `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
 | `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
 | `POST open` `{"session"}` | The state of that session |
-| `POST validate` `{"text"}` | `{"ok", "problems"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
-| `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems"}` (the page keeps it as a draft) |
+| `POST validate` `{"text"}` | `{"ok", "problems", "outline"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
+| `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems", "outline": null}` (the page keeps it as a draft) |
+| `POST edit` `{"session", "version"?, "ops", "label"?, "dry_run"?}` | Below |
 | `POST undo` `{"session"}` | Back to the current version's parent, which then is current (the version left goes on `redo`); at the first version nothing changes |
 | `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
 | `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
@@ -2705,6 +2725,35 @@ the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
 version after an undo starts a branch: the versions after it stay, `redo` is
 emptied. There is no limit on the versions of a session or on the sessions
 kept (the original has none; their clean-up is task S18).
+
+**`POST edit`** applies `ops`, a list of operations (`app._apply_ops`, in
+order), to version `version` (default: the current one). The operations are
+those of `Synth edit` ([`examples/Synth/README.md`](../../examples/Synth/README.md#commands)):
+`set`, `delete`, `insert`, `rename`, `unset` on a path; `add_track`,
+`delete_track`, `add_section`, `remove_section`, `rename_section`;
+`change_instrument`, `play_mode`, `section_plays`. A result that reads becomes
+the next version (origin `edit`, its parent the version edited, label
+`label` or the operations' labels joined by `; `, at most 120 characters) and
+the current one: `{...the state, "ok": true, "labels": [one per operation; none
+for a song or track operation that changed nothing],
+"edit_notes": [what an operation changed besides, e.g. "keeps tone, ring",
+"decay 0.06 → 0.1 (bell's range is 0.1 to 3)"]}`. The same score (the same
+JSON, whatever the layout): `{...the state, "ok": true, "unchanged": true,
+"labels", "edit_notes"}`, no version. With `"dry_run": true`, or when the
+result has problems, nothing is written: `{"ok", "problems", "outline" (null
+with problems), "notes", "labels", "text"}`. The version is written with 2
+spaces of indent and its keys in their order (the templates' layout): a
+version typed in another layout comes back in this one; only the values are
+kept. An operation that cannot apply is 400 `edit_refused` with the
+original's sentence (`Edit: tracks.nope: nothing there to delete.`); nothing
+is written. At most 1000 operations in one request (400 `ops_invalid`; the
+original has no limit). Path operations work on any version that is JSON
+(they can mend one that does not read); the song and track operations need a
+score that reads, as in the original. The operations run outside the store's
+lock; an edit of the current version (no `version`) whose session moved on
+meanwhile is computed again, at most 3 times, then 409 `session_busy`. A
+number beyond 64 bits in `ops` keeps its digits (the request is read again by
+the score reader for this).
 
 **`POST render`** plays version `version` (default: the current one) of a
 session. The render's cache key `key` is the SHA-1 (first 20 hex digits) of
@@ -2773,6 +2822,10 @@ the last section runs to the end of the render, tails included).
 | 404 `preset_unknown` | not a template's name (the sentence names the nearest), or no template folder (the sentence says where the server looked) |
 | 400 `preset_invalid`, `text_invalid`, `title_invalid`, `label_invalid`, `section_invalid` | the field is not text (`label_invalid` also: empty or longer than 120 characters; `title_invalid` also: longer than 120 characters) |
 | 400 `text_missing` | validate or text without `text` |
+| 400 `ops_invalid` | edit whose `ops` is missing, not a list, or empty |
+| 400 `edit_refused` | an operation of edit cannot apply (the sentence is the original's) |
+| 400 `dry_run_invalid` | `dry_run` is not true or false |
+| 409 `session_busy` | an edit of the current version found it moved three times |
 | 400 `starred_invalid` | `starred` is not true or false |
 | 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
 | 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
@@ -2791,7 +2844,25 @@ server:
   field, and `GET session` without `session` answers the empty state.
 - A problem is `{place, sentence}` (the score reader's form), not `{where,
   message, line}`: the page finds the line from the place in the JSON text.
-- No `outline` in validate, score and text answers yet (task S10 adds it).
+- `POST edit`: the original edits the YAML text and keeps its comments and
+  layout; this port parses the JSON and writes it back in the templates'
+  layout, so a user's own layout is not kept. Its words name JSON, not YAML
+  (`is not an object` for `is not a mapping`, `each edit is an object like
+  {"op": "set", ...}`, `write "sections": [...] in the score first`), and a
+  set's label shows the value as JSON (`tracks.pad {"instrument": "pad"}`).
+  JSON allows what block YAML refused there: replacing a list item, adding to
+  an empty object, deleting the last value of an object or list. The success
+  answer adds `labels` and `edit_notes` (the original's `notes` of an edit
+  are hidden by the state's `notes`); the dry-run answer adds `text`. The
+  same JSON in another layout is `unchanged` (the original compares the
+  text). Refusals are 400 `edit_refused`, `ops_invalid` (`{"ok": false,
+  "error"}` there); `dry_run` must be true or false (the original takes any
+  value's truth). Values are written as the original writes them (a whole
+  float below 1e15 as an integer: 2.0 is 2, -0.0 is 0; inf refused). Known
+  differences left: a path index of non-ASCII digits (Python's `\d` takes
+  them) is refused as a path that does not read; Python's repr in a sentence
+  escapes non-printable Unicode characters, the port's only ASCII control
+  characters.
 - A preset has the template's own fields and `one_line` from the
   template's description; the original's `bed_description`, `use` and
   `score_bed` come from its built-in beds, which this port does not have.

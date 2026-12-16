@@ -133,9 +133,6 @@ function SynthSeamRatio(const Channels: TSynthChannels): Double;
 { The tempo heard against the score's (check.py _tempo_words): the words, Level ok or note.
   HasHeard False: no steady beat; Written 0: the score gives none. }
 function SynthTempoWords(HasHeard: boolean; Heard, Written: Double; out Level: TSynthCheckLevel): string;
-// The report's number formats, as Python writes them: f"{Value:.{Digits}f}" and f"{Value:g}".
-function SynthCheckFixed(Value: Double; Digits: integer): string;
-function SynthCheckShort(Value: Double): string;
 
 implementation
 
@@ -259,174 +256,17 @@ const
 
 // ----- words: numbers as Python writes them --------------------------------------------------------
 
-// The exact decimal digits of |Value| (finite, a Double is a finite binary fraction): the point
-// is after the first PointPos digits; at least one digit before it.
-procedure ExactDecimal(Value: Double; out Digits: string; out PointPos: integer);
-var
-  Bits, Mantissa: QWord;
-  Exponent, Step, DigitPos, Carry, Factor, FractionCount: integer;
-  Numbers: array of byte;
-begin
-  Bits := PQWord(@Value)^ and QWord($7FFFFFFFFFFFFFFF);
-  Exponent := Bits shr 52;
-  Mantissa := Bits and ((QWord(1) shl 52) - 1);
-  if Exponent = 0 then Exponent := -1074
-  else
-  begin
-    Mantissa := Mantissa or (QWord(1) shl 52);
-    Exponent := Exponent - 1075;
-  end;
-  Numbers := nil;
-  repeat
-    SetLength(Numbers, Length(Numbers) + 1);
-    Numbers[High(Numbers)] := Mantissa mod 10;
-    Mantissa := Mantissa div 10;
-  until Mantissa = 0;
-  // M * 2^E: doubled E times, or M * 5^-E over 10^-E.
-  if Exponent >= 0 then Factor := 2 else Factor := 5;
-  if Exponent >= 0 then FractionCount := 0 else FractionCount := -Exponent;
-  for Step := 1 to Abs(Exponent) do
-  begin
-    Carry := 0;
-    for DigitPos := 0 to High(Numbers) do
-    begin
-      Carry := Numbers[DigitPos] * Factor + Carry;
-      Numbers[DigitPos] := Carry mod 10;
-      Carry := Carry div 10;
-    end;
-    while Carry > 0 do
-    begin
-      SetLength(Numbers, Length(Numbers) + 1);
-      Numbers[High(Numbers)] := Carry mod 10;
-      Carry := Carry div 10;
-    end;
-  end;
-  while Length(Numbers) <= FractionCount do
-  begin
-    SetLength(Numbers, Length(Numbers) + 1);
-    Numbers[High(Numbers)] := 0;
-  end;
-  SetLength(Digits, Length(Numbers));
-  for DigitPos := 0 to High(Numbers) do Digits[Length(Numbers) - DigitPos] := Chr(Ord('0') + Numbers[DigitPos]);
-  PointPos := Length(Numbers) - FractionCount;
-end;
-
-// The first Keep digits of Digits rounded half to even on the exact rest; one digit longer on a carry out.
-function RoundedDigits(const Digits: string; Keep: integer): string;
-var
-  RestPos, DigitPos: integer;
-  IsUp, IsAboveHalf: boolean;
-begin
-  Result := Copy(Digits, 1, Keep);
-  while Length(Result) < Keep do Result := Result + '0';
-  if Keep >= Length(Digits) then Exit;
-  IsAboveHalf := False;
-  for RestPos := Keep + 2 to Length(Digits) do
-    if Digits[RestPos] <> '0' then IsAboveHalf := True;
-  IsUp := (Digits[Keep + 1] > '5') or ((Digits[Keep + 1] = '5') and (IsAboveHalf or
-    ((Keep > 0) and Odd(Ord(Result[Keep]) - Ord('0')))));
-  if not IsUp then Exit;
-  DigitPos := Keep;
-  while (DigitPos >= 1) and (Result[DigitPos] = '9') do
-  begin
-    Result[DigitPos] := '0';
-    Dec(DigitPos);
-  end;
-  if DigitPos >= 1 then Result[DigitPos] := Succ(Result[DigitPos]) else Result := '1' + Result;
-end;
-
-function IsNegative(Value: Double): boolean;
-begin
-  Result := PQWord(@Value)^ shr 63 = 1;
-end;
-
-// f"{Value:.{Digits}f}", exactly as Python (half to even on the binary value).
-function Fixed(Value: Double; Digits: integer): string;
-var
-  Exact, Rounded: string;
-  PointPos: integer;
-begin
-  if IsNan(Value) then Exit('nan');
-  if IsInfinite(Value) then
-  begin
-    if Value > 0 then Exit('inf') else Exit('-inf');
-  end;
-  ExactDecimal(Value, Exact, PointPos);
-  Rounded := RoundedDigits(Exact, PointPos + Digits);
-  if Length(Rounded) > PointPos + Digits then Inc(PointPos);
-  Result := Copy(Rounded, 1, PointPos);
-  while (Length(Result) > 1) and (Result[1] = '0') do Delete(Result, 1, 1);
-  if Digits > 0 then Result := Result + '.' + Copy(Rounded, PointPos + 1, Digits);
-  if IsNegative(Value) then Result := '-' + Result;
-end;
-
 // f"{Value:+.{Digits}f}".
 function Signed(Value: Double; Digits: integer): string;
 begin
-  Result := Fixed(Value, Digits);
+  Result := SynthFixedText(Value, Digits);
   if (Result <> '') and (Result[1] <> '-') and not IsNan(Value) then Result := '+' + Result;
-end;
-
-// f"{Value:g}" as Python: six significant digits, trailing zeros dropped, exponent form outside 1e-4 to 1e6.
-function Short(Value: Double): string;
-var
-  Exact, Rounded, Mantissa, Fraction: string;
-  PointPos, FirstPos, Keep, Exponent: integer;
-begin
-  if IsNan(Value) then Exit('nan');
-  if IsInfinite(Value) then
-  begin
-    if Value > 0 then Exit('inf') else Exit('-inf');
-  end;
-  if Value = 0 then
-  begin
-    if IsNegative(Value) then Exit('-0') else Exit('0');
-  end;
-  ExactDecimal(Value, Exact, PointPos);
-  FirstPos := 1;
-  while Exact[FirstPos] = '0' do Inc(FirstPos);
-  Keep := FirstPos - 1 + 6;
-  Rounded := RoundedDigits(Exact, Keep);
-  if Length(Rounded) > Keep then Inc(PointPos);
-  // A carry may move the first digit left (0999999.5 rounds to 1000000).
-  FirstPos := 1;
-  while Rounded[FirstPos] = '0' do Inc(FirstPos);
-  Exponent := PointPos - FirstPos;
-  Mantissa := Copy(Rounded, FirstPos, 6);
-  while Length(Mantissa) < 6 do Mantissa := Mantissa + '0';
-  if (Exponent >= -4) and (Exponent < 6) then
-  begin
-    if Exponent >= 0 then
-    begin
-      Result := Copy(Mantissa, 1, Exponent + 1);
-      Fraction := Copy(Mantissa, Exponent + 2, MaxInt);
-    end
-    else
-    begin
-      Result := '0';
-      Fraction := StringOfChar('0', -Exponent - 1) + Mantissa;
-    end;
-  end
-  else
-  begin
-    Result := Mantissa[1];
-    Fraction := Copy(Mantissa, 2, MaxInt);
-  end;
-  while (Fraction <> '') and (Fraction[Length(Fraction)] = '0') do Delete(Fraction, Length(Fraction), 1);
-  if Fraction <> '' then Result := Result + '.' + Fraction;
-  if (Exponent < -4) or (Exponent >= 6) then
-  begin
-    if Exponent < 0 then Result := Result + 'e-' else Result := Result + 'e+';
-    if Abs(Exponent) < 10 then Result := Result + '0';
-    Result := Result + IntToStr(Abs(Exponent));
-  end;
-  if IsNegative(Value) then Result := '-' + Result;
 end;
 
 // f"{Value:+g}".
 function ShortSigned(Value: Double): string;
 begin
-  Result := Short(Value);
+  Result := SynthShortText(Value);
   if (Result[1] <> '-') then Result := '+' + Result;
 end;
 
@@ -1093,13 +933,13 @@ begin
     else if Level <> FirstLevel then OneLevel := False;
   end;
   if (CoveredCount = Length(Owned)) and AllConstant and OneLevel and (Length(Owned) > 0) then
-    Exit(Format('`"%s": {"volume": %s}` (now %s)', [Track.Name, Short(FirstLevel + Change), Short(FirstLevel)]));
+    Exit(Format('`"%s": {"volume": %s}` (now %s)', [Track.Name, SynthShortText(FirstLevel + Change), SynthShortText(FirstLevel)]));
   Items := '';
   for SectionPos := 0 to High(Playing) do
   begin
     if SectionPos > 0 then Items := Items + ', ';
     if PartVolume(Score, Track, Playing[SectionPos], Level) then
-      Items := Items + Format('"%s": {"volume": %s}', [Playing[SectionPos], Short(Level + Change)])
+      Items := Items + Format('"%s": {"volume": %s}', [Playing[SectionPos], SynthShortText(Level + Change)])
     else
       Items := Items + Format('"%s": {"volume": ...}', [Playing[SectionPos]]);
   end;
@@ -1207,7 +1047,7 @@ begin
     begin
       if TopPos > 0 then Holders := Holders + ' and ';
       Track := Score.Tracks[Top[TopPos].TrackPos];
-      Holders := Holders + Format('`%s` (%s, %s %%)', [Track.Name, Track.Instrument.Name, Fixed(100 * Top[TopPos].Share, 0)]);
+      Holders := Holders + Format('`%s` (%s, %s %%)', [Track.Name, Track.Instrument.Name, SynthFixedText(100 * Top[TopPos].Share, 0)]);
     end;
     Holders := Holders + ' hold';
   end;
@@ -1215,7 +1055,7 @@ begin
   for TopPos := 0 to PickedCount - 1 do Share := Share + Top[TopPos].Share;
   if not Found then
     Exit(Format('%s %s %% of %s; lowering them by %d dB is not enough: rest one of them there or swap it for a darker part',
-      [Holders, Fixed(100 * Share, 0), What, csMaxCutDb]));
+      [Holders, SynthFixedText(100 * Share, 0), What, csMaxCutDb]));
   Change := -RoundDb(CutDb);
   Lowered := '';
   for TopPos := 0 to PickedCount - 1 do
@@ -1224,7 +1064,7 @@ begin
     Lowered := Lowered + VolumeText(Score, Score.Tracks[Top[TopPos].TrackPos], Sections, Change);
   end;
   First := Score.Tracks[Top[0].TrackPos];
-  Result := Format('%s %s %% of %s: lower %s; ', [Holders, Fixed(100 * Share, 0), What, Lowered]);
+  Result := Format('%s %s %% of %s: lower %s; ', [Holders, SynthFixedText(100 * Share, 0), What, Lowered]);
   // Another way than its volume to take the first track out of the band (check.py _alternative).
   case Band of
     cbVoice:
@@ -1371,7 +1211,7 @@ begin
       Where := Where + 'the ' + Lower[NamePos];
     end;
     Change := Round(Min(Diff, Gap) - 3);
-    AddText(Result, Format('`%s` is %s dB quieter in %s than in the %s: %s', [Track.Name, Short(Diff), Where,
+    AddText(Result, Format('`%s` is %s dB quieter in %s than in the %s: %s', [Track.Name, SynthShortText(Diff), Where,
       Rows[Loud].Name, VolumeText(Score, Track, Lower, Change)]));
   end;
   OnlyLoud := nil;
@@ -1389,7 +1229,7 @@ begin
       [Rows[Loud].Name, Joined(OnlyLoud, ', '), QuietNames[0], Rows[Loud].Name]));
   if Length(QuietNames) = 1 then Names := 'is' else Names := 'are';
   AddText(Result, Format('the %s %s up to %s dB under the %s: keep sections within about 4 dB, and move with ' +
-    '`"volume": {"from": -6, "to": 0}` ramps rather than jumps', [Joined(QuietNames, ' and '), Names, Fixed(Gap, 1),
+    '`"volume": {"from": -6, "to": 0}` ramps rather than jumps', [Joined(QuietNames, ' and '), Names, SynthFixedText(Gap, 1),
     Rows[Loud].Name]));
 end;
 
@@ -1447,7 +1287,7 @@ begin
   Result := nil;
   if (Band = cbHighs) and (Score.Lowpass > 8000) then
     AddText(Result, Format('the score''s `"master": {"lowpass": %s}` lets highs through that the default 4500 Hz would ' +
-      'soften: remove it or lower it to 6000', [Short(Score.Lowpass)]));
+      'soften: remove it or lower it to 6000', [SynthShortText(Score.Lowpass)]));
   if Band = cbBass then What := 'the bass' else What := 'the highs';
   AddText(Result, LowerTracks(Score, Stems, Band, ExcessDb, AllSectionNames(Score), What, 0, AllFrames));
 end;
@@ -1497,7 +1337,7 @@ begin
       Track := Score.Tracks[TrackPos];
       if Plays(Score, Track, Name) and Plays(Score, Track, Before) and PartVolume(Score, Track, Name, NowDb) and
         PartVolume(Score, Track, Before, PrevDb) and (NowDb < PrevDb) then
-        AddText(Result, Format('`%s` is %s dB quieter in the %s than in the %s: %s', [Track.Name, Short(PrevDb - NowDb),
+        AddText(Result, Format('`%s` is %s dB quieter in the %s than in the %s: %s', [Track.Name, SynthShortText(PrevDb - NowDb),
           Name, Before, VolumeText(Score, Track, [Name], PrevDb - NowDb + 2)]));
     end;
   SpanOf(Name, FirstPos, EndPos);
@@ -1599,12 +1439,12 @@ begin
     Raised := '';
     if RaiseDb >= csMaxCutDb then Raised := ', and still use a ramp or a sweep';
     AddText(Result, Format('or raise the riser: `%s` sits %s dB under the rest of the %s''s second half, too quiet to make ' +
-      'it build (at its normal level a riser is a hint): %s%s', [Score.Tracks[Riser].Name, Fixed(Under, 0), Name,
+      'it build (at its normal level a riser is a hint): %s%s', [Score.Tracks[Riser].Name, SynthFixedText(Under, 0), Name,
       VolumeText(Score, Score.Tracks[Riser], [Name], RaiseDb), Raised]));
   end
   else
     AddText(Result, Format('the riser `%s` is %s %% of the second half: let it start earlier (more bars held) or rise ' +
-      'higher (`"settings": {"high": 5000}`)', [Score.Tracks[Riser].Name, Fixed(100 * Share, 0)]));
+      'higher (`"settings": {"high": 5000}`)', [Score.Tracks[Riser].Name, SynthFixedText(100 * Share, 0)]));
 end;
 
 // ----- tempo words ----------------------------------------------------------------------------------
@@ -1619,23 +1459,23 @@ begin
   begin
     Result := 'no steady beat heard';
     if Written <> 0 then
-      Result := Result + Format(' (the score says %s BPM: its beat is soft or sparse; fine for a calm bed)', [Short(Written)]);
+      Result := Result + Format(' (the score says %s BPM: its beat is soft or sparse; fine for a calm bed)', [SynthShortText(Written)]);
     Exit;
   end;
-  if Written = 0 then Exit(Format('heard %s BPM', [Fixed(Heard, 1)]));
+  if Written = 0 then Exit(Format('heard %s BPM', [SynthFixedText(Heard, 1)]));
   for RatioPos := 0 to High(csTempoRatios) do
     if Abs(Heard / (Written * csTempoRatios[RatioPos]) - 1) <= 0.02 then
     begin
-      if RatioPos = 0 then Exit(Format('heard %s BPM, as the score''s %s', [Fixed(Heard, 1), Short(Written)]));
+      if RatioPos = 0 then Exit(Format('heard %s BPM, as the score''s %s', [SynthFixedText(Heard, 1), SynthShortText(Written)]));
       if RatioPos >= 3 then
         Why := 'accents or figures grouped in threes, such as 3+3+2, make the onsets repeat in threes'
       else
         Why := 'the same beat counted twice as fast or slow';
-      Exit(Format('heard %s BPM = %s of the score''s %s (%s; the same beat, fine)', [Fixed(Heard, 1),
-        csTempoRatioNames[RatioPos], Short(Written), Why]));
+      Exit(Format('heard %s BPM = %s of the score''s %s (%s; the same beat, fine)', [SynthFixedText(Heard, 1),
+        csTempoRatioNames[RatioPos], SynthShortText(Written), Why]));
     end;
   Level := sclNote;
-  Result := Format('heard %s BPM, not the score''s %s or a simple ratio of it', [Fixed(Heard, 1), Short(Written)]);
+  Result := Format('heard %s BPM, not the score''s %s or a simple ratio of it', [SynthFixedText(Heard, 1), SynthShortText(Written)]);
 end;
 
 // ----- the check ------------------------------------------------------------------------------------
@@ -2011,21 +1851,21 @@ begin
       with Result.Facts do
       begin
         AddFinding(Result, 'loudness', sclOk, Format('%s LUFS integrated (Synth renders music at -28 LUFS)',
-          [Fixed(Lufs, 1)]), nil);
+          [SynthFixedText(Lufs, 1)]), nil);
         if SteadinessDb > csLimitSteadinessDb then
           AddFinding(Result, 'steadiness', sclFix, Format('the 3 s loudness swings %s dB (10th to 95th percentile; limit %s): ' +
-            'under a voice the quiet parts vanish and the loud ones push', [Fixed(SteadinessDb, 1), Short(csLimitSteadinessDb)]),
+            'under a voice the quiet parts vanish and the loud ones push', [SynthFixedText(SteadinessDb, 1), SynthShortText(csLimitSteadinessDb)]),
             SteadyFixes(Measured, Result.Sections))
         else
           AddFinding(Result, 'steadiness', sclOk, Format('the 3 s loudness stays within %s dB (10th to 95th percentile)',
-            [Fixed(SteadinessDb, 1)]), nil);
+            [SynthFixedText(SteadinessDb, 1)]), nil);
         if PeakToLoudnessDb > csLimitPlrDb then
           AddFinding(Result, 'peaks', sclFix, Format('true peak %s dBTP, %s dB over the loudness (limit %s): single hits jump ' +
-            'out of the bed and the video''s limiter will press on them', [Fixed(TruePeak, 1), Fixed(PeakToLoudnessDb, 1),
-            Short(csLimitPlrDb)]), PeakFixes(Measured, Stems, PeakToLoudnessDb))
+            'out of the bed and the video''s limiter will press on them', [SynthFixedText(TruePeak, 1), SynthFixedText(PeakToLoudnessDb, 1),
+            SynthShortText(csLimitPlrDb)]), PeakFixes(Measured, Stems, PeakToLoudnessDb))
         else
-          AddFinding(Result, 'peaks', sclOk, Format('true peak %s dBTP, %s dB over the loudness', [Fixed(TruePeak, 1),
-            Fixed(PeakToLoudnessDb, 1)]), nil);
+          AddFinding(Result, 'peaks', sclOk, Format('true peak %s dBTP, %s dB over the loudness', [SynthFixedText(TruePeak, 1),
+            SynthFixedText(PeakToLoudnessDb, 1)]), nil);
         // Tempo.
         HasTempoHeard := Analysis.HasTempo;
         TempoHeard := Analysis.Tempo;
@@ -2047,10 +1887,10 @@ begin
           SeamRatio := SynthSeamRatio(X);
           if SeamRatio > csLimitSeamRatio then
             AddFinding(Result, 'loop seam', sclFix, Format('a click where the loop starts again: the sample step there is %s ' +
-              'times the music''s own biggest steps', [Fixed(SeamRatio, 1)]), SeamFixes(Measured, Stems))
+              'times the music''s own biggest steps', [SynthFixedText(SeamRatio, 1)]), SeamFixes(Measured, Stems))
           else
             AddFinding(Result, 'loop seam', sclOk, Format('clean: the step across it is %s of the music''s own biggest steps',
-              [Fixed(SeamRatio, 2)]), nil);
+              [SynthFixedText(SeamRatio, 2)]), nil);
         end;
         // Voice range, bass, highs.
         VoiceShare := BandSum(Frames, cbVoice) / Total;
@@ -2115,32 +1955,32 @@ begin
             for BarPos := 0 to BarCount - 1 do LoudBars[BarPos] := BarPos;
           end;
           AddFinding(Result, 'voice range', sclFix, Format('%s %% of the sound is in the voice''s range (300 Hz-3 kHz); it is ' +
-            'loud there in %s (up to %s dB, limit %s): it will compete with the narration', [Fixed(100 * VoiceShare, 0), Where,
-            Fixed(VoiceBarMaxDb, 1), Short(csLimitVoiceBarDb)]), VoiceFixes(Measured, Stems, LoudBars, BarVoice, Bar));
+            'loud there in %s (up to %s dB, limit %s): it will compete with the narration', [SynthFixedText(100 * VoiceShare, 0), Where,
+            SynthFixedText(VoiceBarMaxDb, 1), SynthShortText(csLimitVoiceBarDb)]), VoiceFixes(Measured, Stems, LoudBars, BarVoice, Bar));
         end
         else
           AddFinding(Result, 'voice range', sclOk, Format('%s %% of the sound in 300 Hz-3 kHz, at most %s dB in a bar: ' +
-            'room for the voice', [Fixed(100 * VoiceShare, 0), Fixed(VoiceBarMaxDb, 1)]), nil);
+            'room for the voice', [SynthFixedText(100 * VoiceShare, 0), SynthFixedText(VoiceBarMaxDb, 1)]), nil);
         if BassShare > csLimitBassShareHigh then
           AddFinding(Result, 'bass', sclFix, Format('%s %% of the power under 150 Hz (limit %s %%): boomy; the low end takes ' +
-            'the level and the rest sounds far away', [Fixed(100 * BassShare, 0), Fixed(100 * csLimitBassShareHigh, 0)]),
+            'the level and the rest sounds far away', [SynthFixedText(100 * BassShare, 0), SynthFixedText(100 * csLimitBassShareHigh, 0)]),
             BandFixes(Measured, Stems, cbBass, ExcessForShare(BassShare, csLimitBassShareHigh)))
         else if BassShare < csLimitBassShareLow then
         begin
           Fixes := nil;
           AddText(Fixes, 'for more weight add a `sub` or a bass track, or a pad''s `"settings": {"sub": 0.3}`');
           AddFinding(Result, 'bass', sclNote, Format('only %s %% of the power under 150 Hz: light and thin (fine for a ' +
-            'delicate bed)', [Fixed(100 * BassShare, 1)]), Fixes);
+            'delicate bed)', [SynthFixedText(100 * BassShare, 1)]), Fixes);
         end
         else
-          AddFinding(Result, 'bass', sclOk, Format('%s %% of the power under 150 Hz', [Fixed(100 * BassShare, 0)]), nil);
+          AddFinding(Result, 'bass', sclOk, Format('%s %% of the power under 150 Hz', [SynthFixedText(100 * BassShare, 0)]), nil);
         if (HighsDb > csLimitHighsDb) or (HighsBarMaxDb > csLimitHighsBarDb) then
           AddFinding(Result, 'highs', sclFix, Format('the highs (above 5 kHz) are %s dB under the whole, %s dB in the brightest ' +
-            'bar (limits %s / %s): hiss and sizzle that tire the ear under a voice', [Fixed(HighsDb, 1), Fixed(HighsBarMaxDb, 1),
-            Short(csLimitHighsDb), Short(csLimitHighsBarDb)]), BandFixes(Measured, Stems, cbHighs,
+            'bar (limits %s / %s): hiss and sizzle that tire the ear under a voice', [SynthFixedText(HighsDb, 1), SynthFixedText(HighsBarMaxDb, 1),
+            SynthShortText(csLimitHighsDb), SynthShortText(csLimitHighsBarDb)]), BandFixes(Measured, Stems, cbHighs,
             Max(HighsDb - csLimitHighsDb, HighsBarMaxDb - csLimitHighsBarDb) + 0.5))
         else
-          AddFinding(Result, 'highs', sclOk, Format('the highs (above 5 kHz) %s dB under the whole: smooth', [Fixed(HighsDb, 1)]),
+          AddFinding(Result, 'highs', sclOk, Format('the highs (above 5 kHz) %s dB under the whole: smooth', [SynthFixedText(HighsDb, 1)]),
             nil);
         // Key.
         Profile := Analysis.Profile;
@@ -2188,7 +2028,7 @@ begin
           AddText(Fixes, 'check `"key"` (it sets the scale the degrees use) and the written notes (`E5`, `F#3`...) and chord ' +
             'names in `"progression"`');
           AddFinding(Result, 'key', sclFix, Format('only %s %% of the pitched sound%s is on %s''s notes (limit %s %%; it fits %s ' +
-            'best): notes clash with the key', [Fixed(100 * WorstShare, 0), Where, WorstKey.Name, Fixed(100 * csLimitInKey, 0),
+            'best): notes clash with the key', [SynthFixedText(100 * WorstShare, 0), Where, WorstKey.Name, SynthFixedText(100 * csLimitInKey, 0),
             KeyHeard]), Fixes);
         end
         else if HasClash and (InChordShare < csLimitInChord) then
@@ -2201,14 +2041,14 @@ begin
           AddText(Fixes, 'or change that chord in `"progression"` to one that holds those notes');
           AddFinding(Result, 'key', sclFix, Format('under the %s at %s only %s %% of `%s` is on the key''s or the chord''s notes ' +
             '(limit %s %%; the piece as a whole: %s %% on the key''s notes): it clashes with the chord there', [InChordChord,
-            InChordWhere, Fixed(100 * InChordShare, 0), InChordTrack, Fixed(100 * csLimitInChord, 0), Fixed(100 * InKey, 0)]),
+            InChordWhere, SynthFixedText(100 * InChordShare, 0), InChordTrack, SynthFixedText(100 * csLimitInChord, 0), SynthFixedText(100 * InKey, 0)]),
             Fixes);
         end
         else
         begin
-          Words := Format('%s %% of the pitched sound on the key''s notes (the chroma fits %s best, %s)', [Fixed(100 * InKey, 0),
-            KeyHeard, Fixed(KeyFit, 2)]);
-          if HasClash then Words := Words + Format('; every part fits every chord (at least %s %%)', [Fixed(100 * InChordShare, 0)]);
+          Words := Format('%s %% of the pitched sound on the key''s notes (the chroma fits %s best, %s)', [SynthFixedText(100 * InKey, 0),
+            KeyHeard, SynthFixedText(KeyFit, 2)]);
+          if HasClash then Words := Words + Format('; every part fits every chord (at least %s %%)', [SynthFixedText(100 * InChordShare, 0)]);
           AddFinding(Result, 'key', sclOk, Words, nil);
         end;
       end;
@@ -2255,7 +2095,7 @@ begin
             if BeforePos >= 0 then BeforeName := Result.Sections[BeforePos].Name else BeforeName := '';
             AddFinding(Result, 'sections', sclFix, Format('the %s does not lift: %s dB louder and %s dB brighter than %s (it ' +
               'should be %s dB louder or %s dB brighter)', [Row.Name, Signed(Gain2, 1), Signed(Brighter, 1), Words,
-              Short(csLimitLiftDb), Short(csLimitLiftBrightDb)]), LiftFixes(Measured, Stems, Row.Name, BeforeName, Spans, Bar));
+              SynthShortText(csLimitLiftDb), SynthShortText(csLimitLiftBrightDb)]), LiftFixes(Measured, Stems, Row.Name, BeforeName, Spans, Bar));
           end;
           // A lift after a quiet break passes against the break: it should still top what came before.
           PeakPos := -1;
@@ -2269,7 +2109,7 @@ begin
             if Lifted then Fixes := LiftFixes(Measured, Stems, Row.Name, Result.Sections[PeakPos].Name, Spans, Bar)
             else Fixes := nil;
             AddFinding(Result, 'sections', sclNote, Format('the %s is %s dB quieter than the %s before it, and no brighter: it ' +
-              'may not feel like the high point', [Row.Name, Fixed(Result.Sections[PeakPos].Lufs - Row.Lufs, 1),
+              'may not feel like the high point', [Row.Name, SynthFixedText(Result.Sections[PeakPos].Lufs - Row.Lufs, 1),
               Result.Sections[PeakPos].Name]), Fixes);
           end;
         end;
@@ -2283,8 +2123,8 @@ begin
               Signed(Gain2, 1), Signed(Row.BrighterDb, 1)]), nil)
           else
             AddFinding(Result, 'sections', sclFix, Format('the %s does not build: its second half %s dB, %s dB brighter (it should ' +
-              'rise %s dB or brighten %s dB)', [Row.Name, Signed(Gain2, 1), Signed(Row.BrighterDb, 1), Short(csLimitBuildDb),
-              Short(csLimitBuildBrightDb)]), BuildFixes(Measured, Stems, Row.Name, (Row.FirstBar - 1) * Bar,
+              'rise %s dB or brighten %s dB)', [Row.Name, Signed(Gain2, 1), Signed(Row.BrighterDb, 1), SynthShortText(csLimitBuildDb),
+              SynthShortText(csLimitBuildBrightDb)]), BuildFixes(Measured, Stems, Row.Name, (Row.FirstBar - 1) * Bar,
               (Row.FirstBar - 1 + Row.Bars) * Bar));
         end;
       end;
@@ -2398,7 +2238,7 @@ begin
   Lines := nil;
   if Report.Loop then Shape := 'a loop' else Shape := 'one pass';
   AddText(Lines, Format('%s: %s, %s BPM, %s, %d bars = %s s (%s)', [Report.Name, Report.Facts.KeyName,
-    Short(Report.Facts.Tempo), Report.Facts.TimeText, Report.Facts.Bars, Fixed(Report.Seconds, 1), Shape]));
+    SynthShortText(Report.Facts.Tempo), Report.Facts.TimeText, Report.Facts.Bars, SynthFixedText(Report.Seconds, 1), Shape]));
   AddText(Lines, 'verdict: ' + SynthCheckVerdict(Report));
   AddText(Lines, '');
   TopicWidth := 0;
@@ -2417,8 +2257,8 @@ begin
         if HasLift then Extra := Extra + Format('  lift %s dB, %s dB brighter', [Signed(LiftDb, 1), Signed(LiftBrighterDb, 1)]);
         if HasBuild then Extra := Extra + Format('  build %s dB, %s dB brighter', [Signed(BuildDb, 1), Signed(BrighterDb, 1)]);
         AddText(Lines, Format('  %s bars %s-%s %s s  %s LUFS  brightness %s dB%s', [PadRight(Name, 10),
-          PadLeft(IntToStr(FirstBar), 3), PadRight(IntToStr(FirstBar + Bars - 1), 3), PadLeft(Fixed(Start, 1), 6),
-          PadLeft(Fixed(Lufs, 1), 6), PadLeft(Fixed(BrightDb, 1), 6), Extra]));
+          PadLeft(IntToStr(FirstBar), 3), PadRight(IntToStr(FirstBar + Bars - 1), 3), PadLeft(SynthFixedText(Start, 1), 6),
+          PadLeft(SynthFixedText(Lufs, 1), 6), PadLeft(SynthFixedText(BrightDb, 1), 6), Extra]));
       end;
   end;
   if Report.Tracks <> nil then
@@ -2428,8 +2268,8 @@ begin
     for FindingPos := 0 to High(Report.Tracks) do
       with Report.Tracks[FindingPos] do
         AddText(Lines, Format('  %s %s %s %% %s %% %s %% %s %%   %s dB', [PadRight(Name, 12), PadRight(InstrumentName, 12),
-          PadLeft(Fixed(100 * AllShare, 1), 5), PadLeft(Fixed(100 * VoiceShare, 1), 5), PadLeft(Fixed(100 * BassShare, 1), 5),
-          PadLeft(Fixed(100 * HighsShare, 1), 5), PadLeft(Signed(PeakDb, 1), 6)]));
+          PadLeft(SynthFixedText(100 * AllShare, 1), 5), PadLeft(SynthFixedText(100 * VoiceShare, 1), 5), PadLeft(SynthFixedText(100 * BassShare, 1), 5),
+          PadLeft(SynthFixedText(100 * HighsShare, 1), 5), PadLeft(Signed(PeakDb, 1), 6)]));
   end;
   HasAdvice := False;
   for FindingPos := 0 to High(Report.Findings) do
@@ -2446,16 +2286,6 @@ begin
         AddText(Lines, '    - ' + Report.Findings[FindingPos].Fixes[FixPos]);
     end;
   Result := Joined(Lines, LineEnding);
-end;
-
-function SynthCheckFixed(Value: Double; Digits: integer): string;
-begin
-  Result := Fixed(Value, Digits);
-end;
-
-function SynthCheckShort(Value: Double): string;
-begin
-  Result := Short(Value);
 end;
 
 end.

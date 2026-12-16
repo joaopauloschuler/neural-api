@@ -43,7 +43,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
@@ -5906,8 +5906,8 @@ function RunWebUISelfTest(): integer;
     Catalogue: TWebUICheckpointCatalogue;
     Server: TGenerateTestServer;
     SessionStore: TWebUISynthSessionStore;
-    TempRoot, SessionsDir, Id, SecondId, ThirdId, ErrorCodes, Body, Key, Url,
-      Reindented: string;
+    TempRoot, SessionsDir, Id, SecondId, ThirdId, EditId, ErrorCodes, Body, Key,
+      Url, Reindented: string;
     Answer, Reply, Session: TJSONObject;
     Versions: TJSONArray;
     ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
@@ -6283,6 +6283,124 @@ function RunWebUISelfTest(): integer;
         ' is not JSON, one whose current names no version and one with a version' +
         ' number out of range are unreadable; a title of 121 characters is' +
         ' refused: ' + ErrorCodes);
+      // Task S10: the outline, the edit operations and the patch catalogue.
+      Reply := Post('load', '{"preset": "momentum"}');
+      EditId := '';
+      if SessionOf(Reply) <> nil then EditId := SessionOf(Reply).Get('id', '');
+      IsRight := (Reply <> nil) and (Reply.Find('score') is TJSONObject) and
+        (Reply.Objects['score'].Find('outline') is TJSONObject);
+      if IsRight then
+        with Reply.Objects['score'].Objects['outline'] do
+          IsRight := (Arrays['sections'].Count = 2) and (Arrays['tracks'].Count = 7) and
+            (Objects['progression'].Arrays['chords'].Objects[0].Get('numeral', '') =
+            'i(add9)') and (Arrays['sections'].Objects[1].Get('first_bar', 0) = 23) and
+            (Get('steps_per_bar', 0) = 16);
+      Check(IsRight, 'studio: the momentum template''s score has its outline (2' +
+        ' sections, 7 tracks, first chord i(add9), the turn from bar 23)');
+      Reply := Post('validate', '{"text": ' + Quoted(csStudioScore) + '}');
+      Check((Reply <> nil) and (Reply.Find('outline') is TJSONObject) and
+        (Reply.Objects['outline'].Arrays['tracks'].Objects[0].Get('steps', '') =
+        'x... x... x... x...'), 'studio: validate answers the outline');
+      Reply := Get('patches');
+      IsRight := (Reply <> nil) and (Reply.Find('instruments') is TJSONArray) and
+        (Reply.Arrays['instruments'].Count = 44) and
+        (Reply.Arrays['effects'].Count > 0) and
+        (Reply.Arrays['instruments'].Objects[0].Get('group', '') = 'drums');
+      if IsRight then
+        for ItemPos := 0 to 43 do
+          with Reply.Arrays['instruments'].Objects[ItemPos] do
+            if Get('name', '') = 'pad' then
+              IsRight := IsRight and (Objects['settings'].Objects['tone'].Get('unit',
+                '') = 'Hz') and (Objects['settings'].Objects['tone'].Get('scale',
+                '') = 'log');
+      Check(IsRight, 'studio: GET patches lists the 44 instruments (drums first)' +
+        ' and the effects; pad''s tone is in Hz on a log slider');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tempo", "value": 100}]}');
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 2) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[1].Get('origin', '') = 'edit') and
+        (Session.Arrays['versions'].Objects[1].Get('label', '') = 'tempo 100') and
+        (Session.Arrays['versions'].Objects[1].Get('parent', 0) = 1) and
+        (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 100) and
+        (Pos('"tempo": 100,', FileBytes(SessionsDir + '/' + EditId +
+        '/versions/v0002.json')) > 0);
+      Check(IsRight, 'studio: edit set tempo is version 2 (origin edit, parent 1,' +
+        ' label "tempo 100"), written with the score''s layout');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op":' +
+        ' "add_track", "instrument": "hat"}, {"op": "delete_track", "name": "riser"},' +
+        ' {"op": "rename_section", "name": "turn", "to": "ending"}, {"op":' +
+        ' "add_section", "after": 0, "name": "bridge", "bars": 2}, {"op":' +
+        ' "remove_section", "name": "bridge"}]}');
+      IsRight := (CurrentOf(Reply) = 3) and (Reply.Find('labels') is TJSONArray) and
+        (Reply.Arrays['labels'].Count = 5) and
+        (Reply.Arrays['labels'].Strings[0] = '+ track hat_2 (hat)');
+      if IsRight then
+        with Reply.Objects['score'].Objects['outline'] do
+          IsRight := (Arrays['tracks'].Count = 7) and
+            (Arrays['sections'].Objects[1].Get('name', '') = 'ending') and
+            (Arrays['sections'].Count = 2);
+      Check(IsRight, 'studio: edit adds and deletes a track, renames, adds and' +
+        ' removes a section in one version (v3, five labels)');
+      Reply := Post('edit', '{"session": "' + EditId + '", "label": "brighter",' +
+        ' "ops": [{"op": "change_instrument", "track": "ostinato", "instrument":' +
+        ' "bell"}, {"op": "play_mode", "track": "pad", "mode": "steps"}, {"op":' +
+        ' "section_plays", "track": "kick", "section": "ending", "plays": false}]}');
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 4) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[3].Get('label', '') = 'brighter') and
+        (Reply.Find('edit_notes') is TJSONArray) and
+        (Reply.Arrays['edit_notes'].Strings[0] = 'keeps tone, ring');
+      Check(IsRight, 'studio: edit changes an instrument (its notes answered), a' +
+        ' play mode and where a track plays, named by the label given');
+      Reply := Post('edit', '{"session": "' + EditId + '", "dry_run": true, "ops":' +
+        ' [{"op": "set", "path": "tempo", "value": 90}]}');
+      IsRight := (Reply <> nil) and Reply.Get('ok', false) and
+        (Pos('"tempo": 90,', Reply.Get('text', '')) > 0) and
+        (Reply.Objects['outline'].Get('tempo', 0) = 90) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0005.json');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tempo", "value": 400}]}');
+      IsRight := IsRight and (Reply <> nil) and not Reply.Get('ok', true) and
+        (Pos('"place" : "tempo"', Reply.Arrays['problems'].AsJSON) > 0) and
+        (Reply.Find('outline').JSONType = jtNull) and
+        not FileExists(SessionsDir + '/' + EditId + '/versions/v0005.json');
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tracks.kick.volume", "value": 100000000000000000000}]}');
+      IsRight := IsRight and (Reply <> nil) and not Reply.Get('ok', true) and
+        (Pos('100000000000000000000 is out of range', Reply.Arrays['problems'].AsJSON) > 0);
+      Reply := Post('edit', '{"session": "' + EditId + '", "ops": [{"op": "set",' +
+        ' "path": "tempo", "value": 100}]}');
+      IsRight := IsRight and (Reply <> nil) and Reply.Get('unchanged', false) and
+        (CurrentOf(Reply) = 4);
+      Check(IsRight, 'studio: a dry run answers the text and outline and writes' +
+        ' nothing; a result with problems answers them and writes nothing (a' +
+        ' number beyond 64 bits keeps its digits); the same score is unchanged');
+      Reply := Post('edit', '{"session": "' + EditId + '", "version": 2, "ops":' +
+        ' [{"op": "set", "path": "tempo", "value": 110}]}');
+      Session := SessionOf(Reply);
+      Check((CurrentOf(Reply) = 5) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[4].Get('parent', 0) = 2) and
+        (Reply.Objects['score'].Objects['outline'].Get('tempo', 0) = 110) and
+        (Pos('"tempo": 110,', FileBytes(SessionsDir + '/' + EditId +
+        '/versions/v0005.json')) > 0), 'studio: edit of version 2 while 4 is' +
+        ' current makes version 5, a child of 2, and current');
+      ErrorCodes := Server.Refusal(csStudio + 'edit', '{"session": "' + EditId +
+        '", "ops": [{"op": "delete", "path": "tracks.nope"}]}') + ', ' +
+        Server.Refusal(csStudio + 'edit', '{"session": "' + EditId +
+        '", "ops": {"op": "set"}}') + ', ' + Server.Refusal(csStudio + 'edit',
+        '{"session": "' + EditId + '", "ops": []}') + ', ' + Server.Refusal(
+        csStudio + 'edit', '{"session": "' + EditId + '", "ops": [{"op":' +
+        ' "change_instrument", "track": "pad", "instrument": "bel"}]}');
+      Body := '';
+      for ItemPos := 0 to csSynthMaxEditOps do
+        Body := Body + ', {"op": "set", "path": "tempo", "value": 100}';
+      ErrorCodes := ErrorCodes + ', ' + Server.Refusal(csStudio + 'edit',
+        '{"session": "' + EditId + '", "ops": [' + Copy(Body, 3, MaxInt) + ']}');
+      Check(ErrorCodes = '400 edit_refused, 400 ops_invalid, 400 ops_invalid, 400' +
+        ' edit_refused, 400 ops_invalid', 'studio: edit refuses a path with nothing' +
+        ' there, ops that are not a list or an empty list, an unknown instrument,' +
+        ' 1001 ops: ' + ErrorCodes);
     finally
       FreeAndNil(Answer);
       Server.Free;

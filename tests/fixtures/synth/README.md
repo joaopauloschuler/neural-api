@@ -30,11 +30,13 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 | `instruments.json` | the 44 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
 | `effects.json` | the track effects' processing (`effects.py`) on formula inputs: curves, smooth, swept filter, echo, widen, duck dip, gate window | **within a tolerance**: each block names its own (`compare`) |
 | `check.json` | `vidgen music check`'s report (`check_dict` unrounded, plus the printed text) of the two scores of render.json and of bars 2-3 of render_check, and of 3 pieces' bars (horizon 5-20, breakthrough 1-8, bright 1-8) over 6 draws each (seed + k, every random draw shifted by k: the drums' noise does not follow the score's seed): facts, sections, tracks, findings (topic, level), every key's fit | the two scores and the bar range **within 1e-5 dB and 1e-8 of a share**, verdict, findings, advice and text equal after the declared rewordings (YAML to JSON, the program's name); the pieces within the seeds' range widened, the same findings: `tests/TestNeuralSynthCheck.pas` |
+| `edit.json` | made by `tools/synth_edit_fixture.py` from the studio's `song.py`, `inspector.py`, `edits.py` and `app._apply_ops` (the templates read as YAML, which JSON is): `describe_score` of the 17 templates (without the tracks as written) and every chord's Roman numeral; `default_steps` of the 44 instruments in 4/4, 3/4, 6/8; `studio_catalog` (units, scales, integers); Python's `round(x, n)` of 3000 doubles made by one formula (as a SHA-1); 87 edit cases on the two small scores of the original's tests `test_studio_song.py` / `test_studio_inspector.py` (converted to JSON) and on templates: labels, notes, the result (whole, or the SHA-1 of its 2-space-indented JSON for a template), the places of its problems, or the refusal | **equal** (outline floats relative 1e-9), sentences after the declared rewordings (`rewordings` in the file: JSON for YAML; a set's label shows its value as JSON): `tests/TestNeuralSynthEdit.pas` |
 | `render.json` | a one-shot and a loop of deterministic instruments rendered whole (measures, every 401st sample, dense windows); the 17 templates and 3 examples' length, loudness, peak, warnings | see "render.json" below |
 
-Total size: 2.07 MB in this folder, and the templates 0.09 MB. By part: scores 0.31 MB (indented, for reading), parsed
+Total size: 2.22 MB in this folder, and the templates 0.09 MB. By part: scores 0.31 MB (indented, for reading), parsed
 0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.17 MB,
-instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB, check 0.09 MB.
+instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB, check 0.09 MB,
+edit 0.15 MB.
 
 ## The JSON score format
 

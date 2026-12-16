@@ -32,6 +32,8 @@ Synth effects                 the track effects with their fields
 Synth sounds                  the sound effects with their settings
 Synth templates               the score templates
 Synth template NAME [--out FILE.json] [--force]
+Synth outline SCORE.json      sections, chords as Roman numerals, tracks and their steps
+Synth edit SCORE.json --ops JSON [--out FILE.json] [--dry-run]
 Synth help
 ```
 
@@ -59,6 +61,43 @@ Synth help
 - `template NAME` prints a template's score; with `--out` it writes it to a
   file and refuses to overwrite one unless `--force` is given. `render`,
   `check` and `sound` overwrite their `--out`.
+- `outline` reads the score and tells its shape: key, tempo, bars and
+  seconds; each section with its first bar, start, key and chords as Roman
+  numerals (`i IV i VII (Dm G Dm C)`); each track in mix order with its
+  instrument, kind, the sections it plays in, its steps and effects. With
+  `--json` the outline has the original studio's fields (see below).
+- `edit` changes the score by operations and writes it back (in place, or to
+  `--out`); `--dry-run` writes nothing and prints the result (`--out` with
+  it is refused). A result that is the same score is not written over the
+  score file (`unchanged`), but `--out` writes it all the same. Path operations
+  work on any score that is JSON, so they can mend one that does not read;
+  the other operations need a score that reads. At most 1000 operations at
+  once. `--ops` is one
+  operation as a JSON object or a list of them, applied in order; the result
+  must read as a score, else its problems are the answer and nothing is
+  written. The operations (the original studio's):
+  - on a path such as `tempo`, `tracks.bass.volume` or `sections[1].bars`:
+    `{"op": "set", "path": P, "value": V}`, `{"op": "delete", "path": P}`,
+    `{"op": "insert", "path": P, "index": N, "value": V}` (into a list),
+    `{"op": "rename", "path": P, "to": NAME}` (a key keeps its place),
+    `{"op": "unset", "path": P, "keep": 2}` (delete, then drop the objects
+    left empty, keeping the first `keep` parts of the path);
+  - on the song: `{"op": "add_track", "instrument": I, "name": N?}` (a first
+    pattern for the instrument, volume -6; the name defaults to the
+    instrument's, then `_2`, `_3`, ...), `{"op": "delete_track", "name": N}`,
+    `{"op": "add_section", "after": INDEX?, "name": N?, "bars": 4?}`,
+    `{"op": "remove_section", "name": N}` (a track that played only there
+    goes too), `{"op": "rename_section", "name": N, "to": NEW}`;
+  - on a track: `{"op": "change_instrument", "track": T, "instrument": I}`
+    (keeps the settings the new instrument has, clamps them to its ranges,
+    drops the others, and says so in `notes`), `{"op": "play_mode", "track":
+    T, "mode": "chords" | "steps"}`, `{"op": "section_plays", "track": T,
+    "section": S, "plays": true | false}`.
+
+  The score is written with 2 spaces of indent and its keys in their order,
+  the layout of the templates: a score in another layout (its own spacing or
+  line breaks) comes back in this one, so only the values are kept, not the
+  layout.
 - `--templates-dir DIR` names the template folder. By default the program
   looks for `examples/Synth/templates` below the current folder, then below
   its own folder and each parent folder.
@@ -101,6 +140,8 @@ The fields of each command:
 | sounds | sounds: name, description, use, settings [{name, default, low, high, unit, words}], seed {default, low, high} |
 | templates | folder, templates: name, title, description, key, tempo, time, bars, seconds, loop, sections, tracks |
 | template | name, text (or file with `--out`) |
+| outline | score, outline {title, key, tempo, time, bars, loop, seed, seconds, sections [{name, start, bars, key, chords, first_bar, own_progression, progression {text, written, chords [{symbol, numeral, name}]} or null, chord_seconds []}], tracks [{name, instrument, instruments?, plays, sections, effects, steps, volume, pan, settings, kind, levels {SECTION: [per bar: per step the gain of a hit, 0 a rest, -1 a hold] or null (chords)}, spec}], sections_written, progression, description, bar_seconds, steps_per_bar} |
+| edit | score, dry_run, labels (one per operation; none for a song or track operation that changed nothing), label, notes, text (with `--dry-run`), unchanged, outline, file (null: nothing written); a result with problems: labels, notes, problems |
 | help | commands |
 
 Without `--json` the program answers in plain sentences; problems go to the
@@ -109,8 +150,9 @@ error output as `place: sentence`.
 ## For an agent writing music
 
 1. `Synth template calm --out my.json` (or start from a cookbook score).
-2. Edit `my.json`; `Synth instruments NAME` and `Synth effects` give every
-   setting and range.
+2. Edit `my.json`, by hand or with `Synth edit` (`Synth outline my.json`
+   shows the shape first); `Synth instruments NAME` and `Synth effects` give
+   every setting and range.
 3. `Synth render my.json --json`; fix each `{place, sentence}` until `ok`.
 4. Read `warnings` (notes left out or outside an instrument's range).
 5. `Synth check my.json`: change one thing the advice names, check again,

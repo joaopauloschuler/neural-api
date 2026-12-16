@@ -56,6 +56,8 @@ const
   // and lists and objects nested at most this deep (a score needs 7).
   csSynthMaxScoreBytes = 4194304;
   csSynthMaxScoreDepth = 32;
+  // The longest key (bytes) a score's JSON may hold.
+  csSynthMaxKeyBytes = 255;
   // The effects that run on a track's own sound (an off value switches one off).
   csSynthBusEffects: array[0..6] of string = ('width', 'lowpass', 'highpass', 'duck', 'gate', 'echo', 'reverb');
 
@@ -111,6 +113,15 @@ type
   TSynthReverb = record
     IsOn: boolean;
     Size, Mix, Tone, Predelay: Double;
+  end;
+
+  { A whole number written beyond Int64 (Python's int): fpjson holds it as a float;
+    Digits keeps it as written. }
+  // Coded by Claude (AI).
+  TSynthJSONLongInteger = class(TJSONFloatNumber)
+  public
+    Digits: string;
+    function Clone: TJSONData; override;
   end;
 
   TSynthFieldDefault = (sfdNone, sfdNumber, sfdWhole, sfdBoolean, sfdText);
@@ -207,9 +218,26 @@ type
 // Reads and checks a score from its JSON text (UTF-8 bytes); Origin names it in
 // the refusal. Raises ESynthScoreProblems listing every problem.
 function SynthReadScore(const ScoreText: string; const Origin: string = 'score'): TSynthScore;
+// SynthReadScore of parsed score JSON (SynthParseScoreJSON's, or fpjson's); Data stays the caller's.
+function SynthReadScoreData(Data: TJSONData; const Origin: string = 'score'): TSynthScore;
 // SynthReadScore of a file's bytes.
 function SynthLoadScore(const FileName: string): TSynthScore;
+// A score file's bytes (past the size limit only its size); refuses a missing or unreadable file as SynthLoadScore.
+function SynthLoadScoreText(const FileName: string): string;
+// Python's repr of a JSON value ('text', 7, 0.5, -0.0, None, True, [1, 'a'], {'a': 1}).
+function SynthPythonRepr(Data: TJSONData): string;
+// Python's repr of a text: in quotes, with its quotes, backslashes and ASCII control characters escaped.
+function SynthTextRepr(const Text: string): string;
+// Python's repr of a JSON number: an integer's digits (beyond Int64 as written), a float's shortest digits.
+function SynthNumberRepr(Data: TJSONData): string;
+{ A score's JSON text as fpjson values, read by SynthReadScore's own reader (strict JSON,
+  UTF-8 kept, its size and depth limits); nil for an empty text. Raises ESynthScoreProblems. }
+function SynthParseScoreJSON(const ScoreText: string; const Origin: string = 'score'): TJSONData;
 function SynthScoreBars(const Score: TSynthScore): integer;
+// Whether Name is a track's or a section's name: [a-z][a-z0-9_]*.
+function SynthIsScoreName(const Name: string): boolean;
+// The bytes of a JSON string or member name (UTF-8), with no code-page conversion.
+function SynthJSONBytes(const Value: TJSONStringType): string;
 // One pass in samples.
 function SynthScoreSamples(const Score: TSynthScore): Int64;
 // The position of the track's part for section SectionIndex, -1 when it rests there.
@@ -301,22 +329,17 @@ begin
   Result := (Data <> nil) and (Data.JSONType = jtNumber);
 end;
 
-threadvar
-  // The integer literals of the score being read that fpjson holds as floats
-  // (beyond QWord): their digits as written, Objects the JSON values.
-  LongIntegers: TStringList;
-
-// Whether Data is such an integer literal; Digits: as written.
+// Whether Data is an integer literal beyond Int64 (fpjson holds it as a float); Digits: as written.
 function LongInteger(Data: TJSONData; out Digits: string): boolean;
-var
-  LiteralPos: integer;
 begin
-  Digits := '';
-  Result := False;
-  if LongIntegers = nil then Exit;
-  LiteralPos := LongIntegers.IndexOfObject(Data);
-  Result := LiteralPos >= 0;
-  if Result then Digits := LongIntegers[LiteralPos];
+  Result := Data is TSynthJSONLongInteger;
+  if Result then Digits := TSynthJSONLongInteger(Data).Digits else Digits := '';
+end;
+
+function TSynthJSONLongInteger.Clone: TJSONData;
+begin
+  Result := TSynthJSONLongInteger.Create(AsFloat);
+  TSynthJSONLongInteger(Result).Digits := Digits;
 end;
 
 function IsIntegerLiteral(Data: TJSONData): boolean;
@@ -341,21 +364,72 @@ begin
   Result := (Data = nil) or (Data.JSONType = jtNull);
 end;
 
-// A value as the score's writer wrote it, for a refusal: text in quotes.
-function ReprOf(Data: TJSONData): string;
+function SynthTextRepr(const Text: string): string;
+var
+  Quote, Character: char;
+  CharPos: integer;
+begin
+  Quote := '''';
+  if (Pos('''', Text) > 0) and (Pos('"', Text) = 0) then Quote := '"';
+  Result := Quote;
+  for CharPos := 1 to Length(Text) do
+  begin
+    Character := Text[CharPos];
+    if Character = '\' then Result := Result + '\\'
+    else if Character = Quote then Result := Result + '\' + Quote
+    else if Character = #10 then Result := Result + '\n'
+    else if Character = #13 then Result := Result + '\r'
+    else if Character = #9 then Result := Result + '\t'
+    else if (Ord(Character) < 32) or (Ord(Character) = 127) then
+      Result := Result + '\x' + LowerCase(IntToHex(Ord(Character), 2))
+    else Result := Result + Character;
+  end;
+  Result := Result + Quote;
+end;
+
+function SynthNumberRepr(Data: TJSONData): string;
+begin
+  if LongInteger(Data, Result) then Exit;
+  case TJSONNumber(Data).NumberType of
+    ntFloat:
+      if (Data.AsFloat = 0) and SynthIsNegative(Data.AsFloat) then Result := '-0.0'
+      else Result := SynthNumberText(Data.AsFloat, True);
+    ntQWord: Result := IntToStr(TJSONQWordNumber(Data).AsQWord);
+  else
+    Result := IntToStr(Data.AsInt64);
+  end;
+end;
+
+function SynthPythonRepr(Data: TJSONData): string;
+var
+  ItemPos: integer;
 begin
   if Data = nil then Exit('None');
   case Data.JSONType of
-    jtString: Result := SynthQuoted(RawText(Data.AsString));
-    jtNumber:
-      if LongInteger(Data, Result) then
-      else if TJSONNumber(Data).NumberType = ntFloat then Result := SynthNumberText(Data.AsFloat, True)
-      else Result := Data.AsString;
+    jtString: Result := SynthTextRepr(RawText(Data.AsString));
+    jtNumber: Result := SynthNumberRepr(Data);
     jtBoolean: if Data.AsBoolean then Result := 'True' else Result := 'False';
-    jtNull: Result := 'None';
+    jtArray, jtObject:
+      begin
+        if Data.JSONType = jtArray then Result := '[' else Result := '{';
+        for ItemPos := 0 to Data.Count - 1 do
+        begin
+          if ItemPos > 0 then Result := Result + ', ';
+          if Data.JSONType = jtObject then
+            Result := Result + SynthTextRepr(RawText(TJSONObject(Data).Names[ItemPos])) + ': ';
+          Result := Result + SynthPythonRepr(Data.Items[ItemPos]);
+        end;
+        if Data.JSONType = jtArray then Result := Result + ']' else Result := Result + '}';
+      end;
   else
-    Result := RawText(Data.AsJSON);
+    Result := 'None';
   end;
+end;
+
+// A value as the score's writer wrote it, for a refusal (Python's repr).
+function ReprOf(Data: TJSONData): string;
+begin
+  Result := SynthPythonRepr(Data);
 end;
 
 // Python's str() of a value in a text place: text, an integer's digits, True,
@@ -369,9 +443,8 @@ begin
     case Data.JSONType of
       jtString: Text := RawText(Data.AsString);
       jtNumber:
-        if LongInteger(Data, Text) then
-        else if TJSONNumber(Data).NumberType = ntFloat then Result := False
-        else Text := Data.AsString;
+        if TJSONNumber(Data).NumberType = ntFloat then Result := LongInteger(Data, Text)
+        else Text := SynthNumberRepr(Data);
       jtBoolean: if Data.AsBoolean then Text := 'True' else Text := 'False';
       jtNull: Text := 'None';
     else
@@ -393,6 +466,16 @@ begin
   Result := (Name <> '') and (Name[1] in ['a'..'z']);
   for CharPos := 2 to Length(Name) do
     if not (Name[CharPos] in ['a'..'z', '0'..'9', '_']) then Result := False;
+end;
+
+function SynthIsScoreName(const Name: string): boolean;
+begin
+  Result := NameMatches(Name);
+end;
+
+function SynthJSONBytes(const Value: TJSONStringType): string;
+begin
+  Result := RawText(Value);
 end;
 
 function Member(Obj: TJSONObject; const Key: string): TJSONData;
@@ -2106,9 +2189,10 @@ begin
   end;
   // Beyond about 1e308 a number is +-inf, as Python reads it; each place refuses it.
   SynthReadNumber(Token, Value);
-  Result := TJSONFloatNumber.Create(Value);
+  if not Whole then Exit(TJSONFloatNumber.Create(Value));
   // An integer beyond Int64 keeps its digits for the refusals (Python's int).
-  if Whole then LongIntegers.AddObject(Token, Result);
+  Result := TSynthJSONLongInteger.Create(Value);
+  TSynthJSONLongInteger(Result).Digits := Token;
 end;
 
 function TScoreJsonReader.ReadWord: TJSONData;
@@ -2153,8 +2237,9 @@ begin
       if (At > Size) or (Text[At] <> '"') then Fail(At, 'not valid JSON: expected a key in double quotes');
       NameAt := At;
       Name := ReadString;
-      if Length(Name) > 255 then
-        Fail(NameAt, 'a key of ' + IntToStr(Length(Name)) + ' bytes; a key is at most 255 bytes (255 letters a-z): write a shorter one');
+      if Length(Name) > csSynthMaxKeyBytes then
+        Fail(NameAt, 'a key of ' + IntToStr(Length(Name)) + ' bytes; a key is at most ' + IntToStr(csSynthMaxKeyBytes) +
+          ' bytes (' + IntToStr(csSynthMaxKeyBytes) + ' letters a-z): write a shorter one');
       if Obj.IndexOfName(Name) >= 0 then
         Fail(NameAt, 'the key ' + SynthQuoted(RawText(Name)) + ' is written twice in one object; write each key once (keep the value you mean)');
       SkipSpace;
@@ -2276,9 +2361,26 @@ begin
   end;
 end;
 
+function SynthParseScoreJSON(const ScoreText: string; const Origin: string): TJSONData;
+begin
+  Result := ParseScoreJson(ScoreText, Origin);
+end;
+
 function SynthReadScore(const ScoreText: string; const Origin: string): TSynthScore;
 var
-  Data, Value, TracksData: TJSONData;
+  Data: TJSONData;
+begin
+  Data := ParseScoreJson(ScoreText, Origin);
+  try
+    Result := SynthReadScoreData(Data, Origin);
+  finally
+    Data.Free;
+  end;
+end;
+
+function SynthReadScoreData(Data: TJSONData; const Origin: string): TSynthScore;
+var
+  Value, TracksData: TJSONData;
   Reader: TScoreReader;
   Top, MasterObj, TracksObj: TJSONObject;
   KeyOk, TempoOk: boolean;
@@ -2290,12 +2392,8 @@ var
 begin
   Result := Default(TSynthScore);
   Result.Origin := Origin;
-  Data := nil;
-  Reader := nil;
-  LongIntegers := TStringList.Create;
+  Reader := TScoreReader.Create;
   try
-    Data := ParseScoreJson(ScoreText, Origin);
-    Reader := TScoreReader.Create;
     // null too, as the original reads it.
     if IsNull(Data) then
     begin
@@ -2390,12 +2488,15 @@ begin
     if Reader.Problems.Count > 0 then RaiseUniqueProblems(Origin, Reader);
   finally
     Reader.Free;
-    Data.Free;
-    FreeAndNil(LongIntegers);
   end;
 end;
 
 function SynthLoadScore(const FileName: string): TSynthScore;
+begin
+  Result := SynthReadScore(SynthLoadScoreText(FileName), FileName);
+end;
+
+function SynthLoadScoreText(const FileName: string): string;
 var
   Source: TFileStream;
   ScoreText: string;
@@ -2415,7 +2516,7 @@ begin
   finally
     Source.Free;
   end;
-  Result := SynthReadScore(ScoreText, FileName);
+  Result := ScoreText;
 end;
 
 // ----- the effects catalogue -------------------------------------------------------------------
