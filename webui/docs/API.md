@@ -2722,6 +2722,8 @@ does not read. The outline of all 17 templates equals the original's
 | `POST check` `{"session", "version"?}` | Below |
 | `POST check/apply` `{"session", "version", "key", "edit"}` | Below |
 | `GET spectrogram?session=ID&key=KEY` | Below |
+| `POST export` `{"session", "version"?, "format", "length"?, "count"?, "level"?}` | Below |
+| `GET download?session=ID&name=NAME` | Below |
 
 A text a session stores is the text as sent with its line ends made `\n`;
 the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
@@ -2897,6 +2899,53 @@ before this rounding: within 1e-3 dB). The page draws it in its theme's
 colours. 404 `check_not_kept` for a key with no kept check, 400
 `session_missing`, 404 `session_unknown`.
 
+**`POST export`** (`exports.py`, `app.export`; `neural/neuralsynthexports.pas`)
+makes a file of version `version` (default: the current one) in the
+session's `exports/` folder, for the page's Save buttons. `format`:
+`json` (the version's text as stored; the original's `yaml`), `wav`
+(16-bit, 48 kHz) or `mp3` (the WAV through ffmpeg, LAME VBR quality 2, as
+every "Save as MP3"). Audio is made from the version's kept render (the WAV
+at -28 LUFS, read back from its 16 bits): `length` `once` (default: the
+render as it is, a loop's one pass or a one-pass piece with its tails),
+`loops` (`count` passes of a loop, joined without a seam: a loop's render
+wraps its tails into its start) or `seconds` (`count` seconds, looped as a
+video loops it, a one-pass piece then silent; faded out linearly over the
+last 2 s, at most a quarter of the length, when the music goes on past the
+end); `level` `video` (default, -28 LUFS, the render's level, gain 1) or
+`listening` (+12 dB to -16 LUFS, the gain lowered so that the true peak
+stays at most -1 dBTP), clipped at full scale. Limits: `count` loops a
+whole number from 1 to 64 (the original's `MAX_LOOPS`), and at most 600 s
+in all; `count` seconds from 1 to 600 (600 s is the score's own limit,
+`csSynthMaxSeconds`, the original's `MAX_SECONDS`). The file name is the
+original's `exports.file_name`: `<slug>-v<N>.json`, or
+`<slug>-v<N>-<once | Kloops | Ss>-<level>.<wav | mp3>` (slug: the score's
+title, else the session's, lower-case letters and digits with other runs
+as `-`, at most 40 characters, `piece` when empty; a `.` in the seconds is
+`_`: `momentum-v3-12_5s-video.wav`); a file of that name is replaced. Files
+are written as `<name>.part` and renamed (the MP3's WAV as
+`<name>.wav.part`, deleted after). One export is made at a time, on the
+HTTP thread (the original makes it under its render lock); a 10-minute MP3
+takes some seconds. The answer: `{"url":
+"/api/synth/studio/download?session=ID&name=NAME", "name", "format",
+"version"}` for `json`; for audio also `"seconds", "samples", "length",
+"count" (null for once), "level", "level_words", "gain"` (the linear gain
+applied to the render) `, "loudness"` (LUFS, integrated) `, "true_peak"`
+(dBTP) `, "warnings"` (the render's) `, "export_seconds"`. Mute does not
+reach an export: it is always every track (the original's exports read no
+mute). Refused: 400 `format_invalid`, `length_invalid`, `level_invalid`,
+`count_invalid` (not a number); 400 `export_refused` (loops of a one-pass
+piece, a count outside its range, more than 600 s; the original's
+sentences, "save" for "export"); 400 `score_problems` (audio of a version
+with problems); 409 `render_missing` (no kept render of the version: play
+it first); 409 `ffmpeg_missing`, `mp3_encoder_missing` (as `POST
+/api/outputs/<kind>/<id>/mp3`); 500 `mp3_failed`; 500 `export_not_saved` (the file could not be written: the sentence names the folder and the cause); 503 `stopping` (the server is stopping).
+
+**`GET download`** sends a file of the session's `exports/` with
+`Content-Disposition: attachment` (also on a 206 range answer) (the original's `/download/<name>`);
+`name` must be a name the studio writes (the original's `EXPORT_NAME`,
+`json` for `yaml`), else 404 `export_unknown`; a name not there (or still
+`.part`) is a plain 404.
+
 | Status, `code` | When |
 | --- | --- |
 | 400 `session_missing`, 400 `session_invalid` | no `session`, or not text |
@@ -2923,6 +2972,7 @@ colours. 404 `check_not_kept` for a key with no kept check, 400
 | 400 `since_invalid` | `since` is not a whole number from 0 |
 | 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
+| 400 `format_invalid`, `length_invalid`, `level_invalid`, `count_invalid`, `export_refused`; 409 `render_missing`, `ffmpeg_missing`, `mp3_encoder_missing`; 500 `mp3_failed`, `export_not_saved`; 404 `export_unknown` | export, download: above |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
 

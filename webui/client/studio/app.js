@@ -3,7 +3,7 @@
 // (tracks.js), the inspector (inspector.js), the score file editable both ways (json_edit.js),
 // the check (check.js), Save (save.js) and the status line. State lives on the server (the
 // session); every committed edit is a new version, then rendered and played on from the same
-// moment. Not loaded until their tasks: exports.js (S14), notes.js (S15, S16), variations.js (S17).
+// moment. Not loaded until their tasks: notes.js (S15, S16), variations.js (S17).
 
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, forgetCheck, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";

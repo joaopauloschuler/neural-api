@@ -381,7 +381,7 @@ title, current, versions [{number, parent, origin, label, created,
 starred}], redo, revision) and `versions/v0001.json`, ... (the score's text
 as given, line ends made `\n`; written as `.tmp` and renamed, never
 replaced) and `checks/<render key>.json` with `checks/<render key>.spectrogram`
-(the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
+(the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`) and `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
 the compute lane owns `RandSeed`) and checks an id's shape before it builds a
 path; version files are named from the number only. One lock serialises
 every read-modify-write of `session.json` (the original's `RLock`);

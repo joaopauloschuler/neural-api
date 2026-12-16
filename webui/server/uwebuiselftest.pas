@@ -6539,6 +6539,33 @@ function RunWebUISelfTest(): integer;
               IsRight := false;
       Check(IsRight, 'studio: the check of v2 shows what the advice did: the highs' +
         ' more than 1 dB lower, no master lowpass advice');
+      // Task S14: exports of a rendered version (the second session's v1, a 4 s loop); the
+      // score file first, so that it is the session's first save (no exports folder yet).
+      Reply := Post('export', '{"session": "' + SecondId + '", "format": "json"}');
+      Reindented := '';
+      if Reply <> nil then Reindented := Server.Call('GET', Reply.Get('url', ''), '');
+      IsRight := (Reply <> nil) and (Reply.Get('name', '') = 'untitled-v1.json') and
+        (Pos('"kick2"', Reindented) > 0);
+      Reply := Post('export', '{"session": "' + SecondId + '", "format": "wav", "length":' +
+        ' "loops", "count": 3, "level": "listening"}');
+      Body := '';
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('samples', 0) = 3 * 192000) and
+        (Reply.Get('name', '') = 'untitled-v1-3loops-listening.wav') and
+        (Reply.Get('true_peak', 0.0) <= -1.0);
+      if IsRight then Body := Server.Call('GET', Reply.Get('url', ''), '');
+      IsRight := IsRight and (Server.Code = 200) and (Copy(Body, 1, 4) = 'RIFF') and
+        (Length(Body) = 44 + 3 * 192000 * 4) and (LEtoN(PLongWord(@Body[41])^) = 3 * 192000 * 4);
+      ErrorCodes := Server.Refusal(csStudio + 'export', '{"session": "' + SecondId +
+        '", "format": "wav", "length": "loops", "count": 65}') + ', ' +
+        Server.Refusal(csStudio + 'export', '{"session": "' + SecondId + '", "format": "yaml"}') +
+        ', ' + Server.Refusal(csStudio + 'export', '{"session": "' + SecondId +
+        '", "format": "mp3"}') + ', ' + Server.Refusal(csStudio + 'export', '{"session": "' +
+        ThirdId + '", "format": "wav"}');
+      Check(IsRight and (ErrorCodes = '400 export_refused, 400 format_invalid, 409' +
+        ' ffmpeg_missing, 409 render_missing'), 'studio: the score file, the session''s first save, is the' +
+        ' version''s text; export of 3 loops at the listening level is a WAV of 3 passes (header' +
+        ' and length), true peak at most -1 dBTP; refused: 65 loops, yaml, MP3 without ffmpeg, no render: ' +
+        ErrorCodes);
     finally
       FreeAndNil(Answer);
       Server.Free;

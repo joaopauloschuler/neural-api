@@ -52,9 +52,9 @@ function failure(err, text) {
   return out;
 }
 
-async function call(method, tail, body, text, switching = false) {
+async function call(method, tail, body, text, switching = false, options = undefined) {
   try {
-    const reply = method === "GET" ? await webui.api.get(PREFIX + tail) : await webui.api.post(PREFIX + tail, body);
+    const reply = method === "GET" ? await webui.api.get(PREFIX + tail) : await webui.api.post(PREFIX + tail, body, options);
     return adapt(reply.result, text, switching);
   } catch (err) {
     throw failure(err, text);
@@ -163,6 +163,8 @@ export const api = {
   render,
   check,
   applyCheck: (version, key, edit) => call("POST", "check/apply", withSession({ version, key, edit })),
+  // app.export: the version as a file in the session's exports (an MP3 of 10 minutes takes a while: no time limit here)
+  exportFile: (version, options) => call("POST", "export", withSession({ version, ...options }), undefined, false, { timeoutMs: 0 }),
   spectrogram: (key) => call("GET", `spectrogram?${query({ session, key })}`),
   edit: (version, ops, label, dryRun = false) => call("POST", "edit", withSession({ version, ops, ...(label ? { label } : {}), dry_run: dryRun })),
   text: (version, text) => call("POST", "text", withSession({ version, text }), text),

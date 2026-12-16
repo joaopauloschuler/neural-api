@@ -7988,9 +7988,46 @@ Rules that shape the port:
       `POST check`). For S17: variations can reuse `TWebUISynthStudioCheckJob`. For S18: `checks/`
       grows by one JSON (about 10 KB) and 200 bytes per spectrogram column (20 columns a second)
       per version checked. For S19: `TSynthCheckReport.Spectrogram` holds the image in dB for a PNG.
-- [ ] S14. Exports (`exports.py`, about 130 lines): the score file;
+- [x] S14. Exports (`exports.py`, about 130 lines): the score file;
       WAV/MP3 once, N loops, N seconds with a fade, at the video or the
       listening level.
+      Done (2026-12-16): engine `neural/neuralsynthexports.pas` (`SynthExportAudio`: once, N loops by
+      tiling the loop's render, N seconds looped and faded with `SynthLinearFadeOut`; the level gain and
+      the listening level's -1 dBTP guard with `SynthTruePeak`; loudness and true peak of the result;
+      `SynthExportLengthProblem`; `SynthExportSlug` / `SynthExportFileName` = `exports.slug` / `file_name`).
+      Server: `POST /api/synth/studio/export` and `GET download` (API.md); files in the session's
+      `exports/`, written `.part` then renamed; made from the version's kept render WAV (409
+      `render_missing` without one), one at a time, on the HTTP thread as the original does under its
+      render lock; MP3 through `WebUIEncodeMp3` / `WebUIMp3Possible`, taken out of
+      `TWebUIFfmpegFeature.MakeMp3` (which uses them). `TWebUISynthStudioFeature.Create` takes the
+      `TWebUIFfmpeg`. Page: `save.js` carries the original's length and level choices beside Save / Save
+      as MP3 / Save score, all through `POST export`; `exports.js` removed (one mechanism). Limits: 64
+      loops (the original's `MAX_LOOPS`), 600 s in all and 1 to 600 s (the score's own limit
+      `csSynthMaxSeconds`). Differences from the original: the score file is JSON (`format: "json"`);
+      audio comes from the 16-bit render WAV, not from a new render (S13's note), so a listening-level
+      file carries the WAV's rounding times 4; level words name Synth, not schu-video-generator's volume 0;
+      refusal sentences say "save"; "N loops" of a one-pass piece is shown disabled with its reason (the
+      original leaves it out); a section loop no longer disables Save (the export always uses the whole
+      render of the version); mute never reaches an export (as the original). Not ported: save into the
+      project (`save_to_project`, not queued). Checks: tools/synth_export_compare.py runs the original's
+      `export_audio` on the render's samples: 3 loops and 5.5 s (fade) at both levels and once equal the
+      server's files within 1 step of 16 bits (384 of 1,152,000 values at the listening level, 5 of 528,000
+      at the video level: the original multiplies by 32767 in float32); loudness and true peak equal the
+      original's to 0.01; the listening gain is +12.0000 dB (the -1 dBTP guard did not engage on that
+      score and was not exercised). Route: WAV of 3 loops 576,000 frames, an MP3 of 2 loops (ffprobe:
+      mp3, 48 kHz, 2 channels, 8.04 s). Selftest +1 check, 760 PASS / 5 SKIP. Browser 1280 x 900: 3 loops
+      at the listening level saved (`s14-loop-v1-3loops-listening.wav`, 12.000 s), 65 loops disabled
+      with its reason, "N loops (this piece plays once)" disabled for a one-pass piece; the Save row's CSS was missing in that run (selects at full width)
+      and was written after it with the studio's `.field` class; review round: one screenshot of the row
+      at 1280 x 900 shows Length, count, Level and the three buttons on one line, 45 px high. Review
+      round fixes: Save score as a session's first save creates `exports/` (selftest now saves the score
+      first; 760 PASS / 5 SKIP); one export at a time and a Stop check also for the score file; write
+      errors are 500 `export_not_saved`; the MP3's temporary WAV is deleted also when its write fails;
+      Content-Disposition also on 206; a silent result's note says "silent".
+      For S15-S19: S18: `exports/` grows by every Save (a file of that name is replaced); the original's
+      clean-up removes exports older than an hour. S16: a proposal's export works as any version once
+      it is rendered. S17: a variation has no export route yet (`savedRender` needs `!r.variation`).
+      S19: `SynthExportAudio` is engine code a `Synth export` command could call.
 - [ ] S15. Listening notes (`notes.py` 185): notes at bar and beat,
       followed across versions; `notes.json` per session; the notes
       lane and tab.

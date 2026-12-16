@@ -41,7 +41,7 @@ interface
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
   neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, uwebuihttp,
-  uwebuijobs, uwebuioutputs, uwebuisynth;
+  uwebuijobs, uwebuioutputs, uwebuisynth, uwebuiffmpeg;
 
 const
   csWebUISynthStudioPrefix = '/api/synth/studio/';
@@ -140,9 +140,14 @@ type
     function ListJSON(): TJSONArray;
     // The text of Version (0: current) of session Id and its number.
     function RenderSource(const Id: string; Version: integer;
-      out Number: integer): string;
+      out Number: integer): string; overload;
+    // The same and the session's title.
+    function RenderSource(const Id: string; Version: integer;
+      out Number: integer; out Title: string): string; overload;
     // checks/<Key>.<Extension> of session Id (checks.py check_path); Id and Key checked by the caller.
     function CheckFileName(const Id, Key, Extension: string): string;
+    // exports/<Name> of session Id (the original's exports folder); Id and Name checked by the caller.
+    function ExportFileName(const Id, Name: string): string;
     property SessionsDir: string read FSessionsDir;
   end;
 
@@ -235,6 +240,8 @@ type
     FMixing: TStringList;           // mix keys of listening mixes being made on a request thread
     FCheckJobs: TWebUIHeldJobs;     // "<session id>/<render key>" -> its check job
     FSessionChecks: TStringList;    // session id=render key of its newest check wish
+    FFfmpeg: TWebUIFfmpeg;          // not owned; nil: no MP3
+    FExportLock: TCriticalSection;  // one export made at a time (the original's render lock)
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandlePost(ARequest: TFPHTTPConnectionRequest;
@@ -271,9 +278,14 @@ type
     function ApplyCheck(RequestObject: TJSONObject): TJSONObject;
     // GET spectrogram: the kept check's spectrogram as levels 0-255.
     function SpectrogramJSON(const SessionId, Key: string): TJSONObject;
+    // POST export: a version as its score file or its audio in the session's exports (app.export).
+    function ExportFile(RequestObject: TJSONObject): TJSONObject;
+    // GET download: a file of the session's exports, saved by the browser.
+    procedure SendExport(ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
+    function IsStopping(): boolean;
   public
     constructor Create(ASessions: TWebUISynthSessionStore;
-      AOutputs: TWebUIOutputStore);
+      AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg = nil);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
     // The kept stems of every render (the selftest drops them as a restart would).
@@ -305,12 +317,14 @@ implementation
 
 uses
   Math, jsonparser, sha1, base64, neuralchathttp, neuralaudio, neuralsynththeory,
-  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralthread, uwebuisettings;
+  neuralsynthcatalogue, neuralsynthedit, neuralsynthcheck, neuralsynthexports, neuralthread,
+  uwebuisettings;
 
 const
   csVersionsFolder = 'versions';
   csSessionFile = 'session.json';
   csListenExtension = 'listen.wav';
+  csExportsFolder = 'exports';
   csWavHeaderBytes = 44;
 
 { helpers }
@@ -618,6 +632,11 @@ end;
 function TWebUISynthSessionStore.CheckFileName(const Id, Key, Extension: string): string;
 begin
   Result := SessionDir(Id) + 'checks' + DirectorySeparator + Key + '.' + Extension;
+end;
+
+function TWebUISynthSessionStore.ExportFileName(const Id, Name: string): string;
+begin
+  Result := SessionDir(Id) + csExportsFolder + DirectorySeparator + Name;
 end;
 
 function TWebUISynthSessionStore.VersionFileName(const Id: string;
@@ -1338,6 +1357,14 @@ end;
 function TWebUISynthSessionStore.RenderSource(const Id: string;
   Version: integer; out Number: integer): string;
 var
+  Title: string;
+begin
+  Result := RenderSource(Id, Version, Number, Title);
+end;
+
+function TWebUISynthSessionStore.RenderSource(const Id: string;
+  Version: integer; out Number: integer; out Title: string): string;
+var
   Data: TJSONObject;
 begin
   FLock.Enter;
@@ -1346,6 +1373,7 @@ begin
     try
       Number := ChosenVersion(Data, Version);
       Result := VersionText(Data, Number);
+      Title := Data.Get('title', '');
     finally
       Data.Free;
     end;
@@ -1660,11 +1688,13 @@ end;
 { TWebUISynthStudioFeature }
 
 constructor TWebUISynthStudioFeature.Create(ASessions: TWebUISynthSessionStore;
-  AOutputs: TWebUIOutputStore);
+  AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg);
 begin
   inherited Create;
   FSessions := ASessions;
   FOutputs := AOutputs;
+  FFfmpeg := AFfmpeg;
+  FExportLock := TCriticalSection.Create;
   FRenderLock := TCriticalSection.Create;
   FKeyJobs := TWebUIHeldJobs.Create;
   FSessionJobs := TWebUIHeldJobs.Create;
@@ -1687,6 +1717,7 @@ begin
   FCheckJobs.Free;
   FSessionChecks.Free;
   FRenderLock.Free;
+  FExportLock.Free;
   inherited Destroy;
 end;
 
@@ -2319,6 +2350,272 @@ begin
   Result := StrToInt64(Text);
 end;
 
+{ exports }
+
+// The 16-bit WAV FileName (a render this server wrote: a 44-byte header) as ChannelCount channels.
+function ReadRenderWav(const FileName: string; ChannelCount: integer): TSynthChannels;
+var
+  Input: TFileStream;
+  Frames: array of smallint;
+  FrameCount, FramePos: Int64;
+  ChannelPos: integer;
+begin
+  Input := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    FrameCount := Max(Int64(0), (Input.Size - csWavHeaderBytes) div (2 * ChannelCount));
+    SetLength(Frames, FrameCount * ChannelCount);
+    Input.Position := csWavHeaderBytes;
+    if FrameCount > 0 then Input.ReadBuffer(Frames[0], FrameCount * ChannelCount * 2);
+  finally
+    Input.Free;
+  end;
+  SetLength(Result, ChannelCount);
+  for ChannelPos := 0 to ChannelCount - 1 do
+  begin
+    SetLength(Result[ChannelPos], FrameCount);
+    // The inverse of SynthWavSample: the same file again at a gain of 1.
+    for FramePos := 0 to FrameCount - 1 do
+      Result[ChannelPos][FramePos] := LEtoN(Frames[FramePos * ChannelCount + ChannelPos]) / 32767;
+  end;
+end;
+
+// exports.EXPORT_NAME: a name the studio writes (json in place of yaml).
+function IsExportName(const Name: string): boolean;
+var
+  CharPos: integer;
+  Extension: string;
+begin
+  Extension := LowerCase(ExtractFileExt(Name));
+  Result := (Length(Name) >= 2) and (Length(Name) - Length(Extension) <= 96) and
+    IsStringInList(Extension, ['.json', '.wav', '.mp3']) and (Name[1] in ['a'..'z', '0'..'9']);
+  for CharPos := 2 to Length(Name) - Length(Extension) do
+    Result := Result and (Name[CharPos] in ['a'..'z', '0'..'9', '_', '.', '-']);
+  Result := Result and (Extension = Copy(Name, Length(Name) - Length(Extension) + 1, MaxInt));
+end;
+
+// 500 export_not_saved: Target could not be written (Cause: the write's exception, or nil).
+function ExportNotSaved(const Target: string; Cause: Exception): ESynthStudioRefused;
+var
+  CauseText: string;
+begin
+  CauseText := '';
+  if Cause <> nil then CauseText := ' (' + WebUIOneLineStart(Cause.Message, 200) + ')';
+  Result := Refused(500, 'export_not_saved', 'The file could not be kept in ' +
+    ExtractFilePath(Target) + CauseText + '. Check that the data folder is writable and' +
+    ' has room, then save again.');
+end;
+
+function TWebUISynthStudioFeature.IsStopping(): boolean;
+begin
+  Result := (Handler <> nil) and Handler.StopRequested();
+end;
+
+function TWebUISynthStudioFeature.ExportFile(RequestObject: TJSONObject): TJSONObject;
+var
+  SessionId, Text, SessionTitle, Title, FormatName, Name, Target, WavName, TempWav, FailureText,
+    Problem, ErrorCode, ErrorText: string;
+  Number, ChannelCount, Status: integer;
+  Score: TSynthScore;
+  Problems: TJSONArray;
+  IsGiven, IsLoop: boolean;
+  LengthKind, LengthPos: TSynthExportLength;
+  Level, LevelPos: TSynthExportLevel;
+  Count: double;
+  Node: TJSONData;
+  Item: TJSONObject;
+  Warnings: TJSONData;
+  Piece, Audio: TSynthChannels;
+  Facts: TSynthExportFacts;
+  StartTick: QWord;
+begin
+  StartTick := GetTickCount64;
+  SessionId := RequiredTextOf(RequestObject, 'session');
+  FormatName := RequiredTextOf(RequestObject, 'format');
+  if not IsStringInList(FormatName, ['json', 'wav', 'mp3']) then
+    raise Refused(400, 'format_invalid', Format('"format" is one of json, wav, mp3; got' +
+      ' "%s".', [WebUIOneLineStart(FormatName, csSynthStudioQuotedBytes)]));
+  Text := FSessions.RenderSource(SessionId, WholeNumberOf(FindRequestValue(RequestObject,
+    'version'), 'version', 0), Number, SessionTitle);
+  if not SynthStudioCheckScore(Text, Score, Problems) then
+  begin
+    if FormatName <> 'json' then
+      raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
+        ' them before saving its sound.', [Number]), Problems);
+    Problems.Free;
+    Score := Default(TSynthScore);
+  end
+  else Problems.Free;
+  // app.export: the score's title, else the session's, else "piece".
+  Title := Score.Title;
+  if Title = '' then Title := SessionTitle;
+  if FormatName = 'json' then
+  begin
+    Name := SynthExportFileName(Title, Number, 'json', true, sxlOnce, 0, sxvVideo);
+    Target := FSessions.ExportFileName(SessionId, Name);
+    FExportLock.Enter;
+    try
+      if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
+      try
+        ForceDirectories(ExtractFilePath(Target));
+        SynthWriteTextFile(Target, Text);
+      except
+        on ESynthStudioRefused do raise;
+        on E: Exception do raise ExportNotSaved(Target, E);
+      end;
+    finally
+      FExportLock.Leave;
+    end;
+    Exit(TJSONObject.Create(['url', csWebUISynthStudioPrefix + 'download?session=' +
+      SessionId + '&name=' + Name, 'name', Name, 'format', 'json', 'version', Number]));
+  end;
+  LengthKind := sxlOnce;
+  Name := TextOf(RequestObject, 'length', IsGiven);
+  if IsGiven then
+  begin
+    IsGiven := false;
+    for LengthPos := Low(TSynthExportLength) to High(TSynthExportLength) do
+      if csSynthExportLengthNames[LengthPos] = Name then
+      begin
+        LengthKind := LengthPos;
+        IsGiven := true;
+      end;
+    if not IsGiven then
+      raise Refused(400, 'length_invalid', Format('"length" is one of once, loops, seconds;' +
+        ' got "%s".', [WebUIOneLineStart(Name, csSynthStudioQuotedBytes)]));
+  end;
+  Level := sxvVideo;
+  Name := TextOf(RequestObject, 'level', IsGiven);
+  if IsGiven then
+  begin
+    IsGiven := false;
+    for LevelPos := Low(TSynthExportLevel) to High(TSynthExportLevel) do
+      if csSynthExportLevelNames[LevelPos] = Name then
+      begin
+        Level := LevelPos;
+        IsGiven := true;
+      end;
+    if not IsGiven then
+      raise Refused(400, 'level_invalid', Format('"level" is one of video, listening;' +
+        ' got "%s".', [WebUIOneLineStart(Name, csSynthStudioQuotedBytes)]));
+  end;
+  Count := NaN;
+  Node := FindRequestValue(RequestObject, 'count');
+  if Node <> nil then
+  begin
+    if Node.JSONType <> jtNumber then
+      raise Refused(400, 'count_invalid', Format('"count" must be a number, not %s.',
+        [WebUIJSONTypeWords(Node)]));
+    Count := Node.AsFloat;
+  end;
+  Problem := SynthExportLengthProblem(LengthKind, Count, Score.Loop, SynthScoreSamples(Score));
+  if Problem <> '' then raise Refused(400, 'export_refused', Problem);
+  if (FormatName = 'mp3') and not WebUIMp3Possible(FFfmpeg, Status, ErrorCode, ErrorText) then
+    raise Refused(Status, ErrorCode, ErrorText);
+  // The render's WAV at the score's level: the samples a video plays (S13: exports read the render).
+  FRenderLock.Enter;
+  try
+    Item := FindRender(SynthStudioRenderKey(Text));
+  finally
+    FRenderLock.Leave;
+  end;
+  if Item = nil then
+    raise Refused(409, 'render_missing', Format('Version %d has no render yet: play it,' +
+      ' then save it.', [Number]));
+  try
+    WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
+    ChannelCount := EnsureRange(Item.Objects['info'].Get('channels', 2), 1, 2);
+    IsLoop := Item.Objects['info'].Get('loop', Score.Loop);
+    Warnings := Item.Objects['info'].Find('warnings');
+    if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
+  finally
+    Item.Free;
+  end;
+  Name := SynthExportFileName(Title, Number, FormatName, false, LengthKind, Count, Level);
+  Target := FSessions.ExportFileName(SessionId, Name);
+  Result := TJSONObject.Create(['name', Name]);
+  try
+    Result.Add('warnings', Warnings);
+    FExportLock.Enter;
+    try
+      if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
+      try
+        Piece := ReadRenderWav(WavName, ChannelCount);
+      except
+        on EStreamError do
+          raise Refused(409, 'render_missing', Format('The render of version %d was' +
+            ' deleted; play it again, then save it.', [Number]));
+      end;
+      Audio := SynthExportAudio(Piece, IsLoop, LengthKind, Count, Level, Facts);
+      Piece := nil;
+      try
+        ForceDirectories(ExtractFilePath(Target));
+        if FormatName = 'wav' then SynthWriteWavFile(Target, Audio)
+        else
+        begin
+          // exports.write_export: the MP3 written aside, then renamed.
+          TempWav := Target + '.wav.part';
+          try
+            SynthWriteWav(TempWav, Audio);
+            Audio := nil;
+            if not WebUIEncodeMp3(FFfmpeg, TempWav, Target + '.part', @IsStopping, FailureText) then
+              raise Refused(500, 'mp3_failed', FailureText);
+          finally
+            DeleteFile(TempWav);
+          end;
+          DeleteFile(Target);
+          if not RenameFile(Target + '.part', Target) then
+          begin
+            DeleteFile(Target + '.part');
+            raise ExportNotSaved(Target, nil);
+          end;
+        end;
+      except
+        on ESynthStudioRefused do raise;
+        on E: Exception do raise ExportNotSaved(Target, E);
+      end;
+    finally
+      FExportLock.Leave;
+    end;
+    Result.Add('url', csWebUISynthStudioPrefix + 'download?session=' + SessionId +
+      '&name=' + Name);
+    Result.Add('format', FormatName);
+    Result.Add('version', Number);
+    Result.Add('seconds', SynthRoundedJSON(Facts.SampleCount / csSynthRate, 3));
+    Result.Add('samples', TJSONInt64Number.Create(Facts.SampleCount));
+    Result.Add('length', csSynthExportLengthNames[LengthKind]);
+    if LengthKind = sxlOnce then Result.Add('count', TJSONNull.Create())
+    else Result.Add('count', SynthNumberJSON(Count));
+    Result.Add('level', csSynthExportLevelNames[Level]);
+    Result.Add('level_words', csSynthExportLevelWords[Level]);
+    Result.Add('gain', SynthNumberJSON(Facts.Gain));
+    Result.Add('loudness', SynthRoundedJSON(Facts.Loudness, 2));
+    Result.Add('true_peak', SynthRoundedJSON(Facts.TruePeakDb, 2));
+    Result.Add('export_seconds', SynthRoundedJSON((GetTickCount64 - StartTick) / 1000, 2));
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.SendExport(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse);
+var
+  SessionId, Name: string;
+begin
+  if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
+    raise Refused(400, 'session_missing', 'The request has no "session". Send the' +
+      ' session''s id.');
+  // The session read first: an id that is not the store's never reaches a file name.
+  FSessions.Score(SessionId, 0).Free;
+  Name := ARequest.QueryFields.Values['name'];
+  if not IsExportName(Name) then
+    raise Refused(404, 'export_unknown', 'There is no such saved file; save it again.');
+  ServeStaticFile(ExtractFilePath(FSessions.ExportFileName(SessionId, Name)), Name,
+    ARequest, AResponse);
+  if AResponse.Code in [200, 206] then
+    AResponse.SetCustomHeader('Content-Disposition', 'attachment; filename="' + Name + '"');
+end;
+
 function PresetsJSON(): TJSONArray;
 var
   ItemPos: integer;
@@ -2378,6 +2675,11 @@ begin
           ' Send the session''s id.');
       Answer := FSessions.Score(SessionId, QueryNumber(ARequest, 'version', 0, 1));
     end
+    else if PathRest = 'download' then
+    begin
+      SendExport(ARequest, AResponse);
+      exit;
+    end
     else if PathRest = 'spectrogram' then
     begin
       if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
@@ -2386,7 +2688,7 @@ begin
       Answer := SpectrogramJSON(SessionId, ARequest.QueryFields.Values['key']);
     end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply']) then
+      'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -2418,13 +2720,13 @@ var
   Facts: TJSONObject;
 begin
   if IsStringInList(PathRest, ['info', 'presets', 'patches', 'sessions',
-    'session', 'score', 'spectrogram']) then
+    'session', 'score', 'spectrogram', 'download']) then
   begin
     SendMethodNotAllowed(ARequest, AResponse, 'GET');
     exit;
   end;
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
-    'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply']) then
+    'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -2510,6 +2812,7 @@ begin
       end
       else if PathRest = 'check' then Answer := Check(RequestObject)
       else if PathRest = 'check/apply' then Answer := ApplyCheck(RequestObject)
+      else if PathRest = 'export' then Answer := ExportFile(RequestObject)
       else Answer := Render(RequestObject);
     except
       on E: ESynthStudioRefused do

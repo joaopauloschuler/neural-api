@@ -50,6 +50,12 @@
 .studio .save-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 7px 14px; background: var(--surface); border-top: 1px solid var(--line); }
 .studio .save-row .icon { width: 16px; height: 16px; fill: none; stroke: currentColor; }
 .studio .save-row .disabled-reason { margin: 0; color: var(--dim); font-size: 12px; }
+.studio .save-row > label { color: var(--dim); }
+.studio .save-row .field { font-weight: 400; max-width: 100%; }
+.studio .save-len { display: inline-flex; align-items: center; gap: 6px; }
+.studio .save-note { flex: 1 0 100%; font-size: 12px; }
+.studio .save-note:empty { display: none; }
+.studio .save-note[data-kind="error"] { color: var(--accent); }
 
 /* ----- buttons ------------------------------------------------------------------------- */
 .studio .btn {
@@ -476,7 +482,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .finding p { margin: 4px 0; font-size: 12px; }
 .studio .finding ul { margin: 4px 0 0; padding-left: 16px; font-size: 12px; }
 .studio .finding li { margin: 0 0 6px; }
-.studio .finding code, .studio .ex-note code, .studio .ex-group code { font-family: var(--bs-font-monospace); font-size: 11px; color: var(--code-str); }
+.studio .finding code { font-family: var(--bs-font-monospace); font-size: 11px; color: var(--code-str); }
 .studio .applies { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .studio .btn.apply { border-color: color-mix(in srgb, var(--primary) 60%, var(--line)); color: var(--primary); white-space: normal; text-align: left; }
 .studio .btn.apply:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 14%, var(--raised)); }
@@ -492,7 +498,7 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .ab-state b { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; font-size: 11px; color: var(--bg); background: var(--primary); }
 .studio .ab-state[data-side="A"] { color: var(--text); border-color: var(--secondary); background: color-mix(in srgb, var(--secondary) 14%, transparent); }
 .studio .ab-state[data-side="A"] b { background: var(--secondary); }
-.studio .versions-wrap, .studio .export-wrap { position: relative; }
+.studio .versions-wrap { position: relative; }
 .studio .star-mark { color: var(--secondary); margin-right: 2px; }
 .studio .menu.versions-menu { left: auto; right: 0; width: min(520px, 94vw); }
 .studio .menu.versions-menu li { display: flex; align-items: center; gap: 2px; padding: 0; }
@@ -517,32 +523,10 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
 .studio .v-act.ab-pick.on { color: var(--secondary); }
 .studio .rename { min-height: 24px; padding: 1px 6px; font-weight: 400; width: 100%; }
 
-/* ----- export (Step 197) --------------------------------------------------------------- */
-.studio .popover {
-  position: absolute; z-index: 25; top: calc(100% + 4px); right: 0; width: min(470px, 94vw); max-height: 80vh; overflow: auto; padding: 10px 14px 12px;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--bs-box-shadow);
-}
+/* ----- dialog head (the shortcuts) --------------------------------------------------------- */
 .studio .ex-head { display: flex; align-items: center; justify-content: space-between; }
 .studio .ex-head h2 { margin: 0; }
 .studio .btn.icon-only.small { min-height: 24px; min-width: 24px; padding: 0 6px; }
-.studio .ex-group { border-top: 1px solid var(--line); padding: 9px 0 6px; margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.studio .ex-group h3 { flex: 1 0 100%; margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
-.studio .ex-group h3 .dim { text-transform: none; letter-spacing: 0; font-weight: 400; }
-.studio .ex-row { flex: 1 0 100%; display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 8px; }
-.studio .ex-row > label { color: var(--dim); }
-.studio .ex-row .field { font-weight: 400; min-height: 28px; max-width: 100%; }
-.studio .ex-len, .studio .ex-name { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.studio #ex-name { width: 180px; }
-.studio #ex-audio { justify-self: start; }
-.studio .ex-save { flex: 1 0 100%; }
-.studio .ex-save p { margin: 0 0 6px; }
-.studio .ex-note { flex: 1 0 100%; margin: 4px 0 0; padding: 6px 9px; border-radius: 6px; font-size: 12px; background: var(--bg); border-left: 3px solid var(--line); }
-.studio .ex-note.ok { border-left-color: var(--tertiary); }
-.studio .ex-note.error { border-left-color: var(--accent); color: var(--accent); }
-.studio .ex-note.warn { border-left-color: var(--secondary); }
-.studio .ex-note.info { border-left-color: var(--primary); }
-.studio .snippet { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
-.studio .snippet code { padding: 2px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line); }
 
 /* ----- listening notes and agents (Step 198) ------------------------------------------- */
 .studio kbd { font: 10px var(--bs-font-monospace); padding: 0 4px; border-radius: 3px; border: 1px solid var(--line); background: var(--surface); color: var(--dim); }
