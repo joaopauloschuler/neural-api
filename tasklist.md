@@ -7890,7 +7890,7 @@ The owner: "queue a task to disable range checking only where required."
       `TNNetMaskedLMCollator` (1758), `TNNetSpanCorruptionCollator`
       (1986), `TNNetLengthGroupedBatcher` (2219): LCG
       `FRngState * 1664525 + 1013904223`, intended wrap; 18 test errors.
-      (2) `pascoremath32.pas` 1476 `pcr_logf`, subnormal input:
+      (2) `pascoremath32.pas` 1476 `pcr_logf` (the owner, 2026-12-16: modifying this unit is forbidden; nothing to do), subnormal input:
       `ux - UInt32(n shl 23)`, intended wrap (same line at 1090, 2216);
       `TestTypicalLargeVocabKeptSetMatchesReference`. (3)
       `neuralnetwork.pas` 106113 `TNNetCondConv.BackpropagateCPU`:
@@ -7965,16 +7965,64 @@ machine's).
       outputs, now 1.18 GB (Crop and PadXY). Encode phase on the T4:
       768 10.08 -> 2.77 GB, 1024 17.47 -> 4.62 GB; same pictures.
       `TMarigoldPipeline` builds its encoder without sharing (not changed).
-- [ ] M3 (queued 2026-12-16) `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
+- [x] M3 (queued 2026-12-16) `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
       `TNNetScaledDotProductAttention` do not share host outputs
       (`CanShareHostOutput` false): 1.30 GB of outputs in the 1024 x 1024
       UNet (example, Colab T4).
-- [ ] M4 (queued 2026-12-16) The VAE encoder's `TNNetPadXY` and `TNNetCrop` do not share
+      Done 2026-12-16: `CanShareHostOutput` is `not FIsTrainable` for the four
+      classes; for `TNNetScaledDotProductAttention` only for the class itself
+      (its ten subclasses have forwards of their own and stay out). Read: every
+      CPU and OpenCL forward writes the whole output without reading it (GEGLU
+      erf rows; FiLM copy, scale, shift; cross attention rows and
+      `AttentionValueSum`, the device value sum; SDPA naive, tiled, identity,
+      cached-step, device and flash paths; the KV-cache step skips its write
+      only on the overflow error). The attention maps (`FAttn`) are not touched.
+      `TNNetCrossAttention.Compute` now marks its output written on RAM
+      (`MarkOutputWrittenOnRAM`), as the other host-writing layers do, so a pass
+      after an eviction does not report it missing. The `DisableOpenCL` of
+      `TNNetScaledDotProductAttention` and `TNNetGLUGateBase` downloads the
+      device output only when the host output has storage: a kept pipeline's
+      `TNNet.ReleaseHostOutputs` frees it, and the download then failed
+      (CL error -30, seen in `TestStableDiffusionShareOpenCLOutputsImageIdentical`).
+      Test: `TestShareHostOutputsAttentionPadCrop`.
+- [x] M4 (queued 2026-12-16) The VAE encoder's `TNNetPadXY` and `TNNetCrop` do not share
       host outputs: 1.18 GB at 768, 1.85 GB at 1024 (Colab T4).
-- [ ] M6 (queued 2026-12-16, last, low value) `TMarigoldPipeline` builds its VAE encoder without host output
+      Done 2026-12-16: `CanShareHostOutput` is `not FIsTrainable` for both
+      (`CopyPadding` fills then copies, `CopyCropping` and the other pad modes
+      write every cell, the OpenCL gather writes the device copy). Encode phase
+      on the T4: 768 2.77 -> 1.09 GB, 1024 4.62 -> 1.79 GB (with M5's change).
+- [x] M6 (queued 2026-12-16, last, low value) `TMarigoldPipeline` builds its VAE encoder without host output
       sharing (pass `pShareHostOutputs`); not measured.
-- [ ] M5 (queued 2026-12-16; trace first) The VAE decode is the example's host peak after M1: 3.28 GB at
+      Done 2026-12-16: the encoder build passes `DefaultShareHostOutputs()`
+      (Marigold has no flag of its own). `MarigoldEncodePadded` and
+      `TiledVaeEncode` read only the input layer's shape and the last layer.
+      Compiled (CPU); not run, not measured. The Marigold decoder is built
+      without sharing too (not changed).
+- [x] M5 (queued 2026-12-16; trace first) The VAE decode is the example's host peak after M1: 3.28 GB at
       512 -> 768, 5.16 GB at 512 -> 1024 (high res fix, int8, Colab T4).
+      Done 2026-12-16. Traced (example, 512 -> 1024, int8, OpenCL, Colab T4):
+      the 1024 decoder's build left 2.56 GB resident (peak 4.65 GB) with 0.20
+      GB of outputs and 0.20 GB of weights: each `TNNetDeMaxPool` (nearest
+      upsample) sized `FMaxPosX`/`FMaxPosY` (two integer arrays of its output
+      size, 1.07 GB each at the last one) in `TNNetPoolBase.SetPrevLayer` and
+      freed them at once; the heap kept the freed blocks. The decode itself
+      went from 2.56 to 5.15 GB before its first layer ran: the host output
+      plan gives its slots zeroed storage (3.80 GB at 1024, 2.14 GB at 768),
+      and on OpenCL most of these layers never write the host. Changed:
+      `TNNetPoolBase.UsesMaxPositions` (false for `TNNetDeMaxPool` and its
+      subclasses) skips the two arrays; `TNNetVolume.AllocateData` gives
+      storage without zeroing it (FPC: the dynamic array is made with
+      `GetMem`, so no page is touched before a write; other compilers keep
+      `SetLength`). Its only caller is the host output plan, whose layers
+      write the whole output before any read. Left: a 1 GB output that a
+      layer's `SetPrevLayer` sizes before `RegisterLayer` releases it still
+      leaves its freed block in the heap (2.55 GB resident at the end of the
+      1024 VAE load, 1.53 GB at 768).
+      Same machine (Colab T4 High-RAM), seed 42, 6 steps, `--int8 --gpu`,
+      before -> after (M3-M6 together), host peak / card peak / time:
+      example 512 -> 768 3.28 -> 1.83 GB / 6785 MiB both / 71.5 -> 64.8 s;
+      example 512 -> 1024 5.15 -> 3.09 GB / 10669 MiB both / 101.6 -> 93.2 s. Same picture md5 at both sizes.
+      SERVERLINE
 
 ## Web UI: train an image classifier (owner's proposal of 2026-12-15; first version C1-C6 done)
 
