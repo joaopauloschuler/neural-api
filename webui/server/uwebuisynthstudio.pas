@@ -38,15 +38,15 @@ interface
 
 uses
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
-  neuralsynthdsp, neuralsynthscore, neuralsynthrender, uwebuihttp, uwebuijobs,
-  uwebuioutputs, uwebuisynth;
+  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, uwebuihttp,
+  uwebuijobs, uwebuioutputs, uwebuisynth;
 
 const
   csWebUISynthStudioPrefix = '/api/synth/studio/';
   csWebUISynthSessionsFolder = 'synth-sessions';
   csWebUISynthRenderKind = 'synth_render';
   // Bump when the studio's renders of the same score change (part of the cache key).
-  csSynthStudioRenderVersion = 1;
+  csSynthStudioRenderVersion = 2;
   // How much louder the studio plays a piece than a video's mix (-28 -> -16 LUFS).
   csSynthStudioAuditionGainDb = 12.0;
   // The template the page loads when it opens without a session.
@@ -142,19 +142,55 @@ type
 
   // Renders one version: the WAV at the score's level (-28 LUFS, as POST
   // /api/synth) and the companion "listen", the same at the listening level.
+  // Tracks whose stems are kept are mixed, not rendered (app._render_whole).
   // Coded by Claude (AI).
   TWebUISynthStudioRenderJob = class(TWebUISynthJob)
   private
     FStartTick: QWord;
+    FStems: TSynthScoreStems;
   protected
+    procedure PrepareScoreOptions(var Options: TSynthRenderOptions); override;
     procedure ScoreWritten(const Channels: TSynthChannels;
       const Render: TSynthRender; Info: TJSONObject); override;
     procedure Execute(); override;
   public
-    // Settings carry session, version and render_key besides POST /api/synth's.
+    // Settings carry session, version and render_key besides POST /api/synth's;
+    // AKeys: SynthTrackKeys of the score; AStems is not owned.
     constructor Create(AStore: TWebUIOutputStore; ASettings: TJSONObject;
-      const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer);
+      const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer;
+      AStems: TSynthStemCache; const AKeys: TSynthTrackKeys);
+    destructor Destroy; override;
     property OutputId;
+  end;
+
+  // A listening mix of a kept render without the muted tracks (app._render_mix):
+  // the other tracks' kept stems summed at the whole piece's gain and length,
+  // written beside the render as <id>.<Extension>. On the lane it also renders
+  // the stems that are not kept.
+  // Coded by Claude (AI).
+  TWebUISynthStudioMixJob = class(TWebUIJob)
+  private
+    FOutputs: TWebUIOutputStore;
+    FStems: TSynthScoreStems;
+    FOutputId, FExtension: string;
+    FScore: TSynthScore;
+    FIsMuted: array of boolean;
+    FWhole: TSynthMixFacts;
+    FMayRender: boolean;
+    function MixedStem(TrackPos: integer; out Stem: TSynthTrackStem): boolean;
+    function RenderProgress(const Progress: TSynthRenderProgress): boolean;
+  protected
+    procedure Execute(); override;
+  public
+    // Muted: the track names left out; Whole: the kept render's mix_gain and samples.
+    constructor Create(AOutputs: TWebUIOutputStore; AStems: TSynthStemCache;
+      const AOutputId, AExtension: string; const AScore: TSynthScore;
+      const AKeys: TSynthTrackKeys; const Muted: TStringArray; const AWhole: TSynthMixFacts);
+    destructor Destroy; override;
+    // The mix from kept stems only, written and published: false when a stem is not kept.
+    function MixKept(): boolean;
+    property OutputId: string read FOutputId;
+    property Extension: string read FExtension;
   end;
 
   // The studio routes over a session store and the output store (neither owned).
@@ -169,6 +205,8 @@ type
     FRenderIds: TStringList;        // render key=output id of a finished render
     FJobSessions: TStringList;      // job id=",<session id>,...": sessions waiting on it
     FIsRenderListRead: boolean;
+    FStems: TSynthStemCache;        // every track's stem of recent renders (owned)
+    FMixing: TStringList;           // mix keys of listening mixes being made on a request thread
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandlePost(ARequest: TFPHTTPConnectionRequest;
@@ -182,14 +220,26 @@ type
     // The kept render of Key with its listening WAV, or nil. Caller holds FRenderLock.
     function FindRender(const Key: string): TJSONObject;
     function Render(RequestObject: TJSONObject): TJSONObject;
+    { The listening mix Listening of the kept render Item without the Muted tracks. Caller holds
+      FRenderLock. nil when its file is there, when another request is making it (IsBeingMixed), or with
+      Pending, a mix for the caller to make outside the lock (MixKey in FMixing); else its task. }
+    function MutedMixJob(Item: TJSONObject; const Score: TSynthScore; const Text: string;
+      const Muted: TStringArray; const Listening: string; out Pending: TWebUISynthStudioMixJob;
+      out IsBeingMixed: boolean): TWebUIJob;
+    // Pending.MixKept outside FRenderLock, then MixKey out of FMixing; a mix that needs a stem no
+    // longer kept goes to the compute lane. MixSeconds: how long it took (-1 when sent to the lane).
+    procedure MakeMutedMix(Pending: TWebUISynthStudioMixJob; out MixSeconds: double);
     // The URL of section SectionPos of a render (cut once). Caller holds FRenderLock.
+    // Source: the listening WAV cut (its extension).
     function SectionURL(Item: TJSONObject; SectionPos: integer;
-      FirstSample, SampleCount: Int64): string;
+      FirstSample, SampleCount: Int64; const Source: string): string;
   public
     constructor Create(ASessions: TWebUISynthSessionStore;
       AOutputs: TWebUIOutputStore);
     destructor Destroy; override;
     procedure RegisterRoutes(); override;
+    // The kept stems of every render (the selftest drops them as a restart would).
+    property Stems: TSynthStemCache read FStems;
   end;
 
 var
@@ -1253,13 +1303,59 @@ end;
 
 { TWebUISynthStudioRenderJob }
 
+// As app._render_whole writes the audition WAV: louder, then clipped.
+procedure WriteListeningWav(const FileName: string; const Channels: TSynthChannels);
+var
+  Listen: TSynthChannels;
+  ChannelPos, SamplePos: integer;
+  Level: double;
+begin
+  Level := Power(10, csSynthStudioAuditionGainDb / 20);
+  SetLength(Listen, Length(Channels));
+  for ChannelPos := 0 to High(Channels) do
+  begin
+    SetLength(Listen[ChannelPos], Length(Channels[ChannelPos]));
+    for SamplePos := 0 to High(Channels[ChannelPos]) do
+      Listen[ChannelPos][SamplePos] := EnsureRange(Channels[ChannelPos][SamplePos] *
+        Level, -1.0, 1.0);
+  end;
+  SynthWriteWav(FileName, Listen);
+end;
+
+// The track keys of a score's text (read before by SynthStudioCheckScore as Score).
+function TrackKeysOf(const Text: string; const Score: TSynthScore): TSynthTrackKeys;
+var
+  Data: TJSONData;
+begin
+  Data := SynthParseScoreJSON(Text);
+  try
+    Result := SynthTrackKeys(Data, Score, SynthStudioBuildStamp);
+  finally
+    Data.Free;
+  end;
+end;
+
 constructor TWebUISynthStudioRenderJob.Create(AStore: TWebUIOutputStore;
   ASettings: TJSONObject; const AScore: TSynthScore; const AScoreText: string;
-  AStepDelayMs: integer);
+  AStepDelayMs: integer; AStems: TSynthStemCache; const AKeys: TSynthTrackKeys);
 begin
   inherited CreateForScore(AStore, ASettings, AScore, AScoreText, AStepDelayMs,
     csWebUISynthRenderKind);
   AddCompanion('listen', csListenExtension);
+  FStems := TSynthScoreStems.Create(AStems, AScore, AKeys);
+end;
+
+destructor TWebUISynthStudioRenderJob.Destroy;
+begin
+  FStems.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUISynthStudioRenderJob.PrepareScoreOptions(var Options: TSynthRenderOptions);
+begin
+  Options.OnKeptStem := @FStems.KeptStem;
+  Options.OnStemRendered := @FStems.StemRendered;
+  FStems.MakeRoomForMissing;
 end;
 
 procedure TWebUISynthStudioRenderJob.Execute();
@@ -1271,21 +1367,32 @@ end;
 procedure TWebUISynthStudioRenderJob.ScoreWritten(const Channels: TSynthChannels;
   const Render: TSynthRender; Info: TJSONObject);
 var
-  Listen: TSynthChannels;
-  ChannelPos, SamplePos: integer;
-  Level: double;
+  Meters: TJSONObject;
+  Levels: TSynthSignal;
+  Frames, Stems: TJSONArray;
+  TrackPos, FramePos, FrameCount: integer;
 begin
-  // As app._render_whole writes the audition WAV: louder, then clipped.
-  Level := Power(10, csSynthStudioAuditionGainDb / 20);
-  SetLength(Listen, Length(Channels));
-  for ChannelPos := 0 to High(Channels) do
+  WriteListeningWav(CompanionTempName(csListenExtension), Channels);
+  // app._render_whole's facts: the mix's gain and each stem's level per 50 ms as heard.
+  Info.Add('mix_gain', SynthNumberJSON(Render.Gain));
+  Info.Add('meter_seconds', SynthNumberJSON(csSynthMeterSeconds));
+  FrameCount := Ceil(Length(Channels[0]) / (csSynthMeterSeconds * csSynthRate));
+  Meters := TJSONObject.Create;
+  Info.Add('meters', Meters);
+  for TrackPos := 0 to High(Score.Tracks) do
   begin
-    SetLength(Listen[ChannelPos], Length(Channels[ChannelPos]));
-    for SamplePos := 0 to High(Channels[ChannelPos]) do
-      Listen[ChannelPos][SamplePos] := EnsureRange(Channels[ChannelPos][SamplePos] *
-        Level, -1.0, 1.0);
+    Levels := SynthMeterLevels(FStems.Powers[TrackPos], FrameCount, Render.Gain *
+      Power(10, csSynthStudioAuditionGainDb / 20));
+    Frames := TJSONArray.Create;
+    Meters.Add(Score.Tracks[TrackPos].Name, Frames);
+    for FramePos := 0 to High(Levels) do Frames.Add(SynthRoundedJSON(Levels[FramePos], 1));
   end;
-  SynthWriteWav(CompanionTempName(csListenExtension), Listen);
+  Stems := TJSONArray.Create;
+  Info.Add('stems_rendered', Stems);
+  for TrackPos := 0 to High(FStems.RenderedNames) do Stems.Add(FStems.RenderedNames[TrackPos]);
+  Stems := TJSONArray.Create;
+  Info.Add('stems_scaled', Stems);
+  for TrackPos := 0 to High(FStems.ScaledNames) do Stems.Add(FStems.ScaledNames[TrackPos]);
   Info.Add('render_key', Settings.Get('render_key', ''));
   Info.Add('seconds', SynthNumberJSON(RoundTo(Length(Channels[0]) / csSynthRate, -3)));
   Info.Add('samples', Length(Channels[0]));
@@ -1296,6 +1403,94 @@ begin
   Info.Add('bar_samples', TJSONInt64Number.Create(Score.Bar));
   Info.Add('render_seconds', SynthNumberJSON(RoundTo((GetTickCount64 -
     FStartTick) / 1000, -2)));
+end;
+
+{ TWebUISynthStudioMixJob }
+
+constructor TWebUISynthStudioMixJob.Create(AOutputs: TWebUIOutputStore;
+  AStems: TSynthStemCache; const AOutputId, AExtension: string;
+  const AScore: TSynthScore; const AKeys: TSynthTrackKeys; const Muted: TStringArray;
+  const AWhole: TSynthMixFacts);
+var
+  ShownTitle, Name: string;
+  TrackPos: integer;
+begin
+  ShownTitle := AScore.Title;
+  if ShownTitle = '' then ShownTitle := 'score';
+  inherited Create(csWebUISynthRenderKind, WebUIJobTitle('Synth', ShownTitle +
+    ' without ' + WebUIListText(Muted, false, ' and ')), wjlCompute);
+  FOutputs := AOutputs;
+  FStems := TSynthScoreStems.Create(AStems, AScore, AKeys);
+  FOutputId := AOutputId;
+  FExtension := AExtension;
+  FScore := AScore;
+  FWhole := AWhole;
+  SetLength(FIsMuted, Length(AScore.Tracks));
+  for TrackPos := 0 to High(AScore.Tracks) do
+    for Name in Muted do
+      if AScore.Tracks[TrackPos].Name = Name then FIsMuted[TrackPos] := true;
+end;
+
+function TWebUISynthStudioMixJob.RenderProgress(
+  const Progress: TSynthRenderProgress): boolean;
+begin
+  ReportProgress(-1, 0, 0, 'Rendering ' + Progress.TrackName);
+  Result := not CancelRequested;
+end;
+
+destructor TWebUISynthStudioMixJob.Destroy;
+begin
+  FStems.Free;
+  inherited Destroy;
+end;
+
+function TWebUISynthStudioMixJob.MixedStem(TrackPos: integer;
+  out Stem: TSynthTrackStem): boolean;
+var
+  Options: TSynthRenderOptions;
+begin
+  Result := false;
+  if FIsMuted[TrackPos] then exit;
+  Result := FStems.KeptStem(TrackPos, Stem);
+  if Result then exit;
+  // Not kept and not to be rendered here: the mix stops (MixKept answers false).
+  if not FMayRender then Abort;
+  // Rendered one at a time and kept (stems.py streamed fetch).
+  FStems.MakeRoomForMissing;
+  Options := SynthDefaultRenderOptions;
+  Options.OnProgress := @RenderProgress;
+  Stem := SynthRenderTrackStem(FScore, TrackPos, Options);
+  FStems.StemRendered(TrackPos, Stem);
+  Result := true;
+end;
+
+function TWebUISynthStudioMixJob.MixKept(): boolean;
+var
+  Render: TSynthRender;
+begin
+  try
+    Render := SynthMixTrackStems(FScore, SynthDefaultRenderOptions, @MixedStem, FWhole);
+  except
+    on EAbort do exit(false);
+  end;
+  try
+    WriteListeningWav(FOutputs.TempFileName(csWebUISynthRenderKind, FOutputId,
+      FExtension), Render.Channels);
+  except
+    DeleteFile(FOutputs.TempFileName(csWebUISynthRenderKind, FOutputId, FExtension));
+    raise;
+  end;
+  if not FOutputs.PublishItemFile(csWebUISynthRenderKind, FOutputId, FExtension) then
+    raise Refused(500, 'mix_not_saved', 'The listening mix could not be written' +
+      ' beside the render (it may have been deleted). Press play again.');
+  Result := true;
+end;
+
+procedure TWebUISynthStudioMixJob.Execute();
+begin
+  FMayRender := true;
+  ReportProgress(-1, 0, 0, 'Mixing the tracks that play');
+  MixKept();
 end;
 
 { TWebUISynthStudioFeature }
@@ -1311,6 +1506,8 @@ begin
   FSessionJobs := TWebUIHeldJobs.Create;
   FRenderIds := TStringList.Create;
   FJobSessions := TStringList.Create;
+  FStems := TSynthStemCache.Create(csSynthStemCacheBytes);
+  FMixing := TStringList.Create;
 end;
 
 destructor TWebUISynthStudioFeature.Destroy;
@@ -1319,6 +1516,8 @@ begin
   FSessionJobs.Free;
   FRenderIds.Free;
   FJobSessions.Free;
+  FStems.Free;
+  FMixing.Free;
   FRenderLock.Free;
   inherited Destroy;
 end;
@@ -1375,15 +1574,16 @@ end;
 // True when Info has every field a cached render's answer copies.
 function IsRenderInfo(Info: TJSONData): boolean;
 const
-  csNumberFields: array[0..6] of string = ('seconds', 'samples', 'render_seconds',
-    'pass_samples', 'bar_samples', 'first_sample', 'channels');
+  csNumberFields: array[0..8] of string = ('seconds', 'samples', 'render_seconds',
+    'pass_samples', 'bar_samples', 'first_sample', 'channels', 'mix_gain', 'meter_seconds');
 var
   Name: string;
   Loudness: TJSONData;
 begin
   Result := false;
   if not (Info is TJSONObject) or
-    not (TJSONObject(Info).Find('warnings') is TJSONArray) then exit;
+    not (TJSONObject(Info).Find('warnings') is TJSONArray) or
+    not (TJSONObject(Info).Find('meters') is TJSONObject) then exit;
   // Null for a silent render.
   Loudness := TJSONObject(Info).Find('loudness_lufs');
   if not ((Loudness is TJSONNumber) or (Loudness is TJSONNull)) then exit;
@@ -1456,24 +1656,26 @@ begin
 end;
 
 function TWebUISynthStudioFeature.SectionURL(Item: TJSONObject;
-  SectionPos: integer; FirstSample, SampleCount: Int64): string;
+  SectionPos: integer; FirstSample, SampleCount: Int64; const Source: string): string;
 var
-  Id, Extension, Source: string;
+  Id, Extension, SourceName: string;
   Info: TJSONObject;
   ChannelCount, FrameBytes: integer;
 begin
   Id := Item.Get('id', '');
   Info := Item.Objects['info'];
-  Extension := Format('s%d.%s', [SectionPos + 1, csListenExtension]);
+  // <id>.s2.listen.wav, or <id>.m<tag>.s2.listen.wav of a listening mix.
+  Extension := StringReplace(Source, csListenExtension, Format('s%d.%s',
+    [SectionPos + 1, csListenExtension]), []);
   Result := csWebUIFilesURL + csWebUISynthRenderKind + '/' + Id + '.' + Extension;
   if FileExists(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Extension)) then
     exit;
   // app._slice_wav: frames FirstSample .. + SampleCount of the listening WAV, bit-exact.
   ChannelCount := EnsureRange(Info.Get('channels', 2), 1, 2);
   FrameBytes := 2 * ChannelCount;
-  Source := FOutputs.ItemFileName(csWebUISynthRenderKind, Id, csListenExtension);
+  SourceName := FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Source);
   try
-    CutSection(Source, FOutputs.TempFileName(csWebUISynthRenderKind, Id, Extension),
+    CutSection(SourceName, FOutputs.TempFileName(csWebUISynthRenderKind, Id, Extension),
       ChannelCount, FrameBytes, FirstSample - Info.Get('first_sample', int64(0)),
       SampleCount);
   except
@@ -1490,36 +1692,144 @@ begin
 end;
 
 
+function TWebUISynthStudioFeature.MutedMixJob(Item: TJSONObject;
+  const Score: TSynthScore; const Text: string; const Muted: TStringArray;
+  const Listening: string; out Pending: TWebUISynthStudioMixJob;
+  out IsBeingMixed: boolean): TWebUIJob;
+var
+  Id, MixKey: string;
+  Info: TJSONObject;
+  Whole: TSynthMixFacts;
+begin
+  Result := nil;
+  Pending := nil;
+  IsBeingMixed := false;
+  Id := Item.Get('id', '');
+  if FileExists(FOutputs.ItemFileName(csWebUISynthRenderKind, Id, Listening)) then exit;
+  MixKey := Id + '.' + Listening;
+  IsBeingMixed := FMixing.IndexOf(MixKey) >= 0;
+  if IsBeingMixed then exit;
+  Result := FKeyJobs.Active(MixKey, true);
+  if Result <> nil then exit;
+  Info := Item.Objects['info'];
+  Whole.Gain := Info.Get('mix_gain', 1.0);
+  Whole.SampleCount := Info.Get('samples', int64(0));
+  Pending := TWebUISynthStudioMixJob.Create(FOutputs, FStems, Id, Listening, Score,
+    TrackKeysOf(Text, Score), Muted, Whole);
+  FMixing.Add(MixKey);
+end;
+
+procedure TWebUISynthStudioFeature.MakeMutedMix(Pending: TWebUISynthStudioMixJob;
+  out MixSeconds: double);
+var
+  StartTick: QWord;
+  IsMixed: boolean;
+  MixKey: string;
+begin
+  MixKey := Pending.OutputId + '.' + Pending.Extension;
+  StartTick := GetTickCount64;
+  try
+    IsMixed := Pending.MixKept();
+  except
+    FRenderLock.Enter;
+    try
+      FMixing.Delete(FMixing.IndexOf(MixKey));
+    finally
+      FRenderLock.Leave;
+    end;
+    Pending.Release();
+    raise;
+  end;
+  MixSeconds := -1;
+  if IsMixed then MixSeconds := (GetTickCount64 - StartTick) / 1000;
+  FRenderLock.Enter;
+  try
+    FMixing.Delete(FMixing.IndexOf(MixKey));
+    // A stem is no longer kept: the mix renders it on the compute lane.
+    if not IsMixed then FKeyJobs.Add(MixKey, Handler.JobSystem.SubmitHeld(Pending));
+  finally
+    FRenderLock.Leave;
+  end;
+  if IsMixed then Pending.Release();
+end;
+
 function TWebUISynthStudioFeature.Render(RequestObject: TJSONObject): TJSONObject;
 var
-  SessionId, Text, Key, SectionName, Names: string;
-  Version, Number, SectionPos, FoundPos: integer;
+  SessionId, Text, Key, SectionName, Names, Listening, Joined: string;
+  Version, Number, SectionPos, FoundPos, TrackPos, NamePos: integer;
   Score: TSynthScore;
-  Problems: TJSONArray;
+  Problems, MutedJSON: TJSONArray;
   Node: TJSONData;
   IsSectionGiven: boolean;
-  Item, Info, Settings, Section: TJSONObject;
+  Item, Info, Settings, Section, Timing: TJSONObject;
   Job: TWebUIJob;
   FirstSample, SampleCount: Int64;
+  Asked: TStringList;
+  Muted: TStringArray;
+  MixSeconds: double;
+  Pending: TWebUISynthStudioMixJob;
+  IsBeingMixed: boolean;
 begin
   SessionId := RequiredTextOf(RequestObject, 'session');
   Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
   SectionName := TextOf(RequestObject, 'section', IsSectionGiven);
-  Node := FindRequestValue(RequestObject, 'mute');
-  if (Node <> nil) and not ((Node is TJSONArray) and (Node.Count = 0)) then
-    raise Refused(400, 'mute_not_available', 'Muting tracks is not available' +
-      ' yet. Send "mute": [] or leave it out.');
-  Node := FindRequestValue(RequestObject, 'narration');
-  if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
-    raise Refused(400, 'narration_not_available', 'Playing under narration is' +
-      ' not available. Send "narration": false or leave it out.');
-  if FindRequestValue(RequestObject, 'variation') <> nil then
-    raise Refused(400, 'variation_not_available', 'Variations are not available' +
-      ' yet. Send "variation": null or leave it out.');
-  Text := FSessions.RenderSource(SessionId, Version, Number);
-  if not SynthStudioCheckScore(Text, Score, Problems) then
-    raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
-      ' them before playing it.', [Number]), Problems);
+  Asked := TStringList.Create;
+  try
+    Node := FindRequestValue(RequestObject, 'mute');
+    if Node <> nil then
+    begin
+      if not (Node is TJSONArray) then Node := nil
+      else
+        for NamePos := 0 to Node.Count - 1 do
+          if Node.Items[NamePos].JSONType = jtString then
+            Asked.Add(Node.Items[NamePos].AsString)
+          else Node := nil;
+      if Node = nil then
+        raise Refused(400, 'mute_invalid', 'Send "mute" as a list of track names,' +
+          ' such as ["kick"].');
+    end;
+    Node := FindRequestValue(RequestObject, 'narration');
+    if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
+      raise Refused(400, 'narration_not_available', 'Playing under narration is' +
+        ' not available. Send "narration": false or leave it out.');
+    if FindRequestValue(RequestObject, 'variation') <> nil then
+      raise Refused(400, 'variation_not_available', 'Variations are not available' +
+        ' yet. Send "variation": null or leave it out.');
+    Text := FSessions.RenderSource(SessionId, Version, Number);
+    if not SynthStudioCheckScore(Text, Score, Problems) then
+      raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
+        ' them before playing it.', [Number]), Problems);
+    // app.render: names that are not tracks are ignored; each once, sorted.
+    Muted := nil;
+    for TrackPos := 0 to High(Score.Tracks) do
+      if Asked.IndexOf(Score.Tracks[TrackPos].Name) >= 0 then
+        Muted := Concat(Muted, [Score.Tracks[TrackPos].Name]);
+  finally
+    Asked.Free;
+  end;
+  Asked := TStringList.Create;
+  try
+    Asked.UseLocale := false;
+    Asked.CaseSensitive := true;
+    Asked.AddStrings(Muted);
+    Asked.Sort;
+    for NamePos := 0 to Asked.Count - 1 do Muted[NamePos] := Asked[NamePos];
+  finally
+    Asked.Free;
+  end;
+  Listening := csListenExtension;
+  if Length(Muted) > 0 then
+  begin
+    // app.mute_tag: <id>.m<10 hex digits of the names>.listen.wav.
+    Joined := '';
+    for NamePos := 0 to High(Muted) do
+    begin
+      if NamePos > 0 then Joined := Joined + ',';
+      Joined := Joined + Muted[NamePos];
+    end;
+    Listening := 'm' + Copy(LowerCase(SHA1Print(SHA1String(Joined))), 1, 10) + '.' +
+      csListenExtension;
+  end;
   Key := SynthStudioRenderKey(Text);
   FoundPos := -1;
   if IsSectionGiven then
@@ -1536,14 +1846,31 @@ begin
         ' "%s" (sections: %s). Pick one of them.', [Number, WebUIOneLineStart(
         SectionName, csSynthStudioQuotedBytes), WebUIOneLineStart(Names, 400)]));
   end;
+  MutedJSON := TJSONArray.Create();
+  for NamePos := 0 to High(Muted) do MutedJSON.Add(Muted[NamePos]);
   Result := TJSONObject.Create(['version', Number, 'variation', TJSONNull.Create(),
-    'key', Key, 'muted', TJSONArray.Create(), 'narration', false]);
+    'key', Key, 'muted', MutedJSON, 'narration', false]);
+  MixSeconds := -1;
   try
+   repeat
+    Pending := nil;
+    IsBeingMixed := false;
     FRenderLock.Enter;
     try
       FKeyJobs.ReleaseFinished(@KeyJobReleased);
       FSessionJobs.ReleaseFinished(nil);
       Item := FindRender(Key);
+      Job := nil;
+      if (Item <> nil) and (Length(Muted) > 0) then
+      begin
+        try
+          Job := MutedMixJob(Item, Score, Text, Muted, Listening, Pending, IsBeingMixed);
+        except
+          Item.Free;
+          raise;
+        end;
+        if (Job <> nil) or (Pending <> nil) or IsBeingMixed then FreeAndNil(Item);
+      end;
       if Item <> nil then
       begin
         // Result owns it from here, so an exception below leaks nothing.
@@ -1551,7 +1878,8 @@ begin
         LeaveOlderRender(SessionId, nil);
         Info := Item.Objects['info'];
         Result.Add('cached', true);
-        Result.Add('url', Item.Get('listen_url', ''));
+        Result.Add('url', csWebUIFilesURL + csWebUISynthRenderKind + '/' +
+          Item.Get('id', '') + '.' + Listening);
         Result.Add('seconds', Info.Find('seconds').Clone);
         Result.Add('samples', Info.Find('samples').Clone);
         Result.Add('loop', Info.Get('loop', true));
@@ -1561,9 +1889,19 @@ begin
         Result.Add('pass_samples', Info.Find('pass_samples').Clone);
         Result.Add('bar_samples', Info.Find('bar_samples').Clone);
         Result.Add('loudness', Info.Find('loudness_lufs').Clone);
+        Result.Add('mix_gain', Info.Find('mix_gain').Clone);
+        Result.Add('meter_seconds', Info.Find('meter_seconds').Clone);
+        Result.Add('meters', Info.Find('meters').Clone);
         if Info.Find('check') <> nil then Result.Add('check', Info.Find('check').Clone)
         else Result.Add('check', TJSONNull.Create());
         Result.Add('facts_pending', false);
+        if MixSeconds >= 0 then
+        begin
+          // Made now from kept stems: app.render's timing of a listening mix.
+          Timing := TJSONObject.Create(['listening_mix', SynthNumberJSON(RoundTo(
+            MixSeconds, -3)), 'total', SynthNumberJSON(RoundTo(MixSeconds, -3))]);
+          Result.Add('timing', Timing);
+        end;
         if FoundPos >= 0 then
         begin
           FirstSample := Int64(Score.Sections[FoundPos].FirstBar) * Score.Bar;
@@ -1572,7 +1910,8 @@ begin
               int64(0)) - FirstSample
           else SampleCount := Int64(Score.Sections[FoundPos].Bars) * Score.Bar;
           Result.Delete('url');
-          Result.Add('url', SectionURL(Item, FoundPos, FirstSample, SampleCount));
+          Result.Add('url', SectionURL(Item, FoundPos, FirstSample, SampleCount,
+            Listening));
           Section := TJSONObject.Create(['name', SectionName]);
           Section.Add('start', SynthNumberJSON(FirstSample / csSynthRate));
           Section.Add('seconds', SynthNumberJSON(SampleCount / csSynthRate));
@@ -1582,26 +1921,38 @@ begin
         Result.Add('job', TJSONNull.Create());
         exit;
       end;
+      // A listening mix to make (or made by another request) outside the lock: then asked again.
+      if (Pending <> nil) or IsBeingMixed then continue;
       Result.Add('cached', false);
       if FoundPos >= 0 then
         Result.Add('section', TJSONObject.Create(['name', SectionName]))
       else Result.Add('section', TJSONNull.Create());
-      Job := FKeyJobs.Active(Key, true);
-      LeaveOlderRender(SessionId, Job);
       if Job = nil then
       begin
-        Settings := TJSONObject.Create(['mode', 'score', 'title', Score.Title,
-          'seed', Score.Seed, 'check', true, 'session', SessionId,
-          'version', Number, 'render_key', Key]);
-        Job := Handler.JobSystem.SubmitHeld(TWebUISynthStudioRenderJob.Create(
-          FOutputs, Settings, Score, Text, Handler.Options.TestStepDelayMs));
-        FKeyJobs.Add(Key, Job);
-      end;
+        Job := FKeyJobs.Active(Key, true);
+        LeaveOlderRender(SessionId, Job);
+        if Job = nil then
+        begin
+          Settings := TJSONObject.Create(['mode', 'score', 'title', Score.Title,
+            'seed', Score.Seed, 'check', true, 'session', SessionId,
+            'version', Number, 'render_key', Key]);
+          Job := Handler.JobSystem.SubmitHeld(TWebUISynthStudioRenderJob.Create(
+            FOutputs, Settings, Score, Text, Handler.Options.TestStepDelayMs,
+            FStems, TrackKeysOf(Text, Score)));
+          FKeyJobs.Add(Key, Job);
+        end;
+      end
+      else LeaveOlderRender(SessionId, Job);
       JoinRender(SessionId, Job);
       Result.Add('job', Handler.JobSystem.Jobs.SnapshotJSON(Job.Id));
+      exit;
     finally
       FRenderLock.Leave;
+      // After the lock: the mix (Pending), or a short wait for another request's.
+      if Pending <> nil then MakeMutedMix(Pending, MixSeconds)
+      else if IsBeingMixed then Sleep(20);
     end;
+   until false;
   except
     Result.Free;
     raise;

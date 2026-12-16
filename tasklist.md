@@ -7912,7 +7912,7 @@ Rules that shape the port:
       `versions.js` batches menu, `V` key, `state.variation` (already
       passed to `api.render`, sent only when set). S18: the disk row of
       the versions menu (removed from `versions.js`).
-- [ ] S12. Fast re-render, mute/solo, meters (`stems.py` 322). Engine: a
+- [x] S12. Fast re-render, mute/solo, meters (`stems.py` 322). Engine: a
       public mix of kept tracks (`mix_track_stems`, the private finish
       of the piece exposed) and track power per 50 ms. Server: a key per
       track from what it depends on, a capped cache, a volume-only
@@ -7920,6 +7920,44 @@ Rules that shape the port:
       mute/solo and meters switched on. Check: a remix of kept tracks
       equals the full render bit for bit on all templates; an edit
       renders only its track.
+      Done (2026-12-16): engine `neuralsynthrender` options `OnKeptStem` (asked for every track
+      before any renders; a stem given is mixed, not rendered, also on several threads) and
+      `OnStemRendered`; `SynthMixTrackStems` (a listening mix at a whole piece's `TSynthMixFacts`,
+      cut with the one-shot fades); `FinishRender` is the finish both share. New unit
+      `neural/neuralsynthstems.pas` (stems.py): `SynthTrackKeys` (shared fields, the track's spec and
+      name, the hit inputs of the tracks it ducks under, the stem version, the build stamp; a level key
+      without `volume`), `TSynthStemCache` (768 MB, least recently used out, kept keys of the score being
+      made), `TSynthScoreStems` (one score's stems in the cache: the render hooks, meter powers, the
+      names rendered and scaled; the server and the test share it), `SynthKeptStemAtVolume`,
+      `SynthStemFramePower`, `SynthMeterLevels`. A stem carries its layout's `Before` and `Offset`. Server: the render task
+      mixes kept stems and renders the rest; `info` and the cached answer gain `mix_gain`,
+      `meter_seconds`, `meters` (`info` also `stems_rendered`, `stems_scaled`); `mute` is read (400
+      `mute_invalid` when not a list of texts); a muted listening mix `<id>.m<tag>.listen.wav` is made on
+      the HTTP thread from kept stems outside the render lock (its key in `FMixing` first, so a second
+      request waits for it; `timing.listening_mix`), else by `TWebUISynthStudioMixJob` on the lane;
+      render version 2. The page's status after a followed render reads `stems_rendered` /
+      `stems_scaled` from the output's `info`. Page: meter span and M / S in `tracks.js` rows, the row grid's two columns,
+      the M / S keys and their `?` line. Checks: `tests/TestNeuralSynthStems.pas` (the mix of kept stems
+      equals the render bit for bit on the 17 templates at bar 1; a pluck edit renders only the pluck, a
+      kick edit the kick and the bass ducking under it, both equal to a full render bit for bit; a
+      volume-only edit renders nothing, scaled stem's mix equal to a full render (largest difference 0
+      on this score; tolerance 1e-6 of the peak); without the kick plus the kick alone is the piece within
+      7e-8 of the peak); selftest +4 checks (meters, a muted mix from kept stems, again from the file,
+      the lane mix after the stems are dropped); browser at 1280 x 900 (meters move, mute 1.8 s for the 48 s
+      momentum as a listening mix, S key solos, no "job", no console errors).
+      Decisions: stems kept in memory as Double like the original's float64; the remix bit for bit
+      holds because tracks are summed in score order into the same zeroed canvas; the original says its
+      mix differs from `render_music_score` by float order, this port renders every track on its own
+      canvas already. A listening mix made on the HTTP thread (1.5 to 1.8 s for a 48 s piece, the
+      master filter's FFT) runs outside the render lock, not as a lane task, so a kept-stems mute
+      stays an answer at once. Every studio render still runs the check (kept stems make the
+      re-render cheap; the check's measuring stays, S8: about 5 s of skyline's 30 s).
+      For S13: the check runs inside every render task through `SynthCheckScore`, which passes
+      `OnKeptStem` on, so a re-render of one track still measures every stem; asking for the check
+      apart would let a fast re-render skip it (`Settings.check` of the render task). Save while
+      tracks are muted gives the whole render with every track (`url`), as the original: its
+      `exports.py` and `exports.js` read no mute (checked at d809763); S14 keeps that or says otherwise. `stems.py` `FAST_FFT` and `THREADS` are not ported (the engine has its own FFT
+      lengths and thread count).
 - [ ] S13. Check panel with Apply and the spectrogram (`checks.py` 194,
       about 250 lines of `check.py`). Engine: the advice as edit
       operations, spectrogram frames. Server: checks kept per version,
@@ -7943,6 +7981,8 @@ Rules that shape the port:
       four kinds, rendered and checked as tasks in the lane, cards, keep,
       more like this. Two agents: operators, then batches and page.
 - [ ] S18. Disk clean-up for sessions (`cleanup.py` 197).
+      From S12: muted listening mixes `<id>.m<tag>.listen.wav` (and their section cuts) pile up beside
+      each render, one per mute set tried; the clean-up removes them.
 - [ ] S19. Command-line parity: `Synth check --compare`, the check of a
       WAV file, the spectrogram as a PNG.
 

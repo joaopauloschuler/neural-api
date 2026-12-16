@@ -5912,6 +5912,7 @@ function RunWebUISelfTest(): integer;
     Versions: TJSONArray;
     ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
     IsDone, IsRight: boolean;
+    StudioFeature: TWebUISynthStudioFeature;
 
     // A JSON string of Text.
     function Quoted(const Text: string): string;
@@ -6007,8 +6008,8 @@ function RunWebUISelfTest(): integer;
     SessionStore := TWebUISynthSessionStore.Create(SessionsDir);
     Answer := nil;
     try
-      Server.Handler.AddFeature(TWebUISynthStudioFeature.Create(SessionStore,
-        Server.Store));
+      StudioFeature := TWebUISynthStudioFeature.Create(SessionStore, Server.Store);
+      Server.Handler.AddFeature(StudioFeature);
       Server.Handler.AddFeature(TWebUIDebugFeature.Create);
       Server.Start(csWebUISynthRenderKind);
       Reply := Get('info');
@@ -6166,16 +6167,16 @@ function RunWebUISelfTest(): integer;
       Check(IsRight and (Server.Code = 404), 'studio: GET of a POST address is' +
         ' 405, an unknown address 404');
       ErrorCodes := Server.Refusal(csStudio + 'render', '{"session": "' + Id +
-        '", "mute": ["kick"]}') + ', ' + Server.Refusal(csStudio + 'render',
+        '", "mute": "kick"}') + ', ' + Server.Refusal(csStudio + 'render',
         '{"session": "' + Id + '", "narration": true}') + ', ' +
         Server.Refusal(csStudio + 'render', '{"session": "' + Id +
         '", "variation": "b0001/a"}') + ', ' + Server.Refusal(csStudio + 'render',
         '{"session": "' + Id + '", "section": "c"}') + ', ' +
         Server.Refusal(csStudio + 'render', '{"session": "' + Id + '", "version": 7}');
-      Check(ErrorCodes = '400 mute_not_available, 400 narration_not_available,' +
+      Check(ErrorCodes = '400 mute_invalid, 400 narration_not_available,' +
         ' 400 variation_not_available, 400 section_unknown, 404 version_unknown',
-        'studio: render refuses mute, narration, a variation, an unknown' +
-        ' section and an unknown version: ' + ErrorCodes);
+        'studio: render refuses a mute that is not a list, narration, a variation,' +
+        ' an unknown section and an unknown version: ' + ErrorCodes);
       // Render v1: a task, then the same request answers from the cache.
       Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
       JobId := -1;
@@ -6199,6 +6200,34 @@ function RunWebUISelfTest(): integer;
         (Reply.Find('check') is TJSONObject),
         'studio: render of the unchanged v1 again answers from the cache with no' +
         ' new task (its WAV and check report)');
+      // Task S12: the meters and the mix gain; a mute mixes the kept stems now, with no task.
+      IsRight := (Reply <> nil) and (Reply.Find('mix_gain') is TJSONNumber) and
+        (Reply.Find('meters') is TJSONObject) and
+        (Reply.Objects['meters'].Find('kick') is TJSONArray) and
+        (Reply.Objects['meters'].Arrays['kick'].Count = (Reply.Get('samples', 0) + 2399) div 2400) and
+        (Abs(Reply.Get('meter_seconds', 0.0) - 0.05) < 1e-12);
+      Check(IsRight, 'studio: a render answers mix_gain and per-track meters every 50 ms');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1, "mute":' +
+        ' ["kick", "nope"]}');
+      IsRight := (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('job').JSONType = jtNull) and (Reply.Find('timing') is TJSONObject) and
+        (Reply.Find('muted') is TJSONArray) and (Reply.Arrays['muted'].AsJSON = '["kick"]') and
+        (Pos('.m', Reply.Get('url', '')) > 0) and (Reply.Get('url', '') <> Url);
+      if IsRight then
+      begin
+        Body := Server.Call('GET', Reply.Get('url', ''), '');
+        // The only track muted: the listening mix is the piece's length in silence.
+        IsRight := (Copy(Body, 1, 4) = 'RIFF') and (Length(Body) = 44 + 4 *
+          Reply.Get('samples', 0)) and (Body = Copy(Body, 1, 44) + StringOfChar(#0,
+          Length(Body) - 44));
+      end;
+      Check(IsRight, 'studio: render with mute ["kick", "nope"] mixes the kept stems' +
+        ' at once (no task; unknown names left out): silence of the piece''s length');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1, "mute":' +
+        ' ["kick"]}');
+      Check((Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('timing') = nil) and (Pos('.m', Reply.Get('url', '')) > 0),
+        'studio: the same mute again answers the listening mix already made');
       Reindented := StringReplace(StringReplace(csStudioScore, ', ', ','#10'    ',
         [rfReplaceAll]), '{"key"', '{'#10'  "key"', []);
       Reply := Post('text', '{"session": "' + Id + '", "version": 1, "text": ' +
@@ -6401,6 +6430,41 @@ function RunWebUISelfTest(): integer;
         ' edit_refused, 400 ops_invalid', 'studio: edit refuses a path with nothing' +
         ' there, ops that are not a list or an empty list, an unknown instrument,' +
         ' 1001 ops: ' + ErrorCodes);
+      // Task S12: a muted mix whose stems are no longer kept is a task on the lane that
+      // renders them; its WAV equals the mix made at once from kept stems.
+      Reply := Post('load', '{"text": ' + Quoted(StringReplace(csStudioScore, '}}}',
+        '}, "kick2": {"instrument": "kick", "steps": "..x. ..x. ..x. ..x."}}}', [])) + '}');
+      Session := SessionOf(Reply);
+      SecondId := '';
+      if Session <> nil then SecondId := Session.Get('id', '');
+      Reply := Post('render', '{"session": "' + SecondId + '"}');
+      JobId := RenderJobId(Reply);
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('render', '{"session": "' + SecondId + '", "mute": ["kick2"]}');
+      IsRight := IsDone and (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('timing') is TJSONObject) and (Reply.Find('output') is TJSONObject);
+      Url := '';
+      Body := '';
+      if IsRight then
+      begin
+        Url := Reply.Get('url', '');
+        Body := Server.Call('GET', Url, '');
+        // The mix file away and every stem dropped, as after a restart.
+        IsRight := DeleteFile(ExtractFilePath(Server.Store.ItemFileName(
+          csWebUISynthRenderKind, Reply.Objects['output'].Get('id', ''), 'wav')) +
+          Copy(Url, LastDelimiter('/', Url) + 1, MaxInt));
+        StudioFeature.Stems.MakeRoom(StudioFeature.Stems.Budget, nil);
+      end;
+      Reply := Post('render', '{"session": "' + SecondId + '", "mute": ["kick2"]}');
+      JobId := RenderJobId(Reply);
+      IsDone := IsRight and (JobId > 0) and not Reply.Get('cached', true) and
+        Server.WaitJob(JobId, 'done', 120000);
+      Reply := Post('render', '{"session": "' + SecondId + '", "mute": ["kick2"]}');
+      Check(IsDone and (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Get('url', '') = Url) and (Copy(Body, 1, 4) = 'RIFF') and
+        (Server.Call('GET', Url, '') = Body), 'studio: with the stems gone a muted' +
+        ' render is a task that renders them; its listening mix equals the one' +
+        ' made from kept stems');
     finally
       FreeAndNil(Answer);
       Server.Free;

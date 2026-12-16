@@ -68,6 +68,8 @@ type
     // numbers (Info filled); writes nothing by default.
     procedure ScoreWritten(const Channels: TSynthChannels;
       const Render: TSynthRender; Info: TJSONObject); virtual;
+    // Called on the lane before a score renders, to add hooks to Options; adds none by default.
+    procedure PrepareScoreOptions(var Options: TSynthRenderOptions); virtual;
     property Score: TSynthScore read FScore;
   public
     // A score job: Score as read from ScoreText (Settings: mode, title, seed,
@@ -196,6 +198,7 @@ begin
       Options.HasBars := true;
     end;
     Options.OnProgress := @RenderProgress;
+    PrepareScoreOptions(Options);
     Checked := nil;
     try
       // The check measures the same render (one render, then a few seconds of measuring).
@@ -240,6 +243,10 @@ end;
 
 procedure TWebUISynthJob.ScoreWritten(const Channels: TSynthChannels;
   const Render: TSynthRender; Info: TJSONObject);
+begin
+end;
+
+procedure TWebUISynthJob.PrepareScoreOptions(var Options: TSynthRenderOptions);
 begin
 end;
 

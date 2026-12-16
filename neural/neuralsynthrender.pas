@@ -94,11 +94,33 @@ type
   // Coded by Claude (AI).
   TSynthTrackStemEvent = procedure(TrackPos: integer; const Channels: TSynthChannels; FirstPos, SampleCount: Int64) of object;
 
+  { Track Name played alone (render.py TrackStem): Channels on the piece's canvas (the
+    loop; or Before samples of room, the piece or the bars, the tail), before the master
+    filter and the level; Offset: the piece sample of the first bar rendered (0 for the whole
+    piece); Skipped: its notes left out. }
+  // Coded by Claude (AI).
+  TSynthTrackStem = record
+    Name: string;
+    Channels: TSynthChannels;
+    Before, Offset: Int64;
+    Skipped: TSynthSkippedNotes;
+  end;
+
+  { Track TrackPos's stem from elsewhere (made with the same score, layout and bars), on the
+    calling thread: True with Stem; False when there is none (OnKeptStem) or to leave it out of a mix. }
+  // Coded by Claude (AI).
+  TSynthStemSourceEvent = function(TrackPos: integer; out Stem: TSynthTrackStem): boolean of object;
+  // A track rendered now, on the calling thread in score order, before it is summed.
+  // Coded by Claude (AI).
+  TSynthStemRenderedEvent = procedure(TrackPos: integer; const Stem: TSynthTrackStem) of object;
+
   { HasBars: only Bars (SynthParseBarRange). ThreadCount: tracks rendered at once, each
     thread taking the next track; at most ThreadCount tracks past the last one summed are
     held (a program needs cthreads on Unix for more than 1). OnTrackRendered: each track's sound on
-    the thread that rendered it (several at once: it must be thread-safe); OnTrackStem: then on the
-    calling thread, in score order, before the track is summed. }
+    the thread that rendered it (several at once: it must be thread-safe; a kept stem's on the
+    calling thread); OnTrackStem: then on the calling thread, in score order, before the track is
+    summed. OnKeptStem: asked for every track before any is rendered; a track it gives is mixed as
+    given, not rendered (the fast re-render). OnStemRendered: every track rendered now. }
   // Coded by Claude (AI).
   TSynthRenderOptions = record
     HasBars: boolean;
@@ -106,6 +128,8 @@ type
     ThreadCount: integer;
     OnProgress: TSynthRenderProgressEvent;
     OnTrackRendered, OnTrackStem: TSynthTrackStemEvent;
+    OnKeptStem: TSynthStemSourceEvent;
+    OnStemRendered: TSynthStemRenderedEvent;
   end;
 
   // The render was cancelled (OnProgress returned False).
@@ -129,15 +153,12 @@ type
     FirstSample: Int64;
   end;
 
-  { Track Name played alone (render.py TrackStem): Channels on the piece's canvas (the
-    loop; or Before samples of room, the piece or the bars, the tail), before the master
-    filter and the level; Skipped: its notes left out. }
+  { How a whole piece's mix was finished (render.py MixFacts): Gain set it to csSynthMusicLufs;
+    SampleCount: its length (a one-shot cut where its tails fall silent). }
   // Coded by Claude (AI).
-  TSynthTrackStem = record
-    Name: string;
-    Channels: TSynthChannels;
-    Before: Int64;
-    Skipped: TSynthSkippedNotes;
+  TSynthMixFacts = record
+    Gain: Double;
+    SampleCount: Int64;
   end;
 
 function SynthDefaultRenderOptions: TSynthRenderOptions;
@@ -146,6 +167,10 @@ function SynthRenderTrackStem(const Score: TSynthScore; TrackPos: integer; const
 { The score as audio, finished to csSynthMusicLufs. Raises ESynthRenderRefused, ESynthRenderCancelled
   or a track's own exception (the same class on any thread count); nothing is kept then. }
 function SynthRenderScore(const Score: TSynthScore; const Options: TSynthRenderOptions): TSynthRender;
+{ The stems Source gives (one at a time, in score order; False leaves a track out) summed, through
+  the master filter, set to Whole.Gain and cut at Whole.SampleCount: a listening mix (mix_track_stems). }
+function SynthMixTrackStems(const Score: TSynthScore; const Options: TSynthRenderOptions;
+  Source: TSynthStemSourceEvent; const Whole: TSynthMixFacts): TSynthRender;
 // '' when the renderer plays Score, else the sentence that refuses it (the 512 bars, the 600 s).
 function SynthRenderLimitProblem(const Score: TSynthScore): string;
 // One sentence per track and instrument whose notes leave the instrument's written range.
@@ -239,6 +264,8 @@ type
     Sounds: array of TSynthChannels;
     Skips: array of TSynthSkippedNotes;
     Finished: array of boolean;
+    // The tracks OnKeptStem gave (their Sounds and Skips set, Finished before any thread starts).
+    Kept: array of boolean;
     Failure: TObject;
     constructor Create(const AScore: TSynthScore; const AOptions: TSynthRenderOptions);
     destructor Destroy; override;
@@ -1509,6 +1536,7 @@ begin
     Job.Layout := MakeLayout(Score, Options.HasBars, Options.Bars);
     Result.Name := Score.Tracks[TrackPos].Name;
     Result.Before := Job.Layout.Before;
+    Result.Offset := Job.Layout.Offset;
     Result.Channels := RenderTrack(Job, TrackPos, Result.Skipped);
   finally
     Job.Free;
@@ -1754,13 +1782,32 @@ begin
   Result.EndBar := LastBar;
 end;
 
+// Channels cut (or padded with silence) to EndPos samples with 5 ms and 50 ms fades; in place.
+procedure CutWithFades(var Channels: TSynthChannels; EndPos: Int64);
+var
+  SamplePos, ChannelPos, FadeIn, FadeOut, OldCount: integer;
+  Ramp: TSynthSignal;
+begin
+  FadeIn := SynthSampleCount(0.005);
+  FadeOut := SynthSampleCount(0.05);
+  Ramp := SynthLinspace(0.0, 1.0, FadeIn);
+  for ChannelPos := 0 to 1 do
+  begin
+    OldCount := Length(Channels[ChannelPos]);
+    SetLength(Channels[ChannelPos], EndPos);
+    if EndPos > OldCount then FillChar(Channels[ChannelPos][OldCount], (EndPos - OldCount) * SizeOf(Double), 0);
+    for SamplePos := 0 to Min(FadeIn, EndPos) - 1 do
+      Channels[ChannelPos][SamplePos] := Channels[ChannelPos][SamplePos] * Ramp[SamplePos];
+    SynthLinearFadeOut(Channels[ChannelPos], FadeOut);
+  end;
+end;
+
 // A one-shot cut where its tail falls silent (at least to BarEnd), with 5 ms and 50 ms fades; in place.
 procedure CutOneShot(var Channels: TSynthChannels; BarEnd: Int64);
 var
   Loudest, Threshold: Double;
-  SampleCount, SamplePos, ChannelPos, FadeIn, FadeOut, LastAudible: integer;
+  SampleCount, SamplePos, LastAudible: integer;
   EndPos: Int64;
-  Ramp: TSynthSignal;
 begin
   SampleCount := Length(Channels[0]);
   Loudest := Max(SynthPeak(Channels[0]), SynthPeak(Channels[1]));
@@ -1775,21 +1822,13 @@ begin
     end;
   EndPos := Max(BarEnd, Int64(LastAudible + 1));
   EndPos := Min(Int64(SampleCount), EndPos + SynthSampleCount(0.05));
-  FadeIn := SynthSampleCount(0.005);
-  FadeOut := SynthSampleCount(0.05);
-  for ChannelPos := 0 to 1 do
-  begin
-    SetLength(Channels[ChannelPos], EndPos);
-    Ramp := SynthLinspace(0.0, 1.0, FadeIn);
-    for SamplePos := 0 to Min(FadeIn, EndPos) - 1 do
-      Channels[ChannelPos][SamplePos] := Channels[ChannelPos][SamplePos] * Ramp[SamplePos];
-    SynthLinearFadeOut(Channels[ChannelPos], FadeOut);
-  end;
+  CutWithFades(Channels, EndPos);
 end;
 
-// The master filter (high-pass and gentle low-pass, circular) and the cut of a one-shot.
+{ The master filter (high-pass and gentle low-pass, circular) and the cut of a one-shot: where its
+  tails fall silent, or at CutAt samples when CutAt >= 0 (render.py _cut: a listening mix). }
 procedure FinishPiece(var Fft: TSynthFFT; const Score: TSynthScore; const Layout: TCanvasLayout;
-  var Piece: TSynthChannels);
+  var Piece: TSynthChannels; CutAt: Int64);
 var
   ChannelPos, FirstPos, KeptCount: integer;
   Padded: TSynthSignal;
@@ -1821,7 +1860,8 @@ begin
     Padded := nil;
   end;
   SynthFFTRelease(Fft);
-  if not Layout.Wrap then CutOneShot(Piece, Layout.Length);
+  if Layout.Wrap then Exit;
+  if CutAt >= 0 then CutWithFades(Piece, CutAt) else CutOneShot(Piece, Layout.Length);
 end;
 
 function SynthScoreWarnings(const Score: TSynthScore): TStringArray;
@@ -1861,6 +1901,7 @@ begin
   repeat
     Job.Lock.Acquire;
     try
+      while (Job.NextTrack < Length(Job.Score.Tracks)) and Job.Kept[Job.NextTrack] do Inc(Job.NextTrack);
       if Job.Cancelled or (Job.NextTrack >= Length(Job.Score.Tracks)) then Exit;
       Waiting := Job.NextTrack >= Job.SummedCount + Job.Window;
       TrackPos := Job.NextTrack;
@@ -1898,6 +1939,104 @@ begin
       Exit;
     end;
   until False;
+end;
+
+// Asks OnKeptStem for every track: Job.Kept, and the stems it gave in Job.Sounds and Job.Skips (Finished).
+procedure TakeKeptStems(Job: TRenderJob);
+var
+  TrackPos, ChannelPos: integer;
+  Stem: TSynthTrackStem;
+  IsUsable: boolean;
+begin
+  SetLength(Job.Sounds, Length(Job.Score.Tracks));
+  SetLength(Job.Skips, Length(Job.Score.Tracks));
+  SetLength(Job.Finished, Length(Job.Score.Tracks));
+  SetLength(Job.Kept, Length(Job.Score.Tracks));
+  if not Assigned(Job.Options.OnKeptStem) then Exit;
+  for TrackPos := 0 to High(Job.Score.Tracks) do
+  begin
+    Stem := Default(TSynthTrackStem);
+    if not Job.Options.OnKeptStem(TrackPos, Stem) then Continue;
+    // A stem of another canvas (other bars, another score) is rendered again instead.
+    IsUsable := (Length(Stem.Channels) = 2) and (Stem.Before = Job.Layout.Before) and
+      (Stem.Offset = Job.Layout.Offset);
+    for ChannelPos := 0 to High(Stem.Channels) do
+      IsUsable := IsUsable and (Length(Stem.Channels[ChannelPos]) = Job.Layout.Size);
+    if not IsUsable then Continue;
+    Job.Kept[TrackPos] := True;
+    Job.Finished[TrackPos] := True;
+    Job.TrackFractions[TrackPos] := 1;
+    Job.Sounds[TrackPos] := Stem.Channels;
+    Job.Skips[TrackPos] := Stem.Skipped;
+  end;
+end;
+
+{ Track TrackPos's Sound into Piece and its notes left out into Skipped, after the hooks: OnStemRendered
+  (rendered now), OnTrackRendered (kept: the renderer did not call it), OnTrackStem. }
+procedure SumTrack(Job: TRenderJob; TrackPos: integer; const Sound: TSynthChannels;
+  const TrackSkipped: TSynthSkippedNotes; var Piece: TSynthChannels; var Skipped: TSynthSkippedNotes);
+var
+  Stem: TSynthTrackStem;
+begin
+  if Job.Kept[TrackPos] then
+  begin
+    if Assigned(Job.Options.OnTrackRendered) then
+      Job.Options.OnTrackRendered(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
+  end
+  else if Assigned(Job.Options.OnStemRendered) then
+  begin
+    Stem.Name := Job.Score.Tracks[TrackPos].Name;
+    Stem.Channels := Sound;
+    Stem.Before := Job.Layout.Before;
+    Stem.Offset := Job.Layout.Offset;
+    Stem.Skipped := TrackSkipped;
+    Job.Options.OnStemRendered(TrackPos, Stem);
+  end;
+  if Assigned(Job.Options.OnTrackStem) then
+    Job.Options.OnTrackStem(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
+  AddChannels(Piece, Sound);
+  AddSkipped(Skipped, TrackSkipped);
+end;
+
+{ Piece (its tracks summed) finished as the render's result: master filter, the cut of a one-shot,
+  the level. HasWhole: at Whole's gain and length (loudness not measured: NaN). }
+function FinishRender(Job: TRenderJob; var Piece: TSynthChannels; const Skipped: TSynthSkippedNotes;
+  HasWhole: boolean; const Whole: TSynthMixFacts): TSynthRender;
+var
+  Fft: TSynthFFT;
+  TrackPos: integer;
+  Level: Double;
+  CutAt: Int64;
+begin
+  Result := Default(TSynthRender);
+  Fft := Default(TSynthFFT);
+  try
+    TrackPos := Length(Job.Score.Tracks);
+    Job.Report(TrackPos, 0, True);
+    Result.Warnings := Concat(SynthSkippedWarnings(Job.Score, Skipped), SynthRangeWarnings(Job.Score));
+    if HasWhole then CutAt := Whole.SampleCount else CutAt := -1;
+    FinishPiece(Fft, Job.Score, Job.Layout, Piece, CutAt);
+    Job.Report(TrackPos, 0.5, True);
+    if HasWhole then
+    begin
+      Result.Gain := Whole.Gain;
+      Result.Loudness := NaN;
+    end
+    else
+    begin
+      Result.Gain := SynthMusicLevelGain(Fft, Piece, Level, True);
+      if IsInfinite(Level) then Result.Loudness := Level else Result.Loudness := Level + 20 * Log10(Result.Gain);
+    end;
+    SynthFFTRelease(Fft);
+    SynthFinishMusicInPlace(Piece, Result.Gain);
+    Result.Peak := Max(SynthPeak(Piece[0]), SynthPeak(Piece[1]));
+    Result.Facts := SynthScoreFacts(Job.Score);
+    if Job.Options.HasBars then Result.FirstSample := Job.Layout.Offset else Result.FirstSample := 0;
+    Job.Report(TrackPos, 1, True);
+    Result.Channels := Piece;
+  finally
+    SynthFFTRelease(Fft);
+  end;
 end;
 
 { Renders the job's tracks on ThreadCount threads (TTrackThread) and adds them to Piece in
@@ -1948,11 +2087,8 @@ begin
         end;
       until Ready;
       if Failed then Break;
-      if Assigned(Job.Options.OnTrackStem) then
-        Job.Options.OnTrackStem(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
-      AddChannels(Piece, Sound);
+      SumTrack(Job, TrackPos, Sound, Job.Skips[TrackPos], Piece, Skipped);
       Sound := nil;
-      AddSkipped(Skipped, Job.Skips[TrackPos]);
       Job.Lock.Acquire;
       Job.SummedCount := TrackPos + 1;
       Job.Lock.Release;
@@ -1986,51 +2122,75 @@ var
   Job: TRenderJob;
   Piece, Sound: TSynthChannels;
   Skipped, TrackSkipped: TSynthSkippedNotes;
-  Fft: TSynthFFT;
   ThreadCount, TrackPos: integer;
-  Level: Double;
-  Warnings: TStringArray;
 begin
   Result := Default(TSynthRender);
   CheckRenderable(Score, Options);
-  Fft := Default(TSynthFFT);
   Skipped := Default(TSynthSkippedNotes);
   Job := TRenderJob.Create(Score, Options);
   try
     Job.Layout := MakeLayout(Score, Options.HasBars, Options.Bars);
+    TakeKeptStems(Job);
     Piece := StereoZeros(Job.Layout.Size);
     ThreadCount := Max(1, Options.ThreadCount);
     if ThreadCount = 1 then
       for TrackPos := 0 to High(Score.Tracks) do
       begin
-        Sound := RenderTrack(Job, TrackPos, TrackSkipped);
-        if Assigned(Options.OnTrackRendered) then
-          Options.OnTrackRendered(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
-        if Assigned(Options.OnTrackStem) then Options.OnTrackStem(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
-        AddChannels(Piece, Sound);
+        if Job.Kept[TrackPos] then
+        begin
+          Sound := Job.Sounds[TrackPos];
+          TrackSkipped := Job.Skips[TrackPos];
+          Job.Sounds[TrackPos] := nil;
+        end
+        else
+        begin
+          Sound := RenderTrack(Job, TrackPos, TrackSkipped);
+          if Assigned(Options.OnTrackRendered) then
+            Options.OnTrackRendered(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
+        end;
+        SumTrack(Job, TrackPos, Sound, TrackSkipped, Piece, Skipped);
         Sound := nil;
-        AddSkipped(Skipped, TrackSkipped);
       end
     else
       RenderTracksOnThreads(Job, ThreadCount, Piece, Skipped);
-    TrackPos := Length(Score.Tracks);
-    Job.Report(TrackPos, 0, True);
-    Warnings := SynthSkippedWarnings(Score, Skipped);
-    Result.Warnings := Concat(Warnings, SynthRangeWarnings(Score));
-    FinishPiece(Fft, Score, Job.Layout, Piece);
-    Job.Report(TrackPos, 0.5, True);
-    Result.Gain := SynthMusicLevelGain(Fft, Piece, Level, True);
-    SynthFFTRelease(Fft);
-    if IsInfinite(Level) then Result.Loudness := Level else Result.Loudness := Level + 20 * Log10(Result.Gain);
-    SynthFinishMusicInPlace(Piece, Result.Gain);
-    Result.Peak := Max(SynthPeak(Piece[0]), SynthPeak(Piece[1]));
-    Result.Facts := SynthScoreFacts(Score);
-    if Options.HasBars then Result.FirstSample := Job.Layout.Offset else Result.FirstSample := 0;
-    Job.Report(TrackPos, 1, True);
-    Result.Channels := Piece;
+    Result := FinishRender(Job, Piece, Skipped, False, Default(TSynthMixFacts));
   finally
     Job.Free;
-    SynthFFTRelease(Fft);
+  end;
+end;
+
+function SynthMixTrackStems(const Score: TSynthScore; const Options: TSynthRenderOptions;
+  Source: TSynthStemSourceEvent; const Whole: TSynthMixFacts): TSynthRender;
+var
+  Job: TRenderJob;
+  Piece: TSynthChannels;
+  Skipped: TSynthSkippedNotes;
+  Stem: TSynthTrackStem;
+  TrackPos, ChannelPos: integer;
+begin
+  CheckRenderable(Score, Options);
+  Skipped := Default(TSynthSkippedNotes);
+  Job := TRenderJob.Create(Score, Options);
+  try
+    Job.Layout := MakeLayout(Score, Options.HasBars, Options.Bars);
+    Piece := StereoZeros(Job.Layout.Size);
+    for TrackPos := 0 to High(Score.Tracks) do
+    begin
+      Stem := Default(TSynthTrackStem);
+      if not Source(TrackPos, Stem) then Continue;
+      for ChannelPos := 0 to 1 do
+        if (Length(Stem.Channels) <> 2) or (Length(Stem.Channels[ChannelPos]) <> Job.Layout.Size) or
+          (Stem.Before <> Job.Layout.Before) or (Stem.Offset <> Job.Layout.Offset) then
+          raise ESynthRenderRefused.Create('mix: the stem of track ''' + Score.Tracks[TrackPos].Name +
+            ''' is not on this score''s canvas.');
+      AddChannels(Piece, Stem.Channels);
+      AddSkipped(Skipped, Stem.Skipped);
+      Stem := Default(TSynthTrackStem);
+      Job.Report(TrackPos, 1, True);
+    end;
+    Result := FinishRender(Job, Piece, Skipped, True, Whole);
+  finally
+    Job.Free;
   end;
 end;
 

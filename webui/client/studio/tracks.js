@@ -1,7 +1,6 @@
-// The track list: per track a volume bar and a pan knob (they edit the
-// score), the steps text edited in place with its problems shown under it, delete; [+ track] with
-// an instrument picker. Mute / solo and the level meters come with task S12 (their buttons and the
-// meter are left out of the rows; the code that drives them stays and finds none).
+// The track list: per track a level meter, mute / solo (what plays, not the score), a volume bar
+// and a pan knob (they edit the score), the steps text edited in place with its problems shown
+// under it, delete; [+ track] with an instrument picker.
 
 import { html } from "./dom.js";
 
@@ -67,7 +66,12 @@ export function showTracks() {
     const pan = typeof t.pan === "number" ? t.pan : 0;
     const chords = t.plays === "chords";
     row.replaceChildren(html`
+      <span class="meter" aria-hidden="true"><i></i></span>
       <span class="name">${t.name}<small>${t.instrument}</small></span>
+      <span class="ms">
+        <button class="mute" aria-pressed="${ctx.state.mute.has(t.name)}" aria-label="Mute ${t.name}" title="Mute: leave ${t.name} out of what plays (the score keeps it)">M</button>
+        <button class="solo" aria-pressed="${ctx.state.solo.has(t.name)}" aria-label="Solo ${t.name}" title="Solo: play only the soloed tracks (the score keeps them all)">S</button>
+      </span>
       <span class="vol${curve ? " curve" : ""}" role="slider" tabindex="${curve ? -1 : 0}" aria-label="Volume of ${t.name}"
         aria-valuemin="${VOLUME_LOW}" aria-valuemax="${VOLUME_HIGH}" aria-valuenow="${volume}" aria-valuetext="${curve ? "a volume curve" : dB(volume)}"
         aria-disabled="${curve ? "true" : null}" title="${curve ? "The volume changes over time (a curve): edit it in the score file" : `Volume ${dB(volume)}: drag, or arrow keys`}"><i></i><b>${curve ? "curve" : dB(volume)}</b></span>

@@ -320,13 +320,18 @@ async function refreshAudio() {
 // What a render took, in words: the tracks rendered again (the others' stems were kept), a
 // volume applied to a kept stem, the mix, a listening mix, the narration.
 function howMade(r) {
-  if (r.rendered) return `rendered in ${(r.render_seconds || 0).toFixed(1)} s`;
+  // A render that was followed: what it rendered and scaled is in its output's info.
+  const info = (r.rendered && r.output?.info) || {};
   const t = r.timing || {};
   const parts = [];
-  const tracks = Object.keys(t.tracks || {});
+  const tracks = r.rendered ? info.stems_rendered || [] : Object.keys(t.tracks || {});
   if (tracks.length) parts.push(tracks.length > 3 ? `${tracks.length} tracks rendered` : `${tracks.join(", ")} rendered`);
-  const scaled = Object.keys(t.scaled || {});
+  const scaled = r.rendered ? info.stems_scaled || [] : Object.keys(t.scaled || {});
   if (scaled.length) parts.push(`${scaled.join(", ")} at the new volume`);
+  if (r.rendered) {
+    if (!parts.length) parts.push("mixed");
+    return `${parts.join(" + ")} in ${(r.render_seconds || 0).toFixed(1)} s`;
+  }
   if (!r.cached) parts.push(tracks.length || scaled.length ? "remixed" : "mixed");
   if (t.listening_mix) parts.push("listening mix");
   if (t.narration) parts.push("under narration");
@@ -511,13 +516,23 @@ function setHelp(open) {
   if (open) $("shortcuts-close").focus();
 }
 
-// L: loop the section playing (again: the whole piece). True when the key was one of them.
-// M / S (mute / solo) come with task S12, V (variations) with S17.
+// L: loop the section playing (again: the whole piece); M / S: mute / solo the selected track.
+// True when the key was one of them. V (variations) comes with S17.
 function letterKey(key) {
   if (key === "l") {
     const section = state.loop ? null : sectionAt(state.time)?.name;
     setLoop(section);
     status(section ? `looping ${section} (L again: the whole piece)` : "playing the whole piece");
+    return true;
+  }
+  if (key === "m" || key === "s") {
+    const name = state.selected;
+    if (!name || !outline()?.tracks.some((t) => t.name === name)) return true;
+    const set = key === "m" ? state.mute : state.solo;
+    if (set.has(name)) set.delete(name);
+    else set.add(name);
+    showMuted();
+    refreshAudio();
     return true;
   }
   return false;

@@ -2703,7 +2703,7 @@ does not read. The outline of all 17 templates equals the original's
 
 | Request | Answer `result` |
 | --- | --- |
-| `GET info` | `{"default_preset": "momentum", "audition_gain_db": 12.0, "render_version": 1}` |
+| `GET info` | `{"default_preset": "momentum", "audition_gain_db": 12.0, "render_version": 2}` |
 | `GET patches` | The original's `/api/patches` (`patches.patch_catalog` with `inspector.studio_catalog`): `{"instruments": [{"name", "group", "kind", "plays", "words", "level", "octave" (null: no pitch), "settings": {NAME: {"default", "low", "high", "words", "choices"?, "unit": "Hz" \| "cents" \| "s" \| "bars" \| "beats" \| "dB" \| "", "scale": "log" \| "linear", "integer"}}, "range"?: [low, high], "dynamics"?: true, "slurs"?: true}], "effects": [{"name", "words", "example", "fields": {NAME: {"default", "low", "high", "words", "unit"?, "scale"?, "integer"?}}}]}`; instruments in the original's group order (drums, noises, basses, plucks and keys, leads, brass, organ, strings, percussion, choir, pads); `scale` is `log` for a range in Hz whose top is at least 4 times its bottom; a setting with `choices` has `default` as the index of its choice |
 | `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
 | `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
@@ -2771,16 +2771,59 @@ it at once, with no task:
   "narration": false, "cached": true, "url": "/files/synth_render/<id>.listen.wav",
   "seconds": 4.0, "samples": 192000, "loop": true, "audition_gain_db": 12.0,
   "warnings": [], "render_seconds": 0.41, "pass_samples": 192000, "bar_samples": 96000,
-  "loudness": -28.0, "check": {...}, "facts_pending": false, "section": null,
-  "output": {...the output item...}, "job": null}}
+  "loudness": -28.0, "mix_gain": 0.61, "meter_seconds": 0.05,
+  "meters": {"kick": [-14.2, -31.0, ...], ...}, "check": {...}, "facts_pending": false,
+  "section": null, "output": {...the output item...}, "job": null}}
 ```
+
+`mix_gain` is the linear gain that set the piece to -28 LUFS; `meters` gives
+each track's level every `meter_seconds` (50 ms) from the piece's start, as
+heard (dBFS of the track's own stem times `mix_gain` and the listening gain,
+before the master filter; at least -60, one decimal; `stems.meter_levels`).
 
 Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
 "narration": false, "cached": false, "section": null or {"name"}, "job":
 <the job>}`: a compute task (`TWebUISynthStudioRenderJob`, kind
 `synth_render`, title `Synth · <title>`, the progress of `POST /api/synth`
 with the check). The page follows the job (`GET /api/jobs/<id>`) and, when it
-is done, asks again: the same request then answers from the cache. A
+is done, asks again: the same request then answers from the cache.
+
+**Fast re-render** (`stems.py`, `neural/neuralsynthstems.pas`): the server
+keeps every track's stem (the track played alone, before the master filter
+and the level) in memory under a key of exactly what its sound depends on:
+the score's shared fields (all top-level keys but `title`, `description`,
+`master` and `tracks`), the track's own spec and name, and, for a track that
+ducks under another, that track's `steps`, `accent`, `play`, `rest`, `only`
+and its sections' `steps` and `accent`; plus the stem version and the
+server's build. A render task mixes the kept stems and renders only the
+tracks whose key is new; a track whose only change is its `volume` (one
+number for the whole track, no section setting one) has its kept stem
+scaled instead. The mix of kept stems equals the full render bit for bit
+(summed in the same order; tests/TestNeuralSynthStems.pas on the 17
+templates). The stems take two channels of 8-byte samples (a minute: 46 MB);
+the least recently used go past 768 MB (the original's budget); when one
+score's stems do not fit together, they are kept only as room allows. A
+restarted server renders them again. `info` of the output adds `mix_gain`,
+`meter_seconds`, `meters`, `stems_rendered` and `stems_scaled` (the tracks
+rendered and scaled by that task).
+
+**`mute`**: a list of track names left out of what plays (mute and solo are
+the page's: it sends the tracks not heard); names that are not tracks are
+left out, the rest sorted (`muted` in the answer). It never changes the
+score. With a kept render, the answer comes at once from the listening mix
+`<id>.m<tag>.listen.wav` (tag: the first 10 hex digits of the SHA-1 of the
+names joined by commas; the original's `app.mute_tag` takes SHA-256, the
+port keeps SHA-1 as for its other keys): the other tracks' kept stems
+summed, through the master filter, at the whole piece's `mix_gain` and
+length with the same fades (muting a track never makes the rest louder),
+made on the HTTP thread the first time, outside the lock other renders wait
+on (then `timing: {"listening_mix", "total"}` in seconds; a second request
+for the same mix meanwhile waits for it) and kept beside the render. When a stem it needs is no
+longer kept, the answer is a task instead (`TWebUISynthStudioMixJob`, kind
+`synth_render`, title `Synth · <title> without <names>`) that renders the
+missing stems and writes the mix; the page follows it and asks again. With
+`section`, the section is cut from the listening mix
+(`<id>.m<tag>.s<N>.listen.wav`). A
 request for a key whose task is still queued or running gets that task, not
 a new one. **Newest request wins**: a new render request of a session, also
 one answered from the cache, drops that session's older render still waiting
@@ -2829,7 +2872,9 @@ the last section runs to the end of the render, tails included).
 | 400 `starred_invalid` | `starred` is not true or false |
 | 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
 | 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
-| 400 `mute_not_available`, `narration_not_available`, `variation_not_available` | `mute` other than `[]`, `narration` other than false, `variation` other than null: they come with later tasks (S12, S17; narration is not queued) |
+| 400 `mute_invalid` | `mute` is not a list of texts |
+| 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
+| 400 `narration_not_available`, `variation_not_available` | `narration` other than false, `variation` other than null: variations come with task S17; narration is not queued |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
 | 405 | a GET address asked with POST, or the other way round |
 | 404 | another address below `/api/synth/studio/` |
@@ -2870,10 +2915,18 @@ server:
   cache is the original's answer (plus `output`, `job`, `check`,
   `loudness`), otherwise the job to follow. `loudness` comes with the render
   (`facts_pending` false); the original's late `true_peak` and `energy`
-  (`/api/facts`) are not served yet. `timing` and `mix_gain`/`meters` are
-  left out (task S12).
-- `mute`, `narration` and `variation` are refused rather than read (later
-  tasks).
+  (`/api/facts`) are not served yet. `timing` comes only with a listening
+  mix made now (the original's per-request timing of the stems rendered,
+  scaled and mixed is in the output's `info`: `stems_rendered`,
+  `stems_scaled`, `render_seconds`; the page reads them there after
+  following a render: "kick, bass rendered", "… at the new volume").
+- `narration` and `variation` are refused rather than read (variations: task
+  S17).
+- Stems: the original keeps stems as float64 too, with the same budget, the
+  same keys (its `vidgen` version there is the server's build here) and the
+  same volume scaling; its stems of a render a variation made are not
+  separate here (no variations yet). Its listening mixes live in the
+  session's `renders/` folder, here beside the render output.
 - Every render runs the check (`check` in the answer, as `POST /api/synth`
   with `check`), which the original runs only on request; it makes a render
   slower (task S8's times, skyline, 60 s, 8 threads: 24.5 s without,

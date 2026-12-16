@@ -396,7 +396,17 @@ outputs at the first render, then taken from each finished task), the
 active task per key and the newest task per session (`TWebUIHeldJobs`); a
 new render request drops the session's queued one with
 `TWebUIJob.CancelIfQueued`, which checks the job is still queued under the
-job's lock, so a job the lane has just taken is never stopped by it.
+job's lock, so a job the lane has just taken is never stopped by it. The
+feature also owns a `TSynthStemCache` (`neural/neuralsynthstems.pas`, its
+own lock, 768 MB in memory, least recently used out): the render task gives
+the renderer the kept stems through `OnKeptStem` and keeps the new ones from
+`OnStemRendered` (both `TSynthScoreStems`), keyed by `SynthTrackKeys`; a
+muted listening mix (`TWebUISynthStudioMixJob.MixKept`) runs on the HTTP
+thread when every stem it needs is kept, outside the feature's lock: its key
+goes into the feature's `FMixing` list under the lock first, so a second
+request for the same mix waits for that file instead of writing it too; when
+a stem is no longer kept the mix goes to the compute lane as a task that
+renders the missing ones.
 
 **Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
 `TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`

@@ -198,7 +198,7 @@
 
 .studio .track-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
 .studio .track {
-  display: grid; grid-template-columns: minmax(72px, 104px) 76px 22px minmax(0, 1fr) 20px; align-items: center; column-gap: 9px;
+  display: grid; grid-template-columns: 6px minmax(72px, 104px) auto 76px 22px minmax(0, 1fr) 20px; align-items: center; column-gap: 9px;
   padding: 5px 8px; border-radius: 6px; cursor: pointer; border: 1px solid transparent;
 }
 .studio .track:hover { background: var(--surface); }
@@ -232,7 +232,7 @@
 .studio .track:hover .del, .studio .track[aria-selected="true"] .del, .studio .track .del:focus-visible { opacity: 1; }
 .studio .track .del:hover:not(:disabled) { color: var(--accent); background: var(--raised); }
 .studio .track .del:disabled { visibility: hidden; }
-.studio .track .problem { grid-column: 1 / -1; color: var(--accent); font-size: 12px; padding: 4px 6px 0; white-space: normal; }
+.studio .track .problem { grid-column: 2 / -1; color: var(--accent); font-size: 12px; padding: 4px 6px 0; white-space: normal; }
 .studio .add-wrap { position: relative; }
 .studio .btn.add { margin-top: 4px; }
 .studio .menu.instruments { position: fixed; width: min(620px, 94vw); display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 0 4px; }
@@ -746,9 +746,9 @@ body[data-draft] .studio #inspector, body[data-draft] .studio .track-list, body[
   .studio .v-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container studio (max-width: 560px) {
-  .studio .track { grid-template-columns: minmax(60px, 1fr) 56px 22px 20px; }
-  .studio .track .pattern, .studio .track .pattern-input { grid-column: 1 / -1; grid-row: 2; margin-top: 4px; }
-  .studio .track .del { grid-column: 4; grid-row: 1; }
+  .studio .track { grid-template-columns: 6px minmax(60px, 1fr) auto 56px 22px 20px; }
+  .studio .track .pattern, .studio .track .pattern-input { grid-column: 2 / -1; grid-row: 2; margin-top: 4px; }
+  .studio .track .del { grid-column: 6; grid-row: 1; }
   .studio .sec-facts { display: none; }
   .studio .v-cards { grid-template-columns: minmax(0, 1fr); }
 }

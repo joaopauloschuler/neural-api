@@ -580,15 +580,16 @@ default preset. Rules as on every screen: no "job" in visible text; "Save",
 the score's level, its MP3, its JSON text; disabled with the reason while it
 renders, while a section is looped, while A/B plays A, or without ffmpeg's MP3 encoder); every
 disabled control has its reason in its title; no memory estimates; the
-keyboard shortcuts of the original (Space, L, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y,
+keyboard shortcuts of the original (Space, L, M / S, Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y,
 the arrows in the step grid and on edges, Enter / Esc, `?` for the list) act
 only while the studio is on screen and not while typing in a field; the
 first-run hint shows once (`webui.synth.studio.hint-seen`). From 980 px of
 studio width down the panels stack in one column and the page scrolls; the
-timeline and the step grid are the only parts that scroll sideways. The
-controls of later tasks (variations, listening notes, Ask an agent, mute /
-solo and meters, narration, the export choices, disk use) are not on the
-page.
+timeline and the step grid are the only parts that scroll sideways. Each
+track row has a level meter and the M / S buttons (mute / solo: what plays,
+never the score; the line after "Tracks" names the tracks left out). The
+controls of later tasks (variations, listening notes, Ask an agent,
+narration, the export choices, disk use) are not on the page.
 
 ## Image (`#screen-image`)
 
