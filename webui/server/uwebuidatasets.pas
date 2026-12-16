@@ -130,6 +130,7 @@ type
     IsFinishing: boolean;         // Finish is moving its files
     ReservationCount: integer;    // jobs that read it (Reserve)
   end;
+  TWebUIDatasetArray = array of TWebUIDataset;
 
   // The datasets below one folder. Any thread; the picture writes, Finish's
   // file moves and the file removal of Delete and RemoveIdle run outside the lock.
@@ -182,6 +183,8 @@ type
     // pictures some (shuffled by Seed); ready, or broken after a file failure.
     function Finish(const Id: string; Seed: int64): TWebUIDataset;
     function Find(const Id: string; out Dataset: TWebUIDataset): boolean;
+    // Copies of the ready datasets, newest first.
+    function ReadyDatasets(): TWebUIDatasetArray;
     // Deletes the dataset's files; false when there is none. Raises 409 while
     // a job reserved it or a picture or Finish is being written.
     // IsOnlyReceiving: a dataset no longer receiving is left (false), for a
@@ -1262,6 +1265,24 @@ begin
     Index := IndexOf(Id);
     Result := Index >= 0;
     if Result then Dataset := CopyAt(Index);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUIDatasetStore.ReadyDatasets(): TWebUIDatasetArray;
+var
+  Index: integer;
+begin
+  Result := nil;
+  FLock.Enter;
+  try
+    for Index := High(FDatasets) downto 0 do
+      if FDatasets[Index].State = wdsReady then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := CopyAt(Index);
+      end;
   finally
     FLock.Leave;
   end;

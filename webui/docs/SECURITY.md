@@ -395,6 +395,20 @@ The routes are in [`API.md`](API.md#classifier-training).
   was read whole and listed every item, every `<time id>` folder no item
   names, after the same `IsSafeCheckpointPath` check; a folder of any other
   name is never deleted, and a link is removed, never followed.
+- **Continuing a trained model** (C12): `start_from` is an id looked up in
+  the catalogue (`FindById`), never a path; the entry must be a trained
+  classifier of this program (`IsTrainedByUser`, family
+  `cai-image-classifier`), so its folder is the one its `added-models.json`
+  item names, built as above. The job reads that folder only (`classifier.nn`
+  through `LoadTrainedClassifierNetwork`, the two JSON files through
+  `ReadTrainedClassifierFacts` and `ReadJSONFile`) while it holds the
+  catalogue's reservation (a removal answers 409 `in_use` meanwhile), then
+  writes only its own new `<folder>.partial/`: no path of the starting model
+  is ever opened for writing, on success, Stop or failure. The records it
+  copies (`epochs`, `stretches`, `network`) are the server's own JSON, read
+  back as data; their size grows by one stretch per continuation and one item
+  per epoch. `GET /api/classifier-training?dataset=&start_from=` read the same
+  files of every trained classifier (the catalogue's own entries) per request.
 - **Classify** ([`API.md`](API.md#classify)): the request reads
   `categories.json` and `training.json` of a listed trained entry only (the
   folder comes from the entry, never from the request; the catalogue reads

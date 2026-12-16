@@ -2419,11 +2419,30 @@ multiplied by (1 − decay)^10. The default 0.01 makes that × 0.904, a drop of
 The library reads a decay of 0.5 to 1 as 1 − decay, hence the limit 0.49.
 `cpu_threads` is `NeuralDefaultThreadCount`.
 
+**Starting points** (C12). Two filters ask the server which trained models a
+dataset can continue and which datasets a trained model can train further on,
+so the page never applies the "same classes" rule itself:
+
+- `?dataset=<id>` adds `"starting_points": [{"id", "name", "epochs_done",
+  "start_epoch", "more_epochs_max", "dataset_name", "network"?}]`, newest
+  first (`start_epoch` is the model's `best_epoch`, the epoch training goes on
+  from; `more_epochs_max` the most more epochs it can take): the trained classifiers whose
+  classes are the dataset's ([same classes](#continuing-a-trained-model)) and
+  whose files can be read. 404 `dataset_not_found` for an unknown dataset.
+- `?start_from=<model id>` adds `"start_from"` (the same item for that model)
+  and `"datasets": [{"id", "name", "is_trained_on"}]`: the ready datasets of the
+  same classes, the one the model was trained on first (when it still
+  exists), then newest first. Refused as `POST` refuses a `start_from`
+  (`start_from_not_found`, `start_from_not_classifier`, `start_from_unusable`).
+
+`network` is `{"kind": "ready_made" | "own", "layer_count"}` as the model's
+record has it (absent for a model trained before the record kept it).
+
 ### `POST /api/classifier-training`
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
 "batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
-"layers"?}`; an absent or null field takes its default; `name` defaults to
+"layers"? or "start_from"?}`; an absent or null field takes its default; `name` defaults to
 the dataset's name. `layers` is a layer list as `POST /api/networks/check`
 takes it (absent or null: the ready-made network); the route checks it with
 that route's code (`ReadNetworkLayers`, then `CheckClassifierNetwork` for the
@@ -2450,6 +2469,16 @@ and no model loads while it trains.
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
 | 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `build_failed` | `layers` is refused by the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
 | 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
+| 400 `start_from_invalid` | `start_from` is not a text | "\"start_from\" must be the id of a trained model, as a text." |
+| 400 `epochs_beyond_chain` | `start_from`'s best epoch + `epochs` above 5000 | "<name> goes on from its epoch 4990, and a model trains at most 5000 epochs in all, so it can take 10 more. Choose 10 or fewer more epochs." ("so it cannot be trained more." at 5000) |
+| 400 `layers_with_start_from` | `layers` and `start_from` together | "A training that continues a trained model keeps that model's network, so it takes no layers. Leave out \"layers\", or start from nothing." |
+| 404 `start_from_not_found` | No model of that id | "There is no trained model of that id; it may have been deleted. Reload the page, then choose the starting point again." |
+| 400 `start_from_not_classifier` | The id is a model, but not a classifier trained here | "<name> is not a classifier trained here, so training cannot continue from it. Choose one of the trained models." |
+| 409 `start_from_unusable` | Its `categories.json` or `training.json` cannot be used, or `classifier.nn` is missing | "<name> cannot be used: <reason>. Delete this classifier and train it again." |
+| 400 `categories_differ` | Its classes are not the dataset's | "Shapes has 4 classes, but dataset Fruit has 3. A model trains further only on a dataset with the same classes in the same order." or "Class 2 of Shapes is \"square\", but class 2 of dataset Shapes 2 is \"Square\". A model trains further only ..." |
+
+The `start_from` checks come after the dataset and `name` checks and before
+the settings.
 
 **Threads and batch.** The job trains with min(CPU threads of the server,
 `batch_size`, training pictures) threads (at least 1). The library's
@@ -2517,6 +2546,57 @@ single-precision values hold (0.00004 stays 0.00004). `classifier` is
 `summary` is one sentence for the page: "Trained 6 epochs. Kept the network
 of epoch 5 (held-out accuracy 95.8% on 24 of 24 pictures) as \"Shapes\"."
 
+### Continuing a trained model
+
+`start_from` (C12) names a trained classifier of the catalogue by id (never a
+path): the training continues it on the request's dataset and keeps a **new**
+model. **Same classes** means the same count and the same names, compared
+exactly (case and spaces count), in the same order, so the model's output i
+means the dataset's class i (`CategoryMismatchText`); the route and the job's
+start both check it. The network is the model's own: the job loads
+`classifier.nn` with `LoadTrainedClassifierNetwork` (checked for 64 × 64 × 3
+pictures and one output per class), never rebuilt from a list, so `layers`
+is refused beside `start_from`. `epochs` is the number of **more** epochs
+(1 to 500 as before). **Training goes on from the model's best epoch**:
+`classifier.nn` holds the network of its `best_epoch`, not of its last one, so
+the fit's `InitialEpoch` is `best_epoch` (`epochs_done` for a record without
+it). Say a model of 10 epochs whose best was 6: the epochs are numbered on
+(7, 8, ...), `detail` says "Epoch 7 of 8", and only its epochs 1 to 6 are
+carried into the new record (epochs 7 to 10 of the old one are not in the
+network). The learning rate is the one the **new** settings give at epoch 7
+(the library computes the staircase from the current settings as if they had
+applied since epoch 1). **A chain is capped**: a model trains at most 5000
+epochs in all (`csWebUIClassifierMaxChainEpochs`, ten trainings of the most
+epochs one takes, `limits.chain_epochs_max`); `start_epoch + epochs` above it
+is refused 400 `epochs_beyond_chain`, "<name> goes on from its epoch 4990, and
+a model trains at most 5000 epochs in all, so it can take 10 more. Choose 10
+or fewer more epochs." A record whose `epochs_done`, `epochs` list or
+`stretches` list is above 5000 cannot be used (409 `start_from_unusable`). The optimizer starts afresh on the saved weights: its
+state is never saved (the owner's decision), so the first new epoch may lose
+some accuracy before it gains. Picture size and class count are the model's.
+
+**The starting model is never written.** The job reads its folder only; it
+trains into a new `<folder>.partial/` and publishes a new folder and a new
+list item as any training, and Stop or a failure deletes only that partial
+folder. At its start (also after waiting in the queue) the job reserves the
+model as a load does (`TWebUICheckpointCatalogue.Reserve` under `FilesLock`:
+a removal meanwhile answers 409 `in_use`), reads its name (a rename while it
+waited is taken), record, class names and network, then lets it go. A model
+removed while the training waited ends the job `failed`: "<name> was deleted
+before this training started, so there is nothing to continue. Choose
+another starting point, then train again."
+
+The `result` adds `start_from` `{"id", "name", "epochs"}` (the model as the
+job took it), `epoch_count` is its epochs plus `epochs`, `epochs` lists the
+model's epochs first, then the new ones (numbered on), `network` is the
+model's record's `network` (null until the job started, or when the record
+has none), and `summary` reads "Continued \"Shapes\" (6 epochs) with 2 more
+epochs. Kept the network of epoch 8 (...) as \"Shapes more\". \"Shapes\" is
+unchanged." (a Stop: "... (6 epochs) and stopped after 1 of 2 more
+epochs."). `best_epoch` is the best of the new epochs: the first new epoch is
+always kept, as the first epoch of any training. The catalogue description
+ends "Continued from <name> after its epoch 6.".
+
 **The kept network.** After each held-out pass the network as it is then
 (`AvgWeightEpochCount` 1: no average over epochs) is written when it is the
 first or its held-out accuracy is higher than every earlier one; a tie keeps
@@ -2560,7 +2640,21 @@ folder alone). The start prints how many of each it deleted.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `start_from` (continued only), `stretches`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+
+The record is self-contained, so a model whose starting model was deleted
+later still lists, classifies and trains more. For a continued training:
+`dataset` and `settings` are this training's; `network` is the starting
+model's record's (left out when it had none); `start_from` is `{"id",
+"name", "epochs"}` of the model as it was at the start, `epochs` its best
+epoch; `epochs_done` counts the carried epochs too; `epochs` is the whole
+list, the carried items up to that epoch as the starting record held them,
+then the new ones; `stretches` is one item per training in the chain,
+`{"first_epoch", "epoch_count", "dataset", "settings"}` and `start_from` on a
+continued one: the starting record's stretches cut at that epoch (or one made
+from its `dataset` and `settings` when they are missing or not of those
+types), then this training's. A training from nothing
+writes one stretch.
 
 `input` says how a picture becomes the network's input: `{"side": 64,
 "depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
@@ -2591,8 +2685,9 @@ folder back: the names, then `LoadTrainedClassifierNetwork(Folder,
 CategoryCount)`, the network checked to take 64 × 64 × 3 pictures and to have
 one output per name; a missing or malformed file raises with one sentence.
 `ReadTrainedClassifierFacts(Folder)` reads the names and `training.json` (its
-`input` must be the one above; its whole numbers in range) for the classify
-job, the classify request and `GET /api/checkpoints/<id>`.
+`input` must be the one above; its whole numbers in range; `network` and
+`start_from` optional, checked when present) for the classify job, the
+classify request, the starting points and `GET /api/checkpoints/<id>`.
 
 ## Networks built by hand
 
@@ -2778,8 +2873,16 @@ from the folder (absent when its files cannot be read); `top_default` is the
 "classifier": {"category_count": 4, "categories": ["circle", "square", "triangle", "cross"],
   "input_side": 64, "dataset_name": "Shapes", "held_out_accuracy": 1,
   "held_out_counted": 24, "held_out_pictures": 24, "epochs_done": 5,
-  "top_default": 4, "trained_ms": 1797344217797}
+  "top_default": 4, "trained_ms": 1797344217797,
+  "network": {"kind": "own", "layer_count": 3},
+  "start_from": {"id": "added.trained-20261215-120000-000", "name": "Shapes", "epochs": 3}}
 ```
+
+`network` (C12) is absent for a model whose record does not keep it (trained
+before C10); `start_from` only for a continued model: the model it continued
+and its epochs then, as the record keeps them (that model may be deleted
+since). The page's Trained models list reads the same reply for each model,
+so it shows them too.
 
 so a page shows "100% on 24 of 24 pictures", the dataset and the time without
 a second request.

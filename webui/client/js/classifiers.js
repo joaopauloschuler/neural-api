@@ -1242,6 +1242,14 @@
     onList: function (listener) {
       listListeners.push(listener);
     },
+    // The ready datasets as one text (ids, class counts, finish times): changes only when one comes, goes or is redone.
+    readyDatasetsKey: function () {
+      return (listReply ? listReply.datasets : []).filter(function (dataset) {
+        return dataset.state === 'ready';
+      }).map(function (dataset) {
+        return dataset.id + ':' + dataset.category_count + ':' + dataset.finished_ms;
+      }).join(',');
+    },
     isListsShown: function () {
       return !screen.hidden && shownView() === 'lists';
     }

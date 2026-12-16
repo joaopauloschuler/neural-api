@@ -797,6 +797,30 @@ held-out pictures, the refused dataset delete, the files, the listing, Stop
 after one epoch, after the last and inside the first, rename, remove, and a
 restart.
 
+**Continuing a trained model (C12)**: `start_from` makes the HTTP thread look
+the model up (`FindStart`: a trained classifier entry whose record
+`ReadTrainedClassifierFacts` accepts and whose `classifier.nn` exists) and
+compare its class names with the dataset's (`CategoryMismatchText`, also used
+by the `?dataset=` and `?start_from=` filters of `GET
+/api/classifier-training`; the store's `ReadyDatasets` gives the datasets).
+At its start the job's `TakeStart` reserves the model as
+`BeginCheckpointLoad` does (`Reserve` under `FilesLock`), takes its current
+name, checks the classes again, keeps its `training.json` (`FStartRecord`) and
+loads its network with `LoadTrainedClassifierNetwork` in place of
+`BuildClassifierNetwork`, then unreserves it. The fit gets
+`InitialEpoch` = the model's `best_epoch` (`classifier.nn` holds that epoch's
+network; `epochs_done` for a record without it) and `FitLoading(...,
+InitialEpoch + epochs)`: the library starts its epoch counter
+(`FCurrentEpoch`) there, so `OnEvaluate` numbers the new epochs on and
+`CheckLearningRate` gives the rate the new settings give at that epoch; the
+optimizer object is new. Progress counts the new epochs only;
+`AllEpochsJSON` and `StretchesJSON` join the starting record's lists with the
+new ones for the result and the record. Only the new `.partial` folder is
+ever written. The selftest continues "Colour late stop" for 1 more epoch:
+refusals, the two filters, the new model (epoch 2 numbered by the fit), its
+record, the old folder's sizes and MD5 sums unchanged, its detail facts,
+Classify with it, and its listing after the start was removed.
+
 **Networks built by hand (`server/uwebuinetworks.pas`)**: `GET
 /api/networks` gives the layer kinds, their settings, the limits and the
 starting stacks (`NetworkVocabularyJSON`); `POST /api/networks/check` reads a

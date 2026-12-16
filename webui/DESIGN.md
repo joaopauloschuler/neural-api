@@ -929,6 +929,10 @@ Network · 3 Train", an `ol` whose current step has `aria-current="step"`
 step 2 came (C11): the row always showed it, then as "not available yet", and
 step 3 keeps its address `#classifiers/train/<dataset id>`, so an address kept
 from before still opens step 3 (with the network kept for the next load, below).
+While step 3 continues a trained model (C12), step 2 is not needed: the row
+still shows it, its number's circle dashed (`data-skipped`), with the note
+"(not needed: the model's own)", so the row neither hides a step nor claims
+one was done.
 
 **Step 1 "Pictures"** (`#classifiers-new`). Above the rest, while the state is
 `empty`, `chosen` or `hub`, the source cards (`.classifiers-source`, radio
@@ -1130,7 +1134,7 @@ on `#classifiers-train`:
 | --- | --- |
 | `loading` | `#classifiers-train-status` (`role="status"`): "Reading the dataset…" / "Reading the training…" |
 | `unusable` | `#classifiers-train-unavailable` (`role="alert"`) with a link back: "There is no such dataset; it may have been deleted.", 'The dataset "x" is not finished, so it cannot train a model.', "The training settings could not be read: " and the server's sentence, "The program no longer knows this training: it was restarted, or many newer tasks have ended since.", and for a job id that is not a training of this dataset (a chat job's id typed into the address) "This address names no training of this dataset. Open a training from the list of trainings on the Classifiers screen." (that job is not shown or followed) |
-| `ready` | The header, then the form `#classifiers-train-form`, whose first line `#classifiers-train-network` names the network of step 2 ("Network: the ready-made network.", "Network: your own network of 6 layers.") with the link "Change the network" (to step 2); written once the kept network was checked against the server's layer kinds, so the line names what Start sends |
+| `ready` | The header, then the form `#classifiers-train-form`: the "Starting point" card (below), then `#classifiers-train-network`, which names the network of step 2 ("Network: the ready-made network.", "Network: your own network of 6 layers.") with the link "Change the network" (to step 2); written once the kept network was checked against the server's layer kinds, so the line names what Start sends |
 | `queued`, `running` | The header, the settings line, the progress panel, the epoch section |
 | `done`, `cancelled`, `failed` | The header, the settings line, the ending, the epoch section |
 
@@ -1138,6 +1142,40 @@ The header: `#classifiers-train-heading` 'Dataset "shapes"' and
 `#classifiers-train-dataset-summary` "4 classes · 197 pictures for training ·
 22 held out" ("This dataset is no longer in the list of datasets." when it
 was deleted after its training).
+
+**The starting point** (C12), `#classifiers-train-start-card`, the first part
+of the form, above the network line and the optimizer row: legend "Starting
+point", two cards as step 1's sources: "From nothing" ("A new network, as
+step 2 chose it"; the default) and "From a trained model" ("Train it more; it
+stays as it is"). The server says which trained models the dataset's classes
+can continue (same count, same names, same order); the page offers only
+those, in a select "Trained model" ("Shapes C6 (6 epochs)", short enough for
+a phone; the network line names its network), with the help "Only the models whose classes are this dataset's,
+the same names in the same order, are offered." With none, "From a trained
+model" is disabled and its reason says "No trained model has the classes of
+this dataset (the same names in the same order), so none can be trained more
+on it." With a model chosen:
+
+- the network line reads 'Network: your own network of 3 layers, the one
+  "Shapes C6" has.' with no "Change the network";
+- the epochs box is labelled "More epochs" with "6 so far" beside it (the
+  model's best epoch, whose network it saved), help "How many more times
+  training goes through all the training pictures. The epochs are numbered on
+  from 7, and the learning rate is the one these settings give at epoch 7.";
+  when the best epoch is before the last, one more line: "The saved model is
+  the one of its best epoch, 6 of 10; training goes on from there.";
+- under the select, the optimizer sentence: "The optimizer starts afresh on
+  the model's weights: its state from the earlier training is not kept, so the
+  first new epoch may lose a little accuracy before it gains again." (wording,
+  not a warning);
+- when two or more datasets have the model's classes, a select "Dataset with
+  the same classes" (the one it was trained on says so) opens that dataset's
+  step 3 with the same starting point.
+
+The choice is kept over a reload per dataset; a kept model the server no
+longer offers gives "The model chosen before is no longer offered (deleted,
+or its classes differ), so training starts from nothing." The trained model
+itself is never changed: the training keeps a new one.
 
 The form. An empty box uses the default, shown in grey as its placeholder
 ("An empty box uses the default, shown in grey."):
@@ -1175,7 +1213,8 @@ disabled. No memory estimate is shown.
 
 Start sends `POST /api/classifier-training` (only the typed values; momentum
 only when enabled; `layers` when step 2's choice is "My own", nothing for
-"Ready-made"; a stack the server refuses shows its sentence as any refusal) and, if the form is still shown, replaces the address with
+"Ready-made"; `start_from` and no `layers` when a trained model is the
+starting point; a stack the server refuses shows its sentence as any refusal) and, if the form is still shown, replaces the address with
 the training's (`#classifiers/train/<dataset id>/<job id>`), so a reload shows
 the same training; the focus goes to Stop. A user who left the form meanwhile
 stays where they are (Activity and the Trainings list show the training). An
@@ -1184,7 +1223,7 @@ waits or runs:
 
 | Element | Shows |
 | --- | --- |
-| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used) |
+| `#classifiers-train-settings-summary` | 'Model "Shapes" · your own network of 6 layers · Adam, learning rate 0.001 · 5 epochs, batch 32 · flip on' ("the ready-made network"; from the job's `network` and `settings`; the batch is the one used); a continued training: 'Model "Shapes more" · continued from "Shapes" after its epoch 6 · ... · 2 more epochs, batch 32 · ...' |
 | `#classifiers-train-epoch-text` | "Waiting", "Reading the dataset", "Epoch 3 of 5", "Stopping…" |
 | `#classifiers-train-progress-text`, `-eta`, `-bar` | "Batch 1 of 6" (waiting: "Starts after ..." of `webui.jobProgressText`); "0:08 · about 10 s left" (`jobElapsedText`, `jobEtaText`; the held-out passes are not in the fraction, so the estimate runs a little short) |
 | `#classifiers-train-best` | "Best so far: held-out accuracy 100% on 22 of 22 pictures (epoch 2)." |
@@ -1196,7 +1235,11 @@ The epoch section `#classifiers-train-epoch-section` "Accuracy per epoch"
 "Training pictures"), the chart `#classifiers-train-chart`, the table
 `#classifiers-train-epoch-list` "Epoch", "Training accuracy", "Held-out
 accuracy", "Learning rate" (plain decimals, never "0" for a rate above 0),
-"Time" ("2 (best)" marks the kept epoch once the training ended), and a note
+"Time" ("2 (best)" marks the kept epoch once the training ended), for a
+continued training the whole list: the starting model's epochs, then the new
+ones, the first new one marked "7 (continued here)", a dashed vertical line
+"continued" in the chart between them and the note 'Epochs 1 to 6 are
+"Shapes"'s, carried over; this training continued it from epoch 7.', and a note
 on what the two accuracies are: training accuracy is the share of the epoch's
 training pictures (as training changes them) the network got right while it
 learned from them; held-out accuracy is measured after the epoch on pictures
@@ -1274,8 +1317,15 @@ and its title links to its step 3 address.
 damaged". Table "Name", "Dataset", "Classes", "Held-out accuracy" ("100% on
 24 of 24 pictures"), "Trained" ("today", "yesterday", a date); rows
 `tpl-trained-row` (`data-state` `idle` or `renaming`) with "Classify pictures"
-(a link to the model's Classify view), "Rename" and "Delete" (accessible
-names end with the model's name). Rename puts a name box in the row (Save,
+(a link to the model's Classify view), "Train more", "Rename" and "Delete"
+(accessible names end with the model's name). Under the name, when the
+server gives them: its network and what it started from ("your own network of
+3 layers · continued from "Shapes" after its epoch 6"). "Train more" opens
+step 3 of the dataset it was trained on (else the first dataset with its
+classes) with this model as the starting point; it waits with "Looking for
+datasets with the classes of this model…" and is disabled with "No dataset
+has the classes of this model (the same names in the same order), so it
+cannot be trained more." when there is none. Rename puts a name box in the row (Save,
 Cancel; Escape cancels; the name rule of added models; the focus goes back to
 Rename; "Renamed to <name>." is announced). Delete asks "Delete <name>?" /
 "The trained model is deleted from this computer. This frees 1.2 MB of disk
@@ -1300,7 +1350,7 @@ screen (as Image Enlarge, prefix `classify`) inside the Classifiers screen;
 | --- | --- |
 | `#classify-status`, `#classify-unavailable` | "Reading the list of models…"; or an alert with a link "Back to classifiers": "There is no trained model yet. Train one first: press "Train a new classifier" on the Classifiers screen.", "There is no such trained model; it may have been deleted.", or the model's unusable sentence |
 | `#classify-checkpoint-choice` | "Model: <name>" with one trained model, a select "Model" with several (a choice changes the address); "All trained models" links to `#classifiers` |
-| `#classify-model-facts` | 'Trained on "Shapes" · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · trained today' (at most 8 class names, then "and 3 more") |
+| `#classify-model-facts` | 'Trained on "Shapes" · 4 classes: "circle", "cross", "square" and "triangle" · held-out accuracy 100% on 24 of 24 pictures · 8 epochs · your own network of 3 layers · continued from "Shapes" after its epoch 6 · trained today' (at most 8 class names, then "and 3 more"; the network and the start only when the server gives them) |
 | `#classify-drop` | The picture choice: "Drop a picture here, or paste one.", "Choose a picture", "Choose another picture"; under it "The picture is shrunk in this browser to fit in 64 × 64 pixels before it is sent, as the training pictures were." |
 | `#classify-submit`, `#classify-stop` | "Classify" (reason "Choose a picture first." and the task screen's model reasons), Stop while it loads or runs |
 | `#classify-progress` | The model's loading phases, then the job's text; while another task runs: "Starts after <task>. The program does one task at a time, so this picture waits." |

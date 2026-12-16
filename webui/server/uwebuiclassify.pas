@@ -125,6 +125,7 @@ const
 function ClassifierFactsJSON(Entry: TWebUICheckpointEntry): TJSONObject;
 var
   Facts: TWebUITrainedClassifierFacts;
+  Network, Start: TJSONObject;
 begin
   if not Entry.IsTrainedByUser() then Exit(nil);
   try
@@ -143,6 +144,11 @@ begin
     'epochs_done', Facts.EpochsDone,
     'top_default', Min(csWebUIClassifyDefaultTop, Length(Facts.CategoryNames))]);
   Result.Add('trained_ms', TJSONInt64Number.Create(Facts.TrainedMs));
+  // Absent for a model whose record does not say (trained before it did).
+  Network := TrainedNetworkFactsJSON(Facts);
+  if Network <> nil then Result.Add('network', Network);
+  Start := TrainedStartFactsJSON(Facts);
+  if Start <> nil then Result.Add('start_from', Start);
 end;
 
 function TrainedClassifierProblem(Entry: TWebUICheckpointEntry): string;

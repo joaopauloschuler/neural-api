@@ -2859,6 +2859,31 @@ h3[tabindex="-1"]:focus {
   font-size: 0.85rem;
 }
 
+/* Step 2 while step 3 continues a trained model: its network is the model's. */
+.classifiers-steps li[data-skipped] > .classifiers-step-number {
+  border-style: dashed;
+}
+
+.classifiers-step-note {
+  margin-left: 0.35rem;
+  font-size: 0.85rem;
+}
+
+.classifiers-step-note:empty,
+.classifiers-so-far:empty {
+  display: none;
+}
+
+.classifiers-so-far {
+  color: var(--bs-secondary-color);
+  font-size: 0.85rem;
+}
+
+.classifiers-train-start-details {
+  max-width: 40rem;
+  margin-top: 0.75rem;
+}
+
 [aria-current="step"] > .classifiers-step-number {
   border-color: var(--bs-primary);
   background: var(--bs-primary-bg-subtle);
@@ -3213,6 +3238,13 @@ h3[tabindex="-1"]:focus {
 .training-chart-axis {
   fill: var(--bs-secondary-color);
   font-size: 12px;
+}
+
+/* Where a continued training's own epochs begin. */
+.training-chart-continued {
+  stroke: var(--bs-secondary-color);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
 }
 
 .training-chart-line {

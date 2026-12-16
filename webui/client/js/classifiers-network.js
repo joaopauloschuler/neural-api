@@ -699,11 +699,13 @@
   }
 
   // "the ready-made network", "your own network of 4 layers", for a choice or a training's network.
+  // network: a training's {kind, layers}, or a trained model's facts {kind, layer_count}.
   function networkWords(network) {
     if (!network || network.kind !== OWN) {
       return 'the ready-made network';
     }
-    return 'your own network of ' + parts().count((network.layers || []).length, 'layer');
+    return 'your own network of ' + parts().count(network.layers ? network.layers.length : network.layer_count || 0,
+      'layer');
   }
 
   // A layer with every setting written out as text (an absent one as its default), to compare stacks.

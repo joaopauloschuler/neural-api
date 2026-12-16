@@ -46,7 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  uwebuinetworks, neuralthread,
+  uwebuinetworks, neuralthread, md5,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -12201,7 +12201,7 @@ function RunWebUISelfTest(): integer;
   var
     TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
       FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
-      LateId: string;
+      LateId, ContinuedId, ChainId: string;
     Store: TWebUIDatasetStore;
     Uploads: TWebUIUploadStore;
     Catalogue, Restarted: TWebUICheckpointCatalogue;
@@ -12565,6 +12565,314 @@ function RunWebUISelfTest(): integer;
         Expected.Free;
         Request.Free;
         Root.Free;
+      end;
+    end;
+
+    // "name size md5;" of each file of Folder, in name order.
+    function FolderFingerprint(const Folder: string): string;
+    var
+      Names: TStringList;
+      NamePos: integer;
+    begin
+      Result := '';
+      Names := TStringList.Create;
+      try
+        Names.Delimiter := ',';
+        Names.StrictDelimiter := true;
+        Names.DelimitedText := FolderNames(Folder);
+        for NamePos := 0 to Names.Count - 1 do
+          Result := Result + Format('%s %d %s;', [Names[NamePos],
+            HubLocalFileSize(Folder + PathDelim + Names[NamePos]),
+            MD5Print(MD5File(Folder + PathDelim + Names[NamePos]))]);
+      finally
+        Names.Free;
+      end;
+    end;
+
+    // A ready dataset Name of CategoryNames, 2 training pictures each; its id.
+    function SmallDataset(const Name: string;
+      const CategoryNames: array of string): string;
+    var
+      SmallCategoryPos, SmallPicturePos: integer;
+    begin
+      Result := Store.CreateDataset(Name, CategoryNames,
+        csWebUIDatasetSourceFolder, '').Id;
+      for SmallCategoryPos := 0 to High(CategoryNames) do
+        for SmallPicturePos := 1 to 2 do
+          Store.AddPicture(Result, SmallCategoryPos, wdpTraining, Picture);
+      Store.Finish(Result, 3);
+    end;
+
+    // Continues LateId (Colour late stop, 1 epoch, csHandBuiltLayers) for 1
+    // more epoch: refusals, the matching filters, the new model and its record,
+    // the old files unchanged; ContinuedId is the new model.
+    procedure ContinueChecks();
+    var
+      OtherNamesId, ThreeId, OldFolder, NewFolder, OldPrint, Refusals,
+        Body, Phases, JobText: string;
+      Matches: array[0..2] of string;
+      OldRecord, NewRecord: TJSONData;
+      Facts, Info: TJSONObject;
+      NewEpochs, Stretches: TJSONArray;
+      IsDone, IsRight: boolean;
+      RecordName, SavedRecord: string;
+      Edited: TJSONObject;
+      ChainEpochs: TJSONArray;
+
+      // RecordName's text, or Text written as RecordName.
+      function RecordText(): string;
+      var
+        Lines: TStringList;
+      begin
+        Lines := TStringList.Create;
+        try
+          Lines.LoadFromFile(RecordName);
+          Result := Lines.Text;
+        finally
+          Lines.Free;
+        end;
+      end;
+
+      procedure WriteRecord(const Text: string);
+      var
+        Lines: TStringList;
+      begin
+        Lines := TStringList.Create;
+        try
+          Lines.Text := Text;
+          Lines.SaveToFile(RecordName);
+        finally
+          Lines.Free;
+        end;
+      end;
+
+      // SavedRecord with epochs_done and best_epoch set.
+      procedure WriteEpochs(EpochsDone, BestEpoch: int64);
+      begin
+        Edited := TJSONObject(GetJSON(SavedRecord));
+        try
+          Edited.Int64s['epochs_done'] := EpochsDone;
+          Edited.Int64s['best_epoch'] := BestEpoch;
+          WriteRecord(Edited.FormatJSON());
+        finally
+          FreeAndNil(Edited);
+        end;
+      end;
+
+      function Continuing(const DatasetId, Fields: string): string;
+      begin
+        Result := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          DatasetId + '", "start_from": ' + Fields + '}');
+      end;
+
+      // The ids of the items of the GET answer's list Field, joined by ','.
+      function ListedIds(const Query, Field: string): string;
+      var
+        Items: TJSONArray;
+        ItemPos: integer;
+      begin
+        Result := '';
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Server.Call('GET', csWebUIClassifierTrainingPath +
+          '?' + Query, ''));
+        if (Reply = nil) or not (Reply.Find(Field) is TJSONArray) then
+          Exit(IntToStr(Server.Code));
+        Items := Reply.Arrays[Field];
+        for ItemPos := 0 to Items.Count - 1 do
+          Result := Result + Items.Objects[ItemPos].Get('id', '') + ',';
+      end;
+
+    begin
+      OldRecord := nil;
+      NewRecord := nil;
+      try
+        OldFolder := ClassifiersDir + Catalogue.FindById(LateId).Sources[0].
+          TrainedFolderName;
+        OldPrint := FolderFingerprint(OldFolder);
+        OtherNamesId := SmallDataset('Other names', ['red', 'green']);
+        ThreeId := SmallDataset('Three', ['red', 'blue', 'green']);
+        Refusals := Continuing(Id, '"' + LateId + '", "layers": ' +
+          csHandBuiltLayers) + ',' + Continuing(Id, '5') + ',' +
+          Continuing(Id, '"nope"') + ',' + Continuing(Id, '"fake-c"') + ',' +
+          Continuing(OtherNamesId, '"' + LateId + '"') + ',' +
+          Continuing(ThreeId, '"' + LateId + '"');
+        Check(Refusals = '400 layers_with_start_from,400 start_from_invalid,404' +
+          ' start_from_not_found,400 start_from_not_classifier,400' +
+          ' categories_differ,400 categories_differ', 'classifiers: continuing' +
+          ' refuses layers with start_from, a start that is not a text, a' +
+          ' missing id, a model that is not a trained classifier, other class' +
+          ' names and another class count: ' + Refusals);
+        Body := Server.Call('POST', csWebUIClassifierTrainingPath, '{"dataset":' +
+          ' "' + OtherNamesId + '", "start_from": "' + LateId + '"}');
+        Check(Pos('Class 2 of Colour late stop is \"blue\", but class 2 of' +
+          ' dataset Other names is \"green\".', Body) > 0, 'classifiers: other' +
+          ' class names are refused with the first difference: ' + Body);
+        Matches[0] := ListedIds('dataset=' + Id, 'starting_points');
+        Matches[1] := ListedIds('dataset=' + OtherNamesId, 'starting_points');
+        Matches[2] := ListedIds('start_from=' + LateId, 'datasets');
+        Check((Pos(LateId + ',', Matches[0]) = 1) and (Pos(EntryId + ',',
+          Matches[0]) > 0) and (Matches[1] = '') and (Matches[2] = Id + ','),
+          'classifiers: GET ?dataset= lists the models of the same classes,' +
+          ' newest first, none for other names; ?start_from= lists the dataset' +
+          ' of the same classes only: ' + Matches[0] + ' / ' + Matches[1] + ' / ' +
+          Matches[2]);
+        FreeAndNil(Reply);
+
+        // 1 more epoch: the fit's own epoch counter numbers it 2 only when it
+        // got InitialEpoch 1.
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          Id + '", "name": "Colour more", "start_from": "' + LateId + '",' +
+          ' "epochs": 1, "batch_size": 4}');
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        JobText := '';
+        if Server.JobObject <> nil then JobText := Server.JobObject.AsJSON;
+        ContinuedId := '';
+        if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+          ContinuedId := Outcome.Objects['classifier'].Get('id', '');
+        Check((ContinuedId <> '') and
+          (Outcome.Find('start_from') is TJSONObject) and
+          (Outcome.Find('network') is TJSONObject) and (ContinuedId <> LateId) and
+          (Outcome.Get('epoch_count', 0) = 2) and
+          (Outcome.Arrays['epochs'].Count = 2) and
+          (Outcome.Arrays['epochs'].Objects[0].Get('epoch', 0) = 1) and
+          (Outcome.Arrays['epochs'].Objects[1].Get('epoch', 0) = 2) and
+          (Outcome.Objects['start_from'].Get('id', '') = LateId) and
+          (Outcome.Objects['start_from'].Get('epochs', 0) = 1) and
+          (Outcome.Objects['network'].Get('kind', '') = 'own') and
+          (Pos('Continued "Colour late stop" (1 epoch) with 1 more epoch.',
+          Outcome.Get('summary', '')) = 1), 'classifiers: continuing for 1' +
+          ' more epoch keeps a new model; the fit numbers its epoch 2 (InitialEpoch' +
+          ' 1), after the carried epoch 1: ' + JobText);
+        if ContinuedId = '' then exit;
+        NewFolder := ClassifiersDir + Catalogue.FindById(ContinuedId).Sources[0].
+          TrainedFolderName;
+        OldRecord := uwebuioutputs.ReadJSONFile(OldFolder + PathDelim +
+          csWebUIClassifierRecordFile);
+        NewRecord := uwebuioutputs.ReadJSONFile(NewFolder + PathDelim +
+          csWebUIClassifierRecordFile);
+        try
+          NewEpochs := TJSONObject(NewRecord).Arrays['epochs'];
+          Stretches := TJSONObject(NewRecord).Arrays['stretches'];
+          IsRight := (TJSONObject(NewRecord).Objects['start_from'].AsJSON =
+          '{ "id" : "' + LateId + '", "name" : "Colour late stop", "epochs" : 1 }')
+          and (TJSONObject(NewRecord).Get('epochs_done', 0) = 2) and
+          (NewEpochs.Count = 2) and (NewEpochs.Items[0].AsJSON =
+          TJSONObject(OldRecord).Arrays['epochs'].Items[0].AsJSON) and
+          (NewEpochs.Objects[1].Get('epoch', 0) = 2) and (Stretches.Count = 2) and
+          (Stretches.Objects[0].Get('first_epoch', 0) = 1) and
+          (Stretches.Objects[1].Get('first_epoch', 0) = 2) and
+          (Stretches.Objects[1].Objects['settings'].Get('epochs', 0) = 1) and
+          (TJSONObject(NewRecord).Objects['network'].AsJSON =
+          TJSONObject(OldRecord).Objects['network'].AsJSON);
+        except
+          on E: Exception do IsRight := false;
+        end;
+        Check(IsRight and (FolderFingerprint(OldFolder) = OldPrint), 'classifiers: the' +
+          ' old model''s files are byte-identical, and the new record holds the' +
+          ' start, epoch 1 carried then epoch 2, both stretches and the' +
+          ' network: ' + OldPrint + ' / ' + NewRecord.AsJSON);
+
+        FreeAndNil(Reply);
+        Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' +
+          ContinuedId, ''));
+        Facts := nil;
+        if (Reply <> nil) and (Reply.Find('checkpoint') is TJSONObject) and
+          (Reply.Objects['checkpoint'].Find('classifier') is TJSONObject) then
+          Facts := Reply.Objects['checkpoint'].Objects['classifier'];
+        Check((Facts <> nil) and (Facts.Get('epochs_done', 0) = 2) and
+          (Facts.Find('network') is TJSONObject) and
+          (Facts.Find('start_from') is TJSONObject) and
+          (Facts.Objects['network'].AsJSON = '{ "kind" : "own", "layer_count" : 3 }')
+          and (Facts.Objects['start_from'].Get('id', '') = LateId) and
+          (Facts.Objects['start_from'].Get('epochs', 0) = 1), 'classifiers: the' +
+          ' detail of a continued model gives its network and its start');
+        FreeAndNil(Reply);
+
+        JobId := Server.Submit(csWebUIClassifyPath, '{"model": "' + ContinuedId +
+          '", "upload": "' + Server.PostUpload(ColourPng(1)) + '"}');
+        IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 30000) and
+          (Server.OutputOfJob() <> nil);
+        Phases := '';
+        if Server.JobObject <> nil then Phases := Server.JobObject.AsJSON;
+        Info := nil;
+        if IsDone then Info := Server.OutputOfJob().Objects['info'];
+        Check(IsDone and (Info.Get('category_count', 0) = 2) and
+          (Info.Arrays['categories'].Count = 2), 'classifiers: Classify loads' +
+          ' the continued model and answers with its 2 classes: ' + Phases);
+        JobId := Server.Submit('/api/unload', '');
+        Server.WaitJob(JobId, 'done', 10000);
+
+        // A chain, whose saved network is not its last epoch's: the record of
+        // ContinuedId says 3 epochs, best 2 (written here, not learned).
+        RecordName := NewFolder + PathDelim + csWebUIClassifierRecordFile;
+        SavedRecord := RecordText();
+        Edited := TJSONObject(GetJSON(SavedRecord));
+        try
+          Edited.Integers['epochs_done'] := 3;
+          Edited.Integers['best_epoch'] := 2;
+          Edited.Arrays['epochs'].Add(Edited.Arrays['epochs'].Items[1].Clone);
+          Edited.Arrays['epochs'].Objects[2].Integers['epoch'] := 3;
+          Edited.Arrays['stretches'].Objects[1].Integers['epoch_count'] := 2;
+          WriteRecord(Edited.FormatJSON());
+        finally
+          FreeAndNil(Edited);
+        end;
+        JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' +
+          Id + '", "name": "Colour chain", "start_from": "' + ContinuedId + '",' +
+          ' "epochs": 1, "batch_size": 4}');
+        Server.WaitJob(JobId, 'done', 60000);
+        Outcome := JobResult();
+        JobText := '';
+        if Server.JobObject <> nil then JobText := Server.JobObject.AsJSON;
+        ChainId := '';
+        if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
+          ChainId := Outcome.Objects['classifier'].Get('id', '');
+        IsRight := false;
+        if ChainId <> '' then
+        try
+          FreeAndNil(NewRecord);
+          NewRecord := uwebuioutputs.ReadJSONFile(ClassifiersDir +
+            Catalogue.FindById(ChainId).Sources[0].TrainedFolderName + PathDelim +
+            csWebUIClassifierRecordFile);
+          ChainEpochs := TJSONObject(NewRecord).Arrays['epochs'];
+          Stretches := TJSONObject(NewRecord).Arrays['stretches'];
+          IsRight := (Outcome.Objects['start_from'].Get('epochs', 0) = 2) and
+            (ChainEpochs.Count = 3) and
+            (ChainEpochs.Objects[1].Get('epoch', 0) = 2) and
+            (ChainEpochs.Objects[2].Get('epoch', 0) = 3) and
+            (Stretches.Count = 3) and
+            (Stretches.Objects[1].Get('epoch_count', 0) = 1) and
+            (Stretches.Objects[2].Get('first_epoch', 0) = 3) and
+            (TJSONObject(NewRecord).Get('epochs_done', 0) = 3);
+        except
+          on E: Exception do IsRight := false;
+        end;
+        Check(IsRight, 'classifiers: a chain goes on from the saved network''s' +
+          ' epoch (best 2 of 3): the first new epoch is 3, the carried list and' +
+          ' stretches end at epoch 2: ' + JobText);
+        // A huge epochs_done is refused as a record; a chain past its cap in words.
+        WriteEpochs(2147483600, 2);
+        Body := Server.Call('POST', csWebUIClassifierTrainingPath, '{"dataset":' +
+          ' "' + Id + '", "start_from": "' + ContinuedId + '", "epochs": 1}');
+        Refusals := IntToStr(Server.Code);
+        WriteEpochs(csWebUIClassifierMaxChainEpochs, 4990);
+        Phases := Server.Call('POST', csWebUIClassifierTrainingPath, '{"dataset":' +
+          ' "' + Id + '", "start_from": "' + ContinuedId + '", "epochs": 11,' +
+          ' "batch_size": 4}');
+        WriteRecord(SavedRecord);
+        Check((Refusals = '409') and (Pos('start_from_unusable', Body) > 0) and
+          (Pos('epochs_done', Body) > 0) and (Pos('epochs_beyond_chain', Phases) >
+          0) and (Pos('goes on from its epoch 4990, and a model trains at most' +
+          ' 5000 epochs in all, so it can take 10 more.', Phases) > 0),
+          'classifiers: a record with a huge epochs_done is refused, and a chain' +
+          ' past 5000 epochs says how many more it can take: ' + Body + ' / ' +
+          Phases);
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + OtherNamesId, '');
+        Server.Call('DELETE', csWebUIDatasetsPath + '/' + ThreeId, '');
+      finally
+        NewRecord.Free;
+        OldRecord.Free;
       end;
     end;
 
@@ -13030,12 +13338,36 @@ function RunWebUISelfTest(): integer;
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');
+      ContinuedId := '';
+      ChainId := '';
+      if LateId <> '' then ContinueChecks();
       if LateId <> '' then
       begin
         Feature := TWebUICheckpointFeature.Create(Catalogue);
         Feature.Handler := Server.Handler;
         Feature.RemoveAddedEntry(LateId, false, FreedBytes, Status, ErrorCode,
           ErrorText);
+        // The record is self-contained: its start deleted, it still lists and
+        // is offered to train more.
+        if ContinuedId <> '' then
+        begin
+          Reply := ParseJSONObject(Server.Call('GET', '/api/checkpoints/' +
+            ContinuedId, ''));
+          Answer := Server.Call('GET', csWebUIClassifierTrainingPath +
+            '?start_from=' + ContinuedId, '');
+          Check((Catalogue.FindById(LateId) = nil) and (Reply <> nil) and
+            (Reply.Objects['checkpoint'].Get('state', '') = 'on_disk') and
+            (Reply.Objects['checkpoint'].Find('classifier') is TJSONObject) and
+            (Server.Code = 200) and (Pos('"id" : "' + Id + '"', Answer) > 0),
+            'classifiers: a continued model whose start was deleted still lists' +
+            ' and is offered its dataset: ' + Answer);
+          FreeAndNil(Reply);
+          Feature.RemoveAddedEntry(ContinuedId, false, FreedBytes, Status,
+            ErrorCode, ErrorText);
+          if ChainId <> '' then
+            Feature.RemoveAddedEntry(ChainId, false, FreedBytes, Status,
+              ErrorCode, ErrorText);
+        end;
         FreeAndNil(Feature);
       end;
 

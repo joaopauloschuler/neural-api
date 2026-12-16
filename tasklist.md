@@ -8745,7 +8745,7 @@ slot); C13 is not built unless he says so.
       - The classes card shows the server's output "2 × 1 × 1" (the
         softmax's `SizeX` is the class count); it reads as a size, which it
         is.
-- [ ] C12 Continue training a trained model, server and client. Server:
+- [x] C12 Continue training a trained model, server and client. Server:
       a training job may start from a trained model on a dataset with the
       same categories (`InitialEpoch` continues the learning rate
       schedule; "epochs" means more epochs), saves a new model and leaves
@@ -8759,6 +8759,23 @@ slot); C13 is not built unless he says so.
       `result.settings` (that memory should hold the starting point too);
       the "Starting point" card fits above the optimizer row; "Train more"
       belongs in `tpl-trained-row` beside Rename.
+      Done (2026-12-16): `start_from` on `POST /api/classifier-training`,
+      the filters `?dataset=` and `?start_from=` on its GET; "same classes"
+      = same count, same names compared exactly, same order
+      (`CategoryMismatchText`); the record keeps `start_from` and
+      `stretches` (one per training of the chain, each with its settings)
+      and the whole epoch list; `network` {kind, layer_count} and
+      `start_from` in the `classifier` detail. Routes, record and sentences
+      in `docs/API.md` ("Continuing a trained model"), page in
+      `webui/DESIGN.md` and `docs/CLIENT.md`. Nothing changed in `neural/`.
+      Training goes on from the model's `best_epoch` (the epoch whose
+      network `classifier.nn` holds), carrying only the epochs and
+      stretches up to it; a chain is capped at 5000 epochs
+      (`csWebUIClassifierMaxChainEpochs`, 10 x the 500 of one training).
+      Not checked: a model removed while a training from it waited in the
+      queue (the code path exists, `TakeStart`); a starting record without
+      `network` or `stretches` (an older model) continued; the page when
+      reading the matching models fails (read only).
 - [ ] C13 (optional, last) Classify with a downloaded model: a ViT from
       the Hub with its own category names (`BuildViTFromSafeTensors`,
       `ReadId2LabelFromJSONFile`), as catalogue entries of task

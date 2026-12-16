@@ -1550,7 +1550,7 @@
         <div id="classifiers-steps" hidden>
           <ol class="classifiers-steps" aria-label="Steps">
             <li id="classifiers-step-pictures"><span class="classifiers-step-number" aria-hidden="true">1</span> Pictures</li>
-            <li id="classifiers-step-network"><span class="classifiers-step-number" aria-hidden="true">2</span> Network</li>
+            <li id="classifiers-step-network"><span class="classifiers-step-number" aria-hidden="true">2</span> Network<span class="classifiers-step-note" id="classifiers-step-network-note"></span></li>
             <li id="classifiers-step-train"><span class="classifiers-step-number" aria-hidden="true">3</span> Train</li>
           </ol>
         </div>
@@ -1786,6 +1786,27 @@
           </div>
 
           <form class="classifiers-train-form" id="classifiers-train-form" data-show-when="ready" novalidate>
+            <fieldset class="classifiers-source" id="classifiers-train-start-card">
+              <legend class="form-label">Starting point</legend>
+              <div class="classifiers-choice-cards">
+                <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-nothing" value="nothing" checked>
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-nothing"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg><span class="classifiers-choice-name">From nothing</span><span class="classifiers-choice-text">A new network, as step 2 chose it</span></label>
+                <input type="radio" class="btn-check" name="classifiers-train-start" id="classifiers-train-start-model" value="model" aria-describedby="classifiers-train-start-model-reason">
+                <label class="btn btn-outline-primary classifiers-choice-card" for="classifiers-train-start-model"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg><span class="classifiers-choice-name">From a trained model</span><span class="classifiers-choice-text">Train it more; it stays as it is</span></label>
+              </div>
+              <div class="disabled-reason" id="classifiers-train-start-model-reason"></div>
+              <p class="result-note mt-2 mb-0" id="classifiers-train-start-note" hidden></p>
+              <div class="classifiers-train-start-details" id="classifiers-train-start-details" hidden>
+                <label class="form-label" for="classifiers-train-start-select">Trained model</label>
+                <select class="form-select" id="classifiers-train-start-select" aria-describedby="classifiers-train-start-help"></select>
+                <div class="form-text" id="classifiers-train-start-help">Only the models whose classes are this dataset's, the same names in the same order, are offered.</div>
+                <div class="mt-2" id="classifiers-train-start-dataset-box" hidden>
+                  <label class="form-label" for="classifiers-train-start-dataset">Dataset with the same classes</label>
+                  <select class="form-select" id="classifiers-train-start-dataset"></select>
+                </div>
+                <p class="result-note mt-2 mb-0" id="classifiers-train-start-optimizer"></p>
+              </div>
+            </fieldset>
             <p class="mb-3"><span id="classifiers-train-network"></span> <a id="classifiers-train-network-link" href="#classifiers">Change the network</a></p>
             <div class="mb-3">
               <label class="form-label" for="classifiers-train-name">Model name</label>
@@ -1795,7 +1816,7 @@
             <div class="advanced-grid mb-3">
               <div><label class="form-label" for="classifiers-train-optimizer">Optimizer</label><select class="form-select" id="classifiers-train-optimizer" aria-describedby="classifiers-train-optimizer-help"></select><div class="form-text" id="classifiers-train-optimizer-help">The method that changes the network's weights after each batch of pictures.</div></div>
               <div><label class="form-label" for="classifiers-train-learning-rate">Learning rate</label><input type="text" inputmode="decimal" class="form-control" id="classifiers-train-learning-rate" aria-describedby="classifiers-train-learning-rate-help"><div class="form-text" id="classifiers-train-learning-rate-help">How big each change is: too high and training jumps around, too low and it is slow.</div></div>
-              <div><label class="form-label" for="classifiers-train-epochs">Epochs</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-epochs" aria-describedby="classifiers-train-epochs-help"><div class="form-text" id="classifiers-train-epochs-help">How many times training goes through all the training pictures.</div></div>
+              <div><label class="form-label" for="classifiers-train-epochs"><span id="classifiers-train-epochs-label">Epochs</span> <span class="classifiers-so-far" id="classifiers-train-epochs-so-far"></span></label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-epochs" aria-describedby="classifiers-train-epochs-help"><div class="form-text" id="classifiers-train-epochs-help">How many times training goes through all the training pictures.</div><div class="form-text" id="classifiers-train-best-note" hidden></div></div>
               <div><label class="form-label" for="classifiers-train-batch-size">Batch size</label><input type="text" inputmode="numeric" class="form-control" id="classifiers-train-batch-size" aria-describedby="classifiers-train-batch-size-help"><div class="form-text" id="classifiers-train-batch-size-help">How many pictures the network sees before each change of its weights.</div></div>
             </div>
             <details class="advanced mb-3" id="classifiers-train-more">
@@ -1852,6 +1873,7 @@
                   <tbody id="classifiers-train-epoch-list"></tbody>
                 </table>
               </div>
+              <p class="result-note" id="classifiers-train-continued-note" hidden></p>
               <p class="result-note">Training accuracy: the share of the epoch's training pictures the network got right while it learned from them, as training changes them (crops, flips). Held-out accuracy: the share of the held-out pictures, which training never sees, it got right after the epoch; the epoch with the highest one is the model kept.</p>
             </section>
           </div>
@@ -2560,7 +2582,7 @@
 <template id="tpl-trained-row">
   <tr data-checkpoint-id="" data-state="idle">
     <th scope="row">
-      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
+      <span data-field="name" data-show-when="idle"></span><span class="classifiers-row-state" data-field="facts" data-show-when="idle"></span><span class="classifiers-row-state" data-field="state"></span>
       <form class="classifiers-rename" data-show-when="renaming" novalidate>
         <label class="visually-hidden" data-field="rename-label">New name</label>
         <input type="text" class="form-control form-control-sm" data-field="rename-input" autocomplete="off" spellcheck="false">
@@ -2578,8 +2600,10 @@
     <td data-field="trained" data-label="Trained"></td>
     <td class="classifiers-row-actions">
       <a class="btn btn-sm btn-outline-primary" data-action="classify" href="#classifiers">Classify pictures<span class="visually-hidden" data-field="classify-name"></span></a>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="train-more" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> Train more<span class="visually-hidden" data-field="train-more-name"></span></button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="rename" data-show-when="idle"><svg class="icon" aria-hidden="true"><use href="#icon-edit"/></svg> Rename<span class="visually-hidden" data-field="rename-name"></span></button>
       <button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete<span class="visually-hidden" data-field="delete-name"></span></button>
+      <div class="disabled-reason" data-field="train-more-reason"></div>
       <div class="disabled-reason" data-field="delete-reason"></div>
     </td>
   </tr>
