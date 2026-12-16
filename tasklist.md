@@ -7622,13 +7622,31 @@ agent, then the read-only review. They run after V1-V5 above.
       by ring); never cut a roll shorter than its ring (timpani and toms refuse one). Sections are settings.
       For S6: none of S4b. For S7: list the strokes (`csSynthStrokes`), the choir's vowels, syllables and
       morphs (`csSynthVowels`, `csSynthSyllables`, `csSynthMorphs`) and the nine drawbars (`"88 8000 000"`, quoted).
-- [ ] S5. Render pipeline and the 10 effects (`render.py`,
-      `effects.py`): canvas, hits, held chords, loop wrap, tails, a range
-      of bars, master filter and level; volume, pan, spread, width,
-      lowpass, highpass, duck, gate, echo, reverb. Checked: the JSON
-      templates render; loudness on target; the loop seam; determinism;
-      the limits (512 bars, 600 s) as software rules. Report time and
-      peak memory for a 60 s piece as an observation on one machine.
+- [x] S5. Done: `neuralsyntheffects` (the effects' processing) and `neuralsynthrender` (`render.py`); each track on its
+      own canvas, summed in score order: the same samples on any thread count (asserted bit for bit, skyline bar 10).
+      `effects.json` within 1e-12 (curves 1e-11); a one-shot and a loop of deterministic instruments within 1e-7 of the
+      peak (measured 1.4e-9 and 3.4e-13; `render.json`); horizon and time_of_flight whole, 17 pieces as bar 2 with their
+      warnings; bars per track: 0 difference without canvas FFTs, a filtered and reverbed track within 1e-9 of the peak
+      outside the last 0.2 s (zero-phase filters reach back from the next bar); limits refused; cancel within 1.5 s.
+      Folding is ours, not the original's (`render_music_score` filters exactly): the renderer opts into
+      `SynthFilterFoldedInPlace`/`SynthFoldedSpectrum` for long buffers that are not a power of two (exact while the
+      response dies out within 2 s; 20 Hz high-pass on 100003 samples: 5.9e-13 from exact). Skyline on 1 thread: 97.6 s
+      exact, about 41 s folded. `SynthFilteredCircular`/`SynthToneFilter` stay exact. Colab T4 VM, 8 cores, skyline
+      (60 s): 42.7 s, 573 MB on 1 thread (the original: 528 MB here); 24.4 s, 1.26 GB on 8 threads (window 2x threads:
+      16.6 s, 2.3 GB). For S6: `SynthFixtureJson`/`SynthFixturePath`, `SynthBuildInput` in `tests/SynthMeasures.pas`.
+      For S7: `SynthRenderScore(Score, Options)` (`ThreadCount` default 1: FPC 3.2.2 reports 1 processor on Linux, pass
+      `NeuralDefaultThreadCount`; `HasBars` + `SynthParseBarRange`); `OnProgress` runs only on the calling thread,
+      outside any lock, False cancels (`ESynthRenderCancelled`); one long effect is not interrupted (cancel waits for
+      it, about 1.5 s on skyline); a worker's exception reaches the caller with its class; `ESynthRenderRefused`
+      sentences; `SynthScoreWarnings` gives the warnings without audio (75 ms for 20 pieces); `SynthWriteRenderWav`
+      writes `.part` then renames (a failed rename keeps `.part` and says so); `SynthRenderTrackStem` for stems.
+      Memory: each running track holds its canvas (piece length + tails, stereo Doubles), effect copies and FFT plans
+      of a folded length (a 600 s loop with reverb: a 2^26-point transform per thread); at most ThreadCount tracks are
+      taken and not yet summed, running or finished and waiting behind a slow one, plus the sum: ThreadCount + 1
+      canvases, their effect copies and ThreadCount transforms. A finished canvas cannot be held as Single (the sum
+      would change).
+      For S8: `SynthRenderTrackStem` gives a track before the master filter, as `render_track_stem`; seam ratio and a
+      numpy-style percentile live in `tests/TestNeuralSynthRender.pas` (`SeamRatio`, `Quantile`): move them for check.py.
 - [ ] S6. Sound effects: the 41 named sounds with duration, pitch and
       intensity, and their descriptions (`sfx.py`). Checked by the
       original's properties (pitch follows the setting, intensity

@@ -12,6 +12,12 @@ README there says what each holds and which comparison the Pascal side makes):
   instruments-table.json  the 44 instruments' settings (default, range,
                     choices) and the effects' fields: equal.
   sounds.json       the 41 built-in sound effects (3 settings each) and
+  effects.json      the track effects' processing (effects.py: curves, smooth,
+                    swept filter, echo, widen, duck dip, gate window) on
+                    formula inputs: within a tolerance (no reverb: it draws noise).
+  render.json       a small score of deterministic instruments rendered whole
+                    (measures and samples), and the 17 templates and 3 example
+                    scores (length, loudness, peak, warnings).
   instruments.json  the 44 instruments (one note or hit each): measures (length,
                     peak, RMS, loudness, band shares, centroid, energy per
                     quarter); for one that uses numpy's random generator the
@@ -20,6 +26,7 @@ README there says what each holds and which comparison the Pascal side makes):
                     checked against 12 further seeds).
 Run tools/synth_score_to_json.py --all first (it writes scores/). Then:
   ( ulimit -v 3145728; /home/bpsa/x/bin/python -I tools/synth_fixture.py )
+--only dsp,parsed,table,sounds,instruments,effects,render writes only those files.
 --source: the schu-video-generator checkout (default: ../schu-video-generator).
 Needs numpy and PyYAML (the original's own needs).
 """
@@ -222,6 +229,177 @@ def dsp_cases(sfx, music, loudness):
                           "input": samples.tolist(), "int16": np.frombuffer(raw[44:], dtype="<i2").tolist(), "header_bytes": len(raw) - samples.size * 2,
                           "compare": "equal"}
     return out
+
+
+# ----- effects.json and render.json (S5) ----------------------------------------------------------
+
+
+def geom_ramp(n, first, last):
+    """``first * (last / first) ** (k / (n - 1))`` for k in 0..n-1 (a cutoff curve, as written in the fixture)."""
+    return {"kind": "geomramp", "n": n, "from": first, "to": last}
+
+
+def make_curve(spec):
+    n, a, b = spec["n"], spec["from"], spec["to"]
+    return a * (b / a) ** (np.arange(n) / (n - 1))
+
+
+def stereo(y):
+    return [floats(y[:, 0]), floats(y[:, 1])]
+
+
+def effects_cases(effects):
+    """The effects' processing on formula inputs (no randomness: the reverb is checked by properties)."""
+    out = {}
+    curves = []
+    for name, points, ramp_, octaves in (
+        ("constant", ((0.0, -6.0),), False, False),
+        ("ramp", ((0.0, -18.0), (1.0, 0.0)), True, False),
+        ("points", ((0.0, 800.0), (1.5, 3200.0), (2.0, 3200.0), (3.0, 400.0)), False, False),
+        ("points_octaves", ((0.0, 800.0), (1.5, 3200.0), (2.0, 3200.0), (3.0, 400.0)), False, True),
+        ("ramp_octaves", ((0.0, 600.0), (1.0, 40.0)), True, True),
+    ):
+        curve = effects.Curve(points, ramp=ramp_)
+        curves.append({"name": name, "points": [list(p) for p in points], "ramp": ramp_, "n": 240, "bar": 60, "octaves": octaves,
+                       "samples": floats(curve.samples(240, 60, octaves=octaves))})
+    out["curves"] = {"routine": "effects.Curve.samples(n, bar, octaves)", "cases": curves, "compare": "relative 1e-11 of the largest value (values stored to 12 digits)"}
+
+    smooth = []
+    signal = sines(300, [{"hz": 160.0, "amp": 0.5}, {"hz": 2000.0, "amp": 0.3, "from": 100, "to": 200}])
+    for wrap in (False, True):
+        smooth.append({"name": "wrap" if wrap else "edges", "input": signal, "seconds": 0.001, "wrap": wrap,
+                       "output": floats(effects.smooth(make_signal(signal), 0.001, wrap))})
+    out["smooth"] = {"routine": "effects.smooth(x, seconds, wrap)", "cases": smooth, "compare": "absolute 1e-12"}
+
+    swept = []
+    signal = sines(480, [{"ch": 0, "hz": 150.0, "amp": 0.5}, {"ch": 0, "hz": 3000.0, "amp": 0.3, "phase": 0.4}, {"ch": 0, "hz": 9000.0, "amp": 0.2},
+                         {"ch": 1, "hz": 600.0, "amp": 0.6, "from": 0, "to": 240}, {"ch": 1, "hz": 7000.0, "amp": 0.3}], channels=2)
+    for name, kind, cutoff in (("lowpass_rising", "lowpass", geom_ramp(480, 300.0, 6000.0)),
+                               ("highpass_falling", "highpass", geom_ramp(480, 2000.0, 100.0)),
+                               ("lowpass_constant", "lowpass", geom_ramp(480, 1000.0, 1005.0)),
+                               ("lowpass_ratio_4", "lowpass", geom_ramp(480, 800.0, 3200.0))):
+        y = effects.swept_filter(make_signal(signal), make_curve(cutoff), kind)
+        swept.append({"name": name, "input": signal, "kind": kind, "cutoff": cutoff, "output": stereo(y)})
+    out["swept_filter"] = {"routine": "effects.swept_filter(x, cutoff, kind) (circular over the buffer)", "cases": swept,
+                           "compare": "absolute 2e-12 of the input's peak (values stored to 12 digits)"}
+
+    echoes = []
+    impulses = {"kind": "impulses", "n": 400, "channels": 2, "parts": [{"ch": 0, "at": 10, "amp": 1.0}, {"ch": 1, "at": 30, "amp": -0.5}]}
+    x = np.zeros((400, 2))
+    x[10, 0], x[30, 1] = 1.0, -0.5
+    for name, echo, beat, wrap in (("pingpong_cut", effects.Echo(0.5, 0.6, 3, True), 100, False),
+                                   ("pingpong_wrap", effects.Echo(0.75, 0.5, 4, True), 120, True),
+                                   ("same_side_past_end", effects.Echo(1.0, 0.9, 12, False), 100, False)):
+        y = effects.echo(x, echo, beat, wrap)
+        echoes.append({"name": name, "input": impulses, "delay": echo.delay, "feedback": echo.feedback, "repeats": echo.repeats,
+                       "pingpong": echo.pingpong, "beat": beat, "wrap": wrap, "output": stereo(y)})
+    out["echo"] = {"routine": "effects.echo(x, echo, beat, wrap)", "cases": echoes, "compare": "absolute 1e-12"}
+
+    signal = sines(200, [{"ch": 0, "hz": 300.0, "amp": 0.5}, {"ch": 1, "hz": 300.0, "amp": 0.4, "phase": 1.0}, {"ch": 1, "hz": 2500.0, "amp": 0.2}], channels=2)
+    width = ramp(200, 0.0, 2.0)
+    y = effects.widen(make_signal(signal), np.linspace(0.0, 2.0, 200))
+    out["widen"] = {"routine": "effects.widen(x, width)", "cases": [{"name": "width_0_to_2", "input": signal, "width": width, "output": stereo(y)}],
+                    "compare": "absolute 1e-12"}
+
+    dips = []
+    for depth, release, limit in ((0.5, 0.03, 400), (1.0, 0.15, 300), (0.45, 0.001, 1000)):
+        d = effects.duck_dip(depth, release, limit)
+        dips.append({"depth": depth, "release": release, "limit": limit, "n": len(d), "samples": floats(d)})
+    out["duck_dip"] = {"routine": "effects.duck_dip(depth, release, limit)", "cases": dips, "compare": "n equal; absolute 1e-12"}
+
+    gates = []
+    for open_, level in ((100, 0.4), (2400, 1.0), (1, 1.0)):
+        g = effects.gate_window(open_, level)
+        gates.append({"open": open_, "level": level, "n": len(g), "every": 16, "samples": floats(g[::16])})
+    out["gate_window"] = {"routine": "effects.gate_window(open, level); samples: every 16th from 0", "cases": gates,
+                          "compare": "n equal; absolute 1e-12"}
+    return out
+
+
+#: The end-to-end score: deterministic instruments only (pluck, fm_pluck, piano, bell, the three
+#: basses, soft_lead; no drums, pads or reverb: those draw noise), notes and chord hits, a note held from section a into b, an instrument change in b,
+#: volume, pan, spread, a volume curve, and the echo, low-pass sweep and width effects.
+RENDER_CHECK_SCORE = {
+    "version": 1, "title": "Render check", "key": "A minor", "tempo": 120, "seed": 5, "loop": False, "chord_bars": 1,
+    "sections": [
+        {"name": "a", "bars": 2, "progression": [{"chord": "Am", "notes": ["A3", "C4", "E4"], "bass": "A2"},
+                                                 {"chord": "F", "notes": ["F3", "A3", "C4"], "bass": "F2"}]},
+        {"name": "b", "bars": 2, "progression": [{"chord": "C", "notes": ["G3", "C4", "E4"], "bass": "C3"},
+                                                 {"chord": "G", "notes": ["G3", "B3", "D4"], "bass": "G2"}]},
+    ],
+    "master": {"lowpass": 9000, "highpass": 30},
+    "tracks": {
+        "bass": {"instrument": "synth_bass", "steps": "x . x . x . x - | x . . x . . x .", "volume": -2, "pan": -0.2,
+                 "sections": {"b": {"instrument": "analog_bass"}}},
+        "keys": {"instrument": "piano", "steps": "* . . . * . . . | * . . . . . * .", "pan": 0.3, "volume": -4,
+                 "echo": {"delay": 0.75, "feedback": 0.4, "repeats": 2}, "highpass": [[0, 200], [1.5, 600]],
+                 "duck": {"to": "bell", "follow": True, "depth": 0.6, "release": 0.2}},
+        "lead": {"instrument": "soft_lead", "octave": 4, "steps": ["A4 - - - C5 - - -", "(E5 - - - D5 - - -)"],
+                 "lowpass": {"from": 900, "to": 5000}, "width": 0.6,
+                 "sections": {"b": {"steps": ["- - - - C5 - B4 -", "A4 - - - - - - -"], "lowpass": 5000}}},
+        "pluck": {"instrument": "pluck", "steps": "v1 v2 v3 v2 v1 v2 v3 v2", "spread": 0.4, "volume": {"from": -12, "to": 0},
+                  "only": ["b"]},
+        "fm": {"instrument": "fm_pluck", "steps": ". 3 . 5 . 3 . 1", "pan": 0.4, "volume": -6, "only": "a"},
+        "sub": {"instrument": "sub", "steps": "1 - - - - - - - | 1 - - - 1 - - -", "volume": -4,
+                "gate": {"steps": "x . o . x x o .", "duty": 0.5}},
+        "bell": {"instrument": "bell", "octave": 5, "steps": "[f] 1 . . . . . . . | [p <] 3 - - - - - - - [f]", "pan": -0.5, "volume": -8},
+    },
+}
+#: A short loop of the same instruments: a note and echoes over the loop's end, a volume ramp
+#: smoothed across it, a swept low-pass and width, ducking under every beat.
+LOOP_CHECK_SCORE = {
+    "version": 1, "title": "Loop check", "key": "D minor", "tempo": 120, "seed": 7, "loop": True, "bars": 2,
+    "progression": "i VI", "master": {"lowpass": 8000, "highpass": 40},
+    "tracks": {
+        "arp": {"instrument": "pluck", "steps": "1 3 5 3 1 3 5 8", "pan": -0.3, "echo": {"delay": 0.75, "feedback": 0.5, "repeats": 3}},
+        "bass": {"instrument": "synth_bass", "steps": ". . . . . . 1 - | . . . . . . . 1", "volume": {"from": -6, "to": 0},
+                 "duck": {"to": "beat", "depth": 0.5}},
+        "lead": {"instrument": "soft_lead", "octave": 4, "steps": "C5 - - - - - - - | - - - - E5 - - -",
+                 "lowpass": {"from": 800, "to": 4000}, "width": 1.5},
+    },
+}
+#: Samples of the end-to-end render kept in render.json: every SAMPLE_EVERY-th, and a dense window.
+SAMPLE_EVERY = 401
+DENSE_WINDOWS = ((96000, 192), (192000, 192))
+
+
+RENDER_COMPARE = ("render_check and loop_check: samples equal, measures (exact_rule of instruments.json), the kept samples "
+                  "within 1e-7 of the peak; pieces: the original's facts (random sounds differ: length of a one-shot within "
+                  "0.05 s, peak within 2 dB, warnings equal with 'schu-video-generator plays' read as 'Synth plays')")
+
+
+def render_cases(score_file, render, loudness, out, reuse_pieces=False):
+    """The end-to-end score's render, and the templates' and some examples' facts."""
+    score = score_file.parse_music_score(RENDER_CHECK_SCORE, "render_check")
+    warnings = []
+    x = np.asarray(render.render_music_score(score, warnings), dtype=np.float64)
+    check = {"score": RENDER_CHECK_SCORE, "samples": len(x), "warnings": warnings, "measures": measures(x),
+             "loudness": short(loudness.integrated_loudness(x)), "every": SAMPLE_EVERY, "every_samples": stereo(x[::SAMPLE_EVERY]),
+             "windows": [{"start": a, "samples": stereo(x[a:a + n])} for a, n in DENSE_WINDOWS]}
+    score = score_file.parse_music_score(LOOP_CHECK_SCORE, "loop_check")
+    warnings = []
+    x = np.asarray(render.render_music_score(score, warnings), dtype=np.float64)
+    loop = {"score": LOOP_CHECK_SCORE, "samples": len(x), "warnings": warnings, "measures": measures(x), "every": SAMPLE_EVERY,
+            "every_samples": stereo(x[::SAMPLE_EVERY]), "windows": [{"start": 0, "samples": stereo(x[:192])},
+                                                                     {"start": len(x) - 192, "samples": stereo(x[-192:])}]}
+    if reuse_pieces:
+        with open(os.path.join(out, "render.json"), encoding="utf-8") as f:
+            return {"render_check": check, "loop_check": loop, "pieces": json.load(f)["pieces"], "compare": RENDER_COMPARE}
+    pieces = []
+    with open(os.path.join(out, "scores", "manifest.json"), encoding="utf-8") as f:
+        manifest = json.load(f)
+    wanted = [e["file"] for e in manifest["scores"] if e["file"].startswith("beds/")] + \
+             ["examples/dusk_city.json", "examples/first_light.json", "examples/orchestra_test.json"]
+    for name in wanted:
+        with open(os.path.join(out, "scores", name), encoding="utf-8") as f:
+            data = json.load(f)
+        score = score_file.parse_music_score(data, name)
+        found = []
+        y = np.asarray(render.render_music_score(score, found), dtype=np.float64)
+        pieces.append({"file": name, "loop": score.loop, "samples": len(y), "loudness": short(loudness.integrated_loudness(y)),
+                       "peak": short(np.abs(y).max()), "warnings": found})
+        print(f"  {name}: {len(y) / RATE:.1f} s, {len(found)} warnings")
+    return {"render_check": check, "loop_check": loop, "pieces": pieces, "compare": RENDER_COMPARE}
 
 
 # ----- parsed scores -----------------------------------------------------------------------------
@@ -525,6 +703,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--source", default=DEFAULT_SOURCE, help="the schu-video-generator checkout")
     parser.add_argument("--out", default=OUT, help="the fixture folder (holds scores/ from the converter)")
+    parser.add_argument("--reuse-pieces", action="store_true",
+                        help="render.json: keep the pieces of the existing file (their renders take long; the tool does not change them)")
+    parser.add_argument("--only", default="", help="comma list of dsp, parsed, table, sounds, instruments, effects, render (default: all)")
     args = parser.parse_args()
     out = args.out
     head = subprocess.run(["git", "-C", args.source, "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
@@ -536,28 +717,43 @@ def main():
     from vidgen import loudness, music, sfx
     from vidgen.studio import effects, events, instruments, render, score_file
 
-    write_json(os.path.join(out, "dsp.json"), {"source": commit, "rate": RATE, **dsp_cases(sfx, music, loudness)})
-    print("dsp.json written")
+    only = set(args.only.split(",")) if args.only else {"dsp", "parsed", "table", "sounds", "instruments", "effects", "render"}
+    if "dsp" in only:
+        write_json(os.path.join(out, "dsp.json"), {"source": commit, "rate": RATE, **dsp_cases(sfx, music, loudness)})
+        print("dsp.json written")
 
-    with open(os.path.join(out, "scores", "manifest.json"), encoding="utf-8") as f:
-        manifest = json.load(f)
-    for entry in manifest["scores"]:
-        with open(os.path.join(out, "scores", entry["file"]), encoding="utf-8") as f:
-            data = json.load(f)
-        write_json(os.path.join(out, "parsed", entry["file"]), parsed_score(score_file, events, data, commit, "scores/" + entry["file"]))
-    print(f"parsed/: {len(manifest['scores'])} scores")
+    if "parsed" in only:
+        with open(os.path.join(out, "scores", "manifest.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        for entry in manifest["scores"]:
+            with open(os.path.join(out, "scores", entry["file"]), encoding="utf-8") as f:
+                data = json.load(f)
+            write_json(os.path.join(out, "parsed", entry["file"]), parsed_score(score_file, events, data, commit, "scores/" + entry["file"]))
+        print(f"parsed/: {len(manifest['scores'])} scores")
 
-    write_json(os.path.join(out, "instruments-table.json"), {"source": commit, **instrument_table(instruments, effects)})
+    if "table" in only:
+        write_json(os.path.join(out, "instruments-table.json"), {"source": commit, **instrument_table(instruments, effects)})
+    if "effects" in only:
+        write_json(os.path.join(out, "effects.json"), {"source": commit, "rate": RATE, **effects_cases(effects)})
+        print("effects.json written")
+    if "render" in only:
+        write_json(os.path.join(out, "render.json"), {"source": commit, "rate": RATE, "band_edges_hz": list(BAND_EDGES), "exact_rule": EXACT_RULE,
+                                                      **render_cases(score_file, render, loudness, out, args.reuse_pieces)})
+        print("render.json written")
     failures = []
     common = {"source": commit, "rate": RATE, "band_edges_hz": list(BAND_EDGES), "exact_rule": EXACT_RULE, "range_margins": MARGINS, "range_widening": RANGE_WIDENING,
               "range_seeds": RANGE_SEEDS + 1}
-    write_json(os.path.join(out, "sounds.json"), {**common, "routine": "vidgen.sfx.synthesize(name, None, pitch, intensity)", "sounds": sound_cases(sfx, failures)})
-    cases = instrument_cases(instruments, render, music, failures)
-    write_json(os.path.join(out, "instruments.json"), {**common, "instruments": cases})
-    print(f"sounds.json, instruments.json ({len(cases)} instruments), instruments-table.json written")
-    print(f"further seeds outside the widened ranges: {len(failures)}")
-    for line in failures:
-        print("  " + line)
+    if "sounds" in only:
+        write_json(os.path.join(out, "sounds.json"), {**common, "routine": "vidgen.sfx.synthesize(name, None, pitch, intensity)", "sounds": sound_cases(sfx, failures)})
+        print("sounds.json written")
+    if "instruments" in only:
+        cases = instrument_cases(instruments, render, music, failures)
+        write_json(os.path.join(out, "instruments.json"), {**common, "instruments": cases})
+        print(f"instruments.json ({len(cases)} instruments) written")
+    if "sounds" in only or "instruments" in only:
+        print(f"further seeds outside the widened ranges: {len(failures)}")
+        for line in failures:
+            print("  " + line)
 
 
 if __name__ == "__main__":

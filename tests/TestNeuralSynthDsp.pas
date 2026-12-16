@@ -15,7 +15,7 @@ interface
 
 uses
   Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser,
-  neuralsynthdsp;
+  neuralsynthdsp, SynthMeasures;
 
 type
   TTestNeuralSynthDsp = class(TTestCase)
@@ -41,6 +41,9 @@ type
     procedure TestRandomPermutation;
     // 6 lengths through one TSynthFFT (4 plans kept), then the first again; release.
     procedure TestFFTPlanEviction;
+    { The folded filter (a power of two, folded back) against the exact one at the buffer's own
+      length: 100003 samples, a 20 Hz high-pass (the longest response the renderer uses). }
+    procedure TestFoldedAgainstExact;
     procedure TestUnequalChannelsRefused;
   end;
 
@@ -74,55 +77,6 @@ end;
 function Cases(const BlockName: string): TJSONArray;
 begin
   Result := Dsp.Objects[BlockName].Arrays['cases'];
-end;
-
-function FloatsOf(Values: TJSONArray): TSynthSignal;
-var
-  ValuePos: integer;
-begin
-  SetLength(Result, Values.Count);
-  for ValuePos := 0 to Values.Count - 1 do
-    Result[ValuePos] := Values[ValuePos].AsFloat;
-end;
-
-// The input of a case from its formula (README "dsp.json: inputs as formulas").
-function BuildInput(Spec: TJSONObject): TSynthChannels;
-var
-  SampleCount, ChannelCount, PartPos, ChannelPos, SamplePos, FirstPos, LastPos: integer;
-  Part: TJSONObject;
-  Amp, Hz, Phase, Step: Double;
-  TwoPi: Double;
-begin
-  Result := nil;
-  TwoPi := 2 * Pi;
-  SampleCount := Spec.Integers['n'];
-  ChannelCount := Spec.Get('channels', 1);
-  SetLength(Result, ChannelCount);
-  for ChannelPos := 0 to ChannelCount - 1 do
-    SetLength(Result[ChannelPos], SampleCount);
-  if Spec.Strings['kind'] = 'impulse' then
-    Result[0][Spec.Integers['at']] := Spec.Floats['amp']
-  else if Spec.Strings['kind'] = 'linspace' then
-  begin
-    Step := (Spec.Floats['to'] - Spec.Floats['from']) / (SampleCount - 1);
-    for SamplePos := 0 to SampleCount - 1 do
-      Result[0][SamplePos] := SamplePos * Step + Spec.Floats['from'];
-    Result[0][SampleCount - 1] := Spec.Floats['to'];
-  end
-  else
-    for PartPos := 0 to Spec.Arrays['parts'].Count - 1 do
-    begin
-      Part := Spec.Arrays['parts'].Objects[PartPos];
-      ChannelPos := Part.Get('ch', 0);
-      Amp := Part.Floats['amp'];
-      Hz := Part.Floats['hz'];
-      Phase := Part.Get('phase', 0.0);
-      FirstPos := Part.Get('from', 0);
-      LastPos := Part.Get('to', SampleCount) - 1;
-      for SamplePos := FirstPos to LastPos do
-        Result[ChannelPos][SamplePos] := Result[ChannelPos][SamplePos] +
-          Amp * Sin(TwoPi * Hz * SamplePos / 48000 + Phase);
-    end;
 end;
 
 function PeakOf(const X: TSynthSignal): Double;
@@ -187,7 +141,7 @@ var
   Kind: string;
   Actual, Error, LargestRelative, LargestBandAbsolute: Double;
 begin
-  Freqs := FloatsOf(Dsp.Objects['responses'].Arrays['freqs']);
+  Freqs := SynthFloatsOf(Dsp.Objects['responses'].Arrays['freqs']);
   CheckCount := 0;
   LargestRelative := 0;
   LargestBandAbsolute := 0;
@@ -196,7 +150,7 @@ begin
   begin
     CaseObj := Cases('responses').Objects[CasePos];
     Kind := CaseObj.Strings['kind'];
-    Expected := FloatsOf(CaseObj.Arrays['gain']);
+    Expected := SynthFloatsOf(CaseObj.Arrays['gain']);
     for FreqPos := 0 to High(Freqs) do
     begin
       if Kind = 'lowpass' then
@@ -259,10 +213,10 @@ begin
     Order := FilterObj.Get('order', 2);
     Center := FilterObj.Get('center', 0.0);
     Width := FilterObj.Get('width', 0.0);
-    Input := BuildInput(CaseObj.Objects['input']);
+    Input := SynthBuildInput(CaseObj.Objects['input']);
     Peak := PeakOf(Input[0]);
     Error := CompareAbsolute(Self, CaseObj.Strings['name'],
-      SynthFiltered(Fft, Input[0], @CaseGain), FloatsOf(CaseObj.Arrays['output']),
+      SynthFiltered(Fft, Input[0], @CaseGain), SynthFloatsOf(CaseObj.Arrays['output']),
       1e-9 * Peak, CheckCount);
     LargestRelative := Max(LargestRelative, Error / Peak);
   end;
@@ -283,11 +237,11 @@ begin
   for CasePos := 0 to Cases('tone_filter_circular').Count - 1 do
   begin
     CaseObj := Cases('tone_filter_circular').Objects[CasePos];
-    Output := SynthToneFilter(Fft, BuildInput(CaseObj.Objects['input']),
+    Output := SynthToneFilter(Fft, SynthBuildInput(CaseObj.Objects['input']),
       CaseObj.Floats['lowpass'], CaseObj.Floats['highpass']);
     for ChannelPos := 0 to High(Output) do
       Largest := Max(Largest, CompareAbsolute(Self, CaseObj.Strings['name'],
-        Output[ChannelPos], FloatsOf(CaseObj.Arrays['output'].Arrays[ChannelPos]),
+        Output[ChannelPos], SynthFloatsOf(CaseObj.Arrays['output'].Arrays[ChannelPos]),
         1e-9, CheckCount));
   end;
   ReportBlock('tone_filter_circular', CheckCount, Largest, 'absolute 1e-9');
@@ -309,9 +263,9 @@ begin
     if CaseObj.Elements['hz'].JSONType = jtNumber then
       Phase := SynthTonePhase(CaseObj.Floats['hz'], CaseObj.Integers['n'])
     else
-      Phase := SynthTonePhase(BuildInput(CaseObj.Objects['hz'])[0]);
+      Phase := SynthTonePhase(SynthBuildInput(CaseObj.Objects['hz'])[0]);
     Largest := Max(Largest, CompareAbsolute(Self, CaseObj.Strings['name'], Phase,
-      FloatsOf(CaseObj.Arrays['phase']), 1e-9, CheckCount));
+      SynthFloatsOf(CaseObj.Arrays['phase']), 1e-9, CheckCount));
   end;
   ReportBlock('tone', CheckCount, Largest, 'absolute 1e-9');
 end;
@@ -330,7 +284,7 @@ begin
     CaseObj := Cases('fades').Objects[CasePos];
     Largest := Max(Largest, CompareAbsolute(Self, 'fades n=' + CaseObj.Strings['n'],
       SynthFades(CaseObj.Integers['n'], CaseObj.Floats['fade_in'], CaseObj.Floats['fade_out']),
-      FloatsOf(CaseObj.Arrays['envelope']), 1e-12, CheckCount));
+      SynthFloatsOf(CaseObj.Arrays['envelope']), 1e-12, CheckCount));
   end;
   ReportBlock('fades', CheckCount, Largest, 'absolute 1e-12');
 end;
@@ -357,8 +311,8 @@ begin
     FromHz := CaseObj.Objects['centers'].Floats['from'];
     ToHz := CaseObj.Objects['centers'].Floats['to'];
     Largest := Max(Largest, CompareAbsolute(Self, CaseObj.Strings['name'],
-      SynthBandSweep(Fft, BuildInput(CaseObj.Objects['input'])[0], @CaseCenter,
-      CaseObj.Floats['width']), FloatsOf(CaseObj.Arrays['output']), 1e-9, CheckCount));
+      SynthBandSweep(Fft, SynthBuildInput(CaseObj.Objects['input'])[0], @CaseCenter,
+      CaseObj.Floats['width']), SynthFloatsOf(CaseObj.Arrays['output']), 1e-9, CheckCount));
   end;
   ReportBlock('band_sweep', CheckCount, Largest, 'absolute 1e-9');
 end;
@@ -376,7 +330,7 @@ begin
   begin
     CaseObj := Cases('loudness_momentary').Objects[CasePos];
     Largest := Max(Largest, CompareLufs(Self, CaseObj.Strings['name'],
-      SynthLoudness(Fft, BuildInput(CaseObj.Objects['input'])),
+      SynthLoudness(Fft, SynthBuildInput(CaseObj.Objects['input'])),
       CaseObj.Elements['lufs'], 1e-6));
   end;
   ReportBlock('loudness_momentary', Cases('loudness_momentary').Count, Largest,
@@ -396,7 +350,7 @@ begin
   begin
     CaseObj := Cases('loudness_integrated').Objects[CasePos];
     Largest := Max(Largest, CompareLufs(Self, CaseObj.Strings['name'],
-      SynthIntegratedLoudness(Fft, BuildInput(CaseObj.Objects['input'])),
+      SynthIntegratedLoudness(Fft, SynthBuildInput(CaseObj.Objects['input'])),
       CaseObj.Elements['lufs'], 1e-6));
   end;
   ReportBlock('loudness_integrated', Cases('loudness_integrated').Count, Largest,
@@ -418,9 +372,9 @@ begin
   for CasePos := 0 to Cases('finish_sound').Count - 1 do
   begin
     CaseObj := Cases('finish_sound').Objects[CasePos];
-    Output := SynthFinishSound(Fft, BuildInput(CaseObj.Objects['input'])[0],
+    Output := SynthFinishSound(Fft, SynthBuildInput(CaseObj.Objects['input'])[0],
       CaseObj.Floats['intensity'], CaseObj.Floats['fade_in'], CaseObj.Floats['fade_out']);
-    Expected := FloatsOf(CaseObj.Arrays['output']);
+    Expected := SynthFloatsOf(CaseObj.Arrays['output']);
     Peak := PeakOf(Expected);
     LargestRelative := Max(LargestRelative, CompareAbsolute(Self, CaseObj.Strings['name'],
       Output, Expected, 2e-7 * Peak, CheckCount) / Peak);
@@ -452,7 +406,7 @@ begin
   for CasePos := 0 to Cases('finish_music').Count - 1 do
   begin
     CaseObj := Cases('finish_music').Objects[CasePos];
-    Input := BuildInput(CaseObj.Objects['input']);
+    Input := SynthBuildInput(CaseObj.Objects['input']);
     Gain := SynthMusicLevelGain(Fft, Input);
     GainError := Max(GainError, Abs(Gain - CaseObj.Floats['gain']) / CaseObj.Floats['gain']);
     AssertTrue('finish_music gain', GainError <= 1e-9);
@@ -464,7 +418,7 @@ begin
     for ChannelPos := 0 to High(Output) do
       SampleError := Max(SampleError, CompareAbsolute(Self, 'finish_music first samples',
         Copy(Output[ChannelPos], 0, 8),
-        FloatsOf(CaseObj.Arrays['first_samples'].Arrays[ChannelPos]), 1e-8, CheckCount));
+        SynthFloatsOf(CaseObj.Arrays['first_samples'].Arrays[ChannelPos]), 1e-8, CheckCount));
   end;
   ReportBlock('finish_music gain', 1, GainError, 'relative 1e-9');
   ReportBlock('finish_music lufs_after', 1, LufsError, 'absolute 1e-4');
@@ -766,6 +720,40 @@ begin
   AssertEquals('released plans', 0, Length(Shared.Plans));
   AssertEquals('released scratch', 0, Length(Shared.Buffer) + Length(Shared.SpecRe));
   CheckLength(1009);
+end;
+
+procedure TTestNeuralSynthDsp.TestFoldedAgainstExact;
+const
+  csSampleCount = 100003;
+
+  function LowCorner(Hz: Double): Double;
+  begin
+    Result := SynthHighpassGain(Hz, 20.0, 2) * SynthLowpassGain(Hz, 9000.0, 2);
+  end;
+
+var
+  Fft: TSynthFFT;
+  Signal, Exact, Folded: TSynthSignal;
+  SamplePos: integer;
+  Error: Double;
+begin
+  Fft := Default(TSynthFFT);
+  SetLength(Signal, csSampleCount);
+  for SamplePos := 0 to csSampleCount - 1 do
+    Signal[SamplePos] := Sin(2 * Pi * 31 * SamplePos / csSynthRate) + 0.5 * Sin(2 * Pi * 4100 * SamplePos / csSynthRate) +
+      Ord(SamplePos mod 9973 = 0);
+  try
+    AssertEquals('a folded length', 524288, SynthFoldedSize(csSampleCount));
+    Exact := SynthFilteredCircular(Fft, Signal, @LowCorner);
+    Folded := Copy(Signal);
+    SynthFilterFoldedInPlace(Fft, Folded, @LowCorner);
+  finally
+    SynthFFTRelease(Fft);
+  end;
+  Error := 0;
+  for SamplePos := 0 to csSampleCount - 1 do Error := Max(Error, Abs(Folded[SamplePos] - Exact[SamplePos]));
+  WriteLn('folded against exact, 100003 samples, 20 Hz high-pass: largest difference ', FloatToStr(Error));
+  AssertTrue('folded equals exact', Error <= 1e-12);
 end;
 
 procedure TTestNeuralSynthDsp.TestUnequalChannelsRefused;

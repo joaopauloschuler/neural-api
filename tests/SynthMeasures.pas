@@ -5,7 +5,8 @@ sounds.json and instruments.json (sample count, channels, peak, RMS, loudest
 400 ms, band shares, centroid, energy per quarter), and the two comparison rules
 of those files: exact (within exact_rule) and range (inside the observed range
 widened as range_margins and range_widening say). Shared by the instrument tests
-(S4) and the sound effect tests (S6).
+(S4), the render tests (S5) and the sound effect tests (S6); also the fixtures'
+input formulas.
 Coded by Claude (AI).
 *)
 
@@ -14,7 +15,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  SysUtils, Math, fpjson, neuralsynthdsp;
+  Classes, SysUtils, Math, fpjson, jsonparser, neuralsynthdsp;
 
 const
   csSynthBandCount = 10;
@@ -65,12 +66,100 @@ function SynthExactErrors(const Actual, Reference: TSynthMeasures): TSynthExactE
   per measure in its unit) or, without one (nil), by Margins (`range_margins`) and Widening. }
 function SynthRangeCheck(const Actual, Reference: TSynthMeasures; Range, Margins: TJSONObject;
   Widening: Double; Allowance: TJSONObject = nil): TSynthRangeResult;
+// The path of tests/fixtures/synth/Relative (run from the repo root or from tests/); raises when missing.
+function SynthFixturePath(const Relative: string): string;
+// tests/fixtures/synth/Relative parsed; the caller frees it.
+function SynthFixtureJson(const Relative: string): TJSONData;
+// A fixture's array of numbers.
+function SynthFloatsOf(Values: TJSONArray): TSynthSignal;
+// The input of a fixture case from its formula (README "dsp.json: inputs as formulas").
+function SynthBuildInput(Spec: TJSONObject): TSynthChannels;
 
 implementation
 
 const
   csBandEdges: array[0..csSynthBandCount] of Double =
     (0.0, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0, 48000.0);
+
+function SynthFixturePath(const Relative: string): string;
+begin
+  Result := 'fixtures' + DirectorySeparator + 'synth' + DirectorySeparator + Relative;
+  if not FileExists(Result) then
+    Result := 'tests' + DirectorySeparator + Result;
+  if not FileExists(Result) then
+    raise Exception.Create('Fixture not found: synth/' + Relative + ' (run tools/synth_fixture.py).');
+end;
+
+function SynthFixtureJson(const Relative: string): TJSONData;
+var
+  Text: TStringStream;
+begin
+  Text := TStringStream.Create('');
+  try
+    Text.LoadFromFile(SynthFixturePath(Relative));
+    Result := GetJSON(Text.DataString);
+  finally
+    Text.Free;
+  end;
+end;
+
+function SynthFloatsOf(Values: TJSONArray): TSynthSignal;
+var
+  ValuePos: integer;
+begin
+  Result := nil;
+  SetLength(Result, Values.Count);
+  for ValuePos := 0 to Values.Count - 1 do
+    Result[ValuePos] := Values[ValuePos].AsFloat;
+end;
+
+function SynthBuildInput(Spec: TJSONObject): TSynthChannels;
+var
+  SampleCount, ChannelCount, PartPos, ChannelPos, SamplePos, FirstPos, LastPos: integer;
+  Part: TJSONObject;
+  Amp, Hz, Phase, Step: Double;
+  TwoPi: Double;
+begin
+  Result := nil;
+  TwoPi := 2 * Pi;
+  SampleCount := Spec.Integers['n'];
+  ChannelCount := Spec.Get('channels', 1);
+  SetLength(Result, ChannelCount);
+  for ChannelPos := 0 to ChannelCount - 1 do
+    SetLength(Result[ChannelPos], SampleCount);
+  if Spec.Strings['kind'] = 'impulse' then
+    Result[0][Spec.Integers['at']] := Spec.Floats['amp']
+  else if Spec.Strings['kind'] = 'impulses' then
+    for PartPos := 0 to Spec.Arrays['parts'].Count - 1 do
+    begin
+      Part := Spec.Arrays['parts'].Objects[PartPos];
+      Result[Part.Get('ch', 0)][Part.Integers['at']] := Part.Floats['amp'];
+    end
+  else if Spec.Strings['kind'] = 'geomramp' then
+    for SamplePos := 0 to SampleCount - 1 do
+      Result[0][SamplePos] := Spec.Floats['from'] * Power(Spec.Floats['to'] / Spec.Floats['from'], SamplePos / (SampleCount - 1))
+  else if Spec.Strings['kind'] = 'linspace' then
+  begin
+    Step := (Spec.Floats['to'] - Spec.Floats['from']) / (SampleCount - 1);
+    for SamplePos := 0 to SampleCount - 1 do
+      Result[0][SamplePos] := SamplePos * Step + Spec.Floats['from'];
+    Result[0][SampleCount - 1] := Spec.Floats['to'];
+  end
+  else
+    for PartPos := 0 to Spec.Arrays['parts'].Count - 1 do
+    begin
+      Part := Spec.Arrays['parts'].Objects[PartPos];
+      ChannelPos := Part.Get('ch', 0);
+      Amp := Part.Floats['amp'];
+      Hz := Part.Floats['hz'];
+      Phase := Part.Get('phase', 0.0);
+      FirstPos := Part.Get('from', 0);
+      LastPos := Part.Get('to', SampleCount) - 1;
+      for SamplePos := FirstPos to LastPos do
+        Result[ChannelPos][SamplePos] := Result[ChannelPos][SamplePos] +
+          Amp * Sin(TwoPi * Hz * SamplePos / 48000 + Phase);
+    end;
+end;
 
 function SynthMeasuresOf(var Fft: TSynthFFT; const Channels: TSynthChannels; WithLufs: boolean): TSynthMeasures;
 var

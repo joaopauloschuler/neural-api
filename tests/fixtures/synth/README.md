@@ -9,7 +9,8 @@ Made by two tools (Python, numpy and PyYAML: the original's own needs):
 
 ```
 python3 -I tools/synth_score_to_json.py --all   # scores/  (convert + check)
-python3 -I tools/synth_fixture.py               # dsp.json, parsed/, instruments-table.json, sounds.json, instruments.json
+python3 -I tools/synth_fixture.py               # dsp.json, parsed/, instruments-table.json, sounds.json, instruments.json,
+                                                # effects.json, render.json (--only effects,render: just those)
 ```
 
 `synth_score_to_json.py SCORE.yaml [-o SCORE.json] [--check]` converts one
@@ -27,10 +28,12 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 | `dsp.json` | filters, tone, fades, band sweep, K-weighting, loudness, finishing steps, WAV sample rule | **within a tolerance**: each block names its own (`compare`) |
 | `sounds.json` | the 41 built-in sound effects, 3 renders each, as measures | per sound `compare`: `exact` or `range` |
 | `instruments.json` | the 44 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
+| `effects.json` | the track effects' processing (`effects.py`) on formula inputs: curves, smooth, swept filter, echo, widen, duck dip, gate window | **within a tolerance**: each block names its own (`compare`) |
+| `render.json` | a one-shot and a loop of deterministic instruments rendered whole (measures, every 401st sample, dense windows); the 17 templates and 3 examples' length, loudness, peak, warnings | see "render.json" below |
 
-Total size: 1.78 MB. By part: scores 0.31 MB (indented, for reading), parsed
+Total size: 2.01 MB. By part: scores 0.31 MB (indented, for reading), parsed
 0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.12 MB,
-instruments and table 0.10 MB.
+instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB.
 
 ## The JSON score format
 
@@ -182,6 +185,8 @@ Inputs are not stored; each case gives a formula the Pascal test computes in
   `ch` 0, `phase` 0, `from` 0, `to` n). With `channels` 1 the input is mono.
 - `{"kind": "impulse", "n", "at", "amp"}`: zeros, `amp` at sample `at`.
 - `{"kind": "linspace", "n", "from", "to"}`: numpy's `linspace`.
+- `{"kind": "impulses", "n", "channels", "parts": [{"ch", "at", "amp"}]}`: zeros, `amp` at `at` on `ch`.
+- `{"kind": "geomramp", "n", "from", "to"}`: `from * (to / from) ** (i / (n - 1))` (a cutoff curve).
 
 Blocks and the rules behind them:
 
@@ -273,10 +278,36 @@ drum `make(defaults, 0.5 s)`, a note A3 (220 Hz) held 0.5 s plus its `ring`
 Pascal side's other seeds are `studio:2:fixture` and `studio:3:fixture`), a
 pad the wave table of A3 C4 E4 with sub A2 from `render._pad_layers`.
 
+## effects.json and render.json (S5)
+
+`effects.json`: the routines named in each block's `routine`, on the formula
+inputs above; values stored to 12 significant digits, so the tolerances are
+absolute 1e-12 (relative 1e-11 for the curves, 2e-12 of the input's peak for
+the swept filter; its case `lowpass_ratio_4`, 800 to 3200 Hz, checks the copy
+count at an exact power of two). The reverb draws noise (`numpy.random`): it is checked by
+properties (predelay, decay, seed, loop) in the Pascal test, not here.
+
+`render.json`: `render_check` is the score in the file (`score`; pluck, fm_pluck,
+piano with an echo, a high-pass ramp and ducking that follows the bell, bell, sub
+with a gate, synth_bass changing to analog_bass in section b, soft_lead with a
+swept low-pass and width; no drums, pads or reverb, which draw noise) rendered by
+`render.render_music_score`: `samples`, `warnings`, `measures` (as
+instruments.json, compared by `exact_rule`), every 401st sample (`every_samples`)
+and two windows of 192 samples. `loop_check` is a 2-bar loop (echoes and a note
+over the loop's end, a volume ramp, a swept low-pass, ducking under the beat)
+with every 401st sample and its first and last 192. The Pascal check: the kept
+samples within 1e-7 of the render's peak. `--reuse-pieces` rewrites these two
+and keeps `pieces` (their renders take about 25 minutes).
+`pieces`: per template and per example (dusk_city, first_light, and
+orchestra_test, which uses orchestral instruments) the original's `samples`,
+`loudness`, `peak` and `warnings`. Their sounds draw noise, so the Pascal
+check, for the pieces rendered whole: a loop's length equal and its seam under 1
+(`check.py` `_seam`), a one-shot's length within 0.05 s, the peak within 2 dB of
+the original's and under -1 dBFS (the studio check's true-peak ceiling); for
+all, warnings equal (the original's program name read as `Synth`).
+
 ## Left out
 
-- Effects processing (`effects.py`: smooth, swept filter, echo, reverb, width,
-  duck, gate): S5 checks it by properties, as the tasklist says.
 - The random generator: the port uses its own (owner's decision).
 - Refusal sentences: the port's are the original's. The "did you mean" matching is
   difflib's ratio without its autojunk rule (which only acts on names of 200 or

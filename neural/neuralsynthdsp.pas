@@ -70,6 +70,14 @@ type
     SpecRe, SpecIm, Buffer: TSynthSignal;
   end;
 
+  { A spectrum for folded circular filtering of Count samples: bins 0..Size div 2 of an
+    FFT of Size samples (Size = SynthFoldedSize(Count, Spans)). }
+  // Coded by Claude (AI).
+  TSynthFoldedSpectrum = record
+    Re, Im: TSynthSignal;
+    Count, Size, Spans: integer;
+  end;
+
   { xoshiro256** seeded through SplitMix64; normals by the polar method.
     Call SynthRandomInit before use; one generator per sound and seed. }
   // Coded by Claude (AI).
@@ -94,8 +102,22 @@ function SynthKWeightingGain(Hz: Double): Double;
 // X through the zero-phase Gain, FFT zero-padded to 1 shl max(1, bitlength(2n-1)).
 function SynthFiltered(var Fft: TSynthFFT; const X: TSynthSignal;
   Gain: TSynthGain): TSynthSignal;
-// X through Gain over an FFT of its own length (any length): circular.
+// X through Gain over an FFT of its own length (any length): circular, exact.
 function SynthFilteredCircular(var Fft: TSynthFFT; const X: TSynthSignal;
+  Gain: TSynthGain): TSynthSignal;
+{ X through Gain in place, circular folded (CircularFFT; the caller's choice): equal to SynthFilteredCircular
+  only while Gain's response dies out within 2 s each side; faster on long lengths not a power of two. }
+procedure SynthFilterFoldedInPlace(var Fft: TSynthFFT; var X: TSynthSignal; Gain: TSynthGain);
+{ The FFT length of a folded filter of Count samples whose linear result (with its response's
+  2 s each side) reaches Spans times Count: Count under 65536 or a power of two, else a power of two. }
+function SynthFoldedSize(Count: integer; Spans: integer = 1): integer;
+// The spectrum of X zero-padded to Count samples, for folded filtering at Count.
+procedure SynthFoldedSpectrum(var Fft: TSynthFFT; const X: TSynthSignal; Count: integer;
+  out Spectrum: TSynthFoldedSpectrum; Spans: integer = 1);
+// Spectrum times Other, bin by bin (both of the same Count and Spans).
+procedure SynthMultiplySpectra(var Spectrum: TSynthFoldedSpectrum; const Other: TSynthFoldedSpectrum);
+// The Count samples of Spectrum through Gain, folded back around Count (the 2 s rule above).
+function SynthFoldedFiltered(var Fft: TSynthFFT; const Spectrum: TSynthFoldedSpectrum;
   Gain: TSynthGain): TSynthSignal;
 // Every channel circularly through highpass(order 2) times lowpass(order 2).
 function SynthToneFilter(var Fft: TSynthFFT; const Channels: TSynthChannels;
@@ -134,17 +156,23 @@ function SynthInverseRealFFT(var Fft: TSynthFFT; const Re, Im: TSynthSignal; Siz
 // Loudest 400 ms (windows every 10 ms) in LUFS; under 400 ms is padded with silence.
 function SynthLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double; overload;
 function SynthLoudness(var Fft: TSynthFFT; const X: TSynthSignal): Double; overload;
-// BS.1770 gated integrated loudness in LUFS (NegInfinity under 400 ms or silent).
-function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double;
+// BS.1770 gated integrated loudness in LUFS (NegInfinity under 400 ms or silent);
+// Folded: the K-weighting by SynthFilterFoldedInPlace (its response is far under 2 s).
+function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean = False): Double;
 
 { A sound's finishing step: highpass 25 Hz, fades, mean removed under a Hann, gain
   to csSynthSoundLufs plus intensity, peak ceiling; Single-rounded. Silence is kept. }
 function SynthFinishSound(var Fft: TSynthFFT; const X: TSynthSignal; Intensity: Double;
   FadeIn: Double = 0.002; FadeOut: Double = 0.01): TSynthSignal;
 // The gain that sets Channels to csSynthMusicLufs integrated; 1 for silence.
-function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels): Double;
+function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels): Double; overload;
+// The same, also giving the Level measured (NegInfinity: gated out, the gain is 1).
+function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels; out Level: Double;
+  Folded: boolean = False): Double; overload;
 // Channels times Gain, each sample rounded to Single as the original's float32 output.
 function SynthFinishMusic(const Channels: TSynthChannels; Gain: Double): TSynthChannels;
+// SynthFinishMusic in place.
+procedure SynthFinishMusicInPlace(var Channels: TSynthChannels; Gain: Double);
 
 // clip(round(X * 32767), -32768, 32767), round half to even.
 function SynthWavSample(X: Double): smallint;
@@ -182,6 +210,10 @@ const
   csLufsOffset: Double = -0.691;
   csSweepWeightFloor: Double = 1e-3;
   csSynthPlanCacheSize = 4;
+  // A folded filter of at least this many samples (not a power of two) runs on a power
+  // of two with csFoldMargin samples (2 s) of room on each side, folded back.
+  csFoldMinimum = 65536;
+  csFoldMargin = 96000;
   csMomentaryWindow = 19200; // 400 ms
   csMomentaryStep = 480;     // 10 ms
   csGateStep = 4800;         // 100 ms; a gating block is 4 steps
@@ -346,6 +378,113 @@ function SynthFilteredCircular(var Fft: TSynthFFT; const X: TSynthSignal;
   Gain: TSynthGain): TSynthSignal;
 begin
   Result := FilterInto(Fft, X, Length(X), Gain);
+end;
+
+function SynthFoldedSize(Count: integer; Spans: integer): integer;
+var
+  Wanted: Int64;
+begin
+  if (Count < csFoldMinimum) or ((Count and (Count - 1)) = 0) then Exit(Count);
+  Wanted := Int64(Spans) * Count + 2 * csFoldMargin;
+  Result := 1;
+  while Result < Wanted do Result := Result * 2;
+end;
+
+procedure SynthFoldedSpectrum(var Fft: TSynthFFT; const X: TSynthSignal; Count: integer;
+  out Spectrum: TSynthFoldedSpectrum; Spans: integer);
+var
+  PlanPos, BinCount, Copied: integer;
+begin
+  if (Count < 1) or (Length(X) > Count) then
+    raise Exception.Create('SynthFoldedSpectrum: X must hold 1 to Count samples.');
+  Spectrum.Count := Count;
+  Spectrum.Spans := Spans;
+  Spectrum.Size := SynthFoldedSize(Count, Spans);
+  PlanPos := PlanIndex(Fft, Spectrum.Size);
+  Copied := Length(X);
+  if Copied > 0 then Move(X[0], Fft.Buffer[0], Copied * SizeOf(Double));
+  FillChar(Fft.Buffer[Copied], (Spectrum.Size - Copied) * SizeOf(Double), 0);
+  RealFFTForward(Fft.Plans[PlanPos], Fft.Buffer, Fft.SpecRe, Fft.SpecIm);
+  BinCount := Spectrum.Size div 2 + 1;
+  Spectrum.Re := Copy(Fft.SpecRe, 0, BinCount);
+  Spectrum.Im := Copy(Fft.SpecIm, 0, BinCount);
+end;
+
+procedure SynthMultiplySpectra(var Spectrum: TSynthFoldedSpectrum; const Other: TSynthFoldedSpectrum);
+var
+  BinPos: integer;
+  ProductRe: Double;
+begin
+  if (Spectrum.Size <> Other.Size) or (Spectrum.Count <> Other.Count) then
+    raise Exception.Create('SynthMultiplySpectra: the spectra differ in length.');
+  for BinPos := 0 to High(Spectrum.Re) do
+  begin
+    ProductRe := Spectrum.Re[BinPos] * Other.Re[BinPos] - Spectrum.Im[BinPos] * Other.Im[BinPos];
+    Spectrum.Im[BinPos] := Spectrum.Re[BinPos] * Other.Im[BinPos] + Spectrum.Im[BinPos] * Other.Re[BinPos];
+    Spectrum.Re[BinPos] := ProductRe;
+  end;
+end;
+
+{ Output := Fft.Buffer[0..Size-1] (a linear result of Spans * Count samples, CircularFFT.irfft)
+  folded around Count: the samples before the start (the buffer's last) and past Count added in. }
+procedure FoldBuffer(var Fft: TSynthFFT; Count, Size, Spans: integer; var Output: array of Double);
+var
+  Before, SamplePos, OutPos: integer;
+begin
+  if Size = Count then
+  begin
+    Move(Fft.Buffer[0], Output[0], Count * SizeOf(Double));
+    Exit;
+  end;
+  Before := (Size - Spans * Count) div 2;
+  FillChar(Output[0], Count * SizeOf(Double), 0);
+  OutPos := (((-Before) mod Count) + Count) mod Count;
+  for SamplePos := Size - Before to Size - 1 do
+  begin
+    Output[OutPos] := Output[OutPos] + Fft.Buffer[SamplePos];
+    Inc(OutPos);
+    if OutPos = Count then OutPos := 0;
+  end;
+  OutPos := 0;
+  for SamplePos := 0 to Size - Before - 1 do
+  begin
+    Output[OutPos] := Output[OutPos] + Fft.Buffer[SamplePos];
+    Inc(OutPos);
+    if OutPos = Count then OutPos := 0;
+  end;
+end;
+
+function SynthFoldedFiltered(var Fft: TSynthFFT; const Spectrum: TSynthFoldedSpectrum;
+  Gain: TSynthGain): TSynthSignal;
+var
+  PlanPos, BinCnt: integer;
+  BinGain: Double;
+begin
+  PlanPos := PlanIndex(Fft, Spectrum.Size);
+  for BinCnt := 0 to Spectrum.Size div 2 do
+  begin
+    BinGain := Gain(BinHz(BinCnt, Spectrum.Size));
+    Fft.SpecRe[BinCnt] := Spectrum.Re[BinCnt] * BinGain;
+    Fft.SpecIm[BinCnt] := Spectrum.Im[BinCnt] * BinGain;
+  end;
+  RealFFTInverse(Fft.Plans[PlanPos], Fft.SpecRe, Fft.SpecIm, Fft.Buffer);
+  SetLength(Result, Spectrum.Count);
+  FoldBuffer(Fft, Spectrum.Count, Spectrum.Size, Spectrum.Spans, Result);
+end;
+
+procedure SynthFilterFoldedInPlace(var Fft: TSynthFFT; var X: TSynthSignal; Gain: TSynthGain);
+var
+  SampleCount, Size: integer;
+begin
+  SampleCount := Length(X);
+  if SampleCount = 0 then Exit;
+  Size := SynthFoldedSize(SampleCount);
+  PlanIndex(Fft, Size);
+  Move(X[0], Fft.Buffer[0], SampleCount * SizeOf(Double));
+  if Size > SampleCount then
+    FillChar(Fft.Buffer[SampleCount], (Size - SampleCount) * SizeOf(Double), 0);
+  FilterBuffer(Fft, Size, Gain);
+  FoldBuffer(Fft, SampleCount, Size, 1, X);
 end;
 
 function SynthToneFilter(var Fft: TSynthFFT; const Channels: TSynthChannels;
@@ -619,7 +758,7 @@ begin
   Result := SynthLoudness(Fft, Channels);
 end;
 
-function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels): Double;
+function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean): Double;
 var
   SampleCount, BlockLow, BlockHigh, ExtLen, ChannelCnt, ExtPos, SourcePos,
     SamplePos, StepCount, GateCount, GateCnt, KeptCount: integer;
@@ -648,7 +787,13 @@ begin
         else
           Ext[ExtPos] := 0;
       end;
-      Weighted := SynthFilteredCircular(Fft, Ext, @SynthKWeightingGain);
+      if Folded then
+      begin
+        SynthFilterFoldedInPlace(Fft, Ext, @SynthKWeightingGain);
+        Weighted := Ext;
+      end
+      else
+        Weighted := SynthFilteredCircular(Fft, Ext, @SynthKWeightingGain);
       for SamplePos := 0 to BlockHigh - BlockLow - 1 do
         BlockPower[SamplePos] := BlockPower[SamplePos] +
           Sqr(Weighted[SamplePos + csLoudnessMargin]);
@@ -750,7 +895,13 @@ function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels)
 var
   Level: Double;
 begin
-  Level := SynthIntegratedLoudness(Fft, Channels);
+  Result := SynthMusicLevelGain(Fft, Channels, Level);
+end;
+
+function SynthMusicLevelGain(var Fft: TSynthFFT; const Channels: TSynthChannels; out Level: Double;
+  Folded: boolean): Double;
+begin
+  Level := SynthIntegratedLoudness(Fft, Channels, Folded);
   if IsInfinite(Level) then
     Result := 1.0
   else
@@ -759,19 +910,24 @@ end;
 
 function SynthFinishMusic(const Channels: TSynthChannels; Gain: Double): TSynthChannels;
 var
+  ChannelCnt: integer;
+begin
+  SetLength(Result, Length(Channels));
+  for ChannelCnt := 0 to High(Channels) do Result[ChannelCnt] := Copy(Channels[ChannelCnt]);
+  SynthFinishMusicInPlace(Result, Gain);
+end;
+
+procedure SynthFinishMusicInPlace(var Channels: TSynthChannels; Gain: Double);
+var
   ChannelCnt, SamplePos: integer;
   Rounded: Single;
 begin
-  SetLength(Result, Length(Channels));
   for ChannelCnt := 0 to High(Channels) do
-  begin
-    SetLength(Result[ChannelCnt], Length(Channels[ChannelCnt]));
     for SamplePos := 0 to High(Channels[ChannelCnt]) do
     begin
       Rounded := Channels[ChannelCnt][SamplePos] * Gain;
-      Result[ChannelCnt][SamplePos] := Rounded;
+      Channels[ChannelCnt][SamplePos] := Rounded;
     end;
-  end;
 end;
 
 function SynthWavSample(X: Double): smallint;

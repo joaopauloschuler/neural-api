@@ -112,6 +112,34 @@ type
   end;
   TSynthNoteEvents = array of TSynthNoteEvent;
 
+  { A chord a play: chords track holds: from Start for Length samples (the same chord
+    twice in a row is one); Notes: the audible ones (empty: all left out). }
+  // Coded by Claude (AI).
+  TSynthHeldChord = record
+    Start, Length: Int64;
+    Notes: TSynthIntegerArray;
+    SubNote: integer;
+  end;
+  // Coded by Claude (AI).
+  TSynthHeldChords = array of TSynthHeldChord;
+
+  // Coded by Claude (AI).
+  TSynthSectionFacts = record
+    Name: string;
+    StartSeconds, EndSeconds: Double;
+  end;
+
+  { The score's grid and form (events.py score_facts): Seconds and Bars of one pass. }
+  // Coded by Claude (AI).
+  TSynthScoreFacts = record
+    Tempo: Double;
+    TimeBeats, TimeUnit: integer;
+    BeatSeconds, BarSeconds, Seconds: Double;
+    Bars, TrackCount: integer;
+    Loop: boolean;
+    Sections: array of TSynthSectionFacts;
+  end;
+
   TSynthTrackNotes = record
     TrackName: string;
     Notes: TSynthNoteEvents;
@@ -125,6 +153,14 @@ function SynthSubNote(const Slot: TSynthChordSlot): integer;
 // Each section's part and step events of a steps track; a note held ('-') into
 // the next section it plays (round the loop's end too) goes on sounding.
 function SynthTrackStepEvents(const Score: TSynthScore; const Track: TSynthTrack): TSynthTrackStepEvents;
+// The events of Steps (accented by Accent) over section SectionIndex, repeated from its start.
+function SynthSectionStepEvents(const Score: TSynthScore; SectionIndex: integer; const Steps: TSynthPattern;
+  const Accent: TSynthIntegerArray): TSynthStepEvents;
+// The position in Section.Chords of the chord at sample T; -1 when the section has no chords.
+function SynthChordPosAt(const Section: TSynthSection; T: Int64): integer;
+// Settings with the setting changes of a step's marks.
+function SynthSettingsWithChanges(Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+  const Changes: TSynthSettingChanges): TSynthSettingValues;
 procedure SynthVoicerInit(out Voicer: TSynthVoicer);
 // The chord of slot ChordPos of section SectionIndex as the part holds it (voice-led).
 function SynthVoicerChord(var Voicer: TSynthVoicer; const Score: TSynthScore; SectionIndex, ChordPos: integer;
@@ -135,6 +171,10 @@ function SynthVoicerPitches(var Voicer: TSynthVoicer; const Score: TSynthScore; 
 // The pitches inside the playable range; the others are recorded in Skipped.
 function SynthAudible(var Skipped: TSynthSkippedNotes; const TrackName: string; SectionIndex: integer;
   const Pitches: TSynthIntegerArray): TSynthIntegerArray;
+// The chords the play: chords Track holds in section SectionIndex (it must play there).
+function SynthHeldChords(var Voicer: TSynthVoicer; var Skipped: TSynthSkippedNotes; const Score: TSynthScore;
+  const Track: TSynthTrack; SectionIndex: integer): TSynthHeldChords;
+function SynthScoreFacts(const Score: TSynthScore): TSynthScoreFacts;
 // Every track's hits and notes by start, in the score's track order.
 function SynthScoreNotes(const Score: TSynthScore): TSynthScoreNotes;
 
@@ -167,11 +207,11 @@ end;
 
 // Appends the section's events from Part's steps; leading holds extend Carry (-1:
 // none). Returns the event sounding at the section's end (-1 after a rest).
-function AddSectionEvents(const Score: TSynthScore; const Section: TSynthSection; const Part: TSynthTrackPart;
-  var Events: TSynthStepEvents; Carry: integer): integer;
+function AddSectionEvents(const Score: TSynthScore; const Section: TSynthSection; const Steps: TSynthPattern;
+  const Accent: TSynthIntegerArray; var Events: TSynthStepEvents; Carry: integer): integer;
 var
   BarPos, StepPos, StepCount, SlurredPos, EventPos: integer;
-  Steps: TSynthBar;
+  BarSteps: TSynthBar;
   First, T0, T1: Int64;
   Step: TSynthStep;
   Gain: Double;
@@ -179,12 +219,12 @@ begin
   Result := Carry;
   for BarPos := 0 to Section.Bars - 1 do
   begin
-    Steps := Part.Steps[BarPos mod System.Length(Part.Steps)];
-    StepCount := System.Length(Steps);
+    BarSteps := Steps[BarPos mod System.Length(Steps)];
+    StepCount := System.Length(BarSteps);
     First := (Section.FirstBar + BarPos) * Score.Bar;
     for StepPos := 0 to StepCount - 1 do
     begin
-      Step := Steps[StepPos];
+      Step := BarSteps[StepPos];
       T0 := First + Round((StepPos * Score.Bar) / StepCount);
       T1 := First + Round(((StepPos + 1) * Score.Bar) / StepCount);
       if (Step.Kind = sskHold) or (Step.Slur and (Result >= 0)) then
@@ -209,7 +249,7 @@ begin
         Result := -1;
         Continue;
       end;
-      if (System.Length(Part.Accent) > 0) and SynthAccented(Part.Accent, StepCount, StepPos) and not Step.Marked then
+      if (System.Length(Accent) > 0) and SynthAccented(Accent, StepCount, StepPos) and not Step.Marked then
         Gain := csSynthAccentGain
       else
         Gain := Step.Gain;
@@ -250,7 +290,8 @@ begin
     Result.SectionIndexes[Count] := SectionPos;
     Result.PartPositions[Count] := PartPos;
     Result.FirstEvents[Count] := Length(Result.Events);
-    Carry := AddSectionEvents(Score, Score.Sections[SectionPos], Track.Parts[PartPos], Result.Events, Carry);
+    Carry := AddSectionEvents(Score, Score.Sections[SectionPos], Track.Parts[PartPos].Steps, Track.Parts[PartPos].Accent,
+      Result.Events, Carry);
     Result.EventCounts[Count] := Length(Result.Events) - Result.FirstEvents[Count];
     Inc(Count);
   end;
@@ -258,9 +299,17 @@ begin
   if Score.Loop and (Carry >= 0) and (Count > 0) and (Result.SectionIndexes[0] = 0) then
   begin
     KeptLength := Length(Result.Events);
-    AddSectionEvents(Score, Score.Sections[0], Track.Parts[Result.PartPositions[0]], Result.Events, Carry);
+    AddSectionEvents(Score, Score.Sections[0], Track.Parts[Result.PartPositions[0]].Steps,
+      Track.Parts[Result.PartPositions[0]].Accent, Result.Events, Carry);
     SetLength(Result.Events, KeptLength);
   end;
+end;
+
+function SynthSectionStepEvents(const Score: TSynthScore; SectionIndex: integer; const Steps: TSynthPattern;
+  const Accent: TSynthIntegerArray): TSynthStepEvents;
+begin
+  Result := nil;
+  AddSectionEvents(Score, Score.Sections[SectionIndex], Steps, Accent, Result, -1);
 end;
 
 procedure SynthVoicerInit(out Voicer: TSynthVoicer);
@@ -441,8 +490,7 @@ begin
     Result := Instrument.Settings[SettingPos].Choices[ChoicePos];
 end;
 
-// Settings with the changes of a step's marks.
-function WithChanges(Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
+function SynthSettingsWithChanges(Instrument: TSynthInstrument; const Settings: TSynthSettingValues;
   const Changes: TSynthSettingChanges): TSynthSettingValues;
 var
   ChangePos, SettingPos: integer;
@@ -473,7 +521,7 @@ begin
   Notes[NotePos].Slur := Slur;
 end;
 
-function ChordPosAt(const Section: TSynthSection; T: Int64): integer;
+function SynthChordPosAt(const Section: TSynthSection; T: Int64): integer;
 begin
   if System.Length(Section.Chords) = 0 then Result := -1 else Result := SynthChordAt(Section, T);
 end;
@@ -506,7 +554,7 @@ begin
     for EventPos := StepEvents.FirstEvents[RangePos] to StepEvents.FirstEvents[RangePos] + StepEvents.EventCounts[RangePos] - 1 do
     begin
       Event := StepEvents.Events[EventPos];
-      Settings := WithChanges(Instrument, Part.Settings, Event.Step.Changes);
+      Settings := SynthSettingsWithChanges(Instrument, Part.Settings, Event.Step.Changes);
       LevelAt(Event, 0, FirstLevel, Unused);
       FirstLevel := FirstLevel + Event.Step.Burst;
       Stroke := StrokeOf(Instrument, Settings);
@@ -516,7 +564,7 @@ begin
         Continue;
       end;
       Pitches := SynthAudible(Skipped, Track.Name, SectionIndex, SynthVoicerPitches(Voicer, Score, SectionIndex,
-        ChordPosAt(Score.Sections[SectionIndex], Event.Start), Event.Step, Part));
+        SynthChordPosAt(Score.Sections[SectionIndex], Event.Start), Event.Step, Part));
       if Length(Pitches) = 0 then Continue;
       if Instrument.Kind = sikPad then SlurredCount := 0 else SlurredCount := Length(Event.Slurred);
       SetLength(Ends, SlurredCount + 1);
@@ -526,14 +574,49 @@ begin
       for SlurredPos := 0 to SlurredCount - 1 do
       begin
         LevelAt(Event, Event.Slurred[SlurredPos].Offset, Level, Unused);
-        Played := WithChanges(Instrument, Settings, Event.Slurred[SlurredPos].Step.Changes);
+        Played := SynthSettingsWithChanges(Instrument, Settings, Event.Slurred[SlurredPos].Step.Changes);
         SlurPitches := SynthVoicerPitches(Voicer, Score, SectionIndex,
-          ChordPosAt(Score.Sections[SectionIndex], Event.Start + Event.Slurred[SlurredPos].Offset), Event.Slurred[SlurredPos].Step, Part);
+          SynthChordPosAt(Score.Sections[SectionIndex], Event.Start + Event.Slurred[SlurredPos].Offset), Event.Slurred[SlurredPos].Step, Part);
         if Length(SlurPitches) > 1 then SetLength(SlurPitches, 1);
         AddNote(Result, Instrument, Event.Start + Event.Slurred[SlurredPos].Offset,
           Ends[SlurredPos + 1] - Event.Slurred[SlurredPos].Offset, SlurPitches, Level, EndLevel(Event, Ends[SlurredPos + 1]),
           Event.Gain, StrokeOf(Instrument, Played), True);
       end;
+    end;
+  end;
+end;
+
+function SynthHeldChords(var Voicer: TSynthVoicer; var Skipped: TSynthSkippedNotes; const Score: TSynthScore;
+  const Track: TSynthTrack; SectionIndex: integer): TSynthHeldChords;
+var
+  PartPos, ChordPos, HeldCount, NotePos: integer;
+  Notes: TSynthIntegerArray;
+  Same: boolean;
+  Slot: TSynthChordSlot;
+begin
+  Result := nil;
+  PartPos := SynthPartPos(Track, SectionIndex);
+  HeldCount := 0;
+  for ChordPos := 0 to High(Score.Sections[SectionIndex].Chords) do
+  begin
+    Slot := Score.Sections[SectionIndex].Chords[ChordPos];
+    Notes := SynthAudible(Skipped, Track.Name, SectionIndex,
+      SynthVoicerChord(Voicer, Score, SectionIndex, ChordPos, Track.Parts[PartPos]));
+    Same := (HeldCount > 0) and (Length(Result[HeldCount - 1].Notes) = Length(Notes)) and
+      (Result[HeldCount - 1].SubNote = SynthSubNote(Slot));
+    if Same then
+      for NotePos := 0 to High(Notes) do
+        if Result[HeldCount - 1].Notes[NotePos] <> Notes[NotePos] then Same := False;
+    if Same then
+      Result[HeldCount - 1].Length := Result[HeldCount - 1].Length + Slot.Length
+    else
+    begin
+      SetLength(Result, HeldCount + 1);
+      Result[HeldCount].Start := Slot.Start;
+      Result[HeldCount].Length := Slot.Length;
+      Result[HeldCount].Notes := Notes;
+      Result[HeldCount].SubNote := SynthSubNote(Slot);
+      Inc(HeldCount);
     end;
   end;
 end;
@@ -544,12 +627,8 @@ function TrackChordNotes(const Score: TSynthScore; const Track: TSynthTrack): TS
 var
   Voicer: TSynthVoicer;
   Skipped: TSynthSkippedNotes;
-  SectionPos, PartPos, ChordPos, HeldCount, HeldPos, NotePos: integer;
-  Notes: TSynthIntegerArray;
-  HeldStarts, HeldLengths: array of Int64;
-  HeldNotes: array of TSynthIntegerArray;
-  HeldSubs: array of integer;
-  Same: boolean;
+  SectionPos, PartPos, HeldPos: integer;
+  Held: TSynthHeldChords;
   Instrument: TSynthInstrument;
 begin
   Result := nil;
@@ -563,39 +642,11 @@ begin
       Voicer.Previous := nil;
       Continue;
     end;
-    HeldCount := 0;
-    HeldStarts := nil;
-    HeldLengths := nil;
-    HeldNotes := nil;
-    HeldSubs := nil;
-    for ChordPos := 0 to High(Score.Sections[SectionPos].Chords) do
-    begin
-      Notes := SynthAudible(Skipped, Track.Name, SectionPos,
-        SynthVoicerChord(Voicer, Score, SectionPos, ChordPos, Track.Parts[PartPos]));
-      Same := (HeldCount > 0) and (Length(HeldNotes[HeldCount - 1]) = Length(Notes)) and
-        (HeldSubs[HeldCount - 1] = SynthSubNote(Score.Sections[SectionPos].Chords[ChordPos]));
-      if Same then
-        for NotePos := 0 to High(Notes) do
-          if HeldNotes[HeldCount - 1][NotePos] <> Notes[NotePos] then Same := False;
-      if Same then
-        HeldLengths[HeldCount - 1] := HeldLengths[HeldCount - 1] + Score.Sections[SectionPos].Chords[ChordPos].Length
-      else
-      begin
-        SetLength(HeldStarts, HeldCount + 1);
-        SetLength(HeldLengths, HeldCount + 1);
-        SetLength(HeldNotes, HeldCount + 1);
-        SetLength(HeldSubs, HeldCount + 1);
-        HeldStarts[HeldCount] := Score.Sections[SectionPos].Chords[ChordPos].Start;
-        HeldLengths[HeldCount] := Score.Sections[SectionPos].Chords[ChordPos].Length;
-        HeldNotes[HeldCount] := Notes;
-        HeldSubs[HeldCount] := SynthSubNote(Score.Sections[SectionPos].Chords[ChordPos]);
-        Inc(HeldCount);
-      end;
-    end;
+    Held := SynthHeldChords(Voicer, Skipped, Score, Track, SectionPos);
     Instrument := SynthPartInstrument(Track, Track.Parts[PartPos]);
-    for HeldPos := 0 to HeldCount - 1 do
-      if Length(HeldNotes[HeldPos]) > 0 then
-        AddNote(Result, Instrument, HeldStarts[HeldPos], HeldLengths[HeldPos], HeldNotes[HeldPos], 0, 0, 1, '', False);
+    for HeldPos := 0 to High(Held) do
+      if Length(Held[HeldPos].Notes) > 0 then
+        AddNote(Result, Instrument, Held[HeldPos].Start, Held[HeldPos].Length, Held[HeldPos].Notes, 0, 0, 1, '', False);
   end;
 end;
 
@@ -616,6 +667,30 @@ begin
       Dec(InnerPos);
     end;
     Notes[InnerPos + 1] := Held;
+  end;
+end;
+
+function SynthScoreFacts(const Score: TSynthScore): TSynthScoreFacts;
+var
+  SectionPos: integer;
+begin
+  Result := Default(TSynthScoreFacts);
+  Result.Tempo := Score.Tempo;
+  Result.TimeBeats := Score.TimeBeats;
+  Result.TimeUnit := Score.TimeUnit;
+  Result.BeatSeconds := Score.Beat / csSynthScoreRate;
+  Result.BarSeconds := Score.Bar / csSynthScoreRate;
+  Result.Bars := SynthScoreBars(Score);
+  Result.Seconds := SynthScoreSamples(Score) / csSynthScoreRate;
+  Result.Loop := Score.Loop;
+  Result.TrackCount := Length(Score.Tracks);
+  SetLength(Result.Sections, Length(Score.Sections));
+  for SectionPos := 0 to High(Score.Sections) do
+  begin
+    Result.Sections[SectionPos].Name := Score.Sections[SectionPos].Name;
+    Result.Sections[SectionPos].StartSeconds := Score.Sections[SectionPos].FirstBar * Score.Bar / csSynthScoreRate;
+    Result.Sections[SectionPos].EndSeconds :=
+      (Score.Sections[SectionPos].FirstBar + Score.Sections[SectionPos].Bars) * Score.Bar / csSynthScoreRate;
   end;
 end;
 
