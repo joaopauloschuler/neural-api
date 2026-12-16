@@ -7540,7 +7540,7 @@ Owner's decisions of 2026-12-15:
 - First version: tasks S1 to S7, then the check report S8, with all 44
   instruments of the original (the 17 orchestral ones by S4b, added by the
   owner on 2026-12-15: "Please add another task so all instruments are
-  ported"). Ambience and the full studio screen are not queued.
+  ported"). Ambience is not queued; the studio screen is tasks S9 to S19 below.
 
 How it is checked, since sample equality with Python is not the aim:
 parts without randomness (filters, tones, fades, loudness, chords and
@@ -7707,6 +7707,105 @@ agent, then the read-only review. They run after V1-V5 above.
       over 6 draws with every random draw shifted (`SeedShift`) the original's kick ranges 5.9-15.7 % and its
       absolute 5-20 kHz power -82.2 to -76.9 dB under the mix (ours -77.0). The fixture now uses those 6 draws; the
       special 0.15 margin is gone (the shares' 0.06 applies). Bars 2-3 of render_check are compared exactly.
+
+## Synth studio: the original's studio screen (queued by the owner on 2026-12-16)
+
+The owner, after the diagnosis of what the Synth screen lacks against the
+original's studio (`src/vidgen/studio_app` of `../schu-video-generator`,
+commit `d809763`, read-only): "Please queue this work with the copying of
+js/css/HTML." The page is COPIED, not rewritten: `studio_app/static/`
+(about 4,800 lines of JavaScript, 780 of CSS, `index.html`) goes into
+`webui/client/` whole and is then adapted. The logic behind its routes
+(about 1,900 lines of Python plus the variation operators) is ported to
+Pascal, and the routes keep the original's request and answer shapes
+wherever our rules allow, so that the copied scripts change little.
+Order (placement mine): after M1/M2, before the classifier tasks. One
+Opus coding agent per task, serial, each followed by the read-only review
+and a local commit.
+
+Rules that shape the port:
+- Scores are JSON. `yaml_edit.js` and `yaml_view.js` become a JSON editor
+  (highlighting, line numbers, the line of a problem found from its
+  place); edit operations are path operations on the parsed JSON.
+- The web UI's own rules hold on the copied page: never the word "job";
+  "Download" only for models (exports say "Save"); every disabled control
+  shows its reason; no memory estimates; CSP `script-src 'self'`, no
+  `blob:`, no inline script; our colours and the theme switch; phone
+  width. The copied scripts stay ES modules if the CSP serves them
+  (amend DESIGN.md); they are not rewritten as plain scripts for form.
+- One compute lane: a render, a check or a variation is a task in the
+  lane; the newest request for a session wins and drops its older queued
+  ones.
+- Proposed by me, not yet confirmed by the owner: the studio replaces the
+  "Music from a score" mode of the Synth screen (no new navigation
+  entry); the sound-effect mode stays. "Ask an agent" takes a pasted
+  reply and a `Synth propose` command only.
+- Not queued: save to project, OpenRouter, the MCP inbox, "under
+  narration" and the narration demo (they need a voice recording),
+  ambience loops, the 14 code-made beds, the video-side sound placement.
+
+- [ ] S9. Sessions and versions on the server (`session.py` 268 lines,
+      about 400 of `app.py`/`server.py`). A session store beside the
+      output store: `session.json` and `versions/v0001.json` (never
+      changed), with parent, origin, label, star, current and redo.
+      Routes in the original's shapes: load a template or text, list and
+      open sessions, get a version, validate without rendering
+      (`{place, sentence}`), text to a new version, undo, redo, set
+      current, rename, star. Render a version as a task with a cache
+      keyed on the canonical JSON and the engine version, at the
+      listening level; newest request wins. Selftest: every route and
+      refusal, the version tree, a cache hit.
+- [ ] S10. Engine: score outline and edit operations (`song.py` 385,
+      `inspector.py` 241, `edits.py` 364; far less in JSON). The outline
+      the page draws (sections with start and bars, bar seconds, chords
+      as Roman numerals with names, step levels); path operations (set,
+      delete, insert, rename, unset) with a dry run; song operations
+      (add/delete a track with a default pattern, add/remove/rename a
+      section); inspector operations (change instrument keeping what
+      fits and saying what changes, play mode, section plays); units and
+      slider scales in the catalogue. As `POST .../edit` and in the
+      `Synth` program. Checked against fixtures from the Python original
+      (Roman numerals of the 17 templates; each operation's result).
+- [ ] S11. The copied page. Copy `studio_app/static/` whole, then adapt:
+      JSON editor in place of the YAML one, our wording rules, our
+      colours and theme, the routes of S9/S10, removal of the parts that
+      are not queued. Working after this task: editor with problems by
+      line as you type, versions with undo/redo and A/B, the player
+      (seamless switch, loop whole or section), song strip, timeline,
+      track list, inspector, effects, step grid, shortcuts, first-run
+      hint. Controls whose server side comes later (mute/solo, meters,
+      Apply, exports, notes, ask, variations) are left out until their
+      task, not shown broken. Checked in a headless browser at desktop
+      and phone widths.
+- [ ] S12. Fast re-render, mute/solo, meters (`stems.py` 322). Engine: a
+      public mix of kept tracks (`mix_track_stems`, the private finish
+      of the piece exposed) and track power per 50 ms. Server: a key per
+      track from what it depends on, a capped cache, a volume-only
+      change rescales the kept track, listening mixes. Page: the copied
+      mute/solo and meters switched on. Check: a remix of kept tracks
+      equals the full render bit for bit on all templates; an edit
+      renders only its track.
+- [ ] S13. Check panel with Apply and the spectrogram (`checks.py` 194,
+      about 250 lines of `check.py`). Engine: the advice as edit
+      operations, spectrogram frames. Server: checks kept per version,
+      the Apply route (a version labelled `check: ...`). Page: headline
+      numbers, Apply, spectrogram with playhead.
+- [ ] S14. Exports (`exports.py`, about 130 lines): the score file;
+      WAV/MP3 once, N loops, N seconds with a fade, at the video or the
+      listening level.
+- [ ] S15. Listening notes (`notes.py` 185): notes at bar and beat,
+      followed across versions; `notes.json` per session; the notes
+      lane and tab.
+- [ ] S16. Ask an agent, the portable part (`agent.py`, about 400 of
+      581): the hand-off file and the prompt to copy, a pasted reply,
+      proposals as versions that are not current, keep or discard, a
+      `Synth propose` command.
+- [ ] S17. Variations (`variations.py` 1049, operators about 830): the
+      four kinds, rendered and checked as tasks in the lane, cards, keep,
+      more like this. Two agents: operators, then batches and page.
+- [ ] S18. Disk clean-up for sessions (`cleanup.py` 197).
+- [ ] S19. Command-line parity: `Synth check --compare`, the check of a
+      WAV file, the spectrogram as a PNG.
 
 ## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
 
