@@ -416,6 +416,37 @@ The routes are in [`API.md`](API.md#classifier-training).
   with the dataset but the file lists and the training picture cache the
   library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
 
+## Networks built by hand
+
+The routes are in [`API.md`](API.md#networks-built-by-hand).
+
+- **What a request names**: layer kinds and settings in the list's own words
+  (`kind`, `filters`, `size`, ...); never a Pascal class name, a file or a
+  structure string. Unknown kinds, unknown settings and values that are not
+  whole numbers in range (or a listed choice) are refused with a sentence
+  before any value is used. The check reads a dataset only through the store's
+  record (its category count), by id.
+- **How much**: a body of at most 64 KiB (413), JSON nested at most 3 deep
+  (400 `too_deep`), at most 32 listed layers, at most 5,000,000 weights in all,
+  at most 16,777,216 values worked on by one convolution (padded input
+  positions × (kernel values + filters)) and at most 67,108,864 values held by
+  all layers together (each layer's output, a dropout's mask, a non-pointwise
+  convolution's prepared and padded input; upper bounds from the settings and
+  the real output of the layer before it). `BuildClassifierNetwork` checks the
+  coming layer's weights and values before it creates it, so what one check
+  allocates is bounded by these limits; the training builds the same network
+  again (the route's check, then the job, and the fit's copy per thread), so
+  its memory is a small multiple of that bound. Pools, normalisation and dropout
+  have no weights but count with their outputs: a list of many such layers is
+  refused (`network_too_large`; the selftest's two hostile lists are refused
+  in milliseconds). At most 2 checks build at once (429 `network_check_busy`); the network lives
+  only for the request and is freed on every path, an exception of the
+  library included.
+- **No lane**: a check runs on its HTTP thread, beside a running training; it
+  writes nothing. The training route runs the same check before submitting,
+  and the job builds with the same routine, so a list the check refuses never
+  trains. The list is stored in `training.json` and the job result as data.
+
 ## Synth studio sessions
 
 The routes are in [`API.md`](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).

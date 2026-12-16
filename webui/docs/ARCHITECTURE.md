@@ -765,9 +765,10 @@ change (with `error_code`) and a foreign picture link.
 advice), reserves the dataset and submits a `TWebUIClassifierTrainingJob`
 (kind `training`); the job's `Finished` unreserves it. The job lists the
 dataset's two parts with the library's folder loader, builds the network
-with `THistoricalNets.AddSimpleImageClassifier` (the library's copy of the
-plant-leaf example's layers, which that example and the malaria example
-build too; C10 replaces it for a layer list), and runs `TNeuralImageLoadingFit.FitLoading` on min(CPU threads, batch size,
+with `BuildClassifierNetwork` (`uwebuinetworks`, below) from the request's
+layer list, or from `ReadyMadeLayerSpecs` (the layers of
+`THistoricalNets.AddSimpleImageClassifier` in the list's words; the selftest
+checks that both build the same structure), and runs `TNeuralImageLoadingFit.FitLoading` on min(CPU threads, batch size,
 training pictures) threads, with messages hidden and
 the library's best-model file pointed into the `.partial` folder. Its own
 `OnAfterStep` reports batch, epoch and fraction and turns a cancel into
@@ -795,6 +796,35 @@ checks the refusals, the progress fields, the unrounded rate, the counted
 held-out pictures, the refused dataset delete, the files, the listing, Stop
 after one epoch, after the last and inside the first, rename, remove, and a
 restart.
+
+**Networks built by hand (`server/uwebuinetworks.pas`)**: `GET
+/api/networks` gives the layer kinds, their settings, the limits and the
+starting stacks (`NetworkVocabularyJSON`); `POST /api/networks/check` reads a
+layer list (`ReadNetworkLayers`: each setting a whole number in range or a
+listed choice, before any use) and builds it on the HTTP thread
+(`CheckClassifierNetwork`), not as a job: a check neither waits for a
+training nor holds the compute lane. `BuildClassifierNetwork` adds to an
+empty `TNNet` the input layer (64 × 64 × 3), each listed layer through
+`TNNet.AddLayer` with the library's own classes
+(`TNNetConvolutionReLU`/`Linear`, `TNNetMaxPool`, `TNNetAvgPool`,
+`TNNetMovingStdNormalization`, `TNNetChannelStdNormalization`, `TNNetDropout`,
+`TNNetFullConnectReLU`/`Linear`) and the category layer
+(`TNNetFullConnectLinear` + `TNNetSoftMax`, as `AddSimpleImageClassifier`
+ends); it reads each layer's `Output` sizes and `CountWeights` from the built
+layer. Before a layer is made, `IsLayerAllowed` compares its window with the
+real output of the layer before it and multiplies out its weights (and, for
+a convolution, its padded input positions times kernel values plus filters,
+and an upper bound of the values it will hold added to a running total)
+against the limits, so a refused layer is never allocated. At most
+`csWebUIMaxNetworkChecks` (2) builds run at once (a unit-wide
+`TWebUIBodySlots`; more answer 429); the network is freed on every path. The
+training route runs the same check before it submits, and the job builds
+with the same routine. The selftest compares the reported sizes and weights
+with the same layers built directly, the ready-made stack with
+`AddSimpleImageClassifier` (structure string), the refusals and their
+sentence, the time of a refused 6-billion-weight layer, and trains the
+1-epoch "Colour late stop" classifier with a hand-built list that the
+classify checks then load.
 
 **Classify (`server/uwebuiclassify.pas`)**: `TWebUIClassifyFeature` serves
 `POST /api/classify` for trained classifiers (task `classify`), a third

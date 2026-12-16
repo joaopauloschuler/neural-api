@@ -23,10 +23,12 @@ Coded by Claude (AI).
 
 // uwebuiclassifiers -- training image classifiers in WebUIServer:
 //   GET  /api/classifier-training   the settings' defaults and limits
-//   POST /api/classifier-training   {"dataset": "<id>", "name"?, settings?}
+//   POST /api/classifier-training   {"dataset": "<id>", "name"?, settings?,
+//                                    "layers"?}
 // The HTTP thread checks the request and reserves the dataset (uwebuidatasets)
 // until the job ends; a TWebUIClassifierTrainingJob (kind "training", compute
-// lane) builds the ready-made network, trains it with TNeuralImageLoadingFit
+// lane) builds the ready-made network or the request's layer list
+// (uwebuinetworks), trains it with TNeuralImageLoadingFit
 // over the dataset's training/ and held-out/ folders, keeps the network of
 // its best held-out accuracy in <data>/classifiers/<folder>/ and lists it as a
 // model of task "classify" (uwebuicheckpoints). "Category" is the code's word
@@ -151,7 +153,7 @@ implementation
 
 uses
   Math, jsonparser, neuralvolume, neuralthread, neuraldatasets, neuralchathttp,
-  neuralhfhub, uwebuioutputs, uwebuisettings;
+  neuralhfhub, uwebuioutputs, uwebuisettings, uwebuinetworks;
 
 type
   // Raised with the sentence a failed training shows.
@@ -174,11 +176,13 @@ type
     FDataset: TWebUIDataset;
     FName: string;
     FSettings: TWebUIClassifierSettings;
+    FLayers: TWebUILayerSpecArray;
+    FIsOwnNetwork: boolean;       // FLayers came with the request
     FStepDelayMs: integer;
     FIsReserved: boolean;
     // While training (compute thread only).
     FFit: TWebUIClassifierFit;
-    FNN: THistoricalNets;
+    FNN: TNNet;
     // Training pictures of the epoch so far, and those the network got right.
     FEpochPictureCount, FEpochHitCount: integer;
     FEpochList: TJSONArray;
@@ -202,6 +206,8 @@ type
     procedure Evaluated(Epoch: integer; HeldOutLoss, HeldOutAccuracy: double);
     // "95.8% on 24 of 24 pictures".
     function HeldOutAccuracyText(Accuracy: double): string;
+    // {"kind": "ready_made" or "own", "layers"}: the record's and result's.
+    function NetworkJSON(): TJSONObject;
     // The kept classifier's folder name below <data>/classifiers: lists it.
     function Publish(const PartialFolder, FolderName: string; Threads,
       BatchSize: integer): TWebUICheckpointEntry;
@@ -214,6 +220,7 @@ type
       ADatasets: TWebUIDatasetStore; ASlot: TWebUICheckpointSlot;
       const ADataDir: string; const ADataset: TWebUIDataset;
       const AName: string; const ASettings: TWebUIClassifierSettings;
+      const ALayers: TWebUILayerSpecArray; AIsOwnNetwork: boolean;
       AStepDelayMs: integer);
     destructor Destroy; override;
   end;
@@ -232,9 +239,9 @@ type
 const
   csSettingsAdvice = ' Change it in the training settings, or leave it empty' +
     ' to use the default.';
-  csRequestFields: array[0..9] of string = ('dataset', 'name', 'optimizer',
+  csRequestFields: array[0..10] of string = ('dataset', 'name', 'optimizer',
     'learning_rate', 'epochs', 'batch_size', 'learning_rate_decay',
-    'l2_decay', 'momentum', 'flip');
+    'l2_decay', 'momentum', 'flip', 'layers');
   // The library's own best-model file and log, in the partial folder.
   csFitFileBase = 'fit';
 
@@ -647,7 +654,9 @@ constructor TWebUIClassifierTrainingJob.Create(
   ACatalogue: TWebUICheckpointCatalogue; ADatasets: TWebUIDatasetStore;
   ASlot: TWebUICheckpointSlot; const ADataDir: string;
   const ADataset: TWebUIDataset; const AName: string;
-  const ASettings: TWebUIClassifierSettings; AStepDelayMs: integer);
+  const ASettings: TWebUIClassifierSettings;
+  const ALayers: TWebUILayerSpecArray; AIsOwnNetwork: boolean;
+  AStepDelayMs: integer);
 begin
   inherited Create(csWebUITrainingJobKind, WebUIJobTitle('Train', AName),
     wjlCompute);
@@ -658,6 +667,8 @@ begin
   FDataset := ADataset;
   FName := AName;
   FSettings := ASettings;
+  FLayers := ALayers;
+  FIsOwnNetwork := AIsOwnNetwork;
   FStepDelayMs := AStepDelayMs;
   FIsReserved := true;
   FEpochList := TJSONArray.Create;
@@ -666,6 +677,7 @@ begin
   // The title cuts a long name; the page's Trainings list shows it whole.
   SetResultValue('name', TJSONString.Create(FName));
   SetResultValue('epoch_count', TJSONIntegerNumber.Create(FSettings.Epochs));
+  SetResultValue('network', NetworkJSON());
   SetResultValue('epochs', TJSONArray.Create);
   SetResultValue('classifier', TJSONNull.Create);
   SetResultValue('stopped', TJSONBoolean.Create(false));
@@ -775,6 +787,14 @@ begin
   else if CancelRequested then FFit.ShouldQuit := true;
 end;
 
+function TWebUIClassifierTrainingJob.NetworkJSON(): TJSONObject;
+const
+  csNetworkKinds: array[boolean] of string = ('ready_made', 'own');
+begin
+  Result := TJSONObject.Create(['kind', csNetworkKinds[FIsOwnNetwork],
+    'layers', LayerSpecsJSON(FLayers)]);
+end;
+
 function TWebUIClassifierTrainingJob.Publish(const PartialFolder,
   FolderName: string; Threads, BatchSize: integer): TWebUICheckpointEntry;
 var
@@ -793,6 +813,7 @@ begin
     TrainingRecord.Add('dataset', TJSONObject.Create(['id', FDataset.Id,
       'name', FDataset.Name]));
     TrainingRecord.Add('settings', SettingsJSON(FSettings, BatchSize));
+    TrainingRecord.Add('network', NetworkJSON());
     TrainingRecord.Add('threads', Threads);
     TrainingRecord.Add('input', InputJSON());
     TrainingRecord.Add('held_out_pass', HeldOutPassJSON(FFit, FHeldOutCounted,
@@ -849,6 +870,7 @@ var
     FailureText: string;
   Threads, BatchSize, CategoryCount: integer;
   Entry: TWebUICheckpointEntry;
+  NetworkError: TWebUINetworkError;
   IsDone: boolean;
 
   function IsTaken(const Id: string): boolean;
@@ -925,8 +947,10 @@ begin
           ' Check the free space and the rights of %s.', [PartialFolder,
           ClassifiersFolder]);
       FModelFile := PartialFolder + csWebUIClassifierModelFile;
-      FNN := THistoricalNets.Create();
-      FNN.AddSimpleImageClassifier(csWebUIClassifierInputSide, CategoryCount);
+      FNN := TNNet.Create();
+      if not BuildClassifierNetwork(FNN, FLayers, CategoryCount, nil,
+        NetworkError) then
+        raise EWebUITrainingError.Create(NetworkError.Text);
       FFit := TWebUIClassifierFit.Create();
       FFit.HideMessages();
       FFit.Verbose := false;
@@ -1063,9 +1087,12 @@ var
   Node: TJSONData;
   Dataset: TWebUIDataset;
   Settings: TWebUIClassifierSettings;
+  Layers: TWebUILayerSpecArray;
+  NetworkError: TWebUINetworkError;
+  Network: TJSONObject;
   FieldName, Name, ErrorCode, ErrorText: string;
   Status, CategoryPos, TrainingCount, JobId: integer;
-  IsAccepted: boolean;
+  IsAccepted, IsOwnNetwork: boolean;
 begin
   if PathRest <> '' then
   begin
@@ -1119,6 +1146,12 @@ begin
       Inc(TrainingCount, Dataset.Categories[CategoryPos].PictureCounts[wdpTraining]);
     IsAccepted := CheckClassifierSettings(RequestObject, TrainingCount,
       Settings, Status, ErrorCode, ErrorText);
+    Node := FindRequestValue(RequestObject, 'layers');
+    IsOwnNetwork := Node <> nil;
+    if not IsOwnNetwork then Layers := ReadyMadeLayerSpecs()
+    else if IsAccepted and not ReadNetworkLayers(Node, Layers, NetworkError) then
+      IsAccepted := WebUIRefuse(400, NetworkError.Code, NetworkError.Text,
+        Status, ErrorCode, ErrorText);
   finally
     RequestObject.Free;
   end;
@@ -1126,6 +1159,26 @@ begin
   begin
     SendError(AResponse, Status, ErrorText, ErrorCode);
     exit;
+  end;
+  // The check's own build: a list it refuses never reaches the job.
+  if IsOwnNetwork then
+  begin
+    Network := CheckClassifierNetwork(Layers, Length(Dataset.Categories));
+    if Network = nil then
+    begin
+      SendError(AResponse, 429, NetworkChecksBusyText(), 'network_check_busy');
+      exit;
+    end;
+    try
+      if not Network.Booleans['is_valid'] then
+      begin
+        SendError(AResponse, 400, Network.Objects['error'].Strings['message'],
+          Network.Objects['error'].Strings['code']);
+        exit;
+      end;
+    finally
+      Network.Free;
+    end;
   end;
   // Until the job ends: a delete of the dataset is refused meanwhile.
   if not FDatasets.Reserve(Dataset.Id) then
@@ -1137,7 +1190,7 @@ begin
   end;
   JobId := Handler.JobSystem.Submit(TWebUIClassifierTrainingJob.Create(
     FCatalogue, FDatasets, Handler.JobSystem.CheckpointSlot, FDataDir, Dataset,
-    Name, Settings, Handler.Options.TestStepDelayMs));
+    Name, Settings, Layers, IsOwnNetwork, Handler.Options.TestStepDelayMs));
   Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
   if Snapshot = nil then
     SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())

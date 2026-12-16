@@ -8652,7 +8652,7 @@ slot); C13 is not built unless he says so.
       without a test part, in a browser (the code paths exist; C8's real
       runs had none in the page); the Stop button during a real download
       (CIFAR-10 3 + 2 per class ended in 2.5 s).
-- [ ] C10 Server, a network built by hand. `POST /api/networks/check`
+- [x] C10 Server, a network built by hand. `POST /api/networks/check`
       takes a JSON list of layers (convolution, max pool, average pool,
       normalisation, dropout, fully connected; no Pascal class names from
       the page) and answers each layer's output size and weight count and
@@ -8673,6 +8673,51 @@ slot); C13 is not built unless he says so.
       Classify view sends 64 and reads `classifier.input_side` nowhere
       (change it if a network may take another side); step "2 Network"
       (`.classifiers-step-later`) has no route yet.
+      Done (2026-12-16): `server/uwebuinetworks.pas`; routes, vocabulary,
+      limits and sentences in `docs/API.md` ("Networks built by hand"),
+      rules in `docs/SECURITY.md`. Nothing changed in `neural/`. The
+      training job now builds every network (the ready-made one too, from
+      `ReadyMadeLayerSpecs`) through `BuildClassifierNetwork`; the selftest
+      checks that the ready-made stack gives `AddSimpleImageClassifier`'s
+      structure string. Input side stays 64. Notes for C11:
+      - `GET /api/networks`: `kinds[]` (`kind`, `name` in words, `settings[]`
+        with `name`, `caption`, `min`/`max`/`default` or `choices`/`default`;
+        padding has `max_rule` "size - 1" and `default_rule` "size div 2"),
+        `input` 64 x 64 x 3, `limits` (32 layers, 5,000,000 weights,
+        16,777,216 values per convolution, 67,108,864 values held by all
+        layers (`network_values_max`, code `network_too_large`), 2 checks
+        at once),
+        `starting_stacks` `ready_made` (11 layers, all in the vocabulary),
+        `small` (4) and `empty`. The fixed first card is the input, the
+        fixed last card "categories" (one output per class, softmax).
+      - Vocabulary: `convolution` (filters 1-512 = 32, size 1-11 = 3, stride
+        1-4 = 1, padding 0..size-1 = size div 2, activation relu|linear =
+        relu), `max_pool` and `average_pool` (size 2-8 = 2), `normalisation`
+        (method whole|per_channel = whole), `dropout` (percent 5, 10, 20, 25,
+        33, 50 = 50), `fully_connected` (units 1-4096 = 128, activation).
+      - `POST /api/networks/check` `{"layers", "dataset"}` (or
+        `"categories"`; neither: 10) -> 200 `network` {`is_valid`,
+        `categories`, `layers[]` (`position` 0..n+1, `kind`, `output`
+        {width, height, depth}, `weights`), `total_weights`, `error` null or
+        {code, message, position}, `check_ms`}. On an error the layers
+        before it are given; show "-" on the later cards and the message as
+        the reason "Next: train" is disabled. 400/404/413/429 only for a
+        malformed request (`network_check_busy` 429: retry).
+      - Timings (selftest, Colab T4 machine's CPU): ready-made 14 ms, a
+        4.6 M-weight network 135 ms, a refused huge layer 9 ms per request.
+        A check after each change is fine; debounce typing in a number box
+        (about 300 ms) and drop answers older than the last request.
+      - Training: send the same `layers` in `POST /api/classifier-training`
+        (absent: ready-made); the same check runs there (400 with the
+        check's code and sentence). The result and `training.json` hold
+        `network` {`kind` ready_made|own, `layers` with every setting
+        filled in}: "Train again" can send `result.network.layers` back.
+      Notes for C12: a trained model is loaded from `classifier.nn` as
+      before (`LoadTrainedClassifierNetwork`), whatever its list; continuing
+      needs no list, but `training.json`'s `network` says how it was built
+      and should be carried into the extended record.
+      Not checked: the page side; a 429 under real load; the bytes per
+      weight of `classifier.nn` (the 5,000,000 limit assumes about 13).
 - [ ] C11 Client, step "2 Network". "Ready-made" or "My own"; palette,
       stack of layer cards with settings, drag (plain HTML5, no library)
       and up/down/remove buttons, output size and weight count from

@@ -46,7 +46,7 @@ uses
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
-  neuralthread,
+  uwebuinetworks, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -12194,6 +12194,10 @@ function RunWebUISelfTest(): integer;
   // one epoch and before the first, the trained entry's rules, a restart;
   // then POST /api/classify with the trained classifiers.
   procedure ClassifierTrainingChecks(const ClientDir: string);
+  const
+    // A tiny network built by hand: the "Colour late stop" training's.
+    csHandBuiltLayers = '[{"kind": "convolution", "filters": 4}, {"kind":' +
+      ' "max_pool", "size": 4}, {"kind": "fully_connected", "units": 8}]';
   var
     TempRoot, DataDir, ClassifiersDir, Id, NotReadyId, Answer, EntryId,
       FolderName, Listing, ErrorCode, ErrorText, StateText, DetailText,
@@ -12308,6 +12312,259 @@ function RunWebUISelfTest(): integer;
         Stream.Free;
         Writer.Free;
         Image.Free;
+      end;
+    end;
+
+    // True when Layers (a check's report) gives NN's sizes and weights: item k
+    // is layer k; the last item the last layer with its fully connected weights.
+    function IsAsLibrary(Layers: TJSONArray; NN: TNNet): boolean;
+    var
+      ItemPos: integer;
+      Item, Output: TJSONObject;
+      Layer: TNNetLayer;
+      Weights: int64;
+    begin
+      Result := (Layers <> nil) and (Layers.Count = NN.Layers.Count - 1);
+      if not Result then exit;
+      for ItemPos := 0 to Layers.Count - 1 do
+      begin
+        Item := Layers.Objects[ItemPos];
+        Layer := NN.Layers[ItemPos];
+        Weights := Layer.CountWeights();
+        if ItemPos = Layers.Count - 1 then Layer := NN.GetLastLayer();
+        Output := Item.Objects['output'];
+        if (Item.Get('position', -1) <> ItemPos) or
+          (Output.Get('width', 0) <> Layer.Output.SizeX) or
+          (Output.Get('height', 0) <> Layer.Output.SizeY) or
+          (Output.Get('depth', 0) <> Layer.Output.Depth) or
+          (Item.Get('weights', int64(-1)) <> Weights) then Result := false;
+      end;
+    end;
+
+    // POST /api/networks/check of Body; Reply keeps the answer. "<status>
+    // <error.code>" of a refusal, else "<error.code> <position>" or "valid".
+    function CheckAnswer(const Body: string): string;
+    var
+      Network: TJSONObject;
+    begin
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('POST', csWebUINetworkCheckPath, Body));
+      Result := IntToStr(Server.Code);
+      if Reply = nil then exit;
+      if Reply.Find('error') is TJSONObject then
+        Exit(Result + ' ' + Reply.Objects['error'].Get('code', ''));
+      if not (Reply.Find('network') is TJSONObject) then exit;
+      Network := Reply.Objects['network'];
+      if Network.Find('error') is TJSONObject then
+        Result := Network.Objects['error'].Get('code', '') + ' ' +
+          Network.Objects['error'].Elements['position'].AsJSON
+      else if Network.Get('is_valid', false) then Result := 'valid';
+    end;
+
+    // GET /api/networks and POST /api/networks/check: the vocabulary, a list
+    // and the ready-made stack against the library's own layers, the refusals.
+    procedure NetworkChecks();
+    var
+      ReadyLayers: TJSONArray;
+      Direct, Built: TNNet;
+      Specs: TWebUILayerSpecArray;
+      NetworkError: TWebUINetworkError;
+      LayerList, CheckText: string;
+      LayerPos: integer;
+      IsBuilt: boolean;
+      ElapsedMs: QWord;
+    begin
+      ReadyLayers := nil;
+      Reply := ParseJSONObject(Server.Call('GET', csWebUINetworksPath, ''));
+      if (Reply <> nil) and (Reply.Find('starting_stacks') is TJSONArray) and
+        (Reply.Arrays['starting_stacks'].Count > 0) then
+        ReadyLayers := TJSONArray(Reply.Arrays['starting_stacks'].Objects[0].
+          Arrays['layers'].Clone);
+      Check((Server.Code = 200) and (Reply <> nil) and
+        (Reply.Arrays['kinds'].Count = 6) and
+        (Reply.Objects['limits'].Get('layers_max', 0) = csWebUIMaxNetworkLayers) and
+        (Reply.Arrays['starting_stacks'].Objects[0].Get('id', '') = 'ready_made')
+        and (ReadyLayers <> nil) and (ReadyLayers.Count = 11), 'networks: GET' +
+        ' /api/networks gives the 6 kinds, the limits and the ready-made stack');
+      Direct := TNNet.Create();
+      try
+        // Every kind, defaults among them, for 3 categories.
+        CheckText := CheckAnswer('{"categories": 3, "layers": [{"kind":' +
+          ' "convolution", "filters": 8}, {"kind": "max_pool"}, {"kind":' +
+          ' "normalisation", "method": "per_channel"}, {"kind": "average_pool",' +
+          ' "size": 2}, {"kind": "dropout", "percent": 25}, {"kind":' +
+          ' "fully_connected", "units": 16, "activation": "linear"}]}');
+        Direct.AddLayer([TNNetInput.Create(64, 64, 3),
+          TNNetConvolutionReLU.Create(8, 3, 1, 1), TNNetMaxPool.Create(2),
+          TNNetChannelStdNormalization.Create(), TNNetAvgPool.Create(2),
+          TNNetDropout.Create(0.25), TNNetFullConnectLinear.Create(16),
+          TNNetFullConnectLinear.Create(3), TNNetSoftMax.Create(1)]);
+        Check((CheckText = 'valid') and IsAsLibrary(Reply.Objects['network'].
+          Arrays['layers'], Direct) and (Reply.Objects['network'].Get(
+          'total_weights', int64(0)) = Direct.CountWeights()), 'networks: a list' +
+          ' of every kind gives the sizes and weight counts of the same layers' +
+          ' built by the library: ' + CheckText);
+      finally
+        Direct.Free;
+      end;
+      // The ready-made stack through the list's words, for the dataset's 2.
+      Direct := THistoricalNets.Create();
+      Built := TNNet.Create();
+      try
+        THistoricalNets(Direct).AddSimpleImageClassifier(64, 2);
+        CheckText := 'no stack';
+        if ReadyLayers <> nil then
+          CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": ' +
+            ReadyLayers.AsJSON + '}');
+        IsBuilt := BuildClassifierNetwork(Built, ReadyMadeLayerSpecs(), 2, nil,
+          NetworkError);
+        Check((CheckText = 'valid') and IsAsLibrary(Reply.Objects['network'].
+          Arrays['layers'], Direct) and (Reply.Objects['network'].Get(
+          'total_weights', int64(0)) = Direct.CountWeights()) and IsBuilt and
+          (Built.SaveStructureToString() = Direct.SaveStructureToString()),
+          Format('networks: the ready-made stack in the list''s words gives the' +
+          ' sizes, weights and structure of AddSimpleImageClassifier (check %d' +
+          ' ms): %s', [Reply.Objects['network'].Get('check_ms', -1),
+          CheckText]));
+      finally
+        Built.Free;
+        Direct.Free;
+      end;
+      // A large allowed network: about 4.6 million weights.
+      CheckText := CheckAnswer('{"dataset": "' + Id + '", "layers": [' +
+        '{"kind": "convolution", "filters": 128}, {"kind": "convolution",' +
+        ' "filters": 128}, {"kind": "max_pool"}, {"kind": "convolution",' +
+        ' "filters": 256}, {"kind": "convolution", "filters": 256}, {"kind":' +
+        ' "max_pool"}, {"kind": "convolution", "filters": 512}, {"kind":' +
+        ' "convolution", "filters": 512}, {"kind": "max_pool"}]}');
+      Check((CheckText = 'valid') and (Reply.Objects['network'].Get(
+        'total_weights', int64(0)) > 4000000), Format('networks: a large allowed' +
+        ' network (%d weights) is built in %d ms', [Reply.Objects['network'].Get(
+        'total_weights', int64(0)), Reply.Objects['network'].Get('check_ms', -1)]));
+      // Refusals: of the request (status and code), of a layer (code, position).
+      LayerList := '';
+      for LayerPos := 1 to csWebUIMaxNetworkLayers + 1 do
+        LayerList := LayerList + ', {"kind": "dropout"}';
+      CheckText := CheckAnswer('{"layers": [{"kind": "lstm"}]}') + ',' +
+        CheckAnswer('{"layers": [{"kind": "max_pool", "stride": 2}]}') + ',' +
+        CheckAnswer('{"layers": [{"kind": "convolution", "filters": 2.5}]}') +
+        ',' + CheckAnswer('{"layers": [{"kind": "convolution", "size": 3,' +
+        ' "padding": 3}]}') + ',' + CheckAnswer('{"layers": [{"kind":' +
+        ' "dropout", "percent": 30}]}') + ',' + CheckAnswer('{"layers":' +
+        ' [{"kind": "fully_connected", "activation": "tanh"}]}') + ',' +
+        CheckAnswer('{"layers": [3]}') + ',' + CheckAnswer('{"layers": [' +
+        Copy(LayerList, 3, MaxInt) + ']}') + ',' + CheckAnswer('{"layers": 5}') +
+        ',' + CheckAnswer('{"layers": [], "x": 1}') + ',' + CheckAnswer(
+        '{"layers": [{"kind": {"a": 1}}]}') + ',' + CheckAnswer('{"layers": [],' +
+        ' "categories": 1}') + ',' + CheckAnswer('{"layers": [], "dataset":' +
+        ' "nope"}') + ',' + CheckAnswer('{"layers": [{"kind": "max_pool",' +
+        ' "size": 8}, {"kind": "max_pool", "size": 8}, {"kind": "max_pool"}]}') +
+        ',' + CheckAnswer('{"layers": [{"kind": "convolution", "filters": 512},' +
+        ' {"kind": "convolution", "filters": 512}]}');
+      Check(CheckText = 'unknown_kind 1,unknown_setting 1,setting_invalid 1,' +
+        'setting_invalid 1,setting_invalid 1,setting_invalid 1,layer_invalid 1,' +
+        'too_many_layers null,400 layers_invalid,400 unknown_field,400' +
+        ' too_deep,400 categories_out_of_range,404 dataset_not_found,' +
+        'picture_too_small 3,layer_too_large 2', 'networks: refusals (unknown' +
+        ' kind and setting, a fraction, padding of the filter size, a dropout' +
+        ' percentage and an activation not offered, a layer not an object, 33' +
+        ' layers, no list, an unknown field, nesting, 1 category, an unknown' +
+        ' dataset, a picture that vanishes, a convolution too large): ' +
+        CheckText);
+      CheckAnswer('{"layers": [{"kind": "max_pool", "size": 8}, {"kind":' +
+        ' "max_pool", "size": 8}, {"kind": "max_pool"}]}');
+      Check(Reply.Objects['network'].Objects['error'].Get('message', '') =
+        'Layer 3 (max pool): the picture reaching it is 1 x 1, smaller than its' +
+        ' size 2, so it would not do its work. Remove it, make its size' +
+        ' smaller, or keep more of the picture in the layers before it.', 'networks: the first error is a sentence' +
+        ' naming the layer by its position and kind: ' + Reply.AsJSON);
+      // 6.1 billion weights asked: refused before anything is made for it.
+      StartTick := GetTickCount64();
+      CheckText := CheckAnswer('{"layers": [{"kind": "convolution", "filters":' +
+        ' 512, "size": 11, "padding": 0}, {"kind": "fully_connected", "units":' +
+        ' 4096}]}');
+      ElapsedMs := GetTickCount64() - StartTick;
+      Check((CheckText = 'too_many_weights 2') and (ElapsedMs < 1000) and
+        (Reply.Objects['network'].Arrays['layers'].Count = 2), Format('networks:' +
+        ' a layer of too many weights is refused in %d ms, before it is made: %s',
+        [ElapsedMs, CheckText]));
+      // Lists that hold too many values, refused before they are built whole:
+      // a wide 1 x 1 convolution with 31 dropouts, and 31 growing convolutions.
+      LayerList := '';
+      for LayerPos := 1 to csWebUIMaxNetworkLayers - 1 do
+        LayerList := LayerList + ', {"kind": "dropout"}';
+      StartTick := GetTickCount64();
+      CheckText := CheckAnswer('{"categories": 2, "layers": [{"kind":' +
+        ' "convolution", "filters": 512, "size": 1, "padding": 0}' + LayerList +
+        ']}');
+      ElapsedMs := GetTickCount64() - StartTick;
+      LayerList := '';
+      for LayerPos := 1 to csWebUIMaxNetworkLayers - 1 do
+        LayerList := LayerList + ', {"kind": "convolution", "filters": 1,' +
+          ' "size": 11, "padding": 10}';
+      StartTick := GetTickCount64();
+      CheckText := CheckText + ' (' + IntToStr(ElapsedMs) + ' ms), ' +
+        CheckAnswer('{"categories": 2, "layers": [' + Copy(LayerList, 3,
+        MaxInt) + ']}');
+      ElapsedMs := Max(ElapsedMs, GetTickCount64() - StartTick);
+      CheckText := CheckText + ' (' + IntToStr(GetTickCount64() - StartTick) +
+        ' ms)';
+      Check((Pos('network_too_large ', CheckText) = 1) and
+        (Pos('), network_too_large ', CheckText) > 0) and
+        (Pos(' null', CheckText) = 0) and (Pos('too_large 1 ', CheckText) = 0)
+        and (ElapsedMs < 1000), 'networks: a list holding too many values (a' +
+        ' 512-wide 1 x 1 convolution and 31 dropouts; 31 convolutions growing' +
+        ' the picture) is refused quickly at a named layer: ' + CheckText);
+      Specs := nil;
+      Check(ReadNetworkLayers(ReadyLayers, Specs, NetworkError) and
+        (LayerSpecsJSON(Specs).AsJSON = ReadyLayers.AsJSON), 'networks: the' +
+        ' ready-made stack reads back as the same list');
+      Check(Train(', "batch_size": 4, "layers": [{"kind": "lstm"}]') + ',' +
+        Train(', "batch_size": 4, "layers": [{"kind": "convolution", "filters":' +
+        ' 512, "size": 11, "padding": 0}, {"kind": "fully_connected", "units":' +
+        ' 4096}]') = '400 unknown_kind,400 too_many_weights', 'classifiers: a' +
+        ' training refuses the lists the check refuses');
+      FreeAndNil(Reply);
+      ReadyLayers.Free;
+    end;
+
+    // The training record and result of the classifier LateId, trained with
+    // csHandBuiltLayers, hold that list with its defaults filled in.
+    procedure HandBuiltRecordCheck(const ClassifierId: string;
+      TrainingResult: TJSONObject);
+    var
+      Root: TJSONData;
+      Request: TJSONData;
+      Specs: TWebUILayerSpecArray;
+      NetworkError: TWebUINetworkError;
+      Expected: TJSONArray;
+      RecordName: string;
+    begin
+      RecordName := ClassifiersDir + Catalogue.FindById(ClassifierId).Sources[0].
+        TrainedFolderName + PathDelim + csWebUIClassifierRecordFile;
+      Root := nil;
+      Request := GetJSON(csHandBuiltLayers);
+      Expected := nil;
+      try
+        ReadNetworkLayers(Request, Specs, NetworkError);
+        Expected := LayerSpecsJSON(Specs);
+        try
+          Root := uwebuioutputs.ReadJSONFile(RecordName);
+        except
+          on E: Exception do Root := nil;
+        end;
+        Check((Root is TJSONObject) and (TJSONObject(Root).Find('network') is
+          TJSONObject) and (TJSONObject(Root).Objects['network'].Get('kind', '') =
+          'own') and (TJSONObject(Root).Objects['network'].Arrays['layers'].AsJSON
+          = Expected.AsJSON) and (Expected.Objects[0].Get('padding', -1) = 1) and
+          (TrainingResult.Objects['network'].Arrays['layers'].AsJSON =
+          Expected.AsJSON),
+          'classifiers: a training with a hand-built list keeps it, defaults' +
+          ' filled in, in training.json and the job result: ' + Expected.AsJSON);
+      finally
+        Expected.Free;
+        Request.Free;
+        Root.Free;
       end;
     end;
 
@@ -12571,6 +12828,7 @@ function RunWebUISelfTest(): integer;
       Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIClassifierTrainingFeature.Create(Catalogue,
         Store, DataDir));
+      Server.Handler.AddFeature(TWebUINetworksFeature.Create(Store));
       Server.Handler.AddFeature(TWebUIUploadsFeature.Create(Uploads));
       Server.Handler.AddFeature(TWebUIClassifyFeature.Create(Catalogue,
         Server.Store, Uploads));
@@ -12593,6 +12851,7 @@ function RunWebUISelfTest(): integer;
         ' /api/classifier-training gives the defaults, the 4 optimizers (Lion' +
         ' with its own rate, momentum only for SGD) and the input side');
       FreeAndNil(Reply);
+      NetworkChecks();
 
       // Refusals, each with its code; one sentence in full.
       Answer := Server.Refusal(csWebUIClassifierTrainingPath, '{"dataset": "' +
@@ -12733,7 +12992,8 @@ function RunWebUISelfTest(): integer;
 
       // Stop after the first epoch keeps that epoch's network.
       JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
-        '", "epochs": 5, "batch_size": 4, "optimizer": "sgd"}');
+        '", "epochs": 5, "batch_size": 4, "optimizer": "sgd", "layers": ' +
+        csHandBuiltLayers + '}');
       if WaitEpochs(1) then
         Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
       Server.WaitJob(JobId, 'cancelled', 60000);
@@ -12749,8 +13009,10 @@ function RunWebUISelfTest(): integer;
         ' epoch and says so: ' + Outcome.Get('summary', ''));
 
       // A Stop once the last epoch ended is too late: the job is done.
+      // ... with a network built by hand; the classify checks load it.
       JobId := Server.Submit(csWebUIClassifierTrainingPath, '{"dataset": "' + Id +
-        '", "name": "Colour late stop", "epochs": 1, "batch_size": 4}');
+        '", "name": "Colour late stop", "epochs": 1, "batch_size": 4,' +
+        ' "layers": ' + csHandBuiltLayers + '}');
       if WaitEpochs(1) then
         Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
       Server.WaitJob(JobId, 'done', 60000);
@@ -12764,6 +13026,7 @@ function RunWebUISelfTest(): integer;
       LateId := '';
       if (Outcome <> nil) and (Outcome.Find('classifier') is TJSONObject) then
         LateId := Outcome.Objects['classifier'].Get('id', '');
+      if LateId <> '' then HandBuiltRecordCheck(LateId, Outcome);
       // The classify checks reuse this run's two trained classifiers.
       if LateId <> '' then ClassifyChecks()
       else Check(false, 'classify: no trained classifier to classify with');

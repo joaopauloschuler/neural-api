@@ -2355,15 +2355,17 @@ pictures × 1 MiB + 256 MiB of answers; past either it fails with a sentence.
 ## Classifier training
 
 Trains an image classifier on a ready dataset ([Datasets](#datasets)) with a
-ready-made network and lists it as a model of task `classify`, family
+ready-made network or one built by hand ([Networks built by
+hand](#networks-built-by-hand)) and lists it as a model of task `classify`, family
 `cai-image-classifier`. As in Datasets, the code and this document say
 **category** where the page says class. Code: `server/uwebuiclassifiers.pas`
 (`TWebUIClassifierTrainingFeature`, `TWebUIClassifierTrainingJob`).
 
 **The network** (`THistoricalNets.AddSimpleImageClassifier` in
 `neural/neuralnetwork.pas`, which `examples/SimplePlantLeafDisease` and
-`examples/MalariaImageClassification` build too; C10 replaces it with a layer
-list): for a 64 × 64 × 3 input, its last layer sized to the dataset's category count: a 5 × 5
+`examples/MalariaImageClassification` build too; the job builds it from
+`ReadyMadeLayerSpecs`, the same layers in the list's words, through the
+routine that builds a hand-built list): for a 64 × 64 × 3 input, its last layer sized to the dataset's category count: a 5 × 5
 convolution of 64 features, max pool, moving standard normalization, five
 3 × 3 ReLU convolutions of 64 features with a max pool after the second (the
 fifth has stride 2), dropout 0.5, max pool, a fully connected layer of one
@@ -2420,9 +2422,13 @@ The library reads a decay of 0.5 to 1 as 1 − decay, hence the limit 0.49.
 ### `POST /api/classifier-training`
 
 `{"dataset": "<id>", "name"?, "optimizer"?, "learning_rate"?, "epochs"?,
-"batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?}`;
-an absent or null field takes its default; `name` defaults to the dataset's
-name. Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
+"batch_size"?, "learning_rate_decay"?, "l2_decay"?, "momentum"?, "flip"?,
+"layers"?}`; an absent or null field takes its default; `name` defaults to
+the dataset's name. `layers` is a layer list as `POST /api/networks/check`
+takes it (absent or null: the ready-made network); the route checks it with
+that route's code (`ReadNetworkLayers`, then `CheckClassifierNetwork` for the
+dataset's category count) after the settings, so a list the check refuses
+never starts a job. Reply `{"now_ms", "job"}`: a `training` job on the compute lane titled
 "Train · <name>". Jobs of the compute lane run one at a time in submit order,
 so a training waits behind a generation and the other way round. The dataset
 is reserved from the submit until the job ends (also when it is cancelled
@@ -2442,6 +2448,8 @@ and no model loads while it trains.
 | 400 `<field>_out_of_range` | A number outside its limits, or not whole for `epochs` and `batch_size` | "Epochs must be a whole number from 1 to 500. Change it in the training settings, or leave it empty to use the default." (the caption and range of the field; the limits are plain decimals: "from 0.000001 to 1") |
 | 400 `flip_invalid` | `flip` is not true or false | "Flip must be on or off (true or false)." |
 | 400 `batch_size_too_large` | `batch_size` above the dataset's training pictures (an epoch would have no batch) | "The batch size (<n>) is larger than the <m> training pictures of this dataset. Choose <m> or less." |
+| 400 `layers_invalid`, `layer_invalid`, `unknown_kind`, `unknown_setting`, `setting_invalid`, `too_many_layers`, `picture_too_small`, `layer_too_large`, `too_many_weights`, `build_failed` | `layers` is refused by the check | the check's sentence ([Networks built by hand](#networks-built-by-hand)) |
+| 429 `network_check_busy` | 2 network checks are building already | "2 network checks are running already. Wait a moment, then try again." |
 
 **Threads and batch.** The job trains with min(CPU threads of the server,
 `batch_size`, training pictures) threads (at least 1). The library's
@@ -2472,7 +2480,8 @@ a little short). The `result` while it runs and after:
 
 ```json
 {"dataset": {"id": "20261215-120501-123", "name": "Shapes"}, "name": "Shapes",
- "epoch_count": 6, "threads": 8, "held_out_counted": 24,
+ "epoch_count": 6, "network": {"kind": "ready_made", "layers": [...]},
+ "threads": 8, "held_out_counted": 24,
  "held_out_pictures": 24,
  "settings": {"optimizer": "adam", "learning_rate": 0.001, "epochs": 6,
    "batch_size": 64, "learning_rate_decay": 0.01, "l2_decay": 0.00001,
@@ -2484,7 +2493,10 @@ a little short). The `result` while it runs and after:
 ```
 
 `name` is the model name the job keeps a network under (the request's, or
-the dataset's), whole: the job title cuts it at 48 bytes. `dataset`, `name`,
+the dataset's), whole: the job title cuts it at 48 bytes. `network` is
+`{"kind": "ready_made" or "own", "layers"}`, the list the job builds with
+every setting filled in (`LayerSpecsJSON`: defaults written out), so "Train
+again" can send `layers` back. `dataset`, `name`, `network`,
 `epoch_count`, `epochs`, `classifier` and `stopped` are there from the submit,
 also while the job waits; the rest once it runs. `epochs` grows by one item when an epoch's held-out pass ends (at most 500,
 the epoch limit). `training_accuracy` is the share of the epoch's training
@@ -2548,7 +2560,7 @@ folder alone). The start prints how many of each it deleted.
 | --- | --- |
 | `classifier.nn` | The network, `TNNet.SaveToFile` |
 | `categories.json` | The category names in output order (`["circle", "square", ...]`) |
-| `training.json` | `dataset` {id, name}, `settings`, `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
+| `training.json` | `dataset` {id, name}, `settings`, `network` (as in the result), `threads`, `input`, `held_out_pass`, `epochs_done`, `best_epoch`, `best_held_out_accuracy`, the `epochs` list, `trained_ms` |
 
 `input` says how a picture becomes the network's input: `{"side": 64,
 "depth": 3, "encoding": "csEncodeRGB", "resizing": "stretched"}` (RGB values
@@ -2581,6 +2593,147 @@ one output per name; a missing or malformed file raises with one sentence.
 `ReadTrainedClassifierFacts(Folder)` reads the names and `training.json` (its
 `input` must be the one above; its whole numbers in range) for the classify
 job, the classify request and `GET /api/checkpoints/<id>`.
+
+## Networks built by hand
+
+Step "2 Network" of a classifier (C11) lets the user stack layers. The page
+names layers in this list's words, never by Pascal class name; the server
+builds each list with the library's own layers and reads every size and
+weight count from them (no size rule of the library is copied). Code:
+`server/uwebuinetworks.pas` (`ReadNetworkLayers`, `BuildClassifierNetwork`,
+`CheckClassifierNetwork`, `NetworkVocabularyJSON`, `TWebUINetworksFeature`).
+
+**A layer list** is a JSON array of objects, each `{"kind": "<kind>", ...its
+settings}`; an absent or null setting takes its default. The server adds the
+input layer before the list (64 × 64 × 3, the pictures' fixed size) and the
+category layer after it (a linear fully connected layer of one output per
+category, then softmax, as `AddSimpleImageClassifier` ends).
+
+| `kind` | Library layer | Settings (whole numbers unless words; default) |
+| --- | --- | --- |
+| `convolution` | `TNNetConvolutionReLU`, or `TNNetConvolutionLinear` for `activation` `linear` | `filters` 1-512 (32), `size` 1-11 (3), `stride` 1-4 (1), `padding` 0 to `size` − 1 (`size` div 2), `activation` `relu`/`linear` (`relu`) |
+| `max_pool` | `TNNetMaxPool(size)` (stride = size) | `size` 2-8 (2) |
+| `average_pool` | `TNNetAvgPool(size)` | `size` 2-8 (2) |
+| `normalisation` | `TNNetMovingStdNormalization` (`whole`), `TNNetChannelStdNormalization` (`per_channel`) | `method` `whole`/`per_channel` (`whole`) |
+| `dropout` | `TNNetDropout(percent / 100)` | `percent` 5, 10, 20, 25, 33 or 50 (50) |
+| `fully_connected` | `TNNetFullConnectReLU`, or `TNNetFullConnectLinear` for `linear` | `units` 1-4,096 (128), `activation` `relu`/`linear` (`relu`) |
+
+Sources of the ranges: `filters` up to 512 and `units` up to 4,096 are the
+largest of `THistoricalNets` (VGG, AlexNet); `size` up to 11 and `stride` up to 4
+are AlexNet's first layer; `padding` below `size` keeps a filter on at least
+one picture value (the ready-made 5 × 5 uses 4); pools up to 8 because a
+64-picture is gone after two of them; `TNNetDropout` keeps one value in
+`Round(1 / rate)`, so only the percentages of one in 20, 10, 5, 4, 3 and 2
+are offered (a rate above 50% is 50% in the library). The defaults
+(convolution 32 × 3 × 3, ReLU, padding keeping the size; 128 units) are a
+start, not a library value. Of the library's normalisation layers two are
+offered: the ready-made network's (`whole`) and the per-channel one; the
+others are left out of this first version (`TNNetMovingScale` is marked
+experimental in the library).
+
+**Limits** (software limits, the same on every machine):
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| Listed layers | 32 (`csWebUIMaxNetworkLayers`) | the ready-made network lists 11; each check builds every layer |
+| Weights in all | 5,000,000 (`csWebUIMaxNetworkWeights`) | `classifier.nn` is text, about 13 bytes a weight (`TVolume.SaveToString` writes each as a decimal; an estimate, not measured): at most about 65 MB of model file |
+| Values one convolution works on | 16,777,216 (`csWebUIMaxLayerValues`) | its padded input positions × (kernel values + filters): about 64 MB of single floats for the training copy of its input, per training thread |
+| Values all layers hold | 67,108,864 (`csWebUIMaxNetworkValues`) | about 20 times what the ready-made network holds by the same count (3.35 million, worked out from these bounds): each layer's output, a dropout's mask, and a convolution's prepared and padded input unless it is pointwise (1 × 1, stride 1, no padding); without it, layers without weights (dropout, pools, normalisation) could stack large outputs freely |
+| Checks building at once | 2 (`csWebUIMaxNetworkChecks`) | the memory of 2 networks at the limits |
+| Body | 64 KiB (`csWebUIMaxNetworkBodyBytes`) | a 32-layer list with every setting is about 4 KB |
+
+Before a convolution or a fully connected layer is created the server
+multiplies out its weights (filters × size² × the real depth before it;
+units × the real output size before it) and refuses when the total would
+pass the limit, and adds an upper bound of the values it will hold (output
+sides taken as ⌈(input + 2 × padding) / stride⌉, ⌈input / pool size⌉) to a
+running total checked against the values limit. A convolution or pool whose
+size is larger than the (padded) picture reaching it is refused as well:
+the library would build it (a pool rounds its output up to 1), but it would
+not do its work. So no refused layer is ever allocated.
+
+### `GET /api/networks`
+
+`{"now_ms", "kinds", "input", "limits", "starting_stacks"}`:
+
+```json
+{"kinds": [{"kind": "convolution", "name": "convolution", "settings": [
+    {"name": "filters", "caption": "the number of filters", "min": 1, "max": 512, "default": 32},
+    {"name": "size", "caption": "the filter size", "min": 1, "max": 11, "default": 3},
+    {"name": "stride", "caption": "the stride", "min": 1, "max": 4, "default": 1},
+    {"name": "padding", "caption": "the padding", "min": 0, "max": 10,
+     "max_rule": "size - 1", "default_rule": "size div 2"},
+    {"name": "activation", "caption": "the activation", "choices": ["relu", "linear"], "default": "relu"}]},
+   {"kind": "dropout", "name": "dropout", "settings": [
+    {"name": "percent", "caption": "the dropout percentage", "choices": [5, 10, 20, 25, 33, 50], "default": 50}]},
+   ...],
+ "input": {"width": 64, "height": 64, "depth": 3},
+ "limits": {"layers_max": 32, "weights_max": 5000000, "layer_values_max": 16777216,
+   "network_values_max": 67108864, "checks_at_once": 2, "categories_max": 1000, "categories_default": 10},
+ "starting_stacks": [
+   {"id": "ready_made", "name": "Ready-made network", "layers": [
+     {"kind": "convolution", "filters": 64, "size": 5, "stride": 1, "padding": 4, "activation": "linear"},
+     {"kind": "max_pool", "size": 2}, {"kind": "normalisation", "method": "whole"},
+     {"kind": "convolution", "filters": 64, "size": 3, "stride": 1, "padding": 1, "activation": "relu"},
+     ... 11 layers],
+   {"id": "small", "name": "Small network", "layers": [...4 layers]},
+   {"id": "empty", "name": "Empty", "layers": []}]}
+```
+
+`name` is the kind in the page's words ("max pool"); `caption` names the
+setting as the sentences do. `ready_made` is exactly the ready-made network
+(the selftest compares its structure with `AddSimpleImageClassifier`'s); every
+layer of it is in this vocabulary. `small` is two 3 × 3 ReLU convolutions (16,
+32 filters), each followed by a max pool.
+
+### `POST /api/networks/check`
+
+`{"layers": [...], "dataset"?: "<id>", "categories"?: n}`. The category
+layer has the dataset's category count when `dataset` is given, else
+`categories` (a whole number 2 to 1,000), else 10. Reply 200
+`{"now_ms", "network"}`:
+
+```json
+{"network": {"is_valid": true, "categories": 2,
+  "layers": [
+   {"position": 0, "kind": "input", "output": {"width": 64, "height": 64, "depth": 3}, "weights": 0},
+   {"position": 1, "kind": "convolution", "output": {"width": 64, "height": 64, "depth": 8}, "weights": 216},
+   ...,
+   {"position": 7, "kind": "categories", "output": {"width": 1, "height": 1, "depth": 2}, "weights": 32}],
+  "total_weights": 1234, "error": null, "check_ms": 3}}
+```
+
+`layers` has one item per card: the input layer (position 0), each listed
+layer (1 to n) and the category layer (n + 1, kind `categories`, the
+weights of its fully connected layer, the output of its softmax). `weights`
+is the library's `CountWeights` (biases are not counted); `output` is the
+built layer's `Output.SizeX`, `SizeY`, `Depth`. `check_ms` is the build's time.
+A list the server refuses still answers 200, with `is_valid` false, the
+layers built before the first error, and `error` `{"code", "message",
+"position"}` (`position` null for the whole list): the message is the
+sentence to show, naming the layer by position and kind.
+
+| `error.code` | When | Sentence (example) |
+| --- | --- | --- |
+| `layer_invalid` | An item is not an object | "Layer 2 is not a layer: each item of the list is an object with a \"kind\"." |
+| `unknown_kind` | `kind` missing or not one of the six | "Layer 1 has no kind this program builds. The kinds are \"convolution\", \"max_pool\", ... and \"fully_connected\"." |
+| `unknown_setting` | A field the kind does not take | "Layer 1 (max pool) has a setting \"stride\", which a max pool does not take. Its settings are \"size\"." |
+| `setting_invalid` | A value not a whole number in range, or not a listed choice | "Layer 1 (convolution): the padding must be a whole number from 0 to 2, less than the filter size." |
+| `too_many_layers` | More than 32 layers (`position` null) | "The network has 33 layers; the limit is 32. Remove some layers." |
+| `picture_too_small` | A pool or filter larger than the (padded) picture reaching it (the library would build it, but it would do nothing useful) | "Layer 3 (max pool): the picture reaching it is 1 x 1, smaller than its size 2, so it would not do its work. Remove it, make its size smaller, or keep more of the picture in the layers before it." |
+| `layer_too_large` | A convolution over 16,777,216 values | "Layer 2 (convolution): it would work on 22,302,720 values at once; the limit is 16,777,216. Use fewer filters or a smaller filter size, or make the picture smaller before it." |
+| `too_many_weights` | The total would pass 5,000,000 | "Layer 2 (fully connected): its 6,115,295,232 weights would bring the network to 6,115,481,088 weights; the limit is 5,000,000. Use fewer filters or units, or make the picture smaller before it (a pool or a stride)." (also "The class layer: ...") |
+| `network_too_large` | The values all layers hold would pass 67,108,864 | "Layer 17 (dropout): it would bring the values the network holds to 69,218,304; the limit is 67,108,864. Use fewer filters or layers, or make the picture smaller earlier (a pool or a stride)." |
+| `build_failed` | The library raised while building (not seen); its message goes to the server log only | "Layer 4 (convolution): the library could not build it. Change its settings or remove it." |
+
+Refusals of the request itself: 400 `unknown_field` (a field other than
+the three), 400 `layers_invalid` ("\"layers\" must be a list of layers."),
+400 `too_deep` (nested deeper than 3), 400 `categories_out_of_range`, 404
+`dataset_not_found`, 413 (body over 64 KiB), 429 `network_check_busy` (2
+checks building already). **Time** (the selftest on Colab's T4 machine, CPU,
+2026-12-16): the ready-made network 14 ms, a 4.6-million-weight network of 6
+convolutions up to 512 filters 135 ms, a refused 6-billion-weight layer 9 ms
+for the whole request.
 
 ## Classify
 
