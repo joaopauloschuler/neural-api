@@ -19,7 +19,8 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 // Synth: music from a JSON score file and named sound effects, as 16-bit WAV
 // files at 48 kHz, made on this computer without any model. Commands: render,
-// check, sound, instruments, effects, sounds, templates, template, outline, edit. With --json every
+// check (also of a WAV file, --compare, --png), sound, instruments, effects, sounds, templates, template, outline,
+// edit, propose. With --json every
 // command answers one JSON object on stdout; problems come as
 // [{place, sentence}] and the exit code is not 0. README.md beside this file
 // lists the commands; SCORE-FORMAT.md is the score format, COOKBOOK.md examples.
@@ -33,18 +34,19 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, StrUtils, Math, fpjson, jsonparser,
   neuralthread, neuralsynthdsp, neuralsynththeory, neuralsynthinstruments, neuralsynthscore,
-  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue, neuralsynthedit, neuralsynthagent;
+  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue, neuralsynthedit, neuralsynthagent,
+  neuralsynthpicture;
 
 const
   csExitProblems = 1;
   csExitCommandLine = 2;
   csMaxThreads = 1024;
-  csValueFlags: array[0..12] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
-    '--intensity', '--templates', '--templates-dir', '--ops', '--reply', '--agent', '--base');
+  csValueFlags: array[0..14] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
+    '--intensity', '--templates', '--templates-dir', '--ops', '--reply', '--agent', '--base', '--compare', '--png');
   csCommands: array[0..11] of string = ('render', 'check', 'sound', 'instruments', 'effects', 'sounds', 'templates',
     'template', 'outline', 'edit', 'propose', 'help');
   // The options each command takes (csCommands' order; --json takes every command).
-  csCommandFlags: array[0..11] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed',
+  csCommandFlags: array[0..11] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed --compare --png',
     '--out --duration --pitch --intensity --seed', '', '', '', '--templates-dir', '--out --force --templates-dir', '',
     '--ops --out --dry-run', '--reply --ops --agent --base --dry-run', '');
 
@@ -56,6 +58,19 @@ type
     Place: string;
     ExitCode: integer;
     constructor CreatePlace(const APlace, ASentence: string; AExitCode: integer = csExitProblems);
+  end;
+
+  { What check measures: a score (with its options and, once checked, its render) or an audio file's samples. }
+  // Coded by Claude (AI).
+  TSynthCheckPiece = record
+    FileName: string;
+    IsAudio: boolean;
+    Score: TSynthScore;
+    Options: TSynthRenderOptions;
+    Samples: TSynthChannels;
+    Seconds: Double;
+    Render: TSynthRender;
+    Report: TSynthCheckReport;
   end;
 
   { One run of the program: the command line read, the JSON answer being built, the progress shown. }
@@ -84,6 +99,9 @@ type
     procedure ReadScoreOptions(const Command: string; out ScoreFile: string; out Score: TSynthScore;
       out Options: TSynthRenderOptions; out BarsLabel: string);
     procedure RunRender;
+    // A piece to check (cli.py _music_check's load): a score with its options, or an audio file at 48 kHz.
+    procedure LoadCheckPiece(const FileName: string; out Piece: TSynthCheckPiece);
+    procedure CheckPiece(var Piece: TSynthCheckPiece; Hop: integer);
     procedure RunCheck;
     procedure RunSound;
     procedure RunInstruments;
@@ -116,8 +134,10 @@ begin
   WriteLn('Synth: music from a JSON score file and sound effects by name, as 16-bit WAV at 48 kHz.');
   WriteLn;
   WriteLn('  Synth render SCORE.json [--out FILE.wav] [--bars 33-48|33|SECTION] [--threads N] [--seed N]');
-  WriteLn('  Synth check SCORE.json [--out FILE.wav] [--bars ...] [--threads N] [--seed N]   how the piece will sit');
-  WriteLn('                                under narration, in words and numbers, with advice (one render)');
+  WriteLn('  Synth check SCORE.json|FILE.wav [--compare OTHER] [--png FILE.png] [--out FILE.wav] [--bars ...]');
+  WriteLn('                                [--threads N] [--seed N]   how the piece will sit under narration, in');
+  WriteLn('                                words and numbers, with advice (one render); a WAV file is checked as');
+  WriteLn('                                it is; --compare: a second piece side by side; --png: the spectrogram');
   WriteLn('  Synth sound NAME [--duration SECONDS] [--pitch SEMITONES] [--intensity 0..1] [--seed N] [--out FILE.wav]');
   WriteLn('  Synth instruments [NAME]      every instrument with its settings (or one)');
   WriteLn('  Synth effects                 the track effects with their fields');
@@ -397,46 +417,182 @@ begin
   for WarningPos := 0 to High(Render.Warnings) do Say('Warning: ' + Render.Warnings[WarningPos]);
 end;
 
+// A score's file name (.json or no extension); any other file is read as audio (check.py: not .yaml).
+function IsScoreFileName(const FileName: string): boolean;
+begin
+  Result := (ExtractFileExt(FileName) = '') or SameText(ExtractFileExt(FileName), '.json');
+end;
+
+procedure TSynthCommandRunner.LoadCheckPiece(const FileName: string; out Piece: TSynthCheckPiece);
+var
+  SampleRate, ChannelPos: integer;
+begin
+  Piece := Default(TSynthCheckPiece);
+  Piece.FileName := FileName;
+  Piece.IsAudio := not IsScoreFileName(FileName);
+  if not Piece.IsAudio then
+  begin
+    Piece.Score := SynthLoadScore(FileName);
+    Piece.Score.Seed := Round(NumberOf('--seed', Piece.Score.Seed, 0, 2147483647, True));
+    Piece.Options := SynthDefaultRenderOptions;
+    Piece.Options.ThreadCount := Round(NumberOf('--threads', NeuralDefaultThreadCount, 1, csMaxThreads, True));
+    Piece.Options.OnProgress := @OnRenderProgress;
+    if HasValue('--bars') then
+    begin
+      try
+        Piece.Options.Bars := SynthParseBarRange(ValueOf('--bars'), Piece.Score);
+      except
+        on E: ESynthRenderRefused do raise ESynthCommandProblem.CreatePlace('--bars', E.Message);
+      end;
+      Piece.Options.HasBars := True;
+      Piece.Seconds := SynthScoreSamples(SynthExcerptScore(Piece.Score, Piece.Options.Bars)) / csSynthRate;
+    end
+    else Piece.Seconds := SynthScoreSamples(Piece.Score) / csSynthRate;
+    Exit;
+  end;
+  if HasValue('--bars') then
+    raise ESynthCommandProblem.CreatePlace('--bars', '--bars checks some bars of a score file; ' + FileName +
+      ' is an audio file');
+  if not FileExists(FileName) then
+    raise ESynthCommandProblem.CreatePlace('file', 'file not found: ' + FileName + ' (looked for ' +
+      ExpandFileName(FileName) + ')');
+  try
+    Piece.Samples := SynthReadWav(FileName, SampleRate, 32768, 2);
+  except
+    on E: ESynthWavUnreadable do
+      raise ESynthCommandProblem.CreatePlace('file', 'cannot read sound file ' + FileName + ': ' + E.Message);
+    on E: EStreamError do
+      raise ESynthCommandProblem.CreatePlace('file', 'cannot read sound file ' + FileName + ': ' + E.Message);
+  end;
+  if Length(Piece.Samples[0]) * Int64(csSynthRate) div SampleRate > High(integer) then
+    raise ESynthCommandProblem.CreatePlace('file', Format('cannot read sound file %s: at 48 kHz it would have more ' +
+      'than %d samples per channel, more than this program counts', [FileName, High(integer)]));
+  // As the original decodes it: at 48 kHz.
+  if SampleRate <> csSynthRate then
+    for ChannelPos := 0 to High(Piece.Samples) do
+      Piece.Samples[ChannelPos] := SynthResample(Piece.Samples[ChannelPos], SampleRate, csSynthRate);
+  Piece.Seconds := Length(Piece.Samples[0]) / csSynthRate;
+end;
+
+procedure TSynthCommandRunner.CheckPiece(var Piece: TSynthCheckPiece; Hop: integer);
+begin
+  if Piece.IsAudio then
+    Piece.Report := SynthCheckAudio(Piece.Samples, ChangeFileExt(ExtractFileName(Piece.FileName), ''), Hop,
+      Round(NumberOf('--threads', NeuralDefaultThreadCount, 1, csMaxThreads, True)), @OnRenderProgress)
+  else
+    try
+      Piece.Report := SynthCheckScore(Piece.Score, Piece.Options, Hop, Piece.Render);
+    except
+      on E: ESynthRenderRefused do raise ESynthCommandProblem.CreatePlace('score', E.Message);
+    end;
+end;
+
 procedure TSynthCommandRunner.RunCheck;
 var
-  ScoreFile, BarsLabel: string;
-  Score: TSynthScore;
-  Options: TSynthRenderOptions;
-  Render: TSynthRender;
-  Report: TSynthCheckReport;
-  Reported: TJSONObject;
+  Pieces: array of TSynthCheckPiece;
+  PieceCount, PiecePos, MemberPos, WarningPos, Hop, ThreadCount: integer;
+  PictureFile, OutFile: string;
+  Reported, Other, Files, Compared: TJSONObject;
   Warnings: TJSONArray;
-  MemberPos, WarningPos: integer;
+  Reports: array of TSynthCheckReport;
+  StartTick: QWord;
+  CheckSeconds: Double;
 begin
-  ReadScoreOptions('check', ScoreFile, Score, Options, BarsLabel);
-  try
-    Report := SynthCheckScore(Score, Options, Render);
-  except
-    on E: ESynthRenderRefused do raise ESynthCommandProblem.CreatePlace('score', E.Message);
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'check takes one score or WAV file: Synth check SCORE.json|FILE.wav ' +
+      '[--compare OTHER.json|OTHER.wav]', csExitCommandLine);
+  ThreadCount := Round(NumberOf('--threads', NeuralDefaultThreadCount, 1, csMaxThreads, True));
+  PictureFile := '';
+  if HasValue('--png') then
+  begin
+    PictureFile := ValueOf('--png');
+    if not SameText(ExtractFileExt(PictureFile), '.png') then
+      raise ESynthCommandProblem.CreatePlace('--png', '--png must be a .png file, got ' + PictureFile, csExitCommandLine);
   end;
-  if HasValue('--out') then SynthWriteRenderWav(ValueOf('--out'), Render);
-  FAnswer.Add('score', ScoreFile);
-  if BarsLabel <> '' then FAnswer.Add('bars', BarsLabel) else FAnswer.Add('bars', TJSONNull.Create);
-  FAnswer.Add('seed', Score.Seed);
-  FAnswer.Add('threads', Options.ThreadCount);
-  if HasValue('--out') then FAnswer.Add('file', ValueOf('--out')) else FAnswer.Add('file', TJSONNull.Create);
-  Reported := SynthCheckJSON(Report);
+  if HasValue('--compare') then PieceCount := 2 else PieceCount := 1;
+  SetLength(Pieces, PieceCount);
+  LoadCheckPiece(FPositional[0], Pieces[0]);
+  if PieceCount = 2 then LoadCheckPiece(ValueOf('--compare'), Pieces[1]);
+  if HasValue('--out') and Pieces[0].IsAudio then
+    raise ESynthCommandProblem.CreatePlace('--out', '--out writes the audio a score renders to; ' + FPositional[0] +
+      ' is an audio file');
+  if HasValue('--seed') and Pieces[0].IsAudio and ((PieceCount = 1) or Pieces[1].IsAudio) then
+    raise ESynthCommandProblem.CreatePlace('--seed', '--seed sets a score''s seed; ' + FPositional[0] + ' is an audio file');
+  // One time scale for both (cli.py: the frame hop of the longer).
+  Hop := SynthCheckFrameHop(Pieces[0].Seconds);
+  if PieceCount = 2 then Hop := SynthCheckFrameHop(Max(Pieces[0].Seconds, Pieces[1].Seconds));
+  StartTick := GetTickCount64;
+  SetLength(Reports, PieceCount);
+  for PiecePos := 0 to PieceCount - 1 do
+  begin
+    CheckPiece(Pieces[PiecePos], Hop);
+    Reports[PiecePos] := Pieces[PiecePos].Report;
+  end;
+  CheckSeconds := (GetTickCount64 - StartTick) / 1000;
+  OutFile := '';
+  if HasValue('--out') then
+  begin
+    OutFile := ValueOf('--out');
+    SynthWriteRenderWav(OutFile, Pieces[0].Render);
+  end;
+  if PictureFile <> '' then
+    try
+      SynthWriteCheckPicture(PictureFile, Reports);
+    except
+      on E: Exception do raise ESynthCommandProblem.CreatePlace('--png', 'the file cannot be written (' + E.Message + ')');
+    end;
+  with Pieces[0] do
+  begin
+    if IsAudio then FAnswer.Add('score', TJSONNull.Create) else FAnswer.Add('score', FileName);
+    if IsAudio then FAnswer.Add('audio', FileName) else FAnswer.Add('audio', TJSONNull.Create);
+    if Options.HasBars then
+      FAnswer.Add('bars', IntToStr(Options.Bars.FirstBar + 1) + '-' + IntToStr(Options.Bars.EndBar))
+    else FAnswer.Add('bars', TJSONNull.Create);
+    if IsAudio then FAnswer.Add('seed', TJSONNull.Create) else FAnswer.Add('seed', Score.Seed);
+  end;
+  FAnswer.Add('threads', ThreadCount);
+  if OutFile <> '' then FAnswer.Add('file', OutFile) else FAnswer.Add('file', TJSONNull.Create);
+  Reported := SynthCheckJSON(Pieces[0].Report);
+  Other := nil;
   try
     for MemberPos := 0 to Reported.Count - 1 do
       FAnswer.Add(Reported.Names[MemberPos], Reported.Items[MemberPos].Clone);
+    Files := TJSONObject.Create;
+    FAnswer.Add('files', Files);
+    if PictureFile <> '' then Files.Add('spectrogram', PictureFile) else Files.Add('spectrogram', TJSONNull.Create);
+    if PieceCount = 2 then
+    begin
+      Other := SynthCheckJSON(Pieces[1].Report);
+      Compared := TJSONObject.Create(['file', Pieces[1].FileName]);
+      FAnswer.Add('compare', Compared);
+      Compared.Add('report', Other.Clone);
+      Compared.Add('table', SynthCheckCompareJSON(Reported, Other));
+    end
+    else FAnswer.Add('compare', TJSONNull.Create);
+    FAnswer.Add('check_seconds', SynthRoundedJSON(CheckSeconds, 2));
+    Warnings := TJSONArray.Create;
+    for WarningPos := 0 to High(Pieces[0].Render.Warnings) do Warnings.Add(Pieces[0].Render.Warnings[WarningPos]);
+    FAnswer.Add('warnings', Warnings);
+    Say(SynthCheckText(Pieces[0].Report));
+    if PieceCount = 2 then
+    begin
+      Say('');
+      Say('compared with ' + Pieces[1].FileName + ':');
+      Say(SynthCheckCompareText(Reported, Other));
+    end;
   finally
+    Other.Free;
     Reported.Free;
   end;
-  FAnswer.Add('check_seconds', SynthRoundedJSON(Report.TotalSeconds, 2));
-  Warnings := TJSONArray.Create;
-  for WarningPos := 0 to High(Render.Warnings) do Warnings.Add(Render.Warnings[WarningPos]);
-  FAnswer.Add('warnings', Warnings);
-  Say(SynthCheckText(Report));
   Say('');
-  for WarningPos := 0 to High(Render.Warnings) do Say('Warning: ' + Render.Warnings[WarningPos]);
-  if HasValue('--out') then Say('Wrote ' + ValueOf('--out') + ' (the audio the check measured).');
-  Say(Format('Checked in %s s (one render, %s s) on %d threads.', [FormatFloat('0.0', Report.TotalSeconds,
-    SynthFormatSettings), FormatFloat('0.0', Report.RenderSeconds, SynthFormatSettings), Options.ThreadCount]));
+  for WarningPos := 0 to High(Pieces[0].Render.Warnings) do Say('Warning: ' + Pieces[0].Render.Warnings[WarningPos]);
+  if OutFile <> '' then Say('Wrote ' + OutFile + ' (the audio the check measured).');
+  if PictureFile <> '' then Say('spectrogram: ' + PictureFile);
+  if (PieceCount = 1) and not Pieces[0].IsAudio then
+    Say(Format('Checked in %s s (one render, %s s) on %d threads.', [FormatFloat('0.0', Pieces[0].Report.TotalSeconds,
+      SynthFormatSettings), FormatFloat('0.0', Pieces[0].Report.RenderSeconds, SynthFormatSettings), ThreadCount]))
+  else
+    Say(Format('Checked in %s s on %d threads.', [FormatFloat('0.0', CheckSeconds, SynthFormatSettings), ThreadCount]));
 end;
 
 procedure TSynthCommandRunner.RunSound;

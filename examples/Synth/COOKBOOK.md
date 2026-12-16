@@ -289,10 +289,18 @@ voice, then gives advice that names the score's own keys. The loop:
 
 1. `Synth check my.json --json`; read `verdict`, then each finding whose
    `level` is `fix` (or `note`) and its `fixes`.
-2. Make one change the advice names, check again, compare the numbers in
-   `facts`.
+2. Keep a copy (`cp my.json my_v1.json`), make one change the advice names,
+   then `Synth check my.json --compare my_v1.json`: the report of the new
+   version and a table of both side by side (loudness, steadiness, peaks,
+   voice range, bass, highs, key, verdict). Add `--png my.png` for both
+   spectrograms, one above the other on one time scale.
 3. Stop at `fine under narration`; `--bars SECTION` checks one section
    quickly while working on it.
+
+A WAV file made elsewhere is checked the same way (`Synth check take.wav`,
+or `Synth check my.json --compare take.wav` against a score): the same
+measures at -28 LUFS, plus its own loudness and clipping, without the
+score's sections, tracks and key.
 
 The report of recipe 3 (`Synth check cookbook/documentary.json`, 8 threads):
 

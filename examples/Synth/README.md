@@ -25,7 +25,7 @@ The program is `bin/<cpu>-<os>/bin/Synth`.
 
 ```
 Synth render SCORE.json [--out FILE.wav] [--bars 33-48|33|SECTION] [--threads N] [--seed N]
-Synth check SCORE.json [--out FILE.wav] [--bars ...] [--threads N] [--seed N]
+Synth check SCORE.json|FILE.wav [--compare OTHER] [--png FILE.png] [--out FILE.wav] [--bars ...] [--threads N] [--seed N]
 Synth sound NAME [--duration SECONDS] [--pitch SEMITONES] [--intensity 0..1] [--seed N] [--out FILE.wav]
 Synth instruments [NAME]      every instrument with its settings (or one)
 Synth effects                 the track effects with their fields
@@ -55,6 +55,16 @@ Synth help
   original's `vidgen music check` (see "The check" below). With `--out` the
   audio it measured is written too; with `--bars` the bars are measured as a
   one-shot of the sections they overlap.
+  - A WAV file (any name not ending in `.json`) is checked as it is: set to
+    -28 LUFS for measuring, as a loop, in blocks of 2 s where a score has
+    bars, plus its own loudness and clipping; no sections, tracks, key or
+    tempo of a score. `Synth check take.wav`
+  - `--compare OTHER` checks a second score or WAV file on the same time
+    scale and prints the two side by side after the report.
+    `Synth check my.json --compare my_v1.json`
+  - `--png FILE.png` writes the spectrogram: one row per piece (two with
+    `--compare`), 16 kHz down to 30 Hz, section marks, and each bar's
+    voice-range level against the limit. `Synth check my.json --png my.png`
 - `sound` makes one sound effect, mono. Each sound has its own duration range
   (`Synth sounds` prints it); pitch is -24 to 24 semitones (default 0),
   intensity 0 to 1 (default 0.5), seed 0 to 2147483647 (default 1).
@@ -145,7 +155,7 @@ The fields of each command:
 | Command | Fields |
 | --- | --- |
 | render | score, title, file, seconds, samples, channels, sample_rate, loop, bars (null: all), seed, loudness_lufs, peak_dbfs, threads, render_seconds, warnings |
-| check | score, bars (null: all), seed, threads, file (null without `--out`), name, kind, seconds, loop, verdict, facts {lufs, short_term_p10, short_term_p95, steadiness_db, true_peak, peak_to_loudness_db, tempo_heard (null: no steady beat), seam_ratio (a loop), voice_share, voice_bar_max_db, bass_share, highs_db, highs_bar_max_db, key_heard, key_fit, in_key, in_chord_min {track, share, where, chord}, bar_voice_db [], bar_lufs [], title, key, tempo, time, bars}, findings [{topic, level (ok, note, fix), text, fixes []}], sections [{name, first_bar, bars, start, key, lufs, bright_db, first_half_lufs, second_half_lufs, brighter_db, lift_db, lift_brighter_db, build_db}], tracks [{name, instrument, all_share, voice_share, bass_share, highs_share, peak_db}], timings {render, total}, check_seconds, warnings |
+| check | score (null for a WAV file), audio (the WAV file, or null), bars (null: all), seed (null for a WAV file), threads, file (null without `--out`), name, kind (score or audio), seconds, loop, verdict, facts {lufs, short_term_p10, short_term_p95, steadiness_db, true_peak, peak_to_loudness_db, tempo_heard (null: no steady beat), seam_ratio (a loop), voice_share, voice_bar_max_db, bass_share, highs_db, highs_bar_max_db, key_heard, key_fit, in_key, in_chord_min {track, share, where, chord}, bar_voice_db [], bar_lufs [], title, key, tempo, time, bars; a WAV file: clipped_runs and file_lufs, no in_key, title, key, tempo, time, bars}, findings [{topic, level (ok, note, fix), text, fixes []}], sections [{name, first_bar, bars, start, key, lufs, bright_db, first_half_lufs, second_half_lufs, brighter_db, lift_db, lift_brighter_db, build_db}], tracks [{name, instrument, all_share, voice_share, bass_share, highs_share, peak_db}], timings {render (not for a WAV file), total}, files {spectrogram (the `--png` file or null)}, compare (null without `--compare`; else {file, report (the same fields from name to timings), table [{label, a, b}]}), check_seconds, warnings |
 | sound | sound, file, seconds, samples, channels, sample_rate, duration, pitch, intensity, seed, peak_dbfs |
 | instruments | instruments (or instrument): name, kind, family, words, octave, can_slur, range, settings [{name, default, low, high or choices, written_as_text, words}] |
 | effects | effects: name, words, example, fields [{name, default (null: required), whole, low, high, words}] |
@@ -197,13 +207,33 @@ What differs from the original:
   `null` in `--json`, where the original writes `-Infinity` or `NaN` (not
   JSON).
 - `--out` is the WAV of the render that was checked; in the original it is
-  a folder for the check's files.
+  a folder for the check's files, where it always writes the spectrogram as
+  `NAME-check.png` (`A-vs-B.png` with `--compare`) and a demo MP3. Here the
+  picture is written only when asked, by `--png FILE.png`.
 - A silent piece or bar range gets one finding (`silence`) and no advice;
   the original has no case for silence.
 - The loudness line says `(Synth renders music at -28 LUFS)` where the
   original says `(schu-video-generator plays music at -28 LUFS at volume 0)`,
   and the steadiness advice says `Synth does not level music within a piece`
   where the original names schu-video-generator.
-- Not ported: the narration demo (it mixes a voice recording under the music),
-  the spectrogram picture, `--compare`, and the check of an audio file.
+- The check of an audio file reads WAV files only (PCM of 8, 16, 24 or 32
+  bits, float of 32 or 64 bits), mono or stereo; the original reads any
+  format FFmpeg reads and mixes more channels down to two. A WAV at another
+  sample rate is resampled to 48 kHz as the original does, here with the
+  library's windowed-sinc resampler (the original: FFmpeg's), so its numbers
+  are close to the original's, not equal. A silent file gets one finding
+  (`silence`) as a silent score does. Its loudness line says `the check
+  measures it at -28 LUFS, the level Synth renders music at` and its
+  clipping line `(turning it down to -28 LUFS cannot undo clipping)` where
+  the original names schu-video-generator.
+- The `--compare` table has the original's rows, words and layout; its row
+  `voice clear of music (dB)` is `-` on both sides (it is the narration
+  demo's).
+- The picture has the original's size, layout, level range (-105 to -30 dB)
+  and colour table, so the spectrogram's pixels are the original's (checked:
+  all 48,000 colour values of a 4 s WAV equal); its words are drawn in the
+  library's 5x7 capital-letter font, not the original's, and the file is a
+  PNG of 16 bits per channel (the library's PNG writer).
+- Not ported: the narration demo (it mixes a voice recording under the music)
+  and `--narration`.
 

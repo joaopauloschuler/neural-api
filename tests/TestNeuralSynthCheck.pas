@@ -13,8 +13,10 @@ loud mid-range part, a boomy, a harsh and an off-key score, a quiet intro, spars
 loud hits) each raise their finding with the advice the original's test names,
 and the good score raises none; the seam ratio on signals; the tempo words. Against
 tests/fixtures/synth/check-edits.json (tools/synth_check_edits_fixture.py): the advice's edits
-(the studio's Apply) on 7 scores of deterministic instruments, and the spectrogram's numbers.
-Runs about 77 s on an 8-core Colab VM (the 3 pieces 17 s, 8 test scores 4 s each, threads 6 s).
+(the studio's Apply) on 7 scores of deterministic instruments, and the spectrogram's numbers. Against
+tests/fixtures/synth/check-compare.json (tools/synth_check_compare_fixture.py): the --compare table and text
+of two pairs, the check of a WAV file rendered here, the picture's sizes and spectrogram colours.
+Runs about 81 s on an 8-core Colab VM (the 3 pieces 17 s, 8 test scores 4 s each, threads 6 s).
 Coded by Claude (AI).
 *)
 
@@ -23,9 +25,9 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser,
-  neuralsynthdsp, neuralsynththeory, neuralsynthscore, neuralsynthrender, neuralsynthcheck, neuralsynthcatalogue,
-  SynthMeasures;
+  Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser, sha1,
+  neuralvolume, neuralsynthdsp, neuralsynththeory, neuralsynthscore, neuralsynthrender, neuralsynthcheck,
+  neuralsynthcatalogue, neuralsynthpicture, SynthMeasures;
 
 type
   TTestNeuralSynthCheck = class(TTestCase)
@@ -58,6 +60,15 @@ type
     procedure TestEditsMatchPython;
     // check-edits.json: the spectrogram of loop_check within 1e-3 dB of the original's where shown.
     procedure TestSpectrogramMatchesPython;
+    // check-compare.json: compare_rows and compare_text of two pairs of scores, and the size of their picture.
+    procedure TestCompareMatchesPython;
+    { check-compare.json: the check of loop_check.wav as rendered here (the same SHA-1) equals the original's
+      check_music_audio (numbers, findings, text, JSON facts' names); its picture's size and spectrogram colours. }
+    procedure TestAudioCheckMatchesPython;
+    // A file that is not a WAV is refused by the reader with its reason.
+    procedure TestWavReaderRefuses;
+    // Hand-made WAV files: a rate of 1 Hz, 3 channels where 2 are read, a NaN float sample.
+    procedure TestWavReaderRefusals;
   end;
 
 implementation
@@ -234,7 +245,7 @@ begin
     Add('highs_db', HighsDb);
     Add('highs_bar_max_db', HighsBarMaxDb);
     Add('key_fit', KeyFit);
-    Add('in_key', InKey);
+    if not Report.IsAudio then Add('in_key', InKey) else Add('file_lufs', FileLufs);
     if HasInChordMin then Add('in_chord_min.share', InChordShare);
     for ItemPos := 0 to High(BarVoiceDb) do Add('bar_voice_db.' + IntToStr(ItemPos), BarVoiceDb[ItemPos]);
     for ItemPos := 0 to High(BarLufs) do Add('bar_lufs.' + IntToStr(ItemPos), BarLufs[ItemPos]);
@@ -845,6 +856,273 @@ begin
   AssertTrue('values shown', Shown > Values.Count div 2);
 end;
 
+var
+  CompareFixture: TJSONObject = nil;
+
+function CheckCompare: TJSONObject;
+begin
+  if CompareFixture = nil then CompareFixture := SynthFixtureJson('check-compare.json') as TJSONObject;
+  Result := CompareFixture;
+end;
+
+procedure TTestNeuralSynthCheck.TestCompareMatchesPython;
+var
+  Pair: TJSONObject;
+  PairPos, RowPos, Hop: integer;
+  Reports: array[0..1] of TSynthCheckReport;
+  Docs: array[0..1] of TJSONObject;
+  Rows, Expected: TJSONArray;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  Picture: TNNetVolume;
+  Side: integer;
+  Where: string;
+begin
+  for PairPos := 0 to CheckCompare.Arrays['pairs'].Count - 1 do
+  begin
+    Pair := CheckCompare.Arrays['pairs'].Objects[PairPos];
+    Hop := Pair.Integers['hop'];
+    Options := SynthDefaultRenderOptions;
+    Options.ThreadCount := csTestThreads;
+    for Side := 0 to 1 do
+      with Pair.Objects[Copy('ab', Side + 1, 1)] do
+        Reports[Side] := SynthCheckScore(SynthReadScore(Objects['score'].AsJSON, Strings['name'] + '.json'), Options, Hop, Render);
+    Docs[0] := SynthCheckJSON(Reports[0]);
+    Docs[1] := SynthCheckJSON(Reports[1]);
+    Rows := SynthCheckCompareJSON(Docs[0], Docs[1]);
+    Picture := SynthCheckPicture(Reports);
+    try
+      Where := Pair.Objects['a'].Strings['name'] + ' vs ' + Pair.Objects['b'].Strings['name'];
+      Expected := Pair.Arrays['table'];
+      AssertEquals(Where + ' rows', Expected.Count, Rows.Count);
+      for RowPos := 0 to Expected.Count - 1 do
+        AssertEquals(Where + ' row ' + IntToStr(RowPos), Expected.Objects[RowPos].AsJSON, Rows.Objects[RowPos].AsJSON);
+      AssertEquals(Where + ' text', StringReplace(Pair.Strings['text'], #10, LineEnding, [rfReplaceAll]),
+        SynthCheckCompareText(Docs[0], Docs[1]));
+      AssertEquals(Where + ' picture width', Pair.Integers['width'], Picture.SizeX);
+      AssertEquals(Where + ' picture height', Pair.Integers['height'], Picture.SizeY);
+      WriteLn(Format('%s: %d rows and the text equal the original''s; picture %d x %d', [Where, Rows.Count, Picture.SizeX,
+        Picture.SizeY]));
+    finally
+      Picture.Free;
+      Rows.Free;
+      Docs[0].Free;
+      Docs[1].Free;
+    end;
+  end;
+end;
+
+// A fact's value as text, numbers as floats (Python's -28.0 and this port's -28 alike), lists item by item.
+function ValuesText(Data: TJSONData): string;
+var
+  ItemPos: integer;
+begin
+  if Data is TJSONArray then
+  begin
+    Result := '[';
+    for ItemPos := 0 to Data.Count - 1 do Result := Result + ValuesText(Data.Items[ItemPos]) + ' ';
+    Result := Result + ']';
+  end
+  else if Data is TJSONNumber then Result := FloatToStr(Data.AsFloat, SynthFormatSettings)
+  else Result := Data.AsJSON;
+end;
+
+procedure TTestNeuralSynthCheck.TestAudioCheckMatchesPython;
+const
+  // The audio check's words for the original's (it names the video program and its volume 0).
+  csAudioRewordings: array[0..1, 0..1] of string = (
+    ('schu-video-generator plays it at -28 LUFS (volume 0), as measured here',
+     'the check measures it at -28 LUFS, the level Synth renders music at'),
+    ('(schu-video-generator turns it down to -28 LUFS but cannot undo clipping)',
+     '(turning it down to -28 LUFS cannot undo clipping)'));
+var
+  Expected, Doc, Facts: TJSONObject;
+  WavName, Text: string;
+  Render: TSynthRender;
+  Samples: TSynthChannels;
+  SampleRate, NamePos, RewordPos, RowPos, ColumnPos, ChannelPos, Differing, Largest, Python: integer;
+  Report: TSynthCheckReport;
+  Names: TStringList;
+  Values: TSynthSignal;
+  Reference, WorstDb, WorstShare: Double;
+  Picture: TNNetVolume;
+  Colour: array[0..2] of byte;
+  Row: string;
+begin
+  Expected := CheckCompare.Objects['audio'];
+  WavName := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'loop_check.wav';
+  Render := SynthRenderScore(SynthReadScore(Expected.Objects['score'].AsJSON, 'loop_check.json'), SynthDefaultRenderOptions);
+  SynthWriteRenderWav(WavName, Render);
+  try
+    AssertEquals('the WAV the original checked', Expected.Strings['wav_sha1'], SHA1Print(SHA1File(WavName)));
+    Samples := SynthReadWav(WavName, SampleRate);
+  finally
+    DeleteFile(WavName);
+  end;
+  AssertEquals('rate', csSynthRate, SampleRate);
+  Report := SynthCheckAudio(Samples, 'loop_check', Expected.Integers['hop'], csTestThreads, nil);
+  Text := Expected.Strings['text'];
+  for RewordPos := 0 to High(csAudioRewordings) do
+    Text := StringReplace(Text, csAudioRewordings[RewordPos, 0], csAudioRewordings[RewordPos, 1], [rfReplaceAll]);
+  AssertEquals('text', StringReplace(Text, #10, LineEnding, [rfReplaceAll]), SynthCheckText(Report));
+  AssertEquals('verdict', Expected.Objects['report'].Strings['verdict'], SynthCheckVerdict(Report));
+  Names := TStringList.Create;
+  try
+    NumbersOf(Report, Names, Values);
+    WorstDb := 0;
+    WorstShare := 0;
+    for NamePos := 0 to Names.Count - 1 do
+    begin
+      AssertTrue(Names[NamePos] + ' in the original''s', JsonNumber(Expected.Objects['report'], Names[NamePos], Reference));
+      if IsShare(Names[NamePos]) then WorstShare := Max(WorstShare, Abs(Values[NamePos] - Reference))
+      else WorstDb := Max(WorstDb, Abs(Values[NamePos] - Reference));
+      if IsShare(Names[NamePos]) then AssertEquals(Names[NamePos], Reference, Values[NamePos], csExactShare)
+      else AssertEquals(Names[NamePos], Reference, Values[NamePos], csExactDb);
+    end;
+    WriteLn(Format('loop_check.wav: %d numbers, largest differences %.2e dB, %.2e of a share', [Names.Count, WorstDb,
+      WorstShare]));
+  finally
+    Names.Free;
+  end;
+  Doc := SynthCheckJSON(Report);
+  try
+    AssertEquals('kind', 'audio', Doc.Strings['kind']);
+    Facts := Expected.Objects['rounded_facts'];
+    AssertEquals('fact count', Facts.Count, Doc.Objects['facts'].Count);
+    for NamePos := 0 to Facts.Count - 1 do
+    begin
+      AssertEquals('fact ' + IntToStr(NamePos), Facts.Names[NamePos], Doc.Objects['facts'].Names[NamePos]);
+      // Rounded as the original's: the same values (the numbers above agree far inside the rounding);
+      // a whole number is written without ".0" here.
+      AssertEquals('fact ' + Facts.Names[NamePos], ValuesText(Facts.Items[NamePos]), ValuesText(Doc.Objects['facts'].Items[NamePos]));
+    end;
+  finally
+    Doc.Free;
+  end;
+  Picture := SynthCheckPicture([Report]);
+  try
+    AssertEquals('picture width', Expected.Integers['width'], Picture.SizeX);
+    AssertEquals('picture height', Expected.Integers['height'], Picture.SizeY);
+  finally
+    Picture.Free;
+  end;
+  // The colours of the spectrogram as drawn, against the original's colours of its own levels.
+  AssertEquals('colour rows', Expected.Arrays['colours'].Count, Report.Spectrogram.Rows);
+  Differing := 0;
+  Largest := 0;
+  for RowPos := 0 to Report.Spectrogram.Rows - 1 do
+  begin
+    Row := Expected.Arrays['colours'].Strings[RowPos];
+    AssertEquals('colour columns', Length(Row), 6 * Report.Spectrogram.Columns);
+    for ColumnPos := 0 to Report.Spectrogram.Columns - 1 do
+    begin
+      SynthSpectrogramColour(Report.Spectrogram.Db[RowPos * Report.Spectrogram.Columns + ColumnPos], Colour[0], Colour[1],
+        Colour[2]);
+      for ChannelPos := 0 to 2 do
+      begin
+        Python := StrToInt('$' + Copy(Row, 6 * ColumnPos + 2 * ChannelPos + 1, 2));
+        if Python <> Colour[ChannelPos] then Inc(Differing);
+        Largest := Max(Largest, Abs(Python - Colour[ChannelPos]));
+      end;
+    end;
+  end;
+  WriteLn(Format('loop_check.wav spectrogram: %d of %d colour values differ, by at most %d', [Differing,
+    3 * Report.Spectrogram.Rows * Report.Spectrogram.Columns, Largest]));
+  AssertTrue(Format('colours within 1 (largest %d)', [Largest]), Largest <= 1);
+end;
+
+procedure TTestNeuralSynthCheck.TestWavReaderRefuses;
+var
+  FileName: string;
+  SampleRate: integer;
+  Refused: boolean;
+begin
+  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'not_a_sound.wav';
+  SynthWriteTextFile(FileName, 'not a sound' + LineEnding);
+  Refused := False;
+  try
+    try
+      SynthReadWav(FileName, SampleRate);
+    except
+      on E: ESynthWavUnreadable do
+      begin
+        Refused := True;
+        AssertEquals('reason', 'not a WAV file (no RIFF header)', E.Message);
+      end;
+    end;
+  finally
+    DeleteFile(FileName);
+  end;
+  AssertTrue('refused', Refused);
+  AssertEquals('the original''s words start so', 'cannot read sound file ', CheckCompare.Strings['refusal']);
+end;
+
+// A WAV file of the given header and data bytes (little-endian, as written on x86).
+procedure WriteTinyWav(const FileName: string; FormatTag, Channels: word; Rate: longword; Bits: word;
+  const Data: array of byte);
+var
+  Stream: TFileStream;
+  Size, ByteRate: longword;
+  Align: word;
+begin
+  Stream := TFileStream.Create(FileName, fmCreate);
+  try
+    Size := 36 + Length(Data);
+    Align := Channels * Bits div 8;
+    ByteRate := Rate * Align;
+    Stream.WriteBuffer('RIFF', 4);
+    Stream.WriteBuffer(Size, 4);
+    Stream.WriteBuffer('WAVEfmt ', 8);
+    Size := 16;
+    Stream.WriteBuffer(Size, 4);
+    Stream.WriteBuffer(FormatTag, 2);
+    Stream.WriteBuffer(Channels, 2);
+    Stream.WriteBuffer(Rate, 4);
+    Stream.WriteBuffer(ByteRate, 4);
+    Stream.WriteBuffer(Align, 2);
+    Stream.WriteBuffer(Bits, 2);
+    Stream.WriteBuffer('data', 4);
+    Size := Length(Data);
+    Stream.WriteBuffer(Size, 4);
+    if Length(Data) > 0 then Stream.WriteBuffer(Data[0], Length(Data));
+  finally
+    Stream.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthCheck.TestWavReaderRefusals;
+var
+  FileName: string;
+  SampleRate: integer;
+
+  procedure AssertRefused(const Name, Part: string; MaxChannels: integer);
+  var
+    Reason: string;
+  begin
+    Reason := '';
+    try
+      SynthReadWav(FileName, SampleRate, 32768, MaxChannels);
+    except
+      on E: ESynthWavUnreadable do Reason := E.Message;
+    end;
+    AssertHas(Name, Part, Reason);
+  end;
+
+begin
+  FileName := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'tiny.wav';
+  try
+    WriteTinyWav(FileName, 1, 1, 1, 16, [0, 0, 1, 0]);
+    AssertRefused('rate 1', 'its sample rate is 1 Hz; it must be 1000 to 768000 Hz', 0);
+    WriteTinyWav(FileName, 1, 3, 48000, 16, [0, 0, 1, 0, 2, 0]);
+    AssertRefused('3 channels', 'it has 3 channels; at most 2 are read', 2);
+    // A float32 quiet NaN ($7FC00000) after a 0.
+    WriteTinyWav(FileName, 3, 1, 48000, 32, [0, 0, 0, 0, 0, 0, $C0, $7F]);
+    AssertRefused('NaN', 'its samples include NaN or infinity', 0);
+  finally
+    DeleteFile(FileName);
+  end;
+end;
+
 initialization
   RegisterTest(TTestNeuralSynthCheck);
 
@@ -852,4 +1130,5 @@ finalization
   FreeAndNil(CheckFixture);
   FreeAndNil(RenderFixture);
   FreeAndNil(EditsFixture);
+  FreeAndNil(CompareFixture);
 end.

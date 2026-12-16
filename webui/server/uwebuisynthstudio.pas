@@ -3802,33 +3802,6 @@ end;
 
 { exports }
 
-// The 16-bit WAV FileName (a render this server wrote: a 44-byte header) as ChannelCount channels.
-function ReadRenderWav(const FileName: string; ChannelCount: integer): TSynthChannels;
-var
-  Input: TFileStream;
-  Frames: array of smallint;
-  FrameCount, FramePos: Int64;
-  ChannelPos: integer;
-begin
-  Input := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
-  try
-    FrameCount := Max(Int64(0), (Input.Size - csWavHeaderBytes) div (2 * ChannelCount));
-    SetLength(Frames, FrameCount * ChannelCount);
-    Input.Position := csWavHeaderBytes;
-    if FrameCount > 0 then Input.ReadBuffer(Frames[0], FrameCount * ChannelCount * 2);
-  finally
-    Input.Free;
-  end;
-  SetLength(Result, ChannelCount);
-  for ChannelPos := 0 to ChannelCount - 1 do
-  begin
-    SetLength(Result[ChannelPos], FrameCount);
-    // The inverse of SynthWavSample: the same file again at a gain of 1.
-    for FramePos := 0 to FrameCount - 1 do
-      Result[ChannelPos][FramePos] := LEtoN(Frames[FramePos * ChannelCount + ChannelPos]) / 32767;
-  end;
-end;
-
 // exports.EXPORT_NAME: a name the studio writes (json in place of yaml).
 function IsExportName(const Name: string): boolean;
 var
@@ -3864,7 +3837,7 @@ function TWebUISynthStudioFeature.ExportFile(RequestObject: TJSONObject): TJSONO
 var
   SessionId, Text, SessionTitle, Title, FormatName, Name, Target, WavName, TempWav, FailureText,
     Problem, ErrorCode, ErrorText: string;
-  Number, ChannelCount, Status: integer;
+  Number, SampleRate, Status: integer;
   Score: TSynthScore;
   Problems: TJSONArray;
   IsGiven, IsLoop: boolean;
@@ -3973,7 +3946,6 @@ begin
       ' then save it.', [Number]));
   try
     WavName := FOutputs.KindDir(csWebUISynthRenderKind) + Item.Get('file', '');
-    ChannelCount := EnsureRange(Item.Objects['info'].Get('channels', 2), 1, 2);
     IsLoop := Item.Objects['info'].Get('loop', Score.Loop);
     Warnings := Item.Objects['info'].Find('warnings');
     if Warnings = nil then Warnings := TJSONArray.Create else Warnings := Warnings.Clone;
@@ -3989,11 +3961,15 @@ begin
     try
       if IsStopping() then raise Refused(503, 'stopping', csWebUIStoppingText);
       try
-        Piece := ReadRenderWav(WavName, ChannelCount);
+        // The inverse of SynthWavSample: the same file again at a gain of 1.
+        Piece := SynthReadWav(WavName, SampleRate, 32767);
       except
-        on EStreamError do
-          raise Refused(409, 'render_missing', Format('The render of version %d was' +
-            ' deleted; play it again, then save it.', [Number]));
+        // Gone, or cut short (a 0-byte or truncated file): made again by playing it.
+        on E: Exception do
+          if (E is EStreamError) or (E is ESynthWavUnreadable) then
+            raise Refused(409, 'render_missing', Format('The render of version %d was' +
+              ' deleted; play it again, then save it.', [Number]))
+          else raise;
       end;
       Audio := SynthExportAudio(Piece, IsLoop, LengthKind, Count, Level, Facts);
       Piece := nil;

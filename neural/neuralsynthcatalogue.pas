@@ -104,6 +104,11 @@ function SynthStudioCatalogJSON: TJSONObject;
 // The check report as check.py's check_dict: name, kind, seconds, loop, verdict, facts, findings (topic, level,
 // text, fixes; WithEdits: edits [id, fix, label, ops] as checks.report_doc), sections, tracks, timings.
 function SynthCheckJSON(const Report: TSynthCheckReport; WithEdits: boolean = False): TJSONObject;
+{ check.py compare_rows: two checks (SynthCheckJSON documents) side by side, [{label, a, b}] with the values as
+  text ("-" for none) and the verdicts last. The narration demo is not ported: its row is "-". }
+function SynthCheckCompareJSON(A, B: TJSONObject): TJSONArray;
+// check.py compare_text: that table as text under the two names, lines joined by LineEnding.
+function SynthCheckCompareText(A, B: TJSONObject): string;
 
 implementation
 
@@ -641,7 +646,7 @@ begin
   Result := TJSONObject.Create;
   try
     Result.Add('name', Report.Name);
-    Result.Add('kind', 'score');
+    if Report.IsAudio then Result.Add('kind', 'audio') else Result.Add('kind', 'score');
     Result.Add('seconds', SynthRoundedJSON(Report.Seconds, 3));
     Result.Add('loop', Report.Loop);
     Result.Add('verdict', SynthCheckVerdict(Report));
@@ -655,6 +660,7 @@ begin
       Facts.Add('steadiness_db', SynthRoundedJSON(SteadinessDb, 2));
       Facts.Add('true_peak', SynthRoundedJSON(TruePeak, 2));
       Facts.Add('peak_to_loudness_db', SynthRoundedJSON(PeakToLoudnessDb, 2));
+      if HasClippedRuns then Facts.Add('clipped_runs', ClippedRuns);
       if HasTempoHeard then Facts.Add('tempo_heard', SynthRoundedJSON(TempoHeard, 2)) else Facts.Add('tempo_heard', TJSONNull.Create);
       if HasSeamRatio then Facts.Add('seam_ratio', SynthRoundedJSON(SeamRatio, 3));
       Facts.Add('voice_share', SynthRoundedJSON(VoiceShare, 3));
@@ -664,7 +670,7 @@ begin
       Facts.Add('highs_bar_max_db', SynthRoundedJSON(HighsBarMaxDb, 2));
       Facts.Add('key_heard', KeyHeard);
       Facts.Add('key_fit', SynthRoundedJSON(KeyFit, 3));
-      Facts.Add('in_key', SynthRoundedJSON(InKey, 3));
+      if not Report.IsAudio then Facts.Add('in_key', SynthRoundedJSON(InKey, 3));
       if HasInChordMin then
       begin
         Chord := TJSONObject.Create(['track', InChordTrack]);
@@ -679,11 +685,15 @@ begin
       Values := TJSONArray.Create;
       for ItemPos := 0 to High(BarLufs) do Values.Add(SynthRoundedJSON(BarLufs[ItemPos], 2));
       Facts.Add('bar_lufs', Values);
-      Facts.Add('title', Title);
-      Facts.Add('key', KeyName);
-      Facts.Add('tempo', SynthNumberJSON(Tempo));
-      Facts.Add('time', TimeText);
-      Facts.Add('bars', Bars);
+      if Report.IsAudio then Facts.Add('file_lufs', SynthRoundedJSON(FileLufs, 2))
+      else
+      begin
+        Facts.Add('title', Title);
+        Facts.Add('key', KeyName);
+        Facts.Add('tempo', SynthNumberJSON(Tempo));
+        Facts.Add('time', TimeText);
+        Facts.Add('bars', Bars);
+      end;
     end;
     Items := TJSONArray.Create;
     Result.Add('findings', Items);
@@ -744,12 +754,93 @@ begin
         Items.Add(Item);
       end;
     Timings := TJSONObject.Create;
-    Timings.Add('render', SynthRoundedJSON(Report.RenderSeconds, 2));
+    if not Report.IsAudio then Timings.Add('render', SynthRoundedJSON(Report.RenderSeconds, 2));
     Timings.Add('total', SynthRoundedJSON(Report.TotalSeconds, 2));
     Result.Add('timings', Timings);
   except
     Result.Free;
     raise;
+  end;
+end;
+
+
+const
+  // check.py COMPARE_ROWS: label, fact (seconds: the check's length), format (f1, f2: decimals; pct: a share
+  // as a whole percent; text). voice_clear_db is the narration demo's.
+  csCompareRows: array[0..13, 0..2] of string = (
+    ('length (s)', 'seconds', 'f1'), ('loudness (LUFS)', 'lufs', 'f1'), ('steadiness (dB)', 'steadiness_db', 'f1'),
+    ('true peak (dBTP)', 'true_peak', 'f1'), ('peak over loudness (dB)', 'peak_to_loudness_db', 'f1'),
+    ('tempo heard (BPM)', 'tempo_heard', 'f1'), ('loop seam (x)', 'seam_ratio', 'f2'),
+    ('voice range share (%)', 'voice_share', 'pct'), ('loudest voice bar (dB)', 'voice_bar_max_db', 'f1'),
+    ('bass share (%)', 'bass_share', 'pct'), ('highs (dB)', 'highs_db', 'f1'), ('key heard', 'key_heard', 'text'),
+    ('on the key''s notes (%)', 'in_key', 'pct'), ('voice clear of music (dB)', 'voice_clear_db', 'f1'));
+
+// A compare row's value of Doc as text, '-' when it has none (Python's format of the fact).
+function CompareValueText(Doc: TJSONObject; const Key, FormatName: string): string;
+var
+  Value: TJSONData;
+  Facts: TJSONObject;
+begin
+  Value := nil;
+  if Key = 'seconds' then Value := Doc.Find('seconds')
+  else if Doc.Find('facts') is TJSONObject then
+  begin
+    Facts := Doc.Objects['facts'];
+    Value := Facts.Find(Key);
+    if (Value = nil) and (Facts.Find('demo') is TJSONObject) then Value := Facts.Objects['demo'].Find(Key);
+  end;
+  if (Value = nil) or (Value.JSONType = jtNull) then Exit('-');
+  if FormatName = 'text' then Exit(Value.AsString);
+  if not (Value is TJSONNumber) then Exit('-');
+  if FormatName = 'f1' then Result := SynthFixedText(Value.AsFloat, 1)
+  else if FormatName = 'f2' then Result := SynthFixedText(Value.AsFloat, 2)
+  else Result := SynthFixedText(100 * Value.AsFloat, 0) + '%';
+end;
+
+function SynthCheckCompareJSON(A, B: TJSONObject): TJSONArray;
+var
+  RowPos: integer;
+begin
+  Result := TJSONArray.Create;
+  for RowPos := 0 to High(csCompareRows) do
+    Result.Add(TJSONObject.Create(['label', csCompareRows[RowPos, 0],
+      'a', CompareValueText(A, csCompareRows[RowPos, 1], csCompareRows[RowPos, 2]),
+      'b', CompareValueText(B, csCompareRows[RowPos, 1], csCompareRows[RowPos, 2])]));
+  Result.Add(TJSONObject.Create(['label', 'verdict', 'a', A.Get('verdict', ''), 'b', B.Get('verdict', '')]));
+end;
+
+// Characters (code points) of UTF-8 Text, as Python's len.
+function CharacterCount(const Text: string): integer;
+var
+  BytePos: integer;
+begin
+  Result := 0;
+  for BytePos := 1 to Length(Text) do
+    if (Ord(Text[BytePos]) and $C0) <> $80 then Inc(Result);
+end;
+
+// f"{Text:<{Width}}".
+function PaddedText(const Text: string; Width: integer): string;
+begin
+  Result := Text + StringOfChar(' ', Max(0, Width - CharacterCount(Text)));
+end;
+
+function SynthCheckCompareText(A, B: TJSONObject): string;
+var
+  Rows: TJSONArray;
+  RowPos, Width: integer;
+begin
+  Rows := SynthCheckCompareJSON(A, B);
+  try
+    Width := CharacterCount(A.Get('name', ''));
+    for RowPos := 0 to Rows.Count - 2 do Width := Max(Width, CharacterCount(Rows.Objects[RowPos].Get('a', '')));
+    Result := PaddedText('', 26) + ' ' + PaddedText(A.Get('name', ''), Width) + '  ' + B.Get('name', '');
+    for RowPos := 0 to Rows.Count - 1 do
+      with Rows.Objects[RowPos] do
+        Result := Result + LineEnding + PaddedText(Get('label', ''), 26) + ' ' + PaddedText(Get('a', ''), Width) + '  ' +
+          Get('b', '');
+  finally
+    Rows.Free;
   end;
 end;
 

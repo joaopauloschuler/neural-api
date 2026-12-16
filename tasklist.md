@@ -8182,12 +8182,68 @@ Rules that shape the port:
       For S19: none from S18. Left: a lane mix task queued for a render the clean-up removes fails with
       `mix_not_saved` (the page plays again); the cap of 50 batches in the list and the decide crash path
       are not exercised by a test.
-- [ ] S19. Command-line parity: `Synth check --compare`, the check of a
+- [x] S19. Command-line parity: `Synth check --compare`, the check of a
       WAV file, the spectrogram as a PNG.
       From S17: a variation's `check_brief` has `image` = the spectrogram's facts (the page draws the levels
       of `GET spectrogram`); once the spectrogram PNG exists, `image` could carry its address as the original's.
       `SynthStudioCheckBrief` (uwebuisynthstudio) and `SynthCheckHeadlineJSON` (neuralsynthagent) are the
       reusable pieces for a `--compare` of two checks.
+      Done 2026-12-16 (from `cli.py` `_music_check` and `check.py` at d809763). `Synth check FILE|SCORE
+      [--compare OTHER] [--png FILE.png]`: a file not named `.json` (or without extension) is audio.
+      Engine: `neuralsynthcheck` `SynthCheckAudio` (= `check_music_audio`: mono on both sides, set to -28
+      LUFS, a loop, 2 s blocks, `file_lufs`, `clipped_runs` and the clipping finding, the original's no-score
+      advice and "stretch" and clock-time words), `SynthCheckScore(..., Hop, ...)` (the pair's common hop,
+      `frame_hop` of the longer), `SynthCheckFrameHop`; the measuring and findings of `_analyse` moved out of
+      `SynthCheckScore` into one routine both use. `neuralsynthcatalogue` `SynthCheckCompareJSON` /
+      `SynthCheckCompareText` (= `compare_rows` / `compare_text`, on two `SynthCheckJSON` documents) and the
+      audio kind in `SynthCheckJSON`. New unit `neural/neuralsynthpicture.pas` (= `spectrogram_image`: the
+      original's sizes, layout, colour table `_STOPS`, -105 to -30 dB; words in `DrawBitmapText`'s 5x7 font;
+      written by `SaveImageFromVolumeIntoPNGFile`). `neuralsynthdsp` `SynthReadWav` (RIFF chunks, PCM 8/16/24/32,
+      float 32/64, extensible) and `SynthResample` (neuralaudio's `ResampleVolume`); the server's
+      `ReadRenderWav` is gone, its export reads through `SynthReadWav` (scale 32767 kept). JSON: `audio`,
+      `files {spectrogram}`, `compare {file, report, table}`; exit codes as before (0 also when the verdict
+      needs work, 1 a problem, 2 a wrong command line). Differences: the original always writes
+      `NAME-check.png` (or `A-vs-B.png`) and a demo MP3 into `--out DIR`; here `--out` stays the measured
+      WAV and the PNG is written only with `--png`; no narration demo (the table's "voice clear of music"
+      is `-`); WAV only (the original: any FFmpeg format), mono or stereo (the original mixes more down),
+      another rate resampled by the library's resampler (the original: FFmpeg's; numbers near, not equal);
+      a silent file is one `silence` finding; the audio sentences name no video program (rewordings in the
+      test); the picture's words are in the bitmap font and the PNG has 16 bits per channel.
+      Not done, one line why: the studio's `check_brief` `image` stays the spectrogram's facts, since a PNG
+      address would need the check task to write PNGs, a route to serve them and the page to show them,
+      while the page already draws the same levels from `GET spectrogram`; not a small change.
+      Checks: `tools/synth_check_compare_fixture.py` (the original run offline here) ->
+      `tests/fixtures/synth/check-compare.json`; TestNeuralSynthCheck +3 tests: the table (15 rows) and
+      text of render_check vs loop_check and voice vs bass equal the original's, picture 198 x 532 and
+      278 x 532 equal; loop_check.wav as `Synth render` writes it (same SHA-1 as the file the original
+      checked): 19 numbers within 6.8e-14 dB and 3.3e-16 of a share, text equal after 2 rewordings,
+      rounded facts equal by name, order and value, picture 118 x 264 equal, 0 of 48,000 spectrogram
+      colour values differ; the reader refuses a text file. The unit's 22 tests: 21 passed in its one
+      whole run (81 s); the audio test failed there on the test's own comparison (a whole-number fact
+      is written `-28` here, `-28.0` by Python), was fixed to compare values and passed run alone. CLI on webui-cpu2:
+      exit 0 for a WAV, a score vs a WAV with `--png`, `--compare --json`; 1 for a text file named
+      `.wav`, a missing file, `--bars` or `--out` with a WAV; 2 for `--png x.jpg` and `render --compare`;
+      a 44.1 kHz mono WAV is read and resampled (3.0 s). Selftest (export reads through the moved
+      reader): 782 PASS, 5 SKIP, 82 s.
+
+Synth studio section complete: S9-S19 are done. Deliberately not ported from the original's studio
+(each named in its task above): saving into a project (`save_to_project`); OpenRouter and the agent
+launcher; the MCP server, its inbox tools and `agent_variations`; "under narration", the narration
+demo and `--narration` (they need a voice recording); ambience loops; the 14 beds made by code; the
+video-side sound placement; `stems.py` `FAST_FFT` and `THREADS` (the engine has its own); the
+clean-up of other sessions and the clean-up by itself (only the session asked for is cleaned); the
+PNG address in a variation's `check_brief` (the page draws the levels); audio formats other than
+WAV and files of more than two channels in `Synth check`; a project piece's name as the argument of
+`Synth check` (the original accepts one). Differs: the original always writes the PNG and a demo MP3
+into `--out DIR`, here `--png FILE.png` writes the PNG and `--out` is the measured WAV; another sample
+rate is resampled by the library's resampler, not FFmpeg's (numbers near, not equal); the PNG has 16
+bits per channel. S19 review round: `SynthReadWav` refuses a rate outside 1000-768000 Hz (this
+software's own range), more than `MaxChannels` right after the format chunk, and NaN or infinite float
+samples; `Synth check` refuses a file that at 48 kHz would hold more samples than an Integer counts (no
+length limit otherwise); the export maps an unreadable render to 409 `render_missing`; the PNG is
+written as `.part`, then renamed. TestWavReaderRefusals added (rate 1 Hz, 3 channels, a NaN sample).
+Possible duplicate-removal task: `SynthReadWav` (neuralsynthdsp) and `LoadWav16ToVolume` (neuralaudio)
+are two RIFF readers; the second could call the first (not changed).
 
 ## Test suite under range checking (queued by the owner on 2026-12-16)
 

@@ -25,8 +25,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 // heard, the loop's seam, the voice band's share, bass and highs, the key and each
 // chord's fit, whether a lift lifts and a build builds, per-track shares, and the
 // advice that names the score's keys (as JSON) with the edits that do it, and the mix's
-// spectrogram as numbers. Limits and words are the original's; its narration demo is not
-// ported (no voice recording), nor its picture (the web UI draws one from the numbers).
+// spectrogram as numbers (neuralsynthpicture draws it). An audio file is checked as the original
+// checks one (SynthCheckAudio). Limits and words are the original's; its narration demo is not
+// ported (no voice recording).
 // Ported from the MIT-licensed schu-video-generator by the same authors.
 // Coded by Claude (AI).
 unit neuralsynthcheck;
@@ -117,6 +118,10 @@ type
     Title, KeyName, TimeText: string;
     Tempo: Double;
     Bars: integer;
+    // An audio file's own loudness (LUFS, NegInfinity: too short or silent) and runs at full scale.
+    FileLufs: Double;
+    HasClippedRuns: boolean;
+    ClippedRuns: integer;
   end;
 
   { The check of a score: Name (its title, or the file's name), Seconds checked, Loop, the
@@ -132,6 +137,10 @@ type
     Findings: array of TSynthCheckFinding;
     Spectrogram: TSynthCheckSpectrogram;
     RenderSeconds, TotalSeconds: Double;
+    // An audio file's check (kind "audio": no sections, tracks, key or tempo of a score); Bar: samples
+    // per bar, or per 2 s block of an audio file (check.py MusicCheck.bar).
+    IsAudio: boolean;
+    Bar: Int64;
   end;
 
 const
@@ -145,11 +154,22 @@ const
   csSynthSpectrogramHighDb = -30.0;
   // Each bar's voice-range level must stay under this (check.py LIMITS["voice_bar_db"]).
   csSynthCheckVoiceBarLimitDb = -26.0;
+  // An audio file is measured in blocks of this many seconds where a score has bars (check.py BLOCK_SECONDS).
+  csSynthCheckBlockSeconds = 2.0;
 
 { Renders Score once (Options: bars, threads, progress) and checks it; Render: the audio of that
   render. With bars, the bars are measured as a one-shot of the sections they overlap. }
 function SynthCheckScore(const Score: TSynthScore; const Options: TSynthRenderOptions;
-  out Render: TSynthRender): TSynthCheckReport;
+  out Render: TSynthRender): TSynthCheckReport; overload;
+// The same with frames every Hop samples (0: SynthCheckFrameHop of its length), as two pieces compared share one.
+function SynthCheckScore(const Score: TSynthScore; const Options: TSynthRenderOptions; Hop: integer;
+  out Render: TSynthRender): TSynthCheckReport; overload;
+{ check.py check_music_audio: an audio file's Samples (1 or 2 channels at 48 kHz, any level) measured at -28 LUFS as
+  a loop, named Name; Hop 0: SynthCheckFrameHop of its length; ThreadCount measures at once; OnProgress may be nil. }
+function SynthCheckAudio(const Samples: TSynthChannels; const Name: string; Hop, ThreadCount: integer;
+  const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
+// Samples between frames for a piece of Seconds: 20 a second up to 80 s, then at most 1600 (check.py frame_hop).
+function SynthCheckFrameHop(Seconds: Double): integer;
 // 'fine under narration', 'fine under narration, N notes (...)' or 'needs work: N things to fix (...)'.
 function SynthCheckVerdict(const Report: TSynthCheckReport): string;
 // The report in plain words (check.py's music_check_text), lines joined by LineEnding.
@@ -1467,6 +1487,11 @@ var
   Sections: TStringArray;
 begin
   Result := Default(TCheckAdvice);
+  if Stems = nil then
+  begin
+    AddFix(Result, 'a gentle compressor or limiter on the file before using it', []);
+    Exit;
+  end;
   Loudest := 0;
   for TrackPos := 1 to High(Stems.Peaks) do
     if Stems.Peaks[TrackPos] > Stems.Peaks[Loudest] then Loudest := TrackPos;
@@ -1482,6 +1507,11 @@ var
   TrackPos, Most: integer;
 begin
   Result := nil;
+  if Stems = nil then
+  begin
+    AddText(Result, 'cut the file at a zero crossing on the beat, or cross-fade its end into its start');
+    Exit;
+  end;
   Most := 0;
   for TrackPos := 1 to High(Stems.Seams) do
     if Stems.Seams[TrackPos] > Stems.Seams[Most] then Most := TrackPos;
@@ -1499,6 +1529,11 @@ var
   LowerEdit, OtherEdit: TSynthCheckEdit;
 begin
   Result := Default(TCheckAdvice);
+  if Stems = nil then
+  begin
+    AddFix(Result, 'turn the mid-range down (an EQ dip around 1-2 kHz) or pick a darker, sparser piece', []);
+    Exit;
+  end;
   BarRuns(LoudBars, Firsts, Lasts);
   for RunPos := 0 to Min(2, High(Firsts)) do
   begin
@@ -1517,6 +1552,12 @@ var
   LowerEdit, OtherEdit: TSynthCheckEdit;
 begin
   Result := Default(TCheckAdvice);
+  if Stems = nil then
+  begin
+    if Band = cbBass then What := 'cut the lows under 150 Hz' else What := 'cut above 5 kHz';
+    AddFix(Result, 'an EQ shelf on the file: ' + What, []);
+    Exit;
+  end;
   if (Band = cbHighs) and (Score.Lowpass > 8000) then
     AddFix(Result, Format('the score''s `"master": {"lowpass": %s}` lets highs through that the default 4500 Hz would ' +
       'soften: remove it or lower it to 6000', [SynthShortText(Score.Lowpass)]), [EditOf('master lowpass down to 6000 Hz',
@@ -1860,17 +1901,65 @@ begin
   end;
 end;
 
-function SynthCheckScore(const Score: TSynthScore; const Options: TSynthRenderOptions;
-  out Render: TSynthRender): TSynthCheckReport;
+// The finished render is being measured (Fraction of it); False from the caller cancels.
+procedure CheckingProgress(const Options: TSynthRenderOptions; TrackCount: integer; Fraction: Double);
 var
-  Measured: TSynthScore;
-  Stems: TCheckStems;
-  RenderOptions: TSynthRenderOptions;
-  StartTick: QWord;
-  SectionPos, SlotPos, TrackPos, BarPos, BarCount, FramePos, RowPos, OtherPos, RangePos: integer;
-  SampleCount, Bar, FirstPos, EndPos, MidPos: Int64;
-  Gain, Total, Ref, Gain2, Brighter, MixPeak, InKeyWeight, InKeyCount, WorstShare, ShareInKey, Mean: Double;
-  X: TSynthChannels;
+  Progress: TSynthRenderProgress;
+begin
+  if not Assigned(Options.OnProgress) then Exit;
+  Progress := Default(TSynthRenderProgress);
+  Progress.TrackPos := TrackCount;
+  Progress.TrackCount := TrackCount;
+  Progress.Fraction := Fraction;
+  Progress.IsChecking := True;
+  if not Options.OnProgress(Progress) then raise ESynthRenderCancelled.Create('The check was cancelled.');
+end;
+
+// Runs of three or more samples at full scale (|x| >= 0.999) in any channel (check.py _clipped_runs).
+function ClippedRunCount(const Channels: TSynthChannels): integer;
+var
+  ChannelPos, SamplePos, RunLength: integer;
+begin
+  Result := 0;
+  for ChannelPos := 0 to High(Channels) do
+  begin
+    RunLength := 0;
+    for SamplePos := 0 to High(Channels[ChannelPos]) + 1 do
+      if (SamplePos <= High(Channels[ChannelPos])) and (Abs(Channels[ChannelPos][SamplePos]) >= 0.999) then Inc(RunLength)
+      else
+      begin
+        if RunLength >= 3 then Inc(Result);
+        RunLength := 0;
+      end;
+  end;
+end;
+
+// Seconds as check.py _clock: 0:04.0.
+function ClockText(Seconds: Double): string;
+var
+  Minutes: Int64;
+begin
+  Minutes := Floor(Seconds / 60);
+  Result := SynthFixedText(Seconds - 60 * Minutes, 1);
+  if Length(Result) < 4 then Result := StringOfChar('0', 4 - Length(Result)) + Result;
+  Result := IntToStr(Minutes) + ':' + Result;
+end;
+
+// Bars First..Last (0-based) in words; IsAudio: as the clock times of 2 s blocks (check.py _span_words).
+function SpanWordsOf(First, Last: integer; Bar: Int64; IsAudio: boolean): string;
+begin
+  if not IsAudio then Exit(SpanWords(First, Last));
+  Result := ClockText(First * Bar / csSynthRate) + '-' + ClockText((Last + 1) * Bar / csSynthRate);
+end;
+
+{ check.py _analyse: measures X, the piece at -28 LUFS in bars of Bar samples, frames every Hop samples, into
+  Result. Stems nil: an audio file (Original: its samples as read; Measured: no sections or tracks). }
+procedure AnalyseMix(var Result: TSynthCheckReport; const Measured: TSynthScore; Stems: TCheckStems;
+  const X, Original: TSynthChannels; Bar: Int64; Hop: integer; const Options: TSynthRenderOptions);
+var
+  SectionPos, TrackPos, BarPos, BarCount, FramePos, RowPos, OtherPos, RangePos: integer;
+  SampleCount, FirstPos, EndPos, MidPos: Int64;
+  Total, Ref, Gain2, Brighter, MixPeak, InKeyWeight, InKeyCount, WorstShare, ShareInKey, Mean: Double;
   Mono, KPower, ShortLevels, Kept, BarVoice, BarAll, BarHighs, BarSum, BarCountOf: TSynthSignal;
   Frames: TCheckFrames;
   Band: TCheckBand;
@@ -1890,126 +1979,25 @@ var
   Threads: TNeuralThreadList;
   ThreadCount: integer;
   Row: TSynthCheckSection;
-  SavedMask: TFPUExceptionMask;
   NotePos: integer;
   Scale: TSynthIntegerArray;
   IsStopped: boolean;
   Advice: TCheckAdvice;
-
-  // The finished render is being measured (Fraction of it); False from the caller cancels.
-  procedure Checking(Fraction: Double);
-  var
-    Progress: TSynthRenderProgress;
-  begin
-    if not Assigned(Options.OnProgress) then Exit;
-    Progress := Default(TSynthRenderProgress);
-    Progress.TrackPos := Length(Score.Tracks);
-    Progress.TrackCount := Length(Score.Tracks);
-    Progress.Fraction := Fraction;
-    Progress.IsChecking := True;
-    if not Options.OnProgress(Progress) then raise ESynthRenderCancelled.Create('The check was cancelled.');
-  end;
-
-  procedure AddScoreFacts;
-  begin
-    Result.Name := Measured.Title;
-    if Result.Name = '' then Result.Name := ChangeFileExt(ExtractFileName(Measured.Origin), '');
-    Result.Seconds := SampleCount / csSynthRate;
-    Result.Loop := Measured.Loop;
-    with Result.Facts do
-    begin
-      Title := Measured.Title;
-      KeyName := Measured.Key.Name;
-      Tempo := Measured.Tempo;
-      TimeText := Format('%d/%d', [Measured.TimeBeats, Measured.TimeUnit]);
-      Bars := SynthScoreBars(Measured);
-    end;
-  end;
-
+  IsAudio: boolean;
+  StretchWord: string;
 begin
-  Result := Default(TSynthCheckReport);
-  StartTick := GetTickCount64;
-  if Options.HasBars then Measured := SynthExcerptScore(Score, Options.Bars) else Measured := Score;
-  SampleCount := SynthScoreSamples(Measured);
-  Bar := Measured.Bar;
+  SampleCount := Length(X[0]);
+  IsAudio := Stems = nil;
+  if IsAudio then StretchWord := 'stretch' else StretchWord := 'bar';
   Analysis := TCheckAnalysis.Create;
-  Stems := TCheckStems.Create;
   try
-    Stems.Score := Measured;
-    Stems.Hop := FrameHop(SampleCount / csSynthRate);
-    Stems.Response := MasterResponse(Measured.Lowpass, Measured.Highpass);
-    for SectionPos := 0 to High(Measured.Sections) do
-      for SlotPos := 0 to High(Measured.Sections[SectionPos].Chords) do
-        if Measured.Sections[SectionPos].Chords[SlotPos].Length >= csChordMinSeconds * csSynthRate then
-        begin
-          SetLength(Stems.Slots, Length(Stems.Slots) + 1);
-          Stems.Slots[High(Stems.Slots)].SectionPos := SectionPos;
-          Stems.Slots[High(Stems.Slots)].SlotPos := SlotPos;
-          Stems.Slots[High(Stems.Slots)].Start := Measured.Sections[SectionPos].Chords[SlotPos].Start;
-          Stems.Slots[High(Stems.Slots)].Stop := Measured.Sections[SectionPos].Chords[SlotPos].Start +
-            Measured.Sections[SectionPos].Chords[SlotPos].Length;
-        end;
-    SetLength(Stems.Frames, Length(Measured.Tracks));
-    SetLength(Stems.Peaks, Length(Measured.Tracks));
-    SetLength(Stems.Seams, Length(Measured.Tracks));
-    SetLength(Stems.IsPitched, Length(Measured.Tracks));
-    SetLength(Stems.ChordPower, Length(Measured.Tracks));
-    for TrackPos := 0 to High(Measured.Tracks) do Stems.IsPitched[TrackPos] := not IsDrumTrack(Measured.Tracks[TrackPos]);
-    RenderOptions := Options;
-    RenderOptions.OnTrackRendered := @Stems.MeasureTrack;
-    RenderOptions.OnTrackStem := @Stems.SumPitched;
-    Render := SynthRenderScore(Score, RenderOptions);
-    Checking(0);
-    // The measured part (a one-shot's tails after it are not measured).
-    MixPeak := 0;
-    for TrackPos := 0 to High(Render.Channels) do
-      for FramePos := 0 to Min(SampleCount, Length(Render.Channels[TrackPos])) - 1 do
-        MixPeak := Max(MixPeak, Abs(Render.Channels[TrackPos][FramePos]));
-    if MixPeak = 0 then
-    begin
-      // Nothing to measure: one finding, no numbers (null in JSON), no advice.
-      AddScoreFacts;
-      with Result.Facts do
-      begin
-        Lufs := NegInfinity; ShortTermP10 := NaN; ShortTermP95 := NaN; SteadinessDb := NaN; TruePeak := NegInfinity;
-        PeakToLoudnessDb := NaN; VoiceShare := NaN; VoiceBarMaxDb := NaN; BassShare := NaN; HighsDb := NaN;
-        HighsBarMaxDb := NaN; KeyFit := NaN; InKey := NaN;
-      end;
-      if Options.HasBars then
-        Words := Format('bars %d-%d are silent: no track sounds there', [Options.Bars.FirstBar + 1, Options.Bars.EndBar])
-      else Words := 'the piece is silent: no track sounds';
-      AddFinding(Result, 'silence', sclFix, Words, nil);
-      Result.RenderSeconds := (GetTickCount64 - StartTick) / 1000;
-      Result.TotalSeconds := Result.RenderSeconds;
-      Exit;
-    end;
-    Gain := Render.Gain;
-    for TrackPos := 0 to High(Stems.Frames) do
-    begin
-      for Band := Low(TCheckBand) to High(TCheckBand) do
-        for FramePos := 0 to High(Stems.Frames[TrackPos].Bands[Band]) do
-          Stems.Frames[TrackPos].Bands[Band][FramePos] := Stems.Frames[TrackPos].Bands[Band][FramePos] * Sqr(Gain);
-      Stems.Peaks[TrackPos] := Stems.Peaks[TrackPos] * Gain;
-    end;
-    Result.RenderSeconds := (GetTickCount64 - StartTick) / 1000;
-    // numpy's float rules from here: silence gives -inf and nan instead of an exception.
-    SavedMask := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-    try
-      // The render's own arrays when they are the piece (only read here); a one-shot's tails cut off.
-      if Length(Render.Channels[0]) = SampleCount then X := Render.Channels
-      else
-      begin
-        SetLength(X, 2);
-        for TrackPos := 0 to 1 do X[TrackPos] := Copy(Render.Channels[TrackPos], 0, SampleCount);
-      end;
-      AddScoreFacts;
       BarCount := Max(1, Ceil(SampleCount / Bar));
       Mono := MonoOf(X, 0, SampleCount);
       Analysis.X := X;
       Analysis.Mono := Mono;
       Analysis.Loop := Measured.Loop;
-      Analysis.Hop := Stems.Hop;
-      if Stems.Pitched <> nil then Analysis.ChromaSource := Stems.Pitched else Analysis.ChromaSource := X;
+      Analysis.Hop := Hop;
+      if (Stems <> nil) and (Stems.Pitched <> nil) then Analysis.ChromaSource := Stems.Pitched else Analysis.ChromaSource := X;
       SetLength(Analysis.SectionFirsts, Length(Measured.Sections));
       SetLength(Analysis.SectionEnds, Length(Measured.Sections));
       for SectionPos := 0 to High(Measured.Sections) do
@@ -2042,7 +2030,7 @@ begin
             NeuralAtomicIncrement(Analysis.DoneCount);
           end;
           try
-            Checking(NeuralAtomicRead(Analysis.DoneCount) / Analysis.TaskCount);
+            CheckingProgress(Options, Length(Measured.Tracks), NeuralAtomicRead(Analysis.DoneCount) / Analysis.TaskCount);
           except
             on ESynthRenderCancelled do IsStopped := True;
           end;
@@ -2051,7 +2039,7 @@ begin
         begin
           Sleep(20);
           try
-            Checking(NeuralAtomicRead(Analysis.DoneCount) / Analysis.TaskCount);
+            CheckingProgress(Options, Length(Measured.Tracks), NeuralAtomicRead(Analysis.DoneCount) / Analysis.TaskCount);
           except
             on ESynthRenderCancelled do IsStopped := True;
           end;
@@ -2071,7 +2059,7 @@ begin
       Frames := Analysis.Frames;
       Result.Spectrogram.Rows := csSynthSpectrogramRows;
       Result.Spectrogram.Columns := Length(Frames.Centres);
-      Result.Spectrogram.Hop := Stems.Hop;
+      Result.Spectrogram.Hop := Hop;
       Result.Spectrogram.Db := Frames.Image;
       Total := BandSum(Frames, cbAll);
       if Total = 0 then Total := 1e-30;
@@ -2128,8 +2116,12 @@ begin
       end;
       with Result.Facts do
       begin
-        AddFinding(Result, 'loudness', sclOk, Format('%s LUFS integrated (Synth renders music at -28 LUFS)',
-          [SynthFixedText(Lufs, 1)]), nil);
+        if IsAudio then
+          AddFinding(Result, 'loudness', sclOk, Format('the file is %s LUFS; the check measures it at -28 LUFS, the level ' +
+            'Synth renders music at', [SynthFixedText(FileLufs, 1)]), nil)
+        else
+          AddFinding(Result, 'loudness', sclOk, Format('%s LUFS integrated (Synth renders music at -28 LUFS)',
+            [SynthFixedText(Lufs, 1)]), nil);
         if SteadinessDb > csLimitSteadinessDb then
           AddFinding(Result, 'steadiness', sclFix, Format('the 3 s loudness swings %s dB (10th to 95th percentile; limit %s): ' +
             'under a voice the quiet parts vanish and the loud ones push', [SynthFixedText(SteadinessDb, 1), SynthShortText(csLimitSteadinessDb)]),
@@ -2144,6 +2136,20 @@ begin
         else
           AddFinding(Result, 'peaks', sclOk, Format('true peak %s dBTP, %s dB over the loudness', [SynthFixedText(TruePeak, 1),
             SynthFixedText(PeakToLoudnessDb, 1)]), nil);
+        if IsAudio then
+        begin
+          HasClippedRuns := True;
+          ClippedRuns := ClippedRunCount(Original);
+          if ClippedRuns > 0 then
+          begin
+            if ClippedRuns > 1 then Words := 's' else Words := '';
+            Fixes := nil;
+            AddText(Fixes, 'export it again with 1-2 dB of headroom');
+            AddFinding(Result, 'clipping', sclFix, Format('%d run%s of samples at full scale: the file was clipped when it was ' +
+              'made (turning it down to -28 LUFS cannot undo clipping)', [ClippedRuns, Words]), Fixes);
+          end
+          else AddFinding(Result, 'clipping', sclOk, 'no clipping', nil);
+        end;
         // Tempo.
         HasTempoHeard := Analysis.HasTempo;
         TempoHeard := Analysis.Tempo;
@@ -2224,7 +2230,7 @@ begin
           for RangePos := 0 to High(Firsts) do
           begin
             if RangePos > 0 then Where := Where + ', ';
-            Where := Where + SpanWords(Firsts[RangePos], Lasts[RangePos]);
+            Where := Where + SpanWordsOf(Firsts[RangePos], Lasts[RangePos], Bar, IsAudio);
           end;
           if Where = '' then Where := 'throughout';
           if LoudBars = nil then
@@ -2246,7 +2252,8 @@ begin
         else if BassShare < csLimitBassShareLow then
         begin
           Fixes := nil;
-          AddText(Fixes, 'for more weight add a `sub` or a bass track, or a pad''s `"settings": {"sub": 0.3}`');
+          if not IsAudio then
+            AddText(Fixes, 'for more weight add a `sub` or a bass track, or a pad''s `"settings": {"sub": 0.3}`');
           AddFinding(Result, 'bass', sclNote, Format('only %s %% of the power under 150 Hz: light and thin (fine for a ' +
             'delicate bed)', [SynthFixedText(100 * BassShare, 1)]), Fixes);
         end
@@ -2254,8 +2261,8 @@ begin
           AddFinding(Result, 'bass', sclOk, Format('%s %% of the power under 150 Hz', [SynthFixedText(100 * BassShare, 0)]), nil);
         if (HighsDb > csLimitHighsDb) or (HighsBarMaxDb > csLimitHighsBarDb) then
           AddFinding(Result, 'highs', sclFix, Format('the highs (above 5 kHz) are %s dB under the whole, %s dB in the brightest ' +
-            'bar (limits %s / %s): hiss and sizzle that tire the ear under a voice', [SynthFixedText(HighsDb, 1), SynthFixedText(HighsBarMaxDb, 1),
-            SynthShortText(csLimitHighsDb), SynthShortText(csLimitHighsBarDb)]), BandFixes(Measured, Stems, cbHighs,
+            '%s (limits %s / %s): hiss and sizzle that tire the ear under a voice', [SynthFixedText(HighsDb, 1), SynthFixedText(HighsBarMaxDb, 1),
+            StretchWord, SynthShortText(csLimitHighsDb), SynthShortText(csLimitHighsBarDb)]), BandFixes(Measured, Stems, cbHighs,
             Max(HighsDb - csLimitHighsDb, HighsBarMaxDb - csLimitHighsBarDb) + 0.5))
         else
           AddFinding(Result, 'highs', sclOk, Format('the highs (above 5 kHz) %s dB under the whole: smooth', [SynthFixedText(HighsDb, 1)]),
@@ -2268,6 +2275,10 @@ begin
           if Fits[RowPos] > Fits[Best] then Best := RowPos;
         KeyHeard := KeyNames[Best];
         KeyFit := Fits[Best];
+        if IsAudio then
+          AddFinding(Result, 'key', sclOk, Format('the pitches fit %s best (%s)', [KeyHeard, SynthFixedText(KeyFit, 2)]), nil)
+        else
+        begin
         InKeyWeight := 0;
         InKeyCount := 0;
         WorstShare := Infinity;
@@ -2328,6 +2339,7 @@ begin
             KeyHeard, SynthFixedText(KeyFit, 2)]);
           if HasClash then Words := Words + Format('; every part fits every chord (at least %s %%)', [SynthFixedText(100 * InChordShare, 0)]);
           AddFinding(Result, 'key', sclOk, Words, nil);
+        end;
         end;
       end;
       // Sections: does the lift lift, does the build build?
@@ -2410,7 +2422,8 @@ begin
       for Band := Low(TCheckBand) to High(TCheckBand) do
       begin
         BandTotals[Band] := 0;
-        for TrackPos := 0 to High(Stems.Frames) do BandTotals[Band] := BandTotals[Band] + BandSum(Stems.Frames[TrackPos], Band);
+        if Stems <> nil then
+          for TrackPos := 0 to High(Stems.Frames) do BandTotals[Band] := BandTotals[Band] + BandSum(Stems.Frames[TrackPos], Band);
         if BandTotals[Band] = 0 then BandTotals[Band] := 1e-30;
       end;
       MixPeak := Max(Max(SynthPeak(X[0]), SynthPeak(X[1])), 1e-12);
@@ -2441,7 +2454,7 @@ begin
         end;
       end;
       // The notes outside an instrument's written range.
-      Warnings := SynthRangeWarnings(Measured);
+      if IsAudio then Warnings := nil else Warnings := SynthRangeWarnings(Measured);
       if Warnings <> nil then
       begin
         Words := '';
@@ -2456,13 +2469,209 @@ begin
         AddText(Fixes, 'they are played all the same; change the notes, the track''s octave or transpose, or the instrument');
         AddFinding(Result, 'range', sclNote, Words, Fixes);
       end;
-      Checking(1);
+      CheckingProgress(Options, Length(Measured.Tracks), 1);
+  finally
+    Analysis.Free;
+  end;
+end;
+
+function SynthCheckScore(const Score: TSynthScore; const Options: TSynthRenderOptions;
+  out Render: TSynthRender): TSynthCheckReport;
+begin
+  Result := SynthCheckScore(Score, Options, 0, Render);
+end;
+
+function SynthCheckScore(const Score: TSynthScore; const Options: TSynthRenderOptions; Hop: integer;
+  out Render: TSynthRender): TSynthCheckReport;
+var
+  Measured: TSynthScore;
+  Stems: TCheckStems;
+  RenderOptions: TSynthRenderOptions;
+  StartTick: QWord;
+  SectionPos, SlotPos, TrackPos, FramePos: integer;
+  SampleCount, Bar: Int64;
+  Gain, MixPeak: Double;
+  X: TSynthChannels;
+  Band: TCheckBand;
+  Words: string;
+  SavedMask: TFPUExceptionMask;
+
+  procedure AddScoreFacts;
+  begin
+    Result.Name := Measured.Title;
+    if Result.Name = '' then Result.Name := ChangeFileExt(ExtractFileName(Measured.Origin), '');
+    Result.Seconds := SampleCount / csSynthRate;
+    Result.Loop := Measured.Loop;
+    with Result.Facts do
+    begin
+      Title := Measured.Title;
+      KeyName := Measured.Key.Name;
+      Tempo := Measured.Tempo;
+      TimeText := Format('%d/%d', [Measured.TimeBeats, Measured.TimeUnit]);
+      Bars := SynthScoreBars(Measured);
+    end;
+  end;
+
+begin
+  Result := Default(TSynthCheckReport);
+  StartTick := GetTickCount64;
+  if Options.HasBars then Measured := SynthExcerptScore(Score, Options.Bars) else Measured := Score;
+  SampleCount := SynthScoreSamples(Measured);
+  Bar := Measured.Bar;
+  Stems := TCheckStems.Create;
+  try
+    Stems.Score := Measured;
+    if Hop > 0 then Stems.Hop := Hop else Stems.Hop := FrameHop(SampleCount / csSynthRate);
+    Stems.Response := MasterResponse(Measured.Lowpass, Measured.Highpass);
+    for SectionPos := 0 to High(Measured.Sections) do
+      for SlotPos := 0 to High(Measured.Sections[SectionPos].Chords) do
+        if Measured.Sections[SectionPos].Chords[SlotPos].Length >= csChordMinSeconds * csSynthRate then
+        begin
+          SetLength(Stems.Slots, Length(Stems.Slots) + 1);
+          Stems.Slots[High(Stems.Slots)].SectionPos := SectionPos;
+          Stems.Slots[High(Stems.Slots)].SlotPos := SlotPos;
+          Stems.Slots[High(Stems.Slots)].Start := Measured.Sections[SectionPos].Chords[SlotPos].Start;
+          Stems.Slots[High(Stems.Slots)].Stop := Measured.Sections[SectionPos].Chords[SlotPos].Start +
+            Measured.Sections[SectionPos].Chords[SlotPos].Length;
+        end;
+    SetLength(Stems.Frames, Length(Measured.Tracks));
+    SetLength(Stems.Peaks, Length(Measured.Tracks));
+    SetLength(Stems.Seams, Length(Measured.Tracks));
+    SetLength(Stems.IsPitched, Length(Measured.Tracks));
+    SetLength(Stems.ChordPower, Length(Measured.Tracks));
+    for TrackPos := 0 to High(Measured.Tracks) do Stems.IsPitched[TrackPos] := not IsDrumTrack(Measured.Tracks[TrackPos]);
+    RenderOptions := Options;
+    RenderOptions.OnTrackRendered := @Stems.MeasureTrack;
+    RenderOptions.OnTrackStem := @Stems.SumPitched;
+    Render := SynthRenderScore(Score, RenderOptions);
+    CheckingProgress(Options, Length(Score.Tracks), 0);
+    // The measured part (a one-shot's tails after it are not measured).
+    MixPeak := 0;
+    for TrackPos := 0 to High(Render.Channels) do
+      for FramePos := 0 to Min(SampleCount, Length(Render.Channels[TrackPos])) - 1 do
+        MixPeak := Max(MixPeak, Abs(Render.Channels[TrackPos][FramePos]));
+    if MixPeak = 0 then
+    begin
+      // Nothing to measure: one finding, no numbers (null in JSON), no advice.
+      AddScoreFacts;
+      Result.Bar := Bar;
+      with Result.Facts do
+      begin
+        Lufs := NegInfinity; ShortTermP10 := NaN; ShortTermP95 := NaN; SteadinessDb := NaN; TruePeak := NegInfinity;
+        PeakToLoudnessDb := NaN; VoiceShare := NaN; VoiceBarMaxDb := NaN; BassShare := NaN; HighsDb := NaN;
+        HighsBarMaxDb := NaN; KeyFit := NaN; InKey := NaN;
+      end;
+      if Options.HasBars then
+        Words := Format('bars %d-%d are silent: no track sounds there', [Options.Bars.FirstBar + 1, Options.Bars.EndBar])
+      else Words := 'the piece is silent: no track sounds';
+      AddFinding(Result, 'silence', sclFix, Words, nil);
+      Result.RenderSeconds := (GetTickCount64 - StartTick) / 1000;
+      Result.TotalSeconds := Result.RenderSeconds;
+      Exit;
+    end;
+    Gain := Render.Gain;
+    for TrackPos := 0 to High(Stems.Frames) do
+    begin
+      for Band := Low(TCheckBand) to High(TCheckBand) do
+        for FramePos := 0 to High(Stems.Frames[TrackPos].Bands[Band]) do
+          Stems.Frames[TrackPos].Bands[Band][FramePos] := Stems.Frames[TrackPos].Bands[Band][FramePos] * Sqr(Gain);
+      Stems.Peaks[TrackPos] := Stems.Peaks[TrackPos] * Gain;
+    end;
+    Result.RenderSeconds := (GetTickCount64 - StartTick) / 1000;
+    // numpy's float rules from here: silence gives -inf and nan instead of an exception.
+    SavedMask := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+    try
+      // The render's own arrays when they are the piece (only read here); a one-shot's tails cut off.
+      if Length(Render.Channels[0]) = SampleCount then X := Render.Channels
+      else
+      begin
+        SetLength(X, 2);
+        for TrackPos := 0 to 1 do X[TrackPos] := Copy(Render.Channels[TrackPos], 0, SampleCount);
+      end;
+      AddScoreFacts;
+      Result.Bar := Bar;
+      AnalyseMix(Result, Measured, Stems, X, nil, Bar, Stems.Hop, Options);
     finally
       SetExceptionMask(SavedMask);
     end;
   finally
     Stems.Free;
-    Analysis.Free;
+  end;
+  Result.TotalSeconds := (GetTickCount64 - StartTick) / 1000;
+end;
+
+function SynthCheckFrameHop(Seconds: Double): integer;
+begin
+  Result := FrameHop(Seconds);
+end;
+
+function SynthCheckAudio(const Samples: TSynthChannels; const Name: string; Hop, ThreadCount: integer;
+  const OnProgress: TSynthRenderProgressEvent): TSynthCheckReport;
+var
+  X, Scaled: TSynthChannels;
+  Fft: TSynthFFT;
+  Level, Gain, Peak: Double;
+  Measured: TSynthScore;
+  Options: TSynthRenderOptions;
+  StartTick: QWord;
+  ChannelPos, SamplePos: integer;
+  SavedMask: TFPUExceptionMask;
+begin
+  Result := Default(TSynthCheckReport);
+  StartTick := GetTickCount64;
+  // A mono file plays on both sides; a file of more channels: its first two (callers refuse more).
+  SetLength(X, 2);
+  X[0] := Samples[0];
+  if Length(Samples) = 1 then X[1] := Samples[0] else X[1] := Samples[1];
+  Result.Name := Name;
+  Result.IsAudio := True;
+  Result.Seconds := Length(X[0]) / csSynthRate;
+  Result.Loop := True;
+  Result.Bar := Round(csSynthCheckBlockSeconds * csSynthRate);
+  if Hop <= 0 then Hop := FrameHop(Result.Seconds);
+  Peak := Max(SynthPeak(X[0]), SynthPeak(X[1]));
+  if Peak = 0 then
+  begin
+    // As a silent score: one finding, no numbers (null in JSON), no advice (check.py measures -inf here).
+    with Result.Facts do
+    begin
+      Lufs := NegInfinity; ShortTermP10 := NaN; ShortTermP95 := NaN; SteadinessDb := NaN; TruePeak := NegInfinity;
+      PeakToLoudnessDb := NaN; VoiceShare := NaN; VoiceBarMaxDb := NaN; BassShare := NaN; HighsDb := NaN;
+      HighsBarMaxDb := NaN; KeyFit := NaN; InKey := NaN; FileLufs := NegInfinity;
+    end;
+    AddFinding(Result, 'silence', sclFix, 'the file is silent: no sample above zero', nil);
+    Result.TotalSeconds := (GetTickCount64 - StartTick) / 1000;
+    Exit;
+  end;
+  SavedMask := SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  try
+    Fft := Default(TSynthFFT);
+    try
+      Level := SynthIntegratedLoudness(Fft, X);
+    finally
+      SynthFFTRelease(Fft);
+    end;
+    // Measured as a video plays it, at -28 LUFS (a file under 400 ms: as it is).
+    Scaled := X;
+    if not IsInfinite(Level) and not IsNan(Level) then
+    begin
+      Gain := Power(10, (csSynthMusicLufs - Level) / 20);
+      SetLength(Scaled, 2);
+      for ChannelPos := 0 to 1 do
+      begin
+        SetLength(Scaled[ChannelPos], Length(X[ChannelPos]));
+        for SamplePos := 0 to High(X[ChannelPos]) do Scaled[ChannelPos][SamplePos] := X[ChannelPos][SamplePos] * Gain;
+      end;
+    end;
+    Result.Facts.FileLufs := Level;
+    Measured := Default(TSynthScore);
+    Measured.Loop := True;
+    Options := SynthDefaultRenderOptions;
+    Options.ThreadCount := ThreadCount;
+    Options.OnProgress := OnProgress;
+    AnalyseMix(Result, Measured, nil, Scaled, X, Result.Bar, Hop, Options);
+  finally
+    SetExceptionMask(SavedMask);
   end;
   Result.TotalSeconds := (GetTickCount64 - StartTick) / 1000;
 end;
@@ -2515,8 +2724,11 @@ var
 begin
   Lines := nil;
   if Report.Loop then Shape := 'a loop' else Shape := 'one pass';
-  AddText(Lines, Format('%s: %s, %s BPM, %s, %d bars = %s s (%s)', [Report.Name, Report.Facts.KeyName,
-    SynthShortText(Report.Facts.Tempo), Report.Facts.TimeText, Report.Facts.Bars, SynthFixedText(Report.Seconds, 1), Shape]));
+  if Report.IsAudio then
+    AddText(Lines, Format('%s: an audio file, %s s', [Report.Name, SynthFixedText(Report.Seconds, 1)]))
+  else
+    AddText(Lines, Format('%s: %s, %s BPM, %s, %d bars = %s s (%s)', [Report.Name, Report.Facts.KeyName,
+      SynthShortText(Report.Facts.Tempo), Report.Facts.TimeText, Report.Facts.Bars, SynthFixedText(Report.Seconds, 1), Shape]));
   AddText(Lines, 'verdict: ' + SynthCheckVerdict(Report));
   AddText(Lines, '');
   TopicWidth := 0;

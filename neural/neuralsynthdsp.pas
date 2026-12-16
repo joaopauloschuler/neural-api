@@ -45,6 +45,10 @@ const
   // Loudness of a finished sound (loudest 400 ms) and of finished music (integrated).
   csSynthSoundLufs = -27.0;
   csSynthMusicLufs = -28.0;
+  // The sample rates SynthReadWav accepts: this software's own range (8x the 96 kHz of studio audio at the
+  // top; FFmpeg reads wider), so that resampling to 48 kHz stays within memory and integer counts.
+  csSynthWavLowestRate = 1000;
+  csSynthWavHighestRate = 768000;
   csSynthPeakCeilingDb = -9.0;
   // dB from intensity 0 to 1, centred on 0.5.
   csSynthIntensityDb = 6.0;
@@ -69,6 +73,10 @@ type
     Plans: array of TRealFFTPlan;
     SpecRe, SpecIm, Buffer: TSynthSignal;
   end;
+
+  // A WAV file SynthReadWav cannot read; the message is the reason.
+  // Coded by Claude (AI).
+  ESynthWavUnreadable = class(Exception);
 
   { A spectrum for folded circular filtering of Count samples: bins 0..Size div 2 of an
     FFT of Size samples (Size = SynthFoldedSize(Count, Spans)). }
@@ -197,6 +205,12 @@ procedure SynthDropPartFile(var Stream: TFileStream; const FileName: string);
 // SynthWriteWav and the text's bytes through FileName.part.
 procedure SynthWriteWavFile(const FileName: string; const Channels: TSynthChannels);
 procedure SynthWriteTextFile(const FileName, Text: string);
+{ A WAV file's samples per channel and its SampleRate (PCM 8/16/24/32 bits, float 32/64, also extensible; 16-bit
+  values / Int16Scale); refuses more than MaxChannels (0: any) and a rate outside the csSynthWav* range. }
+function SynthReadWav(const FileName: string; out SampleRate: integer; Int16Scale: Double = 32768;
+  MaxChannels: integer = 0): TSynthChannels;
+// X at SourceRate as TargetRate (neuralaudio's ResampleVolume: windowed sinc, single precision).
+function SynthResample(const X: TSynthSignal; SourceRate, TargetRate: integer): TSynthSignal;
 
 // CRC-32 of the text's bytes (UTF-8), as zlib.crc32: the original's text seeds.
 function SynthSeedFromText(const Text: string): longword;
@@ -1213,6 +1227,160 @@ begin
     raise;
   end;
   SynthCommitPartFile(Stream, FileName);
+end;
+
+function SynthReadWav(const FileName: string; out SampleRate: integer; Int16Scale: Double;
+  MaxChannels: integer): TSynthChannels;
+const
+  csFormatPcm = 1;
+  csFormatFloat = 3;
+  csFormatExtensible = $FFFE;
+var
+  Input: TFileStream;
+  ChunkId: array[0..3] of AnsiChar;
+  ChunkSize, Rate: longword;
+  FormatTag, ChannelCount, BlockAlign, Bits, SubFormat: word;
+  HasFormat: boolean;
+  Raw: array of byte;
+  ByteCount, FrameCount, FramePos, BytePos, NextChunk: Int64;
+  ChannelPos, SampleBytes: integer;
+  Value: Double;
+  Int32Value: longint;
+  Single32: single;
+  Double64: double;
+
+  procedure Unreadable(const Reason: string);
+  begin
+    raise ESynthWavUnreadable.Create(Reason);
+  end;
+
+  procedure ReadExact(var Buffer; Count: integer);
+  begin
+    if Input.Read(Buffer, Count) <> Count then Unreadable('the file ends inside a chunk header');
+  end;
+
+begin
+  Result := nil;
+  SampleRate := 0;
+  HasFormat := False;
+  FormatTag := 0;
+  ChannelCount := 0;
+  Bits := 0;
+  Input := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    if Input.Read(ChunkId, 4) <> 4 then Unreadable('not a WAV file (no RIFF header)');
+    if ChunkId <> 'RIFF' then Unreadable('not a WAV file (no RIFF header)');
+    ReadExact(ChunkSize, 4);
+    ReadExact(ChunkId, 4);
+    if ChunkId <> 'WAVE' then Unreadable('not a WAV file (a RIFF file of another kind)');
+    while Input.Position + 8 <= Input.Size do
+    begin
+      ReadExact(ChunkId, 4);
+      ReadExact(ChunkSize, 4);
+      ChunkSize := LEtoN(ChunkSize);
+      NextChunk := Input.Position + ChunkSize + (ChunkSize and 1);
+      if ChunkId = 'fmt ' then
+      begin
+        if ChunkSize < 16 then Unreadable('its format chunk is too short');
+        ReadExact(FormatTag, 2);
+        ReadExact(ChannelCount, 2);
+        ReadExact(Rate, 4);
+        ReadExact(ChunkSize, 4);
+        ReadExact(BlockAlign, 2);
+        ReadExact(Bits, 2);
+        FormatTag := LEtoN(FormatTag);
+        ChannelCount := LEtoN(ChannelCount);
+        Rate := LEtoN(Rate);
+        Bits := LEtoN(Bits);
+        if (FormatTag = csFormatExtensible) and (NextChunk - Input.Position >= 10) then
+        begin
+          // cbSize, valid bits, channel mask, then the sub-format GUID whose first 2 bytes are the format.
+          Input.Seek(8, soFromCurrent);
+          ReadExact(SubFormat, 2);
+          FormatTag := LEtoN(SubFormat);
+        end;
+        if not (((FormatTag = csFormatPcm) and (Bits in [8, 16, 24, 32])) or
+          ((FormatTag = csFormatFloat) and (Bits in [32, 64]))) then
+          Unreadable(Format('its samples are of format %d with %d bits (read: PCM of 8, 16, 24 or 32 bits, ' +
+            'float of 32 or 64 bits)', [FormatTag, Bits]));
+        if ChannelCount < 1 then Unreadable('it has no channels');
+        if (MaxChannels > 0) and (ChannelCount > MaxChannels) then
+          Unreadable(Format('it has %d channels; at most %d are read (mix it down first)', [ChannelCount, MaxChannels]));
+        if (Rate < csSynthWavLowestRate) or (Rate > csSynthWavHighestRate) then
+          Unreadable(Format('its sample rate is %u Hz; it must be %d to %d Hz', [Rate, csSynthWavLowestRate,
+            csSynthWavHighestRate]));
+        HasFormat := True;
+      end
+      else if ChunkId = 'data' then
+      begin
+        if not HasFormat then Unreadable('its data comes before its format chunk');
+        SampleBytes := Bits div 8;
+        // A data chunk cut short (a file still being written) is read as far as it goes.
+        ByteCount := Min(Int64(ChunkSize), Input.Size - Input.Position);
+        FrameCount := ByteCount div (SampleBytes * ChannelCount);
+        SetLength(Raw, FrameCount * SampleBytes * ChannelCount);
+        if Length(Raw) > 0 then Input.ReadBuffer(Raw[0], Length(Raw));
+        SetLength(Result, ChannelCount);
+        for ChannelPos := 0 to ChannelCount - 1 do SetLength(Result[ChannelPos], FrameCount);
+        BytePos := 0;
+        for FramePos := 0 to FrameCount - 1 do
+          for ChannelPos := 0 to ChannelCount - 1 do
+          begin
+            case SampleBytes of
+              1: Value := (Raw[BytePos] - 128) / 128;
+              2: Value := smallint(Raw[BytePos] or (Raw[BytePos + 1] shl 8)) / Int16Scale;
+              3: Value := (longint((Raw[BytePos] shl 8) or (Raw[BytePos + 1] shl 16) or
+                   (longword(Raw[BytePos + 2]) shl 24)) div 256) / 8388608;
+              4:
+                begin
+                  Int32Value := longint(longword(Raw[BytePos]) or (longword(Raw[BytePos + 1]) shl 8) or
+                    (longword(Raw[BytePos + 2]) shl 16) or (longword(Raw[BytePos + 3]) shl 24));
+                  if FormatTag = csFormatFloat then
+                  begin
+                    Move(Int32Value, Single32, 4);
+                    Value := Single32;
+                    if IsNan(Value) or IsInfinite(Value) then Unreadable('its samples include NaN or infinity');
+                  end
+                  else Value := Int32Value / 2147483648.0;
+                end;
+            else
+              begin
+                Move(Raw[BytePos], Double64, 8);
+                Value := Double64;
+                if IsNan(Value) or IsInfinite(Value) then Unreadable('its samples include NaN or infinity');
+              end;
+            end;
+            Result[ChannelPos][FramePos] := Value;
+            Inc(BytePos, SampleBytes);
+          end;
+        SampleRate := Rate;
+        if FrameCount = 0 then Unreadable('no audio samples');
+        Exit;
+      end;
+      Input.Position := NextChunk;
+    end;
+    if HasFormat then Unreadable('no audio samples') else Unreadable('it has no format chunk');
+  finally
+    Input.Free;
+  end;
+end;
+
+function SynthResample(const X: TSynthSignal; SourceRate, TargetRate: integer): TSynthSignal;
+var
+  Wave, Resampled: TNNetVolume;
+  SamplePos: integer;
+begin
+  Resampled := nil;
+  Wave := TNNetVolume.Create(Length(X), 1, 1);
+  try
+    for SamplePos := 0 to High(X) do Wave.FData[SamplePos] := X[SamplePos];
+    Resampled := ResampleVolume(Wave, SourceRate, TargetRate);
+    SetLength(Result, Resampled.Size);
+    for SamplePos := 0 to Resampled.Size - 1 do Result[SamplePos] := Resampled.FData[SamplePos];
+  finally
+    Resampled.Free;
+    Wave.Free;
+  end;
 end;
 
 function SynthSeedFromText(const Text: string): longword;
