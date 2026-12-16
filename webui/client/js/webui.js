@@ -725,7 +725,7 @@
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
     cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
-    video_cutout: '#cutout/video', synth: '#synth'
+    video_cutout: '#cutout/video', synth: '#synth', synth_render: '#synth'
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3
@@ -1163,7 +1163,7 @@
       elapsed: jobElapsedText(job),
       eta: jobEtaText(job),
       error: job.state === 'failed' ? job.error : '',
-      'cancelled-text': job.kind === 'download' ? 'Cancelled' : 'Stopped'
+      'cancelled-text': jobCancelledText(job)
     });
     setProgress(field(row, 'progress'), job.fraction);
   }
@@ -1197,12 +1197,25 @@
     byId('jobs-clear-recent').hidden = store.recent().length === 0;
   }
 
+  // A row's word for a cancelled task: a studio render dropped because a newer
+  // request of its session came (result.superseded) was not stopped by anyone.
+  function jobCancelledText(job) {
+    if (job.result && job.result.superseded === true) {
+      return 'Replaced by a newer request';
+    }
+    return job.kind === 'download' ? 'Cancelled' : 'Stopped';
+  }
+
+  // Kinds whose tasks keep their Activity row but are never announced: the
+  // studio renders at every edit, so one sentence per render would be noise.
+  var SILENT_JOB_KINDS = { synth_render: true };
+
   // One announcement for all state changes of one poll.
   function announceJobChanges(store, changes) {
     var sentences = [];
     changes.forEach(function (change) {
       var job = change.job;
-      if (store.followedIds[job.id]) {
+      if (store.followedIds[job.id] || SILENT_JOB_KINDS[job.kind]) {
         return;
       }
       if (job.state === 'running') {

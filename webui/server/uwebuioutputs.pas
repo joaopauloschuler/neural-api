@@ -53,9 +53,9 @@ uses
   uwebuisettings;
 
 const
-  csWebUIOutputKinds: array[0..9] of string = ('speech', 'music', 'image',
+  csWebUIOutputKinds: array[0..10] of string = ('speech', 'music', 'image',
     'upscale', 'transcript', 'cutout', 'classify', 'video_upscale',
-    'video_cutout', 'synth');
+    'video_cutout', 'synth', 'synth_render');
   // Publish keeps the newest this many outputs of a kind; older ones are deleted.
   csWebUIMaxOutputsPerKind = 200;
   // GET /api/outputs/<kind> lists this many by default, at most the maximum.
@@ -265,6 +265,8 @@ type
     procedure Execute(); override;
     property Settings: TJSONObject read FSettings;
     property StepDelayMs: integer read FStepDelayMs;
+    // The output's id from MakeOutput on ('' before).
+    property OutputId: string read FOutputId;
   public
     // Takes ownership of ASettings. The job kind is the output kind.
     constructor Create(const AKind, ATitle: string; AStore: TWebUIOutputStore;
@@ -421,6 +423,16 @@ function CheckRequestSeed(RequestObject: TJSONObject; out Seed: int64;
 function PickWebUISeed(): int64;
 // The sentence for an output that could not be written into Folder.
 function WebUIOutputWriteFailureText(const Folder: string): string;
+// Writes Text's bytes as they are to FileName (created or emptied).
+procedure SaveTextFile(const FileName, Text: string);
+// The bytes of FileName as they are; raises when it cannot be read.
+function ReadFileBytes(const FileName: string): string;
+// GetJSON of ReadFileBytes(FileName); raises when unreadable or not JSON.
+function ReadJSONFile(const FileName: string): TJSONData;
+// SendError's envelope plus the fields of Details ("problems"; nil: none),
+// which it frees.
+procedure SendRefusalWithDetails(AResponse: TFPHTTPConnectionResponse; Status: integer;
+  const ErrorText, ErrorCode: string; Details: TJSONObject);
 // 1..csWebUIMaxOutputIdLength characters of a-z, 0-9 and '-'.
 function IsWebUIOutputId(const Id: string): boolean;
 // The local time as an id ("20261213-141502-123"), with "-2", "-3", ... while
@@ -722,6 +734,44 @@ begin
   finally
     Stream.Free;
   end;
+end;
+
+function ReadFileBytes(const FileName: string): string;
+var
+  Stream: TFileStream;
+begin
+  Stream := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+  try
+    SetLength(Result, Stream.Size);
+    if Result <> '' then Stream.ReadBuffer(Result[1], Length(Result));
+  finally
+    Stream.Free;
+  end;
+end;
+
+function ReadJSONFile(const FileName: string): TJSONData;
+begin
+  Result := GetJSON(ReadFileBytes(FileName));
+end;
+
+procedure SendRefusalWithDetails(AResponse: TFPHTTPConnectionResponse; Status: integer;
+  const ErrorText, ErrorCode: string; Details: TJSONObject);
+var
+  ErrorObject: TJSONObject;
+  DetailPos: integer;
+begin
+  if Details = nil then
+  begin
+    SendError(AResponse, Status, ErrorText, ErrorCode);
+    exit;
+  end;
+  ErrorObject := TJSONObject.Create(['message', ErrorText, 'type',
+    'invalid_request_error', 'code', ErrorCode]);
+  for DetailPos := 0 to Details.Count - 1 do
+    ErrorObject.Add(Details.Names[DetailPos], Details.Items[DetailPos].Clone);
+  Details.Free;
+  WriteLn('[error ', Status, '] ', ErrorText);
+  SendJSON(AResponse, Status, TJSONObject.Create(['error', ErrorObject]));
 end;
 
 { TWebUIOutputStore }
@@ -1403,11 +1453,10 @@ end;
 
 procedure TWebUIOutputJob.MakeOutput();
 var
-  OutputId, TempName: string;
+  TempName: string;
   Item: TJSONObject;
 begin
-  OutputId := FStore.AllocateId(Kind);
-  FOutputId := OutputId;
+  FOutputId := FStore.AllocateId(Kind);
   TempName := FStore.TempFileName(Kind, OutputId, FExtension);
   try
     try
@@ -1582,9 +1631,9 @@ procedure TWebUIOutputFeature.HandleGenerate(
   ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
   const PathRest: string);
 var
-  RequestObject, Snapshot, Details, ErrorObject: TJSONObject;
+  RequestObject, Snapshot, Details: TJSONObject;
   Job: TWebUIOutputJob;
-  Status, JobId, DetailPos: integer;
+  Status, JobId: integer;
   ErrorCode, ErrorText: string;
   IsAccepted: boolean;
 begin
@@ -1598,19 +1647,7 @@ begin
   end;
   if not IsAccepted then
   begin
-    if Details = nil then
-    begin
-      SendError(AResponse, Status, ErrorText, ErrorCode);
-      exit;
-    end;
-    // SendError's envelope with the feature's own fields ("problems").
-    ErrorObject := TJSONObject.Create(['message', ErrorText, 'type',
-      'invalid_request_error', 'code', ErrorCode]);
-    for DetailPos := 0 to Details.Count - 1 do
-      ErrorObject.Add(Details.Names[DetailPos], Details.Items[DetailPos].Clone);
-    Details.Free;
-    WriteLn('[error ', Status, '] ', ErrorText);
-    SendJSON(AResponse, Status, TJSONObject.Create(['error', ErrorObject]));
+    SendRefusalWithDetails(AResponse, Status, ErrorText, ErrorCode, Details);
     exit;
   end;
   // The job owns its settings from here, also when the submit fails.

@@ -373,6 +373,31 @@ CancelRequested`, so Stop ends the render. The templates are the files of
 `examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
 the tests read.
 
+**Synth studio (`server/uwebuisynthstudio.pas`)**: the sessions and versions
+of the studio screen, ported from `session.py` and the session part of
+`app.py` of schu-video-generator. `TWebUISynthSessionStore` keeps
+`<data>/synth-sessions/<id>/session.json` (format, id, created, preset,
+title, current, versions [{number, parent, origin, label, created,
+starred}], redo, revision) and `versions/v0001.json`, ... (the score's text
+as given, line ends made `\n`; written as `.tmp` and renamed, never
+replaced). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
+the compute lane owns `RandSeed`) and checks an id's shape before it builds a
+path; version files are named from the number only. One lock serialises
+every read-modify-write of `session.json` (the original's `RLock`);
+`session.json` is replaced with `ReplaceFileWith`. A refusal is
+`ESynthStudioRefused` (status, code, sentence, problems). The renders are
+not in the session folder (the original's `renders/`) but outputs of kind
+`synth_render` in the output store: `TWebUISynthStudioRenderJob` is a
+`TWebUISynthJob` of that kind (its `ScoreWritten` hook adds the listening
+WAV companion and the render's numbers), so Stop, progress, the check and
+the cap of 200 are those of every output. `TWebUISynthStudioFeature` keeps,
+under its own lock, the map render key -> output id (read once from the
+outputs at the first render, then taken from each finished task), the
+active task per key and the newest task per session (`TWebUIHeldJobs`); a
+new render request drops the session's queued one with
+`TWebUIJob.CancelIfQueued`, which checks the job is still queued under the
+job's lock, so a job the lane has just taken is never stopped by it.
+
 **Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
 `TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`
 loads a `TKokoroSession` (`neuralkokorosession`, the configuration KokoroTTS

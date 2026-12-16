@@ -116,8 +116,9 @@ type
     procedure RunOnLane();
     // Final state under the lock: any cancel request before it wins.
     procedure MarkFinished(ProposedState: TWebUIJobState; const ErrorText: string);
-    // Cancel request; true when the job was queued or running.
-    function RequestCancel(): boolean;
+    // Cancel request; true when the job was queued or running (only queued,
+    // checked under the job's lock against MarkRunning, when OnlyQueued).
+    function RequestCancel(OnlyQueued: boolean = false): boolean;
     function SnapshotJSON(QueuePosition: integer): TJSONObject;
     // Bytes per second over the window up to now, so a stall lowers it;
     // < 0 while too early to tell.
@@ -153,6 +154,8 @@ type
     procedure AddPhase(const Line: string);
     // Raises EWebUIJobCancelled when a cancel was requested.
     procedure CheckCancelled();
+    // Cancels the job only while it waits in its lane; true when it did.
+    function CancelIfQueued(): boolean;
     // Sets Name in the result payload; takes ownership of Value.
     procedure SetResultValue(const Name: string; Value: TJSONData);
     // Waits up to TimeoutMs (0..csWebUIJobMaxWaitMs) for done, failed or
@@ -705,14 +708,20 @@ begin
   MarkFinished(wjsDone, '');
 end;
 
-function TWebUIJob.RequestCancel(): boolean;
+function TWebUIJob.CancelIfQueued(): boolean;
+begin
+  Result := RequestCancel(true);
+end;
+
+function TWebUIJob.RequestCancel(OnlyQueued: boolean): boolean;
 var
   WasQueued: boolean;
 begin
   WasQueued := false;
   FLock.Enter;
   try
-    Result := not IsFinishedJobState(FState) and not FIsCancelEnded;
+    Result := not IsFinishedJobState(FState) and not FIsCancelEnded and
+      (not OnlyQueued or (FState = wjsQueued));
     if Result and (InterLockedExchange(FCancelRequested, 1) = 0) then
     begin
       // A queued job never reaches its lane: MarkRunning refuses it from now

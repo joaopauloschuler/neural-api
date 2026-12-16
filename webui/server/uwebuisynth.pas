@@ -42,7 +42,8 @@ interface
 
 uses
   Classes, SysUtils, fpjson, fphttpserver,
-  neuralsynthscore, neuralsynthrender, uwebuihttp, uwebuijobs, uwebuioutputs;
+  neuralsynthdsp, neuralsynthscore, neuralsynthrender, uwebuihttp, uwebuijobs,
+  uwebuioutputs;
 
 const
   csWebUISynthPath = '/api/synth';
@@ -63,10 +64,17 @@ type
   protected
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
+    // Called after a score's WAV is written, with its samples and Render's
+    // numbers (Info filled); writes nothing by default.
+    procedure ScoreWritten(const Channels: TSynthChannels;
+      const Render: TSynthRender; Info: TJSONObject); virtual;
+    property Score: TSynthScore read FScore;
   public
-    // A score job: Score as read from ScoreText (Settings: mode, title, seed, bars, check).
+    // A score job: Score as read from ScoreText (Settings: mode, title, seed,
+    // bars, check); AKind: the output kind.
     constructor CreateForScore(AStore: TWebUIOutputStore; ASettings: TJSONObject;
-      const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer);
+      const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer;
+      const AKind: string = csWebUISynthKind);
     // A sound job (Settings: mode, sound, duration, pitch, intensity, seed).
     constructor CreateForSound(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       AStepDelayMs: integer);
@@ -89,23 +97,29 @@ type
     procedure RegisterRoutes(); override;
   end;
 
+// "text", "an object", ... for a refusal of a value of the wrong JSON type.
+function WebUIJSONTypeWords(Node: TJSONData): string;
+// Node as JSON text in its key order, numbers as Python writes them (a float
+// keeps its ".0"); the same text for any layout of the same JSON.
+function ScoreJSONText(Node: TJSONData): string;
+
 implementation
 
 uses
-  Math, neuralchathttp, neuralthread, neuralsynthdsp, neuralsynththeory,
+  Math, neuralchathttp, neuralthread, neuralsynththeory,
   neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue;
 
 { TWebUISynthJob }
 
 constructor TWebUISynthJob.CreateForScore(AStore: TWebUIOutputStore;
   ASettings: TJSONObject; const AScore: TSynthScore; const AScoreText: string;
-  AStepDelayMs: integer);
+  AStepDelayMs: integer; const AKind: string);
 var
   ShownTitle: string;
 begin
   ShownTitle := AScore.Title;
   if ShownTitle = '' then ShownTitle := 'score';
-  inherited Create(csWebUISynthKind, WebUIJobTitle('Synth', ShownTitle), AStore,
+  inherited Create(AKind, WebUIJobTitle('Synth', ShownTitle), AStore,
     ASettings, 'wav', AStepDelayMs);
   FScore := AScore;
   FScoreText := AScoreText;
@@ -224,6 +238,12 @@ begin
   if Peak > 0 then
     Info.Add('peak_dbfs', SynthNumberJSON(RoundTo(20 * Log10(Peak), -2)))
   else Info.Add('peak_dbfs', TJSONNull.Create());
+  if not FIsSound then ScoreWritten(Channels, Render, Info);
+end;
+
+procedure TWebUISynthJob.ScoreWritten(const Channels: TSynthChannels;
+  const Render: TSynthRender; Info: TJSONObject);
+begin
 end;
 
 function TWebUISynthJob.GenerateFailureText(const Reason: string): string;
@@ -249,7 +269,6 @@ begin
   Handler.AddRoute('GET', csWebUISynthTemplatesPrefix, @HandleTemplate);
 end;
 
-// "text", "an object", ... for a refusal of a value of the wrong JSON type.
 function WebUIJSONTypeWords(Node: TJSONData): string;
 begin
   case Node.JSONType of
@@ -290,9 +309,7 @@ begin
   Result := true;
 end;
 
-// Node as JSON text for the score reader and the companion file: numbers as
-// Python writes them (a float keeps its ".0"; fpjson's AsJSON gives
-// 3.0000000000000000E-001).
+// fpjson's AsJSON would give 3.0000000000000000E-001 for 0.3.
 function ScoreJSONText(Node: TJSONData): string;
 var
   ItemPos: integer;

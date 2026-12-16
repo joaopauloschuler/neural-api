@@ -7748,7 +7748,7 @@ Rules that shape the port:
   narration" and the narration demo (they need a voice recording),
   ambience loops, the 14 code-made beds, the video-side sound placement.
 
-- [ ] S9. Sessions and versions on the server (`session.py` 268 lines,
+- [x] S9. Sessions and versions on the server (`session.py` 268 lines,
       about 400 of `app.py`/`server.py`). A session store beside the
       output store: `session.json` and `versions/v0001.json` (never
       changed), with parent, origin, label, star, current and redo.
@@ -7759,6 +7759,55 @@ Rules that shape the port:
       keyed on the canonical JSON and the engine version, at the
       listening level; newest request wins. Selftest: every route and
       refusal, the version tree, a cache hit.
+      Done: `webui/server/uwebuisynthstudio.pas` (`TWebUISynthSessionStore` in `<data>/synth-sessions/<id>/`,
+      `TWebUISynthStudioRenderJob`, `TWebUISynthStudioFeature`); `TWebUISynthJob.CreateForScore` takes the output kind
+      and calls the new hook `ScoreWritten`; `TWebUIJob.CancelIfQueued` (checked under the job's lock against
+      `MarkRunning`); `TWebUIOutputJob.OutputId`; `SaveTextFile` and `SendRefusalWithDetails` (taken out of
+      `HandleGenerate`) public in `uwebuioutputs`; output kind `synth_render`. Renders are outputs of that kind (not
+      the original's per-session `renders/`): the main WAV at -28 LUFS as `POST /api/synth` writes it (what Save will
+      give), the companion `listen_url` +12 dB and clipped as the original's audition WAV (it has no true-peak guard;
+      none here). Cache key: SHA-1 (20 hex) of the score's JSON parsed and written out again (key order kept: it is the
+      mix order), `csSynthStudioRenderVersion` and the options; found through a key -> output id map (filled from the
+      outputs once, then from finished tasks); a deleted render is made again. Newest wins: a new render of a session
+      cancels its queued older render, never the running one (the original never stops a render). Selftest: 22 new
+      checks, 740 PASS / 4 SKIP, SELFTEST OK (Colab T4 VM). API.md, ARCHITECTURE.md, SECURITY.md updated.
+      For S10: add `outline` (song.py `describe_score`) to `GET score`, `POST validate` and `POST text` answers
+      (the original returns it there; S9 leaves it out); the edit route is `POST /api/synth/studio/edit` with
+      `{session, version?, ops, label?, dry_run?}` and adds versions through `TWebUISynthSessionStore` (origin
+      `edit`; `AddVersion` is private: add a public method beside `AddText`, under the store's lock).
+      For S11: routes are `/api/synth/studio/<tail>` with the original's tails: GET `info`, `presets`, `sessions`,
+      `session?session=&since=`, `score?session=&version=`; POST `load`, `open`, `validate`, `text`, `undo`, `redo`,
+      `current`, `version`, `render`. Differences from the original's shapes, each with its reason: (1) answers are
+      `{now_ms, result}` and refusals `{error: {message, type, code, problems?}}` (this server's envelope; api.js
+      `call` reads `doc.result` and `doc.error.message`); (2) every session request carries `session` (body or query):
+      the server serves several pages and keeps no open session, so the page keeps its id (for a reload: localStorage,
+      or the first of `GET sessions`), `GET sessions` has no `open`, and `GET session` without `session` answers the
+      empty state; (3) problems are `{place, sentence}`, not `{where, message, line}`: the page finds the line from the
+      place (`line N, column M` for a JSON syntax error; else a path such as `tracks.kick.instrument`) in the JSON
+      text; (4) presets have the template's fields and `one_line` (from the template's description), no
+      `bed_description`, `use`, `score_bed`; (5) render answers from the cache like the original (plus `output`,
+      `check`, `loudness`, `job: null`), otherwise `{cached: false, job}`: follow `GET /api/jobs/<id>`, then ask again
+      (keep the page's own "a newer wish replaces an older one" loop); no `timing`, no late `true_peak`/`energy`
+      (`facts_pending` is false), no `mix_gain`/`meters` (S12); (6) `mute` other than `[]`, `narration` true and
+      `variation` are refused (400 `*_not_available`) until their tasks; (7) no `outline` until S10. A section render
+      answers `url` of `<id>.s<N>.listen.wav` and `section {name, start, seconds}` as the original. Body limit 1 MiB
+      (the original 2,000,000 bytes). Review round: the cache key also has the server's compile date and time
+      (a rebuilt server renders again); newest wins keeps the sessions waiting on a task and drops it only when the
+      requester was its last one, also for a request answered from the cache; a dropped render has
+      `result.superseded` true, its Activity row reads "Replaced by a newer request", and no studio render is
+      announced (rows link to `#synth`); presets leave out a template that does not read. Further client gaps the
+      reviewer found, checked in the original's `static/` (d809763), for S11 to settle: `api.patches()` reads
+      `/api/patches` at start (app.js:660; not served); the preset button shows `preset.use` (app.js:135; no `use`
+      here); `requestCheck` polls `/api/check` and reads `r.status` `done`/`superseded` (app.js:341, check.js:41-42;
+      not served: the check comes inside the render answer); `lateFacts` reads `/api/facts` and the energy curve
+      (`energy`; not served); `api.edit` (S10); the render loop plays `r.url` (served only from the cache answer, so
+      after a job the page asks again); versions.js:166 filters sessions by `!x.open` (no `open` here: all pass) and
+      versions.js:209 reads `/api/variations` and `/api/disk` (S16, S18), `/api/cleanup` (S18); notes.js:505-531
+      polls with `since` and compares `doc.made` and a revision that only grows (here `made` is absent; the revision
+      grows per session); yaml_edit.js reads `p.where`, `p.message`, `p.line` (here `{place, sentence}`; the
+      fallback for a problem without a line must stay); api.js `call` must add `session` to every session request,
+      and its poll sends `since=0` when there is no revision yet; the page must remember its session id (for
+      example in localStorage), or every reload loads a new session.
 - [ ] S10. Engine: score outline and edit operations (`song.py` 385,
       `inspector.py` 241, `edits.py` 364; far less in JSON). The outline
       the page draws (sections with start and bars, bar seconds, chords
@@ -7794,6 +7843,10 @@ Rules that shape the port:
       operations, spectrogram frames. Server: checks kept per version,
       the Apply route (a version labelled `check: ...`). Page: headline
       numbers, Apply, spectrogram with playhead.
+      From S9: every studio render runs the check (the original only on
+      request); S8's note above: skyline (60 s, 8 threads) renders alone
+      in 24.5 s, with the check 29.9 s. S12 and S13 decide whether the fast
+      re-render skips it and the check panel asks for it apart.
 - [ ] S14. Exports (`exports.py`, about 130 lines): the score file;
       WAV/MP3 once, N loops, N seconds with a fade, at the video or the
       listening level.
@@ -7810,6 +7863,20 @@ Rules that shape the port:
 - [ ] S18. Disk clean-up for sessions (`cleanup.py` 197).
 - [ ] S19. Command-line parity: `Synth check --compare`, the check of a
       WAV file, the spectrogram as a PNG.
+
+## Test suite under range checking (queued by the owner on 2026-12-16)
+
+The owner: "queue a task to disable range checking only where required."
+- [ ] R1. `tests/RunTests` does not compile with range checking on
+      (`-Cr`): two constant range errors in `tests/TestNeuralDecode.pas`,
+      at lines 7384 and 7430 as of commit `b8cab9a3`. Make it compile
+      with `-Cr`. Where a constant is wrong, correct the constant. Where
+      the wrap is intended, switch range checking off only around that
+      expression (`{$PUSH}{$R-}` ... `{$POP}`), with one comment line
+      saying why; no unit-wide and no project-wide switch. Then run the
+      suite once with `-Cr` and report what else fails at run time; fix
+      the same way only what is a test's own intended wrap, and list
+      library findings without changing them.
 
 ## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
 
@@ -7875,15 +7942,15 @@ machine's).
       outputs, now 1.18 GB (Crop and PadXY). Encode phase on the T4:
       768 10.08 -> 2.77 GB, 1024 17.47 -> 4.62 GB; same pictures.
       `TMarigoldPipeline` builds its encoder without sharing (not changed).
-- [ ] Open: `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
+- [ ] M3 (queued 2026-12-16) `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
       `TNNetScaledDotProductAttention` do not share host outputs
       (`CanShareHostOutput` false): 1.30 GB of outputs in the 1024 x 1024
       UNet (example, Colab T4).
-- [ ] Open: the VAE encoder's `TNNetPadXY` and `TNNetCrop` do not share
+- [ ] M4 (queued 2026-12-16) The VAE encoder's `TNNetPadXY` and `TNNetCrop` do not share
       host outputs: 1.18 GB at 768, 1.85 GB at 1024 (Colab T4).
-- [ ] Open: `TMarigoldPipeline` builds its VAE encoder without host output
+- [ ] M6 (queued 2026-12-16, last, low value) `TMarigoldPipeline` builds its VAE encoder without host output
       sharing (pass `pShareHostOutputs`); not measured.
-- [ ] Open: the VAE decode is the example's host peak after M1: 3.28 GB at
+- [ ] M5 (queued 2026-12-16; trace first) The VAE decode is the example's host peak after M1: 3.28 GB at
       512 -> 768, 5.16 GB at 512 -> 1024 (high res fix, int8, Colab T4).
 
 ## Web UI: train an image classifier (owner's proposal of 2026-12-15; first version C1-C6 done)

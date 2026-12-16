@@ -16,6 +16,7 @@ are relative to the `webui/` folder.
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
 - [Trained classifiers](#trained-classifiers)
+- [Synth studio sessions](#synth-studio-sessions)
 - [Hugging Face token](#hugging-face-token)
 - [The program ffmpeg](#the-program-ffmpeg)
 - [Uploaded videos](#uploaded-videos)
@@ -341,6 +342,39 @@ The routes are in [`API.md`](API.md#classifier-training).
   threads, at most the batch size); nothing scales
   with the dataset but the file lists and the training picture cache the
   library keeps for its random draws (off by default in `TNeuralImageLoadingFit`).
+
+## Synth studio sessions
+
+The routes are in [`API.md`](API.md#synth-studio-sessions-versions-and-renders-apisynthstudio).
+What a page can make the server write and read there:
+
+- **Write**: below `<data>/synth-sessions/` only, and only names the server
+  makes: `<id>/` (`YYYYMMDD-HHMMSS-xxxx`, made by the server), `session.json`,
+  `versions/v<number>.json` (the number written by the server), and while
+  writing them `session.json.tmp` and `versions/v<number>.json.tmp`, renamed
+  over the file at once. A session id
+  from a request must have that shape (`IsSynthSessionId`) and name a folder
+  with a `session.json` before anything else is read; a version is a whole
+  number looked up in `session.json`. Titles, labels and score texts are kept
+  as data in those files, never as part of a path. A score's text is stored
+  as sent (line ends made `\n`), and only when it reads (load and text write
+  nothing for a score with problems). A title and a version's name are at
+  most 120 characters.
+- **How much**: a score's text is at most the 1 MiB body; there is no limit
+  on versions per session or on sessions (the original has none; their
+  clean-up is task S18), so a page on this computer can fill the disk with
+  sessions as it can with outputs. Every render that is not in the cache
+  keeps two WAVs (at the score's level and 12 dB louder for listening), and
+  every section played one more cut; the cap of 200 renders of the kind
+  bounds these, the sessions have no cap.
+- **Renders**: outputs of kind `synth_render` in `<data>/outputs/`
+  ([Files served](#files-served)), capped as every kind at 200; a section's
+  cut is written by the server under `<id>.s<N>.listen.wav` (N a position
+  number), never under a name from the request.
+- **Read**: no route serves a session's files as files; their content comes
+  back only in the JSON answers.
+- **Links**: not checked: a `synth-sessions` folder that is a symbolic link
+  is written through like the outputs folder.
 
 ## Hugging Face token
 

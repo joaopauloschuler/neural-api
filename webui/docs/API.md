@@ -730,8 +730,8 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`;
-another kind is 404. An output made without a model (`synth`) has no
+`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`,
+`synth_render` (the Synth studio's renders, below); another kind is 404. An output made without a model (`synth`) has no
 `checkpoint`.
 
 ```json
@@ -2624,6 +2624,201 @@ as the companion `score` (`score_url`). Failures: "This computer ran out of
 memory while making the music. Render fewer bars or fewer tracks.", "The
 music was not made (<reason>). Change the score and press Render again.",
 "The sound was not made (<reason>)."
+
+### Synth studio: sessions, versions and renders (`/api/synth/studio/...`)
+
+The server side of the studio screen of schu-video-generator
+(`src/vidgen/studio_app`, commit `d809763`), ported in
+`server/uwebuisynthstudio.pas`. The routes keep the original's names after
+the prefix (`/api/presets` there is `/api/synth/studio/presets` here) and its
+JSON fields; the differences are listed at the end. Every answer is
+`{"now_ms", "result": ...}`, where `result` is what the original's `result`
+holds; a refusal is the usual error envelope with `error.code` (the original
+answers `{"ok": false, "error": "<sentence>"}`). Bodies are JSON of at most
+1 MiB (the route's body rule; the original takes 2,000,000 bytes).
+
+A **session** is one piece being worked on: a folder of the session store
+(`<data>/synth-sessions/<id>/`, [`ARCHITECTURE.md`](ARCHITECTURE.md)) with
+`session.json` and one file per **version** of the score
+(`versions/v0001.json`, ...), written once and never changed. A file of the
+next number that `session.json` does not list (left by a write whose
+`session.json` was not saved) is replaced, so it never blocks the session.
+A `session.json` this server did not write as it is (a field missing or of
+another type, a version number that is not a whole number from 1, `current`
+or a `parent` naming a version not listed) is 500 `session_unreadable`. Session ids are
+made by the server only: `YYYYMMDD-HHMMSS-xxxx` (local time, 4 lower-case hex
+digits); any other text is 404 `session_unknown` before a path is built.
+Version numbers are whole numbers from 1. Every request about a session
+names it: `"session": "<id>"` in a POST body, `?session=<id>` in a GET (the
+original keeps one open session in the server instead).
+
+**The session object** (`result.session` of the state below), as
+`session.json` holds it plus two fields:
+
+```json
+{"format": 1, "id": "20261216-061502-3fa0", "created": "2026-12-16T06:15:02",
+ "preset": "calm", "title": "Calm (template)", "current": 2,
+ "versions": [{"number": 1, "parent": null, "origin": "preset", "label": "the calm template",
+               "created": "2026-12-16T06:15:02", "starred": false},
+              {"number": 2, "parent": 1, "origin": "edit", "label": "typed in the score file",
+               "created": "2026-12-16T06:16:40", "starred": false}],
+ "redo": [], "revision": 3, "can_undo": true, "can_redo": false}
+```
+
+`preset` is the template's name, null for a session loaded from text.
+`origin` is `preset` or `text` (version 1), `edit` (typed text); `agent`,
+`variation` and `check` come with tasks S13, S16 and S17. `redo` is the
+stack of versions undo left, the last one first to come back; `revision`
+grows with every change of the session (the page polls it). `can_undo`: the
+current version has a parent; `can_redo`: the last of `redo` is a child of
+the current version.
+
+**The state** (`result` of load, open, text, undo, redo, current and of
+`GET session`): `{"session", "score", "notes": [], "proposals": [],
+"revision"}`; `score` is the current version as `GET score` gives it.
+`notes` and `proposals` stay empty until tasks S15 and S16.
+
+**A version's score** (`GET score`): `{"version": 2, "text": "<the JSON text
+as stored>", "problems": [], "render_key": "<20 hex digits>"}`; `problems`
+is `[{place, sentence}]` and `render_key` null when the text does not read
+(a stored version always reads; the reader may change in a later build).
+
+| Request | Answer `result` |
+| --- | --- |
+| `GET info` | `{"default_preset": "momentum", "audition_gain_db": 12.0, "render_version": 1}` |
+| `GET presets` | The templates as `GET /api/synth/catalogue` lists them, each with `one_line`: the description's first clause (to `:` or a sentence end), cut at a comma to at most 110 characters (`app.one_line`) |
+| `GET sessions` | The newest 50 sessions, newest first: `[{"id", "title", "preset", "created", "versions": <count>}]`; a session whose `session.json` cannot be read is left out |
+| `GET session[?session=ID][&since=N]` | The state; without `session`: `{"session": null, "score": null, "notes": [], "proposals": [], "revision": 0}`; with `since` equal to the session's `revision`: `{"revision": N, "unchanged": true}` |
+| `GET score?session=ID[&version=N]` | The score of version N (default: the current one) |
+| `POST load` `{"preset": NAME}` or `{"text": TEXT}`, `"title"?` | A new session whose version 1 is the template (origin `preset`, label `the NAME template`) or the text (origin `text`, label `the score given`); title: `title`, else the score's `title`, else the template's name, else `untitled`. A score with problems makes no session |
+| `POST open` `{"session"}` | The state of that session |
+| `POST validate` `{"text"}` | `{"ok", "problems"}`: the score read and checked against the renderer's limits; nothing written, nothing rendered |
+| `POST text` `{"session", "version"?, "text"}` | Text that reads becomes the next version after `version` (default: the current one), origin `edit`, label `typed in the score file`, and the current one: `{"ok": true, ...the state}`; the same text as that version: `{"ok": true, "unchanged": true, ...the state}`; text with problems writes nothing: `{"ok": false, "problems"}` (the page keeps it as a draft) |
+| `POST undo` `{"session"}` | Back to the current version's parent, which then is current (the version left goes on `redo`); at the first version nothing changes |
+| `POST redo` `{"session"}` | Forward to the last version of `redo` when it is a child of the current one; else nothing changes |
+| `POST current` `{"session", "version"}` | That version becomes current; `redo` is emptied unless the version is the one redo would go to (then it is taken off `redo`) |
+| `POST version` `{"session", "version", "label"?, "starred"?}` | Renames (runs of white space become one space; 1 to 120 characters) and / or stars a version: `{"session"}` |
+| `POST render` `{"session", "version"?, "section"?, "mute"?, "narration"?, "variation"?}` | Below |
+
+A text a session stores is the text as sent with its line ends made `\n`;
+the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
+version after an undo starts a branch: the versions after it stay, `redo` is
+emptied. There is no limit on the versions of a session or on the sessions
+kept (the original has none; their clean-up is task S18).
+
+**`POST render`** plays version `version` (default: the current one) of a
+session. The render's cache key `key` is the SHA-1 (first 20 hex digits) of
+the score's canonical JSON (the text parsed and written out again: white
+space and layout do not count, key order does, since the order of tracks is
+the order they are mixed in), the render version (`render_version`, bumped
+when the same score renders otherwise), the server's build (its compile date
+and time: **a rebuilt server renders again** instead of serving a render an
+older engine made) and the render options. When an
+output of kind `synth_render` with that key is kept, the answer comes from
+it at once, with no task:
+
+```json
+{"now_ms": ..., "result": {"version": 1, "variation": null, "key": "1f0c...", "muted": [],
+  "narration": false, "cached": true, "url": "/files/synth_render/<id>.listen.wav",
+  "seconds": 4.0, "samples": 192000, "loop": true, "audition_gain_db": 12.0,
+  "warnings": [], "render_seconds": 0.41, "pass_samples": 192000, "bar_samples": 96000,
+  "loudness": -28.0, "check": {...}, "facts_pending": false, "section": null,
+  "output": {...the output item...}, "job": null}}
+```
+
+Otherwise the answer is `{"version", "variation": null, "key", "muted": [],
+"narration": false, "cached": false, "section": null or {"name"}, "job":
+<the job>}`: a compute task (`TWebUISynthStudioRenderJob`, kind
+`synth_render`, title `Synth · <title>`, the progress of `POST /api/synth`
+with the check). The page follows the job (`GET /api/jobs/<id>`) and, when it
+is done, asks again: the same request then answers from the cache. A
+request for a key whose task is still queued or running gets that task, not
+a new one. **Newest request wins**: a new render request of a session, also
+one answered from the cache, drops that session's older render still waiting
+in the lane when no other session waits on it (several sessions asking for
+one key share its task; two pages of one session cannot be told apart). The
+dropped task ends `cancelled` with `result.superseded` true; any other
+cancelled studio render was stopped with Stop. A render already running goes
+on (the original never stops a render). The Activity panel keeps a row per
+studio render (linking to `#synth`) and announces none of them.
+
+The output (`GET /api/outputs/synth_render/<id>`) is that of `POST
+/api/synth`, with `settings` `mode`, `title`, `seed`, `check` (always true),
+`session`, `version`, `render_key`, and two files: `url`, the WAV at the
+score's level (-28 LUFS, the level `POST /api/synth` writes; what a later
+Save gives), and the companion `listen_url`, the same 12 dB louder and
+clipped at full scale, which the page plays (the original's audition WAV,
+-16 LUFS, the same for every version so A/B is level-matched; the original
+has no true-peak guard there, nor here). `info` adds `render_key`, `seconds`,
+`samples`, `first_sample`, `loop`, `audition_gain_db`, `pass_samples`,
+`bar_samples`, `render_seconds`. The outputs of this kind are kept as every
+kind's: the newest 200, the older deleted; a deleted render is made again.
+
+`section` (a section's name) answers, from a kept render, `url` of that
+section's cut of the listening WAV (`<id>.s<N>.listen.wav`, N its position
+from 1, cut once on the HTTP thread, bit-exact, as `app._slice_wav`) and
+`"section": {"name", "start", "seconds"}` (seconds from the piece's start;
+the last section runs to the end of the render, tails included).
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `session_missing`, 400 `session_invalid` | no `session`, or not text |
+| 404 `session_unknown` | not an id the store made, or no such session |
+| 500 `session_unreadable`, `version_unreadable`, `session_not_saved`, `version_not_saved` | a file of the session could not be read or written, or `session.json` is not as this server writes it; the sentence names the file |
+| 500 `section_not_saved` | the section's cut of a kept render could not be written (the render was deleted meanwhile, or the disk refused); playing again renders anew |
+| 400 `version_missing` | `current` or `version` without `version` |
+| 400 `version_invalid` | `version` is not a whole number from 1 (text, `1.5`, `0`) |
+| 404 `version_unknown` | the session has no such version |
+| 400 `load_needs_one` | load with neither or both of `preset` and `text` |
+| 404 `preset_unknown` | not a template's name (the sentence names the nearest), or no template folder (the sentence says where the server looked) |
+| 400 `preset_invalid`, `text_invalid`, `title_invalid`, `label_invalid`, `section_invalid` | the field is not text (`label_invalid` also: empty or longer than 120 characters; `title_invalid` also: longer than 120 characters) |
+| 400 `text_missing` | validate or text without `text` |
+| 400 `starred_invalid` | `starred` is not true or false |
+| 400 `score_problems` | load of a score with problems, or render of a version that has problems; `error.problems` lists `{place, sentence}` |
+| 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
+| 400 `mute_not_available`, `narration_not_available`, `variation_not_available` | `mute` other than `[]`, `narration` other than false, `variation` other than null: they come with later tasks (S12, S17; narration is not queued) |
+| 400 `since_invalid` | `since` is not a whole number from 0 |
+| 405 | a GET address asked with POST, or the other way round |
+| 404 | another address below `/api/synth/studio/` |
+
+**Differences from the original's routes**, each for a reason of this
+server:
+- The prefix `/api/synth/studio/` (API.md's addresses are per feature).
+- The envelope `{"now_ms", "result"}` and the error envelope with `code`
+  (this server's convention).
+- Every session route names its session (`session`): this server may serve
+  several pages, so it keeps no open session. `GET sessions` has no `open`
+  field, and `GET session` without `session` answers the empty state.
+- A problem is `{place, sentence}` (the score reader's form), not `{where,
+  message, line}`: the page finds the line from the place in the JSON text.
+- No `outline` in validate, score and text answers yet (task S10 adds it).
+- A preset has the template's own fields and `one_line` from the
+  template's description; the original's `bed_description`, `use` and
+  `score_bed` come from its built-in beds, which this port does not have.
+- Render is a compute task, not an answer that waits: an answer from the
+  cache is the original's answer (plus `output`, `job`, `check`,
+  `loudness`), otherwise the job to follow. `loudness` comes with the render
+  (`facts_pending` false); the original's late `true_peak` and `energy`
+  (`/api/facts`) are not served yet. `timing` and `mix_gain`/`meters` are
+  left out (task S12).
+- `mute`, `narration` and `variation` are refused rather than read (later
+  tasks).
+- Every render runs the check (`check` in the answer, as `POST /api/synth`
+  with `check`), which the original runs only on request; it makes a render
+  slower (task S8's times, skyline, 60 s, 8 threads: 24.5 s without,
+  29.9 s with).
+- After load a session's `revision` is 1 (the original saves twice: 2).
+- The session object has no `folder` (the server's paths stay on the
+  server).
+- Redo whose last `redo` entry names a version not listed changes nothing
+  (the original answers an error).
+- `POST text` checks the text before it looks up `version`, as the
+  original: text with problems answers `{"ok": false}` even for an unknown
+  version.
+- A session's `title` is at most 120 characters (`title_invalid`); the
+  original has no limit.
+- Sentences quote at most 80 bytes of a request's text (session id,
+  template or section name), on one line.
 
 ## Debug
 

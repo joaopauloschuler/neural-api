@@ -238,23 +238,16 @@ const
   // The library's own best-model file and log, in the partial folder.
   csFitFileBase = 'fit';
 
-// The JSON of FileName; raises with a sentence when it cannot be read.
+// The JSON of FileName; raises EWebUITrainingError with a sentence when it
+// cannot be read.
 function ReadJSONFile(const FileName: string): TJSONData;
-var
-  Lines: TStringList;
 begin
-  Lines := TStringList.Create;
   try
-    try
-      Lines.LoadFromFile(FileName);
-      Result := GetJSON(Lines.Text);
-    except
-      on E: Exception do
-        raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
-          [FileName, E.Message]);
-    end;
-  finally
-    Lines.Free;
+    Result := uwebuioutputs.ReadJSONFile(FileName);
+  except
+    on E: Exception do
+      raise EWebUITrainingError.CreateFmt('%s could not be read (%s).',
+        [FileName, E.Message]);
   end;
 end;
 

@@ -46,7 +46,7 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuisynth, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuiselftest;
 
@@ -120,6 +120,7 @@ var
   OutputStore: TWebUIOutputStore;
   UploadStore: TWebUIUploadStore;
   DatasetStore: TWebUIDatasetStore;
+  SynthSessionStore: TWebUISynthSessionStore;
   CheckpointFeature: TWebUICheckpointFeature;
   Ffmpeg: TWebUIFfmpeg;
   VideoProber: TWebUIVideoProber;
@@ -186,6 +187,10 @@ begin
   DatasetStore := TWebUIDatasetStore.Create(IncludeTrailingPathDelimiter(
     Opt.DataDir) + csWebUIDatasetsFolder);
   OldDatasetCount := DatasetStore.LoadAll(UnreadableDatasetCount);
+  // The program file is compiled at every build: a rebuilt server renders again.
+  SynthStudioBuildStamp := {$I %DATE%} + ' ' + {$I %TIME%};
+  SynthSessionStore := TWebUISynthSessionStore.Create(
+    IncludeTrailingPathDelimiter(Opt.DataDir) + csWebUISynthSessionsFolder);
   // A .partial folder is left by a program killed while training (a clean stop
   // acts as Stop: the best network of the ended epochs is kept and listed);
   // after LoadAddedModels: an unlisted trained folder goes too.
@@ -209,6 +214,8 @@ begin
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUISynthFeature.Create(OutputStore));
+  Handler.AddFeature(TWebUISynthStudioFeature.Create(SynthSessionStore,
+    OutputStore));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,
@@ -308,6 +315,7 @@ begin
     OutputStore.Free;
     UploadStore.Free;
     DatasetStore.Free;
+    SynthSessionStore.Free;
     VideoProber.Free;
     Ffmpeg.Free;
   end;

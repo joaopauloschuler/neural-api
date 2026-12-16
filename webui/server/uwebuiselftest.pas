@@ -43,7 +43,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuisynth, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
@@ -5896,6 +5896,402 @@ function RunWebUISelfTest(): integer;
     end;
   end;
 
+  procedure SynthStudioChecks(const ClientDir: string);
+  const
+    csStudioScore = '{"key": "A minor", "tempo": 120, "sections": [{"name":' +
+      ' "a", "bars": 1}, {"name": "b", "bars": 1}], "progression": "i",' +
+      ' "tracks": {"kick": {"instrument": "kick", "steps": "x... x... x... x..."}}}';
+    csStudio = '/api/synth/studio/';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    SessionStore: TWebUISynthSessionStore;
+    TempRoot, SessionsDir, Id, SecondId, ThirdId, ErrorCodes, Body, Key, Url,
+      Reindented: string;
+    Answer, Reply, Session: TJSONObject;
+    Versions: TJSONArray;
+    ItemPos, JobId, OlderJobId, NewerJobId, DebugJobId, SharedJobId: integer;
+    IsDone, IsRight: boolean;
+
+    // A JSON string of Text.
+    function Quoted(const Text: string): string;
+    begin
+      Quoted := '"' + StringToJSONString(Text) + '"';
+    end;
+
+    // POST csStudio + Tail; the answer's "result" (owned by Answer), or nil.
+    function Post(const Tail, RequestBody: string): TJSONObject;
+    begin
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('POST', csStudio + Tail, RequestBody));
+      Post := nil;
+      if (Answer <> nil) and (Answer.Find('result') is TJSONObject) then
+        Post := Answer.Objects['result'];
+    end;
+
+    function Get(const TailAndQuery: string): TJSONObject;
+    begin
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('GET', csStudio + TailAndQuery, ''));
+      Get := nil;
+      if (Answer <> nil) and (Answer.Find('result') is TJSONObject) then
+        Get := Answer.Objects['result'];
+    end;
+
+    // The current version of a state answer, -1 without one.
+    function CurrentOf(State: TJSONObject): integer;
+    begin
+      CurrentOf := -1;
+      if (State <> nil) and (State.Find('score') is TJSONObject) then
+        CurrentOf := State.Objects['score'].Get('version', -1);
+    end;
+
+    function SessionOf(State: TJSONObject): TJSONObject;
+    begin
+      SessionOf := nil;
+      if (State <> nil) and (State.Find('session') is TJSONObject) then
+        SessionOf := State.Objects['session'];
+    end;
+
+    // The job's state, then " superseded" when its result says so.
+    function JobStateOf(JobId: integer): string;
+    var
+      JobReply: TJSONObject;
+    begin
+      JobStateOf := '';
+      JobReply := ParseJSONObject(Server.Call('GET', '/api/jobs/' +
+        IntToStr(JobId), ''));
+      try
+        if (JobReply <> nil) and (JobReply.Find('job') is TJSONObject) then
+          with JobReply.Objects['job'] do
+          begin
+            JobStateOf := Get('state', '');
+            if (Find('result') is TJSONObject) and
+              Objects['result'].Get('superseded', false) then
+              JobStateOf := Get('state', '') + ' superseded';
+          end;
+      finally
+        JobReply.Free;
+      end;
+    end;
+
+    // The job id of a render answer, -1 without one.
+    function RenderJobId(State: TJSONObject): integer;
+    begin
+      RenderJobId := -1;
+      if (State <> nil) and (State.Find('job') is TJSONObject) then
+        RenderJobId := State.Objects['job'].Get('id', -1);
+    end;
+
+    // A session folder with Content as its session.json.
+    procedure PlantSession(const SessionId, Content: string);
+    begin
+      ForceDirectories(SessionsDir + '/' + SessionId + '/versions');
+      SaveTextFile(SessionsDir + '/' + SessionId + '/session.json', Content);
+    end;
+
+    // A text edit of the session: the score with Tempo; the state.
+    function TypeTempo(Tempo: integer): TJSONObject;
+    begin
+      TypeTempo := Post('text', '{"session": "' + Id + '", "text": ' +
+        Quoted(StringReplace(csStudioScore, '"tempo": 120', '"tempo": ' +
+        IntToStr(Tempo), [])) + '}');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-studio-%d', [GetProcessID()]);
+    SessionsDir := TempRoot + '/data/' + csWebUISynthSessionsFolder;
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    SessionStore := TWebUISynthSessionStore.Create(SessionsDir);
+    Answer := nil;
+    try
+      Server.Handler.AddFeature(TWebUISynthStudioFeature.Create(SessionStore,
+        Server.Store));
+      Server.Handler.AddFeature(TWebUIDebugFeature.Create);
+      Server.Start(csWebUISynthRenderKind);
+      Reply := Get('info');
+      Check((Reply <> nil) and (Reply.Get('default_preset', '') = 'momentum') and
+        (Reply.Get('audition_gain_db', 0.0) = 12.0),
+        'studio: GET info names the default template and the +12 dB listening level');
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('GET', csStudio + 'presets', ''));
+      IsRight := (Server.Code = 200) and (Answer <> nil) and
+        (Answer.Find('result') is TJSONArray) and (Answer.Arrays['result'].Count = 17);
+      if IsRight then
+        for ItemPos := 0 to 16 do
+          with Answer.Arrays['result'].Objects[ItemPos] do
+            IsRight := IsRight and (Get('one_line', '') <> '') and
+              (Length(Get('one_line', '')) <= 3 * csSynthStudioOneLineChars);
+      Check(IsRight, 'studio: GET presets lists the 17 templates, each with its' +
+        ' one-line description');
+      ErrorCodes := Server.Refusal(csStudio + 'load', '{}') + ', ' +
+        Server.Refusal(csStudio + 'load', '{"preset": "calm", "text": "{}"}') +
+        ', ' + Server.Refusal(csStudio + 'load', '{"preset": "calmm"}') + ', ' +
+        Server.Refusal(csStudio + 'load', '{"text": 5}') + ', ' +
+        Server.Refusal(csStudio + 'load', '{"text": ' + Quoted(StringReplace(
+        csStudioScore, '"tempo": 120', '"tempo": 400', [])) + '}');
+      Check(ErrorCodes = '400 load_needs_one, 400 load_needs_one, 404' +
+        ' preset_unknown, 400 text_invalid, 400 score_problems', 'studio: load' +
+        ' refuses nothing to load, both a template and a text, an unknown' +
+        ' template, a text that is a number and a score with problems: ' +
+        ErrorCodes);
+      Reply := Post('load', '{"text": ' + Quoted(csStudioScore) + '}');
+      Session := SessionOf(Reply);
+      if Session <> nil then Id := Session.Get('id', '');
+      Versions := nil;
+      if (Session <> nil) and (Session.Find('versions') is TJSONArray) then
+        Versions := Session.Arrays['versions'];
+      Check((Server.Code = 200) and (Session <> nil) and IsSynthSessionId(Id) and
+        (Session.Get('current', 0) = 1) and (Versions <> nil) and
+        (Versions.Count = 1) and (Versions.Objects[0].Get('origin', '') = 'text') and
+        (Versions.Objects[0].Find('parent').JSONType = jtNull) and
+        (CurrentOf(Reply) = 1) and (Length(Reply.Objects['score'].Get(
+        'render_key', '')) = 20) and
+        (FileBytes(SessionsDir + '/' + Id + '/versions/v0001.json') = csStudioScore) and
+        FileExists(SessionsDir + '/' + Id + '/session.json'),
+        'studio: load of a text makes a session whose version 1 (origin text, no' +
+        ' parent) is the text as given, in versions/v0001.json');
+      Reply := Post('validate', '{"text": ' + Quoted(StringReplace(csStudioScore,
+        '"tempo": 120', '"tempo": 400', [])) + '}');
+      Check((Reply <> nil) and not Reply.Get('ok', true) and
+        (Pos('"place" : "tempo"', Reply.Arrays['problems'].AsJSON) > 0),
+        'studio: validate of a bad score answers ok false and the problem at' +
+        ' place "tempo", rendering nothing');
+      Reply := Post('validate', '{"text": ' + Quoted(csStudioScore) + '}');
+      Check((Reply <> nil) and Reply.Get('ok', false) and
+        (Reply.Arrays['problems'].Count = 0), 'studio: validate of a good' +
+        ' score answers ok true and no problems');
+      Reply := Post('text', '{"session": "' + Id + '", "text": ' +
+        Quoted('{"key": "A minr"') + '}');
+      Check((Reply <> nil) and not Reply.Get('ok', true) and
+        (Reply.Arrays['problems'].Count > 0) and
+        not FileExists(SessionsDir + '/' + Id + '/versions/v0002.json'),
+        'studio: text with problems answers ok false with the problems and' +
+        ' writes no version');
+      Reply := Post('text', '{"session": "' + Id + '", "text": ' +
+        Quoted(csStudioScore) + '}');
+      Check((Reply <> nil) and Reply.Get('unchanged', false) and
+        (CurrentOf(Reply) = 1), 'studio: the same text again is unchanged');
+      TypeTempo(100);
+      Reply := TypeTempo(110);
+      Session := SessionOf(Reply);
+      Check((CurrentOf(Reply) = 3) and (Session <> nil) and
+        Session.Get('can_undo', false) and not Session.Get('can_redo', true) and
+        (Session.Arrays['versions'].Objects[2].Get('parent', 0) = 2) and
+        (Session.Arrays['versions'].Objects[2].Get('origin', '') = 'edit'),
+        'studio: two typed texts are versions 2 and 3 (origin edit, each the' +
+        ' child of the one before); undo possible, redo not');
+      IsRight := CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 2;
+      IsRight := IsRight and (CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 1);
+      IsRight := IsRight and (CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 1);
+      Reply := Post('redo', '{"session": "' + Id + '"}');
+      IsRight := IsRight and (CurrentOf(Reply) = 2) and
+        SessionOf(Reply).Get('can_redo', false);
+      Check(IsRight, 'studio: undo goes 3 -> 2 -> 1 and stops at the first' +
+        ' version; redo goes back to 2 and can go on');
+      Reply := TypeTempo(90);
+      Session := SessionOf(Reply);
+      IsRight := (CurrentOf(Reply) = 4) and (Session <> nil) and
+        (Session.Arrays['versions'].Objects[3].Get('parent', 0) = 2) and
+        not Session.Get('can_redo', true);
+      IsRight := IsRight and (CurrentOf(Post('redo', '{"session": "' + Id + '"}')) = 4);
+      IsRight := IsRight and (CurrentOf(Post('current', '{"session": "' + Id +
+        '", "version": 3}')) = 3);
+      IsRight := IsRight and (CurrentOf(Post('undo', '{"session": "' + Id + '"}')) = 2);
+      Check(IsRight, 'studio: a text after an undo starts a branch (v4, child of' +
+        ' v2), redo is forgotten; set current to v3, then undo goes to its parent v2');
+      Reply := Post('version', '{"session": "' + Id + '", "version": 3,' +
+        ' "label": "  the \t fast one ", "starred": true}');
+      IsRight := (Reply <> nil) and (Reply.Find('session') is TJSONObject);
+      if IsRight then
+        with Reply.Objects['session'].Arrays['versions'].Objects[2] do
+          IsRight := (Get('label', '') = 'the fast one') and Get('starred', false);
+      Check(IsRight, 'studio: version renames v3 (spaces collapsed) and stars it');
+      ErrorCodes := Server.Refusal(csStudio + 'version', '{"session": "' + Id +
+        '", "version": 3, "label": "  "}') + ', ' + Server.Refusal(csStudio +
+        'version', '{"session": "' + Id + '", "version": 3, "starred": "yes"}') +
+        ', ' + Server.Refusal(csStudio + 'version', '{"session": "' + Id +
+        '", "label": "x"}') + ', ' + Server.Refusal(csStudio + 'current',
+        '{"session": "' + Id + '", "version": 9}') + ', ' + Server.Refusal(
+        csStudio + 'current', '{"session": "' + Id + '", "version": "x"}') +
+        ', ' + Server.Refusal(csStudio + 'current', '{"session": "' + Id +
+        '", "version": 1.5}') + ', ' + Server.Refusal(csStudio + 'open',
+        '{"session": "../x"}') + ', ' + Server.Refusal(csStudio + 'open',
+        '{"session": "20260101-000000-abcd"}') + ', ' + Server.Refusal(csStudio +
+        'undo', '{}') + ', ' + Server.Refusal(csStudio + 'validate', '{}') +
+        ', ' + Server.Refusal(csStudio + 'text', '{"session": "' + Id + '"}');
+      Check(ErrorCodes = '400 label_invalid, 400 starred_invalid, 400' +
+        ' version_missing, 404 version_unknown, 400 version_invalid, 400' +
+        ' version_invalid, 404 session_unknown, 404 session_unknown, 400' +
+        ' session_missing, 400 text_missing, 400 text_missing', 'studio:' +
+        ' refuses an empty name, a star that is not true or false, no version,' +
+        ' an unknown version, a version as text or 1.5, a session id with a' +
+        ' path in it, an unknown session, no session and no text: ' + ErrorCodes);
+      Reply := Post('load', '{"preset": "calm", "title": "Second"}');
+      SecondId := '';
+      if SessionOf(Reply) <> nil then SecondId := SessionOf(Reply).Get('id', '');
+      // Answer, which Reply points into, is replaced here.
+      FreeAndNil(Answer);
+      Answer := ParseJSONObject(Server.Call('GET', csStudio + 'sessions', ''));
+      IsRight := (Answer <> nil) and (Answer.Find('result') is TJSONArray) and
+        (Answer.Arrays['result'].Count = 2) and (SecondId <> Id) and
+        (SecondId <> '');
+      if IsRight then
+        for ItemPos := 0 to 1 do
+          with Answer.Arrays['result'].Objects[ItemPos] do
+            if Get('id', '') = Id then
+              IsRight := IsRight and (Get('versions', 0) = 4)
+            else IsRight := IsRight and (Get('title', '') = 'Second') and
+              (Get('preset', '') = 'calm') and (Get('versions', 0) = 1);
+      Check(IsRight, 'studio: a template loads as a second session (title' +
+        ' given); sessions lists both with their version counts');
+      Reply := Post('open', '{"session": "' + Id + '"}');
+      IsRight := (CurrentOf(Reply) = 2) and (Reply.Get('revision', 0) > 0);
+      Body := '';
+      if IsRight then Body := IntToStr(Reply.Get('revision', 0));
+      Reply := Get('session?session=' + Id + '&since=' + Body);
+      IsRight := IsRight and (Reply <> nil) and Reply.Get('unchanged', false);
+      Reply := Get('session?session=' + Id + '&since=0');
+      IsRight := IsRight and (CurrentOf(Reply) = 2);
+      Reply := Get('score?session=' + Id + '&version=1');
+      IsRight := IsRight and (Reply <> nil) and (Reply.Get('text', '') =
+        csStudioScore);
+      Check(IsRight, 'studio: open gives the session at v2; session?since= its' +
+        ' revision is unchanged, an older one the state; score gives v1''s text');
+      Server.Call('GET', csStudio + 'undo', '');
+      IsRight := Server.Code = 405;
+      Server.Call('POST', csStudio + 'nothing', '{}');
+      Check(IsRight and (Server.Code = 404), 'studio: GET of a POST address is' +
+        ' 405, an unknown address 404');
+      ErrorCodes := Server.Refusal(csStudio + 'render', '{"session": "' + Id +
+        '", "mute": ["kick"]}') + ', ' + Server.Refusal(csStudio + 'render',
+        '{"session": "' + Id + '", "narration": true}') + ', ' +
+        Server.Refusal(csStudio + 'render', '{"session": "' + Id +
+        '", "variation": "b0001/a"}') + ', ' + Server.Refusal(csStudio + 'render',
+        '{"session": "' + Id + '", "section": "c"}') + ', ' +
+        Server.Refusal(csStudio + 'render', '{"session": "' + Id + '", "version": 7}');
+      Check(ErrorCodes = '400 mute_not_available, 400 narration_not_available,' +
+        ' 400 variation_not_available, 400 section_unknown, 404 version_unknown',
+        'studio: render refuses mute, narration, a variation, an unknown' +
+        ' section and an unknown version: ' + ErrorCodes);
+      // Render v1: a task, then the same request answers from the cache.
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
+      JobId := -1;
+      if (Reply <> nil) and (Reply.Find('job') is TJSONObject) then
+        JobId := Reply.Objects['job'].Get('id', -1);
+      Key := '';
+      if Reply <> nil then Key := Reply.Get('key', '');
+      IsDone := (JobId > 0) and not Reply.Get('cached', true) and
+        Server.WaitJob(JobId, 'done', 120000);
+      Check(IsDone and (Server.OutputOfJob() <> nil) and
+        (Server.OutputOfJob().Get('kind', '') = csWebUISynthRenderKind) and
+        (Server.OutputOfJob().Get('listen_url', '') <> ''),
+        'studio: render of v1 is a task in the compute lane that makes an' +
+        ' output of kind synth_render with its listening WAV');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
+      Url := '';
+      if Reply <> nil then Url := Reply.Get('url', '');
+      Check((Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Find('job').JSONType = jtNull) and (Reply.Get('key', '') = Key) and
+        (Copy(Server.Call('GET', Url, ''), 1, 4) = 'RIFF') and
+        (Reply.Find('check') is TJSONObject),
+        'studio: render of the unchanged v1 again answers from the cache with no' +
+        ' new task (its WAV and check report)');
+      Reindented := StringReplace(StringReplace(csStudioScore, ', ', ','#10'    ',
+        [rfReplaceAll]), '{"key"', '{'#10'  "key"', []);
+      Reply := Post('text', '{"session": "' + Id + '", "version": 1, "text": ' +
+        Quoted(Reindented) + '}');
+      IsRight := CurrentOf(Reply) = 5;
+      Reply := Post('render', '{"session": "' + Id + '"}');
+      Check(IsRight and (Reply <> nil) and Reply.Get('cached', false) and
+        (Reply.Get('version', 0) = 5) and (Reply.Get('key', '') = Key),
+        'studio: the score re-indented is a new version (v5) with the same' +
+        ' render key, answered from the cache');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1,' +
+        ' "section": "b"}');
+      IsRight := (Reply <> nil) and (Reply.Find('section') is TJSONObject);
+      if IsRight then
+      begin
+        Body := Server.Call('GET', Reply.Get('url', ''), '');
+        IsRight := (Pos('.s2.listen.wav', Reply.Get('url', '')) > 0) and
+          (Reply.Objects['section'].Get('start', 0.0) = 2.0) and
+          (Copy(Body, 1, 4) = 'RIFF') and (Length(Body) = 44 + 2 * 48000 * 4);
+      end;
+      Check(IsRight, 'studio: render of section b gives its cut of the' +
+        ' listening WAV (from 2 s, the last 2 s of the piece)');
+      // Newest request wins: with the lane busy, a session's older waiting
+      // render is dropped unless another session waits on it.
+      DebugJobId := Server.Submit('/api/debug/job', '{"lane": "compute",' +
+        ' "seconds": 30}');
+      OlderJobId := RenderJobId(Post('render', '{"session": "' + Id +
+        '", "version": 2}'));
+      Reply := Post('load', '{"text": ' + Quoted(StringReplace(csStudioScore,
+        '"tempo": 120', '"tempo": 100', [])) + '}');
+      ThirdId := '';
+      if SessionOf(Reply) <> nil then ThirdId := SessionOf(Reply).Get('id', '');
+      SharedJobId := RenderJobId(Post('render', '{"session": "' + ThirdId + '"}'));
+      NewerJobId := RenderJobId(Post('render', '{"session": "' + Id +
+        '", "version": 3}'));
+      IsRight := (DebugJobId > 0) and (OlderJobId > 0) and (NewerJobId > 0) and
+        (OlderJobId <> NewerJobId) and (SharedJobId = OlderJobId) and
+        (JobStateOf(OlderJobId) = 'queued');
+      Check(IsRight, 'studio: two sessions asking for one score share its task;' +
+        ' a newer render of the first leaves it waiting for the second');
+      Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
+      IsRight := (Reply <> nil) and Reply.Get('cached', false) and
+        Server.WaitJob(NewerJobId, 'cancelled', 5000) and
+        (JobStateOf(NewerJobId) = 'cancelled superseded');
+      Check(IsRight, 'studio: a newer render answered from the cache drops the' +
+        ' session''s render still waiting, marked superseded');
+      Post('text', '{"session": "' + ThirdId + '", "text": ' +
+        Quoted(csStudioScore) + '}');
+      Reply := Post('render', '{"session": "' + ThirdId + '"}');
+      IsRight := (Reply <> nil) and Reply.Get('cached', false) and
+        Server.WaitJob(OlderJobId, 'cancelled', 5000) and
+        (JobStateOf(OlderJobId) = 'cancelled superseded');
+      Server.Call('POST', '/api/jobs/' + IntToStr(DebugJobId) + '/cancel', '{}');
+      IsRight := IsRight and Server.WaitJob(DebugJobId, 'cancelled', 60000) and
+        (JobStateOf(DebugJobId) = 'cancelled');
+      Check(IsRight, 'studio: when its last waiting session leaves, the shared' +
+        ' render is dropped too; a task stopped with Stop is not superseded');
+      // Files left by a failed write and session.json files this server did not write.
+      SaveTextFile(SessionsDir + '/' + Id + '/versions/v0006.json', 'left over');
+      Reply := TypeTempo(130);
+      IsRight := (CurrentOf(Reply) = 6) and (Pos('"tempo": 130', FileBytes(
+        SessionsDir + '/' + Id + '/versions/v0006.json')) > 0);
+      Check(IsRight, 'studio: a version file session.json does not list is' +
+        ' replaced by the next version, not a lasting refusal');
+      PlantSession('20260101-000000-aaa1', 'not json');
+      PlantSession('20260101-000000-aaa2', '{"format": 1, "id":' +
+        ' "20260101-000000-aaa2", "created": "x", "preset": null, "title": "t",' +
+        ' "current": 9, "versions": [], "redo": [], "revision": 1}');
+      PlantSession('20260101-000000-aaa3', '{"format": 1, "id":' +
+        ' "20260101-000000-aaa3", "created": "x", "preset": null, "title": "t",' +
+        ' "current": 1, "versions": [{"number": 1e30, "parent": null,' +
+        ' "origin": "text", "label": "l", "created": "x", "starred": false}],' +
+        ' "redo": [], "revision": 1}');
+      ErrorCodes := Server.Refusal(csStudio + 'open',
+        '{"session": "20260101-000000-aaa1"}') + ', ' + Server.Refusal(csStudio +
+        'open', '{"session": "20260101-000000-aaa2"}') + ', ' + Server.Refusal(
+        csStudio + 'text', '{"session": "20260101-000000-aaa3", "text": ' +
+        Quoted(csStudioScore) + '}') + ', ' + Server.Refusal(csStudio + 'load',
+        '{"preset": "calm", "title": "' + StringOfChar('t', 121) + '"}');
+      Check(ErrorCodes = '500 session_unreadable, 500 session_unreadable, 500' +
+        ' session_unreadable, 400 title_invalid', 'studio: a session.json that' +
+        ' is not JSON, one whose current names no version and one with a version' +
+        ' number out of range are unreadable; a title of 121 characters is' +
+        ' refused: ' + ErrorCodes);
+    finally
+      FreeAndNil(Answer);
+      Server.Free;
+      SessionStore.Free;
+      Catalogue.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure MusicChecks(const ClientDir: string);
   const
     // Per MusicGenSessionFiles source: config.json and model.safetensors.
@@ -11656,6 +12052,7 @@ begin
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
     if ClientDir <> '' then SynthChecks(ClientDir);
+    if ClientDir <> '' then SynthStudioChecks(ClientDir);
     if ClientDir <> '' then FfmpegChecks(ClientDir);
     if ClientDir <> '' then VideoChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
