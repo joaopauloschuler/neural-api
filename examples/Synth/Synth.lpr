@@ -1,0 +1,632 @@
+(*
+Synth
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+*)
+
+// Synth: music from a JSON score file and named sound effects, as 16-bit WAV
+// files at 48 kHz, made on this computer without any model. Commands: render,
+// sound, instruments, effects, sounds, templates, template. With --json every
+// command answers one JSON object on stdout; problems come as
+// [{place, sentence}] and the exit code is not 0. README.md beside this file
+// lists the commands; SCORE-FORMAT.md is the score format, COOKBOOK.md examples.
+// Ported from the MIT-licensed schu-video-generator by the same authors.
+// Coded by Claude (AI).
+program Synth;
+
+{$mode objfpc}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes, SysUtils, StrUtils, Math, fpjson,
+  neuralthread, neuralsynthdsp, neuralsynththeory, neuralsynthinstruments, neuralsynthscore,
+  neuralsynthrender, neuralsynthsounds, neuralsynthcatalogue;
+
+const
+  csExitProblems = 1;
+  csExitCommandLine = 2;
+  csMaxThreads = 1024;
+  csValueFlags: array[0..8] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
+    '--intensity', '--templates', '--templates-dir');
+  csCommands: array[0..7] of string = ('render', 'sound', 'instruments', 'effects', 'sounds', 'templates',
+    'template', 'help');
+  // The options each command takes (csCommands' order; --json takes every command).
+  csCommandFlags: array[0..7] of string = ('--out --bars --threads --seed',
+    '--out --duration --pitch --intensity --seed', '', '', '', '--templates-dir', '--out --force --templates-dir', '');
+
+type
+  { A problem the program reports: Place (a flag, a setting, "score", "file") and the sentence. }
+  // Coded by Claude (AI).
+  ESynthCommandProblem = class(Exception)
+  public
+    Place: string;
+    ExitCode: integer;
+    constructor CreatePlace(const APlace, ASentence: string; AExitCode: integer = csExitProblems);
+  end;
+
+  { One run of the program: the command line read, the JSON answer being built, the progress shown. }
+  // Coded by Claude (AI).
+  TSynthCommandRunner = class
+  private
+    FCommand: string;
+    FPositional: TStringArray;
+    FValues: TStringList;
+    FIsJson, FIsForce: boolean;
+    FAnswer: TJSONObject;
+    FNextProgressTick: QWord;
+    function HasValue(const Flag: string): boolean;
+    function ValueOf(const Flag: string): string;
+    // The flag's value as a number in Low..High (Whole: a whole number); Default when absent.
+    function NumberOf(const Flag: string; Default, Low, High: Double; IsWhole: boolean): Double;
+    function TemplateDir: string;
+    // Writes Text to stdout unless the answer is JSON.
+    procedure Say(const Text: string);
+    // Refuses a file that exists unless --force.
+    procedure CheckOutFile(const FileName: string);
+    // Refuses an option the command does not take.
+    procedure CheckCommandFlags;
+    function OnRenderProgress(const Progress: TSynthRenderProgress): boolean;
+    procedure RunRender;
+    procedure RunSound;
+    procedure RunInstruments;
+    procedure RunEffects;
+    procedure RunSounds;
+    procedure RunTemplates;
+    procedure RunTemplate;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    // Reads ParamStr(1..); raises ESynthCommandProblem for a wrong command line.
+    procedure ReadCommandLine;
+    // Runs the command; returns the exit code (0: done).
+    function Run: integer;
+  end;
+
+constructor ESynthCommandProblem.CreatePlace(const APlace, ASentence: string; AExitCode: integer);
+begin
+  inherited Create(ASentence);
+  Place := APlace;
+  ExitCode := AExitCode;
+end;
+
+function StringsOf(const Items: array of string): TJSONArray;
+var
+  ItemPos: integer;
+begin
+  Result := TJSONArray.Create;
+  for ItemPos := 0 to High(Items) do Result.Add(Items[ItemPos]);
+end;
+
+procedure PrintUsage;
+begin
+  WriteLn('Synth: music from a JSON score file and sound effects by name, as 16-bit WAV at 48 kHz.');
+  WriteLn;
+  WriteLn('  Synth render SCORE.json [--out FILE.wav] [--bars 33-48|33|SECTION] [--threads N] [--seed N]');
+  WriteLn('  Synth sound NAME [--duration SECONDS] [--pitch SEMITONES] [--intensity 0..1] [--seed N] [--out FILE.wav]');
+  WriteLn('  Synth instruments [NAME]      every instrument with its settings (or one)');
+  WriteLn('  Synth effects                 the track effects with their fields');
+  WriteLn('  Synth sounds                  the sound effects with their settings');
+  WriteLn('  Synth templates               the score templates');
+  WriteLn('  Synth template NAME [--out FILE.json] [--force]   a template''s score (stdout without --out)');
+  WriteLn;
+  WriteLn('Every command takes --json: one JSON object on stdout, {"ok": true, ...} or');
+  WriteLn('{"ok": false, "problems": [{"place", "sentence"}]} with exit code 1 (2: a wrong command line).');
+  WriteLn('--threads: tracks rendered at once (default: this computer''s processors).');
+  WriteLn('--force: template --out overwrites a file that exists. render and sound overwrite their --out.');
+  WriteLn('--templates-dir DIR: the template folder (default: examples/Synth/templates found below the current');
+  WriteLn('folder or the program''s folder). The score format: examples/Synth/SCORE-FORMAT.md.');
+end;
+
+{ TSynthCommandRunner }
+
+constructor TSynthCommandRunner.Create;
+begin
+  inherited Create;
+  FValues := TStringList.Create;
+  FAnswer := TJSONObject.Create;
+end;
+
+destructor TSynthCommandRunner.Destroy;
+begin
+  FAnswer.Free;
+  FValues.Free;
+  inherited Destroy;
+end;
+
+procedure TSynthCommandRunner.ReadCommandLine;
+var
+  ArgPos: integer;
+  Arg, Flag, Value: string;
+  EqualPos: integer;
+begin
+  FPositional := nil;
+  // --json holds wherever it stands, also when an earlier argument is refused.
+  for ArgPos := 1 to ParamCount do
+    if ParamStr(ArgPos) = '--json' then FIsJson := True;
+  ArgPos := 1;
+  while ArgPos <= ParamCount do
+  begin
+    Arg := ParamStr(ArgPos);
+    Inc(ArgPos);
+    if Arg = '--json' then FIsJson := True
+    else if Arg = '--force' then FIsForce := True
+    else if (Arg = '--help') or (Arg = '-h') then FCommand := 'help'
+    else if Copy(Arg, 1, 2) = '--' then
+    begin
+      Flag := Arg;
+      Value := '';
+      EqualPos := Pos('=', Arg);
+      if EqualPos > 0 then
+      begin
+        Flag := Copy(Arg, 1, EqualPos - 1);
+        Value := Copy(Arg, EqualPos + 1, MaxInt);
+      end;
+      if not AnsiMatchStr(Flag, csValueFlags) then
+        raise ESynthCommandProblem.CreatePlace(Flag, 'unknown option' + SynthDidYouMean(Flag, csValueFlags) +
+          ' (Synth help lists the options)', csExitCommandLine);
+      if EqualPos = 0 then
+      begin
+        // A value never starts with "--" (a negative number has one "-"): that is the next option.
+        if (ArgPos > ParamCount) or (Copy(ParamStr(ArgPos), 1, 2) = '--') then
+          raise ESynthCommandProblem.CreatePlace(Flag, 'needs a value: ' + Flag + ' VALUE', csExitCommandLine);
+        Value := ParamStr(ArgPos);
+        Inc(ArgPos);
+      end;
+      if Flag = '--templates' then Flag := '--templates-dir';
+      FValues.Values[Flag] := Value;
+      if Value = '' then FValues.Add(Flag + '=');
+    end
+    else if FCommand = '' then FCommand := Arg
+    else
+    begin
+      SetLength(FPositional, Length(FPositional) + 1);
+      FPositional[High(FPositional)] := Arg;
+    end;
+  end;
+  if FCommand = '' then FCommand := 'help';
+  if not AnsiMatchStr(FCommand, csCommands) then
+    raise ESynthCommandProblem.CreatePlace('command', 'unknown command ' + SynthQuoted(FCommand) +
+      SynthDidYouMean(FCommand, csCommands) + ' (commands: ' + SynthJoinNames(csCommands) + ')', csExitCommandLine);
+  CheckCommandFlags;
+end;
+
+procedure TSynthCommandRunner.CheckCommandFlags;
+var
+  Allowed, AllowedText, Flag: string;
+  FlagPos: integer;
+begin
+  Allowed := csCommandFlags[AnsiIndexStr(FCommand, csCommands)];
+  if Allowed = '' then AllowedText := 'none but --json'
+  else AllowedText := StringReplace(Allowed, ' ', ', ', [rfReplaceAll]) + ', --json';
+  for FlagPos := -1 to FValues.Count - 1 do
+  begin
+    if FlagPos < 0 then
+    begin
+      if not FIsForce then Continue;
+      Flag := '--force';
+    end
+    else Flag := FValues.Names[FlagPos];
+    if Pos(' ' + Flag + ' ', ' ' + Allowed + ' ') = 0 then
+      raise ESynthCommandProblem.CreatePlace(Flag, FCommand + ' does not take ' + Flag + ' (its options: ' +
+        AllowedText + ')', csExitCommandLine);
+  end;
+end;
+function TSynthCommandRunner.HasValue(const Flag: string): boolean;
+begin
+  Result := FValues.IndexOfName(Flag) >= 0;
+end;
+
+function TSynthCommandRunner.ValueOf(const Flag: string): string;
+begin
+  Result := FValues.Values[Flag];
+end;
+
+function TSynthCommandRunner.NumberOf(const Flag: string; Default, Low, High: Double; IsWhole: boolean): Double;
+var
+  Kind: string;
+begin
+  if not HasValue(Flag) then Exit(Default);
+  if IsWhole then Kind := 'a whole number' else Kind := 'a number';
+  if not IsInfinite(Low) then Kind := Kind + ' from ' + SynthNumberText(Low) + ' to ' + SynthNumberText(High);
+  if not SynthReadNumber(ValueOf(Flag), Result) or IsInfinite(Result) or (IsWhole and (Frac(Result) <> 0)) or
+    (Result < Low) or (Result > High) then
+    raise ESynthCommandProblem.CreatePlace(Flag, 'expected ' + Kind + ', got ' + SynthQuoted(ValueOf(Flag)),
+      csExitCommandLine);
+end;
+
+function TSynthCommandRunner.TemplateDir: string;
+begin
+  if HasValue('--templates-dir') then
+  begin
+    Result := ExpandFileName(ValueOf('--templates-dir'));
+    if not DirectoryExists(Result) then
+      raise ESynthCommandProblem.CreatePlace('--templates-dir', 'there is no folder ' + SynthQuoted(Result),
+        csExitCommandLine);
+  end
+  else
+  begin
+    Result := SynthFindTemplateDir;
+    if Result = '' then
+      raise ESynthCommandProblem.CreatePlace('--templates-dir', SynthTemplateDirMissingText +
+        '; give the folder with --templates-dir DIR');
+  end;
+end;
+
+procedure TSynthCommandRunner.Say(const Text: string);
+begin
+  if not FIsJson then WriteLn(Text);
+end;
+
+procedure TSynthCommandRunner.CheckOutFile(const FileName: string);
+begin
+  if FileExists(FileName) and not FIsForce and (FCommand = 'template') then
+    raise ESynthCommandProblem.CreatePlace('--out', 'the file ' + SynthQuoted(FileName) +
+      ' exists; give --force to overwrite it');
+end;
+
+function TSynthCommandRunner.OnRenderProgress(const Progress: TSynthRenderProgress): boolean;
+var
+  Tick: QWord;
+begin
+  Result := True;
+  if FIsJson then Exit;
+  Tick := GetTickCount64;
+  if Tick < FNextProgressTick then Exit;
+  FNextProgressTick := Tick + 1000;
+  if Progress.TrackPos < Progress.TrackCount then
+    WriteLn(StdErr, Format('track %d of %d (%s), %d%% of the piece', [Progress.TrackPos + 1, Progress.TrackCount,
+      Progress.TrackName, Round(100 * Progress.Fraction)]))
+  else
+    WriteLn(StdErr, Format('finishing the piece, %d%%', [Round(100 * Progress.Fraction)]));
+end;
+
+function DecibelText(Value: Double): string;
+begin
+  if IsInfinite(Value) or IsNan(Value) then Result := '-inf'
+  else Result := FormatFloat('0.0', Value, SynthFormatSettings);
+end;
+
+function DecibelsOf(Linear: Double): Double;
+begin
+  if Linear <= 0 then Result := NegInfinity else Result := 20 * Log10(Linear);
+end;
+
+procedure TSynthCommandRunner.RunRender;
+var
+  ScoreFile, OutFile, BarsLabel: string;
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  StartTick: QWord;
+  RenderSeconds, Seconds: Double;
+  Warnings: TJSONArray;
+  WarningPos: integer;
+begin
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'render takes one score file: Synth render SCORE.json',
+      csExitCommandLine);
+  ScoreFile := FPositional[0];
+  Options := SynthDefaultRenderOptions;
+  Options.ThreadCount := Round(NumberOf('--threads', NeuralDefaultThreadCount, 1, csMaxThreads, True));
+  Score := SynthLoadScore(ScoreFile);
+  Score.Seed := Round(NumberOf('--seed', Score.Seed, 0, 2147483647, True));
+  BarsLabel := '';
+  if HasValue('--bars') then
+  begin
+    try
+      Options.Bars := SynthParseBarRange(ValueOf('--bars'), Score);
+    except
+      on E: ESynthRenderRefused do raise ESynthCommandProblem.CreatePlace('--bars', E.Message);
+    end;
+    Options.HasBars := True;
+    BarsLabel := IntToStr(Options.Bars.FirstBar + 1) + '-' + IntToStr(Options.Bars.EndBar);
+  end;
+  if HasValue('--out') then OutFile := ValueOf('--out')
+  else if BarsLabel <> '' then OutFile := ChangeFileExt(ExtractFileName(ScoreFile), '') + '-bars' + BarsLabel + '.wav'
+  else OutFile := ChangeFileExt(ExtractFileName(ScoreFile), '') + '.wav';
+  Options.OnProgress := @OnRenderProgress;
+  StartTick := GetTickCount64;
+  try
+    Render := SynthRenderScore(Score, Options);
+  except
+    on E: ESynthRenderRefused do raise ESynthCommandProblem.CreatePlace('score', E.Message);
+  end;
+  RenderSeconds := (GetTickCount64 - StartTick) / 1000;
+  SynthWriteRenderWav(OutFile, Render);
+  Seconds := Length(Render.Channels[0]) / csSynthRate;
+  FAnswer.Add('score', ScoreFile);
+  FAnswer.Add('title', Score.Title);
+  FAnswer.Add('file', OutFile);
+  FAnswer.Add('seconds', SynthNumberJSON(RoundTo(Seconds, -3)));
+  FAnswer.Add('samples', Length(Render.Channels[0]));
+  FAnswer.Add('channels', Length(Render.Channels));
+  FAnswer.Add('sample_rate', csSynthRate);
+  FAnswer.Add('loop', Score.Loop and not Options.HasBars);
+  if BarsLabel <> '' then FAnswer.Add('bars', BarsLabel) else FAnswer.Add('bars', TJSONNull.Create);
+  FAnswer.Add('seed', Score.Seed);
+  FAnswer.Add('loudness_lufs', SynthNumberJSON(RoundTo(Render.Loudness, -2)));
+  FAnswer.Add('peak_dbfs', SynthNumberJSON(RoundTo(DecibelsOf(Render.Peak), -2)));
+  FAnswer.Add('threads', Options.ThreadCount);
+  FAnswer.Add('render_seconds', SynthNumberJSON(RoundTo(RenderSeconds, -2)));
+  Warnings := TJSONArray.Create;
+  for WarningPos := 0 to High(Render.Warnings) do Warnings.Add(Render.Warnings[WarningPos]);
+  FAnswer.Add('warnings', Warnings);
+  Say(Format('Wrote %s: %s s, %d channels, 48 kHz; loudness %s LUFS, peak %s dBFS; made in %s s on %d threads.',
+    [OutFile, FormatFloat('0.0', Seconds, SynthFormatSettings), Length(Render.Channels),
+    DecibelText(Render.Loudness), DecibelText(DecibelsOf(Render.Peak)),
+    FormatFloat('0.0', RenderSeconds, SynthFormatSettings), Options.ThreadCount]));
+  for WarningPos := 0 to High(Render.Warnings) do Say('Warning: ' + Render.Warnings[WarningPos]);
+end;
+
+procedure TSynthCommandRunner.RunSound;
+var
+  Name, OutFile, Place, Sentence: string;
+  Sound: TSynthSound;
+  Duration, Pitch, Intensity: Double;
+  Seed: Int64;
+  Fft: TSynthFFT;
+  Channels: TSynthChannels;
+  SamplePos: integer;
+  Peak: Double;
+begin
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'sound takes one sound name: Synth sound NAME (Synth sounds lists them)',
+      csExitCommandLine);
+  Name := FPositional[0];
+  if SynthSoundIndex(Name) < 0 then
+    raise ESynthCommandProblem.CreatePlace('sound', SynthUnknownSoundMessage(Name));
+  Sound := SynthSoundNamed(Name);
+  Duration := NumberOf('--duration', Sound.Duration, -Infinity, Infinity, False);
+  Pitch := NumberOf('--pitch', csSynthSoundPitchDefault, -Infinity, Infinity, False);
+  Intensity := NumberOf('--intensity', csSynthSoundIntensityDefault, -Infinity, Infinity, False);
+  Seed := Round(NumberOf('--seed', csSynthSoundSeedDefault, -Infinity, Infinity, True));
+  if SynthSoundProblem(Name, Duration, Pitch, Intensity, Seed, Place, Sentence) then
+    raise ESynthCommandProblem.CreatePlace('--' + Place, Sentence);
+  if HasValue('--out') then OutFile := ValueOf('--out') else OutFile := Name + '.wav';
+  Fft := Default(TSynthFFT);
+  try
+    Channels := SynthRenderSound(Fft, Name, Duration, Pitch, Intensity, Seed);
+  finally
+    SynthFFTRelease(Fft);
+  end;
+  SynthWriteWavFile(OutFile, Channels);
+  Peak := 0;
+  for SamplePos := 0 to High(Channels[0]) do Peak := Max(Peak, Abs(Channels[0][SamplePos]));
+  FAnswer.Add('sound', Name);
+  FAnswer.Add('file', OutFile);
+  FAnswer.Add('seconds', SynthNumberJSON(RoundTo(Length(Channels[0]) / csSynthRate, -3)));
+  FAnswer.Add('samples', Length(Channels[0]));
+  FAnswer.Add('channels', Length(Channels));
+  FAnswer.Add('sample_rate', csSynthRate);
+  FAnswer.Add('duration', SynthNumberJSON(Duration));
+  FAnswer.Add('pitch', SynthNumberJSON(Pitch));
+  FAnswer.Add('intensity', SynthNumberJSON(Intensity));
+  FAnswer.Add('seed', Seed);
+  FAnswer.Add('peak_dbfs', SynthNumberJSON(RoundTo(DecibelsOf(Peak), -2)));
+  Say(Format('Wrote %s: %s, %s s (pitch %s, intensity %s, seed %d), one channel, 48 kHz; peak %s dBFS.',
+    [OutFile, Name, SynthNumberText(Duration), SynthNumberText(Pitch), SynthNumberText(Intensity), Seed,
+    DecibelText(DecibelsOf(Peak))]));
+end;
+
+procedure TSynthCommandRunner.RunInstruments;
+var
+  InstrumentPos, LinePos: integer;
+  Instrument: TSynthInstrument;
+  Lines: TStringArray;
+  Kind: string;
+begin
+  if Length(FPositional) > 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'instruments takes at most one instrument name', csExitCommandLine);
+  if Length(FPositional) = 1 then
+  begin
+    Instrument := SynthFindInstrument(FPositional[0]);
+    if Instrument = nil then
+      raise ESynthCommandProblem.CreatePlace('instrument', 'unknown instrument ' + SynthQuoted(FPositional[0]) +
+        SynthDidYouMean(FPositional[0], SynthInstrumentNames) + ' (instruments: ' +
+        SynthJoinNames(SynthInstrumentNames) + ')');
+    FAnswer.Add('instrument', SynthInstrumentJSON(Instrument));
+  end
+  else
+    FAnswer.Add('instruments', SynthInstrumentsJSON);
+  for InstrumentPos := 0 to SynthInstrumentCount - 1 do
+  begin
+    Instrument := SynthInstrumentAt(InstrumentPos);
+    if (Length(FPositional) = 1) and (Instrument.Name <> FPositional[0]) then Continue;
+    Kind := csSynthKindNames[Instrument.Kind] + ', ' + Instrument.Group;
+    if Instrument.RangeLow <> '' then Kind := Kind + ', ' + Instrument.RangeLow + ' to ' + Instrument.RangeHigh;
+    if Assigned(Instrument.SlurCheck) then Kind := Kind + ', can slur';
+    Say(Instrument.Name + ' (' + Kind + '): ' + Instrument.Words);
+    Lines := SynthSettingLines(Instrument);
+    for LinePos := 0 to High(Lines) do Say(Lines[LinePos]);
+  end;
+end;
+
+procedure TSynthCommandRunner.RunEffects;
+var
+  EffectPos, FieldPos: integer;
+  Effect: TSynthEffect;
+  Line: string;
+begin
+  FAnswer.Add('effects', SynthEffectsJSON);
+  for EffectPos := 0 to SynthEffectCount - 1 do
+  begin
+    Effect := SynthEffectAt(EffectPos);
+    Say(Effect.Name + ': ' + Effect.Words + ' Example: ' + Effect.Example);
+    for FieldPos := 0 to High(Effect.Fields) do
+    begin
+      Line := '  ' + Effect.Fields[FieldPos].Name + ': ';
+      case Effect.Fields[FieldPos].DefaultKind of
+        sfdNone: Line := Line + 'required';
+        sfdNumber, sfdWhole: Line := Line + 'default ' + SynthNumberText(Effect.Fields[FieldPos].DefaultNumber);
+        sfdBoolean: Line := Line + 'default ' + BoolToStr(Effect.Fields[FieldPos].DefaultBoolean, 'true', 'false');
+        sfdText: Line := Line + 'default ' + SynthQuoted(Effect.Fields[FieldPos].DefaultText);
+      end;
+      if Effect.Fields[FieldPos].HasRange then
+        Line := Line + ', ' + SynthNumberText(Effect.Fields[FieldPos].Low) + ' to ' +
+          SynthNumberText(Effect.Fields[FieldPos].High);
+      Say(Line + '; ' + Effect.Fields[FieldPos].Words);
+    end;
+  end;
+end;
+
+procedure TSynthCommandRunner.RunSounds;
+var
+  SoundPos: integer;
+  Sound: TSynthSound;
+begin
+  FAnswer.Add('sounds', SynthSoundsJSON);
+  Say(Format('Every sound takes --duration (seconds, its own range), --pitch (%s to %s semitones, default %s),',
+    [SynthNumberText(csSynthSoundPitchLow), SynthNumberText(csSynthSoundPitchHigh),
+    SynthNumberText(csSynthSoundPitchDefault)]));
+  Say(Format('--intensity (%s to %s, default %s) and --seed (0 to %d, default %d).',
+    [SynthNumberText(csSynthSoundIntensityLow), SynthNumberText(csSynthSoundIntensityHigh),
+    SynthNumberText(csSynthSoundIntensityDefault), csSynthSoundSeedHigh, csSynthSoundSeedDefault]));
+  for SoundPos := 0 to SynthSoundCount - 1 do
+  begin
+    Sound := SynthSoundAt(SoundPos);
+    Say(Format('%s (%s s; %s to %s s): %s Use: %s', [Sound.Name, SynthNumberText(Sound.Duration),
+      SynthNumberText(Sound.DurationLow), SynthNumberText(Sound.DurationHigh), Sound.Description, Sound.Use]));
+  end;
+end;
+
+procedure TSynthCommandRunner.RunTemplates;
+var
+  Dir: string;
+  Templates: TJSONArray;
+  TemplatePos: integer;
+  Item: TJSONObject;
+begin
+  Dir := TemplateDir;
+  Templates := SynthTemplatesJSON(Dir);
+  FAnswer.Add('folder', Dir);
+  FAnswer.Add('templates', Templates);
+  for TemplatePos := 0 to Templates.Count - 1 do
+  begin
+    Item := Templates.Objects[TemplatePos];
+    if Item.Find('problems') <> nil then
+      Say(Item.Get('name', '') + ': the template does not read: ' + Item.Arrays['problems'].AsJSON)
+    else
+      Say(Format('%s: %s - %s, %s BPM, %s, %d bars, %s s, %s. %s', [Item.Get('name', ''), Item.Get('title', ''),
+        Item.Get('key', ''), Item.Elements['tempo'].AsString, Item.Get('time', ''), Item.Get('bars', 0),
+        Item.Elements['seconds'].AsString, BoolToStr(Item.Get('loop', True), 'loop', 'one-shot'),
+        Item.Get('description', '')]));
+  end;
+end;
+
+procedure TSynthCommandRunner.RunTemplate;
+var
+  Dir, Text, OutFile: string;
+begin
+  if Length(FPositional) <> 1 then
+    raise ESynthCommandProblem.CreatePlace('command', 'template takes one template name: Synth template NAME ' +
+      '(Synth templates lists them)', csExitCommandLine);
+  Dir := TemplateDir;
+  try
+    Text := SynthTemplateText(Dir, FPositional[0]);
+  except
+    on E: ESynthTemplateRefused do raise ESynthCommandProblem.CreatePlace('template', E.Message);
+  end;
+  FAnswer.Add('name', FPositional[0]);
+  if not HasValue('--out') then
+  begin
+    if FIsJson then FAnswer.Add('text', Text) else Write(Text);
+    Exit;
+  end;
+  OutFile := ValueOf('--out');
+  CheckOutFile(OutFile);
+  SynthWriteTextFile(OutFile, Text);
+  FAnswer.Add('file', OutFile);
+  Say('Wrote ' + OutFile + ' (the template ' + FPositional[0] + ').');
+end;
+
+function TSynthCommandRunner.Run: integer;
+var
+  Problems: TJSONArray;
+  ProblemPos, RunExitCode: integer;
+  Origin: string;
+
+  procedure Refuse(const Place, Sentence: string; AExitCode: integer);
+  begin
+    Problems.Add(SynthProblemJSON(Place, Sentence));
+    if not FIsJson then WriteLn(StdErr, Place + ': ' + Sentence);
+    RunExitCode := AExitCode;
+  end;
+
+begin
+  RunExitCode := 0;
+  Problems := TJSONArray.Create;
+  try
+    try
+      ReadCommandLine;
+      FAnswer.Add('command', FCommand);
+      if FCommand = 'help' then
+      begin
+        if FIsJson then FAnswer.Add('commands', StringsOf(csCommands)) else PrintUsage;
+      end
+      else if FCommand = 'render' then RunRender
+      else if FCommand = 'sound' then RunSound
+      else if FCommand = 'instruments' then RunInstruments
+      else if FCommand = 'effects' then RunEffects
+      else if FCommand = 'sounds' then RunSounds
+      else if FCommand = 'templates' then RunTemplates
+      else if FCommand = 'template' then RunTemplate;
+    except
+      on E: ESynthScoreProblems do
+      begin
+        FreeAndNil(Problems);
+        Problems := SynthProblemsJSON(E);
+        Origin := '';
+        if Length(FPositional) > 0 then Origin := FPositional[0];
+        if not FIsJson then
+        begin
+          WriteLn(StdErr, Origin, ': ', Problems.Count, ' problem(s) in the score:');
+          for ProblemPos := 0 to Problems.Count - 1 do
+            WriteLn(StdErr, '  ', Problems.Objects[ProblemPos].Get('place', ''), ': ',
+              Problems.Objects[ProblemPos].Get('sentence', ''));
+        end;
+        RunExitCode := csExitProblems;
+      end;
+      on E: ESynthCommandProblem do Refuse(E.Place, E.Message, E.ExitCode);
+      on E: ESynthSoundRefused do Refuse('sound', E.Message, csExitProblems);
+      on E: ESynthTemplateRefused do Refuse('template', E.Message, csExitProblems);
+      on E: EFCreateError do Refuse('--out', 'the file cannot be written (' + E.Message + ')', csExitProblems);
+      on E: Exception do Refuse('program', E.Message, csExitProblems);
+    end;
+    if FCommand = '' then FAnswer.Add('command', TJSONNull.Create)
+    else if FAnswer.Find('command') = nil then FAnswer.Add('command', FCommand);
+    Result := RunExitCode;
+    FAnswer.Add('ok', Result = 0);
+    if Result <> 0 then
+    begin
+      FAnswer.Add('problems', Problems);
+      Problems := nil;
+    end;
+    if FIsJson then WriteLn(FAnswer.FormatJSON);
+  finally
+    Problems.Free;
+  end;
+end;
+
+var
+  Runner: TSynthCommandRunner;
+begin
+  Runner := TSynthCommandRunner.Create;
+  try
+    ExitCode := Runner.Run;
+  finally
+    Runner.Free;
+  end;
+end.

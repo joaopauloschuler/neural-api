@@ -46,7 +46,7 @@ uses
   {$IFDEF UNIX}{$IFNDEF Debug}cmem,{$ENDIF} cthreads, BaseUnix,{$ENDIF}
   Classes, SysUtils, neuralhfhub, neuralchathttp, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuiimage, uwebuisettings, uwebuiaddedmodels,
   uwebuiuploads, uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuiselftest;
 
@@ -208,6 +208,7 @@ begin
   Handler.AddFeature(TWebUIOutputsFeature.Create(OutputStore));
   Handler.AddFeature(TWebUISpeechFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIMusicFeature.Create(Catalogue, OutputStore));
+  Handler.AddFeature(TWebUISynthFeature.Create(OutputStore));
   Handler.AddFeature(TWebUIImageFeature.Create(Catalogue, OutputStore));
   Handler.AddFeature(TWebUIUploadsFeature.Create(UploadStore, VideoProber));
   Handler.AddFeature(TWebUIUpscaleFeature.Create(Catalogue, OutputStore,

@@ -96,6 +96,12 @@ JobId := Handler.JobSystem.Submit(TMusicJob.Create('music', 'Music · ' + Prompt
   Handler.Options.TestStepDelayMs));
 ```
 
+**A job that makes a file with no model** (Synth): subclass `TWebUIOutputJob`,
+the base of `TWebUIGenerateJob`, and supply `WriteOutput(FileName, Info)`;
+its route subclasses `TWebUIOutputFeature` and supplies `AcceptRequest`
+(true with the job, else the refusal and optional `Details`, extra fields of
+the error object such as `problems`).
+
 **Any other job**: subclass `TWebUIJob` (`server/uwebuijobs.pas`), override
 `Execute`, report with `ReportProgress` and stop at `CheckCancelled`.
 
@@ -270,8 +276,14 @@ any other, so the next request prefills from a clean cache. Jobs and loaded chec
 copies of what they need (catalogue, slot, `TChatOptions`), never the feature,
 so the feature may be freed before the job system.
 
-**Generation jobs (`server/uwebuioutputs.pas`)**: a job that
-makes one output file subclasses `TWebUIGenerateJob` and supplies the loader
+**Generation jobs (`server/uwebuioutputs.pas`)**: `TWebUIOutputJob` makes
+one output file: its `Execute` sets `result.stage` to `generating`, allocates
+the output id, calls `WriteOutput` with the temporary file name, publishes the
+file with its sidecar (no `checkpoint` when `OutputCheckpointId` is empty) and
+puts it in `result.output`; it owns the settings, the info, the companions,
+`ReportStep` and the failure rules. A job that
+makes one output file with a model subclasses `TWebUIGenerateJob` (a
+`TWebUIOutputJob`) and supplies the loader
 and the generate step; the base class does the rest in `Execute`: it calls
 `BeginCheckpointLoad` (phases `Loading <name>`, the loader's phases,
 `Loaded <name>`) with the engine settings in force when the job started and
@@ -316,8 +328,9 @@ end;
 
 ```
 
-The POST route of such a job subclasses `TWebUIGenerateFeature`
-(`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
+The POST route of such a job subclasses `TWebUIGenerateFeature` (a
+`TWebUIOutputFeature`, which parses the body, answers a refusal and submits
+the job) (`uwebuioutputs`): its constructor names the endpoint, `CheckRequest` checks
 the body on the HTTP thread (true with the entry and the settings, else the
 status, `error.code` and sentence), `CreateJob` builds the job (which owns the
 settings); the base class parses the body, sends the refusal or submits the
@@ -346,6 +359,19 @@ so the ETA counts steps only.
 per-step event. `Generate` may raise `EWebUIOutputError` with a sentence for
 the user; it is shown as is. `CheckpointLoadFailureText(Name, Reason)`
 (`uwebuicheckpoints`) is the shared sentence for a loader that fails.
+
+**Synth (`server/uwebuisynth.pas`)**: `TWebUISynthFeature` (a
+`TWebUIOutputFeature`) serves `POST /api/synth`, `GET /api/synth/catalogue`
+and `GET /api/synth/templates/<name>`. `AcceptRequest` reads the score on the
+HTTP thread (`SynthReadScore`; `ESynthScoreProblems.Places` gives each
+problem's place) and refuses it with `Details` `{"problems": [...]}`
+(`SynthProblemsJSON` of `neural/neuralsynthcatalogue.pas`, shared with the
+program `examples/Synth`). `TWebUISynthJob` (a `TWebUIOutputJob`: no model,
+no slot) renders on the compute lane with `NeuralDefaultThreadCount` threads;
+the renderer's `OnProgress` reports the step and returns `not
+CancelRequested`, so Stop ends the render. The templates are the files of
+`examples/Synth/templates` (`SynthFindTemplateDir`), the same the program and
+the tests read.
 
 **Speak (`server/uwebuispeech.pas`)**: `TWebUISpeechFeature` (a
 `TWebUIGenerateFeature`) serves `POST /api/speech`; `CheckSpeechRequest` holds the checks. `TWebUISpeechJob`

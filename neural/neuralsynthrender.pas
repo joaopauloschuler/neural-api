@@ -1730,15 +1730,15 @@ begin
       if SectionPos > 0 then Names := Names + ', ';
       Names := Names + Score.Sections[SectionPos].Name;
     end;
-    raise ESynthRenderRefused.Create('bars: write a range of bars like 33-48, one bar like 33, or a section''s name (' +
+    raise ESynthRenderRefused.Create('write a range of bars like 33-48, one bar like 33, or a section''s name (' +
       Names + '); got ''' + Text + '''');
   end;
   FirstBar := StrToInt(FirstText);
   LastBar := StrToInt(LastText);
   Bars := SynthScoreBars(Score);
   if not ((1 <= FirstBar) and (FirstBar <= LastBar) and (LastBar <= Bars)) then
-    raise ESynthRenderRefused.Create(Format('bars %s: the score has bars 1 to %d; give FIRST-LAST with 1 <= FIRST <= LAST <= %d',
-      [Text, Bars, Bars]));
+    raise ESynthRenderRefused.Create(Format('''%s'' is not in the score, which has bars 1 to %d; give FIRST-LAST with ' +
+      '1 <= FIRST <= LAST <= %d', [Text, Bars, Bars]));
   Result.FirstBar := FirstBar - 1;
   Result.EndBar := LastBar;
 end;
@@ -2017,26 +2017,8 @@ begin
 end;
 
 procedure SynthWriteRenderWav(const FileName: string; const Render: TSynthRender);
-var
-  PartName: string;
 begin
-  PartName := FileName + '.part';
-  try
-    SynthWriteWav(PartName, Render.Channels);
-  except
-    if FileExists(PartName) then DeleteFile(PartName);
-    raise;
-  end;
-  // RenameFile replaces the target on Unix; on Windows it must be deleted first.
-  {$IFDEF WINDOWS}
-  if FileExists(FileName) and not DeleteFile(FileName) then
-  begin
-    DeleteFile(PartName);
-    raise Exception.Create('Cannot replace ' + FileName + '.');
-  end;
-  {$ENDIF}
-  if not RenameFile(PartName, FileName) then
-    raise Exception.Create('Cannot rename ' + PartName + ' to ' + FileName + '; the sound is kept in ' + PartName + '.');
+  SynthWriteWavFile(FileName, Render.Channels);
 end;
 
 end.

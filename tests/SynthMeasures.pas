@@ -68,6 +68,9 @@ function SynthRangeCheck(const Actual, Reference: TSynthMeasures; Range, Margins
   Widening: Double; Allowance: TJSONObject = nil): TSynthRangeResult;
 // The path of tests/fixtures/synth/Relative (run from the repo root or from tests/); raises when missing.
 function SynthFixturePath(const Relative: string): string;
+{ A score file of scores/manifest.json: "beds/<name>.json" is the template examples/Synth/templates/<name>.json
+  (the product's copy, the only one), any other "<group>/<name>.json" is under tests/fixtures/synth/scores. }
+function SynthScorePath(const ManifestFile: string): string;
 // tests/fixtures/synth/Relative parsed; the caller frees it.
 function SynthFixtureJson(const Relative: string): TJSONData;
 // A fixture's array of numbers.
@@ -88,6 +91,22 @@ begin
     Result := 'tests' + DirectorySeparator + Result;
   if not FileExists(Result) then
     raise Exception.Create('Fixture not found: synth/' + Relative + ' (run tools/synth_fixture.py).');
+end;
+
+function SynthScorePath(const ManifestFile: string): string;
+const
+  csBedsPrefix = 'beds/';
+var
+  TemplateFile: string;
+begin
+  if Copy(ManifestFile, 1, Length(csBedsPrefix)) <> csBedsPrefix then
+    Exit(SynthFixturePath('scores' + DirectorySeparator + ManifestFile));
+  TemplateFile := 'examples' + DirectorySeparator + 'Synth' + DirectorySeparator + 'templates' + DirectorySeparator +
+    Copy(ManifestFile, Length(csBedsPrefix) + 1, MaxInt);
+  Result := TemplateFile;
+  if not FileExists(Result) then Result := '..' + DirectorySeparator + TemplateFile;
+  if not FileExists(Result) then
+    raise Exception.Create('Template not found: ' + TemplateFile + ' (run from the repo root or from tests/).');
 end;
 
 function SynthFixtureJson(const Relative: string): TJSONData;

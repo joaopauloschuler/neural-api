@@ -81,7 +81,8 @@ type
   end;
 
   { A setting: its default, range and what it changes. Choices: names for the
-    whole numbers from 0; ReadValue: a reader for its own notation (nil: a number). }
+    whole numbers from 0; ReadValue: a reader for its own notation (nil: a number);
+    IsDigitsText: its value is digits kept as text (the drawbars), also in a mark. }
   // Coded by Claude (AI).
   TSynthSetting = record
     Name: string;
@@ -89,6 +90,7 @@ type
     Words: string;
     Choices: TStringArray;
     ReadValue: TSynthSettingReader;
+    IsDigitsText: boolean;
   end;
 
   { An instrument of the table. Level: amplitude of a normal hit at volume 0;
@@ -439,10 +441,10 @@ begin
   SynthAddSetting(Instrument, 'sub_width', 0.0, 0.0, 1.0, '0: the sub is the same wave on both sides (centred, solid in mono); ' +
     '1: its own phases on each side (wider, thinner in mono; how scores rendered before Step 186)', []);
   SynthAddSetting(Instrument, 'attack', 0.08, 0.005, 2.0, 'seconds to fade in a note played in steps ' +
-    '(play: chords cross-fades instead, see fade)', []);
+    '("play": "chords" cross-fades instead, see fade)', []);
   SynthAddSetting(Instrument, 'release', 0.4, 0.02, 3.0, 'seconds to fade out after a note played in steps', []);
   SynthAddSetting(Instrument, 'detune', Detune, 2.0, 80.0, 'spread of each harmonic in cents: more is wider, more chorused', []);
-  SynthAddSetting(Instrument, 'fade', Fade, 0.05, 4.0, 'play: chords: seconds of the cross-fade from one chord to the next', []);
+  SynthAddSetting(Instrument, 'fade', Fade, 0.05, 4.0, 'with "play": "chords": seconds of the cross-fade from one chord to the next', []);
 end;
 
 function AddDrum(const Name, Words: string; Level: Double; const Group: string): TSynthInstrument;
@@ -1158,7 +1160,7 @@ begin
   SynthAddSetting(Instrument, 'mute', 0.0, 0.0, 1.0, csMuteWords, []);
   SynthAddSetting(Instrument, 'players', 1.0, 1.0, 6.0, csPlayersWords, []);
   SynthAddSetting(Instrument, 'detune', 6.0, 0.0, 25.0, csSectionDetuneWords, []);
-  Instrument := AddOrchestral('horn', 'a horn (French horn): round, warm and distant, darker than the trumpet; `players: 4` ' +
+  Instrument := AddOrchestral('horn', 'a horn (French horn): round, warm and distant, darker than the trumpet; `"players": 4` ' +
     'is the film-score horn section', 0.113, 3, 'B1', 'F5', 'brass', @HornNote, @BrassRespond, @SlursAlways);
   AddBrassSettings(Instrument, 0.09, 0.4, 0.0, 0.18);
   SynthAddSetting(Instrument, 'mute', 0.0, 0.0, 1.0, csMuteWords, []);
@@ -1180,6 +1182,7 @@ begin
     '1 1/3'' 1'', each 0 (off) to 8 (full; a step down halves the power), in quotes: "00 8400 000"; they replace the ' +
     'registration''s bars, the pipes stay its kind (0: the registration''s own)', []);
   Instrument.Settings[High(Instrument.Settings)].ReadValue := @SynthReadDrawbars;
+  Instrument.Settings[High(Instrument.Settings)].IsDigitsText := True;
   SynthAddSetting(Instrument, 'tone', 7000.0, 500.0, 12000.0, csToneWords, []);
   SynthAddSetting(Instrument, 'detune', 0.0, 0.0, 15.0, 'cents the ranks are out of tune with each other (about a third of ' +
     'it): a chord shimmers slowly, a held note''s tone drifts (0: every rank in tune, the tone stands still); with `chorus` ' +
@@ -1193,22 +1196,22 @@ begin
   SynthAddSetting(Instrument, 'click', 0.0, 0.0, 1.0, 'level of a key click when a key goes down and up (0 none)', []);
   SynthAddSetting(Instrument, 'ring', 0.09, 0.02, 2.0, 'seconds of the release after its held steps', []);
 
-  Instrument := AddOrchestral('violins', 'a violin section (`players: 1`: a solo violin): bowed, with the body of the ' +
+  Instrument := AddOrchestral('violins', 'a violin section (`"players": 1`: a solo violin): bowed, with the body of the ' +
     'instrument in the tone; `stroke` picks sustain, spiccato, tremolo or pizzicato', 0.115, 4, 'G3', 'C7', 'strings',
     @ViolinsNote, @StringRespond, @SlursBowed);
   AddStringSettings(Instrument, 6.0);
   Instrument := AddOrchestral('violas', 'a viola section: the darker, slightly nasal middle voice of the strings; strokes as ' +
     'for the violins', 0.115, 3, 'C3', 'E6', 'strings', @ViolasNote, @StringRespond, @SlursBowed);
   AddStringSettings(Instrument, 5.0);
-  Instrument := AddOrchestral('cellos', 'a cello section: warm tenor and bass lines, low ostinatos (`stroke: spiccato`); ' +
+  Instrument := AddOrchestral('cellos', 'a cello section: warm tenor and bass lines, low ostinatos (`"stroke": "spiccato"`); ' +
     'strokes as for the violins', 0.115, 2, 'C2', 'A5', 'strings', @CellosNote, @StringRespond, @SlursBowed);
   AddStringSettings(Instrument, 4.0);
-  Instrument := AddOrchestral('double_basses', 'a double bass section: the floor of the strings; bowed, or `stroke: ' +
-    'pizzicato` for a plucked bass line', 0.115, 1, 'C1', 'G4', 'strings', @DoubleBassesNote, @StringRespond, @SlursBowed);
+  Instrument := AddOrchestral('double_basses', 'a double bass section: the floor of the strings; bowed, or `"stroke": ' +
+    '"pizzicato"` for a plucked bass line', 0.115, 1, 'C1', 'G4', 'strings', @DoubleBassesNote, @StringRespond, @SlursBowed);
   AddStringSettings(Instrument, 3.0);
 
   Instrument := AddOrchestral('timpani', 'timpani (kettledrums), played by note name ("D2 . . A2"): a drum with a pitch, its ' +
-    'overtones a fifth, an octave and a tenth above the note; `stroke: roll` for a roll', 0.22, 2, 'D2', 'A3', 'percussion',
+    'overtones a fifth, an octave and a tenth above the note; `"stroke": "roll"` for a roll', 0.22, 2, 'D2', 'A3', 'percussion',
     @TimpaniNote, @StruckRespond, nil);
   AddRoll(Instrument, 11.0, 5.0, 22.0);
   SynthAddSetting(Instrument, 'mallet', 0.4, 0.0, 1.0, csMalletWords + ': 0.15 soft felt (round, for rolls), 0.4 medium, 0.8 ' +
@@ -1258,8 +1261,8 @@ begin
   SynthAddSetting(Instrument, 'players', 1.0, 1.0, 8.0, csDrumPlayersWords, []);
   SynthAddSetting(Instrument, 'apart', 0.015, 0.0, 0.08, csApartWords, []);
   AddTouch(Instrument);
-  Instrument := AddStruck('snare_drum', 'an orchestral snare drum: a short head and the rattle of the snare wires; `stroke: ' +
-    'roll` for a roll, `players` for a line of field drums', 0.22, @SnareDrumHit);
+  Instrument := AddStruck('snare_drum', 'an orchestral snare drum: a short head and the rattle of the snare wires; `"stroke": ' +
+    '"roll"` for a roll, `players` for a line of field drums', 0.22, @SnareDrumHit);
   AddRoll(Instrument, 26.0, 10.0, 40.0);
   SynthAddSetting(Instrument, 'pitch', 185.0, 130.0, 280.0, 'the head''s lowest note in Hz', []);
   SynthAddSetting(Instrument, 'mallet', 0.7, 0.0, 1.0, csMalletWords, []);
@@ -1269,7 +1272,7 @@ begin
   SynthAddSetting(Instrument, 'apart', 0.012, 0.0, 0.08, csApartWords, []);
   AddTouch(Instrument);
   Instrument := AddStruck('cymbal', 'a suspended cymbal: a blow that rings for seconds (a crash with a soft start), or ' +
-    '`stroke: swell`, the mallet roll that grows into a hit (stereo)', 0.065, @CymbalHit);
+    '`"stroke": "swell"`, the mallet roll that grows into a hit (stereo)', 0.065, @CymbalHit);
   AddSwell(Instrument, 14.0);
   SynthAddSetting(Instrument, 'pitch', 1.0, 0.6, 1.6, 'the size: under 1 a larger, lower cymbal, over 1 a smaller, higher one', []);
   SynthAddSetting(Instrument, 'mallet', 0.5, 0.0, 1.0, csMalletWords + ': 0.2 soft yarn (a wash), 0.5 a medium mallet, 1 a ' +
@@ -1277,7 +1280,7 @@ begin
   SynthAddSetting(Instrument, 'decay', 1.0, 0.2, 2.0, 'how long it rings, times its natural time', []);
   AddTouch(Instrument);
   Instrument := AddStruck('tam_tam', 'a tam-tam (a large flat gong): a dark blow whose highs arrive a second later and a very ' +
-    'long tail; `stroke: swell` grows into one (stereo)', 0.1, @TamTamHit);
+    'long tail; `"stroke": "swell"` grows into one (stereo)', 0.1, @TamTamHit);
   AddSwell(Instrument, 9.0);
   SynthAddSetting(Instrument, 'pitch', 1.0, 0.6, 1.8, 'the size: under 1 a larger, lower gong, over 1 a smaller one', []);
   SynthAddSetting(Instrument, 'mallet', 0.3, 0.0, 1.0, csMalletWords, []);
@@ -1288,7 +1291,7 @@ begin
 
   Instrument := AddOrchestral('choir', 'a choir holding a vowel or singing syllables (no words): `vowel` picks ' +
     SynthJoinNames(csSynthVowels) + '; `syllable` a consonant into a vowel or two vowels (la, na, ma, da, mm-ah, ah-oh ...; ' +
-    'also per note: [la]); `voices` who sings (' + SynthJoinNames(csSynthVoices) + '); `soloist: true` one solo voice; ' +
+    'also per note: [la]); `voices` who sings (' + SynthJoinNames(csSynthVoices) + '); `"soloist": true` one solo voice; ' +
     '`whisper` breath instead of tone; hold chords with "* | - | - | -" in a hall', 0.125, 3, 'E2', 'C6', 'choir',
     @ChoirNote, @ChoirRespond, @SlursAlways);
   SynthAddSetting(Instrument, 'vowel', 0.0, 0.0, High(csSynthVowels), 'the vowel held: ooh (dark, round), aah (open, full), eeh ' +
@@ -1308,8 +1311,8 @@ begin
   SynthAddSetting(Instrument, 'breath', 1.0, 0.0, 4.0, 'level of the breath in the voices (1 natural, 0 none, 3 airy)', []);
   SynthAddSetting(Instrument, 'detune', 10.0, 0.0, 30.0, 'cents the singers of a section are apart', []);
   SynthAddSetting(Instrument, 'morph', 0.0, 0.0, High(csSynthMorphs), 'the vowel a held note turns into over its middle (none: ' +
-    'it keeps its vowel): `vowel: mm, morph: aah` opens from a hum; with `syllable: vowel` only (a syllable sings its own ' +
-    'vowels: `syllable: mm-ah` for a hum that opens)', csSynthMorphs);
+    'it keeps its vowel): `"vowel": "mm", "morph": "aah"` opens from a hum; with `"syllable": "vowel"` only (a syllable sings its own ' +
+    'vowels: `"syllable": "mm-ah"` for a hum that opens)', csSynthMorphs);
   SynthAddSetting(Instrument, 'ring', 0.4, 0.05, 3.0, 'seconds of the release after its held steps (notes that follow without a ' +
     'rest overlap)', []);
   SynthAddSetting(Instrument, 'glide', 0.08, 0.01, 1.0, csGlideWords, []);

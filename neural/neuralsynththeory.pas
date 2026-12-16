@@ -882,7 +882,11 @@ begin
           Break;
         end;
       if Found = csNoTone then
-        raise ESynthNotation.Create(Quoted + ': the chord has no ' + Slash + 'th to put in the bass');
+      begin
+        // The original writes "3th"; ours "3rd".
+        if Slash = '3' then Slash := '3rd' else Slash := Slash + 'th';
+        raise ESynthNotation.Create(Quoted + ': the chord has no ' + Slash + ' to put in the bass');
+      end;
       Result.Bass := (Result.Root + Found) mod 12;
       if Flats then Result.Name := Result.Name + '/' + csFlatNames[Result.Bass]
       else Result.Name := Result.Name + '/' + csSharpNames[Result.Bass];

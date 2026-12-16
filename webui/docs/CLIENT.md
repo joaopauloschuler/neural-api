@@ -21,6 +21,7 @@ folder.
 - [Speak](#speak)
 - [Image](#image)
 - [Music](#music)
+- [Synth](#synth)
 - [Picture screens (`client/js/picture-screen.js`)](#picture-screens-clientjspicture-screenjs)
 - [Image Enlarge](#image-enlarge)
 - [Cut Out](#cut-out)
@@ -39,7 +40,7 @@ scripts loaded after it.
 
 | Name | Does |
 | --- | --- |
-| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (the uploads of the file choice). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller (one aborted already sends nothing; the listener on it is removed when the request ends). Resolves the reply, rejects with `webui.ApiError` `{status, message, code, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
+| `webui.api.get(path, options)`, `.post(path, body, options)`, `.postFile(path, file, options)`, `.del(path, body, options)` | JSON request; every POST and DELETE carries `Content-Type: application/json` (a DELETE sends `body` only when one is given); `.postFile` sends a `Blob` as the raw body with `Content-Type: application/octet-stream` (the uploads of the file choice). `options.cache` is the fetch cache mode (default `no-store`; the catalogue uses `no-cache`, so the browser asks with the ETag and an unchanged catalogue costs a 304); `options.signal` is an `AbortSignal` of the caller (one aborted already sends nothing; the listener on it is removed when the request ends). Resolves the reply, rejects with `webui.ApiError` `{status, message, code, details, isConnectionError, isTimeout}` (`code` = the reply's `error.code`, `''` without one; `details` = the reply's whole `error` object, null without one: Synth reads its `problems`; `status` 0 = no answer, a cut-off answer, or no answer within `options.timeoutMs`, default 10 s; `0` = no timeout, for a request that waits on a job or on Hugging Face; the caller's abort rejects with `isAborted` true and never shows `#connection-lost`). `message` is the server's sentence without a leading exception class; a reply without one gives `webui.api.INTERNAL_ERROR_TEXT` ("The program could not do this. Try again; if it keeps failing, restart the program.") and the status goes to the console. `webui.api.plainMessage(text)` drops the class from a stream's error frame |
 | `webui.watchJob(id, {onUpdate, onFinish, onError})` | Follows one job (`GET /api/jobs/<id>` every 300 ms, paused while the page is hidden): `onUpdate(job)` while it is queued or running, `onFinish(job)` once at the end, `onError(error)` for a real refusal (404); lost contact keeps polling every 3 s. Returns `{stop, pollNow}`. The task screens and the chat load use it |
 | `webui.jobs` | Jobs store: polls `GET /api/jobs` each second while a job is queued or running, every 4 s otherwise; no polling while the tab is hidden, an immediate refresh when it shows again. `subscribe(fn(store, changes))`, `refresh()`, `cancel(id)`, `find(id)`, `active()`, `recent()`, `serverNow()`, `reset()` |
 | `webui.onSystem(fn)`, `webui.system`, `webui.refreshSystem()` | Last `GET /api/system` (polled every 5 s, one request at a time). A new `started_ms` (the program restarted) empties `webui.jobs` (`reset()`), fires `webui:server-restart` on `document` (the task screens and Chat forget their jobs), then reads the new list |
@@ -134,7 +135,7 @@ Hash routes (`client/js/webui-shell.js`): `#<screen>/<sub-path>` shows
 names no screen is Home. After each change it fires `webui:route` on
 `document` (`detail`: `{screenName, subPath, isScreenChange}`).
 `isScreenChange` is true only when the screen itself changed; then its `h1`
-takes the focus and the page scrolls to the top. `#checkpoints/chat`,
+takes the focus and the page scrolls to the top. `#synth` is the Synth screen. `#checkpoints/chat`,
 `/speech`, `/music`, `/image`, `/upscale`, `/cutout` and `/transcribe` open the Models screen with that task chosen
 (from another screen the search is emptied: "More models" and the panel's
 "Choose another chat model" use it); `#checkpoints/<task>/<id>` and
@@ -236,7 +237,7 @@ program reported.
 ## Task screens (`client/js/taskscreen.js`)
 
 `webui.createTaskScreen(config)` runs the shared part of the Speak, Music,
-Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
+Synth, Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 [`DESIGN.md`](../DESIGN.md) with the screen prefix (`speak-form`, `speak-submit`,
 `speak-stop`, `speak-progress`, `speak-phase-log`, `speak-phase-details`,
 `speak-progress-text`, `-eta`, `-bar`, `speak-error`, `-title`, `-text`,
@@ -244,7 +245,7 @@ Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 
 | `config` key | Holds |
 | --- | --- |
-| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`); `endpoint` may be a function of the body (Image: `/api/image-edit` for a body with `upload` or `output`) |
+| `screen`, `task`, `kind`, `endpoint` | Id prefix, catalogue task, output kind, POST address (`speak`, `speech`, `speech`, `/api/speech`); `endpoint` may be a function of the body (Image: `/api/image-edit` for a body with `upload` or `output`). `task` null: a screen with no model (Synth): it is always ready, sends no `model` and asks no memory question |
 | `readForm()`, `writeForm(values)`, `validate(values)` | The form as a plain object; set it back (remembered values, Reuse settings); the reason sentence that blocks submit, or `''` |
 | `requestBody(values)` | The POST body, or a promise of it (Image Enlarge uploads the image first; a rejection shows its message in the error area); the component adds `model` (the selected checkpoint) |
 | Optional: `formFocus()` | The form's element for the focus after Stop, a failure or a delete when the form has no text box (Image Enlarge: "Choose an image" or "Choose another image") |
@@ -256,11 +257,12 @@ Image, Image Enlarge, Cut Out and Transcribe screens. Element ids follow
 | `submitLabel`, `failureTitle`, `deleteTitle`, `deleteText(output)`, `keptText(maxKept)` | Words: the submit button's label, the error title ("The clip was not made."), the confirm dialog, the sentence under the list ("This computer keeps your newest 200 clips; older ones are deleted automatically."). `submitLabel`, `failureTitle` and `doneAnnouncement` may be functions of the job (null before there is one), `deleteTitle` of the output: Image words an edit's job and an edited image apart |
 | Optional: `phaseRules` (an array, or a function of the job), `progressText(job)`, `stoppingText`, `renderProgress(job)` | Screen phase rules; the step wording ("Speaking part 2 of 3"); the text after Stop ("Stopping…"); a replacement for the whole progress rendering |
 | Optional: `settingsFromOutput(output)` | What Reuse settings writes into the form, from the whole output (Image: settings plus checkpoint and the resolved seed); default `output.settings` |
+| Optional: `reuseFocus()` | The element Reuse settings focuses (Synth: the score box or the sound picker); default the form's first field |
 | Optional: `resultActionIds: {reuse, remove}` | Buttons of the result panel that act on the output shown there (Image: `image-reuse-settings`, `image-delete`; Speak and Music: `speak-delete`, `music-delete`); `#<screen>-download` (the Save link) is set for every shown output |
-| Optional: `onStarted(body)`, `onRefused(body)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body of a start that failed (they delete an upload sent again for it) |
+| Optional: `onStarted(body)`, `onRefused(body, error)` | Called with the body the server accepted, once the job started (the video modes mark their upload as taken), or with the body and the `webui.ApiError` of a start that failed (they delete an upload sent again for it; Synth lists `error.details.problems`) |
 | Optional: `onDelete(output)`, `doneAnnouncement`, `deletedAnnouncement`, `deleteFailureTitle`, `resultBodyId`, `recentId`, `recentListId`, `focusAfterDoneId` | Called after each delete (Speak empties the player when it holds that clip); announcements; ids that differ from the clip layout (Image: `image-result-figure`, `image-recent`, `image-gallery`, `image-result-image`) |
 
-`createTaskScreen` returns `{validate, rememberForm, showError(title, text),
+`createTaskScreen` returns `{validate, rememberForm, wasFormRestored() (saved values were found), showError(title, text),
 sendBody(body), showResult(output, isNew), reuseSettings(output),
 deleteOutput(output, button), refreshRecent(), currentOutput(), outputs(),
 isBusy()}`. `sendBody` starts a job with that body, not from the form (Enlarge
@@ -506,6 +508,33 @@ the clip"); the result shows "Seed 123456" with "Use this seed" (Advanced
 opens, Fixed is chosen, the seed box gets the number and the focus); a row
 shows the excerpt, the checkpoint name and the duration; the saved file's
 name is `music-<id>.wav`. The design has no "Reuse settings" for Music.
+
+## Synth
+
+Synth (`client/js/synth.js`): one screen with no model (`config.task` null,
+kind `synth`, `POST /api/synth`) and two modes chosen by a two-button group:
+"Music from a score" and "Sound effect". `GET /api/synth/catalogue` fills the
+template picker ("Calm · C major, 72 BPM, 60 s") and the sound picker. A
+template chosen fills the score box from `GET /api/synth/templates/<name>`;
+when the box holds text the user wrote, a confirm dialog asks first
+("Replace the score in the box?"). The score box is plain monospace text; the
+client does not parse it. A refused score lists `error.details.problems` as
+"place: sentence" under the box (`#synth-problems`, `role="alert"`) and the
+error area shows the server's sentence; the next Render empties the list. The
+sound mode shows the sound's description and use, and three sliders whose
+ranges and defaults are the sound's `settings` (choosing another sound
+resets them). Advanced holds Bars (score mode only: "9-16", "9" or a
+section's name; empty: all) and Seed (empty: the score's own seed, or the
+sound's default). Render is disabled with its reason while the score box is
+empty, the sound list is loading, or the seed is not a whole number in
+range. The progress text is the job's `detail` ("Track 3 of 7: bass",
+"Finishing the piece", "Writing the WAV"). The result shows the name, the
+mode, the length and the seed, the render's warnings as a list, Save, Save
+as MP3, "Edit this score" (the score's text from `score_url`, fetched as text,
+back in the box with its bars and seed) or "Use these settings" for a sound,
+and Delete. A row shows the title (or sound name), "Music", "Music · bars
+9-16" or "Sound effect", and the length; the saved file is
+`synth-<id>.wav` or `sound-<id>.wav`.
 
 ## Picture screens (`client/js/picture-screen.js`)
 

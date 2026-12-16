@@ -16,7 +16,7 @@ interface
 
 uses
   Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser,
-  neuralsynththeory, neuralsynthpatterns, neuralsynthinstruments, neuralsynthscore, neuralsynthevents;
+  neuralsynththeory, neuralsynthpatterns, neuralsynthinstruments, neuralsynthscore, neuralsynthevents, SynthMeasures;
 
 type
   TTestNeuralSynthScore = class(TTestCase)
@@ -79,6 +79,41 @@ begin
   Bytes := Text;
   SetCodePage(Bytes, CP_UTF8, False);
   Result := TJSONString.Create(UTF8String(Bytes));
+end;
+
+// Text with the examples our words quote in JSON written back in the original's YAML form
+// (a deliberate difference, fixtures/synth/README.md): the rest must match the original.
+function OriginalExamples(const Text: string): string;
+const
+  csJsonToYaml: array[0..21, 0..1] of string = (
+    ('("play": "chords" cross-fades', '(play: chords cross-fades'),
+    ('with "play": "chords": seconds', 'play: chords: seconds'),
+    ('`"players": 4`', '`players: 4`'),
+    ('`"players": 1`', '`players: 1`'),
+    ('`"stroke": "spiccato"`', '`stroke: spiccato`'),
+    ('`"stroke": "pizzicato"`', '`stroke: pizzicato`'),
+    ('`"stroke": "roll"`', '`stroke: roll`'),
+    ('`"stroke": "swell"`', '`stroke: swell`'),
+    ('`"soloist": true`', '`soloist: true`'),
+    ('`"vowel": "mm", "morph": "aah"`', '`vowel: mm, morph: aah`'),
+    ('`"syllable": "vowel"`', '`syllable: vowel`'),
+    ('`"syllable": "mm-ah"`', '`syllable: mm-ah`'),
+    ('"volume": {"from": -18, "to": 0}', 'volume: {from: -18, to: 0}'),
+    ('"pan": -0.3', 'pan: -0.3'),
+    ('"spread": 0.25', 'spread: 0.25'),
+    ('"width": 1.4', 'width: 1.4'),
+    ('"lowpass": [[0, 800], [8, 3200]]', 'lowpass: [[0, 800], [8, 3200]]'),
+    ('"highpass": {"from": 600, "to": 40}', 'highpass: {from: 600, to: 40}'),
+    ('"duck": {"to": "kick", "depth": 0.5, "release": 0.15}   (or "duck": "kick")', 'duck: {to: kick, depth: 0.5, release: 0.15}   (or duck: kick)'),
+    ('"gate": {"steps": "X.xX .xX. X.xX .x-x", "duty": 0.55}   (or "gate": "x.x.x.x.")', 'gate: {steps: "X.xX .xX. X.xX .x-x", duty: 0.55}   (or gate: "x.x.x.x.")'),
+    ('"echo": {"delay": 0.75, "feedback": 0.35, "repeats": 2}', 'echo: {delay: 0.75, feedback: 0.35, repeats: 2}'),
+    ('"reverb": {"size": 2.5, "mix": 0.3}', 'reverb: {size: 2.5, mix: 0.3}'));
+var
+  PairPos: integer;
+begin
+  Result := Text;
+  for PairPos := 0 to High(csJsonToYaml) do
+    Result := StringReplace(Result, csJsonToYaml[PairPos, 0], csJsonToYaml[PairPos, 1], [rfReplaceAll]);
 end;
 
 function JsonIntegers(const Values: TSynthIntegerArray): TJSONArray;
@@ -396,7 +431,7 @@ begin
     for EntryPos := 0 to Entries.Count - 1 do
     begin
       Entry := Entries.Objects[EntryPos];
-      Score := SynthLoadScore(FixturePath('scores' + DirectorySeparator + Entry.Strings['file']));
+      Score := SynthLoadScore(SynthScorePath(Entry.Strings['file']));
       Notes := SynthScoreNotes(Score);
       Parsed := LoadJson('parsed' + DirectorySeparator + Entry.Strings['file']);
       try
@@ -433,7 +468,7 @@ begin
   Result.Add('default', Setting.Default);
   Result.Add('low', Setting.Low);
   Result.Add('high', Setting.High);
-  Result.Add('words', JsonText(Setting.Words));
+  Result.Add('words', JsonText(OriginalExamples(Setting.Words)));
   if Setting.Choices <> nil then Result.Add('choices', JsonNames(Setting.Choices));
   if Setting.ReadValue <> nil then Result.Add('own_notation', True);
 end;
@@ -481,7 +516,7 @@ begin
       Item.Add('name', Instrument.Name);
       Item.Add('kind', csSynthKindNames[Instrument.Kind]);
       Item.Add('group', Instrument.Group);
-      Item.Add('words', JsonText(Instrument.Words));
+      Item.Add('words', JsonText(OriginalExamples(Instrument.Words)));
       Item.Add('level', Instrument.Level);
       if Instrument.Octave = csSynthNoOctave then Item.Add('octave', TJSONNull.Create) else Item.Add('octave', Instrument.Octave);
       Harmonics := TJSONArray.Create;
@@ -512,8 +547,8 @@ begin
     begin
       Effect := SynthEffectAt(EffectPos);
       Item := TJSONObject.Create;
-      Item.Add('words', JsonText(Effect.Words));
-      Item.Add('example', JsonText(Effect.Example));
+      Item.Add('words', JsonText(OriginalExamples(Effect.Words)));
+      Item.Add('example', JsonText(OriginalExamples(Effect.Example)));
       Fields := TJSONObject.Create;
       for FieldPos := 0 to High(Effect.Fields) do Fields.Add(Effect.Fields[FieldPos].Name, FieldJson(Effect.Fields[FieldPos]));
       Item.Add('fields', Fields);
@@ -873,9 +908,15 @@ begin
     '5 1/3'', 8'', 4'', 2 2/3'', 2'', 1 3/5'', 1 1/3'', 1''), or 0 for the registration''s own, got ''90 8400 000''',
     ProblemsOf(Variant(csLead, '"instrument": "organ", "settings": {"drawbars": "90 8400 000"}, "steps": "A4 B4 C5 -"')));
   AssertEquals(csOne + 'tracks.lead.settings.drawbars: expected nine drawbar digits 0 to 8 in quotes, e.g. "00 8400 000" (16'', ' +
-    '5 1/3'', 8'', 4'', 2 2/3'', 2'', 1 3/5'', 1 1/3'', 1''), or 0 for the registration''s own, got 8400000 (quote it: YAML ' +
-    'reads a number that starts with 0 differently)',
+    '5 1/3'', 8'', 4'', 2 2/3'', 2'', 1 3/5'', 1 1/3'', 1''), or 0 for the registration''s own, got 8400000 (write the digits as text: ' +
+    '"drawbars": "888000000")',
     ProblemsOf(Variant(csLead, '"instrument": "organ", "settings": {"drawbars": 8400000}, "steps": "A4 B4 C5 -"')));
+  // Deliberately unlike the original (which reads it as a number and refuses it): the digits of a mark.
+  AssertEquals('drawbars in a mark', '',
+    ProblemsOf(Variant(csLead, '"instrument": "organ", "steps": "[drawbars=008400000] A4 B4 [drawbars=888000000] C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.steps [drawbars=8400]: expected nine drawbar digits 0 to 8 in quotes, e.g. "00 8400 000" ' +
+    '(16'', 5 1/3'', 8'', 4'', 2 2/3'', 2'', 1 3/5'', 1 1/3'', 1''), or 0 for the registration''s own, got ''8400''',
+    ProblemsOf(Variant(csLead, '"instrument": "organ", "steps": "[drawbars=8400] A4 B4 C5 -"')));
   AssertEquals('drawbars in quotes', '',
     ProblemsOf(Variant(csLead, '"instrument": "organ", "settings": {"drawbars": "00 8400 000"}, "steps": "A4 B4 C5 -"')));
   AssertEquals(csOne + 'tracks.lead.settings.soloist: expected true or false, got ''maybe''',
@@ -926,10 +967,10 @@ begin
   AssertEquals('score: 6 problems in the score:' + LineEnding +
     '  - score: expected a mapping of score settings (version, title, description, key, tempo, time, seed, loop, bars, sections, ' +
     'progression, chord_bars, tracks, master), got a list' + LineEnding +
-    '  - key: missing (e.g. key: A minor)' + LineEnding +
-    '  - tempo: missing (quarter notes per minute, e.g. tempo: 112)' + LineEnding +
+    '  - key: missing (e.g. "key": "A minor")' + LineEnding +
+    '  - tempo: missing (quarter notes per minute, e.g. "tempo": 112)' + LineEnding +
     '  - tracks: missing' + LineEnding +
-    '  - bars: missing: give the length in bars (bars: 16) or a list of sections (sections: [{name: intro, bars: 4}, ...])' +
+    '  - bars: missing: give the length in bars ("bars": 16) or a list of sections ("sections": [{"name": "intro", "bars": 4}, ...])' +
     LineEnding + '  - tracks: a score needs at least one track', ProblemsOf('[1, 2]'));
   // The groups add up to 2^32: a 32-bit sum wrapped to 0 (a division by zero) before.
   AssertEquals(csOne + 'tracks.beat.accent: groups 999999999+999999999+999999999+999999999+294967300 (4294967296 steps) do not ' +
@@ -949,7 +990,7 @@ begin
   AssertEquals(csOne + 'tracks.beat.steps: [click=.]: expected a number from 0 to 0.3 for click, got ''.''',
     ProblemsOf(Variant('"steps": "x..."', '"steps": "[click=.] x"')));
   // null is no progression (the original fails on it later; its chord notes would vanish).
-  AssertEquals(csOne + 'sections[0].progression: expected chords, e.g. "i VI III VII" or [Am, F, C, G] (Roman numerals of the ' +
+  AssertEquals(csOne + 'sections[0].progression: expected chords, e.g. "i VI III VII" or ["Am", "F", "C", "G"] (Roman numerals of the ' +
     'key or chord names)', ProblemsOf(Variant('"progression": "i iv"', '"progression": null')));
   AssertEquals(csOne + 'line 1, column 74: lists and objects nested more than 32 deep; a score nests at most 7 (a point of a ' +
     'curve in a section''s changes)', ProblemsOf(Variant('"tempo": 100', '"tempo": 100, "title": ' + StringOfChar('[', 40) +

@@ -7668,18 +7668,24 @@ agent, then the read-only review. They run after V1-V5 above.
       long sound. On the VM, one thread: the 41 at their default length 5.4 s together; a 20 s drone 2.4 s.
       For S8: nothing new; a sound's level is -27 LUFS (loudest 400 ms) + (intensity - 0.5) x 6 dB unless the -9 dBFS
       peak ceiling holds it (26 of 123 renders: 41 sounds x intensity 0, 0.5, 1 at pitch 0).
-- [ ] S7. What an AI agent calls, and the screen. A command-line program
-      in `examples/` (render a score, render a sound effect, list
-      instruments and effects, list and write templates; `--json`
-      answers; problems as sentences with their place). In the web UI: a
-      generate job that needs no model (split the base class so a job
-      can run without a catalogue entry), a route that takes the score
-      text or a sound effect name, an output kind `synth`, a selftest
-      case, and a simple "Synth" screen (score text box, template
-      picker, Render, player, recent list, problem list) built from the
-      existing task screen parts. The docs for agents: the score format
-      and a short cookbook in `examples/` beside the program. Then the
-      side-by-side renders for the owner.
+- [x] S7. Done: `examples/Synth` (`Synth render|sound|instruments|effects|sounds|templates|template|help`, every
+      command with `--json`: one object, `ok`, problems as `[{place, sentence}]`, exit 1, 2 for a wrong command line;
+      README.md, SCORE-FORMAT.md, COOKBOOK.md with six scores in `cookbook/`, each rendered once). The 17 templates live
+      only in `examples/Synth/templates/` (the program, the server and the tests read them; the manifest still says
+      `beds/<name>.json`, mapped by `SynthScorePath` in `tests/SynthMeasures.pas` and `score_path` in the two tools).
+      `neural/neuralsynthcatalogue.pas`: the JSON of instruments, effects, sounds, templates and problems, shared by the
+      program and the server; `ESynthScoreProblems.Places` gives each problem's place (a key may hold ": ").
+      Web UI: `TWebUIOutputJob` / `TWebUIOutputFeature` (no model) under `TWebUIGenerateJob` / `TWebUIGenerateFeature`;
+      `uwebuisynth.pas` (`POST /api/synth`, `GET /api/synth/catalogue`, `GET /api/synth/templates/<name>`), kind
+      `synth`, `NeuralDefaultThreadCount` threads, Stop through `OnProgress`; refused scores answer 400
+      `score_problems` with `error.problems`; the Synth screen (11th nav link, 9th Home tile). Selftest 700 PASS / 4 SKIP.
+      Side-by-side WAVs of 4 pieces and 8 sounds (Python and Pascal) were given to the owner outside the repository.
+      Review round: `[drawbars=...]` in a mark is read as nine digits (the original always refused it); every sentence
+      quotes its examples in JSON. Kept as the original's behaviour: a note-name track with no progression is refused
+      (its sentence now says to give one chord); `chord_bars` is checked only where a progression is read.
+      For S8: the program's `--json` answer and the route's job `info` are where the check report goes (`warnings`
+      is already there); `SynthRenderTrackStem` gives the stems; `neuralsynthcatalogue.pas` is the place for the report's
+      JSON; the screen shows `info.warnings` as a list under the player and can show the report the same way.
 - [ ] S8. The check report in words, for agents that cannot listen
       (`studio/check.py`, `measure.py`): loudness, voice-band share,
       per-track shares, build and lift, seam, advice; in the

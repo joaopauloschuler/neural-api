@@ -47,6 +47,19 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SOURCE = os.path.join(os.path.dirname(REPO), "schu-video-generator")
 OUT = os.path.join(REPO, "tests", "fixtures", "synth")
+TEMPLATES = os.path.join(REPO, "examples", "Synth", "templates")
+
+
+def source_path(out, manifest_file):
+    """Where a score of scores/manifest.json really is, from the repository's top (for the output's records)."""
+    return os.path.relpath(score_path(out, manifest_file), REPO).replace(os.sep, "/")
+
+
+def score_path(out, manifest_file):
+    """A score of scores/manifest.json: "beds/<name>.json" is examples/Synth/templates/<name>.json."""
+    if manifest_file.startswith("beds/"):
+        return os.path.join(TEMPLATES, manifest_file[len("beds/"):])
+    return os.path.join(out, "scores", manifest_file)
 PINNED_COMMIT = "d809763"
 RATE = 48000
 #: Band edges (Hz) of the band shares: octaves from 63 Hz, open at both ends.
@@ -403,12 +416,12 @@ def render_cases(score_file, render, loudness, out, reuse_pieces=False):
     wanted = [e["file"] for e in manifest["scores"] if e["file"].startswith("beds/")] + \
              ["examples/dusk_city.json", "examples/first_light.json", "examples/orchestra_test.json"]
     for name in wanted:
-        with open(os.path.join(out, "scores", name), encoding="utf-8") as f:
+        with open(score_path(out, name), encoding="utf-8") as f:
             data = json.load(f)
         score = score_file.parse_music_score(data, name)
         found = []
         y = np.asarray(render.render_music_score(score, found), dtype=np.float64)
-        pieces.append({"file": name, "loop": score.loop, "samples": len(y), "loudness": short(loudness.integrated_loudness(y)),
+        pieces.append({"file": name, "path": source_path(out, name), "loop": score.loop, "samples": len(y), "loudness": short(loudness.integrated_loudness(y)),
                        "peak": short(np.abs(y).max()), "warnings": found})
         print(f"  {name}: {len(y) / RATE:.1f} s, {len(found)} warnings")
     return {"render_check": check, "loop_check": loop, "pieces": pieces, "compare": RENDER_COMPARE}
@@ -774,9 +787,9 @@ def main():
         with open(os.path.join(out, "scores", "manifest.json"), encoding="utf-8") as f:
             manifest = json.load(f)
         for entry in manifest["scores"]:
-            with open(os.path.join(out, "scores", entry["file"]), encoding="utf-8") as f:
+            with open(score_path(out, entry["file"]), encoding="utf-8") as f:
                 data = json.load(f)
-            write_json(os.path.join(out, "parsed", entry["file"]), parsed_score(score_file, events, data, commit, "scores/" + entry["file"]))
+            write_json(os.path.join(out, "parsed", entry["file"]), parsed_score(score_file, events, data, commit, source_path(out, entry["file"])))
         print(f"parsed/: {len(manifest['scores'])} scores")
 
     if "table" in only:

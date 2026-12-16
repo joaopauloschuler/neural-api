@@ -1877,7 +1877,8 @@ function SynthSoundSettings(const Sound: TSynthSound): TSynthSoundSettings;
 begin
   Result[0].Name := 'duration';
   Result[0].UnitName := 's';
-  // The original's words (config.SfxParams) less its pointer to vidgen list-sfx.
+  // The original's words (config.SfxParams) without their pointer to the original's own command (`vidgen list-sfx`),
+  // which this program does not have; here the ranges come with each sound.
   Result[0].Words := 'Seconds; default the sound''s own (each sound has a range).';
   Result[0].Default := Sound.Duration;
   Result[0].Low := Sound.DurationLow;

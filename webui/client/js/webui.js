@@ -578,11 +578,13 @@
   // Every failed request rejects with this: status 0 = no answer from the server
   // (isTimeout: none within the time limit, which alone does not mean lost contact);
   // code: the reply's error.code, '' when it has none.
-  function ApiError(status, message, isTimeout, code) {
+  // details: the reply's whole error object (a feature's own fields, such as Synth's "problems"), or null.
+  function ApiError(status, message, isTimeout, code, details) {
     this.name = 'ApiError';
     this.status = status;
     this.message = message;
     this.code = code || '';
+    this.details = details || null;
     this.isConnectionError = status === 0;
     this.isTimeout = isTimeout === true;
   }
@@ -655,7 +657,8 @@
               response.statusText, text);
           }
           throw new ApiError(response.status, message || INTERNAL_ERROR_TEXT, false,
-            data && data.error && typeof data.error.code === 'string' ? data.error.code : '');
+            data && data.error && typeof data.error.code === 'string' ? data.error.code : '',
+            data && data.error && typeof data.error === 'object' ? data.error : null);
         }
         return data;
       }, function () {
@@ -722,7 +725,7 @@
     download: '#checkpoints', unload: '#checkpoints', load: '#chat', chat: '#chat',
     speech: '#speak', music: '#music', image: '#image', upscale: '#enlarge', transcript: '#transcribe',
     cutout: '#cutout', classify: '#classifiers/classify', video_upscale: '#enlarge/video',
-    video_cutout: '#cutout/video'
+    video_cutout: '#cutout/video', synth: '#synth'
   };
 
   // A download goes to its model's pane once the store knows the entry, a training to its step 3

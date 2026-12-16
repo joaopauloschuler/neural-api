@@ -18,6 +18,7 @@
   <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M5 5h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4V6a1 1 0 0 1 1-1z"/></symbol>
   <symbol id="icon-speak" viewBox="0 0 24 24"><path d="M4 9h3l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6"/><path d="M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="icon-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  <symbol id="icon-synth" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M3 13h18"/></symbol>
   <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5-5-9 9"/></symbol>
   <symbol id="icon-checkpoint" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></symbol>
   <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></symbol>
@@ -56,6 +57,7 @@
     <a href="#chat" data-screen-link="chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg><span>Chat</span></a>
     <a href="#speak" data-screen-link="speak"><svg class="icon" aria-hidden="true"><use href="#icon-speak"/></svg><span>Speak</span></a>
     <a href="#music" data-screen-link="music"><svg class="icon" aria-hidden="true"><use href="#icon-music"/></svg><span>Music</span></a>
+    <a href="#synth" data-screen-link="synth"><svg class="icon" aria-hidden="true"><use href="#icon-synth"/></svg><span>Synth</span></a>
     <a href="#image" data-screen-link="image"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg><span>Image</span></a>
     <a href="#enlarge" data-screen-link="enlarge"><svg class="icon" aria-hidden="true"><use href="#icon-enlarge"/></svg><span>Enlarge</span></a>
     <a href="#cutout" data-screen-link="cutout"><svg class="icon" aria-hidden="true"><use href="#icon-cutout"/></svg><span>Cut</span></a>
@@ -184,6 +186,16 @@
             <span class="home-tile-text">
               <span class="home-tile-title">Train Image Classifiers</span>
               <span class="home-tile-description">Teach a model to sort your pictures into classes, then let it sort new pictures.</span>
+            </span>
+          </a>
+          <a class="home-tile" id="home-tile-synth" href="#synth" data-state="ready">
+            <span class="home-tile-icon"><svg class="icon" aria-hidden="true"><use href="#icon-synth"/></svg></span>
+            <span class="home-tile-text">
+              <span class="home-tile-title">Synth</span>
+              <span class="home-tile-description">Play a written score with built-in instruments, or make a sound effect. No download needed.</span>
+              <span class="home-tile-status">
+                <span data-show-when="ready"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg> Ready</span>
+              </span>
             </span>
           </a>
         </div>
@@ -487,6 +499,142 @@
               </ul>
               <p class="recent-note" id="music-recent-note"></p>
               <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="music-recent-more" hidden>Show more</button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Synth ============================== -->
+    <section class="screen screen-task" id="screen-synth" data-screen="synth" data-screen-title="Synth" data-screen-state="ready" aria-labelledby="synth-heading" hidden>
+      <div class="screen-wide">
+        <h1 tabindex="-1" id="synth-heading" class="screen-heading">Synth</h1>
+
+        <div class="task-layout">
+          <form class="task-form" id="synth-form">
+            <fieldset class="mb-3 synth-mode">
+              <legend class="visually-hidden">What to make</legend>
+              <div class="btn-group w-100" role="group">
+                <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-score" value="score" checked>
+                <label class="btn btn-outline-primary" for="synth-mode-score">Music from a score</label>
+                <input type="radio" class="btn-check" name="synth-mode" id="synth-mode-sound" value="sound">
+                <label class="btn btn-outline-primary" for="synth-mode-sound">Sound effect</label>
+              </div>
+            </fieldset>
+
+            <div class="alert alert-warning synth-catalogue-problem" id="synth-catalogue-problem" role="alert" hidden>
+              <span id="synth-catalogue-problem-text"></span>
+              <button type="button" class="btn btn-sm btn-outline-secondary ms-1" id="synth-catalogue-retry">Try again</button>
+            </div>
+
+            <div id="synth-score-fields">
+              <div class="mb-3">
+                <label class="form-label" for="synth-template">Start from a template</label>
+                <select class="form-select" id="synth-template" aria-describedby="synth-template-help">
+                  <option value="">Choose a template…</option>
+                </select>
+                <div class="form-text" id="synth-template-help"></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label" for="synth-score">Score</label>
+                <textarea class="form-control synth-score" id="synth-score" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="A score in JSON, for example:&#10;{&quot;key&quot;: &quot;A minor&quot;, &quot;tempo&quot;: 100, &quot;bars&quot;: 2, &quot;progression&quot;: &quot;i VI&quot;,&#10; &quot;tracks&quot;: {&quot;kick&quot;: {&quot;instrument&quot;: &quot;kick&quot;, &quot;steps&quot;: &quot;x... x... x... x...&quot;}}}&#10;(Ctrl+Enter renders)" aria-describedby="synth-score-help"></textarea>
+                <div class="form-text" id="synth-score-help">The score format is described in examples/Synth/SCORE-FORMAT.md beside this program.</div>
+              </div>
+              <div class="alert alert-warning synth-problems" id="synth-problems" role="alert" hidden>
+                <strong id="synth-problems-title">The score has problems:</strong>
+                <ul class="synth-problem-list" id="synth-problem-list"></ul>
+              </div>
+            </div>
+
+            <div id="synth-sound-fields" hidden>
+              <div class="mb-3">
+                <label class="form-label" for="synth-sound">Sound</label>
+                <select class="form-select" id="synth-sound" aria-describedby="synth-sound-description"></select>
+                <div class="form-text" id="synth-sound-description"></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label slider-label" for="synth-duration"><span>Duration</span><output id="synth-duration-value" for="synth-duration"></output></label>
+                <input type="range" class="form-range" id="synth-duration" step="0.05">
+                <div class="slider-ends" aria-hidden="true"><span id="synth-duration-min"></span><span id="synth-duration-max"></span></div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label slider-label" for="synth-pitch"><span>Pitch</span><output id="synth-pitch-value" for="synth-pitch"></output></label>
+                <input type="range" class="form-range" id="synth-pitch" step="1" min="-24" max="24" value="0" aria-describedby="synth-pitch-help">
+                <div class="slider-ends" aria-hidden="true"><span id="synth-pitch-min"></span><span id="synth-pitch-max"></span></div>
+                <div class="form-text" id="synth-pitch-help">Semitones up or down.</div>
+              </div>
+              <div class="mb-3">
+                <label class="form-label slider-label" for="synth-intensity"><span>Intensity</span><output id="synth-intensity-value" for="synth-intensity"></output></label>
+                <input type="range" class="form-range" id="synth-intensity" step="0.05" min="0" max="1" value="0.5" aria-describedby="synth-intensity-help">
+                <div class="slider-ends" aria-hidden="true"><span id="synth-intensity-min"></span><span id="synth-intensity-max"></span></div>
+                <div class="form-text" id="synth-intensity-help">Softer and plainer, or louder and fuller.</div>
+              </div>
+            </div>
+
+            <details class="advanced mb-3" id="synth-advanced">
+              <summary>Advanced</summary>
+              <div class="advanced-grid">
+                <div id="synth-bars-field"><label class="form-label" for="synth-bars">Bars</label><input type="text" class="form-control" id="synth-bars" placeholder="All" aria-describedby="synth-bars-help"><div class="form-text" id="synth-bars-help">Render part of the score: 9-16, one bar such as 9, or a section's name.</div></div>
+                <div><label class="form-label" for="synth-seed">Seed</label><input type="text" inputmode="numeric" class="form-control" id="synth-seed" data-min="0" data-max="2147483647" aria-describedby="synth-seed-help"><div class="form-text" id="synth-seed-help">The same seed and settings make the same result again.</div></div>
+              </div>
+            </details>
+            <button type="submit" class="btn btn-primary btn-lg w-100" id="synth-submit" data-show-in="ready failed" disabled aria-describedby="synth-submit-reason">
+              <svg class="icon" aria-hidden="true"><use href="#icon-synth"/></svg> Render
+            </button>
+            <button type="button" class="btn btn-danger btn-lg w-100" id="synth-stop" data-show-in="loading generating">
+              <svg class="icon icon-solid" aria-hidden="true"><use href="#icon-stop"/></svg> Stop
+            </button>
+            <div class="disabled-reason" id="synth-submit-reason"></div>
+          </form>
+
+          <div class="task-output" data-show-in="loading ready generating failed">
+            <div class="progress-panel" id="synth-progress" data-show-in="loading generating">
+              <div data-show-in="loading">
+                <h2 class="progress-panel-title">Loading <span id="synth-loading-name"></span></h2>
+                <ol class="phase-log" id="synth-phase-log" aria-live="polite"></ol>
+                <p class="progress-elapsed" id="synth-loading-elapsed"></p>
+                <details class="phase-details">
+                  <summary>Details</summary>
+                  <pre id="synth-phase-details"></pre>
+                </details>
+              </div>
+              <div data-show-in="generating">
+                <div class="progress-caption"><span id="synth-progress-text" aria-live="polite"></span><span id="synth-progress-eta"></span></div>
+                <div class="progress" role="progressbar" aria-label="Render progress" aria-valuemin="0" aria-valuemax="100" id="synth-progress-bar"><div class="progress-bar" style="width: 0%"></div></div>
+              </div>
+            </div>
+
+            <div class="alert alert-danger screen-error" id="synth-error" role="alert" data-show-in="failed">
+              <svg class="icon" aria-hidden="true"><use href="#icon-alert"/></svg>
+              <div>
+                <strong id="synth-error-title"></strong>
+                <span id="synth-error-text"></span>
+              </div>
+            </div>
+
+            <div class="result-panel" id="synth-result" data-show-in="ready failed">
+              <p class="empty-hint" id="synth-result-empty">Your music and sounds appear here.</p>
+              <div id="synth-result-clip" hidden>
+                <p class="result-caption" id="synth-result-text"></p>
+                <audio class="audio-player" id="synth-player" controls preload="none" aria-label="Rendered audio"></audio>
+                <ul class="synth-warning-list" id="synth-result-warnings" aria-label="Warnings" hidden></ul>
+                <div class="result-actions">
+                  <a class="btn btn-outline-secondary" id="synth-download" href="#" download="synth.wav"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> Save</a>
+                  <button type="button" class="btn btn-outline-secondary" id="synth-save-mp3" aria-describedby="synth-mp3-reason"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg> <span data-field="label">Save as MP3</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="synth-reuse"><svg class="icon" aria-hidden="true"><use href="#icon-reuse"/></svg> <span data-field="label">Edit this score</span></button>
+                  <button type="button" class="btn btn-outline-secondary" id="synth-delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg> Delete</button>
+                </div>
+                <div class="disabled-reason mp3-reason" id="synth-mp3-reason"></div>
+                <div class="form-error mp3-error" id="synth-mp3-error" role="alert"></div>
+              </div>
+            </div>
+
+            <section class="recent" id="synth-recent" aria-labelledby="synth-recent-heading" hidden>
+              <h2 class="recent-heading" id="synth-recent-heading">Recent renders</h2>
+              <ul class="clip-list" id="synth-clip-list">
+              </ul>
+              <p class="recent-note" id="synth-recent-note"></p>
+              <button type="button" class="btn btn-outline-secondary btn-sm recent-more" id="synth-recent-more" hidden>Show more</button>
             </section>
           </div>
         </div>
@@ -2137,6 +2285,7 @@
 <script src="js/picture-screen.js"></script>
 <script src="js/speak.js"></script>
 <script src="js/music.js"></script>
+<script src="js/synth.js"></script>
 <script src="js/image.js"></script>
 <script src="js/video-mode.js"></script>
 <script src="js/enlarge.js"></script>

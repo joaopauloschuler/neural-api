@@ -25,6 +25,7 @@ them too. The request checks every route passes are in
 - [Cut Out](#cut-out) (and Video Cut Out)
 - [Datasets](#datasets)
 - [Classifier training](#classifier-training)
+- [Synth](#synth)
 - [Debug](#debug)
 
 ## Conventions
@@ -729,8 +730,9 @@ most 10 pictures and sounds in all.
 ### `GET /api/outputs/<kind>`, `GET /api/outputs/<kind>/<id>`, `DELETE /api/outputs/<kind>/<id>`
 
 One route set for the kinds `speech`, `music`, `image`, `upscale`,
-`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`; another
-kind is 404.
+`transcript`, `cutout`, `classify`, `video_upscale`, `video_cutout`, `synth`;
+another kind is 404. An output made without a model (`synth`) has no
+`checkpoint`.
 
 ```json
 {"now_ms": ..., "kind": "speech", "max_kept": 200, "total": 41, "offset": 0,
@@ -756,13 +758,14 @@ answers `{"now_ms", "kind", "id", "deleted": true}`; an unknown or unsafe id,
 and an output a job still writes, are 404.
 
 **Companion files.** A job may write more files of one output beside it,
-`<id>.<extension>` (`TWebUIGenerateJob.AddCompanion`, `CompanionTempName`):
+`<id>.<extension>` (`TWebUIOutputJob.AddCompanion`, `CompanionTempName`):
 `Publish` renames them from `.tmp` with the output before it writes the
 sidecar, which lists them as `"companions": {"<name>": "<id>.<extension>"}`;
 each listed file that is present adds `"<name>_url"` to the item (the Image
 Enlarge input: `"input_url": "/files/upscale/<id>.input.png"`; the source of
 an edited image: `"input_url": "/files/image/<id>.input.png"`; the Cut Out
-input: `"input_url": "/files/cutout/<id>.input.png"`). `DELETE`, the
+input: `"input_url": "/files/cutout/<id>.input.png"`; the score of a Synth
+render: `"score_url": "/files/synth/<id>.score.json"`). `DELETE`, the
 cap and the start-up clean-up treat them as the output's own files (`<id>.*`);
 `Discard` deletes every `<id>.*.tmp` of an unpublished id.
 
@@ -2516,6 +2519,95 @@ went wrong). Delete this classifier and train it again."); "This
 computer ran out of memory while classifying the image. Choose a smaller
 image."; "The image could not be classified (<reason>). Choose another image
 and try again."
+
+## Synth
+
+Music from a JSON score and sound effects, with no model
+(`uwebuisynth.pas` over `neural/neuralsynth*.pas`; the score format is
+`examples/Synth/SCORE-FORMAT.md`). The command-line program `examples/Synth`
+renders the same way.
+
+### `GET /api/synth/catalogue`
+
+`{"templates": [...], "instruments": [...], "effects": [...], "sounds":
+[...]}`, the same objects `Synth templates|instruments|effects|sounds --json`
+print (`neuralsynthcatalogue.pas`). A template: `name`, `title`,
+`description`, `key`, `tempo`, `time`, `bars`, `seconds`, `loop`,
+`sections`, `tracks` (one the reader refuses: `name` and `problems`). A
+sound: `name`, `description`, `use`, `settings` (`duration`, `pitch`,
+`intensity`, each `{name, default, low, high, unit, words}`) and `seed`
+`{default, low, high}`. The templates are the `*.json` files of
+`examples/Synth/templates`, found below the current folder, else below the
+program's folder or a parent of it (`SynthFindTemplateDir`); none found gives
+an empty list and `templates_problem`, a sentence that says where the server
+looked.
+
+### `GET /api/synth/templates/<name>`
+
+`{"name", "text"}`: the template's file as it is. A name that is not one of
+the listed templates is 404 `template_not_found` with the nearest name; with
+no template folder, 404 `template_not_found` says where the server looked.
+
+### `POST /api/synth`
+
+A score: `{"score": "<the score's JSON text>", "bars": "9-16", "seed": 7}`;
+only `score` is required. `score` is the score's JSON text in a string, or
+the score itself as a JSON object (`{"score": {"key": "A minor", ...}}`; it
+is written out as JSON text, which is what `score_url` keeps). `bars` (a
+string `FIRST-LAST`, one bar, or a section's name, or a whole number from 1
+to the score's bars) renders part of the score; `seed` (a whole number from
+0 to 2147483647) replaces the score's own.
+
+A sound effect: `{"sound": "chime", "duration": 1.2, "pitch": 2,
+"intensity": 0.7, "seed": 4}`; only `sound` is required. The ranges are the
+sound's own (`settings` in the catalogue); the defaults are the sound's
+duration, pitch 0, intensity 0.5 and seed 1. A request holds a score or a
+sound, never both; `bars` belongs to a score only.
+
+There is no limit on the number of tracks or on the steps per bar (the
+original has none); the score's length is the limit
+(`SynthRenderLimitProblem`), and Stop ends a render at any time.
+
+The body is JSON of at most 1 MiB (the route's body rule); the score text
+goes to the score reader only. The HTTP thread reads the score and checks
+everything:
+
+| Status, `code` | When |
+| --- | --- |
+| 400 `score_missing` | neither `sound` nor a non-empty `score` |
+| 400 `score_invalid` | `score` is neither a string nor an object |
+| 400 `score_and_sound` | both `score` and `sound` were sent |
+| 400 `bars_with_sound` | `bars` was sent with `sound` |
+| 400 `bars_invalid`, 400 `bars_out_of_range` | `bars` is neither a string nor a number, or a number that is not a whole number from 1 to the score's bars (`1.5`, `1e300`) |
+| 400 `score_problems` | the reader refused the score, the score is longer than the renderer plays (`SynthRenderLimitProblem`), or `bars` is not in the score; `error.problems` lists `{"place", "sentence"}`, every problem at once |
+| 400 `sound_invalid`, 400 `sound_unknown` | `sound` is not a string, or not a sound's name (the sentence names the nearest) |
+| 400 `duration_invalid`, `pitch_invalid`, `intensity_invalid`, `seed_invalid` | a value is not a number (text, true, a list, ...) |
+| 400 `duration_out_of_range`, `pitch_out_of_range`, `intensity_out_of_range`, `seed_out_of_range` | a number outside its range, or a seed that is not whole; the sentence gives the range and the number sent |
+
+```json
+{"error": {"message": "The score has 2 problem(s); fix them and press Render again.",
+  "type": "invalid_request_error", "code": "score_problems",
+  "problems": [{"place": "key", "sentence": "key 'A minr': unknown mode 'minr'; did you mean 'A minor'? (modes: ...)"},
+               {"place": "tempo", "sentence": "300 is out of range (40 to 240)"}]}}
+```
+
+Otherwise it submits a compute job of kind `synth` (`TWebUISynthJob`, a
+`TWebUIOutputJob` with no model), titled `Synth · <title>` or `Sound · <name>`,
+and answers `{"now_ms", "job"}`. A score renders with
+`NeuralDefaultThreadCount` threads (tracks at once); progress has one step
+per track, detail `Track 3 of 7: bass`, then `Finishing the piece` and
+`Writing the WAV`; Stop ends the render between or inside tracks. `result`
+holds `stage` (`generating`) and at the end `output`: a WAV (stereo for a
+score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
+`sound`); a score's `title`, `seed` and `bars` (`FIRST-LAST`, only when sent),
+or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
+`duration_seconds`, `sample_rate`, `channels`, `peak_dbfs`; a score's also
+`loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
+notes left out, notes outside an instrument's range). A score's text is kept
+as the companion `score` (`score_url`). Failures: "This computer ran out of
+memory while making the music. Render fewer bars or fewer tracks.", "The
+music was not made (<reason>). Change the score and press Render again.",
+"The sound was not made (<reason>)."
 
 ## Debug
 

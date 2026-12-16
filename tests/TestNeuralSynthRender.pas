@@ -137,7 +137,7 @@ end;
 
 function ScoreFile(const Relative: string): TSynthScore;
 begin
-  Result := SynthLoadScore(SynthFixturePath('scores' + DirectorySeparator + Relative));
+  Result := SynthLoadScore(SynthScorePath(StringReplace(Relative, DirectorySeparator, '/', [rfReplaceAll])));
 end;
 
 function Rendered(const Score: TSynthScore; ThreadCount: integer = 1): TSynthRender;

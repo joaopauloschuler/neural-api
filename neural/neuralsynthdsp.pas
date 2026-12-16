@@ -179,6 +179,15 @@ function SynthWavSample(X: Double): smallint;
 // A 48 kHz 16-bit PCM WAV of the channels (equal lengths), interleaved.
 procedure SynthWriteWav(Stream: TStream; const Channels: TSynthChannels); overload;
 procedure SynthWriteWav(const FileName: string; const Channels: TSynthChannels); overload;
+{ FileName written whole or not at all: the bytes go to FileName.part (SynthCreatePartFile),
+  then SynthCommitPartFile renames it (a failed rename keeps the .part file and its sentence
+  names it); SynthDropPartFile deletes it after a failed write. }
+function SynthCreatePartFile(const FileName: string): TFileStream;
+procedure SynthCommitPartFile(var Stream: TFileStream; const FileName: string);
+procedure SynthDropPartFile(var Stream: TFileStream; const FileName: string);
+// SynthWriteWav and the text's bytes through FileName.part.
+procedure SynthWriteWavFile(const FileName: string; const Channels: TSynthChannels);
+procedure SynthWriteTextFile(const FileName, Text: string);
 
 // CRC-32 of the text's bytes (UTF-8), as zlib.crc32: the original's text seeds.
 function SynthSeedFromText(const Text: string): longword;
@@ -986,6 +995,64 @@ begin
   finally
     FileStream.Free;
   end;
+end;
+
+function SynthCreatePartFile(const FileName: string): TFileStream;
+begin
+  Result := TFileStream.Create(FileName + '.part', fmCreate);
+end;
+
+procedure SynthCommitPartFile(var Stream: TFileStream; const FileName: string);
+var
+  PartName: string;
+begin
+  PartName := FileName + '.part';
+  FreeAndNil(Stream);
+  // RenameFile replaces the target on Unix; on Windows it must be deleted first.
+  {$IFDEF WINDOWS}
+  if FileExists(FileName) and not DeleteFile(FileName) then
+  begin
+    DeleteFile(PartName);
+    raise Exception.Create('Cannot replace ' + FileName + '.');
+  end;
+  {$ENDIF}
+  if not RenameFile(PartName, FileName) then
+    raise Exception.Create('Cannot rename ' + PartName + ' to ' + FileName + '; the whole file is kept in ' +
+      PartName + '.');
+end;
+
+procedure SynthDropPartFile(var Stream: TFileStream; const FileName: string);
+begin
+  FreeAndNil(Stream);
+  if FileExists(FileName + '.part') then DeleteFile(FileName + '.part');
+end;
+
+procedure SynthWriteWavFile(const FileName: string; const Channels: TSynthChannels);
+var
+  Stream: TFileStream;
+begin
+  Stream := SynthCreatePartFile(FileName);
+  try
+    SynthWriteWav(Stream, Channels);
+  except
+    SynthDropPartFile(Stream, FileName);
+    raise;
+  end;
+  SynthCommitPartFile(Stream, FileName);
+end;
+
+procedure SynthWriteTextFile(const FileName, Text: string);
+var
+  Stream: TFileStream;
+begin
+  Stream := SynthCreatePartFile(FileName);
+  try
+    if Text <> '' then Stream.WriteBuffer(Text[1], Length(Text));
+  except
+    SynthDropPartFile(Stream, FileName);
+    raise;
+  end;
+  SynthCommitPartFile(Stream, FileName);
 end;
 
 function SynthSeedFromText(const Text: string): longword;

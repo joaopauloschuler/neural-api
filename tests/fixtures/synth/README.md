@@ -20,7 +20,7 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 
 | File | What it holds | Comparison on the Pascal side |
 | --- | --- | --- |
-| `scores/beds/*.json` (17) | the original's templates (`studio/beds/*.yaml`) | input of S3 (reader) and S5 (render) |
+| `examples/Synth/templates/*.json` (17; named `beds/<name>.json` in the manifest) | the original's templates (`studio/beds/*.yaml`); the one copy is the Synth program's data, outside this folder | input of S3 (reader) and S5 (render), through `SynthScorePath` of `tests/SynthMeasures.pas` |
 | `scores/examples/*.json` (12) | the original's example scores (`examples/**/assets/music/*.yaml`; 10 use orchestral instruments) | input of S3 |
 | `scores/manifest.json` | each converted file and the YAML file it came from | - |
 | `parsed/<group>/<name>.json` (29) | per score: the structure the original's reader builds and the note events | **equal** (floats relative 1e-9) |
@@ -329,7 +329,17 @@ all, warnings equal (the original's program name read as `Synth`).
 ## Left out
 
 - The random generator: the port uses its own (owner's decision).
-- Refusal sentences: the port's are the original's. The "did you mean" matching is
+- Examples quoted in sentences and words: the port quotes them in JSON
+  (`"tempo": 112`, `{"from": 800, "to": 3200}`, `` `"stroke": "roll"` ``), the
+  original in YAML. `TestInstrumentTable` writes the port's JSON examples back
+  in the original's form from a fixed list of pairs (`OriginalExamples`)
+  before it compares, so the rest of every word still has to be equal; the
+  pinned sentences in `TestRefusedScores` / `TestRefusedScoreTexts` are the
+  port's. Also the port's own: a slash chord without its third says "3rd"
+  (the original "3th"), the note-name-without-progression sentence says to
+  give one chord, and `[drawbars=...]` in a mark is read as nine digits (the
+  original refused it).
+- Refusal sentences: otherwise the port's are the original's. The "did you mean" matching is
   difflib's ratio without its autojunk rule (which only acts on names of 200 or
   more characters).
 - Rendered pieces: S5 and S7 check those by properties and by ear.

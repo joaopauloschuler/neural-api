@@ -1,0 +1,79 @@
+{
+  "title": "Rise and land",
+  "key": "D minor",
+  "tempo": 80,
+  "loop": false,
+  "sections": [
+    {
+      "name": "alone",
+      "bars": 4,
+      "progression": "Dm Bb Gm A"
+    },
+    {
+      "name": "grow",
+      "bars": 4,
+      "progression": "Dm Bb Gm A"
+    }
+  ],
+  "tracks": {
+    "violin": {
+      "instrument": "violins",
+      "settings": {
+        "players": 1,
+        "vibrato": 20,
+        "vibrato_delay": 0.4
+      },
+      "reverb": {
+        "size": 2.6,
+        "mix": 0.26
+      },
+      "steps": "[mp <] (A4 - - D5 F5 - E5 - | [glide=0.25] D5 - - - - - [mf >] - -) | (C5 - Bb4 - A4 - G4 - | A4 - - - - - - -) [p]"
+    },
+    "cellos": {
+      "instrument": "cellos",
+      "reverb": {
+        "size": 2.6,
+        "mix": 0.24
+      },
+      "steps": "[pizzicato mf] D3 . . A2 . . D3 . | Bb2 . . F3 . . Bb2 . | G2 . . D3 . . G2 . | [sustain <] A2 - - - - - - - [f]",
+      "sections": {
+        "grow": {
+          "steps": "[spiccato p <] D3 D3 D3 D3 D3 D3 D3 D3 | Bb2 Bb2 Bb2 Bb2 Bb2 Bb2 Bb2 Bb2 | G2 G2 G2 G2 G2 G2 G2 G2 | [sustain ff] A2 - - - - - - -"
+        }
+      }
+    },
+    "horns": {
+      "instrument": "horn",
+      "settings": {
+        "players": 4
+      },
+      "only": [
+        "grow"
+      ],
+      "reverb": {
+        "size": 2.8,
+        "mix": 0.28
+      },
+      "steps": "[fp <] D4 - - - - - - - | [mf] (D4 - - F4 - - A4 -) | [fp <] Bb3 - - - - - - - | [f <] (A3 - - C#4 - - E4 -) [ff]"
+    },
+    "choir": {
+      "instrument": "choir",
+      "reverb": {
+        "size": 4.5,
+        "mix": 0.36
+      },
+      "settings": {
+        "vowel": "ooh"
+      },
+      "steps": "[pp <] * - - - - - - - | [p >] * - - - - - - - [pp]",
+      "sections": {
+        "grow": {
+          "settings": {
+            "vowel": "aah"
+          },
+          "steps": "[p <] * - - - - - - - | * - - - - - - - | * - - - - - - - | [ff] * - - - - - - -"
+        }
+      }
+    }
+  }
+}

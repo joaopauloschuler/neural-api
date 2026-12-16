@@ -152,7 +152,7 @@ begin
   if IsText then Shown := SynthQuoted(Text) else Shown := Text;
   Result := 'expected nine drawbar digits 0 to 8 in quotes, e.g. "00 8400 000" (' + SynthJoinNames(csSynthFootages) +
     '), or 0 for the registration''s own, got ' + Shown;
-  if not IsText then Result := Result + ' (quote it: YAML reads a number that starts with 0 differently)';
+  if not IsText then Result := Result + ' (write the digits as text: "drawbars": "888000000")';
 end;
 
 function SynthDrawbarLevels(const Settings: TSynthOrganSettings): string;

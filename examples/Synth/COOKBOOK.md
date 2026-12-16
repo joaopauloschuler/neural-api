@@ -1,0 +1,238 @@
+# Synth cookbook: six worked scores
+
+Each score is a file in [cookbook/](cookbook/); each was rendered once with
+`Synth render cookbook/NAME.json` (8 threads) and the line under it is what the
+program answered. Copy one, change it, render it again. The format is in
+[SCORE-FORMAT.md](SCORE-FORMAT.md); `Synth instruments NAME` and
+`Synth effects` give every setting and its range. Recipes 3 to 6 are written
+after the "Genre recipes" and "Making it expressive" sketches of the
+original's music cookbook (schu-video-generator, `docs/COOKBOOK-MUSIC.md`),
+turned into JSON.
+
+## 1. The smallest useful score: `beat.json`
+
+```json
+{
+  "key": "A minor",
+  "tempo": 100,
+  "bars": 2,
+  "progression": "i VI",
+  "tracks": {
+    "kick": {"instrument": "kick", "steps": "x... x... x... x..."},
+    "bass": {"instrument": "sub", "steps": "1 . . . 1 . . . | 6 . . . 5 . . ."}
+  }
+}
+```
+
+- A drum (`kick`) reads `x` as a hit and `.` as a rest; 16 steps fill a 4/4
+  bar, so each is a sixteenth note.
+- A note instrument (`sub`) reads `1`..`9` as degrees of the chord sounding at
+  that step; here 8 steps per bar, so each is an eighth note. `|` separates
+  bars.
+- `progression` is needed by every note track: `"i VI"` is A minor then F
+  major, one chord per bar.
+
+Rendered: `beat.wav`, 4.8 s, 2 channels, 48 kHz; loudness -28.0 LUFS, peak
+-14.1 dBFS; made in 0.5 s.
+
+## 2. Chords, an arpeggio and a bass: `pad.json`
+
+```json
+{
+  "title": "Pad and arpeggio",
+  "key": "D major",
+  "tempo": 84,
+  "bars": 8,
+  "chord_bars": 2,
+  "progression": "I vi IV V",
+  "tracks": {
+    "pad": {"instrument": "pad", "play": "chords", "settings": {"tone": 2000, "air": 0.3}, "volume": -2},
+    "arp": {"instrument": "pluck", "octave": 4, "steps": "v1 v2 v3 v2 v1 v2 v3 v2", "volume": -4, "spread": 0.25},
+    "bass": {"instrument": "sub", "steps": "1 - - - - - - - | 1 - - - 5 - - -"}
+  }
+}
+```
+
+- `"play": "chords"` holds each chord for its length: no steps to write.
+- `v1 v2 v3` are the chord's own notes from the bottom (the voicing), so the
+  arpeggio follows the chords by itself.
+- `-` holds the note before it; `spread` puts even steps left, odd steps right.
+- `chord_bars: 2` makes each chord last two bars.
+
+Rendered: `pad.wav`, 22.9 s, 2 channels, 48 kHz; loudness -28.0 LUFS, peak
+-16.4 dBFS; made in 3.0 s.
+
+## 3. Sections and a lift: `documentary.json`
+
+```json
+{
+  "title": "Field Notes",
+  "key": "D dorian",
+  "tempo": 84,
+  "chord_bars": 2,
+  "progression": "i IV i VII",
+  "sections": [
+    {"name": "open", "bars": 4},
+    {"name": "body", "bars": 8},
+    {"name": "lift", "bars": 4, "progression": "VII IV i i"}
+  ],
+  "tracks": {
+    "pad": {"instrument": "pad", "play": "chords", "settings": {"tone": 1500, "air": 0.25}, "volume": -2,
+            "sections": {"lift": {"settings": {"tone": 2400}, "volume": 0}}},
+    "piano": {"instrument": "piano", "octave": 3, "volume": -6, "steps": "1 . 5 . 8 . . . | 3' . . . 5 . . ."},
+    "bass": {"instrument": "sub", "steps": "x . . . . . . . | x . . . . . x .", "rest": ["open"]},
+    "kick": {"instrument": "kick", "settings": {"decay": 0.25, "click": 0.02}, "volume": -6,
+             "steps": "x... .... x... ....", "rest": ["open"]},
+    "bell": {"instrument": "bell", "only": ["lift"], "volume": 2, "steps": "A5 - - - - - - - | F5 - - - E5 - - -"}
+  }
+}
+```
+
+- `sections` name parts of the piece; a section may bring its own
+  progression.
+- `rest` silences a track in the sections named; `only` plays it only there.
+- A track's `sections` changes its settings or volume for one section: the
+  pad opens up (brighter `tone`, louder) in the lift.
+- `3'` is the third an octave up; `A5` is a written note.
+
+Rendered: `documentary.wav`, 45.7 s, 2 channels, 48 kHz; loudness -28.0 LUFS,
+peak -14.6 dBFS; made in 5.7 s.
+
+## 4. Effects on tracks: `synthwave.json`
+
+```json
+{
+  "title": "Overpass",
+  "key": "A minor",
+  "tempo": 96,
+  "chord_bars": 2,
+  "progression": "i VI III VII",
+  "sections": [
+    {"name": "cruise", "bars": 8},
+    {"name": "lift", "bars": 8, "progression": "VI VII i i"}
+  ],
+  "tracks": {
+    "pad": {"instrument": "saw_pad", "play": "chords", "volume": -1, "settings": {"tone": 1400},
+            "sections": {"lift": {"settings": {"tone": 2200}, "volume": 1}}},
+    "bass": {"instrument": "analog_bass", "steps": "1 1 1 1 1 1 1 1"},
+    "kick": {"instrument": "kick", "steps": "x... .... x... ...."},
+    "snare": {"instrument": "gated_snare", "steps": ".... x... .... x...", "volume": 4},
+    "hat": {"instrument": "hat", "steps": "x.x. x.x. x.x. x.x.", "spread": 0.3},
+    "arp": {"instrument": "square_pluck", "octave": 4, "steps": "1 3 5 8 5 3 1 3 5 8 5 3 1 3 5 3", "volume": 3,
+            "spread": 0.3, "echo": {"delay": 0.75, "feedback": 0.3, "repeats": 2}, "lowpass": 2400},
+    "lead": {"instrument": "soft_lead", "only": ["lift"], "volume": -2, "reverb": {"size": 2.4, "mix": 0.3},
+             "steps": "E5 - - - - - D5 - | C5 - - - - - . . | B4 - - - C5 - D5 - | E5 - - - - - . ."}
+  }
+}
+```
+
+- `echo` repeats the arpeggio a dotted eighth later (`delay` in beats);
+  `lowpass` darkens it; `reverb` puts the lead in a room.
+
+Rendered: `synthwave.wav`, 40.0 s, 2 channels, 48 kHz; loudness -28.0 LUFS,
+peak -14.2 dBFS; made in 7.9 s.
+
+## 5. A build with a filter sweep, a gate and ducking: `trance.json`
+
+```json
+{
+  "title": "High Pass",
+  "key": "F# minor",
+  "tempo": 138,
+  "chord_bars": 2,
+  "progression": "VI III VII i",
+  "sections": [
+    {"name": "groove", "bars": 8},
+    {"name": "build", "bars": 8},
+    {"name": "lift", "bars": 8}
+  ],
+  "tracks": {
+    "saws": {
+      "instrument": "supersaw",
+      "play": "chords",
+      "duck": {"to": "kick", "depth": 0.55, "release": 0.13},
+      "lowpass": 900,
+      "sections": {
+        "build": {"lowpass": [[0, 900], [8, 3600]], "gate": {"steps": "X.xX .xX. X.xX .x-x", "duty": 0.5}},
+        "lift": {"lowpass": 4200, "volume": 2, "width": 1.4}
+      }
+    },
+    "kick": {"instrument": "kick", "steps": "x... x... x... x...",
+             "sections": {"build": {"steps": ["x... x... x... x...", "x... x... x... x...", "x... x... x... x...", "x... x... x... x...",
+                                              "x... x... x... x...", "x... x... x... x...", "x... x... x... x...", "...."]}}},
+    "bass": {"instrument": "analog_bass", "steps": ".1.1 .1.1 .1.1 .1.1", "settings": {"tone": 900}},
+    "hat": {"instrument": "open_hat", "steps": "..x. ..x. ..x. ..x.", "rest": ["groove"]},
+    "clap": {"instrument": "clap", "steps": "....x.......x...", "only": ["lift"]},
+    "arp": {"instrument": "fm_pluck", "steps": "1 5 8 5 1 5 8 5 1 5 8 5 9 8 5 3", "octave": 4, "volume": -6,
+            "echo": {"delay": 0.75, "feedback": 0.35, "repeats": 2}, "only": ["lift"]},
+    "riser": {"instrument": "riser", "only": ["build"], "steps": ". | . | . | . | x | - | - | -", "volume": 3}
+  }
+}
+```
+
+- `duck` lowers the saws on every kick (the pump).
+- A curve `[[bar, value], ...]` moves the low-pass from 900 Hz to 3600 Hz
+  over the build; `gate` chops the chords to a rhythm.
+- A list of steps gives one text per bar: the kick drops out in the build's
+  last bar, so the lift lands harder.
+- `Synth render cookbook/trance.json --bars build` renders the build alone.
+
+Rendered: `trance.wav`, 41.7 s, 2 channels, 48 kHz; loudness -28.0 LUFS, peak
+-15.1 dBFS; made in 13.7 s. With `--bars build --seed 7 --threads 4`: 21.9 s
+of audio (bars 9-16) in 7.3 s.
+
+## 6. Orchestra: dynamics, slurs and articulations: `orchestra.json`
+
+```json
+{
+  "title": "Rise and land",
+  "key": "D minor",
+  "tempo": 80,
+  "loop": false,
+  "sections": [
+    {"name": "alone", "bars": 4, "progression": "Dm Bb Gm A"},
+    {"name": "grow", "bars": 4, "progression": "Dm Bb Gm A"}
+  ],
+  "tracks": {
+    "violin": {
+      "instrument": "violins",
+      "settings": {"players": 1, "vibrato": 20, "vibrato_delay": 0.4},
+      "reverb": {"size": 2.6, "mix": 0.26},
+      "steps": "[mp <] (A4 - - D5 F5 - E5 - | [glide=0.25] D5 - - - - - [mf >] - -) | (C5 - Bb4 - A4 - G4 - | A4 - - - - - - -) [p]"
+    },
+    "cellos": {
+      "instrument": "cellos",
+      "reverb": {"size": 2.6, "mix": 0.24},
+      "steps": "[pizzicato mf] D3 . . A2 . . D3 . | Bb2 . . F3 . . Bb2 . | G2 . . D3 . . G2 . | [sustain <] A2 - - - - - - - [f]",
+      "sections": {"grow": {"steps": "[spiccato p <] D3 D3 D3 D3 D3 D3 D3 D3 | Bb2 Bb2 Bb2 Bb2 Bb2 Bb2 Bb2 Bb2 | G2 G2 G2 G2 G2 G2 G2 G2 | [sustain ff] A2 - - - - - - -"}}
+    },
+    "horns": {
+      "instrument": "horn",
+      "settings": {"players": 4},
+      "only": ["grow"],
+      "reverb": {"size": 2.8, "mix": 0.28},
+      "steps": "[fp <] D4 - - - - - - - | [mf] (D4 - - F4 - - A4 -) | [fp <] Bb3 - - - - - - - | [f <] (A3 - - C#4 - - E4 -) [ff]"
+    },
+    "choir": {
+      "instrument": "choir",
+      "reverb": {"size": 4.5, "mix": 0.36},
+      "settings": {"vowel": "ooh"},
+      "steps": "[pp <] * - - - - - - - | [p >] * - - - - - - - [pp]",
+      "sections": {"grow": {"settings": {"vowel": "aah"}, "steps": "[p <] * - - - - - - - | * - - - - - - - | * - - - - - - - | [ff] * - - - - - - -"}}
+    }
+  }
+}
+```
+
+- `"loop": false` makes a one-shot: the reverb tails ring out at the end.
+- Marks in `[ ]`: dynamics (`mp`, `ff`), hairpins (`<` grows to the next
+  dynamic, `>` falls), `fp`, an articulation (`pizzicato`, `spiccato`,
+  `sustain`) or a setting (`glide=0.25`).
+- `( ... )` slurs bowed or blown notes into one breath; `*` plays the whole
+  chord (here the choir).
+- The progression is written with chord names (`"Dm Bb Gm A"`) instead of
+  Roman numerals.
+
+Rendered: `orchestra.wav`, 28.6 s, 2 channels, 48 kHz; loudness -28.0 LUFS,
+peak -12.8 dBFS; made in 47.1 s (the orchestral instruments cost the most
+time).

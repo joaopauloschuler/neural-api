@@ -43,7 +43,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
@@ -5752,6 +5752,124 @@ function RunWebUISelfTest(): integer;
       Server.Free;
       Catalogue.Free;
       HubSetCacheDir(OldCacheDir);
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
+  procedure SynthChecks(const ClientDir: string);
+  const
+    csTinyScore = '{"key": "A minor", "tempo": 120, "bars": 1, "progression":' +
+      ' "i", "tracks": {"kick": {"instrument": "kick", "steps": "x... x..."},' +
+      ' "bass": {"instrument": "sub", "steps": "1 . . . 5 . . ."}}}';
+  var
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    TempRoot, Body, ErrorCodes, Wav: string;
+    Answer, Output, Info: TJSONObject;
+    JobId: integer;
+    IsDone: boolean;
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-synth-%d', [GetProcessID()]);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    Server := TGenerateTestServer.Create(ClientDir, TempRoot + '/data', Catalogue);
+    try
+      Server.Handler.AddFeature(TWebUISynthFeature.Create(Server.Store));
+      Body := Server.Start('synth');
+      Check((Server.Code = 200) and (Pos('"outputs" : []', Body) > 0),
+        'synth: GET /api/outputs/synth answers an empty list');
+      Answer := ParseJSONObject(Server.Call('GET', '/api/synth/catalogue', ''));
+      Check((Server.Code = 200) and (Answer <> nil) and
+        (Answer.Arrays['instruments'].Count = 44) and
+        (Answer.Arrays['sounds'].Count = 41) and
+        (Answer.Arrays['effects'].Count > 0) and
+        (Answer.Arrays['templates'].Count > 0),
+        'synth: GET /api/synth/catalogue lists 44 instruments, 41 sounds, the' +
+        ' effects and the templates of examples/Synth/templates');
+      Answer.Free;
+      Answer := ParseJSONObject(Server.Call('GET', '/api/synth/templates/calm', ''));
+      Check((Server.Code = 200) and (Answer <> nil) and
+        (Pos('"title"', Answer.Get('text', '')) > 0),
+        'synth: GET /api/synth/templates/calm gives the template''s text');
+      Answer.Free;
+      Server.Call('GET', '/api/synth/templates/..%2Fcalm', '');
+      Check(Server.Code = 404, 'synth: a template name outside the list is' +
+        ' not found');
+      ErrorCodes := Server.Refusal('/api/synth', '{}') + ', ' +
+        Server.Refusal('/api/synth', '{"sound": "wosh"}') + ', ' +
+        Server.Refusal('/api/synth', '{"sound": "chime", "duration": 99}') +
+        ', ' + Server.Refusal('/api/synth', '{"score": "' +
+        StringReplace(csTinyScore, '"', '\"', [rfReplaceAll]) +
+        '", "bars": "9"}');
+      Check(ErrorCodes = '400 score_missing, 400 sound_unknown, 400' +
+        ' duration_out_of_range, 400 score_problems', 'synth: refuses a' +
+        ' request with nothing to render, an unknown sound, a duration out' +
+        ' of range and bars outside the score: ' + ErrorCodes);
+      ErrorCodes := Server.Refusal('/api/synth', '{"score": 5}') + ', ' +
+        Server.Refusal('/api/synth', '{"score": "{}", "sound": "chime"}') +
+        ', ' + Server.Refusal('/api/synth', '{"sound": "chime", "bars": "1"}') +
+        ', ' + Server.Refusal('/api/synth', '{"score": ' + csTinyScore +
+        ', "bars": 1.5}') + ', ' + Server.Refusal('/api/synth', '{"score": ' +
+        csTinyScore + ', "bars": 1e300}') + ', ' + Server.Refusal('/api/synth',
+        '{"score": ' + csTinyScore + ', "bars": "9"}') + ', ' +
+        Server.Refusal('/api/synth', '{"sound": "chime", "seed": "abc"}') +
+        ', ' + Server.Refusal('/api/synth', '{"sound": "chime", "pitch": 1e300}') +
+        ', ' + Server.Refusal('/api/synth', '{"sound": "chime", "seed": 2.5}');
+      Check(ErrorCodes = '400 score_invalid, 400 score_and_sound, 400' +
+        ' bars_with_sound, 400 bars_out_of_range, 400 bars_out_of_range, 400' +
+        ' score_problems, 400 seed_invalid, 400 pitch_out_of_range, 400' +
+        ' seed_out_of_range', 'synth: refuses a score that is a number, a' +
+        ' score with a sound, bars with a sound, bars 1.5 and 1e300, and' +
+        ' reads a score sent as an object (bars 9 is outside it), a seed as' +
+        ' text, a pitch of 1e300 and a seed of 2.5: ' + ErrorCodes);
+      Answer := ParseJSONObject(Server.Call('POST', '/api/synth', '{"score": ' +
+        csTinyScore + ', "bars": 1e300}'));
+      Check((Answer <> nil) and (Answer.Objects['error'].Get('message', '') =
+        'A bar number must be a whole number from 1 to 1; got 1e+300.'),
+        'synth: bars 1e300 is refused with a sentence that gives the range');
+      Answer.Free;
+      Answer := ParseJSONObject(Server.Call('POST', '/api/synth',
+        '{"score": "{\"key\": \"A minr\", \"tempo\": 300}"}'));
+      Check((Server.Code = 400) and (Answer <> nil) and
+        (Answer.Objects['error'].Get('code', '') = 'score_problems') and
+        (Pos('"place" : "key"', Answer.Objects['error'].Arrays['problems'].AsJSON) > 0)
+        and (Pos('"place" : "tempo"', Answer.Objects['error'].Arrays['problems'].AsJSON) > 0),
+        'synth: a score with problems is refused with every problem in' +
+        ' error.problems [{place, sentence}] (key and tempo among them)');
+      Answer.Free;
+      JobId := Server.Submit('/api/synth', '{"score": "' +
+        StringReplace(csTinyScore, '"', '\"', [rfReplaceAll]) +
+        '", "seed": 3}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Output := Server.OutputOfJob();
+      Wav := '';
+      if IsDone and (Output <> nil) then
+        Wav := Server.Call('GET', Output.Get('url', ''), '');
+      Info := nil;
+      if (Output <> nil) and (Output.Find('info') is TJSONObject) then
+        Info := Output.Objects['info'];
+      Check(IsDone and (Output <> nil) and (Copy(Wav, 1, 4) = 'RIFF') and
+        (Output.Get('kind', '') = 'synth') and (Info <> nil) and
+        (Info.Get('channels', 0) = 2) and (Output.Get('score_url', '') <> '') and
+        (Output.Find('checkpoint') = nil),
+        'synth: a tiny score renders to a stereo WAV of kind synth with its' +
+        ' score beside it and no model named');
+      if (Output <> nil) and (Output.Get('score_url', '') <> '') then
+      begin
+        Body := Server.Call('GET', Output.Get('score_url', ''), '');
+        Check(Body = csTinyScore, 'synth: the score_url serves the score text');
+      end;
+      JobId := Server.Submit('/api/synth', '{"sound": "chime", "pitch": 2,' +
+        ' "intensity": 0.7, "seed": 4}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output <> nil) and
+        (Output.Objects['info'].Get('channels', 0) = 1) and
+        (Output.Objects['settings'].Get('sound', '') = 'chime'),
+        'synth: the sound "chime" renders to a mono WAV of kind synth');
+    finally
+      Server.Free;
+      Catalogue.Free;
       RemoveFolderTree(TempRoot);
     end;
   end;
@@ -11515,6 +11633,7 @@ begin
     GenerateJobChecks();
     if ClientDir <> '' then SpeechChecks(ClientDir);
     if ClientDir <> '' then MusicChecks(ClientDir);
+    if ClientDir <> '' then SynthChecks(ClientDir);
     if ClientDir <> '' then FfmpegChecks(ClientDir);
     if ClientDir <> '' then VideoChecks(ClientDir);
     if ClientDir <> '' then ImageChecks(ClientDir);
