@@ -7537,10 +7537,10 @@ Owner's decisions of 2026-12-15:
   float64, and a `Single` cannot hold the running phase of a long note).
 - The name is "Synth" (screen, output kind, units): "Music" already
   means the neural MusicGen model in the web UI.
-- First version: tasks S1 to S7, then the check report S8. Ambience and
-  the full studio screen are not queued. The orchestral instruments were
-  not queued at first; the owner added them on 2026-12-15 ("Please add
-  another task so all instruments are ported"): task S4b.
+- First version: tasks S1 to S7, then the check report S8, with all 44
+  instruments of the original (the 17 orchestral ones by S4b, added by the
+  owner on 2026-12-15: "Please add another task so all instruments are
+  ported"). Ambience and the full studio screen are not queued.
 
 How it is checked, since sample equality with Python is not the aim:
 parts without randomness (filters, tones, fades, loudness, chords and
@@ -7571,8 +7571,8 @@ agent, then the read-only review. They run after V1-V5 above.
       adds the sound to the same table), from `effects.py` 209-346 the curve and
       duck/gate/echo/reverb parsing with `is_off` and `EFFECTS`, and from
       `render.py` `_track_events`, `_Voicer`, `_Skipped`, `_slot_at`, `_sub_note`
-      (imported by `events.py`). An orchestral instrument name is refused by the
-      reader with one sentence (the 10 marked scores in `scores/manifest.json`).
+      (imported by `events.py`). Until S4b an orchestral instrument name was refused
+      by the reader (S4b removed the refusal and the manifest's marks).
 - [x] S2. Done: `neural/neuralsynthdsp.pas` (filters, tone phase, fades, band sweep,
       K-weighting, momentary and integrated loudness, finishing steps, WAV writer,
       generator) over `TRealFFTPlan` of `neuralvolume.pas` (Double, any length:
@@ -7612,18 +7612,16 @@ agent, then the read-only review. They run after V1-V5 above.
       `SynthFFTRelease` after pads (about 17 MB per thread) and long notes. The table is filled at start-up only.
       For S6: `SynthMeasuresOf`, `SynthExactErrors`, `SynthRangeCheck` in `tests/SynthMeasures.pas` (loudness
       included); sample counts of `duration + tail` through `SynthSampleCount(A, B)`.
-- [ ] S4b. Orchestral instruments (added by the owner on 2026-12-15, so
-      that all 44 instruments of the original are ported). Runs after S4
-      and before S5. The 17 orchestral instruments with their playing
-      styles (strokes, slurs) and settings join S4's instrument table as
-      data and sound; the reader of S3 stops refusing their names and
-      the refusal sentence of S4 goes. `tools/synth_fixture.py` again
-      writes the `parsed/` data of the 10 orchestral example scores
-      (removed in S1, marked "orchestral" in `scores/manifest.json`) and
-      adds the 17 instruments to `instruments.json` and
-      `instruments-table.json` (measures, exact or a range over seeds,
-      as for the 27). Checked as S4: by properties per instrument, and
-      the 10 example scores parse equal to their `parsed/` data.
+- [x] S4b. Done: the 17 orchestral instruments (`neuralsynth{brass,strings,organ,percussion,choir}.pas`, attached
+      in `AddOrchestra`; a section's shared parts in `neuralsynthadditive`); the refusal is gone. `parsed/` for all 29
+      scores (21919 events, equal); table of 44 equal; the 17 inside their range (24 seeds, an allowance per measure),
+      organ notes exact (detune 0), oracle constants per family, pitch, length, level, every setting end, slurs.
+      For S5: `Note(.., 'studio:<seed>:<track>', Phrase)`; `TSynthPhraseNote` has `Sung`, `Syllable`, `Vowel` (`_sung`,
+      `_phrase`); `Instrument.Respond` (touch), `SlurCheck`, `RangeLow/High` (range warnings), `Seeded`.
+      A seeded note's length is `SynthSampleCount(held, ring)` with the event's own held length (it places its release
+      by ring); never cut a roll shorter than its ring (timpani and toms refuse one). Sections are settings.
+      For S6: none of S4b. For S7: list the strokes (`csSynthStrokes`), the choir's vowels, syllables and
+      morphs (`csSynthVowels`, `csSynthSyllables`, `csSynthMorphs`) and the nine drawbars (`"88 8000 000"`, quoted).
 - [ ] S5. Render pipeline and the 10 effects (`render.py`,
       `effects.py`): canvas, hits, held chords, loop wrap, tails, a range
       of bars, master filter and level; volume, pan, spread, width,

@@ -926,7 +926,7 @@ begin
   end;
   if Assigned(Setting.ReadValue) then
   begin
-    Refusal := Setting.ReadValue(TextOrRepr(Value), Found);
+    Refusal := Setting.ReadValue(TextOrRepr(Value), IsText(Value), Found);
     if Refusal <> '' then Reader.Add(Where, Refusal);
     Exit(Refusal = '');
   end;
@@ -1012,10 +1012,12 @@ begin
   Choices := nil;
   for SettingPos := 0 to High(Instrument.Settings) do
     for ChoicePos := 0 to High(Instrument.Settings[SettingPos].Choices) do
-    begin
-      SetLength(Choices, Length(Choices) + 1);
-      Choices[High(Choices)] := Instrument.Settings[SettingPos].Choices[ChoicePos];
-    end;
+      // A name two settings share (the choir's vowels and morphs) is listed once, as the original's dict keeps it.
+      if not InNames(Instrument.Settings[SettingPos].Choices[ChoicePos], Choices) then
+      begin
+        SetLength(Choices, Length(Choices) + 1);
+        Choices[High(Choices)] := Instrument.Settings[SettingPos].Choices[ChoicePos];
+      end;
   Steps := SynthCopyPattern(Steps);
   for BarPos := 0 to High(Steps) do
     for StepPos := 0 to High(Steps[BarPos]) do
@@ -1132,8 +1134,8 @@ begin
             ' can; write the notes without ( )')
         else if Step.Slur then
         begin
-          Refusal := Instrument.SlurCheck(Played);
-          if Refusal <> '' then Reader.Add(Where, Refusal);
+          Refusal := Instrument.SlurCheck(Instrument, Played);
+          if Refusal <> '' then Reader.Add(Where, Instrument.Name + ' ' + Refusal);
         end;
       end;
       Changes := nil;
@@ -1296,12 +1298,8 @@ end;
 
 function InstrumentRefusal(const Name: string): string;
 begin
-  if SynthIsOrchestral(Name) then
-    Result := SynthQuoted(Name) + ' is an orchestral instrument, which this version of Synth does not play yet; choose one of: ' +
-      SynthJoinNames(SynthInstrumentNames)
-  else
-    Result := 'unknown instrument ' + SynthQuoted(Name) + SynthDidYouMean(Name, SynthInstrumentNames) + ' (instruments: ' +
-      SynthJoinNames(SynthInstrumentNames) + ')';
+  Result := 'unknown instrument ' + SynthQuoted(Name) + SynthDidYouMean(Name, SynthInstrumentNames) + ' (instruments: ' +
+    SynthJoinNames(SynthInstrumentNames) + ')';
 end;
 
 // The instrument a section's changes name (the track's when none): one of the

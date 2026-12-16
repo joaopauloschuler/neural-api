@@ -1,9 +1,9 @@
 unit TestNeuralSynthScore;
 (*
 Tests for the Synth score model (neuralsynththeory, neuralsynthpatterns,
-neuralsynthinstruments, neuralsynthscore, neuralsynthevents): the 19 scores of
+neuralsynthinstruments, neuralsynthscore, neuralsynthevents): the 29 scores of
 tests/fixtures/synth/scores read into the structure and note events of their
-parsed/ fixtures; the 10 orchestral ones refused; the instrument table and
+parsed/ fixtures; the instrument table (44 instruments) and
 effects catalogue equal to instruments-table.json; keys, chords, voicings, steps
 and events against values of the Python original (each names its call);
 the refusals as sentences naming their place.
@@ -21,9 +21,8 @@ uses
 type
   TTestNeuralSynthScore = class(TTestCase)
   published
-    // Every non-orchestral score: structure and events equal parsed/ (floats relative 1e-9).
+    // Every score: structure and events equal parsed/ (floats relative 1e-9).
     procedure TestScoresEqualFixtures;
-    procedure TestOrchestralScoresRefused;
     procedure TestInstrumentTable;
     procedure TestKeys;
     procedure TestChords;
@@ -45,9 +44,8 @@ implementation
 
 const
   csRelative = 1e-9;
-  csScoreCount = 19;
-  csOrchestralCount = 10;
-  csEventCount = 13286;
+  csScoreCount = 29;
+  csEventCount = 21919;
   csStepKindNames: array[TSynthStepKind] of string = ('rest', 'hold', 'hit', 'chord', 'degree', 'voice', 'note', 'stack');
 
 // The fixture folder: run from the repo root or from tests/.
@@ -398,7 +396,6 @@ begin
     for EntryPos := 0 to Entries.Count - 1 do
     begin
       Entry := Entries.Objects[EntryPos];
-      if Entry.IndexOfName('orchestral') >= 0 then Continue;
       Score := SynthLoadScore(FixturePath('scores' + DirectorySeparator + Entry.Strings['file']));
       Notes := SynthScoreNotes(Score);
       Parsed := LoadJson('parsed' + DirectorySeparator + Entry.Strings['file']);
@@ -428,38 +425,6 @@ begin
   end;
   AssertEquals('scores compared', csScoreCount, Compared);
   AssertEquals('events compared', csEventCount, Events);
-end;
-
-procedure TTestNeuralSynthScore.TestOrchestralScoresRefused;
-var
-  Manifest: TJSONData;
-  Entries: TJSONArray;
-  EntryPos, Refused: integer;
-  Entry: TJSONObject;
-  Message: string;
-begin
-  Manifest := LoadJson('scores' + DirectorySeparator + 'manifest.json');
-  try
-    Entries := TJSONObject(Manifest).Arrays['scores'];
-    Refused := 0;
-    for EntryPos := 0 to Entries.Count - 1 do
-    begin
-      Entry := Entries.Objects[EntryPos];
-      if Entry.IndexOfName('orchestral') < 0 then Continue;
-      Message := '';
-      try
-        SynthLoadScore(FixturePath('scores' + DirectorySeparator + Entry.Strings['file']));
-      except
-        on E: ESynthScoreProblems do Message := E.Message;
-      end;
-      AssertTrue(Entry.Strings['file'] + ': ' + Message,
-        Pos('is an orchestral instrument, which this version of Synth does not play yet; choose one of: kick, ', Message) > 0);
-      Inc(Refused);
-    end;
-  finally
-    Manifest.Free;
-  end;
-  AssertEquals('orchestral scores', csOrchestralCount, Refused);
 end;
 
 function SettingJson(const Setting: TSynthSetting): TJSONObject;
@@ -500,7 +465,7 @@ procedure TTestNeuralSynthScore.TestInstrumentTable;
 var
   Table: TJSONData;
   Actual, Item, Settings, Effects, Fields: TJSONObject;
-  Instruments, Harmonics, Orchestral, OffApplies: TJSONArray;
+  Instruments, Harmonics, Range, OffApplies: TJSONArray;
   InstrumentPos, SettingPos, EffectPos, FieldPos, NamePos: integer;
   Instrument: TSynthInstrument;
   Effect: TSynthEffect;
@@ -522,6 +487,16 @@ begin
       Harmonics := TJSONArray.Create;
       for SettingPos := 0 to High(Instrument.Harmonics) do Harmonics.Add(Instrument.Harmonics[SettingPos]);
       Item.Add('harmonics', Harmonics);
+      Item.Add('seeded', Instrument.Seeded);
+      if Instrument.RangeLow = '' then
+        Item.Add('range', TJSONNull.Create)
+      else
+      begin
+        Range := TJSONArray.Create;
+        Range.Add(Instrument.RangeLow);
+        Range.Add(Instrument.RangeHigh);
+        Item.Add('range', Range);
+      end;
       Item.Add('responds_to_dynamics', Assigned(Instrument.Respond));
       Item.Add('slurs', Assigned(Instrument.SlurCheck));
       Settings := TJSONObject.Create;
@@ -531,9 +506,7 @@ begin
       Instruments.Add(Item);
     end;
     Actual.Add('instruments', Instruments);
-    Orchestral := TJSONArray.Create;
-    for NamePos := 0 to High(csSynthOrchestralNames) do Orchestral.Add(csSynthOrchestralNames[NamePos]);
-    Actual.Add('orchestral_refused', Orchestral);
+    AssertEquals('instruments in the table', 44, Instruments.Count);
     Effects := TJSONObject.Create;
     for EffectPos := 0 to SynthEffectCount - 1 do
     begin
@@ -790,7 +763,7 @@ begin
   AssertEquals('synth_bass', SynthClosestName('synthbass', SynthInstrumentNames));
   AssertEquals('soft_lead', SynthClosestName('softlead', SynthInstrumentNames));
   AssertEquals('glass', SynthClosestName('glas', SynthInstrumentNames));
-  AssertEquals('', SynthClosestName('violin', SynthInstrumentNames));
+  AssertEquals('violins', SynthClosestName('violin', SynthInstrumentNames));
   AssertEquals('hat', SynthClosestName('hats', SynthInstrumentNames));
   AssertEquals('', SynthClosestName('xyz', SynthInstrumentNames));
   // repr(value) for 0.1, 1e16, 1e-5, 123.0, 2.5e-7, 1234567.891, 0.0001, 1/3, 4.0.
@@ -863,6 +836,7 @@ end;
 procedure TTestNeuralSynthScore.TestRefusedScores;
 const
   csOne = 'score: 1 problem in the score:' + LineEnding + '  - ';
+  csLead = '"instrument": "soft_lead", "steps": "A4 B4 C5 -"';
 begin
   AssertEquals('base', '', ProblemsOf(csRefusalBase));
   // score_file.parse_music_score(score, 'score') with each change; the message of its VidgenError.
@@ -880,11 +854,41 @@ begin
     'loop, bars, sections, progression, chord_bars, tracks, master)', ProblemsOf(Variant('"tempo"', '"tempoo": 3, "tempo"')));
   // A whole number written as 2.0 is a whole number (as in Python, 2.0 == 2).
   AssertEquals('bars 2.0', '', ProblemsOf(Variant('"bars": 2', '"bars": 2.0')));
-  // The sentences of this port (the original lists the orchestral names too).
-  AssertEquals(csOne + 'tracks.lead.instrument: unknown instrument ''pianoo''; did you mean ''piano''? (instruments: ' +
-    SynthJoinNames(SynthInstrumentNames) + ')', ProblemsOf(Variant('"soft_lead"', '"pianoo"')));
-  AssertEquals(csOne + 'tracks.lead.instrument: ''violins'' is an orchestral instrument, which this version of Synth does not play ' +
-    'yet; choose one of: ' + SynthJoinNames(SynthInstrumentNames), ProblemsOf(Variant('"soft_lead"', '"violins"')));
+  AssertEquals(csOne + 'tracks.lead.instrument: unknown instrument ''pianoo''; did you mean ''piano''? (instruments: kick, clap, ' +
+    'hat, open_hat, gated_snare, snap, tick, boom, riser, pulsar, static, synth_bass, analog_bass, sub, pluck, fm_pluck, ' +
+    'square_pluck, pizzicato, music_box, woodblock, bell, piano, soft_lead, trumpet, horn, low_brass, organ, violins, violas, ' +
+    'cellos, double_basses, timpani, toms, taiko, bass_drum, frame_drum, snare_drum, cymbal, tam_tam, choir, pad, supersaw, ' +
+    'saw_pad, glass)', ProblemsOf(Variant('"soft_lead"', '"pianoo"')));
+  AssertEquals('instruments listed', 44, Length(SynthInstrumentNames));
+  // The orchestral instruments: slurs of the strings, the organ's drawbars, the choir's soloist.
+  AssertEquals('violins slur', '', ProblemsOf(Variant(csLead, '"instrument": "violins", "steps": "(A4 B4) C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.steps: violins slurs bowed notes only: a slur needs stroke sustain or tremolo, not spiccato',
+    ProblemsOf(Variant(csLead, '"instrument": "violins", "settings": {"stroke": "spiccato"}, "steps": "(A4 B4) C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.steps: violins slurs bowed notes only: a slur needs stroke sustain or tremolo, not pizzicato',
+    ProblemsOf(Variant(csLead, '"instrument": "violins", "steps": "[stroke=pizzicato] (A4 B4) C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.steps: timpani cannot slur (the notes in parentheses): soft_lead, trumpet, horn, low_brass, ' +
+    'violins, violas, cellos, double_basses, choir can; write the notes without ( )',
+    ProblemsOf(Variant(csLead, '"instrument": "timpani", "steps": "(A2 D3) A2 -"')));
+  AssertEquals(csOne + 'tracks.lead.settings.drawbars: expected nine drawbar digits 0 to 8 in quotes, e.g. "00 8400 000" (16'', ' +
+    '5 1/3'', 8'', 4'', 2 2/3'', 2'', 1 3/5'', 1 1/3'', 1''), or 0 for the registration''s own, got ''90 8400 000''',
+    ProblemsOf(Variant(csLead, '"instrument": "organ", "settings": {"drawbars": "90 8400 000"}, "steps": "A4 B4 C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.settings.drawbars: expected nine drawbar digits 0 to 8 in quotes, e.g. "00 8400 000" (16'', ' +
+    '5 1/3'', 8'', 4'', 2 2/3'', 2'', 1 3/5'', 1 1/3'', 1''), or 0 for the registration''s own, got 8400000 (quote it: YAML ' +
+    'reads a number that starts with 0 differently)',
+    ProblemsOf(Variant(csLead, '"instrument": "organ", "settings": {"drawbars": 8400000}, "steps": "A4 B4 C5 -"')));
+  AssertEquals('drawbars in quotes', '',
+    ProblemsOf(Variant(csLead, '"instrument": "organ", "settings": {"drawbars": "00 8400 000"}, "steps": "A4 B4 C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.settings.soloist: expected true or false, got ''maybe''',
+    ProblemsOf(Variant(csLead, '"instrument": "choir", "settings": {"soloist": "maybe"}, "steps": "A4 B4 C5 -"')));
+  AssertEquals(csOne + 'tracks.lead.settings.soloist: expected true or false, got 2',
+    ProblemsOf(Variant(csLead, '"instrument": "choir", "settings": {"soloist": 2}, "steps": "A4 B4 C5 -"')));
+  AssertEquals('soloist Yes', '', ProblemsOf(Variant(csLead, '"instrument": "choir", "settings": {"soloist": "Yes"}, "steps": "A4 B4 C5 -"')));
+  // The choir's vowels are choices of two settings (vowel, morph): listed once.
+  AssertEquals(csOne + 'tracks.lead.steps: [lu]: unknown mark; a mark holds a dynamic (ppp, pp, p, mp, mf, f, ff, fff, ' +
+    'dB like -6, < and >, fp, sfz), a setting of choir (name=value; or ooh, aah, eeh, mm, oh, ee, mixed, men, women, ' +
+    'basses, tenors, altos, sopranos, none, vowel, la, lo, loo, le, lee, na, no, noo, ne, nee, ma, mo, moo, me, mee, da, ' +
+    'do, doo, de, dee, mm-ah, mm-oh, mm-oo, ah-oh, oo-ah, oh-ah, ah-ee) or default',
+    ProblemsOf(Variant(csLead, '"instrument": "choir", "steps": "A4[lu] B4 C5 -"')));
   AssertEquals(csOne + 'line 1, column 34: the key ''tempo'' is written twice in one object; write each key once (keep the value you mean)',
     ProblemsOf(Variant('"tempo": 100', '"tempo": 100, "tempo": 90')));
 end;

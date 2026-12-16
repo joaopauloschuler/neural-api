@@ -20,16 +20,17 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 | File | What it holds | Comparison on the Pascal side |
 | --- | --- | --- |
 | `scores/beds/*.json` (17) | the original's templates (`studio/beds/*.yaml`) | input of S3 (reader) and S5 (render) |
-| `scores/examples/*.json` (12) | the original's example scores (`examples/**/assets/music/*.yaml`) | input of S3; the 10 marked orchestral in the manifest: input of the refusal sentence |
-| `scores/manifest.json` | each converted file, the YAML file it came from, and `orchestral: "refused in the first version"` with the instruments for the 10 that use orchestral instruments | - |
-| `parsed/<group>/<name>.json` (19) | per score without orchestral instruments: the structure the original's reader builds and the note events | **equal** (floats relative 1e-9) |
-| `instruments-table.json` | the 27 non-orchestral instruments (kind, group, words, level, octave, harmonics, settings with default, low, high, words, choices), the 17 orchestral names, the effects' fields | **equal** |
+| `scores/examples/*.json` (12) | the original's example scores (`examples/**/assets/music/*.yaml`; 10 use orchestral instruments) | input of S3 |
+| `scores/manifest.json` | each converted file and the YAML file it came from | - |
+| `parsed/<group>/<name>.json` (29) | per score: the structure the original's reader builds and the note events | **equal** (floats relative 1e-9) |
+| `instruments-table.json` | the 44 instruments (kind, group, words, level, octave, harmonics, seeded, range of notes, settings with default, low, high, words, choices), the effects' fields | **equal** |
 | `dsp.json` | filters, tone, fades, band sweep, K-weighting, loudness, finishing steps, WAV sample rule | **within a tolerance**: each block names its own (`compare`) |
 | `sounds.json` | the 41 built-in sound effects, 3 renders each, as measures | per sound `compare`: `exact` or `range` |
-| `instruments.json` | the 27 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
+| `instruments.json` | the 44 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
 
-Total size: 1.20 MB. By part: scores 0.31 MB (indented, for reading), parsed
-0.44 MB, dsp 0.27 MB, sounds 0.12 MB, instruments and table 0.05 MB.
+Total size: 1.78 MB. By part: scores 0.31 MB (indented, for reading), parsed
+0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.12 MB,
+instruments and table 0.10 MB.
 
 ## The JSON score format
 
@@ -240,13 +241,22 @@ to round((k + 1) n / 4)); sounds also `loudest_400ms_lufs` (`sfx.loudness`).
 - `range` (draws random numbers): `reference` holds the measures with the
   original's seeds, `range` the [min, max] of each measure over 9 seeds (the
   original's and 8 others: the tool makes every `numpy.random.default_rng(seed)`
-  draw from `(seed, k)`, its caches cleared before each render). The Pascal
+  draw from `(seed, k)`, its caches cleared before each render, also the notes
+  `additive.remembered` keeps). Every orchestral instrument draws: all 17 are `range`. The Pascal
   check: samples and channels equal; each measure inside its range widened by
   half the range's width plus `range_margins` on each side, measured in dB for
   peak (1.5) and rms (1.0), in LU for loudness (0.5), in octaves for the
   centroid (log2 1.1), and absolute for band shares (0.03) and energy quarters
   (0.05). These come from data: 4 further seeds (9-12) of every random sound and
-  instrument are inside the widened ranges (the tool prints the count; 0 outside).
+  instrument of S4 are inside the widened ranges (the tool prints the count).
+  The orchestral 17 (seeded, or percussion) spread wider: 9 seeds of a
+  four-player low_brass section gave band share 4 a range of 0.236-0.357,
+  24 seeds give 0.197-0.461, and with 9 seeds some further seeds fell
+  outside. Their `range` comes from 24 seeds (`range_seeds`), and each carries
+  an `allowance` per measure, in the measure's unit (dB, octaves or plain):
+  max(half the range's width, 3 times the seeds' standard deviation) plus the
+  margin. The Pascal check widens the range by the allowance where there is
+  one. 12 further seeds of each are checked by the tool (0 outside).
   A first try with the margins alone, no widening, left 28 of 408 checks (102 random renders, 4 seeds each)
   outside (crackle, typing, step_grass and other sparse sounds), so the
   widening by half the width is part of the rule. Energy per quarter replaces a
@@ -258,21 +268,17 @@ to round((k + 1) n / 4)); sounds also `loudest_400ms_lufs` (`sfx.loudness`).
 (the same samples as `sfx.synthesize`, checked). Pitch +12 doubles
 `centroid_hz` roughly; intensity 1 is 3 dB louder unless the -9 dBFS peak
 ceiling holds it. `instruments.json`: per instrument the call made (`call`): a
-drum `make(defaults, 0.5 s)`, a note A3 (220 Hz) held 0.5 s plus its `ring`, a
+drum `make(defaults, 0.5 s)`, a note A3 (220 Hz) held 0.5 s plus its `ring`
+(a seeded one, the orchestral notes, with the seed text `studio:1:fixture`; the
+Pascal side's other seeds are `studio:2:fixture` and `studio:3:fixture`), a
 pad the wave table of A3 C4 E4 with sub A2 from `render._pad_layers`.
 
 ## Left out
 
-- Orchestral instruments (brass, organ, strings, percussion, choir: 17): the
-  first Synth version refuses them; no `parsed/` for the 10 scores that use
-  them, no measures; their names are in `instruments-table.json`.
 - Effects processing (`effects.py`: smooth, swept filter, echo, reverb, width,
   duck, gate): S5 checks it by properties, as the tasklist says.
 - The random generator: the port uses its own (owner's decision).
-- Refusal sentences the port words itself: an orchestral instrument ("'violins'
-  is an orchestral instrument, which this version of Synth does not play yet;
-  choose one of: ..." with the 27 names), an unknown instrument (its list holds
-  the 27 names, the original's all 44). The "did you mean" matching is
+- Refusal sentences: the port's are the original's. The "did you mean" matching is
   difflib's ratio without its autojunk rule (which only acts on names of 200 or
   more characters).
 - Rendered pieces: S5 and S7 check those by properties and by ear.

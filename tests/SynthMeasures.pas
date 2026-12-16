@@ -61,9 +61,10 @@ function SynthMeasuresOf(var Fft: TSynthFFT; const Channels: TSynthChannels; Wit
 // A fixture's measures object (a `reference`); loudness null is NegInfinity.
 function SynthMeasuresFromJson(Measures: TJSONObject): TSynthMeasures;
 function SynthExactErrors(const Actual, Reference: TSynthMeasures): TSynthExactErrors;
-// Actual against Range (a fixture's `range` object), with Margins (`range_margins`) and Widening.
+{ Actual against Range (a fixture's `range` object), widened by Allowance (its `allowance`,
+  per measure in its unit) or, without one (nil), by Margins (`range_margins`) and Widening. }
 function SynthRangeCheck(const Actual, Reference: TSynthMeasures; Range, Margins: TJSONObject;
-  Widening: Double): TSynthRangeResult;
+  Widening: Double; Allowance: TJSONObject = nil): TSynthRangeResult;
 
 implementation
 
@@ -199,9 +200,10 @@ begin
   end;
 end;
 
-// Value against [ObservedLow, ObservedHigh] widened by Margin plus Widening times its width (in MeasureUnit); recorded in Check.
+{ Value against [ObservedLow, ObservedHigh] widened (in MeasureUnit) by Given if it is not
+  negative, else by Margin plus Widening times its width; recorded in Check. }
 procedure CheckOne(var Check: TSynthRangeResult; const MeasureName: string; Value, ObservedLow, ObservedHigh, Margin, Widening: Double;
-  MeasureUnit: TMeasureUnit);
+  MeasureUnit: TMeasureUnit; Given: Double);
 var
   UnitValue, UnitLow, UnitHigh, Extra, Use: Double;
 begin
@@ -209,7 +211,7 @@ begin
   UnitValue := InUnit(Value, MeasureUnit);
   UnitLow := InUnit(ObservedLow, MeasureUnit);
   UnitHigh := InUnit(ObservedHigh, MeasureUnit);
-  Extra := Margin + Widening * (UnitHigh - UnitLow);
+  if Given >= 0 then Extra := Given else Extra := Margin + Widening * (UnitHigh - UnitLow);
   Use := Max(0.0, Max(UnitLow - UnitValue, UnitValue - UnitHigh)) / Extra;
   if Use > Check.WorstUse then
   begin
@@ -221,9 +223,16 @@ begin
 end;
 
 function SynthRangeCheck(const Actual, Reference: TSynthMeasures; Range, Margins: TJSONObject;
-  Widening: Double): TSynthRangeResult;
+  Widening: Double; Allowance: TJSONObject): TSynthRangeResult;
 var
   ValuePos: integer;
+
+  // The fixture's allowance of Key (element ValuePos of a list; -1: a single value), -1 without one.
+  function Given(const Key: string; Element: integer = -1): Double;
+  begin
+    if Allowance = nil then Exit(-1);
+    if Element < 0 then Result := Allowance.Floats[Key] else Result := Allowance.Arrays[Key].Floats[Element];
+  end;
 
   function RangeLow(const Key: string): Double;
   begin
@@ -242,21 +251,24 @@ begin
   if (Actual.Samples <> Reference.Samples) or (Actual.Channels <> Reference.Channels) then
     Result.Outside := Format(' samples/channels %d/%d, expected %d/%d',
       [Actual.Samples, Actual.Channels, Reference.Samples, Reference.Channels]);
-  CheckOne(Result, 'peak', Actual.Peak, RangeLow('peak'), RangeHigh('peak'), Margins.Floats['peak_db'], Widening, muDecibel);
-  CheckOne(Result, 'rms', Actual.Rms, RangeLow('rms'), RangeHigh('rms'), Margins.Floats['rms_db'], Widening, muDecibel);
+  CheckOne(Result, 'peak', Actual.Peak, RangeLow('peak'), RangeHigh('peak'), Margins.Floats['peak_db'], Widening, muDecibel,
+    Given('peak'));
+  CheckOne(Result, 'rms', Actual.Rms, RangeLow('rms'), RangeHigh('rms'), Margins.Floats['rms_db'], Widening, muDecibel,
+    Given('rms'));
   CheckOne(Result, 'centroid_hz', Actual.CentroidHz, RangeLow('centroid_hz'), RangeHigh('centroid_hz'),
-    Log2(1 + Margins.Floats['centroid_ratio']), Widening, muOctave);
+    Log2(1 + Margins.Floats['centroid_ratio']), Widening, muOctave, Given('centroid_hz'));
   if Range.IndexOfName('loudest_400ms_lufs') >= 0 then
     CheckOne(Result, 'loudest_400ms_lufs', Actual.Lufs, RangeLow('loudest_400ms_lufs'), RangeHigh('loudest_400ms_lufs'),
-      Margins.Floats['lufs'], Widening, muPlain);
+      Margins.Floats['lufs'], Widening, muPlain, Given('loudest_400ms_lufs'));
   for ValuePos := 0 to csSynthBandCount - 1 do
     CheckOne(Result, Format('band_shares[%d]', [ValuePos]), Actual.BandShares[ValuePos],
       Range.Arrays['band_shares'].Arrays[ValuePos].Floats[0], Range.Arrays['band_shares'].Arrays[ValuePos].Floats[1],
-      Margins.Floats['band_share'], Widening, muPlain);
+      Margins.Floats['band_share'], Widening, muPlain, Given('band_shares', ValuePos));
   for ValuePos := 0 to csSynthQuarterCount - 1 do
     CheckOne(Result, Format('energy_quarters[%d]', [ValuePos]), Actual.EnergyQuarters[ValuePos],
       Range.Arrays['energy_quarters'].Arrays[ValuePos].Floats[0],
-      Range.Arrays['energy_quarters'].Arrays[ValuePos].Floats[1], Margins.Floats['energy_quarter'], Widening, muPlain);
+      Range.Arrays['energy_quarters'].Arrays[ValuePos].Floats[1], Margins.Floats['energy_quarter'], Widening, muPlain,
+      Given('energy_quarters', ValuePos));
 end;
 
 end.

@@ -7,16 +7,17 @@ README there says what each holds and which comparison the Pascal side makes):
   dsp.json          filters, tone, fades, band sweep, K-weighting, loudness,
                     finishing steps and the WAV sample rule, on inputs given as
                     formulas (no stored input), outputs stored: within a tolerance.
-  parsed/<group>/<name>.json  for every converted score in scores/ without
-                    orchestral instruments: the parsed structure and the note
-                    events: equal.
-  instruments-table.json  the 27 non-orchestral instruments' settings (default,
-                    range, choices) and the effects' fields: equal.
+  parsed/<group>/<name>.json  for every converted score in scores/: the parsed
+                    structure and the note events: equal.
+  instruments-table.json  the 44 instruments' settings (default, range,
+                    choices) and the effects' fields: equal.
   sounds.json       the 41 built-in sound effects (3 settings each) and
-  instruments.json  the 27 instruments (one note or hit each): measures (length,
+  instruments.json  the 44 instruments (one note or hit each): measures (length,
                     peak, RMS, loudness, band shares, centroid, energy per
                     quarter); for one that uses numpy's random generator the
-                    range over 9 seeds, checked here against 4 further seeds.
+                    range over 9 seeds, checked here against 4 further seeds
+                    (orchestral ones: 24 seeds and an allowance per measure,
+                    checked against 12 further seeds).
 Run tools/synth_score_to_json.py --all first (it writes scores/). Then:
   ( ulimit -v 3145728; /home/bpsa/x/bin/python -I tools/synth_fixture.py )
 --source: the schu-video-generator checkout (default: ../schu-video-generator).
@@ -43,14 +44,17 @@ BAND_EDGES = (63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0
 #: Seeds the ranges of a random sound come from (besides the original's), and the further
 #: seeds the tool checks against the widened ranges.
 RANGE_SEEDS, CHECK_SEEDS = 8, 4
+#: The same for the orchestral instruments (seeded, or percussion): a section of players spreads its
+#: measures wider, so their range comes from more seeds and carries its own allowance per measure.
+ORCHESTRAL_RANGE_SEEDS, ORCHESTRAL_CHECK_SEEDS = 23, 12
+#: An orchestral allowance: max(RANGE_WIDENING x width, SPREAD_SDS x the seeds' standard deviation) + the margin.
+SPREAD_SDS = 3.0
 #: How far the Pascal side may stand outside a random sound's observed range.
 RANGE_WIDENING = 0.5
 MARGINS = {"peak_db": 1.5, "rms_db": 1.0, "lufs": 0.5, "band_share": 0.03, "centroid_ratio": 0.1, "energy_quarter": 0.05}
 #: The comparison of a sound that draws no random numbers (sounds are float32 out of sfx._finish).
 EXACT_RULE = {"samples": "equal", "peak, rms, centroid_hz": "relative 1e-5", "loudest_400ms_lufs": "absolute 1e-4",
               "band_shares, energy_quarters": "absolute 1e-6"}
-#: Groups of instruments the first Synth version leaves out (tasklist: orchestral).
-ORCHESTRAL_GROUPS = ("brass", "organ", "strings", "percussion", "choir")
 
 
 def short(x):
@@ -319,12 +323,15 @@ def measures(x):
 
 
 def clear_caches():
-    """Empties every lru_cache of the original, so a cached noise cannot hide a draw."""
+    """Empties every lru_cache of the original, so a cached noise cannot hide a draw (also
+    the ones inside closures: additive.remembered keeps each seeded instrument's notes)."""
     for name, module in list(sys.modules.items()):
         if name.startswith("vidgen"):
             for value in list(vars(module).values()):
-                if callable(getattr(value, "cache_clear", None)):
-                    value.cache_clear()
+                held = [value] + [cell.cell_contents for cell in (getattr(value, "__closure__", None) or ())]
+                for item in held:
+                    if callable(getattr(item, "cache_clear", None)):
+                        item.cache_clear()
 
 
 class SeedShift:
@@ -379,27 +386,55 @@ def allowed(lo, hi, margin):
     return lo - extra, hi + extra
 
 
-def outside(m, rng, ref):
-    """The measures of ``m`` outside ``rng`` widened as the README says (the Pascal check);
-    peak and rms in dB, the centroid in octaves."""
+def _db(v):
+    return 20 * math.log10(max(v, 1e-30))
+
+
+#: Per checked measure: its unit (peak and rms in dB, the centroid in octaves) and fixed margin.
+MEASURE_RULES = {"peak": (_db, MARGINS["peak_db"]), "rms": (_db, MARGINS["rms_db"]),
+                 "centroid_hz": (lambda v: math.log2(max(v, 1e-30)), math.log2(1 + MARGINS["centroid_ratio"])),
+                 "loudest_400ms_lufs": (lambda v: v, MARGINS["lufs"]), "band_shares": (lambda v: v, MARGINS["band_share"]),
+                 "energy_quarters": (lambda v: v, MARGINS["energy_quarter"])}
+
+
+def allowances(found):
+    """Per measure (lists: per element), in its unit: max(RANGE_WIDENING x the observed width,
+    SPREAD_SDS x the standard deviation over ``found``) + its margin."""
+    def one(values, unit, margin):
+        u = [unit(v) for v in values]
+        return short(max(RANGE_WIDENING * (max(u) - min(u)), SPREAD_SDS * float(np.std(u, ddof=1))) + margin)
+    out = {}
+    for key, (unit, margin) in MEASURE_RULES.items():
+        if key not in found[0]:
+            continue
+        if isinstance(found[0][key], list):
+            out[key] = [one([m[key][k] for m in found], unit, margin) for k in range(len(found[0][key]))]
+        else:
+            out[key] = one([m[key] for m in found], unit, margin)
+    return out
+
+
+def outside(m, rng, ref, allowance=None):
+    """The measures of ``m`` outside ``rng`` widened as the README says (the Pascal check): by
+    ``allowance`` where given, else by the margin plus RANGE_WIDENING x the width."""
     bad = [k for k in ("samples", "channels") if m[k] != ref[k]]
-    db = lambda v: 20 * math.log10(max(v, 1e-30))
-    checks = [("peak", db, MARGINS["peak_db"]), ("rms", db, MARGINS["rms_db"]),
-              ("centroid_hz", lambda v: math.log2(max(v, 1e-30)), math.log2(1 + MARGINS["centroid_ratio"]))]
-    if "loudest_400ms_lufs" in rng:
-        checks.append(("loudest_400ms_lufs", lambda v: v, MARGINS["lufs"]))
-    for key, unit, margin in checks:
-        lo, hi = allowed(unit(rng[key][0]), unit(rng[key][1]), margin)
-        if not lo <= unit(m[key]) <= hi:
-            bad.append(key)
-    for key, margin in (("band_shares", MARGINS["band_share"]), ("energy_quarters", MARGINS["energy_quarter"])):
-        bad += [f"{key}[{k}]" for k, (a, b) in enumerate(rng[key]) if not allowed(a, b, margin)[0] <= m[key][k] <= allowed(a, b, margin)[1]]
+    for key, (unit, margin) in MEASURE_RULES.items():
+        if key not in rng:
+            continue
+        pairs = list(enumerate(rng[key])) if isinstance(m[key], list) else [(None, rng[key])]
+        for k, (a, b) in pairs:
+            lo, hi, value = unit(a), unit(b), unit(m[key] if k is None else m[key][k])
+            extra = (allowance[key] if k is None else allowance[key][k]) if allowance else margin + RANGE_WIDENING * (hi - lo)
+            if not lo - extra <= value <= hi + extra:
+                bad.append(key if k is None else f"{key}[{k}]")
     return bad
 
 
-def seeded_case(render, with_measures, failures, label):
+def seeded_case(render, with_measures, failures, label, orchestral=False):
     """The reference measures, whether ``render`` draws random numbers, and for one that
-    does the observed range over RANGE_SEEDS seeds, checked against CHECK_SEEDS more."""
+    does the observed range over RANGE_SEEDS seeds, checked against CHECK_SEEDS more;
+    ``orchestral``: over ORCHESTRAL_RANGE_SEEDS, with an ``allowance`` per measure."""
+    range_seeds, check_seeds = (ORCHESTRAL_RANGE_SEEDS, ORCHESTRAL_CHECK_SEEDS) if orchestral else (RANGE_SEEDS, CHECK_SEEDS)
     with SeedShift(0):
         reference = render()
     with SeedShift(1):
@@ -408,13 +443,16 @@ def seeded_case(render, with_measures, failures, label):
     if not uses_random:
         return out
     found = [out["reference"]]
-    for shift in range(1, RANGE_SEEDS + 1):
+    for shift in range(1, range_seeds + 1):
         with SeedShift(shift):
             found.append(with_measures(render()))
     out["range"] = observed_range(found)
-    for shift in range(RANGE_SEEDS + 1, RANGE_SEEDS + CHECK_SEEDS + 1):
+    if orchestral:
+        out["range_seeds"] = range_seeds + 1
+        out["allowance"] = allowances(found)
+    for shift in range(range_seeds + 1, range_seeds + check_seeds + 1):
         with SeedShift(shift):
-            bad = outside(with_measures(render()), out["range"], out["reference"])
+            bad = outside(with_measures(render()), out["range"], out["reference"], out.get("allowance"))
         if bad:
             failures.append(f"{label} seed shift {shift}: {', '.join(bad)}")
     return out
@@ -443,6 +481,9 @@ def instrument_call(inst, music, render):
         return f"make(defaults, {held})", lambda: inst.make(settings, held)
     if inst.kind == "note":
         n = int((held + settings.get("ring", 0.0)) * RATE)
+        if inst.seeded:
+            return (f"make(_hz({note}), {n}, defaults, 'studio:1:fixture')",
+                    lambda: inst.make(music._hz(note), n, settings, "studio:1:fixture"))
         return f"make(_hz({note}), {n}, defaults)", lambda: inst.make(music._hz(note), n, settings)
     return ("render._pad_layers(defaults, notes (57, 60, 64), sub 45, seed 'studio:1:fixture'): the PAD_TABLE wave, stereo",
             lambda: render._pad_layers(inst, settings, (57, 60, 64), 45, "studio:1:fixture")[0])
@@ -451,11 +492,8 @@ def instrument_call(inst, music, render):
 def instrument_cases(instruments, render, music, failures):
     cases = []
     for name, inst in instruments.INSTRUMENTS.items():
-        if inst.group in ORCHESTRAL_GROUPS:
-            continue
-        assert not inst.seeded, name
         call, make = instrument_call(inst, music, render)
-        case = seeded_case(make, lambda y: with_lufs(None, y), failures, name)
+        case = seeded_case(make, lambda y: with_lufs(None, y), failures, name, inst.seeded or inst.group == "percussion")
         cases.append({"name": name, "kind": inst.kind, "call": call, "compare": "range" if case["uses_random"] else "exact", **case})
     return cases
 
@@ -470,18 +508,16 @@ def setting_json(s):
 
 
 def instrument_table(instruments, effects):
-    table, orchestral = [], []
+    table = []
     for name, inst in instruments.INSTRUMENTS.items():
-        if inst.group in ORCHESTRAL_GROUPS:
-            orchestral.append(name)
-            continue
         table.append({"name": name, "kind": inst.kind, "group": inst.group, "words": inst.words, "level": short(inst.level),
-                      "octave": inst.octave, "harmonics": [short(h) for h in inst.harmonics], "responds_to_dynamics": inst.respond is not None,
+                      "octave": inst.octave, "harmonics": [short(h) for h in inst.harmonics], "seeded": inst.seeded,
+                      "range": list(inst.range) if inst.range else None, "responds_to_dynamics": inst.respond is not None,
                       "slurs": inst.slurs is not None, "settings": {k: setting_json(s) for k, s in inst.settings.items()}})
     fields = {e.name: {"words": e.words, "example": e.example,
                        "fields": {k: {"default": f.default, "low": f.low, "high": f.high, "words": f.words} for k, f in e.fields.items()}}
               for e in effects.EFFECTS.values()}
-    return {"instruments": table, "orchestral_refused": orchestral, "effects": fields, "off_values": [None, False, "none", "off"],
+    return {"instruments": table, "effects": fields, "off_values": [None, False, "none", "off"],
             "off_applies_to": list(effects.BUS_EFFECTS)}
 
 
@@ -505,12 +541,11 @@ def main():
 
     with open(os.path.join(out, "scores", "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
-    kept = [e for e in manifest["scores"] if "orchestral" not in e]
-    for entry in kept:
+    for entry in manifest["scores"]:
         with open(os.path.join(out, "scores", entry["file"]), encoding="utf-8") as f:
             data = json.load(f)
         write_json(os.path.join(out, "parsed", entry["file"]), parsed_score(score_file, events, data, commit, "scores/" + entry["file"]))
-    print(f"parsed/: {len(kept)} scores ({len(manifest['scores']) - len(kept)} orchestral left out)")
+    print(f"parsed/: {len(manifest['scores'])} scores")
 
     write_json(os.path.join(out, "instruments-table.json"), {"source": commit, **instrument_table(instruments, effects)})
     failures = []

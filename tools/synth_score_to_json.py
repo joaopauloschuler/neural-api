@@ -3,8 +3,7 @@
 score format the Pascal Synth reads (tasklist Synth, S1). The JSON holds the same
 keys, sections and tracks as the YAML; anchors and aliases are resolved; comments
 are dropped; a key written twice is refused. The format is defined in
-tests/fixtures/synth/README.md. Scores using orchestral instruments are marked
-in the manifest (refused by the first Synth version).
+tests/fixtures/synth/README.md.
 
 One file:
   python3 -I tools/synth_score_to_json.py SCORE.yaml [-o SCORE.json]
@@ -30,8 +29,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_SOURCE = os.path.join(os.path.dirname(REPO), "schu-video-generator")
 DEFAULT_OUT = os.path.join(REPO, "tests", "fixtures", "synth", "scores")
 PINNED_COMMIT = "d809763"
-#: Instrument groups the first Synth version refuses (tasklist: orchestral).
-ORCHESTRAL_GROUPS = ("brass", "organ", "strings", "percussion", "choir")
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -125,9 +122,7 @@ def check_pair(score_file, events, yaml_data, json_path):
     ev_yaml, ev_json = events.score_events(from_yaml), events.score_events(from_json)
     if ev_yaml != ev_json:
         raise SystemExit(f"{json_path}: the original's reader gives other note events from the JSON")
-    used = [t.instrument for t in from_json.tracks] + [p.instrument for t in from_json.tracks for p in t.parts.values() if p.instrument]
-    orchestral = sorted({i.name for i in used if i.group in ORCHESTRAL_GROUPS})
-    return len(from_json.sections), len(from_json.tracks), sum(len(v) for v in ev_json.values()), orchestral
+    return len(from_json.sections), len(from_json.tracks), sum(len(v) for v in ev_json.values())
 
 
 def original_scores(source):
@@ -162,7 +157,7 @@ def main():
         print(f"wrote {target}")
         if args.check:
             score_file, events = import_source(args.source)
-            print("check: %d sections, %d tracks, %d events: same" % check_pair(score_file, events, data, target)[:3])
+            print("check: %d sections, %d tracks, %d events: same" % check_pair(score_file, events, data, target))
         return
     head, dirty = source_commit(args.source)
     if not head.startswith(PINNED_COMMIT) or dirty:
@@ -172,12 +167,9 @@ def main():
     for group, name, path in original_scores(args.source):
         target = os.path.join(args.out, group, name + ".json")
         data = convert_file(path, target)
-        sections, tracks, count, orchestral = check_pair(score_file, events, data, target)
+        sections, tracks, count = check_pair(score_file, events, data, target)
         rel = os.path.relpath(path, args.source)
-        entry = {"file": f"{group}/{name}.json", "from": rel}
-        if orchestral:
-            entry.update(orchestral="refused in the first version", orchestral_instruments=orchestral)
-        manifest["scores"].append(entry)
+        manifest["scores"].append({"file": f"{group}/{name}.json", "from": rel})
         print(f"{group}/{name}.json  from {rel}: {sections} sections, {tracks} tracks, {count} events, the same through the reader")
     with open(os.path.join(args.out, "manifest.json"), "w", encoding="utf-8") as f:
         f.write(to_json_text(manifest))
