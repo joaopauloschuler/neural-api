@@ -45,7 +45,8 @@ uses
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
   uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
-  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
+  uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, uwebuihubdatasets,
+  neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
   FPReadPNG, FPWritePNG, FPWriteJPEG, FPWriteBMP, FPWritePNM, FPWritePCX,
   paszlib;
@@ -129,8 +130,9 @@ type
   end;
 
   // A stand-in for huggingface.co on 127.0.0.1: serves FakeHubBody's files
-  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL), and
-  // FakeHubAddedAnswer's model information and files of hubtest/*.
+  // under /<repo>/resolve/main/ and /__url/<host>/<path> (TestHubURL),
+  // FakeHubAddedAnswer's model information and files of hubtest/*, and
+  // FakeHubDatasetAnswer's dataset viewer of hubdata/*.
   TFakeHubThread = class(TThread)
   private
     FServer: TChatHTTPServer;
@@ -544,6 +546,285 @@ begin
   else Code := 0;
 end;
 
+const
+  csFakeViewerPrefix = '/__url/datasets-server.huggingface.co/';
+  csFakeHubDatasetsPrefix = '/__url/huggingface.co/api/datasets/';
+  csFakeRevision = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
+  csFakeOtherRevision = 'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2';
+  csFakeForeignLink = 'https://evil.example/x.jpg';
+
+// A W x H JPEG of one colour: red for an even Category, else blue.
+function SampleJpeg(W, H, Category: integer): string;
+var
+  Picture: TFPMemoryImage;
+  Writer: TFPWriterJPEG;
+  Stream: TMemoryStream;
+  X, Y: integer;
+  Colour: TFPColor;
+begin
+  Picture := TFPMemoryImage.Create(W, H);
+  Writer := TFPWriterJPEG.Create;
+  Stream := TMemoryStream.Create;
+  try
+    Colour := FPColor($FFFF * ((Category + 1) mod 2), 0, $FFFF * (Category mod 2));
+    for Y := 0 to H - 1 do
+      for X := 0 to W - 1 do Picture.Colors[X, Y] := Colour;
+    Picture.SaveToStream(Stream, Writer);
+    SetString(Result, PChar(Stream.Memory), Stream.Size);
+  finally
+    Stream.Free;
+    Writer.Free;
+    Picture.Free;
+  end;
+end;
+
+// The rows the fake viewer has of Category in Split of Dataset.
+function FakeViewerRowCount(const Dataset, Split: string; Category: integer):
+  integer;
+begin
+  Result := 0;
+  if Dataset = 'hubdata/sorted' then Result := 150
+  else if Split = 'test' then Result := 1
+  else if Dataset = 'hubdata/slow' then Result := 10
+  else if Split = 'train' then Result := 3 - Category;
+end;
+
+// A ClassLabel feature of Names (JSON strings, comma separated).
+function FakeClassLabel(const Names: string): string;
+begin
+  Result := '{"_type":"ClassLabel","names":[' + Names + ']}';
+end;
+
+// The class of each row of Split of Dataset, in the split's order: the
+// classes in turn (hubdata/sorted: all of class 0, then all of class 1).
+function FakeViewerLabels(const Dataset, Split: string): TIntegerDynArray;
+var
+  Counts: array[0..1] of integer;
+  Category, RowPos: integer;
+begin
+  Result := nil;
+  if Dataset = 'hubdata/sorted' then
+  begin
+    SetLength(Result, 300);
+    for RowPos := 0 to 299 do Result[RowPos] := Ord(RowPos >= 150);
+    exit;
+  end;
+  for Category := 0 to 1 do
+    Counts[Category] := FakeViewerRowCount(Dataset, Split, Category);
+  while Counts[0] + Counts[1] > 0 do
+    for Category := 0 to 1 do
+      if Counts[Category] > 0 then
+      begin
+        Dec(Counts[Category]);
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := Category;
+      end;
+end;
+
+// The JSON of a /rows or /filter page: the rows of Labels at RowIndexes.
+// hubdata/foreign links elsewhere except in the look-up's one-row probe
+// (IsProbe); hubdata/foreignprobe always.
+function FakeViewerPage(const Dataset, Split: string;
+  const Labels, RowIndexes: TIntegerDynArray; Total: integer;
+  IsProbe: boolean): string;
+var
+  Rows, Link: string;
+  ItemPos: integer;
+begin
+  Rows := '';
+  for ItemPos := 0 to High(RowIndexes) do
+  begin
+    Link := Format('https://datasets-server.huggingface.co/cached-assets/%s/--/' +
+      '%s/--/default/%s/c%d-%d/image/image.jpg?Expires=1&Signature=x',
+      [Dataset, csFakeRevision, Split, Labels[RowIndexes[ItemPos]],
+      RowIndexes[ItemPos]]);
+    if ((Dataset = 'hubdata/foreign') and not IsProbe) or
+      (Dataset = 'hubdata/foreignprobe') then
+      Link := csFakeForeignLink;
+    if Rows <> '' then Rows := Rows + ',';
+    Rows := Rows + Format('{"row_idx":%d,"row":{"image":{"src":"%s",' +
+      '"height":80,"width":80},"img":{"src":"%s"},"label":%d},' +
+      '"truncated_cells":[]}', [RowIndexes[ItemPos], Link, Link,
+      Labels[RowIndexes[ItemPos]]]);
+  end;
+  Result := Format('{"features":[],"rows":[%s],"num_rows_total":%d,' +
+    '"num_rows_per_page":100,"partial":false}', [Rows, Total]);
+end;
+
+// The fake answer of the dataset viewer and the hub's dataset information
+// (Path below /__url/); Code 0 = not one of them.
+function FakeHubDatasetAnswer(const Path: string; Query: TStrings;
+  out Code: integer; out Revision, ErrorCode, Location: string): string;
+var
+  Dataset, Route, Split, Features, Where: string;
+  Category, Offset, Length_, RowPos, NamePos: integer;
+  Labels, RowIndexes: TIntegerDynArray;
+begin
+  Code := 200;
+  Revision := csFakeRevision;
+  ErrorCode := '';
+  Location := '';
+  Result := '';
+  if Copy(Path, 1, Length(csFakeHubDatasetsPrefix)) = csFakeHubDatasetsPrefix then
+  begin
+    Revision := '';
+    Dataset := LowerCase(Copy(Path, Length(csFakeHubDatasetsPrefix) + 1, MaxInt));
+    if Dataset = 'hubdata/colours' then
+      Result := '{"id":"hubdata/Colours","cardData":{"license":"mit"}}'
+    else if Dataset = 'hubdata/old' then
+    begin
+      Code := 307;
+      Location := '/api/datasets/hubdata/new';
+    end
+    else
+    begin
+      Code := 404;
+      Result := '{"error":"Repository not found"}';
+    end;
+    exit;
+  end;
+  if Copy(Path, 1, Length(csFakeViewerPrefix)) <> csFakeViewerPrefix then
+  begin
+    Code := 0;
+    exit;
+  end;
+  Route := Copy(Path, Length(csFakeViewerPrefix) + 1, MaxInt);
+  if Copy(Route, 1, 14) = 'cached-assets/' then
+  begin
+    Revision := '';
+    if Pos('/hubdata/slow/', Route) > 0 then Sleep(300);
+    // Class 1 of hubdata/colours is smaller than the store's side.
+    if (Pos('/hubdata/colours/', Route) > 0) and (Pos('/c1-', Route) > 0) then
+      Result := SampleJpeg(32, 24, 1)
+    else Result := SampleJpeg(80, 80, Ord(Pos('/c1-', Route) > 0));
+    exit;
+  end;
+  Dataset := LowerCase(Query.Values['dataset']);
+  Split := Query.Values['split'];
+  if Dataset = 'hubdata/absent' then
+  begin
+    Code := 401;
+    ErrorCode := 'ExternalUnauthenticatedError';
+    Exit('{"error":"The dataset does not exist, or is not accessible without' +
+      ' authentication (private or gated)."}');
+  end;
+  if Dataset = 'hubdata/old' then
+  begin
+    Code := 404;
+    Exit('{"error":"The dataset has been renamed. Please use the new name."}');
+  end;
+  if Route = 'is-valid' then
+  begin
+    if Dataset = 'hubdata/noviewer' then
+      Result := '{"viewer":false,"preview":false,"filter":false,"statistics":false}'
+    else Result := '{"viewer":true,"preview":true,"filter":true,"statistics":true}';
+  end
+  else if Route = 'splits' then
+  begin
+    if Dataset = 'hubdata/script' then
+    begin
+      Code := 501;
+      ErrorCode := 'ConfigNamesError';
+      Result := '{"error":"Cannot get the config names for the dataset."}';
+    end
+    else if Dataset = 'hubdata/configs' then
+      Result := '{"splits":[{"dataset":"hubdata/configs","config":"a","split":' +
+        '"train"},{"dataset":"hubdata/configs","config":"a","split":' +
+        '"validation"},{"dataset":"hubdata/configs","config":"b","split":' +
+        '"train"}],"pending":[],"failed":[]}'
+    else
+      Result := '{"splits":[{"dataset":"' + Dataset + '","config":"default",' +
+        '"split":"train"},{"dataset":"' + Dataset + '","config":"default",' +
+        '"split":"test"}],"pending":[],"failed":[]}';
+  end
+  else if Route = 'info' then
+  begin
+    Features := '"image":{"_type":"Image"},"label":' +
+      FakeClassLabel('"red","blue"');
+    if Dataset = 'hubdata/noimage' then
+      Features := '"text":{"_type":"Value","dtype":"string"},"label":' +
+        FakeClassLabel('"red","blue"')
+    else if Dataset = 'hubdata/nolabel' then
+      Features := '"image":{"_type":"Image"},"label":{"_type":"Value",' +
+        '"dtype":"int64"}'
+    else if Dataset = 'hubdata/one' then
+      Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel('"only"')
+    else if Dataset = 'hubdata/many' then
+    begin
+      Features := '"x0"';
+      for NamePos := 1 to 1000 do
+        Features := Features + ',"x' + IntToStr(NamePos) + '"';
+      Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel(Features);
+    end
+    else if Dataset = 'hubdata/hostile' then
+      Features := '"image":{"_type":"Image"},"label":' + FakeClassLabel(
+        '"  ","a\u0007b","' + StringOfChar('x', 150) + '","dup","dup","../..",' +
+        '"a‮b"')
+    else if (Dataset = 'hubdata/configs') and (Query.Values['config'] = 'a') then
+      Features := '"img":{"_type":"Image"},"fine_label":' +
+        FakeClassLabel('"x","y","z"') + ',"coarse_label":' +
+        FakeClassLabel('"p","q"');
+    Result := '{"dataset_info":{"features":{' + Features + '}},"partial":' +
+      BoolToStr(Dataset = 'hubdata/partial', 'true', 'false') + '}';
+  end
+  else if (Route = 'rows') or (Route = 'filter') then
+  begin
+    if Dataset = 'hubdata/big' then
+    begin
+      Code := 422;
+      ErrorCode := 'TooBigContentError';
+      Exit('{"error":"Scan size limit exceeded."}');
+    end;
+    // hubdata/shifty: the test split's pages are of another revision.
+    if (Dataset = 'hubdata/shifty') and (Split = 'test') then
+      Revision := csFakeOtherRevision;
+    Labels := FakeViewerLabels(Dataset, Split);
+    Offset := StrToIntDef(Query.Values['offset'], 0);
+    Length_ := Min(100, StrToIntDef(Query.Values['length'], 100));
+    Category := -1;
+    if Route = 'filter' then
+    begin
+      Where := Query.Values['where'];
+      Category := StrToIntDef(Copy(Where, Pos('=', Where) + 1, MaxInt), -1);
+    end;
+    RowIndexes := nil;
+    NamePos := 0;
+    for RowPos := 0 to High(Labels) do
+      if (Category < 0) or (Labels[RowPos] = Category) then
+      begin
+        if (NamePos >= Offset) and (Length(RowIndexes) < Length_) then
+        begin
+          SetLength(RowIndexes, Length(RowIndexes) + 1);
+          RowIndexes[High(RowIndexes)] := RowPos;
+        end;
+        Inc(NamePos);
+      end;
+    Result := FakeViewerPage(Dataset, Split, Labels, RowIndexes, NamePos,
+      Length_ = 1);
+  end
+  else if Route = 'statistics' then
+  begin
+    if Dataset = 'hubdata/huge' then
+      Result := '{"statistics":[{"column_name":"label","column_statistics":' +
+        '{"frequencies":{"red":70000,"blue":70000}}}]}'
+    else if (Dataset = 'hubdata/configs') or (Dataset = 'hubdata/hostile') then
+    begin
+      Code := 404;
+      Result := '{"error":"not ready"}';
+    end
+    else
+      Result := Format('{"statistics":[{"column_name":"label","column_type":' +
+        '"class_label","column_statistics":{"frequencies":{"red":%d,"blue":%d}' +
+        '}}],"partial":false}', [FakeViewerRowCount(Dataset, Split, 0),
+        FakeViewerRowCount(Dataset, Split, 1)]);
+  end
+  else
+  begin
+    Code := 404;
+    Result := '{"error":"no such route"}';
+  end;
+end;
+
 constructor TFakeHubThread.Create(APort: word);
 begin
   inherited Create(true);
@@ -597,7 +878,7 @@ procedure TFakeHubThread.ServerRequest(Sender: TObject;
   var ARequest: TFPHTTPConnectionRequest;
   var AResponse: TFPHTTPConnectionResponse);
 var
-  Body, Path: string;
+  Body, Path, Revision, ErrorCode, Location: string;
   Code: integer;
 begin
   FLock.Enter;
@@ -625,6 +906,18 @@ begin
     AResponse.Code := 302;
     AResponse.Location := Format('http://127.0.0.1:%d%s', [FServer.Port,
       ARequest.URI]);
+    exit;
+  end;
+  Body := FakeHubDatasetAnswer(Path, ARequest.QueryFields, Code, Revision,
+    ErrorCode, Location);
+  if Code <> 0 then
+  begin
+    AResponse.Code := Code;
+    if Revision <> '' then AResponse.SetCustomHeader('x-revision', Revision);
+    if ErrorCode <> '' then AResponse.SetCustomHeader('X-Error-Code', ErrorCode);
+    if Location <> '' then AResponse.Location := Location;
+    AResponse.FreeContentStream := true;
+    AResponse.ContentStream := TStringStream.Create(Body);
     exit;
   end;
   Body := FakeHubAddedAnswer(Path, Code);
@@ -12569,6 +12862,383 @@ function RunWebUISelfTest(): integer;
 
   // TWebUIFfmpeg, TWebUIFfmpegRun (a stand-in script on Unix) and the MP3 route;
   // the real encodes only where the PATH has an ffmpeg with libmp3lame.
+  procedure HubDatasetChecks(const ClientDir: string);
+  var
+    Store: TWebUIDatasetStore;
+    Catalogue: TWebUICheckpointCatalogue;
+    Server: TGenerateTestServer;
+    FakeHub: TFakeHubThread;
+    Reply, Facts, Source: TJSONObject;
+    Dataset: TWebUIDataset;
+    Picture: TFPMemoryImage;
+    TempRoot, HubURL, Answer, Expected, Id, Folder, Names, State,
+      LongName: string;
+    JobId, CountBefore, NamePos, HubPort: integer;
+    StartTick: QWord;
+    IsSized: boolean;
+    SafeNames: TStringArray;
+
+    // POST look-up of DatasetText (and Config); Facts is the reply's "dataset".
+    procedure LookUp(const DatasetText, Config: string);
+    var
+      Body: string;
+    begin
+      FreeAndNil(Reply);
+      Facts := nil;
+      Body := '{"dataset": "' + DatasetText + '"';
+      if Config <> '' then Body := Body + ', "config": "' + Config + '"';
+      Reply := ParseJSONObject(Server.Call('POST', csWebUIHubLookUpPath, Body + '}'));
+      if (Server.Code = 200) and (Reply <> nil) and
+        (Reply.Find('dataset') is TJSONObject) then
+        Facts := Reply.Objects['dataset'];
+    end;
+
+    function JSONText(Data: TJSONData): string;
+    begin
+      if Data = nil then Result := 'nil' else Result := Data.AsJSON;
+    end;
+
+    // "<status> <code>" of a look-up of DatasetText.
+    function LookUpRefusal(const DatasetText: string): string;
+    begin
+      Result := Server.Refusal(csWebUIHubLookUpPath, '{"dataset": "' +
+        DatasetText + '"}');
+    end;
+
+    // The download's job state after it ended (10 s at most), its error in Answer.
+    function DownloadState(const Body: string): string;
+    begin
+      Result := '';
+      Answer := '';
+      JobId := Server.Submit(csWebUIHubDownloadPath, Body);
+      if JobId < 0 then exit;
+      Server.WaitJob(JobId, 'done', 10000);
+      if Server.JobObject <> nil then
+      begin
+        Result := Server.JobObject.Get('state', '');
+        Answer := Server.JobObject.Get('error', '');
+      end;
+    end;
+
+    // The /filter pages the fake viewer served of Dataset (as encoded) whose
+    // address holds Part.
+    function ServedFilterPages(const Dataset, Part: string): integer;
+    var
+      PathPos: integer;
+      Path: string;
+    begin
+      Result := 0;
+      FakeHub.FLock.Enter;
+      try
+        for PathPos := 0 to FakeHub.FServedPaths.Count - 1 do
+        begin
+          Path := FakeHub.FServedPaths[PathPos];
+          if (Pos('/datasets-server.huggingface.co/filter?dataset=' + Dataset +
+            '&', Path) > 0) and (Pos(Part, Path) > 0) then Inc(Result);
+        end;
+      finally
+        FakeHub.FLock.Leave;
+      end;
+    end;
+
+    // "<width>x<height>" of a PNG, '' when it cannot be read.
+    function PictureSize(const FileName: string): string;
+    var
+      Image: TFPMemoryImage;
+    begin
+      Result := '';
+      Image := TFPMemoryImage.Create(1, 1);
+      try
+        try
+          Image.LoadFromFile(FileName);
+          Result := Format('%dx%d', [Image.Width, Image.Height]);
+        except
+          Result := '';
+        end;
+      finally
+        Image.Free;
+      end;
+    end;
+
+    // The dataset id the last job named, '' when none.
+    function JobDatasetId(): string;
+    begin
+      Result := '';
+      if (Server.JobObject <> nil) and
+        (Server.JobObject.FindPath('result.dataset') is TJSONObject) then
+        Result := Server.JobObject.Objects['result'].Objects['dataset'].Get('id', '');
+    end;
+
+  begin
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
+      Format('webui-selftest-hub-datasets-%d', [GetProcessID()]);
+    LongName := StringOfChar('l', 90);
+    RemoveFolderTree(TempRoot);
+    ForceDirectories(TempRoot);
+    Store := TWebUIDatasetStore.Create(TempRoot + PathDelim + csWebUIDatasetsFolder);
+    Catalogue := TWebUICheckpointCatalogue.Create;
+    HubPort := FindFreeLoopbackPort();
+    FakeHub := TFakeHubThread.Create(HubPort);
+    HubURL := Format('http://127.0.0.1:%d', [HubPort]);
+    FakeHub.Start;
+    Server := nil;
+    Reply := nil;
+    try
+      Catalogue.LoadFromJSONText(TestCatalogueText('', '', ''), 'test.json');
+      Store.LoadAll(NamePos);
+      Server := TGenerateTestServer.Create(ClientDir, TempRoot, Catalogue);
+      Server.Handler.AddFeature(TWebUIDatasetsFeature.Create(Store));
+      Server.Handler.AddFeature(TWebUIHubDatasetsFeature.Create(Store, HubURL));
+      Server.Start('image');
+
+      // A good dataset: the facts the page needs.
+      LookUp('https://huggingface.co/datasets/hubdata/colours/viewer/default/train', '');
+      Check((Facts <> nil) and (Facts.Get('dataset', '') = 'hubdata/Colours') and
+        (Facts.Get('revision', '') = csFakeRevision) and
+        (Facts.Get('licence_tag', '') = 'mit') and
+        (Facts.Get('config', '') = 'default') and
+        (Facts.Get('image_column', '') = 'image') and
+        (Facts.Get('column', '') = 'label') and
+        (Facts.FindPath('parts.training').AsString = 'train') and
+        (Facts.FindPath('parts.held_out').AsString = 'test') and
+        (Facts.Arrays['choices'].Count = 0) and
+        (Facts.Arrays['columns'].Objects[0].Arrays['categories'].AsJSON =
+        '[{ "name" : "red", "training" : 3, "held_out" : 1 }, { "name" :' +
+        ' "blue", "training" : 2, "held_out" : 1 }]') and
+        (Facts.Arrays['columns'].Objects[0].Get('training_pictures', 0) = 5) and
+        (Facts.Arrays['columns'].Objects[0].Get('held_out_pictures', 0) = 2),
+        'hub datasets: the look-up of a viewer address gives the hub''s' +
+        ' spelling, the pinned revision, licence, config, columns, parts and' +
+        ' per-class counts: ' + JSONText(Facts));
+
+      // Refusals with their codes.
+      Answer := LookUpRefusal('hubdata/absent') + ',' +
+        LookUpRefusal('hubdata/script') + ',' + LookUpRefusal('hubdata/noimage') +
+        ',' + LookUpRefusal('hubdata/nolabel') + ',' + LookUpRefusal('hubdata/one') +
+        ',' + LookUpRefusal('hubdata/many') + ',' + LookUpRefusal('hubdata/noviewer') +
+        ',' + LookUpRefusal('hubdata/old') + ',' + LookUpRefusal('hubdata/big') +
+        ',' + LookUpRefusal('hubdata/partial') + ',' +
+        LookUpRefusal('https://huggingface.co/hubdata/colours') + ',' +
+        LookUpRefusal('https://huggingface.co/datasets/hubdata/colours/tree/v1') +
+        ',' + LookUpRefusal('hubdata/foreignprobe') + ',' +
+        Server.Refusal(csWebUIHubLookUpPath, '{"dataset": "hubdata/colours",' +
+        ' "path": "x"}');
+      Expected := '404 dataset_not_found,422 viewer_unavailable,422' +
+        ' no_picture_column,422 no_category_column,422 category_count,422' +
+        ' category_count,422 viewer_unavailable,404 dataset_renamed,422' +
+        ' rows_too_large,422 dataset_partial,400 invalid_dataset,400' +
+        ' revision_not_current,502 hub_error,400 unknown_field';
+      Check(Answer = Expected, 'hub datasets: look-up refusals (not found or' +
+        ' private or gated, a script dataset, no picture column, no class' +
+        ' column, 1 and 1,001 classes, viewer off, renamed, rows too large,' +
+        ' partial, a model address, an old revision, a picture link on another' +
+        ' host, an unknown field): ' + Answer);
+      Answer := Server.Call('POST', csWebUIHubLookUpPath,
+        '{"dataset": "hubdata/old"}') + Server.Call('POST', csWebUIHubLookUpPath,
+        '{"dataset": "hubdata/absent"}') + Server.Call('POST', csWebUIHubLookUpPath,
+        '{"dataset": "hubdata/script"}');
+      Check((Pos('hubdata/old has been renamed on Hugging Face to hubdata/new.',
+        Answer) > 0) and (Pos('hubdata/absent was not found, or it is private or' +
+        ' gated; this program reads only public datasets without a token.',
+        Answer) > 0) and (Pos('Hugging Face cannot show hubdata/script as rows' +
+        ' (ConfigNamesError), so this program cannot read it.', Answer) > 0),
+        'hub datasets: the renamed, not found and script refusals in words, the' +
+        ' new name from the hub''s redirect: ' + Answer);
+
+      // Several configs, several class columns, only a train split.
+      LookUp('hubdata/configs', '');
+      Check((Facts <> nil) and (Facts.Find('config') is TJSONNull) and
+        (Facts.Arrays['configs'].AsJSON = '["a", "b"]') and
+        (Facts.Arrays['choices'].AsJSON = '["config"]') and
+        (Facts.Arrays['columns'].Count = 0), 'hub datasets: with several' +
+        ' configs the look-up lists them and asks for one');
+      LookUp('hubdata/configs', 'a');
+      Check((Facts <> nil) and (Facts.Get('config', '') = 'a') and
+        (Facts.Arrays['choices'].AsJSON = '["column"]') and
+        (Facts.Arrays['columns'].Count = 2) and
+        (Facts.FindPath('parts.held_out').AsString = 'validation') and
+        (Facts.Arrays['columns'].Objects[0].Arrays['categories'].Objects[0].Find(
+        'training') is TJSONNull), 'hub datasets: config a has two class' +
+        ' columns to choose from, validation as the held-out part and no counts');
+      LookUp('hubdata/configs', 'b');
+      Check((Facts <> nil) and (Facts.FindPath('parts.held_out') is TJSONNull) and
+        (Facts.Arrays['choices'].Count = 0), 'hub datasets: config b has only' +
+        ' a train split, so the store makes its own held-out share');
+
+      // Hostile class names become names the store takes.
+      LookUp('hubdata/hostile', '');
+      Names := '';
+      if Facts <> nil then
+        Names := Facts.Arrays['columns'].Objects[0].Arrays['categories'].AsJSON;
+      SafeNames := DatasetCategoryNames(['  ', 'a'#7'b', StringOfChar('x', 150),
+        'dup', 'dup', '../..', 'a'#$E2#$80#$AE'b']);
+      Dataset := Store.CreateDataset('Hostile', SafeNames,
+        csWebUIDatasetSourceHuggingFace, 'hubdata/hostile');
+      Check((Length(SafeNames) = 7) and (SafeNames[0] = 'class 1') and
+        (SafeNames[1] = 'class 2') and (SafeNames[2] = StringOfChar('x', 100)) and
+        (SafeNames[3] = 'dup') and (SafeNames[4] = 'dup (2)') and
+        (SafeNames[5] = '../..') and (SafeNames[6] = 'class 7') and
+        (Pos('"class 1"', Names) > 0) and (Pos('"dup (2)"', Names) > 0) and
+        (Pos('"class 7"', Names) > 0) and (Dataset.Id <> '') and
+        DirectoryExists(Store.PartFolder(Dataset.Id, wdpTraining)),
+        'hub datasets: empty, control-character, too long, repeated and' +
+        ' text-direction class names are made names the store takes; "../.."' +
+        ' stays data: ' + Names);
+      Store.Delete(Dataset.Id);
+
+      // Download refusals before any job.
+      Answer := Server.Refusal(csWebUIHubDownloadPath,
+        '{"dataset": "hubdata/configs"}') + ',' + Server.Refusal(
+        csWebUIHubDownloadPath, '{"dataset": "hubdata/configs", "config": "a"}') +
+        ',' + Server.Refusal(csWebUIHubDownloadPath, '{"dataset":' +
+        ' "hubdata/colours", "training_per_category": 0}') + ',' +
+        Server.Refusal(csWebUIHubDownloadPath, '{"dataset": "hubdata/huge",' +
+        ' "training_per_category": "all"}') + ',' + Server.Refusal(
+        csWebUIHubDownloadPath, '{"dataset": "hubdata/colours", "revision":' +
+        ' "c3c3"}') + ',' + Server.Refusal(csWebUIHubDownloadPath, '{"dataset":' +
+        ' "hubdata/configs", "config": "b", "held_out_per_category": 5}') + ',' +
+        Server.Refusal(csWebUIHubDownloadPath, '{"dataset": "hubdata/configs",' +
+        ' "config": "a", "column": "fine_label", "training_per_category":' +
+        ' "all"}');
+      Check(Answer = '400 config_missing,400 column_missing,400' +
+        ' per_category_invalid,400 too_many_pictures,409 dataset_changed,400' +
+        ' per_category_invalid,400 counts_unknown', 'hub datasets: download' +
+        ' refusals (no config, no column, a cap of 0, over 120,000 pictures, a' +
+        ' changed revision, a held-out cap without a test part, "all" without' +
+        ' counts): ' + Answer);
+
+      // A download into the store.
+      State := DownloadState('{"dataset": "hubdata/colours", "revision": "' +
+        csFakeRevision + '", "training_per_category": 2,' +
+        ' "held_out_per_category": "all", "name": "Colours"}');
+      Answer := State + ' ' + Answer;
+      Id := JobDatasetId();
+      FreeAndNil(Reply);
+      Reply := ParseJSONObject(Server.Call('GET', csWebUIDatasetsPath + '/' + Id, ''));
+      Source := nil;
+      if (Reply <> nil) and (Reply.FindPath('dataset.source') is TJSONObject) then
+        Source := TJSONObject(Reply.FindPath('dataset.source'));
+      Folder := Store.PartFolder(Id, wdpTraining) + '000';
+      // Red is 80 x 80 (shrunk), blue 32 x 24 (enlarged): longest side 64.
+      IsSized := (PictureSize(Folder + PathDelim + '000001.png') = '64x64') and
+        (PictureSize(Store.PartFolder(Id, wdpTraining) + '001' + PathDelim +
+        '000001.png') = '64x48');
+      Check((State = 'done') and (Id <> '') and (Source <> nil) and
+        (Reply.FindPath('dataset.state').AsString = 'ready') and
+        (Reply.FindPath('dataset.categories').AsJSON = '[{ "name" : "red",' +
+        ' "folder" : "000", "training" : 2, "held_out" : 1 }, { "name" : "blue",' +
+        ' "folder" : "001", "training" : 2, "held_out" : 1 }]') and
+        (Source.Get('kind', '') = 'huggingface') and
+        (Source.Get('address', '') = 'hubdata/Colours') and
+        (Source.Get('config', '') = 'default') and
+        (Source.Get('column', '') = 'label') and
+        (Source.Get('revision', '') = csFakeRevision) and
+        (Source.Get('training_per_category', 0) = 2) and
+        (Source.Get('held_out_per_category', '') = 'all') and
+        (Source.Get('licence', '') = 'mit') and
+        (FilesIn(Folder, '.png') = '000001.png,000002.png') and
+        (FilesIn(Store.PartFolder(Id, wdpHeldOut) + '001', '.png') = '000003.png')
+        and IsSized and (Server.JobObject.Get('kind', '') = 'dataset_download') and
+        (Server.JobObject.Get('lane', '') = 'download') and
+        (Server.JobObject.Get('title', '') = 'Download Colours') and
+        (Server.JobObject.FindPath('result.pictures_saved').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.filter_pages').AsInteger = 0) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.requests').AsInteger = 8) and
+        (Server.JobObject.FindPath('result.retries').AsInteger = 0) and
+        (Server.JobObject.FindPath('result.error_code') is TJSONNull),
+        'hub datasets: a download reads one /rows page per part (no /filter),' +
+        ' writes 2 training and 1 test picture per class at a longest side of' +
+        ' 64 (80 x 80 shrunk, 32 x 24 enlarged to 64 x 48), and the source (name, config, column, revision,' +
+        ' caps, licence) in the record (a class numbers its pictures across' +
+        ' both parts): ' + FilesIn(Folder, '.png') + ' ' + FilesIn(
+        Store.PartFolder(Id, wdpHeldOut) + '001', '.png') + ' ' + BoolToStr(
+        IsSized, 'sized', 'not sized') + ' ' + Answer + ' ' + JSONText(Reply) + ' ' +
+        JSONText(Server.JobObject));
+
+      // A split ordered by class: the /rows page holds only red, /filter
+      // tops up blue with a short page.
+      State := DownloadState('{"dataset": "hubdata/sorted",' +
+        ' "training_per_category": 2, "held_out_per_category": 1}');
+      Id := JobDatasetId();
+      Check((State = 'done') and (Server.JobObject <> nil) and
+        (Server.JobObject.FindPath('result.rows_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.filter_pages').AsInteger = 2) and
+        (Server.JobObject.FindPath('result.pictures_fetched').AsInteger = 6) and
+        (Server.JobObject.FindPath('result.pictures_skipped').AsInteger = 0) and
+        (FilesIn(Store.PartFolder(Id, wdpTraining) + '001', '.png') =
+        '000001.png,000002.png') and (ServedFilterPages('hubdata%2Fsorted',
+        '&length=7') = 1) and (ServedFilterPages('hubdata%2Fsorted',
+        '&length=6') = 1), 'hub datasets: with a split ordered by class, the' +
+        ' class the /rows page missed is topped up by one /filter page per part' +
+        ' asking only for the pictures still wanted + 5 rows: ' + Answer + ' ' +
+        JSONText(Server.JobObject));
+      Store.Delete(Id);
+
+      // A long hub name: the suggested and default dataset name are cut to 80.
+      LookUp('hubdata/' + LongName, '');
+      State := DownloadState('{"dataset": "hubdata/' + LongName + '",' +
+        ' "training_per_category": 1}');
+      Id := JobDatasetId();
+      Check((Facts <> nil) and (Facts.Get('suggested_name', '') =
+        StringOfChar('l', 80)) and (State = 'done') and (Server.JobObject <> nil)
+        and (Server.JobObject.FindPath('result.dataset.name').AsString =
+        StringOfChar('l', 80)), 'hub datasets: a 90-character hub name gives an' +
+        ' 80-character suggested and default dataset name: ' + Answer);
+      Store.Delete(Id);
+
+      // Stop removes the partial dataset.
+      CountBefore := Store.Count();
+      JobId := Server.Submit(csWebUIHubDownloadPath, '{"dataset": "hubdata/slow",' +
+        ' "training_per_category": 10}');
+      StartTick := GetTickCount64();
+      repeat
+        Server.WaitJob(JobId, 'never', 30);
+        if (Server.JobObject <> nil) and
+          (Server.JobObject.FindPath('result.pictures_saved') <> nil) and
+          (Server.JobObject.FindPath('result.pictures_saved').AsInteger >= 1) then
+          break;
+      until GetTickCount64() - StartTick > 10000;
+      Id := JobDatasetId();
+      Server.Call('POST', '/api/jobs/' + IntToStr(JobId) + '/cancel', '');
+      Server.WaitJob(JobId, 'cancelled', 10000);
+      Check((Server.JobObject <> nil) and
+        (Server.JobObject.Get('state', '') = 'cancelled') and (Id <> '') and
+        (Store.Count() = CountBefore) and not DirectoryExists(
+        Store.DatasetsDir + Id), 'hub datasets: Stop during a download deletes' +
+        ' the dataset it was writing: ' + Id);
+
+      // A revision change, and a picture link on another host, stop the download.
+      CountBefore := Store.Count();
+      State := DownloadState('{"dataset": "hubdata/shifty"}');
+      Answer := State + ' ' + Answer;
+      Id := JobDatasetId();
+      Check((Pos('failed hubdata/shifty changed on Hugging Face since the' +
+        ' look-up; look it up again.', Answer) = 1) and
+        (Server.JobObject.FindPath('result.error_code').AsString =
+        'dataset_changed') and (Store.Count() =
+        CountBefore) and (Id <> '') and not DirectoryExists(Store.DatasetsDir +
+        Id), 'hub datasets: a page of another revision stops the download and' +
+        ' deletes its dataset: ' + Answer);
+      State := DownloadState('{"dataset": "hubdata/foreign"}');
+      Answer := State + ' ' + Answer;
+      Check((Pos('failed Hugging Face gave hubdata/foreign an address outside',
+        Answer) = 1) and (Store.Count() = CountBefore) and
+        (FakeHub.ServedCount('/__url/evil.example/x.jpg') = 0),
+        'hub datasets: a picture link on another host is refused before it is' +
+        ' fetched: ' + Answer);
+    finally
+      FreeAndNil(Reply);
+      Server.Free;
+      FakeHub.Stop;
+      FakeHub.Free;
+      Catalogue.Free;
+      Store.Free;
+      RemoveFolderTree(TempRoot);
+    end;
+  end;
+
   procedure FfmpegChecks(const ClientDir: string);
   const
     csHostileText = '"; rm -rf ~; -i http://127.0.0.1:9/x $(id) `id`';
@@ -13074,6 +13744,7 @@ begin
     if ClientDir <> '' then CutoutChecks(ClientDir);
     if ClientDir <> '' then DatasetChecks(ClientDir);
     if ClientDir <> '' then ClassifierTrainingChecks(ClientDir);
+    if ClientDir <> '' then HubDatasetChecks(ClientDir);
   finally
     ProbeLock.Free;
   end;

@@ -167,7 +167,7 @@ last 50 finished jobs. A job:
 
 | Field | Meaning |
 | --- | --- |
-| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
+| `kind` | `download`, `load`, `unload`, `chat`, `speech`, `music`, `image`, `upscale`, `transcript`, `cutout`, `training`, `classify`, `dataset_download` (a Hugging Face dataset written into the dataset store, on the download lane), `debug`. The client shows `download` and `load` as themselves, `unload` as `load`, every other kind as `generation` |
 | `lane` | `compute` or `download` |
 | `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
 | `fraction` | 0..1, or `null` when unknown |
@@ -1995,8 +1995,15 @@ files, so the folders may not match the record: pictures and finish are
 refused with 409 `dataset_broken`, "This dataset could not be finished, so it
 cannot be used. Delete it, then send the pictures again."; delete works).
 `left_out[].reason` is `too_few_pictures` or `no_training_pictures`. `source.kind` is `folder` for a dataset the page
-sent; a server job that makes one (C7, C8 in `tasklist.md`) gives its own kind
-(`huggingface`, `well_known`) and address through `CreateDataset`.
+sent and `huggingface` for one a `dataset_download` job made (address: the
+dataset's name, as `uoft-cs/cifar10`); a later job (C7 in `tasklist.md`) gives
+`well_known`. A job's other source fields (`SourceDetails` of
+`CreateDataset`) are kept in `source` beside `kind` and `address`, in the
+record and in every dataset reply; for `huggingface`: `config`, `column`,
+`revision` (the commit the pictures came from), `training_split`,
+`held_out_split` (null when the store made its own share),
+`training_per_category`, `held_out_per_category` (a number, `"all"`, or null
+without a test part) and `licence` (the Hub's tag, or null).
 
 **Lifetime.** A ready dataset is kept until the user deletes it. The
 exceptions are datasets nothing can use: a receiving dataset is deleted when
@@ -2166,13 +2173,184 @@ false` when there is no such dataset. A receiving dataset may be deleted
 | 409 `dataset_busy` | A picture is being written, or a finish is moving files | "Pictures are being saved into this dataset. Wait a moment, then delete it again." |
 
 **For server jobs** (C3, C7, C8): `CreateDataset(Name, CategoryNames,
-SourceKind, SourceAddress)` applies the create rules above;
+SourceKind, SourceAddress, SourceDetails)` applies the create rules above
+(`DatasetNameProblem` gives its name sentence, `DatasetCategoryNames` makes
+names from elsewhere pass its class-name rule);
 `AddPicture(Id, CategoryIndex, Part, Picture)` writes a `TNNetVolume` (W, H,
 3 of 0..255) into `training/` or `held-out/` (`wdpTraining`, `wdpHeldOut`)
 with the same limits; `Finish(Id, Seed)`; `Reserve(Id)` / `Unreserve(Id)`
 around a job that reads a ready dataset; `PartFolder(Id, Part)` is the folder
 to give the library's loaders. All are thread-safe (one lock; picture writes
 and the finish's file moves run outside it).
+
+### Hugging Face datasets: `POST /api/hub-datasets/look-up`, `POST /api/hub-datasets/download`
+
+A public image dataset on Hugging Face becomes a dataset of the store, read
+through Hugging Face's dataset viewer (`https://datasets-server.huggingface.co`;
+task C0 in `tasklist.md` found the routes; no Parquet reader). Code:
+`server/uwebuihubdatasets.pas` (`TWebUIHubDatasetsFeature`,
+`LookUpHubDataset`, `TWebUIHubDatasetDownloadJob`). Every request is
+anonymous (no token, also when `HF_TOKEN` is set) and goes only to the two
+places of [`SECURITY.md`](SECURITY.md#hugging-face-datasets).
+
+**Look-up.** Body `{"dataset": "<name or address>", "config": "<config>"}`
+(`config` optional). The name is read by the model parser's shared code
+(`ParseHubAddress`, kind dataset): `owner/name`,
+`huggingface.co/datasets/owner/name` (also `hf.co`, `www.`, `http://`, with
+`?...` and `#...` dropped), `.../viewer/<config>[/<split>]` (the config is
+taken, the split ignored) and `.../tree/<rev>` (accepted only when `<rev>` is
+`main` or the commit the viewer serves). The server then asks, in this order:
+`/is-valid` (viewer and filter must be true), `huggingface.co/api/datasets/<D>`
+(the Hub's spelling of the name and `cardData.license`; a failure leaves
+them as typed and the licence unknown), `/splits` (configs and splits; its
+`x-revision` header pins the revision), `/info?config=` (columns),
+`/rows?...&length=1` of the train split (the viewer pages the rows and the
+picture link is on the viewer's host) and `/statistics` of each part's split
+(per-class counts; a failure leaves the counts null). Every viewer answer
+after `/splits` must carry the same `x-revision`. A look-up makes 7 requests (a
+renamed dataset: 2, `/is-valid` and the Hub's redirect; it is cut at 16 and
+16 MiB) over one kept connection per host, holds no lock while it waits; 2
+run at a time (429 `hub_busy`).
+Nothing is stored.
+
+Reply `{"now_ms", "dataset"}`:
+
+```json
+{"dataset": "uoft-cs/cifar10", "revision": "<commit SHA>",
+ "licence_tag": "unknown", "licence": "Licence on Hugging Face: unknown.",
+ "configs": ["plain_text"], "config": "plain_text", "image_column": "img",
+ "parts": {"training": "train", "held_out": "test"},
+ "columns": [{"name": "label", "category_count": 10,
+   "categories": [{"name": "airplane", "training": 5000, "held_out": 1000}, ...],
+   "training_pictures": 50000, "held_out_pictures": 10000}],
+ "column": "label", "choices": [], "suggested_name": "cifar10",
+ "defaults": {"training_per_category": 500, "held_out_per_category": 100},
+ "pictures_max": 120000, "rows_per_page": 100, "seconds_per_picture": 0.01,
+ "seconds_per_rows_page": 0.8, "seconds_per_filter_page": 5.0}
+```
+
+| Field | Holds |
+| --- | --- |
+| `dataset`, `revision` | The name as the Hub spells it; the commit every page of a download must carry |
+| `licence_tag`, `licence` | As for models (`HubLicenceTag`, `AddedLicenceText`): shown, not judged; `licence_tag` null when none is stated |
+| `configs`, `config` | All configs; `config` null while the user must choose one (several configs and none named): then `choices` is `["config"]` and `columns` is empty; ask again with `config` |
+| `image_column` | The one column of type Image |
+| `parts` | The split of each part: `training` is `train`; `held_out` is `test`, else `validation`, else `valid`, else null (the store's own share: `finish` moves about 1 picture in 10, as for a folder) |
+| `columns` | Each ClassLabel column with 2 to 1,000 names whose name has only letters, digits, `.`, `_`, `-` (at most 64): the class names as the store will keep them (`DatasetCategoryNames`: trimmed, cut to 100 characters, a name the store's rule refuses becomes `class <n>`, a repeated one gets ` (2)`), the pictures per class and part (null when not counted), the part totals |
+| `column`, `choices` | `column` is the only column, else null and `choices` is `["column"]` |
+| `suggested_name` | The name part of `dataset`, cut to the store's 80 characters; the download's default name |
+| `defaults`, `pictures_max` | The pictures per class the page offers first, and the store's limit on the total |
+| `rows_per_page`, `seconds_per_picture`, `seconds_per_rows_page`, `seconds_per_filter_page` | For the time estimate: pictures × `seconds_per_picture` + the sum over parts of ceil(the part's pictures / 100) × `seconds_per_rows_page`. A dataset ordered by class leaves classes short after those pages; each `/filter` page then costs about `seconds_per_filter_page` more, so the estimate is a lower bound. Measured by C8's real runs (Colab CPU VM, one kept connection): 0.008-0.010 s per picture, 0.55-0.80 s per `/rows` page; 5 to 9 s per `/filter` page was derived from a run without a kept connection |
+
+Refusals (`error.code`; sentences shown as the page shows them):
+
+| Status, code | When | Sentence |
+| --- | --- | --- |
+| 400 `invalid_dataset` | The name cannot be read, a model or Space address | The parser's sentence, e.g. "This address is a model, not a dataset. Paste the address of a dataset page; it looks like huggingface.co/datasets/owner/name." |
+| 400 `revision_not_current` | `/tree/<rev>` other than `main` or the served commit | "This program reads <D> only at its current revision (<12 digits>), the one Hugging Face shows as rows. Remove /tree/<rev> from the address, then look it up again." |
+| 400 `config_unknown` | `config` is not one of the dataset's | `"<c>" is not a config of <D>. Choose one of: a, b.` |
+| 404 `dataset_not_found` | The viewer answers 401 or 404 (missing, private and gated cannot be told apart) | "<D> was not found, or it is private or gated; this program reads only public datasets without a token." |
+| 404 `dataset_renamed` | The viewer's 404 says "renamed" | "<D> has been renamed on Hugging Face to <new>. Look up <new> instead." (the new name from the Location of the Hub's redirect of `/api/datasets/<D>`, not followed); without one: "... Look it up under its new name, as its page on huggingface.co shows it." |
+| 422 `viewer_unavailable` | Viewer or filter off; a 501 or another 4xx with an `X-Error-Code` (a loading-script dataset: `ConfigNamesError`); no parts; no picture link | "Hugging Face cannot show <D> as rows (<reason>), so this program cannot read it." |
+| 422 `rows_too_large` | `X-Error-Code: TooBigContentError` | "Hugging Face refuses to serve rows of <D> (its files are too large to page), so this program cannot read it." |
+| 422 `dataset_partial` | `/info` says `partial` | "Hugging Face converted only part of <D>, so this program cannot read all of it." |
+| 422 `no_train_split` | The config has no `train` split | "<D> (config <c>) has no train split, so this program does not know which pictures to train on." |
+| 422 `no_picture_column` | No Image column, or several | "<D> has no picture column, so it cannot train a classifier." / "<D> has 2 picture columns; this program reads datasets with one." |
+| 422 `no_category_column` | No ClassLabel column (a plain integer is not one), or only ones with other characters in their names | "<D> has no class column (a ClassLabel), so it cannot train a classifier." |
+| 422 `category_count` | Every ClassLabel has fewer than 2 or more than 1,000 names | "The class column label of <D> has 1,001 classes; a classifier here needs 2 to 1,000." |
+| 409 `dataset_changed` | Two viewer answers name different commits | "<D> changed on Hugging Face since the look-up; look it up again." |
+| 502 `hub_unreachable`, `hub_error` | No answer, another status, an answer that is not JSON, nests too deep or passes 1 MB, no `x-revision`, a picture link on another host | As for models (`HubAnswerRefusalText`); the link: "Hugging Face gave <D> an address outside https://datasets-server.huggingface.co and huggingface.co/api/datasets/, so this program did not fetch it. Report the dataset to the program's authors." |
+| 429 `hub_busy` | 2 look-ups run | "2 Hugging Face look-ups are running already. Wait until one has finished, then try again." |
+| 400 `unknown_field`, `invalid_field` | Another field, or not a text | As elsewhere |
+
+The class-name sentences say "class", the page's word (C0's draft said
+"category column").
+
+**Download.** Body:
+
+```
+{"dataset": "uoft-cs/cifar10", "config": "plain_text", "column": "label",
+ "revision": "<the look-up's revision>", "training_per_category": 500,
+ "held_out_per_category": 100, "name": "CIFAR-10"}
+```
+
+The server looks the dataset up again (never the page's word), so every
+look-up refusal can come back here. `config` and `column` are needed only
+when the look-up offered a choice. `revision`, when given, must equal the
+commit of this new look-up, else 409 `dataset_changed`. Each
+`..._per_category` is a whole number from 1 to 120,000 or `"all"`; absent:
+500 and 100. `held_out_per_category` must be absent when the dataset has no
+test part. `name` (default: `suggested_name`) follows the dataset name rule;
+it is checked on the HTTP thread, the default too. The planned total is, per part, the sum over classes of
+min(cap, the class's count) (the cap itself when not counted); it must be at
+most 120,000 (`csWebUIMaxDatasetPictures`).
+
+| Status, code | When | Sentence |
+| --- | --- | --- |
+| 400 `config_missing`, `column_missing`, `column_unknown` | A choice not made, or a column not offered | "<D> has several configs (a, b); choose one, then download again." / "<D> has several class columns (fine_label, coarse_label); choose one, then download again." |
+| 400 `per_category_invalid` | Not `"all"` or 1 to 120,000; a held-out cap without a test part | `"training_per_category" must be "all" or a whole number from 1 to 120,000. Choose how many pictures of each class to take.` |
+| 400 `counts_unknown` | `"all"` for a part without counts | "Hugging Face gives no picture counts for <D>, so "all" cannot be checked against the limit of 120,000 pictures. Choose a number of pictures per class." |
+| 400 `too_many_pictures` | The planned total is above 120,000 | "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class." |
+| 400 `dataset_name_invalid` | The dataset name rule | As `POST /api/datasets` |
+| 422 `no_pictures` | The planned total is 0 | "Hugging Face counts no pictures in <D> (config <c>). Choose another config or dataset." |
+
+Reply `{"now_ms", "job"}`: a job of kind `dataset_download` on the
+**download lane** (as model downloads: it waits behind them and they behind
+it; it never waits for the compute slot), titled "Download <name>" (the word
+Download as for models: it is a download from the Hub). The task:
+
+1. makes a receiving dataset (`CreateDataset`, source `huggingface`, the
+   source fields above), so the store's limits (20 datasets) apply here;
+2. for each part with a split, reads `/rows?dataset&config&split&offset&length=100`
+   from the start of the split: every row carries its class, so these pages
+   serve all classes at once; a row whose class already has its pictures is
+   passed over. It reads at most ceil(the part's planned pictures / 100)
+   pages ("all" reads every row once) and stops early after 2 pages in a row
+   that gave nothing (a split ordered by class);
+3. for each class still short, reads
+   `/filter?dataset&config&split&where="<column>"=k&offset&length`, from the
+   offset after the class's rows already seen, with `length` = the pictures
+   still wanted + 5 (at most 100), until the class has them or its rows end;
+   a row already used (the same picture address) is not used twice;
+4. every page must carry the pinned `x-revision`, else the task fails with
+   "<D> changed on Hugging Face since the look-up; look it up again.";
+5. for each row used, takes `row.<image column>.src`, checks it
+   (`IsAllowedHubDatasetURL`) and fetches it (at most 4 MiB); a 403 (the
+   signature is for one hour) or a page older than 50 minutes is answered by
+   asking for the page again (once per picture), not by changing the link.
+   All requests go over one kept HTTP connection (keep-alive), made again
+   when the server closed it;
+6. decodes the picture as the upload route does (`ReadDatasetPicture`), then
+   brings it to a longest side of exactly 64 with the store's bilinear filter
+   (`FitDatasetPicture`, `ResizeImagePIL(..., irfBilinear, true)`), larger or
+   smaller: CIFAR-10's 32 × 32 and MNIST's 28 × 28 are stored at 64 × 64, the
+   side classify meets (uploads keep their own rule: shrunk only); then
+   `AddPicture` into `training/` or `held-out/`. A row without a link or
+   without a valid class, a `/filter` row of another class, or a picture the
+   decoder refuses is skipped and counted;
+7. finishes the dataset (`Finish`, seed from `CreateGUID`).
+
+`detail` is "Saving picture N of M" (M the planned total), with `step` N and
+`step_count` M; while waiting after a 429, a 500 or 502-504 or no answer it is
+"Hugging Face is busy; trying again in S s" (at most 4 retries per request,
+`Retry-After` seconds when given, else 2, 4, 8, 16 s; never more than 60 s).
+`result`: `dataset` (`{id, name}` once made), `source` (`dataset`, `config`,
+`column`, `revision`), `pictures_planned`, `pictures_saved`,
+`pictures_skipped`, `stopped`, `summary` ("Saved 50 pictures in 10 classes
+from uoft-cs/cifar10."), `error_code` (null, or the refusal's code when the
+task failed with one: `dataset_changed` means look it up again; `hub_error`,
+`hub_unreachable`, a store code such as `dataset_full`), `seconds`,
+`requests`, `retries` and `seconds_waited` (the retries above, apart from
+the requests), `rows_pages`, `filter_pages`, `pictures_fetched`, and the
+measured `seconds_per_rows_page`, `seconds_per_filter_page`,
+`seconds_per_picture` (null without such requests). Stop (`POST
+/api/jobs/<id>/cancel`) ends it at its next request or within 0.1 s of a
+pause; Stop and every failure delete the dataset (`Delete`) while it is
+still receiving (a dataset another request finished meanwhile is left), and
+a server stopped meanwhile leaves a receiving dataset that the next start
+deletes.
+A download is bounded at 2 × planned pictures + 2,000 requests and planned
+pictures × 1 MiB + 256 MiB of answers; past either it fails with a sentence.
 
 ## Classifier training
 

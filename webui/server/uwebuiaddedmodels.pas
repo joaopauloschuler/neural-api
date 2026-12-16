@@ -32,7 +32,7 @@ Coded by Claude (AI).
 interface
 
 uses
-  Classes, SysUtils, SyncObjs, fpjson, fphttpserver, uwebuihttp,
+  Classes, SysUtils, SyncObjs, fpjson, fphttpserver, fphttpclient, uwebuihttp,
   uwebuicheckpoints;
 
 const
@@ -45,8 +45,57 @@ const
   csWebUIMaxHubChecks = 2;
   // Hugging Face's limit for the owner and the name of a repository.
   csWebUIMaxHubNameLength = 96;
+  // TWebUIHubReader.Read's status when the reply passed its byte cap.
+  csWebUIHubReplyTooLarge = -2;
 
 type
+  // The kind of repository an address names.
+  TWebUIHubRepoKind = (whkModel, whkDataset);
+
+  // What ParseHubAddress read: the repository, its revision ("main" when none
+  // was given) and, from a dataset viewer address, the config ('' when none).
+  TWebUIHubAddress = record
+    RepoId, Revision, Config: string;
+  end;
+
+  // Why a GET got no HTTP answer.
+  TWebUIHubFailure = (
+    hfUnreachable,  // no connection, the secure connection failed, cut off
+    hfProtocol,     // too many redirects, one to another scheme, a bad reply
+    hfNoTLS);       // the OpenSSL library is missing or unusable
+
+  // One GET of the hub into memory, at most MaxBytes.
+  TWebUIHubReader = class(TObject)
+  private
+    FClient: TFPHTTPClient;
+    FMaxBytes: int64;
+    FIsTooLarge: boolean;
+    FResponseHeaders: TStringList;
+    // The host and endpoint FClient was made for, while IsConnectionKept.
+    FClientKey: string;
+    // FClient's AllowRedirect as HubCreateClient made it.
+    FIsRedirectAllowedFirst: boolean;
+    procedure DataReceived(Sender: TObject; const ContentLength,
+      CurrentPos: int64);
+  public
+    // After a HubStatusConnection: why, and the exception's words.
+    Failure: TWebUIHubFailure;
+    FailureText: string;
+    // Set before Read: a redirect is not followed and answers its 3xx status.
+    IsRedirectRefused: boolean;
+    // Set before Read: one client and its connection (HTTP keep-alive) serve
+    // every Read to the same host; another host, a failure or a cut reply
+    // makes a new one. The redirect rule above holds for the kept client.
+    IsConnectionKept: boolean;
+    destructor Destroy; override;
+    // The HTTP status; HubStatusConnection without an answer, or
+    // csWebUIHubReplyTooLarge. Endpoint decides whether HF_TOKEN is sent ('': never).
+    function Read(const Endpoint, URL: string; MaxBytes: int64;
+      out Body: string): integer;
+    // A header of the last Read's answer ('' when absent), its name in any case.
+    function ResponseHeader(const Name: string): string;
+  end;
+
   // A file of a repository on the hub.
   TWebUIHubFile = record
     Name: string;
@@ -108,6 +157,23 @@ type
 // or /blob/<rev>/... for a revision; else "main"); false with ErrorText.
 function ParseHubModelName(const Text: string; out RepoId, Revision,
   ErrorText: string): boolean;
+// ParseHubModelName for Kind; a dataset address is huggingface.co/datasets/...
+// and may end in /viewer/<config>[/<split>] (the split is not kept).
+function ParseHubAddress(const Text: string; Kind: TWebUIHubRepoKind;
+  out Address: TWebUIHubAddress; out ErrorText: string): boolean;
+// Hugging Face's rule for an owner or a name of a repository.
+function IsHubNamePart(const Part: string): boolean;
+// Text from the hub for a sentence: at most 64 characters, control characters as "?".
+function QuotedHubText(const Text: string): string;
+// The licence tag of a model or dataset information Root: cardData.license,
+// else the first "license:" tag; lower case, "other" when odd; '' when none.
+function HubLicenceTag(Root: TJSONObject): string;
+// The licence sentence of an added entry or a looked-up dataset.
+function AddedLicenceText(const LicenceTag: string): string;
+// The 502 sentence of a GET that got HubStatus (not 200, not too large) for
+// the What of Shown at Endpoint; Code hub_unreachable or hub_error.
+function HubAnswerRefusalText(Reader: TWebUIHubReader; HubStatus: integer;
+  const Endpoint, What, Shown: string; out Code: string): string;
 // True for a tag of csWebUIOpenLicenceTags, letter case aside.
 function IsOpenLicenceTag(const Tag: string): boolean;
 // The display name the page offers for RepoId at Revision: the name part with
@@ -121,7 +187,7 @@ function HubInspectionJSON(const Inspection: TWebUIHubInspection;
 implementation
 
 uses
-  Math, fphttpclient, neuralhfhub, neuralpretrained, neuralchathttp,
+  Math, uriparser, neuralhfhub, neuralpretrained, neuralchathttp,
   uwebuijobs, uwebuioutputs;
 
 const
@@ -131,8 +197,6 @@ const
   // Byte caps of the replies read into memory.
   csHubMaxInfoBytes = 16 * 1024 * 1024;
   csHubMaxFileBytes = 4 * 1024 * 1024;
-  // TWebUIHubReader.Read's status when the reply passed its byte cap.
-  csHubReplyTooLarge = -2;
   // Siblings in the model information, and shards in an index, read at most.
   csHubMaxSiblings = 50000;
   csHubMaxShards = 4096;
@@ -153,31 +217,6 @@ const
     'http://huggingface.co/', 'https://www.huggingface.co/', 'huggingface.co/',
     'https://hf.co/', 'hf.co/');
 
-type
-  // Why a GET got no HTTP answer.
-  TWebUIHubFailure = (
-    hfUnreachable,  // no connection, the secure connection failed, cut off
-    hfProtocol,     // too many redirects, one to another scheme, a bad reply
-    hfNoTLS);       // the OpenSSL library is missing or unusable
-
-  // One GET of the hub into memory, at most MaxBytes.
-  TWebUIHubReader = class(TObject)
-  private
-    FClient: TFPHTTPClient;
-    FMaxBytes: int64;
-    FIsTooLarge: boolean;
-    procedure DataReceived(Sender: TObject; const ContentLength,
-      CurrentPos: int64);
-  public
-    // After a HubStatusConnection: why, and the exception's words.
-    Failure: TWebUIHubFailure;
-    FailureText: string;
-    // The HTTP status; HubStatusConnection without an answer, or
-    // csHubReplyTooLarge. Endpoint decides whether HF_TOKEN is sent.
-    function Read(const Endpoint, URL: string; MaxBytes: int64;
-      out Body: string): integer;
-  end;
-
 procedure TWebUIHubReader.DataReceived(Sender: TObject; const ContentLength,
   CurrentPos: int64);
 begin
@@ -192,35 +231,120 @@ function TWebUIHubReader.Read(const Endpoint, URL: string; MaxBytes: int64;
   out Body: string): integer;
 var
   Stream: TStringStream;
+  Key: string;
+  IsDropped, IsReused: boolean;
+  Attempt: integer;
 begin
   Body := '';
   FMaxBytes := MaxBytes;
-  FIsTooLarge := false;
-  FClient := HubCreateClient('', Endpoint);
-  Stream := TStringStream.Create('');
-  try
-    FClient.ConnectTimeout := csHubConnectTimeoutMs;
-    FClient.IOTimeout := csHubIOTimeoutMs;
-    FClient.OnDataReceived := @DataReceived;
-    try
-      FClient.HTTPMethod('GET', URL, Stream, []);
-      Result := FClient.ResponseStatusCode;
-    except
-      on E: Exception do
-      begin
-        Result := HubStatusConnection;
-        FailureText := E.Message;
-        if E is EHTTPClient then Failure := hfProtocol
-        else if (E is EInOutError) and (Pos('OpenSSL', E.Message) > 0) then
-          Failure := hfNoTLS
-        else Failure := hfUnreachable;
-      end;
-    end;
-    if FIsTooLarge then Result := csHubReplyTooLarge
-    else Body := Stream.DataString;
-  finally
-    Stream.Free;
+  if FResponseHeaders = nil then FResponseHeaders := TStringList.Create;
+  // fphttpclient's kept socket does not check the host: one client per host.
+  Key := Endpoint + ' ' + LowerCase(ParseURI(URL, false).Host);
+  if (FClient <> nil) and not (IsConnectionKept and (Key = FClientKey)) then
     FreeAndNil(FClient);
+  Result := HubStatusConnection;
+  // A kept connection the server has closed fails at once: asked again on a
+  // new one (once, not a retry of the caller's).
+  for Attempt := 1 to 2 do
+  begin
+    FIsTooLarge := false;
+    FResponseHeaders.Clear;
+    IsReused := FClient <> nil;
+    if FClient = nil then
+    begin
+      FClient := HubCreateClient('', Endpoint);
+      FClientKey := Key;
+      FIsRedirectAllowedFirst := FClient.AllowRedirect;
+      FClient.ConnectTimeout := csHubConnectTimeoutMs;
+      FClient.IOTimeout := csHubIOTimeoutMs;
+      FClient.OnDataReceived := @DataReceived;
+      FClient.KeepConnection := IsConnectionKept;
+    end;
+    // Set at every Read, so a kept client follows the current rule.
+    FClient.AllowRedirect := FIsRedirectAllowedFirst and not IsRedirectRefused;
+    IsDropped := true;
+    Stream := TStringStream.Create('');
+    try
+      try
+        FClient.HTTPMethod('GET', URL, Stream, []);
+        Result := FClient.ResponseStatusCode;
+        FResponseHeaders.Assign(FClient.ResponseHeaders);
+        IsDropped := false;
+      except
+        on E: Exception do
+        begin
+          Result := HubStatusConnection;
+          FailureText := E.Message;
+          if E is EHTTPClient then Failure := hfProtocol
+          else if (E is EInOutError) and (Pos('OpenSSL', E.Message) > 0) then
+            Failure := hfNoTLS
+          else Failure := hfUnreachable;
+        end;
+      end;
+      if FIsTooLarge then
+      begin
+        Result := csWebUIHubReplyTooLarge;
+        IsDropped := true;
+      end
+      else Body := Stream.DataString;
+    finally
+      Stream.Free;
+      if IsDropped or not IsConnectionKept then FreeAndNil(FClient);
+    end;
+    if not ((Result = HubStatusConnection) and IsReused) then break;
+  end;
+end;
+
+destructor TWebUIHubReader.Destroy;
+begin
+  FClient.Free;
+  FResponseHeaders.Free;
+  inherited Destroy;
+end;
+
+function TWebUIHubReader.ResponseHeader(const Name: string): string;
+var
+  LinePos, ColonPos: integer;
+begin
+  Result := '';
+  if FResponseHeaders = nil then exit;
+  for LinePos := 0 to FResponseHeaders.Count - 1 do
+  begin
+    ColonPos := Pos(':', FResponseHeaders[LinePos]);
+    if (ColonPos > 0) and SameText(Trim(Copy(FResponseHeaders[LinePos], 1,
+      ColonPos - 1)), Name) then
+      Exit(Trim(Copy(FResponseHeaders[LinePos], ColonPos + 1, MaxInt)));
+  end;
+end;
+
+function HubAnswerRefusalText(Reader: TWebUIHubReader; HubStatus: integer;
+  const Endpoint, What, Shown: string; out Code: string): string;
+begin
+  Code := 'hub_error';
+  if HubStatus <> HubStatusConnection then
+    Exit(Format('Hugging Face answered %d when asked for the %s of %s. Try' +
+      ' again in a few minutes.', [HubStatus, What, Shown]));
+  case Reader.Failure of
+    hfNoTLS:
+      begin
+        Code := 'hub_unreachable';
+        Result := Format('This program could not start a secure connection to' +
+          ' Hugging Face (%s): %s. Install OpenSSL, then start the program' +
+          ' again.', [Endpoint, Reader.FailureText]);
+      end;
+    hfProtocol:
+      Result := Format('Hugging Face (%s) sent the request for the %s of %s on' +
+        ' in a way this program cannot follow (%s). Try again in a few minutes;' +
+        ' if it keeps happening, report it to the program''s authors.',
+        [Endpoint, What, Shown, Reader.FailureText]);
+  else
+    begin
+      Code := 'hub_unreachable';
+      Result := Format('Hugging Face (%s) could not be reached, or the secure' +
+        ' connection to it failed (%s). Check the internet connection; if it' +
+        ' works, check that the computer''s date and time are right, then try' +
+        ' again.', [Endpoint, Reader.FailureText]);
+    end;
   end;
 end;
 
@@ -280,30 +404,38 @@ begin
     ' model or revision.', [Part]);
 end;
 
-function ParseHubModelName(const Text: string; out RepoId, Revision,
-  ErrorText: string): boolean;
+function ParseHubAddress(const Text: string; Kind: TWebUIHubRepoKind;
+  out Address: TWebUIHubAddress; out ErrorText: string): boolean;
+const
+  csNouns: array[TWebUIHubRepoKind] of string = ('model', 'dataset');
+  csExamples: array[TWebUIHubRepoKind] of string = (
+    'Qwen/Qwen2.5-0.5B-Instruct', 'uoft-cs/cifar10');
+  csPages: array[TWebUIHubRepoKind] of string = ('huggingface.co/owner/name',
+    'huggingface.co/datasets/owner/name');
 var
-  Rest: string;
+  Rest, Noun, Example: string;
   Parts: TStringArray;
   PrefixPos, CutPos: integer;
   IsAddress: boolean;
 begin
-  RepoId := '';
-  Revision := 'main';
+  Address := Default(TWebUIHubAddress);
+  Address.Revision := 'main';
   ErrorText := '';
   Result := false;
+  Noun := csNouns[Kind];
+  Example := csExamples[Kind];
   Rest := Trim(Text);
   if Rest = '' then
   begin
-    ErrorText := 'Type the name of a model on Hugging Face. It looks like' +
-      ' owner/name, for example Qwen/Qwen2.5-0.5B-Instruct.';
+    ErrorText := Format('Type the name of a %s on Hugging Face. It looks like' +
+      ' owner/name, for example %s.', [Noun, Example]);
     exit;
   end;
   if Length(Rest) > csMaxModelTextLength then
   begin
-    ErrorText := Format('The model name is longer than %d characters. Give' +
-      ' the name as owner/name, for example Qwen/Qwen2.5-0.5B-Instruct.',
-      [csMaxModelTextLength]);
+    ErrorText := Format('The %s name is longer than %d characters. Give' +
+      ' the name as owner/name, for example %s.', [Noun, csMaxModelTextLength,
+      Example]);
     exit;
   end;
   IsAddress := false;
@@ -318,8 +450,8 @@ begin
   if not IsAddress and (Pos('://', Rest) > 0) then
   begin
     ErrorText := Format('"%s" is not a Hugging Face address. Give the name as' +
-      ' owner/name, or paste the address of the model page on huggingface.co.',
-      [Trim(Text)]);
+      ' owner/name, or paste the address of the %s page on huggingface.co.',
+      [Trim(Text), Noun]);
     exit;
   end;
   if IsAddress then
@@ -332,74 +464,106 @@ begin
       SetLength(Rest, Length(Rest) - 1);
   end;
   Parts := Rest.Split('/');
-  if (Length(Parts) >= 1) and ((Parts[0] = 'datasets') or
-    (Parts[0] = 'spaces')) then
+  if (Kind = whkModel) and (Length(Parts) >= 1) and ((Parts[0] = 'datasets') or
+    (Parts[0] = 'spaces')) or (Kind = whkDataset) and IsAddress and
+    ((Length(Parts) < 1) or (Parts[0] <> 'datasets')) and
+    ((Length(Parts) >= 2) or (Length(Parts) = 1) and (Parts[0] = 'spaces')) then
   begin
-    if Parts[0] = 'datasets' then
+    if (Length(Parts) >= 1) and (Parts[0] = 'spaces') then
+      ErrorText := 'This address is a Space (an app), not a ' + Noun + '.'
+    else if Kind = whkModel then
       ErrorText := 'This address is a dataset, not a model.'
-    else ErrorText := 'This address is a Space (an app), not a model.';
-    ErrorText := ErrorText + ' Paste the address of a model page; it looks' +
-      ' like huggingface.co/owner/name.';
+    else ErrorText := 'This address is a model, not a dataset.';
+    ErrorText := ErrorText + Format(' Paste the address of a %s page; it looks' +
+      ' like %s.', [Noun, csPages[Kind]]);
     exit;
   end;
-  // huggingface.co/<owner> or "<owner>/": the model's name is missing.
+  // huggingface.co/datasets/owner/name: the rest reads as a model's address.
+  if (Kind = whkDataset) and IsAddress and (Length(Parts) >= 1) and
+    (Parts[0] = 'datasets') then
+    Delete(Parts, 0, 1);
+  if IsAddress and (Length(Parts) = 0) then SetLength(Parts, 1);
+  // huggingface.co/<owner> or "<owner>/": the name is missing.
   if ((Length(Parts) = 1) and IsAddress) or
     ((Length(Parts) = 2) and (Parts[1] = '')) then
   begin
     if Parts[0] = '' then
-      ErrorText := Format('"%s" names no model. Paste the address of a model' +
-        ' page; it looks like huggingface.co/owner/name.', [Trim(Text)])
+      ErrorText := Format('"%s" names no %s. Paste the address of a %s' +
+        ' page; it looks like %s.', [Trim(Text), Noun, Noun, csPages[Kind]])
     else
       ErrorText := Format('"%s" names only the owner %s; the name of the' +
-        ' model is missing. Give the name as owner/name, for example' +
-        ' Qwen/Qwen2.5-0.5B-Instruct.', [Trim(Text), Parts[0]]);
+        ' %s is missing. Give the name as owner/name, for example %s.',
+        [Trim(Text), Parts[0], Noun, Example]);
     exit;
   end;
   if Length(Parts) < 2 then
   begin
     ErrorText := Format('"%s" has no owner. Give the name as owner/name, for' +
-      ' example Qwen/Qwen2.5-0.5B-Instruct.', [Trim(Text)]);
+      ' example %s.', [Trim(Text), Example]);
     exit;
   end;
   if (Length(Parts) > 2) and not IsAddress then
   begin
-    ErrorText := Format('"%s" is not a model name. Give the name as' +
-      ' owner/name, or paste the address of the model page.', [Trim(Text)]);
+    ErrorText := Format('"%s" is not a %s name. Give the name as' +
+      ' owner/name, or paste the address of the %s page.', [Trim(Text), Noun,
+      Noun]);
     exit;
   end;
-  if IsAliasedPathSegment(Parts[0]) or IsAliasedPathSegment(Parts[1]) then
+  if (Kind = whkModel) and (IsAliasedPathSegment(Parts[0]) or
+    IsAliasedPathSegment(Parts[1])) then
   begin
     ErrorText := AliasedNameText(Parts[0] + '/' + Parts[1]);
     exit;
   end;
   if not IsHubNamePart(Parts[0]) or not IsHubNamePart(Parts[1]) then
   begin
-    ErrorText := Format('"%s" is not a valid Hugging Face model name. Owner' +
+    ErrorText := Format('"%s" is not a valid Hugging Face %s name. Owner' +
       ' and name hold only letters, digits, ".", "_" and "-" (at most %d each,' +
       ' no "--" or "..", not starting or ending with "." or "-").',
-      [Parts[0] + '/' + Parts[1], csWebUIMaxHubNameLength]);
+      [Parts[0] + '/' + Parts[1], Noun, csWebUIMaxHubNameLength]);
     exit;
   end;
-  // huggingface.co/<owner>/<name>/tree/<rev>, /blob/<rev>/..., ...
-  if (Length(Parts) >= 4) and IsStringInList(Parts[2], ['tree', 'blob',
-    'resolve', 'commit']) then
+  // huggingface.co/datasets/<owner>/<name>/viewer/<config>/<split>
+  if (Kind = whkDataset) and (Length(Parts) >= 4) and (Parts[2] = 'viewer') then
   begin
-    Revision := Parts[3];
-    if IsAliasedPathSegment(Revision) then
+    if not IsHubRevision(Parts[3]) then
     begin
-      ErrorText := AliasedNameText(Revision);
+      ErrorText := Format('"%s" is not a config this program can use. Paste' +
+        ' the address of the dataset page without the viewer part.', [Parts[3]]);
       exit;
     end;
-    if not IsHubRevision(Revision) then
+    Address.Config := Parts[3];
+  end
+  // huggingface.co/<owner>/<name>/tree/<rev>, /blob/<rev>/..., ...
+  else if (Length(Parts) >= 4) and IsStringInList(Parts[2], ['tree', 'blob',
+    'resolve', 'commit']) then
+  begin
+    Address.Revision := Parts[3];
+    if (Kind = whkModel) and IsAliasedPathSegment(Address.Revision) then
+    begin
+      ErrorText := AliasedNameText(Address.Revision);
+      exit;
+    end;
+    if not IsHubRevision(Address.Revision) then
     begin
       ErrorText := Format('"%s" is not a revision this program can use. Use a' +
         ' branch, tag or commit made of letters, digits, ".", "_" and "-", or' +
-        ' leave it out to use main.', [Revision]);
+        ' leave it out to use main.', [Address.Revision]);
       exit;
     end;
   end;
-  RepoId := Parts[0] + '/' + Parts[1];
+  Address.RepoId := Parts[0] + '/' + Parts[1];
   Result := true;
+end;
+
+function ParseHubModelName(const Text: string; out RepoId, Revision,
+  ErrorText: string): boolean;
+var
+  Address: TWebUIHubAddress;
+begin
+  Result := ParseHubAddress(Text, whkModel, Address, ErrorText);
+  RepoId := Address.RepoId;
+  Revision := Address.Revision;
 end;
 
 function IsOpenLicenceTag(const Tag: string): boolean;
@@ -425,7 +589,32 @@ begin
   Result := Copy(RepoId, 1, Pos('/', RepoId) - 1);
 end;
 
-// The licence sentence of an added entry.
+function HubLicenceTag(Root: TJSONObject): string;
+var
+  Node, Tags: TJSONData;
+  ItemPos: integer;
+begin
+  Result := '';
+  Node := Root.FindPath('cardData.license');
+  if (Node is TJSONArray) and (Node.Count > 0) then Node := Node.Items[0];
+  if (Node <> nil) and (Node.JSONType = jtString) then
+    Result := LowerCase(Trim(Node.AsString));
+  Tags := Root.Find('tags');
+  if (Result = '') and (Tags is TJSONArray) then
+    for ItemPos := 0 to Tags.Count - 1 do
+      if (Tags.Items[ItemPos].JSONType = jtString) and
+        (Copy(Tags.Items[ItemPos].AsString, 1, 8) = 'license:') then
+      begin
+        Result := LowerCase(Copy(Tags.Items[ItemPos].AsString, 9, MaxInt));
+        break;
+      end;
+  // Shown to the user and saved: a short tag of the hub's characters only.
+  if Length(Result) > csHubMaxQuotedLength then Result := 'other';
+  for ItemPos := 1 to Length(Result) do
+    if not (Result[ItemPos] in ['a'..'z', '0'..'9', '.', '+', '_', '-']) then
+      Exit('other');
+end;
+
 function AddedLicenceText(const LicenceTag: string): string;
 begin
   if LicenceTag = '' then Result := 'No licence is stated on Hugging Face.'
@@ -596,35 +785,18 @@ var
 
   // The refusal of a failed GET (HubStatus is not 200).
   function RefuseHubAnswer(const What: string): boolean;
+  var
+    Code, Text: string;
   begin
-    if HubStatus = HubStatusConnection then
-      case Reader.Failure of
-        hfNoTLS:
-          Result := Refuse(502, 'hub_unreachable', Format('This program could' +
-            ' not start a secure connection to Hugging Face (%s): %s. Install' +
-            ' OpenSSL, then start the program again.', [Endpoint,
-            Reader.FailureText]));
-        hfProtocol:
-          Result := Refuse(502, 'hub_error', Format('Hugging Face (%s) sent' +
-            ' the request for the %s of %s on in a way this program cannot' +
-            ' follow (%s). Try again in a few minutes; if it keeps happening,' +
-            ' report it to the program''s authors.', [Endpoint, What, Shown,
-            Reader.FailureText]));
-      else
-        Result := Refuse(502, 'hub_unreachable', Format('Hugging Face (%s)' +
-          ' could not be reached, or the secure connection to it failed (%s).' +
-          ' Check the internet connection; if it works, check that the' +
-          ' computer''s date and time are right, then try again.', [Endpoint,
-          Reader.FailureText]));
-      end
-    else if HubStatus = csHubReplyTooLarge then
+    if HubStatus = csWebUIHubReplyTooLarge then
       Result := Refuse(502, 'hub_error', Format('Hugging Face sent a %s larger' +
         ' than this program reads for %s. Add a smaller repository, or report' +
         ' the model to the program''s authors.', [What, Shown]))
     else
-      Result := Refuse(502, 'hub_error', Format('Hugging Face answered %d when' +
-        ' asked for the %s of %s. Try again in a few minutes.', [HubStatus,
-        What, Shown]));
+    begin
+      Text := HubAnswerRefusalText(Reader, HubStatus, Endpoint, What, Shown, Code);
+      Result := Refuse(502, Code, Text);
+    end;
   end;
 
   // The refusal of a reply that is not JSON or nests too deep.
@@ -718,38 +890,6 @@ var
     Result := true;
   end;
 
-  // cardData.license (a text or a list), else the first "license:" tag.
-  procedure ReadLicenceTag();
-  var
-    Tags: TJSONData;
-    ItemPos: integer;
-  begin
-    Node := TJSONObject(Root).FindPath('cardData.license');
-    if (Node is TJSONArray) and (Node.Count > 0) then Node := Node.Items[0];
-    if (Node <> nil) and (Node.JSONType = jtString) then
-      Inspection.LicenceTag := LowerCase(Trim(Node.AsString));
-    Tags := TJSONObject(Root).Find('tags');
-    if (Inspection.LicenceTag = '') and (Tags is TJSONArray) then
-      for ItemPos := 0 to Tags.Count - 1 do
-        if (Tags.Items[ItemPos].JSONType = jtString) and
-          (Copy(Tags.Items[ItemPos].AsString, 1, 8) = 'license:') then
-        begin
-          Inspection.LicenceTag := LowerCase(Copy(Tags.Items[ItemPos].AsString,
-            9, MaxInt));
-          break;
-        end;
-    // Shown to the user and saved: a short tag of the hub's characters only.
-    if (Length(Inspection.LicenceTag) > csHubMaxQuotedLength) then
-      Inspection.LicenceTag := 'other';
-    for ItemPos := 1 to Length(Inspection.LicenceTag) do
-      if not (Inspection.LicenceTag[ItemPos] in ['a'..'z', '0'..'9', '.', '+',
-        '_', '-']) then
-      begin
-        Inspection.LicenceTag := 'other';
-        break;
-      end;
-  end;
-
 begin
   Inspection := Default(TWebUIHubInspection);
   Status := 200;
@@ -803,7 +943,7 @@ begin
       (((Node.JSONType = jtBoolean) and Node.AsBoolean) or
       ((Node.JSONType = jtString) and (Node.AsString <> '') and
       (Node.AsString <> 'false')));
-    ReadLicenceTag();
+    Inspection.LicenceTag := HubLicenceTag(TJSONObject(Root));
     if not ReadSiblings() then
       Exit(Refuse(502, 'hub_error', Format('Hugging Face lists more than %d' +
         ' files for %s, more than this program reads. Choose another model.',

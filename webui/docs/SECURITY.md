@@ -15,6 +15,7 @@ are relative to the `webui/` folder.
 - [Uploaded images](#uploaded-images)
 - [Uploaded sounds](#uploaded-sounds)
 - [Datasets](#datasets)
+- [Hugging Face datasets](#hugging-face-datasets)
 - [Trained classifiers](#trained-classifiers)
 - [Synth studio sessions](#synth-studio-sessions)
 - [Hugging Face token](#hugging-face-token)
@@ -295,6 +296,78 @@ server write and read there:
   segment of a dataset route must have the id shape (`IsWebUITimeId`) and name
   a listed dataset, and the class must be a position number, before any
   folder is touched.
+
+## Hugging Face datasets
+
+The routes are in [`API.md`](API.md#hugging-face-datasets-post-apihub-datasetslook-up-post-apihub-datasetsdownload)
+(`server/uwebuihubdatasets.pas`). What a page, and what Hugging Face's
+answers, can make the server do:
+
+- **Hosts.** Every request goes through `TWebUIHubDatasetClient.Get`, which
+  fetches only an address that `IsAllowedHubDatasetURL` accepts: it starts
+  with `https://datasets-server.huggingface.co/` (the dataset viewer: its JSON
+  routes and the `cached-assets` pictures) or
+  `https://huggingface.co/api/datasets/` (the dataset's information), is at
+  most 4,096 bytes and has no space, control character, `\`, `"`, `<`, `>`
+  or byte above 126. The prefix ends in `/`, so `user@other.host`, another
+  port or another scheme never match. These are the hosts task C0 found
+  (`tasklist.md`). The selftest's test server (`--test-hub-endpoint`) gets
+  the same addresses through `TestHubURL` after the check.
+- **Redirects.** None is followed (`TWebUIHubReader.IsRedirectRefused`): C0
+  saw none on these routes. A 3xx answers as its status; the one 3xx used is
+  the Hub's redirect of a renamed dataset, whose `Location` is read only for
+  a name that passes `IsHubNamePart` twice. The download keeps one HTTP
+  connection open (`TWebUIHubReader.IsConnectionKept`); the redirect rule is
+  set on the kept client at every request, and since fphttpclient's kept
+  socket does not look at the host, a request to another host (or with
+  another endpoint) gets a new client. Every address still passes
+  `IsAllowedHubDatasetURL` first.
+- **No token.** The client is made with an empty endpoint, so
+  `HubCreateClient` never adds `HF_TOKEN`, also when it is set: only public
+  datasets are read.
+- **Picture links.** `src` comes from a remote JSON page, so it is checked by
+  `IsAllowedHubDatasetURL` before it is fetched; a link elsewhere fails the
+  download ("Hugging Face gave <D> an address outside ...") and nothing is
+  fetched from it (the selftest checks that its test server got no request).
+- **Sizes.** A JSON answer is read up to 1 MiB (the Hub's dataset
+  information up to 4 MiB; a larger one leaves the licence unknown), a
+  picture up to 4 MiB (`TWebUIHubReader` stops the transfer past it), each
+  answer within 10 s to connect and 15 s between bytes. A JSON answer nesting
+  deeper than 64 levels is not parsed (`IsJSONNestingWithin`). A look-up may
+  make 16 requests and read 16 MiB; a download 2 × its planned pictures +
+  2,000 requests and planned pictures × 1 MiB + 256 MiB; past them it fails
+  with a sentence. Retries: at most 4 per request, a pause of at most 60 s
+  each (`Retry-After` is honoured up to that).
+- **Numbers from the remote JSON** are never used to size memory: counts are
+  whole numbers from 0 to 1,000,000,000 (else unknown) and only plan the
+  download and its progress; the loop ends when the rows end, the cap is
+  reached, or a bound above is passed. A page with more than 100 rows, a
+  class list of fewer than 2 or more than 1,000 names, more than 10,000
+  `/splits` entries are refused.
+- **Names from the remote JSON.** Class names reach the store only through
+  `DatasetCategoryNames`, which makes them pass `CreateDataset`'s own rule
+  (`IsWebUIDisplayText`, 100 characters, no repeats); as for a folder, a
+  class name is data in `dataset.json`, never part of a path (folders are
+  `000`, `001`, ...). A config name is kept only when it passes the same
+  display rule; a class column is used only when its name has letters,
+  digits, `.`, `_` and `-` (at most 64), since it goes into the `where`
+  filter. Every value put into a query is percent-encoded
+  (`EncodeURLElement`). Hub text in a sentence goes through `QuotedHubText`
+  (64 characters, control characters as `?`).
+- **Pictures.** Each picture passes `ReadDatasetPicture`, that is
+  `DecodeUploadedImage` (the checks under "Uploaded images"), and is stored as
+  the server's own PNG with a longest side of exactly 64 pixels
+  (`FitDatasetPicture`: a smaller picture is enlarged, bilinear); the bytes
+  as received are never stored. A picture the decoder refuses is skipped.
+- **Revision.** The look-up pins the commit of `/splits`' `x-revision`; any
+  later viewer answer (look-up or download page) with another commit or
+  none stops with a sentence, so a download never mixes two versions.
+- **Clean-up.** The download writes into a receiving dataset of the store;
+  Stop and every failure delete it while it is still receiving
+  (`Delete(Id, true)`: a dataset another request finished meanwhile is not
+  the download's to delete; its next `AddPicture` is refused and the task
+  fails), and a server stopped meanwhile leaves it receiving, which the next
+  start deletes (as under "Datasets").
 
 ## Trained classifiers
 

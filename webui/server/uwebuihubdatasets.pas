@@ -1,0 +1,1472 @@
+unit uwebuihubdatasets;
+
+(*
+uwebuihubdatasets
+Copyright (C) 2026 Joao Paulo Schwarz Schuler
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program; if not, write to the Free Software Foundation, Inc.,
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+Coded by Claude (AI).
+*)
+
+// uwebuihubdatasets -- a Hugging Face image dataset as a dataset of the
+// classifier feature, read through Hugging Face's dataset viewer
+// (datasets-server.huggingface.co; no Parquet reader):
+//   POST /api/hub-datasets/look-up   {"dataset", "config"?}: the facts the
+//                                    page needs, or why it cannot train
+//   POST /api/hub-datasets/download  a dataset_download job (download lane)
+//                                    that writes the pictures into the store.
+// Anonymous requests only, to csWebUIHubViewerEndpoint and huggingface.co/api/datasets/.
+
+{$mode objfpc}{$H+}
+{$modeswitch nestedprocvars}
+
+interface
+
+uses
+  Types, Classes, SysUtils, fpjson, fphttpserver, uwebuihttp, uwebuijobs,
+  uwebuidatasets, uwebuiaddedmodels;
+
+const
+  csWebUIHubLookUpPath = '/api/hub-datasets/look-up';
+  csWebUIHubDownloadPath = '/api/hub-datasets/download';
+  csWebUIDatasetDownloadJobKind = 'dataset_download';
+  csWebUIHubViewerEndpoint = 'https://datasets-server.huggingface.co';
+  // Rows of one /rows or /filter page: the viewer's largest "length".
+  csWebUIHubRowsPerPage = 100;
+  // The page's time estimate: pictures x csWebUIHubSecondsPerPicture + per
+  // part ceil(pictures / 100) x csWebUIHubSecondsPerRowsPage; a class the
+  // /rows pages leave short costs csWebUIHubSecondsPerFilterPage more per
+  // page. From C8's real runs (2026-12-16, Colab CPU VM, one kept
+  // connection): pictures 0.008-0.010 s, /rows pages 0.55-0.80 s; /filter
+  // pages 5-9 s each, derived from the first run (one connection per
+  // request), not measured alone.
+  csWebUIHubSecondsPerPicture = 0.01;
+  csWebUIHubSecondsPerRowsPage = 0.8;
+  csWebUIHubSecondsPerFilterPage = 5.0;
+  // The pictures per class the page offers first (C0's proposal).
+  csWebUIHubDefaultTrainingPerCategory = 500;
+  csWebUIHubDefaultHeldOutPerCategory = 100;
+  // Look-ups running at a time, all pages together.
+  csWebUIMaxHubLookUps = 2;
+
+type
+  // A class column (a ClassLabel) of the looked-up config.
+  TWebUIHubCategoryColumn = record
+    Name: string;
+    // As the store keeps them (DatasetCategoryNames), in label order.
+    CategoryNames: TStringArray;
+    // Pictures per category of each part; nil when Hugging Face gave no count.
+    Counts: array[TWebUIDatasetPart] of TIntegerDynArray;
+  end;
+
+  // What a look-up found; Config '' while the user must choose one of Configs.
+  TWebUIHubDatasetFacts = record
+    RepoId, Revision, LicenceTag: string;
+    Configs: TStringArray;
+    Config: string;
+    ImageColumn: string;
+    // The split of each part; held-out '' when the store makes its own share.
+    PartSplits: array[TWebUIDatasetPart] of string;
+    Columns: array of TWebUIHubCategoryColumn;
+  end;
+
+  // The look-up and download routes; the store is not owned.
+  TWebUIHubDatasetsFeature = class(TWebUIFeature)
+  private
+    FStore: TWebUIDatasetStore;
+    FTestEndpoint: string;
+    FLookUpSlots: TWebUIBodySlots;
+    // LookUpHubDataset within the look-up slots; false after it sent the refusal.
+    function LookUpOrSendError(const Text, ConfigText: string;
+      AResponse: TFPHTTPConnectionResponse;
+      out Facts: TWebUIHubDatasetFacts): boolean;
+    procedure HandleLookUp(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+    procedure HandleDownload(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+  public
+    // ATestEndpoint '' = the real hosts; else a test server (TestHubURL).
+    constructor Create(AStore: TWebUIDatasetStore; const ATestEndpoint: string);
+    destructor Destroy; override;
+    procedure RegisterRoutes(); override;
+  end;
+
+// Reads the dataset Text names (ConfigText: the config to use, '' = the one
+// the address names or the only one); raises EWebUIDatasetRefused.
+function LookUpHubDataset(const Text, ConfigText, TestEndpoint: string):
+  TWebUIHubDatasetFacts;
+// The "dataset" of the look-up reply.
+function HubDatasetFactsJSON(const Facts: TWebUIHubDatasetFacts): TJSONObject;
+// True for an https address on Hugging Face's viewer host or below
+// huggingface.co/api/datasets/: the only places this unit fetches from.
+function IsAllowedHubDatasetURL(const URL: string): boolean;
+
+implementation
+
+uses
+  Math, jsonparser, fphttpclient, neuralhfhub, neuralchathttp, neuralvolume,
+  uwebuicheckpoints, uwebuioutputs, uwebuiuploads, uwebuiclassifiers;
+
+const
+  csHubApiDatasetsPrefix = 'https://huggingface.co/api/datasets/';
+  // Byte caps of one answer: C0 saw 33-66 KB per 100-row page and pictures
+  // of 0.9 to 47 KB; a dataset's information lists its files.
+  csMaxViewerJSONBytes = 1024 * 1024;
+  csMaxHubInfoBytes = 4 * 1024 * 1024;
+  csMaxPictureBytes = 4 * 1024 * 1024;
+  // A look-up makes 7 requests (8 for a renamed dataset).
+  csMaxLookUpRequests = 16;
+  csMaxLookUpBytes = int64(16) * 1024 * 1024;
+  // A download: per planned picture 2 requests and 1 MiB on average, plus
+  // this much for the pages; then it stops with a sentence.
+  csDownloadExtraRequests = 2000;
+  csDownloadExtraBytes = int64(256) * 1024 * 1024;
+  // Retries of a request answered 429, 500, 502-504 or not at all, and the
+  // longest pause; a Retry-After above it waits this long.
+  csMaxRetries = 4;
+  csMaxRetryWaitSeconds = 60;
+  // The viewer signs a picture link for 1 hour (C0); an older page is asked again.
+  csPictureLinkLifeMs = 50 * 60 * 1000;
+  // Configs and splits read at most from /splits.
+  csMaxSplitEntries = 10000;
+  // Rows a /filter page asks for beyond the pictures still wanted (rows
+  // without a readable picture).
+  csFilterMarginRows = 5;
+  csMaxColumnNameChars = 64;
+  csLookUpFields: array[0..1] of string = ('dataset', 'config');
+  csDownloadFields: array[0..6] of string = ('dataset', 'config', 'column',
+    'revision', 'training_per_category', 'held_out_per_category', 'name');
+  csPartFields: array[TWebUIDatasetPart] of string = ('training_per_category',
+    'held_out_per_category');
+  // A part's name in JSON, as in the dataset routes' categories.
+  csPartNames: array[TWebUIDatasetPart] of string = ('training', 'held_out');
+  csHeldOutSplits: array[0..2] of string = ('test', 'validation', 'valid');
+
+type
+  // The GETs of one look-up or one download: each URL checked by
+  // IsAllowedHubDatasetURL, anonymous, no redirect followed, all counted.
+  TWebUIHubDatasetClient = class(TObject)
+  private
+    FReader: TWebUIHubReader;
+    FTestEndpoint, FShown: string;
+    FJob: TWebUIJob;              // nil: no retry (an HTTP thread waits)
+    FRequestCount, FMaxRequests, FRetryCount: integer;
+    FByteCount, FMaxBytes: int64;
+    FWaitedMs: QWord;
+    // Raises EWebUIDatasetRefused for a failed viewer answer of What.
+    procedure RefuseViewerAnswer(Status: integer; const Body, What: string);
+  public
+    // The revision every viewer answer must carry; '' = the first one sets it.
+    Revision: string;
+    // Shown: the dataset's name for sentences.
+    constructor Create(const ATestEndpoint, AShown: string; AJob: TWebUIJob;
+      AMaxRequests: integer; AMaxBytes: int64);
+    destructor Destroy; override;
+    // The status of a GET of URL (at most MaxBytes); raises when URL is not
+    // allowed or a bound is passed; retries for a job.
+    function Get(const URL: string; MaxBytes: int64; out Body: string): integer;
+    // The JSON object of GET <viewer>/<Route>, its revision checked when
+    // IsPinned; raises EWebUIDatasetRefused with a sentence about What.
+    function ViewerJSON(const Route, What: string;
+      IsPinned: boolean = true): TJSONObject;
+    property Reader: TWebUIHubReader read FReader;
+    property RequestCount: integer read FRequestCount;
+    // Retries after a busy or missing answer, and the time spent waiting.
+    property RetryCount: integer read FRetryCount;
+    property WaitedMs: QWord read FWaitedMs;
+  end;
+
+  TWebUIHubDatasetDownloadJob = class(TWebUIJob)
+  private
+    FStore: TWebUIDatasetStore;
+    FFacts: TWebUIHubDatasetFacts;
+    FColumn: TWebUIHubCategoryColumn;
+    FCaps: array[TWebUIDatasetPart] of integer;   // -1 = all
+    FName, FTestEndpoint, FDatasetId: string;
+    FPlannedCount, FSavedCount, FSkippedCount: integer;
+    // What the requests cost, for the result and the page's time estimate.
+    FRowsPageCount, FFilterPageCount, FPictureFetchCount: integer;
+    FRowsPageMs, FFilterPageMs, FPictureMs: QWord;
+    FClient: TWebUIHubDatasetClient;
+    FPicture: TNNetVolume;
+    // The pictures of Part: /rows pages first, then /filter for classes short.
+    procedure FetchPart(Part: TWebUIDatasetPart);
+  protected
+    procedure Execute(); override;
+  public
+    constructor Create(AStore: TWebUIDatasetStore;
+      const AFacts: TWebUIHubDatasetFacts; ColumnPos: integer;
+      TrainingCap, HeldOutCap, APlannedCount: integer;
+      const AName, ATestEndpoint: string);
+  end;
+
+procedure Refuse(Status: integer; const Code, Text: string);
+begin
+  raise EWebUIDatasetRefused.Create(Status, Code, Text);
+end;
+
+function IsAllowedHubDatasetURL(const URL: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := ((Copy(URL, 1, Length(csWebUIHubViewerEndpoint) + 1) =
+    csWebUIHubViewerEndpoint + '/') or (Copy(URL, 1,
+    Length(csHubApiDatasetsPrefix)) = csHubApiDatasetsPrefix)) and
+    (Length(URL) <= 4096);
+  if Result then
+    for CharPos := 1 to Length(URL) do
+      if (URL[CharPos] <= ' ') or (URL[CharPos] in ['\', '"', '<', '>', #127..#255])
+      then Exit(false);
+end;
+
+function EncodedQuery(const Names, Values: array of string): string;
+var
+  FieldPos: integer;
+begin
+  Result := '';
+  for FieldPos := 0 to High(Names) do
+  begin
+    if Result <> '' then Result := Result + '&';
+    Result := Result + Names[FieldPos] + '=' + EncodeURLElement(Values[FieldPos]);
+  end;
+end;
+
+// Body as a JSON object when it nests at most csWebUIMaxJSONDepth deep; else nil.
+function ParsedObject(const Body: string): TJSONObject;
+var
+  Parsed: TJSONData;
+begin
+  Result := nil;
+  if not IsJSONNestingWithin(Body) then exit;
+  try
+    Parsed := GetJSON(Body);
+  except
+    exit;
+  end;
+  if Parsed is TJSONObject then Result := TJSONObject(Parsed)
+  else Parsed.Free;
+end;
+
+// The member Name of Node when Node is an object; else nil. Names may hold ".".
+function Member(Node: TJSONData; const Name: string): TJSONData;
+begin
+  Result := nil;
+  if Node is TJSONObject then Result := TJSONObject(Node).Find(Name);
+end;
+
+// A whole number from 0 to 1,000,000,000 in Node; else -1.
+function CountOf(Node: TJSONData): integer;
+begin
+  Result := -1;
+  if (Node is TJSONIntegerNumber) or (Node is TJSONInt64Number) then
+    if (Node.AsInt64 >= 0) and (Node.AsInt64 <= 1000000000) then
+      Result := Node.AsInteger;
+end;
+
+// Letters, digits, ".", "_", "-": a column name this program puts in a filter.
+function IsHubColumnName(const Name: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := (Name <> '') and (Length(Name) <= csMaxColumnNameChars);
+  if Result then
+    for CharPos := 1 to Length(Name) do
+      if not (Name[CharPos] in ['A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-']) then
+        Exit(false);
+end;
+
+{ TWebUIHubDatasetClient }
+
+constructor TWebUIHubDatasetClient.Create(const ATestEndpoint, AShown: string;
+  AJob: TWebUIJob; AMaxRequests: integer; AMaxBytes: int64);
+begin
+  inherited Create;
+  FReader := TWebUIHubReader.Create;
+  FReader.IsRedirectRefused := true;
+  // One TLS connection for all requests (each host its own).
+  FReader.IsConnectionKept := true;
+  FTestEndpoint := ATestEndpoint;
+  FShown := AShown;
+  FJob := AJob;
+  FMaxRequests := AMaxRequests;
+  FMaxBytes := AMaxBytes;
+end;
+
+destructor TWebUIHubDatasetClient.Destroy;
+begin
+  FReader.Free;
+  inherited Destroy;
+end;
+
+function TWebUIHubDatasetClient.Get(const URL: string; MaxBytes: int64;
+  out Body: string): integer;
+var
+  SentURL: string;
+  Attempt, WaitSeconds: integer;
+  WaitStart: QWord;
+begin
+  Body := '';
+  if not IsAllowedHubDatasetURL(URL) then
+    Refuse(502, 'hub_error', Format('Hugging Face gave %s an address outside' +
+      ' %s and huggingface.co/api/datasets/, so this program did not fetch it.' +
+      ' Report the dataset to the program''s authors.', [FShown,
+      csWebUIHubViewerEndpoint]));
+  SentURL := URL;
+  if FTestEndpoint <> '' then SentURL := TestHubURL(FTestEndpoint, URL);
+  Attempt := 0;
+  repeat
+    if FJob <> nil then FJob.CheckCancelled();
+    if FRequestCount >= FMaxRequests then
+      Refuse(502, 'hub_error', Format('Reading %s took more than %s requests,' +
+        ' the most this program makes for it, so it stopped. Try again later,' +
+        ' or choose fewer pictures per class.', [FShown,
+        GroupedNumber(FMaxRequests)]));
+    Inc(FRequestCount);
+    Result := FReader.Read('', SentURL, MaxBytes, Body);
+    Inc(FByteCount, Length(Body));
+    if FByteCount > FMaxBytes then
+      Refuse(502, 'hub_error', Format('Hugging Face sent more than %s MB for' +
+        ' %s, the most this program reads for it, so it stopped. Choose fewer' +
+        ' pictures per class.', [GroupedNumber(FMaxBytes div (1024 * 1024)),
+        FShown]));
+    if (FJob = nil) or (Attempt >= csMaxRetries) or not ((Result =
+      HubStatusConnection) or (Result = 429) or (Result = 500) or
+      ((Result >= 502) and (Result <= 504))) then exit;
+    WaitSeconds := StrToIntDef(FReader.ResponseHeader('Retry-After'), -1);
+    if WaitSeconds < 0 then WaitSeconds := 2 shl Attempt;
+    WaitSeconds := Min(WaitSeconds, csMaxRetryWaitSeconds);
+    FJob.ReportDetail(Format('Hugging Face is busy; trying again in %d s',
+      [WaitSeconds]));
+    Inc(FRetryCount);
+    WaitStart := GetTickCount64();
+    try
+      while GetTickCount64() - WaitStart < QWord(WaitSeconds) * 1000 do
+      begin
+        FJob.CheckCancelled();
+        Sleep(100);
+      end;
+    finally
+      Inc(FWaitedMs, GetTickCount64() - WaitStart);
+    end;
+    Inc(Attempt);
+  until false;
+end;
+
+procedure TWebUIHubDatasetClient.RefuseViewerAnswer(Status: integer;
+  const Body, What: string);
+var
+  ErrorObject: TJSONObject;
+  ErrorCode, ErrorText, Location, NewName, Code, HubBody: string;
+  HubStatus: integer;
+begin
+  ErrorCode := QuotedHubText(FReader.ResponseHeader('X-Error-Code'));
+  ErrorText := '';
+  ErrorObject := ParsedObject(Body);
+  try
+    if (ErrorObject <> nil) and (ErrorObject.Find('error') is TJSONString) then
+      ErrorText := QuotedHubText(ErrorObject.Strings['error']);
+  finally
+    ErrorObject.Free;
+  end;
+  if Status = csWebUIHubReplyTooLarge then
+    Refuse(502, 'hub_error', Format('Hugging Face sent a %s of %s larger than' +
+      ' this program reads. Try again in a few minutes.', [What, FShown]));
+  if (Status = 404) and (Pos('renamed', LowerCase(ErrorText)) > 0) then
+  begin
+    // The hub's information answers a renamed dataset with a redirect.
+    NewName := '';
+    HubStatus := Get(csHubApiDatasetsPrefix + FShown, csMaxHubInfoBytes,
+      HubBody);
+    Location := FReader.ResponseHeader('Location');
+    if (HubStatus >= 300) and (HubStatus <= 399) and
+      (Pos('/api/datasets/', Location) > 0) then
+    begin
+      NewName := Copy(Location, Pos('/api/datasets/', Location) + 14, MaxInt);
+      if (Pos('?', NewName) > 0) then NewName := Copy(NewName, 1,
+        Pos('?', NewName) - 1);
+      if (Pos('/', NewName) = 0) or not IsHubNamePart(Copy(NewName, 1,
+        Pos('/', NewName) - 1)) or not IsHubNamePart(Copy(NewName,
+        Pos('/', NewName) + 1, MaxInt)) then NewName := '';
+    end;
+    if NewName <> '' then
+      Refuse(404, 'dataset_renamed', Format('%s has been renamed on Hugging' +
+        ' Face to %s. Look up %s instead.', [FShown, NewName, NewName]));
+    Refuse(404, 'dataset_renamed', Format('%s has been renamed on Hugging' +
+      ' Face. Look it up under its new name, as its page on huggingface.co' +
+      ' shows it.', [FShown]));
+  end;
+  if (Status = 401) or (Status = 404) then
+    Refuse(404, 'dataset_not_found', Format('%s was not found, or it is private' +
+      ' or gated; this program reads only public datasets without a token.',
+      [FShown]));
+  if ErrorCode = 'TooBigContentError' then
+    Refuse(422, 'rows_too_large', Format('Hugging Face refuses to serve rows of' +
+      ' %s (its files are too large to page), so this program cannot read it.',
+      [FShown]));
+  if (Status = 501) or ((Status >= 400) and (Status <= 499) and (Status <> 429)
+    and (ErrorCode <> '')) then
+  begin
+    if ErrorCode = '' then ErrorCode := ErrorText;
+    if ErrorCode = '' then ErrorCode := 'HTTP ' + IntToStr(Status);
+    Refuse(422, 'viewer_unavailable', Format('Hugging Face cannot show %s as' +
+      ' rows (%s), so this program cannot read it.', [FShown, ErrorCode]));
+  end;
+  ErrorText := HubAnswerRefusalText(FReader, Status, csWebUIHubViewerEndpoint,
+    What, FShown, Code);
+  Refuse(502, Code, ErrorText);
+end;
+
+function TWebUIHubDatasetClient.ViewerJSON(const Route, What: string;
+  IsPinned: boolean): TJSONObject;
+var
+  Body, AnswerRevision: string;
+  Status: integer;
+begin
+  Status := Get(csWebUIHubViewerEndpoint + '/' + Route, csMaxViewerJSONBytes,
+    Body);
+  if Status <> 200 then RefuseViewerAnswer(Status, Body, What);
+  AnswerRevision := FReader.ResponseHeader('x-revision');
+  if not IsPinned then AnswerRevision := Revision
+  else if (AnswerRevision = '') or not IsHubNamePart(AnswerRevision) then
+    Refuse(502, 'hub_error', Format('Hugging Face did not say which revision of' +
+      ' %s it shows, so this program cannot pin it. Try again in a few' +
+      ' minutes.', [FShown]));
+  if Revision = '' then Revision := AnswerRevision
+  else if not SameText(AnswerRevision, Revision) then
+    Refuse(409, 'dataset_changed', Format('%s changed on Hugging Face since the' +
+      ' look-up; look it up again.', [FShown]));
+  Result := ParsedObject(Body);
+  if Result = nil then
+    Refuse(502, 'hub_error', Format('Hugging Face sent %s for %s that this' +
+      ' program cannot read. Try again in a few minutes.', [What, FShown]));
+end;
+
+{ The look-up }
+
+function LookUpHubDataset(const Text, ConfigText, TestEndpoint: string):
+  TWebUIHubDatasetFacts;
+var
+  Client: TWebUIHubDatasetClient;
+  Address: TWebUIHubAddress;
+  Root, Features, Column, Statistic: TJSONObject;
+  Node, Names, Items: TJSONData;
+  Splits: TStringList;
+  ProblemText, Body, Repo, SplitName, ConfigName, ListText, Shown: string;
+  ItemPos, NamePos, ImageCount, Status, Count: integer;
+  Part: TWebUIDatasetPart;
+  RawNames: TStringArray;
+  OutOfRangeColumn: string;
+  OutOfRangeCount, UnsafeCount: integer;
+  IsCounted: boolean;
+
+  function Viewer(const Route, What: string;
+    IsPinned: boolean = true): TJSONObject;
+  begin
+    FreeAndNil(Root);
+    Root := Client.ViewerJSON(Route, What, IsPinned);
+    Result := Root;
+  end;
+
+  function Query(const Names, Values: array of string): string;
+  begin
+    Result := EncodedQuery(Names, Values);
+  end;
+
+begin
+  Result := Default(TWebUIHubDatasetFacts);
+  if not ParseHubAddress(Text, whkDataset, Address, ProblemText) then
+    Refuse(400, 'invalid_dataset', ProblemText);
+  Repo := Address.RepoId;
+  if ConfigText <> '' then Address.Config := ConfigText;
+  Root := nil;
+  Splits := TStringList.Create;
+  Client := TWebUIHubDatasetClient.Create(TestEndpoint, Repo, nil,
+    csMaxLookUpRequests, csMaxLookUpBytes);
+  try
+    // 1. Can the viewer page and filter its rows?
+    // The revision is pinned by /splits.
+    Viewer('is-valid?' + Query(['dataset'], [Repo]), 'state', false);
+    if not Root.Get('viewer', false) then
+      Refuse(422, 'viewer_unavailable', Format('Hugging Face cannot show %s as' +
+        ' rows (its dataset viewer is off for it), so this program cannot read' +
+        ' it.', [Repo]));
+    if not Root.Get('filter', false) then
+      Refuse(422, 'viewer_unavailable', Format('Hugging Face cannot show %s as' +
+        ' rows (it cannot filter them by class), so this program cannot read' +
+        ' it.', [Repo]));
+    // 2. The hub's spelling and licence; a failure leaves them unknown.
+    Result.RepoId := Repo;
+    Status := Client.Get(csHubApiDatasetsPrefix + Repo, csMaxHubInfoBytes, Body);
+    if Status = 200 then
+    begin
+      FreeAndNil(Root);
+      Root := ParsedObject(Body);
+      if Root <> nil then
+      begin
+        Shown := Root.Get('id', '');
+        if (Pos('/', Shown) > 0) and SameText(Shown, Repo) and
+          IsHubNamePart(Copy(Shown, 1, Pos('/', Shown) - 1)) and
+          IsHubNamePart(Copy(Shown, Pos('/', Shown) + 1, MaxInt)) then
+          Result.RepoId := Shown;
+        Result.LicenceTag := HubLicenceTag(Root);
+      end;
+    end;
+    Repo := Result.RepoId;
+    // 3. Configs and splits; the revision is pinned here.
+    Viewer('splits?' + Query(['dataset'], [Repo]), 'list of parts');
+    Items := Root.Find('splits');
+    if not (Items is TJSONArray) or (Items.Count > csMaxSplitEntries) then
+      Refuse(502, 'hub_error', Format('Hugging Face sent a list of parts for %s' +
+        ' that this program cannot read. Try again in a few minutes.', [Repo]));
+    for ItemPos := 0 to Items.Count - 1 do
+      if Items.Items[ItemPos] is TJSONObject then
+      begin
+        ConfigName := TJSONObject(Items.Items[ItemPos]).Get('config', '');
+        SplitName := TJSONObject(Items.Items[ItemPos]).Get('split', '');
+        if not IsWebUIDisplayText(ConfigName, csWebUIMaxCategoryNameChars) or
+          (SplitName = '') then continue;
+        if not IsStringInList(ConfigName, Result.Configs) then
+          Insert(ConfigName, Result.Configs, Length(Result.Configs));
+        Splits.Add(ConfigName + #0 + SplitName);
+      end;
+    Result.Revision := Client.Revision;
+    if (Address.Revision <> 'main') and not SameText(Address.Revision,
+      Result.Revision) then
+      Refuse(400, 'revision_not_current', Format('This program reads %s only' +
+        ' at its current revision (%s), the one Hugging Face shows as rows.' +
+        ' Remove /tree/%s from the address, then look it up again.', [Repo,
+        Copy(Result.Revision, 1, 12), Address.Revision]));
+    if Length(Result.Configs) = 0 then
+      Refuse(422, 'viewer_unavailable', Format('Hugging Face cannot show %s as' +
+        ' rows (it lists no parts), so this program cannot read it.', [Repo]));
+    if Address.Config <> '' then
+    begin
+      if not IsStringInList(Address.Config, Result.Configs) then
+      begin
+        ListText := '';
+        for ItemPos := 0 to Min(9, High(Result.Configs)) do
+          ListText := ListText + ', ' + Result.Configs[ItemPos];
+        if Length(Result.Configs) > 10 then ListText := ListText + ', ...';
+        Refuse(400, 'config_unknown', Format('"%s" is not a config of %s.' +
+          ' Choose one of: %s.', [QuotedHubText(Address.Config), Repo,
+          Copy(ListText, 3, MaxInt)]));
+      end;
+      Result.Config := Address.Config;
+    end
+    else if Length(Result.Configs) = 1 then Result.Config := Result.Configs[0]
+    // The user chooses a config; the page asks again with it.
+    else exit;
+    for ItemPos := 0 to Splits.Count - 1 do
+      if Copy(Splits[ItemPos], 1, Pos(#0, Splits[ItemPos]) - 1) = Result.Config
+      then
+      begin
+        SplitName := Copy(Splits[ItemPos], Pos(#0, Splits[ItemPos]) + 1, MaxInt);
+        if SplitName = 'train' then Result.PartSplits[wdpTraining] := SplitName;
+      end;
+    for NamePos := 0 to High(csHeldOutSplits) do
+      if (Result.PartSplits[wdpHeldOut] = '') and (Splits.IndexOf(Result.Config +
+        #0 + csHeldOutSplits[NamePos]) >= 0) then
+        Result.PartSplits[wdpHeldOut] := csHeldOutSplits[NamePos];
+    if Result.PartSplits[wdpTraining] = '' then
+      Refuse(422, 'no_train_split', Format('%s (config %s) has no train split,' +
+        ' so this program does not know which pictures to train on.', [Repo,
+        QuotedHubText(Result.Config)]));
+    // 4. The columns.
+    Viewer('info?' + Query(['dataset', 'config'], [Repo, Result.Config]),
+      'description');
+    if Root.Get('partial', false) then
+      Refuse(422, 'dataset_partial', Format('Hugging Face converted only part' +
+        ' of %s, so this program cannot read all of it.', [Repo]));
+    Node := Member(Root.Find('dataset_info'), 'features');
+    if not (Node is TJSONObject) then
+      Node := Member(Member(Root.Find('dataset_info'), Result.Config),
+        'features');
+    if not (Node is TJSONObject) then
+      Refuse(502, 'hub_error', Format('Hugging Face sent a description of %s' +
+        ' without its columns. Try again in a few minutes.', [Repo]));
+    Features := TJSONObject(Node);
+    ImageCount := 0;
+    OutOfRangeColumn := '';
+    OutOfRangeCount := 0;
+    UnsafeCount := 0;
+    for ItemPos := 0 to Features.Count - 1 do
+    begin
+      if not (Features.Items[ItemPos] is TJSONObject) then continue;
+      Column := TJSONObject(Features.Items[ItemPos]);
+      if Column.Get('_type', '') = 'Image' then
+      begin
+        Inc(ImageCount);
+        Result.ImageColumn := Features.Names[ItemPos];
+      end
+      else if Column.Get('_type', '') = 'ClassLabel' then
+      begin
+        Names := Column.Find('names');
+        if not IsHubColumnName(Features.Names[ItemPos]) then
+          Inc(UnsafeCount)
+        else if not (Names is TJSONArray) or
+          (Names.Count < csWebUIMinDatasetCategories) or
+          (Names.Count > csWebUIMaxDatasetCategories) then
+        begin
+          if OutOfRangeColumn = '' then
+          begin
+            OutOfRangeColumn := Features.Names[ItemPos];
+            if Names is TJSONArray then OutOfRangeCount := Names.Count;
+          end;
+        end
+        else
+        begin
+          RawNames := nil;
+          SetLength(RawNames, Names.Count);
+          for NamePos := 0 to Names.Count - 1 do
+            if Names.Items[NamePos] is TJSONString then
+              RawNames[NamePos] := Names.Items[NamePos].AsString;
+          SetLength(Result.Columns, Length(Result.Columns) + 1);
+          Result.Columns[High(Result.Columns)].Name := Features.Names[ItemPos];
+          // Raw names here; made safe once the counts are matched to them.
+          Result.Columns[High(Result.Columns)].CategoryNames := RawNames;
+        end;
+      end;
+    end;
+    if ImageCount = 0 then
+      Refuse(422, 'no_picture_column', Format('%s has no picture column, so it' +
+        ' cannot train a classifier.', [Repo]));
+    if ImageCount > 1 then
+      Refuse(422, 'no_picture_column', Format('%s has %d picture columns; this' +
+        ' program reads datasets with one.', [Repo, ImageCount]));
+    if Length(Result.Columns) = 0 then
+    begin
+      if OutOfRangeColumn <> '' then
+        Refuse(422, 'category_count', Format('The class column %s of %s has %s' +
+          ' classes; a classifier here needs %d to %s.', [OutOfRangeColumn, Repo,
+          GroupedNumber(OutOfRangeCount), csWebUIMinDatasetCategories,
+          GroupedNumber(csWebUIMaxDatasetCategories)]));
+      if UnsafeCount > 0 then
+        Refuse(422, 'no_category_column', Format('The class columns of %s have' +
+          ' names this program does not send to Hugging Face (only letters,' +
+          ' digits, ".", "_" and "-", at most %d).', [Repo,
+          csMaxColumnNameChars]));
+      Refuse(422, 'no_category_column', Format('%s has no class column (a' +
+        ' ClassLabel), so it cannot train a classifier.', [Repo]));
+    end;
+    // 5. One row: the viewer pages this dataset and links its pictures here.
+    Viewer('rows?' + Query(['dataset', 'config', 'split', 'offset', 'length'],
+      [Repo, Result.Config, Result.PartSplits[wdpTraining], '0', '1']),
+      'first row');
+    Node := Root.Find('rows');
+    if (Node is TJSONArray) and (Node.Count > 0) then
+      Node := Member(Member(Member(Node.Items[0], 'row'), Result.ImageColumn),
+        'src')
+    else Node := nil;
+    if not (Node is TJSONString) then
+      Refuse(422, 'viewer_unavailable', Format('Hugging Face cannot show %s as' +
+        ' rows (it gives no picture link), so this program cannot read it.',
+        [Repo]));
+    if not IsAllowedHubDatasetURL(Node.AsString) then
+      Refuse(502, 'hub_error', Format('Hugging Face gave %s an address outside' +
+        ' %s and huggingface.co/api/datasets/, so this program did not fetch it.' +
+        ' Report the dataset to the program''s authors.', [Repo,
+        csWebUIHubViewerEndpoint]));
+    // 6. Pictures per class and part; a missing count stays unknown.
+    for Part := Low(Part) to High(Part) do
+    begin
+      if Result.PartSplits[Part] = '' then continue;
+      FreeAndNil(Root);
+      try
+        Root := Client.ViewerJSON('statistics?' + Query(['dataset', 'config',
+          'split'], [Repo, Result.Config, Result.PartSplits[Part]]),
+          'statistics');
+      except
+        on E: EWebUIDatasetRefused do
+          if E.Code = 'dataset_changed' then raise;
+      end;
+      if Root = nil then continue;
+      Items := Root.Find('statistics');
+      if not (Items is TJSONArray) then continue;
+      for ItemPos := 0 to Items.Count - 1 do
+      begin
+        if not (Items.Items[ItemPos] is TJSONObject) then continue;
+        Statistic := TJSONObject(Items.Items[ItemPos]);
+        Node := Statistic.FindPath('column_statistics.frequencies');
+        if not (Node is TJSONObject) then continue;
+        for NamePos := 0 to High(Result.Columns) do
+          if Result.Columns[NamePos].Name = Statistic.Get('column_name', '') then
+          begin
+            SetLength(Result.Columns[NamePos].Counts[Part],
+              Length(Result.Columns[NamePos].CategoryNames));
+            IsCounted := false;
+            for Count := 0 to High(Result.Columns[NamePos].CategoryNames) do
+            begin
+              Result.Columns[NamePos].Counts[Part][Count] := Max(0, CountOf(
+                TJSONObject(Node).Find(Result.Columns[NamePos].CategoryNames[Count])));
+              if TJSONObject(Node).Find(Result.Columns[NamePos].CategoryNames[
+                Count]) <> nil then IsCounted := true;
+            end;
+            // Frequencies under other keys than the names: no count.
+            if not IsCounted then Result.Columns[NamePos].Counts[Part] := nil;
+          end;
+      end;
+    end;
+    for NamePos := 0 to High(Result.Columns) do
+      Result.Columns[NamePos].CategoryNames := DatasetCategoryNames(
+        Result.Columns[NamePos].CategoryNames);
+  finally
+    Root.Free;
+    Client.Free;
+    Splits.Free;
+  end;
+end;
+
+// The column's pictures of Part (-1 when not counted), capped at Cap per
+// category (-1 = all).
+function PartPictureCount(const Column: TWebUIHubCategoryColumn;
+  Part: TWebUIDatasetPart; Cap: integer): integer;
+var
+  CategoryPos: integer;
+begin
+  Result := 0;
+  for CategoryPos := 0 to High(Column.CategoryNames) do
+    if Column.Counts[Part] <> nil then
+    begin
+      if Cap < 0 then Inc(Result, Column.Counts[Part][CategoryPos])
+      else Inc(Result, Min(Cap, Column.Counts[Part][CategoryPos]));
+    end
+    else if Cap < 0 then Exit(-1)
+    else Inc(Result, Cap);
+end;
+
+// The name part of RepoId cut to the store's name limit (hub names are ASCII).
+function SuggestedDatasetName(const RepoId: string): string;
+begin
+  Result := Copy(Copy(RepoId, Pos('/', RepoId) + 1, MaxInt), 1,
+    csWebUIMaxDatasetNameChars);
+end;
+
+function HubDatasetFactsJSON(const Facts: TWebUIHubDatasetFacts): TJSONObject;
+var
+  Configs, Columns, Categories, Choices: TJSONArray;
+  ColumnObject, Parts, Category: TJSONObject;
+  ItemPos, CategoryPos: integer;
+  Part: TWebUIDatasetPart;
+
+  function NullOr(const Text: string): TJSONData;
+  begin
+    if Text = '' then Result := TJSONNull.Create
+    else Result := TJSONString.Create(Text);
+  end;
+
+  function CountJSON(Count: integer): TJSONData;
+  begin
+    if Count < 0 then Result := TJSONNull.Create
+    else Result := TJSONIntegerNumber.Create(Count);
+  end;
+
+begin
+  Configs := TJSONArray.Create;
+  for ItemPos := 0 to High(Facts.Configs) do Configs.Add(Facts.Configs[ItemPos]);
+  Parts := TJSONObject.Create;
+  for Part := Low(Part) to High(Part) do
+    Parts.Add(csPartNames[Part], NullOr(Facts.PartSplits[Part]));
+  Columns := TJSONArray.Create;
+  for ItemPos := 0 to High(Facts.Columns) do
+  begin
+    Categories := TJSONArray.Create;
+    for CategoryPos := 0 to High(Facts.Columns[ItemPos].CategoryNames) do
+    begin
+      Category := TJSONObject.Create(['name',
+        Facts.Columns[ItemPos].CategoryNames[CategoryPos]]);
+      for Part := Low(Part) to High(Part) do
+        if Facts.Columns[ItemPos].Counts[Part] = nil then
+          Category.Add(csPartNames[Part], TJSONNull.Create)
+        else
+          Category.Add(csPartNames[Part],
+            Facts.Columns[ItemPos].Counts[Part][CategoryPos]);
+      Categories.Add(Category);
+    end;
+    ColumnObject := TJSONObject.Create(['name', Facts.Columns[ItemPos].Name,
+      'category_count', Length(Facts.Columns[ItemPos].CategoryNames)]);
+    ColumnObject.Add('categories', Categories);
+    ColumnObject.Add('training_pictures', CountJSON(PartPictureCount(
+      Facts.Columns[ItemPos], wdpTraining, -1)));
+    if Facts.PartSplits[wdpHeldOut] = '' then
+      ColumnObject.Add('held_out_pictures', TJSONNull.Create)
+    else ColumnObject.Add('held_out_pictures', CountJSON(PartPictureCount(
+      Facts.Columns[ItemPos], wdpHeldOut, -1)));
+    Columns.Add(ColumnObject);
+  end;
+  Choices := TJSONArray.Create;
+  if Facts.Config = '' then Choices.Add('config')
+  else if Length(Facts.Columns) > 1 then Choices.Add('column');
+  Result := TJSONObject.Create(['dataset', Facts.RepoId,
+    'revision', Facts.Revision]);
+  Result.Add('licence_tag', NullOr(Facts.LicenceTag));
+  Result.Add('licence', AddedLicenceText(Facts.LicenceTag));
+  Result.Add('configs', Configs);
+  Result.Add('config', NullOr(Facts.Config));
+  Result.Add('image_column', NullOr(Facts.ImageColumn));
+  Result.Add('parts', Parts);
+  Result.Add('columns', Columns);
+  if Length(Facts.Columns) = 1 then Result.Add('column', Facts.Columns[0].Name)
+  else Result.Add('column', TJSONNull.Create);
+  Result.Add('choices', Choices);
+  Result.Add('suggested_name', SuggestedDatasetName(Facts.RepoId));
+  Result.Add('defaults', TJSONObject.Create([
+    'training_per_category', csWebUIHubDefaultTrainingPerCategory,
+    'held_out_per_category', csWebUIHubDefaultHeldOutPerCategory]));
+  Result.Add('pictures_max', csWebUIMaxDatasetPictures);
+  Result.Add('rows_per_page', csWebUIHubRowsPerPage);
+  Result.Add('seconds_per_picture', csWebUIHubSecondsPerPicture);
+  Result.Add('seconds_per_rows_page', csWebUIHubSecondsPerRowsPage);
+  Result.Add('seconds_per_filter_page', csWebUIHubSecondsPerFilterPage);
+end;
+
+{ TWebUIHubDatasetDownloadJob }
+
+constructor TWebUIHubDatasetDownloadJob.Create(AStore: TWebUIDatasetStore;
+  const AFacts: TWebUIHubDatasetFacts; ColumnPos: integer;
+  TrainingCap, HeldOutCap, APlannedCount: integer;
+  const AName, ATestEndpoint: string);
+begin
+  // Titled as a model's download ("Download <name>").
+  inherited Create(csWebUIDatasetDownloadJobKind, 'Download ' + AName,
+    wjlDownload);
+  FStore := AStore;
+  FFacts := AFacts;
+  FColumn := AFacts.Columns[ColumnPos];
+  FCaps[wdpTraining] := TrainingCap;
+  FCaps[wdpHeldOut] := HeldOutCap;
+  FPlannedCount := APlannedCount;
+  FName := AName;
+  FTestEndpoint := ATestEndpoint;
+  SetResultValue('dataset', TJSONNull.Create);
+  SetResultValue('source', TJSONObject.Create(['dataset', FFacts.RepoId,
+    'config', FFacts.Config, 'column', FColumn.Name, 'revision',
+    FFacts.Revision]));
+  SetResultValue('pictures_planned', TJSONIntegerNumber.Create(FPlannedCount));
+  SetResultValue('pictures_saved', TJSONIntegerNumber.Create(0));
+  SetResultValue('pictures_skipped', TJSONIntegerNumber.Create(0));
+  SetResultValue('stopped', TJSONBoolean.Create(false));
+  SetResultValue('error_code', TJSONNull.Create);
+end;
+
+procedure TWebUIHubDatasetDownloadJob.FetchPart(Part: TWebUIDatasetPart);
+var
+  Wanted, Saved, Seen: TIntegerDynArray;
+  Taken: TStringList;
+  Page: TJSONObject;
+  Rows: TJSONData;
+  Route, Code, Bytes, Format_: string;
+  PageTick: QWord;
+  IsPageFresh: boolean;
+  Stream: TMemoryStream;
+  CategoryPos, PartPlanned, SweepPages, PageCount, EmptyPages, Offset, Total,
+    RowCount, ShortCount: integer;
+
+  procedure Skip();
+  begin
+    Inc(FSkippedCount);
+    SetResultValue('pictures_skipped', TJSONIntegerNumber.Create(FSkippedCount));
+  end;
+
+  // GET Route as the current page; checks its rows.
+  procedure FetchPage(IsFilter: boolean);
+  var
+    StartTick: QWord;
+  begin
+    FreeAndNil(Page);
+    StartTick := GetTickCount64();
+    Page := FClient.ViewerJSON(Route, 'page of rows');
+    if IsFilter then
+    begin
+      Inc(FFilterPageCount);
+      Inc(FFilterPageMs, GetTickCount64() - StartTick);
+    end
+    else
+    begin
+      Inc(FRowsPageCount);
+      Inc(FRowsPageMs, GetTickCount64() - StartTick);
+    end;
+    PageTick := GetTickCount64();
+    IsPageFresh := true;
+    Rows := Page.Find('rows');
+    if not (Rows is TJSONArray) or (Rows.Count > csWebUIHubRowsPerPage) then
+      Refuse(502, 'hub_error', Format('Hugging Face sent a page of rows of %s' +
+        ' that this program cannot read. Try again in a few minutes.',
+        [FFacts.RepoId]));
+  end;
+
+  // Saves the wanted pictures of the current page (only of FilterCategory
+  // when it is 0 or more); the pictures saved.
+  function SavePage(IsFilter: boolean; FilterCategory: integer): integer;
+  var
+    RowPos, Category, Status: integer;
+    Node, Cell: TJSONData;
+    Link: string;
+    StartTick: QWord;
+  begin
+    Result := 0;
+    RowPos := 0;
+    while RowPos < Rows.Count do
+    begin
+      // A link is signed for an hour: an old page is asked for again.
+      if GetTickCount64() - PageTick > csPictureLinkLifeMs then
+      begin
+        FetchPage(IsFilter);
+        if RowPos >= Rows.Count then break;
+      end;
+      Node := Rows.Items[RowPos];
+      Inc(RowPos);
+      Category := CountOf(Member(Member(Node, 'row'), FColumn.Name));
+      if (Category < 0) or (Category > High(Wanted)) or ((FilterCategory >= 0)
+        and (Category <> FilterCategory)) then
+      begin
+        Skip();
+        continue;
+      end;
+      if not IsFilter then Inc(Seen[Category]);
+      if Saved[Category] >= Wanted[Category] then continue;
+      Cell := Member(Member(Member(Node, 'row'), FFacts.ImageColumn), 'src');
+      if not (Cell is TJSONString) then
+      begin
+        Skip();
+        continue;
+      end;
+      // A row met twice (a /filter page after the /rows pages) is used once.
+      Link := Cell.AsString;
+      if Pos('?', Link) > 0 then Link := Copy(Link, 1, Pos('?', Link) - 1);
+      if Taken.IndexOf(Link) >= 0 then continue;
+      ReportProgress(FSavedCount / Max(1, FPlannedCount), Min(FSavedCount + 1,
+        FPlannedCount), FPlannedCount, Format('Saving picture %s of %s',
+        [GroupedNumber(Min(FSavedCount + 1, FPlannedCount)),
+        GroupedNumber(FPlannedCount)]));
+      StartTick := GetTickCount64();
+      Status := FClient.Get(Cell.AsString, csMaxPictureBytes, Bytes);
+      Inc(FPictureMs, GetTickCount64() - StartTick);
+      Inc(FPictureFetchCount);
+      // A refused signature: the page gives fresh links, once.
+      if (Status = 403) and not IsPageFresh then
+      begin
+        FetchPage(IsFilter);
+        Dec(RowPos);
+        if not IsFilter then Dec(Seen[Category]);
+        continue;
+      end;
+      IsPageFresh := false;
+      if Status <> 200 then
+      begin
+        if Status = csWebUIHubReplyTooLarge then
+          Refuse(502, 'hub_error', Format('A picture of %s is larger than the' +
+            ' %d MB this program reads. Choose fewer pictures, or another' +
+            ' dataset.', [FFacts.RepoId, csMaxPictureBytes div (1024 * 1024)]));
+        Refuse(502, 'hub_error', HubAnswerRefusalText(FClient.Reader, Status,
+          csWebUIHubViewerEndpoint, 'picture', FFacts.RepoId, Code));
+      end;
+      Taken.Add(Link);
+      Stream.Clear;
+      if Bytes <> '' then Stream.WriteBuffer(Bytes[1], Length(Bytes));
+      Stream.Position := 0;
+      try
+        ReadDatasetPicture(Stream, csWebUIClassifierInputSide, FPicture, Format_);
+      except
+        on E: EWebUIUploadRefused do
+        begin
+          Skip();
+          continue;
+        end;
+      end;
+      // Stored at the side classify meets: smaller pictures are enlarged.
+      FitDatasetPicture(FPicture, csWebUIClassifierInputSide);
+      FStore.AddPicture(FDatasetId, Category, Part, FPicture);
+      Inc(Saved[Category]);
+      Inc(Result);
+      Inc(FSavedCount);
+      SetResultValue('pictures_saved', TJSONIntegerNumber.Create(FSavedCount));
+    end;
+  end;
+
+  function PageRoute(const Kind: string; FilterCategory, RowOffset,
+    Length: integer): string;
+  begin
+    if FilterCategory < 0 then
+      Result := Kind + '?' + EncodedQuery(['dataset', 'config', 'split', 'offset',
+        'length'], [FFacts.RepoId, FFacts.Config, FFacts.PartSplits[Part],
+        IntToStr(RowOffset), IntToStr(Length)])
+    else
+      Result := Kind + '?' + EncodedQuery(['dataset', 'config', 'split', 'where',
+        'offset', 'length'], [FFacts.RepoId, FFacts.Config,
+        FFacts.PartSplits[Part], '"' + FColumn.Name + '"=' +
+        IntToStr(FilterCategory), IntToStr(RowOffset), IntToStr(Length)]);
+  end;
+
+begin
+  SetLength(Wanted, Length(FColumn.CategoryNames));
+  SetLength(Saved, Length(Wanted));
+  SetLength(Seen, Length(Wanted));
+  PartPlanned := 0;
+  for CategoryPos := 0 to High(Wanted) do
+  begin
+    Wanted[CategoryPos] := FCaps[Part];
+    if FColumn.Counts[Part] <> nil then
+    begin
+      if Wanted[CategoryPos] < 0 then
+        Wanted[CategoryPos] := FColumn.Counts[Part][CategoryPos]
+      else Wanted[CategoryPos] := Min(Wanted[CategoryPos],
+        FColumn.Counts[Part][CategoryPos]);
+    end;
+    Inc(PartPlanned, Wanted[CategoryPos]);
+  end;
+  Page := nil;
+  Taken := TStringList.Create;
+  Taken.Sorted := true;
+  Stream := TMemoryStream.Create;
+  try
+    // 1. /rows in order: every row carries its class, so a few pages serve
+    // all classes ("all" reads each row once). As many pages as the part's
+    // pictures fill; it ends early when 2 pages in a row gave nothing (a
+    // dataset ordered by class).
+    SweepPages := (PartPlanned + csWebUIHubRowsPerPage - 1) div
+      csWebUIHubRowsPerPage;
+    Offset := 0;
+    PageCount := 0;
+    EmptyPages := 0;
+    while (PageCount < SweepPages) and (EmptyPages < 2) do
+    begin
+      ShortCount := 0;
+      for CategoryPos := 0 to High(Wanted) do
+        if Saved[CategoryPos] < Wanted[CategoryPos] then Inc(ShortCount);
+      if ShortCount = 0 then break;
+      Route := PageRoute('rows', -1, Offset, csWebUIHubRowsPerPage);
+      FetchPage(false);
+      Inc(PageCount);
+      RowCount := Rows.Count;
+      if RowCount = 0 then break;
+      if SavePage(false, -1) = 0 then Inc(EmptyPages) else EmptyPages := 0;
+      Inc(Offset, RowCount);
+      Total := CountOf(Page.Find('num_rows_total'));
+      if (Total >= 0) and (Offset >= Total) then break;
+    end;
+    // 2. /filter for the classes still short, after the rows already seen
+    // (the viewer keeps the split's order), for only what is still wanted.
+    for CategoryPos := 0 to High(Wanted) do
+    begin
+      if (FColumn.Counts[Part] <> nil) and (Seen[CategoryPos] >=
+        FColumn.Counts[Part][CategoryPos]) then continue;
+      Offset := Seen[CategoryPos];
+      while Saved[CategoryPos] < Wanted[CategoryPos] do
+      begin
+        Route := PageRoute('filter', CategoryPos, Offset, Min(
+          csWebUIHubRowsPerPage, Wanted[CategoryPos] - Saved[CategoryPos] +
+          csFilterMarginRows));
+        FetchPage(true);
+        RowCount := Rows.Count;
+        if RowCount = 0 then break;
+        SavePage(true, CategoryPos);
+        Inc(Offset, RowCount);
+        Total := CountOf(Page.Find('num_rows_total'));
+        if (Total >= 0) and (Offset >= Total) then break;
+      end;
+    end;
+  finally
+    Stream.Free;
+    Page.Free;
+    Taken.Free;
+  end;
+end;
+
+procedure TWebUIHubDatasetDownloadJob.Execute();
+var
+  Details: TJSONObject;
+  Dataset: TWebUIDataset;
+  Part: TWebUIDatasetPart;
+  Guid: TGUID;
+  IsKept, IsFinishCalled: boolean;
+  StartTick: QWord;
+  Summary: string;
+
+  function CapJSON(Cap: integer): TJSONData;
+  begin
+    if Cap < 0 then Result := TJSONString.Create('all')
+    else Result := TJSONIntegerNumber.Create(Cap);
+  end;
+
+  // Seconds per item, for the page's time estimate; null without items.
+  function SecondsEach(Ms: QWord; Count: integer): TJSONData;
+  begin
+    if Count = 0 then Result := TJSONNull.Create
+    else Result := TJSONFloatNumber.Create(RoundTo(Ms / 1000 / Count, -3));
+  end;
+
+begin
+  StartTick := GetTickCount64();
+  IsKept := false;
+  IsFinishCalled := false;
+  FDatasetId := '';
+  FPicture := TNNetVolume.Create;
+  FClient := TWebUIHubDatasetClient.Create(FTestEndpoint, FFacts.RepoId, Self,
+    2 * FPlannedCount + csDownloadExtraRequests, int64(FPlannedCount) * 1024 *
+    1024 + csDownloadExtraBytes);
+  FClient.Revision := FFacts.Revision;
+  try
+    try
+      ReportProgress(0, 0, FPlannedCount, 'Making the dataset');
+      Details := TJSONObject.Create(['config', FFacts.Config, 'column',
+        FColumn.Name, 'revision', FFacts.Revision]);
+      try
+        Details.Add('training_split', FFacts.PartSplits[wdpTraining]);
+        if FFacts.PartSplits[wdpHeldOut] = '' then
+        begin
+          Details.Add('held_out_split', TJSONNull.Create);
+          Details.Add('held_out_per_category', TJSONNull.Create);
+        end
+        else
+        begin
+          Details.Add('held_out_split', FFacts.PartSplits[wdpHeldOut]);
+          Details.Add('held_out_per_category', CapJSON(FCaps[wdpHeldOut]));
+        end;
+        Details.Add('training_per_category', CapJSON(FCaps[wdpTraining]));
+        if FFacts.LicenceTag = '' then Details.Add('licence', TJSONNull.Create)
+        else Details.Add('licence', FFacts.LicenceTag);
+        Dataset := FStore.CreateDataset(FName, FColumn.CategoryNames,
+          csWebUIDatasetSourceHuggingFace, FFacts.RepoId, Details.AsJSON);
+      finally
+        Details.Free;
+      end;
+      FDatasetId := Dataset.Id;
+      SetResultValue('dataset', TJSONObject.Create(['id', Dataset.Id, 'name',
+        Dataset.Name]));
+      for Part := Low(Part) to High(Part) do
+        if FFacts.PartSplits[Part] <> '' then FetchPart(Part);
+      CheckCancelled();
+      ReportProgress(1, FSavedCount, FPlannedCount, 'Finishing the dataset');
+      CreateGUID(Guid);
+      IsFinishCalled := true;
+      Dataset := FStore.Finish(FDatasetId, int64(Guid.D1 and $7FFFFFFF));
+      if Dataset.State <> wdsReady then
+        raise Exception.Create('The pictures were saved, but the dataset could' +
+          ' not be finished, so nothing was kept. Free some disk space, then' +
+          ' download it again.');
+      IsKept := true;
+      Summary := Format('Saved %s pictures in %d classes from %s.',
+        [GroupedNumber(FSavedCount), Length(Dataset.Categories), FFacts.RepoId]);
+      if FSkippedCount > 0 then
+        Summary := Summary + Format(' %s rows had no picture this program could' +
+          ' read and were left out.', [GroupedNumber(FSkippedCount)]);
+      if Length(Dataset.LeftOut) > 0 then
+        Summary := Summary + Format(' %d classes had too few pictures and were' +
+          ' left out.', [Length(Dataset.LeftOut)]);
+      SetResultValue('summary', TJSONString.Create(Summary));
+    except
+      on E: EWebUIJobCancelled do
+      begin
+        SetResultValue('stopped', TJSONBoolean.Create(true));
+        SetResultValue('summary', TJSONString.Create('Stopped; the pictures saved' +
+          ' so far were deleted.'));
+        raise;
+      end;
+      on E: Exception do
+      begin
+        // The refusal's code tells the page what to offer (dataset_changed:
+        // look it up again).
+        if E is EWebUIDatasetRefused then
+          SetResultValue('error_code', TJSONString.Create(
+            EWebUIDatasetRefused(E).Code));
+        SetResultValue('summary', TJSONString.Create(E.Message));
+        raise Exception.Create(E.Message);
+      end;
+    end;
+  finally
+    SetResultValue('seconds', TJSONFloatNumber.Create(RoundTo((GetTickCount64() -
+      StartTick) / 1000, -1)));
+    SetResultValue('requests', TJSONIntegerNumber.Create(FClient.RequestCount));
+    SetResultValue('retries', TJSONIntegerNumber.Create(FClient.RetryCount));
+    SetResultValue('seconds_waited', TJSONFloatNumber.Create(RoundTo(
+      FClient.WaitedMs / 1000, -1)));
+    SetResultValue('rows_pages', TJSONIntegerNumber.Create(FRowsPageCount));
+    SetResultValue('filter_pages', TJSONIntegerNumber.Create(FFilterPageCount));
+    SetResultValue('pictures_fetched', TJSONIntegerNumber.Create(
+      FPictureFetchCount));
+    SetResultValue('seconds_per_rows_page', SecondsEach(FRowsPageMs,
+      FRowsPageCount));
+    SetResultValue('seconds_per_filter_page', SecondsEach(FFilterPageMs,
+      FFilterPageCount));
+    SetResultValue('seconds_per_picture', SecondsEach(FPictureMs,
+      FPictureFetchCount));
+    FreeAndNil(FClient);
+    FreeAndNil(FPicture);
+    // Not kept: deleted; but a dataset another request finished meanwhile is
+    // not this download's to delete.
+    if not IsKept and (FDatasetId <> '') then
+      try
+        FStore.Delete(FDatasetId, not IsFinishCalled);
+      except
+        on E: EWebUIDatasetRefused do ;
+      end;
+  end;
+end;
+
+{ TWebUIHubDatasetsFeature }
+
+constructor TWebUIHubDatasetsFeature.Create(AStore: TWebUIDatasetStore;
+  const ATestEndpoint: string);
+begin
+  inherited Create;
+  FStore := AStore;
+  FTestEndpoint := ATestEndpoint;
+  FLookUpSlots := TWebUIBodySlots.Create(csWebUIMaxHubLookUps);
+end;
+
+destructor TWebUIHubDatasetsFeature.Destroy;
+begin
+  FLookUpSlots.Free;
+  inherited Destroy;
+end;
+
+procedure TWebUIHubDatasetsFeature.RegisterRoutes();
+begin
+  Handler.AddRoute('POST', csWebUIHubLookUpPath, @HandleLookUp);
+  Handler.AddRoute('POST', csWebUIHubDownloadPath, @HandleDownload);
+end;
+
+function TWebUIHubDatasetsFeature.LookUpOrSendError(const Text,
+  ConfigText: string; AResponse: TFPHTTPConnectionResponse;
+  out Facts: TWebUIHubDatasetFacts): boolean;
+begin
+  Facts := Default(TWebUIHubDatasetFacts);
+  if not FLookUpSlots.TryEnter() then
+  begin
+    SendError(AResponse, 429, Format('%d Hugging Face look-ups are running' +
+      ' already. Wait until one has finished, then try again.',
+      [csWebUIMaxHubLookUps]), 'hub_busy');
+    Exit(false);
+  end;
+  try
+    try
+      Facts := LookUpHubDataset(Text, ConfigText, FTestEndpoint);
+      Result := true;
+    except
+      on E: EWebUIDatasetRefused do
+      begin
+        SendError(AResponse, E.Status, E.Message, E.Code);
+        Result := false;
+      end;
+    end;
+  finally
+    FLookUpSlots.Leave;
+  end;
+end;
+
+// The text of the string field Name ('' when absent or null); false after a
+// 400 when it is of another type.
+function ReadTextField(RequestObject: TJSONObject; const Name: string;
+  AResponse: TFPHTTPConnectionResponse; out Text: string): boolean;
+var
+  Node: TJSONData;
+begin
+  Text := '';
+  Node := FindRequestValue(RequestObject, Name);
+  Result := (Node = nil) or (Node is TJSONString);
+  if not Result then
+    SendError(AResponse, 400, Format('"%s" must be a text. Fix the request.',
+      [Name]), 'invalid_field')
+  else if Node <> nil then Text := Node.AsString;
+end;
+
+procedure TWebUIHubDatasetsFeature.HandleLookUp(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  RequestObject: TJSONObject;
+  DatasetText, ConfigText, FieldName: string;
+  Facts: TWebUIHubDatasetFacts;
+begin
+  if PathRest <> '' then
+  begin
+    SendError(AResponse, 404, 'No such address: ' + ARequest.Method + ' ' +
+      RequestPath(ARequest) + '.');
+    exit;
+  end;
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    FieldName := FirstUnknownField(RequestObject, csLookUpFields);
+    if FieldName <> '' then
+    begin
+      SendError(AResponse, 400, Format('"%s" is not a field of this request.' +
+        ' Leave it out.', [FieldName]), 'unknown_field');
+      exit;
+    end;
+    if not ReadTextField(RequestObject, 'dataset', AResponse, DatasetText) or
+      not ReadTextField(RequestObject, 'config', AResponse, ConfigText) then exit;
+  finally
+    RequestObject.Free;
+  end;
+  if not LookUpOrSendError(DatasetText, ConfigText, AResponse, Facts) then exit;
+  SendJSONWithTime(AResponse, 200, 'dataset', HubDatasetFactsJSON(Facts));
+end;
+
+procedure TWebUIHubDatasetsFeature.HandleDownload(
+  ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse;
+  const PathRest: string);
+var
+  RequestObject: TJSONObject;
+  Node: TJSONData;
+  DatasetText, ConfigText, ColumnText, RevisionText, Name, FieldName,
+    ListText: string;
+  Facts: TWebUIHubDatasetFacts;
+  Caps: array[TWebUIDatasetPart] of integer;
+  IsCapGiven: array[TWebUIDatasetPart] of boolean;
+  Part: TWebUIDatasetPart;
+  ColumnPos, PlannedCount, PartCount, JobId: integer;
+  Snapshot: TJSONObject;
+begin
+  if PathRest <> '' then
+  begin
+    SendError(AResponse, 404, 'No such address: ' + ARequest.Method + ' ' +
+      RequestPath(ARequest) + '.');
+    exit;
+  end;
+  if not ParseRequestObject(ARequest, AResponse, RequestObject) then exit;
+  try
+    FieldName := FirstUnknownField(RequestObject, csDownloadFields);
+    if FieldName <> '' then
+    begin
+      SendError(AResponse, 400, Format('"%s" is not a field of this request.' +
+        ' Leave it out.', [FieldName]), 'unknown_field');
+      exit;
+    end;
+    if not ReadTextField(RequestObject, 'dataset', AResponse, DatasetText) or
+      not ReadTextField(RequestObject, 'config', AResponse, ConfigText) or
+      not ReadTextField(RequestObject, 'column', AResponse, ColumnText) or
+      not ReadTextField(RequestObject, 'revision', AResponse, RevisionText) or
+      not ReadTextField(RequestObject, 'name', AResponse, Name) then exit;
+    for Part := Low(Part) to High(Part) do
+    begin
+      Node := FindRequestValue(RequestObject, csPartFields[Part]);
+      IsCapGiven[Part] := Node <> nil;
+      if Part = wdpTraining then Caps[Part] := csWebUIHubDefaultTrainingPerCategory
+      else Caps[Part] := csWebUIHubDefaultHeldOutPerCategory;
+      if Node = nil then continue;
+      if (Node is TJSONString) and (Node.AsString = 'all') then Caps[Part] := -1
+      else if ((Node is TJSONIntegerNumber) or (Node is TJSONInt64Number)) and
+        (Node.AsInt64 >= 1) and (Node.AsInt64 <= csWebUIMaxDatasetPictures) then
+        Caps[Part] := Node.AsInteger
+      else
+      begin
+        SendError(AResponse, 400, Format('"%s" must be "all" or a whole number' +
+          ' from 1 to %s. Choose how many pictures of each class to take.',
+          [csPartFields[Part], GroupedNumber(csWebUIMaxDatasetPictures)]),
+          'per_category_invalid');
+        exit;
+      end;
+    end;
+  finally
+    RequestObject.Free;
+  end;
+  Name := Trim(Name);
+  if (Name <> '') and (DatasetNameProblem(Name) <> '') then
+  begin
+    SendError(AResponse, 400, DatasetNameProblem(Name), 'dataset_name_invalid');
+    exit;
+  end;
+  // Never the page's word: the dataset is looked up again here.
+  if not LookUpOrSendError(DatasetText, ConfigText, AResponse, Facts) then exit;
+  if Facts.Config = '' then
+  begin
+    ListText := '';
+    for ColumnPos := 0 to Min(9, High(Facts.Configs)) do
+      ListText := ListText + ', ' + Facts.Configs[ColumnPos];
+    SendError(AResponse, 400, Format('%s has several configs (%s); choose one,' +
+      ' then download again.', [Facts.RepoId, Copy(ListText, 3, MaxInt)]),
+      'config_missing');
+    exit;
+  end;
+  if (RevisionText <> '') and (RevisionText <> Facts.Revision) then
+  begin
+    SendError(AResponse, 409, Format('%s changed on Hugging Face since the' +
+      ' look-up; look it up again.', [Facts.RepoId]), 'dataset_changed');
+    exit;
+  end;
+  ColumnPos := -1;
+  if (ColumnText = '') and (Length(Facts.Columns) = 1) then ColumnPos := 0;
+  for PartCount := 0 to High(Facts.Columns) do
+    if (ColumnText <> '') and (Facts.Columns[PartCount].Name = ColumnText) then
+      ColumnPos := PartCount;
+  if ColumnPos < 0 then
+  begin
+    ListText := '';
+    for PartCount := 0 to High(Facts.Columns) do
+      ListText := ListText + ', ' + Facts.Columns[PartCount].Name;
+    if ColumnText = '' then
+      SendError(AResponse, 400, Format('%s has several class columns (%s);' +
+        ' choose one, then download again.', [Facts.RepoId, Copy(ListText, 3,
+        MaxInt)]), 'column_missing')
+    else
+      SendError(AResponse, 400, Format('"%s" is not a class column of %s.' +
+        ' Choose one of: %s.', [QuotedHubText(ColumnText), Facts.RepoId,
+        Copy(ListText, 3, MaxInt)]), 'column_unknown');
+    exit;
+  end;
+  if (Facts.PartSplits[wdpHeldOut] = '') and IsCapGiven[wdpHeldOut] then
+  begin
+    SendError(AResponse, 400, Format('%s has no test part, so this program' +
+      ' holds out some of the training pictures itself. Leave out' +
+      ' "held_out_per_category".', [Facts.RepoId]), 'per_category_invalid');
+    exit;
+  end;
+  PlannedCount := 0;
+  for Part := Low(Part) to High(Part) do
+  begin
+    if Facts.PartSplits[Part] = '' then continue;
+    PartCount := PartPictureCount(Facts.Columns[ColumnPos], Part, Caps[Part]);
+    if PartCount < 0 then
+    begin
+      SendError(AResponse, 400, Format('Hugging Face gives no picture counts for' +
+        ' %s, so "all" cannot be checked against the limit of %s pictures.' +
+        ' Choose a number of pictures per class.', [Facts.RepoId,
+        GroupedNumber(csWebUIMaxDatasetPictures)]), 'counts_unknown');
+      exit;
+    end;
+    Inc(PlannedCount, PartCount);
+  end;
+  if PlannedCount > csWebUIMaxDatasetPictures then
+  begin
+    SendError(AResponse, 400, Format('This choice makes %s pictures; a dataset' +
+      ' holds at most %s. Choose fewer pictures per class.',
+      [GroupedNumber(PlannedCount), GroupedNumber(csWebUIMaxDatasetPictures)]),
+      'too_many_pictures');
+    exit;
+  end;
+  if PlannedCount = 0 then
+  begin
+    SendError(AResponse, 422, Format('Hugging Face counts no pictures in %s' +
+      ' (config %s). Choose another config or dataset.', [Facts.RepoId,
+      Facts.Config]), 'no_pictures');
+    exit;
+  end;
+  if Name = '' then Name := SuggestedDatasetName(Facts.RepoId);
+  Name := Trim(Name);
+  if DatasetNameProblem(Name) <> '' then
+  begin
+    SendError(AResponse, 400, DatasetNameProblem(Name), 'dataset_name_invalid');
+    exit;
+  end;
+  JobId := Handler.JobSystem.Submit(TWebUIHubDatasetDownloadJob.Create(FStore,
+    Facts, ColumnPos, Caps[wdpTraining], Caps[wdpHeldOut], PlannedCount,
+    Name, FTestEndpoint));
+  Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
+  if Snapshot = nil then
+    SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create())
+  else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+end.

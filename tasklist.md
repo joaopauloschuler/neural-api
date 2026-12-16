@@ -8561,7 +8561,7 @@ slot); C13 is not built unless he says so.
       leaf and Tiny ImageNet archives if their sources allow it (check
       licences and addresses; pin them like model revisions). Progress
       "saving picture N of M", Stop, partial sets removed.
-- [ ] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
+- [x] C8 Server, a Hugging Face image dataset as a dataset. Look-up route
       (name or link -> category names, picture counts, parts, or the
       sentence why it cannot train a classifier) and a download-and-
       convert job into the dataset store, by the way C0 found. Same
@@ -8582,6 +8582,57 @@ slot); C13 is not built unless he says so.
       the store's own test share is used; a dataset needs one Image column
       and a ClassLabel column with 2 to 1,000 names; with several
       ClassLabel columns or several configs the user picks one.
+      Done (2026-12-16): `server/uwebuihubdatasets.pas`; routes, fields
+      and sentences in `docs/API.md` ("Hugging Face datasets"), rules in
+      `docs/SECURITY.md` ("Hugging Face datasets"). Notes for C9:
+      - Look-up: `POST /api/hub-datasets/look-up` `{"dataset", "config"?}`
+        -> `{"dataset": facts}` or the usual `{"error": {code, message}}`
+        (the message is the sentence to show). Synchronous, a few seconds.
+      - Facts: `dataset` (the Hub's spelling), `revision`, `licence_tag`,
+        `licence` (the sentence models show), `configs`, `config`,
+        `image_column`, `parts.training`, `parts.held_out` (null: the store
+        makes its own test share, say so), `columns[]` (`name`,
+        `category_count`, `categories[]` of `name`, `training`, `held_out`
+        (null when not counted), `training_pictures`, `held_out_pictures`),
+        `column`, `choices`, `suggested_name`, `defaults`
+        (`training_per_category` 500, `held_out_per_category` 100),
+        `pictures_max` 120,000, `rows_per_page` 100, `seconds_per_picture`
+        0.23, `seconds_per_page` 0.6.
+      - Choices: `choices` = `["config"]` -> show `configs`, look up again
+        with the chosen `config` (`columns` is empty until then);
+        `["column"]` -> show `columns[].name`, pass the chosen one as
+        `column` in the download (no new look-up needed).
+      - Caps: a number 1..120,000 or "all" per part; "all" only when the
+        counts are known; no held-out cap when `parts.held_out` is null.
+        Planned pictures per part = sum over classes of min(cap, count).
+      - Time estimate: planned × `seconds_per_picture` (0.01) + the sum
+        over parts of ceil(the part's planned pictures / `rows_per_page`)
+        × `seconds_per_rows_page` (0.8). A dataset ordered by class needs
+        `/filter` pages for the classes the `/rows` pages leave short, at
+        about `seconds_per_filter_page` (5) each, which the page cannot
+        foresee: show the estimate as "at least". Real runs (Colab CPU VM,
+        2026-12-16), CIFAR-10 3 + 2 per class and MNIST 1 + 1: first
+        version (a `/filter` page per class and part, a new connection
+        per request) 120 s and 181 s; after the review (`/rows` pages,
+        one kept connection) 1.9 s each (52 and 22 requests, no retries).
+      - Download: `POST /api/hub-datasets/download` `{"dataset", "config",
+        "column", "revision" (the look-up's), "training_per_category",
+        "held_out_per_category", "name"}` -> `{"job"}` of kind
+        `dataset_download`, lane download, title "Download <name>" (the
+        word "Download" is used there, as for models). Progress is the
+        job's `detail` "Saving picture N of M" and `step`/`step_count`; the
+        result has `dataset.id` (open it as any ready dataset),
+        `summary`, `pictures_saved`, `pictures_skipped`, and `error_code`
+        when it failed: `dataset_changed` (409 at the route, or in the
+        result) means: look it up again. Stop is the jobs' cancel; Stop and
+        failure delete the dataset.
+      - Pictures are stored at a longest side of exactly 64 (enlarged or
+        shrunk, bilinear): CIFAR-10 and MNIST are stored at 64 x 64.
+        Uploads keep their rule (shrunk only).
+      - `suggested_name` is cut to the store's 80 characters; the route
+        checks the name it uses (given or default) before the task starts.
+      - The record's `source` has `kind` `huggingface`, `address`,
+        `config`, `column`, `revision`, the caps and `licence`.
 - [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
       Pictures" (the "well-known set" card waits with C7): the source cards, "Look
       it up", "Download and convert" with progress, and the same table of

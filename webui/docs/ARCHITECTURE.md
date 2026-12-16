@@ -729,6 +729,36 @@ selftest checks each route and refusal, the split (counts, nothing lost, the
 same files for one seed), hostile class names, the start-up and idle cleanup,
 and delete.
 
+**Hugging Face datasets (`server/uwebuihubdatasets.pas`)**: a public image
+dataset on Hugging Face read into the store through Hugging Face's dataset
+viewer (task C0's lane; routes in [`API.md`](API.md#hugging-face-datasets-post-apihub-datasetslook-up-post-apihub-datasetsdownload),
+rules in [`SECURITY.md`](SECURITY.md#hugging-face-datasets)).
+`LookUpHubDataset` runs on the HTTP thread (2 at a time, no retries) and
+returns `TWebUIHubDatasetFacts` (name, pinned revision, configs, parts, class
+columns with counts); `HubDatasetFactsJSON` is its reply. The download is a
+`TWebUIHubDatasetDownloadJob` on the download lane, after a second look-up on
+the HTTP thread; it makes its receiving dataset only when it starts (so the
+store's idle clean-up cannot remove it while it waits), reads `/rows` pages
+of each part (every row carries its class), then `/filter` pages only for
+classes still short, and the pictures, through `TWebUIHubDatasetClient`
+(allowed hosts, one kept connection, request and byte bounds, retries
+counted apart, the revision check), decodes each picture with
+`ReadDatasetPicture` as the upload route does, brings it to a longest side
+of 64 (`FitDatasetPicture`, bilinear, also enlarging), stores it with
+`AddPicture`, and deletes the dataset on Stop or failure while it is still
+receiving (`Delete(Id, true)`). It reuses from `uwebuiaddedmodels`
+the address parser (`ParseHubAddress`, shared with the model parser), the
+size-capped reader (`TWebUIHubReader`, now with refused redirects and the
+answer's headers), the licence helpers and `HubAnswerRefusalText`; from
+`uwebuidatasets` `DatasetNameProblem`, `DatasetCategoryNames` (names from
+elsewhere made to pass the class-name rule) and the source details kept in
+the record. The selftest's fake Hub (`FakeHubDatasetAnswer`) serves a canned
+viewer for `hubdata/*`: a look-up, each refusal, the config and column
+choices, hostile names, a download (folders, counts, shrunk and enlarged to
+64, the record's source, the pages it read), a split ordered by class (the
+`/filter` top-up and its length), a long name cut to 80, Stop, a revision
+change (with `error_code`) and a foreign picture link.
+
 **Classifier training (`server/uwebuiclassifiers.pas`)**: `POST
 /api/classifier-training` checks the request on the HTTP thread
 (`CheckClassifierSettings`, `CheckAdvancedNumber` with the settings' own
