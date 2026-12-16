@@ -22,7 +22,7 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 //{$DEFINE AVX}
 
 // AVX2 setting depends on your CPU. Enable it if it allows vfmadd231ps only.
-//{$DEFINE AVX2}
+{$DEFINE AVX2}
 
 // Enable this flag if you intend to use OpenCL
 //{$Define OpenCL}
@@ -56,8 +56,8 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 {$ELSE}
   // AVX code is supported only under FPC
   {$UNDEF AVX}
-  {$UNDEF AVX2}
-  {$UNDEF AVX512}
+  //{$UNDEF AVX2}
+  //{$UNDEF AVX512}
   {$UNDEF AVXANY}
 
   {$IFDEF CPU32BITS}
@@ -100,6 +100,12 @@ with this program; if not, write to the Free Software Foundation, Inc.,
 {$DEFINE AVXANY}
 {$ENDIF}
 
-{$IFDEF AVXANY}
-{$include neuralasm.inc}
+{$IFDEF FPC}
+  {$IFDEF AVXANY}
+  {$include neuralasm.inc}
+  {$ENDIF}
+{$ELSE}
+  {$IF CompilerVersion < 37.0}
+    "Only support Delphi 13 +"
+  {$IFEND}
 {$ENDIF}
