@@ -20,6 +20,9 @@ README there says what each holds and which comparison the Pascal side makes):
   render.json       a small score of deterministic instruments rendered whole
                     (measures and samples), and the 17 templates and 3 example
                     scores (length, loudness, peak, warnings).
+  check.json        check.py's report (vidgen music check --json, unrounded, and
+                    its text) of the two render.json scores whole, and of three
+                    pieces' bars over 3 seeds (numbers and findings).
   instruments.json  the 44 instruments (one note or hit each): measures (length,
                     peak, RMS, loudness, band shares, centroid, energy per
                     quarter); for one that uses numpy's random generator the
@@ -28,7 +31,7 @@ README there says what each holds and which comparison the Pascal side makes):
                     checked against 12 further seeds).
 Run tools/synth_score_to_json.py --all first (it writes scores/). Then:
   ( ulimit -v 3145728; /home/bpsa/x/bin/python -I tools/synth_fixture.py )
---only dsp,parsed,table,sounds,instruments,effects,render writes only those files.
+--only dsp,parsed,table,sounds,instruments,effects,render,check writes only those files.
 --source: the schu-video-generator checkout (default: ../schu-video-generator).
 Needs numpy and PyYAML (the original's own needs).
 """
@@ -427,6 +430,69 @@ def render_cases(score_file, render, loudness, out, reuse_pieces=False):
     return {"render_check": check, "loop_check": loop, "pieces": pieces, "compare": RENDER_COMPARE}
 
 
+# ----- the check report ------------------------------------------------------------------------
+
+#: Pieces with random instruments checked as a range of bars (check.py's --bars), each with CHECK_SEEDS
+#: seeds: the score's own and the next ones.
+CHECK_PIECES = (("beds/horizon.json", "5-20"), ("beds/breakthrough.json", "1-8"), ("beds/bright.json", "1-8"))
+#: Each report: the score's seed + k, and every random draw of the original shifted by k (SeedShift):
+#: the drums' noise does not follow the score's seed, so the seed alone would not show its spread.
+CHECK_PIECE_SEEDS = 6
+CHECK_COMPARE = ("render_check and loop_check (whole) and render_check_bars (bars 2-3): every number of facts, sections and tracks within the stated "
+                 "tolerance of the Pascal test, verdict, findings and advice equal after the declared rewordings; pieces: "
+                 "per number the range over the seeds and shifted draws, widened in the Pascal test, the same findings (topic, level), and a key heard "
+                 "that fits within the Pascal test's margin of the best (key_fits)")
+
+
+def unrounded(check):
+    """check.py with its round() of floats switched off (the report keeps every digit; the words are the same)."""
+    import builtins
+
+    check.round = lambda value, digits=None: value if digits is not None and isinstance(value, float) else builtins.round(value, digits)
+
+
+def check_report(check, report):
+    """check_dict without the timings, plus the printed text."""
+    out = check.check_dict(report)
+    out.pop("timings", None)
+    out["text"] = check.music_check_text(report)
+    return out
+
+
+def check_cases(score_file, check, out):
+    """check.py's report of the two deterministic scores whole, and of some pieces' bars over seeds."""
+    unrounded(check)
+    cases = {}
+    for name, data in (("render_check", RENDER_CHECK_SCORE), ("loop_check", LOOP_CHECK_SCORE)):
+        cases[name] = check_report(check, check.check_music_score(score_file.parse_music_score(data, name)))
+        print(f"  {name}: {cases[name]['verdict']}")
+    # Bar-range mode, exactly: bars 2-3 of render_check (rendered from the whole score, measured as a one-shot).
+    score = score_file.parse_music_score(RENDER_CHECK_SCORE, "render_check")
+    cases["render_check_bars"] = check_report(check, check.check_music_score(score, bars=score_file.parse_bar_range("2-3", score)))
+    print(f"  render_check bars 2-3: {cases['render_check_bars']['verdict']}")
+    # The whole piece's fit to every key (measure.key_fits): a near tie may be heard either way.
+    fitted = {}
+    key_fits = check.measure.key_fits
+    check.measure.key_fits = lambda profile: fitted.update(fits=key_fits(profile)) or fitted["fits"]
+    pieces = []
+    for name, bars in CHECK_PIECES:
+        with open(score_path(out, name), encoding="utf-8") as f:
+            data = json.load(f)
+        seed = data.get("seed", 1)
+        reports = []
+        for k in range(CHECK_PIECE_SEEDS):
+            with SeedShift(k):
+                score = score_file.parse_music_score({**data, "seed": seed + k}, name)
+                report = check_report(check, check.check_music_score(score, bars=score_file.parse_bar_range(bars, score)))
+            reports.append({"seed": seed + k, "shift": k, "facts": report["facts"], "sections": report["sections"], "tracks": report["tracks"],
+                            "findings": [[f["topic"], f["level"]] for f in report["findings"]],
+                            "key_fits": {key: round(fit, 4) for key, fit in fitted["fits"].items()}})
+            print(f"  {name} bars {bars} seed {seed + k}: {report['verdict']}")
+        pieces.append({"file": name, "path": source_path(out, name), "bars": bars, "reports": reports})
+    check.measure.key_fits = key_fits
+    return {**cases, "pieces": pieces, "compare": CHECK_COMPARE}
+
+
 # ----- parsed scores -----------------------------------------------------------------------------
 
 
@@ -766,7 +832,7 @@ def main():
     parser.add_argument("--out", default=OUT, help="the fixture folder (holds scores/ from the converter)")
     parser.add_argument("--reuse-pieces", action="store_true",
                         help="render.json: keep the pieces of the existing file (their renders take long; the tool does not change them)")
-    parser.add_argument("--only", default="", help="comma list of dsp, parsed, table, sounds, instruments, effects, render (default: all)")
+    parser.add_argument("--only", default="", help="comma list of dsp, parsed, table, sounds, instruments, effects, render, check (default: all)")
     args = parser.parse_args()
     out = args.out
     head = subprocess.run(["git", "-C", args.source, "rev-parse", "--short=7", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
@@ -778,7 +844,7 @@ def main():
     from vidgen import config, loudness, music, sfx
     from vidgen.studio import effects, events, instruments, render, score_file
 
-    only = set(args.only.split(",")) if args.only else {"dsp", "parsed", "table", "sounds", "instruments", "effects", "render"}
+    only = set(args.only.split(",")) if args.only else {"dsp", "parsed", "table", "sounds", "instruments", "effects", "render", "check"}
     if "dsp" in only:
         write_json(os.path.join(out, "dsp.json"), {"source": commit, "rate": RATE, **dsp_cases(sfx, music, loudness)})
         print("dsp.json written")
@@ -801,6 +867,11 @@ def main():
         write_json(os.path.join(out, "render.json"), {"source": commit, "rate": RATE, "band_edges_hz": list(BAND_EDGES), "exact_rule": EXACT_RULE,
                                                       **render_cases(score_file, render, loudness, out, args.reuse_pieces)})
         print("render.json written")
+    if "check" in only:
+        from vidgen.studio import check
+
+        write_json(os.path.join(out, "check.json"), {"source": commit, "rate": RATE, **check_cases(score_file, check, out)})
+        print("check.json written")
     failures = []
     common = {"source": commit, "rate": RATE, "band_edges_hz": list(BAND_EDGES), "exact_rule": EXACT_RULE, "range_margins": MARGINS, "range_widening": RANGE_WIDENING,
               "range_seeds": RANGE_SEEDS + 1}

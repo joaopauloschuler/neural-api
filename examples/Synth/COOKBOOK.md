@@ -236,3 +236,63 @@ of audio (bars 9-16) in 7.3 s.
 Rendered: `orchestra.wav`, 28.6 s, 2 channels, 48 kHz; loudness -28.0 LUFS,
 peak -12.8 dBFS; made in 47.1 s (the orchestral instruments cost the most
 time).
+
+## How an agent uses the check
+
+An agent cannot listen, so it reads the check: `Synth check SCORE.json`
+renders the score once and says in words how the piece will sit under a
+voice, then gives advice that names the score's own keys. The loop:
+
+1. `Synth check my.json --json`; read `verdict`, then each finding whose
+   `level` is `fix` (or `note`) and its `fixes`.
+2. Make one change the advice names, check again, compare the numbers in
+   `facts`.
+3. Stop at `fine under narration`; `--bars SECTION` checks one section
+   quickly while working on it.
+
+The report of recipe 3 (`Synth check cookbook/documentary.json`, 8 threads):
+
+```
+Field Notes: D dorian, 84 BPM, 4/4, 16 bars = 45.7 s (a loop)
+verdict: fine under narration
+
+  ok   loudness     -28.0 LUFS integrated (Synth renders music at -28 LUFS)
+  ok   steadiness   the 3 s loudness stays within 2.9 dB (10th to 95th percentile)
+  ok   peaks        true peak -14.6 dBTP, 13.4 dB over the loudness
+  ok   tempo        no steady beat heard (the score says 84 BPM: its beat is soft or sparse; fine for a calm bed)
+  ok   loop seam    clean: the step across it is 0.55 of the music's own biggest steps
+  ok   voice range  18 % of the sound in 300 Hz-3 kHz, at most -31.9 dB in a bar: room for the voice
+  ok   bass         26 % of the power under 150 Hz
+  ok   highs        the highs (above 5 kHz) -87.9 dB under the whole: smooth
+  ok   key          99 % of the pitched sound on the key's notes (the chroma fits G major best, 0.88); every part fits every chord (at least 98 %)
+  ok   sections     the lift lifts: +2.2 dB louder and +7.5 dB brighter than the body
+
+sections (LUFS; brightness = level above 2 kHz):
+  open       bars   1-4      0.0 s   -28.8 LUFS  brightness  -65.2 dB
+  body       bars   5-12    11.4 s   -28.6 LUFS  brightness  -65.5 dB
+  lift       bars  13-16    34.3 s   -26.4 LUFS  brightness  -58.0 dB  lift +2.2 dB, +7.5 dB brighter
+
+tracks (share of the power: all / voice range / bass / highs; peak against the mix's):
+  pad          pad           75.5 %  69.7 %  42.3 %   0.0 %     -2.4 dB
+  piano        piano          6.8 %  14.3 %   1.9 %   0.2 %    -16.9 dB
+  bass         sub            4.9 %   0.0 %  18.7 %   0.0 %    -12.8 dB
+  kick         kick           9.8 %   0.0 %  37.1 %  99.2 %    -12.8 dB
+  bell         bell           3.0 %  16.0 %   0.0 %   0.6 %    -14.4 dB
+
+Checked in 9.9 s (one render, 6.5 s) on 8 threads.
+```
+
+The key line hears G major: D dorian has G major's notes, so 99 % of the
+pitched sound is on the key's notes. The build of recipe 5 alone
+(`Synth check cookbook/trance.json --bars build`) needs work, and its
+advice says what to change:
+
+```
+verdict: needs work: 1 thing to fix (bass)
+...
+  FIX  bass         88 % of the power under 150 Hz (limit 85 %): boomy; the low end takes the level and the rest sounds far away
+...
+advice (change one thing, check again, compare):
+  bass:
+    - `kick` (kick) holds 87 % of the bass: lower `"kick": {"volume": -2}` (now 0); or a shorter `kick` (`"settings": {"decay": ...}`)
+```

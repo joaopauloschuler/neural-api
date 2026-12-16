@@ -1,0 +1,728 @@
+unit TestNeuralSynthCheck;
+(*
+Tests for neuralsynthcheck.pas, the check report of a score. Against
+tests/fixtures/synth/check.json (the Python original's check_dict): the render_check
+and loop_check scores (deterministic instruments) number by number within the
+tolerances below, with the same verdict, findings, advice and text once the
+declared rewordings (YAML to JSON, the program's name) are applied; three pieces
+with random instruments (bars 5-20 of horizon, 1-8 of breakthrough and of bright)
+within the range of the original's numbers over six seeds and shifted random
+draws, widened, with the same findings; bars 2-3 of render_check exactly; a
+silent bar range; the same report on 1 and 8 threads; the number formats. By properties: the original's test scores (a flat lift and build, a
+loud mid-range part, a boomy, a harsh and an off-key score, a quiet intro, sparse
+loud hits) each raise their finding with the advice the original's test names,
+and the good score raises none; the seam ratio on signals; the tempo words.
+Runs about 77 s on an 8-core Colab VM (the 3 pieces 17 s, 8 test scores 4 s each, threads 6 s).
+Coded by Claude (AI).
+*)
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser,
+  neuralsynthdsp, neuralsynththeory, neuralsynthscore, neuralsynthrender, neuralsynthcheck, neuralsynthcatalogue,
+  SynthMeasures;
+
+type
+  TTestNeuralSynthCheck = class(TTestCase)
+  private
+    // check.json's block Name against the check of render.json's score Name.
+    procedure CheckAgainstPython(const Name: string);
+  published
+    procedure TestRenderCheckMatchesPython;
+    // Also: the bass note of a thin piece, and SynthCheckJSON's rounding.
+    procedure TestLoopCheckMatchesPython;
+    // Bars 2-3 of render_check against the original's, exactly.
+    procedure TestBarRangeMatchesPython;
+    // A bar range where every track rests: one finding, no advice, valid JSON.
+    procedure TestSilentBars;
+    procedure TestSameReportOnAnyThreadCount;
+    procedure TestNumberFormats;
+    procedure TestPiecesWithinTheOriginalsRange;
+    // The fixed version of every property test below: fine under narration.
+    procedure TestGoodScorePasses;
+    procedure TestFlatLiftAndBuild;
+    procedure TestLoudMidRangePart;
+    procedure TestBoomyScore;
+    procedure TestHarshScore;
+    procedure TestOffKeyScore;
+    procedure TestQuietIntroIsUnsteady;
+    procedure TestSparseLoudHits;
+    procedure TestSeamRatio;
+    procedure TestTempoWords;
+  end;
+
+implementation
+
+const
+  { render_check and loop_check: every number within this of the original's. Measured largest
+    differences: 1.5e-7 dB and 1.3e-11 of a share (FFT sizes and summing order differ). }
+  csExactDb = 1e-5;
+  csExactShare = 1e-8;
+  { The random pieces: the original's range over 6 reports (seed + k, every random draw shifted by k:
+    the drums' noise does not follow the score's seed) widened by these (our own random numbers). }
+  csPieceDb = 2.0;
+  csPieceShare = 0.06;
+  csPieceTempo = 1.0;
+  csPieceFit = 0.08;
+  csTestThreads = 8;
+  { The declared rewordings of the original's sentences (YAML snippets as JSON, the program's
+    name) that occur in check.json; the property tests below check the other ones. }
+  csRewordings: array[0..3, 0..1] of string = (
+    ('schu-video-generator plays music at -28 LUFS at volume 0', 'Synth renders music at -28 LUFS'),
+    ('`arp.volume: -2`', '`"arp": {"volume": -2}`'),
+    ('`octave: 5`', '`"octave": 5`'),
+    ('`settings: {sub: 0.3}`', '`"settings": {"sub": 0.3}`'));
+  // The original's test score (tests/test_music_check.py _score): 10 bars, a build and a lift.
+  csBaseScore = '{"key": "A minor", "tempo": 120, "progression": "i VI III VII", "sections": [' +
+    '{"name": "intro", "bars": 2}, {"name": "build", "bars": 4}, {"name": "lift", "bars": 4}], "tracks": {' +
+    '"pad": {"instrument": "pad", "play": "chords", "sections": {"build": {"volume": {"from": -6, "to": 0}}, ' +
+    '"lift": {"settings": {"tone": 3200}, "volume": 2}}}, ' +
+    '"kick": {"instrument": "kick", "steps": "x... x... x... x...", "rest": ["intro"]}, ' +
+    '"bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1 .1.1 .1.1"}, ' +
+    '"riser": {"instrument": "riser", "only": ["build"], "steps": ". | . | x | -"}, ' +
+    '"hat": {"instrument": "hat", "only": ["lift"], "steps": "..x. ..x. ..x. ..x."}}}';
+
+var
+  CheckFixture: TJSONObject = nil;
+  RenderFixture: TJSONObject = nil;
+  GoodChecked: boolean = False;
+  GoodReport: TSynthCheckReport;
+
+function Fixture: TJSONObject;
+begin
+  if CheckFixture = nil then CheckFixture := SynthFixtureJson('check.json') as TJSONObject;
+  Result := CheckFixture;
+end;
+
+function RenderFacts: TJSONObject;
+begin
+  if RenderFixture = nil then RenderFixture := SynthFixtureJson('render.json') as TJSONObject;
+  Result := RenderFixture;
+end;
+
+function Reworded(const Text: string): string;
+var
+  RewordPos: integer;
+begin
+  Result := Text;
+  for RewordPos := Low(csRewordings) to High(csRewordings) do
+    Result := StringReplace(Result, csRewordings[RewordPos, 0], csRewordings[RewordPos, 1], [rfReplaceAll]);
+end;
+
+function Checked(const Score: TSynthScore; const Bars: string = ''): TSynthCheckReport;
+var
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+begin
+  Options := SynthDefaultRenderOptions;
+  Options.ThreadCount := csTestThreads;
+  if Bars <> '' then
+  begin
+    Options.Bars := SynthParseBarRange(Bars, Score);
+    Options.HasBars := True;
+  end;
+  Result := SynthCheckScore(Score, Options, Render);
+end;
+
+// The original's test score with its top-level keys replaced by Changes' (a JSON object).
+function ScoreWith(const Changes: string): TSynthScore;
+var
+  Base, Changed: TJSONObject;
+  KeyPos: integer;
+begin
+  Base := GetJSON(csBaseScore) as TJSONObject;
+  try
+    Changed := GetJSON(Changes) as TJSONObject;
+    try
+      for KeyPos := 0 to Changed.Count - 1 do
+      begin
+        if Base.IndexOfName(Changed.Names[KeyPos]) >= 0 then Base.Delete(Changed.Names[KeyPos]);
+        Base.Add(Changed.Names[KeyPos], Changed.Items[KeyPos].Clone);
+      end;
+    finally
+      Changed.Free;
+    end;
+    Result := SynthReadScore(Base.AsJSON, 't.json');
+  finally
+    Base.Free;
+  end;
+end;
+
+function Levels(const Report: TSynthCheckReport; const Topic: string): string;
+var
+  FindingPos: integer;
+begin
+  Result := '';
+  for FindingPos := 0 to High(Report.Findings) do
+    if Report.Findings[FindingPos].Topic = Topic then
+    begin
+      if Result <> '' then Result := Result + ' ';
+      Result := Result + csSynthCheckLevelNames[Report.Findings[FindingPos].Level];
+    end;
+end;
+
+function FixesOf(const Report: TSynthCheckReport; const Topic: string): string;
+var
+  FindingPos, FixPos: integer;
+begin
+  Result := '';
+  for FindingPos := 0 to High(Report.Findings) do
+    if Report.Findings[FindingPos].Topic = Topic then
+      for FixPos := 0 to High(Report.Findings[FindingPos].Fixes) do
+        Result := Result + Report.Findings[FindingPos].Fixes[FixPos] + ' ';
+end;
+
+function TextOf(const Report: TSynthCheckReport; const Topic: string): string;
+var
+  FindingPos: integer;
+begin
+  Result := '';
+  for FindingPos := 0 to High(Report.Findings) do
+    if Report.Findings[FindingPos].Topic = Topic then Result := Result + Report.Findings[FindingPos].Text + ' ';
+end;
+
+// Value rounded to 2 decimals, written as Python's repr writes it (no trailing zeros).
+function Fixed(Value: Double): string;
+begin
+  Result := FloatToStrF(Value, ffFixed, 18, 2, SynthFormatSettings);
+  while Result[Length(Result)] = '0' do Delete(Result, Length(Result), 1);
+  if Result[Length(Result)] = '.' then Delete(Result, Length(Result), 1);
+end;
+
+procedure AssertHas(const Name, Part, Text: string);
+begin
+  if Pos(Part, Text) = 0 then raise EAssertionFailedError.Create(Name + ': "' + Part + '" not in: ' + Text);
+end;
+
+// The report's numbers by check_dict's names (facts, then sections[i].x and tracks[i].x), unrounded.
+procedure NumbersOf(const Report: TSynthCheckReport; Names: TStrings; out Values: TSynthSignal);
+
+  procedure Add(const Name: string; Value: Double);
+  begin
+    Names.Add(Name);
+    SetLength(Values, Length(Values) + 1);
+    Values[High(Values)] := Value;
+  end;
+
+var
+  ItemPos: integer;
+  Prefix: string;
+begin
+  Values := nil;
+  with Report.Facts do
+  begin
+    Add('lufs', Lufs);
+    Add('short_term_p10', ShortTermP10);
+    Add('short_term_p95', ShortTermP95);
+    Add('steadiness_db', SteadinessDb);
+    Add('true_peak', TruePeak);
+    Add('peak_to_loudness_db', PeakToLoudnessDb);
+    if HasTempoHeard then Add('tempo_heard', TempoHeard);
+    if HasSeamRatio then Add('seam_ratio', SeamRatio);
+    Add('voice_share', VoiceShare);
+    Add('voice_bar_max_db', VoiceBarMaxDb);
+    Add('bass_share', BassShare);
+    Add('highs_db', HighsDb);
+    Add('highs_bar_max_db', HighsBarMaxDb);
+    Add('key_fit', KeyFit);
+    Add('in_key', InKey);
+    if HasInChordMin then Add('in_chord_min.share', InChordShare);
+    for ItemPos := 0 to High(BarVoiceDb) do Add('bar_voice_db.' + IntToStr(ItemPos), BarVoiceDb[ItemPos]);
+    for ItemPos := 0 to High(BarLufs) do Add('bar_lufs.' + IntToStr(ItemPos), BarLufs[ItemPos]);
+  end;
+  for ItemPos := 0 to High(Report.Sections) do
+    with Report.Sections[ItemPos] do
+    begin
+      Prefix := 'sections.' + IntToStr(ItemPos) + '.';
+      Add(Prefix + 'lufs', Lufs);
+      Add(Prefix + 'bright_db', BrightDb);
+      if HasHalves then
+      begin
+        Add(Prefix + 'first_half_lufs', FirstHalfLufs);
+        Add(Prefix + 'second_half_lufs', SecondHalfLufs);
+        Add(Prefix + 'brighter_db', BrighterDb);
+      end;
+      if HasLift then
+      begin
+        Add(Prefix + 'lift_db', LiftDb);
+        Add(Prefix + 'lift_brighter_db', LiftBrighterDb);
+      end;
+      if HasBuild then Add(Prefix + 'build_db', BuildDb);
+    end;
+  for ItemPos := 0 to High(Report.Tracks) do
+    with Report.Tracks[ItemPos] do
+    begin
+      Prefix := 'tracks.' + IntToStr(ItemPos) + '.';
+      Add(Prefix + 'all_share', AllShare);
+      Add(Prefix + 'voice_share', VoiceShare);
+      Add(Prefix + 'bass_share', BassShare);
+      Add(Prefix + 'highs_share', HighsShare);
+      Add(Prefix + 'peak_db', PeakDb);
+    end;
+end;
+
+// The number Name (as NumbersOf names it) in a check_dict block; False when it is absent or null.
+function JsonNumber(Block: TJSONObject; const Name: string; out Value: Double): boolean;
+var
+  Parts: TStringArray;
+  Data: TJSONData;
+  PartPos: integer;
+begin
+  Parts := Name.Split(['.']);
+  if (Parts[0] = 'sections') or (Parts[0] = 'tracks') then Data := Block
+  else Data := Block.Objects['facts'];
+  for PartPos := 0 to High(Parts) do
+  begin
+    if Data is TJSONArray then Data := TJSONArray(Data).Items[StrToInt(Parts[PartPos])]
+    else Data := TJSONObject(Data).Find(Parts[PartPos]);
+    if Data = nil then Exit(False);
+  end;
+  Result := Data.JSONType = jtNumber;
+  if Result then Value := Data.AsFloat;
+end;
+
+// A dB number or a share/fit (0 to 1), by its name.
+function IsShare(const Name: string): boolean;
+begin
+  Result := (Pos('share', Name) > 0) or (Pos('fit', Name) > 0) or (Pos('in_key', Name) > 0) or
+    (Pos('seam_ratio', Name) > 0);
+end;
+
+procedure AssertSameFindings(const Name: string; const Report: TSynthCheckReport; Expected: TJSONArray; WithWords: boolean);
+var
+  FindingPos, FixPos: integer;
+  Finding: TJSONObject;
+  Where: string;
+begin
+  if not WithWords then
+  begin
+    Where := '';
+    for FindingPos := 0 to High(Report.Findings) do
+      Where := Where + Report.Findings[FindingPos].Topic + '/' + csSynthCheckLevelNames[Report.Findings[FindingPos].Level] + ' ';
+  end;
+  TAssert.AssertEquals(Name + ' finding count ' + Where, Expected.Count, Length(Report.Findings));
+  for FindingPos := 0 to Expected.Count - 1 do
+  begin
+    Where := Name + ' finding ' + IntToStr(FindingPos);
+    if Expected.Items[FindingPos] is TJSONArray then
+    begin
+      TAssert.AssertEquals(Where + ' topic', TJSONArray(Expected.Items[FindingPos]).Strings[0], Report.Findings[FindingPos].Topic);
+      TAssert.AssertEquals(Where + ' level', TJSONArray(Expected.Items[FindingPos]).Strings[1],
+        csSynthCheckLevelNames[Report.Findings[FindingPos].Level]);
+      Continue;
+    end;
+    Finding := Expected.Objects[FindingPos];
+    TAssert.AssertEquals(Where + ' topic', Finding.Strings['topic'], Report.Findings[FindingPos].Topic);
+    TAssert.AssertEquals(Where + ' level', Finding.Strings['level'], csSynthCheckLevelNames[Report.Findings[FindingPos].Level]);
+    TAssert.AssertEquals(Where + ' text', Reworded(Finding.Strings['text']), Report.Findings[FindingPos].Text);
+    TAssert.AssertEquals(Where + ' fix count', Finding.Arrays['fixes'].Count, Length(Report.Findings[FindingPos].Fixes));
+    for FixPos := 0 to Finding.Arrays['fixes'].Count - 1 do
+      TAssert.AssertEquals(Where + ' fix ' + IntToStr(FixPos), Reworded(Finding.Arrays['fixes'].Strings[FixPos]),
+        Report.Findings[FindingPos].Fixes[FixPos]);
+  end;
+end;
+
+procedure TTestNeuralSynthCheck.CheckAgainstPython(const Name: string);
+var
+  Expected: TJSONObject;
+  Report: TSynthCheckReport;
+  Names: TStringList;
+  Values: TSynthSignal;
+  NamePos: integer;
+  Reference, WorstDb, WorstShare: Double;
+begin
+  Expected := Fixture.Objects[Name];
+  // render_check_bars: bars 2-3 of render_check (bar-range mode: the hooks' offsets, the excerpt).
+  if Name = 'render_check_bars' then
+    Report := Checked(SynthReadScore(RenderFacts.Objects['render_check'].Objects['score'].AsJSON, 'render_check'), '2-3')
+  else Report := Checked(SynthReadScore(RenderFacts.Objects[Name].Objects['score'].AsJSON, Name));
+  AssertEquals(Name + ' verdict', Expected.Strings['verdict'], SynthCheckVerdict(Report));
+  AssertEquals(Name + ' key heard', Expected.Objects['facts'].Strings['key_heard'], Report.Facts.KeyHeard);
+  AssertEquals(Name + ' seconds', Expected.Floats['seconds'], Report.Seconds, 1e-9);
+  Names := TStringList.Create;
+  try
+    NumbersOf(Report, Names, Values);
+    WorstDb := 0;
+    WorstShare := 0;
+    for NamePos := 0 to Names.Count - 1 do
+    begin
+      AssertTrue(Name + ' ' + Names[NamePos] + ' in the original''s', JsonNumber(Expected, Names[NamePos], Reference));
+      if IsShare(Names[NamePos]) then
+      begin
+        WorstShare := Max(WorstShare, Abs(Values[NamePos] - Reference));
+        AssertEquals(Name + ' ' + Names[NamePos], Reference, Values[NamePos], csExactShare);
+      end
+      else
+      begin
+        WorstDb := Max(WorstDb, Abs(Values[NamePos] - Reference));
+        AssertEquals(Name + ' ' + Names[NamePos], Reference, Values[NamePos], csExactDb);
+      end;
+    end;
+    WriteLn(Format('%s: %d numbers, largest differences %.2e dB, %.2e of a share; check %.1f s (render %.1f s)',
+      [Name, Names.Count, WorstDb, WorstShare, Report.TotalSeconds, Report.RenderSeconds]));
+  finally
+    Names.Free;
+  end;
+  AssertSameFindings(Name, Report, Expected.Arrays['findings'], True);
+  AssertEquals(Name + ' text', Reworded(Expected.Strings['text']), SynthCheckText(Report));
+  if Name = 'loop_check' then
+  begin
+    AssertEquals('a thin piece: a bass note', 'note', Levels(Report, 'bass'));
+    with SynthCheckJSON(Report) do
+      try
+        AssertEquals('JSON lufs rounded', RoundTo(Report.Facts.Lufs, -2), Objects['facts'].Floats['lufs'], 1e-12);
+        AssertEquals('JSON seam rounded', RoundTo(Report.Facts.SeamRatio, -3), Objects['facts'].Floats['seam_ratio'], 1e-12);
+        AssertEquals('JSON shortest text', Fixed(Report.Facts.Lufs), Objects['facts'].Items[0].AsString);
+        AssertEquals('JSON findings', Length(Report.Findings), Arrays['findings'].Count);
+      finally
+        Free;
+      end;
+  end;
+end;
+
+procedure TTestNeuralSynthCheck.TestRenderCheckMatchesPython;
+begin
+  CheckAgainstPython('render_check');
+end;
+
+procedure TTestNeuralSynthCheck.TestLoopCheckMatchesPython;
+begin
+  CheckAgainstPython('loop_check');
+end;
+
+procedure TTestNeuralSynthCheck.TestBarRangeMatchesPython;
+begin
+  CheckAgainstPython('render_check_bars');
+end;
+
+procedure TTestNeuralSynthCheck.TestSilentBars;
+var
+  Report: TSynthCheckReport;
+  Answer: TJSONObject;
+  Data: TJSONData;
+begin
+  { A one-shot (no tail wraps round) whose only track, a kick, plays in the lift only: bars 1-2 are
+    silent (a pad resting there still sounds in bar 2, measured). }
+  Report := Checked(ScoreWith('{"loop": false, "tracks": {"kick": {"instrument": "kick", ' +
+    '"steps": "x... x... x... x...", "only": ["lift"]}}}'), 'intro');
+  AssertEquals('verdict', 'needs work: 1 thing to fix (silence)', SynthCheckVerdict(Report));
+  AssertEquals('one finding', 1, Length(Report.Findings));
+  AssertEquals('the sentence', 'bars 1-2 are silent: no track sounds there', Report.Findings[0].Text);
+  AssertEquals('no advice', 0, Length(Report.Findings[0].Fixes));
+  AssertEquals('no sections, no tracks', 0, Length(Report.Sections) + Length(Report.Tracks));
+  Answer := SynthCheckJSON(Report);
+  try
+    Data := GetJSON(Answer.AsJSON);
+    try
+      AssertTrue('valid JSON, lufs null', TJSONObject(Data).Objects['facts'].Items[0].JSONType = jtNull);
+    finally
+      Data.Free;
+    end;
+  finally
+    Answer.Free;
+  end;
+  AssertHas('text', 'verdict: needs work', SynthCheckText(Report));
+end;
+
+procedure TTestNeuralSynthCheck.TestSameReportOnAnyThreadCount;
+var
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  One, Eight: TSynthCheckReport;
+  OneJson, EightJson: TJSONObject;
+begin
+  // Two bars of breakthrough (random drums, pads, a filter) on 1 and on 8 threads.
+  Score := SynthLoadScore(SynthScorePath('beds/breakthrough.json'));
+  Options := SynthDefaultRenderOptions;
+  Options.Bars := SynthParseBarRange('1-2', Score);
+  Options.HasBars := True;
+  Options.ThreadCount := 1;
+  One := SynthCheckScore(Score, Options, Render);
+  Options.ThreadCount := csTestThreads;
+  Eight := SynthCheckScore(Score, Options, Render);
+  AssertEquals('text', SynthCheckText(One), SynthCheckText(Eight));
+  OneJson := SynthCheckJSON(One);
+  EightJson := SynthCheckJSON(Eight);
+  try
+    OneJson.Delete('timings');
+    EightJson.Delete('timings');
+    AssertEquals('JSON', OneJson.AsJSON, EightJson.AsJSON);
+  finally
+    OneJson.Free;
+    EightJson.Free;
+  end;
+end;
+
+procedure TTestNeuralSynthCheck.TestNumberFormats;
+begin
+  // Python's f"{x:.Nf}" and f"{x:g}": half to even on the exact binary value.
+  AssertEquals('0.125', '0.12', SynthCheckFixed(0.125, 2));
+  AssertEquals('0.375', '0.38', SynthCheckFixed(0.375, 2));
+  AssertEquals('2.5', '2', SynthCheckFixed(2.5, 0));
+  AssertEquals('3.5', '4', SynthCheckFixed(3.5, 0));
+  AssertEquals('0.15 (under it in binary)', '0.1', SynthCheckFixed(0.15, 1));
+  AssertEquals('2.675', '2.67', SynthCheckFixed(2.675, 2));
+  AssertEquals('-0.04', '-0.0', SynthCheckFixed(-0.04, 1));
+  AssertEquals('1e6/3', '333333.3', SynthCheckFixed(1e6 / 3, 1));
+  AssertEquals('99.96', '100.0', SynthCheckFixed(99.96, 1));
+  AssertEquals('4300', '4300', SynthCheckShort(4300));
+  AssertEquals('0.5', '0.5', SynthCheckShort(0.5));
+  AssertEquals('-6', '-6', SynthCheckShort(-6));
+  AssertEquals('1234567', '1.23457e+06', SynthCheckShort(1234567));
+  AssertEquals('999999.5', '1e+06', SynthCheckShort(999999.5));
+  AssertEquals('123456.5', '123456', SynthCheckShort(123456.5));
+  AssertEquals('0.0001', '0.0001', SynthCheckShort(0.0001));
+  AssertEquals('1e-05', '1e-05', SynthCheckShort(0.00001));
+  AssertEquals('2.5e-05', '2.5e-05', SynthCheckShort(2.5e-5));
+  AssertEquals('0', '0', SynthCheckShort(0));
+end;
+
+procedure TTestNeuralSynthCheck.TestPiecesWithinTheOriginalsRange;
+var
+  Piece, Seeded: TJSONObject;
+  Report: TSynthCheckReport;
+  Names: TStringList;
+  Values: TSynthSignal;
+  PiecePos, SeedPos, NamePos, OutsideCount: integer;
+  Low, High, Value, Margin: Double;
+  KeysHeard, Outside: string;
+begin
+  Outside := '';
+  for PiecePos := 0 to Fixture.Arrays['pieces'].Count - 1 do
+  begin
+    Piece := Fixture.Arrays['pieces'].Objects[PiecePos];
+    Report := Checked(SynthLoadScore(SynthScorePath(Piece.Strings['file'])), Piece.Strings['bars']);
+    // Every seed of the original gives the same findings; ours, the same.
+    for SeedPos := 0 to Piece.Arrays['reports'].Count - 1 do
+      AssertSameFindings(Piece.Strings['file'] + ' seed ' + IntToStr(SeedPos), Report,
+        Piece.Arrays['reports'].Objects[SeedPos].Arrays['findings'], False);
+    // The key heard: one the original's chroma fits within csPieceFit of its best, in some seed.
+    KeysHeard := '';
+    for SeedPos := 0 to Piece.Arrays['reports'].Count - 1 do
+    begin
+      Seeded := Piece.Arrays['reports'].Objects[SeedPos];
+      KeysHeard := KeysHeard + '|' + Seeded.Objects['facts'].Strings['key_heard'];
+      if Seeded.Objects['key_fits'].Floats[Report.Facts.KeyHeard] >= Seeded.Objects['key_fits'].Floats[
+        Seeded.Objects['facts'].Strings['key_heard']] - csPieceFit then KeysHeard := KeysHeard + '|' + Report.Facts.KeyHeard;
+    end;
+    if Pos('|' + Report.Facts.KeyHeard, KeysHeard) = 0 then
+      Outside := Outside + Piece.Strings['file'] + ' key heard ' + Report.Facts.KeyHeard + ', the original''s ' + KeysHeard + '; ';
+    Names := TStringList.Create;
+    try
+      NumbersOf(Report, Names, Values);
+      OutsideCount := 0;
+      for NamePos := 0 to Names.Count - 1 do
+      begin
+        if Names[NamePos] = 'tempo_heard' then Margin := csPieceTempo
+        else if Pos('fit', Names[NamePos]) + Pos('in_key', Names[NamePos]) + Pos('in_chord', Names[NamePos]) > 0 then
+          Margin := csPieceFit
+        else if IsShare(Names[NamePos]) then Margin := csPieceShare
+        else Margin := csPieceDb;
+        Low := Infinity;
+        High := NegInfinity;
+        for SeedPos := 0 to Piece.Arrays['reports'].Count - 1 do
+        begin
+          Seeded := Piece.Arrays['reports'].Objects[SeedPos];
+          AssertTrue(Piece.Strings['file'] + ' ' + Names[NamePos], JsonNumber(Seeded, Names[NamePos], Value));
+          Low := Min(Low, Value);
+          High := Max(High, Value);
+        end;
+        if (Values[NamePos] < Low - Margin) or (Values[NamePos] > High + Margin) then
+        begin
+          Outside := Outside + Format('%s %s: %.4f outside the original''s %.4f to %.4f widened by %g; ',
+            [Piece.Strings['file'], Names[NamePos], Values[NamePos], Low, High, Margin]);
+          Inc(OutsideCount);
+        end;
+      end;
+      WriteLn(Format('%s bars %s: %d of %d numbers within the range, %s; check %.1f s (render %.1f s)',
+        [Piece.Strings['file'], Piece.Strings['bars'], Names.Count - OutsideCount, Names.Count, SynthCheckVerdict(Report), Report.TotalSeconds,
+        Report.RenderSeconds]));
+    finally
+      Names.Free;
+    end;
+  end;
+  if Outside <> '' then Fail(Outside);
+end;
+
+function Good: TSynthCheckReport;
+begin
+  if not GoodChecked then
+  begin
+    GoodReport := Checked(ScoreWith('{}'));
+    GoodChecked := True;
+  end;
+  Result := GoodReport;
+end;
+
+procedure TTestNeuralSynthCheck.TestGoodScorePasses;
+var
+  Report: TSynthCheckReport;
+  Text: string;
+begin
+  Report := Good;
+  Text := SynthCheckText(Report);
+  AssertEquals('verdict ' + Text, 'fine under narration', SynthCheckVerdict(Report));
+  AssertEquals('lufs', -28, Report.Facts.Lufs, 0.05);
+  AssertEquals('tempo', 120, Report.Facts.TempoHeard, 1.2);
+  AssertTrue('seam', Report.Facts.HasSeamRatio and (Report.Facts.SeamRatio < 1));
+  AssertTrue('in key', Report.Facts.InKey > 0.9);
+  AssertEquals('sections', 3, Length(Report.Sections));
+  AssertHas('text', 'the lift lifts', Text);
+  AssertHas('text', 'the build builds', Text);
+  AssertTrue('no advice', Pos('advice', Text) = 0);
+  // The fixed version of each fault below.
+  AssertEquals('voice range', 'ok', Levels(Report, 'voice range'));
+  AssertEquals('bass', 'ok', Levels(Report, 'bass'));
+  AssertEquals('highs', 'ok', Levels(Report, 'highs'));
+  AssertEquals('key', 'ok', Levels(Report, 'key'));
+  AssertEquals('steadiness', 'ok', Levels(Report, 'steadiness'));
+  AssertEquals('peaks', 'ok', Levels(Report, 'peaks'));
+  AssertEquals('sections', 'ok ok', Levels(Report, 'sections'));
+end;
+
+procedure TTestNeuralSynthCheck.TestFlatLiftAndBuild;
+var
+  Report: TSynthCheckReport;
+  Fixes: string;
+begin
+  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "sections": ' +
+    '{"lift": {"volume": -3}}}, "kick": {"instrument": "kick", "steps": "x... x... x... x..."}, ' +
+    '"bass": {"instrument": "synth_bass", "steps": ".1.1 .1.1 .1.1 .1.1"}}}'));
+  AssertHas('build', 'the build does not build', TextOf(Report, 'sections'));
+  AssertHas('lift', 'the lift does not lift', TextOf(Report, 'sections'));
+  Fixes := FixesOf(Report, 'sections');
+  AssertHas('fixes', '`pad` is 3 dB quieter in the lift than in the build', Fixes);
+  AssertHas('fixes', '`"pad": {"sections": {"lift": {"volume": 2}}}`', Fixes);
+  AssertHas('fixes', 'riser', Fixes);
+  AssertHas('fixes', '"volume": {"from": -6, "to": 0}', Fixes);
+end;
+
+procedure TTestNeuralSynthCheck.TestLoudMidRangePart;
+var
+  Report: TSynthCheckReport;
+  Fixes: string;
+begin
+  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -6}, ' +
+    '"piano": {"instrument": "piano", "steps": "* . * . * . * .", "octave": 4, "volume": 4, "only": ["lift"]}}}'));
+  AssertEquals('voice range', 'fix', Levels(Report, 'voice range'));
+  AssertHas('where', 'bars 7-10', TextOf(Report, 'voice range'));
+  Fixes := FixesOf(Report, 'voice range');
+  AssertHas('fixes', '`piano` (piano) holds', Fixes);
+  AssertHas('fixes', '`"piano": {"volume": ', Fixes);
+  AssertHas('fixes', '(now 4)', Fixes);
+  AssertHas('fixes', '`"octave": 5`', Fixes);
+end;
+
+procedure TTestNeuralSynthCheck.TestBoomyScore;
+var
+  Report: TSynthCheckReport;
+begin
+  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -10}, ' +
+    '"kick": {"instrument": "kick", "steps": "x..x ..x. x..x ..x.", "volume": 8}, ' +
+    '"boom": {"instrument": "boom", "steps": "x | . | . | .", "volume": 12}}}'));
+  AssertEquals('bass', 'fix', Levels(Report, 'bass'));
+  AssertHas('fixes', '`"kick": {"volume": ', FixesOf(Report, 'bass'));
+end;
+
+procedure TTestNeuralSynthCheck.TestHarshScore;
+var
+  Report: TSynthCheckReport;
+begin
+  Report := Checked(ScoreWith('{"master": {"lowpass": 16000}, "tracks": {"pad": {"instrument": "pad", ' +
+    '"play": "chords"}, "hat": {"instrument": "hat", "steps": "xxxx xxxx xxxx xxxx", "volume": 12, ' +
+    '"settings": {"tone": 9000}}}}'));
+  AssertEquals('highs', 'fix', Levels(Report, 'highs'));
+  AssertHas('fixes', '`"master": {"lowpass": 16000}`', FixesOf(Report, 'highs'));
+  AssertHas('fixes', '`hat`', FixesOf(Report, 'highs'));
+end;
+
+procedure TTestNeuralSynthCheck.TestOffKeyScore;
+var
+  Report: TSynthCheckReport;
+begin
+  Report := Checked(ScoreWith('{"key": "C major", "progression": "F#m C#m D#m G#", ' +
+    '"tracks": {"pad": {"instrument": "pad", "play": "chords"}}}'));
+  AssertEquals('key', 'fix', Levels(Report, 'key'));
+  AssertHas('text', 'C major', TextOf(Report, 'key'));
+  AssertHas('fixes', 'check `"key"`', FixesOf(Report, 'key'));
+end;
+
+procedure TTestNeuralSynthCheck.TestQuietIntroIsUnsteady;
+var
+  Report: TSynthCheckReport;
+  Fixes: string;
+  Amount: integer;
+begin
+  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "sections": ' +
+    '{"intro": {"volume": -24}, "build": {"volume": -24}}}, "saw": {"instrument": "supersaw", "play": "chords", ' +
+    '"only": ["lift"], "volume": 2}, "kick": {"instrument": "kick", "steps": "x... x... x... x...", ' +
+    '"only": ["lift"], "volume": 4}}}'));
+  AssertEquals('steadiness', 'fix', Levels(Report, 'steadiness'));
+  Fixes := FixesOf(Report, 'steadiness');
+  AssertHas('fixes', '`pad` is 24 dB quieter in the intro and the build than in the lift', Fixes);
+  { The original's own run of this score gives -7 (+17 dB) from a 27.8 dB swing; the amount follows the
+    measured swing, so within 1 dB of it (here 27.5 dB: -6). }
+  AssertHas('fixes', '`"pad": {"sections": {"intro": {"volume": -', Fixes);
+  Amount := StrToInt(Copy(Fixes, Pos('{"intro": {"volume": ', Fixes) + Length('{"intro": {"volume": '), 3).Split(['}'])[0]);
+  AssertTrue('the amount ' + IntToStr(Amount) + ' within 1 of -7', Abs(Amount + 7) <= 1);
+  AssertHas('fixes', '`saw`, `kick`', Fixes);
+end;
+
+procedure TTestNeuralSynthCheck.TestSparseLoudHits;
+var
+  Report: TSynthCheckReport;
+begin
+  // A clap once in four bars over a quiet pad (not in the original's tests: its audio test covers peaks).
+  Report := Checked(ScoreWith('{"tracks": {"pad": {"instrument": "pad", "play": "chords", "volume": -20}, ' +
+    '"clap": {"instrument": "clap", "steps": "x | . | . | .", "volume": 12}}}'));
+  AssertEquals('peaks', 'fix', Levels(Report, 'peaks'));
+  AssertHas('fixes', '`clap` (clap) makes the highest peaks: lower `"clap": {"volume": ', FixesOf(Report, 'peaks'));
+end;
+
+procedure TTestNeuralSynthCheck.TestSeamRatio;
+var
+  Channels: TSynthChannels;
+  SamplePos: integer;
+begin
+  // As the original's audio test: whole periods of 220 Hz loop cleanly; a ramp to 0.9 at the end clicks.
+  SetLength(Channels, 2, 4 * csSynthRate);
+  for SamplePos := 0 to High(Channels[0]) do
+  begin
+    Channels[0][SamplePos] := 0.3 * Sin(2 * Pi * 220 * SamplePos / csSynthRate);
+    Channels[1][SamplePos] := Channels[0][SamplePos];
+  end;
+  AssertTrue('clean', SynthSeamRatio(Channels) < 1);
+  for SamplePos := 0 to 99 do
+  begin
+    Channels[0][High(Channels[0]) - 99 + SamplePos] := 0.9 * SamplePos / 99;
+    Channels[1][High(Channels[1]) - 99 + SamplePos] := 0.9 * SamplePos / 99;
+  end;
+  AssertTrue('a click', SynthSeamRatio(Channels) > 1);
+end;
+
+procedure TTestNeuralSynthCheck.TestTempoWords;
+var
+  Level: TSynthCheckLevel;
+  Words: string;
+begin
+  Words := SynthTempoWords(True, 72, 108, Level);
+  AssertTrue('2/3 ' + Words, (Level = sclOk) and (Pos('2/3', Words) > 0) and (Pos('3+3+2', Words) > 0));
+  Words := SynthTempoWords(True, 216.5, 108, Level);
+  AssertTrue('double time ' + Words, (Level = sclOk) and (Pos('double time', Words) > 0));
+  SynthTempoWords(True, 100, 108, Level);
+  AssertTrue('a note', Level = sclNote);
+  SynthTempoWords(False, 0, 108, Level);
+  AssertTrue('none heard', Level = sclOk);
+end;
+
+initialization
+  RegisterTest(TTestNeuralSynthCheck);
+
+finalization
+  FreeAndNil(CheckFixture);
+  FreeAndNil(RenderFixture);
+end.

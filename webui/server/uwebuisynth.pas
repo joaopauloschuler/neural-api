@@ -22,8 +22,9 @@ Coded by Claude (AI).
 *)
 
 // uwebuisynth -- the Synth feature of WebUIServer (no model):
-//   POST /api/synth  {"score": TEXT, "bars"?, "seed"?}  music from a JSON
-//                    score (examples/Synth/SCORE-FORMAT.md), or
+//   POST /api/synth  {"score": TEXT, "bars"?, "seed"?, "check"?}  music from
+//                    a JSON score (examples/Synth/SCORE-FORMAT.md; check,
+//                    default true: info.check, how it sits under narration), or
 //                    {"sound": NAME, "duration"?, "pitch"?, "intensity"?,
 //                    "seed"?}  one sound effect -> the job (kind "synth")
 //   GET  /api/synth/catalogue        templates, instruments, effects, sounds
@@ -63,7 +64,7 @@ type
     procedure WriteOutput(const FileName: string; Info: TJSONObject); override;
     function GenerateFailureText(const Reason: string): string; override;
   public
-    // A score job: Score as read from ScoreText (Settings: mode, title, seed, bars).
+    // A score job: Score as read from ScoreText (Settings: mode, title, seed, bars, check).
     constructor CreateForScore(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer);
     // A sound job (Settings: mode, sound, duration, pitch, intensity, seed).
@@ -92,7 +93,7 @@ implementation
 
 uses
   Math, neuralchathttp, neuralthread, neuralsynthdsp, neuralsynththeory,
-  neuralsynthsounds, neuralsynthcatalogue;
+  neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue;
 
 { TWebUISynthJob }
 
@@ -128,6 +129,13 @@ function TWebUISynthJob.RenderProgress(
 var
   Detail: string;
 begin
+  if Progress.IsChecking then
+  begin
+    // The render is done; the check measures it (Stop still ends it).
+    ReportProgress(1, Progress.TrackCount, Progress.TrackCount, 'Checking the piece');
+    Result := not CancelRequested;
+    Exit;
+  end;
   if Progress.TrackPos < Progress.TrackCount then
     Detail := Format('Track %d of %d: %s', [Progress.TrackPos + 1,
       Progress.TrackCount, Progress.TrackName])
@@ -148,6 +156,8 @@ var
   SamplePos, WarningPos: integer;
   Peak: double;
   ScoreFile: TStringStream;
+  Report: TSynthCheckReport;
+  Checked: TJSONObject;
 begin
   if FIsSound then
   begin
@@ -175,7 +185,22 @@ begin
       Options.HasBars := true;
     end;
     Options.OnProgress := @RenderProgress;
-    Render := SynthRenderScore(FScore, Options);
+    Checked := nil;
+    try
+      // The check measures the same render (one render, then a few seconds of measuring).
+      if Settings.Get('check', true) then
+      begin
+        Report := SynthCheckScore(FScore, Options, Render);
+        Checked := SynthCheckJSON(Report);
+        Checked.Add('text', SynthCheckText(Report));
+      end
+      else Render := SynthRenderScore(FScore, Options);
+    except
+      Checked.Free;
+      raise;
+    end;
+    // Info owns it from here.
+    if Checked <> nil then Info.Add('check', Checked);
     Channels := Render.Channels;
     Peak := Render.Peak;
     Info.Add('loudness_lufs', SynthNumberJSON(RoundTo(Render.Loudness, -2)));
@@ -326,6 +351,7 @@ var
   Bars: TSynthBarRange;
   Sound: TSynthSound;
   Duration, Pitch, Intensity, SeedValue, BarValue: double;
+  CheckNode: TJSONData;
 begin
   Job := nil;
   Details := nil;
@@ -338,6 +364,9 @@ begin
   begin
     if FindRequestValue(RequestObject, 'bars') <> nil then
       Exit(WebUIRefuse(400, 'bars_with_sound', 'Bars belong to a score; a' +
+        ' sound effect has none.', Status, ErrorCode, ErrorText));
+    if FindRequestValue(RequestObject, 'check') <> nil then
+      Exit(WebUIRefuse(400, 'check_with_sound', 'The check is for music; a' +
         ' sound effect has none.', Status, ErrorCode, ErrorText));
     if Node.JSONType <> jtString then
       Exit(WebUIRefuse(400, 'sound_invalid', 'The sound must be a sound''s' +
@@ -437,8 +466,14 @@ begin
           Status, ErrorCode, ErrorText));
     end;
   end;
+  CheckNode := FindRequestValue(RequestObject, 'check');
+  if (CheckNode <> nil) and (CheckNode.JSONType <> jtBoolean) then
+    Exit(WebUIRefuse(400, 'check_invalid', 'The check must be true or false,' +
+      ' not ' + WebUIJSONTypeWords(CheckNode) + '.', Status, ErrorCode,
+      ErrorText));
   Settings := TJSONObject.Create(['mode', 'score', 'title', Score.Title,
     'seed', Score.Seed]);
+  Settings.Add('check', (CheckNode = nil) or CheckNode.AsBoolean);
   if Node <> nil then
     Settings.Add('bars', IntToStr(Bars.FirstBar + 1) + '-' +
       IntToStr(Bars.EndBar));

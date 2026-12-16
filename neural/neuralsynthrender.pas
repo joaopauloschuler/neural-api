@@ -80,6 +80,8 @@ type
     TrackPos, TrackCount: integer;
     TrackName: string;
     Fraction: Double;
+    // True while SynthCheckScore measures the finished render (Fraction: of the measuring).
+    IsChecking: boolean;
   end;
 
   { Called only on the thread that called SynthRenderScore, outside any lock, between tracks
@@ -87,15 +89,23 @@ type
   // Coded by Claude (AI).
   TSynthRenderProgressEvent = function(const Progress: TSynthRenderProgress): boolean of object;
 
+  { Track TrackPos's canvas: the piece (or the bars) is Channels[FirstPos .. FirstPos + SampleCount),
+    before the master filter and the level (render.py render_music_stems' on_stem). }
+  // Coded by Claude (AI).
+  TSynthTrackStemEvent = procedure(TrackPos: integer; const Channels: TSynthChannels; FirstPos, SampleCount: Int64) of object;
+
   { HasBars: only Bars (SynthParseBarRange). ThreadCount: tracks rendered at once, each
     thread taking the next track; at most ThreadCount tracks past the last one summed are
-    held (a program needs cthreads on Unix for more than 1). }
+    held (a program needs cthreads on Unix for more than 1). OnTrackRendered: each track's sound on
+    the thread that rendered it (several at once: it must be thread-safe); OnTrackStem: then on the
+    calling thread, in score order, before the track is summed. }
   // Coded by Claude (AI).
   TSynthRenderOptions = record
     HasBars: boolean;
     Bars: TSynthBarRange;
     ThreadCount: integer;
     OnProgress: TSynthRenderProgressEvent;
+    OnTrackRendered, OnTrackStem: TSynthTrackStemEvent;
   end;
 
   // The render was cancelled (OnProgress returned False).
@@ -688,6 +698,7 @@ begin
       Lock.Release;
     end;
     Progress.TrackCount := Length(Score.Tracks);
+    Progress.IsChecking := False;
     if Progress.TrackPos < Length(Score.Tracks) then Progress.TrackName := Score.Tracks[Progress.TrackPos].Name
     else Progress.TrackName := '';
     Progress.Fraction := Done / Length(TrackFractions);
@@ -1864,6 +1875,8 @@ begin
     end;
     try
       Sound := RenderTrack(Job, TrackPos, Skipped);
+      if Assigned(Job.Options.OnTrackRendered) then
+        Job.Options.OnTrackRendered(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
       Job.Lock.Acquire;
       try
         Job.Sounds[TrackPos] := Sound;
@@ -1935,6 +1948,8 @@ begin
         end;
       until Ready;
       if Failed then Break;
+      if Assigned(Job.Options.OnTrackStem) then
+        Job.Options.OnTrackStem(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
       AddChannels(Piece, Sound);
       Sound := nil;
       AddSkipped(Skipped, Job.Skips[TrackPos]);
@@ -1989,6 +2004,9 @@ begin
       for TrackPos := 0 to High(Score.Tracks) do
       begin
         Sound := RenderTrack(Job, TrackPos, TrackSkipped);
+        if Assigned(Options.OnTrackRendered) then
+          Options.OnTrackRendered(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
+        if Assigned(Options.OnTrackStem) then Options.OnTrackStem(TrackPos, Sound, Job.Layout.Before, Job.Layout.Length);
         AddChannels(Piece, Sound);
         Sound := nil;
         AddSkipped(Skipped, TrackSkipped);

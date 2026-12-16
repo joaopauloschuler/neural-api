@@ -3103,3 +3103,68 @@ h3[tabindex="-1"]:focus {
   color: var(--bs-secondary-color);
   font-size: 0.875rem;
 }
+
+/* The check's report: one line closed; open, a finding per line with its advice under it. */
+.synth-report {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--bs-border-color);
+  border-bottom: 1px solid var(--bs-border-color);
+  font-size: 0.875rem;
+}
+
+.synth-report > summary {
+  padding: 0.5rem 0.25rem;
+  cursor: pointer;
+}
+
+.synth-report-title {
+  font-weight: 500;
+}
+
+.synth-report-list {
+  margin: 0 0 0.5rem;
+  padding-left: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.synth-report-list > li {
+  padding: 0.2rem 0.25rem 0.2rem 3.2rem;
+  text-indent: -2.95rem;
+}
+
+.synth-report-list > li > ul {
+  text-indent: 0;
+}
+
+.synth-report-level {
+  display: inline-block;
+  min-width: 2.6rem;
+  text-indent: 0;
+  margin-right: 0.35rem;
+  font-weight: 600;
+  color: var(--bs-secondary-color);
+}
+
+.synth-report-level[data-level="fix"] {
+  color: var(--bs-danger-text-emphasis);
+}
+
+.synth-report-level[data-level="note"] {
+  color: var(--bs-warning-text-emphasis);
+}
+
+.synth-report-topic {
+  font-weight: 500;
+}
+
+.synth-report-fixes {
+  margin: 0.2rem 0 0;
+  padding-left: 1rem;
+  color: var(--bs-secondary-color);
+}
+
+.synth-report code {
+  color: inherit;
+  font-size: 0.85em;
+}

@@ -25,6 +25,7 @@ The program is `bin/<cpu>-<os>/bin/Synth`.
 
 ```
 Synth render SCORE.json [--out FILE.wav] [--bars 33-48|33|SECTION] [--threads N] [--seed N]
+Synth check SCORE.json [--out FILE.wav] [--bars ...] [--threads N] [--seed N]
 Synth sound NAME [--duration SECONDS] [--pitch SEMITONES] [--intensity 0..1] [--seed N] [--out FILE.wav]
 Synth instruments [NAME]      every instrument with its settings (or one)
 Synth effects                 the track effects with their fields
@@ -41,12 +42,23 @@ Synth help
   `--threads` is how many tracks render at once (default: the number of
   processors). `--seed` replaces the score's seed (0 to 2147483647).
   Progress goes to the error output once a second.
+- `check` renders the score once and reports how it will sit under
+  narration: loudness and how steady it is, peaks, the tempo heard, the
+  loop's seam, how much of the sound is in the voice's range (300 Hz to
+  3 kHz), bass, highs, the key and each chord, whether a lift lifts and a
+  build builds, each track's share, then advice that names the score's keys
+  (for example ``lower `"arp": {"volume": -2}` (now 0)``). The verdict is
+  `fine under narration`, `fine under narration, N notes (...)` or
+  `needs work: N things to fix (...)`. The limits and sentences are the
+  original's `vidgen music check` (see "The check" below). With `--out` the
+  audio it measured is written too; with `--bars` the bars are measured as a
+  one-shot of the sections they overlap.
 - `sound` makes one sound effect, mono. Each sound has its own duration range
   (`Synth sounds` prints it); pitch is -24 to 24 semitones (default 0),
   intensity 0 to 1 (default 0.5), seed 0 to 2147483647 (default 1).
 - `template NAME` prints a template's score; with `--out` it writes it to a
-  file and refuses to overwrite one unless `--force` is given. `render` and
-  `sound` overwrite their `--out`.
+  file and refuses to overwrite one unless `--force` is given. `render`,
+  `check` and `sound` overwrite their `--out`.
 - `--templates-dir DIR` names the template folder. By default the program
   looks for `examples/Synth/templates` below the current folder, then below
   its own folder and each parent folder.
@@ -82,6 +94,7 @@ The fields of each command:
 | Command | Fields |
 | --- | --- |
 | render | score, title, file, seconds, samples, channels, sample_rate, loop, bars (null: all), seed, loudness_lufs, peak_dbfs, threads, render_seconds, warnings |
+| check | score, bars (null: all), seed, threads, file (null without `--out`), name, kind, seconds, loop, verdict, facts {lufs, short_term_p10, short_term_p95, steadiness_db, true_peak, peak_to_loudness_db, tempo_heard (null: no steady beat), seam_ratio (a loop), voice_share, voice_bar_max_db, bass_share, highs_db, highs_bar_max_db, key_heard, key_fit, in_key, in_chord_min {track, share, where, chord}, bar_voice_db [], bar_lufs [], title, key, tempo, time, bars}, findings [{topic, level (ok, note, fix), text, fixes []}], sections [{name, first_bar, bars, start, key, lufs, bright_db, first_half_lufs, second_half_lufs, brighter_db, lift_db, lift_brighter_db, build_db}], tracks [{name, instrument, all_share, voice_share, bass_share, highs_share, peak_db}], timings {render, total}, check_seconds, warnings |
 | sound | sound, file, seconds, samples, channels, sample_rate, duration, pitch, intensity, seed, peak_dbfs |
 | instruments | instruments (or instrument): name, kind, family, words, octave, can_slur, range, settings [{name, default, low, high or choices, written_as_text, words}] |
 | effects | effects: name, words, example, fields [{name, default (null: required), whole, low, high, words}] |
@@ -100,4 +113,43 @@ error output as `place: sentence`.
    setting and range.
 3. `Synth render my.json --json`; fix each `{place, sentence}` until `ok`.
 4. Read `warnings` (notes left out or outside an instrument's range).
-5. Listen; `--bars SECTION` renders one section quickly.
+5. `Synth check my.json`: change one thing the advice names, check again,
+   compare ([COOKBOOK.md](COOKBOOK.md) has a worked report).
+6. Listen; `--bars SECTION` renders one section quickly.
+
+## The check
+
+`check` is a port of `vidgen music check` (`studio/check.py` and
+`measure.py`, commit d809763): the same measures, limits and sentences. It
+costs one render: the render hands each track's sound to the check before it
+is summed (`OnTrackRendered`, `OnTrackStem` in `neural/neuralsynthrender.pas`),
+and the measures of the whole piece then run on a thread list of their own
+(`--threads` threads), with progress `checking the piece` and a cancel
+between measures. Its memory: skyline on 8 threads peaks at 1745 MB, the
+render alone at 1257 MB (Colab T4 VM, peak resident size of the program). Skyline
+(60 s, 14 tracks) on 8 threads: render 24.5 s alone, check 29.9 s in all
+(render 26.2 s); the documentary cookbook score (46 s): 9.9 s (render 6.5 s).
+
+What differs from the original:
+
+- The advice writes the score's keys as JSON, not YAML: `arp.volume: -2`
+  becomes `"arp": {"volume": -2}`, `pad: sections: {lift: {volume: 2}}`
+  becomes `"pad": {"sections": {"lift": {"volume": 2}}}`, `octave: 5`
+  becomes `"octave": 5`, `only: [lift]` becomes `"only": ["lift"]`, `key:`
+  becomes `"key"`, `progression` becomes `"progression"`, `kick.steps`
+  becomes `"kick": {"steps": ...}`, and so on for `settings`, `lowpass`,
+  `highpass`, `master`, the riser track and the volume and filter ramps.
+- A number that is infinite or not a number (the loudness of silence) is
+  `null` in `--json`, where the original writes `-Infinity` or `NaN` (not
+  JSON).
+- `--out` is the WAV of the render that was checked; in the original it is
+  a folder for the check's files.
+- A silent piece or bar range gets one finding (`silence`) and no advice;
+  the original has no case for silence.
+- The loudness line says `(Synth renders music at -28 LUFS)` where the
+  original says `(schu-video-generator plays music at -28 LUFS at volume 0)`,
+  and the steadiness advice says `Synth does not level music within a piece`
+  where the original names schu-video-generator.
+- Not ported: the narration demo (it mixes a voice recording under the music),
+  the spectrogram picture, `--compare`, and the check of an audio file.
+

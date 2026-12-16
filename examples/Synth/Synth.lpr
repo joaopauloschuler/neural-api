@@ -19,7 +19,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 // Synth: music from a JSON score file and named sound effects, as 16-bit WAV
 // files at 48 kHz, made on this computer without any model. Commands: render,
-// sound, instruments, effects, sounds, templates, template. With --json every
+// check, sound, instruments, effects, sounds, templates, template. With --json every
 // command answers one JSON object on stdout; problems come as
 // [{place, sentence}] and the exit code is not 0. README.md beside this file
 // lists the commands; SCORE-FORMAT.md is the score format, COOKBOOK.md examples.
@@ -33,7 +33,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, StrUtils, Math, fpjson,
   neuralthread, neuralsynthdsp, neuralsynththeory, neuralsynthinstruments, neuralsynthscore,
-  neuralsynthrender, neuralsynthsounds, neuralsynthcatalogue;
+  neuralsynthrender, neuralsynthsounds, neuralsynthcheck, neuralsynthcatalogue;
 
 const
   csExitProblems = 1;
@@ -41,10 +41,10 @@ const
   csMaxThreads = 1024;
   csValueFlags: array[0..8] of string = ('--out', '--bars', '--threads', '--seed', '--duration', '--pitch',
     '--intensity', '--templates', '--templates-dir');
-  csCommands: array[0..7] of string = ('render', 'sound', 'instruments', 'effects', 'sounds', 'templates',
+  csCommands: array[0..8] of string = ('render', 'check', 'sound', 'instruments', 'effects', 'sounds', 'templates',
     'template', 'help');
   // The options each command takes (csCommands' order; --json takes every command).
-  csCommandFlags: array[0..7] of string = ('--out --bars --threads --seed',
+  csCommandFlags: array[0..8] of string = ('--out --bars --threads --seed', '--out --bars --threads --seed',
     '--out --duration --pitch --intensity --seed', '', '', '', '--templates-dir', '--out --force --templates-dir', '');
 
 type
@@ -79,7 +79,11 @@ type
     // Refuses an option the command does not take.
     procedure CheckCommandFlags;
     function OnRenderProgress(const Progress: TSynthRenderProgress): boolean;
+    // The score of render and check (one file), its --seed, --bars and --threads; BarsLabel '' for the whole.
+    procedure ReadScoreOptions(const Command: string; out ScoreFile: string; out Score: TSynthScore;
+      out Options: TSynthRenderOptions; out BarsLabel: string);
     procedure RunRender;
+    procedure RunCheck;
     procedure RunSound;
     procedure RunInstruments;
     procedure RunEffects;
@@ -115,6 +119,8 @@ begin
   WriteLn('Synth: music from a JSON score file and sound effects by name, as 16-bit WAV at 48 kHz.');
   WriteLn;
   WriteLn('  Synth render SCORE.json [--out FILE.wav] [--bars 33-48|33|SECTION] [--threads N] [--seed N]');
+  WriteLn('  Synth check SCORE.json [--out FILE.wav] [--bars ...] [--threads N] [--seed N]   how the piece will sit');
+  WriteLn('                                under narration, in words and numbers, with advice (one render)');
   WriteLn('  Synth sound NAME [--duration SECONDS] [--pitch SEMITONES] [--intensity 0..1] [--seed N] [--out FILE.wav]');
   WriteLn('  Synth instruments [NAME]      every instrument with its settings (or one)');
   WriteLn('  Synth effects                 the track effects with their fields');
@@ -125,7 +131,7 @@ begin
   WriteLn('Every command takes --json: one JSON object on stdout, {"ok": true, ...} or');
   WriteLn('{"ok": false, "problems": [{"place", "sentence"}]} with exit code 1 (2: a wrong command line).');
   WriteLn('--threads: tracks rendered at once (default: this computer''s processors).');
-  WriteLn('--force: template --out overwrites a file that exists. render and sound overwrite their --out.');
+  WriteLn('--force: template --out overwrites a file that exists. render, check and sound overwrite their --out.');
   WriteLn('--templates-dir DIR: the template folder (default: examples/Synth/templates found below the current');
   WriteLn('folder or the program''s folder). The score format: examples/Synth/SCORE-FORMAT.md.');
 end;
@@ -286,7 +292,9 @@ begin
   Tick := GetTickCount64;
   if Tick < FNextProgressTick then Exit;
   FNextProgressTick := Tick + 1000;
-  if Progress.TrackPos < Progress.TrackCount then
+  if Progress.IsChecking then
+    WriteLn(StdErr, Format('checking the piece, %d%%', [Round(100 * Progress.Fraction)]))
+  else if Progress.TrackPos < Progress.TrackCount then
     WriteLn(StdErr, Format('track %d of %d (%s), %d%% of the piece', [Progress.TrackPos + 1, Progress.TrackCount,
       Progress.TrackName, Round(100 * Progress.Fraction)]))
   else
@@ -304,19 +312,11 @@ begin
   if Linear <= 0 then Result := NegInfinity else Result := 20 * Log10(Linear);
 end;
 
-procedure TSynthCommandRunner.RunRender;
-var
-  ScoreFile, OutFile, BarsLabel: string;
-  Score: TSynthScore;
-  Options: TSynthRenderOptions;
-  Render: TSynthRender;
-  StartTick: QWord;
-  RenderSeconds, Seconds: Double;
-  Warnings: TJSONArray;
-  WarningPos: integer;
+procedure TSynthCommandRunner.ReadScoreOptions(const Command: string; out ScoreFile: string; out Score: TSynthScore;
+  out Options: TSynthRenderOptions; out BarsLabel: string);
 begin
   if Length(FPositional) <> 1 then
-    raise ESynthCommandProblem.CreatePlace('command', 'render takes one score file: Synth render SCORE.json',
+    raise ESynthCommandProblem.CreatePlace('command', Command + ' takes one score file: Synth ' + Command + ' SCORE.json',
       csExitCommandLine);
   ScoreFile := FPositional[0];
   Options := SynthDefaultRenderOptions;
@@ -334,10 +334,24 @@ begin
     Options.HasBars := True;
     BarsLabel := IntToStr(Options.Bars.FirstBar + 1) + '-' + IntToStr(Options.Bars.EndBar);
   end;
+  Options.OnProgress := @OnRenderProgress;
+end;
+
+procedure TSynthCommandRunner.RunRender;
+var
+  ScoreFile, OutFile, BarsLabel: string;
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  StartTick: QWord;
+  RenderSeconds, Seconds: Double;
+  Warnings: TJSONArray;
+  WarningPos: integer;
+begin
+  ReadScoreOptions('render', ScoreFile, Score, Options, BarsLabel);
   if HasValue('--out') then OutFile := ValueOf('--out')
   else if BarsLabel <> '' then OutFile := ChangeFileExt(ExtractFileName(ScoreFile), '') + '-bars' + BarsLabel + '.wav'
   else OutFile := ChangeFileExt(ExtractFileName(ScoreFile), '') + '.wav';
-  Options.OnProgress := @OnRenderProgress;
   StartTick := GetTickCount64;
   try
     Render := SynthRenderScore(Score, Options);
@@ -369,6 +383,48 @@ begin
     DecibelText(Render.Loudness), DecibelText(DecibelsOf(Render.Peak)),
     FormatFloat('0.0', RenderSeconds, SynthFormatSettings), Options.ThreadCount]));
   for WarningPos := 0 to High(Render.Warnings) do Say('Warning: ' + Render.Warnings[WarningPos]);
+end;
+
+procedure TSynthCommandRunner.RunCheck;
+var
+  ScoreFile, BarsLabel: string;
+  Score: TSynthScore;
+  Options: TSynthRenderOptions;
+  Render: TSynthRender;
+  Report: TSynthCheckReport;
+  Reported: TJSONObject;
+  Warnings: TJSONArray;
+  MemberPos, WarningPos: integer;
+begin
+  ReadScoreOptions('check', ScoreFile, Score, Options, BarsLabel);
+  try
+    Report := SynthCheckScore(Score, Options, Render);
+  except
+    on E: ESynthRenderRefused do raise ESynthCommandProblem.CreatePlace('score', E.Message);
+  end;
+  if HasValue('--out') then SynthWriteRenderWav(ValueOf('--out'), Render);
+  FAnswer.Add('score', ScoreFile);
+  if BarsLabel <> '' then FAnswer.Add('bars', BarsLabel) else FAnswer.Add('bars', TJSONNull.Create);
+  FAnswer.Add('seed', Score.Seed);
+  FAnswer.Add('threads', Options.ThreadCount);
+  if HasValue('--out') then FAnswer.Add('file', ValueOf('--out')) else FAnswer.Add('file', TJSONNull.Create);
+  Reported := SynthCheckJSON(Report);
+  try
+    for MemberPos := 0 to Reported.Count - 1 do
+      FAnswer.Add(Reported.Names[MemberPos], Reported.Items[MemberPos].Clone);
+  finally
+    Reported.Free;
+  end;
+  FAnswer.Add('check_seconds', SynthRoundedJSON(Report.TotalSeconds, 2));
+  Warnings := TJSONArray.Create;
+  for WarningPos := 0 to High(Render.Warnings) do Warnings.Add(Render.Warnings[WarningPos]);
+  FAnswer.Add('warnings', Warnings);
+  Say(SynthCheckText(Report));
+  Say('');
+  for WarningPos := 0 to High(Render.Warnings) do Say('Warning: ' + Render.Warnings[WarningPos]);
+  if HasValue('--out') then Say('Wrote ' + ValueOf('--out') + ' (the audio the check measured).');
+  Say(Format('Checked in %s s (one render, %s s) on %d threads.', [FormatFloat('0.0', Report.TotalSeconds,
+    SynthFormatSettings), FormatFloat('0.0', Report.RenderSeconds, SynthFormatSettings), Options.ThreadCount]));
 end;
 
 procedure TSynthCommandRunner.RunSound;
@@ -577,6 +633,7 @@ begin
         if FIsJson then FAnswer.Add('commands', StringsOf(csCommands)) else PrintUsage;
       end
       else if FCommand = 'render' then RunRender
+      else if FCommand = 'check' then RunCheck
       else if FCommand = 'sound' then RunSound
       else if FCommand = 'instruments' then RunInstruments
       else if FCommand = 'effects' then RunEffects

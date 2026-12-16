@@ -22,7 +22,7 @@ interface
 
 uses
   Classes, SysUtils, Math, fpcunit, testregistry, fpjson, jsonparser,
-  neuralsynthdsp, neuralsynthscore, neuralsyntheffects, neuralsynthrender, SynthMeasures;
+  neuralsynthdsp, neuralsynthscore, neuralsyntheffects, neuralsynthrender, neuralsynthcheck, SynthMeasures;
 
 type
   TTestNeuralSynthRender = class(TTestCase)
@@ -162,69 +162,6 @@ begin
       for SamplePos := 0 to High(A[ChannelPos]) do
         if A[ChannelPos][SamplePos] <> B[ChannelPos][SamplePos] then Exit(False);
   end;
-end;
-
-// The value at Fraction (0 to 1) of X sorted, interpolated as numpy.percentile; X is reordered.
-function Quantile(var X: TSynthSignal; Fraction: Double): Double;
-
-  function Select(Rank: integer): Double;
-  var
-    LowPos, HighPos, Left, Right: integer;
-    Pivot, Swap: Double;
-  begin
-    LowPos := 0;
-    HighPos := Length(X) - 1;
-    while LowPos < HighPos do
-    begin
-      Pivot := X[(LowPos + HighPos) div 2];
-      Left := LowPos;
-      Right := HighPos;
-      while Left <= Right do
-      begin
-        while X[Left] < Pivot do Inc(Left);
-        while X[Right] > Pivot do Dec(Right);
-        if Left <= Right then
-        begin
-          Swap := X[Left];
-          X[Left] := X[Right];
-          X[Right] := Swap;
-          Inc(Left);
-          Dec(Right);
-        end;
-      end;
-      if Rank <= Right then HighPos := Right
-      else if Rank >= Left then LowPos := Left
-      else Exit(X[Rank]);
-    end;
-    Result := X[Rank];
-  end;
-
-var
-  Position: Double;
-  Below: integer;
-  BelowValue: Double;
-begin
-  Position := Fraction * (Length(X) - 1);
-  Below := Floor(Position);
-  BelowValue := Select(Below);
-  if Below + 1 > High(X) then Exit(BelowValue);
-  Result := BelowValue + (Select(Below + 1) - BelowValue) * (Position - Below);
-end;
-
-// check.py _seam: the step across the loop's end over the 99.9th-percentile step (under 1: no click).
-function SeamRatio(const Channels: TSynthChannels): Double;
-var
-  Steps: TSynthSignal;
-  SamplePos, SampleCount: integer;
-  Jump: Double;
-begin
-  SampleCount := Length(Channels[0]);
-  SetLength(Steps, SampleCount - 1);
-  for SamplePos := 0 to SampleCount - 2 do
-    Steps[SamplePos] := Max(Abs(Channels[0][SamplePos + 1] - Channels[0][SamplePos]),
-      Abs(Channels[1][SamplePos + 1] - Channels[1][SamplePos]));
-  Jump := Max(Abs(Channels[0][0] - Channels[0][SampleCount - 1]), Abs(Channels[1][0] - Channels[1][SampleCount - 1]));
-  Result := Jump / Max(Quantile(Steps, 0.999), 1e-12);
 end;
 
 function FileBytes(const FileName: string): Int64;
@@ -770,7 +707,7 @@ begin
       PeakDb := 20 * Log10(Threads[PiecePos].Peak);
       OriginalDb := 20 * Log10(Piece.Floats['peak']);
       LengthError := (Length(Render.Channels[0]) - Piece.Integers['samples']) / csSynthRate;
-      if Piece.Booleans['loop'] then Seam := SeamRatio(Render.Channels) else Seam := 0;
+      if Piece.Booleans['loop'] then Seam := SynthSeamRatio(Render.Channels) else Seam := 0;
       WriteLn(Format('  %s: %.2f s (%.3f s from the original); loudness %.4f; peak %.2f dB (original %.2f); warnings %d; seam %.3f',
         [Piece.Strings['file'], Length(Render.Channels[0]) / csSynthRate, LengthError, Render.Loudness, PeakDb, OriginalDb,
         Length(Render.Warnings), Seam]));

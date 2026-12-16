@@ -5854,11 +5854,33 @@ function RunWebUISelfTest(): integer;
         (Output.Find('checkpoint') = nil),
         'synth: a tiny score renders to a stereo WAV of kind synth with its' +
         ' score beside it and no model named');
+      Check((Info <> nil) and (Info.Find('check') is TJSONObject) and
+        (Pos('needs work', Info.Objects['check'].Get('verdict', '')) = 1) and
+        (Info.Objects['check'].Arrays['findings'].Count > 0) and
+        (Pos('verdict:', Info.Objects['check'].Get('text', '')) > 0) and
+        (Output.Objects['settings'].Get('check', false)),
+        'synth: by default the score is checked: info.check holds the verdict' +
+        ' (the tiny score''s bass is boomy), the findings and the text');
       if (Output <> nil) and (Output.Get('score_url', '') <> '') then
       begin
         Body := Server.Call('GET', Output.Get('score_url', ''), '');
         Check(Body = csTinyScore, 'synth: the score_url serves the score text');
       end;
+      ErrorCodes := Server.Refusal('/api/synth', '{"sound": "chime", "check":' +
+        ' true}') + ', ' + Server.Refusal('/api/synth', '{"score": ' +
+        csTinyScore + ', "check": "yes"}');
+      Check(ErrorCodes = '400 check_with_sound, 400 check_invalid', 'synth:' +
+        ' refuses the check with a sound and a check that is not true or' +
+        ' false: ' + ErrorCodes);
+      JobId := Server.Submit('/api/synth', '{"score": ' + csTinyScore +
+        ', "check": false}');
+      IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 120000);
+      Output := Server.OutputOfJob();
+      Check(IsDone and (Output <> nil) and
+        (Output.Objects['info'].Find('check') = nil) and
+        (Output.Objects['info'].Find('warnings') <> nil) and
+        not Output.Objects['settings'].Get('check', true),
+        'synth: "check": false renders without the report');
       JobId := Server.Submit('/api/synth', '{"sound": "chime", "pitch": 2,' +
         ' "intensity": 0.7, "seed": 4}');
       IsDone := (JobId > 0) and Server.WaitJob(JobId, 'done', 60000);

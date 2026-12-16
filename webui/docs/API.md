@@ -2550,13 +2550,16 @@ no template folder, 404 `template_not_found` says where the server looked.
 
 ### `POST /api/synth`
 
-A score: `{"score": "<the score's JSON text>", "bars": "9-16", "seed": 7}`;
-only `score` is required. `score` is the score's JSON text in a string, or
+A score: `{"score": "<the score's JSON text>", "bars": "9-16", "seed": 7,
+"check": true}`; only `score` is required. `score` is the score's JSON text in a string, or
 the score itself as a JSON object (`{"score": {"key": "A minor", ...}}`; it
 is written out as JSON text, which is what `score_url` keeps). `bars` (a
 string `FIRST-LAST`, one bar, or a section's name, or a whole number from 1
 to the score's bars) renders part of the score; `seed` (a whole number from
-0 to 2147483647) replaces the score's own.
+0 to 2147483647) replaces the score's own. `check` (true or false, default
+true) measures the render it makes and adds the report of how the piece sits
+under narration to `info.check` (below); it costs no second render, only a few
+seconds of measuring (skyline, 60 s on 8 threads: 26.2 s render, 3.7 s more).
 
 A sound effect: `{"sound": "chime", "duration": 1.2, "pitch": 2,
 "intensity": 0.7, "seed": 4}`; only `sound` is required. The ranges are the
@@ -2578,6 +2581,8 @@ everything:
 | 400 `score_invalid` | `score` is neither a string nor an object |
 | 400 `score_and_sound` | both `score` and `sound` were sent |
 | 400 `bars_with_sound` | `bars` was sent with `sound` |
+| 400 `check_with_sound` | `check` was sent with `sound` |
+| 400 `check_invalid` | `check` is not true or false |
 | 400 `bars_invalid`, 400 `bars_out_of_range` | `bars` is neither a string nor a number, or a number that is not a whole number from 1 to the score's bars (`1.5`, `1e300`) |
 | 400 `score_problems` | the reader refused the score, the score is longer than the renderer plays (`SynthRenderLimitProblem`), or `bars` is not in the score; `error.problems` lists `{"place", "sentence"}`, every problem at once |
 | 400 `sound_invalid`, 400 `sound_unknown` | `sound` is not a string, or not a sound's name (the sentence names the nearest) |
@@ -2595,15 +2600,26 @@ Otherwise it submits a compute job of kind `synth` (`TWebUISynthJob`, a
 `TWebUIOutputJob` with no model), titled `Synth · <title>` or `Sound · <name>`,
 and answers `{"now_ms", "job"}`. A score renders with
 `NeuralDefaultThreadCount` threads (tracks at once); progress has one step
-per track, detail `Track 3 of 7: bass`, then `Finishing the piece` and
-`Writing the WAV`; Stop ends the render between or inside tracks. `result`
+per track, detail `Track 3 of 7: bass`, then `Finishing the piece`, with
+`check` then `Checking the piece` (the measuring after the render), and
+`Writing the WAV`; Stop ends the render between or inside tracks, and the
+check between its measures (each takes at most a few seconds). `result`
 holds `stage` (`generating`) and at the end `output`: a WAV (stereo for a
 score, mono for a sound, 48 kHz, 16-bit). `settings`: `mode` (`score` or
-`sound`); a score's `title`, `seed` and `bars` (`FIRST-LAST`, only when sent),
+`sound`); a score's `title`, `seed`, `check` and `bars` (`FIRST-LAST`, only when sent),
 or a sound's `sound`, `duration`, `pitch`, `intensity`, `seed`. `info`:
 `duration_seconds`, `sample_rate`, `channels`, `peak_dbfs`; a score's also
 `loudness_lufs` (-28: the piece is set to it) and `warnings` (sentences:
-notes left out, notes outside an instrument's range). A score's text is kept
+notes left out, notes outside an instrument's range), and with `check` the
+report `check`: the report object (`SynthCheckJSON`; the same members as the
+report in `Synth check --json`, without that answer's `command`, `score`,
+`bars`, `seed`, `threads` and `file`): `name`, `kind`, `seconds`, `loop`,
+`verdict`, `facts`, `findings` [{`topic`, `level` (`ok`, `note`, `fix`),
+`text`, `fixes` []}], `sections`, `tracks`, `timings`; plus `text`, the
+report in plain words as the program prints it. A silent piece or bar range
+has one finding (`silence`, a fix), no advice, and null for the numbers.
+The verdict is `fine under narration`, `fine under narration, N notes (...)`
+or `needs work: N things to fix (...)`. A score's text is kept
 as the companion `score` (`score_url`). Failures: "This computer ran out of
 memory while making the music. Render fewer bars or fewer tracks.", "The
 music was not made (<reason>). Change the score and press Render again.",

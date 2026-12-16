@@ -26,6 +26,7 @@
   var barsField = byId('synth-bars-field');
   var barsBox = byId('synth-bars');
   var seedBox = byId('synth-seed');
+  var checkBox = byId('synth-check');
   var reuseButton = byId('synth-reuse');
   var catalogueProblem = byId('synth-catalogue-problem');
   var catalogueProblemText = byId('synth-catalogue-problem-text');
@@ -128,6 +129,7 @@
       isTemplateText: boxTemplate() !== '',
       bars: barsBox.value.trim(),
       seed: seedBox.value.trim(),
+      check: checkBox.checked,
       sound: soundSelect.value || (pendingSound && pendingSound.sound) || ''
     };
     SLIDERS.forEach(function (name) {
@@ -153,6 +155,9 @@
     }
     if (typeof values.seed === 'string' || typeof values.seed === 'number') {
       seedBox.value = String(values.seed);
+    }
+    if (typeof values.check === 'boolean') {
+      checkBox.checked = values.check;
     }
     if (typeof values.sound === 'string' && values.sound !== '') {
       pendingSound = values;
@@ -203,7 +208,7 @@
     if (values.mode === 'sound') {
       body = { sound: values.sound, duration: values.duration, pitch: values.pitch, intensity: values.intensity };
     } else {
-      body = { score: values.score };
+      body = { score: values.score, check: values.check };
       if (values.bars !== '') {
         body.bars = values.bars;
       }
@@ -253,8 +258,60 @@
       warnings.appendChild(item);
     });
     warnings.hidden = !info.warnings || info.warnings.length === 0;
+    renderReport(info.check);
     webui.setTextIfChanged(reuseButton.querySelector('[data-field="label"]'),
       isSoundOutput(output) ? 'Use these settings' : 'Edit this score');
+  }
+
+  var LEVEL_WORDS = { ok: 'OK', note: 'Note', fix: 'Fix' };
+
+  // Sentence into Parent, its `quoted` parts (the score's keys and values) as code.
+  function appendSentence(parent, sentence) {
+    String(sentence).split('`').forEach(function (part, index) {
+      if (index % 2 === 1) {
+        var code = document.createElement('code');
+        code.textContent = part;
+        parent.appendChild(code);
+      } else if (part !== '') {
+        parent.appendChild(document.createTextNode(part));
+      }
+    });
+  }
+
+  // The check's verdict on the closed line; open, each finding and the advice under it.
+  function renderReport(check) {
+    var box = byId('synth-report');
+    var list = byId('synth-report-list');
+    list.textContent = '';
+    box.hidden = !check || !Array.isArray(check.findings);
+    if (box.hidden) {
+      return;
+    }
+    webui.setTextIfChanged(byId('synth-report-verdict'), check.verdict || '');
+    check.findings.forEach(function (finding) {
+      var item = document.createElement('li');
+      var level = document.createElement('span');
+      level.className = 'synth-report-level';
+      level.dataset.level = finding.level;
+      level.textContent = LEVEL_WORDS[finding.level] || finding.level;
+      var topic = document.createElement('span');
+      topic.className = 'synth-report-topic';
+      topic.textContent = finding.topic;
+      item.appendChild(level);
+      item.appendChild(topic);
+      appendSentence(item, ': ' + finding.text);
+      if (finding.fixes && finding.fixes.length > 0) {
+        var fixes = document.createElement('ul');
+        fixes.className = 'synth-report-fixes';
+        finding.fixes.forEach(function (fix) {
+          var line = document.createElement('li');
+          appendSentence(line, fix);
+          fixes.appendChild(line);
+        });
+        item.appendChild(fixes);
+      }
+      list.appendChild(item);
+    });
   }
 
   function renderItem(output) {
@@ -288,7 +345,7 @@
       return response.text();
     }).then(function (text) {
       taskScreen.reuseSettings({ settings: { mode: 'score', score: text, bars: settings.bars || '',
-        seed: settings.seed } });
+        seed: settings.seed, check: settings.check !== false } });
     }, function (error) {
       taskScreen.showError('The score was not opened.', error.message);
     });

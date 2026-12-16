@@ -25,7 +25,7 @@ uses
   TestNeuralSWA, TestNeuralFusedSDPA, TestNeuralABFun, TestNeuralReduction,
   TestNeuralBytePrediction, TestNeuralG2P, TestNeuralPlainOps,
   TestNeuralDecision, TestNeuralAnyJev, TestNeuralDecisionHeads,
-  TestNeuralGaussianSplat, TestNeuralMesh, TestNeuralSynthDsp, TestNeuralSynthScore, TestNeuralSynthInstruments, TestNeuralSynthRender, TestNeuralSynthSounds{$IFDEF OpenCL}, neuralopencl{$ENDIF};
+  TestNeuralGaussianSplat, TestNeuralMesh, TestNeuralSynthDsp, TestNeuralSynthScore, TestNeuralSynthInstruments, TestNeuralSynthRender, TestNeuralSynthSounds, TestNeuralSynthCheck{$IFDEF OpenCL}, neuralopencl{$ENDIF};
 
 type
   TMyTestRunner = class(TTestRunner)

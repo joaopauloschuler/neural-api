@@ -35,7 +35,7 @@ interface
 
 uses
   Classes, SysUtils, Math, fpjson,
-  neuralsynththeory, neuralsynthinstruments, neuralsynthscore, neuralsynthevents, neuralsynthsounds;
+  neuralsynththeory, neuralsynthinstruments, neuralsynthscore, neuralsynthevents, neuralsynthsounds, neuralsynthcheck;
 
 const
   // The template folder below the repository folder.
@@ -85,10 +85,15 @@ function SynthProblemJSON(const Place, Sentence: string): TJSONObject;
 function SynthSoundProblem(const Name: string; Duration, Pitch, Intensity: Double; Seed: Int64;
   out Place, Sentence: string): boolean;
 function SynthNumberJSON(Value: Double): TJSONData;
+// Value rounded to Digits decimals as Python's round() (null for -inf, inf and nan).
+function SynthRoundedJSON(Value: Double; Digits: integer): TJSONData;
 // The words of a setting's default: its choice name, else the number.
 function SynthSettingDefaultText(const Setting: TSynthSetting): string;
 // One line per setting: "  name: default D, LOW to HIGH; words" (choices: "one of a, b").
 function SynthSettingLines(Instrument: TSynthInstrument): TStringArray;
+// The check report as check.py's check_dict: name, kind, seconds, loop, verdict, facts, findings
+// (topic, level, text, fixes), sections, tracks, timings; numbers rounded as the original's.
+function SynthCheckJSON(const Report: TSynthCheckReport): TJSONObject;
 
 implementation
 
@@ -449,6 +454,124 @@ begin
     Sentence := Problems.Problems[ProblemPos];
     if Copy(Sentence, 1, Length(Place) + 2) = Place + ': ' then Delete(Sentence, 1, Length(Place) + 2);
     Result.Add(SynthProblemJSON(Place, Sentence));
+  end;
+end;
+
+function SynthRoundedJSON(Value: Double; Digits: integer): TJSONData;
+begin
+  if IsNan(Value) or IsInfinite(Value) then Exit(TJSONNull.Create);
+  // Through the decimal text: the nearest Double to it, as Python's round gives (RoundTo may not).
+  Result := SynthNumberJSON(StrToFloat(FloatToStrF(Value, ffFixed, 18, Digits, SynthFormatSettings),
+    SynthFormatSettings));
+end;
+
+function SynthCheckJSON(const Report: TSynthCheckReport): TJSONObject;
+var
+  Facts, Item, Chord, Timings: TJSONObject;
+  Items, Fixes, Values: TJSONArray;
+  ItemPos, FixPos: integer;
+begin
+  Result := TJSONObject.Create;
+  try
+    Result.Add('name', Report.Name);
+    Result.Add('kind', 'score');
+    Result.Add('seconds', SynthRoundedJSON(Report.Seconds, 3));
+    Result.Add('loop', Report.Loop);
+    Result.Add('verdict', SynthCheckVerdict(Report));
+    Facts := TJSONObject.Create;
+    Result.Add('facts', Facts);
+    with Report.Facts do
+    begin
+      Facts.Add('lufs', SynthRoundedJSON(Lufs, 2));
+      Facts.Add('short_term_p10', SynthRoundedJSON(ShortTermP10, 2));
+      Facts.Add('short_term_p95', SynthRoundedJSON(ShortTermP95, 2));
+      Facts.Add('steadiness_db', SynthRoundedJSON(SteadinessDb, 2));
+      Facts.Add('true_peak', SynthRoundedJSON(TruePeak, 2));
+      Facts.Add('peak_to_loudness_db', SynthRoundedJSON(PeakToLoudnessDb, 2));
+      if HasTempoHeard then Facts.Add('tempo_heard', SynthRoundedJSON(TempoHeard, 2)) else Facts.Add('tempo_heard', TJSONNull.Create);
+      if HasSeamRatio then Facts.Add('seam_ratio', SynthRoundedJSON(SeamRatio, 3));
+      Facts.Add('voice_share', SynthRoundedJSON(VoiceShare, 3));
+      Facts.Add('voice_bar_max_db', SynthRoundedJSON(VoiceBarMaxDb, 2));
+      Facts.Add('bass_share', SynthRoundedJSON(BassShare, 3));
+      Facts.Add('highs_db', SynthRoundedJSON(HighsDb, 2));
+      Facts.Add('highs_bar_max_db', SynthRoundedJSON(HighsBarMaxDb, 2));
+      Facts.Add('key_heard', KeyHeard);
+      Facts.Add('key_fit', SynthRoundedJSON(KeyFit, 3));
+      Facts.Add('in_key', SynthRoundedJSON(InKey, 3));
+      if HasInChordMin then
+      begin
+        Chord := TJSONObject.Create(['track', InChordTrack]);
+        Chord.Add('share', SynthRoundedJSON(InChordShare, 3));
+        Chord.Add('where', InChordWhere);
+        Chord.Add('chord', InChordChord);
+        Facts.Add('in_chord_min', Chord);
+      end;
+      Values := TJSONArray.Create;
+      for ItemPos := 0 to High(BarVoiceDb) do Values.Add(SynthRoundedJSON(BarVoiceDb[ItemPos], 2));
+      Facts.Add('bar_voice_db', Values);
+      Values := TJSONArray.Create;
+      for ItemPos := 0 to High(BarLufs) do Values.Add(SynthRoundedJSON(BarLufs[ItemPos], 2));
+      Facts.Add('bar_lufs', Values);
+      Facts.Add('title', Title);
+      Facts.Add('key', KeyName);
+      Facts.Add('tempo', SynthNumberJSON(Tempo));
+      Facts.Add('time', TimeText);
+      Facts.Add('bars', Bars);
+    end;
+    Items := TJSONArray.Create;
+    Result.Add('findings', Items);
+    for ItemPos := 0 to High(Report.Findings) do
+    begin
+      Fixes := TJSONArray.Create;
+      for FixPos := 0 to High(Report.Findings[ItemPos].Fixes) do Fixes.Add(Report.Findings[ItemPos].Fixes[FixPos]);
+      Items.Add(TJSONObject.Create(['topic', Report.Findings[ItemPos].Topic,
+        'level', csSynthCheckLevelNames[Report.Findings[ItemPos].Level], 'text', Report.Findings[ItemPos].Text,
+        'fixes', Fixes]));
+    end;
+    Items := TJSONArray.Create;
+    Result.Add('sections', Items);
+    for ItemPos := 0 to High(Report.Sections) do
+      with Report.Sections[ItemPos] do
+      begin
+        Item := TJSONObject.Create(['name', Name, 'first_bar', FirstBar, 'bars', Bars]);
+        Item.Add('start', SynthRoundedJSON(Start, 3));
+        Item.Add('key', KeyName);
+        Item.Add('lufs', SynthRoundedJSON(Lufs, 2));
+        Item.Add('bright_db', SynthRoundedJSON(BrightDb, 2));
+        if HasHalves then
+        begin
+          Item.Add('first_half_lufs', SynthRoundedJSON(FirstHalfLufs, 2));
+          Item.Add('second_half_lufs', SynthRoundedJSON(SecondHalfLufs, 2));
+          Item.Add('brighter_db', SynthRoundedJSON(BrighterDb, 2));
+        end;
+        if HasLift then
+        begin
+          Item.Add('lift_db', SynthRoundedJSON(LiftDb, 2));
+          Item.Add('lift_brighter_db', SynthRoundedJSON(LiftBrighterDb, 2));
+        end;
+        if HasBuild then Item.Add('build_db', SynthRoundedJSON(BuildDb, 2));
+        Items.Add(Item);
+      end;
+    Items := TJSONArray.Create;
+    Result.Add('tracks', Items);
+    for ItemPos := 0 to High(Report.Tracks) do
+      with Report.Tracks[ItemPos] do
+      begin
+        Item := TJSONObject.Create(['name', Name, 'instrument', InstrumentName]);
+        Item.Add('all_share', SynthRoundedJSON(AllShare, 3));
+        Item.Add('voice_share', SynthRoundedJSON(VoiceShare, 3));
+        Item.Add('bass_share', SynthRoundedJSON(BassShare, 3));
+        Item.Add('highs_share', SynthRoundedJSON(HighsShare, 3));
+        Item.Add('peak_db', SynthRoundedJSON(PeakDb, 2));
+        Items.Add(Item);
+      end;
+    Timings := TJSONObject.Create;
+    Timings.Add('render', SynthRoundedJSON(Report.RenderSeconds, 2));
+    Timings.Add('total', SynthRoundedJSON(Report.TotalSeconds, 2));
+    Result.Add('timings', Timings);
+  except
+    Result.Free;
+    raise;
   end;
 end;
 

@@ -523,15 +523,22 @@ client does not parse it. A refused score lists `error.details.problems` as
 error area shows the server's sentence; the next Render empties the list. The
 sound mode shows the sound's description and use, and three sliders whose
 ranges and defaults are the sound's `settings` (choosing another sound
-resets them). Advanced holds Bars (score mode only: "9-16", "9" or a
+resets them). Under the score box (score mode), the tick box "Check how it
+sits under a voice" (ticked by default; the form keeps it) sends `check`.
+Advanced holds Bars (score mode only: "9-16", "9" or a
 section's name; empty: all) and Seed (empty: the score's own seed, or the
 sound's default). Render is disabled with its reason while the score box is
 empty, the sound list is loading, or the seed is not a whole number in
 range. The progress text is the job's `detail` ("Track 3 of 7: bass",
-"Finishing the piece", "Writing the WAV"). The result shows the name, the
-mode, the length and the seed, the render's warnings as a list, Save, Save
+"Finishing the piece", "Checking the piece", "Writing the WAV"). The result shows the name, the
+mode, the length and the seed, the render's warnings as a list, the check's
+report when `info.check` is there (a `details` block closed by default: its
+line is "Under a voice: <verdict>"; open, one line per finding, its level
+"OK", "Note" or "Fix", its topic and sentence, and the advice under a finding
+as a small list; the parts of a sentence in backticks are shown as `code`;
+every text goes in by `textContent`), Save, Save
 as MP3, "Edit this score" (the score's text from `score_url`, fetched as text,
-back in the box with its bars and seed) or "Use these settings" for a sound,
+back in the box with its bars, seed and tick box) or "Use these settings" for a sound,
 and Delete. A row shows the title (or sound name), "Music", "Music · bars
 9-16" or "Sound effect", and the length; the saved file is
 `synth-<id>.wav` or `sound-<id>.wav`.

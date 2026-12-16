@@ -10,7 +10,7 @@ Made by two tools (Python, numpy and PyYAML: the original's own needs):
 ```
 python3 -I tools/synth_score_to_json.py --all   # scores/  (convert + check)
 python3 -I tools/synth_fixture.py               # dsp.json, parsed/, instruments-table.json, sounds.json, instruments.json,
-                                                # effects.json, render.json (--only effects,render: just those)
+                                                # effects.json, render.json, check.json (--only effects,render: just those)
 ```
 
 `synth_score_to_json.py SCORE.yaml [-o SCORE.json] [--check]` converts one
@@ -29,11 +29,12 @@ score file. Both tools take `--source`; `synth_fixture.py` takes `--out`.
 | `sounds.json` | the 41 built-in sound effects (name, description, use, duration and its range; pitch and intensity settings), 3 renders each, as measures | the table **equal**; per sound `compare`: `exact` or `range` |
 | `instruments.json` | the 44 instruments, one note or hit each, as measures | per instrument `compare`: `exact` or `range` |
 | `effects.json` | the track effects' processing (`effects.py`) on formula inputs: curves, smooth, swept filter, echo, widen, duck dip, gate window | **within a tolerance**: each block names its own (`compare`) |
+| `check.json` | `vidgen music check`'s report (`check_dict` unrounded, plus the printed text) of the two scores of render.json and of bars 2-3 of render_check, and of 3 pieces' bars (horizon 5-20, breakthrough 1-8, bright 1-8) over 6 draws each (seed + k, every random draw shifted by k: the drums' noise does not follow the score's seed): facts, sections, tracks, findings (topic, level), every key's fit | the two scores and the bar range **within 1e-5 dB and 1e-8 of a share**, verdict, findings, advice and text equal after the declared rewordings (YAML to JSON, the program's name); the pieces within the seeds' range widened, the same findings: `tests/TestNeuralSynthCheck.pas` |
 | `render.json` | a one-shot and a loop of deterministic instruments rendered whole (measures, every 401st sample, dense windows); the 17 templates and 3 examples' length, loudness, peak, warnings | see "render.json" below |
 
-Total size: 2.05 MB. By part: scores 0.31 MB (indented, for reading), parsed
+Total size: 2.07 MB in this folder, and the templates 0.09 MB. By part: scores 0.31 MB (indented, for reading), parsed
 0.95 MB (the 10 orchestral scores 0.51 MB), dsp 0.27 MB, sounds 0.17 MB,
-instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB.
+instruments and table 0.10 MB, effects 0.14 MB, render 0.09 MB, check 0.09 MB.
 
 ## The JSON score format
 

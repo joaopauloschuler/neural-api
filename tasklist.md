@@ -7686,11 +7686,27 @@ agent, then the read-only review. They run after V1-V5 above.
       For S8: the program's `--json` answer and the route's job `info` are where the check report goes (`warnings`
       is already there); `SynthRenderTrackStem` gives the stems; `neuralsynthcatalogue.pas` is the place for the report's
       JSON; the screen shows `info.warnings` as a list under the player and can show the report the same way.
-- [ ] S8. The check report in words, for agents that cannot listen
+- [x] S8. The check report in words, for agents that cannot listen
       (`studio/check.py`, `measure.py`): loudness, voice-band share,
       per-track shares, build and lift, seam, advice; in the
       command-line program and the route. Two agents if S7 shows it is
       too large for one.
+      Done (one agent): `neural/neuralsynthcheck.pas` (`SynthCheckScore`, report as data; one render: the render's new
+      `OnTrackRendered`/`OnTrackStem` hooks hand each track over, the whole-piece measures run on a thread list of their own, created per check, with progress
+      "Checking the piece" and cancel between measures; a silent piece or bar range gets one finding, no advice),
+      `SynthCheckJSON` in `neuralsynthcatalogue.pas`, `SynthKWeightedPower`/`SynthGatedLoudness`/`SynthTruePeak`/
+      `SynthQuantile` in `neuralsynthdsp.pas`, `SynthSeamRatio` (the render test uses it; its copy is gone). `Synth check
+      SCORE.json [--out --bars --threads --seed --json]`; `POST /api/synth` `check` (default true) puts the report in
+      `info.check`; the Synth screen has a tick box (ticked) and a closed report block. Advice keys written as JSON, the
+      program named Synth (listed in examples/Synth/README.md "The check"); the narration demo, spectrogram, `--compare`
+      and the audio-file check are not ported. Skyline 60 s on 8 threads: render alone 24.5 s, check 29.9 s (render
+      26.2 s). `tests/TestNeuralSynthCheck.pas` (17 tests, 77 s on Colab T4 8 threads): render_check and loop_check
+      within 1.5e-7 dB of the original, text equal after the rewordings; 3 pieces within the original's range.
+      Review round: breakthrough's kick highs share (17.5 % here, 8.0-8.4 % in the fixture's 3 seeds) is the drums'
+      own random noise, measured: the score's seed does not reach the drums' noise, so those 3 seeds were one draw;
+      over 6 draws with every random draw shifted (`SeedShift`) the original's kick ranges 5.9-15.7 % and its
+      absolute 5-20 kHz power -82.2 to -76.9 dB under the mix (ours -77.0). The fixture now uses those 6 draws; the
+      special 0.15 margin is gone (the shares' 0.06 applies). Bars 2-3 of render_check are compared exactly.
 
 ## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
 

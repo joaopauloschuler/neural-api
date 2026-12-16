@@ -159,6 +159,15 @@ function SynthLoudness(var Fft: TSynthFFT; const X: TSynthSignal): Double; overl
 // BS.1770 gated integrated loudness in LUFS (NegInfinity under 400 ms or silent);
 // Folded: the K-weighting by SynthFilterFoldedInPlace (its response is far under 2 s).
 function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean = False): Double;
+{ Per sample, the K-weighted power of Channels summed over them (loudness.kweighted_power): the
+  filter circular over the whole length, folded (its response is far under 2 s). }
+function SynthKWeightedPower(var Fft: TSynthFFT; const Channels: TSynthChannels): TSynthSignal;
+// The gated integrated loudness (LUFS) of Power[FirstPos..EndPos) (K-weighted, 100 ms steps from FirstPos).
+function SynthGatedLoudness(const Power: TSynthSignal; FirstPos, EndPos: integer): Double;
+// The highest absolute value of Channels upsampled 4x (loudness.peak_envelope's maximum), linear.
+function SynthTruePeak(const Channels: TSynthChannels): Double;
+// The value at Fraction (0 to 1) of X sorted, interpolated as numpy.percentile; X is reordered.
+function SynthQuantile(var X: TSynthSignal; Fraction: Double): Double;
 
 { A sound's finishing step: highpass 25 Hz, fades, mean removed under a Hann, gain
   to csSynthSoundLufs plus intensity, peak ceiling; Single-rounded. Silence is kept. }
@@ -773,12 +782,51 @@ begin
   Result := SynthLoudness(Fft, Channels);
 end;
 
+// The gated loudness of StepCount 100 ms steps of K-weighted power (LoudnessMeter.integrated).
+function GatedLoudnessOfSteps(const Steps: TSynthSignal; StepCount: integer): Double;
+var
+  GateCount, GateCnt, KeptCount: integer;
+  Gates, Levels: TSynthSignal;
+  KeptSum, RelativeGate: Double;
+begin
+  if StepCount < 4 then Exit(NegInfinity);
+  // Gating blocks of 400 ms (4 steps, 75 % overlap); gates -70 LUFS and -10 LU.
+  GateCount := StepCount - 3;
+  SetLength(Gates, GateCount);
+  SetLength(Levels, GateCount);
+  KeptSum := 0;
+  KeptCount := 0;
+  for GateCnt := 0 to GateCount - 1 do
+  begin
+    Gates[GateCnt] := (Steps[GateCnt] + Steps[GateCnt + 1] + Steps[GateCnt + 2] +
+      Steps[GateCnt + 3]) / (4 * csGateStep);
+    if Gates[GateCnt] > 0 then
+      Levels[GateCnt] := csLufsOffset + 10 * Log10(Gates[GateCnt])
+    else
+      Levels[GateCnt] := NegInfinity;
+    if Levels[GateCnt] > -70.0 then
+    begin
+      KeptSum := KeptSum + Gates[GateCnt];
+      Inc(KeptCount);
+    end;
+  end;
+  if KeptCount = 0 then Exit(NegInfinity);
+  RelativeGate := csLufsOffset + 10 * Log10(KeptSum / KeptCount) - 10.0;
+  KeptSum := 0;
+  KeptCount := 0;
+  for GateCnt := 0 to GateCount - 1 do
+    if (Levels[GateCnt] > -70.0) and (Levels[GateCnt] > RelativeGate) then
+    begin
+      KeptSum := KeptSum + Gates[GateCnt];
+      Inc(KeptCount);
+    end;
+  Result := csLufsOffset + 10 * Log10(KeptSum / KeptCount);
+end;
+
 function SynthIntegratedLoudness(var Fft: TSynthFFT; const Channels: TSynthChannels; Folded: boolean): Double;
 var
-  SampleCount, BlockLow, BlockHigh, ExtLen, ChannelCnt, ExtPos, SourcePos,
-    SamplePos, StepCount, GateCount, GateCnt, KeptCount: integer;
-  Ext, Weighted, BlockPower, Steps, Gates, Levels: TSynthSignal;
-  KeptSum, RelativeGate: Double;
+  SampleCount, BlockLow, BlockHigh, ExtLen, ChannelCnt, ExtPos, SourcePos, SamplePos: integer;
+  Ext, Weighted, BlockPower, Steps: TSynthSignal;
 begin
   SampleCount := ChannelLength(Channels, 'SynthIntegratedLoudness');
   // Power per 100 ms step; a last partial step is dropped below.
@@ -818,39 +866,151 @@ begin
         BlockPower[SamplePos - BlockLow];
     BlockLow := BlockHigh;
   end;
-  StepCount := SampleCount div csGateStep;
-  if StepCount < 4 then Exit(NegInfinity);
-  // Gating blocks of 400 ms (4 steps, 75 % overlap); gates -70 LUFS and -10 LU.
-  GateCount := StepCount - 3;
-  SetLength(Gates, GateCount);
-  SetLength(Levels, GateCount);
-  KeptSum := 0;
-  KeptCount := 0;
-  for GateCnt := 0 to GateCount - 1 do
+  Result := GatedLoudnessOfSteps(Steps, SampleCount div csGateStep);
+end;
+
+function SynthKWeightedPower(var Fft: TSynthFFT; const Channels: TSynthChannels): TSynthSignal;
+var
+  ChannelCnt, SamplePos: integer;
+  Weighted: TSynthSignal;
+begin
+  Result := nil;
+  SetLength(Result, ChannelLength(Channels, 'SynthKWeightedPower'));
+  for ChannelCnt := 0 to High(Channels) do
   begin
-    Gates[GateCnt] := (Steps[GateCnt] + Steps[GateCnt + 1] + Steps[GateCnt + 2] +
-      Steps[GateCnt + 3]) / (4 * csGateStep);
-    if Gates[GateCnt] > 0 then
-      Levels[GateCnt] := csLufsOffset + 10 * Log10(Gates[GateCnt])
-    else
-      Levels[GateCnt] := NegInfinity;
-    if Levels[GateCnt] > -70.0 then
+    Weighted := Copy(Channels[ChannelCnt]);
+    SynthFilterFoldedInPlace(Fft, Weighted, @SynthKWeightingGain);
+    for SamplePos := 0 to High(Result) do Result[SamplePos] := Result[SamplePos] + Sqr(Weighted[SamplePos]);
+  end;
+end;
+
+function SynthGatedLoudness(const Power: TSynthSignal; FirstPos, EndPos: integer): Double;
+var
+  Steps: TSynthSignal;
+  StepCount, StepPos, SamplePos: integer;
+begin
+  StepCount := Max(0, EndPos - FirstPos) div csGateStep;
+  SetLength(Steps, StepCount);
+  for StepPos := 0 to StepCount - 1 do
+  begin
+    Steps[StepPos] := 0;
+    for SamplePos := FirstPos + StepPos * csGateStep to FirstPos + (StepPos + 1) * csGateStep - 1 do
+      Steps[StepPos] := Steps[StepPos] + Power[SamplePos];
+  end;
+  Result := GatedLoudnessOfSteps(Steps, StepCount);
+end;
+
+// I0, the modified Bessel function of the first kind (its power series), for numpy.kaiser.
+function BesselI0(X: Double): Double;
+var
+  Term: Double;
+  K: integer;
+begin
+  Result := 1;
+  Term := 1;
+  K := 1;
+  repeat
+    Term := Term * Sqr(X / (2 * K));
+    Result := Result + Term;
+    Inc(K);
+  until Term < Result * 1e-17;
+end;
+
+function SynthTruePeak(const Channels: TSynthChannels): Double;
+const
+  csOversample = 4;
+  csTapsHalf = 12;
+  csTapCount = 2 * csTapsHalf * csOversample + 1;
+var
+  Filter: array[0..csTapCount - 1] of Double;
+  Taps: array of Double;
+  TapPos, Phase, ChannelCnt, SampleCount, SamplePos, InputPos, TapCount: integer;
+  Arg, Sum: Double;
+  X: TSynthSignal;
+begin
+  // A Kaiser-windowed sinc (beta 8) over k = -48..48; phase p of the 4x upsampled signal uses taps p, p+4, ...
+  for TapPos := 0 to csTapCount - 1 do
+  begin
+    Arg := (TapPos - csTapsHalf * csOversample) / csOversample;
+    if Arg = 0 then Filter[TapPos] := 1 else Filter[TapPos] := Sin(csSynthPi * Arg) / (csSynthPi * Arg);
+    Filter[TapPos] := Filter[TapPos] * BesselI0(8.0 * Sqrt(Max(0.0, 1 - Sqr(2 * TapPos / (csTapCount - 1) - 1)))) /
+      BesselI0(8.0);
+  end;
+  Result := 0;
+  SampleCount := ChannelLength(Channels, 'SynthTruePeak');
+  for ChannelCnt := 0 to High(Channels) do
+  begin
+    X := Channels[ChannelCnt];
+    Result := Max(Result, SynthPeak(X));
+    for Phase := 1 to csOversample - 1 do
     begin
-      KeptSum := KeptSum + Gates[GateCnt];
-      Inc(KeptCount);
+      TapCount := 0;
+      Taps := nil;
+      TapPos := Phase;
+      while TapPos < csTapCount do
+      begin
+        SetLength(Taps, TapCount + 1);
+        Taps[TapCount] := Filter[TapPos];
+        Inc(TapCount);
+        Inc(TapPos, csOversample);
+      end;
+      // numpy.convolve(x, taps, 'full')[12 : 12 + n]
+      for SamplePos := 0 to SampleCount - 1 do
+      begin
+        Sum := 0;
+        InputPos := SamplePos + csTapsHalf;
+        for TapPos := Max(0, InputPos - SampleCount + 1) to Min(TapCount - 1, InputPos) do
+          Sum := Sum + Taps[TapPos] * X[InputPos - TapPos];
+        if Abs(Sum) > Result then Result := Abs(Sum);
+      end;
     end;
   end;
-  if KeptCount = 0 then Exit(NegInfinity);
-  RelativeGate := csLufsOffset + 10 * Log10(KeptSum / KeptCount) - 10.0;
-  KeptSum := 0;
-  KeptCount := 0;
-  for GateCnt := 0 to GateCount - 1 do
-    if (Levels[GateCnt] > -70.0) and (Levels[GateCnt] > RelativeGate) then
+end;
+
+function SynthQuantile(var X: TSynthSignal; Fraction: Double): Double;
+
+  function Select(Rank: integer): Double;
+  var
+    LowPos, HighPos, Left, Right: integer;
+    Pivot, Swap: Double;
+  begin
+    LowPos := 0;
+    HighPos := Length(X) - 1;
+    while LowPos < HighPos do
     begin
-      KeptSum := KeptSum + Gates[GateCnt];
-      Inc(KeptCount);
+      Pivot := X[(LowPos + HighPos) div 2];
+      Left := LowPos;
+      Right := HighPos;
+      while Left <= Right do
+      begin
+        while X[Left] < Pivot do Inc(Left);
+        while X[Right] > Pivot do Dec(Right);
+        if Left <= Right then
+        begin
+          Swap := X[Left];
+          X[Left] := X[Right];
+          X[Right] := Swap;
+          Inc(Left);
+          Dec(Right);
+        end;
+      end;
+      if Rank <= Right then HighPos := Right
+      else if Rank >= Left then LowPos := Left
+      else Exit(X[Rank]);
     end;
-  Result := csLufsOffset + 10 * Log10(KeptSum / KeptCount);
+    Result := X[Rank];
+  end;
+
+var
+  Position: Double;
+  Below: integer;
+  BelowValue: Double;
+begin
+  Position := Fraction * (Length(X) - 1);
+  Below := Floor(Position);
+  BelowValue := Select(Below);
+  if Below + 1 > High(X) then Exit(BelowValue);
+  Result := BelowValue + (Select(Below + 1) - BelowValue) * (Position - Below);
 end;
 
 function SynthFinishSound(var Fft: TSynthFFT; const X: TSynthSignal; Intensity: Double;
