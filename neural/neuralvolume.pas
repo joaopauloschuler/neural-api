@@ -478,6 +478,8 @@ type
       // Frees FData but keeps the shape: until ShareDataWith or UnshareData the
       // volume holds no elements.
       procedure ReleaseData();
+      // Gives the volume a new shape without storage, as ReleaseData leaves it.
+      procedure ReSizeWithoutData(pSizeX, pSizeY, pDepth: integer);
       // FData holds at least Size elements.
       function HasData(): boolean;
       // SqrElements is a caller-owned scratch volume shaped like Original; it
@@ -14263,10 +14265,24 @@ end;
 { TNNetVolume }
 
 procedure TNNetVolume.ReSize(pSizeX, pSizeY, pDepth: integer);
+var
+  ShapeChanges: boolean;
 begin
+  ShapeChanges := (pSizeX <> FSizeX) or (pSizeY <> FSizeY) or (pDepth <> FDepth);
   inherited ReSize(pSizeX, pSizeY, pDepth);
-  if FSize > 0 then FDataPtr := addr(FData[0])
+  // A released volume given a new shape of the same element count gets storage.
+  if ShapeChanges and (Length(FData) < FSize) then SetLength(FData, FSize);
+  if (FSize > 0) and (Length(FData) > 0) then FDataPtr := addr(FData[0])
   else FDataPtr := nil;
+end;
+
+procedure TNNetVolume.ReSizeWithoutData(pSizeX, pSizeY, pDepth: integer);
+begin
+  ReleaseData();
+  FSizeX := pSizeX;
+  FSizeY := pSizeY;
+  FDepth := pDepth;
+  FSize := pSizeX * pSizeY * pDepth;
 end;
 
 procedure TNNetVolume.ShareDataWith(Original: TNNetVolume;

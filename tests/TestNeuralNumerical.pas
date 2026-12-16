@@ -82069,6 +82069,7 @@ procedure TTestNeuralNumerical.TestInt8QuantizedOpenCLParity;
     DeviceId: cl_device_id;
     i: integer;
     Diff, MaxDiff: TNeuralFloat;
+    HostBytesOnCPU: int64;
   begin
     if not AcquireFirstOpenCLDevice(PlatformId, DeviceId) then
     begin
@@ -82105,6 +82106,7 @@ procedure TTestNeuralNumerical.TestInt8QuantizedOpenCLParity;
       NN.QuantizeWeightsInt8();
       NN.Compute(Input);
       OutCPU.Copy(NN.GetLastLayer.Output);
+      HostBytesOnCPU := Conv.NonWeightBytes();
 
       NN.ForceOpenCL(True);
       NN.EnableOpenCL(PlatformId, DeviceId);
@@ -82119,6 +82121,11 @@ procedure TTestNeuralNumerical.TestInt8QuantizedOpenCLParity;
           Diff := Abs(OutCPU.Raw[i] - NN.GetLastLayer.Output.Raw[i]);
           if Diff > MaxDiff then MaxDiff := Diff;
         end;
+        // The device gathers the column matrix: the host one is not kept.
+        if Conv.ForwardGPUCnt > 0 then
+          AssertTrue('Int8Conv ' + aName + ' host column matrix freed when ' +
+            'armed', (pFeatureSize * Max(1, pFeatureSizeY) = 1) or
+            (Conv.NonWeightBytes() < HostBytesOnCPU));
       finally
         NN.ForceOpenCL(False);
       end;
@@ -82126,6 +82133,12 @@ procedure TTestNeuralNumerical.TestInt8QuantizedOpenCLParity;
         ' gpu forwards=', Conv.ForwardGPUCnt);
       AssertTrue('Int8Conv ' + aName + ' device vs CPU parity: max |diff| = ' +
         FloatToStr(MaxDiff) + ' must be < 1e-4', MaxDiff < 1e-4);
+      // Back on the CPU the column matrix gets storage again: same output.
+      NN.DisableOpenCL();
+      NN.Compute(Input);
+      for i := 0 to OutCPU.Size - 1 do
+        AssertEquals('Int8Conv ' + aName + ' CPU after OpenCL', OutCPU.Raw[i],
+          NN.GetLastLayer.Output.Raw[i], 0);
     finally
       OutCPU.Free;
       Input.Free;

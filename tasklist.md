@@ -3855,7 +3855,8 @@ patches named below were never applied to this tree.
             build (FP32 rows plus `FConcatedWeights`, about 2 x 3.4 GB by
             layer sizes), which "Stable Diffusion memory, second task" step 2
             removed; the web UI at 256 x 256 was not measured again.
-      - [ ] `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
+      - [x] (Done in M1 of the third task, 2026-12-16.)
+            `AddSDResnetBlock`, `AddSDBasicTransformerBlock`,
             `AddSDTransformer2D` and `BuildSDUNet` attach their weightless
             layers (GroupNorm, SiLU, FiLM, Sum, split, concat, attention,
             reshape, upsample) as trainable, so during the UNet build each
@@ -3899,12 +3900,15 @@ patches named below were never applied to this tree.
             sd-sc512a, sd-sc512b) are 3ffbe9cf.... Today (2026-12-15) six
             runs, of HEAD's source and of this step's, all gave
             88d943f7....
-      - [ ] Open: the host and card peaks of the high res fix come from its
-            UNet (load and denoising at the large size).
-      - [ ] Open: the VAE encoder's host outputs are not shared while it is
-            built (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the
-            decoder's builder does); the 768 encode phase reached 9.61 GB.
-            Not investigated further.
+      - [x] The host peak of the high res fix came from its UNet (load at
+            the large size): done in M1 of the third task, 2026-12-16.
+      - [ ] Open: the card peak of the high res fix is the large UNet's
+            denoising (10669 MiB at 512 -> 1024 on a Colab T4, example).
+      - [x] (Done in M2 of the third task, 2026-12-16.) Open: the VAE
+            encoder's host outputs are not shared while it is built
+            (`BuildVaeEncoderNet` takes no `ShareHostOutputs`, the decoder's
+            builder does); the 768 encode phase reached 9.61 GB. Not
+            investigated further.
       - [ ] Open: nothing tells the caller that a VAE pass was retried in
             tiles (only the OpenCL ERROR lines are printed).
       - Left out (step 4 of this task, done 2026-12-15): VAE tiles above
@@ -7814,7 +7818,7 @@ you see value in doing it, please queue this task." One coding agent,
 then the read-only review; same rules as the second task (same picture
 for a seed, no limit from one machine, measurements labelled as one
 machine's).
-- [ ] M1 The host peak of a large picture is now the loading of the sized
+- [x] M1 The host peak of a large picture is now the loading of the sized
       UNet, with the graphics card almost empty: 10.78 GB at 768 x 768
       and 18.10 GB at 1024 x 1024 in the example program (L4, per-phase
       sampling of step 4 of the second task); 23.2 GB through the web UI
@@ -7822,9 +7826,65 @@ machine's).
       sized net is built and armed (layer outputs before the sharing plan
       applies, per-layer scratch, weights held on host and card) and
       remove what the run does not need.
-- [ ] M2 `BuildVaeEncoderNet` does not share host outputs while it
+      Done 2026-12-16. Traced (example, 512 -> 768, int8, OpenCL, one
+      machine: Colab T4 High-RAM): at the end of the 768 UNet's
+      architecture the process held 11.33 GB, of which 6.19 GB error
+      buffers and 3.09 GB outputs of the 1243 weightless layers that
+      `AddSDResnetBlock`, `AddSDBasicTransformerBlock` (and the
+      `AddMultiHeadSelfAttention` it calls), `AddSDTransformer2D` and
+      `BuildSDUNet` attached trainable; arming on OpenCL then sized the
+      host im2col `FInputPrepared` of every int8 spatial convolution
+      (3.03 GB at 768, kept through denoising, never read: the device
+      gathers it). Changed: those builders attach the layers
+      inference-only when `pTrainable` is false (`InferenceOnlyUnlessTrainable`; the
+      self-attention layers are flipped and `ReleaseHostOutputs` frees
+      their outputs); `TNNetConvolutionBase.EnableOpenCL` arms a quantized
+      spatial layer against `FInputPrepared.ReSizeWithoutData` and gives it
+      storage only when `ColumnMatrixBuiltOnDevice` is false (true for
+      `TNNetConvolution` when `ShouldOpenCLIm2Col`), and
+      `PrepareInputForConvolutionFast` gives it storage again when the
+      host builds it. Web UI server: the rest of its extra memory was
+      glibc arena memory freed by the compute thread and kept (malloc_stats:
+      3.13 GB held, 1.71 GB in use after one 512 picture; `malloc_trim`
+      gave back 1.29 GB); `TWebUIStableDiffusionPipeline.PipelinePhase`
+      calls `malloc_trim(0)` (Linux) before each UNet or VAE build. The
+      kept components (int8 UNet owner 0.89 GB of tables, text encoder,
+      VAE owners) stay by design. Same machine, seed 42, 6 steps, before
+      -> after, host peak / card peak / time: example 512 -> 768 11.33 ->
+      3.28 GB / 6785 MiB both / 81.6 -> 74.9 s; example 512 -> 1024 19.06
+      -> 5.16 GB / 10669 MiB both / 120.3 -> 107.0 s; server 512 -> 768
+      15.08 -> 4.51 GB / 7017 MiB both / 82.2 -> 78.1 s; server 512 -> 1024
+      23.22 -> 6.13 GB / 10901 MiB both / 122.2 -> 115.2 s (6.09 GB and
+      116.3 s on a second run; without the trim 7.46 GB and 113.3 s, one
+      run each). Every picture has the same md5 before and after. Left:
+      the UNet's `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
+      `TNNetScaledDotProductAttention` and the VAE encoder's `TNNetPadXY`
+      and `TNNetCrop` do not share host outputs (`CanShareHostOutput` is
+      false for their classes): 1.30 GB at 1024 in the UNet, 1.85 GB in the
+      1024 encoder; the VAE decode is now the example's host peak at both
+      sizes. In the review round the FreeU skip concat, the ControlNet /
+      T2I-Adapter splices, the mid-block control sum and the timestep /
+      add-embedding SiLU and sums were attached the same way.
+- [x] M2 `BuildVaeEncoderNet` does not share host outputs while it
       builds, unlike the decoder's builder: the 768 x 768 encode phase of
       the high res fix reached 9.61 GB.
+      Done 2026-12-16: `BuildVaeEncoder` and
+      `BuildVaeEncoderFromSafeTensorsEx` take `pShareHostOutputs` (set
+      before the first layer) and `BuildVaeEncoderNet` passes
+      `ShareHostOutputs`. The 768 encoder's architecture held 9.72 GB of
+      outputs, now 1.18 GB (Crop and PadXY). Encode phase on the T4:
+      768 10.08 -> 2.77 GB, 1024 17.47 -> 4.62 GB; same pictures.
+      `TMarigoldPipeline` builds its encoder without sharing (not changed).
+- [ ] Open: `TNNetGEGLUErf`, `TNNetFiLM`, `TNNetCrossAttention` and
+      `TNNetScaledDotProductAttention` do not share host outputs
+      (`CanShareHostOutput` false): 1.30 GB of outputs in the 1024 x 1024
+      UNet (example, Colab T4).
+- [ ] Open: the VAE encoder's `TNNetPadXY` and `TNNetCrop` do not share
+      host outputs: 1.18 GB at 768, 1.85 GB at 1024 (Colab T4).
+- [ ] Open: `TMarigoldPipeline` builds its VAE encoder without host output
+      sharing (pass `pShareHostOutputs`); not measured.
+- [ ] Open: the VAE decode is the example's host peak after M1: 3.28 GB at
+      512 -> 768, 5.16 GB at 512 -> 1024 (high res fix, int8, Colab T4).
 
 ## Web UI: train an image classifier (owner's proposal of 2026-12-15; first version C1-C6 done)
 

@@ -24,6 +24,9 @@ type
     // ShareDataPrefixWith: a volume viewing the prefix of larger storage reads
     // and writes only its Size elements; ReSize/UnshareData detach it.
     procedure TestVolumeSharePrefixView;
+    // ReSize after ReleaseData: a new shape of the same element count gets
+    // storage; ReSizeWithoutData keeps only the shape.
+    procedure TestVolumeResizeAfterReleaseData;
     procedure TestVolumeStatistics;
     procedure TestVolumeMinMax;
     procedure TestVolumeMaxAbsNegativeFirst;
@@ -524,6 +527,31 @@ begin
     Private.Free;
     View.Free;
     Storage.Free;
+  end;
+end;
+
+procedure TTestNeuralVolume.TestVolumeResizeAfterReleaseData;
+var
+  V: TNNetVolume;
+begin
+  V := TNNetVolume.Create(4, 3, 2);
+  try
+    V.ReleaseData();
+    V.ReSize(4, 3, 2);
+    AssertFalse('the same shape keeps the volume released', V.HasData());
+    AssertTrue('no DataPtr while released', V.DataPtr = nil);
+    V.ReSize(2, 6, 2);
+    AssertTrue('a new shape of the same size allocates', V.HasData());
+    AssertTrue('DataPtr points at the storage', V.DataPtr = @V.FData[0]);
+    V.Fill(3);
+    AssertEquals('the storage is usable', 3 * 24, V.GetSum(), 0);
+    V.ReSizeWithoutData(5, 5, 1);
+    AssertEquals('ReSizeWithoutData sets the size', 25, V.Size);
+    AssertFalse('ReSizeWithoutData holds no storage', V.HasData());
+    V.UnshareData();
+    AssertEquals('UnshareData gives zeroed storage', 0, V.GetSum(), 0);
+  finally
+    V.Free;
   end;
 end;
 

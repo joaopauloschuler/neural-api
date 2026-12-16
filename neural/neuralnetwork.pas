@@ -17912,6 +17912,9 @@ type
       // Arms FDotCL on FWeightOwner's lent weights (no upload); re-arming the
       // owner with changed weights leaves this layer on the old buffers.
       function BorrowOwnerOpenCLWeights(pNumBs: integer): boolean;
+      // True when the device gathers the column matrix of this armed layer, so
+      // the host FInputPrepared needs no storage. False here.
+      function ColumnMatrixBuiltOnDevice(): boolean; virtual;
       {$ENDIF}
       // True when the OpenCL forward may fold a nearest-2x FPrevLayer into
       // four 2x2 phase convs over its source. False here.
@@ -18083,6 +18086,7 @@ type
     protected
       // Inference FP32 forwards without Winograd, which writes the A buffer.
       function OpenCLWeightsShareable(): boolean; override;
+      function ColumnMatrixBuiltOnDevice(): boolean; override;
     public
       // True when the implicit-GEMM forward reads FPrevLayer's source instead
       // of FPrevLayer (a TNNetDeMaxPool that then skips its own forward).
@@ -94039,10 +94043,10 @@ begin
   // TNNet.EnableOpenCL reaches every layer: a convolution the verdict left on
   // the CPU arrives here with nothing to prepare.
   if not Assigned(FDotCL) then exit;
-  // The quantized forwards keep the column matrix, so they arm against its
-  // host shape; SetPrevLayer leaves it empty on an inference-only layer.
+  // The quantized forwards arm against the column matrix's host shape and read
+  // only its size; storage is given at the end unless the device gathers it.
   if (FQuantInt8 or FQuantInt4) and (not FPointwise) then
-    FInputPrepared.ReSize(FOutputSizeX, FOutputSizeY, FVectorSize);
+    FInputPrepared.ReSizeWithoutData(FOutputSizeX, FOutputSizeY, FVectorSize);
   if FQuantInt8 then
     PrepareInt8DotCL(FInputPrepared)
   else if FQuantInt4 then
@@ -94076,6 +94080,10 @@ begin
     else FIm2ColKernelName := 'cai_im2col';
     FIm2ColKernel := FNN.GetKernel(FIm2ColKernelName);
   end;
+  // Per layer, so the armed net never holds every column matrix at once;
+  // PrepareInputForConvolutionFast also gives storage if the host builds it.
+  if (FQuantInt8 or FQuantInt4) and (not FPointwise) and
+    (not ColumnMatrixBuiltOnDevice()) then FInputPrepared.UnshareData();
 end;
 
 function TNNetConvolutionBase.OpenCLWeightsShareable(): boolean;
@@ -94099,6 +94107,11 @@ begin
     FAfterWeightUpdateHasBeenCalled := false;
   end;
   Result := FDotCL;
+end;
+
+function TNNetConvolutionBase.ColumnMatrixBuiltOnDevice(): boolean;
+begin
+  Result := false;
 end;
 
 // Runs after the inherited EnableOpenCL, so clearing the update flag keeps the
@@ -124595,6 +124608,8 @@ begin
     FeatSizeYMax := FFeatureSizeY - 1;
 
     FInputPrepared.ReSize(FOutput.SizeX, FOutput.SizeY, FInputCopy.Depth * FFeatureSizeX * FFeatureSizeY);
+    // TNNetConvolutionBase.EnableOpenCL may have kept only the shape.
+    if not FInputPrepared.HasData() then FInputPrepared.UnshareData();
 
     // #12: across yCount both ends advance by a constant step - the source by
     // FDilationY FInputCopy rows, the destination by DepthFSize (an output
@@ -124807,6 +124822,11 @@ begin
 end;
 
 {$IFDEF OpenCL}
+function TNNetConvolution.ColumnMatrixBuiltOnDevice(): boolean;
+begin
+  Result := ShouldOpenCLIm2Col();
+end;
+
 // FBpDotCL is created lazily by BackpropagateOpenCL and keeps buffers plus a
 // pointer to the root TNeuralKernel, both of which belong to the context
 // TNNet.DisableOpenCL is tearing down. Coded by Claude (AI).
@@ -158652,6 +158672,7 @@ begin
     MaxY := FOutput.SizeY - 1;
 
     FInputPrepared.ReSize(FOutput.SizeX, FOutput.SizeY, FInputCopy.Depth * FFeatureSizeX * FFeatureSizeY);
+    if not FInputPrepared.HasData() then FInputPrepared.UnshareData();
 
     for OutputCntY := 0 to MaxY do
     begin
