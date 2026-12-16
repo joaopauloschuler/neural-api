@@ -144,7 +144,7 @@ takes the focus and the page scrolls to the top. `#synth` is the Synth screen. `
 that hash, so Back closes the pane); `#checkpoints/add` opens the dialog "Add
 a model from Hugging Face" over the list as it is (task, search and pane
 stay); another sub-path is the plain Models screen with the task All.
-`#classifiers/new`, `#classifiers/train/<dataset id>[/<job id>]` and
+`#classifiers/new[/download/<job id>]`, `#classifiers/train/<dataset id>[/<job id>]` and
 `#classifiers/classify[/<model id>]` pick the views of the Classifiers screen
 (below).
 
@@ -796,13 +796,42 @@ neither): step 3 uses `webui.watchJob` directly.
 | Step 3 job | Start posts, keeps the answer's job and, while the form still shows, `location.replace`s the address with the job id, so the route shows the job at once and a reload re-attaches. `attach(datasetId, jobId, ...)`: `webui.watchJob`; the first answer must be `kind` `training` with `result.dataset.id` equal to the route's, else the watch stops and the view shows the `unusable` sentence; only then `webui.jobs.follow`. The progress from `job.detail`, `step`, `step_count`, `fraction` and `webui.jobElapsedText` / `jobEtaText`; the epochs from `result.epochs`; Stop through `webui.jobs.cancel`, then `pollNow` (`tracked.isStopping` keeps Stop disabled until the job ends; `tracked.stopError` keeps a failure's sentence). A 404 (pruned or restarted) shows the `unusable` sentence. Leaving the view keeps the watch (as `taskscreen.js` does), so the end is announced on any screen; opening another address calls `release()`: the watch stops and `webui.jobs.unfollow(id)` (new) gives the job back to Activity. The end is announced only when the page saw the job waiting or running |
 | Chart | `renderChart`: an `svg` of `document.createElementNS` elements (no library, nothing inline that the CSP refuses: colours are CSS classes and `data-series`), as wide as its box. `renderEpochs` keeps `drawn` {job, rows, best epoch, width}: a poll appends the new rows (`webui.classifiers.appendTableRow`, shared with the dataset tables' `fillRows`), all rows again when the best mark changes; the chart is drawn again only when the epoch count or the width changed (`resize`) |
 | Trainings list | `webui.jobs.subscribe`: rows by job id of kind `training` (store order for waiting and running, then ended by `finished_ms`), updated in place and placed with `webui.placeRows` (moved from `checkpoints-screen.js` to `webui.js` and shared), so a focused button keeps the focus. A change of a training's state reads the Datasets list again while it shows. Stop / Remove from the queue: `webui.jobs.cancel`; a failure goes to `#classifiers-trainings-error` |
+| Sources | `#classifiers-source-folder` / `-hub` (radio buttons as cards): `chooseSource(name)` checks the radio, keeps the name in `localStorage` (`webui.classifiers.source`, read at start) and sets the state `empty` / `chosen` (folder) or `hub`, except while reading, sending, downloading or saved. `clearFolder` goes back to the source's own idle state (`IDLE_STATES`). A folder drop is taken in `hub` too and switches to the folder card |
 | A cut send | A `webui:route` away from `#classifiers/new` during a send ends it and deletes the dataset; during the finish the send goes on and its outcome goes to `#classifiers-lists-note`. `pagehide` sends the `DELETE` with `keepalive` (not during the finish). Nothing is kept for the next load: what a reload leaves is the list's "Not finished" row, which the server removes after an hour |
+
+`client/js/classifiers-hub.js` (loaded after `classifiers.js`) runs the Hugging
+Face source. `classifiers.js` calls `webui.classifierHub.open(jobId)` whenever
+step 1 shows (`jobId` from `#classifiers/new/download/<job id>`, else ''),
+`.close()` when another view or screen shows, and `.startAgain()` for "Download
+another dataset"; it shares `fillRows`, `setStep`, `step`, `limits`,
+`newDatasetReason` (the store's limits and the name rule, split out of
+Save's reason so both sources use it), `showSaved(dataset, leftOut, refused,
+againLabel)` (the saved state, now for both sources), `chooseSource`,
+`downloadHash(jobId)` and `onList(listener)` (called after every read of
+`GET /api/datasets`).
+
+| Part | Does |
+| --- | --- |
+| Look-up | `POST /api/hub-datasets/look-up` `{dataset, config?}` with no time limit (the server bounds it). A newer look-up drops an older answer (`lookUpSerial`). The answer is `facts`; `showFacts` writes the parts that change only with it (heading, licence, revision with the whole SHA as `title`, the config and column selects as `option` text nodes), `render` the rest on every change. A look-up of another dataset sets the boxes to `defaults` and the name to `suggested_name`; one of the same dataset (a config change) keeps them. A refusal clears `facts` and shows `error.message` |
+| Plan and estimate | `chosenColumn()`: `facts.column`, else the column select. Per part the cap is a whole number from 1 to `pictures_max` or "all" (`isAllOffered`: every count known and the whole set within `pictures_max`); planned = sum over classes of min(cap, count), the cap where the count is null; seconds = planned × `seconds_per_picture` + (ceil(training / `rows_per_page`) + ceil(held-out / `rows_per_page`)) × `seconds_per_rows_page`, shown with `webui.formatDuration` as "at least" (the server's rule in API.md) |
+| Download | `POST /api/hub-datasets/download` with the look-up's `dataset` (the Hub's spelling), `revision`, `column`, `config` (when not null), the caps (`held_out_per_category` only with a test part) and the trimmed name; then `webui.jobs.refresh()` and `location.replace` of the address with the job id. A 409 `dataset_changed` (or a failed task whose `result.error_code` is `dataset_changed`) sets `changedText`, which keeps Download disabled until a new look-up |
+| The task | `attach(jobId)`: `webui.watchJob` as step 3 does; the first answer must be `kind` `dataset_download`, else the watch stops and the refusal shows; only then `webui.jobs.follow`. Progress from `job.detail` ("Saving picture N of M"), `webui.jobProgressText` while queued, `webui.jobEtaText`, `job.fraction` through `webui.setProgress`; Stop is `webui.jobs.cancel`, then `pollNow`. Done: `GET /api/datasets/<result.dataset.id>`, then `showSaved` with the `pictures_skipped` sentence; failed: back to `hub` with `job.error`; cancelled: the note; 404: the "no longer knows" sentence. `close()` stops the watch and `unfollow`s, so Activity announces an end the page does not show |
+| Finding it again | The address holds the job id, so a reload attaches again (a done download shows its saved state again). `showRunningDownload` (a `webui.jobs` listener, and on `open('')`) sends step 1 in state `hub` (never with the folder card) to the newest waiting or running `dataset_download` by `location.replace`, as the Models screen shows a running download from the jobs list. The form (address, `facts`, the column, the boxes, the name, whether the dataset changed) is kept in `localStorage` `webui.classifiers.hub` and written back at start, after the listeners are wired; a kept value whose fields are not all of their type (`isFactsShape`), or whose restore throws, is dropped. `attach` leaves step 1 alone while `webui.classifiers.isFolderBusy()` (a folder read, chosen or sent): the address goes back to `#classifiers/new` and `showFolderNote` says a download runs. A config change looks up `facts.dataset` (not the box); its refusal keeps `facts` and the select's old value. "Look it up" on the name of `facts.dataset` sends `facts.config` |
+
+Reused, not copied: `webui.watchJob`, `webui.jobs` (`refresh`, `follow`,
+`unfollow`, `cancel`, the job list), `jobProgressText`, `jobEtaText`,
+`setProgress`, `setDisabledReason`, `setAlertText`, `formatDuration`,
+`webui.storage`, and from `classifiers.js` the table rows, the saved state
+and the name rule. The Models screen's own download panel is not used: it is
+built around a catalogue entry's files and bytes, which a dataset does not
+have.
 
 `webui.js` knows the kind `training`: `jobScreenHash` gives
 `#classifiers/train/<result.dataset.id>/<id>` (the Activity title link) and
 `jobProgressText` "Epoch 2 of 5, batch 3 of 6" (the job's `detail` and steps).
 It knows the kind `classify` too: `#classifiers/classify/<result.checkpoint.id>`
 (the server names the model from the submit on, so a waiting job links to it).
+And `dataset_download`: `#classifiers/new/download/<id>`.
 
 `client/js/classifiers-classify.js` (loaded after `classifiers-train.js`) runs
 the Classify view and the Trained models list; `classifiers.js` calls

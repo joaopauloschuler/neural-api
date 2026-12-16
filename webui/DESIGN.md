@@ -22,7 +22,7 @@ says **model** for the same thing. "Model" never means anything else here.
 | `client/js/taskscreen.js`, `client/js/speak.js`, `client/js/music.js`, `client/js/image.js`, `client/js/enlarge.js`, `client/js/video-mode.js`, `client/js/cutout.js`, `client/js/transcribe.js` | The shared part of Speak, Music, Image, Image Enlarge, Cut Out and Transcribe (`webui.createTaskScreen`), and those screens (`video-mode.js`: the Video mode of Image Enlarge and Cut Out); see `docs/CLIENT.md` "Task screens" |
 | `client/js/picture-screen.js` | The shared part of Image Enlarge, Cut Out and Classify, one picture in and one picture (or a list of classes) out (`webui.createPictureScreen`), and the Enlarge and Cut out actions on every picture result; see `docs/CLIENT.md` "Picture screens" |
 | `client/js/sound-file.js` | A sound file read in the page (decode at 16 kHz, channels averaged, 16-bit WAV, length), shared by Transcribe and Chat; see `docs/CLIENT.md` "Sound file" |
-| `client/js/classifiers.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
+| `client/js/classifiers.js`, `client/js/classifiers-hub.js`, `client/js/classifiers-train.js`, `client/js/classifiers-classify.js` | The Classifiers screen: the Datasets list and step 1 "Pictures" of a new classifier (a folder read in the page, shrunk and sent into a dataset; or a dataset from Hugging Face, looked up and downloaded by the server); step 3 "Train" and the Trainings list; the Classify view (a picture screen) and the Trained models list; see `docs/CLIENT.md` "Classifiers" |
 | `client/js/file-choice.js` | The file a task starts from (choose, drop, paste, an earlier result; the guards during an upload and against late reads; upload with "Preparing…" / "Sending…"), shared by the picture choice and Transcribe's sound; see `docs/CLIENT.md` "File choice" |
 | `client/js/image-choice.js` | The picture a task starts from (the file choice for an image: checks, PNG conversion) and the before / after view, shared by Image Enlarge, Cut Out and Image edit; its picture reading, checks, thumbnail and conversion also serve Chat; see `docs/CLIENT.md` "Picture choice" |
 | `client/studio/` | The studio, "Music from a score" on the Synth screen: schu-video-generator's studio page (`studio_app/static/`) copied and adapted. Its scripts are ES modules (`<script type="module" src="studio/app.js">`), the one place in the client that uses modules: they load under the same CSP (`script-src 'self'`, no inline script, no `blob:`) from the server's static file handler; see `docs/CLIENT.md` "Synth studio" |
@@ -102,7 +102,9 @@ A disabled submit button always has a sentence in its reason element
 `#image-enlarge-reason`, `#image-cutout-reason`, `#enlarge-cutout-reason` and
 `#cutout-enlarge-reason`, the three "Edit" buttons of a result `#image-edit-reason`,
 `#enlarge-edit-reason` and `#cutout-edit-reason`, Chat's "Add a picture or sound" `#chat-attach-reason`, the Classifiers screen's
-`#classifiers-choose-reason`, `#classifiers-save-reason`, `#classifiers-stop-reason`
+`#classifiers-choose-reason`, `#classifiers-save-reason`, `#classifiers-stop-reason`,
+the Hugging Face source's `#classifiers-hub-look-up-reason`, `-config-reason`, `-training-reason`,
+`-held-out-reason`, `-download-reason` and `-stop-reason`
 and each dataset row's `classifiers-dataset-<id>-delete-reason`; "Save as MP3" of Speak and
 Music `#speak-mp3-reason` and `#music-mp3-reason`, which the rows' MP3 buttons name too).
 "Making the MP3…" disables without a sentence: the label says it. Empty the reason element when the button is enabled.
@@ -180,14 +182,14 @@ Job row, `data-state`: `queued` `running` `done` `failed` `cancelled`.
 
 | Part | Shows / sends |
 | --- | --- |
-| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen that also closes the panel: a download to its model's detail pane (`#checkpoints/<task>/<id>`, `#checkpoints` while the page does not know the model yet), "Free memory" to `#checkpoints` |
+| `data-field="title"` | Kind and subject: "Download MusicGen small", "Image · <prompt start>"; a link to its screen that also closes the panel: a download to its model's detail pane (`#checkpoints/<task>/<id>`, `#checkpoints` while the page does not know the model yet), "Free memory" to `#checkpoints`, a dataset's download from Hugging Face to `#classifiers/new/download/<job id>` (its data-kind is `generation`) |
 | `data-field="progress"` | Progress bar, visible while `running` |
 | `data-field="progress-text"` | "42%" or "Step 12 of 28"; for a queued job what it waits for: "Starts after Image · cat (about 40 s left)", "Starts soon" |
 | `data-field="elapsed"` | "1:12" while running, "took 0:04" / "after 0:09" when finished |
 | `data-field="eta"` | "about 2 min left", empty when unknown |
 | `data-field="error"` | Failure sentence, visible while `failed` |
-| `data-field="cancelled-text"` | "Stopped" ("Cancelled" for a download) while `cancelled` |
-| `data-action="cancel"` | "Stop" ("Cancel download" for a download); visible while `queued` or `running` |
+| `data-field="cancelled-text"` | "Stopped" ("Cancelled" for a model's download) while `cancelled` |
+| `data-action="cancel"` | "Stop" ("Cancel download" for a model's download); visible while `queued` or `running` |
 
 ## Home (`#screen-home`)
 
@@ -521,7 +523,7 @@ labelled "Save clip": set `href` and `download`), `data-action="save-mp3"`
 it is made; `hidden` in the template, shown on Speak and Music; disabled with
 the reason as its tooltip and `aria-describedby` on `#speak-mp3-reason` when
 MP3 files cannot be made), `data-action="delete"`. "Save" stays the word for
-saving a result file; "Download" is kept for models.
+saving a result file; "Download" is kept for models and Hugging Face datasets.
 
 ## Music (`#screen-music`)
 
@@ -882,7 +884,8 @@ below the Trainings list, the Trained models list. The page never says
 "job": a training job is "a training" ("Trainings").
 
 Three views, chosen by the route: `#classifiers` the lists,
-`#classifiers/new` step 1, `#classifiers/train/<dataset id>` step 3 and
+`#classifiers/new` step 1, `#classifiers/new/download/<job id>` step 1 showing that download
+from Hugging Face, `#classifiers/train/<dataset id>` step 3 and
 `#classifiers/train/<dataset id>/<job id>` step 3 showing that training,
 `#classifiers/classify/<model id>` the Classify view of that model
 (`#classifiers-lists`, `#classifiers-new`, `#classifiers-train`,
@@ -898,7 +901,7 @@ Forward show the view of the address.
 | `#classifiers-lists-note` | `role="status"`, the outcome of a send the user left by going to another route: 'Sending the pictures of "leaves" stopped when you left the step. Nothing of it was kept.' (when the delete failed, the "could not be deleted now" sentence below); for a send left during its finish, which cannot be taken back: 'The dataset "leaves" was saved after you left the step; it is in the list below.' or 'The pictures of "leaves" were not saved. ' and the server's sentence. Hidden again when step 1 opens |
 | `#classifiers-datasets-heading`, `#classifiers-datasets-count` | "Datasets" and "2 ready · 1 not finished · 1 broken" (only the parts above 0) |
 | `#classifiers-datasets-error` | `role="alert"`: "The list of datasets could not be read: " and the server's sentence; a refused Delete's sentence |
-| `#classifiers-dataset-table-box`, `#classifiers-dataset-list` | Table "Name", "From", "Classes", "Pictures", "Added", newest first: rows `tpl-dataset-row`. "From" is "Your folder" (later "Hugging Face", "Well-known set"); "Added" is "today", "yesterday" or the date ("Dec 12, 2026") |
+| `#classifiers-dataset-table-box`, `#classifiers-dataset-list` | Table "Name", "From", "Classes", "Pictures", "Added", newest first: rows `tpl-dataset-row`. "From" is "Your folder" or "Hugging Face" (later "Well-known set"); "Added" is "today", "yesterday" or the date ("Dec 12, 2026") |
 | Phones (below 576 px) | The three lists (`classifiers-list-table`: Datasets, Trainings, Trained models) stack their rows as the clip rows do: the name on its own line, then each value after its column's word ("Classes: 4", from the cell's `data-label`; an empty value is left out), then the row's buttons, which wrap. The head row is not shown. From 576 px they are tables |
 | `#classifiers-datasets-empty` | "No datasets yet. Press "Train a new classifier" and choose a folder of pictures." |
 
@@ -927,8 +930,18 @@ available yet)", and under the row "Step 2, a network of your own, comes in a
 later version of this program. Until then the program trains its ready-made
 network, so step 1 leads straight to step 3."
 
-**Step 1 "Pictures"** (`#classifiers-new`). `#classifiers-pictures` carries
-the state:
+**Step 1 "Pictures"** (`#classifiers-new`). Above the rest, while the state is
+`empty`, `chosen` or `hub`, the source cards (`.classifiers-source`, radio
+buttons drawn as two cards side by side, stacked below about 470 px): "A folder of yours" ("One folder
+inside it for each class", `#classifiers-source-folder`) and "A dataset from
+Hugging Face" ("A public picture dataset with a class column",
+`#classifiers-source-hub`). The choice is kept for the next load
+(`localStorage` `webui.classifiers.source`); a folder already read stays when
+the user looks at the other card and back. The well-known sets (task C7) are
+set aside by the owner, so no third card is shown, not even a disabled one
+(the owner's rule: no option the program cannot carry out). A folder dropped
+while the Hugging Face card is chosen is read and switches the card.
+`#classifiers-pictures` carries the state:
 
 | State | Shows |
 | --- | --- |
@@ -936,7 +949,9 @@ the state:
 | `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
 | `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
-| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Train with these pictures" (to step 3 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" |
+| `hub` | The Hugging Face source (below): the look-up form, and the dataset's facts once looked up |
+| `downloading` | The download from Hugging Face (below): its title, progress and Stop |
+| `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Train with these pictures" (to step 3 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" ("Download another dataset" after a download) |
 
 The folder rules, all in the page: each sub-folder of the chosen folder is a
 class named after it; a picture is a file whose name ends in .png, .jpg,
@@ -1015,7 +1030,47 @@ A file or folder dropped on the screen while it cannot be taken (the lists
 view, reading, sending, saved) never makes the browser leave the page; the
 reason is announced: 'To use a folder of pictures, press "Train a new
 classifier" first.', "Wait until the folder has been read.", "Wait until the
-pictures have been sent.", 'Press "Save another folder" first.'
+pictures have been sent.", "Wait until the download from Hugging Face has ended.", 'Press "Save another
+folder" first.' (or "Download another dataset", the button's label).
+
+**The Hugging Face source** (`classifiers-hub.js`; the server's routes are
+"Hugging Face datasets" in [`docs/API.md`](docs/API.md)). Every class name,
+licence, config, column and refusal sentence comes from a remote service
+through the server and goes into the page only as text.
+
+| Element | Shows / sends |
+| --- | --- |
+| `#classifiers-hub-address`, `#classifiers-hub-look-up` | "Dataset name or address" (placeholder "owner/name"; hint "As owner/name, such as uoft-cs/cifar10, or the address of its page on huggingface.co. The program reads only public datasets, without an account.") and "Look it up" (`POST /api/hub-datasets/look-up`). Disabled with "Type the name of a dataset or the address of its page first." while the box is empty, "Wait until the look-up has ended." while one runs |
+| `#classifiers-hub-status` | `role="status"`: "Looking up uoft-cs/cifar10 on Hugging Face…" |
+| `#classifiers-hub-error` | `role="alert"`: the server's sentence of a refused look-up or download (not found or gated, no class column, too large to page, `hub_busy` "2 Hugging Face look-ups are running already. …", `dataset_changed` "… changed on Hugging Face since the look-up; look it up again."), of a failed download (`job.error`), "This address names no download of a dataset. Look up a dataset to download one.", "The program no longer knows this download: it was restarted, or many newer tasks have ended since." |
+| `#classifiers-hub-note` | `role="status"`: "The download stopped. The pictures saved so far were deleted." |
+| `#classifiers-hub-heading`, `#classifiers-hub-summary` | The dataset as the Hub spells it; "10 classes · 50,000 pictures for training · 10,000 held out" ("training pictures not given" / "held-out pictures not given" without counts). The focus goes to the heading after a look-up, and "uoft-cs/cifar10: 10 classes." is announced ("choose a config." / "choose the class column.") |
+| `#classifiers-hub-licence`, `#classifiers-hub-revision` | The licence sentence as the server gives it ("Licence on Hugging Face: unknown."); "Revision 0b2714987fbe: the pictures come from this version of the dataset." (the whole commit as its `title`) |
+| `#classifiers-hub-config`, `#classifiers-hub-column` | "Config" (shown with 2 or more configs; "Choose a config" first when the server chose none; a change looks the dataset up again with that config) and "Class column" (shown with 2 or more class columns; "Choose a class column" first; a change shows its classes, no new look-up). Until a choice: `#classifiers-hub-choice-note` "uoft-cs/x comes in several configs. Choose one to see its classes." / "Choose the class column to see its classes." |
+| `#classifiers-hub-class-list` | The table of the folder's saved state: "Class", "For training", "Held out": the pictures each class has on Hugging Face, "not given" where the service has no count, "none" without a test part |
+| `#classifiers-hub-parts` | 'The pictures for training come from the part "train" of the dataset, the held-out ones from "test".'; without a test part: "<dataset> has no test part, so the program keeps 1 picture in 10 of each class away from training, as it does for a folder." |
+| `#classifiers-hub-training`, `#classifiers-hub-held-out` | "Pictures per class for training" (first 500) and "Pictures per class held out" (first 100; hidden without a test part): the server's `defaults`. "All of them" under each only when every count is known and the whole dataset fits in one dataset (`pictures_max`); ticked, the box is disabled with "All the pictures of each class are taken." |
+| `#classifiers-hub-estimate` | "50 pictures in all (30 for training, 20 held out). The download takes at least 2 s, longer when the dataset lists its pictures class by class." (pictures per class: the cap, or fewer when a class has fewer; the time from the server's `seconds_per_picture`, `rows_per_page` and `seconds_per_rows_page`, a lower bound) |
+| `#classifiers-hub-name` | "Dataset name", first the server's `suggested_name`; the store's name rule as for a folder |
+| `#classifiers-hub-download` | "Download and convert" (`POST /api/hub-datasets/download`). Disabled, in this order: "Wait until the look-up has ended."; '<dataset> changed on Hugging Face since the look-up. Press "Look it up" to read it again.' (after `dataset_changed`); "Choose a config first."; "Choose the class column first."; a box's rule ('"Pictures per class for training" must be a whole number from 1 to 120,000.'); "This choice makes 140,200 pictures; a dataset holds at most 120,000. Choose fewer pictures per class."; the store's limits and the name, as Save the pictures; "Starting the download…" |
+| `#classifiers-hub-task-title`, `#classifiers-hub-progress-text`, `-eta`, `-bar`, `#classifiers-hub-stop` | State `downloading`: the task's title ("Download cifar10"), the server's "Saving picture 12 of 50" ("Starts after …" while it waits), "about 40 s left", the bar, the note "You can leave this page; the download goes on while the program runs. Stop deletes the pictures saved so far." and "Stop" (disabled with "Stopping…" until the task has ended) |
+
+"Download" is the word here as for models: the server fetches the pictures
+from the Hub. The task's title is "Download <name>", and Activity's button for
+it is "Stop" (not "Cancel download": nothing of a stopped dataset download is
+kept or continued). When the download is done, step 1 shows the saved state
+of the dataset, as after a folder, with "3 pictures were skipped: Hugging Face
+gave no picture or class for them that this program could read." among the
+left-out lines when the server skipped some. A reload, or the Hugging Face
+form shown while a dataset download waits or runs (also one started in
+another tab), shows that download (`#classifiers/new/download/<job id>`); with
+the folder card the page stays as it is. Opening a download (Activity's link)
+while a folder is being read, is chosen or is being sent keeps the folder and
+says in `#classifiers-send-note`: 'A download from Hugging Face is running. To
+see it, choose "A dataset from Hugging Face" once you are done with this
+folder; Activity shows its progress meanwhile.' The address, the
+facts of the last look-up and the boxes are kept for the next load
+(`localStorage` `webui.classifiers.hub`).
 
 **Step 3 "Train"** (`#classifiers-train`, `classifiers-train.js`). The words
 epoch, learning rate, optimizer and batch are used as they are (owner's
@@ -1417,9 +1472,10 @@ screen opens from another screen, not on a move inside it.
 
 - "Model" for a checkpoint. "Download", "Continue download", "Delete", "Stop",
   "Cancel download": the button names the action. "Download" means fetching a
-  model only; an output file is saved with "Save" ("Save image", "Save clip").
-  "Stop" ends a generation or a load everywhere (buttons, rows, "… was
-  stopped."); "Cancel download" only a download.
+  model, or a dataset from Hugging Face ("Download and convert" on the
+  Classifiers screen); an output file is saved with "Save" ("Save image", "Save clip").
+  "Stop" ends a generation, a load or a dataset's download everywhere (buttons, rows, "… was
+  stopped."); "Cancel download" only a model's download.
 - The word "job" is not shown: the panel and the indicator are "Activity"
   ("Nothing is running", "Stop <title>"); sentences say "the program did not
   start it", "while <name> is busy".

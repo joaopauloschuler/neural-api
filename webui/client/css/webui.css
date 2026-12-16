@@ -41,6 +41,7 @@
 [data-state="reading"] [data-show-when]:not([data-show-when~="reading"]),
 [data-state="sending"] [data-show-when]:not([data-show-when~="sending"]),
 [data-state="saved"] [data-show-when]:not([data-show-when~="saved"]),
+[data-state="hub"] [data-show-when]:not([data-show-when~="hub"]),
 [data-state="ask"] [data-show-when]:not([data-show-when~="ask"]),
 [data-state="checking"] [data-show-when]:not([data-show-when~="checking"]),
 [data-state="found"] [data-show-when]:not([data-show-when~="found"]),
@@ -2893,6 +2894,91 @@ h3[tabindex="-1"]:focus {
   margin: 0.75rem 0 0;
   font-size: 0.875rem;
   font-weight: 500;
+}
+
+/* Step 1's sources: two cards side by side, stacked on a phone. */
+.classifiers-source {
+  margin-bottom: 1rem;
+}
+
+/* A legend is drawn large by Bootstrap; this one reads as the other field labels. */
+.classifiers-source > legend {
+  font-size: 1rem;
+}
+
+.classifiers-source-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.5rem;
+  max-width: 40rem;
+}
+
+.classifiers-source-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 0.6rem;
+  align-items: center;
+  text-align: left;
+  white-space: normal;
+}
+
+.classifiers-source-card .icon {
+  grid-row: span 2;
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.classifiers-source-name {
+  font-weight: 600;
+}
+
+.classifiers-source-text {
+  font-size: 0.85rem;
+  opacity: 0.85;
+}
+
+.classifiers-hub {
+  max-width: 48rem;
+}
+
+#classifiers-hub-facts {
+  margin-top: 1.25rem;
+}
+
+.classifiers-hub-address-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.classifiers-hub-address-row .form-control {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.classifiers-hub-choices,
+.classifiers-hub-caps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0.75rem 1rem;
+  margin: 0.5rem 0;
+}
+
+.classifiers-hub-choices:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.classifiers-hub-caps .form-check {
+  margin-top: 0.35rem;
+}
+
+.classifiers-hub-estimate {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+}
+
+.classifiers-hub-estimate:empty {
+  display: none;
 }
 
 /* Step 2 has no view yet: a plain step with a dashed number, which cannot be reached. */

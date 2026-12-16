@@ -3,7 +3,8 @@
  * (GET /api/datasets, Delete), and step 1 "Pictures" of a new classifier
  * (#classifiers/new): a folder of the user's read in the page (one sub-folder
  * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
- * sent one at a time into a new dataset, then finished by the server. The routes
+ * sent one at a time into a new dataset, then finished by the server. The other source of
+ * step 1, a dataset from Hugging Face, is classifiers-hub.js. The routes
  * pick the view; step 3 "Train" and the Trainings list are classifiers-train.js,
  * the Classify view and the Trained models list classifiers-classify.js.
  * See docs/CLIENT.md "Classifiers" and DESIGN.md "Classifiers".
@@ -18,6 +19,8 @@
   var NEW_ROUTE = 'new';
   var TRAIN_ROUTE = 'train';
   var CLASSIFY_ROUTE = 'classify';
+  // #classifiers/new/download/<job id>: step 1 showing a download from Hugging Face.
+  var DOWNLOAD_ROUTE = 'download';
   // Owner's decision for the first version: every picture is 64 x 64 for training.
   var PICTURE_SIDE = 64;
   var MIN_CLASS_PICTURES = 2;
@@ -41,12 +44,16 @@
   var ONE_FOLDER_TEXT = 'Drop one folder: the folder that holds a folder for each class.';
   var NO_FILES_TEXT = 'The folder holds no files. Choose the folder that holds a folder for each class.';
   var SOURCE_WORDS = { folder: 'Your folder', huggingface: 'Hugging Face', well_known: 'Well-known set' };
+  var SOURCE_STORAGE_KEY = 'webui.classifiers.source';
+  // The step 1 state with nothing chosen yet, by source.
+  var IDLE_STATES = { folder: 'empty', huggingface: 'hub' };
 
   var screen = null;
   var listReply = null;     // the last GET /api/datasets: {now_ms, datasets, limits}
   var listError = '';
   var listQueue = Promise.resolve();
   var listRetryTimer = 0;
+  var listListeners = [];
   var folder = null;        // {name, classes: [{name, records}], strayCount, deeperCount, otherNames}
   var plan = null;          // planFolder(folder) for the limits known
   var send = null;          // the send in progress (startSend)
@@ -353,10 +360,12 @@
 
   // The reason Save waits; '' when the pictures can go.
   function saveReason() {
+    return plan.refusal || newDatasetReason(byId('classifiers-name').value);
+  }
+
+  // Why no new dataset named name can be made now (the store's limits and name rule); '' when it can.
+  function newDatasetReason(name) {
     var datasetLimits = limits();
-    if (plan.refusal) {
-      return plan.refusal;
-    }
     if (!datasetLimits) {
       return 'The program\'s limits for datasets are not known yet, so the pictures wait. ' +
         (listError ? listError + ' The page asks again every few seconds.' : 'Wait until the program has answered.');
@@ -365,7 +374,6 @@
       return 'This program keeps at most ' + datasetLimits.datasets_max + ' datasets, and there are ' +
         listReply.datasets.length + '. Delete a dataset you no longer need on the Train Image Classifiers screen, then try again.';
     }
-    var name = byId('classifiers-name').value;
     var problem = nameProblem(name, datasetLimits.name_chars_max);
     if (problem === 'empty') {
       return 'Type a name for the dataset.';
@@ -436,6 +444,7 @@
     }
     readSerial += 1;
     var serial = readSerial;
+    chooseSource('folder');
     showDropError('');
     setReadStatus('Reading the folder…');
     setStep('reading');
@@ -460,8 +469,27 @@
     showDropError('');
     showSendError('');
     showSendNote('');
-    setStep('empty');
+    setStep(IDLE_STATES[source()]);
     renderSaveReason();
+  }
+
+  // ---------------------------------------------------------------- step 1: the source
+
+  function source() {
+    return byId('classifiers-source-hub').checked ? 'huggingface' : 'folder';
+  }
+
+  // Shows the source's part of step 1 and keeps the choice for the next load; a folder read stays.
+  function chooseSource(sourceName) {
+    byId(sourceName === 'huggingface' ? 'classifiers-source-hub' : 'classifiers-source-folder').checked = true;
+    webui.storage.set(SOURCE_STORAGE_KEY, sourceName);
+    if (send || step() === 'reading' || step() === 'saved' || step() === 'downloading') {
+      return;
+    }
+    setStep(sourceName === 'huggingface' ? 'hub' : folder ? 'chosen' : 'empty');
+    if (sourceName === 'huggingface') {
+      webui.classifierHub.showRunningDownload();
+    }
   }
 
   // ---------------------------------------------------------------- step 1: sending
@@ -578,15 +606,16 @@
       MIN_CLASS_PICTURES + '.';
   }
 
-  function showSaved(dataset, sentSend) {
+  // The saved state of step 1 for a ready dataset of either source: leftOut, the page's sentences
+  // before the server's left-out classes; refused, the pictures not taken; againLabel, the button's.
+  function showSaved(dataset, leftOut, refused, againLabel) {
     webui.setTextIfChanged(byId('classifiers-saved-heading'), 'The dataset ' + quoted(dataset.name) + ' is saved.');
     byId('classifiers-saved-train').setAttribute('href', trainHash(dataset.id));
+    webui.setTextIfChanged(byId('classifiers-again'), againLabel);
     fillRows('classifiers-result-list', (dataset.categories || []).map(function (category) {
       return [category.name, category.training.toLocaleString('en-US'), category.held_out.toLocaleString('en-US')];
     }));
-    fillList('classifiers-result-left-out', plan.leftOut.concat((dataset.left_out || []).map(serverLeftOutText),
-      sentSend.fullText ? [count(sentSend.unsentCount, 'picture') + ' could not be sent: ' + sentSend.fullText] : []));
-    var refused = sentSend.refused;
+    fillList('classifiers-result-left-out', leftOut.concat((dataset.left_out || []).map(serverLeftOutText)));
     var refusedTitle = byId('classifiers-refused-title');
     var refusedList = byId('classifiers-refused-list');
     refusedTitle.hidden = !refused.length;
@@ -732,7 +761,8 @@
         settleLeftSend(current, reply.dataset, null);
       } else if (send === current) {
         endSend();
-        showSaved(reply.dataset, current);
+        showSaved(reply.dataset, plan.leftOut.concat(current.fullText ? [count(current.unsentCount, 'picture') +
+          ' could not be sent: ' + current.fullText] : []), current.refused, 'Save another folder');
       }
     }).catch(function (error) {
       if (current.isLeft && current.isFinishing) {
@@ -887,6 +917,9 @@
     }).then(function () {
       renderList();
       renderPlan();
+      listListeners.forEach(function (listener) {
+        webui.callListener('datasets', listener, []);
+      });
     });
   }
 
@@ -987,8 +1020,13 @@
     } else {
       webui.classifyView.close(view === 'lists');
     }
-    if (isNew && step() === 'saved') {
+    if (isNew && step() === 'saved' && !(subPath[1] === DOWNLOAD_ROUTE && subPath[2])) {
       clearFolder();
+    }
+    if (isNew) {
+      webui.classifierHub.open(subPath[1] === DOWNLOAD_ROUTE ? subPath[2] || '' : '');
+    } else {
+      webui.classifierHub.close();
     }
     if (isNew) {
       showListsNote('');
@@ -1017,7 +1055,7 @@
   }
 
   function isTakingDrops() {
-    return !byId('classifiers-new').hidden && !send && (step() === 'empty' || step() === 'chosen');
+    return !byId('classifiers-new').hidden && !send && (step() === 'empty' || step() === 'chosen' || step() === 'hub');
   }
 
   // Why a folder dropped now is not taken.
@@ -1031,7 +1069,10 @@
     if (step() === 'reading') {
       return 'Wait until the folder has been read.';
     }
-    return 'Press "Save another folder" first.';
+    if (step() === 'downloading') {
+      return 'Wait until the download from Hugging Face has ended.';
+    }
+    return 'Press "' + byId('classifiers-again').textContent + '" first.';
   }
 
   function wireDrop() {
@@ -1040,6 +1081,8 @@
     }, function (event) {
       var dropped = droppedDirectory(event);
       if (dropped.problem) {
+        // The drop error shows with the folder card.
+        chooseSource('folder');
         if (step() === 'chosen') {
           clearFolder();
         }
@@ -1095,8 +1138,20 @@
     });
     byId('classifiers-again').addEventListener('click', function () {
       clearFolder();
-      chooseButton.focus();
+      if (source() === 'huggingface') {
+        webui.classifierHub.startAgain();
+      } else {
+        chooseButton.focus();
+      }
     });
+    ['classifiers-source-folder', 'classifiers-source-hub'].forEach(function (radioId) {
+      byId(radioId).addEventListener('change', function () {
+        chooseSource(byId(radioId).value);
+      });
+    });
+    if (webui.storage.get(SOURCE_STORAGE_KEY) === 'huggingface') {
+      chooseSource('huggingface');
+    }
     renderSaveReason();
     // Best effort: a reload or a closed tab deletes the unfinished dataset; a finish under way
     // ends by itself. Whatever is left shows as "Not finished" in the list.
@@ -1117,6 +1172,7 @@
       } else {
         webui.classifierTraining.close();
         webui.classifyView.close(false);
+        webui.classifierHub.close();
       }
     });
     document.addEventListener('webui:server-restart', function () {
@@ -1143,6 +1199,28 @@
     datasetPath: datasetPath,
     trainHash: trainHash,
     refreshList: refreshList,
+    fillRows: fillRows,
+    setStep: setStep,
+    step: step,
+    limits: limits,
+    newDatasetReason: newDatasetReason,
+    showSaved: showSaved,
+    chooseSource: chooseSource,
+    // True while a folder is being read, is chosen or is being sent: a download does not take step 1 then.
+    isFolderBusy: function () {
+      return Boolean(send) || step() === 'reading' || step() === 'chosen' || step() === 'sending';
+    },
+    showFolderNote: function (text) {
+      showSendNote(text);
+      webui.announce(text);
+    },
+    downloadHash: function (jobId) {
+      return '#classifiers/' + NEW_ROUTE + '/' + DOWNLOAD_ROUTE + '/' + jobId;
+    },
+    // listener() after every read of GET /api/datasets (the limits and the count of datasets).
+    onList: function (listener) {
+      listListeners.push(listener);
+    },
     isListsShown: function () {
       return !screen.hidden && shownView() === 'lists';
     }

@@ -8633,13 +8633,25 @@ slot); C13 is not built unless he says so.
         checks the name it uses (given or default) before the task starts.
       - The record's `source` has `kind` `huggingface`, `address`,
         `config`, `column`, `revision`, the caps and `licence`.
-- [ ] C9 Client, the source "A dataset from Hugging Face" on step "1
+- [x] C9 Client, the source "A dataset from Hugging Face" on step "1
       Pictures" (the "well-known set" card waits with C7): the source cards, "Look
       it up", "Download and convert" with progress, and the same table of
       categories for all three sources.
       From C0 (2026-12-16): a config and category-column choice when the
       dataset has several, and the per-category cap with the time the
       download is expected to take (about 0.23 s per picture, measured).
+      Done (2026-12-16): `client/js/classifiers-hub.js`; two source cards
+      (no well-known-set card existed and none is shown while C7 is set
+      aside); the download at `#classifiers/new/download/<job id>`, ending
+      in step 1's saved state; words in `webui/DESIGN.md` ("The Hugging Face
+      source"), code in `webui/docs/CLIENT.md`. Page only, no server change.
+      Notes for C10-C12: step 1 now has the states `hub` and `downloading`
+      beside the folder's; `showSaved(dataset, leftOut, refused, againLabel)`
+      and `newDatasetReason(name)` in `webui.classifiers` serve both sources.
+      Not checked: a dataset with several configs or class columns, or
+      without a test part, in a browser (the code paths exist; C8's real
+      runs had none in the page); the Stop button during a real download
+      (CIFAR-10 3 + 2 per class ended in 2.5 s).
 - [ ] C10 Server, a network built by hand. `POST /api/networks/check`
       takes a JSON list of layers (convolution, max pool, average pool,
       normalisation, dropout, fully connected; no Pascal class names from
