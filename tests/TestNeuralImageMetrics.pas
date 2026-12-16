@@ -623,9 +623,10 @@ begin
     seed := 20260725 + LongWord(cs);
     for i := 0 to n - 1 do
     begin
-      seed := seed * 1103515245 + 12345;
+      // The LCG step wraps modulo 2^32 on purpose.
+      {$PUSH}{$R-} seed := seed * 1103515245 + 12345; {$POP}
       a[i] := ((seed shr 9) and $7FFFFF) / 8388608.0;
-      seed := seed * 1103515245 + 12345;
+      {$PUSH}{$R-} seed := seed * 1103515245 + 12345; {$POP}
       b[i] := ((seed shr 9) and $7FFFFF) / 8388608.0;
     end;
 

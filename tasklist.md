@@ -7867,7 +7867,7 @@ Rules that shape the port:
 ## Test suite under range checking (queued by the owner on 2026-12-16)
 
 The owner: "queue a task to disable range checking only where required."
-- [ ] R1. `tests/RunTests` does not compile with range checking on
+- [x] R1. `tests/RunTests` does not compile with range checking on
       (`-Cr`): two constant range errors in `tests/TestNeuralDecode.pas`,
       at lines 7384 and 7430 as of commit `b8cab9a3`. Make it compile
       with `-Cr`. Where a constant is wrong, correct the constant. Where
@@ -7877,6 +7877,29 @@ The owner: "queue a task to disable range checking only where required."
       suite once with `-Cr` and report what else fails at run time; fix
       the same way only what is a test's own intended wrap, and list
       library findings without changing them.
+      Done 2026-12-16, tests only, no change in `neural/`. Compile: the
+      two keys in `TestNeuralDecode.pas` written as `UInt64($...)` (same
+      bits); `TestNeuralPretrained.pas` 40922 `not cardinal(42)` written
+      as `cardinal(not cardinal(42))`. Run time: `TestNeuralImageMetrics`
+      LCG seed steps under `{$PUSH}{$R-}`; `TestNeuralBytePrediction`
+      `OldSeed` is now `cardinal` (the type of `RandSeed`). `-Cr` run
+      (Colab T4, suites one by one, 360 s cap): 53 of 56 suites,
+      `TTestNeuralSynthRender` cut by the cap, `SynthSounds`,
+      `SynthCheck`, `Pretrained` not run. Library findings, left as they
+      are: (1) `neuraldatasets.pas` `NextRandom` of
+      `TNNetMaskedLMCollator` (1758), `TNNetSpanCorruptionCollator`
+      (1986), `TNNetLengthGroupedBatcher` (2219): LCG
+      `FRngState * 1664525 + 1013904223`, intended wrap; 18 test errors.
+      (2) `pascoremath32.pas` 1476 `pcr_logf`, subnormal input:
+      `ux - UInt32(n shl 23)`, intended wrap (same line at 1090, 2216);
+      `TestTypicalLargeVocabKeptSetMatchesReference`. (3)
+      `neuralnetwork.pas` 106113 `TNNetCondConv.BackpropagateCPU`:
+      `PrevErr.GetRawPtr(prevX, prevY)` on an empty error volume when
+      the previous layer has no error; out-of-range address, not read;
+      two CondConv gradient tests. (4) `neuraldecode.pas` 9381
+      `DecodeBeamSearchAll`: `Chr(Cand[I].LastToken)` with a token above
+      255, a real out-of-range value;
+      `TestConstrainedBeamKeepsTokenAboveByteAlphabet`.
 
 ## Stable Diffusion memory, third task (queued by the owner on 2026-12-15, after C6 and V1-V5)
 
