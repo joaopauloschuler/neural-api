@@ -164,13 +164,7 @@ async function showSpectrogram(doc) {
     return;
   }
   try {
-    if (levels?.key !== doc.key) {
-      const r = await api.spectrogram(doc.key);
-      const text = atob(r.levels);
-      const bytes = new Uint8Array(text.length);
-      for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-      levels = { key: doc.key, rows: r.rows, columns: r.columns, bytes };
-    }
+    if (levels?.key !== doc.key) levels = await fetchLevels(doc.key);
   } catch (err) {
     figure.hidden = true;
     setState(`spectrogram: ${err.message}`);
@@ -180,6 +174,30 @@ async function showSpectrogram(doc) {
   figure.hidden = false;
   draw(doc);
   tickCheck(ctx.state.time);
+}
+
+// The kept spectrogram of render `key` (GET spectrogram): {key, rows, columns, bytes}, a level 0-255 per value.
+export async function fetchLevels(key) {
+  const r = await api.spectrogram(key);
+  const text = atob(r.levels);
+  const bytes = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return { key, rows: r.rows, columns: r.columns, bytes };
+}
+
+// Levels `lv` (fetchLevels) as an image of context `g` in the theme's colours: the check panel's
+// spectrogram and a variation card's.
+export function levelPicture(g, lv) {
+  const lut = palette();
+  const picture = g.createImageData(lv.columns, lv.rows);
+  for (let i = 0; i < lv.bytes.length; i++) {
+    const v = lv.bytes[i] * 3;
+    picture.data[i * 4] = lut[v];
+    picture.data[i * 4 + 1] = lut[v + 1];
+    picture.data[i * 4 + 2] = lut[v + 2];
+    picture.data[i * 4 + 3] = 255;
+  }
+  return picture;
 }
 
 // A CSS colour (a custom property such as "--accent") as [r, g, b].
@@ -220,16 +238,7 @@ function draw(doc) {
   const colour = (name) => `rgb(${rgbOf(name).join(",")})`;
   g.fillStyle = colour("--surface");
   g.fillRect(0, 0, width, height);
-  const lut = palette();
-  const picture = g.createImageData(levels.columns, levels.rows);
-  for (let i = 0; i < levels.bytes.length; i++) {
-    const v = levels.bytes[i] * 3;
-    picture.data[i * 4] = lut[v];
-    picture.data[i * 4 + 1] = lut[v + 1];
-    picture.data[i * 4 + 2] = lut[v + 2];
-    picture.data[i * 4 + 3] = 255;
-  }
-  g.putImageData(picture, LEFT, 0);
+  g.putImageData(levelPicture(g, levels), LEFT, 0);
   g.font = "10px sans-serif";
   g.textBaseline = "middle";
   // the rows' frequencies: np.geomspace(top, bottom, rows)
@@ -345,7 +354,13 @@ export function initCheck(c) {
     if (seconds >= 0) ctx.seekTo(seconds);
   });
   // The theme switch changes the colours: drawn again.
-  new MutationObserver(() => {
+  onThemeChange(() => {
     if (shown?.image && levels?.key === shown.key) draw(shown);
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-bs-theme"] });
+  });
+}
+
+// Calls `fn` after every theme switch (the pictures drawn in the theme's colours: the check's
+// spectrogram, the variation cards').
+export function onThemeChange(fn) {
+  new MutationObserver(fn).observe(document.documentElement, { attributes: true, attributeFilter: ["data-bs-theme"] });
 }

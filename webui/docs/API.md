@@ -2667,7 +2667,8 @@ original keeps one open session in the server instead).
 
 `preset` is the template's name, null for a session loaded from text.
 `origin` is `preset` or `text` (version 1), `edit` (typed text or `POST edit`), `check`
-(`POST check/apply`); `agent` and `variation` come with tasks S16 and S17. `redo` is the
+(`POST check/apply`), `agent` (a pasted reply, below) and `variation` (a kept
+variation, below). `redo` is the
 stack of versions undo left, the last one first to come back; `revision`
 grows with every change of the session (the page polls it). `can_undo`: the
 current version has a parent; `can_redo`: the last of `redo` is a child of
@@ -2731,6 +2732,8 @@ does not read. The outline of all 17 templates equals the original's
 | `POST ask` `{"session", "version"?}`, `GET ask?session=ID` | Below (Ask an agent) |
 | `POST proposal/paste` `{"session", "reply"}` | Below |
 | `POST proposal/decide` `{"session", "id", "keep"}` | Below |
+| `POST variations` `{"session", "version"?, "shuffle"?}` or `{"session", "batch", "letter", "shuffle"?}`; `GET variations?session=ID[&batch=bNNNN]` | Below (Variations) |
+| `POST variations/keep` `{"session", "batch", "letter"}` | Below (Variations) |
 
 A text a session stores is the text as sent with its line ends made `\n`;
 the score is JSON (`examples/Synth/SCORE-FORMAT.md`), never YAML. A new
@@ -3021,7 +3024,9 @@ notes.
 | 400 `section_unknown` | render of a section the version does not have (the sentence lists its sections) |
 | 400 `mute_invalid` | `mute` is not a list of texts |
 | 500 `mix_not_saved` | the listening mix could not be written beside its render (deleted meanwhile, or the disk refused) |
-| 400 `narration_not_available`, `variation_not_available` | `narration` other than false, `variation` other than null: variations come with task S17; narration is not queued |
+| 400 `narration_not_available` | `narration` other than false: narration is not queued |
+| 400 `variation_invalid` | render with `variation` not `<batch>/<letter>` like `b0001/a` (the original's sentence) |
+| 400 `shuffle_invalid`, `batch_invalid`, `letter_missing`, `letter_invalid`, `variations_refused`, `nothing_to_vary`, `candidate_problems`; 404 `batch_unknown`, `candidate_unknown`; 409 `batches_full`; 500 `batch_not_saved` | variations, variations/keep, render of a variation: below |
 | 400 `since_invalid` | `since` is not a whole number from 0 |
 | 400 `key_missing`, `key_invalid`, `edit_missing`, `edit_invalid` | check/apply without `key` or `edit`, or not text |
 | 409 `check_stale`; 404 `check_not_kept`, `advice_unknown` | check/apply, spectrogram: above |
@@ -3073,6 +3078,65 @@ answers the state with `made` (the new ids) even when `since` is the current rev
 reply that does not make a proposal is refused rather than stored as an
 invalid one; replies are JSON, not YAML.
 
+**Variations** (`variations.py` `VariationBatches`, `app.make_variations`,
+`app.keep_variation`; the four kinds are `neural/neuralsynthvariations.pas`,
+tests/TestNeuralSynthVariations.pas compares them with the original's).
+`POST variations` makes a batch of four candidates of version `version`
+(default: the current one), one per kind, round robin from `shuffle` (a
+counter from 0 to 999, default 0; the same counter always gives the same
+four). With `batch` and `letter` it is "more like this": four variations of
+that candidate's text, led by its kind; the batch keeps the original's
+`root` (the version the first batch varied), `base` `{"batch", "letter"}`
+and `chain` (the labels so far, this candidate's added). The batch is the
+session folder's `variations/bNNNN/` (b0001 up): `<letter>.json`, each
+candidate's text, and `batch.json` `{"format": 1, "id", "created", "root",
+"base" ({"version"} or {"batch", "letter"}), "shuffle", "first" (the kind
+that leads, or null), "chain", "state" ("running", "done", "stopped"),
+"progress" (words), "items": [{"letter", "kind", "name", "label", "status"
+("waiting", "rendering", "rendered", "checking", "done", "failed"), "key"
+(the render key), "render", "check", "kept" (the version it became, or
+null), "error"}], "timing": {"made", "render", "check", "total"}}` (s),
+written as `batch.json.part` and renamed under the store's lock. The answer
+is that document. Each candidate is then rendered, and when all are
+rendered each is checked, as compute tasks of the lane, one after another
+(titles `Synth · <title>, variation a` and `Synth · checking <title>,
+variation a`; Stop in Activity stops the batch: `"stopped (a task of this
+batch was stopped in Activity)"`). A render or check already kept is used
+at once. `render` is `{"key", "url" (the listening WAV), "seconds", "loop",
+"cached", "render_seconds", "tracks", "scaled"}` (the tracks this task
+rendered or scaled: a candidate renders only what it changed); `check` is
+the original's `check_brief` `{"key", "verdict", "level", "headline", "image",
+"fix", "note", "seconds"}` (`headline` as `checks.headline`; `image` the
+spectrogram's facts, its levels from `GET spectrogram`, where the original
+has a PNG address). **Newest batch wins**: a new batch of the session stops
+the older one (`"stopped (a newer batch was asked for)"`); its render still
+waiting is dropped (`result.superseded` true) unless a page waits on it, its
+check is stopped. A batch left running by a server that stopped reads
+`stopped`. `GET variations` gives a batch's document, or without `batch`
+the session's batches newest first `[{"id", "created", "root", "base",
+"shuffle", "chain", "state", "items": [{"letter", "kind", "label", "kept",
+"status"}]}]`. `POST render` with `"variation": "b0001/a"` plays a
+candidate (answer `"version": null`, `"variation": "b0001/a"`; the render
+is shared with the batch's by its key). `POST variations/keep` makes the
+candidate a version: origin `variation`, label `variation: ` and the chain
+and its label joined by `; ` (cut to 119 characters and `…` past 120), its
+parent the batch's root, the current one (undo goes back); the item's
+`kept` is set; keeping it again makes it current with no second version.
+The answer is the state. Refused: 400 `shuffle_invalid` ("variations:
+shuffle is a counter from 0 to 999"), `batch_invalid` ("variations: not a
+batch id: 'x'"), `letter_missing` ("variations: more like this needs the
+batch and the candidate's letter"), `letter_invalid` ("variations: no
+candidate 'e' (a to d)"), `variations_refused` (the score has problems),
+`nothing_to_vary` ("variations: nothing to vary in this score (no chords,
+figures, pads or sections to change)"), `candidate_problems`
+(keep of a candidate that no longer reads); 404 `batch_unknown`
+("variations: no batch b0009 in this session"), `candidate_unknown`; 409
+`batches_full` (past b9999, the id's four digits); 500 `batch_not_saved`.
+Differences: the original's `/api/variations/agent` and MCP part are not
+ported; candidates are JSON; the batch's tasks are queued one at a time in
+the shared lane (the original's worker thread holds its render lock), so a
+page's render waits for one batch task at most.
+
 **Differences from the original's routes**, each for a reason of this
 server:
 - The prefix `/api/synth/studio/` (API.md's addresses are per feature).
@@ -3114,12 +3178,11 @@ server:
   scaled and mixed is in the output's `info`: `stems_rendered`,
   `stems_scaled`, `render_seconds`; the page reads them there after
   following a render: "kick, bass rendered", "… at the new volume").
-- `narration` and `variation` are refused rather than read (variations: task
-  S17).
+- `narration` is refused rather than read.
 - Stems: the original keeps stems as float64 too, with the same budget, the
   same keys (its `vidgen` version there is the server's build here) and the
-  same volume scaling; its stems of a render a variation made are not
-  separate here (no variations yet). Its listening mixes live in the
+  same volume scaling; a variation's render shares the session's stems as a
+  version's does. Its listening mixes live in the
   session's `renders/` folder, here beside the render output.
 - The check, as the original's, is asked for apart (`POST check`), as a
   compute task rather than the original's background thread; its kept

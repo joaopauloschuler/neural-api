@@ -70,6 +70,8 @@ type
   TWebUICancelTarget = procedure of object;
 
   TWebUIJobList = class;
+  TWebUIJob = class;
+  TWebUIJobEvent = procedure(Job: TWebUIJob) of object;
 
   TWebUIRateSample = record
     Tick: QWord;
@@ -107,7 +109,11 @@ type
     FCancelTarget: TWebUICancelTarget;
     FIsCancelEnded: boolean;    // EndCancel ran: cancel requests are refused
     FFinishedEvent: TEvent;     // manual reset: stays signalled once finished
+    FOnEnded: TWebUIJobEvent;   // under FLock
     function GetCancelRequested: boolean;
+    procedure SetOnEnded(Value: TWebUIJobEvent);
+    // OnEnded, read under FLock and called outside it; an exception it raises is logged.
+    procedure CallOnEnded();
     function GetState: TWebUIJobState;
     // Lane worker side: queued -> running; false when no longer queued or
     // a cancel came.
@@ -171,6 +177,9 @@ type
     property Lane: TWebUIJobLane read FLane;
     property State: TWebUIJobState read GetState;
     property CancelRequested: boolean read GetCancelRequested;
+    // Called once the final state is set, on the thread that ended the job (its lane, or the
+    // one that cancelled it while queued); set it before the job is submitted; nil it before its holder goes.
+    property OnEnded: TWebUIJobEvent write SetOnEnded;
   end;
 
   // Thread-safe list of jobs in id order: the queue of both lanes plus a
@@ -299,6 +308,9 @@ type
     constructor Create(MaxFinishedJobs: integer = 50);
     // Cancels every job, waits for the lane workers, then unloads.
     destructor Destroy; override;
+    // Stops the lane workers once the running jobs end (after Jobs.CancelAll), so that no job
+    // or OnEnded hook runs any more; before the objects the jobs use are freed. Once only.
+    procedure StopWorkers();
     // Both free Job and raise EWebUIJobsStopping after Jobs.CancelAll.
     function Submit(Job: TWebUIJob): integer;
     // Submits Job and returns it with one more reference for the caller
@@ -325,6 +337,8 @@ type
     function Active(const Key: string; SkipCancelRequested: boolean): TWebUIJob;
     // Keeps Job (the caller's SubmitHeld reference) under Key.
     procedure Add(const Key: string; Job: TWebUIJob);
+    // Sets OnEnded of every job held to nil (its holder is about to be freed).
+    procedure ClearOnEnded();
   end;
 
 const
@@ -673,6 +687,36 @@ begin
     FLock.Leave;
   end;
   FFinishedEvent.SetEvent;
+  CallOnEnded();
+end;
+
+procedure TWebUIJob.SetOnEnded(Value: TWebUIJobEvent);
+begin
+  FLock.Enter;
+  try
+    FOnEnded := Value;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUIJob.CallOnEnded();
+var
+  Hook: TWebUIJobEvent;
+begin
+  FLock.Enter;
+  try
+    Hook := FOnEnded;
+  finally
+    FLock.Leave;
+  end;
+  if not Assigned(Hook) then exit;
+  try
+    Hook(Self);
+  except
+    // A hook that fails must not end the lane thread every screen uses.
+    on E: Exception do WriteLn('[job ended hook failed] job ', Id, ': ', E.Message);
+  end;
 end;
 
 procedure TWebUIJob.Finished();
@@ -744,6 +788,7 @@ begin
       FLock.Leave;
     end;
     FFinishedEvent.SetEvent;
+    CallOnEnded();
   end;
 end;
 
@@ -1300,23 +1345,30 @@ begin
 end;
 
 destructor TWebUIJobSystem.Destroy;
-var
-  Lane: TWebUIJobLane;
 begin
   Jobs.CancelAll();
-  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
-  begin
-    FWorkers[Lane].Terminate;
-    Jobs.WakeLane(Lane);
-  end;
-  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
-  begin
-    FWorkers[Lane].WaitFor;
-    FWorkers[Lane].Free;
-  end;
+  StopWorkers();
   CheckpointSlot.Free;
   Jobs.Free;
   inherited Destroy;
+end;
+
+procedure TWebUIJobSystem.StopWorkers();
+var
+  Lane: TWebUIJobLane;
+begin
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+    if FWorkers[Lane] <> nil then
+    begin
+      FWorkers[Lane].Terminate;
+      Jobs.WakeLane(Lane);
+    end;
+  for Lane := Low(TWebUIJobLane) to High(TWebUIJobLane) do
+    if FWorkers[Lane] <> nil then
+    begin
+      FWorkers[Lane].WaitFor;
+      FreeAndNil(FWorkers[Lane]);
+    end;
 end;
 
 function TWebUIJobSystem.Submit(Job: TWebUIJob): integer;
@@ -1382,6 +1434,14 @@ end;
 procedure TWebUIHeldJobs.Add(const Key: string; Job: TWebUIJob);
 begin
   FJobs.AddObject(Key, Job);
+end;
+
+procedure TWebUIHeldJobs.ClearOnEnded();
+var
+  JobPos: integer;
+begin
+  for JobPos := 0 to FJobs.Count - 1 do
+    TWebUIJob(FJobs.Objects[JobPos]).OnEnded := nil;
 end;
 
 function TWebUIJobSystem.SubmitHeld(Job: TWebUIJob): TWebUIJob;

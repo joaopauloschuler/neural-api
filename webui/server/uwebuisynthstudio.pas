@@ -34,6 +34,9 @@ Coded by Claude (AI).
 //                            WAV beside it (+12 dB, as the original plays it);
 //   TWebUISynthStudioCheckJob a version's check (checks.py) on the compute lane,
 //                            kept in the session's checks/ folder;
+//   TWebUISynthVariationRun  a batch of variations under way (variations.py
+//                            VariationBatches): its renders, then its checks,
+//                            one task at a time on the compute lane;
 //   TWebUISynthStudioFeature GET and POST /api/synth/studio/<tail>, the
 //                            original's tails and JSON fields (webui/docs/API.md).
 
@@ -44,7 +47,8 @@ interface
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   Classes, SysUtils, SyncObjs, fpjson, fphttpserver,
-  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthnotes, neuralsynthagent, uwebuihttp,
+  neuralsynthdsp, neuralsynthscore, neuralsynthrender, neuralsynthstems, neuralsynthnotes, neuralsynthagent,
+  neuralsynthvariations, uwebuihttp,
   uwebuijobs, uwebuioutputs, uwebuisynth, uwebuiffmpeg;
 
 const
@@ -82,6 +86,10 @@ const
   csSynthStudioMaxNoteNumber = 99999;
   // The largest inbox file read (a proposal written by Synth propose; this port's).
   csSynthStudioMaxInboxBytes = 4 * 1024 * 1024;
+  // batch.json's "format" (variations.py BATCH_FORMAT).
+  csSynthStudioBatchFormat = 1;
+  // The candidates' letters (variations.py LETTERS), one per csSynthVariationCount.
+  csSynthStudioVariationLetters = 'abcd';
 
 type
   // A refused studio request: Status, error.code and the sentence; Problems
@@ -151,6 +159,14 @@ type
       Base: integer; const RequestId: string; IsRefusing: boolean): string;
     // agent.ingest_inbox: the files Synth propose wrote into inbox/ as proposals, oldest first.
     function IngestInbox(Data: TJSONObject; out Problem: string): TStringArray;
+    // variations/<Batch>/ of session Id; Batch checked (400 batch_invalid, the original's sentence).
+    function BatchDir(const Id, Batch: string): string;
+    // batch.json of Batch (404 batch_unknown); the session is not read.
+    function ReadBatchDoc(const Id, Batch: string): TJSONObject;
+    // The item of candidate Letter in a batch's document (400 letter_invalid, 404 candidate_unknown).
+    function BatchItem(Doc: TJSONObject; const Letter: string): TJSONObject;
+    // The text of candidate Letter in the batch folder Dir (404 candidate_unknown).
+    function CandidateTextOf(const Dir, Letter, Batch: string): string;
   public
     constructor Create(const ASessionsDir: string);
     destructor Destroy; override;
@@ -189,6 +205,26 @@ type
     function DecideProposal(const Id, ProposalId: string; Keep: boolean): TJSONObject;
     // The sessions, newest first (at most csSynthStudioListedSessions).
     function ListJSON(): TJSONArray;
+    // What app.make_variations varies: version Version (0: current), or with HasBatch candidate Letter of
+    // Batch ("more like this"); (text, root, base, first, chain) as VariationBatches.start takes them.
+    function VariationSource(const Id: string; Version: integer; const Batch, Letter: string;
+      HasBatch, HasLetter: boolean): TJSONObject;
+    { VariationBatches.start's files: the next batch with the candidates Found of Source as <letter>.json
+      and batch.json "running"; the batch before it, if still running, is marked stopped. Its document. }
+    function AddBatch(const Id: string; Source: TJSONObject; Shuffle: integer;
+      const Found: TSynthVariations; MadeSeconds: double): TJSONObject;
+    // A batch's document (VariationBatches.read): 404 session_unknown, 400 batch_invalid, 404 batch_unknown.
+    function ReadBatch(const Id, Batch: string): TJSONObject;
+    // The session's batches, newest first (VariationBatches.batches).
+    function ListBatches(const Id: string): TJSONArray;
+    // The score text of candidate Letter of Batch (VariationBatches.text).
+    function CandidateText(const Id, Batch, Letter: string): string;
+    // Merges Change into batch.json: "items" (letter: fields), "timing" fields and, while the batch is
+    // running, "state" and "progress".
+    procedure ChangeBatch(const Id, Batch: string; Change: TJSONObject);
+    { app.keep_variation: candidate Letter as the next version (origin variation, parent the version
+      varied) and the current one, marked kept in batch.json; kept before: that version made current. The state. }
+    function KeepVariation(const Id, Batch, Letter: string): TJSONObject;
     // The text of Version (0: current) of session Id and its number.
     function RenderSource(const Id: string; Version: integer;
       out Number: integer): string; overload;
@@ -220,7 +256,7 @@ type
     // AKeys: SynthTrackKeys of the score; AStems is not owned.
     constructor Create(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer;
-      AStems: TSynthStemCache; const AKeys: TSynthTrackKeys);
+      AStems: TSynthStemCache; const AKeys: TSynthTrackKeys; const AShownTitle: string = '');
     destructor Destroy; override;
     property OutputId;
   end;
@@ -268,11 +304,26 @@ type
   protected
     procedure Execute(); override;
   public
-    // AKey: the version's render key; ADocFile, ALevelsFile: where the check is kept.
+    // AKey: the version's render key; ADocFile, ALevelsFile: where the check is kept; AShownTitle: '' for the score's title.
     constructor Create(AStems: TSynthStemCache; const AScore: TSynthScore;
-      const AKeys: TSynthTrackKeys; const AKey, ADocFile, ALevelsFile: string);
+      const AKeys: TSynthTrackKeys; const AKey, ADocFile, ALevelsFile: string; const AShownTitle: string = '');
     destructor Destroy; override;
     property Key: string read FKey;
+  end;
+
+  { A batch of variations under way (VariationBatches' worker): Step counts the candidates' renders,
+    then their checks; Job is the task in the lane (one reference held), nil between tasks. }
+  // Coded by Claude (AI).
+  TWebUISynthVariationRun = class(TObject)
+  public
+    SessionId, Batch: string;
+    Root: integer;
+    Letters, Texts, Keys, Statuses: TStringArray;
+    Step: integer;
+    Job: TWebUIJob;
+    StartTick, CheckStartTick, TaskStartTick: QWord;
+    MadeSeconds: double;
+    destructor Destroy; override;
   end;
 
   // The studio routes over a session store and the output store (neither owned).
@@ -293,6 +344,7 @@ type
     FSessionChecks: TStringList;    // session id=render key of its newest check wish
     FFfmpeg: TWebUIFfmpeg;          // not owned; nil: no MP3
     FExportLock: TCriticalSection;  // one export made at a time (the original's render lock)
+    FVariationRuns: TStringList;    // session id -> its batch under way (TWebUISynthVariationRun, owned)
     procedure HandleGet(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandlePost(ARequest: TFPHTTPConnectionRequest;
@@ -336,6 +388,19 @@ type
     // GET download: a file of the session's exports, saved by the browser.
     procedure SendExport(ARequest: TFPHTTPConnectionRequest; AResponse: TFPHTTPConnectionResponse);
     function IsStopping(): boolean;
+    // POST variations (app.make_variations): a batch written, its first task in the compute lane.
+    function StartVariations(RequestObject: TJSONObject): TJSONObject;
+    // The batch's next task (renders first, then checks), or its end. Caller holds FRenderLock.
+    procedure AdvanceRun(Run: TWebUISynthVariationRun);
+    // OnEnded of every studio render and batch check: a batch's task kept in batch.json, then its next.
+    procedure VariationTaskEnded(Job: TWebUIJob);
+    // Newest batch wins: the session's batch under way goes no further, its waiting task dropped.
+    // Caller holds FRenderLock.
+    procedure StopRun(const SessionId: string);
+    // A batch's state written (State: done or stopped, with Progress) and Run freed. Caller holds FRenderLock.
+    procedure EndRun(Run: TWebUISynthVariationRun; const State, Progress: string);
+    // GET variations: a batch's document, or the list; "running" with no run in this server reads stopped.
+    function VariationsJSON(const SessionId, Batch: string; HasBatch: boolean): TJSONData;
   public
     constructor Create(ASessions: TWebUISynthSessionStore;
       AOutputs: TWebUIOutputStore; AFfmpeg: TWebUIFfmpeg = nil);
@@ -362,6 +427,9 @@ function SynthStudioRenderKey(const ScoreText: string): string;
 // {outline, problems, render_key} of a score text, read once: outline and render_key null
 // when it does not read or passes the renderer's limits.
 function SynthStudioScoreFacts(const ScoreText: string): TJSONObject;
+// variations.check_brief: what a variation's card shows of the kept check Doc (key, verdict, level,
+// headline, the spectrogram's facts as "image", the counts of fix and note findings).
+function SynthStudioCheckBrief(Doc: TJSONObject): TJSONObject;
 // app.one_line: the first clause of Description (to ':' or a sentence end),
 // cut at a comma to at most csSynthStudioOneLineChars characters.
 function SynthStudioOneLine(const Description: string): string;
@@ -382,6 +450,8 @@ const
   csInboxFolder = 'inbox';
   csListenExtension = 'listen.wav';
   csExportsFolder = 'exports';
+  csVariationsFolder = 'variations';
+  csBatchFile = 'batch.json';
   csWavHeaderBytes = 44;
 
 { helpers }
@@ -2256,6 +2326,425 @@ begin
   end;
 end;
 
+{ variation batches (variations.py VariationBatches, app.make_variations, app.keep_variation) }
+
+// variations.BATCH_ID: b and four digits.
+function IsBatchId(const Batch: string): boolean;
+var
+  CharPos: integer;
+begin
+  Result := (Length(Batch) = 5) and (Batch[1] = 'b');
+  for CharPos := 2 to Length(Batch) do
+    Result := Result and (Batch[CharPos] in ['0'..'9']);
+end;
+
+// The batch numbers below Dir (variations/), lowest first.
+function BatchNumbers(const Dir: string): TStringList;
+var
+  Info: TSearchRec;
+begin
+  Result := TStringList.Create;
+  if FindFirst(Dir + 'b*', faDirectory, Info) = 0 then
+  try
+    repeat
+      if ((Info.Attr and faDirectory) <> 0) and IsBatchId(Info.Name) then Result.Add(Info.Name);
+    until FindNext(Info) <> 0;
+  finally
+    FindClose(Info);
+  end;
+  Result.Sort;
+end;
+
+function TWebUISynthSessionStore.BatchDir(const Id, Batch: string): string;
+begin
+  if not IsBatchId(Batch) then
+    raise Refused(400, 'batch_invalid', 'variations: not a batch id: ' + SynthTextRepr(
+      WebUIOneLineStart(Batch, csSynthStudioQuotedBytes)));
+  Result := SessionDir(Id) + csVariationsFolder + DirectorySeparator + Batch + DirectorySeparator;
+end;
+
+function TWebUISynthSessionStore.ReadBatchDoc(const Id, Batch: string): TJSONObject;
+var
+  Data: TJSONData;
+begin
+  Data := nil;
+  try
+    Data := ReadJSONFile(BatchDir(Id, Batch) + csBatchFile);
+  except
+    on ESynthStudioRefused do raise;
+    on Exception do FreeAndNil(Data);
+  end;
+  if not (Data is TJSONObject) or not (TJSONObject(Data).Find('items') is TJSONArray) then
+  begin
+    Data.Free;
+    raise Refused(404, 'batch_unknown', Format('variations: no batch %s in this session', [Batch]));
+  end;
+  Result := TJSONObject(Data);
+end;
+
+function TWebUISynthSessionStore.BatchItem(Doc: TJSONObject; const Letter: string): TJSONObject;
+var
+  Items: TJSONArray;
+  ItemPos: integer;
+begin
+  if (Length(Letter) <> 1) or (Pos(Letter, csSynthStudioVariationLetters) = 0) then
+    raise Refused(400, 'letter_invalid', Format('variations: no candidate %s (a to d)',
+      [SynthTextRepr(WebUIOneLineStart(Letter, csSynthStudioQuotedBytes))]));
+  Items := Doc.Arrays['items'];
+  for ItemPos := 0 to Items.Count - 1 do
+    if (Items[ItemPos] is TJSONObject) and (Items.Objects[ItemPos].Get('letter', '') = Letter) then
+      Exit(Items.Objects[ItemPos]);
+  raise Refused(404, 'candidate_unknown', Format('variations: no candidate %s in batch %s',
+    [Letter, Doc.Get('id', '')]));
+end;
+
+function TWebUISynthSessionStore.VariationSource(const Id: string; Version: integer;
+  const Batch, Letter: string; HasBatch, HasLetter: boolean): TJSONObject;
+var
+  Data, Doc, Item: TJSONObject;
+  Chain: TJSONArray;
+  Number: integer;
+  Text: string;
+begin
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    try
+      if HasBatch then
+      begin
+        // "More like this": the candidate's text, led by its kind, its label added to the chain.
+        if not HasLetter then
+          raise Refused(400, 'letter_missing', 'variations: more like this needs the batch and the' +
+            ' candidate''s letter');
+        Doc := ReadBatchDoc(Id, Batch);
+        try
+          Item := BatchItem(Doc, Letter);
+          Text := CandidateTextOf(BatchDir(Id, Batch), Letter, Batch);
+          if Doc.Find('chain') is TJSONArray then Chain := TJSONArray(Doc.Arrays['chain'].Clone)
+          else Chain := TJSONArray.Create;
+          Chain.Add(Item.Get('label', ''));
+          Result := TJSONObject.Create(['root', Doc.Get('root', 0), 'base', TJSONObject.Create([
+            'batch', Batch, 'letter', Letter]), 'first', Item.Get('kind', ''), 'chain', Chain, 'text', Text]);
+        finally
+          Doc.Free;
+        end;
+      end
+      else
+      begin
+        Number := ChosenVersion(Data, Version);
+        Result := TJSONObject.Create(['root', Number, 'base', TJSONObject.Create(['version', Number]),
+          'first', TJSONNull.Create(), 'chain', TJSONArray.Create(), 'text', VersionText(Data, Number)]);
+      end;
+      Result.Add('title', Data.Get('title', ''));
+    finally
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.AddBatch(const Id: string; Source: TJSONObject; Shuffle: integer;
+  const Found: TSynthVariations; MadeSeconds: double): TJSONObject;
+var
+  Older: TJSONObject;
+  Numbers: TStringList;
+  Number, ItemPos: integer;
+  Batch, Dir: string;
+  Items: TJSONArray;
+  First: TJSONData;
+begin
+  FLock.Enter;
+  try
+    // The session read first: an id that is not the store's never reaches a file name.
+    ReadSession(Id).Free;
+    Numbers := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
+    try
+      Number := 1;
+      if Numbers.Count > 0 then Number := StrToInt(Copy(Numbers[Numbers.Count - 1], 2, 4)) + 1;
+      if Number > 9999 then
+        raise Refused(409, 'batches_full', 'variations: this session has 9999 batches; start' +
+          ' another session to make more.');
+      // Newest batch wins: the one before it no longer runs.
+      if Numbers.Count > 0 then
+      begin
+        Older := nil;
+        try
+          Older := ReadBatchDoc(Id, Numbers[Numbers.Count - 1]);
+          if Older.Get('state', '') = 'running' then
+          begin
+            Older.Strings['state'] := 'stopped';
+            Older.Strings['progress'] := 'stopped (a newer batch was asked for)';
+            SaveDocFile(BatchDir(Id, Numbers[Numbers.Count - 1]) + csBatchFile, Older, 'batch_not_saved');
+          end;
+        except
+          // An unreadable older batch is left as it is.
+          on ESynthStudioRefused do ;
+        end;
+        Older.Free;
+      end;
+    finally
+      Numbers.Free;
+    end;
+    Batch := Format('b%.4d', [Number]);
+    Dir := BatchDir(Id, Batch);
+    if not ForceDirectories(Dir) then
+      raise Refused(500, 'batch_not_saved', Format('The folder %s could not be made. Check that the' +
+        ' data folder is writable, then try again.', [Dir]));
+    Items := TJSONArray.Create;
+    for ItemPos := 0 to Min(High(Found), Length(csSynthStudioVariationLetters) - 1) do
+    begin
+      if not WriteFileReplacing(Dir + csSynthStudioVariationLetters[ItemPos + 1] + '.json', Found[ItemPos].Text) then
+      begin
+        Items.Free;
+        raise Refused(500, 'batch_not_saved', Format('The file %s could not be written. Check that the' +
+          ' data folder is writable, then try again.', [Dir + csSynthStudioVariationLetters[ItemPos + 1] + '.json']));
+      end;
+      Items.Add(TJSONObject.Create(['letter', Copy(csSynthStudioVariationLetters, ItemPos + 1, 1), 'kind',
+        Found[ItemPos].Kind, 'name', Found[ItemPos].Name, 'label', Found[ItemPos].LabelText, 'status',
+        'waiting', 'key', TJSONNull.Create(), 'render', TJSONNull.Create(), 'check', TJSONNull.Create(),
+        'kept', TJSONNull.Create(), 'error', TJSONNull.Create()]));
+    end;
+    if Source.Get('first', '') = '' then First := TJSONNull.Create()
+    else First := TJSONString.Create(Source.Get('first', ''));
+    Result := TJSONObject.Create(['format', csSynthStudioBatchFormat, 'id', Batch, 'created', NowText(),
+      'root', Source.Get('root', 0), 'base', Source.Objects['base'].Clone, 'shuffle', Shuffle, 'first',
+      First, 'chain', Source.Arrays['chain'].Clone, 'state', 'running', 'progress', 'waiting to render',
+      'items', Items, 'timing', TJSONObject.Create(['made', SynthRoundedJSON(MadeSeconds, 3)])]);
+    try
+      SaveDocFile(Dir + csBatchFile, Result, 'batch_not_saved');
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.ReadBatch(const Id, Batch: string): TJSONObject;
+begin
+  FLock.Enter;
+  try
+    ReadSession(Id).Free;
+    Result := ReadBatchDoc(Id, Batch);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.ListBatches(const Id: string): TJSONArray;
+const
+  csListed: array[0..5] of string = ('id', 'created', 'root', 'base', 'shuffle', 'chain');
+  csItemListed: array[0..4] of string = ('letter', 'kind', 'label', 'kept', 'status');
+var
+  Numbers: TStringList;
+  NumberPos, ItemPos: integer;
+  Doc, Line, Item: TJSONObject;
+  Items: TJSONArray;
+  Name: string;
+begin
+  Result := TJSONArray.Create;
+  FLock.Enter;
+  try
+    ReadSession(Id).Free;
+    Numbers := BatchNumbers(SessionDir(Id) + csVariationsFolder + DirectorySeparator);
+    try
+      for NumberPos := Numbers.Count - 1 downto 0 do
+      begin
+        Doc := nil;
+        try
+          Doc := ReadBatchDoc(Id, Numbers[NumberPos]);
+        except
+          on ESynthStudioRefused do Doc := nil;
+        end;
+        if Doc = nil then continue;
+        try
+          Line := TJSONObject.Create;
+          Result.Add(Line);
+          for Name in csListed do
+            if Doc.Find(Name) <> nil then Line.Add(Name, Doc.Find(Name).Clone)
+            else Line.Add(Name, TJSONNull.Create());
+          Line.Add('state', Doc.Get('state', ''));
+          Items := TJSONArray.Create;
+          Line.Add('items', Items);
+          for ItemPos := 0 to Doc.Arrays['items'].Count - 1 do
+            if Doc.Arrays['items'][ItemPos] is TJSONObject then
+            begin
+              Item := TJSONObject.Create;
+              Items.Add(Item);
+              for Name in csItemListed do
+                if Doc.Arrays['items'].Objects[ItemPos].Find(Name) <> nil then
+                  Item.Add(Name, Doc.Arrays['items'].Objects[ItemPos].Find(Name).Clone)
+                else Item.Add(Name, TJSONNull.Create());
+            end;
+        finally
+          Doc.Free;
+        end;
+      end;
+    finally
+      Numbers.Free;
+    end;
+  except
+    Result.Free;
+    FLock.Leave;
+    raise;
+  end;
+  FLock.Leave;
+end;
+
+function TWebUISynthSessionStore.CandidateTextOf(const Dir, Letter, Batch: string): string;
+begin
+  try
+    Result := ReadFileBytes(Dir + Letter + '.json');
+  except
+    raise Refused(404, 'candidate_unknown', Format('variations: no candidate %s in batch %s',
+      [Letter, Batch]));
+  end;
+end;
+
+function TWebUISynthSessionStore.CandidateText(const Id, Batch, Letter: string): string;
+var
+  Doc: TJSONObject;
+begin
+  FLock.Enter;
+  try
+    ReadSession(Id).Free;
+    Doc := ReadBatchDoc(Id, Batch);
+    try
+      BatchItem(Doc, Letter);
+    finally
+      Doc.Free;
+    end;
+    Result := CandidateTextOf(BatchDir(Id, Batch), Letter, Batch);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TWebUISynthSessionStore.ChangeBatch(const Id, Batch: string; Change: TJSONObject);
+var
+  Doc, Item, Fields: TJSONObject;
+  ItemPos, FieldPos: integer;
+  Node: TJSONData;
+begin
+  FLock.Enter;
+  try
+    Doc := ReadBatchDoc(Id, Batch);
+    try
+      Node := Change.Find('items');
+      if Node is TJSONObject then
+        for ItemPos := 0 to Node.Count - 1 do
+        begin
+          Item := BatchItem(Doc, TJSONObject(Node).Names[ItemPos]);
+          Fields := TJSONObject(Node).Objects[TJSONObject(Node).Names[ItemPos]];
+          for FieldPos := 0 to Fields.Count - 1 do
+          begin
+            Item.Delete(Fields.Names[FieldPos]);
+            Item.Add(Fields.Names[FieldPos], Fields.Items[FieldPos].Clone);
+          end;
+        end;
+      Node := Change.Find('timing');
+      if (Node is TJSONObject) and (Doc.Find('timing') is TJSONObject) then
+        for FieldPos := 0 to Node.Count - 1 do
+        begin
+          Doc.Objects['timing'].Delete(TJSONObject(Node).Names[FieldPos]);
+          Doc.Objects['timing'].Add(TJSONObject(Node).Names[FieldPos], Node.Items[FieldPos].Clone);
+        end;
+      // A batch replaced by a newer one (or ended) keeps its state; its items still take results.
+      if Doc.Get('state', '') = 'running' then
+      begin
+        if Change.Find('state') <> nil then Doc.Strings['state'] := Change.Get('state', '');
+        if Change.Find('progress') <> nil then Doc.Strings['progress'] := Change.Get('progress', '');
+      end;
+      SaveDocFile(BatchDir(Id, Batch) + csBatchFile, Doc, 'batch_not_saved');
+    finally
+      Doc.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TWebUISynthSessionStore.KeepVariation(const Id, Batch, Letter: string): TJSONObject;
+var
+  Data, Doc, Item: TJSONObject;
+  Text, KeptLabel: string;
+  CandidateScore: TSynthScore;
+  Problems, Chain, Versions: TJSONArray;
+  ChainPos, Number, Parent, VersionPos: integer;
+begin
+  FLock.Enter;
+  try
+    Data := ReadSession(Id);
+    Doc := nil;
+    try
+      Doc := ReadBatchDoc(Id, Batch);
+      Item := BatchItem(Doc, Letter);
+      Number := VersionNumberOf(Item.Find('kept'));
+      if Number <> 0 then
+      begin
+        // Kept before: no second version, that one becomes current.
+        if Number <> VersionNumberOf(Data.Find('current')) then
+        begin
+          MakeCurrent(Data, Number);
+          SaveSession(Data);
+        end;
+        Exit(StateJSON(Data));
+      end;
+      Text := CandidateTextOf(BatchDir(Id, Batch), Letter, Batch);
+      if not SynthStudioCheckScore(Text, CandidateScore, Problems) then
+      begin
+        KeptLabel := '';
+        if Problems.Count > 0 then KeptLabel := Problems.Objects[0].Get('sentence', '');
+        Problems.Free;
+        raise Refused(400, 'candidate_problems', Format('variations: candidate %s has problems (%s)',
+          [Letter, KeptLabel]));
+      end;
+      // "variation: " and the labels of the chain that led to it, cut to the label's limit.
+      KeptLabel := '';
+      Chain := Doc.Get('chain', TJSONArray(nil));
+      if Chain <> nil then
+        for ChainPos := 0 to Chain.Count - 1 do
+          if Chain.Items[ChainPos].JSONType = jtString then
+            KeptLabel := KeptLabel + Chain.Strings[ChainPos] + '; ';
+      KeptLabel := 'variation: ' + KeptLabel + Item.Get('label', '');
+      if CharCount(KeptLabel) > csSynthStudioLabelMaxChars then
+        KeptLabel := SynthFirstChars(KeptLabel, csSynthStudioLabelMaxChars - 1) + #$E2#$80#$A6;
+      Parent := ChosenVersion(Data, Doc.Get('root', 0));
+      // A keep whose batch.json was not saved left its version: found again (same origin, parent,
+      // label and text), it becomes current instead of a second one.
+      Number := 0;
+      Versions := Data.Arrays['versions'];
+      for VersionPos := Versions.Count - 1 downto 0 do
+        if (Versions.Items[VersionPos] is TJSONObject) and
+          (Versions.Objects[VersionPos].Get('origin', '') = 'variation') and
+          (VersionNumberOf(Versions.Objects[VersionPos].Find('parent')) = Parent) and
+          (Versions.Objects[VersionPos].Get('label', '') = KeptLabel) and
+          (VersionText(Data, Versions.Objects[VersionPos].Get('number', 0)) = NormalText(Text)) then
+        begin
+          Number := Versions.Objects[VersionPos].Get('number', 0);
+          break;
+        end;
+      if Number = 0 then Number := AddVersion(Data, Text, 'variation', KeptLabel, Parent, true)
+      else
+      begin
+        MakeCurrent(Data, Number);
+        SaveSession(Data);
+      end;
+      Item.Delete('kept');
+      Item.Add('kept', Number);
+      SaveDocFile(BatchDir(Id, Batch) + csBatchFile, Doc, 'batch_not_saved');
+      Result := StateJSON(Data);
+    finally
+      Doc.Free;
+      Data.Free;
+    end;
+  finally
+    FLock.Leave;
+  end;
+end;
+
 { TWebUISynthStudioRenderJob }
 
 // As app._render_whole writes the audition WAV: louder, then clipped.
@@ -2292,10 +2781,11 @@ end;
 
 constructor TWebUISynthStudioRenderJob.Create(AStore: TWebUIOutputStore;
   ASettings: TJSONObject; const AScore: TSynthScore; const AScoreText: string;
-  AStepDelayMs: integer; AStems: TSynthStemCache; const AKeys: TSynthTrackKeys);
+  AStepDelayMs: integer; AStems: TSynthStemCache; const AKeys: TSynthTrackKeys;
+  const AShownTitle: string);
 begin
   inherited CreateForScore(AStore, ASettings, AScore, AScoreText, AStepDelayMs,
-    csWebUISynthRenderKind);
+    csWebUISynthRenderKind, AShownTitle);
   AddCompanion('listen', csListenExtension);
   FStems := TSynthScoreStems.Create(AStems, AScore, AKeys);
 end;
@@ -2452,11 +2942,12 @@ end;
 
 constructor TWebUISynthStudioCheckJob.Create(AStems: TSynthStemCache;
   const AScore: TSynthScore; const AKeys: TSynthTrackKeys; const AKey, ADocFile,
-  ALevelsFile: string);
+  ALevelsFile, AShownTitle: string);
 var
   ShownTitle: string;
 begin
-  ShownTitle := AScore.Title;
+  ShownTitle := AShownTitle;
+  if ShownTitle = '' then ShownTitle := AScore.Title;
   if ShownTitle = '' then ShownTitle := 'score';
   inherited Create(csWebUISynthRenderKind, WebUIJobTitle('Synth', 'checking ' +
     ShownTitle), wjlCompute);
@@ -2578,10 +3069,25 @@ begin
   FMixing := TStringList.Create;
   FCheckJobs := TWebUIHeldJobs.Create;
   FSessionChecks := TStringList.Create;
+  FVariationRuns := TStringList.Create;
+  FVariationRuns.OwnsObjects := true;
 end;
 
 destructor TWebUISynthStudioFeature.Destroy;
+var
+  RunPos: integer;
 begin
+  // A task still in the lane must not call back into a freed feature.
+  FRenderLock.Enter;
+  try
+    FKeyJobs.ClearOnEnded();
+    for RunPos := 0 to FVariationRuns.Count - 1 do
+      with TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]) do
+        if Job <> nil then Job.OnEnded := nil;
+    FVariationRuns.Free;
+  finally
+    FRenderLock.Leave;
+  end;
   FKeyJobs.Free;
   FSessionJobs.Free;
   FRenderIds.Free;
@@ -2828,12 +3334,12 @@ end;
 
 function TWebUISynthStudioFeature.Render(RequestObject: TJSONObject): TJSONObject;
 var
-  SessionId, Text, Key, SectionName, Names, Listening, Joined: string;
+  SessionId, Text, Key, SectionName, Names, Listening, Joined, VariationId, Played: string;
   Version, Number, SectionPos, FoundPos, TrackPos, NamePos: integer;
   Score: TSynthScore;
   Problems, MutedJSON: TJSONArray;
-  Node: TJSONData;
-  IsSectionGiven: boolean;
+  Node, VariationJSON: TJSONData;
+  IsSectionGiven, IsVariation: boolean;
   Item, Info, Settings, Section, Timing: TJSONObject;
   Job: TWebUIJob;
   FirstSample, SampleCount: Int64;
@@ -2865,13 +3371,26 @@ begin
     if (Node <> nil) and not ((Node.JSONType = jtBoolean) and not Node.AsBoolean) then
       raise Refused(400, 'narration_not_available', 'Playing under narration is' +
         ' not available. Send "narration": false or leave it out.');
-    if FindRequestValue(RequestObject, 'variation') <> nil then
-      raise Refused(400, 'variation_not_available', 'Variations are not available' +
-        ' yet. Send "variation": null or leave it out.');
-    Text := FSessions.RenderSource(SessionId, Version, Number);
+    // app.render's variation: "<batch>/<letter>", a batch's candidate in place of a version.
+    VariationId := TextOf(RequestObject, 'variation', IsVariation);
+    if IsVariation then
+    begin
+      if Pos('/', VariationId) = 0 then
+        raise Refused(400, 'variation_invalid', 'variation: expected <batch>/<letter> like b0001/a, got ' +
+          SynthTextRepr(WebUIOneLineStart(VariationId, csSynthStudioQuotedBytes)));
+      Text := FSessions.CandidateText(SessionId, Copy(VariationId, 1, Pos('/', VariationId) - 1),
+        Copy(VariationId, Pos('/', VariationId) + 1, MaxInt));
+      Number := 0;
+      Played := 'Variation ' + VariationId;
+    end
+    else
+    begin
+      Text := FSessions.RenderSource(SessionId, Version, Number);
+      Played := Format('Version %d', [Number]);
+    end;
     if not SynthStudioCheckScore(Text, Score, Problems) then
-      raise Refused(400, 'score_problems', Format('Version %d has problems; fix' +
-        ' them before playing it.', [Number]), Problems);
+      raise Refused(400, 'score_problems', Played + ' has problems; fix them before' +
+        ' playing it.', Problems);
     // app.render: names that are not tracks are ignored; each once, sorted.
     Muted := nil;
     for TrackPos := 0 to High(Score.Tracks) do
@@ -2915,13 +3434,15 @@ begin
       Names := Names + Score.Sections[SectionPos].Name;
     end;
     if FoundPos < 0 then
-      raise Refused(400, 'section_unknown', Format('Version %d has no section' +
-        ' "%s" (sections: %s). Pick one of them.', [Number, WebUIOneLineStart(
+      raise Refused(400, 'section_unknown', Format('%s has no section' +
+        ' "%s" (sections: %s). Pick one of them.', [Played, WebUIOneLineStart(
         SectionName, csSynthStudioQuotedBytes), WebUIOneLineStart(Names, 400)]));
   end;
   MutedJSON := TJSONArray.Create();
   for NamePos := 0 to High(Muted) do MutedJSON.Add(Muted[NamePos]);
-  Result := TJSONObject.Create(['version', Number, 'variation', TJSONNull.Create(),
+  if IsVariation then VariationJSON := TJSONString.Create(VariationId)
+  else VariationJSON := TJSONNull.Create();
+  Result := TJSONObject.Create(['version', VersionNumberJSON(Number), 'variation', VariationJSON,
     'key', Key, 'muted', MutedJSON, 'narration', false]);
   MixSeconds := -1;
   try
@@ -3004,14 +3525,18 @@ begin
         LeaveOlderRender(SessionId, Job);
         if Job = nil then
         begin
-          // The check is asked for apart (POST check), after the render plays.
-          DropOlderCheck(SessionId, Key);
+          // The check is asked for apart (POST check), after the render plays; a candidate's
+          // render leaves the version's check alone (its own check is the batch's).
+          if not IsVariation then DropOlderCheck(SessionId, Key);
           Settings := TJSONObject.Create(['mode', 'score', 'title', Score.Title,
             'seed', Score.Seed, 'check', false, 'session', SessionId,
-            'version', Number, 'render_key', Key]);
-          Job := Handler.JobSystem.SubmitHeld(TWebUISynthStudioRenderJob.Create(
-            FOutputs, Settings, Score, Text, Handler.Options.TestStepDelayMs,
-            FStems, TrackKeysOf(Text, Score)));
+            'version', VersionNumberJSON(Number), 'render_key', Key]);
+          if IsVariation then Settings.Add('variation', VariationId);
+          Job := TWebUISynthStudioRenderJob.Create(FOutputs, Settings, Score, Text,
+            Handler.Options.TestStepDelayMs, FStems, TrackKeysOf(Text, Score));
+          // A batch waiting on this render goes on when it ends.
+          Job.OnEnded := @VariationTaskEnded;
+          Job := Handler.JobSystem.SubmitHeld(Job);
           FKeyJobs.Add(Key, Job);
         end;
       end
@@ -3512,6 +4037,481 @@ begin
     AResponse.SetCustomHeader('Content-Disposition', 'attachment; filename="' + Name + '"');
 end;
 
+{ variation batches on the compute lane }
+
+destructor TWebUISynthVariationRun.Destroy;
+begin
+  if Job <> nil then Job.Release();
+  inherited Destroy;
+end;
+
+function SynthStudioCheckBrief(Doc: TJSONObject): TJSONObject;
+var
+  Findings: TJSONArray;
+  FindingPos, FixCount, NoteCount: integer;
+
+  function CopiedField(const Name: string): TJSONData;
+  begin
+    if Doc.Find(Name) <> nil then Result := Doc.Find(Name).Clone else Result := TJSONNull.Create();
+  end;
+
+begin
+  FixCount := 0;
+  NoteCount := 0;
+  Findings := Doc.Get('findings', TJSONArray(nil));
+  if Findings <> nil then
+    for FindingPos := 0 to Findings.Count - 1 do
+      if Findings[FindingPos] is TJSONObject then
+        if Findings.Objects[FindingPos].Get('level', '') = 'fix' then Inc(FixCount)
+        else if Findings.Objects[FindingPos].Get('level', '') = 'note' then Inc(NoteCount);
+  // "image": the kept spectrogram's facts (its levels: GET spectrogram), the original's PNG address.
+  Result := TJSONObject.Create(['key', CopiedField('key'), 'verdict', CopiedField('verdict'), 'level',
+    CopiedField('level'), 'headline', SynthCheckHeadlineJSON(Doc), 'image', CopiedField('spectrogram'),
+    'fix', FixCount, 'note', NoteCount]);
+end;
+
+// Seconds since Tick, to 2 decimals, as JSON.
+function SecondsSinceJSON(Tick: QWord): TJSONData;
+begin
+  Result := SynthRoundedJSON((GetTickCount64 - Tick) / 1000, 2);
+end;
+
+// Fields (owned) into the item Letter of Run's batch.json, and Progress unless empty.
+procedure ChangeBatchItem(Sessions: TWebUISynthSessionStore; Run: TWebUISynthVariationRun;
+  const Letter: string; Fields: TJSONObject; const Progress: string);
+var
+  Change: TJSONObject;
+begin
+  Change := TJSONObject.Create(['items', TJSONObject.Create([Letter, Fields])]);
+  try
+    if Progress <> '' then Change.Add('progress', Progress);
+    Sessions.ChangeBatch(Run.SessionId, Run.Batch, Change);
+  finally
+    Change.Free;
+  end;
+end;
+
+// The candidate's render, the output Item (IsCached: found made already), as its card shows it.
+procedure RecordRendered(Sessions: TWebUISynthSessionStore; Run: TWebUISynthVariationRun;
+  ItemPos: integer; Item: TJSONObject; IsCached: boolean);
+const
+  // The render's fields and the info lists they come from.
+  csNameFields: array[0..1] of string = ('tracks', 'scaled');
+  csInfoFields: array[0..1] of string = ('stems_rendered', 'stems_scaled');
+var
+  Info, Render: TJSONObject;
+  Names: TStringList;
+  NamePos, FieldPos: integer;
+begin
+  Info := Item.Objects['info'];
+  Render := TJSONObject.Create(['key', Run.Keys[ItemPos], 'url', csWebUIFilesURL + csWebUISynthRenderKind +
+    '/' + Item.Get('id', '') + '.' + csListenExtension, 'seconds', Info.Find('seconds').Clone, 'loop',
+    Info.Get('loop', true), 'cached', IsCached]);
+  if IsCached then Render.Add('render_seconds', SynthNumberJSON(0))
+  else Render.Add('render_seconds', Info.Find('render_seconds').Clone);
+  // The tracks rendered and the stems scaled by this render, sorted (none from the cache).
+  for FieldPos := 0 to High(csNameFields) do
+  begin
+    Names := TStringList.Create;
+    try
+      Names.UseLocale := false;
+      Names.CaseSensitive := true;
+      if not IsCached and (Info.Find(csInfoFields[FieldPos]) is TJSONArray) then
+        with Info.Arrays[csInfoFields[FieldPos]] do
+          for NamePos := 0 to Count - 1 do Names.Add(Strings[NamePos]);
+      Names.Sort;
+      Render.Add(csNameFields[FieldPos], TJSONArray.Create);
+      for NamePos := 0 to Names.Count - 1 do Render.Arrays[csNameFields[FieldPos]].Add(Names[NamePos]);
+    finally
+      Names.Free;
+    end;
+  end;
+  Run.Statuses[ItemPos] := 'rendered';
+  ChangeBatchItem(Sessions, Run, Run.Letters[ItemPos], TJSONObject.Create(['status', 'rendered', 'key',
+    Run.Keys[ItemPos], 'render', Render, 'error', TJSONNull.Create()]), '');
+end;
+
+// The candidate's kept check Doc as its card's brief, Seconds the check took.
+procedure RecordChecked(Sessions: TWebUISynthSessionStore; Run: TWebUISynthVariationRun;
+  ItemPos: integer; Doc: TJSONObject; Seconds: TJSONData);
+var
+  Brief: TJSONObject;
+begin
+  Brief := SynthStudioCheckBrief(Doc);
+  Brief.Add('seconds', Seconds);
+  Run.Statuses[ItemPos] := 'done';
+  ChangeBatchItem(Sessions, Run, Run.Letters[ItemPos], TJSONObject.Create(['status', 'done', 'check',
+    Brief]), '');
+end;
+
+procedure RecordFailed(Sessions: TWebUISynthSessionStore; Run: TWebUISynthVariationRun;
+  ItemPos: integer; const ErrorText: string);
+begin
+  Run.Statuses[ItemPos] := 'failed';
+  ChangeBatchItem(Sessions, Run, Run.Letters[ItemPos], TJSONObject.Create(['status', 'failed', 'error',
+    ErrorText]), '');
+end;
+
+// "<title>, variation <letter>": the words of a batch's task in Activity.
+function VariationTaskTitle(const Score: TSynthScore; const Letter: string): string;
+begin
+  Result := Score.Title;
+  if Result = '' then Result := 'score';
+  Result := Result + ', variation ' + Letter;
+end;
+
+function TWebUISynthStudioFeature.StartVariations(RequestObject: TJSONObject): TJSONObject;
+var
+  SessionId, Batch, Letter: string;
+  HasBatch, HasLetter: boolean;
+  Version, Shuffle, ItemPos: integer;
+  Node: TJSONData;
+  Source, Doc: TJSONObject;
+  Found: TSynthVariations;
+  StartTick: QWord;
+  MadeSeconds: double;
+  Run: TWebUISynthVariationRun;
+begin
+  SessionId := RequiredTextOf(RequestObject, 'session');
+  Version := WholeNumberOf(FindRequestValue(RequestObject, 'version'), 'version', 0);
+  Batch := TextOf(RequestObject, 'batch', HasBatch);
+  Letter := TextOf(RequestObject, 'letter', HasLetter);
+  Shuffle := 0;
+  Node := FindRequestValue(RequestObject, 'shuffle');
+  if Node <> nil then
+  begin
+    if (Node.JSONType <> jtNumber) or (Frac(Node.AsFloat) <> 0) or (Node.AsFloat < 0) or
+      (Node.AsFloat > csSynthMaxShuffle) then
+      raise Refused(400, 'shuffle_invalid', 'variations: shuffle is a counter from 0 to ' +
+        IntToStr(csSynthMaxShuffle));
+    Shuffle := Trunc(Node.AsFloat);
+  end;
+  Source := FSessions.VariationSource(SessionId, Version, Batch, Letter, HasBatch, HasLetter);
+  try
+    // make_variations on the request, before any task (the original's timing "made").
+    StartTick := GetTickCount64;
+    try
+      Found := SynthMakeVariations(Source.Get('text', ''), Shuffle, Source.Get('first', ''));
+    except
+      on E: ESynthVariationRefused do raise Refused(400, 'variations_refused', E.Message);
+    end;
+    if Length(Found) = 0 then raise Refused(400, 'nothing_to_vary', csSynthNothingToVary);
+    MadeSeconds := (GetTickCount64 - StartTick) / 1000;
+    // The batch written and its run started under one FRenderLock (then the store's lock), so that
+    // of two requests at once the newer batch is the one that runs.
+    FRenderLock.Enter;
+    try
+      Doc := FSessions.AddBatch(SessionId, Source, Shuffle, Found, MadeSeconds);
+    except
+      FRenderLock.Leave;
+      raise;
+    end;
+  finally
+    Source.Free;
+  end;
+  try
+    try
+      StopRun(SessionId);
+      Run := TWebUISynthVariationRun.Create;
+      Run.SessionId := SessionId;
+      Run.Batch := Doc.Get('id', '');
+      Run.Root := Doc.Get('root', 0);
+      Run.StartTick := StartTick;
+      Run.MadeSeconds := MadeSeconds;
+      SetLength(Run.Letters, Doc.Arrays['items'].Count);
+      SetLength(Run.Texts, Length(Run.Letters));
+      SetLength(Run.Keys, Length(Run.Letters));
+      SetLength(Run.Statuses, Length(Run.Letters));
+      for ItemPos := 0 to High(Run.Letters) do
+      begin
+        Run.Letters[ItemPos] := Doc.Arrays['items'].Objects[ItemPos].Get('letter', '');
+        Run.Texts[ItemPos] := Found[ItemPos].Text;
+        Run.Keys[ItemPos] := SynthStudioRenderKey(Found[ItemPos].Text);
+        Run.Statuses[ItemPos] := 'waiting';
+      end;
+      FVariationRuns.AddObject(SessionId, Run);
+      try
+        AdvanceRun(Run);
+      except
+        on E: Exception do EndRun(Run, 'stopped', 'stopped (' + E.Message + ')');
+      end;
+    finally
+      FRenderLock.Leave;
+    end;
+    Result := TJSONObject(VariationsJSON(SessionId, Doc.Get('id', ''), true));
+  finally
+    Doc.Free;
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.AdvanceRun(Run: TWebUISynthVariationRun);
+var
+  Count, ItemPos: integer;
+  Letter, Key, Text, Waiter, Sentence: string;
+  Score: TSynthScore;
+  Problems: TJSONArray;
+  Item, Doc, Settings, Change: TJSONObject;
+  Job: TWebUIJob;
+begin
+  Count := Length(Run.Letters);
+  Waiter := Run.SessionId + '/variations';
+  while Run.Step < 2 * Count do
+  begin
+    ItemPos := Run.Step mod Count;
+    Letter := Run.Letters[ItemPos];
+    Key := Run.Keys[ItemPos];
+    Text := Run.Texts[ItemPos];
+    if Run.Step = Count then
+    begin
+      // Every candidate rendered first, so that all of them play as soon as possible; then the checks.
+      Run.CheckStartTick := GetTickCount64;
+      Change := TJSONObject.Create(['timing', TJSONObject.Create(['render', SecondsSinceJSON(Run.StartTick)])]);
+      try
+        FSessions.ChangeBatch(Run.SessionId, Run.Batch, Change);
+      finally
+        Change.Free;
+      end;
+    end;
+    if not SynthStudioCheckScore(Text, Score, Problems) then
+    begin
+      Sentence := '';
+      if Problems.Count > 0 then Sentence := Problems.Objects[0].Get('sentence', '');
+      Problems.Free;
+      RecordFailed(FSessions, Run, ItemPos, 'variations: a candidate has problems (' + Sentence + ')');
+      Inc(Run.Step);
+      continue;
+    end;
+    if Run.Step < Count then
+    begin
+      FKeyJobs.ReleaseFinished(@KeyJobReleased);
+      Item := FindRender(Key);
+      if Item <> nil then
+      begin
+        try
+          RecordRendered(FSessions, Run, ItemPos, Item, true);
+        finally
+          Item.Free;
+        end;
+        Inc(Run.Step);
+        continue;
+      end;
+      // A render of this text already in the lane (asked by a page) is waited on, not made twice.
+      Job := FKeyJobs.Active(Key, true);
+      if Job = nil then
+      begin
+        Settings := TJSONObject.Create(['mode', 'score', 'title', Score.Title, 'seed', Score.Seed, 'check',
+          false, 'session', Run.SessionId, 'version', Run.Root, 'variation', Run.Batch + '/' + Letter,
+          'render_key', Key]);
+        Job := TWebUISynthStudioRenderJob.Create(FOutputs, Settings, Score, Text,
+          Handler.Options.TestStepDelayMs, FStems, TrackKeysOf(Text, Score), VariationTaskTitle(Score, Letter));
+        Job.OnEnded := @VariationTaskEnded;
+        Job := Handler.JobSystem.SubmitHeld(Job);
+        FKeyJobs.Add(Key, Job);
+      end;
+      // The batch waits on it as a page would: a page's newer render does not drop it.
+      LeaveOlderRender(Waiter, Job);
+      JoinRender(Waiter, Job);
+      Job.AddRef();
+      Run.Job := Job;
+      Run.Statuses[ItemPos] := 'rendering';
+      ChangeBatchItem(FSessions, Run, Letter, TJSONObject.Create(['status', 'rendering']), Format(
+        'rendering %s (%d/%d)', [Letter, ItemPos + 1, Count]));
+      exit;
+    end;
+    if Run.Statuses[ItemPos] <> 'rendered' then
+    begin
+      Inc(Run.Step);
+      continue;
+    end;
+    Doc := KeptCheck(Run.SessionId, Key);
+    if Doc <> nil then
+    begin
+      try
+        RecordChecked(FSessions, Run, ItemPos, Doc, SynthNumberJSON(0));
+      finally
+        Doc.Free;
+      end;
+      Inc(Run.Step);
+      continue;
+    end;
+    // The batch's own check (the original's variation checker): the page's newer check does not drop it.
+    Job := TWebUISynthStudioCheckJob.Create(FStems, Score, TrackKeysOf(Text, Score), Key,
+      FSessions.CheckFileName(Run.SessionId, Key, 'json'), FSessions.CheckFileName(Run.SessionId, Key,
+      'spectrogram'), VariationTaskTitle(Score, Letter));
+    Job.OnEnded := @VariationTaskEnded;
+    Run.Job := Handler.JobSystem.SubmitHeld(Job);
+    Run.TaskStartTick := GetTickCount64;
+    Run.Statuses[ItemPos] := 'checking';
+    ChangeBatchItem(FSessions, Run, Letter, TJSONObject.Create(['status', 'checking']), Format(
+      'checking %s (%d/%d)', [Letter, ItemPos + 1, Count]));
+    exit;
+  end;
+  EndRun(Run, 'done', 'done');
+end;
+
+procedure TWebUISynthStudioFeature.EndRun(Run: TWebUISynthVariationRun; const State, Progress: string);
+var
+  Change, Timing: TJSONObject;
+  RunPos: integer;
+begin
+  Timing := TJSONObject.Create;
+  if Run.CheckStartTick > 0 then Timing.Add('check', SecondsSinceJSON(Run.CheckStartTick));
+  Timing.Add('total', SynthRoundedJSON((GetTickCount64 - Run.StartTick) / 1000, 2));
+  Change := TJSONObject.Create(['state', State, 'progress', Progress, 'timing', Timing]);
+  try
+    try
+      FSessions.ChangeBatch(Run.SessionId, Run.Batch, Change);
+    except
+      // A batch.json that cannot be written reads "stopped" once its run is gone (VariationsJSON).
+      on Exception do ;
+    end;
+  finally
+    Change.Free;
+    RunPos := FVariationRuns.IndexOfObject(Run);
+    if RunPos >= 0 then FVariationRuns.Delete(RunPos);
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.StopRun(const SessionId: string);
+var
+  RunPos: integer;
+  Run: TWebUISynthVariationRun;
+  Job: TWebUIJob;
+  IsStopped: boolean;
+begin
+  RunPos := FVariationRuns.IndexOf(SessionId);
+  if RunPos < 0 then exit;
+  Run := TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]);
+  // Out of the list first: the cancel below calls VariationTaskEnded, which then finds no run.
+  Job := Run.Job;
+  Run.Job := nil;
+  FVariationRuns.Delete(RunPos);
+  if Job = nil then exit;
+  try
+    if Job is TWebUISynthStudioRenderJob then LeaveOlderRender(SessionId + '/variations', nil)
+    else
+    begin
+      // A check stops at its next step (the original's checker drops one no longer wanted). Its hook
+      // goes: nothing holds this private task after the release below (a render keeps its hook: a
+      // later batch may wait on it through FKeyJobs, which clears it before the feature goes).
+      Job.OnEnded := nil;
+      Job.SetResultValue('superseded', TJSONBoolean.Create(true));
+      if not Handler.JobSystem.Jobs.RequestCancel(Job.Id, IsStopped) or not IsStopped then
+        Job.SetResultValue('superseded', TJSONBoolean.Create(false));
+    end;
+  finally
+    Job.Release();
+  end;
+end;
+
+procedure TWebUISynthStudioFeature.VariationTaskEnded(Job: TWebUIJob);
+var
+  RunPos, ItemPos, Count: integer;
+  Run: TWebUISynthVariationRun;
+  Item, Doc: TJSONObject;
+  JobState: TWebUIJobState;
+begin
+  FRenderLock.Enter;
+  try
+    Run := nil;
+    for RunPos := 0 to FVariationRuns.Count - 1 do
+      if TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Job = Job then
+        Run := TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]);
+    if Run = nil then exit;
+    Run.Job := nil;
+    Job.Release();
+    try
+      Count := Length(Run.Letters);
+      ItemPos := Run.Step mod Count;
+      JobState := Job.State;
+      if JobState = wjsCancelled then
+      begin
+        // Stop in Activity (or the server stopping) stops the batch there, as a newer batch would.
+        if Run.Step < Count then RecordFailed(FSessions, Run, ItemPos, 'stopped before it was rendered')
+        else
+        begin
+          Run.Statuses[ItemPos] := 'rendered';
+          ChangeBatchItem(FSessions, Run, Run.Letters[ItemPos], TJSONObject.Create(['status', 'rendered']), '');
+        end;
+        if IsStopping() then EndRun(Run, 'stopped', 'stopped (the server stopped)')
+        else EndRun(Run, 'stopped', 'stopped (a task of this batch was stopped in Activity)');
+        exit;
+      end;
+      if Run.Step < Count then
+      begin
+        Item := nil;
+        if JobState = wjsDone then
+        begin
+          FKeyJobs.ReleaseFinished(@KeyJobReleased);
+          Item := FindRender(Run.Keys[ItemPos]);
+        end;
+        if Item <> nil then
+          try
+            RecordRendered(FSessions, Run, ItemPos, Item, false);
+          finally
+            Item.Free;
+          end
+        else if JobState = wjsFailed then RecordFailed(FSessions, Run, ItemPos, Job.ErrorText())
+        else RecordFailed(FSessions, Run, ItemPos, 'the render''s file was not found');
+      end
+      else
+      begin
+        Doc := nil;
+        if JobState = wjsDone then Doc := KeptCheck(Run.SessionId, Run.Keys[ItemPos]);
+        if Doc <> nil then
+          try
+            RecordChecked(FSessions, Run, ItemPos, Doc, SecondsSinceJSON(Run.TaskStartTick));
+          finally
+            Doc.Free;
+          end
+        else if JobState = wjsFailed then RecordFailed(FSessions, Run, ItemPos, Job.ErrorText())
+        else RecordFailed(FSessions, Run, ItemPos, 'the check was not kept');
+      end;
+      Inc(Run.Step);
+      AdvanceRun(Run);
+    except
+      // A batch.json that cannot be written, or a lane that takes no more tasks: the batch ends here.
+      on E: Exception do EndRun(Run, 'stopped', 'stopped (' + E.Message + ')');
+    end;
+  finally
+    FRenderLock.Leave;
+  end;
+end;
+
+function TWebUISynthStudioFeature.VariationsJSON(const SessionId, Batch: string;
+  HasBatch: boolean): TJSONData;
+var
+  DocPos, RunPos: integer;
+  LiveBatch: string;
+
+  // A batch left "running" by a server that stopped before it finished reads stopped (VariationBatches.read).
+  procedure MarkIfNotLive(Doc: TJSONObject);
+  begin
+    if (Doc.Get('state', '') <> 'running') or (Doc.Get('id', '') = LiveBatch) then exit;
+    Doc.Strings['state'] := 'stopped';
+    if Doc.Find('progress') <> nil then
+      Doc.Strings['progress'] := 'stopped (the server stopped before it finished); a candidate plays' +
+        ' once rendered';
+  end;
+
+begin
+  // Read under FRenderLock: a batch that ends meanwhile is read done, not stopped.
+  FRenderLock.Enter;
+  try
+    if HasBatch then Result := FSessions.ReadBatch(SessionId, Batch)
+    else Result := FSessions.ListBatches(SessionId);
+    LiveBatch := '';
+    RunPos := FVariationRuns.IndexOf(SessionId);
+    if RunPos >= 0 then LiveBatch := TWebUISynthVariationRun(FVariationRuns.Objects[RunPos]).Batch;
+  finally
+    FRenderLock.Leave;
+  end;
+  if HasBatch then MarkIfNotLive(TJSONObject(Result))
+  else
+    for DocPos := 0 to Result.Count - 1 do
+      if Result.Items[DocPos] is TJSONObject then MarkIfNotLive(TJSONObject(Result.Items[DocPos]));
+end;
+
 function PresetsJSON(): TJSONArray;
 var
   ItemPos: integer;
@@ -3590,9 +4590,17 @@ begin
           ' Send the session''s id.');
       Answer := SpectrogramJSON(SessionId, ARequest.QueryFields.Values['key']);
     end
+    else if PathRest = 'variations' then
+    begin
+      if not QueryText(ARequest, 'session', SessionId) or (SessionId = '') then
+        raise Refused(400, 'session_missing', 'The request has no "session".' +
+          ' Send the session''s id.');
+      Answer := VariationsJSON(SessionId, ARequest.QueryFields.Values['batch'],
+        ARequest.QueryFields.Values['batch'] <> '');
+    end
     else if IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
       'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export', 'notes', 'notes/update',
-      'proposal/paste', 'proposal/decide']) then
+      'proposal/paste', 'proposal/decide', 'variations/keep']) then
     begin
       SendMethodNotAllowed(ARequest, AResponse, 'POST');
       exit;
@@ -3631,7 +4639,7 @@ begin
   end;
   if not IsStringInList(PathRest, ['load', 'open', 'validate', 'text', 'edit',
     'undo', 'redo', 'current', 'version', 'render', 'check', 'check/apply', 'export',
-    'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide']) then
+    'notes', 'notes/update', 'ask', 'proposal/paste', 'proposal/decide', 'variations', 'variations/keep']) then
   begin
     SendError(AResponse, 404, 'There is no such studio address. Reload the page.');
     exit;
@@ -3747,6 +4755,10 @@ begin
           (Node <> nil) and (Node.JSONType = jtBoolean) and Node.AsBoolean);
       end
       else if PathRest = 'ask' then Answer := AskAgent(RequestObject)
+      else if PathRest = 'variations' then Answer := StartVariations(RequestObject)
+      else if PathRest = 'variations/keep' then
+        Answer := FSessions.KeepVariation(RequiredTextOf(RequestObject, 'session'),
+          RequiredTextOf(RequestObject, 'batch'), RequiredTextOf(RequestObject, 'letter'))
       else if PathRest = 'proposal/paste' then
         Answer := FSessions.PasteReply(RequiredTextOf(RequestObject, 'session'),
           RequiredTextOf(RequestObject, 'reply'))

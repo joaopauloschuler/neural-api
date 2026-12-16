@@ -144,6 +144,15 @@ event records the failure sentence) and the chat loads use it.
 **Holding a job**: `Handler.JobSystem.SubmitHeld(Job)` submits it and returns
 it with one extra reference for the caller; `Release` it when done. `Submit`
 returns only the id (the lane may finish and prune the job at once).
+`OnEnded` (set before submitting) is called once the job's final state is
+set, on the thread that ended it (its lane, or the one that cancelled it
+while queued), outside the job's lock; it is read and written under that
+lock, and an exception it raises is logged, not passed on. The studio's
+variation batches chain their next task from it. A holder sets it to nil
+before it lets the job go (`TWebUIHeldJobs.ClearOnEnded`); since a hook
+already read can still run, shutdown stops the lane workers
+(`JobSystem.StopWorkers`, after `Jobs.CancelAll` and the HTTP server) before
+the handler and its features are freed.
 `FindById` also adds a reference. After `Jobs.CancelAll` (the program
 stopping) both raise `EWebUIJobsStopping` and free the job; `HandleRequest`
 answers that exception with 503 and its sentence.
@@ -381,7 +390,7 @@ title, current, versions [{number, parent, origin, label, created,
 starred}], redo, revision) and `versions/v0001.json`, ... (the score's text
 as given, line ends made `\n`; written as `.tmp` and renamed, never
 replaced) and `checks/<render key>.json` with `checks/<render key>.spectrogram`
-(the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`) and `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
+(the kept checks, `TWebUISynthStudioCheckJob`; the original's `checks/`), `notes.json` (the listening notes, `notes.py`'s `NoteBook`: written as `notes.json.part` and renamed under the store's lock; where a note sits in a version is `neural/neuralsynthnotes.pas`), `exports/<name>` (the files Save makes, `POST export`; the original's `exports/`; the engine side is `neural/neuralsynthexports.pas`) and `variations/bNNNN/` (a batch of four variations, `POST variations`: `batch.json`, its state, written as `batch.json.part` and renamed under the store's lock, and `a.json` to `d.json`, the candidates' texts; the kinds are `neural/neuralsynthvariations.pas`; the batch's renders and checks are tasks of the compute lane queued one after another by `TWebUISynthVariationRun` through the job's `OnEnded`, never under the store's lock). The server makes every id (`YYYYMMDD-HHMMSS-xxxx`, not random:
 the compute lane owns `RandSeed`) and checks an id's shape before it builds a
 path; version files are named from the number only. One lock serialises
 every read-modify-write of `session.json` (the original's `RLock`);

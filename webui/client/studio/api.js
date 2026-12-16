@@ -182,6 +182,12 @@ export const api = {
   lastHandoff: () => call("GET", `ask?${query({ session })}`),
   pasteReply: (reply) => call("POST", "proposal/paste", withSession({ reply })),
   decideProposal: (id, keep) => call("POST", "proposal/decide", withSession({ id, keep })),
+  // Variations (app.make_variations, variation_batch, keep_variation, variation_batches): a batch's
+  // document, polled while its "state" is "running"; keep answers the state.
+  variations: (request) => call("POST", "variations", withSession(request)),
+  variationBatch: (batch) => call("GET", `variations?${query({ session, batch })}`),
+  keepVariation: (batch, letter) => call("POST", "variations/keep", withSession({ batch, letter })),
+  variationBatches: () => call("GET", `variations?${query({ session })}`),
   // `open`: the session this page shows (the original's server marks it)
   sessions: async () => (await call("GET", "sessions")).map((x) => ({ ...x, open: x.id === session })),
   openSession: (id) => call("POST", "open", { session: id }, undefined, true),

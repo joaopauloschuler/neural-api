@@ -6,6 +6,7 @@
 
 import { api } from "./api.js";
 import { html } from "./dom.js";
+import { batchLine } from "./variations.js";
 
 const $ = (id) => document.getElementById(id);
 let ctx = null;
@@ -136,7 +137,7 @@ function lineage(versions, current) {
   return out;
 }
 
-const menuState = { renaming: null, sessions: null, drawing: false };
+const menuState = { renaming: null, sessions: null, batches: null, drawing: false };
 
 function renderMenu() {
   const { state } = ctx;
@@ -169,8 +170,14 @@ function renderMenu() {
   });
   const sessions = menuState.sessions || [];
   const others = sessions.filter((x) => !x.open).slice(0, 8);
+  const batches = (menuState.batches || []).slice(0, 6);
   menuState.drawing = true; // the old rename field's blur is not a rename
   list.replaceChildren(html`<li class="menu-head" role="none">Versions of ${s.title} <span class="dim">· newest first · ★ starred</span></li>`, ...rows,
+    ...(batches.length ? [html`<li class="menu-head" role="none">Variations <span class="dim">· candidates not kept stay playable</span></li>`, ...batches.map((b) => {
+      const line = batchLine(b);
+      return html`<li class="session-row" role="none"><button type="button" class="v-main" data-act="batch" data-batch="${b.id}" role="menuitem" title="Show this batch's four candidates">
+        <span class="v-label">${b.id} · ${line.what}</span><span class="v-meta">${line.more}</span></button></li>`;
+    })] : []),
     ...(others.length ? [html`<li class="menu-head" role="none">Earlier sessions</li>`, ...others.map((x) => html`<li class="session-row" role="none">
         <button class="v-main" data-act="open" data-session="${x.id}" role="menuitem" title="Open this session (its current version)">
           <span class="v-label">${x.title || x.preset || x.id}</span>
@@ -211,10 +218,10 @@ async function openMenu() {
   $("versions").setAttribute("aria-expanded", "true");
   renderMenu();
   try {
-    menuState.sessions = await api.sessions();
+    [menuState.sessions, menuState.batches] = await Promise.all([api.sessions(), api.variationBatches()]);
     if (!$("version-list").hidden) renderMenu();
   } catch {
-    // the list of earlier sessions is a nicety
+    // the lists of earlier sessions and batches are a nicety
   }
 }
 
@@ -267,6 +274,9 @@ async function onMenuClick(e) {
   } else if (act === "open") {
     closeMenu();
     await ctx.openSession(button.dataset.session);
+  } else if (act === "batch") {
+    closeMenu();
+    await ctx.openBatch(button.dataset.batch);
   }
 }
 

@@ -8085,7 +8085,7 @@ Rules that shape the port:
       is not atomic (session, proposals and notes are saved one after the
       other; a failure between them leaves them out of step); `proposals.json`
       and the versions of a session grow without bound. For S19: none from S16.
-- [ ] S17. Variations (`variations.py` 1049, operators about 830): the
+- [x] S17. Variations (`variations.py` 1049, operators about 830): the
       four kinds, rendered and checked as tasks in the lane, cards, keep,
       more like this. Two agents: operators, then batches and page.
       S17a done (operators; not committed by its agent): `neural/neuralsynthvariations.pas` ports variations.py lines
@@ -8123,11 +8123,50 @@ Rules that shape the port:
       templates; every operator offers at least once) equal the original's in name, label, ops (numbers within a
       relative 1e-9) and result (SHA-1 of the JSON; VARI's also whole); 306 `make_variations` calls (5 first kinds x
       shuffles 0, 1, 7, and count 6) equal in kind, name and label; 3 refusals equal.
+      S17b done 2026-12-16 (batches and page; not committed by its agent). Server (`uwebuisynthstudio.pas`):
+      `POST variations` (a version, or "more like this" with `batch` and `letter`; `shuffle` 0-999),
+      `GET variations` (a batch, or the session's batches newest first), `POST variations/keep`, and `POST
+      render` with `variation` `bNNNN/x`; refusals with the original's sentences (API.md, Variations). Store:
+      `variations/bNNNN/batch.json` (`.part` and rename, under the store's lock) and `a.json`-`d.json`. The
+      run (`TWebUISynthVariationRun`) queues one task at a time in the compute lane, renders first, then checks,
+      chained through the new `TWebUIJob.OnEnded` (uwebuijobs; `TWebUIHeldJobs.ClearOnEnded`); it never holds
+      the store's lock while a task runs. Renders are shared with pages through `FKeyJobs` (waiter
+      `<session>/variations`); checks are private tasks, apart from the page's check newest-wins. Newest batch
+      wins (the older one marked stopped, its waiting render dropped as superseded, its check cancelled). Stop
+      in Activity stops the batch (the original has no user stop). `SynthStudioCheckBrief` = `check_brief`
+      (`image`: the spectrogram's facts, not a PNG address). Keep: origin `variation`, label `variation: ` +
+      chain + label (119 chars + `…` past 120), parent the batch's root; kept again: current, no second version.
+      `CreateForScore` (uwebuisynth) takes a shown title: task titles `Synth · <title>, variation a`. Page:
+      `variations.js` loaded (button, V key, panel, four cards with check brief and spectrogram canvas, Play
+      through the studio player, Keep, More like this, Shuffle, Batches menu), batches in the versions menu
+      (up to 6), `check.js` exports `fetchLevels` / `levelPicture`. Not ported: `agent_variations` / MCP.
+      Checks: selftest 6 new checks (VARI: four cards with the engine's kinds and labels, rendered then checked,
+      the pattern candidate renders only `arp`; Activity titles; play by `variation`, keep, keep again, undo;
+      more like this b0002 and newest wins b0003 dropping b0002's waiting render; Stop on b0003's waiting task
+      stops that batch; 8 refusals; `check_brief` on
+      three reports equal to the original's (`/home/bpsa/x/bin/python` on d809763), the loudness title in the
+      port's words: neuralsynthagent says "as a video plays it" where the original adds "at volume 0" and
+      `check.js` keeps it, an S16 difference left as it is). Whole selftest 775 PASS, 5 SKIP, 84 s on
+      webui-cpu2 (after the review round: hook under the job's lock and guarded, lane workers stopped before
+      the handler is freed, batch start under the render lock, keep retry without a second version). Browser 1280x900 (momentum): four cards at 0.3 s, all done at 76 s (renders 32.8 s, checks
+      43.6 s), four spectrograms, Play b, Keep b = v2 (origin variation, parent 1), no console errors.
 - [ ] S18. Disk clean-up for sessions (`cleanup.py` 197).
       From S12: muted listening mixes `<id>.m<tag>.listen.wav` (and their section cuts) pile up beside
       each render, one per mute set tried; the clean-up removes them.
+      From S17: each batch leaves `variations/bNNNN/` in the session folder: `batch.json` (a few KB) and
+      `a.json`-`d.json` (each about the score's size), plus, outside that folder, a `synth_render` output per
+      candidate (WAV and listening WAV, kept as every output: the newest 200) and `checks/<key>.json` with
+      `checks/<key>.spectrogram` (200 x columns bytes) per candidate. A kept candidate's render and check are
+      its version's. The original's clean-up deletes old batches whole (`cleanup.py`); the batch ids go to
+      b9999 (409 `batches_full` past it), so the clean-up must leave the newest number or ids are reused.
+      Also from S17: `GET variations` without `batch` reads every batch.json of the session under the
+      feature's render lock (renders wait meanwhile); with many batches, list from a smaller index or cap it.
 - [ ] S19. Command-line parity: `Synth check --compare`, the check of a
       WAV file, the spectrogram as a PNG.
+      From S17: a variation's `check_brief` has `image` = the spectrogram's facts (the page draws the levels
+      of `GET spectrogram`); once the spectrogram PNG exists, `image` could carry its address as the original's.
+      `SynthStudioCheckBrief` (uwebuisynthstudio) and `SynthCheckHeadlineJSON` (neuralsynthagent) are the
+      reusable pieces for a `--compare` of two checks.
 
 ## Test suite under range checking (queued by the owner on 2026-12-16)
 

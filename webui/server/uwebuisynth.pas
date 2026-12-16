@@ -73,10 +73,10 @@ type
     property Score: TSynthScore read FScore;
   public
     // A score job: Score as read from ScoreText (Settings: mode, title, seed,
-    // bars, check); AKind: the output kind.
+    // bars, check); AKind: the output kind; AShownTitle: the task's words ('': the score's title).
     constructor CreateForScore(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       const AScore: TSynthScore; const AScoreText: string; AStepDelayMs: integer;
-      const AKind: string = csWebUISynthKind);
+      const AKind: string = csWebUISynthKind; const AShownTitle: string = '');
     // A sound job (Settings: mode, sound, duration, pitch, intensity, seed).
     constructor CreateForSound(AStore: TWebUIOutputStore; ASettings: TJSONObject;
       AStepDelayMs: integer);
@@ -112,11 +112,12 @@ uses
 
 constructor TWebUISynthJob.CreateForScore(AStore: TWebUIOutputStore;
   ASettings: TJSONObject; const AScore: TSynthScore; const AScoreText: string;
-  AStepDelayMs: integer; const AKind: string);
+  AStepDelayMs: integer; const AKind, AShownTitle: string);
 var
   ShownTitle: string;
 begin
-  ShownTitle := AScore.Title;
+  ShownTitle := AShownTitle;
+  if ShownTitle = '' then ShownTitle := AScore.Title;
   if ShownTitle = '' then ShownTitle := 'score';
   inherited Create(AKind, WebUIJobTitle('Synth', ShownTitle), AStore,
     ASettings, 'wav', AStepDelayMs);

@@ -302,11 +302,13 @@ begin
     if ExitCode = 0 then WriteLn('Stopping: cancelling the running jobs.');
   finally
     // Jobs are cancelled first so connection threads that wait on a job end,
-    // then the server waits for them, then the job threads stop.
+    // then the server waits for them, then the job threads stop (a running
+    // job and its OnEnded hook may use a feature), then the features go.
     Handler.RequestStop();
     JobSystem.Jobs.CancelAll();
     Server.Free;
     SignalStopHandler := nil;
+    JobSystem.StopWorkers();
     Handler.Free;
     JobSystem.Free;
     // Download jobs point at catalogue entries until the job system is gone;

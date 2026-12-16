@@ -43,7 +43,7 @@ uses
   sockets, ssockets, fphttpclient, fphttpserver, neuralhfhub, neuralchathttp,
   neuralchatengine, neuralmusicgensession, uwebuioptions, uwebuijobs,
   uwebuihttp, uwebuidebug, uwebuicheckpoints, uwebuichat, uwebuioutputs,
-  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
+  uwebuispeech, uwebuimusic, uwebuisynth, uwebuisynthstudio, neuralsynthedit, neuralsynthvariations, uwebuiimage, uwebuiaddedmodels, uwebuiuploads,
   uwebuiupscale, uwebuitranscribe, uwebuicutout, uwebuidatasets,
   uwebuiclassifiers, uwebuiclassify, uwebuiffmpeg, uwebuivideo, neuralthread,
   neuralvolume, neuralnetwork, neuraldatasets, FPImage,
@@ -1084,6 +1084,7 @@ begin
     FServerThread.Free;
   end
   else JobSystem.Jobs.CancelAll();
+  JobSystem.StopWorkers();
   Handler.Free;
   JobSystem.Free;
   Store.Free;
@@ -6007,6 +6008,266 @@ function RunWebUISelfTest(): integer;
         IntToStr(Tempo), [])) + '}');
     end;
 
+
+    // Task S17: variations of the original test's VARI score: a batch of four rendered and checked
+    // as tasks in the lane, one kept and undone, "more like this", newest batch wins, refusals.
+    procedure VariationChecks;
+    const
+      csVari = '{"title": "Vari", "key": "A minor", "tempo": 120, "seed": 2, "progression":' +
+        ' "i VI III VII", "sections": [{"name": "intro", "bars": 1}, {"name": "lift", "bars": 2}],' +
+        ' "tracks": {"pad": {"instrument": "pad", "play": "chords", "settings": {"tone": 2000}},' +
+        ' "kick": {"instrument": "kick", "steps": "x... x... x... x..."}, "hat": {"instrument":' +
+        ' "hat", "steps": "..x. ..x. ..x. ..x."}, "arp": {"instrument": "pluck", "steps":' +
+        ' "1358 5315 1358 5318", "accent": "3+3+2", "volume": -4}}}';
+    var
+      VariId, Words, PatternLetter, PatternLabel, KindOfC, LabelOfC, Codes: string;
+      Found: TSynthVariations;
+      Doc, Item: TJSONObject;
+      ItemPos, VariJobId, QueuedId, LaneJobId: integer;
+      IsGood: boolean;
+
+      // The batch's document once it no longer runs (nil after 120 s).
+      function WaitBatch(const Batch: string): TJSONObject;
+      var
+        Waited: integer;
+        Found: TJSONObject;
+      begin
+        WaitBatch := nil;
+        for Waited := 1 to 2400 do
+        begin
+          Found := Get('variations?session=' + VariId + '&batch=' + Batch);
+          WaitBatch := Found;
+          if (Found = nil) or (Found.Get('state', '') <> 'running') then exit;
+          Sleep(50);
+        end;
+        WaitBatch := nil;
+      end;
+
+      // The id of the first queued task whose title has Words, -1 without one.
+      function QueuedTaskId(const TitleWords: string): integer;
+      var
+        Jobs: TJSONObject;
+        JobPos: integer;
+      begin
+        QueuedTaskId := -1;
+        Jobs := ParseJSONObject(Server.Call('GET', '/api/jobs', ''));
+        try
+          if (Jobs <> nil) and (Jobs.Find('jobs') is TJSONArray) then
+            for JobPos := 0 to Jobs.Arrays['jobs'].Count - 1 do
+              with Jobs.Arrays['jobs'].Objects[JobPos] do
+                if (Get('state', '') = 'queued') and (Pos(TitleWords, Get('title', '')) > 0) then
+                  Exit(Get('id', -1));
+        finally
+          Jobs.Free;
+        end;
+      end;
+
+    begin
+      Reply := Post('load', '{"text": ' + Quoted(csVari) + '}');
+      VariId := '';
+      if SessionOf(Reply) <> nil then VariId := SessionOf(Reply).Get('id', '');
+      // As the original's test: v1 rendered first, so a candidate renders only what it changed.
+      VariJobId := RenderJobId(Post('render', '{"session": "' + VariId + '"}'));
+      IsGood := (VariJobId > 0) and Server.WaitJob(VariJobId, 'done', 120000);
+      Found := SynthMakeVariations(csVari, 0);
+      Doc := Post('variations', '{"session": "' + VariId + '"}');
+      IsGood := IsGood and (Doc <> nil) and (Doc.Get('id', '') = 'b0001') and (Doc.Get('root', 0) = 1) and
+        (Doc.Arrays['items'].Count = 4) and (Length(Found) = 4);
+      if IsGood then
+        for ItemPos := 0 to 3 do
+          with Doc.Arrays['items'].Objects[ItemPos] do
+            IsGood := IsGood and (Get('letter', '') = csSynthStudioVariationLetters[ItemPos + 1]) and
+              (Get('kind', '') = Found[ItemPos].Kind) and (Get('label', '') = Found[ItemPos].LabelText);
+      Doc := WaitBatch('b0001');
+      Words := '';
+      PatternLetter := '';
+      PatternLabel := '';
+      KindOfC := '';
+      LabelOfC := '';
+      IsGood := IsGood and (Doc <> nil) and (Doc.Get('state', '') = 'done') and
+        (Doc.Objects['timing'].Find('render') <> nil) and (Doc.Objects['timing'].Find('check') <> nil) and
+        FileExists(SessionsDir + '/' + VariId + '/variations/b0001/batch.json') and
+        FileExists(SessionsDir + '/' + VariId + '/variations/b0001/a.json') and
+        not FileExists(SessionsDir + '/' + VariId + '/variations/b0001/batch.json.part');
+      if IsGood then
+        for ItemPos := 0 to 3 do
+        begin
+          Item := Doc.Arrays['items'].Objects[ItemPos];
+          IsGood := IsGood and (Item.Get('status', '') = 'done') and (Item.Find('render') is TJSONObject) and
+            (Item.Find('check') is TJSONObject) and (Item.Objects['check'].Get('verdict', '') <> '') and
+            (Item.Objects['check'].Find('headline') is TJSONArray) and
+            (Item.Objects['check'].Find('image') is TJSONObject) and
+            (Item.Objects['check'].Find('fix') is TJSONIntegerNumber) and
+            FileExists(SessionsDir + '/' + VariId + '/checks/' + Item.Get('key', '') + '.json');
+          if Item.Get('kind', '') = 'pattern' then
+          begin
+            PatternLetter := Item.Get('letter', '');
+            PatternLabel := Item.Get('label', '');
+            Words := '';
+            for VariJobId := 0 to Item.Objects['render'].Arrays['tracks'].Count - 1 do
+              Words := Words + Item.Objects['render'].Arrays['tracks'].Strings[VariJobId] + ' ';
+          end;
+          if Item.Get('letter', '') = 'c' then
+          begin
+            KindOfC := Item.Get('kind', '');
+            LabelOfC := Item.Get('label', '');
+          end;
+        end;
+      IsGood := IsGood and (PatternLetter <> '') and (Words = 'arp ');
+      Check(IsGood, 'studio: a batch of VARI gives four candidates a-d with the engine''s kinds and' +
+        ' labels, each rendered then checked (verdict, headline, spectrogram, kept check file);' +
+        ' the pattern candidate renders only the arp: ' + Words);
+      // Each task in Activity under the variation's name.
+      Answer.Free;
+      Answer := ParseJSONObject(Server.Call('GET', '/api/jobs', ''));
+      Words := '';
+      if Answer <> nil then Words := Answer.AsJSON;
+      Check((Pos('Vari, variation d', Words) > 0) and (Pos('checking Vari, variation d', Words) > 0),
+        'studio: a batch''s renders and checks are tasks named "Vari, variation <letter>" in Activity');
+      Reply := Post('render', '{"session": "' + VariId + '", "variation": "b0001/' + PatternLetter + '"}');
+      IsGood := (Reply <> nil) and Reply.Get('cached', false) and (Reply.Find('version') is TJSONNull) and
+        (Reply.Get('variation', '') = 'b0001/' + PatternLetter);
+      Reply := Get('session?session=' + VariId);
+      IsGood := IsGood and (SessionOf(Reply) <> nil) and (SessionOf(Reply).Arrays['versions'].Count = 1);
+      Reply := Post('variations/keep', '{"session": "' + VariId + '", "batch": "b0001", "letter": "' +
+        PatternLetter + '"}');
+      IsGood := IsGood and (CurrentOf(Reply) = 2) and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('origin', '') = 'variation') and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('parent', 0) = 1) and
+        (SessionOf(Reply).Arrays['versions'].Objects[1].Get('label', '') = 'variation: ' + PatternLabel);
+      Reply := Post('variations/keep', '{"session": "' + VariId + '", "batch": "b0001", "letter": "' +
+        PatternLetter + '"}');
+      IsGood := IsGood and (CurrentOf(Reply) = 2) and (SessionOf(Reply).Arrays['versions'].Count = 2);
+      Reply := Get('variations?session=' + VariId + '&batch=b0001');
+      IsGood := IsGood and (Reply <> nil) and (Reply.Arrays['items'].Objects[Pos(PatternLetter, 'abcd') -
+        1].Get('kept', 0) = 2);
+      Reply := Post('undo', '{"session": "' + VariId + '"}');
+      Check(IsGood and (CurrentOf(Reply) = 1), 'studio: a candidate plays through render "variation"' +
+        ' (from the cache, version null) and is no version until kept; keep makes v2 (origin variation,' +
+        ' parent v1, "variation: <label>"), marked kept; kept again: no second version; undo goes to v1');
+      // More like this with the lane busy: its waiting render is dropped by a newer batch.
+      LaneJobId := Server.Submit('/api/debug/job', '{"lane": "compute", "seconds": 30}');
+      Doc := Post('variations', '{"session": "' + VariId + '", "batch": "b0001", "letter": "c"}');
+      IsGood := (LaneJobId > 0) and (Doc <> nil) and (Doc.Get('id', '') = 'b0002') and
+        (Doc.Get('root', 0) = 1) and (Doc.Objects['base'].Get('batch', '') = 'b0001') and
+        (Doc.Objects['base'].Get('letter', '') = 'c') and (Doc.Get('first', '') = KindOfC) and
+        (Doc.Arrays['items'].Objects[0].Get('kind', '') = KindOfC) and
+        (Doc.Arrays['chain'].Count = 1) and (Doc.Arrays['chain'].Strings[0] = LabelOfC);
+      QueuedId := QueuedTaskId(', variation ');
+      Doc := Post('variations', '{"session": "' + VariId + '", "shuffle": 1}');
+      IsGood := IsGood and (QueuedId > 0) and (Doc <> nil) and (Doc.Get('id', '') = 'b0003') and
+        (Doc.Get('shuffle', 0) = 1) and Server.WaitJob(QueuedId, 'cancelled', 5000) and
+        (JobStateOf(QueuedId) = 'cancelled superseded');
+      Reply := Get('variations?session=' + VariId + '&batch=b0002');
+      IsGood := IsGood and (Reply <> nil) and (Reply.Get('state', '') = 'stopped') and
+        (Reply.Get('progress', '') = 'stopped (a newer batch was asked for)');
+      // Stop in Activity on b0003's task waiting behind the busy lane stops the batch.
+      QueuedId := QueuedTaskId(', variation ');
+      IsGood := IsGood and (QueuedId > 0);
+      if QueuedId > 0 then Server.Call('POST', '/api/jobs/' + IntToStr(QueuedId) + '/cancel', '{}');
+      Server.Call('POST', '/api/jobs/' + IntToStr(LaneJobId) + '/cancel', '{}');
+      Doc := WaitBatch('b0003');
+      IsGood := IsGood and (Doc <> nil) and (Doc.Get('state', '') = 'stopped') and
+        (Doc.Get('progress', '') = 'stopped (a task of this batch was stopped in Activity)') and
+        Server.WaitJob(LaneJobId, 'cancelled', 60000);
+      Reply := Get('variations?session=' + VariId);
+      Words := '';
+      if (Answer <> nil) and (Answer.Find('result') is TJSONArray) then
+        for ItemPos := 0 to Answer.Arrays['result'].Count - 1 do
+          Words := Words + Answer.Arrays['result'].Objects[ItemPos].Get('id', '') + ' ';
+      Check(IsGood and (Words = 'b0003 b0002 b0001 '), 'studio: more like this of c is b0002 (base b0001/c,' +
+        ' led by c''s kind, chain [c''s label]); a newer batch drops its waiting render (cancelled' +
+        ' superseded) and marks it stopped; Stop on b0003''s (shuffle 1) waiting task stops that batch; the list' +
+        ' is newest first: ' +
+        Words);
+      Codes := Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "shuffle": 1000}') +
+        ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "shuffle": "x"}') +
+        ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "batch": "b0001"}') +
+        ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId + '", "batch": "../x",' +
+        ' "letter": "a"}') + ', ' + Server.Refusal(csStudio + 'variations', '{"session": "' + VariId +
+        '", "batch": "b0001", "letter": "e"}') + ', ' + Server.Refusal(csStudio + 'variations',
+        '{"session": "' + VariId + '", "batch": "b0009", "letter": "a"}') + ', ' + Server.Refusal(csStudio +
+        'render', '{"session": "' + VariId + '", "variation": "b0001"}') + ', ' + Server.Refusal(csStudio +
+        'variations/keep', '{"session": "' + VariId + '", "batch": "b0009", "letter": "a"}');
+      Check(Codes = '400 shuffle_invalid, 400 shuffle_invalid, 400 letter_missing, 400 batch_invalid, 400' +
+        ' letter_invalid, 404 batch_unknown, 400 variation_invalid, 404 batch_unknown', 'studio: variations' +
+        ' refuse shuffle 1000 or text, more like this without a letter, a bad batch id, letter e, an' +
+        ' unknown batch; render refuses "variation" without a letter; keep an unknown batch: ' + Codes);
+    end;
+
+    // variations.check_brief on three reports, against the original's answers (d809763; the loudness
+    // title with the port's words, neuralsynthagent: "as a video plays it" without "at volume 0").
+    procedure CheckBriefChecks;
+    const
+      csDoc0 = '{"facts":{"voice_share":0.4251,"bass_share":0.125,"highs_db":-17.5,"lufs":-28.04,"true_p' +
+        'eak":-9.95},"findings":[{"topic":"voice range","level":"fix","text":"too much"},{"topic"' +
+        ':"bass","level":"note","text":"a lot"},{"topic":"sections","level":"note","text":"the li' +
+        'ft is flat"},{"topic":"sections","level":"fix","text":"the lift drops"},{"topic":"sectio' +
+        'ns","level":"note","text":"the build is weak"},{"topic":"bass","level":"ok","text":"fine' +
+        ' after all"}],"sections":[{"name":"intro"},{"name":"build","build_db":2.25},{"name":"lif' +
+        't","lift_db":-0.04}],"key":"k0","verdict":"verdict 0","level":"fix","spectrogram":{"rows' +
+        '":1}}';
+      csBrief0 = '{"key":"k0","verdict":"verdict 0","level":"fix","headline":[{"name":"voice","value":"43 ' +
+        '%","level":"fix","title":"share of the sound in the voice''s range (300 Hz-3 kHz); the l' +
+        'oudest bar there must stay under the limit"},{"name":"bass","value":"12 %","level":"ok",' +
+        '"title":"share of the power under 150 Hz"},{"name":"highs","value":"-18 dB","level":"ok"' +
+        ',"title":"level above 5 kHz against the whole"},{"name":"build","value":"+2.2 dB","level' +
+        '":"note","title":"the build: the build is weak"},{"name":"lift","value":"-0.0 dB","level' +
+        '":"fix","title":"the lift: the lift is flat; the lift drops"},{"name":"loudness","value"' +
+        ':"-28.0 LUFS","level":"ok","title":"integrated, as a video plays it; true pe' +
+        'ak -9.9 dBTP"}],"fix":2,"note":3}';
+      csDoc1 = '{"facts":{"voice_share":0.005,"bass_share":0.995,"highs_db":0.5,"lufs":-27.95,"true_peak' +
+        '":-1.05},"findings":[],"sections":[],"key":"k1","verdict":"verdict 1","level":"ok","spec' +
+        'trogram":{"rows":1}}';
+      csBrief1 = '{"key":"k1","verdict":"verdict 1","level":"ok","headline":[{"name":"voice","value":"0 %"' +
+        ',"level":"ok","title":"share of the sound in the voice''s range (300 Hz-3 kHz); the loud' +
+        'est bar there must stay under the limit"},{"name":"bass","value":"100 %","level":"ok","t' +
+        'itle":"share of the power under 150 Hz"},{"name":"highs","value":"0 dB","level":"ok","ti' +
+        'tle":"level above 5 kHz against the whole"},{"name":"loudness","value":"-27.9 LUFS","lev' +
+        'el":"ok","title":"integrated, as a video plays it; true peak -1.1 dBTP"}],"f' +
+        'ix":0,"note":0}';
+      csDoc2 = '{"facts":{"voice_share":0.2,"bass_share":0.3,"highs_db":-9.0,"lufs":-28.0,"true_peak":-3' +
+        '.0},"findings":[{"topic":"highs","level":"fix","text":"harsh"},{"topic":"bass","level":"' +
+        'fix","text":"boomy"}],"sections":[{"name":"a"},{"name":"b","lift_db":0.5}],"key":"k2","v' +
+        'erdict":"verdict 2","level":"fix","spectrogram":{"rows":1}}';
+      csBrief2 = '{"key":"k2","verdict":"verdict 2","level":"fix","headline":[{"name":"voice","value":"20 ' +
+        '%","level":"ok","title":"share of the sound in the voice''s range (300 Hz-3 kHz); the lo' +
+        'udest bar there must stay under the limit"},{"name":"bass","value":"30 %","level":"fix",' +
+        '"title":"share of the power under 150 Hz"},{"name":"highs","value":"-9 dB","level":"fix"' +
+        ',"title":"level above 5 kHz against the whole"},{"name":"lift","value":"+0.5 dB","level"' +
+        ':"ok","title":"the b: "},{"name":"loudness","value":"-28.0 LUFS","level":"ok","title":"i' +
+        'ntegrated, as a video plays it; true peak -3.0 dBTP"}],"fix":2,"note":0}';
+      csDocs: array[0..2] of string = (csDoc0, csDoc1, csDoc2);
+      csBriefs: array[0..2] of string = (csBrief0, csBrief1, csBrief2);
+    var
+      CasePos: integer;
+      Doc, Brief, Expected: TJSONObject;
+      Mismatches: string;
+      HasImage: boolean;
+    begin
+      Mismatches := '';
+      for CasePos := 0 to 2 do
+      begin
+        Doc := ParseJSONObject(csDocs[CasePos]);
+        Expected := ParseJSONObject(csBriefs[CasePos]);
+        Brief := nil;
+        try
+          Brief := SynthStudioCheckBrief(Doc);
+          HasImage := Brief.Find('image') is TJSONObject;
+          Brief.Delete('image');
+          if not HasImage or (Brief.AsJSON <> Expected.AsJSON) then
+            Mismatches := Mismatches + ' ' + IntToStr(CasePos) + ': ' + Brief.AsJSON;
+        finally
+          Brief.Free;
+          Expected.Free;
+          Doc.Free;
+        end;
+      end;
+      Check(Mismatches = '', 'studio: check_brief of three reports equals the original''s (key,' +
+        ' verdict, level, headline, fix and note counts; "image" holds the spectrogram''s facts);' +
+        ' cases that differ:' + Mismatches);
+    end;
+
   begin
     TempRoot := IncludeTrailingPathDelimiter(GetTempDir(false)) +
       Format('webui-selftest-studio-%d', [GetProcessID()]);
@@ -6182,8 +6443,8 @@ function RunWebUISelfTest(): integer;
         '{"session": "' + Id + '", "section": "c"}') + ', ' +
         Server.Refusal(csStudio + 'render', '{"session": "' + Id + '", "version": 7}');
       Check(ErrorCodes = '400 mute_invalid, 400 narration_not_available,' +
-        ' 400 variation_not_available, 400 section_unknown, 404 version_unknown',
-        'studio: render refuses a mute that is not a list, narration, a variation,' +
+        ' 404 batch_unknown, 400 section_unknown, 404 version_unknown',
+        'studio: render refuses a mute that is not a list, narration, a variation of no batch,' +
         ' an unknown section and an unknown version: ' + ErrorCodes);
       // Render v1: a task, then the same request answers from the cache.
       Reply := Post('render', '{"session": "' + Id + '", "version": 1}');
@@ -6746,6 +7007,8 @@ function RunWebUISelfTest(): integer;
       Check(IsRight and (Reply <> nil) and Reply.Get('unchanged', false), 'studio: an inbox file nested' +
         ' 200000 levels deep becomes an invalid proposal ("nests deeper") and the session still' +
         ' answers; a link to /dev/zero in inbox/ is skipped and left alone');
+      VariationChecks;
+      CheckBriefChecks;
     finally
       FreeAndNil(Answer);
       Server.Free;

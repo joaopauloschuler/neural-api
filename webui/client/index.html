@@ -533,6 +533,7 @@
             </div>
             <button type="button" class="btn ab" id="ab" disabled aria-pressed="false" title="Load a score first"><span id="ab-label">A/B original</span></button>
             <span class="ab-state" id="ab-state" role="status" aria-live="polite" hidden></span>
+            <button type="button" class="btn variations-btn" id="variations-btn" disabled aria-controls="variations-panel" title="Load a score first"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>Variations</button>
             <span class="spacer"></span>
             <div class="versions-wrap">
               <button type="button" class="btn select" id="versions" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="version-list" title="Load a score first"><span id="version-star" class="star-mark" hidden aria-label="starred">★</span><span id="version-name">v–</span> <span class="caret" aria-hidden="true">▾</span></button>
@@ -550,6 +551,7 @@
               <dt><kbd>L</kbd></dt><dd>loop the section playing; again: the whole piece</dd>
               <dt><kbd>M</kbd> · <kbd>S</kbd></dt><dd>mute / solo the selected track (what plays, not the score)</dd>
               <dt><kbd>N</kbd></dt><dd>pin a listening note at the moment playing</dd>
+              <dt><kbd>V</kbd></dt><dd>four variations of the version shown</dd>
               <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo: back to the version before</dd>
               <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> · <kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>redo</dd>
               <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>move in the step grid; a symbol key writes it, <kbd>Backspace</kbd> a rest</dd>
@@ -610,6 +612,21 @@
             <div class="note-editor" id="note-editor" role="dialog" aria-label="Listening note" hidden></div>
             <div class="section-bar" id="section-bar" aria-label="Section"></div>
             <div class="proposal-bar" id="proposal-bar" aria-live="polite" hidden></div>
+            <section class="variations-panel" id="variations-panel" aria-labelledby="variations-title" hidden>
+              <div class="v-head">
+                <h2 id="variations-title">Variations</h2>
+                <span class="v-chain dim" id="variations-chain"></span>
+                <span class="v-progress" id="variations-progress" role="status" aria-live="polite"></span>
+                <span class="spacer"></span>
+                <div class="batches-wrap">
+                  <button type="button" class="btn small" id="variations-earlier" aria-haspopup="menu" aria-expanded="false" aria-controls="variations-list" title="Every batch of this session: candidates not kept can still be played and kept">Batches <span class="caret" aria-hidden="true">▾</span></button>
+                  <ul class="menu batches-menu" id="variations-list" role="menu" aria-label="Variation batches" hidden></ul>
+                </div>
+                <button type="button" class="btn small" id="variations-shuffle" title="Four other variations of the same version (the same shuffle always gives the same four)">⤮ Shuffle</button>
+                <button type="button" class="btn icon-only small" id="variations-close" aria-label="Close the variations" title="Close the variations">×</button>
+              </div>
+              <div class="v-cards" id="variations-cards"></div>
+            </section>
           </section>
 
           <div class="work" id="work" data-pane="inspector">

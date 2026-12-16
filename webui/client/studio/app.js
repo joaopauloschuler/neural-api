@@ -1,9 +1,9 @@
 // The Synth studio, the page (the "Music from a score" mode of the Synth screen): the top bar's
 // preset picker, the song strip (strip.js), transport, the timeline (timeline.js), the track list
 // (tracks.js), the inspector (inspector.js), the score file editable both ways (json_edit.js),
-// the check (check.js), Save (save.js), the listening notes (notes.js) and the status line. State
-// lives on the server (the session); every committed edit is a new version, then rendered and
-// played on from the same moment. Not loaded until its task: variations.js (S17).
+// the check (check.js), Save (save.js), the listening notes (notes.js), the variations
+// (variations.js) and the status line. State lives on the server (the session); every committed
+// edit is a new version, then rendered and played on from the same moment.
 
 import { api, onConnection } from "./api.js";
 import { fetchEnergy, forgetCheck, initCheck, requestCheck, showCheckVersion, tickCheck } from "./check.js";
@@ -16,6 +16,7 @@ import { initSave, showSave } from "./save.js";
 import { initStrip, showChords, showFacts, tickChords } from "./strip.js";
 import { initTimeline, setRendering, showEnergy, showLoop, showTimeline, tickTimeline } from "./timeline.js";
 import { initTracks, mutedTracks, showMuted, showTracks, tickMeters } from "./tracks.js";
+import { initVariations, restoreVariations, showVariationsButton } from "./variations.js";
 import { initVersions, playingVersion, showAB, showVersions } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
@@ -182,6 +183,7 @@ function show(doc, before = null) {
   showVersions();
   showSave();
   showCheckVersion();
+  showVariationsButton();
   setNotes(doc);
   $("yaml-name").textContent = state.session ? `· ${state.session.title} · v${state.score?.version ?? "–"}` : "";
   if (o && !o.tracks.some((t) => t.name === state.selected)) state.selected = o.tracks[0]?.name ?? null;
@@ -361,7 +363,11 @@ function applyRender(r) {
   showEnergy();
   renderStatus(r);
   showAB();
-  if (r.version === state.score?.version) requestCheck(r.version);
+  if (r.variation) {
+    // a variation's card plays: its check is the card's; no energy curve
+    r.facts_pending = false;
+    showEnergy();
+  } else if (r.version === state.score?.version) requestCheck(r.version);
   else fetchEnergy(r);
   showSave();
 }
@@ -425,7 +431,8 @@ let seeking = false;
 // Activity or failed, a newer wish waiting).
 async function togglePlay() {
   if (player.playing) return player.pause();
-  if (!player.url || state.wantAudio || state.render?.version !== playingVersion()) await refreshAudio();
+  const heard = state.variation ? state.render?.variation === state.variation : state.render?.version === playingVersion() && !state.render?.variation;
+  if (!player.url || state.wantAudio || !heard) await refreshAudio();
   return player.play();
 }
 
@@ -524,8 +531,13 @@ function setHelp(open) {
 }
 
 // L: loop the section playing (again: the whole piece); M / S: mute / solo the selected track;
-// N: pin a listening note. True when the key was one of them. V (variations) comes with S17.
+// N: pin a listening note; V: variations of the version shown. True when the key was one of them.
 function letterKey(key) {
+  if (key === "v") {
+    if (!$("variations-btn").disabled) $("variations-btn").click();
+    else status($("variations-btn").title, "error");
+    return true;
+  }
   if (key === "n") {
     pinNote();
     return true;
@@ -657,6 +669,7 @@ function wire() {
   initCheck(ctx);
   initSave(ctx);
   initNotes(ctx);
+  initVariations(ctx);
   wirePanes();
   $("synth-studio").addEventListener("studio-load-text", (e) => loadText(e.detail));
 }
@@ -692,6 +705,7 @@ async function start() {
     if (doc.session) show(doc);
     else show(await api.load(state.info.default_preset));
     showMuted();
+    restoreVariations();
     await refreshAudio();
   } catch (err) {
     // started again when the studio shows again or the server answers again (reconnect)
