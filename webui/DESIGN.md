@@ -962,7 +962,7 @@ while the Hugging Face card is chosen is read and switches the card.
 
 | State | Shows |
 | --- | --- |
-| `empty` | `#classifiers-drop` (the file choice's classes), "Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each folder inside it is one class; its name is the class name. You can also drop the folder here." and `#classifiers-choose` "Choose a folder" (opens `#classifiers-folder`, `webkitdirectory`). A browser without folder input: the button is disabled with "This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari." A folder dropped anywhere on the screen is read; a drop the browser gives no folder access for: "This browser does not give the page a dropped folder. Press "Choose a folder" instead."; files or several folders: "Drop one folder: the folder that holds a folder for each class."; an empty folder: "The folder holds no files. Choose the folder that holds a folder for each class." (`#classifiers-drop-error`, `role="alert"`) |
+| `empty` | `#classifiers-drop` (the file choice's classes), "Choose a folder on the computer you are browsing from. Its pictures are sent to the server. Each subfolder is one class; the subfolder name is the class name. You can also drop the folder here." and `#classifiers-choose` "Choose a folder" (opens `#classifiers-folder`, `webkitdirectory`). A browser without folder input: the button is disabled with "This browser cannot open a folder from a page. Use a recent Chrome, Edge, Firefox or Safari." A folder dropped anywhere on the screen is read; a drop the browser gives no folder access for: "This browser does not give the page a dropped folder. Press "Choose a folder" instead."; files or several folders: "Drop one folder: the folder that holds a folder for each class."; an empty folder: "The folder holds no files. Choose the folder that holds a folder for each class." (`#classifiers-drop-error`, `role="alert"`) |
 | `reading` | `#classifiers-read-status` (`role="status"`): "Reading the folder…" |
 | `chosen` | `#classifiers-found-heading` 'Found in the folder "leaves"', `#classifiers-found-summary` "6 classes · 3,412 pictures", the table "Class (folder name)", "Pictures" (`#classifiers-class-list`, the classes that will be sent, by name), the left-out sentences `#classifiers-left-out`, the text button `#classifiers-choose-other` "Choose another folder", the name box `#classifiers-name` "Dataset name" (the folder's name first; hint "The name in the list of datasets."), the notes on held-out pictures and on the 64 × 64 shrinking, and `#classifiers-save` "Save the pictures" with `#classifiers-save-reason` |
 | `sending` | The same table and name (read-only), and the progress panel: `#classifiers-send-text` "Making the dataset", "Sending picture 12 of 340", "Finishing the dataset", "Stopping…"; `#classifiers-send-eta` "about 40 s left"; `#classifiers-send-bar` (busy while finishing); `#classifiers-stop` "Stop" (disabled while finishing: "Every picture has arrived; the program is putting the dataset in order.") |
@@ -970,15 +970,15 @@ while the Hugging Face card is chosen is read and switches the card.
 | `downloading` | The download from Hugging Face (below): its title, progress and Stop |
 | `saved` | `#classifiers-saved-heading` 'The dataset "leaves" is saved.', the table "Class", "For training", "Held out" (`#classifiers-result-list`), the left-out sentences (the page's, then the server's), the pictures not taken (`#classifiers-refused-title` "2 pictures were not taken:" and `#classifiers-refused-list`, at most 10 lines and "and 3 more."), `#classifiers-saved-train` "Next: network" (to step 2 of the dataset), `#classifiers-saved-back` "Back to classifiers" and `#classifiers-again` "Save another folder" ("Download another dataset" after a download) |
 
-The folder rules, all in the page: each sub-folder of the chosen folder is a
+The folder rules, all in the page: each subfolder of the chosen folder is a
 class named after it; a picture is a file whose name ends in .png, .jpg,
 .jpeg, .jfif, .gif, .bmp, .webp, .avif, .tif, .tiff, .heic or .heif. Left out,
 each with its sentence in `#classifiers-left-out`:
 
 - a class with fewer than 2 pictures: 'The folder "notes" is left out: it
-  holds 1 picture, and a class needs at least 2.'; a sub-folder without
+  holds 1 picture, and a class needs at least 2.'; a subfolder without
   pictures (empty, or only other files): 'The folder "notes" is left out: it
-  holds no pictures.' (an empty sub-folder is seen only in a drop: a chosen
+  holds no pictures.' (an empty subfolder is seen only in a drop: a chosen
   folder's file list leaves it out);
 - a class name the server would refuse: over 100 characters, or holding
   control characters or text-direction marks ("... Rename the folder to use
@@ -995,10 +995,10 @@ The table and the left-out sentences show at once, even before the server's
 limits are known. Save the pictures is disabled, with the reason, in this
 order: fewer than 2 classes with 2 or more pictures ("A classifier
 needs at least 2 classes with 2 or more pictures each, and this folder has 1.
-Choose a folder with a sub-folder of pictures for each class."); more classes
+Choose a folder with a subfolder of pictures for each class."); more classes
 or pictures than the server's limits (`categories_max`, `pictures_max` of `GET
 /api/datasets`: "This folder has 1,001 classes; this program takes at most
-1,000. Choose a folder with fewer sub-folders.", "The classes of this folder
+1,000. Choose a folder with fewer subfolders.", "The classes of this folder
 hold 130,000 pictures; this program keeps at most 120,000 in one dataset.
 Choose a folder with fewer pictures."); the limits are not known yet ("The
 program's limits for datasets are not known yet, so the pictures wait. Wait

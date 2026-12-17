@@ -864,12 +864,12 @@ begin
     Refuse(400, 'dataset_name_invalid', DatasetNameProblem(Name));
   if Length(CategoryNames) < csWebUIMinDatasetCategories then
     Refuse(400, 'too_few_categories', Format('A classifier needs at least %d' +
-      ' classes, and this dataset names %d. Choose a folder with a sub-folder' +
+      ' classes, and this dataset names %d. Choose a folder with a subfolder' +
       ' for each class.', [csWebUIMinDatasetCategories, Length(CategoryNames)]));
   if Length(CategoryNames) > csWebUIMaxDatasetCategories then
     Refuse(400, 'too_many_categories', Format('This dataset names %s classes;' +
       ' this program takes at most %s. Choose a folder with fewer' +
-      ' sub-folders.', [GroupedNumber(Length(CategoryNames)),
+      ' subfolders.', [GroupedNumber(Length(CategoryNames)),
       GroupedNumber(csWebUIMaxDatasetCategories)]));
   Result := Default(TWebUIDataset);
   SetLength(Result.Categories, Length(CategoryNames));
@@ -1473,7 +1473,7 @@ begin
       // An array beyond the limit is refused before its items are read.
       if CategoriesNode is TJSONArray then
         SendError(AResponse, 400, Format('This dataset names %s classes; this' +
-          ' program takes at most %s. Choose a folder with fewer sub-folders.',
+          ' program takes at most %s. Choose a folder with fewer subfolders.',
           [GroupedNumber(TJSONArray(CategoriesNode).Count),
           GroupedNumber(csWebUIMaxDatasetCategories)]), 'too_many_categories')
       else

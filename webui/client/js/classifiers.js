@@ -1,7 +1,7 @@
 /*
  * classifiers.js -- the Classifiers screen (#classifiers): the Datasets list
  * (GET /api/datasets, Delete), and step 1 "Pictures" of a new classifier
- * (#classifiers/new): a folder of the user's read in the page (one sub-folder
+ * (#classifiers/new): a folder of the user's read in the page (one subfolder
  * per class), every picture shrunk to fit 64 x 64 with webui.imageChoice and
  * sent one at a time into a new dataset, then finished by the server. The other source of
  * step 1, a dataset from Hugging Face, is classifiers-hub.js. The routes
@@ -116,7 +116,7 @@
 
   // ---------------------------------------------------------------- reading a folder
 
-  // records: [{parts (path below the chosen folder), getFile()}]; sub-folders are the classes.
+  // records: [{parts (path below the chosen folder), getFile()}]; subfolders are the classes.
   function sortFolder(folderName, records) {
     var classByName = {};
     var result = { name: folderName, classes: [], strayCount: 0, deeperCount: 0, otherNames: [] };
@@ -128,7 +128,7 @@
       return classByName[className];
     }
     records.forEach(function (record) {
-      // Every sub-folder is a class, also one without pictures (it gets its left-out sentence).
+      // Every subfolder is a class, also one without pictures (it gets its left-out sentence).
       if (record.isFolder || record.parts.length > 1) {
         classOf(record.parts[0]);
       }
@@ -282,12 +282,12 @@
     if (classCount < categoriesMin) {
       result.refusal = 'A classifier needs at least ' + categoriesMin + ' classes with ' +
         MIN_CLASS_PICTURES + ' or more pictures each, and this folder has ' + (classCount ? classCount : 'none') +
-        '. Choose a folder with a sub-folder of pictures for each class.';
+        '. Choose a folder with a subfolder of pictures for each class.';
     } else if (!limits) {
       return result;
     } else if (classCount > limits.categories_max) {
       result.refusal = 'This folder has ' + count(classCount, 'class', 'classes') + '; this program takes at most ' +
-        limits.categories_max.toLocaleString('en-US') + '. Choose a folder with fewer sub-folders.';
+        limits.categories_max.toLocaleString('en-US') + '. Choose a folder with fewer subfolders.';
     } else if (result.pictureCount > limits.pictures_max) {
       result.refusal = 'The classes of this folder hold ' + count(result.pictureCount, 'picture') +
         '; this program keeps at most ' + limits.pictures_max.toLocaleString('en-US') +
