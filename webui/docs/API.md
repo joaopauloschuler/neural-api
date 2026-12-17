@@ -1952,7 +1952,35 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
 ## Datasets
 
-A **dataset** is a set of pictures sorted into categories, kept by the server
+### Dataset catalogue
+
+`GET /api/dataset-catalogue` returns `now_ms` and `entries`. Each entry has
+`id`, `name`, `kind` (`image`, `text`, or `chat`) and `repo` (Hugging Face
+owner/name). For an image suggestion, pass `repo` to the existing
+`/api/hub-datasets/look-up` and download routes. List the user's actual
+image datasets through `GET /api/datasets`, including uploads and subsets.
+
+Text and chat entries also have a pinned Hub `revision`, `download_bytes`,
+`job_id` (zero when idle), and `stored_bytes` only when on the server.
+The server keeps the original ZIP, Parquet or JSONL files under
+`<data>/corpora/<id>/`. The two SmolTalk entries include train and test
+files. SmolTalk uses the all configuration. The server does no extraction
+or tokenization.
+
+- `POST /api/dataset-catalogue/<id>/download` with `{}` returns `job` and
+  `now_ms`. The server reuses a queued or running download for that id.
+  The download lane runs a `dataset_download` job. Cancel through
+  `POST /api/jobs/<job_id>/cancel`. The server checks the total size before
+  renaming the partial folder. It discards partial downloads on cancellation,
+  failure and restart. Success returns `result.catalogue_id` in the job.
+- `DELETE /api/dataset-catalogue/<id>` removes the folder and returns
+  `deleted: true` and `now_ms`. The server refuses deletion during download
+  and download of an installed entry with HTTP 409. Both routes accept only
+  catalogue text and chat ids.
+
+### Image classification datasets
+
+An **image classification dataset** is a set of pictures sorted into categories, kept by the server
 for training an image classifier. The page calls a category a **class**; the
 code and this document say **category** (`categories` in JSON), so it is never
 read as a Pascal class. Every source of pictures (a folder of the user's now;

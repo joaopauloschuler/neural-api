@@ -174,6 +174,8 @@ type
     // Downloads an https URL (or one below Endpoint, for a test server) to
     // HubLocalPath(RepoId, FileName, Revision) as FetchFile does; no token.
     function FetchURL(const URL, RepoId, FileName: string): string;
+    // FetchURL into a caller-selected local file, without changing the Hub cache.
+    procedure FetchURLToPath(const URL, FileName, LocalPath: string);
     // Size in bytes from HEAD: X-Linked-Size, else a 200's Content-Length;
     // -1 when unknown (incl. cross-host redirects). Raises EHubError.
     function RemoteFileSize(const RepoId, FileName: string): int64;
@@ -896,13 +898,18 @@ end;
 
 function THubFetcher.FetchURL(const URL, RepoId, FileName: string): string;
 begin
+  Result := HubLocalPath(RepoId, FileName, FRevision);
+  FetchURLToPath(URL, FileName, Result);
+end;
+
+procedure THubFetcher.FetchURLToPath(const URL, FileName, LocalPath: string);
+begin
   // http only below Endpoint: a test server stands in for the real host.
   if not HubIsHttpsURL(URL) and (Pos(FEndpoint + '/', URL) <> 1) then
     raise EHubError.Create('neuralhfhub: "' + URL + '" is not an https URL.');
   FProgress.FileIndex := 0;
   FProgress.FileCount := 1;
-  Result := HubLocalPath(RepoId, FileName, FRevision);
-  FetchToPath(URL, FileName, Result, False, False);
+  FetchToPath(URL, FileName, LocalPath, False, False);
 end;
 
 function HubFetchModel(const RepoId: string; const Revision: string;
