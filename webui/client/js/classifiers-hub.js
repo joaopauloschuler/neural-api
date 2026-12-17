@@ -6,11 +6,11 @@
  * shown at #classifiers/new/download/<id> (webui.watchJob) until the dataset is saved.
  * classifiers.js picks the view and calls open / close. See docs/CLIENT.md "Classifiers".
  */
-(function () {
+window.webui.createClassifierHub = function (form, dialog) {
   'use strict';
 
   var webui = window.webui;
-  var byId = webui.byId;
+  var byId = dialog ? dialog.byId : webui.byId;
 
   var STORAGE_KEY = 'webui.classifiers.hub';
   var REVISION_DIGITS = 12;
@@ -25,11 +25,12 @@
   var changedText = '';      // the dataset changed on the Hub since that look-up: Download waits for a new one
   var lookUpSerial = 0;
   var isLookingUp = false;
+  var dialogSerial = 0;
   var isStarting = false;    // the download request is on its way
   var tracked = null;        // the download shown: {id, job, watcher, isConfirmed, isStopping}
 
   function parts() {
-    return webui.classifiers;
+    return form;
   }
 
   function numberText(number) {
@@ -138,6 +139,9 @@
   // ---------------------------------------------------------------- kept for the next load
 
   function saveForm() {
+    if (dialog) {
+      return;
+    }
     webui.storage.set(STORAGE_KEY, JSON.stringify({
       address: byId('classifiers-hub-address').value,
       facts: facts,
@@ -219,6 +223,9 @@
   // ---------------------------------------------------------------- render
 
   function showError(text) {
+    if (dialog && dialog.catalogue) {
+      byId('classifiers-hub-form').hidden = !text || Boolean(facts && !changedText);
+    }
     byId('classifiers-hub-error').hidden = !text;
     webui.setAlertText(byId('classifiers-hub-error-text'), text);
   }
@@ -399,6 +406,7 @@
     if (hasHeldOutPart()) {
       body.held_out_per_category = plan.heldOutCap;
     }
+    var serial = dialogSerial;
     isStarting = true;
     showError('');
     showNote('');
@@ -406,10 +414,17 @@
     saveForm();
     webui.api.post('/api/hub-datasets/download', body, { timeoutMs: 0 }).then(function (reply) {
       webui.jobs.refresh().catch(function () {});
-      if (isOpen) {
-        window.location.replace(parts().downloadHash(reply.job.id));
+      if (isOpen && serial === dialogSerial) {
+        if (dialog && !parts().isFolderBusy()) {
+          attach(String(reply.job.id));
+        } else if (!dialog) {
+          window.location.replace(parts().downloadHash(reply.job.id));
+        }
       }
     }, function (error) {
+      if (serial !== dialogSerial) {
+        return;
+      }
       if (error.code === 'dataset_changed') {
         changedText = error.message;
         saveForm();
@@ -570,7 +585,7 @@
   // while the Hugging Face card is chosen and step 1 shows its form.
   function showRunningDownload() {
     var step = parts().step();
-    if (!isOpen || tracked || isStarting || step !== 'hub') {
+    if (dialog || !isOpen || tracked || isStarting || step !== 'hub') {
       return;
     }
     var running = webui.jobs.jobs.filter(function (job) {
@@ -614,12 +629,14 @@
     byId('classifiers-hub-download').addEventListener('click', startDownload);
     byId('classifiers-hub-stop').addEventListener('click', stopDownload);
     parts().onList(render);
-    webui.jobs.subscribe(showRunningDownload);
-    restoreForm();
+    if (!dialog) {
+      webui.jobs.subscribe(showRunningDownload);
+      restoreForm();
+    }
     render();
   }
 
-  webui.classifierHub = {
+  return {
     // Step 1 shows; jobId: the download of the address ('' for none).
     open: function (jobId, suggestion) {
       start();
@@ -653,6 +670,9 @@
         showNote('');
         setStatus('');
         onFormChange();
+        if (dialog) {
+          lookUp(suggestion, '');
+        }
       }
       showRunningDownload();
     },
@@ -665,6 +685,13 @@
     close: function () {
       if (isStarted) {
         isOpen = false;
+        if (dialog) {
+          dialogSerial += 1;
+          lookUpSerial += 1;
+          isLookingUp = false;
+          setStatus('');
+          render();
+        }
         release();
       }
     },
@@ -673,8 +700,12 @@
       release();
       showNote('');
       showError('');
-      window.location.hash = '#classifiers/new';
+      if (!dialog) {
+        window.location.hash = '#classifiers/new';
+      }
       byId('classifiers-hub-address').focus();
     }
   };
-})();
+};
+
+window.webui.classifierHub = window.webui.createClassifierHub(window.webui.classifiers);

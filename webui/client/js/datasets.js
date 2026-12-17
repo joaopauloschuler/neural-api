@@ -1,5 +1,3 @@
-// Datasets combines saved image sets with the catalogue. Image suggestions open
-// the Classifiers form because users can download several subsets of one source.
 (function () {
   'use strict';
 
@@ -63,6 +61,71 @@
     });
   }
 
+  // Copy the pristine import controls before Classifiers restores its own form.
+  // Distinct IDs keep labels, disabled reasons, radio groups and form state local to each dialog.
+  function imageDialog(id, catalogueImage) {
+    var element = webui.cloneTemplate('tpl-image-dataset-dialog');
+    var title = webui.field(element, 'title');
+    var controls = byId('classifiers-new').cloneNode(true);
+    function controlId(name) {
+      return name.replace(/classifiers-/g, id + '-');
+    }
+    function control(name) {
+      return byId(controlId(name));
+    }
+    controls.querySelectorAll('[id], [name], [for], [aria-labelledby], [aria-describedby]').forEach(function (item) {
+      ['id', 'name', 'for', 'aria-labelledby', 'aria-describedby'].forEach(function (attribute) {
+        if (item.hasAttribute(attribute)) {
+          item.setAttribute(attribute, controlId(item.getAttribute(attribute)));
+        }
+      });
+    });
+    controls.id = controlId(controls.id);
+    controls.hidden = false;
+    controls.querySelector('.result-actions').hidden = true;
+    controls.querySelector('.classifiers-source').hidden = catalogueImage;
+    title.id = id + '-title';
+    element.id = id;
+    element.setAttribute('aria-labelledby', title.id);
+    webui.field(element, 'body').appendChild(controls);
+    document.body.appendChild(element);
+    if (catalogueImage) {
+      control('classifiers-hub-form').hidden = true;
+      control('classifiers-hub-address').readOnly = true;
+      control('classifiers-hub-address-hint').hidden = true;
+    }
+    var modal = window.bootstrap.Modal.getOrCreateInstance(element);
+    var opener = null;
+    var form = webui.createImageDatasetForm({
+      element: element, byId: control, catalogue: catalogueImage,
+      isOpen: function () { return Boolean(opener); }, refresh: refresh
+    });
+    element.addEventListener('hidden.bs.modal', function () {
+      form.close();
+      if (!screen.hidden) {
+        (opener.isConnected ? opener : byId('datasets-heading')).focus();
+      }
+      opener = null;
+    });
+    document.addEventListener('webui:route', function () {
+      if (opener && screen.hidden) {
+        modal.hide();
+      }
+    });
+    return function (button, entry) {
+      opener = button;
+      title.textContent = entry ? 'Download ' + entry.name : 'Add an image dataset';
+      modal.show();
+      form.open(entry ? entry.repo : '');
+    };
+  }
+
+  var addImage = imageDialog('add-image-dataset', false);
+  var downloadImage = imageDialog('download-image-dataset', true);
+  byId('datasets-add').addEventListener('click', function () {
+    addImage(this);
+  });
+
   function makeRow(entry) {
     var row = webui.cloneTemplate('tpl-dataset-entry');
     entry.row = row;
@@ -91,9 +154,11 @@
       }
     } else if (image) {
       description.push('Choose how many pictures to download per class.');
-      link.hidden = false;
-      link.href = '#classifiers/new/hub/' + encodeURIComponent(entry.repo);
-      link.textContent = 'Choose pictures';
+      var imageButton = webui.field(row, 'download');
+      imageButton.hidden = false;
+      imageButton.setAttribute('aria-haspopup', 'dialog');
+      imageButton.textContent = 'Download…';
+      imageButton.onclick = function () { downloadImage(imageButton, entry); };
     }
     if (entry.stored_bytes != null) {
       description.push(webui.formatBytes(entry.stored_bytes) + ' on disk');

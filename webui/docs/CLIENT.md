@@ -784,8 +784,12 @@ The screen combines the [catalogue](API.md#dataset-catalogue) and
 The counts and stored bytes describe the filtered list. The image suggestions
 stay available because each import may save a different subset.
 
-Choose pictures opens `#classifiers/new/hub/<encoded repo>` and fills the
-Hugging Face address. The user starts the lookup. Train with it opens
+Add an image dataset opens a dialog with folder and Hugging Face options.
+Download… opens a separate dialog and looks up the selected repository.
+Both stay on Datasets. Each dialog has its own copy of the image import
+controls, form state and download watcher. Only the Classifiers screen
+keeps its form in browser storage and uses classifier routes for progress.
+Train with it opens
 `#classifiers/network/<dataset id>` for a ready image dataset.
 Activity sends a `dataset_download` with `result.source` to Classifiers and
 other dataset downloads to Datasets. The page reads progress from

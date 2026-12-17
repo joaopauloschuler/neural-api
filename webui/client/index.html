@@ -1653,7 +1653,7 @@
               </div>
               <p class="alert alert-secondary" id="classifiers-hub-note" role="status" hidden></p>
 
-              <div id="classifiers-hub-facts" hidden>
+              <div id="classifiers-hub-facts" class="classifiers-hub-facts" hidden>
                 <h2 class="classifiers-found" id="classifiers-hub-heading" tabindex="-1"></h2>
                 <p class="classifiers-found-summary" id="classifiers-hub-summary"></p>
                 <p class="result-note mb-1" id="classifiers-hub-licence"></p>
@@ -2019,7 +2019,7 @@
         <div class="checkpoints-main">
           <div class="checkpoints-head">
             <h1 tabindex="-1" id="datasets-heading" class="screen-heading">Datasets</h1>
-            <a class="btn btn-outline-primary checkpoints-add" id="datasets-add" href="#classifiers/new"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add an image dataset</a>
+            <button type="button" class="btn btn-outline-primary checkpoints-add" id="datasets-add" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg> Add an image dataset</button>
           </div>
 
           <div class="checkpoints-search-row">
@@ -2589,6 +2589,23 @@
     <a class="icon-button" data-action="download" href="#" download aria-label="Save text" title="Save text"><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg></a>
     <button type="button" class="icon-button" data-action="delete" aria-label="Delete text" title="Delete"><svg class="icon" aria-hidden="true"><use href="#icon-delete"/></svg></button>
   </li>
+</template>
+
+<template id="tpl-image-dataset-dialog">
+  <div class="modal" tabindex="-1">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title h5" data-field="title"></h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body" data-field="body"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </template>
 
 <template id="tpl-dataset-entry">

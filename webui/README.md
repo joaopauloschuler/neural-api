@@ -46,9 +46,12 @@ the models it needs from Hugging Face and has no login: by default it listens on
   the held-out accuracy of each epoch is shown), then classify new pictures
   with the trained model, which is kept until you delete it.
 - **Datasets** lists saved image datasets and a catalogue of image, text and
-  chat datasets. Choose pictures opens the Classifiers form with the Hugging
-  Face name filled in. Use Look it up, choose pictures per class, then download
-  and convert them. For text and chat, check the download size before starting.
+  chat datasets. Use **Add an image dataset** to upload a folder or look up a
+  Hugging Face dataset. **Download…** on an image catalogue entry looks up
+  its options. Choose how many pictures to save per class, then select
+  **Download and convert**. Close the dialog to return to Datasets. You can
+  start training separately with **Train with it**.
+  For text and chat, check the download size before starting.
   The server keeps original files in `<data>/corpora/<id>/`. You can cancel
   downloads or delete saved datasets. WebUI does not train language models.
 - **Models screen**: lists the models of every task with their download size,
