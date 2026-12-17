@@ -348,7 +348,7 @@ function drawHandoff() {
     <ol class="ways">
       <li><b>Any chat assistant</b>: <button type="button" class="btn small" id="copy-prompt">Copy prompt</button> (${kb} KB), paste it there,
         then <button type="button" class="btn small" id="paste-open">Paste reply</button></li>
-      <li><b>An assistant that runs commands</b>: it saves its reply in a file and runs <code>${command}</code>; the proposal appears above the tracks.
+      <li><b>An assistant that runs commands</b>: it saves its reply in a file and runs <code>${command}</code>, which must run on the server; the proposal appears above the tracks.
         <span class="waiting${answered ? " done" : ""}">${answered ? "answered" : "waiting for a proposal…"}</span></li>
     </ol>
     <textarea class="field prompt-copy" id="prompt-copy" rows="4" readonly aria-label="The prompt to copy" hidden></textarea>
