@@ -1117,6 +1117,7 @@ window.webui.createImageDatasetForm = function (dialog) {
   }
 
   function startImageImport() {
+    screen = dialog.element;
     var folderInput = byId('classifiers-folder');
     var chooseButton = byId('classifiers-choose');
     if (!('webkitdirectory' in folderInput)) {
