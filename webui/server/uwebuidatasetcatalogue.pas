@@ -29,9 +29,12 @@ uses
 type
   TWebUIDatasetCatalogueFeature = class(TWebUIFeature)
   private
-    FRoot, FTestEndpoint: string;
+    FRoot, FTestEndpoint, FImports: string;
+    FSlots: TWebUIBodySlots;
     FLock: TCriticalSection;
     FDownloadJobs: TWebUIHeldJobs;
+    procedure HandleHub(ARequest: TFPHTTPConnectionRequest;
+      AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleList(ARequest: TFPHTTPConnectionRequest;
       AResponse: TFPHTTPConnectionResponse; const PathRest: string);
     procedure HandleChange(ARequest: TFPHTTPConnectionRequest;
@@ -45,57 +48,69 @@ type
 implementation
 
 uses
-  neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuihubdatasets;
+  neuralhfhub, neuralchathttp, uwebuicheckpoints, uwebuihubdatasets,
+  uwebuidatasets, uwebuiaddedmodels, uwebuidatasetimports;
 
 type
   TDatasetEntry = record
     Id, Name, Kind, Repo, Revision, FilePath: string;
     TrainingShards: integer;
+    HasTestShard: boolean;
     DownloadBytes: int64;
   end;
 
 const
   csCataloguePath = '/api/dataset-catalogue';
   // Paths and sizes from the Hub dataset API at each pinned revision.
-  Entries: array[0..7] of TDatasetEntry = (
+  Entries: array[0..9] of TDatasetEntry = (
     (Id: 'cifar10'; Name: 'CIFAR-10'; Kind: 'image';
      Repo: 'uoft-cs/cifar10'; Revision: '';
      FilePath: '';
-     TrainingShards: 0; DownloadBytes: 0),
+     TrainingShards: 0; HasTestShard: false; DownloadBytes: 0),
     (Id: 'mnist'; Name: 'MNIST'; Kind: 'image';
      Repo: 'ylecun/mnist'; Revision: '';
      FilePath: '';
-     TrainingShards: 0; DownloadBytes: 0),
+     TrainingShards: 0; HasTestShard: false; DownloadBytes: 0),
     (Id: 'fashion-mnist'; Name: 'Fashion-MNIST'; Kind: 'image';
      Repo: 'zalando-datasets/fashion_mnist'; Revision: '';
      FilePath: '';
-     TrainingShards: 0; DownloadBytes: 0),
+     TrainingShards: 0; HasTestShard: false; DownloadBytes: 0),
     (Id: 'tiny-stories'; Name: 'TinyStories for Pascal'; Kind: 'text';
      Repo: 'schuler/TinyStories4PascalTxt'; Revision: 'f4378e0fcca0e02a7d141da8c8b51246ce03624f';
      FilePath: 'tinystories.txt.zip';
-     TrainingShards: 0; DownloadBytes: 573959738),
+     TrainingShards: 0; HasTestShard: false; DownloadBytes: 573959738),
     (Id: 'cosmopedia'; Name: 'Cosmopedia v2 Textbook and How-to 2.3M'; Kind: 'text';
      Repo: 'schuler/cosmopedia-v2-textbook-and-howto-2.3m'; Revision: 'cce4f27c59c46014bbb9edfa5216630b28ee7a66';
      FilePath: 'cosmopedia-v2-textbook-and-howto-00-to-25-b.txt.zip';
-     TrainingShards: 0; DownloadBytes: 3256917288),
+     TrainingShards: 0; HasTestShard: false; DownloadBytes: 3256917288),
+    (Id: 'cosmopedia-4.5m'; Name: 'Cosmopedia v2 Textbook and How-to 4.5M'; Kind: 'text';
+     Repo: 'schuler/cosmopedia-v2-textbook-and-howto-4.5m'; Revision: '0d35516b3d5bc095364ddcf0c574ee90e44f90a7';
+     FilePath: 'data/';
+     TrainingShards: 36; HasTestShard: false; DownloadBytes: 10559665450),
+    (Id: 'cosmopedia-8.3m'; Name: 'Cosmopedia v2 Textbook and How-to 8.3M'; Kind: 'text';
+     Repo: 'schuler/cosmopedia-v2-textbook-and-howto-8.3m'; Revision: 'abd7d3e6c89c8c07fe91a28d732780d85cffe017';
+     FilePath: 'data/';
+     TrainingShards: 67; HasTestShard: false; DownloadBytes: 19707298673),
     (Id: 'smol-smoltalk'; Name: 'smol-smoltalk'; Kind: 'chat';
      Repo: 'HuggingFaceTB/smol-smoltalk'; Revision: 'f73fe857d519ff6ac5af2ea67c4d3834da7b8bcc';
      FilePath: 'data/';
-     TrainingShards: 4; DownloadBytes: 970652749),
+     TrainingShards: 4; HasTestShard: true; DownloadBytes: 970652749),
     (Id: 'smoltalk'; Name: 'SmolTalk (all)'; Kind: 'chat';
      Repo: 'HuggingFaceTB/smoltalk'; Revision: '5feaf2fd3ffca7c237fc38d1861bc30365d48ffa';
      FilePath: 'data/all/';
-     TrainingShards: 9; DownloadBytes: 2114145746),
+     TrainingShards: 9; HasTestShard: true; DownloadBytes: 2114145746),
     (Id: 'the-tome'; Name: 'The Tome'; Kind: 'chat';
      Repo: 'arcee-ai/The-Tome'; Revision: 'd08df4e0e1b104ca3cf4628892a0cefb451f4f85';
      FilePath: 'the_tome.jsonl';
-     TrainingShards: 0; DownloadBytes: 4581983383));
+     TrainingShards: 0; HasTestShard: false; DownloadBytes: 4581983383));
 
 type
   TCorpusDownloadJob = class(TWebUIJob)
   private
     FEntry: TDatasetEntry;
     FFolder, FTestEndpoint: string;
+    FFiles: TWebUIHubFileArray;
+    FConfig: string;
     FCompletedBytes: int64;
     procedure Progress(Sender: TObject; const Data: THubFetchProgress;
       var Cancel: boolean);
@@ -142,7 +157,8 @@ var
   Fetcher: THubFetcher;
   Stage, RepoPath, URL, LocalPath: string;
   FreeBytes, FileBytes: int64;
-  FilePos: integer;
+  FilePos, FileCount: integer;
+  Item: TJSONObject;
 begin
   Stage := FFolder + '.partial';
   if IsSymbolicLink(ExtractFileDir(FFolder)) or not RemoveFolderTree(Stage) then
@@ -155,14 +171,23 @@ begin
     if FTestEndpoint <> '' then Fetcher.Endpoint := FTestEndpoint;
     Fetcher.OnProgress := @Progress;
     SetCancelTarget(@Fetcher.Cancel);
-    for FilePos := 0 to FEntry.TrainingShards do
+    FileCount := Length(FFiles);
+    if FileCount = 0 then
+    begin
+      FileCount := FEntry.TrainingShards;
+      if (FileCount = 0) or FEntry.HasTestShard then Inc(FileCount);
+    end;
+    for FilePos := 0 to FileCount - 1 do
     begin
       CheckCancelled();
-      RepoPath := DatasetFile(FEntry, FilePos);
+      if FFiles <> nil then RepoPath := FFiles[FilePos].Name
+      else RepoPath := DatasetFile(FEntry, FilePos);
       URL := HubDefaultEndpoint + '/datasets/' + FEntry.Repo + '/resolve/' +
         FEntry.Revision + '/' + RepoPath;
       if FTestEndpoint <> '' then URL := TestHubURL(FTestEndpoint, URL);
-      LocalPath := Stage + PathDelim + ExtractFileName(RepoPath);
+      if FFiles <> nil then LocalPath := Stage + PathDelim +
+        Format('%.6d', [FilePos]) + LowerCase(ExtractFileExt(RepoPath))
+      else LocalPath := Stage + PathDelim + ExtractFileName(RepoPath);
       try
         Fetcher.FetchURLToPath(URL, RepoPath, LocalPath);
       except
@@ -172,12 +197,30 @@ begin
       end;
       FileBytes := HubLocalFileSize(LocalPath);
       if FileBytes <= 0 then raise Exception.Create('Missing data for ' + RepoPath);
+      if (FFiles <> nil) and (FileBytes <> FFiles[FilePos].SizeBytes) then
+        raise Exception.Create('Unexpected size for ' + RepoPath);
       Inc(FCompletedBytes, FileBytes);
     end;
     CheckCancelled();
     if FCompletedBytes <> FEntry.DownloadBytes then
       raise Exception.Create('The download size differs from the catalogue.');
     EndCancel();
+    if FFiles <> nil then
+    begin
+      Item := NewDatasetImport(FEntry.Name, FEntry.Kind, 'huggingface');
+      try
+        Item.Add('repo', FEntry.Repo);
+        Item.Add('revision', FEntry.Revision);
+        Item.Add('config', FConfig);
+        Item.Add('file_count', FileCount);
+        Item.Add('stored_bytes', FCompletedBytes);
+        PublishDatasetImport(ExtractFileDir(FFolder), Stage, Item);
+        SetResultValue('import_id', Item.Find('id').Clone);
+      finally
+        Item.Free;
+      end;
+      exit;
+    end;
     if not RenameFile(Stage, FFolder) then
       raise Exception.Create('Cannot save ' + FEntry.Name + ' in ' + FFolder);
     SetResultValue('catalogue_id', TJSONString.Create(FEntry.Id));
@@ -196,6 +239,9 @@ begin
   FLock := TCriticalSection.Create;
   FRoot := IncludeTrailingPathDelimiter(ExpandFileName(DataDir)) + 'corpora';
   FTestEndpoint := TestEndpoint;
+  FImports := DatasetImportsRoot(DataDir);
+  FSlots := TWebUIBodySlots.Create(csWebUIMaxHubLookUps);
+  if not IsSymbolicLink(FImports) then RemoveFolderTree(FImports + PathDelim + 'hub.partial');
   FDownloadJobs := TWebUIHeldJobs.Create;
   if not IsSymbolicLink(FRoot) then
     for Index := 0 to High(Entries) do
@@ -205,6 +251,7 @@ end;
 
 destructor TWebUIDatasetCatalogueFeature.Destroy;
 begin
+  FSlots.Free;
   FDownloadJobs.Free;
   FLock.Free;
   inherited Destroy;
@@ -212,6 +259,7 @@ end;
 
 procedure TWebUIDatasetCatalogueFeature.RegisterRoutes();
 begin
+  Handler.AddRoute('POST', '/api/dataset-hub/', @HandleHub);
   Handler.AddRoute('GET', csCataloguePath, @HandleList);
   Handler.AddRoute('POST', csCataloguePath + '/', @HandleChange);
   Handler.AddRoute('DELETE', csCataloguePath + '/', @HandleChange);
@@ -304,6 +352,97 @@ begin
   end;
   if Snapshot = nil then SendJSONWithTime(AResponse, 200, 'job', TJSONNull.Create)
   else SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+end;
+
+procedure TWebUIDatasetCatalogueFeature.HandleHub(ARequest: TFPHTTPConnectionRequest;
+  AResponse: TFPHTTPConnectionResponse; const PathRest: string);
+var
+  Request, Facts, Snapshot: TJSONObject;
+  Files: TWebUIHubFileArray;
+  Entry: TDatasetEntry;
+  Job: TCorpusDownloadJob;
+  Index, JobId: integer;
+begin
+  if (PathRest <> 'look-up') and (PathRest <> 'download') then
+  begin
+    SendError(AResponse, 404, 'Unknown dataset request.');
+    exit;
+  end;
+  if not ParseRequestObject(ARequest, AResponse, Request) then exit;
+  Facts := nil;
+  try
+    if not FSlots.TryEnter() then
+    begin
+      SendError(AResponse, 429, 'Wait for another look-up to finish.', 'hub_busy');
+      exit;
+    end;
+    try
+      try
+        Facts := InspectHubDataset(Request.Get('dataset', ''), Request.Get('config', ''),
+          FTestEndpoint, Files);
+      except
+        on E: EWebUIDatasetRefused do
+        begin
+          SendError(AResponse, E.Status, E.Message, E.Code);
+          exit;
+        end;
+      end;
+    finally
+      FSlots.Leave;
+    end;
+    Entry := Default(TDatasetEntry);
+    Entry.Repo := Facts.Get('repo', '');
+    Entry.Revision := Facts.Get('revision', '');
+    Entry.DownloadBytes := Facts.Get('download_bytes', int64(0));
+    if PathRest = 'look-up' then
+    begin
+      for Index := 0 to High(Entries) do
+        if SameText(Entries[Index].Repo, Entry.Repo) then
+        begin
+          if (Entries[Index].Kind = 'image') or
+            ((Entry.Revision = Entries[Index].Revision) and
+             (Entry.DownloadBytes = Entries[Index].DownloadBytes)) then
+            Facts.Add('catalogue_id', Entries[Index].Id);
+          if Facts.Get('kind', '') = '' then Facts.Strings['kind'] := Entries[Index].Kind;
+          break;
+        end;
+      SendJSONWithTime(AResponse, 200, 'dataset', Facts.Clone);
+      exit;
+    end;
+    Entry.Kind := Request.Get('kind', '');
+    Entry.Name := Trim(Request.Get('name', ''));
+    if (Entry.Revision <> Request.Get('revision', '')) or
+      (Facts.Get('config', '') <> Request.Get('config', '')) then
+    begin
+      SendError(AResponse, 409, 'Look up this dataset again.', 'dataset_changed');
+      exit;
+    end;
+    if ((Entry.Kind <> 'text') and (Entry.Kind <> 'chat')) or
+      (DatasetNameProblem(Entry.Name) <> '') then
+    begin
+      SendError(AResponse, 400, 'Choose Text or Chat and a valid dataset name.', 'invalid_dataset');
+      exit;
+    end;
+    if Length(Files) = 0 then
+    begin
+      SendError(AResponse, 422, 'No supported files for this configuration.', 'no_files');
+      exit;
+    end;
+    if IsSymbolicLink(FImports) or not ForceDirectories(FImports) then
+    begin
+      SendError(AResponse, 409, 'Cannot create the dataset folder.', 'dataset_folder');
+      exit;
+    end;
+    Job := TCorpusDownloadJob.Create(Entry, FImports + PathDelim + 'hub', FTestEndpoint);
+    Job.FFiles := Files;
+    Job.FConfig := Facts.Get('config', '');
+    JobId := Handler.JobSystem.Submit(Job);
+    Snapshot := Handler.JobSystem.Jobs.SnapshotJSON(JobId);
+    SendJSONWithTime(AResponse, 200, 'job', Snapshot);
+  finally
+    Facts.Free;
+    Request.Free;
+  end;
 end;
 
 end.

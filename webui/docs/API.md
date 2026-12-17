@@ -1990,6 +1990,29 @@ the pass. The page is in [`CLIENT.md`](CLIENT.md#cut-out).
 
 ### Dataset catalogue
 
+**Public Hub imports.** POST `/api/dataset-hub/look-up` with
+`{"dataset":"owner/name"}` or the dataset URL. Pass optional `config` to
+choose a different configuration. The response includes `now_ms` and
+`dataset` with `repo`, `revision`, `configs`, selected `config`, suggested
+`kind` (`image`, `text`, `chat`, or empty when unknown), `file_count` and
+`download_bytes`. The latter two describe original data files, independently
+of the image importer's per-class limits. The client can use `catalogue_id`
+when present to offer the corresponding catalogue entry. The server checks
+card features, viewer metadata and optionally the first training row.
+Let the user correct the suggestion or choose a missing type.
+
+For images, use the existing `/api/hub-datasets/look-up` and download routes.
+For Text or Chat, POST `/api/dataset-hub/download` with `dataset` (the repo),
+`config`, `revision`, `name` and `kind`. The server checks the revision,
+submits a cancellable `dataset_download` job and returns `job` and `now_ms`.
+The job stores the original bytes with numbered filenames and returns
+`result.import_id`. List and remove these imports via `/api/dataset-imports`.
+The server uses card configurations and exact or single-wildcard file
+patterns. Supported extensions are txt, parquet, jsonl, json, csv, zip,
+gz and zst. A zero file count disables Text and Chat downloads.
+The server accepts letters and digits in ASCII, dots, underscores, hyphens
+and slashes in repository file paths.
+
 `GET /api/dataset-catalogue` returns `now_ms` and `entries`. Each entry has
 `id`, `name`, `kind` (`image`, `text`, or `chat`) and `repo` (Hugging Face
 owner/name). For an image suggestion, pass `repo` to the existing
