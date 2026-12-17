@@ -553,7 +553,7 @@ Music from a written score, with no model: the studio (below) in a screen
 wider than the others (`#screen-synth-music .screen-wide` has no width
 limit). Nothing to download, so the screen has no checkpoint panel, no model
 choice and no "Speed and memory" link, and its `data-screen-state` is
-`ready`. Navigation link "Score" (an icon of keys) after Music; Home tile
+`ready`. Navigation link "Synth" (an icon of keys) after Music; Home tile
 `#home-tile-synth-music`.
 
 | Element | Shows / sends |
@@ -566,7 +566,7 @@ One sound effect, with no model: nothing to download, so the screen has no
 checkpoint panel, no model choice, no loading state and no "Speed and memory"
 link, and its `data-screen-state` starts at `ready`. The layout and the
 result, list and progress parts are Music's with the prefix `synth-sound-`.
-Navigation link "Sound" (an icon of wave bars) after "Score"; Home tile
+Navigation link "Sound" (an icon of wave bars) after "Synth"; Home tile
 `#home-tile-synth-sound`.
 
 | Element | Shows / sends |

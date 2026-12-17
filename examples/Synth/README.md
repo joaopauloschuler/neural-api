@@ -3,8 +3,8 @@
 `Synth` plays a JSON score with 44 built-in instruments and makes 41 sound
 effects. It writes 16-bit WAV files at 48 kHz. No model and no download are
 needed. It is a port of the music studio and the sound effects of
-schu-video-generator (commit d809763) to Free Pascal; the web UI's Synth screen
-uses the same code (`neural/neuralsynth*.pas`).
+schu-video-generator (commit d809763) to Free Pascal; the web UI's Synth Music
+and Synth Sound screens use the same code (`neural/neuralsynth*.pas`).
 
 - The score format: [SCORE-FORMAT.md](SCORE-FORMAT.md).
 - Worked scores, each rendered once: [COOKBOOK.md](COOKBOOK.md) and the
